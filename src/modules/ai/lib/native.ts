@@ -26,7 +26,7 @@ export type CommandOutput = {
   truncated: boolean;
 };
 
-export type GrepHit = {
+type GrepHit = {
   path: string;
   rel: string;
   line: number;
@@ -39,106 +39,24 @@ export type GrepResponse = {
   files_scanned: number;
 };
 
-export type GlobHit = { path: string; rel: string };
+type GlobHit = { path: string; rel: string };
 export type GlobResponse = { hits: GlobHit[]; truncated: boolean };
 
-export type GitRepoInfo = {
-  repoRoot: string;
-  branch: string;
-  upstream: string | null;
-  isDetached: boolean;
-};
 
-export type GitChangedFile = {
-  path: string;
-  originalPath: string | null;
-  indexStatus: string;
-  worktreeStatus: string;
-  staged: boolean;
-  unstaged: boolean;
-  untracked: boolean;
-  statusLabel: string;
-};
+const PROJECT_MEMORY_MAX_BYTES = 32 * 1024;
 
-export type GitStatusSnapshot = {
-  repoRoot: string;
-  branch: string;
-  upstream: string | null;
-  ahead: number;
-  behind: number;
-  isDetached: boolean;
-  truncated: boolean;
-  changedFiles: GitChangedFile[];
-};
-
-export type GitDiffResult = {
-  diffText: string;
-  truncated: boolean;
-};
-
-export type GitDiffContentResult = {
-  originalContent: string;
-  modifiedContent: string;
-  isBinary: boolean;
-  fallbackPatch: string;
-  truncated: boolean;
-};
-
-export type GitCommitResult = {
-  commitSha: string;
-  summary: string;
-};
-
-export type GitPushResult = {
-  remote: string | null;
-  branch: string | null;
-  pushed: boolean;
-};
-
-export type GitLogEntry = {
-  sha: string;
-  shortSha: string;
-  author: string;
-  authorEmail: string;
-  timestampSecs: number;
-  parents: string[];
-  subject: string;
-  filesChanged: number;
-  insertions: number;
-  deletions: number;
-};
-
-export type GitCommitFileChange = {
-  path: string;
-  originalPath: string | null;
-  status: string;
-  statusLabel: string;
-  added: number;
-  removed: number;
-  isBinary: boolean;
-};
-
-export type GitPanelSnapshot = {
-  repo: GitRepoInfo | null;
-  status: GitStatusSnapshot | null;
-};
-
-export type GitDiscardEntry = {
-  path: string;
-  untracked: boolean;
-};
-
-export type GitBranchEntry = {
-  name: string;
-  kind: "local" | "worktree";
-  worktreePath: string | null;
-  isHead: boolean;
-  isDetached: boolean;
-};
-
-export type GitBranchListResult = {
-  branches: GitBranchEntry[];
-};
+// Remote hosts are not in the local workspace registry; the SSH provider is the
+// agent's read-only path there, so project memory follows it with the same cap.
+async function readRemoteProjectMemory(
+  path: string,
+  workspace: WorkspaceEnv,
+): Promise<string | null> {
+  const r = await fsFor(workspace).readFile(path);
+  if (r.kind !== "text") return null;
+  return r.content.length > PROJECT_MEMORY_MAX_BYTES
+    ? r.content.slice(0, PROJECT_MEMORY_MAX_BYTES)
+    : r.content;
+}
 
 export function createNative(getEnv: () => WorkspaceEnv) {
   return {
@@ -148,38 +66,74 @@ export function createNative(getEnv: () => WorkspaceEnv) {
         path,
         workspace: env ?? getEnv(),
       }),
-    readFile: (path: string) => fsFor(getEnv()).readFile(path),
+    readProjectMemory: (
+      root: string,
+      checkedPath: string,
+      workspace: WorkspaceEnv = getEnv(),
+    ) =>
+      workspace.kind === "ssh"
+        ? readRemoteProjectMemory(checkedPath, workspace)
+        : invoke<string | null>("fs_read_project_memory", {
+            root,
+            checkedPath,
+            workspace,
+          }),
+    readFile: (path: string) => {
+      const env = getEnv();
+      return env.kind === "ssh"
+        ? fsFor(env).readFile(path)
+        : invoke<ReadResult>("ai_read_file", { path, workspace: env });
+    },
     writeFile: (path: string, content: string) =>
       fsFor(getEnv())
         .writeFile(path, content)
         .then(() => undefined),
-    canonicalize: (path: string) => fsFor(getEnv()).canonicalize(path),
+    canonicalize: (path: string, workspace: WorkspaceEnv = getEnv()) =>
+      fsFor(workspace).canonicalize(path),
     createFile: (path: string) => fsFor(getEnv()).createFile(path),
     createDir: (path: string) => fsFor(getEnv()).createDir(path),
     // AI tooling never sees dot-prefixed entries regardless of the user's
-    // explorer preference — keeps .git / .env / .ssh out of agent context.
-    readDir: (path: string) =>
-      fsFor(getEnv()).readDir(path, { showHidden: false }),
+    // explorer preference: keeps .git / .env / .ssh out of agent context.
+    readDir: (path: string) => {
+      const env = getEnv();
+      return env.kind === "ssh"
+        ? fsFor(env).readDir(path, { showHidden: false })
+        : invoke<DirEntry[]>("ai_read_dir", {
+            path,
+            showHidden: false,
+            workspace: env,
+          });
+    },
     grep: (params: {
       pattern: string;
       root: string;
       glob?: string[];
       caseInsensitive?: boolean;
       maxResults?: number;
-    }) =>
-      fsFor(getEnv()).grep({
+    }) => {
+      const env = getEnv();
+      const args = {
         pattern: params.pattern,
         root: params.root,
         glob: params.glob ?? null,
         caseInsensitive: params.caseInsensitive ?? null,
         maxResults: params.maxResults ?? null,
-      }),
-    glob: (params: { pattern: string; root: string; maxResults?: number }) =>
-      fsFor(getEnv()).glob({
+      };
+      return env.kind === "ssh"
+        ? fsFor(env).grep(args)
+        : invoke<GrepResponse>("ai_grep", { ...args, workspace: env });
+    },
+    glob: (params: { pattern: string; root: string; maxResults?: number }) => {
+      const env = getEnv();
+      const args = {
         pattern: params.pattern,
         root: params.root,
         maxResults: params.maxResults ?? null,
-      }),
+      };
+      return env.kind === "ssh"
+        ? fsFor(env).glob(args)
+        : invoke<GlobResponse>("ai_glob", { ...args, workspace: env });
+    },
     runCommand: (command: string, cwd?: string | null, timeoutSecs?: number) =>
       invoke<CommandOutput>("shell_run_command", {
         command,
@@ -241,132 +195,6 @@ export function createNative(getEnv: () => WorkspaceEnv) {
           exit_code: number | null;
         }[]
       >("shell_bg_list"),
-    gitResolveRepo: (cwd: string) =>
-      invoke<GitRepoInfo | null>("git_resolve_repo", {
-        cwd,
-        workspace: getEnv(),
-      }),
-    gitPanelSnapshot: (cwd: string) =>
-      invoke<GitPanelSnapshot>("git_panel_snapshot", {
-        cwd,
-        workspace: getEnv(),
-      }),
-    gitStatus: (repoRoot: string) =>
-      invoke<GitStatusSnapshot>("git_status", {
-        repoRoot,
-        workspace: getEnv(),
-      }),
-    gitDiff: (repoRoot: string, path: string | null, staged: boolean) =>
-      invoke<GitDiffResult>("git_diff", {
-        repoRoot,
-        path,
-        staged,
-        workspace: getEnv(),
-      }),
-    gitDiffContent: (
-      repoRoot: string,
-      path: string,
-      staged: boolean,
-      originalPath?: string | null,
-    ) =>
-      invoke<GitDiffContentResult>("git_diff_content", {
-        repoRoot,
-        path,
-        staged,
-        originalPath: originalPath ?? null,
-        workspace: getEnv(),
-      }),
-    gitStage: (repoRoot: string, paths: string[]) =>
-      invoke<void>("git_stage", {
-        repoRoot,
-        paths,
-        workspace: getEnv(),
-      }),
-    gitUnstage: (repoRoot: string, paths: string[]) =>
-      invoke<void>("git_unstage", {
-        repoRoot,
-        paths,
-        workspace: getEnv(),
-      }),
-    gitDiscard: (repoRoot: string, entries: GitDiscardEntry[]) =>
-      invoke<void>("git_discard", {
-        repoRoot,
-        entries,
-        workspace: getEnv(),
-      }),
-    gitCommit: (repoRoot: string, message: string) =>
-      invoke<GitCommitResult>("git_commit", {
-        repoRoot,
-        message,
-        workspace: getEnv(),
-      }),
-    gitFetch: (repoRoot: string) =>
-      invoke<void>("git_fetch", {
-        repoRoot,
-        workspace: getEnv(),
-      }),
-    gitPullFfOnly: (repoRoot: string) =>
-      invoke<void>("git_pull_ff_only", {
-        repoRoot,
-        workspace: getEnv(),
-      }),
-    gitPush: (repoRoot: string) =>
-      invoke<GitPushResult>("git_push", {
-        repoRoot,
-        workspace: getEnv(),
-      }),
-    gitLog: (
-      repoRoot: string,
-      options?: { limit?: number; beforeSha?: string },
-    ) =>
-      invoke<GitLogEntry[]>("git_log", {
-        repoRoot,
-        limit: options?.limit ?? null,
-        beforeSha: options?.beforeSha ?? null,
-        workspace: getEnv(),
-      }),
-    gitShowCommit: (repoRoot: string, sha: string) =>
-      invoke<GitDiffResult>("git_show_commit", {
-        repoRoot,
-        sha,
-        workspace: getEnv(),
-      }),
-    gitCommitFiles: (repoRoot: string, sha: string) =>
-      invoke<GitCommitFileChange[]>("git_commit_files", {
-        repoRoot,
-        sha,
-        workspace: getEnv(),
-      }),
-    gitCommitFileDiff: (
-      repoRoot: string,
-      sha: string,
-      path: string,
-      originalPath?: string | null,
-    ) =>
-      invoke<GitDiffContentResult>("git_commit_file_diff", {
-        repoRoot,
-        sha,
-        path,
-        originalPath: originalPath ?? null,
-        workspace: getEnv(),
-      }),
-    gitRemoteUrl: (repoRoot: string, name?: string) =>
-      invoke<string | null>("git_remote_url", {
-        repoRoot,
-        name: name ?? null,
-        workspace: getEnv(),
-      }),
-    gitListBranches: (repoRoot: string) =>
-      invoke<GitBranchListResult>("git_list_branches", {
-        repoRoot,
-        workspace: getEnv(),
-      }),
-    gitCheckoutBranch: (repoRoot: string, branch: string) =>
-      invoke<void>("git_checkout_branch", {
-        repoRoot,
-        branch,
-        workspace: getEnv(),
-      }),
   };
 }
 

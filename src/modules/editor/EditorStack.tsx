@@ -1,5 +1,6 @@
 import { cn, isHtmlPath, isMarkdownPath, isSvgPath } from "@/lib/utils";
 import { DocumentViewToggle, MarkdownViewToggle } from "@/modules/markdown";
+import { useWindowInactive } from "@/modules/theme/WindowActivityBridge";
 import type { DocView, EditorTab, Tab, UntitledActions } from "@/modules/tabs";
 import { envForSpace, useSpaces } from "@/modules/spaces";
 import { envCaps } from "@/modules/workspace";
@@ -102,6 +103,8 @@ export function EditorStack({
     }
   }, [editors]);
 
+  const windowInactive = useWindowInactive();
+
   // The Save As prompt also serves Untitled tabs closed while never mounted.
   if (editors.length === 0) return <SaveAsPathDialog />;
   return (
@@ -122,6 +125,7 @@ export function EditorStack({
             overrideLanguage={t.overrideLanguage}
             onDirtyChange={getDirtyCallback(t.id)}
             onClose={getCloseCallback(t.id)}
+            mediaActive={visible && !windowInactive}
             tabId={t.id}
             scratchId={t.untitled?.scratchId}
             untitledTitle={untitled ? t.title : undefined}

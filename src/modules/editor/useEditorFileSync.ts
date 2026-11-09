@@ -16,6 +16,32 @@ import { type RefObject, useEffect, useRef } from "react";
 import { toast } from "sonner";
 import type { EditorPaneHandle } from "./EditorPane";
 
+type ScopedWatch = (
+  paths: string[],
+  files: string[],
+  env: ReturnType<typeof parseWorkspaceScopeKey>,
+) => void;
+
+/** Keys are `${scope}\0${path}`; each workspace scope gets its own IPC call. */
+function applyByScope(dirKeys: string[], fileKeys: string[], fn: ScopedWatch) {
+  const byScope = new Map<string, { dirs: string[]; files: string[] }>();
+  const bucket = (scope: string) => {
+    let b = byScope.get(scope);
+    if (!b) byScope.set(scope, (b = { dirs: [], files: [] }));
+    return b;
+  };
+  for (const k of dirKeys) {
+    const i = k.indexOf("\0");
+    bucket(k.slice(0, i)).dirs.push(k.slice(i + 1));
+  }
+  for (const k of fileKeys) {
+    const i = k.indexOf("\0");
+    bucket(k.slice(0, i)).files.push(k.slice(i + 1));
+  }
+  for (const [scope, { dirs, files }] of byScope)
+    fn(dirs, files, parseWorkspaceScopeKey(scope));
+}
+
 type Params = {
   tabs: Tab[];
   tabsRef: RefObject<Tab[]>;
@@ -78,39 +104,28 @@ export function useEditorFileSync({ tabs, tabsRef, editorRefs }: Params) {
   }, [tabsRef, editorRefs]);
 
   const editorWatchRef = useRef<Set<string>>(new Set());
+  const editorFilesRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    const want = new Set<string>();
+    const wantDirs = new Set<string>();
+    const wantFiles = new Set<string>();
     for (const t of tabs) {
       if (t.kind !== "editor" || !t.path) continue;
       const scope = workspaceScopeKey(envForSpace(t.spaceId));
-      want.add(`${scope}\0${parentDir(t.path)}`);
+      wantDirs.add(`${scope}\0${parentDir(t.path)}`);
+      wantFiles.add(`${scope}\0${t.path}`);
     }
-    const prev = editorWatchRef.current;
-    const apply = (
-      keys: string[],
-      fn: (
-        paths: string[],
-        env: ReturnType<typeof parseWorkspaceScopeKey>,
-      ) => void,
-    ) => {
-      const byScope = new Map<string, string[]>();
-      for (const k of keys) {
-        const i = k.indexOf("\0");
-        const scope = k.slice(0, i);
-        byScope.set(scope, [...(byScope.get(scope) ?? []), k.slice(i + 1)]);
-      }
-      for (const [scope, dirs] of byScope)
-        fn(dirs, parseWorkspaceScopeKey(scope));
-    };
-    apply(
-      [...want].filter((d) => !prev.has(d)),
-      watchAdd,
-    );
-    apply(
-      [...prev].filter((d) => !want.has(d)),
+    const prevDirs = editorWatchRef.current;
+    const prevFiles = editorFilesRef.current;
+    const added = (want: Set<string>, prev: Set<string>) =>
+      [...want].filter((k) => !prev.has(k));
+    applyByScope(added(wantDirs, prevDirs), added(wantFiles, prevFiles), watchAdd);
+    applyByScope(
+      added(prevDirs, wantDirs),
+      added(prevFiles, wantFiles),
       watchRemove,
     );
-    editorWatchRef.current = want;
+    editorWatchRef.current = wantDirs;
+    editorFilesRef.current = wantFiles;
   }, [tabs]);
 
   useEffect(() => {

@@ -1,5 +1,5 @@
 import type { GhosttyTerminalEvent } from "@terax/ghostty-core/protocol";
-import { decodeBlockCommand } from "../GhosttyBlocks";
+import { decodeBlockCommand } from "@/modules/terminal/ghostty/core/blockCommand";
 
 export type FinishedCommand = {
   command: string;

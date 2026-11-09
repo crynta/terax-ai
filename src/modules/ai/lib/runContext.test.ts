@@ -21,7 +21,7 @@ describe("AI run environment binding", () => {
     const ctx = bindRunContext(base, wsl);
     useWorkspaceEnvStore.setState({ env: { kind: "ssh", host: "box" } });
     await ctx.native.runCommand("ls");
-    await ctx.native.gitStatus("/repo");
+    await ctx.native.shellSessionOpen("/repo");
     expect(invoke).toHaveBeenCalledTimes(2);
     for (const call of invoke.mock.calls) {
       expect(call[1].workspace).toEqual(wsl);

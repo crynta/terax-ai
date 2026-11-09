@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   cellClickDelta,
   handleCellClick,
-  shouldOpenLinkOnClick,
   shouldMoveCursor,
   type CellClickDeps,
   type CellClickState,
@@ -133,30 +132,6 @@ describe("handleCellClick", () => {
     const event = { ...plain, altKey: true };
     expect(handleCellClick(value, { row: 0, column: 3 }, event)).toBe(true);
     expect(write).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("shouldOpenLinkOnClick", () => {
-  it("does not open a link on a plain click inside the input group", () => {
-    const { value } = deps();
-    expect(shouldOpenLinkOnClick(value, { row: 0, column: 3 }, plain)).toBe(
-      false,
-    );
-  });
-
-  it("opens a link on Cmd+click", () => {
-    const { value } = deps();
-    const event = { ...plain, metaKey: true };
-    expect(shouldOpenLinkOnClick(value, { row: 0, column: 3 }, event)).toBe(
-      true,
-    );
-  });
-
-  it("opens a link on a click outside the input group", () => {
-    const { value } = deps();
-    expect(shouldOpenLinkOnClick(value, { row: 3, column: 3 }, plain)).toBe(
-      true,
-    );
   });
 });
 

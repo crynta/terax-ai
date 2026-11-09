@@ -49,6 +49,11 @@ export type FsMoveResult =
 
 export type FsDeleteBatchResult = { deleted: string[]; failed: number };
 
+export type FsCopyResult = {
+  created: string[];
+  failed: { source: string; message: string }[];
+};
+
 export type WorkspaceFs = {
   readDir(
     path: string,
@@ -70,12 +75,13 @@ export type WorkspaceFs = {
   }): Promise<FsMoveResult>;
   delete(path: string): Promise<void>;
   deleteBatch(paths: string[], root: string): Promise<FsDeleteBatchResult>;
-  copy(sources: string[], destDir: string): Promise<void>;
+  copy(sources: string[], destDir: string, root: string): Promise<FsCopyResult>;
   search(args: {
     root: string;
     query: string;
     limit: number;
     showHidden: boolean;
+    requestKey?: string;
   }): Promise<FsSearchResult>;
   listFiles(root: string): Promise<FsListFilesResult>;
   grep(args: {
@@ -95,8 +101,8 @@ export type WorkspaceFs = {
     root: string;
     maxResults: number | null;
   }): Promise<FsGlobResult>;
-  watchAdd(paths: string[]): Promise<void>;
-  watchRemove(paths: string[]): Promise<void>;
+  watchAdd(paths: string[], files?: string[]): Promise<void>;
+  watchRemove(paths: string[], files?: string[]): Promise<void>;
 };
 
 export function fsFor(workspace: WorkspaceEnv): WorkspaceFs {
@@ -133,15 +139,16 @@ export function fsFor(workspace: WorkspaceEnv): WorkspaceFs {
     delete: (path) => invoke("fs_delete", { path, workspace }),
     deleteBatch: (paths, root) =>
       invoke("fs_delete_batch", { paths, root, workspace }),
-    copy: (sources, destDir) =>
-      invoke("fs_copy", { sources, destDir, workspace }),
-    search: ({ root, query, limit, showHidden }) =>
-      invoke("fs_search", { root, query, limit, showHidden, workspace }),
+    copy: (sources, destDir, root) =>
+      invoke("fs_copy", { sources, destDir, root, workspace }),
+    search: (a) => invoke("fs_search", { ...a, workspace }),
     listFiles: (root) => invoke("fs_list_files", { root, workspace }),
     grep: (a) => invoke("fs_grep", { ...a, workspace }),
     grepInteractive: (a) => invoke("fs_grep_interactive", { ...a, workspace }),
     glob: (a) => invoke("fs_glob", { ...a, workspace }),
-    watchAdd: (paths) => invoke("fs_watch_add", { paths, workspace }),
-    watchRemove: (paths) => invoke("fs_watch_remove", { paths, workspace }),
+    watchAdd: (paths, files = []) =>
+      invoke("fs_watch_add", { paths, files, workspace }),
+    watchRemove: (paths, files = []) =>
+      invoke("fs_watch_remove", { paths, files, workspace }),
   };
 }

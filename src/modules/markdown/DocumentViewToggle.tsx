@@ -19,7 +19,7 @@ export function DocumentViewToggle<T extends string>({
   onChange,
 }: Props<T>) {
   return (
-    <div className="absolute right-3 top-3 z-10 inline-flex items-center gap-0.5 rounded-md border border-border/60 bg-card/85 p-0.5 text-[11px] shadow-sm backdrop-blur">
+    <div className="absolute right-3 top-3 z-10 inline-flex items-center gap-0.5 rounded-md border border-border/60 bg-card p-0.5 text-[11px] shadow-sm">
       {options.map((o) => (
         <button
           key={o.value}

@@ -1,74 +1,63 @@
 import { MarkdownCode } from "@/components/ai-elements/markdown-code";
+import { checkReadable } from "@/modules/ai/lib/security";
 import { cn } from "@/lib/utils";
-import { parentDir, watchAdd, watchRemove } from "@/modules/explorer/lib/watch";
-import { useHtmlPreviewReload } from "@/modules/html-preview/lib/useHtmlPreviewReload";
-import { fsFor, type WorkspaceEnv } from "@/modules/workspace";
-import { useCallback, useEffect, useState } from "react";
-import { Streamdown } from "streamdown";
+import { useAssetGrant } from "@/lib/useAssetGrant";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
+import { defaultRehypePlugins, Streamdown } from "streamdown";
+import { previewBoundary, rehypeLocalImages } from "./lib/assetPath";
 import { MarkdownLink } from "./MarkdownLink";
 import { MarkdownViewToggle } from "./MarkdownViewToggle";
-
-type Status =
-  | { kind: "loading" }
-  | { kind: "ready"; content: string }
-  | { kind: "binary" }
-  | { kind: "toolarge"; size: number; limit: number }
-  | { kind: "error"; message: string };
+import { useMarkdownDocument } from "./useMarkdownDocument";
+import { envCaps, type WorkspaceEnv } from "@/modules/workspace";
 
 type Props = {
   path: string;
   env: WorkspaceEnv;
+  /** Images load only from beneath this folder (the document's own folder if it lies outside). */
+  workspaceRoot?: string | null;
   visible: boolean;
   onSetView: (mode: "rendered" | "raw") => void;
 };
 
 const components = { a: MarkdownLink, code: MarkdownCode };
 
-export function MarkdownPreviewPane({ path, env, visible, onSetView }: Props) {
-  const [status, setStatus] = useState<Status>({ kind: "loading" });
+export function MarkdownPreviewPane({
+  path,
+  env,
+  workspaceRoot = null,
+  visible,
+  onSetView,
+}: Props) {
+  const status = useMarkdownDocument(path, visible, env);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollTopRef = useRef(0);
+  const content = status.kind === "ready" ? status.content : null;
 
-  const load = useCallback(
-    (initial: boolean) => {
-      let cancelled = false;
-      if (initial) setStatus({ kind: "loading" });
-      fsFor(env)
-        .readFile(path)
-        .then((res) => {
-          if (cancelled) return;
-          if (res.kind === "text") {
-            setStatus({ kind: "ready", content: res.content });
-          } else if (res.kind === "binary") {
-            setStatus({ kind: "binary" });
-          } else {
-            setStatus({ kind: "toolarge", size: res.size, limit: res.limit });
-          }
-        })
-        .catch((e) => {
-          if (!cancelled) setStatus({ kind: "error", message: String(e) });
-        });
-      return () => {
-        cancelled = true;
-      };
-    },
-    [path, env],
-  );
+  // A retargeted preview starts at the top, not at the old document's offset.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: path is the trigger.
+  useLayoutEffect(() => {
+    scrollTopRef.current = 0;
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [path]);
 
-  useEffect(() => load(true), [load]);
+  const onScroll = useCallback(() => {
+    scrollTopRef.current = scrollRef.current?.scrollTop ?? 0;
+  }, []);
 
-  useEffect(() => {
-    const dir = parentDir(path);
-    watchAdd([dir], env);
-    return () => watchRemove([dir], env);
-  }, [path, env]);
-
-  useHtmlPreviewReload(
-    path,
-    visible,
-    () => {
-      load(false);
-    },
-    env,
-  );
+  // New text replaces blocks in place; put the view back where the reader was
+  // in case the swap collapsed the document for a frame.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && content !== null && el.scrollTop !== scrollTopRef.current) {
+      el.scrollTop = scrollTopRef.current;
+    }
+  }, [content]);
 
   return (
     <div
@@ -78,7 +67,7 @@ export function MarkdownPreviewPane({ path, env, visible, onSetView }: Props) {
       )}
     >
       <MarkdownViewToggle mode="rendered" onChange={onSetView} />
-      <div className="flex-1 overflow-auto">
+      <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-auto">
         <div className="px-8 py-6">
           {status.kind === "loading" && (
             <p className="text-[12px] text-muted-foreground">Loading…</p>
@@ -98,18 +87,62 @@ export function MarkdownPreviewPane({ path, env, visible, onSetView }: Props) {
               File is {status.size} bytes; limit {status.limit}.
             </p>
           )}
-          {status.kind === "ready" && (
-            <Streamdown
-              className="select-text [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
-              components={components}
-              mode="static"
-              parseIncompleteMarkdown={false}
-            >
-              {status.content}
-            </Streamdown>
+          {content !== null && (
+            <MarkdownBody
+              path={path}
+              boundary={previewBoundary(path, workspaceRoot)}
+              content={content}
+              assets={envCaps(env).mediaPreview}
+            />
           )}
         </div>
       </div>
     </div>
   );
 }
+
+const MarkdownBody = memo(function MarkdownBody({
+  path,
+  boundary,
+  content,
+  assets,
+}: {
+  path: string;
+  boundary: string;
+  content: string;
+  /** Local images need a native asset grant, which remote workspaces lack. */
+  assets: boolean;
+}) {
+  const {
+    urlFor: assetUrlFor,
+    error: assetError,
+    retry,
+  } = useAssetGrant(assets ? boundary : null);
+  const rehypePlugins = useMemo(() => {
+    const d = defaultRehypePlugins;
+    return [
+      d.raw,
+      d.sanitize,
+      rehypeLocalImages(path, (abs) => assetUrlFor(abs) ?? "data:,", {
+        boundary,
+        isReadable: (abs) => checkReadable(abs).ok,
+      }),
+      d.harden,
+    ];
+  }, [path, boundary, assetUrlFor]);
+
+  return (
+    <>
+    {assetError && <div className="mb-3 text-xs text-muted-foreground"><p role="alert">Local images unavailable: {assetError}</p><button type="button" className="underline" onClick={retry}>Retry images</button></div>}
+    <Streamdown
+      className="select-text [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+      components={components}
+      rehypePlugins={rehypePlugins}
+      mode="static"
+      parseIncompleteMarkdown={false}
+    >
+      {content}
+    </Streamdown>
+    </>
+  );
+});

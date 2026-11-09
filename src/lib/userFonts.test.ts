@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const FALLBACK =
+  '"JetBrains Mono", "Symbols Nerd Font Mono", "Symbols Nerd Font", "Terax Terminal Symbols", "Terax Terminal Symbols MDI", SFMono-Regular, Menlo, monospace';
+
 const invoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
@@ -71,7 +74,7 @@ describe("ensureUserFonts", () => {
     expect(getUserFontsVersion("JetBrainsMono")).toBe(1);
     expect(getUserFontsVersion("Other")).toBe(0);
     expect(resolveFontFamily("JetBrainsMono")).toBe(
-      '"JetBrainsMono", "JetBrains Mono", "X Nerd Font", "JetBrains Mono", SFMono-Regular, Menlo, monospace',
+      `"JetBrainsMono", "JetBrains Mono", "X Nerd Font", ${FALLBACK}`,
     );
   });
 
@@ -88,9 +91,7 @@ describe("ensureUserFonts", () => {
     expect(getUserFontsVersion("Foo")).toBe(0);
     expect(changed).not.toHaveBeenCalled();
     const { resolveFontFamily } = await import("./fonts");
-    expect(resolveFontFamily("Foo")).toBe(
-      '"Foo", "JetBrains Mono", SFMono-Regular, Menlo, monospace',
-    );
+    expect(resolveFontFamily("Foo")).toBe(`"Foo", ${FALLBACK}`);
   });
 
   it("uses the installed nerd font for an empty setting", async () => {
@@ -104,9 +105,7 @@ describe("ensureUserFonts", () => {
     const { ensureUserFonts } = await import("./userFonts");
     const { resolveFontFamily } = await import("./fonts");
     await ensureUserFonts("");
-    expect(resolveFontFamily("")).toBe(
-      '"X Nerd Font", "JetBrains Mono", SFMono-Regular, Menlo, monospace',
-    );
+    expect(resolveFontFamily("")).toBe(`"X Nerd Font", ${FALLBACK}`);
   });
 
   it("keeps the version when a second weight adds nothing new", async () => {

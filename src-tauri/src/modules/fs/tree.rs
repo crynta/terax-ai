@@ -6,6 +6,7 @@ use std::time::UNIX_EPOCH;
 use ignore::WalkBuilder;
 use serde::Serialize;
 
+use super::blocking;
 use crate::modules::remote::fs::dispatch;
 use crate::modules::workspace::{local_path, WorkspaceEnv};
 
@@ -144,11 +145,8 @@ pub async fn fs_read_dir(
         let fs = dispatch::host_fs(&app, host)?;
         return dispatch::read_dir(&fs, &path, show_hidden).await;
     }
-    read_dir_local(
-        &local_path(&path, &workspace)?,
-        show_hidden,
-        git_decorations,
-    )
+    let root = local_path(&path, &workspace)?;
+    blocking(move || read_dir_local(&root, show_hidden, git_decorations)).await
 }
 
 pub fn read_dir_local(
@@ -246,7 +244,8 @@ pub async fn list_subdirs(
         let fs = dispatch::host_fs(&app, host)?;
         return dispatch::list_subdirs(&fs, &path, show_hidden).await;
     }
-    list_subdirs_local(&local_path(&path, &workspace)?, show_hidden)
+    let root = local_path(&path, &workspace)?;
+    blocking(move || list_subdirs_local(&root, show_hidden)).await
 }
 
 pub fn list_subdirs_local(root: &Path, show_hidden: bool) -> Result<Vec<String>, String> {

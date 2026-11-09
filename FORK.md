@@ -13,9 +13,9 @@ Personal fork of crynta/terax-ai. TERAX.md is the architecture doc and quality b
 
 ## Gates and baseline
 
-- FE: `pnpm lint && pnpm check-types && pnpm test` (baseline: 0 lint errors, 90 warnings max, 1209 tests).
-- RS: `cd src-tauri && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked` (baseline 373 passed).
-- SIZE: `pnpm build && pnpm size` when frontend code is added. Total client JS is capped at 1515 kB gzip (raised from 1505 for the lazy task board and its supervisor); measure current headroom instead of relying on older estimates. New UI goes behind `lazy()`; this reduces startup loading but all lazy chunks still count toward the total.
+- FE: `pnpm lint && pnpm check-types && pnpm test` (baseline after the 2026-11-09 upstream sync: 0 lint errors, 109 warnings max, 4991 tests).
+- RS: `cd src-tauri && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked` (baseline 1425 passed across all test binaries).
+- SIZE: `pnpm build && pnpm size` when frontend code is added. Total client JS is capped at 1545 kB gzip (raised from 1515 at the 2026-11-09 upstream sync, which brought upstream's git review, quick open, structured agent hooks and renderer v2 on top of the fork features); measure current headroom instead of relying on older estimates. New UI goes behind `lazy()`; this reduces startup loading but all lazy chunks still count toward the total.
 - Format only the files you touched (`pnpm exec biome format --write <files>`, `rustfmt <files>`). The repo does not pass a repo-wide format check; never reformat everything.
 
 ## Parallel work
@@ -29,4 +29,4 @@ Personal fork of crynta/terax-ai. TERAX.md is the architecture doc and quality b
 
 - Fork code goes into new modules (`src-tauri/src/modules/remote/*`, `src/modules/remote/*`, `src/modules/html-preview/*`, ...); edits to hot upstream files (App.tsx, useTabs.ts, settings/store.ts, lib.rs, useGhosttyTerminalSession.ts) stay minimal.
 - Fork preferences live in `src/modules/settings/store.ts` and are shown in the Fork settings section.
-- Upstream sync: `git fetch upstream && git merge upstream/main` into `fork/main`, then run all gates.
+- Upstream sync: `git fetch upstream && git merge upstream/main` into `fork/main`, then run all gates. Last synced to upstream main on 2026-11-09 (commit "fix(ai): authorize native file reads and searches (#1446)").

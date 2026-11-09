@@ -2,7 +2,6 @@ import { readFile } from "node:fs/promises";
 import { TeraxGhostty } from "@terax/ghostty-core/adapted";
 import { AdaptedGhosttyTerminalModel } from "@/modules/terminal/ghostty/AdaptedGhosttyTerminalModel";
 import { describe, expect, it, vi } from "vitest";
-import { handleTerminalCellClick } from "@/modules/terminal/ghostty/core/terminalCellClick";
 import type {
   GhosttyTerminalModelApi,
   TerminalBufferSelection,
@@ -145,6 +144,35 @@ describe("terminal selection pointer ownership", () => {
     }
   });
 
+  it("selects the text drawn under the pointer while the grid is shifted up, across real Ghostty rows", async () => {
+    const bytes = await readFile(
+      new URL(
+        "../../../../../packages/ghostty-core/adapted/ghostty-vt.wasm",
+        import.meta.url,
+      ),
+    );
+    const core = await TeraxGhostty.loadBytes(Uint8Array.from(bytes).buffer);
+    const model = new AdaptedGhosttyTerminalModel(core, {
+      backend: "ghostty-webgpu",
+      cols: 80,
+      rows: 24,
+    });
+    // One row (20 px) of the grid is moved off the top of a shorter pane.
+    const fixture = dragFixture(model, () => 20);
+    try {
+      model.write(new TextEncoder().encode("alpha\r\nbravo\r\ncharlie"));
+      fixture.pointer("pointerdown", 5, 10);
+      fixture.controller.reconcile();
+      fixture.pointer("pointermove", 45, 10);
+      fixture.controller.reconcile();
+      fixture.pointer("pointerup", 45, 10);
+      expect(fixture.controller.text()).toBe("bravo");
+    } finally {
+      fixture.controller.dispose();
+      model.dispose();
+    }
+  });
+
   it("retains a single-click drag anchor through render frames without selecting a click", () => {
     const fixture = dragFixture();
     fixture.pointer("pointerdown", 15);
@@ -214,6 +242,30 @@ describe("terminal selection pointer ownership", () => {
     }
   });
 
+  it("selects the cell that is drawn under the pointer while the grid is shifted up", () => {
+    // A pane shorter than its grid during a resize gesture shows the grid moved up by 40 px.
+    let shift = 40;
+    const fixture = dragFixture(undefined, () => shift);
+    fixture.pointer("pointerdown", 15, 10);
+    fixture.pointer("pointermove", 45, 50);
+    fixture.pointer("pointerup", 45, 50);
+    // 10 + 40 is in row 2, 50 + 40 in row 4 (rows are 20 px).
+    expect(fixture.controller.value).toEqual({
+      anchor: { line: 2, column: 1 },
+      focus: { line: 4, column: 4 },
+      rectangular: false,
+    });
+    fixture.pointer("pointerdown", 15, 10);
+    fixture.pointer("pointerup", 15, 10);
+    shift = 0;
+    fixture.pointer("pointerdown", 15, 10);
+    fixture.pointer("pointermove", 45, 50);
+    fixture.pointer("pointerup", 45, 50);
+    expect(fixture.controller.value?.anchor.line).toBe(0);
+    expect(fixture.controller.value?.focus.line).toBe(2);
+    fixture.controller.dispose();
+  });
+
   it("does not capture a pointer already claimed by a resize separator", () => {
     expect(
       shouldStartTerminalSelection(
@@ -245,7 +297,10 @@ describe("terminal selection pointer ownership", () => {
   });
 });
 
-function dragFixture(realModel?: GhosttyTerminalModelApi) {
+function dragFixture(
+  realModel?: GhosttyTerminalModelApi,
+  gridShiftY?: () => number,
+) {
   let tracked: TerminalBufferSelection | null = null;
   let capture: number | null = null;
   const target = Object.assign(new EventTarget(), {
@@ -283,6 +338,7 @@ function dragFixture(realModel?: GhosttyTerminalModelApi) {
     model,
     target: target as unknown as HTMLElement,
     cellSize: () => ({ width: 10, height: 20 }),
+    gridShiftY,
     shouldIgnoreTarget: () => false,
     onChange,
     onClick,
@@ -313,71 +369,6 @@ function dragFixture(realModel?: GhosttyTerminalModelApi) {
       ),
   };
 }
-
-describe("terminal link pointer activation", () => {
-  function linkFixture(shouldOpenLink = () => true) {
-    const fixture = dragFixture();
-    const onOpenLink = vi.fn();
-    const onCellClick = vi.fn();
-    vi.spyOn(fixture.model, "hyperlinkAtViewportCell").mockReturnValue(
-      "https://example.com/terminal",
-    );
-    fixture.onClick.mockImplementation((cell, event) =>
-      handleTerminalCellClick(
-        { model: fixture.model, onOpenLink, onCellClick, shouldOpenLink },
-        cell,
-        event,
-      ),
-    );
-    return { ...fixture, onOpenLink, onCellClick };
-  }
-
-  it("opens a link once using pointer events even when pointerdown cancels mouse events", () => {
-    const f = linkFixture();
-    expect(f.pointer("pointerdown", 25)).toBe(false);
-    f.pointer("pointerup", 25);
-    expect(f.onOpenLink).toHaveBeenCalledExactlyOnceWith(
-      "https://example.com/terminal",
-    );
-    expect(f.onCellClick).not.toHaveBeenCalled();
-    f.controller.dispose();
-  });
-
-  it("selects URL text without opening it when dragging", () => {
-    const f = linkFixture();
-    f.pointer("pointerdown", 25);
-    f.pointer("pointermove", 65);
-    f.pointer("pointerup", 65);
-    expect(f.controller.value).not.toBeNull();
-    expect(f.onOpenLink).not.toHaveBeenCalled();
-    f.controller.dispose();
-  });
-
-  it("preserves cursor placement when the prompt-input policy declines opening", () => {
-    const f = linkFixture(() => false);
-    f.pointer("pointerdown", 25);
-    f.pointer("pointerup", 25);
-    expect(f.onOpenLink).not.toHaveBeenCalled();
-    expect(f.onCellClick).toHaveBeenCalledOnce();
-    f.controller.dispose();
-  });
-
-  it("does not activate a link after cancellation or a double click", () => {
-    for (const interrupted of ["pointercancel", "lostpointercapture"]) {
-      const f = linkFixture();
-      f.pointer("pointerdown", 25);
-      f.pointer(interrupted, 25);
-      f.pointer("pointerup", 25);
-      expect(f.onOpenLink).not.toHaveBeenCalled();
-      f.controller.dispose();
-    }
-    const f = linkFixture();
-    f.pointer("pointerdown", 25, 10, { detail: 2 });
-    f.pointer("pointerup", 25, 10, { detail: 2 });
-    expect(f.onOpenLink).not.toHaveBeenCalled();
-    f.controller.dispose();
-  });
-});
 
 describe("terminal selection click", () => {
   it("reports a plain click with its viewport cell", () => {

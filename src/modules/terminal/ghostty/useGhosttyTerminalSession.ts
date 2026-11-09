@@ -1,5 +1,7 @@
 import type { WorkspaceEnv } from "@/modules/workspace";
 import { loadSessionRenderer } from "@/modules/terminal/ghostty/loadSessionRenderer";
+import { currentWorkspaceEnv, workspaceScopeKey } from "@/modules/workspace";
+import { useSpaces } from "@/modules/spaces/lib/useSpaces";
 import {
   ensureGhosttyBlocks,
   ghosttyBlocks,
@@ -7,8 +9,12 @@ import {
 } from "@/modules/terminal/ghostty/ghosttyBlockSessions";
 import { initializeSessionGeneration as startSessionInitialization } from "@/modules/terminal/ghostty/sessionInitialization";
 import { replaceSessionSurface } from "@/modules/terminal/ghostty/replaceSessionSurface";
-import { openExternalUrl } from "@/lib/external-link";
-import { ensureMonoFontsLoaded, resolveFontFamily } from "@/lib/fonts";
+import {
+  ensureMonoFontsLoaded,
+  resolveFontFamily,
+  subscribeSymbolFonts,
+  symbolFontEpoch,
+} from "@/lib/fonts";
 import {
   ensureUserFonts,
   getUserFontsVersion,
@@ -16,13 +22,13 @@ import {
 } from "@/lib/userFonts";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { TerminalBackendKind } from "@/modules/terminal/backend/contracts";
-import { PtyResizeScheduler } from "@/modules/terminal/lib/ptyResizeScheduler";
 import {
   clearLeafGeometry,
   publishLeafCell,
   useLeafFontScale,
 } from "@/modules/terminal/lib/leafGeometry";
-import { subscribeTerminalResizeInteraction } from "@/modules/terminal/lib/terminalResizeInteraction";
+import { setLeafPresentation } from "@/modules/terminal/lib/ptyPresentation";
+import { PtyResizeDelivery } from "@/modules/terminal/lib/ptyResizeDelivery";
 import { useTerminalFont } from "@/modules/terminal/lib/useTerminalFont";
 import type { TerminalSearchController } from "@/modules/terminal/search/TerminalSearchController";
 import { invoke } from "@tauri-apps/api/core";
@@ -34,6 +40,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { isAgentActivePty } from "../lib/agentActivity";
 import { openPty, type PtySession } from "../lib/pty-bridge";
 import { writeTerminalClipboard } from "../lib/terminalClipboard";
 import { LatestClipboardWrite } from "@/modules/terminal/lib/LatestClipboardWrite";
@@ -46,6 +53,7 @@ import { emitLongCommand } from "../lib/longCommandEvents";
 import { getGhosttyCoreRuntime } from "./GhosttyCoreRuntime";
 import type { GhosttyTerminalModelApi } from "./GhosttyTerminalModel";
 import {
+  fontSpecKey,
   measureTerminalFont,
   readTerminalGpuTheme,
   rgbToInt,
@@ -61,13 +69,12 @@ void hostname()
 
 import { getWebGpuTerminalRuntime } from "./gpu/WebGpuTerminalRuntime";
 import { WebGpuTerminalSurface } from "./gpu/WebGpuTerminalSurface";
-import {
-  handleCellClick,
-  shouldOpenLinkOnClick,
-  type CellClickDeps,
-} from "./input/cellClickCursor";
+import { handleCellClick, type CellClickDeps } from "./input/cellClickCursor";
 import { GhosttyInputController } from "./input/GhosttyInputController";
-import { encodeTerminalSubmission } from "./input/terminalInputEncoding";
+import {
+  encodeTerminalSubmission,
+  enqueueTerminalInput,
+} from "./input/terminalInputEncoding";
 import type {
   WebGlTerminalSurface,
   WebGlTerminalSurfaceOptions,
@@ -106,9 +113,9 @@ type GhosttySession = {
   surface: GhosttySurface | null;
   surfaceOptions: GhosttySurfaceBaseOptions | null;
   input: GhosttyInputController | null;
+  cancelFocusRetry: (() => void) | null;
   pty: PtySession | null;
-  ptyResize: PtyResizeScheduler;
-  unsubscribeResizeInteraction: () => void;
+  ptyResize: PtyResizeDelivery;
   writer: BoundedPtyWriter;
   container: HTMLDivElement | null;
   callbacks: Callbacks;
@@ -117,6 +124,11 @@ type GhosttySession = {
   startupError: string | null;
   rendererError: string | null;
   shellExited: boolean;
+  /** OSC 133 has been seen, so `commandRunning` can be trusted. */
+  promptIntegrated: boolean;
+  commandRunning: boolean;
+  /** The shell's prompts say whether a command started. */
+  commandTracked: boolean;
   disposed: boolean;
   generation: number;
   initializing: Promise<void> | null;
@@ -182,6 +194,7 @@ export function useGhosttyTerminalSession({
   useEffect(() => {
     void ensureUserFonts(fontFamily, fontWeight);
   }, [fontFamily, fontWeight]);
+  const symbols = useSyncExternalStore(subscribeSymbolFonts, symbolFontEpoch);
   const font = useMemo<TerminalFontSpec>(
     () => ({
       family: resolveFontFamily(fontFamily),
@@ -190,6 +203,7 @@ export function useGhosttyTerminalSession({
       letterSpacing,
       weight: fontWeight,
       fontsVersion,
+      symbols,
     }),
     [
       fontFamily,
@@ -199,6 +213,7 @@ export function useGhosttyTerminalSession({
       zoomLevel,
       leafScale,
       fontsVersion,
+      symbols,
     ],
   );
   const fontRef = useRef(font);
@@ -236,6 +251,7 @@ export function useGhosttyTerminalSession({
     void initializeSession(session);
     return () => {
       if (session.container === node) {
+        session.cancelFocusRetry?.();
         session.surface?.detach();
         session.container = null;
         session.callbacks = {};
@@ -259,6 +275,8 @@ export function useGhosttyTerminalSession({
     );
     session.visible = visible;
     session.focused = focused;
+    if (!visible || !focused) session.cancelFocusRetry?.();
+    setLeafPresentation(leafId, visible, focused);
     ghosttyBlocks(leafId)?.setVisible(visible);
     const surface = session.surface;
     if (!surface || session.rendererError) return;
@@ -294,6 +312,22 @@ export function useGhosttyTerminalSession({
     },
     [leafId],
   );
+  const writeAtPrompt = useCallback(
+    async (data: string) => {
+      const expected = sessions.get(leafId);
+      const pty = expected?.pty;
+      if (!pty) return false;
+      const { writeAtShellPrompt } = await import("../lib/promptInjection");
+      const session = sessions.get(leafId);
+      if (!session || session !== expected || session.pty !== pty) return false;
+      return writeAtShellPrompt(
+        session,
+        data,
+        () => !!session.pty && isAgentActivePty(session.pty.id),
+      );
+    },
+    [leafId],
+  );
   const focus = useCallback(() => focusGhosttySession(leafId), [leafId]);
   const getBuffer = useCallback(
     (maxLines = 200) => sessions.get(leafId)?.model?.readText(maxLines) ?? null,
@@ -305,17 +339,7 @@ export function useGhosttyTerminalSession({
   );
   const applyTheme = useCallback(() => {
     const session = sessions.get(leafId);
-    if (!session?.model || !session.surface) return;
-    const theme = readTerminalGpuTheme();
-    session.model.setColors(
-      rgbToInt(theme.foreground),
-      rgbToInt(theme.background),
-      rgbToInt(theme.cursor),
-      theme.palette.map(rgbToInt),
-    );
-    session.surface.setTheme(theme);
-    if (session.surfaceOptions)
-      session.surfaceOptions = { ...session.surfaceOptions, theme };
+    if (session) applyThemeToSession(session);
   }, [leafId]);
 
   const retry = useCallback(() => {
@@ -335,13 +359,39 @@ export function useGhosttyTerminalSession({
       model,
       retry,
       write,
+      writeAtPrompt,
       focus,
       getBuffer,
       getSelection,
       applyTheme,
     }),
-    [write, focus, getBuffer, getSelection, applyTheme, error, retry, model],
+    [
+      write,
+      writeAtPrompt,
+      focus,
+      getBuffer,
+      getSelection,
+      applyTheme,
+      error,
+      retry,
+      model,
+    ],
   );
+}
+
+function applyThemeToSession(session: GhosttySession): void {
+  if (!session.model || !session.surface) return;
+  const theme = readTerminalGpuTheme();
+  session.model.setColors(
+    rgbToInt(theme.foreground),
+    rgbToInt(theme.background),
+    rgbToInt(theme.cursor),
+    theme.palette.map(rgbToInt),
+  );
+  session.surface.setTheme(theme);
+  void session.pty?.setColors(theme).catch(() => {});
+  if (session.surfaceOptions)
+    session.surfaceOptions = { ...session.surfaceOptions, theme };
 }
 
 export function hasGhosttySession(leafId: number): boolean {
@@ -351,7 +401,7 @@ export function hasGhosttySession(leafId: number): boolean {
 export function writeToGhosttySession(leafId: number, data: string): boolean {
   const session = sessions.get(leafId);
   if (!session || session.shellExited || session.disposed) return false;
-  return session.writer.enqueue(textEncoder.encode(data));
+  return enqueueTerminalInput(session, textEncoder.encode(data));
 }
 
 export function submitToGhosttySession(leafId: number, text: string): boolean {
@@ -361,7 +411,7 @@ export function submitToGhosttySession(leafId: number, text: string): boolean {
     text,
     session.model?.modes().bracketedPaste ?? false,
   );
-  const accepted = session.writer.enqueue(textEncoder.encode(data));
+  const accepted = enqueueTerminalInput(session, textEncoder.encode(data));
   if (accepted) {
     const blocks = ghosttyBlocks(leafId);
     if (blocks) {
@@ -473,12 +523,12 @@ export function disposeGhosttySession(leafId: number): boolean {
   if (!session) return false;
   session.disposed = true;
   session.generation += 1;
+  session.cancelFocusRetry?.();
   session.input?.dispose();
   session.surface?.dispose();
   clearLeafGeometry(leafId);
   disposeGhosttyBlocks(leafId);
   session.model?.dispose();
-  session.unsubscribeResizeInteraction();
   session.ptyResize.reset();
   session.writer.dispose();
   void session.pty?.close();
@@ -487,13 +537,14 @@ export function disposeGhosttySession(leafId: number): boolean {
   return true;
 }
 
-export async function respawnGhosttySession(
+async function respawnGhosttySession(
   leafId: number,
   cwd?: string,
 ): Promise<boolean> {
   const session = sessions.get(leafId);
   if (!session || session.disposed) return false;
   session.generation += 1;
+  session.cancelFocusRetry?.();
   session.input?.dispose();
   session.input = null;
   session.surface?.dispose();
@@ -511,6 +562,9 @@ export async function respawnGhosttySession(
   await session.pty?.close();
   session.pty = null;
   session.shellExited = false;
+  session.promptIntegrated = false;
+  session.commandRunning = false;
+  session.commandTracked = false;
   session.lastCwd = null;
   session.initialCwd = cwd ?? session.initialCwd;
   session.startupError = null;
@@ -521,65 +575,9 @@ export async function respawnGhosttySession(
   return true;
 }
 
-export function ghosttySessionDiagnostics() {
-  return [...sessions.values()].map((session) => ({
-    leafId: session.leafId,
-    blocks: ghosttyBlocks(session.leafId)?.controller?.diagnostics() ?? null,
-    pty: session.pty?.id ?? null,
-    visible: session.visible,
-    focused: session.focused,
-    shellExited: session.shellExited,
-    startupError: session.startupError,
-    rendererError: session.rendererError,
-    model: session.model?.diagnostics() ?? null,
-    surface: session.surface?.diagnostics() ?? null,
-    ptyResize: session.ptyResize.diagnostics(),
-    pendingInputBytes: session.writer.pendingBytes,
-    startup: startupDiagnostics(session.startup),
-  }));
-}
-
-export function ghosttySessionResourceTotals() {
-  let modelCellCapacity = 0;
-  let modelRowCapacity = 0;
-  let scrollbackLines = 0;
-  let surfaceCpuBytes = 0;
-  let surfaceGpuBufferBytes = 0;
-  let canvasColorBytes = 0;
-  let estimatedSwapchainBytes = 0;
-
-  for (const session of sessions.values()) {
-    const model = session.model?.diagnostics();
-    modelCellCapacity += model?.bridgeCellCapacity ?? 0;
-    modelRowCapacity += model?.bridgeRowCapacity ?? 0;
-    scrollbackLines += model?.scrollbackLines ?? 0;
-    const surface = session.surface;
-    if (!surface) continue;
-    if (surface.backend === "ghostty-webgpu") {
-      const stats = surface.diagnostics();
-      surfaceCpuBytes += stats.cpuBufferBytes;
-      surfaceGpuBufferBytes += stats.gpuBufferBytes;
-      canvasColorBytes += stats.canvasColorBytes;
-      estimatedSwapchainBytes += stats.estimatedSwapchainBytes;
-      continue;
-    }
-    const stats = surface.diagnostics();
-    const renderer = stats.renderer;
-    if (!renderer) continue;
-    surfaceCpuBytes += renderer.cpuBufferBytes;
-    surfaceGpuBufferBytes += renderer.gpuBufferBytes;
-    canvasColorBytes += renderer.canvasColorBytes;
-  }
-
-  return {
-    modelCellCapacity,
-    modelRowCapacity,
-    scrollbackLines,
-    surfaceCpuBytes,
-    surfaceGpuBufferBytes,
-    canvasColorBytes,
-    estimatedSwapchainBytes,
-  };
+/** Live sessions, for the lazily loaded diagnostics (`sessionDiagnostics.ts`). */
+export function ghosttySessionsForDiagnostics() {
+  return sessions.values();
 }
 
 function ensureSession(
@@ -598,15 +596,12 @@ function ensureSession(
     }
     return existing;
   }
-  const ptyResize = new PtyResizeScheduler((cols, rows) => {
-    void sessions.get(leafId)?.pty?.resize(cols, rows);
+  const ptyResize = new PtyResizeDelivery((cols, rows) => {
+    const pty = sessions.get(leafId)?.pty;
+    if (!pty) return false;
+    void pty.resize(cols, rows);
+    return true;
   });
-  const unsubscribeResizeInteraction = subscribeTerminalResizeInteraction(
-    (active) => {
-      if (active) ptyResize.suspend();
-      else ptyResize.resume();
-    },
-  );
   const session: GhosttySession = {
     leafId,
     backend,
@@ -619,9 +614,9 @@ function ensureSession(
     surface: null,
     surfaceOptions: null,
     input: null,
+    cancelFocusRetry: null,
     pty: null,
     ptyResize,
-    unsubscribeResizeInteraction,
     writer: new BoundedPtyWriter((error) => {
       console.error("[terax] Ghostty PTY write failed:", error);
     }),
@@ -632,6 +627,9 @@ function ensureSession(
     startupError: null,
     rendererError: null,
     shellExited: false,
+    promptIntegrated: false,
+    commandRunning: false,
+    commandTracked: false,
     disposed: false,
     generation: 0,
     initializing: null,
@@ -655,6 +653,7 @@ function initializeSession(session: GhosttySession): Promise<void> {
     session,
     (generation) => initializeSessionGeneration(session, generation),
     (error) => {
+      session.cancelFocusRetry?.();
       session.shellExited = session.pty === null;
       if (!session.pty) {
         session.input?.dispose();
@@ -747,7 +746,13 @@ async function initializeSessionGeneration(
           `[terax] Ghostty semantic event queue dropped ${dropped} event(s)`,
         );
       },
+      onPromptEnd: (reportsCommandStart) => {
+        session.commandTracked = reportsCommandStart;
+      },
       onCommandState: (running) => {
+        session.promptIntegrated = true;
+        session.commandRunning = running;
+        session.commandTracked = false;
         if (!running) mark("firstPromptMs");
       },
     },
@@ -788,9 +793,14 @@ async function initializeSessionGeneration(
   session.longCommands.reset();
   session.model = model;
   session.callbacks.onModel?.(model);
-  await ghosttyBlocks(session.leafId)?.attach(model, () =>
-    session.surface?.requestFrame(),
-  );
+  const blockSession = ghosttyBlocks(session.leafId);
+  if (blockSession) {
+    blockSession.cellHeight = () => session.surface?.cellSize().height ?? 0;
+    // The shell/prompt input switch only depends on the block mode, so it runs
+    // when the mode changes instead of after every PTY chunk.
+    blockSession.modeEffect = () => applyBlockInputMode(session);
+  }
+  await blockSession?.attach(model, () => session.surface?.requestFrame());
   if (!alive()) {
     if (ghosttyBlocks(session.leafId)?.model === model)
       ghosttyBlocks(session.leafId)?.detach();
@@ -805,19 +815,37 @@ async function initializeSessionGeneration(
     cursorBlink: preferences.terminalCursorBlink,
     cursorStyle: preferences.terminalCursorStyle,
     onResize: (cols: number, rows: number) => {
-      session.ptyResize.schedule(cols, rows);
+      session.ptyResize.send(cols, rows);
     },
     onFirstFrame: () => mark("firstFrameMs"),
     onFrame: () => ghosttyBlocks(session.leafId)?.present(),
     onRequestFocus: () => focusGhosttySession(session.leafId),
-    onOpenLink: (uri: string) => {
-      void openExternalUrl(uri, () => focusGhosttySession(session.leafId));
+    // Opening, confirming and resolving links is only needed on a click.
+    onOpenLink: (link) => {
+      const workspace = { ...currentWorkspaceEnv() };
+      const space = useSpaces.getState().activeId;
+      const isCurrent = () =>
+        !session.disposed &&
+        session.visible &&
+        sessions.get(session.leafId) === session &&
+        useSpaces.getState().activeId === space &&
+        workspaceScopeKey(currentWorkspaceEnv()) ===
+          workspaceScopeKey(workspace);
+      const context = {
+        cwd: session.lastCwd ?? session.initialCwd ?? null,
+        workspace,
+        isCurrent,
+        focus: () => {
+          if (isCurrent()) focusGhosttySession(session.leafId);
+        },
+      };
+      void import("@/modules/terminal/lib/terminalLinks")
+        .then(({ activateTerminalLink }) => activateTerminalLink(link, context))
+        .catch(context.focus);
     },
     onCellClick: (cell, event) => {
       handleCellClick(cellClickDeps(session, model), cell, event);
     },
-    shouldOpenLink: (event, cell) =>
-      shouldOpenLinkOnClick(cellClickDeps(session, model), cell, event),
   };
   session.surfaceOptions = surfaceBaseOptions;
   let webGpuFallbackStarted = false;
@@ -907,12 +935,12 @@ async function initializeSessionGeneration(
           mark("firstOutputMs");
           model.write(bytes);
           ghosttyBlocks(session.leafId)?.changed();
-          applyBlockInputMode(session);
         }
       },
       onExit: (code) => {
         if (session.disposed || generation !== session.generation) return;
         session.shellExited = true;
+        session.cancelFocusRetry?.();
         session.writer.detach();
         session.pty = null;
         session.callbacks.onExit?.(code);
@@ -922,6 +950,7 @@ async function initializeSessionGeneration(
     !!ghosttyBlocks(session.leafId),
     preferences.terminalShell || undefined,
     session.leafId,
+    theme,
     session.env,
     preferences.sshRemoteShellIntegration,
   );
@@ -937,7 +966,12 @@ async function initializeSessionGeneration(
   session.pty = pty;
   session.writer.attach(pty);
   if (model.cols !== startCols || model.rows !== startRows) {
-    session.ptyResize.schedule(model.cols, model.rows);
+    session.ptyResize.send(model.cols, model.rows);
+  }
+  // The theme can change while fonts, WASM and the renderer load; a change
+  // before the PTY was attached found no PTY to tell, so look again.
+  if (JSON.stringify(readTerminalGpuTheme()) !== JSON.stringify(theme)) {
+    applyThemeToSession(session);
   }
 }
 
@@ -978,18 +1012,20 @@ function createGhosttyInput(
     model,
     input: surface.inputElement(),
     pointerTarget: surface.eventTarget(),
-    optionAsMeta: () => usePreferencesStore.getState().terminalOptionAsMeta,
     cellSize: () => ({
       width: surface.cellSize().width,
       height: surface.cellSize().height,
     }),
+    gridShiftY: () => surface.gridShiftY(),
+    scrollSpeed: () => usePreferencesStore.getState().terminalScrollSpeed,
+    macOptionAsAlt: () => usePreferencesStore.getState().terminalMacOptionAsAlt,
     onData: (bytes) => {
       if (
         ghosttyBlocks(session.leafId)?.getMode() === "prompt" &&
         !(bytes.length === 1 && bytes[0] === 3)
       )
         return;
-      session.writer.enqueue(bytes);
+      enqueueTerminalInput(session, bytes);
     },
     onKeyDown: (event) => {
       const blocks = ghosttyBlocks(session.leafId);
@@ -1019,8 +1055,43 @@ function focusSessionSurface(
   surface: GhosttySurface | null,
 ): void {
   const blocks = ghosttyBlocks(session.leafId);
-  if (blocks?.getMode() === "prompt" && blocks.focus) blocks.focus();
-  else surface?.focus();
+  session.cancelFocusRetry?.();
+  session.cancelFocusRetry = null;
+  if (blocks?.getMode() === "prompt" && blocks.focus) {
+    blocks.focus();
+    return;
+  }
+  if (!surface) return;
+  surface.focus();
+  const input = surface.inputElement();
+  if (document.activeElement === input) return;
+  // A refused focus (a hidden layer, an activating window) is retried, from a
+  // chunk that only loads when it happens.
+  let cancel: (() => void) | undefined;
+  let cancelled = false;
+  const generation = session.generation;
+  session.cancelFocusRetry = () => {
+    cancelled = true;
+    cancel?.();
+  };
+  void import("./input/focusRetry").then(({ focusUntilActive }) => {
+    if (!cancelled)
+      cancel = focusUntilActive(
+        input,
+        () => surface.focus(),
+        () =>
+          !cancelled &&
+          session.focused &&
+          session.visible &&
+          !session.disposed &&
+          !session.shellExited &&
+          !session.rendererError &&
+          session.container !== null &&
+          session.generation === generation &&
+          session.surface === surface &&
+          sessions.get(session.leafId) === session,
+      );
+  });
 }
 
 function applyBlockInputMode(
@@ -1039,6 +1110,19 @@ function applyBlockInputMode(
   if (session.visible && session.focused) focusSessionSurface(session, surface);
 }
 
+/**
+ * Cell height only: a plain read of cached font metrics. The per-frame block
+ * overlay needs nothing else, and unlike {@link ghosttyBlockGeometry} it forces
+ * no layout.
+ */
+export function ghosttyBlockCellHeight(leafId: number): number {
+  return sessions.get(leafId)?.surface?.cellSize().height ?? 0;
+}
+
+/**
+ * Surface top edge plus cell height. Reads the bounding rect (forces layout),
+ * so it is for one-off pointer hit-testing, never for per-frame work.
+ */
 export function ghosttyBlockGeometry(
   leafId: number,
 ): { top: number; height: number } | null {
@@ -1130,6 +1214,7 @@ async function replaceGhosttySurface(
   generation: number,
   options: GhosttySurfaceBaseOptions,
 ): Promise<GhosttySurface | null> {
+  session.cancelFocusRetry?.();
   return loadSessionRenderer(
     session,
     generation,
@@ -1161,6 +1246,7 @@ async function replaceGhosttySurface(
 
 function reportRendererFailure(session: GhosttySession, error: Error): void {
   if (session.disposed) return;
+  session.cancelFocusRetry?.();
   logSurfaceError(session.surface?.backend ?? session.backend, error);
   session.rendererError = error.message;
   session.surface?.setVisible(false);
@@ -1220,20 +1306,6 @@ function createStartupTimings(): GhosttyStartupTimings {
   };
 }
 
-function startupDiagnostics(startup: GhosttyStartupTimings) {
-  return {
-    fontsReadyMs: startup.fontsReadyMs,
-    coreReadyMs: startup.coreReadyMs,
-    gpuReadyMs: startup.gpuReadyMs,
-    modelReadyMs: startup.modelReadyMs,
-    surfaceReadyMs: startup.surfaceReadyMs,
-    ptyReadyMs: startup.ptyReadyMs,
-    firstOutputMs: startup.firstOutputMs,
-    firstFrameMs: startup.firstFrameMs,
-    firstPromptMs: startup.firstPromptMs,
-  };
-}
-
 async function loadUserFonts(session: GhosttySession): Promise<void> {
   const { terminalFontFamily, terminalFontWeight } =
     usePreferencesStore.getState();
@@ -1274,17 +1346,6 @@ async function updateSessionFont(
   ghosttyBlocks(session.leafId)?.changed();
   if (session.surfaceOptions)
     session.surfaceOptions = { ...session.surfaceOptions, metrics };
-}
-
-function fontSpecKey(font: TerminalFontSpec): string {
-  return [
-    font.family,
-    font.size,
-    font.lineHeight,
-    font.letterSpacing,
-    font.weight,
-    font.fontsVersion ?? 0,
-  ].join("|");
 }
 
 class BoundedPtyWriter {

@@ -9,12 +9,21 @@ type Props = {
   onSetMarkdownView: (id: number, mode: "rendered" | "raw") => void;
 };
 
+/** The folder the explorer shows: the active terminal's cwd, else any terminal's. */
+function workspaceRootOf(tabs: Tab[], activeId: number): string | null {
+  const active = tabs.find((t) => t.id === activeId);
+  if (active?.kind === "terminal" && active.cwd) return active.cwd;
+  for (const t of tabs) if (t.kind === "terminal" && t.cwd) return t.cwd;
+  return null;
+}
+
 export function MarkdownStack({ tabs, activeId, onSetMarkdownView }: Props) {
   const spaces = useSpaces((s) => s.spaces);
   const markdowns = tabs.filter(
     (t): t is MarkdownTab => t.kind === "markdown" && !t.cold,
   );
   if (markdowns.length === 0) return null;
+  const workspaceRoot = workspaceRootOf(tabs, activeId);
   return (
     <div className="relative h-full w-full">
       {markdowns.map((t) => {
@@ -31,6 +40,7 @@ export function MarkdownStack({ tabs, activeId, onSetMarkdownView }: Props) {
             <MarkdownPreviewPane
               path={t.path}
               env={envForSpace(t.spaceId, spaces)}
+              workspaceRoot={workspaceRoot}
               visible={visible}
               onSetView={(mode) => onSetMarkdownView(t.id, mode)}
             />

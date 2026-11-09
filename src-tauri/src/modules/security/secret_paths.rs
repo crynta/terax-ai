@@ -10,34 +10,26 @@
 //! Matching is always case-insensitive, as in the TS version.
 
 use std::path::Path;
+use std::sync::OnceLock;
 
-const PROTECTED_DIRS: &[&str] = &[
-    "/.ssh",
-    "/.gnupg",
-    "/.aws",
-    "/.azure",
-    "/.kube",
-    "/.docker",
-    "/.config/gh",
-    "/.config/git",
-    "/.config/gcloud",
-    "/.config/op",
-    "/.git",
-    "/.terraform.d",
-    "/library/keychains",
-    "/library/cookies",
-    "/etc",
-    "/private/etc",
-    "/proc",
-    "/sys",
-    "/var/db",
-    "/var/root",
-    "/private/var/db",
-    "/private/var/root",
-    "/appdata/roaming/microsoft/credentials",
-    "/appdata/local/microsoft/credentials",
-    "/appdata/roaming/gcloud",
-];
+/// The protected directory list shared with the frontend policy
+/// (`src/modules/ai/lib/pathPolicy.json`); the basename rules stay a Rust port
+/// because the matcher below is also used for remote POSIX paths.
+fn protected_dirs() -> &'static [String] {
+    static DIRS: OnceLock<Vec<String>> = OnceLock::new();
+    DIRS.get_or_init(|| {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Policy {
+            protected_dirs: Vec<String>,
+        }
+        let policy: Policy = serde_json::from_str(include_str!(
+            "../../../../src/modules/ai/lib/pathPolicy.json"
+        ))
+        .expect("valid path policy");
+        policy.protected_dirs
+    })
+}
 
 /// Local filesystem path (Windows-aware normalization, case-insensitive).
 pub fn is_secret_path(path: &Path) -> bool {
@@ -62,7 +54,7 @@ fn check(path: &str, windows: bool) -> bool {
         return true;
     }
     let with_slash = format!("{}/", comparison_form(path, windows));
-    PROTECTED_DIRS
+    protected_dirs()
         .iter()
         .any(|dir| with_slash.contains(&format!("{dir}/")))
 }
@@ -225,7 +217,7 @@ mod tests {
 
     #[test]
     fn protected_dirs_equal_fixture() {
-        assert_eq!(PROTECTED_DIRS.to_vec(), fixture().protected_dirs);
+        assert_eq!(protected_dirs(), fixture().protected_dirs);
     }
 
     #[test]

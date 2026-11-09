@@ -13,7 +13,7 @@ import {
   useState,
 } from "react";
 import type { TerminalBackendKind } from "./backend/contracts";
-import { resolvedTerminalBackend } from "./backend/selection";
+import { terminalBackendFor } from "./backend/selection";
 import {
   useGhosttyTerminalSession,
   ghosttyBlockGeometry,
@@ -22,6 +22,8 @@ import { ghosttyBlocks } from "./ghostty/ghosttyBlockSessions";
 
 export type TerminalPaneHandle = {
   write: (data: string) => void;
+  /** Like `write`, but only when the shell is at its prompt; false if not. */
+  writeAtPrompt: (data: string) => Promise<boolean>;
   focus: () => void;
   getBuffer: (maxLines?: number) => string | null;
   getSelection: () => string | null;
@@ -100,6 +102,7 @@ const GhosttyTerminalPane = memo(
       ref,
       () => ({
         write: session.write,
+        writeAtPrompt: session.writeAtPrompt,
         focus: session.focus,
         getBuffer: session.getBuffer,
         getSelection: session.getSelection,
@@ -214,9 +217,7 @@ export const TerminalPane = memo(
   forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     function TerminalPane(props, ref) {
       const [backend] = useState(() =>
-        usePreferencesStore.getState().terminalRenderer === "webgl"
-          ? ("ghostty-webgl" as const)
-          : resolvedTerminalBackend(),
+        terminalBackendFor(usePreferencesStore.getState().terminalRenderer),
       );
       return <GhosttyTerminalPane ref={ref} {...props} backend={backend} />;
     },

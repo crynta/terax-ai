@@ -397,3 +397,13 @@ describe("secret path fixture parity with Rust", () => {
     },
   );
 });
+
+describe("application credentials", () => {
+  it.each([
+    "/Users/me/Library/Caches/terax/control.json",
+    "/home/me/.cache/terax/control.json",
+    "C:/Users/me/AppData/Local/terax/control.json",
+  ])("refuses %s even inside a home grant", (path) => {
+    expect(checkReadable(path).ok).toBe(false);
+  });
+});

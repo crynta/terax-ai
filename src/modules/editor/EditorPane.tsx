@@ -17,7 +17,7 @@ import {
 import { Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { vim } from "@replit/codemirror-vim";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { useAssetGrant } from "@/lib/useAssetGrant";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import {
   forwardRef,
@@ -66,6 +66,8 @@ import { FORCE_READ_LIMIT, useDocument } from "./lib/useDocument";
 import { useEditorThemeExt } from "./lib/useEditorThemeExt";
 import { envCaps, type WorkspaceEnv } from "@/modules/workspace";
 import { initVimGlobals, vimHandlersExtension } from "./lib/vim";
+import { mediaPreviewKind } from "./lib/mediaPreview";
+import { MediaPreview } from "./MediaPreview";
 
 initVimGlobals();
 
@@ -107,6 +109,7 @@ type Props = {
   untitledTitle?: string;
   spaceRoot?: string | null;
   untitledActions?: UntitledActions;
+  mediaActive?: boolean;
 };
 
 // Above this, syntax highlighting and LSP are disabled: a multi-MB lezer
@@ -135,6 +138,7 @@ export const EditorPane = memo(
       untitledTitle,
       spaceRoot,
       untitledActions,
+      mediaActive = true,
     } = props;
 
     const untitled = {
@@ -169,6 +173,13 @@ export const EditorPane = memo(
     });
     const adoptSavedAsRef = useRef(adoptSavedAs);
     adoptSavedAsRef.current = adoptSavedAs;
+    const assetGrant = useAssetGrant(
+      envCaps(env).mediaPreview &&
+        (doc.status === "binary" || doc.status === "toolarge") &&
+        mediaPreviewKind(path)
+        ? path
+        : null,
+    );
     const reloadRef = useRef(reload);
     reloadRef.current = reload;
     const adoptDiskTextRef = useRef(adoptDiskText);
@@ -708,19 +719,11 @@ export const EditorPane = memo(
       );
     }
     if (doc.status === "binary" || doc.status === "toolarge") {
-      const ext = path.split(".").pop()?.toLowerCase() ?? "";
-      const isImage = [
-        "png",
-        "jpg",
-        "jpeg",
-        "gif",
-        "webp",
-        "svg",
-        "ico",
-      ].includes(ext);
-      const isVideo = ["mp4", "webm", "ogg", "mov"].includes(ext);
-      const isAudio = ["mp3", "wav", "flac", "aac", "m4a"].includes(ext);
-      const isPdf = ext === "pdf";
+      const kind = mediaPreviewKind(path);
+      const isImage = kind === "image";
+      const isVideo = kind === "video";
+      const isAudio = kind === "audio";
+      const isPdf = kind === "pdf";
 
       if (
         (isImage || isVideo || isAudio || isPdf) &&
@@ -734,7 +737,12 @@ export const EditorPane = memo(
       }
 
       if (isImage || isVideo || isAudio || isPdf) {
-        const assetUrl = convertFileSrc(path);
+        const assetUrl = assetGrant.urlFor(path);
+        if (!assetUrl) return (
+          <div className="p-4 text-xs text-muted-foreground">
+            {assetGrant.error ? <><p role="alert">Media preview unavailable: {assetGrant.error}</p><button type="button" className="mt-2 underline" onClick={assetGrant.retry}>Retry</button></> : "Loading media preview…"}
+          </div>
+        );
         return (
           <div className="flex h-full min-h-0 flex-col items-center justify-center bg-background p-4 overflow-auto">
             {isImage && (
@@ -751,23 +759,8 @@ export const EditorPane = memo(
                 alt={path.split("/").pop()}
               />
             )}
-            {isVideo && (
-              // biome-ignore lint/a11y/useMediaCaption: local media preview opens arbitrary files with no caption track
-              <video
-                controls
-                preload="metadata"
-                className="max-w-full max-h-full"
-                src={assetUrl}
-              />
-            )}
-            {isAudio && (
-              // biome-ignore lint/a11y/useMediaCaption: local media preview opens arbitrary files with no caption track
-              <audio
-                controls
-                preload="metadata"
-                className="w-full max-w-md"
-                src={assetUrl}
-              />
+            {(kind === "video" || kind === "audio") && (
+              <MediaPreview kind={kind} src={assetUrl} active={mediaActive} />
             )}
             {isPdf && (
               <iframe

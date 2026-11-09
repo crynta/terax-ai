@@ -30,11 +30,12 @@ export function terminalLineNavigationSequence(
 /** Modifier+Backspace deletion:
  *   macOS  Cmd+Backspace    → Ctrl+U (kill-to-line-start)
  *   macOS  Option+Backspace → Ctrl+W (kill-word-backward)
- *   Other  Ctrl+Backspace   → Ctrl+W (kill-word-backward)
+ *   Other  Ctrl+Backspace   → Ctrl+W (kill-word-backward), unless the
+ *          application enabled the Kitty protocol: it gets `CSI 127;5u`
  */
 export function terminalDeleteSequence(
   event: TerminalKeyEvent,
-  opts: PlatformOpts,
+  opts: PlatformOpts & { kittyFlags?: () => number },
 ): string | null {
   if (event.key !== "Backspace" && event.code !== "Backspace") return null;
   if (opts.isMac) {
@@ -42,7 +43,8 @@ export function terminalDeleteSequence(
     if (event.altKey && !event.metaKey && !event.ctrlKey) return "\x17";
     return null;
   }
-  if (event.ctrlKey && !event.altKey && !event.metaKey) return "\x17";
+  if (event.ctrlKey && !event.altKey && !event.metaKey)
+    return opts.kittyFlags?.() ? null : "\x17";
   return null;
 }
 
@@ -73,28 +75,30 @@ export function terminalForwardDeleteSequence(
   return null;
 }
 
-/** Unmodified Home/End → readline line-start (Ctrl+A) / line-end (Ctrl+E). */
-export function terminalHomeEndSequence(
-  event: TerminalKeyEvent,
-): string | null {
-  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
-    return null;
-  if (event.key === "Home") return "\x01";
-  if (event.key === "End") return "\x05";
-  return null;
-}
-
+/**
+ * Command-key editing (line start/end, kill line) has no terminal encoding, so
+ * it is the same readline control character on either screen. Option and Ctrl
+ * word motion is a real key on the alternate screen (`CSI 1;3D`): a full-screen
+ * application gets the key, not a shell binding.
+ */
 export function terminalReadlineSequence(
   event: TerminalKeyEvent,
-  opts: PlatformOpts & { isAlternateScreen: boolean },
+  opts: PlatformOpts & {
+    alternateScreen: () => boolean;
+    kittyFlags?: () => number;
+  },
 ): string | null {
-  if (opts.isAlternateScreen) return null;
-  return (
+  const command =
     terminalLineNavigationSequence(event, opts) ??
+    (event.metaKey
+      ? (terminalDeleteSequence(event, opts) ??
+        terminalUndoSequence(event, opts) ??
+        terminalForwardDeleteSequence(event, opts))
+      : null);
+  if (command || opts.alternateScreen()) return command;
+  return (
     terminalWordNavigationSequence(event) ??
     terminalDeleteSequence(event, opts) ??
-    terminalUndoSequence(event, opts) ??
-    terminalForwardDeleteSequence(event, opts) ??
-    terminalHomeEndSequence(event)
+    terminalForwardDeleteSequence(event, opts)
   );
 }

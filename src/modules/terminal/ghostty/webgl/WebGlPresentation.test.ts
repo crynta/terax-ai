@@ -55,6 +55,10 @@ it("keeps unchanged WebGL frames idle, retains cursor buffers, and presents cach
     renderer.configure(
       {
         metrics: {
+          scale: 1,
+          deviceCellWidth: 8,
+          deviceCellHeight: 16,
+          deviceBaseline: 12,
           cellWidth: 8,
           cellHeight: 16,
           baseline: 12,
@@ -70,10 +74,12 @@ it("keeps unchanged WebGL frames idle, retains cursor buffers, and presents cach
           background: [0, 0, 0],
           foreground: [255, 255, 255],
           cursor: [255, 255, 255],
+          cursorText: [0, 0, 0],
           selection: { color: [50, 50, 50], alpha: 0.5 },
           palette: [],
         },
         scale: 1,
+        contrast: { enhancedContrast: 0, alphaCorrection: 0 },
       },
       () => {},
       () => {},

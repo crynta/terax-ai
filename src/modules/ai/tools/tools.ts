@@ -47,5 +47,3 @@ export function buildTools(ctx: import("./context").ToolContext) {
     usePreferencesStore.getState().aiRemoteToolsReadOnly,
   );
 }
-
-export type ChatTools = ReturnType<typeof buildTools>;

@@ -4,15 +4,16 @@ import {
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
 import { Toaster } from "@/components/ui/sonner";
+import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { consumeLaunchFiles, getLaunchDir } from "@/lib/launchDir";
+import { IS_MAC } from "@/lib/platform";
 import { quoteShellArg } from "@/lib/shellQuote";
 import {
   buildRunInput,
   launchAction,
   scriptDirAndName,
 } from "@/modules/terminal/lib/runScript";
-import { toast } from "sonner";
 import { usePresence } from "@/lib/usePresence";
 import { useZoom } from "@/lib/useZoom";
 import { isMarkdownPath } from "@/lib/utils";
@@ -35,7 +36,12 @@ import {
 } from "@/modules/ai";
 import { AiComposerProvider } from "@/modules/ai/lib/composer";
 import { native } from "@/modules/ai/lib/native";
-import { CommandPalette, createCommandItems } from "@/modules/command-palette";
+import {
+  CommandPalette,
+  createCommandItems,
+  type OpenFileTarget,
+  type PaletteInitialMode,
+} from "@/modules/command-palette";
 import { useControlBridge } from "@/modules/control";
 import { useOrchestraTabs } from "@/modules/orchestra";
 import { useMobileBridge } from "@/modules/mobile";
@@ -68,7 +74,9 @@ import {
   type ShortcutHandlers,
   type ShortcutId,
   isEditorOwnedShortcut,
+  shouldDisableAskSelection,
   shouldDisablePaneSwapShortcut,
+  tabDigit,
   useGlobalShortcuts,
 } from "@/modules/shortcuts";
 import {
@@ -117,9 +125,13 @@ import {
   writeToSession,
 } from "@/modules/terminal";
 import type { TerminalSearchController } from "@/modules/terminal/search/TerminalSearchController";
+import { bindTerminalWindowFocus } from "@/modules/terminal/ghostty/renderScheduling";
+import { subscribeWindowPresentation } from "@/modules/terminal/ghostty/windowPresentation";
 import {
+  LivePageResizeBridge,
   ThemeProvider,
   useThemeFileEditing,
+  WindowActivityBridge,
   WindowVibrancyBridge,
 } from "@/modules/theme";
 import { FORK_UPDATER_DISABLED } from "@/lib/fork";
@@ -160,6 +172,11 @@ import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
 
 const SshConnectDialog = lazy(() => import("@/modules/remote/ConnectDialog"));
+// Real-application benchmark driver (scripts/app-lab). `__TERAX_BENCH__` is the literal `false`
+// in a normal build, so this is `null` and neither the import nor its chunk is emitted.
+const BenchBridge = __TERAX_BENCH__
+  ? lazy(() => import("@/bench/BenchBridge"))
+  : null;
 
 export default function App() {
   const {
@@ -344,6 +361,7 @@ export default function App() {
     sidebarRef,
     sidebarWidthRef,
     sidebarView,
+    sidebarCollapsed,
     initialSidebarCollapsed,
     persistSidebarView,
     persistSidebarCollapsed,
@@ -359,11 +377,10 @@ export default function App() {
   const sshHosts = useSshHosts(commandPaletteOpen);
   const [sshConnectOpen, setSshConnectOpen] = useState(false);
   const openSshConnect = useCallback(() => setSshConnectOpen(true), []);
-  const [paletteInitialMode, setPaletteInitialMode] = useState<
-    "commands" | "content"
-  >("commands");
+  const [paletteInitialMode, setPaletteInitialMode] =
+    useState<PaletteInitialMode>("commands");
   const openCommandPalette = useCallback(
-    (mode: "commands" | "content" = "commands") => {
+    (mode: PaletteInitialMode = "commands") => {
       setPaletteInitialMode(mode);
       setCommandPaletteOpen(true);
     },
@@ -715,8 +732,15 @@ export default function App() {
       if (activeLeafId === null) return;
       const term = terminalRefs.current.get(activeLeafId);
       if (!term) return;
-      term.write(`cd ${quoteShellArg(path)}\r`);
-      term.focus();
+      void term.writeAtPrompt(`cd ${quoteShellArg(path)}\r`).then((typed) => {
+        if (typed) {
+          term.focus();
+          return;
+        }
+        toast("Terminal is busy", {
+          description: "Open a new tab to go there, or exit the running program.",
+        });
+      });
     },
     [activeLeafId],
   );
@@ -978,6 +1002,9 @@ export default function App() {
     openSourceControl,
     openCommitHistoryTab,
   });
+  const explorerGitDecorations = usePreferencesStore(
+    (s) => s.explorerGitDecorations,
+  );
   const { sourceControl, toggleSourceControl, openGitGraphFromContext } =
     useSourceControlContext({
       activeTab,
@@ -988,13 +1015,12 @@ export default function App() {
       launchCwdResolved,
       home,
       sidebarView,
+      sidebarCollapsed,
+      explorerGitDecorations,
       repositoryTarget: sourceControlRepositoryTarget,
       cycleSidebarView,
       openCommitHistoryTab,
     });
-  const explorerGitDecorations = usePreferencesStore(
-    (s) => s.explorerGitDecorations,
-  );
 
   const openPreviewTab = useCallback(
     (url: string) => {
@@ -1072,6 +1098,7 @@ export default function App() {
   const shortcutHandlers = useMemo<ShortcutHandlers>(
     () => ({
       "commandPalette.open": () => openCommandPalette("commands"),
+      "commandPalette.files": () => openCommandPalette("files"),
       "commandPalette.content": () => openCommandPalette("content"),
       "tab.new": hotkeyNewTab,
       "tab.newBlock": hotkeyNewBlockTab,
@@ -1083,7 +1110,7 @@ export default function App() {
       "tab.prev": () => stepSwitcher(-1),
       "tab.selectByIndex": (e) =>
         selectByIndex(
-          parseInt(e.key, 10) - 1,
+          (tabDigit(e, e.shiftKey) ?? 1) - 1,
           activeSpaceId ?? DEFAULT_SPACE_ID,
         ),
       "space.next": () => cycleSpace(1),
@@ -1199,10 +1226,11 @@ export default function App() {
       if (id === "ai.askSelection") {
         const target =
           (e.target as HTMLElement | null) ?? document.activeElement;
-        const inTerminal = isTerminalSurfaceTarget(target);
-        if (!inTerminal) return false;
-        const sel = captureActiveSelection();
-        return !sel?.trim();
+        return shouldDisableAskSelection(
+          e,
+          () => isTerminalSurfaceTarget(target),
+          () => !!captureActiveSelection()?.trim(),
+        );
       }
       if (id === "terminal.clear") {
         // Only intercept ⌘K while a terminal is focused; elsewhere let the key
@@ -1557,6 +1585,15 @@ export default function App() {
     [openFileTab],
   );
 
+  // `target.side` (open to the side) has no host support yet: plain open.
+  const openPaletteFile = useCallback(
+    (path: string, target: OpenFileTarget) => {
+      if (target.line !== undefined) openContentHit(path, target.line);
+      else handleOpenFile(path, true);
+    },
+    [openContentHit, handleOpenFile],
+  );
+
   const openControlFile = useCallback(
     ({
       path,
@@ -1644,6 +1681,24 @@ export default function App() {
   const shell = (
     <ThemeProvider>
       <TooltipProvider>
+        {BenchBridge && (
+          <Suspense fallback={null}>
+            <BenchBridge
+              tabs={tabs}
+              activeId={activeId}
+              booted={booted}
+              setActiveId={setActiveId}
+              newTab={newTab}
+              newBlockTab={newBlockTab}
+              newAgentGroupTab={newAgentGroupTab}
+              splitActivePane={splitActivePane}
+              closeTab={closeTab}
+              readBuffer={(leafId, maxLines) =>
+                terminalRefs.current.get(leafId)?.getBuffer(maxLines) ?? null
+              }
+            />
+          </Suspense>
+        )}
         <div className="relative flex h-screen flex-col overflow-hidden bg-frame text-foreground">
           {!zenMode && (
             <Header
@@ -1743,6 +1798,7 @@ export default function App() {
                           onOpenGitHistory={handleOpenGitHistoryForPath}
                           onAttachToAgent={handleAttachFileToAgent}
                           pathDropTarget={terminalPathDropTarget}
+                          visible={!sidebarCollapsed}
                         />
                       ) : (
                         <SourceControlPanel
@@ -1834,6 +1890,11 @@ export default function App() {
           )}
 
           <WindowVibrancyBridge />
+          {IS_MAC ? <LivePageResizeBridge /> : null}
+          <WindowActivityBridge
+            bindFocus={bindTerminalWindowFocus}
+            subscribePresentation={subscribeWindowPresentation}
+          />
 
           {sshConnectOpen ? (
             <Suspense fallback={null}>
@@ -1886,6 +1947,7 @@ export default function App() {
             commandItems={commandPaletteItems}
             workspaceRoot={explorerRoot}
             onOpenContentHit={openContentHit}
+            onOpenFile={openPaletteFile}
             insertCommand={insertHistoryCommand}
           />
 

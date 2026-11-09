@@ -1,4 +1,3 @@
-import { handleTerminalCellClick } from "@/modules/terminal/ghostty/core/terminalCellClick";
 import { terminalWindowFocused } from "@/modules/terminal/ghostty/renderScheduling";
 import { bindTerminalInteraction } from "@/modules/terminal/ghostty/input/terminalInteraction";
 import { TerminalScrollbarSync } from "@/modules/terminal/ghostty/gpu/terminalScrollbar";
@@ -8,13 +7,31 @@ import {
 } from "@/modules/terminal/ghostty/windowPresentation";
 import type { WindowPresentation } from "@/modules/terminal/ghostty/WindowPresentationPolicy";
 import type { TerminalSurface } from "@/modules/terminal/backend/contracts";
+import { isPrimaryModifierPressed } from "@/lib/platform";
+import { noteTerminalHostResize } from "@/modules/terminal/lib/terminalResizeGesture";
 import {
   subscribeTerminalResizeInteraction,
   terminalResizeInteractionActive,
 } from "@/modules/terminal/lib/terminalResizeInteraction";
+import { TerminalResizeSync } from "@/modules/terminal/lib/terminalResizeSync";
+import {
+  type DeferredTerminalLinks,
+  deferTerminalLinks,
+} from "../core/terminalLinksLoader";
+import type { TerminalLinkHit } from "../core/terminalLinks";
 import type { GhosttyTerminalModelApi } from "../GhosttyTerminalModel";
+import type { GestureGrowth } from "../gpu/CanvasBackingStore";
 import { DevicePixelRatioMonitor } from "../gpu/DevicePixelRatioMonitor";
-import { fitTerminalViewport } from "../gpu/TerminalFit";
+import {
+  type CssSize,
+  gestureBackingBound,
+  measureGestureBackingEnvironment,
+  windowInnerSize,
+} from "../gpu/GestureBacking";
+import {
+  fitTerminalViewport,
+  TERMINAL_RIGHT_GUTTER_CSS_PX,
+} from "../gpu/TerminalFit";
 import {
   TerminalFitQueue,
   type TerminalFitQueueDiagnostics,
@@ -23,9 +40,16 @@ import type {
   TerminalFontMetrics,
   TerminalGpuTheme,
 } from "../gpu/terminalVisuals";
-import { rgbToCss } from "../gpu/terminalVisuals";
+import {
+  devicePixelScale,
+  metricsEqual,
+  metricsForScale,
+  rgbToCss,
+} from "../gpu/terminalVisuals";
+import { currentTextContrast } from "../gpu/textContrast";
 import { GhosttySearchController } from "../search/GhosttySearchController";
 import { TerminalSelectionController } from "../selection/TerminalSelectionController";
+import { WebGlPoolExhaustedError } from "./WebGlPoolExhaustedError";
 import {
   getWebGlTerminalRuntime,
   type WebGlRuntimeSurface,
@@ -39,6 +63,8 @@ import type {
 const CURSOR_BLINK_MS = 600;
 const TEXT_BLINK_MS = 600;
 const MAX_SURFACE_CELLS = 262_144;
+/** Safe on every WebGL2 implementation Terax runs on (MAX_TEXTURE_SIZE is at least 8192 there). */
+const WEBGL_MAX_BACKING_DIMENSION = 8192;
 
 export type WebGlTerminalSurfaceOptions = {
   readonly model: GhosttyTerminalModelApi;
@@ -51,15 +77,11 @@ export type WebGlTerminalSurfaceOptions = {
   readonly onFirstFrame?: () => void;
   readonly onFrame?: () => void;
   readonly onRequestFocus?: () => void;
-  readonly onOpenLink?: (uri: string) => void;
+  readonly onOpenLink?: (link: TerminalLinkHit) => void;
   readonly onCellClick?: (
     cell: { readonly row: number; readonly column: number },
     event: PointerEvent,
   ) => void;
-  readonly shouldOpenLink?: (
-    event: MouseEvent,
-    cell: { readonly row: number; readonly column: number },
-  ) => boolean;
 };
 
 export type WebGlTerminalSurfaceStats = {
@@ -92,18 +114,20 @@ export class WebGlTerminalSurface
   private readonly runtime: WebGlTerminalRuntime;
   private readonly pixelRatioMonitor: DevicePixelRatioMonitor;
   private readonly fitQueue = new TerminalFitQueue();
+  private readonly resizeSync: TerminalResizeSync;
   private renderer: WebGlCellRenderer | null = null;
   private metrics: TerminalFontMetrics;
   private theme: TerminalGpuTheme;
   private host: HTMLElement | null = null;
   private scale = 1;
   private visible = true;
-  private synchronizedScrollTop: number | null = null;
   private readonly scrollbarSync = new TerminalScrollbarSync();
   private scrollbarViewportHeight = 0;
   private focused = false;
   private documentSuspended = !terminalWindowPresentation().visible;
   private resizeInteractionActive = terminalResizeInteractionActive();
+  /** The window's inner size when the current gesture began; a change means the window is the one moving. */
+  private gestureStartInner: CssSize = windowInnerSize();
   private compactAfterResize = false;
   private nativeCursorVisible = false;
   private windowFocused = terminalWindowFocused();
@@ -119,8 +143,7 @@ export class WebGlTerminalSurface
   private consecutiveRendererErrors = 0;
   private recoveringRenderer = false;
   private contentRevision: number;
-  private hoveredCell = -1;
-  private hoveredLink: string | null = null;
+  private readonly links: DeferredTerminalLinks;
   private applyingFit = false;
   private readonly unsubscribePresentation: () => void;
   private disposed = false;
@@ -134,6 +157,25 @@ export class WebGlTerminalSurface
       } catch (error) {
         this.handleRendererError(toError(error));
       }
+    });
+    this.resizeSync = new TerminalResizeSync({
+      model: {
+        get cols() {
+          return options.model.cols;
+        },
+        get rows() {
+          return options.model.rows;
+        },
+        resize: (cols, rows) => {
+          this.applyingFit = true;
+          try {
+            options.model.resize(cols, rows);
+          } finally {
+            this.applyingFit = false;
+          }
+        },
+      },
+      notify: options.onResize,
     });
     this.theme = options.theme;
     this.cursorBlinking = options.cursorBlink;
@@ -172,8 +214,22 @@ export class WebGlTerminalSurface
         if (this.applyingFit) return;
         this.runtime.schedule(this);
       },
-      onClick: (cell, event) =>
-        handleTerminalCellClick(this.options, cell, event),
+      onClick: (cell, event) => this.options.onCellClick?.(cell, event),
+    });
+    this.root.style.cursor = "text";
+    this.links = deferTerminalLinks({
+      target: this.root,
+      keyTarget: window,
+      isModifier: isPrimaryModifierPressed,
+      model: options.model,
+      scrollbar: this.scrollbar,
+      geometry: () => ({
+        cellWidth: this.metrics.cellWidth,
+        cellHeight: this.metrics.cellHeight,
+        shiftY: 0,
+        color: rgbToCss(this.theme.foreground),
+      }),
+      onActivate: (hit) => options.onOpenLink?.(hit),
     });
     this.search = new GhosttySearchController(options.model, () => {
       if (this.applyingFit) return;
@@ -183,12 +239,14 @@ export class WebGlTerminalSurface
 
     this.resizeObserver = new ResizeObserver((entries) => {
       const bounds = entries[entries.length - 1]?.contentRect;
+      if (bounds) noteTerminalHostResize(this);
       this.queueFit(bounds);
     });
     this.unsubscribeDamage = options.model.subscribeDamage(() => {
       if (!this.visible || this.documentSuspended || !this.host) return;
       this.cursorVisible = true;
       this.textBlinkVisible = true;
+      this.links.invalidate();
       this.search.invalidate();
       if (!this.applyingFit) this.runtime.schedule(this);
       this.armCursorBlink();
@@ -196,14 +254,18 @@ export class WebGlTerminalSurface
     this.unsubscribeResizeInteraction = subscribeTerminalResizeInteraction(
       (active) => {
         this.resizeInteractionActive = active;
-        if (active) return;
+        if (active) {
+          this.gestureStartInner = windowInnerSize();
+          return;
+        }
+        // The gesture is over: the grid follows the final size once and the backing shrinks
+        // to fit it.
         this.compactAfterResize = true;
-        this.queueFit();
+        this.fitQueue.request();
+        this.runtime.schedule(this);
       },
     );
     this.root.addEventListener("pointerdown", this.handlePointerDown);
-    this.root.addEventListener("mousemove", this.handleLinkMouseMove);
-    this.root.addEventListener("mouseleave", this.handleLinkMouseLeave);
     this.scrollbar.addEventListener("scroll", this.handleScroll);
     this.unsubscribePresentation = subscribeWindowPresentation(
       this.handleVisibilityChange,
@@ -216,12 +278,18 @@ export class WebGlTerminalSurface
     if (this.host) this.detach();
     this.host = container;
     container.appendChild(this.root);
-    this.scale = Math.max(1, window.devicePixelRatio || 1);
+    this.syncScale();
+    this.scrollbarSync.forget();
     this.pixelRatioMonitor.start();
     this.resizeObserver.observe(container);
     if (this.visible && !this.documentSuspended) {
-      this.acquireRenderer();
-      this.resizeToHost();
+      try {
+        this.acquireRenderer();
+        this.resizeToHost();
+      } catch (error) {
+        this.handleRendererError(toError(error));
+        return;
+      }
     }
     this.updateScrollbar();
     if (this.visible && !this.documentSuspended) this.runtime.schedule(this);
@@ -273,7 +341,7 @@ export class WebGlTerminalSurface
     if (visible) {
       if (!this.documentSuspended) this.search.resume();
       if (this.host && !this.renderer && !this.documentSuspended) {
-        this.scale = Math.max(1, window.devicePixelRatio || 1);
+        this.syncScale();
         try {
           this.acquireRenderer();
           this.resizeToHost();
@@ -318,8 +386,9 @@ export class WebGlTerminalSurface
   }
 
   setFontMetrics(metrics: TerminalFontMetrics): void {
-    if (fontMetricsKey(this.metrics) === fontMetricsKey(metrics)) return;
-    this.metrics = metrics;
+    const next = metricsForScale(metrics, this.scale);
+    if (metricsEqual(this.metrics, next)) return;
+    this.metrics = next;
     if (this.renderer && this.host && !this.documentSuspended) {
       try {
         this.acquireRenderer();
@@ -335,6 +404,11 @@ export class WebGlTerminalSurface
 
   cellSize(): { readonly width: number; readonly height: number } {
     return { width: this.metrics.cellWidth, height: this.metrics.cellHeight };
+  }
+
+  /** The fallback draws its grid top-anchored during a gesture: nothing is shifted. */
+  gridShiftY(): number {
+    return 0;
   }
 
   setCursorEnabled(enabled: boolean): void {
@@ -388,7 +462,7 @@ export class WebGlTerminalSurface
     const revision = this.options.model.revision();
     if (revision !== this.contentRevision) {
       this.contentRevision = revision;
-      if (this.hoveredCell >= 0) this.clearHoveredLink();
+      this.links.invalidate();
     }
     this.selection.reconcile();
     this.search.refreshOverlay();
@@ -430,6 +504,7 @@ export class WebGlTerminalSurface
     this.clearTextBlinkTimer();
     if (this.documentSuspended) return;
     if (
+      error instanceof WebGlPoolExhaustedError ||
       this.recoveringRenderer ||
       this.consecutiveRendererErrors > 0 ||
       !this.visible ||
@@ -481,10 +556,10 @@ export class WebGlTerminalSurface
     this.unsubscribeResizeInteraction();
     this.search.dispose();
     this.selection.dispose();
+    this.scrollbarSync.dispose();
     this.unsubscribeInteraction();
     this.root.removeEventListener("pointerdown", this.handlePointerDown);
-    this.root.removeEventListener("mousemove", this.handleLinkMouseMove);
-    this.root.removeEventListener("mouseleave", this.handleLinkMouseLeave);
+    this.links.dispose();
     this.scrollbar.removeEventListener("scroll", this.handleScroll);
     this.unsubscribePresentation();
   }
@@ -492,14 +567,6 @@ export class WebGlTerminalSurface
   private readonly handlePointerDown = (): void => {
     if (this.options.onRequestFocus) this.options.onRequestFocus();
     else this.focus();
-  };
-
-  private readonly handleLinkMouseMove = (event: MouseEvent): void => {
-    this.updateHoveredLink(event);
-  };
-
-  private readonly handleLinkMouseLeave = (): void => {
-    this.clearHoveredLink();
   };
 
   private readonly handleVisibilityChange = ({
@@ -524,7 +591,7 @@ export class WebGlTerminalSurface
     if (!wasSuspended || !this.visible || !this.host) return;
     this.search.resume();
     try {
-      this.scale = Math.max(1, window.devicePixelRatio || 1);
+      this.syncScale();
       this.acquireRenderer();
       this.resizeToHost();
       this.renderer?.requestPresentation();
@@ -542,10 +609,12 @@ export class WebGlTerminalSurface
 
   private readonly handleScroll = (): void => {
     if (!this.host || !this.visible || this.documentSuspended) return;
-    if (this.scrollbar.scrollTop === this.synchronizedScrollTop) return;
+    const scrollTop = this.scrollbar.scrollTop;
+    if (scrollTop === this.scrollbarSync.writtenScrollTop) return;
     this.scrollbarSync.invalidate();
+    this.scrollbarSync.observe(scrollTop);
     const { history, offset } = this.options.model.scrollPosition();
-    const line = Math.round(this.scrollbar.scrollTop / this.metrics.cellHeight);
+    const line = Math.round(scrollTop / this.metrics.cellHeight);
     if (history - line !== offset) {
       this.handleInteraction();
       this.options.model.scrollTo(history - line);
@@ -570,45 +639,8 @@ export class WebGlTerminalSurface
       metrics: this.metrics,
       theme: this.theme,
       scale: this.scale,
+      contrast: currentTextContrast(),
     } as const;
-  }
-
-  private updateHoveredLink(event: MouseEvent): void {
-    if (
-      !this.host ||
-      this.scrollbar.contains(event.target as Node) ||
-      (this.options.model.modes().mouseTracking && !event.shiftKey)
-    ) {
-      this.clearHoveredLink();
-      return;
-    }
-    const rect = this.root.getBoundingClientRect();
-    const column = Math.floor(
-      (event.clientX - rect.left) / this.metrics.cellWidth,
-    );
-    const row = Math.floor(
-      (event.clientY - rect.top) / this.metrics.cellHeight,
-    );
-    if (
-      column < 0 ||
-      column >= this.options.model.cols ||
-      row < 0 ||
-      row >= this.options.model.rows
-    ) {
-      this.clearHoveredLink();
-      return;
-    }
-    const cell = row * this.options.model.cols + column;
-    if (cell === this.hoveredCell) return;
-    this.hoveredCell = cell;
-    this.hoveredLink = this.options.model.hyperlinkAtViewportCell(row, column);
-    this.root.style.cursor = this.hoveredLink ? "pointer" : "text";
-  }
-
-  private clearHoveredLink(): void {
-    this.hoveredCell = -1;
-    this.hoveredLink = null;
-    this.root.style.cursor = "text";
   }
 
   private queueFit(bounds?: Pick<DOMRectReadOnly, "width" | "height">): void {
@@ -622,7 +654,9 @@ export class WebGlTerminalSurface
     const bounds = this.fitQueue.take(
       () => this.host?.getBoundingClientRect() ?? { width: 0, height: 0 },
     );
-    if (bounds) this.resizeToHost(bounds, false);
+    if (bounds) {
+      this.resizeToHost(bounds, false, true);
+    }
     if (this.compactAfterResize && !this.resizeInteractionActive) {
       this.compactAfterResize = false;
       this.options.model.compactPresentationResources();
@@ -630,17 +664,28 @@ export class WebGlTerminalSurface
     }
   }
 
+  /**
+   * Fits the grid to the host. `observed` fits come from the host changing size: while a resize
+   * gesture is live they keep the grid, the PTY and the renderer as they are (the host clips
+   * or pads the canvas) and the final size is applied once when the gesture ends (see
+   * `TerminalResizeSync`). Every other caller applies at once.
+   */
   private resizeToHost(
     measuredBounds?: Pick<DOMRectReadOnly, "width" | "height">,
     scheduleRender = true,
+    observed = false,
   ): void {
     if (!this.host || !this.renderer || this.documentSuspended) return;
     this.fitQueue.clear();
-    const nextScale = Math.max(1, window.devicePixelRatio || 1);
-    if (nextScale !== this.scale) {
-      this.scale = nextScale;
+    if (devicePixelScale() !== this.scale) {
+      this.syncScale();
       this.runtime.release(this);
-      this.acquireRenderer();
+      try {
+        this.acquireRenderer();
+      } catch (error) {
+        this.handleRendererError(toError(error));
+        return;
+      }
     }
 
     const bounds = measuredBounds ?? this.host.getBoundingClientRect();
@@ -650,7 +695,8 @@ export class WebGlTerminalSurface
       bounds.width,
       bounds.height,
       this.metrics,
-      this.scale,
+      undefined,
+      TERMINAL_RIGHT_GUTTER_CSS_PX,
     );
     if (!fit) return;
     const { cols, rows, pixelWidth, pixelHeight } = fit;
@@ -663,35 +709,51 @@ export class WebGlTerminalSurface
       return;
     }
 
-    const changed =
-      cols !== this.options.model.cols || rows !== this.options.model.rows;
-    if (changed) {
-      this.applyingFit = true;
-      try {
-        this.options.model.resize(cols, rows);
-      } finally {
-        this.applyingFit = false;
-      }
+    if (observed && this.resizeInteractionActive) {
+      return;
     }
+    const outcome = this.resizeSync.request(cols, rows);
+    const changed = outcome === "applied";
     if (changed) this.selection.reconcile();
     const rendererChanged = this.renderer.resize(
       cols,
       rows,
       this.resizeInteractionActive,
+      this.gestureGrowth(),
     );
     if (changed || rendererChanged) {
       this.options.model.setPixelSize(pixelWidth, pixelHeight);
     }
-    if (changed) this.options.onResize(cols, rows);
     this.updateScrollbar();
     if (scheduleRender && (changed || rendererChanged)) {
       this.runtime.schedule(this);
     }
   }
 
+  /** Inside a drag the backing never shrinks and grows once, to the bound the drag cannot exceed. */
+  private gestureGrowth(): GestureGrowth | undefined {
+    const host = this.host;
+    if (!this.resizeInteractionActive || !host) return undefined;
+    return () =>
+      gestureBackingBound(
+        measureGestureBackingEnvironment(
+          host,
+          this.gestureStartInner,
+          this.scale,
+          WEBGL_MAX_BACKING_DIMENSION,
+        ),
+      );
+  }
+
+  /** Adopts the current ratio and re-measures the font at it. */
+  private syncScale(): void {
+    this.scale = devicePixelScale();
+    this.metrics = metricsForScale(this.metrics, this.scale);
+  }
+
   private updateScrollbar(): void {
     if (!this.host || !this.visible || this.documentSuspended) return;
-    this.synchronizedScrollTop = this.scrollbarSync.sync(
+    this.scrollbarSync.sync(
       this.scrollbarViewportHeight,
       this.scrollbar,
       this.scrollbarContent,
@@ -773,20 +835,6 @@ export class WebGlTerminalSurface
   private assertLive(): void {
     if (this.disposed) throw new Error("WebGL terminal surface is disposed");
   }
-}
-
-function fontMetricsKey(metrics: TerminalFontMetrics): string {
-  return [
-    metrics.font.family,
-    metrics.font.size,
-    metrics.font.lineHeight,
-    metrics.font.letterSpacing,
-    metrics.font.weight,
-    metrics.font.fontsVersion ?? 0,
-    metrics.cellWidth,
-    metrics.cellHeight,
-    metrics.baseline,
-  ].join("|");
 }
 
 function toError(error: unknown): Error {

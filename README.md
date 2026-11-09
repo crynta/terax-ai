@@ -44,10 +44,10 @@ Command details and diagnostics are in the [scripts guide](scripts/README.md); r
 ### Terminal
 
 - **One agent by default** in the launcher; choose up to four when needed.
-- **Click output links** to open them in the system browser. Inside the editable command line, use Cmd/Ctrl+click.
+- **Cmd/Ctrl+click links** in terminal output and in the command line to open them in the system browser; file paths in output are linked as well.
 - **Classic or Blocks per tab.** Choose the default for new tabs; `Cmd+T` opens the default and `Cmd+Shift+T` the other kind.
 - **Click to move the cursor** in the command line (Classic tabs). Hold Option to force it without shell integration.
-- **Option as Meta** (both or left only), so `Option+B/F/D` work as word motions while the right Option still types special characters.
+- **Option as Meta** (off, left, right or both, in Settings > General), so `Option+B/F/D` work as word motions while the other Option key still types special characters.
 - Readline shortcuts and mouse-wheel navigation in full-screen apps (`less`, `htop`).
 - **User-installed fonts**, including Nerd Fonts from `~/Library/Fonts`, load into the terminal, so prompt icons render instead of boxes. Compact names like `JetBrainsMono NF` are accepted.
 - **Notification when a long command finishes** while the window or tab is in the background (command, exit code and duration only, never output).

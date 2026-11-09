@@ -13,6 +13,11 @@ export function parseOsc7(data: string): Osc7 | null {
     host = decodeURIComponent(host);
   } catch {}
   let path = m[2];
+  // cmd.exe's PROMPT cannot escape or convert `$P`: its paths arrive literal,
+  // with backslashes, so a folder named `a%20b` must not be percent-decoded.
+  if (/^\/(?:[A-Za-z]:\\|\\\\)/.test(path)) {
+    return { host, path: path.slice(1).replace(/\\/g, "/") };
+  }
   try {
     path = decodeURIComponent(path);
   } catch {}

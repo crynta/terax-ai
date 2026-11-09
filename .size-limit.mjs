@@ -16,7 +16,7 @@ export default [
   {
     name: "total client JS",
     path: ["dist/assets/*.js"],
-    limit: "1515 KB",
+    limit: "1545 KB",
     gzip: true,
   },
   {
@@ -26,7 +26,7 @@ export default [
       "dist/assets/TerminalFitQueue-*.js",
       "dist/assets/ghostty-vt-*.js",
     ],
-    limit: "56 KB",
+    limit: "74 KB",
     gzip: true,
   },
   {
@@ -35,7 +35,7 @@ export default [
       "dist/assets/WebGlTerminalSurface-*.js",
       "dist/assets/WebGlTerminalRuntime-*.js",
     ],
-    limit: "15 KB",
+    limit: "16 KB",
     gzip: true,
   },
   {
@@ -43,5 +43,12 @@ export default [
     path: ["dist/assets/ghostty-vt-*.wasm"],
     limit: "450 KB",
     gzip: true,
+  },
+  {
+    name: "terminal private-use symbol faces (the second loads only on use)",
+    path: ["dist/assets/terax-terminal-symbols-*.woff2"],
+    limit: "730 KB",
+    gzip: false,
+    brotli: false,
   },
 ];

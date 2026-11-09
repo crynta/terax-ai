@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
@@ -8,27 +8,26 @@ use grep_searcher::sinks::UTF8;
 use grep_searcher::{BinaryDetection, SearcherBuilder};
 use ignore::{WalkBuilder, WalkState};
 use serde::Serialize;
+use tauri::{AppHandle, State};
 
-use super::to_canon;
+use super::supersede::Supersede;
+use super::{blocking, display_path, to_canon};
 #[cfg(unix)]
 use crate::modules::remote::search::{self as remote_search, CaseMode, Tool};
 use crate::modules::remote::RemoteState;
 use crate::modules::workspace::{local_path, WorkspaceEnv};
-use tauri::{AppHandle, Manager, State};
 
 const FILE_SIZE_CAP: u64 = 5 * 1024 * 1024;
 const DEFAULT_MAX_RESULTS: usize = 200;
 const HARD_MAX_RESULTS: usize = 2000;
 const GLOB_DEFAULT_RESULTS: usize = 500;
 
-/// Supersession counter for interactive content search. Each new interactive
-/// query bumps the generation; in-flight walks observe the change and quit,
-/// so fast typing stops superseded searches server-side instead of letting
-/// them run to completion.
-#[derive(Default)]
-pub struct ContentSearchState {
-    generation: AtomicU64,
-}
+/// Supersession key for the command palette's live content search: each new
+/// query cancels the previous walk on its worker threads.
+const INTERACTIVE_KEY: &str = "grep-interactive";
+/// Walker threads per search. The default is one per core, which for a burst of
+/// keystrokes spawned a dozen threads per query.
+const WALK_THREADS: usize = 4;
 
 #[derive(Serialize)]
 pub struct GrepHit {
@@ -43,6 +42,8 @@ pub struct GrepResponse {
     pub hits: Vec<GrepHit>,
     pub truncated: bool,
     pub files_scanned: usize,
+    /// Stopped early because a newer query replaced this one.
+    pub cancelled: bool,
 }
 
 fn build_globset(patterns: &[String]) -> Result<Option<GlobSet>, String> {
@@ -87,6 +88,7 @@ fn search_tree(
         .ignore(true)
         .parents(true)
         .follow_links(false)
+        .threads(WALK_THREADS)
         .build_parallel();
 
     let hits: Arc<Mutex<Vec<GrepHit>>> = Arc::new(Mutex::new(Vec::new()));
@@ -171,6 +173,7 @@ fn search_tree(
         hits: final_hits,
         truncated: truncated.load(Ordering::Relaxed),
         files_scanned: scanned.load(Ordering::Relaxed),
+        cancelled: cancel(),
     }
 }
 
@@ -215,10 +218,58 @@ fn grep_remote(
         hits,
         truncated,
         files_scanned: out.searched.unwrap_or(files.len()),
+        cancelled: false,
     })
 }
 
-pub fn fs_grep_local(
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn fs_grep(
+    app: AppHandle,
+    remote: State<'_, RemoteState>,
+    pattern: String,
+    root: String,
+    glob: Option<Vec<String>>,
+    case_insensitive: Option<bool>,
+    max_results: Option<usize>,
+    workspace: Option<WorkspaceEnv>,
+) -> Result<GrepResponse, String> {
+    #[cfg(unix)]
+    if let Some(WorkspaceEnv::Ssh { host }) = &workspace {
+        if pattern.is_empty() {
+            return Err("empty pattern".into());
+        }
+        let dir = remote_search::socket_dir_for(&app.config().identifier, &remote, host)?;
+        let cap = max_results
+            .unwrap_or(DEFAULT_MAX_RESULTS)
+            .clamp(1, HARD_MAX_RESULTS);
+        let case = if case_insensitive.unwrap_or(false) {
+            CaseMode::Insensitive
+        } else {
+            CaseMode::Sensitive
+        };
+        let globs = glob.unwrap_or_default();
+        let host = host.clone();
+        return blocking(move || {
+            grep_remote(&dir, &host, &root, &pattern, false, case, &globs, cap)
+        })
+        .await;
+    }
+    let _ = (&app, &remote);
+    blocking(move || {
+        run_grep(
+            pattern,
+            root,
+            glob,
+            case_insensitive,
+            max_results,
+            workspace,
+        )
+    })
+    .await
+}
+
+pub fn run_grep(
     pattern: String,
     root: String,
     glob: Option<Vec<String>>,
@@ -257,18 +308,73 @@ pub fn fs_grep_local(
     ))
 }
 
-fn grep_interactive_local(
-    state: &ContentSearchState,
+/// Interactive content search for the command palette. Treats the query as a
+/// literal (smart-case), and self-cancels when a newer query arrives. The
+/// generation is bumped when the command is dispatched, so the previous walk
+/// stops even though it is still occupying a blocking thread.
+#[tauri::command]
+pub async fn fs_grep_interactive(
+    app: AppHandle,
+    remote: State<'_, RemoteState>,
+    supersede: State<'_, Supersede>,
     pattern: String,
     root: String,
     max_results: Option<usize>,
     workspace: Option<WorkspaceEnv>,
 ) -> Result<GrepResponse, String> {
+    let ticket = supersede.begin(INTERACTIVE_KEY);
+    #[cfg(unix)]
+    if let Some(WorkspaceEnv::Ssh { host }) = &workspace {
+        if pattern.trim().is_empty() {
+            return Err("empty pattern".into());
+        }
+        let dir = remote_search::socket_dir_for(&app.config().identifier, &remote, host)?;
+        let cap = max_results
+            .unwrap_or(DEFAULT_MAX_RESULTS)
+            .clamp(1, HARD_MAX_RESULTS);
+        let host = host.clone();
+        return blocking(move || {
+            let res = grep_remote(
+                &dir,
+                &host,
+                &root,
+                &pattern,
+                true,
+                CaseMode::Smart,
+                &[],
+                cap,
+            )?;
+            if ticket.is_superseded() {
+                return Ok(GrepResponse {
+                    hits: Vec::new(),
+                    truncated: false,
+                    files_scanned: 0,
+                    cancelled: true,
+                });
+            }
+            Ok(res)
+        })
+        .await;
+    }
+    let _ = (&app, &remote);
+    blocking(move || {
+        run_grep_interactive(pattern, root, max_results, workspace, &|| {
+            ticket.is_superseded()
+        })
+    })
+    .await
+}
+
+pub fn run_grep_interactive(
+    pattern: String,
+    root: String,
+    max_results: Option<usize>,
+    workspace: Option<WorkspaceEnv>,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Result<GrepResponse, String> {
     if pattern.trim().is_empty() {
         return Err("empty pattern".into());
     }
-    let my_gen = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
-
     let workspace = WorkspaceEnv::from_option(workspace);
     let root_path = local_path(&root, &workspace)?;
     if !root_path.is_dir() {
@@ -284,9 +390,8 @@ fn grep_interactive_local(
         .build(&escape_literal(&pattern))
         .map_err(|e| format!("bad pattern: {e}"))?;
 
-    let cancel = || state.generation.load(Ordering::SeqCst) != my_gen;
     Ok(search_tree(
-        &root_path, &root, &workspace, &matcher, &None, cap, &cancel,
+        &root_path, &root, &workspace, &matcher, &None, cap, cancel,
     ))
 }
 
@@ -302,7 +407,51 @@ pub struct GlobResponse {
     pub truncated: bool,
 }
 
-pub fn fs_glob_local(
+#[tauri::command]
+pub async fn fs_glob(
+    app: AppHandle,
+    remote: State<'_, RemoteState>,
+    pattern: String,
+    root: String,
+    max_results: Option<usize>,
+    workspace: Option<WorkspaceEnv>,
+) -> Result<GlobResponse, String> {
+    #[cfg(unix)]
+    if let Some(WorkspaceEnv::Ssh { host }) = &workspace {
+        if pattern.is_empty() {
+            return Err("empty pattern".into());
+        }
+        let cap = max_results
+            .unwrap_or(GLOB_DEFAULT_RESULTS)
+            .clamp(1, HARD_MAX_RESULTS);
+        let set = Glob::new(&pattern)
+            .map_err(|e| format!("bad glob: {e}"))?
+            .compile_matcher();
+        let dir = remote_search::socket_dir_for(&app.config().identifier, &remote, host)?;
+        let host = host.clone();
+        return blocking(move || {
+            let listing = remote_search::list_files(&dir, &host, &root, false, None)?;
+            let mut truncated = listing.truncated;
+            let mut hits = Vec::new();
+            for rel in listing.files.into_iter().filter(|r| set.is_match(r)) {
+                if hits.len() >= cap {
+                    truncated = true;
+                    break;
+                }
+                hits.push(GlobHit {
+                    path: remote_search::join_display(&root, &rel),
+                    rel,
+                });
+            }
+            Ok(GlobResponse { hits, truncated })
+        })
+        .await;
+    }
+    let _ = (&app, &remote);
+    blocking(move || run_glob(pattern, root, max_results, workspace)).await
+}
+
+pub fn run_glob(
     pattern: String,
     root: String,
     max_results: Option<usize>,
@@ -363,186 +512,6 @@ pub fn fs_glob_local(
     Ok(GlobResponse { hits, truncated })
 }
 
-#[allow(clippy::too_many_arguments)]
-#[tauri::command]
-pub async fn fs_grep(
-    app: AppHandle,
-    remote: State<'_, RemoteState>,
-    pattern: String,
-    root: String,
-    glob: Option<Vec<String>>,
-    case_insensitive: Option<bool>,
-    max_results: Option<usize>,
-    workspace: Option<WorkspaceEnv>,
-) -> Result<GrepResponse, String> {
-    #[cfg(unix)]
-    if let Some(WorkspaceEnv::Ssh { host }) = &workspace {
-        if pattern.is_empty() {
-            return Err("empty pattern".into());
-        }
-        let dir = remote_search::socket_dir_for(&app.config().identifier, &remote, host)?;
-        let cap = max_results
-            .unwrap_or(DEFAULT_MAX_RESULTS)
-            .clamp(1, HARD_MAX_RESULTS);
-        let case = if case_insensitive.unwrap_or(false) {
-            CaseMode::Insensitive
-        } else {
-            CaseMode::Sensitive
-        };
-        let globs = glob.unwrap_or_default();
-        let host = host.clone();
-        return tauri::async_runtime::spawn_blocking(move || {
-            grep_remote(&dir, &host, &root, &pattern, false, case, &globs, cap)
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    }
-    let _ = (&app, &remote);
-    tauri::async_runtime::spawn_blocking(move || {
-        fs_grep_local(
-            pattern,
-            root,
-            glob,
-            case_insensitive,
-            max_results,
-            workspace,
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-/// Interactive content search for the command palette. Treats the query as a
-/// literal (smart-case), and self-cancels when a newer query arrives.
-#[tauri::command]
-pub async fn fs_grep_interactive(
-    app: AppHandle,
-    remote: State<'_, RemoteState>,
-    state: State<'_, ContentSearchState>,
-    pattern: String,
-    root: String,
-    max_results: Option<usize>,
-    workspace: Option<WorkspaceEnv>,
-) -> Result<GrepResponse, String> {
-    #[cfg(unix)]
-    if let Some(WorkspaceEnv::Ssh { host }) = &workspace {
-        if pattern.trim().is_empty() {
-            return Err("empty pattern".into());
-        }
-        let my_gen = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let dir = remote_search::socket_dir_for(&app.config().identifier, &remote, host)?;
-        let cap = max_results
-            .unwrap_or(DEFAULT_MAX_RESULTS)
-            .clamp(1, HARD_MAX_RESULTS);
-        let host = host.clone();
-        let handle = app.clone();
-        return tauri::async_runtime::spawn_blocking(move || {
-            let res = grep_remote(
-                &dir,
-                &host,
-                &root,
-                &pattern,
-                true,
-                CaseMode::Smart,
-                &[],
-                cap,
-            )?;
-            let state = handle.state::<ContentSearchState>();
-            if state.generation.load(Ordering::SeqCst) != my_gen {
-                return Ok(GrepResponse {
-                    hits: Vec::new(),
-                    truncated: false,
-                    files_scanned: 0,
-                });
-            }
-            Ok(res)
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    }
-    let _ = &remote;
-    let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = handle.state::<ContentSearchState>();
-        grep_interactive_local(&state, pattern, root, max_results, workspace)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn fs_glob(
-    app: AppHandle,
-    remote: State<'_, RemoteState>,
-    pattern: String,
-    root: String,
-    max_results: Option<usize>,
-    workspace: Option<WorkspaceEnv>,
-) -> Result<GlobResponse, String> {
-    #[cfg(unix)]
-    if let Some(WorkspaceEnv::Ssh { host }) = &workspace {
-        if pattern.is_empty() {
-            return Err("empty pattern".into());
-        }
-        let cap = max_results
-            .unwrap_or(GLOB_DEFAULT_RESULTS)
-            .clamp(1, HARD_MAX_RESULTS);
-        let set = Glob::new(&pattern)
-            .map_err(|e| format!("bad glob: {e}"))?
-            .compile_matcher();
-        let dir = remote_search::socket_dir_for(&app.config().identifier, &remote, host)?;
-        let host = host.clone();
-        return tauri::async_runtime::spawn_blocking(move || {
-            let listing = remote_search::list_files(&dir, &host, &root, false, None)?;
-            let mut truncated = listing.truncated;
-            let mut hits = Vec::new();
-            for rel in listing.files.into_iter().filter(|r| set.is_match(r)) {
-                if hits.len() >= cap {
-                    truncated = true;
-                    break;
-                }
-                hits.push(GlobHit {
-                    path: remote_search::join_display(&root, &rel),
-                    rel,
-                });
-            }
-            Ok(GlobResponse { hits, truncated })
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    }
-    let _ = (&app, &remote);
-    tauri::async_runtime::spawn_blocking(move || {
-        fs_glob_local(pattern, root, max_results, workspace)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-fn display_path(
-    path: &std::path::Path,
-    root_path: &std::path::Path,
-    root_display: &str,
-    workspace: &WorkspaceEnv,
-) -> String {
-    match workspace {
-        WorkspaceEnv::Local => {}
-        WorkspaceEnv::Wsl { .. } | WorkspaceEnv::Ssh { .. } => {
-            if let Ok(rel) = path.strip_prefix(root_path) {
-                let rel = to_canon(rel);
-                return if rel.is_empty() {
-                    root_display.to_string()
-                } else if root_display.ends_with('/') {
-                    format!("{root_display}{rel}")
-                } else {
-                    format!("{root_display}/{rel}")
-                };
-            }
-        }
-    }
-    to_canon(path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -582,5 +551,54 @@ mod tests {
             &|| true,
         );
         assert!(stopped.hits.is_empty(), "cancelled search yields nothing");
+    }
+
+    #[test]
+    fn a_walk_stops_soon_after_it_is_superseded_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..400 {
+            std::fs::write(dir.path().join(format!("f{i}.txt")), "needle\n").unwrap();
+        }
+        let matcher = RegexMatcherBuilder::new().build("needle").unwrap();
+        let ws = WorkspaceEnv::from_option(None);
+        let root_display = dir.path().to_string_lossy().to_string();
+        let polls = AtomicUsize::new(0);
+        let cancel = || polls.fetch_add(1, Ordering::SeqCst) >= 20;
+
+        let out = search_tree(
+            dir.path(),
+            &root_display,
+            &ws,
+            &matcher,
+            &None,
+            2000,
+            &cancel,
+        );
+        assert!(out.cancelled);
+        assert!(
+            out.files_scanned < 100,
+            "kept scanning after cancellation: {}",
+            out.files_scanned
+        );
+    }
+
+    #[test]
+    fn interactive_search_reports_not_cancelled_when_it_runs_to_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "Find Me\n").unwrap();
+        let out = run_grep_interactive(
+            "find me".into(),
+            dir.path().to_string_lossy().into_owned(),
+            None,
+            None,
+            &|| false,
+        )
+        .unwrap();
+        assert!(!out.cancelled);
+        assert_eq!(
+            out.hits.len(),
+            1,
+            "smart-case: lowercase query matches any case"
+        );
     }
 }

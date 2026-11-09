@@ -7,6 +7,7 @@ import type {
 } from "@/modules/terminal/block/lib/blockTypes";
 import type { BlockMode } from "@/modules/terminal/block/lib/modeMachine";
 import type { GhosttyTerminalModelApi } from "@/modules/terminal/ghostty/GhosttyTerminalModel";
+import { decodeBlockCommand } from "@/modules/terminal/ghostty/core/blockCommand";
 
 const MAX_BLOCKS = 1000;
 const MAX_METADATA_UNITS = 256 * 1024;
@@ -48,6 +49,7 @@ export class GhosttyBlocks {
   private sequence = 0;
   private metadataUnits = 0;
   private clearGeneration = 0;
+  private entryRevision = 0;
 
   constructor(model: GhosttyTerminalModelApi) {
     requireBlockModel(model);
@@ -64,6 +66,15 @@ export class GhosttyBlocks {
     return this.entries.length > 0;
   }
 
+  /**
+   * Bumps whenever the set of blocks or any block's metadata can have changed
+   * (start, finish, clear). Lets callers skip `visibleBlocks` while it, the
+   * viewport and the mode are all unchanged.
+   */
+  get revision(): number {
+    return this.entryRevision;
+  }
+
   diagnostics(): { blocks: number; metadataBytes: number } {
     return {
       blocks: this.entries.length,
@@ -77,12 +88,25 @@ export class GhosttyBlocks {
   }
 
   handle(event: GhosttyTerminalEvent, cwd: string): void {
+    if (
+      event.type === "end-of-input" ||
+      event.type === "end-of-command" ||
+      event.type === "screen-cleared" ||
+      event.type === "overflow"
+    )
+      this.entryRevision++;
     if (event.type === "prompt-end") {
       this.integrated = true;
       this.blockInputDisabled = event.blockInput === false;
     }
     if (event.type === "prompt-start" || event.type === "prompt-end")
       this.phase = "prompt";
+    // A shell that replaced itself (exec zsh) or died inside a command never
+    // reports its end; the next prompt does, or the block would run forever.
+    if (event.type === "prompt-start" && this.live && event.marker) {
+      this.finish(event.marker, null);
+      this.entryRevision++;
+    }
     if (event.type === "end-of-input") {
       this.integrated = true;
       this.phase = "running";
@@ -142,6 +166,7 @@ export class GhosttyBlocks {
   private clearMetadata(): void {
     this.clearSelection();
     this.clearGeneration++;
+    this.entryRevision++;
     this.entries = [];
     this.metadataUnits = 0;
     this.live = null;
@@ -371,20 +396,9 @@ export class GhosttyBlocks {
   }
 
   dispose(): void {
-    if (!this.model.isDisposed?.()) this.model.enableSemanticMarkers(false);
+    if (this.model.isDisposed?.()) return;
+    this.model.enableSemanticMarkers(false);
   }
-}
-
-export function decodeBlockCommand(raw: string): string {
-  if (raw.startsWith("cmdline_url=")) {
-    try {
-      return decodeURIComponent(raw.slice(12).split(";")[0]);
-    } catch {
-      return "";
-    }
-  }
-  if (/^(?:aid|cl|cmdline|redraw)=/.test(raw)) return "";
-  return raw;
 }
 
 export function matchCellText(

@@ -20,6 +20,15 @@ import {
   normalizeAgentLaunchCommands,
 } from "@/modules/agents/lib/launcher";
 import type { KeyBinding, ShortcutId } from "@/modules/shortcuts/shortcuts";
+import {
+  coerceMacOptionAsAlt,
+  DEFAULT_MAC_OPTION_AS_ALT,
+  type MacOptionAsAlt,
+} from "@/modules/terminal/ghostty/input/macOptionAsAlt";
+import {
+  clampScrollSpeed,
+  DEFAULT_SCROLL_SPEED,
+} from "@/modules/terminal/ghostty/input/terminalWheel";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { LazyStore } from "@tauri-apps/plugin-store";
 
@@ -158,7 +167,7 @@ export type Preferences = {
   editorWordWrapColumn: number;
   showHidden: boolean;
   explorerGitDecorations: boolean;
-  terminalRenderer: "auto" | "webgl";
+  terminalRenderer: TerminalRendererSetting;
   terminalScreenReader: boolean;
   terminalCursorBlink: boolean;
   terminalCursorStyle: TerminalCursorStyle;
@@ -168,6 +177,8 @@ export type Preferences = {
   terminalLetterSpacing: number;
   terminalFontSize: number;
   terminalScrollback: number;
+  terminalScrollSpeed: number;
+  terminalMacOptionAsAlt: MacOptionAsAlt;
   confirmCloseRunningTerminal: boolean;
   lastWslDistro: string | null;
   zoomLevel: number;
@@ -189,7 +200,6 @@ export type Preferences = {
   lspCustomServers: LspCustomServer[];
   terminalDefaultMode: TerminalDefaultMode;
   terminalClickToMoveCursor: boolean;
-  terminalOptionAsMeta: TerminalOptionAsMeta;
   terminalCopyOnSelect: boolean;
   sshRemoteShellIntegration: boolean;
   aiRemoteToolsReadOnly: boolean;
@@ -198,8 +208,6 @@ export type Preferences = {
 };
 
 export type TerminalDefaultMode = "classic" | "blocks";
-
-export type TerminalOptionAsMeta = "off" | "left" | "both";
 
 export type EditorFormatter =
   | "lsp"
@@ -277,6 +285,8 @@ const KEY_TERMINAL_SHELL = "terminalShell";
 const KEY_TERMINAL_LETTER_SPACING = "terminalLetterSpacing";
 const KEY_TERMINAL_FONT_SIZE = "terminalFontSize";
 const KEY_TERMINAL_SCROLLBACK = "terminalScrollback";
+const KEY_TERMINAL_SCROLL_SPEED = "terminalScrollSpeed";
+const KEY_TERMINAL_MAC_OPTION_AS_ALT = "terminalMacOptionAsAlt";
 const KEY_CONFIRM_CLOSE_RUNNING_TERMINAL = "confirmCloseRunningTerminal";
 const KEY_LAST_WSL_DISTRO = "lastWslDistro";
 const KEY_ZOOM_LEVEL = "zoomLevel";
@@ -296,15 +306,14 @@ const KEY_LSP_ACTIVATION = "lspActivation";
 const KEY_LSP_CUSTOM_SERVERS = "lspCustomServers";
 const KEY_TERMINAL_DEFAULT_MODE = "terminalDefaultMode";
 const KEY_TERMINAL_CLICK_TO_MOVE_CURSOR = "terminalClickToMoveCursor";
-const KEY_TERMINAL_OPTION_AS_META = "terminalOptionAsMeta";
 const KEY_TERMINAL_COPY_ON_SELECT = "terminalCopyOnSelect";
 const KEY_SSH_REMOTE_SHELL_INTEGRATION = "sshRemoteShellIntegration";
 const KEY_AI_REMOTE_TOOLS_READ_ONLY = "aiRemoteToolsReadOnly";
 const KEY_NOTIFY_LONG_COMMANDS_SECONDS = "notifyLongCommandsSeconds";
 
-export const TERMINAL_FONT_SIZE_DEFAULT = 14;
-export const TERMINAL_FONT_SIZE_MIN = 8;
-export const TERMINAL_FONT_SIZE_MAX = 32;
+const TERMINAL_FONT_SIZE_DEFAULT = 14;
+const TERMINAL_FONT_SIZE_MIN = 8;
+const TERMINAL_FONT_SIZE_MAX = 32;
 
 export const TERMINAL_FONT_SIZES = [
   10, 12, 13, 14, 15, 16, 18, 20, 22, 24,
@@ -321,9 +330,9 @@ export const EDITOR_WORD_WRAP_COLUMN_DEFAULT = 80;
 export const EDITOR_WORD_WRAP_COLUMN_MIN = 20;
 export const EDITOR_WORD_WRAP_COLUMN_MAX = 500;
 
-export const TERMINAL_SCROLLBACK_DEFAULT = 2000;
-export const TERMINAL_SCROLLBACK_MIN = 200;
-export const TERMINAL_SCROLLBACK_MAX = 50_000;
+const TERMINAL_SCROLLBACK_DEFAULT = 2000;
+const TERMINAL_SCROLLBACK_MIN = 200;
+const TERMINAL_SCROLLBACK_MAX = 50_000;
 export const TERMINAL_SCROLLBACK_PRESETS = [
   500, 1000, 2000, 5000, 10_000, 25_000,
 ] as const;
@@ -340,7 +349,10 @@ export const DEFAULT_PREFERENCES: Preferences = {
   editorFontSize: EDITOR_FONT_SIZE_DEFAULT,
   customInstructions: "",
   autostart: false,
-  windowVibrancy: true,
+  // Off by default: a translucent window keeps the compositor blending the
+  // whole frame every present. An explicitly stored choice (either value)
+  // always wins; only an absent key falls back to this.
+  windowVibrancy: false,
   restoreWindowState: true,
   autocompleteEnabled: false,
   autocompleteTrigger: "auto",
@@ -377,6 +389,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   terminalLetterSpacing: 0,
   terminalFontSize: TERMINAL_FONT_SIZE_DEFAULT,
   terminalScrollback: TERMINAL_SCROLLBACK_DEFAULT,
+  terminalScrollSpeed: DEFAULT_SCROLL_SPEED,
+  terminalMacOptionAsAlt: DEFAULT_MAC_OPTION_AS_ALT,
   confirmCloseRunningTerminal: true,
   lastWslDistro: null,
   zoomLevel: 1.0,
@@ -396,7 +410,6 @@ export const DEFAULT_PREFERENCES: Preferences = {
   lspCustomServers: [],
   terminalDefaultMode: "classic",
   terminalClickToMoveCursor: true,
-  terminalOptionAsMeta: "off",
   terminalCopyOnSelect: false,
   sshRemoteShellIntegration: true,
   aiRemoteToolsReadOnly: true,
@@ -532,8 +545,9 @@ export async function loadPreferences(): Promise<Preferences> {
     explorerGitDecorations:
       get<boolean>(KEY_EXPLORER_GIT_DECORATIONS) ??
       DEFAULT_PREFERENCES.explorerGitDecorations,
-    terminalRenderer:
-      get<string>(KEY_TERMINAL_RENDERER) === "webgl" ? "webgl" : "auto",
+    terminalRenderer: coerceTerminalRenderer(
+      get<string>(KEY_TERMINAL_RENDERER),
+    ),
     terminalScreenReader: get<boolean>(KEY_TERMINAL_SCREEN_READER) === true,
     terminalCursorBlink:
       get<boolean>(KEY_TERMINAL_CURSOR_BLINK) ??
@@ -559,6 +573,12 @@ export async function loadPreferences(): Promise<Preferences> {
     terminalScrollback: clampScrollback(
       get<number>(KEY_TERMINAL_SCROLLBACK) ??
         DEFAULT_PREFERENCES.terminalScrollback,
+    ),
+    terminalScrollSpeed: clampScrollSpeed(
+      get<number>(KEY_TERMINAL_SCROLL_SPEED),
+    ),
+    terminalMacOptionAsAlt: coerceMacOptionAsAlt(
+      get<unknown>(KEY_TERMINAL_MAC_OPTION_AS_ALT),
     ),
     confirmCloseRunningTerminal:
       get<boolean>(KEY_CONFIRM_CLOSE_RUNNING_TERMINAL) ??
@@ -615,9 +635,6 @@ export async function loadPreferences(): Promise<Preferences> {
       get<unknown>(KEY_TERMINAL_CLICK_TO_MOVE_CURSOR),
       DEFAULT_PREFERENCES.terminalClickToMoveCursor,
     ),
-    terminalOptionAsMeta: coerceTerminalOptionAsMeta(
-      get<unknown>(KEY_TERMINAL_OPTION_AS_META),
-    ),
     terminalCopyOnSelect: coerceBool(
       get<unknown>(KEY_TERMINAL_COPY_ON_SELECT),
       DEFAULT_PREFERENCES.terminalCopyOnSelect,
@@ -646,14 +663,6 @@ export function coerceTerminalDefaultMode(value: unknown): TerminalDefaultMode {
     : DEFAULT_PREFERENCES.terminalDefaultMode;
 }
 
-export function coerceTerminalOptionAsMeta(
-  value: unknown,
-): TerminalOptionAsMeta {
-  return value === "off" || value === "left" || value === "both"
-    ? value
-    : DEFAULT_PREFERENCES.terminalOptionAsMeta;
-}
-
 export const NOTIFY_LONG_COMMANDS_MAX_SECONDS = 86_400;
 
 export function clampNotifySeconds(value: unknown): number {
@@ -674,15 +683,6 @@ export async function setTerminalClickToMoveCursor(
   value: boolean,
 ): Promise<void> {
   await writePref(KEY_TERMINAL_CLICK_TO_MOVE_CURSOR, coerceBool(value, true));
-}
-
-export async function setTerminalOptionAsMeta(
-  value: TerminalOptionAsMeta,
-): Promise<void> {
-  await writePref(
-    KEY_TERMINAL_OPTION_AS_META,
-    coerceTerminalOptionAsMeta(value),
-  );
 }
 
 export async function setTerminalCopyOnSelect(value: boolean): Promise<void> {
@@ -923,9 +923,9 @@ export async function setExplorerGitDecorations(value: boolean): Promise<void> {
 }
 
 export async function setTerminalRenderer(
-  value: "auto" | "webgl",
+  value: TerminalRendererSetting,
 ): Promise<void> {
-  await writePref(KEY_TERMINAL_RENDERER, value === "webgl" ? "webgl" : "auto");
+  await writePref(KEY_TERMINAL_RENDERER, coerceTerminalRenderer(value));
 }
 
 export async function setTerminalScreenReader(value: boolean): Promise<void> {
@@ -952,6 +952,15 @@ export async function setTerminalFontFamily(value: string): Promise<void> {
 
 const TERMINAL_FONT_WEIGHT_VALUES = new Set(["normal", "500", "600", "bold"]);
 
+/** Renderer for new terminals: WebGPU with WebGL fallback, WebGPU, or WebGL. */
+export type TerminalRendererSetting = "auto" | "webgpu" | "webgl";
+
+export function coerceTerminalRenderer(
+  value: unknown,
+): TerminalRendererSetting {
+  return value === "webgl" || value === "webgpu" ? value : "auto";
+}
+
 export function coerceFontWeight(value: string): string {
   const v = value.trim();
   return TERMINAL_FONT_WEIGHT_VALUES.has(v) ? v : "normal";
@@ -963,6 +972,16 @@ export async function setTerminalFontWeight(value: string): Promise<void> {
 
 export async function setTerminalShell(value: string): Promise<void> {
   await writePref(KEY_TERMINAL_SHELL, value.trim());
+}
+
+export async function setTerminalMacOptionAsAlt(
+  value: MacOptionAsAlt,
+): Promise<void> {
+  await writePref(KEY_TERMINAL_MAC_OPTION_AS_ALT, coerceMacOptionAsAlt(value));
+}
+
+export async function setTerminalScrollSpeed(value: number): Promise<void> {
+  await writePref(KEY_TERMINAL_SCROLL_SPEED, clampScrollSpeed(value));
 }
 
 export async function setTerminalLetterSpacing(value: number): Promise<void> {
@@ -1082,10 +1101,6 @@ export async function setShortcuts(
   await writePref(KEY_SHORTCUTS, value);
 }
 
-export async function resetShortcuts(): Promise<void> {
-  await writePref(KEY_SHORTCUTS, DEFAULT_PREFERENCES.shortcuts);
-}
-
 export type PrefKey = keyof Preferences;
 
 /** Subscribe to changes from any window (settings → main). */
@@ -1141,6 +1156,8 @@ export async function onPreferencesChange(
     [KEY_TERMINAL_LETTER_SPACING]: "terminalLetterSpacing",
     [KEY_TERMINAL_FONT_SIZE]: "terminalFontSize",
     [KEY_TERMINAL_SCROLLBACK]: "terminalScrollback",
+    [KEY_TERMINAL_SCROLL_SPEED]: "terminalScrollSpeed",
+    [KEY_TERMINAL_MAC_OPTION_AS_ALT]: "terminalMacOptionAsAlt",
     [KEY_CONFIRM_CLOSE_RUNNING_TERMINAL]: "confirmCloseRunningTerminal",
     [KEY_LAST_WSL_DISTRO]: "lastWslDistro",
     [KEY_ZOOM_LEVEL]: "zoomLevel",
@@ -1160,7 +1177,6 @@ export async function onPreferencesChange(
     [KEY_LSP_CUSTOM_SERVERS]: "lspCustomServers",
     [KEY_TERMINAL_DEFAULT_MODE]: "terminalDefaultMode",
     [KEY_TERMINAL_CLICK_TO_MOVE_CURSOR]: "terminalClickToMoveCursor",
-    [KEY_TERMINAL_OPTION_AS_META]: "terminalOptionAsMeta",
     [KEY_TERMINAL_COPY_ON_SELECT]: "terminalCopyOnSelect",
     [KEY_SSH_REMOTE_SHELL_INTEGRATION]: "sshRemoteShellIntegration",
     [KEY_AI_REMOTE_TOOLS_READ_ONLY]: "aiRemoteToolsReadOnly",

@@ -1,11 +1,46 @@
 mod common;
 
 use common::{git_available, FsFixture, GitRepoFixture};
-use terax_lib::modules::fs::grep::{fs_glob_local as fs_glob, fs_grep_local as fs_grep};
-use terax_lib::modules::fs::search::{
-    fs_list_files_local as fs_list_files, fs_search_local as fs_search,
-};
+use terax_lib::modules::fs::grep::{run_glob as fs_glob, run_grep as fs_grep};
+use terax_lib::modules::fs::index::FileIndexState;
+use terax_lib::modules::fs::search::{run_list_files, run_search, SearchOptions};
 use terax_lib::modules::fs::tree::{list_subdirs_local, read_dir_local, DirEntry, EntryKind};
+
+fn fs_search(
+    root: String,
+    query: String,
+    limit: Option<usize>,
+    workspace: Option<terax_lib::modules::workspace::WorkspaceEnv>,
+    show_hidden: Option<bool>,
+) -> Result<terax_lib::modules::fs::search::SearchResult, String> {
+    run_search(
+        &FileIndexState::default(),
+        root,
+        query,
+        limit,
+        workspace,
+        show_hidden,
+        SearchOptions::default(),
+        &|| false,
+    )
+}
+
+fn fs_list_files(
+    root: String,
+    limit: Option<usize>,
+    max_depth: Option<usize>,
+    workspace: Option<terax_lib::modules::workspace::WorkspaceEnv>,
+    show_hidden: Option<bool>,
+) -> Result<terax_lib::modules::fs::search::ListFilesResult, String> {
+    run_list_files(
+        &FileIndexState::default(),
+        root,
+        limit,
+        max_depth,
+        workspace,
+        show_hidden,
+    )
+}
 
 #[test]
 fn grep_finds_matches_and_returns_relative_paths() {

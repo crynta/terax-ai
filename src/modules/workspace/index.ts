@@ -1,5 +1,6 @@
 export {
   fsFor,
+  type FsCopyResult,
   type FsDeleteBatchResult,
   type FsDirEntry,
   type FsFileStat,
@@ -26,5 +27,4 @@ export {
   useWorkspaceEnvStore,
   workspaceScopeKey,
   type WorkspaceEnv,
-  type WslDistro,
 } from "./env";

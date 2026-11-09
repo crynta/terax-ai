@@ -3,13 +3,10 @@ import type { CustomEndpoint } from "../config";
 import { runAgentStream, type AgentUsageDelta } from "./agent";
 import type { ProviderKeys, CustomEndpointKeys } from "./keyring";
 import { formatAiError } from "./errors";
-import { type WorkspaceEnv, workspaceScopeKey } from "@/modules/workspace";
+import type { WorkspaceEnv } from "@/modules/workspace";
 import type { Native } from "./native";
 import { type BaseToolContext, bindRunContext } from "./runContext";
-
-const TERAX_MD_MAX_BYTES = 32 * 1024;
-type MemoryCacheEntry = { content: string | null; mtime: number };
-const projectMemoryCache = new Map<string, MemoryCacheEntry>();
+import { checkReadable } from "./security";
 
 async function readTeraxMd(
   workspaceRoot: string | null,
@@ -18,23 +15,11 @@ async function readTeraxMd(
 ): Promise<string | null> {
   if (!workspaceRoot) return null;
   const path = `${workspaceRoot.replace(/\/$/, "")}/TERAX.md`;
-  const cacheKey = `${workspaceScopeKey(env)}\0${workspaceRoot}`;
-  const cached = projectMemoryCache.get(cacheKey);
-  if (cached && Date.now() - cached.mtime < 30_000) return cached.content;
   try {
-    const r = await native.readFile(path);
-    if (r.kind !== "text") {
-      projectMemoryCache.set(cacheKey, { content: null, mtime: Date.now() });
-      return null;
-    }
-    const content =
-      r.content.length > TERAX_MD_MAX_BYTES
-        ? r.content.slice(0, TERAX_MD_MAX_BYTES)
-        : r.content;
-    projectMemoryCache.set(cacheKey, { content, mtime: Date.now() });
-    return content;
+    const canonical = await native.canonicalize(path, env);
+    if (!checkReadable(canonical).ok || !checkReadable(path).ok) return null;
+    return await native.readProjectMemory(workspaceRoot, canonical, env);
   } catch {
-    projectMemoryCache.set(cacheKey, { content: null, mtime: Date.now() });
     return null;
   }
 }
@@ -184,11 +169,4 @@ function formatEnvBlock(live: LiveSnapshot): string | null {
   if (live.terminalPrivate) lines.push("active_terminal_mode: private");
   if (lines.length === 0) return null;
   return `<env>\n${lines.join("\n")}\n</env>`;
-}
-
-export const CONTEXT_BLOCK_RE =
-  /^<terminal-context[^>]*>[\s\S]*?<\/terminal-context>\n*/;
-
-export function stripContextBlock(text: string): string {
-  return text.replace(CONTEXT_BLOCK_RE, "");
 }

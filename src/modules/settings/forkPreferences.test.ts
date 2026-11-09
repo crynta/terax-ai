@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   clampNotifySeconds,
   coerceTerminalDefaultMode,
-  coerceTerminalOptionAsMeta,
   NOTIFY_LONG_COMMANDS_MAX_SECONDS,
 } from "./store";
 
@@ -12,14 +11,6 @@ describe("fork preference coercion", () => {
     expect(coerceTerminalDefaultMode("classic")).toBe("classic");
     expect(coerceTerminalDefaultMode("tabs")).toBe("classic");
     expect(coerceTerminalDefaultMode(null)).toBe("classic");
-  });
-
-  it("keeps valid option-as-meta values and falls back to off", () => {
-    for (const v of ["off", "left", "both"]) {
-      expect(coerceTerminalOptionAsMeta(v)).toBe(v);
-    }
-    expect(coerceTerminalOptionAsMeta("right")).toBe("off");
-    expect(coerceTerminalOptionAsMeta(true)).toBe("off");
   });
 
   it("clamps long-command notification seconds to 0..max", () => {

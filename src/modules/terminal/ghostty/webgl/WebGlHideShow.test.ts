@@ -125,6 +125,10 @@ const METRICS: TerminalFontMetrics = {
     letterSpacing: 0,
     weight: "400",
   },
+  scale: 1,
+  deviceCellWidth: 8,
+  deviceCellHeight: 16,
+  deviceBaseline: 12,
   cellWidth: 8,
   cellHeight: 16,
   baseline: 12,
@@ -133,6 +137,7 @@ const THEME = {
   background: [0, 0, 0],
   foreground: [255, 255, 255],
   cursor: [255, 255, 255],
+  cursorText: [0, 0, 0],
   selection: { color: [50, 50, 50], alpha: 0.5 },
   palette: [],
 } as const;
@@ -371,12 +376,15 @@ function harness() {
   };
   const media = new EventTarget();
   vi.stubGlobal("document", { createElement: element });
-  vi.stubGlobal("window", {
-    devicePixelRatio: 1,
-    setTimeout,
-    clearTimeout,
-    matchMedia: () => media,
-  });
+  vi.stubGlobal(
+    "window",
+    Object.assign(new EventTarget(), {
+      devicePixelRatio: 1,
+      setTimeout,
+      clearTimeout,
+      matchMedia: () => media,
+    }),
+  );
   vi.stubGlobal(
     "ResizeObserver",
     class {

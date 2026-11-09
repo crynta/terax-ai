@@ -9,23 +9,30 @@ const FS_CHANGED_EVENT = "fs:changed";
 
 type FsChangedPayload = { paths: string[]; env?: string };
 
+/**
+ * `paths` are directories. `files` (open editor buffers) are reported by their
+ * own path when their size or mtime moves, because the native watcher only
+ * reports which directory changed.
+ */
 export function watchAdd(
   paths: string[],
-  env: WorkspaceEnv = currentWorkspaceEnv(),
+  files: string[] = [],
+  workspace: WorkspaceEnv = currentWorkspaceEnv(),
 ): void {
-  if (paths.length === 0) return;
-  void fsFor(env)
-    .watchAdd(paths)
+  if (paths.length === 0 && files.length === 0) return;
+  void fsFor(workspace)
+    .watchAdd(paths, files)
     .catch(() => {});
 }
 
 export function watchRemove(
   paths: string[],
-  env: WorkspaceEnv = currentWorkspaceEnv(),
+  files: string[] = [],
+  workspace: WorkspaceEnv = currentWorkspaceEnv(),
 ): void {
-  if (paths.length === 0) return;
-  void fsFor(env)
-    .watchRemove(paths)
+  if (paths.length === 0 && files.length === 0) return;
+  void fsFor(workspace)
+    .watchRemove(paths, files)
     .catch(() => {});
 }
 

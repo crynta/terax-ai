@@ -3,8 +3,22 @@
  * Copyright (c) 2017-2019 The xterm.js authors. MIT licensed.
  */
 
+import { extendedSymbolsPending } from "@/lib/fonts";
 import { CellFlags } from "@terax/ghostty-core/protocol";
+import {
+  BuiltinGlyphRenderer,
+  builtinGlyphPending,
+  builtinLineThickness,
+  isBuiltinGlyph,
+} from "../gpu/BuiltinGlyphs";
 import { hasIntrinsicColor } from "../gpu/glyphColor";
+import {
+  drawGlyph,
+  isExtendedSymbol,
+  isNeighbourAware,
+  layoutGlyph,
+  placeGlyph,
+} from "../gpu/GlyphPlacement";
 import { SkylineAtlasAllocator } from "../gpu/SkylineAtlasAllocator";
 import { fontCss, type TerminalFontMetrics } from "../gpu/terminalVisuals";
 
@@ -23,6 +37,8 @@ export type WebGlGlyphEntry = {
   readonly uvMaxX: number;
   readonly uvMaxY: number;
   readonly intrinsicColor: boolean;
+  /** Coverage is final (cell-exact shapes): no text contrast may reshape it. */
+  readonly exact: boolean;
 };
 
 type DirtyRectangle = {
@@ -42,6 +58,7 @@ const NULL_GLYPH: WebGlGlyphEntry = {
   uvMaxX: 0,
   uvMaxY: 0,
   intrinsicColor: false,
+  exact: false,
 };
 
 /**
@@ -49,7 +66,9 @@ const NULL_GLYPH: WebGlGlyphEntry = {
  * one byte of coverage and receives its color in the fragment shader, keeping
  * one cache entry across all ANSI and true-color variants. Native emoji use a
  * bounded RGBA atlas that is allocated only when an intrinsic-color glyph is
- * encountered.
+ * encountered. Box drawing, blocks, braille and powerline separators are drawn
+ * procedurally at exactly the cell size (`BuiltinGlyphs.ts`) and share the
+ * coverage atlas, so borders join without gaps and ignore bold and italic.
  */
 export class WebGlGlyphAtlas {
   private readonly coverageAllocator = new SkylineAtlasAllocator(
@@ -66,6 +85,7 @@ export class WebGlGlyphAtlas {
     Map<string, WebGlGlyphEntry>
   >();
   private coverage = new Uint8Array(ATLAS_SIZE * ATLAS_SIZE);
+  private builtin: BuiltinGlyphRenderer | null = null;
   private colorPixels: Uint8Array | null = null;
   private readonly rasterCanvas = document.createElement("canvas");
   private readonly rasterContext: CanvasRenderingContext2D;
@@ -145,6 +165,7 @@ export class WebGlGlyphAtlas {
 
   get cpuByteSize(): number {
     return (
+      (this.builtin?.byteSize ?? 0) +
       this.coverage.byteLength +
       (this.colorPixels?.byteLength ?? 0) +
       (this.disposed ? 0 : RASTER_SIZE * RASTER_SIZE * 4)
@@ -171,19 +192,42 @@ export class WebGlGlyphAtlas {
     return this.uploadedBytesValue;
   }
 
+  /**
+   * `roomy`: a glyph that may take two cells has its second cell free, so it is drawn in its
+   * roomy form (see `GlyphPlacement`); it only matters for such glyphs.
+   */
   glyph(
     codepoint: number,
     grapheme: string | null,
     flags: number,
+    roomy = true,
   ): WebGlGlyphEntry {
     this.assertLive();
     if (codepoint === 0 || codepoint === 32) return NULL_GLYPH;
-    const style = flags & (CellFlags.BOLD | CellFlags.ITALIC);
-    if (grapheme === null) {
-      const key = codepoint * 4 + style;
+    if (grapheme === null && isBuiltinGlyph(codepoint)) {
+      const key = codepoint * 4;
       const cached = this.simpleGlyphs.get(key);
       if (cached) return cached;
-      const entry = this.rasterize(String.fromCodePoint(codepoint), flags);
+      // Blank until the drawing code has loaded; the atlas is rebuilt when it does.
+      if (builtinGlyphPending(codepoint)) return NULL_GLYPH;
+      const entry = this.rasterizeBuiltin(codepoint);
+      if (entry) {
+        this.simpleGlyphs.set(key, entry);
+        return entry;
+      }
+    }
+    const style = flags & (CellFlags.BOLD | CellFlags.ITALIC);
+    if (grapheme === null) {
+      const constrained = !roomy && isNeighbourAware(codepoint);
+      // Constrained forms live under negative keys beside the roomy ones.
+      const key = constrained ? -(codepoint * 4 + style) - 1 : codepoint * 4 + style;
+      const cached = this.simpleGlyphs.get(key);
+      if (cached) return cached;
+      const entry = this.rasterize(
+        String.fromCodePoint(codepoint),
+        flags,
+        !constrained,
+      );
       this.simpleGlyphs.set(key, entry);
       return entry;
     }
@@ -269,13 +313,21 @@ export class WebGlGlyphAtlas {
     this.complexGlyphs.clear();
     this.coverage = new Uint8Array(0);
     this.colorPixels = null;
+    this.builtin = null;
     this.rasterCanvas.width = 1;
     this.rasterCanvas.height = 1;
     this.coverageDirty = null;
     this.colorDirty = null;
   }
 
-  private rasterize(text: string, flags: number): WebGlGlyphEntry {
+  private rasterize(
+    text: string,
+    flags: number,
+    roomy = true,
+  ): WebGlGlyphEntry {
+    if (isExtendedSymbol(text.codePointAt(0) ?? 0) && extendedSymbolsPending()) {
+      return NULL_GLYPH;
+    }
     const context = this.rasterContext;
     const bold = (flags & CellFlags.BOLD) !== 0;
     const italic = (flags & CellFlags.ITALIC) !== 0;
@@ -293,26 +345,34 @@ export class WebGlGlyphAtlas {
     context.fillStyle = "white";
 
     const measurement = context.measureText(text);
-    const left = Math.max(0, Math.ceil(measurement.actualBoundingBoxLeft || 0));
-    const right = Math.ceil(
-      measurement.actualBoundingBoxRight || this.metrics.cellWidth * this.scale,
+    const measure = {
+      advance: measurement.width,
+      left: measurement.actualBoundingBoxLeft || 0,
+      right: measurement.actualBoundingBoxRight || 0,
+      ascent: measurement.actualBoundingBoxAscent || 0,
+      descent: measurement.actualBoundingBoxDescent || 0,
+    };
+    const { deviceCellWidth, deviceCellHeight, deviceBaseline } = this.metrics;
+    const placement = placeGlyph(
+      text,
+      measure,
+      deviceCellWidth,
+      deviceCellHeight,
+      roomy,
     );
-    const ascent = Math.ceil(
-      measurement.actualBoundingBoxAscent || this.metrics.baseline * this.scale,
-    );
-    const descent = Math.ceil(
-      measurement.actualBoundingBoxDescent ||
-        (this.metrics.cellHeight - this.metrics.baseline) * this.scale,
-    );
-    const width = Math.min(
+    const layout = layoutGlyph(
+      measure,
+      placement,
+      {
+        width: deviceCellWidth,
+        height: deviceCellHeight,
+        baseline: deviceBaseline,
+      },
+      GLYPH_PADDING,
       RASTER_SIZE,
-      Math.max(1, left + right + GLYPH_PADDING * 2),
     );
-    const height = Math.min(
-      RASTER_SIZE,
-      Math.max(1, ascent + descent + GLYPH_PADDING * 2),
-    );
-    context.fillText(text, GLYPH_PADDING + left, GLYPH_PADDING + ascent);
+    const { width, height } = layout;
+    drawGlyph(context, text, layout);
 
     const rgba = context.getImageData(0, 0, width, height).data;
     const intrinsicColor = hasIntrinsicColor(rgba);
@@ -367,9 +427,8 @@ export class WebGlGlyphAtlas {
     const atlasSize = intrinsicColor ? COLOR_ATLAS_SIZE : ATLAS_SIZE;
 
     return {
-      originOffsetX: -left - GLYPH_PADDING,
-      originOffsetY:
-        this.metrics.baseline * this.scale - ascent - GLYPH_PADDING,
+      originOffsetX: layout.bearingX,
+      originOffsetY: layout.bearingY,
       width,
       height,
       uvMinX: region.x / atlasSize,
@@ -377,6 +436,53 @@ export class WebGlGlyphAtlas {
       uvMaxX: (region.x + width) / atlasSize,
       uvMaxY: (region.y + height) / atlasSize,
       intrinsicColor,
+      exact: layout.exact,
+    };
+  }
+
+  /** A procedurally drawn glyph that fills its whole cell, or null. */
+  private rasterizeBuiltin(codepoint: number): WebGlGlyphEntry | null {
+    this.builtin ??= new BuiltinGlyphRenderer({
+      width: this.metrics.deviceCellWidth,
+      height: this.metrics.deviceCellHeight,
+      thickness: builtinLineThickness(this.metrics.font.size * this.scale),
+    });
+    const renderer = this.builtin;
+    const mask = renderer.render(codepoint);
+    if (!mask) return null;
+    const { width, height } = renderer.spec;
+    let region = this.coverageAllocator.allocate(width, height);
+    if (!region) {
+      this.reset();
+      region = this.coverageAllocator.allocate(width, height);
+    }
+    if (!region) {
+      throw new Error(`Glyph exceeds the ${ATLAS_SIZE}px atlas budget`);
+    }
+    for (let row = 0; row < height; row += 1) {
+      this.coverage.set(
+        mask.subarray(row * width, (row + 1) * width),
+        (region.y + row) * ATLAS_SIZE + region.x,
+      );
+    }
+    this.coverageDirty = mergeDirty(
+      this.coverageDirty,
+      region.x,
+      region.y,
+      width,
+      height,
+    );
+    return {
+      originOffsetX: 0,
+      originOffsetY: 0,
+      width,
+      height,
+      uvMinX: region.x / ATLAS_SIZE,
+      uvMinY: region.y / ATLAS_SIZE,
+      uvMaxX: (region.x + width) / ATLAS_SIZE,
+      uvMaxY: (region.y + height) / ATLAS_SIZE,
+      intrinsicColor: false,
+      exact: true,
     };
   }
 

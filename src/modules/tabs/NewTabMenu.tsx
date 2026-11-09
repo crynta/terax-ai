@@ -14,10 +14,10 @@ import {
   PopoverAnchor,
   PopoverContent,
 } from "@/components/ui/popover";
-import { fmtShortcut, MOD_KEY, SHIFT_KEY } from "@/lib/platform";
 import { AgentLauncherPanel } from "@/modules/agents/components/AgentLauncherPanel";
 import type { AgentLaunchRequest } from "@/modules/agents/lib/launcher";
 import { useSshHosts } from "@/modules/remote";
+import { useShortcutHint } from "@/modules/shortcuts";
 import {
   AiBrowserIcon,
   ArrowRight01Icon,
@@ -58,6 +58,11 @@ export function NewTabMenu({
   onLaunchAgents,
   onNewTaskBoard,
 }: Props) {
+  const terminalHint = useShortcutHint("tab.new");
+  const blockHint = useShortcutHint("tab.newBlock");
+  const privateHint = useShortcutHint("tab.newPrivate");
+  const editorHint = useShortcutHint("tab.newEditor");
+  const previewHint = useShortcutHint("tab.newPreview");
   const [menuOpen, setMenuOpen] = useState(false);
   const sshHosts = useSshHosts(menuOpen);
   const [launcherOpen, setLauncherOpen] = useState(false);
@@ -111,19 +116,19 @@ export function NewTabMenu({
                 icon={ComputerTerminal02Icon}
                 label="Terminal"
                 onSelect={onNew}
-                keys={fmtShortcut(MOD_KEY, "T")}
+                keys={terminalHint}
               />
               <Item
                 icon={ComputerTerminal02Icon}
                 label="Blocks"
                 onSelect={onNewBlock}
-                keys={fmtShortcut(MOD_KEY, SHIFT_KEY, "T")}
+                keys={blockHint}
               />
               <Item
                 icon={IncognitoIcon}
                 label="Privacy"
                 onSelect={onNewPrivate}
-                keys={fmtShortcut(MOD_KEY, "R")}
+                keys={privateHint}
               />
               <Separator />
               <Item
@@ -142,13 +147,13 @@ export function NewTabMenu({
                 icon={PencilEdit02Icon}
                 label="Editor"
                 onSelect={onNewEditor}
-                keys={fmtShortcut(MOD_KEY, "E")}
+                keys={editorHint}
               />
               <Item
                 icon={Globe02Icon}
                 label="Preview"
                 onSelect={onNewPreview}
-                keys={fmtShortcut(MOD_KEY, "P")}
+                keys={previewHint}
               />
               <Item
                 icon={GitBranchIcon}

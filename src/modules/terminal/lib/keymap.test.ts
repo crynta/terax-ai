@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   terminalDeleteSequence,
   terminalForwardDeleteSequence,
-  terminalHomeEndSequence,
   terminalLineNavigationSequence,
   terminalReadlineSequence,
   terminalUndoSequence,
@@ -105,34 +104,6 @@ describe("terminalForwardDeleteSequence", () => {
         evt({ altKey: true, key: "Backspace", code: "Backspace" }),
         { isMac: true },
       ),
-    ).toBeNull();
-  });
-});
-
-describe("terminalHomeEndSequence", () => {
-  it("maps Home to line-start", () => {
-    expect(terminalHomeEndSequence(evt({ key: "Home", code: "Home" }))).toBe(
-      "\x01",
-    );
-  });
-
-  it("maps End to line-end", () => {
-    expect(terminalHomeEndSequence(evt({ key: "End", code: "End" }))).toBe(
-      "\x05",
-    );
-  });
-
-  it("does not map Shift+Home", () => {
-    expect(
-      terminalHomeEndSequence(
-        evt({ shiftKey: true, key: "Home", code: "Home" }),
-      ),
-    ).toBeNull();
-  });
-
-  it("does not map Ctrl+End", () => {
-    expect(
-      terminalHomeEndSequence(evt({ ctrlKey: true, key: "End", code: "End" })),
     ).toBeNull();
   });
 });
@@ -289,8 +260,6 @@ describe("terminalReadlineSequence", () => {
       evt({ metaKey: true, key: "Delete", code: "Delete" }),
       "\x0b",
     ],
-    ["home", evt({ key: "Home", code: "Home" }), "\x01"],
-    ["end", evt({ key: "End", code: "End" }), "\x05"],
   ] as const;
 
   it.each(remaps)(
@@ -299,18 +268,58 @@ describe("terminalReadlineSequence", () => {
       expect(
         terminalReadlineSequence(event, {
           isMac: true,
-          isAlternateScreen: false,
+          alternateScreen: () => false,
         }),
       ).toBe(sequence);
     },
   );
 
-  it.each(remaps)("suppresses %s on the alternate screen", (_name, event) => {
+  it.each(remaps)(
+    "keeps Command editing and leaves Option motion to the application on the alternate screen (%s)",
+    (_name, event, sequence) => {
+      expect(
+        terminalReadlineSequence(event, {
+          isMac: true,
+          alternateScreen: () => true,
+        }),
+      ).toBe(event.metaKey ? sequence : null);
+    },
+  );
+
+  it("never remaps Ctrl+Backspace on the alternate screen", () => {
     expect(
-      terminalReadlineSequence(event, {
-        isMac: true,
-        isAlternateScreen: true,
-      }),
+      terminalReadlineSequence(
+        evt({ ctrlKey: true, key: "Backspace", code: "Backspace" }),
+        { isMac: false, alternateScreen: () => true },
+      ),
     ).toBeNull();
+  });
+});
+
+describe("Ctrl+Backspace under the Kitty protocol", () => {
+  const event = evt({ ctrlKey: true, key: "Backspace", code: "Backspace" });
+  const opts = { isMac: false, alternateScreen: () => false };
+
+  it("kills a word outside the protocol and leaves the key to the encoder inside it", () => {
+    expect(terminalReadlineSequence(event, opts)).toBe("\x17");
+    expect(
+      terminalReadlineSequence(event, { ...opts, kittyFlags: () => 0 }),
+    ).toBe("\x17");
+    expect(
+      terminalReadlineSequence(event, { ...opts, kittyFlags: () => 1 }),
+    ).toBeNull();
+  });
+
+  it("does not ask the application's mode for keys it never remaps", () => {
+    let asked = 0;
+    const kittyFlags = () => {
+      asked += 1;
+      return 1;
+    };
+    terminalReadlineSequence(evt({ key: "a", code: "KeyA" }), {
+      ...opts,
+      kittyFlags,
+    });
+    expect(asked).toBe(0);
   });
 });

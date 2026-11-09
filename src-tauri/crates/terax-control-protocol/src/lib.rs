@@ -1,12 +1,15 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod hook;
+
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 pub const METHOD_PING: &str = "ping";
 pub const METHOD_CAPABILITIES: &str = "capabilities";
 pub const METHOD_IDENTIFY: &str = "identify";
 pub const METHOD_OPEN: &str = "open";
+pub const METHOD_HOOK: &str = "hook";
 pub const METHOD_ORCHESTRATE: &str = "orchestrate";
 pub const METHOD_TASK_CREATE: &str = "task.create";
 pub const METHOD_TASK_LIST: &str = "task.list";
@@ -23,6 +26,7 @@ pub const METHODS: &[&str] = &[
     METHOD_CAPABILITIES,
     METHOD_IDENTIFY,
     METHOD_OPEN,
+    METHOD_HOOK,
     METHOD_ORCHESTRATE,
     METHOD_TASK_CREATE,
     METHOD_TASK_LIST,
@@ -452,6 +456,7 @@ mod tests {
                 "capabilities",
                 "identify",
                 "open",
+                "hook",
                 "orchestrate",
                 "task.create",
                 "task.list",
