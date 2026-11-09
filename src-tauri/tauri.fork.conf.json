@@ -1,8 +1,16 @@
 {
-  "productName": "Terax",
+  "productName": "Terax Fork",
   "identifier": "dev.terax.fork",
   "bundle": {
-    "createUpdaterArtifacts": false
+    "createUpdaterArtifacts": false,
+    "icon": [
+      "icons-fork/32x32.png",
+      "icons-fork/128x128.png",
+      "icons-fork/128x128@2x.png",
+      "icons-fork/icon.icns",
+      "icons-fork/icon.ico"
+    ],
+    "fileAssociations": []
   },
   "plugins": {
     "updater": {

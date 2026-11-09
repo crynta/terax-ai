@@ -1,8 +1,9 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use portable_pty::CommandBuilder;
 
-use crate::modules::control::ShellControlEnv;
+use crate::modules::control::{self, ShellControlEnv};
 use crate::modules::remote::shell_init::{self as remote_shell, RemotePty};
 use crate::modules::workspace::{self, WorkspaceEnv};
 
@@ -20,6 +21,29 @@ const ZSHRC_SCRIPT: &str = include_str!("scripts/zshrc.zsh");
 const FISH_INIT_SCRIPT: &str = include_str!("scripts/init.fish");
 pub(crate) const FISH_REINSTALL_PROMPT: &str =
     "functions -q __terax_install_prompt; and __terax_install_prompt";
+
+static APP_IDENTIFIER: OnceLock<String> = OnceLock::new();
+
+pub fn set_app_identifier(identifier: &str) {
+    let _ = APP_IDENTIFIER.set(identifier.to_string());
+}
+
+// Builds with different identifiers (stock, dev, fork) ship different scripts;
+// a shared cache would let each launch rewrite the other's files.
+fn integration_root_for(home: &Path, identifier: &str) -> PathBuf {
+    home.join(".cache")
+        .join(control::control_dir_name(identifier))
+        .join("shell-integration")
+}
+
+fn integration_root_path() -> Result<PathBuf, String> {
+    let home = dirs::home_dir().ok_or_else(|| "could not resolve home dir".to_string())?;
+    let identifier = APP_IDENTIFIER
+        .get()
+        .map(String::as_str)
+        .unwrap_or(control::PRIMARY_IDENTIFIER);
+    Ok(integration_root_for(&home, identifier))
+}
 
 #[cfg(windows)]
 fn bashrc_script() -> &'static str {
@@ -392,8 +416,7 @@ mod unix {
     }
 
     fn integration_root() -> Result<PathBuf, String> {
-        let home = dirs::home_dir().ok_or_else(|| "could not resolve home dir".to_string())?;
-        let root = home.join(".cache").join("terax").join("shell-integration");
+        let root = super::integration_root_path()?;
         fs::create_dir_all(&root).map_err(|e| format!("create {}: {e}", root.display()))?;
         Ok(root)
     }
@@ -808,8 +831,7 @@ mod windows {
     }
 
     fn integration_root() -> Result<PathBuf, String> {
-        let home = dirs::home_dir().ok_or_else(|| "could not resolve home dir".to_string())?;
-        let root = home.join(".cache").join("terax").join("shell-integration");
+        let root = super::integration_root_path()?;
         fs::create_dir_all(&root).map_err(|e| format!("create {}: {e}", root.display()))?;
         Ok(root)
     }
@@ -1116,7 +1138,25 @@ mod tests {
 
     use portable_pty::CommandBuilder;
 
-    use super::{apply_common, sanitize_shell_override, ShellControlEnv};
+    use super::{apply_common, integration_root_for, sanitize_shell_override, ShellControlEnv};
+
+    #[test]
+    fn shell_integration_cache_is_isolated_per_identifier() {
+        let home = std::path::Path::new("home");
+        let cache = home.join(".cache");
+        assert_eq!(
+            integration_root_for(home, "app.crynta.terax"),
+            cache.join("terax").join("shell-integration")
+        );
+        assert_eq!(
+            integration_root_for(home, "dev.terax.fork"),
+            cache.join("terax-dev.terax.fork").join("shell-integration")
+        );
+        assert_ne!(
+            integration_root_for(home, "app.crynta.terax.dev"),
+            integration_root_for(home, "app.crynta.terax")
+        );
+    }
 
     #[test]
     fn rejects_non_enumerated_override() {

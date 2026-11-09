@@ -1060,9 +1060,9 @@ pub(crate) fn generate_token() -> Result<String, String> {
     Ok(token)
 }
 
-const PRIMARY_IDENTIFIER: &str = "app.crynta.terax";
+pub(crate) const PRIMARY_IDENTIFIER: &str = "app.crynta.terax";
 
-fn control_dir_name(identifier: &str) -> String {
+pub(crate) fn control_dir_name(identifier: &str) -> String {
     if identifier == PRIMARY_IDENTIFIER {
         "terax".to_string()
     } else {

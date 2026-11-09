@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Build the fork as "Terax.app" (identifier dev.terax.fork) with ad-hoc signing
-# and package it as release/Terax-<version>-<arch>.dmg.
-# `--install` also copies it to /Applications, refusing to overwrite a different
-# app (for example the stock Terax, identifier app.crynta.terax).
+# Build the fork as "Terax Fork.app" (identifier dev.terax.fork) with ad-hoc
+# signing and package it as release/Terax-Fork-<version>-<arch>.dmg.
+# The fork installs next to the stock Terax.app, never over it: `--install`
+# copies it to /Applications and refuses to overwrite a bundle with another
+# identifier.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -18,7 +19,7 @@ for arg in "$@"; do
   esac
 done
 
-app_name="Terax.app"
+app_name="Terax Fork.app"
 fork_id="dev.terax.fork"
 bundle="$repo/src-tauri/target/release/bundle/macos/$app_name"
 
@@ -32,14 +33,14 @@ codesign --verify --deep --strict "$bundle"
 
 version="$(node -p "require('./package.json').version")"
 out_dir="$repo/release"
-dmg="$out_dir/Terax-$version-$(uname -m).dmg"
+dmg="$out_dir/Terax-Fork-$version-$(uname -m).dmg"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 ditto "$bundle" "$stage/$app_name"
 ln -s /Applications "$stage/Applications"
 mkdir -p "$out_dir"
 rm -f "$dmg"
-hdiutil create -quiet -volname "Terax" -srcfolder "$stage" -fs HFS+ -format UDZO "$dmg"
+hdiutil create -quiet -volname "Terax Fork" -srcfolder "$stage" -fs HFS+ -format UDZO "$dmg"
 
 if [ "$install" -eq 1 ]; then
   dest="/Applications/$app_name"
