@@ -414,10 +414,29 @@ mod unix {
 
     fn user_zdotdir_for(inherited_zdotdir: Option<&str>, integration: &Path) -> UserZdotdir {
         match inherited_zdotdir.filter(|value| !value.is_empty()) {
-            Some(user) if Path::new(user) != integration => UserZdotdir::Set(user.to_string()),
-            Some(_) => UserZdotdir::Keep,
+            Some(user)
+                if Path::new(user) == integration || is_terax_integration(Path::new(user)) =>
+            {
+                UserZdotdir::Keep
+            }
+            Some(user) => UserZdotdir::Set(user.to_string()),
             None => UserZdotdir::Clear,
         }
+    }
+
+    /// Another Terax build's integration directory (stock, dev and fork each
+    /// keep one, `~/.cache/terax*/shell-integration/zsh`). Taking it for the
+    /// user's would make its scripts source themselves until zsh gives up, and
+    /// the user's own files would never load.
+    fn is_terax_integration(path: &Path) -> bool {
+        path.ends_with("shell-integration/zsh")
+            && path
+                .parent()
+                .and_then(Path::parent)
+                .filter(|cache| cache.parent().is_some_and(|dir| dir.ends_with(".cache")))
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("terax"))
     }
 
     fn apply_shell_init(cmd: &mut CommandBuilder, shell: &Shell, shell_path: &str) {
@@ -583,6 +602,33 @@ mod unix {
             );
             assert_eq!(user_zdotdir_for(None, integration), UserZdotdir::Clear);
             assert_eq!(user_zdotdir_for(Some(""), integration), UserZdotdir::Clear);
+        }
+
+        #[test]
+        fn another_terax_builds_integration_dir_is_never_taken_for_the_users() {
+            // A dev or fork build started from a terminal of the installed app.
+            let integration =
+                Path::new("/Users/me/.cache/terax-dev.terax.fork/shell-integration/zsh");
+            for other in [
+                "/Users/me/.cache/terax/shell-integration/zsh",
+                "/Users/me/.cache/terax-app.crynta.terax.dev/shell-integration/zsh",
+            ] {
+                assert_eq!(
+                    user_zdotdir_for(Some(other), integration),
+                    UserZdotdir::Keep
+                );
+            }
+            // Folders that only look similar stay the user's.
+            for user in [
+                "/Users/me/.config/zsh",
+                "/Users/me/terax/shell-integration/zsh",
+                "/Users/me/.cache/other/shell-integration/zsh",
+            ] {
+                assert_eq!(
+                    user_zdotdir_for(Some(user), integration),
+                    UserZdotdir::Set(user.into())
+                );
+            }
         }
 
         #[test]

@@ -5,8 +5,13 @@ import {
   keySequence,
   MAX_SCREEN_LINES,
   MAX_SEND_CHARS,
+  closeRefusal,
+  MobileRequestError,
+  parseOpen,
   parseScreen,
+  phoneStatus,
   parseSend,
+  privateLeafIds,
   requireTerminal,
   screenHash,
 } from "./protocol";
@@ -74,6 +79,20 @@ describe("describeTerminals", () => {
   });
 });
 
+describe("privateLeafIds", () => {
+  it("lists every pane of private terminal tabs, sorted", () => {
+    const privateSplit = { ...split, private: true } as Tab;
+    const tabs = [
+      terminal(7, { private: true }),
+      terminal(1),
+      privateSplit,
+      { id: 5, kind: "editor", title: "e", path: "/x" } as unknown as Tab,
+    ];
+    expect(privateLeafIds(tabs)).toEqual([31, 32, 70]);
+    expect(privateLeafIds([terminal(1)])).toEqual([]);
+  });
+});
+
 describe("request parsing", () => {
   const allowed = describeTerminals([terminal(1)], 1, {}, (a) => a, SPACES);
 
@@ -115,5 +134,82 @@ describe("screenHash", () => {
     expect(screenHash("abc", 80)).toBe(screenHash("abc", 80));
     expect(screenHash("abc", 80)).not.toBe(screenHash("abd", 80));
     expect(screenHash("abc", 80)).not.toBe(screenHash("abc", 100));
+  });
+});
+
+describe("parseOpen", () => {
+  const spaces = [
+    { id: "s1", name: "Terax" },
+    { id: "s2", name: "MenuTools" },
+  ];
+  const launchers = [
+    { id: "claude", label: "Claude" },
+    { id: "codex", label: "Codex" },
+  ];
+
+  it("accepts a known space with a shell or a known launcher", () => {
+    expect(parseOpen({ space: "s2" }, spaces, launchers)).toEqual({
+      spaceId: "s2",
+      launcher: null,
+    });
+    expect(
+      parseOpen({ space: "s1", launcher: "codex" }, spaces, launchers),
+    ).toEqual({ spaceId: "s1", launcher: "codex" });
+  });
+
+  it("refuses unknown spaces, unknown launchers and raw commands", () => {
+    expect(() => parseOpen({ space: "nope" }, spaces, launchers)).toThrow(
+      MobileRequestError,
+    );
+    expect(() =>
+      parseOpen({ space: "s1", launcher: "rm -rf ~" }, spaces, launchers),
+    ).toThrow("unknown agent");
+    expect(() => parseOpen("s1", spaces, launchers)).toThrow(
+      MobileRequestError,
+    );
+  });
+});
+
+describe("closeRefusal", () => {
+  const tab = (id: number, spaceId: string, paneTree: unknown): Tab =>
+    ({
+      id,
+      kind: "terminal",
+      spaceId,
+      title: "t",
+      paneTree,
+      activeLeafId: 0,
+    }) as unknown as Tab;
+  const leaf = (id: number) => ({ kind: "leaf", id });
+  const split = {
+    kind: "split",
+    id: 99,
+    direction: "row",
+    sizes: [50, 50],
+    children: [leaf(2), leaf(3)],
+  };
+
+  it("closes a pane of a split, or a tab whose space has another tab", () => {
+    expect(closeRefusal([tab(1, "a", split)], 2)).toBeNull();
+    expect(
+      closeRefusal([tab(1, "a", leaf(4)), tab(5, "a", leaf(6))], 4),
+    ).toBeNull();
+  });
+
+  it("keeps the last tab of a space and refuses unknown terminals", () => {
+    expect(
+      closeRefusal([tab(1, "a", leaf(4)), tab(5, "b", leaf(6))], 4),
+    ).toMatch("last tab");
+    expect(closeRefusal([tab(1, "a", leaf(4))], 42)).toBe(
+      "terminal is not available",
+    );
+  });
+});
+
+describe("phoneStatus", () => {
+  it("shows a waiting agent as needing you only when it asked something", () => {
+    expect(phoneStatus("working", true)).toBe("working");
+    expect(phoneStatus("waiting", true)).toBe("waiting");
+    expect(phoneStatus("waiting", false)).toBe("done");
   });
 });

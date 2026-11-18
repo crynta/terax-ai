@@ -42,7 +42,11 @@ import {
   type OpenFileTarget,
   type PaletteInitialMode,
 } from "@/modules/command-palette";
-import { useControlBridge } from "@/modules/control";
+import {
+  revealPane,
+  useControlBridge,
+  useMenuToolsPaneFocus,
+} from "@/modules/control";
 import { useOrchestraTabs } from "@/modules/orchestra";
 import { useMobileBridge } from "@/modules/mobile";
 import {
@@ -738,7 +742,8 @@ export default function App() {
           return;
         }
         toast("Terminal is busy", {
-          description: "Open a new tab to go there, or exit the running program.",
+          description:
+            "Open a new tab to go there, or exit the running program.",
         });
       });
     },
@@ -1088,6 +1093,12 @@ export default function App() {
       focusPane(tabId, leafId);
     },
     [setActiveId, focusPane],
+  );
+
+  const revealControlPane = useCallback(
+    (request: Parameters<typeof revealPane>[1]) =>
+      revealPane(tabsRef.current, request, activateAgentTarget),
+    [activateAgentTarget],
   );
 
   const openUntitledEditor = useCallback(() => {
@@ -1647,8 +1658,17 @@ export default function App() {
     onTaskClose: orchestraTabs.closeTask,
     onTaskSend: orchestraTabs.sendTask,
     onTaskScreen: orchestraTabs.screenTask,
+    onPaneReveal: revealControlPane,
   });
-  useMobileBridge({ tabsRef, activeTabIdRef: activeIdRef, warmTab });
+  useMenuToolsPaneFocus(activeLeafId);
+  useMobileBridge({
+    tabs,
+    tabsRef,
+    activeTabIdRef: activeIdRef,
+    warmTab,
+    openTab: newAgentGroupTab,
+    closePane: closePaneByLeaf,
+  });
 
   useEffect(() => {
     setLspNavigator({ openFile: openContentHit });

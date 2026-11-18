@@ -5,11 +5,18 @@ export type MobileStatus = {
   tunnel: {
     state: TunnelState;
     publicUrl: string | null;
-    link: string | null;
-    qrSvg: string | null;
     error: string | null;
   };
+  pairing: { link: string; qrSvg: string | null; expiresMs: number } | null;
+  devices: MobileDevice[];
   lastClientMs: number | null;
+};
+
+export type MobileDevice = {
+  id: string;
+  label: string;
+  pairedMs: number;
+  lastSeenMs: number;
 };
 
 export const MOBILE_STATUS_EVENT = "terax:mobile-status";
@@ -19,10 +26,10 @@ export const MOBILE_OFF: MobileStatus = {
   tunnel: {
     state: "off",
     publicUrl: null,
-    link: null,
-    qrSvg: null,
     error: null,
   },
+  pairing: null,
+  devices: [],
   lastClientMs: null,
 };
 

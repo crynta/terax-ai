@@ -5,8 +5,10 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import { SmartPhone01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { lazy, Suspense, useEffect, useState } from "react";
 import {
@@ -20,6 +22,13 @@ const MobileAccessPanel = lazy(() => import("./MobileAccessPanel"));
 export function MobileAccessButton() {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<MobileStatus>(MOBILE_OFF);
+  const shareMac = usePreferencesStore((s) => s.mobileShareMac);
+
+  // The native side refuses MenuTools requests on its own, so the choice holds
+  // whether or not this panel was ever opened.
+  useEffect(() => {
+    void invoke("mobile_set_mac_sharing", { shared: shareMac }).catch(() => {});
+  }, [shareMac]);
 
   useEffect(() => {
     let disposed = false;

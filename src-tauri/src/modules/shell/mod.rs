@@ -13,11 +13,11 @@ use serde::Serialize;
 use tauri::Manager;
 
 use crate::modules::proc::capture::{self, Limits};
+#[cfg(windows)]
+use crate::modules::workspace::validate_wsl_distro_name;
 use crate::modules::workspace::{
     authorize_spawn_cwd, WorkspaceEnv, WorkspaceRegistry, SSH_UNSUPPORTED,
 };
-#[cfg(windows)]
-use crate::modules::workspace::validate_wsl_distro_name;
 
 use background::{BackgroundLogResponse, BackgroundProc, BackgroundProcInfo};
 use session::{SessionRunOutput, ShellSession};

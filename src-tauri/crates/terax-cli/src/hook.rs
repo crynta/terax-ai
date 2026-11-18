@@ -111,6 +111,9 @@ fn deliver(
     let (agent, event) = parse_args(args)?;
 
     let original = read_payload(stdin);
+    // Cursor's CLI runs Claude Code's hooks; report it as itself, and never hold
+    // it for a decision rendered in Claude's format.
+    let agent = agent.classify(&original);
     let wait_secs = (environment.wait_enabled && is_decision_event(agent, &event))
         .then_some(environment.decision_secs);
     let params = HookParams {

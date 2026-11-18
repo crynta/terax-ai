@@ -25,7 +25,52 @@ const NOTIFY_DUPLICATE: Duration = Duration::from_secs(1);
 const MAX_NOTIFY_TITLE: usize = 256;
 const MAX_NOTIFY_BODY: usize = 1024;
 
-const DEFAULT_AGENTS: &[&str] = &["claude", "codex", "antigravity", "pi", "opencode", "grok"];
+const DEFAULT_AGENTS: &[&str] = &[
+    "claude",
+    "codex",
+    "antigravity",
+    "pi",
+    "opencode",
+    "grok",
+    "cursor",
+    "gemini",
+    "qwen",
+    "copilot",
+    "amp",
+    "aider",
+    "crush",
+    "droid",
+    "kimi",
+    "goose",
+    "kiro",
+];
+
+/// Command name to agent, matched whole or with a `-suffix` (`claude-enigma`).
+/// `cursor` and `kiro` alone launch editors, so only their agent CLIs count.
+const AGENT_COMMANDS: &[(&str, &str)] = &[
+    ("claude", "claude"),
+    ("codex", "codex"),
+    ("antigravity", "antigravity"),
+    ("agy", "antigravity"),
+    ("pi", "pi"),
+    ("opencode", "opencode"),
+    ("grok", "grok"),
+    ("cursor-agent", "cursor"),
+    ("gemini", "gemini"),
+    ("qwen", "qwen"),
+    ("copilot", "copilot"),
+    ("amp", "amp"),
+    ("aider", "aider"),
+    ("crush", "crush"),
+    ("droid", "droid"),
+    ("kimi", "kimi"),
+    ("goose", "goose"),
+    ("kiro-cli", "kiro"),
+];
+
+/// Generic words that name an agent only as the command itself, never as an
+/// argument (`agent` is Cursor's own short name for `cursor-agent`).
+const COMMAND_WORD_ONLY: &[(&str, &str)] = &[("agent", "cursor")];
 
 /// Extensions a launcher shim or native binary carries on Windows.
 const LAUNCHER_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat", ".ps1", ".com"];
@@ -33,7 +78,6 @@ const LAUNCHER_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat", ".ps1", ".com"];
 // OSC 777 marker older agent hooks emit. Legacy 3-field `notify;Terax;<event>`
 // (Claude) or 4-field `notify;Terax;<agent>;<event>` (Codex/Antigravity/Pi).
 const TERAX_MARKER: &[u8] = b"notify;Terax;";
-
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum State {
@@ -68,13 +112,31 @@ pub struct AgentSignal {
 impl Transition {
     pub fn into_signal(self, id: u32) -> AgentSignal {
         match self {
-            Transition::Started { agent } => {
-                AgentSignal { id, kind: "started", agent: Some(agent) }
-            }
-            Transition::Working => AgentSignal { id, kind: "working", agent: None },
-            Transition::Attention => AgentSignal { id, kind: "attention", agent: None },
-            Transition::Finished => AgentSignal { id, kind: "finished", agent: None },
-            Transition::Exited => AgentSignal { id, kind: "exited", agent: None },
+            Transition::Started { agent } => AgentSignal {
+                id,
+                kind: "started",
+                agent: Some(agent),
+            },
+            Transition::Working => AgentSignal {
+                id,
+                kind: "working",
+                agent: None,
+            },
+            Transition::Attention => AgentSignal {
+                id,
+                kind: "attention",
+                agent: None,
+            },
+            Transition::Finished => AgentSignal {
+                id,
+                kind: "finished",
+                agent: None,
+            },
+            Transition::Exited => AgentSignal {
+                id,
+                kind: "exited",
+                agent: None,
+            },
         }
     }
 }
@@ -193,7 +255,9 @@ impl AgentLink {
             return out;
         }
         if self.arm() {
-            out.push(Transition::Started { agent: agent.to_string() });
+            out.push(Transition::Started {
+                agent: agent.to_string(),
+            });
         }
         self.hooked.store(true, Ordering::Release);
         match intent {
@@ -225,7 +289,11 @@ struct NotificationLimiter {
 
 impl NotificationLimiter {
     fn new() -> Self {
-        Self { window_start: None, count: 0, last: None }
+        Self {
+            window_start: None,
+            count: 0,
+            last: None,
+        }
     }
 
     fn allow(&mut self, now: Instant, notification: &TerminalNotification) -> bool {
@@ -490,7 +558,9 @@ impl AgentDetector {
         if self.link.arm() {
             self.status = Status::Working;
             self.last_attention = None;
-            emit(Signal::Transition(Transition::Started { agent: agent.to_string() }));
+            emit(Signal::Transition(Transition::Started {
+                agent: agent.to_string(),
+            }));
         }
     }
 
@@ -577,7 +647,10 @@ impl AgentDetector {
         };
         let text = String::from_utf8_lossy(&bytes);
         if self.kitty.id != id {
-            self.kitty = KittyPending { id, ..KittyPending::default() };
+            self.kitty = KittyPending {
+                id,
+                ..KittyPending::default()
+            };
         }
         let target = if part == "body" {
             &mut self.kitty.body
@@ -591,32 +664,53 @@ impl AgentDetector {
             return None;
         }
         let KittyPending { title, body, .. } = std::mem::take(&mut self.kitty);
-        notification(NotificationKind::Osc99, Some(title.as_bytes()), body.as_bytes())
+        notification(
+            NotificationKind::Osc99,
+            Some(title.as_bytes()),
+            body.as_bytes(),
+        )
     }
 
     fn match_agent(&self, cmd: &[u8]) -> Option<String> {
         let cmd = std::str::from_utf8(cmd).ok()?;
+        let mut first = true;
         for token in cmd.split_whitespace() {
             let token = token.trim_matches(['"', '\'']);
             if token.is_empty() || token.starts_with('-') {
                 continue;
             }
+            if first && is_env_assignment(token) {
+                continue;
+            }
             let base = token.rsplit(['/', '\\']).next().unwrap_or(token);
             let base = strip_launcher_extension(base).to_ascii_lowercase();
-            let base = if base == "agy" {
-                "antigravity".to_string()
-            } else {
-                base
-            };
-            if let Some(agent) = self.agents.iter().find(|a| {
-                base.strip_prefix(a.as_str())
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
-            }) {
+            let word_only = first
+                .then(|| COMMAND_WORD_ONLY.iter().find(|(word, _)| base == *word))
+                .flatten();
+            first = false;
+            let agent = word_only.map(|(_, agent)| *agent).or_else(|| {
+                AGENT_COMMANDS
+                    .iter()
+                    .find(|(command, _)| {
+                        base.strip_prefix(command)
+                            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+                    })
+                    .map(|(_, agent)| *agent)
+            });
+            if let Some(agent) = agent.and_then(|agent| self.agents.iter().find(|a| *a == agent)) {
                 return Some(agent.clone());
             }
         }
         None
     }
+}
+
+fn is_env_assignment(token: &str) -> bool {
+    token.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            && !name.as_bytes()[0].is_ascii_digit()
+    })
 }
 
 fn strip_launcher_extension(name: &str) -> &str {
@@ -644,7 +738,11 @@ fn notification(
     let body = text(body, MAX_NOTIFY_BODY);
     match (title, body) {
         (None, None) => None,
-        (Some(only), None) => Some(TerminalNotification { kind, title: None, body: only }),
+        (Some(only), None) => Some(TerminalNotification {
+            kind,
+            title: None,
+            body: only,
+        }),
         (title, Some(body)) => Some(TerminalNotification { kind, title, body }),
     }
 }
@@ -724,13 +822,18 @@ mod tests {
     }
 
     fn started(agent: &str) -> Transition {
-        Transition::Started { agent: agent.into() }
+        Transition::Started {
+            agent: agent.into(),
+        }
     }
 
     #[test]
     fn arms_on_agent_command() {
         let mut d = AgentDetector::new();
-        assert_eq!(run(&mut d, &osc("133;C;claude -p hello")), vec![started("claude")]);
+        assert_eq!(
+            run(&mut d, &osc("133;C;claude -p hello")),
+            vec![started("claude")]
+        );
     }
 
     #[test]
@@ -760,6 +863,57 @@ mod tests {
     }
 
     #[test]
+    fn arms_on_cursor_agent_commands_but_not_the_editor() {
+        for cmd in [
+            "cursor-agent",
+            "/Users/x/.local/bin/cursor-agent -p hi",
+            "agent",
+            "FOO=1 agent --model gpt-5",
+        ] {
+            let mut d = AgentDetector::new();
+            assert_eq!(
+                run(&mut d, &osc(&format!("133;C;{cmd}"))),
+                vec![started("cursor")],
+                "{cmd}"
+            );
+        }
+        for cmd in ["cursor .", "echo agent", "ssh-agent -s", "cursor-agent.txt"] {
+            let mut d = AgentDetector::new();
+            assert!(
+                run(&mut d, &osc(&format!("133;C;{cmd}"))).is_empty(),
+                "{cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn arms_on_other_terminal_agents() {
+        for (cmd, agent) in [
+            ("gemini", "gemini"),
+            ("qwen", "qwen"),
+            ("copilot", "copilot"),
+            ("gh copilot suggest", "copilot"),
+            ("amp", "amp"),
+            ("aider --model sonnet", "aider"),
+            ("crush", "crush"),
+            ("droid", "droid"),
+            ("kimi", "kimi"),
+            ("goose session", "goose"),
+            ("kiro-cli chat", "kiro"),
+            ("npx @google/gemini-cli", "gemini"),
+        ] {
+            let mut d = AgentDetector::new();
+            assert_eq!(
+                run(&mut d, &osc(&format!("133;C;{cmd}"))),
+                vec![started(agent)],
+                "{cmd}"
+            );
+        }
+        let mut d = AgentDetector::new();
+        assert!(run(&mut d, &osc("133;C;kiro .")).is_empty());
+    }
+
+    #[test]
     fn arms_on_pathed_and_wrapped_command() {
         let mut d = AgentDetector::new();
         assert_eq!(
@@ -767,13 +921,19 @@ mod tests {
             vec![started("codex")]
         );
         let mut d2 = AgentDetector::new();
-        assert_eq!(run(&mut d2, &osc("133;C;npx claude")), vec![started("claude")]);
+        assert_eq!(
+            run(&mut d2, &osc("133;C;npx claude")),
+            vec![started("claude")]
+        );
     }
 
     #[test]
     fn arms_on_dash_suffixed_alias() {
         let mut d = AgentDetector::new();
-        assert_eq!(run(&mut d, &osc("133;C;claude-enigma")), vec![started("claude")]);
+        assert_eq!(
+            run(&mut d, &osc("133;C;claude-enigma")),
+            vec![started("claude")]
+        );
     }
 
     #[test]
@@ -796,10 +956,19 @@ mod tests {
     fn terax_marker_drives_status() {
         let mut d = AgentDetector::new();
         run(&mut d, &osc("133;C;claude"));
-        assert_eq!(run(&mut d, &osc("777;notify;Terax;attention")), vec![Transition::Attention]);
-        assert_eq!(run(&mut d, &osc("777;notify;Terax;working")), vec![Transition::Working]);
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Terax;attention")),
+            vec![Transition::Attention]
+        );
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Terax;working")),
+            vec![Transition::Working]
+        );
         assert!(run(&mut d, &osc("777;notify;Terax;working")).is_empty());
-        assert_eq!(run(&mut d, &osc("777;notify;Terax;finished")), vec![Transition::Finished]);
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Terax;finished")),
+            vec![Transition::Finished]
+        );
     }
 
     #[test]
@@ -815,7 +984,10 @@ mod tests {
     fn four_field_marker_self_arms_named_agent() {
         // Fresh arm already implies Working, so `working` emits only Started.
         let mut d = AgentDetector::new();
-        assert_eq!(run(&mut d, &osc("777;notify;Terax;codex;working")), vec![started("codex")]);
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Terax;codex;working")),
+            vec![started("codex")]
+        );
         let mut g = AgentDetector::new();
         assert_eq!(
             run(&mut g, &osc("777;notify;Terax;antigravity;finished")),
@@ -851,9 +1023,18 @@ mod tests {
     fn four_field_marker_drives_status_after_preexec() {
         let mut d = AgentDetector::new();
         run(&mut d, &osc("133;C;antigravity"));
-        assert_eq!(run(&mut d, &osc("777;notify;Terax;antigravity;attention")), vec![Transition::Attention]);
-        assert_eq!(run(&mut d, &osc("777;notify;Terax;antigravity;working")), vec![Transition::Working]);
-        assert_eq!(run(&mut d, &osc("777;notify;Terax;antigravity;finished")), vec![Transition::Finished]);
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Terax;antigravity;attention")),
+            vec![Transition::Attention]
+        );
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Terax;antigravity;working")),
+            vec![Transition::Working]
+        );
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Terax;antigravity;finished")),
+            vec![Transition::Finished]
+        );
     }
 
     thread_local! {
@@ -886,9 +1067,15 @@ mod tests {
         assert!(run(&mut d, &osc("777;notify;Other;ready")).is_empty());
         assert!(run(&mut d, &osc("9;needs you")).is_empty());
         run(&mut d, &osc("133;C;codex"));
-        assert_eq!(run(&mut d, &osc("777;notify;Codex;ready")), vec![Transition::Attention]);
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Codex;ready")),
+            vec![Transition::Attention]
+        );
         advance(ATTENTION_REPEAT);
-        assert_eq!(run(&mut d, &osc("9;needs you")), vec![Transition::Attention]);
+        assert_eq!(
+            run(&mut d, &osc("9;needs you")),
+            vec![Transition::Attention]
+        );
         assert!(run(&mut d, &osc("9;4;1;50")).is_empty());
     }
 
@@ -896,7 +1083,10 @@ mod tests {
     fn repeated_generic_attention_is_one_transition_until_the_window_passes() {
         let mut d = timed();
         run(&mut d, &osc("133;C;codex"));
-        assert_eq!(run(&mut d, &osc("9;turn complete")), vec![Transition::Attention]);
+        assert_eq!(
+            run(&mut d, &osc("9;turn complete")),
+            vec![Transition::Attention]
+        );
         // A TUI that rings OSC 9 on every redraw must not flood the frontend.
         for _ in 0..500 {
             advance(Duration::from_millis(5));
@@ -904,7 +1094,10 @@ mod tests {
         }
         // The next turn of an agent without hooks arrives much later.
         advance(ATTENTION_REPEAT);
-        assert_eq!(run(&mut d, &osc("9;turn complete")), vec![Transition::Attention]);
+        assert_eq!(
+            run(&mut d, &osc("9;turn complete")),
+            vec![Transition::Attention]
+        );
     }
 
     #[test]
@@ -912,18 +1105,30 @@ mod tests {
         let mut d = timed();
         run(&mut d, &osc("133;C;claude"));
         assert_eq!(run(&mut d, &osc("9;done")), vec![Transition::Attention]);
-        assert_eq!(run(&mut d, &osc("777;notify;Terax;working")), vec![Transition::Working]);
-        assert_eq!(run(&mut d, &osc("9;done again")), vec![Transition::Attention]);
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Terax;working")),
+            vec![Transition::Working]
+        );
+        assert_eq!(
+            run(&mut d, &osc("9;done again")),
+            vec![Transition::Attention]
+        );
     }
 
     #[test]
     fn a_hook_marker_and_its_generic_twin_are_one_attention() {
         let mut d = timed();
         run(&mut d, &osc("133;C;codex"));
-        assert_eq!(run(&mut d, &osc("777;notify;Terax;codex;finished")), vec![Transition::Finished]);
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Terax;codex;finished")),
+            vec![Transition::Finished]
+        );
         assert!(run(&mut d, &osc("9;Agent turn complete")).is_empty());
         advance(ATTENTION_REPEAT);
-        assert_eq!(run(&mut d, &osc("9;Agent turn complete")), vec![Transition::Attention]);
+        assert_eq!(
+            run(&mut d, &osc("9;Agent turn complete")),
+            vec![Transition::Attention]
+        );
     }
 
     #[test]
@@ -963,7 +1168,10 @@ mod tests {
         let too_long = format!("9;{}", "x".repeat(OSC_MAX - 1));
         assert!(run(&mut d, &osc(&too_long)).is_empty());
         // The decoder resynchronises on the next sequence.
-        assert_eq!(run(&mut d, &osc("777;notify;Terax;attention")), vec![Transition::Attention]);
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Terax;attention")),
+            vec![Transition::Attention]
+        );
     }
 
     #[test]
@@ -1014,7 +1222,10 @@ mod tests {
         seq.extend(std::iter::repeat_n(b'x', OSC_MAX + 100));
         seq.extend_from_slice(&[ESC, ST_FINAL]);
         assert!(run(&mut d, &seq).is_empty());
-        assert_eq!(run(&mut d, &osc("777;notify;Terax;attention")), vec![Transition::Attention]);
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Terax;attention")),
+            vec![Transition::Attention]
+        );
     }
 
     fn note(kind: NotificationKind, title: Option<&str>, body: &str) -> TerminalNotification {
@@ -1040,19 +1251,38 @@ mod tests {
             "pwsh -NoProfile -Command claude.exe",
         ] {
             let mut d = AgentDetector::new();
-            assert_eq!(run(&mut d, &osc(&format!("133;C;{command}"))), vec![started("claude")], "{command}");
+            assert_eq!(
+                run(&mut d, &osc(&format!("133;C;{command}"))),
+                vec![started("claude")],
+                "{command}"
+            );
         }
         let mut d = AgentDetector::new();
-        assert_eq!(run(&mut d, &osc("133;C;codex.cmd exec")), vec![started("codex")]);
+        assert_eq!(
+            run(&mut d, &osc("133;C;codex.cmd exec")),
+            vec![started("codex")]
+        );
         let mut d = AgentDetector::new();
-        assert_eq!(run(&mut d, &osc("133;C;agy.ps1")), vec![started("antigravity")]);
+        assert_eq!(
+            run(&mut d, &osc("133;C;agy.ps1")),
+            vec![started("antigravity")]
+        );
     }
 
     #[test]
     fn windows_forms_do_not_arm_on_lookalikes() {
-        for command in ["claude.txt", "notepad claude.md", "claudexyz.exe", "type claude.log", "dir C:\\docs\\claude.bak"] {
+        for command in [
+            "claude.txt",
+            "notepad claude.md",
+            "claudexyz.exe",
+            "type claude.log",
+            "dir C:\\docs\\claude.bak",
+        ] {
             let mut d = AgentDetector::new();
-            assert!(run(&mut d, &osc(&format!("133;C;{command}"))).is_empty(), "{command}");
+            assert!(
+                run(&mut d, &osc(&format!("133;C;{command}"))).is_empty(),
+                "{command}"
+            );
         }
     }
 
@@ -1122,7 +1352,11 @@ mod tests {
         let mut d = timed();
         assert_eq!(
             notifications(&mut d, &osc("777;notify;Deploy;prod; 2 of 3 done")),
-            vec![note(NotificationKind::Osc777, Some("Deploy"), "prod; 2 of 3 done")]
+            vec![note(
+                NotificationKind::Osc777,
+                Some("Deploy"),
+                "prod; 2 of 3 done"
+            )]
         );
         advance(NOTIFY_DUPLICATE);
         assert!(notifications(&mut d, &osc("777;precmd")).is_empty());
@@ -1208,10 +1442,19 @@ mod tests {
         assert_eq!(hooked(&link, HookIntent::Start), vec![started("claude")]);
         assert!(hooked(&link, HookIntent::Working).is_empty());
         assert!(hooked(&link, HookIntent::Activity).is_empty());
-        assert_eq!(hooked(&link, HookIntent::Attention), vec![Transition::Attention]);
+        assert_eq!(
+            hooked(&link, HookIntent::Attention),
+            vec![Transition::Attention]
+        );
         assert!(hooked(&link, HookIntent::Attention).is_empty());
-        assert_eq!(hooked(&link, HookIntent::Finished), vec![Transition::Finished]);
-        assert_eq!(hooked(&link, HookIntent::Working), vec![Transition::Working]);
+        assert_eq!(
+            hooked(&link, HookIntent::Finished),
+            vec![Transition::Finished]
+        );
+        assert_eq!(
+            hooked(&link, HookIntent::Working),
+            vec![Transition::Working]
+        );
         assert!(hooked(&link, HookIntent::Quiet).is_empty());
     }
 
@@ -1219,7 +1462,10 @@ mod tests {
     fn tool_activity_never_hides_a_pending_attention() {
         let link = AgentLink::new();
         hooked(&link, HookIntent::Working);
-        assert_eq!(hooked(&link, HookIntent::Attention), vec![Transition::Attention]);
+        assert_eq!(
+            hooked(&link, HookIntent::Attention),
+            vec![Transition::Attention]
+        );
         // A background tool hook that lost the race against the permission
         // request arrives afterwards, and so does tool traffic for another tool.
         for _ in 0..3 {
@@ -1227,7 +1473,10 @@ mod tests {
         }
         // Still waiting: another attention is the same moment, not a new one.
         assert!(hooked(&link, HookIntent::Attention).is_empty());
-        assert_eq!(hooked(&link, HookIntent::Working), vec![Transition::Working]);
+        assert_eq!(
+            hooked(&link, HookIntent::Working),
+            vec![Transition::Working]
+        );
     }
 
     #[test]

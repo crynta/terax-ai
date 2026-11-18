@@ -1,10 +1,14 @@
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
+import { usePreferencesStore } from "@/modules/settings/preferences";
+import { setMobileShareMac } from "@/modules/settings/store";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState } from "react";
+import { deviceActivity, pairingExpiry } from "./lib/labels";
 import { type MobileStatus, phoneConnected } from "./lib/status";
 
-const INSTALL_COMMAND = "brew install cloudflared";
+const CLOUDFLARED_INSTALL = "brew install cloudflared";
 
 type Props = {
   status: MobileStatus;
@@ -31,6 +35,7 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [copied, copy] = useCopy();
+  const shareMac = usePreferencesStore((s) => s.mobileShareMac);
 
   useEffect(() => {
     if (!status.running) return;
@@ -41,23 +46,24 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
     return () => clearInterval(timer);
   }, [status.running, onStatus]);
 
+  const qrSvg = status.pairing?.qrSvg ?? null;
   const qrSrc = useMemo(
     () =>
-      status.tunnel.qrSvg
-        ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(status.tunnel.qrSvg)}`
+      qrSvg
+        ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(qrSvg)}`
         : null,
-    [status.tunnel.qrSvg],
+    [qrSvg],
   );
 
-  const run = async (command: "mobile_start" | "mobile_stop") => {
+  const start = async () => {
+    onStatus(await invoke<MobileStatus>("mobile_start"));
+  };
+
+  const run = async (action: () => Promise<void>) => {
     setBusy(true);
     setError(null);
     try {
-      if (command === "mobile_stop") {
-        await invoke(command);
-      } else {
-        onStatus(await invoke<MobileStatus>(command));
-      }
+      await action();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -65,12 +71,23 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
     }
   };
 
-  const restart = async () => {
-    await run("mobile_stop");
-    await run("mobile_start");
-  };
+  const restart = () =>
+    run(async () => {
+      await invoke("mobile_stop");
+      await start();
+    });
 
-  const { tunnel } = status;
+  const pairNew = () =>
+    run(async () => {
+      onStatus(await invoke<MobileStatus>("mobile_pair_new"));
+    });
+
+  const revoke = (device: string) =>
+    run(async () => {
+      onStatus(await invoke<MobileStatus>("mobile_revoke", { device }));
+    });
+
+  const { tunnel, pairing, devices } = status;
   const connected = phoneConnected(status, now);
 
   return (
@@ -83,9 +100,13 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
               ? "Watch and control terminals from your phone"
               : connected
                 ? "Phone connected"
-                : tunnel.state === "ready"
-                  ? "Scan the code with your phone camera"
-                  : "Preparing secure link"}
+                : tunnel.state !== "ready"
+                  ? "Preparing secure link"
+                  : pairing
+                    ? "Scan the code with your phone camera"
+                    : devices.length > 0
+                      ? `${devices.length} paired ${devices.length === 1 ? "phone" : "phones"}`
+                      : "Show a new code to pair a phone"}
           </span>
         </div>
         {status.running && (
@@ -93,7 +114,7 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
             size="sm"
             variant="outline"
             disabled={busy}
-            onClick={() => void run("mobile_stop")}
+            onClick={() => void run(() => invoke("mobile_stop"))}
           >
             Turn off
           </Button>
@@ -103,11 +124,13 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
       {!status.running && (
         <>
           <p className="text-muted-foreground text-xs leading-relaxed">
-            Creates a private link through a Cloudflare tunnel that works from
-            any network. Anyone with the link can type into your terminals, so
-            share it only with your own devices. Private tabs stay hidden.
+            Creates a link through a Cloudflare tunnel that works from any
+            network. Requests are encrypted between Terax and your phone, so
+            Cloudflare relays scrambled data. Each phone pairs once with a code,
+            and pairs again after phone access restarts. Private tabs stay
+            hidden.
           </p>
-          <Button disabled={busy} onClick={() => void run("mobile_start")}>
+          <Button disabled={busy} onClick={() => void run(start)}>
             {busy ? <Spinner /> : null}
             Turn on
           </Button>
@@ -120,38 +143,82 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
         </div>
       )}
 
-      {status.running && tunnel.state === "ready" && qrSrc && tunnel.link && (
+      {status.running && tunnel.state === "ready" && (
         <>
-          <div className="flex justify-center rounded-2xl bg-white p-2">
-            <img
-              src={qrSrc}
-              alt="QR code with the phone access link"
-              className="size-52"
-              draggable={false}
-            />
-          </div>
-          <div className="flex gap-2">
+          {pairing && qrSrc ? (
+            <>
+              <div className="flex justify-center rounded-2xl bg-white p-2">
+                <img
+                  src={qrSrc}
+                  alt="QR code that pairs a phone with Terax"
+                  className="size-52"
+                  draggable={false}
+                />
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="flex-1"
+                  onClick={() => copy("link", pairing.link)}
+                >
+                  {copied === "link" ? "Copied" : "Copy link"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => void pairNew()}
+                  title="Replace this code with a new one"
+                >
+                  New code
+                </Button>
+              </div>
+              <p className="text-muted-foreground text-xs">
+                {pairingExpiry(pairing.expiresMs, now)}
+              </p>
+            </>
+          ) : (
             <Button
               size="sm"
               variant="outline"
-              className="flex-1"
-              onClick={() => copy("link", tunnel.link ?? "")}
-            >
-              {copied === "link" ? "Copied" : "Copy link"}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
               disabled={busy}
-              onClick={() => void restart()}
-              title="Revoke this link and create a new one"
+              onClick={() => void pairNew()}
             >
-              New link
+              {devices.length > 0 ? "Pair another phone" : "Show a new code"}
             </Button>
-          </div>
-          <p className="truncate text-muted-foreground text-xs">
+          )}
+          {devices.length > 0 && (
+            <ul className="flex flex-col gap-1">
+              {devices.map((device) => (
+                <li
+                  key={device.id}
+                  className="flex items-center justify-between gap-2 rounded-lg bg-muted px-2.5 py-1.5 text-xs"
+                >
+                  <div className="flex min-w-0 flex-col">
+                    <span className="truncate text-foreground">
+                      {device.label}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {deviceActivity(device.lastSeenMs, now)}
+                    </span>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => void revoke(device.id)}
+                    title="Disconnect this phone. It needs a new code to come back."
+                  >
+                    Remove
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <span className="truncate text-muted-foreground text-xs">
             {tunnel.publicUrl}
-          </p>
+          </span>
         </>
       )}
 
@@ -162,10 +229,10 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
           </p>
           <button
             type="button"
-            onClick={() => copy("install", INSTALL_COMMAND)}
+            onClick={() => copy("install", CLOUDFLARED_INSTALL)}
             className="rounded-lg bg-muted px-2.5 py-2 text-left font-mono text-foreground hover:bg-accent"
           >
-            {copied === "install" ? "Copied" : INSTALL_COMMAND}
+            {copied === "install" ? "Copied" : CLOUDFLARED_INSTALL}
           </button>
           <Button size="sm" disabled={busy} onClick={() => void restart()}>
             Try again
@@ -176,13 +243,30 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
       {status.running && tunnel.state === "failed" && (
         <div className="flex flex-col gap-2 text-xs">
           <p className="break-words text-destructive leading-relaxed">
-            {tunnel.error ?? "The tunnel stopped."}
+            {tunnel.error ?? "The link stopped."}
           </p>
           <Button size="sm" disabled={busy} onClick={() => void restart()}>
             Try again
           </Button>
         </div>
       )}
+
+      <div className="flex items-start justify-between gap-3 rounded-lg bg-muted px-2.5 py-2 text-xs">
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="text-foreground">Share MenuTools data</span>
+          <span className="text-muted-foreground leading-relaxed">
+            Agent sessions, Mac stats, Rest mode and power controls. Off keeps
+            the phone to terminals only.
+          </span>
+        </span>
+        <Switch
+          size="sm"
+          className="mt-0.5"
+          checked={shareMac}
+          onCheckedChange={(value) => void setMobileShareMac(value)}
+          aria-label="Share MenuTools data with phones"
+        />
+      </div>
 
       {error && <p className="text-destructive text-xs">{error}</p>}
     </div>

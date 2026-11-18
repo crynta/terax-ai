@@ -422,6 +422,8 @@ fn handle_impl(
     let Some(agent) = AgentName::parse(&params.agent) else {
         return reject(request, "invalid_params", "unknown agent");
     };
+    // An older `terax` command may still label Cursor's calls as Claude's.
+    let agent = agent.classify(&params.payload);
     let Some(pane_id) = request.caller.pane_id else {
         return reject(request, "unknown_pane", "hook requires a Terax pane");
     };

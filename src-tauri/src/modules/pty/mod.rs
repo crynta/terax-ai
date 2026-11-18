@@ -92,6 +92,20 @@ impl PtyState {
             })
     }
 
+    /// Shell pid and frontend pane of every live local terminal, for finding
+    /// which pane a process runs in.
+    pub fn shell_panes(&self) -> Vec<(u32, u32)> {
+        let sessions = self.sessions.read().unwrap();
+        sessions
+            .values()
+            .filter(|session| !session.remote && !session.finished.load(Ordering::Acquire))
+            .filter_map(|session| {
+                let pane = session.pane_id?;
+                (session.shell_pid != 0).then_some((session.shell_pid, pane))
+            })
+            .collect()
+    }
+
     /// The window's page navigated away (reload, HMR): its stream token dies
     /// and its terminals stop producing output until the new page's
     /// `pty_close_all` reaps them, exactly as when their channel went away.
@@ -253,14 +267,14 @@ pub async fn pty_open(
             .map(|session| (session, credential, pending_credential))
         })
         .await
-    .map_err(|e| {
-        log::error!("pty_open join failed: {e}");
-        e.to_string()
-    })?
-    .map_err(|e| {
-        log::error!("pty_open failed: {e}");
-        e
-    })?;
+        .map_err(|e| {
+            log::error!("pty_open join failed: {e}");
+            e.to_string()
+        })?
+        .map_err(|e| {
+            log::error!("pty_open failed: {e}");
+            e
+        })?;
     state.sessions.write().unwrap().insert(id, session);
     if let Some(env) = credential {
         control.activate_shell(

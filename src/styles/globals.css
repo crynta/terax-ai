@@ -580,6 +580,57 @@ html *::-webkit-scrollbar {
   animation: terax-attention 1.6s steps(8, end) 3;
 }
 
+/* A pane brought forward from outside (MenuTools): a ring that pulses twice and
+ * fades, in MenuTools' colours. Outside a lone pane, in the tab's margin, so it
+ * never covers text; split panes clip there, so theirs sits on the edge.
+ * Mounted only while it plays, and only opacity animates. */
+.terax-pane-flash {
+  --pane-flash: var(--ring);
+  border: 2px solid var(--pane-flash);
+  border-radius: calc(var(--pane-radius) - 1px);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--pane-flash) 50%, transparent);
+  opacity: 0;
+  animation: terax-pane-flash 2.4s ease-in-out 1 forwards;
+}
+.terax-pane-flash[data-placement="edge"] {
+  border-width: 1.5px;
+  border-radius: 4px;
+  box-shadow: none;
+}
+.terax-pane-flash[data-tone="input"] {
+  --pane-flash: #ff9f0a;
+}
+.terax-pane-flash[data-tone="running"] {
+  --pane-flash: #30d158;
+}
+.terax-pane-flash[data-tone="done"] {
+  --pane-flash: #0a84ff;
+}
+@keyframes terax-pane-flash {
+  0% {
+    opacity: 0;
+  }
+  10%,
+  48%,
+  78% {
+    opacity: 1;
+  }
+  29% {
+    opacity: 0.3;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes terax-pane-flash-still {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
 /* A window that is unfocused, hidden or occluded shows nothing the user is
  * watching, so no animation should keep producing frames for it.
  * `data-window-inactive` is maintained on <html> by modules/theme/windowActivity
@@ -589,6 +640,12 @@ html[data-window-inactive] *,
 html[data-window-inactive] *::before,
 html[data-window-inactive] *::after {
   animation-play-state: paused !important;
+}
+
+/* The pane flash is how Terax answers a click in another app (MenuTools), whose
+ * panel usually keeps focus: it must play in an inactive window. It is finite. */
+html[data-window-inactive] .terax-pane-flash {
+  animation-play-state: running !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -607,5 +664,8 @@ html[data-window-inactive] *::after {
   .terax-blink,
   .terax-attention-pulse {
     animation: none;
+  }
+  .terax-pane-flash {
+    animation: terax-pane-flash-still 2s steps(1, end) 1 forwards;
   }
 }

@@ -37,6 +37,9 @@ pub enum AgentName {
     Pi,
     OpenCode,
     Grok,
+    /// Cursor's terminal agent. It has no hooks of its own in Terax: it runs the
+    /// Claude Code hooks it finds, and `classify` tells those calls apart.
+    Cursor,
 }
 
 impl AgentName {
@@ -49,6 +52,7 @@ impl AgentName {
             "pi" => Self::Pi,
             "opencode" => Self::OpenCode,
             "grok" => Self::Grok,
+            "cursor" => Self::Cursor,
             _ => return None,
         })
     }
@@ -62,6 +66,21 @@ impl AgentName {
             Self::Pi => "pi",
             Self::OpenCode => "opencode",
             Self::Grok => "grok",
+            Self::Cursor => "cursor",
+        }
+    }
+
+    /// The agent that really made a hook call. Cursor's CLI loads Claude Code's
+    /// hooks from `~/.claude/settings.json` and adds `cursor_version` to what it
+    /// sends them; Claude Code never sends that field.
+    pub fn classify(self, payload: &serde_json::Value) -> Self {
+        let from_cursor = payload
+            .get("cursor_version")
+            .is_some_and(|version| !version.is_null());
+        if self == Self::Claude && from_cursor {
+            Self::Cursor
+        } else {
+            self
         }
     }
 }
@@ -236,6 +255,25 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_claude_hook_run_by_cursor_is_cursors() {
+        let cursor = json!({ "cursor_version": "2026.11.11", "hook_event_name": "Stop" });
+        assert_eq!(AgentName::Claude.classify(&cursor), AgentName::Cursor);
+        assert_eq!(
+            AgentName::Claude.classify(&json!({ "session_id": "s" })),
+            AgentName::Claude
+        );
+        assert_eq!(
+            AgentName::Claude.classify(&json!({ "cursor_version": null })),
+            AgentName::Claude
+        );
+        assert_eq!(AgentName::Codex.classify(&cursor), AgentName::Codex);
+        assert_eq!(
+            AgentName::Claude.classify(&serde_json::Value::Null),
+            AgentName::Claude
+        );
+    }
+
+    #[test]
     fn agent_names_round_trip_through_the_wire_literals() {
         for agent in [
             AgentName::Claude,
@@ -245,6 +283,7 @@ mod tests {
             AgentName::Pi,
             AgentName::OpenCode,
             AgentName::Grok,
+            AgentName::Cursor,
         ] {
             assert_eq!(AgentName::parse(agent.as_str()), Some(agent));
             assert_eq!(serde_json::to_value(agent).unwrap(), json!(agent.as_str()));

@@ -88,7 +88,11 @@ fn note_env(envs: &Mutex<EnvOwners>, keys: impl IntoIterator<Item = String>, env
     let mut envs = envs.lock().unwrap_or_else(|e| e.into_inner());
     for key in keys {
         if add {
-            *envs.entry(key).or_default().entry(env.to_string()).or_insert(0) += 1;
+            *envs
+                .entry(key)
+                .or_default()
+                .entry(env.to_string())
+                .or_insert(0) += 1;
             continue;
         }
         let Some(owners) = envs.get_mut(&key) else {
@@ -109,7 +113,10 @@ fn note_env(envs: &Mutex<EnvOwners>, keys: impl IntoIterator<Item = String>, env
 
 // Report paths are `to_canon` strings, as are the keys; a file falls back to
 // its parent directory's owners. Pure in `norm` so the Windows shape is testable anywhere.
-fn envs_for_path(owners_by_key: &HashMap<String, &HashMap<String, usize>>, path: &str) -> Vec<String> {
+fn envs_for_path(
+    owners_by_key: &HashMap<String, &HashMap<String, usize>>,
+    path: &str,
+) -> Vec<String> {
     let owners = owners_by_key.get(path).or_else(|| {
         path.rsplit_once('/')
             .and_then(|(parent, _)| owners_by_key.get(parent))
@@ -125,8 +132,10 @@ fn group_by_env(
     paths: Vec<String>,
     norm: impl Fn(&Path) -> String,
 ) -> HashMap<String, Vec<String>> {
-    let owners_by_key: HashMap<String, &HashMap<String, usize>> =
-        owners.iter().map(|(k, v)| (norm(Path::new(k)), v)).collect();
+    let owners_by_key: HashMap<String, &HashMap<String, usize>> = owners
+        .iter()
+        .map(|(k, v)| (norm(Path::new(k)), v))
+        .collect();
     let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
     for path in paths {
         for env in envs_for_path(&owners_by_key, &path) {
@@ -582,7 +591,11 @@ pub async fn fs_watch_add(
             .collect();
         app.state::<FsWatchState>()
             .with_running(&app, true, |running| {
-                running.add_owned(dirs.into_iter().zip(baselines), files, &workspace.scope_key());
+                running.add_owned(
+                    dirs.into_iter().zip(baselines),
+                    files,
+                    &workspace.scope_key(),
+                );
             })?;
         Ok(())
     })

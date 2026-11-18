@@ -9,6 +9,7 @@ const notifications = vi.hoisted(() => ({
   osNotify: vi.fn(async () => "requested" as const),
   playSound: vi.fn(),
   showToast: vi.fn(),
+  resting: vi.fn(async () => false),
 }));
 
 vi.mock("@/modules/settings/preferences", () => ({
@@ -23,6 +24,7 @@ vi.mock("../store/agentStore", () => ({
   },
 }));
 vi.mock("./notify", () => ({ osNotify: notifications.osNotify }));
+vi.mock("./macRest", () => ({ macResting: notifications.resting }));
 vi.mock("./sound", () => ({
   playAgentNotificationSound: notifications.playSound,
 }));
@@ -31,6 +33,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   preferences.agentNotifications = true;
   preferences.agentNotificationSound = true;
+  notifications.resting.mockImplementation(async () => false);
 });
 
 describe("routeAgentNotification sound preference", () => {
@@ -99,5 +102,79 @@ describe("routeAgentNotification sound preference", () => {
 
     expect(notifications.showToast).toHaveBeenCalledOnce();
     expect(notifications.playSound).not.toHaveBeenCalled();
+  });
+});
+
+describe("routeAgentNotification during Rest mode", () => {
+  it("keeps the alert in the bell but sends no system notification or sound", async () => {
+    notifications.resting.mockImplementation(async () => true);
+    const { routeAgentNotification } = await import("./route");
+
+    routeAgentNotification({
+      source: "terminal",
+      agent: "claude",
+      kind: "attention",
+      title: "Claude needs your input",
+      focused: false,
+      visible: false,
+      allowToast: true,
+      tabId: 104,
+      leafId: 204,
+      onActivate: vi.fn(),
+    });
+    await vi.waitFor(() =>
+      expect(notifications.resting).toHaveBeenCalledOnce(),
+    );
+    await Promise.resolve();
+
+    expect(notifications.pushNotification).toHaveBeenCalledOnce();
+    expect(notifications.osNotify).not.toHaveBeenCalled();
+    expect(notifications.playSound).not.toHaveBeenCalled();
+  });
+
+  it("shows an in-app toast without its sound", async () => {
+    notifications.resting.mockImplementation(async () => true);
+    const { routeAgentNotification } = await import("./route");
+
+    routeAgentNotification({
+      source: "terminal",
+      agent: "claude",
+      kind: "finished",
+      title: "Claude finished",
+      focused: true,
+      visible: false,
+      allowToast: true,
+      tabId: 105,
+      leafId: 205,
+      onActivate: vi.fn(),
+    });
+    await vi.waitFor(() =>
+      expect(notifications.resting).toHaveBeenCalledOnce(),
+    );
+    await Promise.resolve();
+
+    expect(notifications.showToast).toHaveBeenCalledOnce();
+    expect(notifications.playSound).not.toHaveBeenCalled();
+  });
+
+  it("plays the toast sound when Rest mode is off", async () => {
+    const { routeAgentNotification } = await import("./route");
+
+    routeAgentNotification({
+      source: "terminal",
+      agent: "claude",
+      kind: "finished",
+      title: "Claude finished",
+      focused: true,
+      visible: false,
+      allowToast: true,
+      tabId: 106,
+      leafId: 206,
+      onActivate: vi.fn(),
+    });
+
+    await vi.waitFor(() =>
+      expect(notifications.playSound).toHaveBeenCalledOnce(),
+    );
   });
 });

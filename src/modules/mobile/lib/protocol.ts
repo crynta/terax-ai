@@ -4,9 +4,18 @@ import { leafIds } from "@/modules/terminal/lib/panes";
 export const MAX_SCREEN_LINES = 1000;
 export const MAX_SEND_CHARS = 16_000;
 
-export type MobileAgent = { agent: string; status: "working" | "waiting" };
+/** working: busy. waiting: asking you something. done: finished its turn, at its prompt. */
+export type MobileAgent = {
+  agent: string;
+  status: "working" | "waiting" | "done";
+};
 
 export type MobileSpace = { id: string; name: string };
+
+export type MobileLauncher = { id: string; label: string };
+
+/** What the phone may start: a shell, or one of the agent launchers. */
+export type MobileOpen = { spaceId: string; launcher: string | null };
 
 export type MobileTerminal = {
   leaf: number;
@@ -21,6 +30,19 @@ export type MobileTerminal = {
 };
 
 export class MobileRequestError extends Error {}
+
+/**
+ * Terax marks an agent "waiting" both when it asks something and when it only
+ * finished its turn. The phone shows the second as done, so only a real
+ * question reads as needing you.
+ */
+export function phoneStatus(
+  status: "working" | "waiting",
+  askedLast: boolean,
+): MobileAgent["status"] {
+  if (status === "working") return "working";
+  return askedLast ? "waiting" : "done";
+}
 
 const KEYS: Record<string, string> = {
   enter: "\r",
@@ -72,6 +94,15 @@ export function describeTerminals(
         };
       });
     });
+}
+
+/** Panes of private tabs, sorted, so an unchanged set compares equal. */
+export function privateLeafIds(tabs: readonly Tab[]): number[] {
+  return tabs
+    .flatMap((tab) =>
+      tab.kind === "terminal" && tab.private ? leafIds(tab.paneTree) : [],
+    )
+    .sort((a, b) => a - b);
 }
 
 function record(params: unknown): Record<string, unknown> {
@@ -126,6 +157,46 @@ export function keySequence(params: unknown): string {
     throw new MobileRequestError("unsupported key");
   }
   return sequence;
+}
+
+/**
+ * A new terminal from the phone: an existing space, and either a plain shell
+ * or a launcher by id. The command itself always comes from the desktop's
+ * preferences, never from the phone.
+ */
+export function parseOpen(
+  params: unknown,
+  spaces: readonly MobileSpace[],
+  launchers: readonly MobileLauncher[],
+): MobileOpen {
+  const value = record(params);
+  const space = spaces.find((s) => s.id === value.space);
+  if (!space) throw new MobileRequestError("space is not available");
+  if (value.launcher === null || value.launcher === undefined) {
+    return { spaceId: space.id, launcher: null };
+  }
+  const launcher = launchers.find((l) => l.id === value.launcher);
+  if (!launcher) throw new MobileRequestError("unknown agent");
+  return { spaceId: space.id, launcher: launcher.id };
+}
+
+/**
+ * Why a terminal cannot be closed from the phone, or null when it can. Terax
+ * keeps one tab in every space, so the last tab's last pane stays open.
+ */
+export function closeRefusal(
+  tabs: readonly Tab[],
+  leaf: number,
+): string | null {
+  const tab = tabs.find(
+    (t) => t.kind === "terminal" && leafIds(t.paneTree).includes(leaf),
+  );
+  if (tab?.kind !== "terminal") return "terminal is not available";
+  if (leafIds(tab.paneTree).length > 1) return null;
+  const others = tabs.some((t) => t.id !== tab.id && t.spaceId === tab.spaceId);
+  return others
+    ? null
+    : "This is the last tab in its space, so Terax keeps it open.";
 }
 
 /** FNV-1a over UTF-16 code units; only detects change, not tampering. */

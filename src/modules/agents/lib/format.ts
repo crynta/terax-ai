@@ -6,6 +6,17 @@ const LABELS: Record<string, string> = {
   pi: "Pi",
   opencode: "OpenCode",
   grok: "Grok",
+  cursor: "Cursor",
+  gemini: "Gemini CLI",
+  qwen: "Qwen Code",
+  copilot: "Copilot",
+  kimi: "Kimi",
+  amp: "Amp",
+  aider: "Aider",
+  crush: "Crush",
+  droid: "Droid",
+  goose: "Goose",
+  kiro: "Kiro",
   terax: "Terax",
 };
 

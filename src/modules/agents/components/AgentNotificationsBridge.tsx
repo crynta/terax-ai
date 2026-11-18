@@ -1,3 +1,8 @@
+import {
+  forgetAgentSignal,
+  notifyPhone,
+  recordAgentSignal,
+} from "@/modules/mobile/lib/push";
 import { ORCHESTRA_SPACE_ID } from "@/modules/orchestra/lib/space";
 import type { Tab } from "@/modules/tabs";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -63,6 +68,17 @@ function route(
     leafId: session.leafId,
     onActivate: () => ctx.onActivate(session.tabId, session.leafId),
   });
+
+  // Private tabs never leave the machine, so their agents never reach the phone.
+  const tab = ctx.tabs.find((t) => t.id === session.tabId);
+  if (tab?.kind === "terminal" && !tab.private) {
+    notifyPhone({
+      kind,
+      title: heading,
+      body: info?.title,
+      leaf: session.leafId,
+    });
+  }
 }
 
 function handleSignal(sig: AgentSignal, ctx: Ctx): void {
@@ -82,6 +98,7 @@ function handleSignal(sig: AgentSignal, ctx: Ctx): void {
       return;
     case "attention": {
       store.setStatus(leafId, "waiting");
+      recordAgentSignal(leafId, "attention");
       const session = store.sessions[leafId];
       // A supervisor answers its board workers; only the Console reaches you.
       const answered = ctx.tabs.some(
@@ -96,6 +113,7 @@ function handleSignal(sig: AgentSignal, ctx: Ctx): void {
     }
     case "finished": {
       store.setStatus(leafId, "waiting");
+      recordAgentSignal(leafId, "finished");
       const session = store.sessions[leafId];
       // Orchestra workers report through `task wait` or their board tile.
       const worker = ctx.tabs.some(
@@ -110,6 +128,7 @@ function handleSignal(sig: AgentSignal, ctx: Ctx): void {
     }
     case "exited":
       store.finish(leafId);
+      forgetAgentSignal(leafId);
       useManagedAgentsStore.getState().remove(leafId);
       return;
   }
@@ -127,6 +146,21 @@ export function AgentNotificationsBridge({
   const focused = useWindowFocus();
   const ctxRef = useRef<Ctx>({ tabs, activeId, focused, onActivate });
   ctxRef.current = { tabs, activeId, focused, onActivate };
+
+  // A pane closed while its agent ran never reports an exit, so its entry
+  // would stay "working" or "waiting" for good. It goes with the pane.
+  useEffect(() => {
+    const store = useAgentStore.getState();
+    const open = new Set(
+      tabs.flatMap((t) => (t.kind === "terminal" ? leafIds(t.paneTree) : [])),
+    );
+    for (const leaf of Object.keys(store.sessions).map(Number)) {
+      if (open.has(leaf)) continue;
+      store.finish(leaf);
+      forgetAgentSignal(leaf);
+      useManagedAgentsStore.getState().remove(leaf);
+    }
+  }, [tabs]);
 
   // Shares the terminal module's single `terax:agent-signal` listener.
   useEffect(

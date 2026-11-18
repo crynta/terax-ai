@@ -5060,6 +5060,7 @@ dependencies = [
  "qrcode",
  "regex",
  "reqwest",
+ "ring",
  "russh-sftp",
  "rustls",
  "serde",

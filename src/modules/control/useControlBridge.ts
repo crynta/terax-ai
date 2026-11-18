@@ -13,6 +13,11 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type RefObject, useEffect } from "react";
 import { resolveControlContext } from "./lib/context";
+import {
+  PaneRevealError,
+  type PaneRevealRequest,
+  parsePaneReveal,
+} from "./lib/paneReveal";
 import { createReadinessQueue } from "./lib/readiness";
 
 type ControlError = {
@@ -51,6 +56,7 @@ type UseControlBridgeOptions = {
   onTaskClose: (paneId: number) => boolean;
   onTaskSend: (paneId: number, text: string) => boolean;
   onTaskScreen: (paneId: number, lines: number) => string | null;
+  onPaneReveal: (request: PaneRevealRequest) => boolean;
 };
 
 class RequestError extends Error {
@@ -119,6 +125,7 @@ export function useControlBridge({
   onTaskClose,
   onTaskSend,
   onTaskScreen,
+  onPaneReveal,
 }: UseControlBridgeOptions): void {
   useEffect(() => {
     if (!ready) return;
@@ -200,13 +207,22 @@ export function useControlBridge({
           await respond(request.id, { ok: true, result: { text } });
           return;
         }
+        if (request.method === "pane.reveal") {
+          if (!onPaneReveal(parsePaneReveal(request.params))) {
+            throw new RequestError("pane_gone", "the pane is closed");
+          }
+          await respond(request.id, { ok: true, result: { revealed: true } });
+          return;
+        }
         throw new RequestError(
           "unknown_method",
           `unsupported frontend method '${request.method}'`,
         );
       } catch (error) {
         const responseError =
-          error instanceof RequestError || error instanceof TaskRequestError
+          error instanceof RequestError ||
+          error instanceof TaskRequestError ||
+          error instanceof PaneRevealError
             ? { code: error.code, message: error.message }
             : { code: "frontend_error", message: String(error) };
         await respond(request.id, { ok: false, error: responseError }).catch(
@@ -249,5 +265,6 @@ export function useControlBridge({
     onTaskClose,
     onTaskSend,
     onTaskScreen,
+    onPaneReveal,
   ]);
 }

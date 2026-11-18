@@ -168,6 +168,8 @@ export type Preferences = {
   showHidden: boolean;
   explorerGitDecorations: boolean;
   terminalRenderer: TerminalRendererSetting;
+  /** Paired phones may see MenuTools' sessions, stats and power controls. */
+  mobileShareMac: boolean;
   terminalScreenReader: boolean;
   terminalCursorBlink: boolean;
   terminalCursorStyle: TerminalCursorStyle;
@@ -276,6 +278,7 @@ const KEY_SHOW_HIDDEN = "showHidden";
 const LEGACY_KEY_SHOW_HIDDEN_DIRS = "showHiddenDirectories";
 const KEY_EXPLORER_GIT_DECORATIONS = "explorerGitDecorations";
 const KEY_TERMINAL_RENDERER = "terminalRenderer";
+const KEY_MOBILE_SHARE_MAC = "mobileShareMac";
 const KEY_TERMINAL_SCREEN_READER = "terminalScreenReader";
 const KEY_TERMINAL_CURSOR_BLINK = "terminalCursorBlink";
 const KEY_TERMINAL_CURSOR_STYLE = "terminalCursorStyle";
@@ -380,6 +383,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   showHidden: false,
   explorerGitDecorations: true,
   terminalRenderer: "auto",
+  mobileShareMac: true,
   terminalScreenReader: false,
   terminalCursorBlink: false,
   terminalCursorStyle: "bar",
@@ -548,6 +552,7 @@ export async function loadPreferences(): Promise<Preferences> {
     terminalRenderer: coerceTerminalRenderer(
       get<string>(KEY_TERMINAL_RENDERER),
     ),
+    mobileShareMac: get<boolean>(KEY_MOBILE_SHARE_MAC) !== false,
     terminalScreenReader: get<boolean>(KEY_TERMINAL_SCREEN_READER) === true,
     terminalCursorBlink:
       get<boolean>(KEY_TERMINAL_CURSOR_BLINK) ??
@@ -928,6 +933,10 @@ export async function setTerminalRenderer(
   await writePref(KEY_TERMINAL_RENDERER, coerceTerminalRenderer(value));
 }
 
+export async function setMobileShareMac(value: boolean): Promise<void> {
+  await writePref(KEY_MOBILE_SHARE_MAC, value);
+}
+
 export async function setTerminalScreenReader(value: boolean): Promise<void> {
   await writePref(KEY_TERMINAL_SCREEN_READER, value);
 }
@@ -1147,6 +1156,7 @@ export async function onPreferencesChange(
     [KEY_SHOW_HIDDEN]: "showHidden",
     [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
     [KEY_TERMINAL_RENDERER]: "terminalRenderer",
+    [KEY_MOBILE_SHARE_MAC]: "mobileShareMac",
     [KEY_TERMINAL_SCREEN_READER]: "terminalScreenReader",
     [KEY_TERMINAL_CURSOR_BLINK]: "terminalCursorBlink",
     [KEY_TERMINAL_CURSOR_STYLE]: "terminalCursorStyle",

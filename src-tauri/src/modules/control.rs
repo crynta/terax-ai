@@ -12,15 +12,15 @@ use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
 use terax_control_protocol::{
     CallerContext, ControlDescriptor, ControlRequest, ControlResponse, FrontendRequest,
-    FrontendResponse, OpenParams, OrchestrateParams, PaneScreenParams, PaneSendParams,
-    RunStopParams, TaskCloseParams, TaskCreateParams, TaskInfo, TaskMergeParams, TaskScreenParams,
-    TaskSendParams, TaskStopParams, TaskWaitParams, DEFAULT_SCREEN_LINES, DEFAULT_WAIT_SECS,
-    FRONTEND_TASK_CLOSE, FRONTEND_TASK_OPEN, FRONTEND_TASK_SCREEN, FRONTEND_TASK_SEND,
-    MAX_MESSAGE_BYTES, MAX_SCREEN_LINES, MAX_WAIT_SECS, METHODS, METHOD_CAPABILITIES, METHOD_HOOK,
-    METHOD_IDENTIFY, METHOD_OPEN, METHOD_ORCHESTRATE, METHOD_PING, METHOD_RUN_STOP,
-    METHOD_TASK_CREATE, METHOD_TASK_LIST, METHOD_TASK_MERGE, METHOD_TASK_RESULT,
-    METHOD_TASK_SCREEN, METHOD_TASK_SEND, METHOD_TASK_STOP, METHOD_TASK_WAIT, PROTOCOL_VERSION,
-    SERVER_RESPONSE_ID,
+    FrontendResponse, OpenParams, OrchestrateParams, PaneRevealParams, PaneScreenParams,
+    PaneSendParams, RunStopParams, TaskCloseParams, TaskCreateParams, TaskInfo, TaskMergeParams,
+    TaskScreenParams, TaskSendParams, TaskStopParams, TaskWaitParams, DEFAULT_SCREEN_LINES,
+    DEFAULT_WAIT_SECS, FRONTEND_TASK_CLOSE, FRONTEND_TASK_OPEN, FRONTEND_TASK_SCREEN,
+    FRONTEND_TASK_SEND, MAX_MESSAGE_BYTES, MAX_SCREEN_LINES, MAX_WAIT_SECS, METHODS,
+    METHOD_CAPABILITIES, METHOD_HOOK, METHOD_IDENTIFY, METHOD_OPEN, METHOD_ORCHESTRATE,
+    METHOD_PANE_REVEAL, METHOD_PING, METHOD_RUN_STOP, METHOD_TASK_CREATE, METHOD_TASK_LIST,
+    METHOD_TASK_MERGE, METHOD_TASK_RESULT, METHOD_TASK_SCREEN, METHOD_TASK_SEND, METHOD_TASK_STOP,
+    METHOD_TASK_WAIT, PROTOCOL_VERSION, SERVER_RESPONSE_ID,
 };
 
 use crate::modules::agent_events::{self, AgentHost, HookState, TauriAgentHost};
@@ -28,7 +28,7 @@ use crate::modules::orchestra::{
     catalog, checks, plan, supervisor, worktree, Caller, Created, Orchestra, OrchestraError,
     Stopped,
 };
-use crate::modules::{fs, workspace};
+use crate::modules::{fs, reveal, workspace};
 
 const CONTROL_EVENT: &str = "terax:control-request";
 const FRONTEND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -629,6 +629,7 @@ fn route_request(
                 Err((code, message)) => ControlResponse::failure(request.id, code, message),
             }
         }
+        METHOD_PANE_REVEAL => reveal_pane(request, caller, app, state),
         method if ORCHESTRA_METHODS.contains(&method) => {
             let id = request.id.clone();
             match route_orchestra(request, caller, app, state) {
@@ -637,6 +638,52 @@ fn route_request(
             }
         }
         _ => ControlResponse::failure(request.id, "unknown_method", "unknown control method"),
+    }
+}
+
+/// Desktop tools only: a pane has no business pulling focus to another pane.
+fn reveal_pane(
+    mut request: ControlRequest,
+    caller: Caller,
+    app: &tauri::AppHandle,
+    state: &ControlState,
+) -> ControlResponse {
+    if !matches!(caller, Caller::External) {
+        return ControlResponse::failure(
+            request.id,
+            "forbidden",
+            "only desktop tools may reveal panes",
+        );
+    }
+    let params: PaneRevealParams = match serde_json::from_value(request.params.clone()) {
+        Ok(params) => params,
+        Err(_) => {
+            return ControlResponse::failure(
+                request.id,
+                "invalid_params",
+                "invalid reveal parameters",
+            )
+        }
+    };
+    let shells = app
+        .try_state::<crate::modules::pty::PtyState>()
+        .map(|pty| pty.shell_panes())
+        .unwrap_or_default();
+    match reveal::resolve(
+        &params,
+        &shells,
+        crate::modules::mobile::process::parent_pid,
+    ) {
+        Ok(target) => {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            request.params = json!(target);
+            forward_to_frontend(request, app, state)
+        }
+        Err((code, message)) => ControlResponse::failure(request.id, code, message),
     }
 }
 
@@ -1448,6 +1495,7 @@ mod tests {
             METHOD_IDENTIFY,
             METHOD_OPEN,
             METHOD_HOOK,
+            METHOD_PANE_REVEAL,
         ];
         for method in METHODS {
             assert!(

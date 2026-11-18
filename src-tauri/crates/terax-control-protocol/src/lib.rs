@@ -20,6 +20,7 @@ pub const METHOD_TASK_SEND: &str = "task.send";
 pub const METHOD_TASK_SCREEN: &str = "task.screen";
 pub const METHOD_TASK_MERGE: &str = "task.merge";
 pub const METHOD_RUN_STOP: &str = "run.stop";
+pub const METHOD_PANE_REVEAL: &str = "pane.reveal";
 pub const SERVER_RESPONSE_ID: &str = "server";
 pub const METHODS: &[&str] = &[
     METHOD_PING,
@@ -37,6 +38,7 @@ pub const METHODS: &[&str] = &[
     METHOD_TASK_SCREEN,
     METHOD_TASK_MERGE,
     METHOD_RUN_STOP,
+    METHOD_PANE_REVEAL,
 ];
 pub const MAX_BRIEF_BYTES: usize = 16 * 1024;
 const _: () = assert!(MAX_BRIEF_BYTES * 2 < MAX_MESSAGE_BYTES);
@@ -156,6 +158,17 @@ pub struct OpenParams {
 
 fn default_focus() -> bool {
     true
+}
+
+/// A desktop tool (MenuTools) asks Terax to show the terminal a process runs
+/// in. `state` is what that tool knows about the agent there: `input`,
+/// `running`, `done` or `idle`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaneRevealParams {
+    pub pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -467,6 +480,7 @@ mod tests {
                 "task.screen",
                 "task.merge",
                 "run.stop",
+                "pane.reveal",
             ]
         );
     }

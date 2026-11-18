@@ -33,8 +33,13 @@ impl LspState {
     }
 
     pub fn kill_all(&self) {
-        let drained: Vec<Arc<LspSession>> =
-            self.sessions.write().unwrap().drain().map(|(_, s)| s).collect();
+        let drained: Vec<Arc<LspSession>> = self
+            .sessions
+            .write()
+            .unwrap()
+            .drain()
+            .map(|(_, s)| s)
+            .collect();
         for session in drained {
             session.kill();
         }

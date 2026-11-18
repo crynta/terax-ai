@@ -19,12 +19,6 @@ impl Request {
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
     }
-
-    pub fn bearer_token(&self) -> Option<&str> {
-        let value = self.header("authorization")?;
-        let (scheme, token) = value.split_once(' ')?;
-        scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -219,14 +213,14 @@ mod tests {
     }
 
     #[test]
-    fn parses_post_with_body_and_bearer() {
+    fn parses_post_with_body_and_headers() {
         let request = parse(
-            b"POST /api/list?x=1 HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer abc \r\nContent-Length: 2\r\n\r\n{}",
+            b"POST /api/rpc?x=1 HTTP/1.1\r\nHost: a\r\nX-Terax-Session: abc \r\nContent-Length: 2\r\n\r\n{}",
         )
         .expect("request");
         assert_eq!(request.method, "POST");
-        assert_eq!(request.path, "/api/list");
-        assert_eq!(request.bearer_token(), Some("abc"));
+        assert_eq!(request.path, "/api/rpc");
+        assert_eq!(request.header("x-terax-session"), Some("abc"));
         assert_eq!(request.body, b"{}");
     }
 
@@ -290,12 +284,5 @@ mod tests {
                 .unwrap_err(),
             HttpError::Malformed
         );
-    }
-
-    #[test]
-    fn bearer_requires_the_scheme() {
-        let request =
-            parse(b"GET / HTTP/1.1\r\nAuthorization: Basic abc\r\n\r\n").expect("request");
-        assert_eq!(request.bearer_token(), None);
     }
 }

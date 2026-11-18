@@ -3,10 +3,12 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
+import { cn } from "@/lib/utils";
 import type { TerminalSearchController } from "@/modules/terminal/search/TerminalSearchController";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import { Fragment, useCallback, useEffect, useRef } from "react";
 import { useTerminalDropStore } from "./lib/dropStore";
+import { usePaneFlashStore } from "./lib/paneFlash";
 import { firstLeafSlotId, type PaneNode } from "./lib/panes";
 import {
   beginTerminalResizeInteraction,
@@ -29,6 +31,7 @@ type Props = {
   blocks: boolean;
   onFocusLeaf: (leafId: number) => void;
   getBundle: (leafId: number) => LeafBundle;
+  nested?: boolean;
 };
 
 export function PaneTreeView(props: Props) {
@@ -64,6 +67,7 @@ export function PaneTreeView(props: Props) {
           onExit={b.onExit}
         />
         <DropOverlay leafId={node.id} />
+        <PaneFlashOverlay leafId={node.id} nested={props.nested ?? false} />
       </div>
     );
   }
@@ -78,7 +82,7 @@ export function PaneTreeView(props: Props) {
           <Fragment key={slotId}>
             {i > 0 && <TerminalResizableHandle />}
             <ResizablePanel id={`pane-slot-${slotId}`} minSize="10%">
-              <PaneTreeView {...props} node={child} />
+              <PaneTreeView {...props} node={child} nested />
             </ResizablePanel>
           </Fragment>
         );
@@ -146,5 +150,38 @@ function DropOverlay({ leafId }: { leafId: number }) {
     <div className="pointer-events-none absolute inset-2 grid place-items-center rounded-lg border border-primary/45 bg-background/70 text-xs font-medium text-foreground shadow-lg backdrop-blur-sm">
       Drop file path here
     </div>
+  );
+}
+
+// Clears the flash if its animation never ends (the window stayed inactive).
+const PANE_FLASH_MAX_MS = 15_000;
+
+function PaneFlashOverlay({
+  leafId,
+  nested,
+}: {
+  leafId: number;
+  nested: boolean;
+}) {
+  const flash = usePaneFlashStore((s) => s.flashes[leafId]);
+  const clear = usePaneFlashStore((s) => s.clear);
+  useEffect(() => {
+    if (!flash) return;
+    const timer = setTimeout(() => clear(leafId, flash.key), PANE_FLASH_MAX_MS);
+    return () => clearTimeout(timer);
+  }, [flash, leafId, clear]);
+  if (!flash) return null;
+  return (
+    <div
+      key={flash.key}
+      aria-hidden="true"
+      data-tone={flash.tone}
+      data-placement={nested ? "edge" : "outside"}
+      className={cn(
+        "terax-pane-flash pointer-events-none absolute z-30",
+        nested ? "inset-0" : "-inset-x-2.5 -inset-y-[7px]",
+      )}
+      onAnimationEnd={() => clear(leafId, flash.key)}
+    />
   );
 }
