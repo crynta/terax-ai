@@ -1,3 +1,4 @@
+import { createNativePtyOutput } from "@/modules/terminal/ghostty/core/nativePtyOutput";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ACK_ONLY_BYTES,
@@ -138,7 +139,7 @@ describe("PtyOutputHub", () => {
       reset: vi.fn(),
       requestTick: vi.fn(),
     };
-    hub.register(3, receiver, vi.fn(), native);
+    hub.register(3, receiver, vi.fn(), createNativePtyOutput(native));
     await flush();
     transport.held.respond([
       { kind: "native", id: 3, offset: 128, bytes: bytes(128) },
@@ -168,7 +169,7 @@ describe("PtyOutputHub", () => {
       reset: vi.fn(),
       requestTick: vi.fn(),
     };
-    hub.register(4, receiver, vi.fn(), native);
+    hub.register(4, receiver, vi.fn(), createNativePtyOutput(native));
     await flush();
     transport.held.respond();
     await flush();

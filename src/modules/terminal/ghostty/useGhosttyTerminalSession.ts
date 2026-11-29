@@ -7,7 +7,6 @@ import {
   disposeGhosttyBlocks,
 } from "@/modules/terminal/ghostty/ghosttyBlockSessions";
 import { initializeSessionGeneration as startSessionInitialization } from "@/modules/terminal/ghostty/sessionInitialization";
-import { replaceSessionSurface } from "@/modules/terminal/ghostty/replaceSessionSurface";
 import {
   ensureMonoFontsLoaded,
   resolveFontFamily,
@@ -17,13 +16,11 @@ import {
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { TerminalBackendKind } from "@/modules/terminal/backend/contracts";
 import { nativeTerminalBackendEnabled } from "@/modules/terminal/backend/selection";
-import type { NativeInput } from "@/modules/terminal/ghostty/input/nativeInput";
 import { setLeafPresentation } from "@/modules/terminal/lib/ptyPresentation";
 import { PtyResizeDelivery } from "@/modules/terminal/lib/ptyResizeDelivery";
 import { useTerminalFont } from "@/modules/terminal/lib/useTerminalFont";
 import type { TerminalSearchController } from "@/modules/terminal/search/TerminalSearchController";
 import { invoke } from "@tauri-apps/api/core";
-import { Key, KeyAction, Mods } from "@terax/ghostty-core/protocol";
 import {
   useCallback,
   useEffect,
@@ -33,7 +30,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { isAgentActivePty } from "../lib/agentActivity";
-import { openPty, type PtySession } from "../lib/pty-bridge";
+import { openPty, type PtyHandlers, type PtySession } from "../lib/pty-bridge";
 import { writeTerminalClipboard } from "../lib/terminalClipboard";
 import { LatestClipboardWrite } from "@/modules/terminal/lib/LatestClipboardWrite";
 import { GhosttySemanticEventRouter } from "./core/GhosttySemanticEventRouter";
@@ -72,7 +69,6 @@ const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
 const MAX_PENDING_INPUT_BYTES = 256 * 1024;
 const MAX_WRITE_BATCH_BYTES = 64 * 1024;
-const MAX_PENDING_CONTROL_COMMANDS = 2048;
 
 type Callbacks = {
   onModel?: (model: GhosttyTerminalModelApi | null) => void;
@@ -82,7 +78,7 @@ type Callbacks = {
   onCwd?: (cwd: string) => void;
 };
 
-type GhosttySession = {
+export type GhosttySession = {
   readonly leafId: number;
   readonly backend: GhosttyBackend;
   initialCwd: string | undefined;
@@ -130,6 +126,12 @@ type GhosttyStartupTimings = {
 const sessions = new Map<number, GhosttySession>();
 const textEncoder = new TextEncoder();
 const oscClipboard = new LatestClipboardWrite(writeTerminalClipboard);
+
+export type TerminalCoreSession = {
+  model: GhosttyTerminalModelApi;
+  connectOutput?: PtyHandlers["native"];
+  flushFit?(): void;
+};
 
 type Options = {
   leafId: number;
@@ -311,7 +313,7 @@ export function useGhosttyTerminalSession({
   const retry = useCallback(() => {
     const session = sessions.get(leafId);
     if (session?.rendererError) {
-      retryGhosttyRenderer(session);
+      void recoverGhosttyRenderer(session, session.generation);
       return;
     }
     void respawnGhosttySession(leafId).catch((error: unknown) =>
@@ -376,7 +378,7 @@ export function submitToGhosttySession(leafId: number, text: string): boolean {
   const session = sessions.get(leafId);
   if (!session || session.shellExited || session.disposed) return false;
   const accepted = session.model?.nativeInput
-    ? session.writer.enqueueNative({ kind: "submit", text })
+    ? session.model.nativeInput({ kind: "submit", text })
     : enqueueTerminalInput(
         session,
         textEncoder.encode(
@@ -647,20 +649,16 @@ async function initializeSessionGeneration(
     }
   };
   const theme = readTerminalGpuTheme();
-  const nativeBackend = nativeTerminalBackendEnabled();
-  const adaptedRuntime = nativeBackend
-    ? null
-    : import("./GhosttyCoreRuntime").then(async ({ getGhosttyCoreRuntime }) => {
-        const runtime = getGhosttyCoreRuntime();
-        await runtime.preload();
-        return runtime;
-      });
-  const nativeModules = nativeBackend
-    ? Promise.all([
-        import("./core/NativeTerminalModel"),
-        import("./core/nativeFrame"),
-      ])
-    : null;
+  const coreReady = (
+    nativeTerminalBackendEnabled()
+      ? import("./core/nativeSession").then((module) => module.createNativeSession)
+      : import("./GhosttyCoreRuntime").then((module) =>
+          module.prepareAdaptedSession(),
+        )
+  ).then((createCore) => {
+    mark("coreReadyMs");
+    return createCore;
+  });
   const metricsPromise = (async () => {
     await ensureMonoFontsLoaded();
     await document.fonts.ready;
@@ -672,19 +670,18 @@ async function initializeSessionGeneration(
     mark("fontsReadyMs");
     return metrics;
   })();
-  const coreReady = (nativeModules ?? adaptedRuntime)?.then(() =>
-    mark("coreReadyMs"),
-  );
-  const webGpuPreload = { error: null as Error | null };
-  const rendererPromise =
-    session.backend === "ghostty-webgpu"
-      ? getWebGpuTerminalRuntime()
-          .catch((error: unknown) => {
-            webGpuPreload.error = toError(error);
-          })
-          .then(() => mark("gpuReadyMs"))
-      : Promise.resolve().then(() => mark("gpuReadyMs"));
-  const [metrics] = await Promise.all([
+  let webGpuError: Error | null = null;
+  const rendererPromise = (async () => {
+    if (session.backend === "ghostty-webgpu") {
+      try {
+        await getWebGpuTerminalRuntime();
+      } catch (error) {
+        webGpuError = toError(error);
+      }
+    }
+    mark("gpuReadyMs");
+  })();
+  const [metrics, createCore] = await Promise.all([
     metricsPromise,
     coreReady,
     rendererPromise,
@@ -737,60 +734,17 @@ async function initializeSessionGeneration(
       );
     },
   };
-  const modules = await nativeModules;
-  const nativeFit: { pending: [number, number, number, number] | null } = {
-    pending: null,
+  const recordOutput = () => {
+    if (!alive()) return false;
+    mark("firstOutputMs");
+    return true;
   };
-  const resizeNative = (
-    cols: number,
-    rows: number,
-    pixelWidth: number,
-    pixelHeight: number,
-  ) => {
-    if (!session.pty) {
-      nativeFit.pending = [cols, rows, pixelWidth, pixelHeight];
-      return;
-    }
-    session.writer.enqueueCommand((id) =>
-      invoke("pty_resize", { id, cols, rows, pixelWidth, pixelHeight }),
-    );
-  };
-  const nativeModel = modules
-    ? new modules[0].NativeTerminalModel(
-        modelOptions,
-        (intent) =>
-          session.writer.enqueueCommand((id) =>
-            invoke("pty_native_intent", { id, intent }),
-          ),
-        (intent) =>
-          session.pty
-            ? session.writer.query((id) =>
-                invoke<string | null>("pty_native_intent", { id, intent }),
-              )
-            : Promise.resolve(null),
-        (input) => enqueueNativeTerminalInput(session, input),
-        resizeNative,
-      )
-    : null;
-  const model =
-    nativeModel ??
-    (await (
-      await adaptedRuntime
-    )?.createModel({
-      leafId: session.leafId,
-      ...modelOptions,
-    }));
-  if (!model) throw new Error("Terminal model initialization failed");
-  nativeModel?.setPaneVisible(session.visible);
-  const receiver =
-    nativeModel && modules
-      ? new modules[1].NativeFrameReceiver((frame) => {
-          if (!alive()) return;
-          mark("firstOutputMs");
-          nativeModel.apply(frame);
-        })
-      : null;
-  if (session.disposed || generation !== session.generation) {
+  const { model, connectOutput, flushFit } = await createCore(
+    session,
+    modelOptions,
+    recordOutput,
+  );
+  if (!alive()) {
     model.dispose();
     return;
   }
@@ -819,7 +773,7 @@ async function initializeSessionGeneration(
     cursorBlink: preferences.terminalCursorBlink,
     cursorStyle: preferences.terminalCursorStyle,
     onResize: (cols: number, rows: number) => {
-      if (!nativeModel) session.ptyResize.send(cols, rows);
+      if (!connectOutput) session.ptyResize.send(cols, rows);
     },
     onFirstFrame: () => mark("firstFrameMs"),
     onFrame: () => ghosttyBlocks(session.leafId)?.present(),
@@ -857,16 +811,16 @@ async function initializeSessionGeneration(
       if (webGpuFallbackStarted) return;
       webGpuFallbackStarted = true;
       queueMicrotask(() => {
-        fallbackWebGpuSurface(session, generation, surfaceBaseOptions, error);
+        void recoverGhosttyRenderer(session, generation, error);
       });
     },
   };
   let surface: GhosttySurface | null = null;
-  if (session.backend === "ghostty-webgpu" && !webGpuPreload.error) {
+  if (session.backend === "ghostty-webgpu" && !webGpuError) {
     try {
       surface = await WebGpuTerminalSurface.create(webGpuSurfaceOptions);
     } catch (error) {
-      webGpuPreload.error = toError(error);
+      webGpuError = toError(error);
     }
   }
   if (!surface) {
@@ -884,13 +838,13 @@ async function initializeSessionGeneration(
     );
     if (!surface) return;
   }
-  if (webGpuPreload.error) {
+  if (webGpuError) {
     console.warn(
       "[terax] WebGPU initialization failed; preserving the Ghostty session with WebGL:",
-      webGpuPreload.error.message,
+      webGpuError.message,
     );
   }
-  if (session.disposed || generation !== session.generation) {
+  if (!alive()) {
     surface.dispose();
     model.dispose();
     return;
@@ -931,25 +885,15 @@ async function initializeSessionGeneration(
     startCols,
     startRows,
     {
-      native:
-        receiver && nativeModel
-          ? {
-              receive: (bytes) => receiver.receive(bytes),
-              reset: () => {
-                receiver.reset();
-                nativeModel.resetPresentation();
-              },
-            }
-          : undefined,
+      native: connectOutput,
       onData: (bytes) => {
-        if (!session.disposed && generation === session.generation) {
-          mark("firstOutputMs");
+        if (recordOutput()) {
           model.write(bytes);
           ghosttyBlocks(session.leafId)?.changed();
         }
       },
       onExit: (code) => {
-        if (session.disposed || generation !== session.generation) return;
+        if (!alive()) return;
         session.shellExited = true;
         session.cancelFocusRetry?.();
         session.writer.detach();
@@ -964,7 +908,7 @@ async function initializeSessionGeneration(
     session.leafId,
     theme,
   );
-  if (session.disposed || generation !== session.generation) {
+  if (!alive()) {
     await pty.close();
     return;
   }
@@ -974,12 +918,9 @@ async function initializeSessionGeneration(
   }
   mark("ptyReadyMs");
   session.pty = pty;
-  if (nativeFit.pending) {
-    resizeNative(...nativeFit.pending);
-    nativeFit.pending = null;
-  }
+  flushFit?.();
   session.writer.attach(pty);
-  if (!nativeModel && (model.cols !== startCols || model.rows !== startRows)) {
+  if (!connectOutput && (model.cols !== startCols || model.rows !== startRows)) {
     session.ptyResize.send(model.cols, model.rows);
   }
   // The theme can change while fonts, WASM and the renderer load; a change
@@ -1045,32 +986,6 @@ function createGhosttyInput(
       return true;
     },
   });
-}
-
-function enqueueNativeTerminalInput(
-  session: GhosttySession,
-  input: NativeInput,
-): void {
-  if (session.disposed || session.shellExited) return;
-  if (ghosttyBlocks(session.leafId)?.getMode() === "prompt") {
-    if (
-      input.kind === "key" &&
-      input.key === Key.C &&
-      input.action !== KeyAction.RELEASE &&
-      input.mods & Mods.CTRL
-    ) {
-      session.writer.enqueue(Uint8Array.of(3));
-    }
-    return;
-  }
-  if (!session.writer.enqueueNative(input)) return;
-  if (
-    (input.kind === "key" &&
-      input.action !== KeyAction.RELEASE &&
-      (input.key === Key.ENTER || input.key === Key.KP_ENTER)) ||
-    (input.kind === "paste" && /[\r\n]/.test(input.text))
-  )
-    session.commandTracked = false;
 }
 
 export function focusGhosttySession(leafId: number): void {
@@ -1198,43 +1113,44 @@ function createWebGlFallbackSurface(
   return surface;
 }
 
-async function fallbackWebGpuSurface(
+async function recoverGhosttyRenderer(
   session: GhosttySession,
   generation: number,
-  options: GhosttySurfaceBaseOptions,
-  cause: Error,
+  cause?: Error,
 ): Promise<void> {
   const failedSurface = session.surface;
+  const options = session.surfaceOptions;
   if (
     session.disposed ||
     generation !== session.generation ||
-    failedSurface?.backend !== "ghostty-webgpu" ||
-    !session.model
-  ) {
+    !options ||
+    !session.model ||
+    (cause && failedSurface?.backend !== "ghostty-webgpu")
+  )
     return;
-  }
-
   try {
     if (!(await replaceGhosttySurface(session, generation, options))) return;
   } catch (error) {
     if (
       session.disposed ||
-      session.generation !== generation ||
+      generation !== session.generation ||
       session.surface !== failedSurface
     )
       return;
+    const failure = toError(error);
     reportRendererFailure(
       session,
-      new Error(
-        `WebGPU failed (${cause.message}); WebGL fallback failed (${toError(error).message})`,
-      ),
+      cause
+        ? new Error(`WebGPU failed (${cause.message}); WebGL fallback failed (${failure.message})`)
+        : failure,
     );
     return;
   }
-  console.warn(
-    "[terax] WebGPU renderer failed; preserved the live Ghostty model, PTY, and scrollback with WebGL:",
-    cause.message,
-  );
+  if (cause)
+    console.warn(
+      "[terax] WebGPU renderer failed; preserved the live Ghostty model, PTY, and scrollback with WebGL:",
+      cause.message,
+    );
 }
 
 async function replaceGhosttySurface(
@@ -1246,8 +1162,11 @@ async function replaceGhosttySurface(
   return loadSessionRenderer(
     session,
     generation,
-    () => import("@/modules/terminal/ghostty/webgl/WebGlTerminalSurface"),
-    (renderer) => {
+    () => Promise.all([
+      import("@/modules/terminal/ghostty/webgl/WebGlTerminalSurface"),
+      import("./replaceSessionSurface"),
+    ]),
+    ([renderer, { replaceSessionSurface }]) => {
       const currentOptions = session.surfaceOptions ?? options;
       const replacement = replaceSessionSurface(
         session,
@@ -1280,23 +1199,6 @@ function reportRendererFailure(session: GhosttySession, error: Error): void {
   session.surface?.setVisible(false);
   session.surface?.detach();
   session.callbacks.onError?.(sessionFailure(session));
-}
-
-async function retryGhosttyRenderer(session: GhosttySession): Promise<void> {
-  if (session.disposed || !session.model || !session.surfaceOptions) return;
-  const generation = session.generation;
-  const failedSurface = session.surface;
-  try {
-    await replaceGhosttySurface(session, generation, session.surfaceOptions);
-  } catch (error) {
-    if (
-      session.disposed ||
-      session.generation !== generation ||
-      session.surface !== failedSurface
-    )
-      return;
-    reportRendererFailure(session, toError(error));
-  }
 }
 
 function sessionFailure(session: GhosttySession): GhosttySessionFailure | null {
@@ -1358,19 +1260,19 @@ async function updateSessionFont(
     session.surfaceOptions = { ...session.surfaceOptions, metrics };
 }
 
+type PtyWrite =
+  | Uint8Array
+  | {
+      run(id: number): Promise<unknown>;
+      readonly byteLength: number;
+      cancel?(): void;
+    };
+
 class BoundedPtyWriter {
-  private readonly queue: (
-    | Uint8Array
-    | {
-        run: (id: number) => Promise<unknown>;
-        bytes: number;
-        cancel?: () => void;
-      }
-  )[] = [];
+  private readonly queue: PtyWrite[] = [];
   private pty: PtySession | null = null;
   private flushing = false;
   private disposed = false;
-  private pendingControls = 0;
   pendingBytes = 0;
 
   constructor(private readonly onError: (error: unknown) => void) {}
@@ -1390,56 +1292,18 @@ class BoundedPtyWriter {
       if (!(entry instanceof Uint8Array)) entry.cancel?.();
     }
     this.queue.length = 0;
-    this.pendingControls = 0;
     this.pendingBytes = 0;
   }
 
-  enqueue(bytes: Uint8Array): boolean {
+  enqueue(write: PtyWrite): boolean {
     if (
       this.disposed ||
-      bytes.byteLength === 0 ||
-      this.pendingBytes + bytes.byteLength > MAX_PENDING_INPUT_BYTES
-    ) {
-      return false;
-    }
-    this.queue.push(bytes);
-    this.pendingBytes += bytes.byteLength;
-    void this.flush();
-    return true;
-  }
-
-  enqueueNative(input: NativeInput): boolean {
-    return this.enqueueCommand(
-      (id) => invoke("pty_native_input", { id, input }),
-      textEncoder.encode(JSON.stringify(input)).byteLength,
-    );
-  }
-
-  query<T>(read: (id: number) => Promise<T>): Promise<T> {
-    return new Promise((resolve, reject) => {
-      const cancel = () => reject(new Error("Terminal output is unavailable"));
-      if (
-        !this.pty ||
-        !this.enqueueCommand((id) => read(id).then(resolve, reject), 0, cancel)
-      )
-        cancel();
-    });
-  }
-
-  enqueueCommand(
-    run: (id: number) => Promise<unknown>,
-    bytes = 0,
-    cancel?: () => void,
-  ): boolean {
-    if (
-      this.disposed ||
-      this.pendingBytes + bytes > MAX_PENDING_INPUT_BYTES ||
-      (bytes === 0 && this.pendingControls >= MAX_PENDING_CONTROL_COMMANDS)
+      this.pendingBytes + write.byteLength > MAX_PENDING_INPUT_BYTES ||
+      (write.byteLength === 0 && write instanceof Uint8Array)
     )
       return false;
-    if (bytes === 0) this.pendingControls++;
-    this.queue.push({ run, bytes, cancel });
-    this.pendingBytes += bytes;
+    this.queue.push(write);
+    this.pendingBytes += write.byteLength;
     void this.flush();
     return true;
   }
@@ -1459,11 +1323,10 @@ class BoundedPtyWriter {
         const first = this.queue[0];
         try {
           if (first instanceof Uint8Array) {
-            await pty.write(this.takeBatch());
+            await pty.write(this.takeBatch(first));
           } else {
             this.queue.shift();
-            this.pendingBytes -= first.bytes;
-            if (first.bytes === 0) this.pendingControls--;
+            this.pendingBytes -= first.byteLength;
             await first.run(pty.id);
           }
         } catch (error) {
@@ -1479,32 +1342,28 @@ class BoundedPtyWriter {
     }
   }
 
-  private takeBatch(): Uint8Array {
-    let length = 0;
-    let count = 0;
-    while (count < this.queue.length) {
+  private takeBatch(first: Uint8Array): Uint8Array {
+    let length = first.byteLength;
+    let count = 1;
+    while (length < MAX_WRITE_BATCH_BYTES && count < this.queue.length) {
       const next = this.queue[count];
       if (!(next instanceof Uint8Array)) break;
       const nextLength = next.byteLength;
-      if (count > 0 && length + nextLength > MAX_WRITE_BATCH_BYTES) break;
+      if (length + nextLength > MAX_WRITE_BATCH_BYTES) break;
       length += nextLength;
       count += 1;
-      if (length >= MAX_WRITE_BATCH_BYTES) break;
     }
 
     if (count === 1) {
-      const single = this.queue.shift();
-      if (!(single instanceof Uint8Array))
-        throw new Error("Invalid terminal input batch");
-      this.pendingBytes -= single.byteLength;
-      return single;
+      this.queue.shift();
+      this.pendingBytes -= length;
+      return first;
     }
     const batch = new Uint8Array(length);
     let offset = 0;
+    // Only the contiguous byte entries counted above belong to this batch.
     for (let index = 0; index < count; index += 1) {
-      const chunk = this.queue[index];
-      if (!(chunk instanceof Uint8Array))
-        throw new Error("Invalid terminal input batch");
+      const chunk = this.queue[index] as Uint8Array;
       batch.set(chunk, offset);
       offset += chunk.byteLength;
     }

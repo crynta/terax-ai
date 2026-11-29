@@ -70,7 +70,7 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     private readonly options: GhosttyTerminalModelOptions,
     private readonly send: (intent: Intent) => boolean,
     private readonly read: (intent: Intent) => Promise<string | null>,
-    readonly nativeInput: (input: NativeInput) => void,
+    readonly nativeInput: (input: NativeInput) => boolean,
     private readonly resizePty: (
       cols: number,
       rows: number,
