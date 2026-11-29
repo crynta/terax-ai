@@ -148,7 +148,8 @@ function Root(props: StickToBottomProps) {
     const handleScroll = () => {
       const top = scroll.scrollTop;
       const bottom = target();
-      if (top < lastTop && bottom === lastTarget) stop();
+      const clamped = bottom < lastTarget && top === bottom;
+      if (top < lastTop && !clamped) stop();
       if (top > lastTop && nearBottom()) following = true;
       lastTop = top;
       updateBottom();
@@ -258,10 +259,12 @@ function Content(props: ContentProps) {
     >
       <div
         {...rest}
-        ref={(element) => {
-          content = element;
-          if (typeof props.ref === "function") props.ref(element);
-        }}
+        ref={[
+          (element) => {
+            content = element;
+          },
+          props.ref,
+        ]}
       />
     </div>
   );

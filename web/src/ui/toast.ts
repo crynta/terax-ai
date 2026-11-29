@@ -48,7 +48,12 @@ function add(
   title: ToastContent,
   options?: ToastOptions,
 ) {
-  const id = options?.id ?? nextId++;
+  let id = options?.id;
+  if (id === undefined) {
+    do {
+      id = nextId++;
+    } while (entries.some((entry) => entry.notification.id === id));
+  }
   const existing = entries.find((entry) => entry.notification.id === id);
   const notification = {
     ...(!existing?.closing ? existing?.notification : undefined),

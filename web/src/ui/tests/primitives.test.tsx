@@ -74,6 +74,60 @@ it("exposes a native labeled checkbox, including its mixed state and form reset"
   expect(onChange).toHaveBeenCalledOnce();
 });
 
+it("resets a checkbox only for its current form, unless reset is canceled", async () => {
+  const [owner, setOwner] = createSignal("first");
+  const { getByRole } = render(() => (
+    <>
+      <form id="first" aria-label="First" />
+      <form id="second" aria-label="Second" />
+      <Checkbox form={owner()} aria-label="Include changes" />
+    </>
+  ));
+  const first = getByRole<HTMLFormElement>("form", { name: "First" });
+  const second = getByRole<HTMLFormElement>("form", { name: "Second" });
+  const checkbox = getByRole<HTMLInputElement>("checkbox");
+  checkbox.click();
+  setOwner("second");
+  flush();
+
+  first.reset();
+  await Promise.resolve();
+  flush();
+  expect(checkbox.checked).toBe(true);
+
+  second.addEventListener("reset", (event) => event.preventDefault(), {
+    once: true,
+  });
+  second.reset();
+  await Promise.resolve();
+  flush();
+  expect(checkbox.checked).toBe(true);
+
+  second.reset();
+  await Promise.resolve();
+  flush();
+  expect(checkbox.checked).toBe(false);
+  expect(checkbox.closest("[data-state]")?.getAttribute("data-state")).toBe(
+    "unchecked",
+  );
+});
+
+it("activates a breadcrumb button without submitting its form", () => {
+  const goHome = vi.fn();
+  const submit = vi.fn((event: SubmitEvent) => event.preventDefault());
+  const { getByRole } = render(() => (
+    <form onSubmit={submit}>
+      <BreadcrumbLink as="button" onClick={goHome}>
+        Home
+      </BreadcrumbLink>
+    </form>
+  ));
+
+  getByRole("button", { name: "Home" }).click();
+  expect(goHome).toHaveBeenCalledOnce();
+  expect(submit).not.toHaveBeenCalled();
+});
+
 it("keeps a controlled switch in sync with its value and native disabled state", () => {
   const [checked, setChecked] = createSignal(false);
   const [disabled, setDisabled] = createSignal(false);
@@ -131,9 +185,15 @@ it("updates a collapsible trigger and hides its content when closed", () => {
   expect(queryByText("Panel contents")).toBeNull();
 });
 
-it("uses arrow keys to move focus past disabled toggle items and preserves selection until activated", () => {
+it("moves focus and selection past disabled radios outside a toolbar", () => {
+  const onChange = vi.fn();
   const { getByRole } = render(() => (
-    <ToggleGroup aria-label="View" type="single" defaultValue="first">
+    <ToggleGroup
+      aria-label="View"
+      type="single"
+      defaultValue="first"
+      onValueChange={onChange}
+    >
       <ToggleGroupItem value="first">First</ToggleGroupItem>
       <ToggleGroupItem value="disabled" disabled>
         Disabled
@@ -151,14 +211,40 @@ it("uses arrow keys to move focus past disabled toggle items and preserves selec
   expect(document.activeElement).toBe(last);
   expect(first.tabIndex).toBe(-1);
   expect(last.tabIndex).toBe(0);
-  expect(first.getAttribute("aria-checked")).toBe("true");
   expect(last.getAttribute("aria-pressed")).toBeNull();
-
-  last.click();
-  flush();
+  expect(onChange).toHaveBeenCalledExactlyOnceWith("last");
   expect(last.getAttribute("aria-checked")).toBe("true");
   expect(first.getAttribute("aria-checked")).toBe("false");
 });
+
+it.each(["toolbar", "multiple"] as const)(
+  "keeps %s toggle navigation focus-only",
+  (kind) => {
+    const onChange = vi.fn();
+    const { getByText } = render(() => (
+      <div role={kind === "toolbar" ? "toolbar" : undefined}>
+        <ToggleGroup
+          {...(kind === "toolbar"
+            ? { type: "single" as const, defaultValue: "first" }
+            : { type: "multiple" as const, defaultValue: ["first"] })}
+          onValueChange={onChange}
+        >
+          <ToggleGroupItem value="first">First</ToggleGroupItem>
+          <ToggleGroupItem value="last">Last</ToggleGroupItem>
+        </ToggleGroup>
+      </div>
+    ));
+    const first = getByText("First");
+    const last = getByText("Last");
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowRight" });
+    flush();
+    expect(document.activeElement).toBe(last);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(first.dataset.state).toBe("on");
+    expect(last.dataset.state).toBe("off");
+  },
+);
 
 it("preserves Hugeicons geometry and uses SVG attributes for absolute stroke width", () => {
   const { container } = render(() => (

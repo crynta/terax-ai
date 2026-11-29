@@ -29,17 +29,17 @@ export function createCheckControl<T extends CheckedState>(props: {
     if (!element) return;
     element.defaultChecked = initial === true;
     sync(element, checked());
-    const form = element.form;
-    if (!form) return;
+    const root = element.getRootNode();
     const reset = (event: Event) => {
+      if (event.target !== element.form) return;
       queueMicrotask(() => {
         if (event.defaultPrevented) return;
         if (props.checked === undefined) setLocal(() => initial);
         sync(element, props.checked ?? initial);
       });
     };
-    form.addEventListener("reset", reset);
-    return () => form.removeEventListener("reset", reset);
+    root.addEventListener("reset", reset, true);
+    return () => root.removeEventListener("reset", reset, true);
   });
 
   return {

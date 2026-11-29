@@ -59,13 +59,16 @@ function renderConversation(initial: "instant" | "smooth" | false) {
     clientHeight: { get: () => 100 },
     scrollHeight: { get: () => height },
   });
-  const resizeTo = (next: number) => {
+  const setHeight = (next: number) => {
     height = next;
+  };
+  const resizeTo = (next: number) => {
+    setHeight(next);
     notifyResize();
     vi.advanceTimersToNextFrame();
     flush();
   };
-  return { viewport, resizeTo, ...view };
+  return { viewport, resizeTo, setHeight, ...view };
 }
 
 it("follows streaming growth, releases on an upward wheel gesture and resumes explicitly", () => {
@@ -119,4 +122,40 @@ it("animates toward the live bottom while the stream keeps growing", () => {
   flush();
   expect(view.viewport.scrollTop).toBe(750);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("releases an upward scroll delivered before a content-growth observation", () => {
+  const view = renderConversation("instant");
+  view.resizeTo(600);
+  view.setHeight(660);
+  view.viewport.scrollTop = 300;
+  fireEvent.scroll(view.viewport);
+  view.resizeTo(660);
+  expect(view.viewport.scrollTop).toBe(300);
+  expect(view.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+});
+
+it("keeps following after the browser clamps scrollTop on shrink", () => {
+  const view = renderConversation("instant");
+  view.resizeTo(600);
+  view.setHeight(500);
+  view.viewport.scrollTop = 400;
+  fireEvent.scroll(view.viewport);
+  view.resizeTo(650);
+  expect(view.viewport.scrollTop).toBe(550);
+});
+
+it("forwards every nested content ref to the inner content element", () => {
+  const first = vi.fn();
+  const second = vi.fn();
+  const { getByText } = render(() => (
+    <StickToBottom>
+      <StickToBottom.Content ref={[first, [second]]}>
+        <p>Conversation</p>
+      </StickToBottom.Content>
+    </StickToBottom>
+  ));
+  const content = getByText("Conversation").parentElement;
+  expect(first).toHaveBeenCalledExactlyOnceWith(content);
+  expect(second).toHaveBeenCalledExactlyOnceWith(content);
 });
