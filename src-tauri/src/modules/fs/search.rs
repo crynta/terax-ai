@@ -1,9 +1,10 @@
 use std::path::Path;
 
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher, Utf32Str};
+use nucleo_matcher::{chars, Config, Matcher, Utf32Str};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::index::{FileIndexState, IndexKey, Packed};
 use super::supersede::Supersede;
@@ -233,6 +234,18 @@ struct IndexFinder {
     pattern: Pattern,
 }
 
+// Nucleo's constructor can classify decomposed Unicode as ASCII based on
+// the first scalar of each grapheme. Keep offsets consistent with the path.
+fn match_path<'a>(rel: &'a str, buf: &'a mut Vec<char>) -> Utf32Str<'a> {
+    if rel.is_ascii() {
+        Utf32Str::Ascii(rel.as_bytes())
+    } else {
+        buf.clear();
+        buf.extend(chars::graphemes(rel));
+        Utf32Str::Unicode(buf)
+    }
+}
+
 impl IndexFinder {
     fn new(query: &str) -> Self {
         Self {
@@ -245,10 +258,27 @@ impl IndexFinder {
         let mut buf = Vec::new();
         let mut out = Vec::new();
         self.pattern
-            .indices(Utf32Str::new(rel, &mut buf), &mut matcher, &mut out);
+            .indices(match_path(rel, &mut buf), &mut matcher, &mut out);
         out.sort_unstable();
         out.dedup();
-        out
+        if rel.is_ascii() || out.is_empty() {
+            return out;
+        }
+        let mut matched = out.into_iter().peekable();
+        let mut positions = Vec::new();
+        let mut start = 0;
+        for (index, grapheme) in rel.graphemes(true).enumerate() {
+            let end = start + grapheme.chars().count() as u32;
+            if matched.peek() == Some(&(index as u32)) {
+                positions.extend(start..end);
+                matched.next();
+                if matched.peek().is_none() {
+                    break;
+                }
+            }
+            start = end;
+        }
+        positions
     }
 }
 
@@ -274,7 +304,7 @@ fn rank_fuzzy(
         if files_only && is_dir {
             continue;
         }
-        if let Some(score) = pattern.score(Utf32Str::new(rel, &mut buf), &mut matcher) {
+        if let Some(score) = pattern.score(match_path(rel, &mut buf), &mut matcher) {
             scored.push((score, i));
         }
     }
@@ -488,6 +518,24 @@ mod tests {
 
         let marked = search(true);
         assert_eq!(marked[0].indices, vec![0, 3, 5]);
+    }
+
+    #[test]
+    fn path_rank_matches_graphemes_and_highlights_all_their_scalars() {
+        for (path, query, indices) in [
+            ("a\u{301}b.rs", "ab", &[0, 1, 2][..]),
+            ("👩\u{200d}💻-b.rs", "👩b", &[0, 1, 2, 4][..]),
+            ("👩\u{200d}💻-b.rs", "b", &[4][..]),
+        ] {
+            let mut entries = Packed::default();
+            assert!(entries.push(path, false));
+            assert_eq!(
+                rank_fuzzy(&entries, query, 1, true, &|| false).unwrap().len(),
+                1,
+                "{path} should match {query}",
+            );
+            assert_eq!(IndexFinder::new(query).indices(path), indices);
+        }
     }
 
     #[test]
