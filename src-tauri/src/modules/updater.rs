@@ -29,9 +29,7 @@ impl State {
     fn publish(&self, app: &AppHandle) {
         let data =
             serde_json::to_value(&self.snapshot).expect("the updater snapshot has a JSON shape");
-        app.state::<StateStream>()
-            .hub
-            .publish(TOPIC, Change::Replace(data));
+        app.state::<StateStream>().publish(TOPIC, Change::Replace(data));
     }
 }
 
