@@ -40,12 +40,18 @@ jobs:
       - name: Test
         run: pnpm test
 
+      - name: Test Solid frontend
+        run: pnpm test:web
+
       - name: React Compiler healthcheck (advisory)
         run: pnpm exec react-compiler-healthcheck
         continue-on-error: true
 
       - name: Build frontend
         run: pnpm build
+
+      - name: Build Solid frontend
+        run: pnpm build:web
 
       - name: Size budget
         run: pnpm size

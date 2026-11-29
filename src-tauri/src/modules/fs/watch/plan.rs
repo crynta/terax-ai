@@ -194,8 +194,12 @@ impl ListingStamp {
             ignores,
         })
     }
+    pub fn ignores_changed(&self, previous: &Self) -> bool {
+        self.ignores != previous.ignores
+    }
+
     pub fn can_skip(&self, previous: &Self, content_only: bool) -> bool {
-        if self.ignores != previous.ignores {
+        if self.ignores_changed(previous) {
             return false;
         }
         if content_only {

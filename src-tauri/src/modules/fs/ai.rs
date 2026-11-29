@@ -149,6 +149,7 @@ pub fn read_file(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_read_file(
     app: tauri::AppHandle,
     path: String,
@@ -165,6 +166,7 @@ pub async fn ai_read_file(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_read_dir(
     app: tauri::AppHandle,
     path: String,
@@ -203,6 +205,7 @@ fn walk(registry: &WorkspaceRegistry, root: &Path) -> Result<ignore::Walk, Strin
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_glob(
     app: tauri::AppHandle,
     pattern: String,
@@ -266,6 +269,7 @@ fn clip_line(text: &str) -> String {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_grep(
     app: tauri::AppHandle,
     pattern: String,

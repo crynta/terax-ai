@@ -1,4 +1,4 @@
-import type { PaneNode } from "@/modules/terminal";
+import type { PaneNode } from "../../terminal/lib/panes";
 
 export const AGENT_LAUNCHERS = [
   {

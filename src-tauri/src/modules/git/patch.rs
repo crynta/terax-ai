@@ -123,7 +123,7 @@ fn render(pick: &HunkPick<'_>, anchor: Anchor) -> Result<Option<Rendered>, Patch
             .iter()
             .enumerate()
             .any(|(i, l)| l.kind != LineKind::Context && !selected.contains(&i));
-        if partial && hunk.lines.iter().any(|l| l.no_newline) {
+        if partial && !hunk.allows_line_selection() {
             return Err(PatchError::NoNewlineHunk {
                 hunk: hunk.id.clone(),
             });

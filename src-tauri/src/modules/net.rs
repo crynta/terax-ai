@@ -144,6 +144,7 @@ fn sanitize_headers(headers: Option<HashMap<String, String>>) -> Result<HeaderMa
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn lm_ping(base_url: String) -> Result<u16, String> {
     let trimmed = base_url.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -372,6 +373,7 @@ where
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_http_cancel(
     window: WebviewWindow,
     state: State<'_, AiStreamState>,
@@ -384,6 +386,7 @@ pub async fn ai_http_cancel(
 /// Async so the acknowledgment never rides the main thread, which is where
 /// Tauri runs a plain command.
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_http_ack(
     window: WebviewWindow,
     state: State<'_, AiStreamState>,

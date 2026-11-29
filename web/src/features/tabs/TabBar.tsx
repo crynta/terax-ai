@@ -1,0 +1,590 @@
+import type {
+  CloseTarget,
+  OpenTab_Deserialize,
+  SpaceMeta_Serialize,
+  Tab_Serialize,
+} from "@/core/commands";
+import { Icon } from "@/ui/Icon";
+import {
+  AiBrowserIcon,
+  ArrowRight01Icon,
+  Cancel01Icon,
+  CancelCircleIcon,
+  ComputerTerminal02Icon,
+  GitBranchIcon,
+  Globe02Icon,
+  IncognitoIcon,
+  PencilEdit02Icon,
+  PlusSignIcon,
+} from "@hugeicons/core-free-icons";
+import {
+  createEffect,
+  createSignal,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+} from "solid-js";
+import { InlineRename } from "./InlineRename";
+import {
+  ALL_LANGUAGES,
+  EXPOSED_LANGUAGES,
+  resolveDisplayName,
+} from "./languageCatalog";
+import { Menu, type MenuAction } from "./Menu";
+import { type TabAgents, TabIcon, tabLabel } from "./tabPresentation";
+import { tabWheelPixels } from "./tabWheel";
+import { workspaceAction } from "./workspaceAction";
+
+type Popup = {
+  x: number;
+  y: number;
+  trigger: HTMLElement;
+  actions: () => readonly MenuAction[];
+};
+
+export function TabBar(props: {
+  tabs: readonly Tab_Serialize[];
+  activeId: number | null;
+  spaceId: string | null;
+  spaces: readonly SpaceMeta_Serialize[];
+  agents?: TabAgents;
+  compact?: boolean;
+  onClose: (target: CloseTarget) => void;
+  onNewEditor?: () => void;
+  onNewGitGraph?: () => void;
+  onLaunchAgents?: () => void;
+}) {
+  let scroll!: HTMLDivElement;
+  let list!: HTMLDivElement;
+  let drag:
+    | { id: number; pointer: number; start: number; gap: number | null }
+    | undefined;
+  let observed: HTMLElement | undefined;
+  const [drop, setDrop] = createSignal<{ id: number; gap: number }>();
+  const [allLanguages, setAllLanguages] = createSignal(false);
+  const [editing, setEditing] = createSignal<number>();
+  const [popup, setPopup] = createSignal<Popup>();
+  const [pill, setPill] = createSignal<{ left: number; width: number }>();
+  const [pillReady, setPillReady] = createSignal(false);
+  const [entered, setEntered] = createSignal<ReadonlySet<number>>();
+  let initialTabsPlaced = false;
+  let resize: ResizeObserver | undefined;
+  let frame = 0;
+
+  function measure() {
+    const active = list.querySelector<HTMLElement>('[data-tab-active="true"]');
+    if (observed !== active) {
+      if (observed) resize?.unobserve(observed);
+      if (active) resize?.observe(active);
+      observed = active ?? undefined;
+    }
+    setPill(
+      active
+        ? { left: active.offsetLeft, width: active.offsetWidth }
+        : undefined,
+    );
+    if (active && !frame)
+      frame = requestAnimationFrame(() => setPillReady(true));
+  }
+
+  createEffect(
+    () => ({ active: props.activeId, ids: props.tabs.map((tab) => tab.id) }),
+    ({ ids }) => {
+      measure();
+      if (!initialTabsPlaced && ids.length > 0) {
+        initialTabsPlaced = true;
+        setEntered(new Set(ids));
+      }
+    },
+  );
+  createEffect(
+    () => props.activeId,
+    (id) => {
+      scroll
+        .querySelector<HTMLElement>(`[data-tab-id="${id}"]`)
+        ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    },
+  );
+  onSettled(() => {
+    const wheel = (event: WheelEvent) => {
+      const width = scroll.clientWidth;
+      const pixels = tabWheelPixels(event, width);
+      if (event.defaultPrevented || pixels === 0 || scroll.scrollWidth <= width)
+        return;
+      event.preventDefault();
+      scroll.scrollLeft += pixels;
+    };
+    scroll.addEventListener("wheel", wheel, { passive: false });
+    if (typeof ResizeObserver !== "undefined") {
+      resize = new ResizeObserver(measure);
+      resize.observe(list);
+      if (observed) resize.observe(observed);
+    }
+    return () => {
+      scroll.removeEventListener("wheel", wheel);
+      resize?.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  });
+  onCleanup(() => {
+    drag = undefined;
+  });
+
+  function activate(tabId: number) {
+    if (props.activeId !== tabId)
+      void workspaceAction({ kind: "focusTab", tabId });
+  }
+  function closeTab(tabId: number) {
+    props.onClose({ kind: "tab", tabId });
+  }
+  function openTab(tab: OpenTab_Deserialize) {
+    if (props.spaceId === null) return;
+    const active = props.tabs.find((entry) => entry.id === props.activeId);
+    const terminal =
+      active?.kind === "terminal"
+        ? active
+        : props.tabs.find((entry) => entry.kind === "terminal");
+    const space = props.spaces.find((entry) => entry.id === props.spaceId);
+    if (tab.kind === "terminal") tab.cwd = terminal?.cwd ?? space?.root;
+    void workspaceAction({
+      kind: "openTab",
+      spaceId: props.spaceId,
+      activate: true,
+      tab,
+    });
+  }
+  function startDrag(event: PointerEvent, id: number) {
+    if (event.button !== 0 || drag) return;
+    drag = { id, pointer: event.pointerId, start: event.clientX, gap: null };
+    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  }
+  function move(event: PointerEvent) {
+    if (!drag || drag.pointer !== event.pointerId) return;
+    if (drag.gap === null && Math.abs(event.clientX - drag.start) < 4) return;
+    event.preventDefault();
+    const cells = Array.from(list.querySelectorAll("[data-tab-id]"));
+    const found = cells.findIndex((element) => {
+      const rect = element.getBoundingClientRect();
+      return event.clientX < rect.left + rect.width / 2;
+    });
+    drag.gap = found < 0 ? cells.length : found;
+    setDrop({ id: drag.id, gap: drag.gap });
+  }
+  function endDrag(event: PointerEvent) {
+    if (!drag || drag.pointer !== event.pointerId) return;
+    const { id, gap } = drag;
+    drag = undefined;
+    setDrop(undefined);
+    if (event.type !== "pointerup") return;
+    if (gap === null) {
+      activate(id);
+      return;
+    }
+    const index = props.tabs.findIndex((tab) => tab.id === id);
+    if (index >= 0 && gap !== index && gap !== index + 1)
+      void workspaceAction({ kind: "reorderTabByGap", tabId: id, gap });
+  }
+  function focusRelative(event: KeyboardEvent, id: number) {
+    const index = props.tabs.findIndex((tab) => tab.id === id);
+    const size = props.tabs.length;
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? size - 1
+          : event.key === "ArrowLeft"
+            ? index - 1
+            : event.key === "ArrowRight"
+              ? index + 1
+              : null;
+    if (next === null) return;
+    event.preventDefault();
+    const target = props.tabs[(next + size) % size];
+    if (target) {
+      activate(target.id);
+      list
+        .querySelector<HTMLButtonElement>(
+          `[data-tab-id="${target.id}"] [role="tab"]`,
+        )
+        ?.focus();
+    }
+  }
+  function triggerMenu(
+    element: HTMLElement,
+    actions: Popup["actions"],
+    x?: number,
+    y?: number,
+  ) {
+    const bounds = element.getBoundingClientRect();
+    setPopup({
+      trigger: element,
+      actions,
+      x: x ?? bounds.left,
+      y: y ?? bounds.bottom + 6,
+    });
+  }
+  function closeMenu() {
+    popup()?.trigger.focus({ preventScroll: true });
+    setPopup(undefined);
+  }
+  function actionsFor(tab: Tab_Serialize): MenuAction[] {
+    const index = props.tabs.findIndex((entry) => entry.id === tab.id);
+    const actions: MenuAction[] = [];
+    if (tab.kind === "terminal") {
+      actions.push({
+        label: "Rename",
+        icon: PencilEdit02Icon,
+        select: () => setEditing(tab.id),
+      });
+      if (props.tabs.length > 1)
+        actions.push({
+          label: "Close",
+          icon: Cancel01Icon,
+          select: () => closeTab(tab.id),
+        });
+    }
+    actions.push(
+      {
+        label: "Close tabs to the right",
+        icon: ArrowRight01Icon,
+        disabled: index >= props.tabs.length - 1,
+        select: () => props.onClose({ kind: "tabsToRight", anchorId: tab.id }),
+      },
+      {
+        label: "Close other tabs",
+        icon: CancelCircleIcon,
+        disabled: props.tabs.length <= 1,
+        select: () => props.onClose({ kind: "otherTabs", anchorId: tab.id }),
+      },
+    );
+    return actions;
+  }
+  function editorLanguages(tab: Tab_Serialize): MenuAction[] {
+    if (tab.kind !== "editor") return [];
+    const choose = (language: string | null) => {
+      void workspaceAction({
+        kind: "setOverrideLanguage",
+        tabId: tab.id,
+        language,
+      });
+    };
+    return [
+      {
+        id: "auto",
+        label: "Auto Detect",
+        file: tab.title,
+        detail: `Mode: ${resolveDisplayName(tab.title)}`,
+        checked: !tab.overrideLanguage,
+        select: () => choose(null),
+      },
+      {
+        id: "language-toggle",
+        label: allLanguages() ? "↑ Fewer languages" : "↓ All languages",
+        keepOpen: true,
+        select: () => setAllLanguages((previous) => !previous),
+      },
+      ...(allLanguages() ? ALL_LANGUAGES : EXPOSED_LANGUAGES).map(
+        ({ ext, name }) => ({
+          id: ext,
+          label: name,
+          file: `dummy.${ext}`,
+          checked: tab.overrideLanguage === ext,
+          select: () => choose(ext),
+        }),
+      ),
+    ];
+  }
+  const newActions = () => [
+    {
+      label: "Terminal",
+      icon: ComputerTerminal02Icon,
+      select: () =>
+        openTab({ kind: "terminal", blocks: false, private: false }),
+    },
+    {
+      label: "Blocks",
+      icon: ComputerTerminal02Icon,
+      select: () => openTab({ kind: "terminal", blocks: true, private: false }),
+    },
+    {
+      label: "Agents",
+      icon: AiBrowserIcon,
+      disabled: !props.onLaunchAgents,
+      select: () => props.onLaunchAgents?.(),
+    },
+    {
+      label: "Privacy",
+      icon: IncognitoIcon,
+      select: () => openTab({ kind: "terminal", blocks: false, private: true }),
+    },
+    {
+      label: "Editor",
+      icon: PencilEdit02Icon,
+      disabled: !props.onNewEditor,
+      select: () => props.onNewEditor?.(),
+    },
+    {
+      label: "Preview",
+      icon: Globe02Icon,
+      select: () => openTab({ kind: "preview", url: "" }),
+    },
+    {
+      label: "Git Graph",
+      icon: GitBranchIcon,
+      disabled: !props.onNewGitGraph,
+      select: () => props.onNewGitGraph?.(),
+    },
+  ];
+  const showGap = (gap: number) => {
+    const target = drop();
+    if (target?.gap !== gap) return false;
+    const index = props.tabs.findIndex((tab) => tab.id === target.id);
+    return gap !== index && gap !== index + 1;
+  };
+
+  return (
+    <div
+      ref={scroll}
+      data-tauri-drag-region
+      class="min-w-0 shrink overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+    >
+      <div class="flex w-max items-center gap-0.5">
+        <div
+          ref={list}
+          role="tablist"
+          aria-label="Workspace tabs"
+          class="relative inline-flex h-7 w-max items-center gap-0.5 p-0"
+        >
+          <span
+            aria-hidden="true"
+            class="pointer-events-none absolute left-0 top-1/2 h-7 rounded-md bg-foreground/[0.07] shadow-sm ring-1 ring-inset ring-foreground/[0.05]"
+            style={
+              pill()
+                ? {
+                    width: `${pill()?.width}px`,
+                    transform: `translate(${pill()?.left}px, -50%)`,
+                    "transition-property": pillReady()
+                      ? "transform, width"
+                      : "none",
+                    "transition-duration": "var(--dur-base)",
+                    "transition-timing-function": "var(--ease-premium)",
+                  }
+                : { opacity: 0 }
+            }
+          />
+          <For each={props.tabs} keyed={(tab) => tab.id}>
+            {(tab, index) => {
+              const active = () => tab().id === props.activeId;
+              const canClose = () =>
+                props.tabs.length > 1 || tab().kind === "git-history";
+              const preview = () => {
+                const item = tab();
+                return (
+                  (item.kind === "editor" || item.kind === "git-diff") &&
+                  item.preview
+                );
+              };
+              const dirty = () => {
+                const item = tab();
+                return item.kind === "editor" && item.dirty;
+              };
+              return (
+                <>
+                  <Show when={showGap(index())}>
+                    <DropIndicator />
+                  </Show>
+                  <div
+                    role="presentation"
+                    data-tab-id={tab().id}
+                    data-tab-active={active() ? "true" : undefined}
+                    class={[
+                      "group relative z-[1] flex h-7 shrink-0 items-center rounded-md text-xs transition-colors",
+                      active()
+                        ? "text-foreground"
+                        : "text-muted-foreground hover:text-foreground/80",
+                      drop()?.id === tab().id && "opacity-50",
+                      entered() && !entered()?.has(tab().id) && "terax-tab-in",
+                    ]}
+                  >
+                    <Show
+                      when={editing() === tab().id}
+                      fallback={
+                        <>
+                          <Show when={tab().kind === "editor"}>
+                            <button
+                              type="button"
+                              aria-label="Editor language"
+                              aria-haspopup="menu"
+                              class="ms-2 flex shrink-0 items-center rounded-sm hover:ring-1 hover:ring-primary/30"
+                              onClick={(event) => {
+                                setAllLanguages(false);
+                                triggerMenu(event.currentTarget, () =>
+                                  editorLanguages(tab()),
+                                );
+                              }}
+                            >
+                              <TabIcon tab={tab()} agents={props.agents} />
+                            </button>
+                          </Show>
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={active() ? "true" : "false"}
+                            tabindex={
+                              active() ||
+                              (props.activeId === null && index() === 0)
+                                ? 0
+                                : -1
+                            }
+                            onPointerDown={(event) =>
+                              startDrag(event, tab().id)
+                            }
+                            onPointerMove={move}
+                            onPointerUp={endDrag}
+                            onPointerCancel={endDrag}
+                            onLostPointerCapture={endDrag}
+                            onMouseDown={(event) => {
+                              if (event.button <= 1) event.preventDefault();
+                            }}
+                            onClick={(event) => {
+                              if (event.detail === 0) activate(tab().id);
+                            }}
+                            onAuxClick={(event) => {
+                              if (event.button === 1 && canClose()) {
+                                event.preventDefault();
+                                closeTab(tab().id);
+                              }
+                            }}
+                            onDblClick={() => {
+                              if (preview())
+                                void workspaceAction({
+                                  kind: "pinTab",
+                                  tabId: tab().id,
+                                });
+                            }}
+                            onContextMenu={(event) => {
+                              event.preventDefault();
+                              const usePointer =
+                                event.clientX !== 0 || event.clientY !== 0;
+                              triggerMenu(
+                                event.currentTarget,
+                                () => actionsFor(tab()),
+                                usePointer ? event.clientX : undefined,
+                                usePointer ? event.clientY : undefined,
+                              );
+                            }}
+                            onKeyDown={(event) => {
+                              if (
+                                event.key === "ContextMenu" ||
+                                (event.key === "F10" && event.shiftKey)
+                              ) {
+                                event.preventDefault();
+                                triggerMenu(event.currentTarget, () =>
+                                  actionsFor(tab()),
+                                );
+                              } else focusRelative(event, tab().id);
+                            }}
+                            class={[
+                              "flex h-full min-w-0 items-center gap-1.5 rounded-md py-1 font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                              props.compact
+                                ? "max-w-48 px-1.5"
+                                : canClose()
+                                  ? "max-w-80 ps-2 pe-1"
+                                  : "max-w-80 px-2",
+                              tab().kind === "editor" && "ps-1.5",
+                            ]}
+                          >
+                            <Show when={tab().kind !== "editor"}>
+                              <TabIcon tab={tab()} agents={props.agents} />
+                            </Show>
+                            <span class={["truncate", preview() && "italic"]}>
+                              {tabLabel(tab())}
+                            </span>
+                            <Show when={dirty()}>
+                              <span
+                                role="img"
+                                aria-label="Unsaved changes"
+                                class="size-1.5 shrink-0 rounded-full bg-foreground/70"
+                              />
+                            </Show>
+                          </button>
+                          <Show when={canClose()}>
+                            <button
+                              type="button"
+                              tabindex={-1}
+                              aria-label="Close tab"
+                              class="mr-1 rounded p-0.5 opacity-0 transition-opacity hover:bg-accent hover:opacity-100 group-hover:opacity-60 group-focus-within:opacity-60"
+                              onClick={() => closeTab(tab().id)}
+                            >
+                              <Icon
+                                icon={Cancel01Icon}
+                                size={11}
+                                strokeWidth={2}
+                              />
+                            </button>
+                          </Show>
+                        </>
+                      }
+                    >
+                      <div class="flex h-7 items-center gap-1.5 rounded-md bg-accent px-2 text-foreground">
+                        <TabIcon tab={tab()} agents={props.agents} />
+                        <InlineRename
+                          initial={tabLabel(tab())}
+                          label="Rename tab"
+                          class="w-28"
+                          onCommit={(title) => {
+                            void workspaceAction({
+                              kind: "renameTab",
+                              tabId: tab().id,
+                              title,
+                            });
+                            setEditing(undefined);
+                          }}
+                          onCancel={() => setEditing(undefined)}
+                        />
+                      </div>
+                    </Show>
+                  </div>
+                </>
+              );
+            }}
+          </For>
+          <Show when={showGap(props.tabs.length)}>
+            <DropIndicator />
+          </Show>
+        </div>
+        <button
+          type="button"
+          title="New tab"
+          aria-label="New tab"
+          aria-haspopup="menu"
+          disabled={props.spaceId === null}
+          class="ml-1 flex size-6 shrink-0 items-center justify-center rounded-full bg-foreground/[0.06] text-muted-foreground ring-1 ring-inset ring-foreground/[0.04] hover:bg-foreground/[0.12] hover:text-foreground"
+          onClick={(event) => triggerMenu(event.currentTarget, newActions)}
+        >
+          <Icon icon={PlusSignIcon} size={14} strokeWidth={2} />
+        </button>
+      </div>
+      <Show when={popup()} keyed>
+        {(menu) => (
+          <Menu
+            x={menu.x}
+            y={menu.y}
+            actions={menu.actions}
+            onClose={closeMenu}
+          />
+        )}
+      </Show>
+    </div>
+  );
+}
+
+function DropIndicator() {
+  return (
+    <span
+      aria-hidden="true"
+      class="pointer-events-none z-10 h-5 w-0.5 shrink-0 rounded-full bg-primary"
+    />
+  );
+}

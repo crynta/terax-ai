@@ -1,4 +1,4 @@
-import "../styles/globals.css";
+import "../styles/react.css";
 
 import { USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
 import { ThemeProvider } from "@/modules/theme";
