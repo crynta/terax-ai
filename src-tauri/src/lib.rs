@@ -212,6 +212,8 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         modules::workspace_state::workspace_close_plan,
         modules::workspace_state::workspace_close,
         modules::workspace_state::workspace_flush,
+        modules::agent_state::agent_focus,
+        modules::agent_state::agent_acknowledge,
         modules::state_stream::state_subscribe,
         modules::state_stream::state_unsubscribe,
         pty::pty_set_presentation,
@@ -362,6 +364,9 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
     ))
         .typ::<terax_state::workspace::WorkspaceView>()
         .typ::<terax_state::workspace::SpaceView<'static>>()
+        .typ::<terax_state::agents::AgentEntity>()
+        .typ::<terax_state::agents::AgentsSummary>()
+        .typ::<terax_state::agents::policy::NotificationEffect>()
 }
 
 #[cfg(feature = "bench")]
@@ -449,6 +454,7 @@ pub fn run() {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 if let Some(state) = webview.try_state::<modules::state_stream::StateStream>() {
                     state.page_started(webview.label());
+                    modules::agent_state::reset_focus(webview.app_handle(), webview.label());
                 }
                 if let Some(grants) = webview.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(webview.label()); }
                 if let Some(state) = webview.try_state::<net::AiStreamState>() {
@@ -475,6 +481,7 @@ pub fn run() {
             _app.manage(SettingsStore::load(&_app.path().app_data_dir()?, publish)?);
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
+            modules::agent_state::initialize(&_app.state::<modules::state_stream::StateStream>());
             if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
                 log::warn!("could not start Terax control server: {error}");
             }
@@ -492,6 +499,7 @@ pub fn run() {
             }
             Ok(())
         })
+        .manage(modules::agent_state::AgentService::default())
         .manage(pty::PtyState::default())
         .manage(modules::state_stream::StateStream::default())
         .manage(net::AiStreamState::default())
@@ -545,6 +553,7 @@ pub fn run() {
                 } => {
                     if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
                         state.close(&label);
+                        modules::agent_state::close_window(app, &label);
                     }
                     if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(&label); }
                     if let Some(state) = app.try_state::<net::AiStreamState>() {

@@ -52,6 +52,18 @@ impl StateStream {
         self.hub.publish_batch(changes);
     }
 
+    pub fn publish_for(
+        &self,
+        label: &str,
+        changes: impl IntoIterator<Item = (&'static str, Change)>,
+    ) {
+        self.hub.publish_for(label, changes);
+    }
+
+    pub fn forget_private_topics(&self, label: &str) {
+        self.hub.forget_private_topics(label);
+    }
+
     pub fn replace_topics(
         &self,
         updates: impl IntoIterator<Item = (String, Option<serde_json::Value>)>,

@@ -17,7 +17,7 @@ mod wire;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread;
 
 use portable_pty::PtySize;
@@ -45,6 +45,7 @@ pub struct PaneTarget {
 
 pub struct PtyState {
     sessions: RwLock<HashMap<u32, Arc<Session>>>,
+    pending_opens: Mutex<HashMap<u32, Arc<str>>>,
     // Starts at 1 so freshly-handed-out ids are never 0, which the frontend
     // sometimes treats as "unset". Increments monotonically; never reused.
     next_id: AtomicU32,
@@ -57,6 +58,7 @@ impl Default for PtyState {
     fn default() -> Self {
         Self {
             sessions: RwLock::new(HashMap::new()),
+            pending_opens: Mutex::new(HashMap::new()),
             next_id: AtomicU32::new(1),
             hub: Hub::new(),
             origins: OnceLock::new(),
@@ -74,17 +76,59 @@ impl PtyState {
         session
     }
 
-    /// The live terminal currently bound to a frontend pane, newest first when
-    /// a pane was respawned. Finished sessions are not live.
-    pub fn pane_target(&self, pane_id: u32) -> Option<PaneTarget> {
+    fn begin_open(
+        &self,
+        id: u32,
+        owner: Arc<str>,
+        is_live: impl FnOnce() -> bool,
+    ) -> Result<(), String> {
+        let mut pending = self.pending_opens.lock().unwrap();
+        if !is_live() {
+            return Err("PTY owner is unavailable".into());
+        }
+        pending.insert(id, owner);
+        Ok(())
+    }
+
+    fn cancel_open(&self, id: u32) {
+        self.pending_opens.lock().unwrap().remove(&id);
+    }
+
+    fn finish_open(
+        &self,
+        id: u32,
+        session: &Arc<Session>,
+        publish: impl FnOnce(),
+    ) -> Result<(), String> {
+        let mut pending = self.pending_opens.lock().unwrap();
+        if pending.remove(&id).is_none() {
+            return Err("PTY owner was destroyed during open".into());
+        }
+        let mut sessions = self.sessions.write().unwrap();
+        publish();
+        sessions.insert(id, session.clone());
+        Ok(())
+    }
+
+    /// Validates the live terminal generation against the newest terminal in
+    /// the same window and pane. Pane ids are local to their windows.
+    pub fn pane_target(&self, pane_id: u32, expected_pty: Option<u32>) -> Option<PaneTarget> {
         let sessions = self.sessions.read().unwrap();
-        sessions
+        let owner = match expected_pty {
+            Some(id) => Some(&sessions.get(&id)?.owner),
+            None => None,
+        };
+        let (id, session) = sessions
             .iter()
             .filter(|(_, session)| {
-                session.pane_id == Some(pane_id) && !session.finished.load(Ordering::Acquire)
+                session.pane_id == Some(pane_id)
+                    && owner.is_none_or(|owner| session.owner == *owner)
+                    && !session.finished.load(Ordering::Acquire)
             })
-            .max_by_key(|(id, _)| **id)
-            .map(|(id, session)| PaneTarget {
+            .max_by_key(|(id, _)| **id)?;
+        expected_pty
+            .is_none_or(|expected| *id == expected)
+            .then(|| PaneTarget {
                 pty_id: *id,
                 owner: session.owner.clone(),
                 link: session.link.clone(),
@@ -124,10 +168,12 @@ impl PtyState {
 
     /// The webview is gone: close every terminal it owned.
     pub fn destroy_webview(&self, label: &str) {
-        self.hub.submit(Command::RemoveWebview {
-            label: Arc::from(label),
-        });
         let owned: Vec<(u32, Arc<Session>)> = {
+            let mut pending = self.pending_opens.lock().unwrap();
+            pending.retain(|_, owner| &**owner != label);
+            self.hub.submit(Command::RemoveWebview {
+                label: Arc::from(label),
+            });
             let mut sessions = self.sessions.write().unwrap();
             let ids: Vec<u32> = sessions
                 .iter()
@@ -166,6 +212,7 @@ fn check_presentation_batch(ids: &[u32]) -> Result<(), String> {
 /// thread (`ClosePseudoConsole` can block until conhost drains).
 fn reap(id: u32, session: Arc<Session>, reason: &str) {
     session.close_output();
+    session.close_agent();
     if let Err(e) = session.killer.lock().unwrap().kill() {
         // Non-fatal: the child may already have exited on its own (e.g. the
         // user ran `exit`). Log so this isn't invisible during debugging.
@@ -184,6 +231,19 @@ fn reap(id: u32, session: Arc<Session>, reason: &str) {
         .expect("spawn pty drop thread");
 }
 
+/// Legacy callers pass the leaf alone. The workspace-aware shell also supplies its tab.
+#[derive(serde::Deserialize, specta::Type)]
+#[serde(untagged)]
+pub enum PtyPane {
+    Leaf(u32),
+    InTab {
+        #[serde(rename = "leafId")]
+        leaf_id: u32,
+        #[serde(rename = "tabId")]
+        tab_id: u32,
+    },
+}
+
 #[tauri::command]
 #[specta::specta]
 #[allow(clippy::too_many_arguments)]
@@ -195,10 +255,15 @@ pub async fn pty_open(
     workspace: Option<WorkspaceEnv>,
     blocks: Option<bool>,
     shell: Option<String>,
-    pane_id: Option<u32>,
+    pane_id: Option<PtyPane>,
     presentation: Option<PresentationClass>,
     colors: Option<TerminalColors>,
 ) -> Result<u32, String> {
+    let (pane_id, tab_id) = match pane_id {
+        Some(PtyPane::Leaf(leaf_id)) => (Some(leaf_id), None),
+        Some(PtyPane::InTab { leaf_id, tab_id }) => (Some(leaf_id), Some(tab_id)),
+        None => (None, None),
+    };
     let workspace = WorkspaceEnv::from_option(workspace);
     let blocks = blocks.unwrap_or(false);
     let state = webview
@@ -220,9 +285,12 @@ pub async fn pty_open(
     let pending_credential = credential.as_ref().map(|env| control.pending_shell(env));
     let control_app = app.clone();
     let owner: Arc<str> = Arc::from(webview.label());
+    state.begin_open(id, owner.clone(), || {
+        app.get_webview_window(&owner).is_some()
+    })?;
     let hub = state.hub.clone();
     let class = presentation.unwrap_or_default();
-    let session = tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         // Authorizing the directory canonicalizes it, which touches the disk
         // (a network volume, or wsl.exe for a WSL workspace): never on a worker.
         let cwd = user_spawn_cwd_or_home(
@@ -245,18 +313,20 @@ pub async fn pty_open(
             control_env,
             colors,
             pane_id,
+            tab_id,
         )
     })
-    .await
-    .map_err(|e| {
-        log::error!("pty_open join failed: {e}");
-        e.to_string()
-    })?
-    .map_err(|e| {
-        log::error!("pty_open failed: {e}");
-        e
-    })?;
-    state.sessions.write().unwrap().insert(id, session);
+    .await;
+    state.cancel_open(id);
+    result
+        .map_err(|e| {
+            log::error!("pty_open join failed: {e}");
+            e.to_string()
+        })?
+        .map_err(|e| {
+            log::error!("pty_open failed: {e}");
+            e
+        })?;
     if let Some(env) = credential {
         control.activate_shell(
             &env,
@@ -265,24 +335,6 @@ pub async fn pty_open(
         );
     }
     drop(pending_credential);
-    // The shell can exit before this insert (instant failure, `exit` in an rc
-    // file); the waiter's reap then ran with the id absent. Re-check and reap
-    // so the pseudoconsole isn't stranded.
-    let finished = state
-        .sessions
-        .read()
-        .unwrap()
-        .get(&id)
-        .map(|s| s.finished.load(Ordering::Acquire))
-        .unwrap_or(false);
-    if finished {
-        if let Some(s) = state.take(id) {
-            thread::Builder::new()
-                .name(format!("terax-pty-drop-{id}"))
-                .spawn(move || session::drop_session(s))
-                .expect("spawn pty drop thread");
-        }
-    }
     log::info!("pty opened id={id} cols={cols} rows={rows}");
     Ok(id)
 }
@@ -604,6 +656,8 @@ mod tests {
                 notify: Arc::new(|_| {}),
                 pane_id,
                 link: agent_detect::AgentLink::new(),
+                close_agent: None,
+                commit_open: None,
                 reap: Box::new(move || {
                     if let Some(session) = reaper.take(id) {
                         session::drop_session(session);
@@ -662,27 +716,53 @@ mod tests {
         let first = open_in_pane(&state, 1, "main", Some(7));
         let other = open_in_pane(&state, 2, "main", Some(8));
         let unbound = open(&state, 3, "main");
-        assert_eq!(state.pane_target(7).map(|t| t.pty_id), Some(1));
-        assert_eq!(state.pane_target(8).map(|t| t.pty_id), Some(2));
-        assert!(state.pane_target(9).is_none());
+        assert_eq!(state.pane_target(7, Some(1)).map(|t| t.pty_id), Some(1));
+        assert_eq!(state.pane_target(8, Some(2)).map(|t| t.pty_id), Some(2));
+        assert!(state.pane_target(9, Some(3)).is_none());
 
         // A respawn in the same pane wins over the older terminal.
         let respawn = open_in_pane(&state, 4, "main", Some(7));
-        let target = state.pane_target(7).unwrap();
+        let target = state.pane_target(7, Some(4)).unwrap();
         assert_eq!(target.pty_id, 4);
         assert_eq!(&*target.owner, "main");
         assert!(std::sync::Arc::ptr_eq(&target.link, &respawn.link));
+        assert!(state.pane_target(7, Some(1)).is_none());
+
+        // Window-local leaf ids can be identical.
+        let second_window = open_in_pane(&state, 5, "second", Some(7));
+        assert_eq!(&*state.pane_target(7, Some(4)).unwrap().owner, "main");
+        assert_eq!(&*state.pane_target(7, Some(5)).unwrap().owner, "second");
 
         // A closed or finished terminal is no longer reachable.
         drop(state.take(4));
-        assert_eq!(state.pane_target(7).map(|t| t.pty_id), Some(1));
+        assert_eq!(state.pane_target(7, Some(1)).map(|t| t.pty_id), Some(1));
         first.finished.store(true, Ordering::Release);
-        assert!(state.pane_target(7).is_none());
-        let _ = (other, unbound);
-        for id in [1, 2, 3] {
+        assert!(state.pane_target(7, Some(1)).is_none());
+        let _ = (other, unbound, second_window);
+        for id in [1, 2, 3, 5] {
             if let Some(session) = state.take(id) {
                 reap(id, session, "test cleanup");
             }
+        }
+    }
+
+    #[test]
+    fn destroying_a_webview_invalidates_its_pending_opens_before_publication() {
+        let state = Arc::new(PtyState::default());
+        let session = open(&state, 1, "survivor");
+        state.begin_open(2, Arc::from("main"), || true).unwrap();
+        state.begin_open(3, Arc::from("survivor"), || true).unwrap();
+
+        state.destroy_webview("main");
+        assert!(state
+            .finish_open(2, &session, || panic!("published after destruction"))
+            .is_err());
+        assert!(state.begin_open(4, Arc::from("main"), || false).is_err());
+        assert!(state.pending_opens.lock().unwrap().contains_key(&3));
+        assert!(!state.sessions.read().unwrap().contains_key(&2));
+
+        if let Some(session) = state.take(1) {
+            reap(1, session, "test cleanup");
         }
     }
 
