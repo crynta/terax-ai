@@ -302,7 +302,8 @@ fn resolution_ignores_other_requests_and_records_unanswerable_requests() {
 
 #[test]
 fn matching_tool_end_resumes_work_after_approval() {
-    let mut run = pending();
+    let mut run = working();
+    run.permission(None, "npm test", None);
     run.tool(Hook::ToolEnd, "Bash", "npm test", None);
     assert_eq!(run.agent().state, State::Working);
     assert!(run.agent().pending_permissions.is_empty());
@@ -646,12 +647,25 @@ fn parallel_approvals_stay_blocked_until_all_requests_are_answered() {
 }
 
 #[test]
-fn tool_end_only_clears_the_matching_parallel_approval() {
-    let mut run = two_pending();
-    run.tool(Hook::ToolEnd, "Bash", "npm run lint", None);
+fn tool_end_does_not_clear_a_broker_request_for_the_same_tool_and_input() {
+    let mut run = working();
+    run.tool(
+        Hook::ToolStart,
+        "Bash",
+        "npm test",
+        Some("already-authorized"),
+    );
+    run.permission(Some("d-1"), "npm test", None);
+    run.tool(
+        Hook::ToolEnd,
+        "Bash",
+        "npm test",
+        Some("already-authorized"),
+    );
+    assert!(run.agent().running_tools.is_empty());
     assert_eq!(run.agent().state, State::NeedsApproval);
     assert_eq!(pending_ids(&run), [Some("d-1")]);
-    run.tool(Hook::ToolEnd, "Bash", "npm test", None);
+    run.resolve(Some("d-1"), Some("allow"));
     assert_eq!(run.agent().state, State::Working);
 }
 
@@ -792,4 +806,23 @@ fn attention_helper_covers_each_state_and_counts_subagents() {
             total: 2
         }
     );
+}
+
+#[test]
+fn a_new_provider_session_drops_metadata_from_the_previous_session() {
+    let mut run = working();
+    run.hook_with(Hook::Stop, |facts| {
+        facts.session_id = Some("old".into());
+        facts.message = Some("old result".into());
+        facts.transcript_path = Some("/old/transcript".into());
+        facts.cwd = Some("/old".into());
+    });
+    run.hook_with(Hook::SessionStart, |facts| {
+        facts.session_id = Some("new".into());
+    });
+    let agent = run.agent();
+    assert_eq!(agent.session_id.as_deref(), Some("new"));
+    assert_eq!(agent.last_message, None);
+    assert_eq!(agent.transcript_path, None);
+    assert_eq!(agent.cwd, None);
 }

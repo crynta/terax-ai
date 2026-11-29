@@ -64,6 +64,7 @@ impl ManagedAgent {
 
     pub fn bump_round(&mut self) {
         self.rounds = self.rounds.saturating_add(1);
+        self.pending_review = false;
         self.phase = ManagedPhase::Working;
     }
 

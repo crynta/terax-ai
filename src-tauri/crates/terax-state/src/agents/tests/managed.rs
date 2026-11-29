@@ -79,3 +79,13 @@ fn clears_stale_pending_review_at_the_round_cap() {
     assert!(managed.take_pending_review("session-1").is_none());
     assert!(!managed.pending_review);
 }
+
+#[test]
+fn round_advance_drops_the_old_queue_and_accepts_the_next_finish() {
+    let mut managed = agent(Some(4));
+    managed.on_finished(None);
+    managed.bump_round();
+    assert!(managed.take_pending_review("session-1").is_none());
+    managed.on_finished(None);
+    assert!(managed.take_pending_review("session-1").is_some());
+}
