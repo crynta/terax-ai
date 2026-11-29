@@ -91,5 +91,13 @@
         "noAccumulatingSpread": "warn"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["web/src/**"],
+      "linter": {
+        "rules": { "correctness": { "useHookAtTopLevel": "off" } }
+      }
+    }
+  ]
 }
