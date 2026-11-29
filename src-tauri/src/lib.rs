@@ -166,10 +166,9 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
 }
 
 fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
+    let tauri_specta::Commands(handle, collect) = tauri_specta::collect_commands![
         pty::pty_open,
         pty::pty_stream_open,
-        modules::state_stream::state_stream_open,
         modules::state_stream::state_subscribe,
         modules::state_stream::state_unsubscribe,
         pty::pty_set_presentation,
@@ -302,7 +301,22 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         vibrancy::window_backdrop_kind,
         vibrancy::window_set_backdrop,
         modules::window_presentation::window_presentation_state,
-    ])
+    ];
+    tauri_specta::Builder::new().commands(tauri_specta::Commands(
+        std::sync::Arc::new(move |invoke| match invoke.message.command() {
+            "state_stream_open" => modules::state_stream::invoke_open(invoke),
+            _ => handle(invoke),
+        }),
+        std::sync::Arc::new(move |types| {
+            let mut commands = collect(types);
+            commands
+                .functions
+                .extend(specta::function::collect_functions![
+                    modules::state_stream::state_stream_open
+                ](types));
+            commands
+        }),
+    ))
 }
 
 #[cfg(feature = "bench")]
@@ -388,15 +402,15 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("asset", fs::assets::serve)
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                if let Some(state) = webview.try_state::<modules::state_stream::StateStream>() {
+                    state.page_started(webview.label());
+                }
                 if let Some(grants) = webview.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(webview.label()); }
                 if let Some(state) = webview.try_state::<net::AiStreamState>() {
                     state.cancel_window(webview.window().label());
                 }
                 if let Some(state) = webview.try_state::<pty::PtyState>() {
                     state.reset_webview(webview.label());
-                }
-                if let Some(state) = webview.try_state::<modules::state_stream::StateStream>() {
-                    state.close(webview.label());
                 }
                 // The reloaded page has no decision UI until it announces one.
                 if let Some(state) = webview.try_state::<control::ControlState>() {
@@ -477,15 +491,15 @@ pub fn run() {
                     event: tauri::WindowEvent::Destroyed,
                     ..
                 } => {
+                    if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
+                        state.close(&label);
+                    }
                     if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(&label); }
                     if let Some(state) = app.try_state::<net::AiStreamState>() {
                         state.cancel_window(&label);
                     }
                     if let Some(state) = app.try_state::<pty::PtyState>() {
                         state.destroy_webview(&label);
-                    }
-                    if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
-                        state.close(&label);
                     }
                 }
                 // Servers exit on stdin EOF, but destructors are not guaranteed
