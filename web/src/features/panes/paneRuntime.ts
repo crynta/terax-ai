@@ -1,6 +1,12 @@
-import type { Tab } from "@/core/commands";
+import { commands, type Tab } from "@/core/commands";
 import type { SearchTarget } from "@/features/header/SearchInline";
-import { createMemo, createSignal } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  untrack,
+} from "solid-js";
 
 type MaybePromise = void | Promise<void>;
 type PaneSearch<K extends SearchTarget["kind"]> = SearchTarget & { kind: K };
@@ -17,6 +23,7 @@ export type PaneCapabilities = {
   editor: {
     search?: PaneSearch<"editor">;
     openSearch?(): void;
+    gotoLine?(line: number, column?: number): void;
     undo?(): void;
     redo?(): void;
     save?(): MaybePromise;
@@ -38,7 +45,24 @@ type Registration = {
 
 export type PaneRuntime = ReturnType<typeof createPaneRuntime>;
 
-export function createPaneRuntime(active: () => Tab | undefined) {
+export type BeginEditorNavigation = (spaceId: string) => {
+  isCurrent(): boolean;
+  open(path: string, line: number, column?: number): Promise<void>;
+};
+
+type EditorNavigation = {
+  spaceId: string;
+  source: number;
+  path?: string;
+  line?: number;
+  column?: number;
+  observedTarget?: number;
+};
+
+export function createPaneRuntime(
+  active: () => Tab | undefined,
+  activeSpaceId: () => string | undefined,
+) {
   const [registrations, setRegistrations] = createSignal<Registration[]>([]);
   function register(registration: Registration) {
     setRegistrations((list) => [...list, registration]);
@@ -59,16 +83,110 @@ export function createPaneRuntime(active: () => Tab | undefined) {
     }
   });
 
+  let latest: EditorNavigation | undefined;
+  const [arrival, setArrival] = createSignal<{
+    request: EditorNavigation;
+    tabId: number;
+  }>();
+  onCleanup(() => {
+    latest = undefined;
+  });
+
+  createEffect(
+    () => {
+      const tab = active();
+      return {
+        spaceId: activeSpaceId(),
+        tabId: tab?.id,
+        path: tab?.kind === "editor" ? tab.path : undefined,
+        capability: activeEditor()?.gotoLine,
+        arrival: arrival(),
+      };
+    },
+    ({ spaceId, tabId, path, capability, arrival }) => {
+      const request = latest;
+      if (!request) return;
+      if (request.spaceId !== spaceId || tabId === undefined) {
+        latest = undefined;
+        return;
+      }
+      if (tabId === request.source && request.observedTarget === undefined)
+        return;
+      const committed =
+        arrival?.request === request ? arrival.tabId : undefined;
+      if (
+        request.path === undefined ||
+        path !== request.path ||
+        (request.observedTarget !== undefined &&
+          tabId !== request.observedTarget) ||
+        (committed !== undefined && tabId !== committed)
+      ) {
+        latest = undefined;
+        return;
+      }
+      request.observedTarget = tabId;
+      if (committed === tabId && capability && request.line !== undefined) {
+        latest = undefined;
+        capability(request.line, request.column);
+      }
+    },
+  );
+
+  const beginEditorNavigation: BeginEditorNavigation = (spaceId) => {
+    const source = untrack(() => active()?.id);
+    const request: EditorNavigation | undefined =
+      source === undefined || untrack(activeSpaceId) !== spaceId
+        ? undefined
+        : { spaceId, source };
+    latest = request;
+    setArrival(undefined);
+    const isCurrent = () =>
+      request !== undefined &&
+      latest === request &&
+      untrack(activeSpaceId) === spaceId &&
+      untrack(() => active()?.id) === source;
+    return {
+      isCurrent,
+      async open(path, line, column) {
+        if (!request || !isCurrent()) return;
+        request.path = path;
+        request.line = line;
+        request.column = column;
+        try {
+          const tabId = await commands.workspaceCommand({
+            kind: "openTab",
+            spaceId,
+            tab: { kind: "editor", path, pin: true },
+            activate: true,
+          });
+          if (request !== latest) return;
+          if (tabId === null) {
+            latest = undefined;
+            return;
+          }
+          setArrival({ request, tabId });
+        } catch (error) {
+          if (request !== latest) return;
+          latest = undefined;
+          throw error;
+        }
+      },
+    };
+  };
+
+  function activeEditor() {
+    const item = current();
+    return item?.kind === "editor" ? item.capabilities : undefined;
+  }
+
   return {
     register,
+    beginEditorNavigation,
     terminal: () => {
       const item = current();
       return item?.kind === "terminal" ? item.capabilities : undefined;
     },
-    editor: () => {
-      const item = current();
-      return item?.kind === "editor" ? item.capabilities : undefined;
-    },
+    editor: activeEditor,
     search: () => current()?.capabilities.search,
   };
 }

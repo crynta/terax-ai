@@ -6,6 +6,10 @@ import {
   type Tab,
 } from "@/core/commands";
 import type { PaneRuntime } from "@/features/panes/paneRuntime";
+import {
+  beginTerminalResizeInteraction,
+  endTerminalResizeInteraction,
+} from "@shared/modules/terminal/lib/terminalResizeInteraction";
 import { Button } from "@/ui/button";
 import {
   ResizableHandle,
@@ -146,7 +150,10 @@ function TerminalLeaf(props: { leaf: PaneLeaf; terminal: TerminalProps }) {
           type="button"
           variant="ghost"
           size="xs"
-          class="absolute top-2 right-2 z-10 bg-background opacity-0 group-hover/pane:opacity-100 focus-visible:opacity-100"
+          class={[
+            "absolute z-10 bg-background opacity-0 group-hover/pane:opacity-100 focus-visible:opacity-100",
+            props.terminal.tab.blocks ? "bottom-2 left-2" : "top-2 right-2",
+          ]}
           onClick={() => props.terminal.toggleMaximize(props.leaf.id)}
         >
           {props.terminal.maximized === props.leaf.id
@@ -163,6 +170,9 @@ function TerminalSplit(props: { node: PaneSplit; terminal: TerminalProps }) {
     panelId(props.terminal.tab.id, props.node.id, node);
   const [retryLayout, setRetryLayout] = createSignal(0);
   let lastResize = 0;
+  const gesture = {};
+  const endGesture = () => endTerminalResizeInteraction(gesture);
+  onSettled(() => endGesture);
   const layout = createMemo(
     () =>
       Object.fromEntries(
@@ -208,6 +218,26 @@ function TerminalSplit(props: { node: PaneSplit; terminal: TerminalProps }) {
           <>
             <Show when={index() > 0}>
               <ResizableHandle
+                onDragging={(dragging) =>
+                  dragging
+                    ? beginTerminalResizeInteraction(gesture)
+                    : endGesture()
+                }
+                onKeyDown={(e) => {
+                  if (
+                    [
+                      "ArrowUp",
+                      "ArrowDown",
+                      "ArrowLeft",
+                      "ArrowRight",
+                      "Home",
+                      "End",
+                    ].includes(e.key)
+                  )
+                    beginTerminalResizeInteraction(gesture);
+                }}
+                onKeyUp={endGesture}
+                onBlur={endGesture}
                 data-pane-hidden={
                   props.terminal.maximized !== undefined ? "true" : undefined
                 }
@@ -236,7 +266,8 @@ function TerminalSplit(props: { node: PaneSplit; terminal: TerminalProps }) {
 function TerminalNode(props: { node: PaneNode; terminal: TerminalProps }) {
   return (
     <Show
-      when={props.node.kind === "leaf"}
+      when={props.node.kind === "leaf" ? props.node.id : undefined}
+      keyed
       fallback={
         <TerminalSplit
           node={props.node as PaneSplit}
@@ -244,7 +275,9 @@ function TerminalNode(props: { node: PaneNode; terminal: TerminalProps }) {
         />
       }
     >
-      <TerminalLeaf leaf={props.node as PaneLeaf} terminal={props.terminal} />
+      {(_leafId) => (
+        <TerminalLeaf leaf={props.node as PaneLeaf} terminal={props.terminal} />
+      )}
     </Show>
   );
 }

@@ -15,6 +15,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
 
 type Options = {
+  disposeLeaves?(ids: number[]): void;
   activeTab: () => Tab | null | undefined;
   root: () => string | null | undefined;
   agents: () => Readonly<Record<string, AgentEntity | undefined>> | undefined;
@@ -61,15 +62,19 @@ export function createWindowLifecycle(options: Options) {
   const [deliveryReady, setDeliveryReady] = createSignal(false);
   const focused = createMemo(() => windowFocused() && documentVisible());
   let forceClosing = false;
-  const close = createCloseController(async () => {
-    forceClosing = true;
-    try {
-      await native?.close();
-    } catch (error) {
-      forceClosing = false;
-      throw error;
-    }
-  }, !!native);
+  const close = createCloseController(
+    async () => {
+      forceClosing = true;
+      try {
+        await native?.close();
+      } catch (error) {
+        forceClosing = false;
+        throw error;
+      }
+    },
+    !!native,
+    options.disposeLeaves,
+  );
   let disposed = false;
   let queuedFocus: AgentFocus_Deserialize | undefined;
   let sendingFocus = false;

@@ -61,6 +61,15 @@ it("uses the configured commands, prevents invalid input, saves edits, and creat
   flush();
   fireEvent.submit(input.form as HTMLFormElement);
   await waitFor(() => expect(onLaunched).toHaveBeenCalledOnce());
+  expect(onLaunched).toHaveBeenCalledExactlyOnceWith(
+    44,
+    {
+      agent: "codex",
+      command: "codex --profile local",
+      instances: 4,
+    },
+    "a",
+  );
   expect(commands.settingsUpdate).toHaveBeenCalledExactlyOnceWith(
     {
       agentLaunchCommands: { ...stored, codex: "codex --profile local" },

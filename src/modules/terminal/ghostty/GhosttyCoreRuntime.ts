@@ -12,8 +12,7 @@ import type {
   GhosttyTerminalModelApi,
   GhosttyTerminalModelOptions,
 } from "./GhosttyTerminalModel";
-
-import type { TerminalCoreSession } from "./useGhosttyTerminalSession";
+import type { TerminalCoreSession } from "./ghosttySession";
 
 const IDLE_WASM_RELEASE_MS = 60_000;
 

@@ -272,7 +272,7 @@ describe("built startup graph", () => {
           return existsSync(path) ? readFileSync(path, "utf8") : null;
         },
       );
-    const session = "useGhosttyTerminalSession";
+    const session = "ghosttySession";
     const adapted = traceTerminal([session, "GhosttyCoreRuntime"]);
     expect(adapted.files.has(`assets/${native}`)).toBe(false);
 

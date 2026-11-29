@@ -16,6 +16,9 @@ pub enum CloseTarget {
     Leaf {
         leaf_id: LeafId,
     },
+    ExitedLeaf {
+        leaf_id: LeafId,
+    },
     OtherTabs {
         anchor_id: TabId,
     },
@@ -169,7 +172,7 @@ impl Workspace {
                 }
                 plan.add_tab(space, tab);
             }
-            CloseTarget::Leaf { leaf_id } => {
+            CloseTarget::Leaf { leaf_id } | CloseTarget::ExitedLeaf { leaf_id } => {
                 let (space, tab) = self.leaf_location(leaf_id)?;
                 let space = &self.spaces[space];
                 let tab = &space.tabs[tab];
@@ -177,7 +180,10 @@ impl Workspace {
                     unreachable!()
                 };
                 if terminal.tree.leaf_ids().len() == 1 {
-                    if space.tabs.len() == 1 {
+                    if matches!(target, CloseTarget::ExitedLeaf { .. }) {
+                        plan.close_window =
+                            self.close_target_for_exited_leaf(leaf_id)? == CloseTarget::Window;
+                    } else if space.tabs.len() == 1 {
                         return Err(WorkspaceError::LastTab);
                     }
                     plan.add_tab(space, tab);
@@ -299,8 +305,10 @@ impl Workspace {
             ..
         } = current;
         match target {
-            CloseTarget::Window => {}
-            CloseTarget::Leaf { leaf_id } if close_tab_ids.is_empty() => {
+            _ if close_window => {}
+            CloseTarget::Leaf { leaf_id } | CloseTarget::ExitedLeaf { leaf_id }
+                if close_tab_ids.is_empty() =>
+            {
                 let (space, tab) = self.leaf_location(leaf_id)?;
                 let TabKind::Terminal(terminal) = &mut self.spaces[space].tabs[tab].kind else {
                     unreachable!()

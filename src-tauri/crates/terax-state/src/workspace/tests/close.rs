@@ -502,6 +502,10 @@ fn final_shell_exit_requests_window_close_only_for_sole_global_tab() {
         Ok(CloseTarget::Window)
     );
 
+    let last = plan(&workspace, CloseTarget::ExitedLeaf { leaf_id: leaf });
+    assert!(last.close_window);
+    assert!(finish(&mut workspace, last).dispose_leaf_ids.is_empty());
+
     let sibling = workspace
         .apply_pane(
             tab,
@@ -528,6 +532,10 @@ fn final_shell_exit_requests_window_close_only_for_sole_global_tab() {
         workspace.close_target_for_exited_leaf(leaf),
         Ok(CloseTarget::Leaf { leaf_id: leaf })
     );
+    let exited = plan(&workspace, CloseTarget::ExitedLeaf { leaf_id: leaf });
+    assert!(!exited.close_window);
+    assert_eq!(finish(&mut workspace, exited).dispose_leaf_ids, vec![leaf]);
+    assert_ne!(active_tab(&workspace, &space), Some(tab));
 }
 
 #[test]

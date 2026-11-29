@@ -5,13 +5,11 @@ import { defineConfig } from "vitest/config";
 import { editorLanguageCatalogPlugin } from "./editorLanguageCatalogPlugin.ts";
 
 export default defineConfig({
+  define: { __TERAX_BENCH__: JSON.stringify(process.env.TERAX_BENCH === "1") },
   plugins: [editorLanguageCatalogPlugin(), solid(), tailwindcss()],
   publicDir: resolve(import.meta.dirname, "../public"),
   resolve: {
-    alias: {
-      "@": resolve(import.meta.dirname, "src"),
-      "@shared": resolve(import.meta.dirname, "../src"),
-    },
+    tsconfigPaths: true,
   },
   build: {
     rolldownOptions: {
