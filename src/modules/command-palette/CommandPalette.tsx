@@ -772,7 +772,7 @@ function basename(rel: string): string {
 
 function formatShortcut(
   shortcutId: ShortcutId | undefined,
-  userShortcuts: Record<ShortcutId, KeyBinding[]>,
+  userShortcuts: Partial<Record<ShortcutId, KeyBinding[]>>,
 ): string | null {
   if (!shortcutId) return null;
   const shortcut = SHORTCUTS_BY_ID.get(shortcutId);

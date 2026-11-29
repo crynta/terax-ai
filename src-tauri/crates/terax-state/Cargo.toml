@@ -7,8 +7,17 @@ license.workspace = true
 [dependencies]
 indexmap = { version = "2", features = ["serde"] }
 nucleo-matcher = "0.3"
-tempfile = "3"
+terax-control-protocol = { path = "../terax-control-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 specta = { version = "=2.0.0-rc.28", features = ["derive", "serde_json"] }
+specta-typescript = "=0.0.15"
+log = "0.4"
+tempfile = "3"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[[test]]
+name = "explorer_web_contract"
+path = "src/explorer/tests/web_contract.rs"

@@ -53,7 +53,7 @@ struct ControlCore {
     active_connections: AtomicUsize,
     pending: Mutex<HashMap<String, SyncSender<FrontendResponse>>>,
     hooks: HookState,
-    panes: Mutex<HashMap<u32, PaneCredential>>,
+    panes: Mutex<HashMap<u32, Vec<PaneCredential>>>,
     starting: Mutex<HashSet<String>>,
     started: Condvar,
 }
@@ -140,20 +140,19 @@ impl ControlState {
         }
         // Pending spawns have no registered credential yet. Prune closed and
         // superseded generations when another terminal becomes live.
-        panes.retain(|pane, credential| {
-            host.pane(*pane)
-                .is_some_and(|p| p.pty_id == credential.pty_id)
+        panes.retain(|pane, credentials| {
+            credentials.retain(|credential| host.pane(*pane, Some(credential.pty_id)).is_some());
+            !credentials.is_empty()
         });
-        if host.pane(env.pane_id).is_some_and(|p| p.pty_id == pty_id) {
-            panes.insert(
-                env.pane_id,
-                PaneCredential {
-                    token: env.token.clone(),
-                    pty_id,
-                    seen: HashSet::new(),
-                    order: VecDeque::new(),
-                },
-            );
+        if host.pane(env.pane_id, Some(pty_id)).is_some() {
+            let credentials = panes.entry(env.pane_id).or_default();
+            credentials.retain(|credential| credential.pty_id != pty_id);
+            credentials.push(PaneCredential {
+                token: env.token.clone(),
+                pty_id,
+                seen: HashSet::new(),
+                order: VecDeque::new(),
+            });
         }
     }
 
@@ -467,17 +466,19 @@ fn authenticate(
     }
     let pane = request.caller.pane_id.ok_or_else(unauthorized)?;
     let mut panes = state.0.panes.lock().unwrap_or_else(|e| e.into_inner());
-    let credential = panes.get_mut(&pane).ok_or_else(unauthorized)?;
-    if !constant_time_eq(request.token.as_bytes(), credential.token.as_bytes())
-        || !METHODS.contains(&request.method.as_str())
-    {
+    if !METHODS.contains(&request.method.as_str()) {
         return Err(unauthorized());
     }
-    if host
-        .pane(pane)
-        .is_none_or(|p| p.pty_id != credential.pty_id)
-    {
-        panes.remove(&pane);
+    let credentials = panes.get_mut(&pane).ok_or_else(unauthorized)?;
+    let index = credentials
+        .iter()
+        .position(|credential| {
+            constant_time_eq(request.token.as_bytes(), credential.token.as_bytes())
+        })
+        .ok_or_else(unauthorized)?;
+    let credential = &mut credentials[index];
+    if host.pane(pane, Some(credential.pty_id)).is_none() {
+        credentials.swap_remove(index);
         return Err(unauthorized());
     }
     if request.method == METHOD_HOOK {
@@ -1320,7 +1321,7 @@ mod tests {
                 assert!(authenticate(&request, &server.state, server.host.as_ref()).is_ok());
             }
             let panes = server.state.0.panes.lock().unwrap();
-            let credential = panes.get(&3).unwrap();
+            let credential = &panes.get(&3).unwrap()[0];
             assert_eq!(credential.seen.len(), RECENT_HOOK_IDS);
             assert_eq!(credential.order.len(), RECENT_HOOK_IDS);
         }
@@ -1463,7 +1464,7 @@ mod tests {
                         thread::sleep(Duration::from_millis(5));
                     };
                 let decision = HookDecision::Allow { remember: Some(0) };
-                assert!(state.hooks().broker.resolve(&id, decision));
+                assert!(state.hooks().broker.resolve("main", &id, decision));
             });
             let output = invoke(
                 &environment(&server, &server.token),

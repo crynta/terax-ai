@@ -1,13 +1,32 @@
 import { App } from "@/app/App";
+import { commands } from "@/core/commands";
 import { migratePalette } from "@/core/migratePalette";
+import { WorkspaceSubscriptions } from "@/core/workspace";
 import { render } from "@solidjs/web";
 import { isTauri } from "@tauri-apps/api/core";
 
-if (isTauri()) {
-  void migratePalette().catch((error) =>
-    console.error("Could not migrate palette and updater history", error),
+async function start(root: HTMLElement) {
+  const native = isTauri();
+  if (native) {
+    void migratePalette().catch((error) =>
+      console.error("Could not migrate palette and updater history", error),
+    );
+    await commands.workspaceBoot();
+  }
+  render(
+    () => (
+      <>
+        {native && <WorkspaceSubscriptions />}
+        <App />
+      </>
+    ),
+    root,
   );
 }
 
 const root = document.getElementById("root");
-if (root) render(() => <App />, root);
+if (root) {
+  void start(root).catch((error: unknown) => {
+    root.textContent = `Could not open workspace. ${String(error)}`;
+  });
+}

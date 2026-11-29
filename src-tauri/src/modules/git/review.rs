@@ -12,13 +12,13 @@ use serde::{Deserialize, Serialize};
 use crate::modules::git::checkpoint;
 use crate::modules::git::diff::{
     self, count_lines, looks_binary, parse_raw_numstat_z, parse_unified, DiffFileSummary, DiffHunk,
-    DiffTotals, FileStatus, LineKind, ParsedFileDiff,
+    DiffTotals, FileStatus, ParsedFileDiff,
 };
 use crate::modules::git::errors::{GitError, Result};
 use crate::modules::git::patch::{build_patch, Anchor, HunkPick, PatchError};
 use crate::modules::git::plumbing::{
-    empty_tree, head_commit_opt, lock_for_repo, open_worktree, os_args, relative_spec, resolve_commit,
-    resolve_commit_opt, run, run_ok, stdout_text, verify_tree,
+    empty_tree, head_commit_opt, lock_for_repo, open_worktree, os_args, relative_spec,
+    resolve_commit, resolve_commit_opt, run, run_ok, stdout_text, verify_tree,
 };
 use crate::modules::git::process::{
     decode_text, ensure_success, run_git_capped, run_git_with, RunOptions,
@@ -40,58 +40,9 @@ const UNTRACKED_COUNT_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_DIFF_LINES: usize = 20_000;
 const MAX_SYNTH_LINES: usize = MAX_DIFF_LINES;
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, specta::Type)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum CheckpointEndpoint {
-    Ref {
-        name: String,
-    },
-    /// The working tree. Without `tree` it is snapshotted now; passing the
-    /// `tree` an earlier summary returned pins that snapshot, so every file
-    /// diff of one review view agrees with its summary and none of them walks
-    /// the whole tree again.
-    Worktree {
-        #[serde(default)]
-        tree: Option<String>,
-    },
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, specta::Type)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum GitDiffScope {
-    /// HEAD to the working tree, staged and unstaged together, plus untracked.
-    Uncommitted,
-    /// HEAD to the index.
-    Staged,
-    /// The index to the working tree, plus untracked.
-    Unstaged,
-    /// `merge-base(base, head)` to `head`, like `base...head`.
-    Range { base: String, head: String },
-    /// A commit against its first parent (or the empty tree for a root commit).
-    Commit { sha: String },
-    /// Two checkpoints, or a checkpoint and the working tree as it is now.
-    Checkpoint {
-        from: CheckpointEndpoint,
-        to: CheckpointEndpoint,
-    },
-}
-
-/// One side of a diff, as the content fetcher needs to read it.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq, specta::Type)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum DiffSide {
-    Rev {
-        id: String,
-    },
-    Index,
-    /// The working tree. `tree` is set when the side was frozen into a tree
-    /// object for this request (checkpoint scopes), `None` when it is live.
-    Worktree {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        tree: Option<String>,
-    },
-}
-
+pub use terax_state::review::{
+    ApplyMode, ApplySelection, CheckpointEndpoint, DiffSide, GitDiffScope, HunkSelection,
+};
 #[derive(Debug, Clone)]
 pub struct ResolvedScope {
     pub diff_args: Vec<OsString>,
@@ -499,6 +450,15 @@ pub struct GitFileDiff {
     pub to: DiffSide,
 }
 
+impl GitFileDiff {
+    pub fn allows_hunk_selection(&self) -> bool {
+        self.status
+            .allows_hunks(self.binary, self.submodule, self.symlink)
+            && !self.truncated
+            && !self.hunks.is_empty()
+    }
+}
+
 enum SideContent {
     Missing,
     Binary,
@@ -761,33 +721,6 @@ pub fn diff_file(
 
 // ---------------------------------------------------------------- apply
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub enum ApplyMode {
-    Stage,
-    Unstage,
-    Revert,
-}
-
-#[derive(Debug, Clone, Deserialize, specta::Type)]
-pub struct HunkSelection {
-    pub id: String,
-    /// Indices into the hunk's `lines` of the changed lines to take; omitted
-    /// takes the whole hunk.
-    pub lines: Option<Vec<u32>>,
-}
-
-#[derive(Debug, Clone, Deserialize, specta::Type)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum ApplySelection {
-    /// The whole file: also the only way to act on added, deleted, renamed,
-    /// binary, mode-only, symlink and submodule changes.
-    File,
-    Hunks {
-        items: Vec<HunkSelection>,
-    },
-}
-
 #[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyHunksRequest {
@@ -844,24 +777,10 @@ fn refused(code: RefusalCode, message: impl Into<String>, hunk_ids: Vec<String>)
     }
 }
 
-fn scope_allows(mode: ApplyMode, scope: &GitDiffScope) -> bool {
-    matches!(
-        (mode, scope),
-        (ApplyMode::Stage, GitDiffScope::Unstaged)
-            | (ApplyMode::Unstage, GitDiffScope::Staged)
-            | (ApplyMode::Revert, GitDiffScope::Unstaged)
-            | (ApplyMode::Revert, GitDiffScope::Uncommitted)
-    )
-}
-
 fn covers_every_change(hunk: &DiffHunk, lines: Option<&BTreeSet<usize>>) -> bool {
     match lines {
         None => true,
-        Some(selected) => hunk
-            .lines
-            .iter()
-            .enumerate()
-            .all(|(i, l)| l.kind == LineKind::Context || selected.contains(&i)),
+        Some(selected) => hunk.changed_lines().all(|i| selected.contains(&i)),
     }
 }
 
@@ -872,7 +791,7 @@ pub fn apply_hunks(
     workspace: &WorkspaceEnv,
 ) -> Result<ApplyOutcome> {
     let repo = open_worktree(registry, repo_root, workspace)?;
-    if !scope_allows(request.mode, &request.scope) {
+    if !request.scope.allows(request.mode) {
         return Ok(refused(
             RefusalCode::UnsupportedScope,
             "that action does not apply to this diff scope",
@@ -900,10 +819,11 @@ pub fn apply_hunks(
     };
     let status = facts.summary.status;
     let whole_only = facts.untracked
-        || status != FileStatus::Modified
-        || facts.summary.binary
-        || facts.summary.submodule
-        || facts.summary.symlink;
+        || !status.allows_hunks(
+            facts.summary.binary,
+            facts.summary.submodule,
+            facts.summary.symlink,
+        );
     let old_for_ops = facts.summary.old_path.clone().or(old_rel.clone());
 
     let items = match &request.selection {
@@ -1277,3 +1197,7 @@ fn whole_file(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests/hunk_eligibility.rs"]
+mod hunk_eligibility;
