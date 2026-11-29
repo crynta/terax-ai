@@ -375,7 +375,9 @@ export class TerminalSelectionController {
           altKey: this.selection?.rectangular ?? false,
         });
       }
-      this.autoScrollFrame = requestAnimationFrame(tick);
+      // Scrolling can invalidate the selection when focus reconciles with the model.
+      if (this.selection && this.pointerId !== null)
+        this.autoScrollFrame = requestAnimationFrame(tick);
     };
     this.autoScrollFrame = requestAnimationFrame(tick);
   }
