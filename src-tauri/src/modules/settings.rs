@@ -5,8 +5,8 @@ use terax_state::themes::Theme;
 
 #[tauri::command]
 #[specta::specta]
-pub async fn settings_update(
-    app: AppHandle,
+pub async fn settings_update<R: tauri::Runtime>(
+    app: AppHandle<R>,
     patch: SettingsPatch,
     durable: Option<bool>,
 ) -> Result<(), FieldErrors> {
@@ -72,3 +72,7 @@ pub async fn themes_custom_delete(
 ) -> Result<(), String> {
     state.delete_theme(&id)
 }
+
+#[cfg(test)]
+#[path = "settings/tests/ipc.rs"]
+mod tests;
