@@ -1,3 +1,6 @@
+pub mod palette;
+pub mod updater;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::poll_fn;
 use std::mem::size_of;

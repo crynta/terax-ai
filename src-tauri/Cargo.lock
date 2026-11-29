@@ -5030,9 +5030,12 @@ dependencies = [
 name = "terax-state"
 version = "0.9.0"
 dependencies = [
+ "indexmap 2.14.0",
+ "nucleo-matcher",
  "serde",
  "serde_json",
  "specta",
+ "tempfile",
 ]
 
 [[package]]

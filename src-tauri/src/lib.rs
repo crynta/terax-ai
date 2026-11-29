@@ -166,9 +166,16 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
 }
 
 fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
+    let builder = tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
         pty::pty_open,
         pty::pty_stream_open,
+        modules::palette::palette_query,
+        modules::palette::palette_record_use,
+        modules::palette::palette_record_recent_file,
+        modules::palette::palette_migrate_legacy,
+        modules::updater::updater_check_now,
+        modules::updater::updater_download_and_install,
+        modules::updater::updater_dismiss,
         modules::state_stream::state_stream_open,
         modules::state_stream::state_subscribe,
         modules::state_stream::state_unsubscribe,
@@ -302,7 +309,8 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         vibrancy::window_backdrop_kind,
         vibrancy::window_set_backdrop,
         modules::window_presentation::window_presentation_state,
-    ])
+    ]);
+    builder.typ::<terax_state::updater::UpdaterSnapshot>()
 }
 
 #[cfg(feature = "bench")]
@@ -398,6 +406,9 @@ pub fn run() {
                 if let Some(state) = webview.try_state::<modules::state_stream::StateStream>() {
                     state.close(webview.label());
                 }
+                webview
+                    .state::<modules::palette::PaletteState>()
+                    .close(webview.label());
                 // The reloaded page has no decision UI until it announces one.
                 if let Some(state) = webview.try_state::<control::ControlState>() {
                     state
@@ -412,6 +423,7 @@ pub fn run() {
             modules::bench::guard(_app.handle())?;
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
+            modules::updater::initialize(_app.handle());
             if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
                 log::warn!("could not start Terax control server: {error}");
             }
@@ -429,6 +441,8 @@ pub fn run() {
             }
             Ok(())
         })
+        .manage(modules::updater::Updater::default())
+        .manage(modules::palette::PaletteState::default())
         .manage(pty::PtyState::default())
         .manage(modules::state_stream::StateStream::default())
         .manage(net::AiStreamState::default())
@@ -477,6 +491,7 @@ pub fn run() {
                     event: tauri::WindowEvent::Destroyed,
                     ..
                 } => {
+                    app.state::<modules::palette::PaletteState>().close(&label);
                     if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(&label); }
                     if let Some(state) = app.try_state::<net::AiStreamState>() {
                         state.cancel_window(&label);
