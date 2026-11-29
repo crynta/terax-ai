@@ -79,13 +79,18 @@ export function createNativeSession(
     (input) => enqueueNativeTerminalInput(session, input),
     resize,
   );
-  model.setPaneVisible(session.visible);
   const frames = new NativeFrameReceiver((frame) => {
     if (onFrame()) model.apply(frame);
   });
+  let output: ReturnType<typeof createNativePtyOutput> | undefined;
 
   return {
     model,
+    setPaneVisible(visible) {
+      output?.setPaneVisible(visible);
+      frames.setPaneVisible(visible);
+      return model.setPaneVisible(visible);
+    },
     flushFit() {
       if (!pendingFit) return;
       resize(...pendingFit);
@@ -96,7 +101,7 @@ export function createNativeSession(
         tick.dispose();
         fail(error);
       });
-      const output = createNativePtyOutput({
+      const connection = createNativePtyOutput({
         receive: (bytes) => frames.receive(bytes),
         reset: () => {
           frames.reset();
@@ -104,10 +109,16 @@ export function createNativeSession(
         },
         requestTick: tick.request,
       });
+      output = connection;
+      connection.setPaneVisible(session.visible);
       return {
-        ...output,
+        ...connection,
         refresh: () => tick.request(true),
-        dispose: tick.dispose,
+        dispose: () => {
+          tick.dispose();
+          frames.reset();
+          output = undefined;
+        },
       };
     },
   };

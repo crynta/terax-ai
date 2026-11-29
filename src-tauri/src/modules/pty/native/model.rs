@@ -3,8 +3,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::Serialize;
 use serde_json::{json, Value};
-use terax_vt::{Cell, RenderBridge, Search, Terminal, TerminalEvent};
+use terax_vt::{render::Cursor, Cell, RenderBridge, Search, Terminal, TerminalEvent};
 
 use super::{NativeIntent, SearchDirection};
 use crate::modules::pty::{queue::OutputQueue, terminal_colors::TerminalColors};
@@ -22,6 +23,15 @@ const DEC_MODES: &[u16] = &[
 ];
 const ANSI_MODES: &[u16] = &[2, 4, 12, 20];
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MetadataTrailer<'a> {
+    #[serde(flatten)]
+    state: &'a Value,
+    event_start: u64,
+    events: Vec<&'a Value>,
+}
+
 pub(in crate::modules::pty) struct NativeModel {
     search: Option<Search>,
     pub terminal: Terminal,
@@ -36,6 +46,7 @@ pub(in crate::modules::pty) struct NativeModel {
     selection_seq: u32,
     search_generation: u32,
     search_changed: bool,
+    presented: Option<(Cursor, Value)>,
 }
 
 // All Ghostty objects, including the terminal's search and tracked refs, are
@@ -67,6 +78,7 @@ impl NativeModel {
             selection_seq: 0,
             search_generation: 0,
             search_changed: true,
+            presented: None,
         };
         if let Some(colors) = colors {
             model.set_colors(colors)?;
@@ -104,11 +116,25 @@ impl NativeModel {
 
     pub fn feed(&mut self, bytes: &[u8], output: &OutputQueue) -> Vec<u8> {
         self.terminal.write(bytes);
-        self.collect_effects(output)
+        let now = Instant::now();
+        let was_held = self.held_until.is_some();
+        let replies = self.take_effects(output, now);
+        if was_held || self.held_until.is_some() {
+            self.dirty(output, now);
+        } else {
+            output.dirty_native_output(now, bytes.len());
+        }
+        replies
     }
 
     pub fn collect_effects(&mut self, output: &OutputQueue) -> Vec<u8> {
         let now = Instant::now();
+        let replies = self.take_effects(output, now);
+        self.dirty(output, now);
+        replies
+    }
+
+    fn take_effects(&mut self, output: &OutputQueue, now: Instant) -> Vec<u8> {
         let (events, dropped) = self.terminal.take_events();
         if !events.is_empty() {
             self.retire_events(output);
@@ -118,7 +144,6 @@ impl NativeModel {
             self.apply_event(event, now);
         }
         self.search_changed = true;
-        self.dirty(output, now);
         self.terminal.take_replies()
     }
 
@@ -387,7 +412,15 @@ impl NativeModel {
     }
 
     pub fn capture(&mut self, output: &OutputQueue, refresh: bool) -> Result<(), String> {
-        let now = Instant::now();
+        self.capture_at(output, refresh, Instant::now())
+    }
+
+    fn capture_at(
+        &mut self,
+        output: &OutputQueue,
+        refresh: bool,
+        now: Instant,
+    ) -> Result<(), String> {
         let Some(ticket) = output.begin_native_capture(refresh, now) else {
             return Ok(());
         };
@@ -411,24 +444,51 @@ impl NativeModel {
             }
             None => self.render.insert(RenderBridge::new().map_err(error)?),
         };
+        let frame = render.capture(&mut self.terminal).map_err(error)?;
+        let cursor = frame.cursor;
+        let has_new_events = self.events.len() > self.event_delivery.map_or(0, |(_, count)| count);
+        let metadata_changed = ticket.full
+            || has_new_events
+            || self
+                .presented
+                .as_ref()
+                .is_none_or(|(_, previous)| *previous != metadata);
+        let render_changed = frame.full_damage
+            || !frame.damaged_rows.is_empty()
+            || frame.glyph_start != frame.glyphs.len()
+            || frame.links_reset
+            || frame.link_start != frame.links.len()
+            || self
+                .presented
+                .as_ref()
+                .is_none_or(|(previous, _)| *previous != cursor);
         let mut bytes = Vec::new();
-        render
-            .capture(&mut self.terminal)
-            .map_err(error)?
-            .encode(&mut bytes)
-            .map_err(error)?;
-        let length_offset = bytes.len();
-        bytes.extend_from_slice(&[0; 4]);
-        serde_json::to_writer(&mut bytes, &metadata).map_err(error)?;
-        if bytes.len() > MAX_FRAME {
-            return Err("Native terminal frame exceeds the wire limit".into());
+        if render_changed || metadata_changed {
+            bytes = output.take_native_buffer(&ticket);
+            frame.encode(&mut bytes).map_err(error)?;
+            if metadata_changed {
+                let length_offset = bytes.len();
+                bytes.extend_from_slice(&[0; 4]);
+                let trailer = MetadataTrailer {
+                    state: &metadata,
+                    event_start: self.event_start,
+                    events: self.events.iter().map(|(_, value)| value).collect(),
+                };
+                serde_json::to_writer(&mut bytes, &trailer).map_err(error)?;
+                let metadata_len = u32::try_from(bytes.len() - length_offset - 4)
+                    .map_err(|_| "Native terminal frame exceeds the wire limit")?;
+                bytes[length_offset..length_offset + 4]
+                    .copy_from_slice(&metadata_len.to_le_bytes());
+            }
+            if bytes.len() > MAX_FRAME {
+                return Err("Native terminal frame exceeds the wire limit".into());
+            }
+            let frame_len = bytes.len() as u32;
+            bytes[..4].copy_from_slice(&frame_len.to_le_bytes());
         }
-        let frame_len = bytes.len() as u32;
-        let metadata_len = (bytes.len() - length_offset - 4) as u32;
-        bytes[..4].copy_from_slice(&frame_len.to_le_bytes());
-        bytes[length_offset..length_offset + 4].copy_from_slice(&metadata_len.to_le_bytes());
         if let Some(end) = output.commit_native(ticket, bytes, now) {
-            if !self.events.is_empty() {
+            self.presented = Some((cursor, metadata));
+            if metadata_changed && !self.events.is_empty() {
                 self.event_delivery = Some((end, self.events.len()));
             }
             if search_pending {
@@ -502,7 +562,6 @@ impl NativeModel {
             json!({"active":false,"pending":false,"complete":true,"generation":self.search_generation,
                 "totalMatches":0,"selectedIndex":-1})
         };
-        let events: Vec<_> = self.events.iter().map(|(_, value)| value).collect();
         let selection =
             self.terminal
                 .current_selection()
@@ -515,7 +574,7 @@ impl NativeModel {
             json!({
                 "modes":modes,"ansiModes":ansi_modes,"kittyFlags":self.terminal.kitty_flags().map_err(error)?,
                 "history":history,"offset":offset,"origin":origin,"cursorLine":history+usize::from(cursor_row),
-                "cursorColumn":cursor_column,"events":events,"eventStart":self.event_start,"markers":markers,
+                "cursorColumn":cursor_column,"markers":markers,
                 "search":search,"searchMatches":search_matches,
                 "selection":selection,"selectionSeq":self.selection_seq,
             }),

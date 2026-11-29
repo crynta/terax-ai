@@ -1,4 +1,5 @@
 use super::*;
+use crate::modules::pty::presentation::PresentationClass::Focused;
 
 #[test]
 fn semantic_events_survive_partial_delivery_and_retire_after_final_ack() {
@@ -10,7 +11,7 @@ fn semantic_events_survive_partial_delivery_and_retire_after_final_ack() {
     model.capture(&queue, false).unwrap();
     assert_eq!(model.events.len(), 1);
     let (first_end, _) = model.event_delivery.unwrap();
-    queue.native_control(Instant::now(), |_| true);
+    queue.native_control(Instant::now(), Focused, |_| true);
     assert_eq!(
         queue.take_into(&mut Vec::new(), 17, Instant::now()),
         Some((0, 17))
@@ -27,7 +28,7 @@ fn semantic_events_survive_partial_delivery_and_retire_after_final_ack() {
     assert_eq!(count, 1);
     assert!(end > first_end);
     let mut controls = Vec::new();
-    queue.native_control(Instant::now(), |control| {
+    queue.native_control(Instant::now(), Focused, |control| {
         controls.push(control);
         true
     });
@@ -59,11 +60,59 @@ fn synchronized_output_waits_for_release_or_one_second() {
     assert_eq!(queue.summary().pending_len, 0);
     let until = model.held_until.unwrap();
     assert!(until >= start + HOLD_TIMEOUT);
-    let wake = queue.native_control(until - Duration::from_millis(1), |control| {
+    let wake = queue.native_control(until - Duration::from_millis(1), Focused, |control| {
         !matches!(control, crate::modules::pty::queue::NativeControl::Dirty)
     });
     assert_eq!(wake, Some(until));
     model.feed(b"\x1b[?2026l", &queue);
     model.capture(&queue, false).unwrap();
     assert!(queue.summary().pending_len > 0);
+}
+
+#[test]
+fn identical_updates_send_no_native_frame_but_rows_cursor_modes_and_events_still_deliver() {
+    let mut model = NativeModel::new(12, 4, None, false).unwrap();
+    let queue = OutputQueue::new(None);
+    queue.enable_native();
+    queue.set_native_visible(true, Instant::now());
+    let take = |model: &mut NativeModel, input: &[u8]| {
+        model.feed(input, &queue);
+        let now = Instant::now() + Duration::from_millis(16);
+        queue.native_control(now, Focused, |_| true);
+        model.capture_at(&queue, false, now).unwrap();
+        let mut bytes = Vec::new();
+        if let Some((offset, count)) = queue.take_into(&mut bytes, usize::MAX, now) {
+            queue.acknowledge(offset + count as u64).unwrap();
+        }
+        bytes
+    };
+    assert!(!take(&mut model, b"A\r").is_empty());
+    let identical_bytes: usize = (0..64).map(|_| take(&mut model, b"A\r").len()).sum();
+    assert_eq!(identical_bytes, 0);
+
+    // Both glyphs are already in the dictionary. Replacing the row while
+    // restoring the cursor only needs one binary row, with no JSON trailer.
+    let changed = take(&mut model, b"B\r");
+    assert_eq!(changed.len(), 42 + 16 + 10 + 12 * 16);
+    let reused_glyph = take(&mut model, b"A\r");
+    assert_eq!(reused_glyph.len(), 42 + 10 + 12 * 16);
+    assert_eq!(
+        u16::from_le_bytes(reused_glyph[36..38].try_into().unwrap()),
+        1
+    );
+
+    let cursor = take(&mut model, b"\x1b[4 q");
+    assert_eq!(cursor.len(), 42, "cursor-only change has no row damage");
+    let mode = take(&mut model, b"\x1b[?2004h");
+    assert_eq!(u16::from_le_bytes(mode[36..38].try_into().unwrap()), 0);
+    let metadata: Value = serde_json::from_slice(&mode[46..]).unwrap();
+    assert!(metadata["modes"].as_array().unwrap().contains(&json!(2004)));
+
+    let bell = take(&mut model, b"\x07");
+    let metadata: Value = serde_json::from_slice(&bell[46..]).unwrap();
+    assert_eq!(metadata["events"][0]["type"], "bell");
+    assert!(
+        take(&mut model, b"\x00").is_empty(),
+        "ACK alone has no damage"
+    );
 }

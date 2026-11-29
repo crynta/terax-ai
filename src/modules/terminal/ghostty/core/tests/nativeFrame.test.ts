@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { NativeTerminalModel } from "../NativeTerminalModel";
 import { decodeNativeFrame, NativeFrameReceiver } from "../nativeFrame";
+import { createNativePtyOutput } from "../nativePtyOutput";
 
 function wireFrame(row: number, full: boolean, text: string, rows = 1) {
   const bytes = new Uint8Array(42 + (full ? 16 : 0) + 26 * (full ? rows : 1));
@@ -149,8 +150,32 @@ describe("native terminal model", () => {
       vi.fn(),
     );
     const frame = decodeNativeFrame(wireFrame(0, true, "A"));
-    model.apply(frame);
+    const search = {
+      active: true,
+      pending: false,
+      complete: true,
+      generation: 0,
+      totalMatches: 1,
+      selectedIndex: 0,
+    };
+    model.apply({
+      ...frame,
+      metadata: {
+        modes: [],
+        history: 0,
+        offset: 0,
+        origin: 0,
+        kittyFlags: 0,
+        search,
+        searchMatches: [
+          { row: 0, startColumn: 0, endColumn: 1, selected: true },
+        ],
+      },
+    });
+    expect(model.searchViewportMatches()).toHaveLength(1);
     model.setPaneVisible(false);
+    expect(model.searchViewportMatches()).toEqual([]);
+    expect(model.stepSearch()).toEqual(search);
     const title = { type: "title", title: "hidden" } as const;
     model.apply({
       ...frame,
@@ -174,6 +199,82 @@ describe("native terminal model", () => {
     model.apply(frame);
     expect(model.deferPresentation()).toBe(false);
     expect(model.grapheme(0, 0)).toBe("A");
+  });
+
+  it("drops partial presentation on hide without acknowledging undelivered events", () => {
+    const onEvent = vi.fn();
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 1, rows: 1, onEvent },
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+    );
+    const receiver = new NativeFrameReceiver((frame) => model.apply(frame));
+    const requestTick = vi.fn();
+    const output = createNativePtyOutput({
+      receive: (bytes) => receiver.receive(bytes),
+      reset: () => {
+        receiver.reset();
+        model.resetPresentation();
+      },
+      requestTick,
+    });
+    const cursor = { received: 0, target: 0, sent: 0, confirmed: 0 };
+    const data = (offset: number, bytes: Uint8Array) =>
+      output.deliver({ kind: "native", id: 1, offset, bytes }, cursor);
+    const reset = (offset: number) =>
+      output.deliver({ kind: "native-reset", id: 1, offset }, cursor);
+    const prefix = new Uint8Array(64 * 1024);
+    const maxFrame = 12 * 1024 * 1024;
+    new DataView(prefix.buffer).setUint32(0, maxFrame, true);
+    expect(data(0, prefix)).toBe(prefix.length);
+    expect(cursor.received).toBe(prefix.length);
+    expect(receiver).toMatchObject({
+      packet: expect.any(Uint8Array),
+      length: maxFrame,
+    });
+
+    output.setPaneVisible(false);
+    receiver.setPaneVisible(false);
+    model.setPaneVisible(false);
+    expect(receiver).toMatchObject({ packet: null, length: 0, used: 0 });
+    const stale = Uint8Array.of(0, 0, 0, 0);
+    expect(data(prefix.length, stale)).toBe(0);
+    reset(prefix.length + stale.length);
+    expect(cursor.received).toBe(prefix.length);
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(requestTick).not.toHaveBeenCalled();
+
+    output.setPaneVisible(true);
+    receiver.setPaneVisible(true);
+    model.setPaneVisible(true);
+    expect(data(prefix.length, stale)).toBe(0);
+    const full = wireFrame(0, true, "B");
+    const title = { type: "title", title: "replayed" } as const;
+    const metadata = new TextEncoder().encode(
+      JSON.stringify({
+        modes: [],
+        kittyFlags: 0,
+        offset: 0,
+        history: 0,
+        origin: 0,
+        eventStart: 1,
+        events: [title],
+      }),
+    );
+    const replacement = new Uint8Array(full.length + 4 + metadata.length);
+    replacement.set(full);
+    const view = new DataView(replacement.buffer);
+    view.setUint32(0, replacement.length, true);
+    view.setUint32(full.length, metadata.length, true);
+    replacement.set(metadata, full.length + 4);
+    const offset = prefix.length + stale.length;
+    reset(offset);
+    expect(data(offset, replacement)).toBe(replacement.length);
+    expect(cursor.received).toBe(offset + replacement.length);
+    expect(model.grapheme(0, 0)).toBe("B");
+    expect(onEvent).toHaveBeenCalledExactlyOnceWith(title);
   });
 
   it("can discard an incomplete frame before applying a replacement", () => {

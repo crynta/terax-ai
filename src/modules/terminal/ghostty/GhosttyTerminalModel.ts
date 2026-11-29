@@ -139,7 +139,6 @@ export interface GhosttyTerminalModelApi extends TerminalModel {
   /** App lab only: a resize erased the prompt and the shell has not printed it again. */
   promptErased?(): boolean;
   releasePresentationResources(): void;
-  setPaneVisible?(visible: boolean): boolean;
   compactPresentationResources(): void;
   setColors(
     foreground: number,

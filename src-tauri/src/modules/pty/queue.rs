@@ -13,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::output::{InvalidBoundary, OutputCredit, MAX_BUFFERED_BYTES};
-use super::presentation::IMMEDIATE_BYTES;
+use super::presentation::{coalesce_delay, PresentationClass, IMMEDIATE_BYTES};
 use super::wake::Wake;
 
 /// Capacity above which an emptied pending buffer is released instead of kept.
@@ -42,6 +42,7 @@ struct QueueState {
 struct NativeOutput {
     visible: bool,
     dirty_at: Option<Instant>,
+    coalesce_bytes: usize,
     signaled: bool,
     reset: Option<u64>,
     #[cfg(feature = "native-vt")]
@@ -83,6 +84,9 @@ impl QueueState {
 
     fn reset_native(&mut self, visible: bool, now: Instant) {
         self.clear_pending();
+        if !visible {
+            self.pending = Vec::new();
+        }
         self.credit.discard_in_flight();
         let native = self.native.as_mut().expect("native output");
         *native = NativeOutput {
@@ -150,7 +154,9 @@ impl Summary {
         self.in_flight_bytes > 0
             && ((self.pending_len > 0 && self.room == 0)
                 || (self.pending_len == 0
-                    && (self.native || self.reader_done || self.exit_code.is_some())))
+                    && ((self.native && self.room == 0)
+                        || self.reader_done
+                        || self.exit_code.is_some())))
     }
 
     /// Exit status to report: delivery failures override the child's status.
@@ -279,16 +285,36 @@ impl OutputQueue {
 
     #[cfg(feature = "native-vt")]
     pub fn dirty_native(&self, at: Instant) {
+        self.schedule_native(at, 0);
+    }
+
+    #[cfg(feature = "native-vt")]
+    pub fn dirty_native_output(&self, at: Instant, bytes: usize) {
+        self.schedule_native(at, bytes);
+    }
+
+    #[cfg(feature = "native-vt")]
+    fn schedule_native(&self, at: Instant, bytes: usize) {
         let mut state = self.lock();
         let native = state.native.as_mut().expect("native output");
         if !native.visible {
             return;
         }
-        if native.dirty_at.is_none_or(|old| at < old) {
+        if native.dirty_at.is_none_or(|old| at < old) || (native.coalesce_bytes != 0 && bytes == 0)
+        {
             native.dirty_at = Some(at);
-            drop(state);
-            self.poke();
+            native.coalesce_bytes = bytes;
+        } else if native.coalesce_bytes != 0 {
+            let was_due = native.coalesce_bytes >= IMMEDIATE_BYTES;
+            native.coalesce_bytes = native.coalesce_bytes.saturating_add(bytes);
+            if was_due || native.coalesce_bytes < IMMEDIATE_BYTES {
+                return;
+            }
+        } else {
+            return;
         }
+        drop(state);
+        self.poke();
     }
 
     #[cfg(feature = "native-vt")]
@@ -297,6 +323,7 @@ impl OutputQueue {
         let native = state.native.as_mut().expect("native output");
         if native.visible {
             native.dirty_at = Some(at);
+            native.coalesce_bytes = 0;
             native.signaled = false;
         }
         drop(state);
@@ -316,10 +343,12 @@ impl OutputQueue {
     pub fn native_control(
         &self,
         now: Instant,
+        class: PresentationClass,
         mut push: impl FnMut(NativeControl) -> bool,
     ) -> Option<Instant> {
         let mut state = self.lock();
         let pending = state.pending_len();
+        let last_sent_at = state.last_sent_at;
         let native = state.native.as_mut()?;
         if self.is_closed() || !native.visible {
             return None;
@@ -330,7 +359,11 @@ impl OutputQueue {
             }
             native.reset = None;
         }
-        let due = native.dirty_at?;
+        let mut due = native.dirty_at?;
+        if native.coalesce_bytes != 0 {
+            let gap = last_sent_at.map(|sent| due.saturating_duration_since(sent));
+            due += coalesce_delay(class, gap, native.coalesce_bytes);
+        }
         if native.signaled || pending != 0 {
             return None;
         }
@@ -353,16 +386,33 @@ impl OutputQueue {
         }
         let pending = state.pending_len();
         let native = state.native.as_mut()?;
-        native.signaled = false;
         if pending != 0 || native.dirty_at.is_none_or(|due| due > now) {
+            native.signaled = false;
             drop(state);
             self.poke();
             return None;
         }
+        // A concurrent poll can deliver the reset while this frame is being
+        // encoded. The capture already services its dirty notification.
+        native.signaled = true;
         Some(NativeCapture {
             generation: native.generation,
             full: native.full,
         })
+    }
+
+    #[cfg(feature = "native-vt")]
+    pub fn take_native_buffer(&self, capture: &NativeCapture) -> Vec<u8> {
+        let mut state = self.lock();
+        if state.pending_len() == 0
+            && state
+                .native
+                .as_ref()
+                .is_some_and(|native| native.generation == capture.generation)
+        {
+            return std::mem::take(&mut state.pending);
+        }
+        Vec::new()
     }
 
     #[cfg(feature = "native-vt")]
@@ -378,6 +428,7 @@ impl OutputQueue {
             return None;
         }
         native.dirty_at = None;
+        native.coalesce_bytes = 0;
         native.signaled = false;
         native.full = false;
         let end = state.credit.sent_bytes() + bytes.len() as u64;

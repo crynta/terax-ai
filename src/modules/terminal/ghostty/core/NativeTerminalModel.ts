@@ -15,13 +15,24 @@ import type {
   TerminalBufferSelection,
 } from "@/modules/terminal/ghostty/GhosttyTerminalModel";
 import type { NativeInput } from "@/modules/terminal/ghostty/input/nativeInput";
-import type { NativeFrame, NativeFrameMetadata } from "./nativeFrame";
 import { NativeCellView } from "./nativeCells";
+import type { NativeFrame, NativeFrameMetadata } from "./nativeFrame";
 
 type Intent = { kind: string; [key: string]: unknown };
 const NO_DAMAGE: TerminalDamage = { kind: "none" };
 const FULL_DAMAGE: TerminalDamage = { kind: "full" };
+const NO_RANGES: readonly TerminalRowRange[] = [];
+const NO_GLYPHS: readonly GhosttyGpuGlyph[] = [];
+const OVERLAY_DAMAGE: TerminalDamage = { kind: "rows", ranges: NO_RANGES };
 const EMPTY_INPUT = new Uint8Array(0);
+const NATIVE_LITTLE_ENDIAN = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1;
+const EMPTY_CURSOR: TerminalCursor = {
+  x: 0,
+  y: 0,
+  visible: false,
+  blinking: false,
+  style: "block",
+};
 const EMPTY_SEARCH: GhosttySearchStatus = {
   active: false,
   pending: false,
@@ -30,6 +41,46 @@ const EMPTY_SEARCH: GhosttySearchStatus = {
   totalMatches: 0,
   selectedIndex: -1,
 };
+
+class NativeGrid {
+  readonly cells: Uint8Array<ArrayBuffer>;
+  readonly cellData: DataView<ArrayBuffer>;
+  readonly cellWords: Uint32Array<ArrayBuffer>;
+  readonly linkIds: Uint32Array<ArrayBuffer>;
+  readonly wrapped: Uint8Array<ArrayBuffer>;
+  readonly dirty: Uint8Array<ArrayBuffer>;
+
+  constructor(
+    readonly size: number,
+    readonly rows: number,
+  ) {
+    const data = new ArrayBuffer(size * 20 + rows * 2);
+    this.cells = new Uint8Array(data, 0, size * 16);
+    this.cellData = new DataView(data, 0, size * 16);
+    this.cellWords = new Uint32Array(data, 0, size * 4);
+    this.linkIds = new Uint32Array(data, size * 16, size);
+    this.wrapped = new Uint8Array(data, size * 20, rows);
+    this.dirty = new Uint8Array(data, size * 20 + rows, rows);
+  }
+}
+
+const EMPTY_GRID = new NativeGrid(0, 0);
+// One full-width and two split grids can survive a tab switch while still
+// letting collection reclaim every hidden grid.
+const spareGrids: WeakRef<NativeGrid>[] = [];
+
+function takeGrid(size: number, rows: number): NativeGrid {
+  for (let index = spareGrids.length - 1; index >= 0; index--) {
+    const grid = spareGrids[index].deref();
+    if (!grid) spareGrids.splice(index, 1);
+    else if (grid.size === size && grid.rows === rows) {
+      spareGrids.splice(index, 1);
+      grid.dirty.fill(0);
+      return grid;
+    }
+  }
+  return new NativeGrid(size, rows);
+}
 
 export class NativeTerminalModel implements GhosttyTerminalModelApi {
   readonly backend;
@@ -42,13 +93,11 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     "rows" | "cols" | "epoch" | "cursor" | "blinkingCells"
   > | null = null;
   private metadata: NativeFrameMetadata | null = null;
-  private cells = new Uint8Array(0);
-  private cellData = new DataView(this.cells.buffer);
-  private linkIds = new Uint32Array(0);
-  private wrapped = new Uint8Array(0);
+  private grid = EMPTY_GRID;
+  private firstDirty = Infinity;
+  private lastDirty = -1;
   private readonly glyphs: GhosttyGpuGlyph[] = [];
   private readonly links = new Map<number, string>();
-  private readonly dirty = new Set<number>();
   private glyphStart = 0;
   private full = true;
   private renderDirty = true;
@@ -100,13 +149,29 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     const size = frame.cols * frame.rows;
     if (size > 256 * 1024)
       throw new Error("Native terminal viewport is too large");
+    const cursor = frame.cursor;
+    const prior = old?.cursor ?? EMPTY_CURSOR;
+    if (
+      !frame.rowCount &&
+      !frame.linksReset &&
+      !frame.glyphs.length &&
+      !frame.links.length &&
+      !frame.metadata &&
+      old?.blinkingCells === frame.blinkingCells &&
+      cursor.x === prior.x &&
+      cursor.y === prior.y &&
+      cursor.visible === prior.visible &&
+      cursor.blinking === prior.blinking &&
+      cursor.style === prior.style &&
+      !epochChanged &&
+      !resized
+    )
+      return;
     if (resized) {
-      this.cells = new Uint8Array(size * 16);
-      this.cellData = new DataView(this.cells.buffer);
-      this.linkIds = new Uint32Array(size);
-      this.wrapped = new Uint8Array(frame.rows);
+      this.grid = takeGrid(size, frame.rows);
       this.soa = null;
-      this.dirty.clear();
+      this.firstDirty = Infinity;
+      this.lastDirty = -1;
     }
     if (frame.full) this.full = true;
     if (epochChanged || frame.glyphs[0]?.id === 1) {
@@ -120,33 +185,78 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     }
     if (frame.linksReset) {
       this.links.clear();
-      this.linkIds.fill(0);
+      this.grid.linkIds.fill(0);
     }
     for (const [id, uri] of frame.links) this.links.set(id, uri);
-    for (const row of frame.damaged) {
-      const start = row.index * frame.cols;
-      this.cells.set(row.cells, start * 16);
-      this.linkIds.fill(0, start, start + frame.cols);
-      for (const [col, id] of row.links) this.linkIds[start + col] = id;
-      this.wrapped[row.index] = Number(row.wrapped);
-      this.dirty.add(row.index);
-      this.soa?.update(this.cells, this.glyphs, start, frame.cols);
+    const { bytes, data, rowCount } = frame;
+    const rowBytes = frame.cols * 16;
+    let offset = frame.rowOffset;
+    // A few bulk copies are faster for small deltas. Many-row frames copy
+    // words directly to keep the number of transient row views bounded.
+    const bulk = rowCount <= 4;
+    const { cells, cellWords, linkIds, wrapped, dirty } = this.grid;
+    for (let row = 0; row < rowCount; row++) {
+      const index = data.getUint16(offset, true);
+      const start = index * frame.cols;
+      wrapped[index] = data.getUint16(offset + 2, true) & 1;
+      offset += 8;
+      const end = offset + rowBytes;
+      if (bulk) {
+        cells.set(bytes.subarray(offset, end), start * 16);
+        offset = end;
+      } else {
+        let word = start * 4;
+        for (; offset < end; offset += 16, word += 4) {
+          cellWords[word] = data.getUint32(offset, NATIVE_LITTLE_ENDIAN);
+          cellWords[word + 1] = data.getUint32(
+            offset + 4,
+            NATIVE_LITTLE_ENDIAN,
+          );
+          cellWords[word + 2] = data.getUint32(
+            offset + 8,
+            NATIVE_LITTLE_ENDIAN,
+          );
+          cellWords[word + 3] = data.getUint32(
+            offset + 12,
+            NATIVE_LITTLE_ENDIAN,
+          );
+        }
+      }
+      linkIds.fill(0, start, start + frame.cols);
+      const linkCount = data.getUint16(offset, true);
+      offset += 2;
+      for (let link = 0; link < linkCount; link++) {
+        const column = data.getUint16(offset, true);
+        linkIds[start + column] = data.getUint32(offset + 2, true);
+        offset += 6;
+      }
+      dirty[index] = 1;
+      this.firstDirty = Math.min(this.firstDirty, index);
+      this.lastDirty = Math.max(this.lastDirty, index);
+      this.soa?.update(this.grid, this.glyphs, start, frame.cols);
     }
     this.frame = {
       cols: frame.cols,
       rows: frame.rows,
-      cursor: frame.cursor,
+      cursor,
       epoch: frame.epoch,
       blinkingCells: frame.blinkingCells,
     };
     this.applyMetadata(frame.metadata);
-    if (frame.damaged.length || frame.linksReset) this.contentRevision++;
+    if (rowCount || frame.linksReset) this.contentRevision++;
     for (const listener of this.listeners) listener();
   }
 
   private applyMetadata(metadata: NativeFrameMetadata | null): void {
     if (metadata) {
-      this.metadata = { ...metadata, events: undefined };
+      this.metadata = {
+        ...metadata,
+        events: undefined,
+        searchMatches:
+          this.paneVisible && !this.awaitingReset
+            ? metadata.searchMatches
+            : undefined,
+      };
       if (
         metadata.selection !== undefined &&
         (metadata.selectionSeq ?? 0) >= this.selectionSeq
@@ -193,13 +303,17 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     const fullDamage = this.full || options.resync === true;
     const dirtyRanges = this.ranges(fullDamage);
     const damage = this.takeDamage(fullDamage, dirtyRanges);
-    const newGlyphs = this.glyphs.slice(fullDamage ? 0 : this.glyphStart);
+    const firstGlyph = fullDamage ? 0 : this.glyphStart;
+    const newGlyphs =
+      firstGlyph < this.glyphs.length
+        ? this.glyphs.slice(firstGlyph)
+        : NO_GLYPHS;
     this.glyphStart = this.glyphs.length;
     return {
       rows: this.rows,
       cols: this.cols,
       epoch: this.frame?.epoch ?? 0,
-      cells: this.cells,
+      cells: this.grid.cells,
       blinkingCells: this.frame?.blinkingCells ?? 0,
       fullDamage,
       dirtyRanges,
@@ -214,10 +328,12 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     return this.takeDamage(this.full, this.ranges(this.full));
   }
 
-  private ranges(full: boolean): TerminalRowRange[] {
+  private ranges(full: boolean): readonly TerminalRowRange[] {
     if (full) return [{ start: 0, end: this.rows - 1 }];
+    if (this.firstDirty > this.lastDirty) return NO_RANGES;
     const ranges: { start: number; end: number }[] = [];
-    for (const row of [...this.dirty].sort((a, b) => a - b)) {
+    for (let row = this.firstDirty; row <= this.lastDirty; row++) {
+      if (!this.grid.dirty[row]) continue;
       const previous = ranges[ranges.length - 1];
       if (previous && previous.end + 1 === row) previous.end = row;
       else ranges.push({ start: row, end: row });
@@ -230,12 +346,16 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     ranges: readonly TerminalRowRange[],
   ): TerminalDamage {
     this.full = false;
-    this.dirty.clear();
+    this.grid.dirty.fill(0, this.firstDirty, this.lastDirty + 1);
+    this.firstDirty = Infinity;
+    this.lastDirty = -1;
     const damage = full
       ? FULL_DAMAGE
-      : ranges.length || this.renderDirty
+      : ranges.length
         ? { kind: "rows" as const, ranges }
-        : NO_DAMAGE;
+        : this.renderDirty
+          ? OVERLAY_DAMAGE
+          : NO_DAMAGE;
     this.renderDirty = false;
     return damage;
   }
@@ -254,23 +374,15 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
   renderCells(): NativeCellView {
     this.format = "soa";
     if (!this.soa) {
-      const count = this.cells.length / 16;
+      const count = this.grid.cells.length / 16;
       this.soa = new NativeCellView(count);
-      this.soa.update(this.cells, this.glyphs, 0, count);
+      this.soa.update(this.grid, this.glyphs, 0, count);
     }
     return this.soa;
   }
 
   cursor(): TerminalCursor {
-    return (
-      this.frame?.cursor ?? {
-        x: 0,
-        y: 0,
-        visible: false,
-        blinking: false,
-        style: "block",
-      }
-    );
+    return this.frame?.cursor ?? EMPTY_CURSOR;
   }
 
   modes() {
@@ -306,13 +418,16 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     this.awaitingReset = !this.paneVisible;
     this.soa = null;
     this.frame = null;
-    this.cells = new Uint8Array(0);
-    this.cellData = new DataView(this.cells.buffer);
-    this.linkIds = new Uint32Array(0);
-    this.wrapped = new Uint8Array(0);
+    if (this.grid !== EMPTY_GRID) {
+      if (spareGrids.length === 3) spareGrids.shift();
+      spareGrids.push(new WeakRef(this.grid));
+    }
+    if (this.metadata) delete this.metadata.searchMatches;
+    this.grid = EMPTY_GRID;
+    this.firstDirty = Infinity;
+    this.lastDirty = -1;
     this.glyphs.length = 0;
     this.links.clear();
-    this.dirty.clear();
   }
   compactPresentationResources(): void {
     this.soa = null;
@@ -435,7 +550,7 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     )
       return "";
     const index = row * cols + column;
-    const data = this.cellData;
+    const data = this.grid.cellData;
     const glyph = data.getUint32(index * 16, true) & 0x00ff_ffff;
     if (glyph !== 0) return this.glyphs[glyph - 1]?.text ?? "";
     const wideTail =
@@ -474,11 +589,11 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
       rows: this.frame?.rows ?? 0,
       origin,
       revision: this.revision(),
-      cellCount: this.linkIds.length,
-      linkIds: this.linkIds,
-      rowWrapped: this.wrapped,
+      cellCount: this.grid.linkIds.length,
+      linkIds: this.grid.linkIds,
+      rowWrapped: this.grid.wrapped,
       hyperlinkAt: (index: number) =>
-        this.links.get(this.linkIds[index]) ?? null,
+        this.links.get(this.grid.linkIds[index]) ?? null,
       readLines: (first: number, last: number) => {
         const lines = new Map<number, { cells: readonly string[] }>();
         for (let line = first; line <= last; line++)

@@ -437,10 +437,14 @@ impl HubCore {
                 }
             }
             if summary.native && !entry.failed {
-                if let Some(due) = entry.queue.native_control(now, |control| match control {
-                    NativeControl::Reset(offset) => body.push_native_reset(*id, offset),
-                    NativeControl::Dirty => body.push_native_dirty(*id),
-                }) {
+                if let Some(due) =
+                    entry
+                        .queue
+                        .native_control(now, entry.reported, |control| match control {
+                            NativeControl::Reset(offset) => body.push_native_reset(*id, offset),
+                            NativeControl::Dirty => body.push_native_dirty(*id),
+                        })
+                {
                     earliest(next, due);
                 }
             }

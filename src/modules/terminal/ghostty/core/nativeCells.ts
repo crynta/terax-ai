@@ -27,12 +27,11 @@ export class NativeCellView implements TerminalCellReader {
   }
 
   update(
-    bytes: Uint8Array,
+    { cells: bytes, cellData: view }: { cells: Uint8Array; cellData: DataView },
     glyphs: readonly GhosttyGpuGlyph[],
     start: number,
     length: number,
   ): void {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     let wideTail = false;
     for (let index = start; index < start + length; index++) {
       const at = index * 16;
