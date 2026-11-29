@@ -8,7 +8,7 @@ const commands = vi.hoisted(() => ({
   stateUnsubscribe: vi.fn(),
 }));
 
-vi.mock("@/core/commands", () => ({ commands }));
+vi.mock("@/core/bindings", () => ({ commands }));
 vi.mock("@tauri-apps/api/core", () => ({
   convertFileSrc: (path: string, scheme: string) =>
     `${scheme}://localhost/${path}`,

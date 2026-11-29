@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use memchr::memchr2;
@@ -141,6 +141,7 @@ pub enum HookIntent {
 /// server (structured hooks), so the two sources agree on one agent per PTY.
 #[derive(Default)]
 pub struct AgentLink {
+    run: Mutex<u64>,
     armed: AtomicBool,
     hooked: AtomicBool,
     waiting: AtomicBool,
@@ -162,26 +163,36 @@ impl AgentLink {
     }
 
     fn arm(&self) -> bool {
-        let armed = self
-            .armed
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok();
-        if armed {
-            self.hooked.store(false, Ordering::Release);
-            self.waiting.store(false, Ordering::Release);
+        self.arm_run(&mut self.run.lock().unwrap())
+    }
+
+    fn arm_run(&self, run: &mut u64) -> bool {
+        if self.is_armed() {
+            return false;
         }
-        armed
+        *run += 1;
+        self.hooked.store(false, Ordering::Release);
+        self.waiting.store(false, Ordering::Release);
+        self.armed.store(true, Ordering::Release);
+        true
     }
 
     fn disarm(&self) -> bool {
+        let _run = self.run.lock().unwrap();
         let was_armed = self.armed.swap(false, Ordering::AcqRel);
         self.hooked.store(false, Ordering::Release);
         self.waiting.store(false, Ordering::Release);
         was_armed
     }
 
+    pub fn is_current_run(&self, run: u64) -> bool {
+        let current = self.run.lock().unwrap();
+        *current == run && self.is_armed()
+    }
+
     /// Records a structured hook and returns the legacy transitions it implies.
-    pub fn apply_hook(&self, agent: &str, intent: HookIntent) -> Vec<Transition> {
+    pub fn apply_hook(&self, agent: &str, intent: HookIntent) -> (Vec<Transition>, Option<u64>) {
+        let mut run = self.run.lock().unwrap();
         let mut out = Vec::new();
         // Tool and notification hooks can trail the process exit; only hooks
         // that mark real agent state may start an agent.
@@ -190,10 +201,12 @@ impl AgentLink {
             HookIntent::Start | HookIntent::Working | HookIntent::Attention | HookIntent::Finished
         );
         if !starts && !self.is_armed() {
-            return out;
+            return (out, None);
         }
-        if self.arm() {
-            out.push(Transition::Started { agent: agent.to_string() });
+        if self.arm_run(&mut run) {
+            out.push(Transition::Started {
+                agent: agent.to_string(),
+            });
         }
         self.hooked.store(true, Ordering::Release);
         match intent {
@@ -213,7 +226,7 @@ impl AgentLink {
                 out.push(Transition::Finished);
             }
         }
-        out
+        (out, Some(*run))
     }
 }
 
@@ -1185,7 +1198,7 @@ mod tests {
     }
 
     fn hooked(link: &Arc<AgentLink>, intent: HookIntent) -> Vec<Transition> {
-        link.apply_hook("claude", intent)
+        link.apply_hook("claude", intent).0
     }
 
     #[test]
@@ -1277,4 +1290,18 @@ mod tests {
             fake_now,
         )
     }
+}
+
+#[cfg(test)]
+#[test]
+fn delayed_hook_is_invalidated_by_exit_and_stays_invalid_after_restart() {
+    let link = AgentLink::new();
+    let (_, old) = link.apply_hook("claude", HookIntent::Finished);
+    let old = old.unwrap();
+    assert!(link.is_current_run(old));
+    assert!(link.disarm());
+    assert!(!link.is_current_run(old));
+    let (_, new) = link.apply_hook("claude", HookIntent::Finished);
+    assert!(link.is_current_run(new.unwrap()));
+    assert!(!link.is_current_run(old));
 }
