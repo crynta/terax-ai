@@ -6,7 +6,7 @@
     "jsxImportSource": "@solidjs/web",
     "types": ["node", "vite/client"],
     "paths": {
-      "@/*": ["./src/*"],
+      "@/*": ["./src/*", "../src/*"],
       "@shared/*": ["../src/*"]
     }
   },

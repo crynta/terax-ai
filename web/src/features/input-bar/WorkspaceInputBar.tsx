@@ -126,6 +126,8 @@ export function WorkspaceInputBar(props: {
   cwd: string | null;
   home: string | null;
   branch?: string | null;
+  attachment?: string;
+  consumeAttachment?(): void;
   assistantVisible: boolean;
   onMode: (value: InputMode) => void;
   registry?: PaneContentRegistry;
@@ -230,6 +232,10 @@ export function WorkspaceInputBar(props: {
                       <PaneContent
                         content={{
                           kind: "chat",
+                          get attachment() {
+                            return props.attachment;
+                          },
+                          consumeAttachment: props.consumeAttachment,
                           get visible() {
                             return props.assistantVisible;
                           },

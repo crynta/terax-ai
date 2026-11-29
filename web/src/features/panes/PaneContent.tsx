@@ -8,6 +8,12 @@ import type { Component } from "solid-js";
 
 export type TerminalTab = Extract<Tab, { kind: "terminal" }>;
 export type PaneLeaf = Extract<PaneNode, { kind: "leaf" }>;
+type TerminalPathDrop = {
+  updateTarget(x: number, y: number): boolean;
+  dropPath(paths: string[], x: number, y: number): boolean;
+  clearTarget(): void;
+};
+
 type AuxiliaryKind = "chat" | "explorer" | "source-control";
 type PaneKind = Tab["kind"] | AuxiliaryKind;
 
@@ -20,9 +26,18 @@ export type PaneContentData<K extends PaneKind = PaneKind> =
         visible: boolean;
         focused: boolean;
       }
-    : K extends AuxiliaryKind
-      ? { kind: K; visible: boolean }
-      : { kind: K; tab: Extract<Tab, { kind: K }>; visible: boolean };
+    : K extends "chat"
+      ? {
+          kind: K;
+          visible: boolean;
+          attachment?: string;
+          consumeAttachment?(): void;
+        }
+      : K extends "explorer"
+        ? { kind: K; visible: boolean; pathDrop?: TerminalPathDrop }
+        : K extends AuxiliaryKind
+          ? { kind: K; visible: boolean }
+          : { kind: K; tab: Extract<Tab, { kind: K }>; visible: boolean };
 
 type PaneContentProps<K extends PaneKind = PaneKind> =
   K extends keyof PaneCapabilities

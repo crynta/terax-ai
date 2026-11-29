@@ -25,6 +25,12 @@ vi.mock("@/app/windowLifecycle", () => ({
 vi.mock("@/core/commands", () => ({
   commands: {
     workspaceCommand: vi.fn(async () => null),
+    scmGetTarget: vi.fn(async () => null),
+    scmPlanContext: vi.fn(async () => ({
+      live: true,
+      summaryPath: "/work",
+      graphPath: "/work",
+    })),
     scmOpen: vi.fn(async () => ({ summaryTopic: "git:1", repoRoot: "/work" })),
     ptyShellName: vi.fn(async () => "sh"),
   },
@@ -86,7 +92,9 @@ it("renders Rust selection, commits the keyboard switcher on modifier release, a
       };
     return {};
   });
-  const view = render(() => <App />);
+  const view = render(() => (
+    <App registry={{ explorer: () => <div>Files</div> }} />
+  ));
   await vi.waitFor(() => expect(useTopic).toHaveBeenCalledWith("git:1"));
   const first = view.getByRole("tab", { name: "File 1" });
   const second = view.getByRole("tab", { name: "File 2" });

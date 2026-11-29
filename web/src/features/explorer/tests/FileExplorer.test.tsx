@@ -1,0 +1,554 @@
+import type { Meta, Node_Serialize } from "@/core/commands";
+import { toast } from "@/ui/toast";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { FileExplorer, type FileExplorerHandle } from "../FileExplorer";
+
+const ipc = vi.hoisted(() => ({
+  explorerOpen: vi.fn(),
+  explorerSetExpanded: vi.fn(),
+  explorerSetPreferences: vi.fn(),
+  explorerCreate: vi.fn(),
+  explorerRename: vi.fn(),
+  explorerPlanMove: vi.fn(),
+  explorerMove: vi.fn(),
+  explorerCopy: vi.fn(),
+  explorerDelete: vi.fn(),
+  explorerClipboardSet: vi.fn(),
+  explorerPaste: vi.fn(),
+  explorerRelativePath: vi.fn(),
+  fsSearch: vi.fn(),
+}));
+const native = vi.hoisted(() => ({
+  listen: vi.fn(),
+  detach: vi.fn(),
+  reveal: vi.fn(),
+  writeText: vi.fn(),
+  retainTopic: vi.fn(),
+  releaseTopic: vi.fn(),
+}));
+vi.mock("@/core/commands", () => ({ commands: ipc }));
+vi.mock("@/core/state", async () => {
+  const { onCleanup } = await import("solid-js");
+  return {
+    useStateStreamToken: () => () => "session",
+    useTopic(name: string) {
+      native.retainTopic(name);
+      onCleanup(() => native.releaseTopic(name));
+      return {
+        get value() {
+          return name.endsWith(":meta") ? meta() : nodes();
+        },
+      };
+    },
+  };
+});
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  isTauri: () => true,
+}));
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({ onDragDropEvent: native.listen }),
+}));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: native.writeText,
+}));
+vi.mock("@tauri-apps/plugin-opener", () => ({
+  revealItemInDir: native.reveal,
+}));
+
+const root = "/workspace";
+const folder = `${root}/src`;
+const file = `${root}/index.ts`;
+const hidden = `${root}/.hidden`;
+const empty: Node_Serialize = {
+  entry: null,
+  children: null,
+  error: null,
+  gitStatus: null,
+};
+function node(
+  name: string,
+  kind: "dir" | "file",
+  data: Partial<Node_Serialize> = {},
+): Node_Serialize {
+  return {
+    ...empty,
+    entry: { name, kind, gitignored: false, size: 0, mtime: 0 },
+    ...data,
+  };
+}
+
+const [nodes, setNodes] = createSignal<Record<string, Node_Serialize>>({});
+const [meta, setMeta] = createSignal<Meta>();
+const preferences = { showHidden: false, gitDecorations: true };
+
+type NativeDrop = (event: {
+  payload: {
+    type: "drop" | "over" | "leave";
+    position: { x: number; y: number };
+    paths?: string[];
+  };
+}) => void;
+let drop: NativeDrop;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(72);
+  Object.defineProperty(document, "elementFromPoint", {
+    configurable: true,
+    value: vi.fn(),
+  });
+  ipc.explorerOpen.mockResolvedValue("root-id");
+  ipc.explorerSetExpanded.mockResolvedValue(null);
+  ipc.explorerSetPreferences.mockResolvedValue(null);
+  ipc.explorerCreate.mockResolvedValue(null);
+  ipc.explorerRename.mockResolvedValue(null);
+  ipc.explorerPlanMove.mockResolvedValue([]);
+  ipc.explorerMove.mockResolvedValue({ status: "moved" });
+  ipc.explorerCopy.mockResolvedValue({ created: [], failed: [] });
+  ipc.explorerDelete.mockResolvedValue({ deleted: [], failed: 0 });
+  ipc.explorerClipboardSet.mockResolvedValue(null);
+  ipc.explorerPaste.mockResolvedValue({ created: [], failed: [] });
+  ipc.fsSearch.mockResolvedValue({
+    hits: [],
+    cancelled: false,
+    truncated: false,
+  });
+  native.listen.mockImplementation((callback: NativeDrop) => {
+    drop = callback;
+    return Promise.resolve(native.detach);
+  });
+  native.reveal.mockResolvedValue(undefined);
+  native.writeText.mockResolvedValue(undefined);
+  ipc.explorerRelativePath.mockResolvedValue("index.ts");
+  setMeta({ root, expanded: [], preferences });
+  setNodes({
+    [root]: { ...empty, children: [folder, file] },
+    [folder]: node("src", "dir"),
+    [file]: node("index.ts", "file"),
+  });
+  flush();
+});
+
+afterEach(() => {
+  cleanup();
+  flush();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function mount(extra: Partial<Parameters<typeof FileExplorer>[0]> = {}) {
+  const open = vi.fn();
+  let handle: FileExplorerHandle | undefined;
+  const view = render(() => (
+    <FileExplorer
+      rootPath={root}
+      spaceId="space"
+      preferences={preferences}
+      onOpenFile={open}
+      register={(next) => {
+        handle = next;
+      }}
+      {...extra}
+    />
+  ));
+  flush();
+  return { ...view, open, handle: () => handle };
+}
+
+it("windows a native-order tree and navigates across non-mounted rows", async () => {
+  const paths = Array.from(
+    { length: 100 },
+    (_, index) => `${root}/file-${index}.txt`,
+  );
+  setNodes({
+    ...Object.fromEntries(
+      paths.map((path, index) => [path, node(`file-${index}.txt`, "file")]),
+    ),
+    [root]: { ...empty, children: paths },
+  });
+  const view = mount();
+  await view.findByRole("treeitem", { name: "file-0.txt" });
+  expect(view.queryByRole("treeitem", { name: "file-90.txt" })).toBeNull();
+  const tree = view.getByRole("tree");
+  fireEvent.keyDown(tree, { key: "End" });
+  flush();
+  fireEvent.keyDown(tree, { key: "Enter" });
+  expect(view.open).toHaveBeenCalledWith(paths[99]);
+  const row = await view.findByRole("treeitem", { name: "file-99.txt" });
+  expect(row.getAttribute("aria-selected")).toBe("true");
+  fireEvent.keyDown(tree, { key: "ArrowUp" });
+  flush();
+  fireEvent.keyDown(tree, { key: "Enter" });
+  expect(view.open).toHaveBeenLastCalledWith(paths[98]);
+  expect(view.queryByRole("treeitem", { name: "file-0.txt" })).toBeNull();
+});
+
+it("expands from the topic, reveals a descendant, and uses typed create and rename commands", async () => {
+  const nested = `${folder}/readme.md`;
+  const renamed = `${folder}/guide.md`;
+  ipc.explorerRename.mockResolvedValue(renamed);
+  const onPathRenamed = vi.fn();
+  const view = mount({ onPathRenamed });
+  await view.findByRole("treeitem", { name: "src" });
+  view.handle()?.reveal(nested);
+  flush();
+  expect(ipc.explorerSetExpanded).toHaveBeenCalledWith("root-id", folder, true);
+  setMeta({ root, expanded: [folder], preferences });
+  setNodes({
+    ...nodes(),
+    [folder]: node("src", "dir", { children: [nested] }),
+    [nested]: node("readme.md", "file"),
+  });
+  flush();
+  const nestedItem = view.getByRole("treeitem", { name: "readme.md" });
+  expect(nestedItem.getAttribute("aria-selected")).toBe("true");
+  fireEvent.keyDown(view.getByRole("tree"), { key: "F2" });
+  flush();
+  const rename = view.getByRole("textbox", { name: "Rename" });
+  fireEvent.input(rename, { target: { value: "guide.md" } });
+  fireEvent.keyDown(rename, { key: "Enter" });
+  flush();
+  await waitFor(() =>
+    expect(onPathRenamed).toHaveBeenCalledWith(nested, renamed, null),
+  );
+  expect(ipc.explorerRename).toHaveBeenCalledWith(
+    "root-id",
+    nested,
+    "guide.md",
+  );
+
+  fireEvent.click(view.getByRole("button", { name: "New file" }));
+  flush();
+  const create = view.getByRole("textbox", { name: "New file" });
+  fireEvent.input(create, { target: { value: "new.txt" } });
+  fireEvent.keyDown(create, { key: "Escape" });
+  flush();
+  expect(ipc.explorerCreate).not.toHaveBeenCalled();
+
+  fireEvent.click(view.getByRole("button", { name: "New file" }));
+  flush();
+  const accepted = view.getByRole("textbox", { name: "New file" });
+  fireEvent.input(accepted, { target: { value: "new.txt" } });
+  fireEvent.keyDown(accepted, { key: "Enter" });
+  flush();
+  expect(ipc.explorerCreate).toHaveBeenCalledWith(
+    "root-id",
+    root,
+    "new.txt",
+    false,
+  );
+});
+
+it("reacts to Git decoration frames and releases native work while collapsed", async () => {
+  const [visible, setVisible] = createSignal(true);
+  const [showHidden, setShowHidden] = createSignal(false);
+  const view = mount({
+    get visible() {
+      return visible();
+    },
+    get preferences() {
+      return { showHidden: showHidden(), gitDecorations: true };
+    },
+  });
+  await view.findByRole("treeitem", { name: "index.ts" });
+  expect(
+    view.getByText("index.ts").classList.contains("text-amber-200/85"),
+  ).toBe(false);
+  setNodes({
+    ...nodes(),
+    [file]: node("index.ts", "file", { gitStatus: "M" }),
+  });
+  flush();
+  expect(
+    view.getByText("index.ts").classList.contains("text-amber-200/85"),
+  ).toBe(true);
+  setShowHidden(true);
+  flush();
+  await waitFor(() =>
+    expect(ipc.explorerSetPreferences).toHaveBeenCalledWith("root-id", {
+      showHidden: true,
+      gitDecorations: true,
+    }),
+  );
+  setNodes({
+    ...nodes(),
+    [root]: { ...empty, children: [folder, hidden, file] },
+    [hidden]: node(".hidden", "file"),
+  });
+  flush();
+  expect(view.getByText(".hidden")).toBeTruthy();
+
+  setVisible(false);
+  flush();
+  expect(native.releaseTopic).toHaveBeenCalledWith("explorer:root-id");
+  expect(native.releaseTopic).toHaveBeenCalledWith("explorer:root-id:meta");
+  expect(native.detach).toHaveBeenCalledTimes(1);
+  expect(view.handle()).toBeUndefined();
+  fireEvent.keyDown(view.getByRole("tree"), {
+    key: "v",
+    ctrlKey: true,
+    metaKey: false,
+  });
+  expect(ipc.explorerPaste).not.toHaveBeenCalled();
+  setVisible(true);
+  flush();
+  await view.findByRole("treeitem", { name: "index.ts" });
+  expect(ipc.explorerOpen).toHaveBeenCalledTimes(2);
+});
+
+it("plans pointer moves and routes Alt-drag and native drops through copy", async () => {
+  const moved = `${folder}/index.ts`;
+  ipc.explorerPlanMove.mockResolvedValue([
+    { from: file, to: moved, name: "index.ts" },
+  ]);
+  const onPathRenamed = vi.fn();
+  const view = mount({ onPathRenamed });
+  const source = await view.findByRole("treeitem", { name: "index.ts" });
+  const destination = view.getByRole("treeitem", { name: "src" });
+  vi.mocked(document.elementFromPoint).mockReturnValue(destination);
+  fireEvent.pointerDown(source, {
+    pointerId: 1,
+    button: 0,
+    clientX: 1,
+    clientY: 1,
+  });
+  fireEvent.pointerMove(window, { pointerId: 1, clientX: 10, clientY: 30 });
+  flush();
+  expect(destination.classList.contains("ring-1")).toBe(true);
+  fireEvent.pointerUp(window, { pointerId: 1, clientX: 10, clientY: 30 });
+  await waitFor(() =>
+    expect(onPathRenamed).toHaveBeenCalledWith(file, moved, null),
+  );
+  expect(ipc.explorerPlanMove).toHaveBeenCalledWith(
+    "root-id",
+    [file],
+    folder,
+    true,
+  );
+  expect(ipc.explorerMove).toHaveBeenCalledWith("root-id", file, moved, null);
+
+  fireEvent.pointerDown(source, {
+    pointerId: 2,
+    button: 0,
+    clientX: 1,
+    clientY: 1,
+  });
+  fireEvent.pointerMove(window, {
+    pointerId: 2,
+    clientX: 10,
+    clientY: 30,
+    altKey: true,
+  });
+  fireEvent.pointerUp(window, {
+    pointerId: 2,
+    clientX: 10,
+    clientY: 30,
+    altKey: true,
+  });
+  expect(ipc.explorerCopy).toHaveBeenCalledWith(
+    "root-id",
+    [file],
+    folder,
+    true,
+  );
+
+  drop({
+    payload: {
+      type: "drop",
+      position: { x: 10, y: 30 },
+      paths: ["/outside/picture.png"],
+    },
+  });
+  expect(ipc.explorerCopy).toHaveBeenCalledWith(
+    "root-id",
+    ["/outside/picture.png"],
+    folder,
+    false,
+  );
+});
+
+it("requires a second delete action and uses the native file clipboard", async () => {
+  const view = mount();
+  const row = await view.findByRole("treeitem", { name: "index.ts" });
+  fireEvent.contextMenu(row);
+  flush();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Copy File" }));
+  flush();
+  expect(ipc.explorerClipboardSet).toHaveBeenCalledWith("root-id", [file]);
+
+  fireEvent.contextMenu(row);
+  flush();
+  fireEvent.click(screen.getByRole("menuitem", { name: /^Paste/ }));
+  flush();
+  expect(ipc.explorerPaste).toHaveBeenCalledWith("root-id", file);
+
+  fireEvent.contextMenu(row);
+  flush();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+  flush();
+  expect(ipc.explorerDelete).not.toHaveBeenCalled();
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: "Click again to confirm" }),
+  );
+  flush();
+  expect(ipc.explorerDelete).toHaveBeenCalledWith("root-id", [file]);
+});
+
+it("does not apply a paste completion from a different workspace", async () => {
+  const [distro, setDistro] = createSignal("Ubuntu");
+  let finishPaste: (result: { created: string[]; failed: [] }) => void =
+    () => {};
+  ipc.explorerPaste.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishPaste = resolve;
+    }),
+  );
+  ipc.explorerOpen.mockImplementation((_space, _root, workspace) =>
+    Promise.resolve(workspace.distro),
+  );
+  const view = mount({
+    get workspace() {
+      return { kind: "wsl" as const, distro: distro() };
+    },
+  });
+  const row = await view.findByRole("treeitem", { name: "index.ts" });
+  fireEvent.contextMenu(row);
+  flush();
+  fireEvent.click(screen.getByRole("menuitem", { name: /^Paste/ }));
+  expect(ipc.explorerPaste).toHaveBeenCalledWith("Ubuntu", file);
+
+  setDistro("Debian");
+  flush();
+  await waitFor(() =>
+    expect(native.retainTopic).toHaveBeenCalledWith("explorer:Debian"),
+  );
+  finishPaste({ created: [file], failed: [] });
+  await Promise.resolve();
+  flush();
+  await waitFor(() =>
+    expect(
+      view
+        .getByRole("treeitem", { name: "index.ts" })
+        .getAttribute("aria-selected"),
+    ).toBe("false"),
+  );
+});
+
+it("uses native search after a debounce and opens its focused file", async () => {
+  const view = mount();
+  await view.findByRole("treeitem", { name: "index.ts" });
+  ipc.fsSearch.mockResolvedValue({
+    hits: [
+      {
+        path: file,
+        rel: "index.ts",
+        name: "index.ts",
+        is_dir: false,
+        score: 1,
+      },
+    ],
+    cancelled: false,
+    truncated: false,
+  });
+  fireEvent.click(view.getByRole("button", { name: "Search files" }));
+  flush();
+  const input = view.getByRole("textbox", { name: "Search files" });
+  fireEvent.input(input, { target: { value: "index" } });
+  flush();
+  expect(ipc.fsSearch).not.toHaveBeenCalled();
+  await waitFor(() => expect(ipc.fsSearch).toHaveBeenCalled());
+  await view.findByTitle(file);
+  expect(ipc.fsSearch).toHaveBeenCalledWith(
+    root,
+    "index",
+    200,
+    null,
+    false,
+    "explorer-search",
+    false,
+    false,
+  );
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(view.open).toHaveBeenCalledWith(file);
+  fireEvent.keyDown(input, { key: "Escape" });
+  flush();
+  expect(view.queryByRole("textbox", { name: "Search files" })).toBeNull();
+  await waitFor(() =>
+    expect(document.activeElement).toBe(view.getByRole("tree")),
+  );
+});
+
+it("rechecks an overwrite after confirmation and passes only the native conflict token", async () => {
+  const moved = `${folder}/index.ts`;
+  ipc.explorerPlanMove.mockResolvedValue([
+    { from: file, to: moved, name: "index.ts" },
+  ]);
+  ipc.explorerMove.mockResolvedValueOnce({
+    status: "conflict",
+    replaceable: true,
+    token: "conflict-token",
+  });
+  const canReplacePath = vi.fn().mockResolvedValue(true);
+  const warning = vi.spyOn(toast, "warning").mockReturnValue("move-conflict");
+  const view = mount({ canReplacePath });
+  const source = await view.findByRole("treeitem", { name: "index.ts" });
+  const destination = view.getByRole("treeitem", { name: "src" });
+  vi.mocked(document.elementFromPoint).mockReturnValue(destination);
+  fireEvent.pointerDown(source, {
+    pointerId: 1,
+    button: 0,
+    clientX: 0,
+    clientY: 0,
+  });
+  fireEvent.pointerMove(window, { pointerId: 1, clientX: 20, clientY: 20 });
+  fireEvent.pointerUp(window, { pointerId: 1, clientX: 20, clientY: 20 });
+  await waitFor(() => expect(warning).toHaveBeenCalledTimes(1));
+  expect(ipc.explorerMove).toHaveBeenCalledTimes(1);
+  expect(canReplacePath).toHaveBeenCalledWith(moved, null);
+  warning.mock.calls[0]?.[1]?.action?.onClick?.(new MouseEvent("click"));
+  await waitFor(() =>
+    expect(ipc.explorerMove).toHaveBeenLastCalledWith(
+      "root-id",
+      file,
+      moved,
+      "conflict-token",
+    ),
+  );
+  expect(canReplacePath).toHaveBeenCalledTimes(2);
+});
+
+it("reveals WSL paths through the host and writes relative paths through the native clipboard", async () => {
+  const view = mount({ workspace: { kind: "wsl", distro: "Ubuntu" } });
+  const row = await view.findByRole("treeitem", { name: "index.ts" });
+  fireEvent.contextMenu(row);
+  flush();
+  fireEvent.click(screen.getByRole("menuitem", { name: /^Reveal in / }));
+  expect(native.reveal).toHaveBeenCalledWith(
+    "//wsl.localhost/Ubuntu/workspace/index.ts",
+  );
+
+  fireEvent.contextMenu(row);
+  flush();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Copy Relative Path" }));
+  expect(ipc.explorerRelativePath).toHaveBeenCalledWith("root-id", file);
+  await waitFor(() =>
+    expect(native.writeText).toHaveBeenCalledWith("index.ts"),
+  );
+});

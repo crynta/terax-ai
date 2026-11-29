@@ -18,6 +18,15 @@ import {
 } from "@/core/commands";
 import { useTopic } from "@/core/state";
 import { workspaceTopics } from "@/core/workspace";
+import type { FileExplorerHandle } from "@/features/explorer/FileExplorer";
+import {
+  GitDiffPane,
+  AfterFirstShow,
+  FileExplorer,
+  SourceControlPanel,
+  GitHistoryPane,
+} from "@/app/repositoryViews";
+import { isMarkdownPath } from "@shared/lib/utils";
 import { Header } from "@/features/header/Header";
 import {
   activeTerminalCwd,
@@ -28,6 +37,7 @@ import { ShellPalette } from "@/features/palette/ShellPalette";
 import {
   PaneContent,
   type PaneContentRegistry,
+  type PaneContentData,
 } from "@/features/panes/PaneContent";
 import { capturePaneBounds, PaneTree } from "@/features/panes/PaneTree";
 import { createPaneRuntime } from "@/features/panes/paneRuntime";
@@ -50,7 +60,14 @@ import { Button } from "@/ui/button";
 import { KEY_SEP } from "@shared/lib/platform";
 import { isTauri } from "@tauri-apps/api/core";
 import { homeDir } from "@tauri-apps/api/path";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Loading,
+  Show,
+} from "solid-js";
 
 function filePath(tab?: Tab_Serialize) {
   if (tab?.kind === "editor") return tab.path;
@@ -121,16 +138,19 @@ export function App(props: { registry?: PaneContentRegistry }) {
     tab: number;
     leaves: readonly number[];
   }>();
-  let explorer: HTMLDivElement | undefined;
+  const [attachment, setAttachment] = createSignal<string>();
+  let explorer: FileExplorerHandle | undefined;
+  let pendingSearch = false;
+  let pendingFocus = false;
   let surface!: HTMLDivElement;
   let focusSearch: (() => void) | undefined;
-  const sidebar = createSidebar(
-    () =>
-      explorer && {
-        isFocused: () => explorer?.contains(document.activeElement) ?? false,
-        focus: () => explorer?.focus(),
-      },
-  );
+  const sidebar = createSidebar(() => ({
+    isFocused: () => explorer?.isFocused() ?? false,
+    focus: () => {
+      if (explorer) explorer.focus();
+      else pendingFocus = true;
+    },
+  }));
   const lastTerminal = createMemo(() => {
     const view = space();
     if (!view) return null;
@@ -143,14 +163,27 @@ export function App(props: { registry?: PaneContentRegistry }) {
   const root = createMemo(
     () => cwd() ?? lastTerminal() ?? meta()?.root ?? home(),
   );
-  const repo = repositorySummary(
-    native,
-    () =>
-      !sidebar.collapsed() || (cwd() && (blockTab() || assistantVisible()))
-        ? root()
-        : null,
-    environment,
+  const explorerActiveFile = createMemo(() => {
+    const tab = active();
+    return tab?.kind === "editor" || tab?.kind === "markdown" ? tab.path : null;
+  });
+  const hasGitTab = createMemo(
+    () => !!space()?.tabs.some((tab) => "repoRoot" in tab && !!tab.repoRoot),
   );
+  const repository = repositorySummary({
+    native,
+    spaceId: () => meta()?.id,
+    env: environment,
+    root,
+    cwd,
+    tab: active,
+    hasGitTab,
+    sidebar: sidebar.view,
+    collapsed: sidebar.collapsed,
+    decorations: () => prefs?.value?.explorerGitDecorations ?? true,
+    showBranch: () => !!cwd() && (blockTab() || assistantVisible()),
+  });
+  const repo = repository.summary;
   createEffect(environment, (env) => {
     let current = true;
     setHome(null);
@@ -272,7 +305,13 @@ export function App(props: { registry?: PaneContentRegistry }) {
     "sidebar.toggle": sidebar.toggle,
     "pane.source": () => sidebar.cycleView("source-control"),
     "explorer.focus": sidebar.toggleExplorerFocus,
+    "explorer.search": () => {
+      sidebar.openView("explorer");
+      if (explorer && !sidebar.collapsed()) explorer.focusSearch();
+      else pendingSearch = true;
+    },
     "explorer.toggleHidden": () => {
+      sidebar.openView("explorer");
       void commands
         .settingsUpdate({ showHidden: !prefs?.value?.showHidden }, null)
         .catch(reportError);
@@ -385,26 +424,161 @@ export function App(props: { registry?: PaneContentRegistry }) {
         run: () => act({ kind: "focusTab", tabId: t.id }),
       })),
   ];
-  async function openGitHistory() {
-    const path = root();
-    const spaceId = meta()?.id;
+  async function openGitHistory(path = repository.graphPath() ?? root()) {
+    const spaceId = meta()?.id,
+      env = environment();
     if (!spaceId || !path) return;
-    const info =
-      repo() ?? (await commands.gitResolveRepo(path, environment() ?? null));
-    if (spaceId !== meta()?.id) return;
-    if (info)
-      act({
-        kind: "openTab",
-        spaceId,
-        activate: true,
-        tab: {
-          kind: "gitHistory",
-          repoRoot: info.repoRoot,
-          branch: info.branch,
-        },
-      });
-    else reportError("No Git repository at this path.");
+    const info = await commands.gitResolveRepo(path, env ?? null);
+    if (spaceId !== meta()?.id || env !== environment()) return;
+    if (!info) throw new Error("No Git repository at this path.");
+    open({ kind: "gitHistory", repoRoot: info.repoRoot, branch: info.branch });
   }
+  function openFile(path: string, pin = false) {
+    open(
+      isMarkdownPath(path)
+        ? { kind: "markdown", path }
+        : { kind: "editor", path, pin },
+    );
+  }
+  function openTerminal(path: string) {
+    open({ kind: "terminal", cwd: path, blocks: false, private: false });
+  }
+  async function pinRepository(path: string | null) {
+    if (await repository.setTarget(path)) sidebar.openView("source-control");
+  }
+  async function canReplace(path: string, env: WorkspaceEnv | null) {
+    const plans = await Promise.all(
+      [false, true].map((dirty) =>
+        commands.workspaceClosePlan({
+          kind: "deletedPaths",
+          env: env ?? { kind: "local" },
+          paths: [path],
+          dirty,
+        }),
+      ),
+    );
+    return plans.every((plan) => plan.closeTabIds.length === 0);
+  }
+  async function closeDeleted(paths: string[], env: WorkspaceEnv | null) {
+    const target = {
+      kind: "deletedPaths",
+      env: env ?? { kind: "local" },
+      paths,
+    } as const;
+    await close.request({ ...target, dirty: false });
+    await close.request({ ...target, dirty: true });
+  }
+  function DiffView(p: PaneContentData<"git-diff" | "git-commit-file">) {
+    return (
+      <Show when={p.visible}>
+        <Loading>
+          <GitDiffPane
+            tab={p.tab}
+            env={environment() ?? null}
+            editorFontSize={prefs?.value?.editorFontSize}
+            editorTheme={prefs?.value?.editorTheme ?? "auto"}
+          />
+        </Loading>
+      </Show>
+    );
+  }
+  const views: PaneContentRegistry = {
+    explorer: (p) => (
+      <AfterFirstShow visible={p.visible && native}>
+        <Loading>
+          <FileExplorer
+            visible={p.visible}
+            rootPath={root()}
+            spaceId={meta()?.id ?? null}
+            workspace={environment()}
+            preferences={{
+              showHidden: prefs?.value?.showHidden ?? false,
+              gitDecorations: prefs?.value?.explorerGitDecorations ?? true,
+            }}
+            activeFilePath={explorerActiveFile()}
+            onOpenFile={openFile}
+            onRevealInTerminal={openTerminal}
+            onOpenInSourceControl={(path) =>
+              void pinRepository(path).catch(reportError)
+            }
+            onOpenGitHistory={(path) =>
+              void openGitHistory(path).catch(reportError)
+            }
+            onPathRenamed={(from, to, env) =>
+              act({
+                kind: "retargetPath",
+                from,
+                to,
+                env: env ?? { kind: "local" },
+              })
+            }
+            onPathsDeleted={closeDeleted}
+            canReplacePath={canReplace}
+            pathDropTarget={p.pathDrop}
+            onAttachToAgent={(path) => {
+              if (props.registry?.chat) {
+                setAttachment(path);
+                openAssistant();
+              } else settings("models");
+            }}
+            register={(handle) => {
+              explorer = handle;
+              if (handle && pendingFocus) {
+                pendingFocus = false;
+                handle.focus();
+              }
+              if (handle && pendingSearch) {
+                pendingSearch = false;
+                handle.focusSearch();
+              }
+            }}
+            onError={reportError}
+          />
+        </Loading>
+      </AfterFirstShow>
+    ),
+    "source-control": (p) => (
+      <AfterFirstShow visible={p.visible && native}>
+        <Loading>
+          <SourceControlPanel
+            visible={p.visible}
+            topics={repository.topics()}
+            workspace={environment() ?? null}
+            openError={repository.error()}
+            onRetry={repository.retry}
+            fixed={repository.fixed()}
+            onPinRepository={(path) =>
+              void pinRepository(path).catch(reportError)
+            }
+            onFollowRepositoryContext={() =>
+              void pinRepository(null).catch(reportError)
+            }
+            onNavigateToPath={openTerminal}
+            onOpenFile={openFile}
+            onOpenDiff={open}
+            onOpenHistory={() => openGitHistory().catch(reportError)}
+          />
+        </Loading>
+      </AfterFirstShow>
+    ),
+    "git-history": (p) => (
+      <Show when={p.visible}>
+        <Loading>
+          <GitHistoryPane
+            repoRoot={p.tab.repoRoot}
+            workspace={environment() ?? null}
+            active={p.visible}
+            onOpenFile={open}
+            registerCapabilities={p.registerCapabilities}
+            onFocusSearch={() => focusSearch?.()}
+          />
+        </Loading>
+      </Show>
+    ),
+    "git-diff": DiffView,
+    "git-commit-file": DiffView,
+  };
+  const registry = createMemo(() => ({ ...views, ...props.registry }));
   return (
     <div class="relative flex h-screen flex-col overflow-hidden bg-frame text-foreground">
       <Show when={!zen()}>
@@ -455,14 +629,10 @@ export function App(props: { registry?: PaneContentRegistry }) {
           controller={sidebar}
           changedCount={repo()?.changedCount}
           renderView={(view) => (
-            <div
-              ref={explorer}
-              tabindex={-1}
-              class="h-full min-h-0 terax-panel-in"
-            >
+            <div tabindex={-1} class="h-full min-h-0 terax-panel-in">
               <PaneContent
                 content={{ kind: view, visible: !sidebar.collapsed() }}
-                registry={props.registry}
+                registry={registry()}
               />
             </div>
           )}
@@ -488,7 +658,7 @@ export function App(props: { registry?: PaneContentRegistry }) {
                         <PaneTree
                           tab={tab()}
                           visible={tab().id === space()?.activeTabId}
-                          registry={props.registry}
+                          registry={registry()}
                           runtime={paneRuntime}
                           onError={reportError}
                           onVisibleLeavesChanged={(id, leaves) => {
@@ -508,9 +678,11 @@ export function App(props: { registry?: PaneContentRegistry }) {
                 cwd={cwd()}
                 home={home()}
                 branch={repo()?.branch}
+                attachment={attachment()}
+                consumeAttachment={() => setAttachment(undefined)}
                 assistantVisible={assistantVisible()}
                 onMode={setInputMode}
-                registry={props.registry}
+                registry={registry()}
               />
             </div>
           </div>
