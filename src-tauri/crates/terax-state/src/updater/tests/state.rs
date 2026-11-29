@@ -51,6 +51,25 @@ fn native_update_is_downloaded_once_and_install_failure_can_follow_readiness() {
 }
 
 #[test]
+fn check_and_download_timeouts_release_the_busy_state() {
+    let mut state = UpdaterSnapshot::default();
+    assert!(state.begin_check(0, true));
+    state.finish_check(CheckResult::Failed("metadata request timed out".into()));
+    assert!(matches!(state.status, UpdaterStatus::Error { .. }));
+    assert!(state.begin_check(1, true));
+    state.finish_check(CheckResult::Available(NativeUpdateInfo {
+        version: "1.2.3".into(),
+        body: None,
+    }));
+    assert!(state.begin_install());
+    state.download_progress(20, Some(100));
+    state.fail_install("package download timed out".into());
+    assert!(matches!(state.status, UpdaterStatus::Error { .. }));
+    assert!(state.dismiss());
+    assert!(state.begin_check(2, true));
+}
+
+#[test]
 fn linux_update_is_manual_and_dismissible() {
     let mut state = UpdaterSnapshot::default();
     state.begin_check(0, true);

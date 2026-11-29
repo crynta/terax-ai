@@ -186,20 +186,30 @@ fn recent_boost_fades_and_preserves_order_for_ties() {
 #[test]
 fn recent_paths_are_relative_within_their_root_and_keep_order() {
     assert_eq!(relative_to("/p/app/", "/p/app/src/a.ts"), "src/a.ts");
-    assert_eq!(relative_to(r"C:\p\app", r"C:\p\app\src\a.ts"), "src/a.ts");
     assert_eq!(relative_to("/p/app", "/p/other/a.ts"), "/p/other/a.ts");
     assert_eq!(
         relative_to("/p/app", "/p/application/a.ts"),
         "/p/application/a.ts"
     );
     let recent = ["/p/a/x.ts".into(), "/p/y.ts".into(), "/p/z.ts".into()];
-    let hits = recent_to_hits("/p", &recent, 2);
+    let hits = recent_to_hits("/p", &recent, 2, false);
     assert_eq!(
         hits.iter()
             .map(|hit| (hit.rel.as_str(), hit.name.as_str()))
             .collect::<Vec<_>>(),
         [("a/x.ts", "x.ts"), ("y.ts", "y.ts")]
     );
+}
+
+#[test]
+fn recent_file_rows_use_workspace_separator_rules() {
+    let windows = recent_to_hits(r"C:\p\app", &[r"C:\p\app\src\a.ts".into()], 1, true);
+    assert_eq!(windows[0].rel, "src/a.ts");
+    assert_eq!(windows[0].name, "a.ts");
+
+    let posix = recent_to_hits(r"/p\app", &[r"/p\app/a\b.ts".into()], 1, false);
+    assert_eq!(posix[0].rel, r"a\b.ts");
+    assert_eq!(posix[0].name, r"a\b.ts");
 }
 
 #[test]

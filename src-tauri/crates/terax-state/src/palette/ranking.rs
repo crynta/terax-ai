@@ -180,24 +180,31 @@ pub(super) fn boost_recent(hits: &mut [PaletteFileHit], recent: &[String]) {
 }
 
 pub(super) fn relative_to(root: &str, path: &str) -> String {
-    let root = root.replace('\\', "/");
     let root = root.trim_end_matches('/');
-    let path = path.replace('\\', "/");
     match path
         .strip_prefix(root)
         .and_then(|rest| rest.strip_prefix('/'))
     {
         Some(relative) if !root.is_empty() => relative.to_owned(),
-        _ => path,
+        _ => path.to_owned(),
     }
 }
 
-pub(super) fn recent_to_hits(root: &str, recent: &[String], limit: usize) -> Vec<PaletteFileHit> {
+pub(super) fn recent_to_hits(
+    root: &str,
+    recent: &[String],
+    limit: usize,
+    windows_paths: bool,
+) -> Vec<PaletteFileHit> {
+    let normalize = |path: &str| path.replace('\\', "/");
+    let normalized_root = windows_paths.then(|| normalize(root));
+    let root = normalized_root.as_deref().unwrap_or(root);
     recent
         .iter()
         .take(limit)
         .map(|path| {
-            let rel = relative_to(root, path);
+            let normalized_path = windows_paths.then(|| normalize(path));
+            let rel = relative_to(root, normalized_path.as_deref().unwrap_or(path));
             let name = rel.rsplit('/').next().unwrap_or(&rel).to_owned();
             PaletteFileHit {
                 path: path.clone(),

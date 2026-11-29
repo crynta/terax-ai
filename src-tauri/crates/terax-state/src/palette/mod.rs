@@ -193,7 +193,12 @@ impl PaletteQuery {
                 let rows = sources.root.map_or_else(Vec::new, |root| {
                     let recent = sources.history.recent_files(root, sources.workspace);
                     if target.query.is_empty() {
-                        recent_to_hits(root, recent, RECENT_DISPLAY_LIMIT)
+                        recent_to_hits(
+                            root,
+                            recent,
+                            RECENT_DISPLAY_LIMIT,
+                            cfg!(windows) && sources.workspace == "local",
+                        )
                     } else {
                         let mut rows = sources.files;
                         boost_recent(&mut rows, recent);

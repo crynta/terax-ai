@@ -83,3 +83,45 @@ fn file_and_content_queries_read_only_the_requested_search_scope() {
         .all(|row| std::path::Path::new(&row.path).starts_with(included.path())));
     assert!(query("rs", &included, true, true).is_none());
 }
+
+#[test]
+fn files_lookup_handles_native_separator_syntax() {
+    use terax_state::palette::PaletteBase;
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/app.ts"), "").unwrap();
+    #[cfg(not(windows))]
+    std::fs::write(dir.path().join(r"src\app.ts"), "").unwrap();
+
+    let rows = run_query(
+        PaletteQuery {
+            query: r"src\app.ts:12".into(),
+            base: PaletteBase::Files,
+            ..Default::default()
+        },
+        PaletteScope {
+            root: Some(dir.path().to_str().unwrap().into()),
+            workspace: WorkspaceEnv::Local,
+            show_hidden: false,
+        },
+        &HistorySnapshot::default(),
+        &FileIndexState::default(),
+        &HistoryState::default(),
+        &|| false,
+    )
+    .unwrap();
+    let Some(PaletteRows::Files { target, rows }) = rows else {
+        panic!("expected files");
+    };
+    assert_eq!(target.line, Some(12));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].rel,
+        if cfg!(windows) {
+            "src/app.ts"
+        } else {
+            r"src\app.ts"
+        }
+    );
+}

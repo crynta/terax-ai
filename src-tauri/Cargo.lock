@@ -5036,6 +5036,7 @@ dependencies = [
  "nucleo-matcher",
  "serde",
  "serde_json",
+ "sha2",
  "specta",
  "specta-typescript",
  "tempfile",

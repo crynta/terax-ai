@@ -15,6 +15,8 @@ const TOPIC: &str = "updater";
 const GITHUB_LATEST_RELEASE: &str = "https://api.github.com/repos/crynta/terax-ai/releases/latest";
 const MAX_RELEASE_JSON_BYTES: usize = 2 * 1024 * 1024;
 const MAX_NOTES_BYTES: usize = 64 * 1024;
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
@@ -52,9 +54,7 @@ pub fn initialize(app: &AppHandle) {
 /// The Solid main window requests startup through migration, so React and the
 /// native updater cannot schedule competing checks. There is no periodic timer.
 pub fn start_after_migration(app: &AppHandle, last_check: Option<u64>) {
-    if !app.state::<Updater>().started.swap(true, Ordering::Relaxed)
-        && begin_check(app, false, last_check)
-    {
+    if begin_check(app, false, last_check) {
         tauri::async_runtime::spawn(run_check(app.clone()));
     }
 }
@@ -64,7 +64,8 @@ fn begin_check(app: &AppHandle, manual: bool, last_check: Option<u64>) -> bool {
     let mut state = updater.lock();
     let prior_last_check = state.snapshot.last_check;
     state.snapshot.last_check = prior_last_check.max(last_check);
-    let started = state.snapshot.begin_check(now_ms(), manual);
+    let schedule = manual || !updater.started.swap(true, Ordering::Relaxed);
+    let started = schedule && state.snapshot.begin_check(now_ms(), manual);
     if started {
         state.native_update = None;
     }
@@ -94,7 +95,11 @@ async fn available_release(app: &AppHandle) -> Result<Option<Release>, String> {
             .await
             .map(|release| release.map(Release::Manual));
     }
-    let updater = app.updater().map_err(|error| error.to_string())?;
+    let updater = app
+        .updater_builder()
+        .timeout(CHECK_TIMEOUT)
+        .build()
+        .map_err(|error| error.to_string())?;
     updater
         .check()
         .await
@@ -114,7 +119,7 @@ async fn linux_release(current: &str) -> Result<Option<ManualUpdateInfo>, String
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder()
         .user_agent(concat!("Terax/", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(30))
+        .timeout(CHECK_TIMEOUT)
         .build()
         .map_err(|error| error.to_string())?;
     let mut response = client
@@ -240,11 +245,12 @@ pub async fn updater_download_and_install(app: AppHandle) -> Result<(), String> 
     Ok(())
 }
 
-async fn install(app: AppHandle, update: Update) {
+async fn install(app: AppHandle, mut update: Update) {
+    update.timeout = Some(DOWNLOAD_TIMEOUT);
     let updater = app.state::<Updater>();
     let mut last_progress = None::<Instant>;
-    let result = update
-        .download_and_install(
+    let download = update
+        .download(
             |bytes, length| {
                 let mut state = updater.lock();
                 state.snapshot.download_progress(bytes as u64, length);
@@ -260,14 +266,31 @@ async fn install(app: AppHandle, update: Update) {
             },
         )
         .await;
+    let result = match download {
+        Ok(bytes) => {
+            install_on_blocking_pool(move || {
+                update.install(bytes).map_err(|error| error.to_string())
+            })
+            .await
+        }
+        Err(error) => Err(error.to_string()),
+    };
     match result {
         Ok(()) => app.request_restart(),
         Err(error) => {
             let mut state = updater.lock();
-            state.snapshot.fail_install(error.to_string());
+            state.snapshot.fail_install(error);
             state.publish(&app);
         }
     }
+}
+
+async fn install_on_blocking_pool(
+    installer: impl FnOnce() -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(installer)
+        .await
+        .map_err(|error| format!("Installer task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -281,3 +304,7 @@ pub async fn updater_dismiss(app: AppHandle) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "updater/tests/install.rs"]
+mod tests;

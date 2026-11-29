@@ -177,13 +177,6 @@ fn migration_merges_live_writes_preserves_order_and_survives_restart() {
     drop(store);
 
     let store = HistoryStore::open(path).unwrap();
-    store
-        .migrate_legacy(LegacyHistory {
-            mru: Some(r#"{"legacy":999}"#.into()),
-            last_check: Some("500".into()),
-            ..Default::default()
-        })
-        .unwrap();
     let snapshot = store.snapshot();
     assert!(snapshot.is_migrated());
     assert_eq!(snapshot.mru_rank("legacy"), 20);
@@ -271,14 +264,66 @@ fn migration_retries_directory_sync_after_replacement_and_restart() {
     let reopened = HistoryStore::open(path).unwrap();
     assert_eq!(reopened.snapshot().mru_rank("imported"), 9);
     assert!(reopened.migrate(input(), false, fail_sync).is_err());
+    let before = reopened.snapshot();
+    let mut synced = false;
     reopened
-        .migrate(LegacyHistory::default(), false, |parent| {
+        .migrate(input(), false, |parent| {
+            synced = true;
             assert_eq!(parent, dir.path());
             sync_directory(parent)
         })
         .unwrap();
+    assert!(synced);
+    assert!(Arc::ptr_eq(&before, &reopened.snapshot()));
     assert!(reopened.snapshot().is_migrated());
     assert_eq!(reopened.snapshot().mru_rank("imported"), 9);
+}
+
+#[test]
+fn changed_legacy_values_merge_after_restart_without_replaying_unchanged_values() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("history.json");
+    let store = HistoryStore::open(&path).unwrap();
+    let recent = || Some(r#"{"local\u0000/repo":["/repo/old.ts"]}"#.into());
+    store
+        .migrate_legacy(LegacyHistory {
+            mru: Some(r#"{"changed":10,"live":11}"#.into()),
+            recent_files: recent(),
+            last_check: Some("200".into()),
+        })
+        .unwrap();
+    store.record_use("live", 25).unwrap();
+    for index in 0..MAX_RECENT_FILES {
+        store
+            .record_recent_file("/repo", &format!("/repo/{index}.ts"), "local")
+            .unwrap();
+    }
+    let before = store.snapshot().recent_files("/repo", "local").to_vec();
+    drop(store);
+
+    let store = HistoryStore::open(&path).unwrap();
+    store
+        .migrate_legacy(LegacyHistory {
+            mru: Some(r#"{"changed":20,"live":12}"#.into()),
+            recent_files: recent(),
+            last_check: Some("300".into()),
+        })
+        .unwrap();
+    store
+        .migrate_legacy(LegacyHistory {
+            recent_files: Some(r#"{"wsl:Ubuntu /repo":["/repo/changed.ts"]}"#.into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let snapshot = HistoryStore::open(path).unwrap().snapshot();
+    assert_eq!(snapshot.mru_rank("changed"), 20);
+    assert_eq!(snapshot.mru_rank("live"), 25);
+    assert_eq!(snapshot.last_check(), Some(300));
+    assert_eq!(snapshot.recent_files("/repo", "local"), before);
+    assert_eq!(
+        snapshot.recent_files("/repo", "wsl:Ubuntu"),
+        ["/repo/changed.ts"]
+    );
 }
 
 #[test]
