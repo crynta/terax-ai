@@ -39,7 +39,7 @@ export type TerminalPalette = Partial<{
   fontFamily: string;
   fontWeight: string;
   fontSize: number;
-  ansi: readonly [
+  ansi: [
     string, string, string, string, string, string, string, string,
     string, string, string, string, string, string, string, string,
   ];

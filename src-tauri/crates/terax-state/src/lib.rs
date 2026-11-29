@@ -1,3 +1,8 @@
+pub mod settings;
+pub mod settings_store;
+pub mod shortcuts;
+pub mod themes;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::poll_fn;
 use std::mem::size_of;
