@@ -4,12 +4,11 @@
     "jsx": "preserve",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "jsxImportSource": "@solidjs/web",
-    "types": ["node", "vite/client"],
+    "types": ["node", "vite/client", "@webgpu/types"],
     "paths": {
-      "@/*": ["./src/*"],
-      "@shared/*": ["../src/*"],
-      "@legacy/*": ["../src/*"]
+      "@/*": ["./src/*", "../src/*"],
+      "@shared/*": ["../src/*"]
     }
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src", "../src/vite-env.d.ts", "vite.config.ts"]
 }

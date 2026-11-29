@@ -1,6 +1,6 @@
 import { ghosttyBlocks } from "./ghosttyBlockSessions";
+import { ghosttySessionsForDiagnostics } from "./ghosttySession";
 import { webGpuTerminalRuntimeDiagnostics } from "./gpu/WebGpuTerminalRuntime";
-import { ghosttySessionsForDiagnostics } from "./useGhosttyTerminalSession";
 
 export function ghosttySessionDiagnostics() {
   return [...ghosttySessionsForDiagnostics()].map((session) => ({

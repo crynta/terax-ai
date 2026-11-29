@@ -28,7 +28,7 @@ use portable_pty::PtySize;
 use tauri::Manager;
 
 use crate::modules::control::ControlState;
-use crate::modules::workspace::{user_spawn_cwd_or_home, WorkspaceEnv, WorkspaceRegistry};
+use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry, user_spawn_cwd_or_home};
 use hub::{Command, Hub};
 pub use presentation::PresentationClass;
 pub use protocol::stream_protocol;
@@ -841,7 +841,7 @@ pub fn pty_list_shells() -> Vec<shell_init::ShellInfo> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::session::{spawn_with, Host};
+    use super::session::{Host, spawn_with};
     use super::*;
     use portable_pty::CommandBuilder;
     use std::time::{Duration, Instant};

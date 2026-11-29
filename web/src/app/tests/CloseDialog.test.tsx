@@ -193,3 +193,39 @@ it("does not save the preference even when requested programmatically on a mixed
   expect(commands.settingsUpdate).not.toHaveBeenCalled();
   expect(commands.workspaceClose).toHaveBeenCalledOnce();
 });
+
+it("queues shell exits behind an open confirmation and releases only the leaves Rust removed", async () => {
+  const release = vi.fn();
+  const closeWindow = vi.fn();
+  const controller = createCloseController(closeWindow, true, release);
+  try {
+    await controller.request({ kind: "window" });
+    flush();
+    expect(controller.pending()).toEqual(busyPlan);
+    await controller.request({ kind: "exitedLeaf", leafId: 18 });
+    await controller.request({ kind: "exitedLeaf", leafId: 19 });
+    expect(commands.workspaceClosePlan).toHaveBeenCalledTimes(1);
+    vi.mocked(commands.workspaceClosePlan).mockImplementation(
+      async (target) => ({
+        ...busyPlan,
+        target,
+        closeWindow: false,
+        busyLeafIds: [],
+        leafIds: target.kind === "exitedLeaf" ? [target.leafId] : [],
+      }),
+    );
+    vi.mocked(commands.workspaceClose).mockImplementation(async (plan) => ({
+      affectedSpaceIds: ["default"],
+      disposeLeafIds: plan.leafIds,
+      closeWindow: false,
+    }));
+    controller.cancel();
+    flush();
+    await vi.waitFor(() =>
+      expect(release.mock.calls).toEqual([[[18]], [[19]]]),
+    );
+    expect(closeWindow).not.toHaveBeenCalled();
+  } finally {
+    controller.dispose();
+  }
+});

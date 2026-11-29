@@ -24,13 +24,17 @@ export function ChromePopover(props: {
   children: (close: () => void) => Element;
   onOpen?: () => void;
   initialFocus?: string;
+  restoreFocus?: () => void;
 }) {
   const id = createUniqueId();
   const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
   let panel!: HTMLDivElement;
 
   const close = (restoreFocus = true) => {
-    if (restoreFocus) anchor()?.focus();
+    if (restoreFocus) {
+      if (props.restoreFocus) props.restoreFocus();
+      else anchor()?.focus();
+    }
     setAnchor(undefined);
   };
   const toggle: Trigger["toggle"] = (event) => {

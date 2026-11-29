@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tauri::{AppHandle, Emitter, Manager};
 use terax_state::agents::reducer::SignalKind;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -896,7 +896,7 @@ mod tests {
 
     use super::*;
     use crate::modules::pty::hub::{Endpoint, Reply};
-    use crate::modules::pty::wire::{decode_frames, Ack, Frame, StreamRequest};
+    use crate::modules::pty::wire::{Ack, Frame, StreamRequest, decode_frames};
     use std::sync::mpsc as std_mpsc;
 
     struct ChannelReply(std_mpsc::Sender<(u16, Vec<u8>)>);

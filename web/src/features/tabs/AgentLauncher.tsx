@@ -12,6 +12,7 @@ import {
   AGENT_LAUNCHERS,
   type AgentInstanceCount,
   type AgentLauncherId,
+  type AgentLaunchRequest,
   DEFAULT_AGENT_LAUNCH_COMMANDS,
   findAgentLauncher,
   validateAgentLaunchCommand,
@@ -27,7 +28,7 @@ export function AgentLauncher(props: {
   cwd?: string | null;
   commands?: AgentLaunchCommands;
   onBack(): void;
-  onLaunched(): void;
+  onLaunched(tabId: number, request: AgentLaunchRequest, spaceId: string): void;
 }) {
   const inputId = createUniqueId();
   const [agent, setAgent] = createSignal<AgentLauncherId>("claude");
@@ -83,10 +84,11 @@ export function AgentLauncher(props: {
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (launching || !props.commands || !validation().ok) return;
+    const verified = validation();
+    if (launching || !props.commands || !verified.ok) return;
     const selected = launcher();
     const count = instances();
-    const { spaceId, cwd } = props;
+    const { spaceId, cwd, onLaunched } = props;
     commit(selected.id, value());
     launching = true;
     setPending(true);
@@ -103,10 +105,19 @@ export function AgentLauncher(props: {
           cwd,
         },
       });
-      if (id != null && !disposed) props.onLaunched();
+      if (id != null)
+        onLaunched(
+          id,
+          {
+            agent: selected.id,
+            command: verified.command,
+            instances: count,
+          },
+          spaceId,
+        );
     } finally {
       launching = false;
-      setPending(false);
+      if (!disposed) setPending(false);
     }
   }
 
@@ -249,7 +260,7 @@ export function AgentLauncher(props: {
         Launch {instances()} {instances() === 1 ? "agent" : "agents"}
       </Button>
       <p class="mt-1 text-[10px] text-muted-foreground">
-        Creates the agent panes. Terminal startup is deferred.
+        Starts one agent in each pane.
       </p>
     </form>
   );

@@ -697,7 +697,7 @@ export type ClosePlan = {
 	closeWindow: boolean,
 };
 
-export type CloseTarget = { kind: "tab"; tabId: number } | { kind: "leaf"; leafId: number } | { kind: "otherTabs"; anchorId: number } | { kind: "tabsToRight"; anchorId: number } | { kind: "space"; spaceId: string } | { kind: "window" } | { kind: "deletedPaths"; env: WorkspaceEnv; paths: string[]; dirty: boolean };
+export type CloseTarget = { kind: "tab"; tabId: number } | { kind: "leaf"; leafId: number } | { kind: "exitedLeaf"; leafId: number } | { kind: "otherTabs"; anchorId: number } | { kind: "tabsToRight"; anchorId: number } | { kind: "space"; spaceId: string } | { kind: "window" } | { kind: "deletedPaths"; env: WorkspaceEnv; paths: string[]; dirty: boolean };
 
 export type CommandOutput = CommandOutput_Serialize | CommandOutput_Deserialize;
 

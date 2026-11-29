@@ -21,7 +21,7 @@
   {
     "name": "Native terminal JS (default model and shared presentation)",
     "path": [
-      "dist/assets/useGhosttyTerminalSession-*.js",
+      "dist/assets/ghosttySession-*.js",
       "dist/assets/TerminalFitQueue-*.js",
       "dist/assets/ghostty-vt-*.js",
       "dist/assets/nativeSession-*.js"
@@ -32,7 +32,7 @@
   {
     "name": "Adapted terminal JS (fallback model and shared presentation)",
     "path": [
-      "dist/assets/useGhosttyTerminalSession-*.js",
+      "dist/assets/ghosttySession-*.js",
       "dist/assets/TerminalFitQueue-*.js",
       "dist/assets/ghostty-vt-*.js",
       "dist/assets/GhosttyCoreRuntime-*.js"

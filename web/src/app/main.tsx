@@ -17,10 +17,14 @@ async function start(root: HTMLElement) {
     await commands.ptyCloseAll().catch(console.error);
     await commands.workspaceBoot();
   }
+  const terminals = native
+    ? (await import("@/features/terminal/terminalFeature"))
+        .createTerminalFeature
+    : undefined;
   render(
     () => (
       <ThemeProvider mainWindow>
-        <App />
+        <App terminals={terminals} />
         <Toaster position="bottom-right" />
       </ThemeProvider>
     ),

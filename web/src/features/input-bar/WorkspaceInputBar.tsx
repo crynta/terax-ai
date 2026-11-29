@@ -14,7 +14,13 @@ import {
 import { homeRelativePath } from "@shared/lib/homeRelativePath";
 import { IS_LINUX, IS_MAC, IS_WINDOWS } from "@shared/lib/platform";
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, onSettled, Show } from "solid-js";
+import {
+  type Component,
+  createEffect,
+  createSignal,
+  onSettled,
+  Show,
+} from "solid-js";
 import { OsIcon } from "./OsIcon";
 
 const OS = IS_MAC
@@ -121,6 +127,11 @@ function ModeButton(props: {
 
 export function WorkspaceInputBar(props: {
   native: boolean;
+  prompt?: Component<{ leafId: number; focused: boolean; shortcut: string }>;
+  leafId?: number;
+  shortcut?: string;
+  attachment?: string;
+  consumeAttachment?(): void;
   block: boolean;
   terminal: boolean;
   cwd: string | null;
@@ -133,6 +144,10 @@ export function WorkspaceInputBar(props: {
 }) {
   const open = () => props.block || props.assistantVisible;
   const mode = () => (props.assistantVisible ? "ai" : "shell");
+  const shellPrompt = () =>
+    props.block && props.prompt && props.leafId !== undefined
+      ? { Shell: props.prompt, leaf: props.leafId }
+      : undefined;
   const [shell, setShell] = createSignal<string>();
   const [mounted, setMounted] = createSignal(false);
   const [chatLoaded, setChatLoaded] = createSignal(false);
@@ -222,6 +237,23 @@ export function WorkspaceInputBar(props: {
               </Show>
               <div class="flex items-end gap-2.5">
                 <div class="relative min-w-0 flex-1">
+                  <Show when={shellPrompt()}>
+                    {(prompt) => {
+                      const Shell = prompt().Shell;
+                      return (
+                        <div
+                          hidden={props.assistantVisible}
+                          inert={props.assistantVisible}
+                        >
+                          <Shell
+                            leafId={prompt().leaf}
+                            focused={!props.assistantVisible}
+                            shortcut={props.shortcut ?? ""}
+                          />
+                        </div>
+                      );
+                    }}
+                  </Show>
                   <Show
                     when={
                       chatLoaded() ||
@@ -237,6 +269,10 @@ export function WorkspaceInputBar(props: {
                       <PaneContent
                         content={{
                           kind: "chat",
+                          get attachment() {
+                            return props.attachment;
+                          },
+                          consumeAttachment: props.consumeAttachment,
                           get visible() {
                             return (
                               props.assistantVisible ||
@@ -249,7 +285,9 @@ export function WorkspaceInputBar(props: {
                     </div>
                   </Show>
                 </div>
-                <Show when={props.block && props.registry?.chat}>
+                <Show
+                  when={props.block && (props.prompt || props.registry?.chat)}
+                >
                   <div class="shrink-0 pb-px">
                     <ModeToggle mode={mode()} onMode={props.onMode} />
                   </div>

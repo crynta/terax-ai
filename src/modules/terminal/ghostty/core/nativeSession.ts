@@ -1,12 +1,15 @@
-import { ghosttyBlocks } from "@/modules/terminal/ghostty/ghosttyBlockSessions";
 import type { GhosttyTerminalModelOptions } from "@/modules/terminal/ghostty/GhosttyTerminalModel";
+import { ghosttyBlocks } from "@/modules/terminal/ghostty/ghosttyBlockSessions";
+import type {
+  GhosttySession,
+  TerminalCoreSession,
+} from "@/modules/terminal/ghostty/ghosttySession";
 import type { NativeInput } from "@/modules/terminal/ghostty/input/nativeInput";
-import type { GhosttySession, TerminalCoreSession } from "@/modules/terminal/ghostty/useGhosttyTerminalSession";
 import { invoke } from "@tauri-apps/api/core";
 import { Key, KeyAction, Mods } from "@terax/ghostty-core/protocol";
 import { NativeTerminalModel } from "./NativeTerminalModel";
-import { createNativePtyOutput } from "./nativePtyOutput";
 import { NativeFrameReceiver } from "./nativeFrame";
+import { createNativePtyOutput } from "./nativePtyOutput";
 import { registerNativeTick } from "./nativeTick";
 
 const MAX_PENDING_CONTROL_COMMANDS = 2048;

@@ -666,12 +666,13 @@ describe("WebGpuTerminalRuntime", () => {
     expect(h.gpuContext.unconfigure).not.toHaveBeenCalled();
   });
 
-  it("hides the canvas, keeping its size, when the last pane leaves", async () => {
+  it("keeps the window canvas across the last pane hiding and showing again", async () => {
     vi.useFakeTimers();
     const h = createHarness();
     const runtime = await createRuntime();
     const surface = createSurface();
-    join(runtime, surface);
+    const area = createArea();
+    join(runtime, surface, FULL, area);
     runtime.schedule(surface);
     h.flushFrame();
     const canvas = vi
@@ -694,6 +695,16 @@ describe("WebGpuTerminalRuntime", () => {
       active: 0,
     });
     expect(h.frames.size).toBe(0);
+
+    join(runtime, surface, FULL, area);
+    runtime.schedule(surface);
+    h.flushFrame();
+    expect(h.canvasesCreated).toBe(1);
+    expect(canvas.style.visibility).toBe("visible");
+    expect(runtime.diagnostics().canvases).toMatchObject({
+      idle: 0,
+      active: 1,
+    });
   });
 
   it("gives a remounted terminal area the canvas the old one left, instead of a new one", async () => {

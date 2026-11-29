@@ -43,12 +43,14 @@ async function flushBeforeClose() {
 export function createCloseController(
   closeWindow: () => Promise<void>,
   enabled = true,
+  disposeLeaves?: (ids: number[]) => void,
 ) {
   const [pending, setPending] = createSignal<ClosePlan | null>(null);
   let busy = false;
   let disposed = false;
   let warned = false;
   let closing = false;
+  const exited = new Set<number>();
 
   async function finish() {
     if (disposed || closing) return;
@@ -63,6 +65,7 @@ export function createCloseController(
 
   async function apply(plan: ClosePlan) {
     const result = await commands.workspaceClose(plan);
+    disposeLeaves?.(result.disposeLeafIds);
     if (disposed || !result.closeWindow) return;
     try {
       await flushBeforeClose();
@@ -128,13 +131,36 @@ export function createCloseController(
         await planAndMaybeClose(target, !!plan);
       }
     } catch (error) {
-      if (!disposed && error !== "LastTab") reportError(error);
+      if (
+        !disposed &&
+        error !== "LastTab" &&
+        !(target.kind === "exitedLeaf" && error === "InvalidValue")
+      )
+        reportError(error);
     } finally {
       busy = false;
+      queueMicrotask(drainExits);
     }
   }
 
+  function drainExits() {
+    if (disposed || closing || busy || pending()) return;
+    const next = exited.values().next();
+    if (next.done) return;
+    exited.delete(next.value);
+    void run({ kind: "exitedLeaf", leafId: next.value }, null);
+  }
+
   async function request(target: CloseTarget) {
+    if (
+      enabled &&
+      !disposed &&
+      target.kind === "exitedLeaf" &&
+      (busy || pending())
+    ) {
+      exited.add(target.leafId);
+      return;
+    }
     if (!enabled || disposed || closing || busy || pending()) return;
     await run(target, null);
   }
@@ -150,7 +176,10 @@ export function createCloseController(
     pending,
     request,
     confirm,
-    cancel: () => setPending(null),
+    cancel() {
+      setPending(null);
+      queueMicrotask(drainExits);
+    },
     dispose() {
       disposed = true;
       if (warned) toast.dismiss(CLOSE_WARNING);

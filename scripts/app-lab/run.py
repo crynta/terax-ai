@@ -1,9 +1,9 @@
 """App lab: ground-truth resource benchmark of the REAL Terax application (macOS).
 
 Unlike scripts/renderer-profile (a synthetic renderer in a bare WKWebView) this builds the real
-app, with the full React shell, real PTYs, real tabs/splits and the real window, from a source
+app, with the full application shell, real PTYs, real tabs/splits and the real window, from a source
 tree compiled with the `bench` cargo feature and `TERAX_BENCH=1`. A scenario driver compiled into
-that build (src/bench) runs inside the UI using the app's own tab actions and reports phase events
+that build (web/src/features/bench) runs inside the UI using the app's own tab actions and reports phase events
 to this orchestrator over a local HTTP server (the scripts/pty-smoke pattern). For every event the
 orchestrator samples exactly the app's own processes (host, WebContent, GPU, Networking: the pids
 come from the webview itself, see src-tauri/src/modules/bench.rs), with per-category `footprint`,
@@ -60,7 +60,7 @@ PRODUCT_NAME = "Terax App Lab"
 MAX_ATTEMPTS = 3
 LOCK_PATH = Path(tempfile.gettempdir()) / "terax-app-lab.lock"
 SCOPE = (
-    "The real Terax application (bench build: full React shell, real PTYs and tabs, real window) "
+    "The real Terax application (bench build: full application shell, real PTYs and tabs, real window) "
     "in an isolated profile, driven by an in-app scenario driver; process pids come from the "
     "webview itself. A synthetic coding-agent program runs in the PTYs. Single machine, "
     "single display; not packaged-app signing, other users' fonts/shell config or cross-platform."
@@ -198,7 +198,9 @@ def build(args, source: Path, output: Path, target_dir: Path) -> Path:
         subprocess.run(cli, cwd=source, env=env, stdout=log, stderr=log, check=True)
         frontend_started = time.monotonic()
         print("Building the frontend (TERAX_BENCH=1)...", flush=True)
-        subprocess.run([str(source / "node_modules/.bin/vite"), "build", "--outDir", str(dist), "--emptyOutDir"], cwd=source, env=env, stdout=log, stderr=log, check=True)
+        # Historical exported revisions used a root Vite project.
+        frontend = ["web"] if not (source / "vite.config.ts").exists() else []
+        subprocess.run([str(source / "node_modules/.bin/vite"), "build", *frontend, "--outDir", str(dist), "--emptyOutDir"], cwd=source, env=env, stdout=log, stderr=log, check=True)
         frontend_s = time.monotonic() - frontend_started
         print("Building the app (cargo %s, feature bench)..." % args.profile, flush=True)
         command = [str(source / "node_modules/.bin/tauri"), "build", "--bundles", "app", "--features", "bench", "--config", str(config)]

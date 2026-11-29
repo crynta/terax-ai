@@ -77,7 +77,10 @@ async function runPaneAction(action: () => void | Promise<void>) {
   }
 }
 
-export function App(props: { registry?: PaneContentRegistry }) {
+export function App(props: {
+  registry?: PaneContentRegistry;
+  terminals?: typeof createTerminalFeature;
+}) {
   const native = isTauri();
   const { workspace, space } = workspaceTopics(native);
   const prefs = native
@@ -107,12 +110,13 @@ export function App(props: { registry?: PaneContentRegistry }) {
   const active = createMemo(() =>
     space()?.tabs.find((tab) => tab.id === space()?.activeTabId),
   );
-  const paneRuntime = createPaneRuntime(active);
+  const paneRuntime = createPaneRuntime(active, () => meta()?.id);
   const cwd = createMemo(() => activeTerminalCwd(active()));
-  const blockTab = () => {
+  const activeTerminal = () => {
     const tab = active();
-    return tab?.kind === "terminal" && tab.blocks;
+    return tab?.kind === "terminal" ? tab : undefined;
   };
+  const blockTab = () => !!activeTerminal()?.blocks;
   const [home, setHome] = createSignal<string | null>(null);
   const [zen, setZen] = createSignal(false);
   const [overview, setOverview] = createSignal(false);
@@ -260,6 +264,7 @@ export function App(props: { registry?: PaneContentRegistry }) {
       .catch(reportError);
   }
   const { close } = createWindowLifecycle({
+    disposeLeaves: (ids) => terminalFeature?.dispose(ids),
     activeTab: active,
     root,
     agents: () => entities?.value,
@@ -272,6 +277,25 @@ export function App(props: { registry?: PaneContentRegistry }) {
         activateAgent(notification.tabId, notification.leafId);
     },
   });
+  const terminalFeature = props.terminals?.({
+    space,
+    spaceId: () => meta()?.id,
+    environment,
+    close: close.request,
+    beginEditorNavigation: paneRuntime.beginEditorNavigation,
+    toggleAssistant,
+    attach: props.registry?.chat
+      ? (text) => {
+          setAttachment(text);
+          openAssistant();
+        }
+      : undefined,
+  });
+  const registry = createMemo<PaneContentRegistry | undefined>(() =>
+    terminalFeature && prefs?.value && environment()
+      ? { terminal: terminalFeature.Terminal, ...props.registry }
+      : props.registry,
+  );
   const switcher = createTabSwitcher(space, (tabId) =>
     act({ kind: "focusTab", tabId }),
   );
@@ -553,7 +577,16 @@ export function App(props: { registry?: PaneContentRegistry }) {
         >
           <div class="h-full min-h-0 pl-0.5 pr-2">
             <div class="terax-pane flex h-full min-h-0 flex-col">
-              <div ref={surface} class="relative min-h-0 flex-1">
+              <div
+                ref={surface}
+                data-terminal-stack=""
+                class="relative min-h-0 flex-1"
+              >
+                <div
+                  data-terminal-area=""
+                  aria-hidden="true"
+                  class="zoom-exempt pointer-events-none absolute inset-0 overflow-hidden"
+                />
                 <For each={space()?.tabs} keyed={(tab) => tab.id}>
                   {(tab) => (
                     <Show
@@ -587,6 +620,11 @@ export function App(props: { registry?: PaneContentRegistry }) {
               </div>
               <WorkspaceInputBar
                 native={native}
+                prompt={terminalFeature?.Prompt}
+                leafId={activeTerminal()?.activeLeafId}
+                shortcut={shortcut("terminal.toggleInput")}
+                attachment={attachment()}
+                consumeAttachment={() => setAttachment(undefined)}
                 block={blockTab()}
                 terminal={active()?.kind === "terminal"}
                 cwd={cwd()}
@@ -612,14 +650,15 @@ export function App(props: { registry?: PaneContentRegistry }) {
             if (id)
               void commands
                 .workspaceSwitchEnvironment(id, env)
-                .then(() =>
-                  env.kind === "wsl"
+                .then((ids) => {
+                  terminalFeature?.dispose(ids);
+                  return env.kind === "wsl"
                     ? commands.settingsUpdate(
                         { lastWslDistro: env.distro },
                         null,
                       )
-                    : null,
-                )
+                    : null;
+                })
                 .catch(reportError);
           }}
           onCd={(path) => {
@@ -669,7 +708,10 @@ export function App(props: { registry?: PaneContentRegistry }) {
                 cwd={root()}
                 commands={prefs?.value?.agentLaunchCommands}
                 onBack={() => setDialog(null)}
-                onLaunched={() => setDialog(null)}
+                onLaunched={(tabId, request, ownerId) => {
+                  terminalFeature?.launch(tabId, ownerId, request);
+                  setDialog(null);
+                }}
               />
             )}
           </Show>

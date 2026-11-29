@@ -1,0 +1,198 @@
+import { commands, type WorkspaceEnv } from "@/core/commands";
+import { runScopeHandlers } from "@codemirror/view";
+import { IS_WINDOWS } from "@shared/lib/platform";
+import { completeShellPath } from "@shared/modules/terminal/block/lib/completeShellPath";
+import type { BlockMode } from "@shared/modules/terminal/block/lib/modeMachine";
+import {
+  createShellEditor,
+  shellPlaceholder,
+} from "@shared/modules/terminal/block/lib/shellEditorCore";
+import { ensureGhosttyBlocks } from "@shared/modules/terminal/ghostty/ghosttyBlockSessions";
+import {
+  focusGhosttySession,
+  ghosttyCwdForLeaf,
+  ghosttySelectionForLeaf,
+  interruptGhosttySession,
+  submitToGhosttySession,
+} from "@shared/modules/terminal/ghostty/ghosttySession";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  onSettled,
+  Show,
+} from "solid-js";
+import { createTerminalVisualSettings } from "./terminalSettings";
+
+type PromptProps = {
+  leafId: number;
+  focused: boolean;
+  shortcut: string;
+  environment?: WorkspaceEnv;
+};
+
+function ShellEditor(props: PromptProps & { mode: BlockMode }) {
+  let parent!: HTMLDivElement;
+  let root!: HTMLDivElement;
+  const [editor, setEditor] =
+    createSignal<ReturnType<typeof createShellEditor>>();
+  const { font, themeRevision } = createTerminalVisualSettings(false);
+  const prompt = () => props.mode === "prompt";
+  const hint = () => shellPlaceholder(props.shortcut);
+  onSettled(() => {
+    const leaf = props.leafId;
+    const state = ensureGhosttyBlocks(leaf);
+    let available = true;
+    let names: string[] = [];
+    void commands
+      .historyCommands("", 2000)
+      .then((value) => {
+        if (available) names = value;
+      })
+      .catch(() => {});
+    const activity = (value: string) => {
+      if (state.inputActive === !!value.length) return;
+      state.inputActive = !!value.length;
+      state.changed();
+    };
+    const handle = createShellEditor({
+      parent,
+      fontFamily: font().family,
+      fontSize: font().size,
+      fontWeight: font().weight,
+      placeholderText: hint(),
+      environment: {
+        windows: () => IS_WINDOWS && props.environment?.kind === "local",
+        paths(token, cwd) {
+          const env = props.environment;
+          const windows = IS_WINDOWS && env?.kind === "local";
+          return completeShellPath(
+            token,
+            cwd,
+            windows,
+            () => available && props.environment === env,
+            (path, hidden) =>
+              commands.fsReadDir(path, hidden, null, env ?? null),
+          );
+        },
+      },
+      commandNames: () => names,
+      getCwd: () => ghosttyCwdForLeaf(leaf),
+      suggest: (line) => commands.historySuggest(line).catch(() => null),
+      historyList: (query, limit = 200) =>
+        commands.historyList(query, limit).catch(() => []),
+      onChange: activity,
+      onSubmit(text) {
+        void commands.historyRecord(text).catch(() => {});
+        const first = text.trim().split(/\s+/)[0];
+        if (first && !names.includes(first))
+          names = [first, ...names.slice(0, 1999)];
+        submitToGhosttySession(leaf, text);
+      },
+      onInterrupt: () => {
+        interruptGhosttySession(leaf);
+      },
+      onEscape: () => state.controller?.clearSelection() ?? false,
+    });
+    handle.setValue(state.draft);
+    state.focus = () => handle.focus();
+    state.keyDown = (event) => {
+      handle.focus();
+      return runScopeHandlers(handle.view, event, "editor");
+    };
+    state.paste = (text) => {
+      handle.view.dispatch(handle.view.state.replaceSelection(text));
+      handle.focus();
+    };
+    const copy = (event: ClipboardEvent) => {
+      if (!handle.view.state.selection.main.empty || !event.clipboardData)
+        return;
+      const selection = ghosttySelectionForLeaf(leaf);
+      if (selection) {
+        event.preventDefault();
+        event.clipboardData.setData("text/plain", selection);
+      }
+    };
+    root.addEventListener("copy", copy, true);
+    setEditor(handle);
+    return () => {
+      available = false;
+      root.removeEventListener("copy", copy, true);
+      state.draft = handle.getValue();
+      activity(state.draft);
+      state.focus = null;
+      state.keyDown = null;
+      state.paste = null;
+      handle.destroy();
+    };
+  });
+  createEffect(
+    () => [editor(), prompt(), props.focused] as const,
+    ([handle, editable, focused]) => {
+      handle?.setEditable(editable);
+      if (editable && focused) handle?.focus();
+    },
+  );
+  createEffect(
+    () => [editor(), hint()] as const,
+    ([handle, text]) => handle?.setPlaceholder(text),
+  );
+  createEffect(
+    () => [editor(), font(), themeRevision()] as const,
+    ([handle, font]) => handle?.retheme(font.family, font.size, font.weight),
+  );
+  return (
+    <div
+      ref={root}
+      class={["flex items-start gap-2", !prompt() && "opacity-45"]}
+    >
+      <span
+        class="select-none pt-px text-primary/80"
+        style={{
+          "font-family": font().family,
+          "font-size": `${font().size}px`,
+          "font-weight": font().weight,
+          "line-height": 1.5,
+        }}
+      >
+        ❯
+      </span>
+      <div ref={parent} class="min-w-0 flex-1" />
+    </div>
+  );
+}
+
+function LeafPrompt(props: PromptProps) {
+  const [mode, setMode] = createSignal<BlockMode>("plain");
+  onSettled(() => {
+    const state = ensureGhosttyBlocks(props.leafId);
+    const changed = () => setMode(state.getMode());
+    changed();
+    return state.subscribeMode(changed);
+  });
+  return (
+    <Show
+      when={mode() !== "plain"}
+      fallback={
+        <button
+          type="button"
+          class="text-sm text-muted-foreground hover:text-foreground"
+          onClick={() => focusGhosttySession(props.leafId)}
+        >
+          Type directly in the terminal
+        </button>
+      }
+    >
+      <ShellEditor {...props} mode={mode()} />
+    </Show>
+  );
+}
+
+export default function BlockPrompt(props: PromptProps) {
+  const leaf = createMemo(() => ({ id: props.leafId }));
+  return (
+    <Show when={leaf()} keyed>
+      {(selected) => <LeafPrompt {...props} leafId={selected.id} />}
+    </Show>
+  );
+}
