@@ -84,6 +84,7 @@ pub enum Verdict {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Busy {
+    UiUnavailable,
     Global,
     Pane,
 }
@@ -135,10 +136,11 @@ impl DecisionBroker {
     }
 
     pub fn reset_all(&self) {
-        self.ready_windows
+        let mut windows = self
+            .ready_windows
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clear();
+            .unwrap_or_else(|poison| poison.into_inner());
+        windows.clear();
         self.pending
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -150,6 +152,13 @@ impl DecisionBroker {
         pty_id: u32,
         window: &str,
     ) -> Result<(String, Receiver<HookDecision>), Busy> {
+        let windows = self
+            .ready_windows
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if !windows.contains(window) {
+            return Err(Busy::UiUnavailable);
+        }
         let mut pending = self
             .pending
             .lock()
@@ -472,7 +481,7 @@ fn handle_impl(
 
     let wait = params
         .wait_secs
-        .filter(|_| facts.decision_capable && state.broker.ui_ready(&target.owner))
+        .filter(|_| facts.decision_capable)
         .map(|secs| Duration::from_secs(u64::from(secs.min(MAX_DECISION_SECS))));
     let pending = wait.and_then(
         |wait| match state.broker.register(target.pty_id, &target.owner) {
@@ -1018,6 +1027,7 @@ mod tests {
     #[test]
     fn the_broker_caps_pending_requests_globally_and_per_pane() {
         let broker = DecisionBroker::default();
+        broker.set_window_ready("main", true);
         let mut held = Vec::new();
         for _ in 0..MAX_PENDING_PER_PANE {
             held.push(broker.register(1, "main").unwrap());
@@ -1035,6 +1045,7 @@ mod tests {
     #[test]
     fn request_ids_are_unguessable_and_unique() {
         let broker = DecisionBroker::default();
+        broker.set_window_ready("main", true);
         let (first, _a) = broker.register(1, "main").unwrap();
         let (second, _b) = broker.register(1, "main").unwrap();
         assert_ne!(first, second);
@@ -1323,9 +1334,14 @@ mod tests {
         broker.set_window_ready("main", true);
         assert!(broker.ui_ready("main"));
         assert!(!broker.ui_ready("settings"));
+        assert_eq!(
+            broker.register(2, "settings").unwrap_err(),
+            Busy::UiUnavailable
+        );
 
         let (_main_id, main_receiver) = broker.register(1, "main").unwrap();
-        let (_other_id, other_receiver) = broker.register(2, "settings").unwrap();
+        broker.set_window_ready("settings", true);
+        let (other_id, other_receiver) = broker.register(2, "settings").unwrap();
         // A reload of one window releases only the agents waiting on it.
         broker.set_window_ready("settings", false);
         assert!(matches!(
@@ -1338,6 +1354,12 @@ mod tests {
         ));
         assert!(broker.ui_ready("main"));
         assert_eq!(broker.len(), 1);
+        assert_eq!(
+            broker.register(2, "settings").unwrap_err(),
+            Busy::UiUnavailable
+        );
+        broker.set_window_ready("settings", true);
+        assert!(!broker.resolve("settings", &other_id, HookDecision::Ask));
 
         broker.reset_all();
         assert!(!broker.ui_ready("main"));

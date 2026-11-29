@@ -14,6 +14,7 @@ type PaneSearch<K extends SearchTarget["kind"]> = SearchTarget & { kind: K };
 export type PaneCapabilities = {
   terminal: {
     search?: PaneSearch<"terminal">;
+    insertCommand?(text: string): void;
     clear?(): void;
     toggleInput?(): void;
     navigateBlocks?(direction: -1 | 1): void;

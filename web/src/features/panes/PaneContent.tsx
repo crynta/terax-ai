@@ -34,7 +34,7 @@ export type PaneContentData<K extends PaneKind = PaneKind> =
           consumeAttachment?(): void;
         }
       : K extends "explorer"
-        ? { kind: K; visible: boolean; pathDrop?: TerminalPathDrop }
+        ? { kind: K; visible: boolean; pathDrop?: TerminalPathDrop; registerSearch?(focus: () => void): () => void }
         : K extends AuxiliaryKind
           ? { kind: K; visible: boolean }
           : { kind: K; tab: Extract<Tab, { kind: K }>; visible: boolean };

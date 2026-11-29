@@ -1,8 +1,23 @@
 import {
   commands,
+  type PaletteBase,
+  type PalettePage,
   type PaletteRows_Serialize,
+  type PaletteTheme,
   type WorkspaceEnv,
 } from "@/core/commands";
+import { FileIcon } from "@/ui/FileIcon";
+import { Icon } from "@/ui/Icon";
+import "@/ui/scroll-area.css";
+import {
+  AlertCircleIcon,
+  ArrowTurnBackwardIcon,
+  CommandIcon,
+  SearchIcon,
+  TerminalIcon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons";
+import type { ComponentProps, JSX } from "@solidjs/web";
 import {
   createEffect,
   createMemo,
@@ -13,134 +28,521 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import { FilePath } from "./FilePath";
 import { cancelPaletteQuery, queryPalette } from "./query";
 
-type Action = { id: string; title: string; group: string; run(): void };
-type Row = {
+export type PaletteAction = {
+  id: string;
   title: string;
-  detail?: string;
-  select(): void;
+  group: string;
+  keywords?: readonly string[];
+  disabledReason?: string;
+  trailing?: string;
+  shortcutLabel?: string | null;
+  icon?: ComponentProps<typeof Icon>["icon"];
+  run(): void;
 };
 
-export function ShellPalette(props: {
+type Props = {
   initialMode: "commands" | "files" | "content";
-  actions: readonly Action[];
+  actions: readonly PaletteAction[];
   root: string | null;
   env: WorkspaceEnv;
   showHidden: boolean;
-  onOpenFile: (path: string, line?: number, column?: number) => void;
+  themes?: readonly PaletteTheme[];
+  themeId?: string;
+  onPreviewTheme?: (id: string | null) => void;
+  onCommitTheme?: (id: string) => void;
+  insertCommand?: ((command: string) => void) | null;
+  onOpenFile: (
+    path: string,
+    line?: number,
+    column?: number,
+    side?: boolean,
+  ) => void;
+  onOpenContentHit?: (path: string, line: number) => void;
   onDismiss: () => void;
-}) {
+};
+
+type Row = {
+  id: string;
+  content(): JSX.Element;
+  select?: (side: boolean) => void;
+  theme?: string;
+  file?: boolean;
+};
+type Group = { heading?: string; rows: readonly Row[]; status?: string };
+type Reply = {
+  request?: object;
+  result?: PaletteRows_Serialize;
+  failed?: boolean;
+};
+
+const COMMAND_GROUPS = [
+  "General",
+  "Spaces",
+  "Tabs",
+  "Panes",
+  "Git",
+  "Search",
+  "View",
+  "AI",
+];
+const PLACEHOLDER = {
+  commands: "Type a command, / for files, > for history, # to find in files",
+  help: "Type a command, / for files, > for history, # to find in files",
+  files: "Go to file... (add :line to jump)",
+  content: "Find text in files...",
+  history: "Search command history...",
+  themes: "Search themes...",
+};
+
+function searchMode(query: string, base: PaletteBase, page: PalettePage) {
+  if (page === "themes") return "themes";
+  if (query.startsWith("#")) return "content";
+  if (query.startsWith(">")) return "history";
+  if (query.startsWith("?")) return "help";
+  if (base === "files" || query.startsWith("/")) return "files";
+  return "commands";
+}
+
+export function ShellPalette(props: Props) {
   const listId = createUniqueId();
+  const descriptionId = createUniqueId();
   const [query, setQuery] = createSignal<string>(() =>
     props.initialMode === "content" ? "#" : "",
   );
-  const [reply, setReply] = createSignal<PaletteRows_Serialize>();
-  const [selected, setSelected] = createSignal(0);
-  const [message, setMessage] = createSignal("");
+  const [page, setPage] = createSignal<PalettePage>("root");
+  const [reply, setReply] = createSignal<Reply>({});
+  const [selected, setSelected] = createSignal<string>();
+  const [retry, setRetry] = createSignal(0);
+  const base = (): PaletteBase =>
+    props.initialMode === "files" ? "files" : "commands";
+  const mode = createMemo(() => searchMode(query(), base(), page()));
+  const actions = createMemo(
+    () => new Map(props.actions.map((action) => [action.id, action])),
+  );
   let dialog!: HTMLDialogElement;
   let input!: HTMLInputElement;
-  let list!: HTMLDivElement;
+  let pointerDownOutside = false;
 
-  function openFile(path: string, line?: number, column?: number) {
-    if (props.root)
-      void commands
-        .paletteRecordRecentFile(props.root, path, props.env)
-        .catch(() => {});
+  function closeThen(fn: () => void) {
     props.onDismiss();
-    props.onOpenFile(path, line, column);
+    setTimeout(fn, 0);
   }
 
-  const rows = createMemo<readonly Row[]>(() => {
-    const result = reply();
-    if (!result) return [];
-    switch (result.mode) {
-      case "commands": {
-        const actions = new Map(
-          props.actions.map((action) => [action.id, action]),
-        );
-        return result.rows.flatMap((id) => {
-          const action = actions.get(id);
-          if (!action) return [];
-          return {
-            title: action.title,
-            detail: action.group,
-            select() {
-              void commands.paletteRecordUse(action.id).catch(() => {});
-              props.onDismiss();
-              action.run();
-            },
-          };
-        });
-      }
-      case "files":
-        return result.rows.map((file) => ({
-          title: file.rel || file.name,
-          select: () =>
-            openFile(
-              file.path,
-              result.target.line ?? undefined,
-              result.target.column ?? undefined,
-            ),
-        }));
-      case "content":
-        return result.rows.map((hit) => ({
-          title: `${hit.rel}:${hit.line}`,
-          detail: hit.text,
-          select: () => openFile(hit.path, hit.line),
-        }));
-      case "help":
-        return result.hints.map((hint) => ({
-          title: hint.label,
-          detail: hint.sigil,
-          select() {
-            setQuery(hint.sigil);
-            input.focus();
-          },
-        }));
-      default:
-        return [];
-    }
-  });
+  function changePage(next: PalettePage) {
+    setPage(next);
+    setQuery("");
+    setSelected(undefined);
+    input.focus();
+  }
+
+  function runAction(action: PaletteAction) {
+    if (action.id === "theme.pick") return changePage("themes");
+    if (action.id === "search.content") return setQuery("#");
+    if (action.id === "history.open") return setQuery(">");
+    void commands.paletteRecordUse(action.id).catch(() => {});
+    closeThen(action.run);
+  }
+
+  function openFile(
+    path: string,
+    line?: number,
+    column?: number,
+    side?: boolean,
+    content = false,
+  ) {
+    const open = props.onOpenFile;
+    const openContent = props.onOpenContentHit;
+    closeThen(() => {
+      if (content && line !== undefined && openContent) openContent(path, line);
+      else open(path, line, column, side);
+    });
+  }
 
   createEffect(
-    () => ({
-      query: query(),
-      base:
-        props.initialMode === "files"
-          ? ("files" as const)
-          : ("commands" as const),
-      commands: props.actions,
+    () =>
+      mode() === "files" && props.root
+        ? { root: props.root, env: props.env, hidden: props.showHidden }
+        : undefined,
+    (scope) => {
+      if (!scope) return;
+      const warm = (cancel: boolean) => {
+        void commands
+          .fsWarmIndex(
+            scope.root,
+            scope.env,
+            scope.hidden,
+            "palette-files-warm",
+            cancel,
+          )
+          .catch(() => {});
+      };
+      warm(false);
+      return () => warm(true);
+    },
+  );
+
+  const request = createMemo(() => {
+    retry();
+    const currentMode = mode();
+    if (
+      (currentMode === "history" && !props.insertCommand) ||
+      (currentMode === "files" && !props.root) ||
+      (currentMode === "content" &&
+        (!props.root || query().slice(1).trim().length < 2))
+    )
+      return;
+    return {
+      native: {
+        query: query(),
+        base: base(),
+        page: page(),
+        commands: currentMode === "commands" ? props.actions : undefined,
+        themes: currentMode === "themes" ? props.themes : undefined,
+      },
       scope: {
         root: props.root,
         workspace: props.env,
         showHidden: props.showHidden,
       },
-    }),
-    ({ scope, ...query }) => {
-      let active = true;
-      setReply(undefined);
-      setSelected(0);
-      setMessage("Searching…");
-      void queryPalette(query, scope).then(
-        (result) => {
-          if (!active || !result) return;
-          setReply(result);
-          setMessage(
-            result.mode === "history"
-              ? "Command history is unavailable"
-              : result.mode === "themes"
-                ? "Theme search is unavailable"
-                : "No results",
-          );
+      delay:
+        currentMode === "content" ? 140 : currentMode === "history" ? 80 : 0,
+    };
+  });
+
+  const currentReply = () => {
+    const value = reply();
+    return value.request === request() ? value : {};
+  };
+
+  let inFlight: object | undefined;
+  createEffect(request, (requested) => {
+    setSelected(undefined);
+    if (inFlight && (!requested || requested.delay)) {
+      inFlight = undefined;
+      void cancelPaletteQuery().catch(() => {});
+    }
+    if (!requested) return;
+    const { native, scope, delay } = requested;
+    let active = true;
+    const search = async () => {
+      inFlight = requested;
+      try {
+        const result = await queryPalette(native, scope);
+        if (active && result) setReply({ request: requested, result });
+      } catch {
+        if (active) setReply({ request: requested, failed: true });
+      } finally {
+        if (inFlight === requested) inFlight = undefined;
+      }
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (delay) {
+      timer = setTimeout(search, delay);
+    } else {
+      void search();
+    }
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  });
+
+  const groups = createMemo<readonly Group[]>(() => {
+    const { result, failed } = currentReply();
+    const currentMode = mode();
+    const rows = result?.mode === currentMode ? result : undefined;
+    const error: Group = {
+      status: "Search failed",
+      rows: [
+        {
+          id: "retry",
+          content: () => "Retry",
+          select: () => setRetry((value) => value + 1),
         },
-        (error: unknown) => {
-          if (active) setMessage(String(error));
-        },
-      );
-      return () => {
-        active = false;
-      };
+      ],
+    };
+    switch (currentMode) {
+      case "commands": {
+        if (failed) return [error];
+        if (rows?.mode !== "commands") return [];
+        const grouped = new Map<string, Row[]>();
+        const candidates = rows.rows.flatMap((id) => {
+          const action = actions().get(id);
+          return action ? [action] : [];
+        });
+        for (const action of candidates) {
+          const right =
+            action.disabledReason ?? action.trailing ?? action.shortcutLabel;
+          const row: Row = {
+            id: action.id,
+            select: action.disabledReason ? undefined : () => runAction(action),
+            content: () => (
+              <>
+                <Show when={action.icon}>
+                  {(icon) => <PaletteIcon icon={icon()} />}
+                </Show>
+                <span class="truncate">{action.title}</span>
+                <Show when={right}>
+                  <Shortcut
+                    class={action.disabledReason ? "tracking-normal" : ""}
+                  >
+                    {right}
+                  </Shortcut>
+                </Show>
+              </>
+            ),
+          };
+          const group = grouped.get(action.group);
+          if (group) group.push(row);
+          else grouped.set(action.group, [row]);
+        }
+        return [...new Set([...COMMAND_GROUPS, ...grouped.keys()])].flatMap(
+          (heading) => {
+            const group = grouped.get(heading);
+            return group ? [{ heading, rows: group }] : [];
+          },
+        );
+      }
+      case "themes": {
+        const themes = new Map(props.themes?.map((theme) => [theme.id, theme]));
+        const back: Row = {
+          id: "theme:back",
+          content: () => (
+            <>
+              <PaletteIcon icon={ArrowTurnBackwardIcon} />
+              <span>Back</span>
+            </>
+          ),
+          select: () => changePage("root"),
+        };
+        if (failed) return [{ heading: "Themes", rows: [back] }, error];
+        const items: Row[] = [back];
+        if (rows?.mode === "themes") {
+          for (const id of rows.rows) {
+            const theme = themes.get(id);
+            if (!theme) continue;
+            items.push({
+              id: `theme:${id}`,
+              theme: id,
+              content: () => (
+                <>
+                  <span class="truncate">{theme.name}</span>
+                  <Show when={props.themeId === id}>
+                    <PaletteIcon
+                      icon={Tick02Icon}
+                      class="ml-auto text-muted-foreground"
+                    />
+                  </Show>
+                </>
+              ),
+              select: () => {
+                props.onCommitTheme?.(id);
+                props.onDismiss();
+              },
+            });
+          }
+        }
+        return [
+          {
+            heading: "Themes",
+            rows: items,
+            status: rows && items.length === 1 ? "No themes" : undefined,
+          },
+        ];
+      }
+      case "files": {
+        const heading = "Files";
+        if (!props.root)
+          return [
+            { heading, rows: [], status: "Open a folder to search its files" },
+          ];
+        if (failed) return [{ ...error, heading }];
+        if (rows?.mode !== "files") {
+          return [
+            {
+              heading,
+              rows: [],
+              status: (base() === "commands"
+                ? query().slice(1)
+                : query()
+              ).trim()
+                ? "Searching..."
+                : undefined,
+            },
+          ];
+        }
+        const line = rows.target.line ?? undefined;
+        const items = rows.rows.map(
+          (hit): Row => ({
+            id: `file:${hit.path}`,
+            file: true,
+            content: () => (
+              <>
+                <FileIcon name={hit.name} class="size-4 shrink-0" />
+                <FilePath path={hit.rel || hit.name} indices={hit.indices} />
+                <Show when={line !== undefined}>
+                  <Shortcut class="font-mono tracking-normal">:{line}</Shortcut>
+                </Show>
+              </>
+            ),
+            select: (side) =>
+              openFile(hit.path, line, rows.target.column ?? undefined, side),
+          }),
+        );
+        return [
+          {
+            heading:
+              !rows.target.query && items.length ? "Recent files" : heading,
+            rows: items,
+            status: items.length
+              ? undefined
+              : rows.target.query
+                ? "No matching files"
+                : "Type a file name",
+          },
+        ];
+      }
+      case "content": {
+        const heading = "Contents";
+        if (!props.root)
+          return [{ heading, rows: [], status: "No workspace root" }];
+        if (query().slice(1).trim().length < 2)
+          return [{ heading, rows: [], status: "Type at least 2 characters" }];
+        if (failed) return [{ ...error, heading }];
+        const items =
+          rows?.mode === "content"
+            ? rows.rows.map(
+                (hit): Row => ({
+                  id: `content:${hit.path}:${hit.line}`,
+                  content: () => (
+                    <>
+                      <FileIcon
+                        name={hit.rel.split(/[\\/]/).at(-1) || hit.rel}
+                        class="size-4 shrink-0"
+                      />
+                      <span class="min-w-0 flex-1 truncate font-mono text-[11.5px]">
+                        {hit.text.trim()}
+                      </span>
+                      <span class="ml-auto max-w-64 shrink-0 truncate text-[11px] font-normal text-muted-foreground">
+                        {hit.rel}:{hit.line}
+                      </span>
+                    </>
+                  ),
+                  select: () =>
+                    openFile(hit.path, hit.line, undefined, undefined, true),
+                }),
+              )
+            : [];
+        return [
+          {
+            heading,
+            rows: items,
+            status: items.length
+              ? undefined
+              : rows
+                ? "No matches"
+                : "Searching...",
+          },
+        ];
+      }
+      case "history": {
+        const heading = "Command history";
+        const insert = props.insertCommand;
+        if (!insert)
+          return [
+            { heading, rows: [], status: "Open a terminal to run history" },
+          ];
+        if (failed) return [{ ...error, heading }];
+        const items =
+          rows?.mode === "history"
+            ? rows.rows.map(
+                (command): Row => ({
+                  id: `history:${command}`,
+                  content: () => (
+                    <>
+                      <PaletteIcon icon={TerminalIcon} />
+                      <span class="min-w-0 flex-1 truncate font-mono text-[11.5px]">
+                        {command}
+                      </span>
+                    </>
+                  ),
+                  select: () => closeThen(() => insert(command)),
+                }),
+              )
+            : [];
+        return [
+          {
+            heading,
+            rows: items,
+            status: items.length
+              ? undefined
+              : rows
+                ? "No history"
+                : "Searching...",
+          },
+        ];
+      }
+      case "help":
+        if (failed) return [{ ...error, heading: "Search modes" }];
+        return [
+          {
+            heading: "Search modes",
+            rows:
+              rows?.mode === "help"
+                ? rows.hints.map(
+                    (hint): Row => ({
+                      id: `hint:${hint.sigil}`,
+                      content: () => (
+                        <>
+                          <KeyHint>{hint.sigil}</KeyHint>
+                          <span>{hint.label}</span>
+                        </>
+                      ),
+                      select: () => {
+                        setQuery(hint.sigil);
+                        input.focus();
+                      },
+                    }),
+                  )
+                : [],
+          },
+        ];
+    }
+  });
+
+  const selectable = createMemo(() =>
+    groups().flatMap(({ rows }) => rows.filter((row) => row.select)),
+  );
+  const active = createMemo(
+    () => selectable().find((row) => row.id === selected()) ?? selectable()[0],
+  );
+  const selectedId = () => {
+    const row = active();
+    return row && optionId(row);
+  };
+  const optionId = (row: Row) => `${listId}-${encodeURIComponent(row.id)}`;
+
+  createEffect(
+    () => ({ inThemes: page() === "themes", theme: active()?.theme }),
+    ({ inThemes, theme }) => {
+      if (!inThemes) return;
+      const preview = props.onPreviewTheme;
+      if (!preview) return;
+      if (theme === undefined) {
+        preview(null);
+        return;
+      }
+      const timer = setTimeout(() => preview(theme), 140);
+      return () => clearTimeout(timer);
+    },
+  );
+  createEffect(
+    () => page() === "themes",
+    (inThemes) => {
+      if (inThemes) return () => props.onPreviewTheme?.(null);
     },
   );
 
@@ -158,107 +560,258 @@ export function ShellPalette(props: {
     };
   });
 
-  const placeholder = () => {
-    if (query().startsWith("#")) return "Find text in files...";
-    if (props.initialMode === "files" || query().startsWith("/"))
-      return "Go to file... (add :line to jump)";
-    return "Type a command, / for files, # to find in files";
-  };
-
   function keyDown(event: KeyboardEvent) {
-    if (event.isComposing) return;
-    if (event.key === "Escape") {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (
+      event.key === "Escape" ||
+      (event.key === "Backspace" && page() === "themes" && !query())
+    ) {
       event.preventDefault();
       event.stopPropagation();
-      props.onDismiss();
+      if (page() === "themes") changePage("root");
+      else props.onDismiss();
       return;
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      rows()[selected()]?.select();
+      event.stopPropagation();
+      active()?.select?.(event.metaKey || event.ctrlKey);
       return;
     }
-    const length = rows().length;
-    if (length === 0 || (event.key !== "ArrowUp" && event.key !== "ArrowDown"))
-      return;
+    const previous =
+      event.key === "ArrowUp" ||
+      (event.ctrlKey && (event.key === "p" || event.key === "k"));
+    const following =
+      event.key === "ArrowDown" ||
+      (event.ctrlKey && (event.key === "n" || event.key === "j"));
+    const first = event.key === "Home" || (event.metaKey && previous);
+    const last = event.key === "End" || (event.metaKey && following);
+    const current = active();
+    if (!(first || last || previous || following) || !current) return;
     event.preventDefault();
-    const index =
-      (selected() + (event.key === "ArrowUp" ? -1 : 1) + length) % length;
-    setSelected(index);
-    list.children[index]?.scrollIntoView?.({ block: "nearest" });
+    event.stopPropagation();
+    const rows = selectable();
+    const direction = previous ? -1 : 1;
+    let next = first
+      ? rows[0]
+      : last
+        ? rows[rows.length - 1]
+        : rows[(rows.indexOf(current) + direction + rows.length) % rows.length];
+    if (event.altKey && !first && !last) {
+      const grouped = groups();
+      const groupIndex = grouped.findIndex(({ rows }) =>
+        rows.includes(current),
+      );
+      const adjacent = previous
+        ? grouped.slice(0, groupIndex).reverse()
+        : grouped.slice(groupIndex + 1);
+      next =
+        adjacent.flatMap(
+          ({ rows }) => rows.find((row) => row.select) ?? [],
+        )[0] ?? next;
+    }
+    setSelected(next.id);
+    document
+      .getElementById(optionId(next))
+      ?.scrollIntoView?.({ block: "nearest" });
   }
 
   return (
     <dialog
       ref={dialog}
       aria-label="Command Palette"
+      aria-describedby={descriptionId}
       data-shortcut-scope="command-palette"
       onCancel={(event) => {
         event.preventDefault();
-        props.onDismiss();
+        if (page() === "themes") changePage("root");
+        else props.onDismiss();
       }}
       onPointerDown={(event) => {
-        if (event.target === dialog) props.onDismiss();
+        pointerDownOutside = event.target === dialog;
       }}
-      class="m-auto w-[min(680px,calc(100vw-32px))] rounded-xl border border-border/40 bg-popover text-popover-foreground shadow-lg backdrop:bg-black/50"
+      onClick={(event) => {
+        if (pointerDownOutside && event.target === dialog) props.onDismiss();
+      }}
+      onKeyDown={keyDown}
+      class="m-auto w-[min(680px,calc(100vw-32px))] max-w-none overflow-hidden rounded-4xl bg-popover p-0 text-popover-foreground shadow-xl ring-1 ring-foreground/5 outline-none backdrop:bg-black/30 supports-backdrop-filter:backdrop:backdrop-blur-sm dark:ring-foreground/10"
     >
-      <div class="flex flex-col">
-        <input
-          ref={input}
-          id="terax-command-palette-input"
-          type="text"
-          role="combobox"
-          aria-label="Search commands and workspace"
-          aria-autocomplete="list"
-          aria-expanded="true"
-          aria-controls={listId}
-          aria-activedescendant={
-            rows().length ? `${listId}-${selected()}` : undefined
-          }
-          value={query()}
-          placeholder={placeholder()}
-          onInput={(event) => setQuery(event.currentTarget.value)}
-          onKeyDown={keyDown}
-          class="h-11 border-b border-border/60 bg-transparent px-4 text-sm outline-none placeholder:text-muted-foreground"
-        />
+      <div class="flex flex-col overflow-hidden rounded-4xl p-1">
+        <p id={descriptionId} class="sr-only">
+          Run a command, switch theme, or search your workspace.
+        </p>
+        <div class="p-1 pb-0">
+          <div class="relative flex h-9 w-full items-center gap-2 rounded-4xl border border-transparent bg-input/50 px-3">
+            <Icon
+              icon={SearchIcon}
+              size={16}
+              strokeWidth={2}
+              class="shrink-0 opacity-50"
+            />
+            <input
+              ref={input}
+              id="terax-command-palette-input"
+              type="text"
+              role="combobox"
+              aria-label="Search commands and workspace"
+              aria-autocomplete="list"
+              aria-expanded="true"
+              aria-controls={listId}
+              aria-activedescendant={selectedId()}
+              value={query()}
+              placeholder={PLACEHOLDER[mode()]}
+              onInput={(event) => setQuery(event.currentTarget.value)}
+              class="w-full text-sm outline-hidden placeholder:text-muted-foreground"
+            />
+          </div>
+        </div>
         <div
-          ref={list}
           id={listId}
           role="listbox"
+          data-slot="scroll-area-viewport"
           aria-label="Results"
-          class="max-h-[420px] overflow-y-auto p-1.5"
+          class={[
+            "scroll-py-1 overflow-x-hidden overflow-y-auto pr-3",
+            mode() === "files" ? "h-[372px]" : "max-h-[420px]",
+          ]}
         >
-          <For each={rows()}>
-            {(row, index) => (
-              <button
-                type="button"
-                tabindex={-1}
-                id={`${listId}-${index()}`}
-                role="option"
-                aria-selected={selected() === index() ? "true" : "false"}
-                onPointerMove={() => setSelected(index())}
-                onClick={row.select}
-                class={[
-                  "flex w-full cursor-default items-center justify-between gap-2 rounded-lg text-left px-2.5 py-1.5 text-[12.5px]",
-                  selected() === index() && "bg-accent text-accent-foreground",
-                ]}
+          <For each={groups()}>
+            {(group) => (
+              // biome-ignore lint/a11y/useSemanticElements: A listbox group organizes options without introducing form controls.
+              <div
+                role="group"
+                aria-label={group.heading}
+                class="overflow-hidden p-1.5 text-foreground"
               >
-                <span class="min-w-0 truncate">{row.title}</span>
-                <Show when={row.detail}>
-                  <span class="min-w-0 truncate text-[11px] text-muted-foreground">
-                    {row.detail}
-                  </span>
+                <Show when={group.heading}>
+                  <div
+                    aria-hidden="true"
+                    class="px-3 py-2 text-xs font-medium text-muted-foreground"
+                  >
+                    {group.heading}
+                  </div>
                 </Show>
-              </button>
+                <Show when={group.status}>
+                  <div
+                    role="status"
+                    class={[
+                      "flex items-center gap-2 px-3 py-2 text-[12.5px]",
+                      currentReply().failed
+                        ? "text-destructive"
+                        : "text-muted-foreground",
+                    ]}
+                  >
+                    <Show when={currentReply().failed}>
+                      <PaletteIcon
+                        icon={AlertCircleIcon}
+                        class="text-destructive"
+                      />
+                    </Show>
+                    {group.status}
+                  </div>
+                </Show>
+                <For each={group.rows}>
+                  {(row) => (
+                    <button
+                      type="button"
+                      tabindex={-1}
+                      id={optionId(row)}
+                      role="option"
+                      aria-selected={active()?.id === row.id ? "true" : "false"}
+                      aria-disabled={row.select ? undefined : "true"}
+                      disabled={!row.select}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onPointerMove={() => {
+                        if (row.select) setSelected(row.id);
+                      }}
+                      onClick={(event) =>
+                        row.select?.(event.metaKey || event.ctrlKey)
+                      }
+                      class={[
+                        "group/command-item relative flex w-full cursor-default items-center rounded-3xl px-3 text-left text-[12.5px] font-medium outline-hidden select-none aria-selected:bg-muted aria-selected:text-foreground disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+                        row.file ? "h-9 gap-2.5" : "gap-2 py-2",
+                      ]}
+                    >
+                      {row.content()}
+                    </button>
+                  )}
+                </For>
+              </div>
             )}
           </For>
+          <Show
+            when={
+              mode() === "commands" &&
+              currentReply().result &&
+              groups().length === 0
+            }
+          >
+            <div
+              role="status"
+              class="flex flex-col items-center gap-2 px-4 py-10 text-center text-sm text-muted-foreground"
+            >
+              <Icon icon={CommandIcon} size={18} strokeWidth={1.5} />
+              <span>No commands found. Type ? to see search modes.</span>
+            </div>
+          </Show>
         </div>
-        <Show when={!rows().length}>
-          <p class="px-3 pb-3 text-xs text-muted-foreground" role="status">
-            {message()}
-          </p>
+        <Show when={mode() === "files"}>
+          <div class="flex h-8 shrink-0 items-center gap-4 border-t border-border/50 px-4 text-[11px] text-muted-foreground">
+            <span class="inline-flex items-center gap-1.5">
+              <KeyHint footer>↑↓</KeyHint>navigate
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <KeyHint footer>↵</KeyHint>open
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <KeyHint footer>:42</KeyHint>go to line
+            </span>
+          </div>
         </Show>
       </div>
     </dialog>
+  );
+}
+
+function PaletteIcon(props: {
+  icon: ComponentProps<typeof Icon>["icon"];
+  class?: string;
+}) {
+  return (
+    <Icon
+      icon={props.icon}
+      size={16}
+      strokeWidth={1.75}
+      class={
+        props.class ??
+        "text-muted-foreground group-aria-selected/command-item:text-foreground"
+      }
+    />
+  );
+}
+
+function Shortcut(props: { class?: string; children: JSX.Element }) {
+  return (
+    <span
+      class={[
+        "ml-auto text-xs text-muted-foreground group-aria-selected/command-item:text-foreground",
+        props.class || "tracking-widest",
+      ]}
+    >
+      {props.children}
+    </span>
+  );
+}
+
+function KeyHint(props: { children: JSX.Element; footer?: boolean }) {
+  return (
+    <kbd
+      class={[
+        "rounded bg-muted px-1.5 py-0.5 font-mono",
+        props.footer ? "text-[10.5px]" : "text-[11px]",
+      ]}
+    >
+      {props.children}
+    </kbd>
   );
 }

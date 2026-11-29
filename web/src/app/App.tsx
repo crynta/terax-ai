@@ -17,7 +17,7 @@ import {
   type WorkspaceCommand_Deserialize,
   type WorkspaceEnv,
 } from "@/core/commands";
-import { useTopic } from "@/core/state";
+import { useStateStreamToken, useTopic } from "@/core/state";
 import { workspaceTopics } from "@/core/workspace";
 import type { FileExplorerHandle } from "@/features/explorer/FileExplorer";
 import {
@@ -34,7 +34,6 @@ import {
   type InputMode,
   WorkspaceInputBar,
 } from "@/features/input-bar/WorkspaceInputBar";
-import { ShellPalette } from "@/features/palette/ShellPalette";
 import {
   PaneContent,
   type PaneContentRegistry,
@@ -45,7 +44,6 @@ import { createPaneRuntime } from "@/features/panes/paneRuntime";
 import { installThemeEditing } from "@/features/settings/appearance/themeEditBridge";
 import {
   installShortcuts,
-  SHORTCUTS,
   type ShortcutHandlers,
   shellShortcutDisabled,
   shortcutLabel,
@@ -56,7 +54,6 @@ import { SpaceSwitcher } from "@/features/spaces/SpaceSwitcher";
 import { StatusBar } from "@/features/statusbar/StatusBar";
 import { AgentLauncher } from "@/features/tabs/AgentLauncher";
 import { TabBar } from "@/features/tabs/TabBar";
-import { tabLabel } from "@/features/tabs/tabPresentation";
 import { UpdaterNotice } from "@/features/updater/UpdaterNotice";
 import { KEY_SEP } from "@shared/lib/platform";
 import { isTauri } from "@tauri-apps/api/core";
@@ -131,6 +128,10 @@ export function App(props: {
   const blockTab = () => !!activeTerminal()?.blocks;
   const [home, setHome] = createSignal<string | null>(null);
   const [zen, setZen] = createSignal(false);
+  const streamToken = native ? useStateStreamToken() : undefined;
+  createAgentDecisionReadiness(
+    () => !!streamToken?.() && !!entities?.value && !!summary?.value && !zen(),
+  );
   const [overview, setOverview] = createSignal(false);
   const [palette, setPalette] = createSignal<
     "commands" | "files" | "content" | null
@@ -282,6 +283,13 @@ export function App(props: {
     const id = meta()?.id;
     if (id) act({ kind: "openTab", spaceId: id, tab, activate: true });
   }
+  const openEditor = createEditorOpener({
+    spaceId: () => meta()?.id,
+    root,
+    env: environment,
+    active,
+    editor: paneRuntime.editor,
+  });
   function terminal(blocks = false, privateTab = false) {
     open({ kind: "terminal", cwd: root(), blocks, private: privateTab });
   }
@@ -394,6 +402,21 @@ export function App(props: {
     "pane.swapDown": () => swap("down"),
     "sidebar.toggle": sidebar.toggle,
     "pane.source": () => sidebar.cycleView("source-control"),
+    "explorer.search": () => {
+      if (!props.registry?.explorer) return setPalette("files");
+      sidebar.openView("explorer");
+      if (explorerSearch) {
+        const focus = explorerSearch;
+        requestAnimationFrame(() => {
+          if (
+            explorerSearch === focus &&
+            sidebar.view() === "explorer" &&
+            !sidebar.collapsed()
+          )
+            focus();
+        });
+      } else searchOnMount = true;
+    },
     "explorer.focus": sidebar.toggleExplorerFocus,
     "explorer.search": () => {
       sidebar.openView("explorer");
