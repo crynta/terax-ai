@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod settings;
 pub mod settings_store;
 pub mod shortcuts;
@@ -226,6 +227,7 @@ pub struct StateHub {
 #[derive(Default)]
 struct Inner {
     topics: HashMap<String, Value>,
+    private_topics: HashMap<String, HashMap<String, Value>>,
     windows: HashMap<String, Window>,
     generation: u64,
 }
@@ -282,8 +284,17 @@ impl StateHub {
     pub fn publish(&self, topic: &str, change: Change) {
         let mut wakers = Vec::new();
         let mut inner = self.lock();
-        for window in inner.windows.values_mut() {
-            if window.topics.contains(topic) {
+        let Inner {
+            windows,
+            private_topics,
+            ..
+        } = &mut *inner;
+        for (label, window) in windows {
+            if window.topics.contains(topic)
+                && !private_topics
+                    .get(label)
+                    .is_some_and(|owned| owned.contains_key(topic))
+            {
                 window.queue(topic, &change);
                 wakers.extend(window.waker.take());
             }
@@ -327,6 +338,49 @@ impl StateHub {
             waker.wake();
         }
         changed
+    }
+
+    /// Private topic snapshots survive a stream reconnect and are never queued to another window.
+    pub fn publish_for(
+        &self,
+        label: &str,
+        changes: impl IntoIterator<Item = (&'static str, Change)>,
+    ) {
+        let mut inner = self.lock();
+        let Inner {
+            private_topics,
+            windows,
+            topics: defaults,
+            ..
+        } = &mut *inner;
+        let topics = private_topics.entry(label.to_owned()).or_default();
+        let mut waker = None;
+        for (topic, change) in changes {
+            if let Change::Replace(next) = &change {
+                if topics.get(topic) == Some(next) {
+                    continue;
+                }
+            }
+            if let Some(window) = windows.get_mut(label).filter(|w| w.topics.contains(topic)) {
+                window.queue(topic, &change);
+                if waker.is_none() {
+                    waker = window.waker.take();
+                }
+            }
+            change.apply(
+                topics
+                    .entry(topic.to_owned())
+                    .or_insert_with(|| defaults.get(topic).cloned().unwrap_or_default()),
+            );
+        }
+        drop(inner);
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    pub fn forget_private_topics(&self, label: &str) {
+        self.lock().private_topics.remove(label);
     }
 
     pub fn open_window(&self, label: &str) {
@@ -441,7 +495,10 @@ impl StatePoll<'_> {
     fn response(&mut self, waker: Option<&Waker>) -> Result<Option<Response>, PollError> {
         let mut inner = self.hub.lock();
         let Inner {
-            topics, windows, ..
+            topics,
+            private_topics,
+            windows,
+            ..
         } = &mut *inner;
         let window = windows
             .get_mut(&self.label)
@@ -464,7 +521,14 @@ impl StatePoll<'_> {
                 .map(|topic| Frame {
                     topic: topic.clone(),
                     rev: window.rev,
-                    change: Change::Replace(topics.get(topic).cloned().unwrap_or(Value::Null)),
+                    change: Change::Replace(
+                        private_topics
+                            .get(&self.label)
+                            .and_then(|owned| owned.get(topic))
+                            .or_else(|| topics.get(topic))
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                    ),
                 })
                 .collect()
         } else {

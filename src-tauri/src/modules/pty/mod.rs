@@ -74,17 +74,25 @@ impl PtyState {
         session
     }
 
-    /// The live terminal currently bound to a frontend pane, newest first when
-    /// a pane was respawned. Finished sessions are not live.
-    pub fn pane_target(&self, pane_id: u32) -> Option<PaneTarget> {
+    /// Validates the live terminal generation against the newest terminal in
+    /// the same window and pane. Pane ids are local to their windows.
+    pub fn pane_target(&self, pane_id: u32, expected_pty: Option<u32>) -> Option<PaneTarget> {
         let sessions = self.sessions.read().unwrap();
-        sessions
+        let owner = match expected_pty {
+            Some(id) => Some(&sessions.get(&id)?.owner),
+            None => None,
+        };
+        let (id, session) = sessions
             .iter()
             .filter(|(_, session)| {
-                session.pane_id == Some(pane_id) && !session.finished.load(Ordering::Acquire)
+                session.pane_id == Some(pane_id)
+                    && owner.is_none_or(|owner| session.owner == *owner)
+                    && !session.finished.load(Ordering::Acquire)
             })
-            .max_by_key(|(id, _)| **id)
-            .map(|(id, session)| PaneTarget {
+            .max_by_key(|(id, _)| **id)?;
+        expected_pty
+            .is_none_or(|expected| *id == expected)
+            .then(|| PaneTarget {
                 pty_id: *id,
                 owner: session.owner.clone(),
                 link: session.link.clone(),
@@ -166,6 +174,7 @@ fn check_presentation_batch(ids: &[u32]) -> Result<(), String> {
 /// thread (`ClosePseudoConsole` can block until conhost drains).
 fn reap(id: u32, session: Arc<Session>, reason: &str) {
     session.close_output();
+    session.close_agent();
     if let Err(e) = session.killer.lock().unwrap().kill() {
         // Non-fatal: the child may already have exited on its own (e.g. the
         // user ran `exit`). Log so this isn't invisible during debugging.
@@ -184,6 +193,19 @@ fn reap(id: u32, session: Arc<Session>, reason: &str) {
         .expect("spawn pty drop thread");
 }
 
+/// Legacy callers pass the leaf alone. The workspace-aware shell also supplies its tab.
+#[derive(serde::Deserialize, specta::Type)]
+#[serde(untagged)]
+pub enum PtyPane {
+    Leaf(u32),
+    InTab {
+        #[serde(rename = "leafId")]
+        leaf_id: u32,
+        #[serde(rename = "tabId")]
+        tab_id: u32,
+    },
+}
+
 #[tauri::command]
 #[specta::specta]
 #[allow(clippy::too_many_arguments)]
@@ -195,10 +217,15 @@ pub async fn pty_open(
     workspace: Option<WorkspaceEnv>,
     blocks: Option<bool>,
     shell: Option<String>,
-    pane_id: Option<u32>,
+    pane_id: Option<PtyPane>,
     presentation: Option<PresentationClass>,
     colors: Option<TerminalColors>,
 ) -> Result<u32, String> {
+    let (pane_id, tab_id) = match pane_id {
+        Some(PtyPane::Leaf(leaf_id)) => (Some(leaf_id), None),
+        Some(PtyPane::InTab { leaf_id, tab_id }) => (Some(leaf_id), Some(tab_id)),
+        None => (None, None),
+    };
     let workspace = WorkspaceEnv::from_option(workspace);
     let blocks = blocks.unwrap_or(false);
     let state = webview
@@ -245,6 +272,7 @@ pub async fn pty_open(
             control_env,
             colors,
             pane_id,
+            tab_id,
         )
     })
     .await
@@ -604,6 +632,7 @@ mod tests {
                 notify: Arc::new(|_| {}),
                 pane_id,
                 link: agent_detect::AgentLink::new(),
+                close_agent: None,
                 reap: Box::new(move || {
                     if let Some(session) = reaper.take(id) {
                         session::drop_session(session);
@@ -662,24 +691,30 @@ mod tests {
         let first = open_in_pane(&state, 1, "main", Some(7));
         let other = open_in_pane(&state, 2, "main", Some(8));
         let unbound = open(&state, 3, "main");
-        assert_eq!(state.pane_target(7).map(|t| t.pty_id), Some(1));
-        assert_eq!(state.pane_target(8).map(|t| t.pty_id), Some(2));
-        assert!(state.pane_target(9).is_none());
+        assert_eq!(state.pane_target(7, Some(1)).map(|t| t.pty_id), Some(1));
+        assert_eq!(state.pane_target(8, Some(2)).map(|t| t.pty_id), Some(2));
+        assert!(state.pane_target(9, Some(3)).is_none());
 
         // A respawn in the same pane wins over the older terminal.
         let respawn = open_in_pane(&state, 4, "main", Some(7));
-        let target = state.pane_target(7).unwrap();
+        let target = state.pane_target(7, Some(4)).unwrap();
         assert_eq!(target.pty_id, 4);
         assert_eq!(&*target.owner, "main");
         assert!(std::sync::Arc::ptr_eq(&target.link, &respawn.link));
+        assert!(state.pane_target(7, Some(1)).is_none());
+
+        // Window-local leaf ids can be identical.
+        let second_window = open_in_pane(&state, 5, "second", Some(7));
+        assert_eq!(&*state.pane_target(7, Some(4)).unwrap().owner, "main");
+        assert_eq!(&*state.pane_target(7, Some(5)).unwrap().owner, "second");
 
         // A closed or finished terminal is no longer reachable.
         drop(state.take(4));
-        assert_eq!(state.pane_target(7).map(|t| t.pty_id), Some(1));
+        assert_eq!(state.pane_target(7, Some(1)).map(|t| t.pty_id), Some(1));
         first.finished.store(true, Ordering::Release);
-        assert!(state.pane_target(7).is_none());
-        let _ = (other, unbound);
-        for id in [1, 2, 3] {
+        assert!(state.pane_target(7, Some(1)).is_none());
+        let _ = (other, unbound, second_window);
+        for id in [1, 2, 3, 5] {
             if let Some(session) = state.take(id) {
                 reap(id, session, "test cleanup");
             }

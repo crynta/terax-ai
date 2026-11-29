@@ -308,3 +308,45 @@ fn workspace_transaction_replaces_related_topics_and_releases_deleted_spaces() {
     assert_eq!(deleted.change, Change::Replace(Value::Null));
     assert!(!hub.lock().topics.contains_key("space:a"));
 }
+
+#[test]
+fn private_entities_and_summary_share_a_commit_and_survive_only_the_owners_reconnect() {
+    let hub = StateHub::default();
+    hub.publish("agents", entities(&[], &[]));
+    let main = subscribe(&hub, "main", &["agents", "agents:summary"]);
+    let other = subscribe(&hub, "other", &["agents", "agents:summary"]);
+    hub.publish_for(
+        "main",
+        [
+            ("agents", entities(&[("1", json!({"leafId": 1}))], &[])),
+            ("agents:summary", Change::Replace(json!({"activeCount": 1}))),
+        ],
+    );
+    let update = take(&hub, "main", main);
+    assert_eq!(update.frames.len(), 2);
+    hub.publish("agents:summary", Change::Replace(json!({"activeCount": 0})));
+    assert!(take(&hub, "main", update.rev).frames.is_empty());
+    let defaults = take(&hub, "other", other);
+    assert_eq!(defaults.frames.len(), 1);
+    assert_eq!(
+        defaults.frames[0].change,
+        Change::Replace(json!({"activeCount": 0}))
+    );
+    assert_eq!(
+        take(&hub, "other", 0).frames[0].change,
+        Change::Replace(json!({}))
+    );
+    hub.close_window("main");
+    subscribe(&hub, "main", &["agents"]);
+    assert_eq!(
+        take(&hub, "main", 0).frames[0].change,
+        Change::Replace(json!({"1":{"leafId":1}}))
+    );
+    hub.close_window("main");
+    hub.forget_private_topics("main");
+    subscribe(&hub, "main", &["agents"]);
+    assert_eq!(
+        take(&hub, "main", 0).frames[0].change,
+        Change::Replace(json!({}))
+    );
+}
