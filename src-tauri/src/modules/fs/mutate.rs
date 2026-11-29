@@ -8,7 +8,7 @@ use tauri::{AppHandle, Manager, State};
 
 /// Tells the file-list cache that something under `path` changed. The watcher
 /// only covers expanded directories, so our own mutations report themselves.
-pub(super) fn note_changed(index: &FileIndexState, entry: &Path) {
+pub(crate) fn note_changed(index: &FileIndexState, entry: &Path) {
     note_dir_changed(index, entry.parent().unwrap_or(entry));
 }
 
@@ -31,8 +31,8 @@ pub enum FsMoveResult {
 #[derive(Debug, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FsDeleteBatchResult {
-    deleted: Vec<String>,
-    failed: usize,
+    pub(crate) deleted: Vec<String>,
+    pub(crate) failed: usize,
 }
 
 fn metadata_if_exists(path: &Path) -> io::Result<Option<std::fs::Metadata>> {
@@ -50,7 +50,7 @@ fn is_conflict(error: &io::Error) -> bool {
     )
 }
 
-fn resolve_authorized_root(
+pub(crate) fn resolve_authorized_root(
     root: &str,
     workspace: &WorkspaceEnv,
     registry: &WorkspaceRegistry,
@@ -69,7 +69,7 @@ fn resolve_authorized_root(
     }
 }
 
-fn authorize_mutation_entry(path: &Path, root: &Path) -> Result<(), String> {
+pub(crate) fn authorize_mutation_entry(path: &Path, root: &Path) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("path has no parent: {}", path.display()))?;
@@ -250,14 +250,19 @@ pub async fn fs_create_file(
     .await
 }
 
-fn create_file(p: &Path) -> Result<(), String> {
-    if p.exists() {
-        return Err(format!("already exists: {}", p.display()));
-    }
-    std::fs::write(p, "").map_err(|e| {
-        log::debug!("fs_create_file({}) failed: {e}", p.display());
-        e.to_string()
-    })
+pub(crate) fn create_file(p: &Path) -> Result<(), String> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(p)
+        .map(|_| ())
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                return format!("already exists: {}", p.display());
+            }
+            log::debug!("fs_create_file({}) failed: {e}", p.display());
+            e.to_string()
+        })
 }
 
 /// Creates a new directory. Fails if the directory already exists.
@@ -281,7 +286,7 @@ pub async fn fs_create_dir(
     .await
 }
 
-fn create_dir(p: &Path) -> Result<(), String> {
+pub(crate) fn create_dir(p: &Path) -> Result<(), String> {
     if p.exists() {
         return Err(format!("already exists: {}", p.display()));
     }
@@ -355,7 +360,7 @@ pub async fn fs_move(
     .await
 }
 
-fn fs_move_impl(
+pub(crate) fn fs_move_impl(
     from: &str,
     to: &str,
     root: &Path,

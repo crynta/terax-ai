@@ -1,6 +1,12 @@
 import { commands } from "@/core/commands";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { createStore, getOwner, onCleanup, reconcile } from "solid-js";
+import {
+  createSignal,
+  createStore,
+  getOwner,
+  onCleanup,
+  reconcile,
+} from "solid-js";
 
 type StateValue =
   | string
@@ -117,12 +123,22 @@ export function createStateClient(transport: StateTransport) {
   const topics = new Map<string, ReturnType<typeof createTopic>>();
   const subscriptions = new Set<string>();
   let token: string | undefined;
+  let sessionUsers = 0;
+  const [sessionToken, setSessionToken] = createSignal<string>();
+  async function open() {
+    if (token === undefined) {
+      token = await transport.open();
+      setSessionToken(token);
+    }
+    return token;
+  }
   let since = 0;
   let polling = false;
   let syncing = false;
 
   function expire() {
     token = undefined;
+    setSessionToken(undefined);
     since = 0;
     subscriptions.clear();
   }
@@ -184,6 +200,14 @@ export function createStateClient(transport: StateTransport) {
         // Commands are serialized so a rapid unmount/remount cannot leave
         // the server unsubscribed while the client still has a consumer.
         let retry = false;
+        if (sessionUsers && token === undefined) {
+          try {
+            await open();
+          } catch {
+            await retryDelay();
+            continue;
+          }
+        }
         for (const [name, topic] of topics) {
           try {
             if (topic.count === 0 && subscriptions.has(name) && token) {
@@ -193,9 +217,8 @@ export function createStateClient(transport: StateTransport) {
             if (topic.count === 0) {
               topics.delete(name);
             } else if (!topic.invalid && !subscriptions.has(name)) {
-              token ??= await transport.open();
+              const activeToken = await open();
               if (topic.count === 0) continue;
-              const activeToken = token;
               await transport.subscribe(name, activeToken);
               if (token === activeToken) subscriptions.add(name);
             }
@@ -215,6 +238,7 @@ export function createStateClient(transport: StateTransport) {
         if (retry) {
           await retryDelay();
         } else if (
+          (!sessionUsers || token !== undefined) &&
           [...topics].every(
             ([name, topic]) =>
               topic.count > 0 && (topic.invalid || subscriptions.has(name)),
@@ -229,6 +253,18 @@ export function createStateClient(transport: StateTransport) {
   }
 
   return {
+    // Scoped native commands register their root or repository before the
+    // client knows its topic names. Reopen them when this generation changes.
+    useStateStreamToken() {
+      if (!getOwner())
+        throw new Error("useStateStreamToken requires a Solid owner");
+      sessionUsers++;
+      onCleanup(() => {
+        sessionUsers--;
+      });
+      void syncSubscriptions();
+      return sessionToken;
+    },
     useTopic(name: string): TopicStore {
       if (!getOwner()) throw new Error("useTopic requires a Solid owner");
       let topic = topics.get(name);
@@ -257,13 +293,14 @@ async function setSubscription(
     await command(topic, token);
   } catch (error) {
     if (error === "state stream is closed") throw new StreamExpired();
-    if (error === "invalid state topic") throw new InvalidTopic();
+    if (error === "invalid state topic" || error === "unknown state topic")
+      throw new InvalidTopic();
     throw error;
   }
 }
 
 // Each window's webview runs its own copy of this module.
-export const { useTopic } = createStateClient({
+export const { useTopic, useStateStreamToken } = createStateClient({
   open: commands.stateStreamOpen,
   subscribe: (topic, token) =>
     setSubscription(commands.stateSubscribe, topic, token),

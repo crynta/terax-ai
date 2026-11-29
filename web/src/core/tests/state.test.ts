@@ -32,9 +32,11 @@ function fakeStream() {
         }),
     ),
   };
-  const { useTopic } = createStateClient(transport);
+  const { useTopic, useStateStreamToken } = createStateClient(transport);
   return {
     ...transport,
+    session: () =>
+      createRoot((dispose) => ({ token: useStateStreamToken(), dispose })),
     mount: (name: string) =>
       createRoot((dispose) => ({ store: useTopic(name), dispose })),
     async nextPoll(since: number, count: number) {
@@ -292,4 +294,25 @@ it("starts healthy subscriptions while another topic is rejected", async () => {
     ),
   );
   stream.send({ rev: 3, snapshot: true, frames: [] });
+});
+
+it("opens scoped registrations on the same session as the first topic", async () => {
+  const stream = fakeStream();
+  const registration = stream.session();
+  await vi.waitFor(() => {
+    flush();
+    expect(registration.token()).toBe("token");
+  });
+  expect(stream.poll).not.toHaveBeenCalled();
+  const files = stream.mount("git:r1:files");
+  await stream.nextPoll(0, 1);
+  expect(stream.open).toHaveBeenCalledOnce();
+  expect(stream.subscribe).toHaveBeenCalledExactlyOnceWith(
+    "git:r1:files",
+    registration.token(),
+  );
+  files.dispose();
+  registration.dispose();
+  await vi.waitFor(() => expect(stream.unsubscribe).toHaveBeenCalledOnce());
+  stream.send({ rev: 1, snapshot: true, frames: [] });
 });

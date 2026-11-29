@@ -1,6 +1,25 @@
 use super::*;
 use tauri::http::Method;
 
+#[derive(Default)]
+struct Demand {
+    changes: std::cell::RefCell<Vec<(String, bool)>>,
+}
+
+impl TopicDemand for Demand {
+    fn set_demand(&self, _: &str, topic: &str, subscribed: bool) -> bool {
+        if topic == "git:unknown" {
+            return false;
+        }
+        self.changes
+            .borrow_mut()
+            .push((topic.to_owned(), subscribed));
+        true
+    }
+
+    fn close_window(&self, _: &str) {}
+}
+
 const APP_ORIGIN: &[u8] = b"tauri://localhost";
 
 fn check(
@@ -29,7 +48,8 @@ fn body(token: &str, since: u64) -> Vec<u8> {
 #[test]
 fn admission_checks_origin_token_webview_and_length() {
     let state = StateStream::default();
-    let token = state.open("main").unwrap();
+    let demand = Demand::default();
+    let token = state.open("main", &demand).unwrap();
     let request = body(&token, 1);
     let app = |body: &[u8]| check(&state, "main", APP_ORIGIN, body);
     assert!(matches!(
@@ -76,11 +96,12 @@ fn admission_checks_origin_token_webview_and_length() {
 #[tokio::test(start_paused = true)]
 async fn admitted_old_token_cannot_poll_new_generation_and_poll_keeps_alive() {
     let state = StateStream::default();
-    let token = state.open("main").unwrap();
+    let demand = Demand::default();
+    let token = state.open("main", &demand).unwrap();
     let stale = decode(&body(&token, 0)).unwrap().1;
-    let opened = state.open("main").unwrap();
+    let opened = state.open("main", &demand).unwrap();
     assert!(state
-        .set_subscribed("main", "agents".into(), &token, true)
+        .set_subscribed("main", "agents".into(), &token, true, &demand)
         .is_err());
     let current = |since| decode(&body(&opened, since)).unwrap().1;
     assert_eq!(poll(&state, "main", stale).await.0, StatusCode::GONE);
@@ -97,5 +118,39 @@ async fn admitted_old_token_cannot_poll_new_generation_and_poll_keeps_alive() {
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&payload).unwrap(),
         serde_json::json!({"rev": 1, "snapshot": false, "frames": []})
+    );
+}
+
+#[test]
+fn demand_tracks_actual_membership_through_reopen_close_and_stale_commands() {
+    let state = StateStream::default();
+    let demand = Demand::default();
+    let first = state.open("main", &demand).unwrap();
+    let second = state.open("settings", &demand).unwrap();
+    let subscribe = |label, topic: &str, token, active| {
+        state.set_subscribed(label, topic.to_owned(), token, active, &demand)
+    };
+    assert!(subscribe("main", "git:unknown", &first, true).is_err());
+    for _ in 0..2 {
+        subscribe("main", "git:r", &first, true).unwrap();
+    }
+    subscribe("settings", "git:r", &second, true).unwrap();
+    let new = state.open("main", &demand).unwrap();
+    assert!(state
+        .with_open_window("main", &first, || panic!("stale registration"))
+        .is_err());
+    assert_eq!(state.with_open_window("main", &new, || 42), Ok(42));
+    assert!(subscribe("main", "git:r", &first, true).is_err());
+    subscribe("main", "git:r", &new, false).unwrap();
+    state.close("settings", &demand);
+    state.close("settings", &demand);
+    assert_eq!(
+        demand.changes.take(),
+        [
+            ("git:r".into(), true),
+            ("git:r".into(), true),
+            ("git:r".into(), false),
+            ("git:r".into(), false)
+        ]
     );
 }

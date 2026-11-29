@@ -89,11 +89,14 @@ struct Running {
 pub type Tap = Arc<dyn Fn(&[String]) + Send + Sync>;
 
 type Taps = Arc<RwLock<Vec<(u64, Tap)>>>;
+type ListingTap = fn(&AppHandle, &[String]);
+type ListingTapSlot = Arc<RwLock<Option<ListingTap>>>;
 
 #[derive(Default)]
 pub struct FsWatchState {
     inner: Mutex<Option<Running>>,
     taps: Taps,
+    listing_tap: ListingTapSlot,
     next_tap: std::sync::atomic::AtomicU64,
 }
 
@@ -102,7 +105,7 @@ struct ChangedPayload {
     paths: Vec<String>,
 }
 
-fn start(app: &AppHandle, taps: Taps) -> Result<Running, String> {
+fn start(app: &AppHandle, taps: Taps, listing_tap: ListingTapSlot) -> Result<Running, String> {
     let (tx, rx) = mpsc::channel::<Batch>();
     let shared = Arc::new(Shared {
         set: Mutex::new(WatchSet::default()),
@@ -121,7 +124,7 @@ fn start(app: &AppHandle, taps: Taps) -> Result<Running, String> {
     std::thread::Builder::new()
         .name("terax-fs-watch".into())
         .stack_size(256 * 1024)
-        .spawn(move || drain_loop(rx, drain_shared, app, index, taps))
+        .spawn(move || drain_loop(rx, drain_shared, app, index, taps, listing_tap))
         .map_err(|e| e.to_string())?;
     Ok(Running {
         shared,
@@ -136,6 +139,7 @@ fn drain_loop(
     app: AppHandle,
     index: FileIndexState,
     taps: Taps,
+    listing_tap: ListingTapSlot,
 ) {
     loop {
         let Ok(first) = rx.recv() else { return };
@@ -161,21 +165,32 @@ fn drain_loop(
         for path in &touched {
             index.note_change(path);
         }
-        if !touched.is_empty() {
-            let listeners: Vec<Tap> = taps
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .map(|(_, tap)| tap.clone())
-                .collect();
-            for tap in listeners {
-                tap(&touched);
-            }
-        }
+        notify(&taps, &touched);
         if report.is_empty() {
             continue;
         }
+        let tap = *listing_tap
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(tap) = tap {
+            tap(&app, &report);
+        }
         let _ = app.emit("fs:changed", ChangedPayload { paths: report });
+    }
+}
+
+fn notify(taps: &Taps, paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    let listeners: Vec<Tap> = taps
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(_, tap)| tap.clone())
+        .collect();
+    for tap in listeners {
+        tap(paths);
     }
 }
 
@@ -246,7 +261,7 @@ fn resolve_changes_with(
 }
 
 // Canonical keys keep add/remove symmetric regardless of how the path was spelled.
-fn prepare_dirs(
+pub(crate) fn prepare_dirs(
     registry: &WorkspaceRegistry,
     workspace: &WorkspaceEnv,
     paths: Vec<String>,
@@ -290,7 +305,7 @@ impl FsWatchState {
             if !create {
                 return Ok(None);
             }
-            *guard = Some(start(app, self.taps.clone())?);
+            *guard = Some(start(app, self.taps.clone(), self.listing_tap.clone())?);
         }
         Ok(guard.as_mut().map(f))
     }
@@ -305,6 +320,14 @@ impl FsWatchState {
             .unwrap_or_else(|e| e.into_inner())
             .push((id, tap));
         id
+    }
+
+    /// Receives the same coalesced, listing-filtered paths as `fs:changed`.
+    pub(crate) fn set_listing_tap(&self, tap: Option<ListingTap>) {
+        *self
+            .listing_tap
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = tap;
     }
 
     pub(crate) fn remove_tap(&self, id: u64) {
@@ -867,3 +890,7 @@ mod tests {
         assert_eq!(changes.report, vec![to_canon(&file)]);
     }
 }
+
+#[cfg(test)]
+#[path = "../explorer/tests/watch.rs"]
+mod explorer_tests;
