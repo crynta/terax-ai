@@ -21,7 +21,6 @@ export const commands = {
 	themesCustomSave: (theme: Theme_Deserialize, durable: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("themes_custom_save", { theme, durable }, options),
 	themesCustomGet: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Theme_Serialize | null>("themes_custom_get", { id }, options),
 	themesCustomDelete: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("themes_custom_delete", { id }, options),
-	stateStreamOpen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("state_stream_open", undefined, options),
 	stateSubscribe: (topic: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("state_subscribe", { topic, token }, options),
 	stateUnsubscribe: (topic: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("state_unsubscribe", { topic, token }, options),
 	/**
@@ -242,6 +241,7 @@ export const commands = {
 	 */
 	windowSetBackdrop: (enabled: boolean, dark: boolean, background: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("window_set_backdrop", { enabled, dark, background }, options),
 	windowPresentationState: (options?: InvokeOptions) => __TAURI_INVOKE<PresentationSnapshot>("window_presentation_state", undefined, options),
+	stateStreamOpen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("state_stream_open", undefined, options),
 };
 
 /* Types */

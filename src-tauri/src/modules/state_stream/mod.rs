@@ -1,10 +1,12 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde::Deserialize;
 use tauri::http::{self, header, HeaderValue, StatusCode};
+use tauri::ipc::Invoke;
 use tauri::{Manager, Runtime, State, UriSchemeContext, UriSchemeResponder, Webview};
-use terax_state::{PollError, StateHub, StatePoll};
+use terax_state::{Change, PollError, StateHub, StatePoll};
 
 use super::stream_admission::{self, Admission, AllowedOrigins, Incoming, StreamTokens};
 
@@ -13,30 +15,88 @@ const KEEPALIVE: Duration = Duration::from_secs(25);
 
 #[derive(Default)]
 pub struct StateStream {
-    pub hub: Arc<StateHub>,
-    lifecycle: Mutex<()>,
+    hub: Arc<StateHub>,
+    lifecycle: Mutex<Documents>,
     tokens: StreamTokens,
     origins: OnceLock<AllowedOrigins>,
 }
 
+#[derive(Default)]
+struct Documents {
+    generation: u64,
+    by_label: HashMap<String, u64>,
+}
+
+pub(crate) struct Document {
+    label: String,
+    generation: u64,
+}
+
+impl specta::function::FunctionArg for Document {
+    fn to_datatype(_: &mut specta::Types) -> Option<specta::datatype::DataType> {
+        None
+    }
+}
+
 impl StateStream {
-    fn lifecycle(&self) -> MutexGuard<'_, ()> {
+    pub fn publisher(&self) -> impl Fn(&'static str, Change) + Send + Sync + 'static {
+        let hub = Arc::clone(&self.hub);
+        move |topic, change| hub.publish(topic, change)
+    }
+
+    pub fn publish(&self, topic: &str, change: Change) {
+        self.hub.publish(topic, change);
+    }
+
+    pub fn publish_batch<'a>(&self, changes: impl IntoIterator<Item = (&'a str, Change)>) {
+        self.hub.publish_batch(changes);
+    }
+
+    fn lifecycle(&self) -> MutexGuard<'_, Documents> {
         self.lifecycle
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn open(&self, label: &str) -> Result<String, &'static str> {
+    fn admit_open(&self, label: &str) -> Result<Document, &'static str> {
+        let generation = *self
+            .lifecycle()
+            .by_label
+            .get(label)
+            .ok_or("state stream document is no longer current")?;
+        Ok(Document {
+            label: label.to_owned(),
+            generation,
+        })
+    }
+
+    fn open(&self, document: Document) -> Result<String, &'static str> {
         let token = stream_admission::os_token()
             .map_err(|_| "the operating system could not issue a state stream token")?;
-        let _lifecycle = self.lifecycle();
-        self.hub.open_window(label);
-        self.tokens.publish(&Arc::from(label), token);
+        let lifecycle = self.lifecycle();
+        if lifecycle.by_label.get(&document.label) != Some(&document.generation) {
+            return Err("state stream document is no longer current");
+        }
+        self.hub.open_window(&document.label);
+        self.tokens.publish(&Arc::from(document.label), token);
         Ok(format!("{token:016x}"))
     }
 
+    pub fn page_started(&self, label: &str) {
+        let mut lifecycle = self.lifecycle();
+        lifecycle.generation += 1;
+        let generation = lifecycle.generation;
+        lifecycle.by_label.insert(label.to_owned(), generation);
+        self.revoke_stream(label);
+    }
+
     pub fn close(&self, label: &str) {
-        let _lifecycle = self.lifecycle();
+        let mut lifecycle = self.lifecycle();
+        lifecycle.by_label.remove(label);
+        self.revoke_stream(label);
+    }
+
+    fn revoke_stream(&self, label: &str) {
         self.tokens.revoke(label);
         self.hub.close_window(label);
     }
@@ -67,13 +127,25 @@ impl StateStream {
     }
 }
 
-#[tauri::command]
+pub(crate) fn invoke_open(invoke: Invoke<tauri::Wry>) -> bool {
+    let webview = invoke.message.webview_ref();
+    let state = webview.state::<StateStream>();
+    // Tauri resolves async command arguments inside the spawned task.
+    let document = state.admit_open(webview.label());
+    let app = webview.app_handle().clone();
+    invoke.resolver.respond_async(async move {
+        let document = document?;
+        state_stream_open(app.state::<StateStream>(), document).map_err(Into::into)
+    });
+    true
+}
+
 #[specta::specta]
-pub async fn state_stream_open(
-    webview: Webview,
+pub(crate) fn state_stream_open(
     state: State<'_, StateStream>,
+    document: Document,
 ) -> Result<String, String> {
-    state.open(webview.label()).map_err(str::to_owned)
+    state.open(document).map_err(str::to_owned)
 }
 
 #[tauri::command]
