@@ -1,4 +1,5 @@
 use serde::Serialize;
+pub use terax_state::scm::GitChangedFile;
 
 pub(crate) const DEFAULT_TIMEOUT_SECS: u64 = 30;
 pub(crate) const NETWORK_TIMEOUT_SECS: u64 = 120;
@@ -14,19 +15,6 @@ pub struct GitRepoInfo {
     pub branch: String,
     pub upstream: Option<String>,
     pub is_detached: bool,
-}
-
-#[derive(Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct GitChangedFile {
-    pub path: String,
-    pub original_path: Option<String>,
-    pub index_status: String,
-    pub worktree_status: String,
-    pub staged: bool,
-    pub unstaged: bool,
-    pub untracked: bool,
-    pub status_label: String,
 }
 
 #[derive(Serialize, specta::Type)]
@@ -105,6 +93,23 @@ pub struct GitLogEntry {
     pub files_changed: u32,
     pub insertions: u32,
     pub deletions: u32,
+}
+
+#[derive(serde::Deserialize, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHistoryCursor {
+    pub head: String,
+    pub offset: u32,
+    pub graph: terax_state::history::GraphState,
+}
+
+#[derive(Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHistoryPage {
+    pub commits: Vec<GitLogEntry>,
+    pub rows: Vec<terax_state::history::GraphRow>,
+    pub rail_width: u32,
+    pub next_cursor: Option<GitHistoryCursor>,
 }
 
 #[derive(Serialize, specta::Type)]

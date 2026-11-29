@@ -4,7 +4,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { setThemeId as persistThemeId } from "@/modules/settings/store";
 import type { Tab } from "@/modules/tabs";
 import { currentWorkspaceEnv } from "@/modules/workspace";
-import { listCustomThemes, saveCustomTheme } from "./customThemes";
+import { getCustomTheme, saveCustomTheme } from "./customThemes";
 import {
   isThemeFilePath,
   onThemeEdit,
@@ -65,9 +65,9 @@ export function useThemeFileEditing({ tabsRef, openFileTab }: Params) {
       const theme =
         req.action === "create"
           ? starterTheme()
-          : (await listCustomThemes()).find((t) => t.id === req.id);
+          : await getCustomTheme(req.id);
       if (!theme) return;
-      if (req.action === "create") await saveCustomTheme(theme);
+      if (req.action === "create") await saveCustomTheme(theme, true);
       const path = await themeFilePath(theme.id);
       const open = tabsRef.current.some(
         (t) => t.kind === "editor" && t.path === path,
