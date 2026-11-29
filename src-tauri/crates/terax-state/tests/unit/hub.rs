@@ -74,6 +74,60 @@ fn patch_order_and_entity_coalescing_converge_with_snapshot() {
 }
 
 #[test]
+fn captured_snapshot_keeps_the_batched_values_and_revision_across_a_publish() {
+    let hub = StateHub::default();
+    let tree = json!({"old": {"text": "x".repeat(MAX_PENDING_BYTES)}});
+    hub.publish_batch([
+        ("tree", Change::Replace(tree.clone())),
+        ("meta", Change::Replace(json!(1))),
+    ]);
+    hub.open_window("main");
+    for topic in ["tree", "meta"] {
+        hub.set_subscribed("main", topic.into(), true).unwrap();
+    }
+    let mut poll = hub.begin_poll("main", 0).unwrap();
+    let captured = poll.capture(None).unwrap().unwrap();
+    let captured_tree = &captured.snapshot.as_ref().unwrap()[1].1;
+    let Some(TopicValue::Object(object)) = captured_tree else {
+        panic!("the tree was not captured");
+    };
+    {
+        let inner = hub.lock();
+        let TopicValue::Object(current) = &inner.topics["tree"] else {
+            panic!("the tree was not retained");
+        };
+        assert!(Arc::ptr_eq(object, current));
+    }
+
+    hub.publish_batch([
+        ("tree", entities(&[("new", json!(true))], &["old"])),
+        ("meta", Change::Replace(json!(2))),
+    ]);
+
+    let response = captured.into_response();
+    assert_eq!(
+        serde_json::to_value(response).unwrap(),
+        json!({
+            "rev": 1, "snapshot": true, "frames": [
+                {"topic": "meta", "rev": 1, "kind": "replace", "data": 1},
+                {"topic": "tree", "rev": 1, "kind": "replace", "data": tree}
+            ]
+        })
+    );
+    drop(poll);
+    let patch = take(&hub, "main", 1);
+    assert!(!patch.snapshot);
+    assert_eq!(patch.rev, 3);
+    let snapshot = take(&hub, "main", 1);
+    assert!(snapshot.snapshot);
+    assert_eq!(snapshot.frames[0].change, Change::Replace(json!(2)));
+    assert_eq!(
+        snapshot.frames[1].change,
+        Change::Replace(json!({"new": true}))
+    );
+}
+
+#[test]
 fn replace_discards_prior_deltas_but_includes_later_deltas() {
     let hub = StateHub::default();
     let rev = subscribe(&hub, "main", &["agents"]);
@@ -151,15 +205,27 @@ fn overflow_forces_snapshot_for_both_topic_count_and_retained_bytes() {
     }
     let snapshot = take(&hub, "main", rev);
     assert!(snapshot.snapshot);
+    assert_eq!(snapshot.rev, rev + 1);
     assert_eq!(snapshot.frames.len(), topics.len());
+    assert_eq!(snapshot.frames[0].change, Change::Replace(json!("0")));
 
     let large = Value::String("x".repeat(MAX_PENDING_BYTES / 2));
     hub.publish("0", entities(&[("first", large.clone())], &[]));
-    hub.publish("0", entities(&[("second", large)], &[]));
-    let window = &hub.lock().windows["main"];
-    assert!(window.snapshot);
-    assert_eq!(window.pending_bytes, 0);
-    assert!(window.pending.is_empty());
+    hub.publish("0", entities(&[("second", large.clone())], &[]));
+    {
+        let inner = hub.lock();
+        let window = &inner.windows["main"];
+        assert!(window.snapshot);
+        assert_eq!(window.pending_bytes, 0);
+        assert!(window.pending.is_empty());
+    }
+    let recovered = take(&hub, "main", snapshot.rev);
+    assert!(recovered.snapshot);
+    assert_eq!(recovered.rev, snapshot.rev + 1);
+    assert_eq!(
+        recovered.frames[0].change,
+        Change::Replace(json!({"first": large, "second": large}))
+    );
 }
 
 #[test]
@@ -276,4 +342,163 @@ fn ten_thousand_publishes_across_fifty_topics_keep_one_bounded_patch_each() {
             entities(&[("branch", json!(9950 + index))], &[])
         );
     }
+}
+
+#[test]
+fn batch_wakes_a_held_poll_with_the_summary_and_matching_file_changes() {
+    let hub = StateHub::default();
+    let rev = subscribe(&hub, "main", &["git:r", "git:r:files"]);
+    let mut waiting = hub.begin_poll("main", rev).unwrap();
+    let mut ready = pin!(waiting.ready());
+    let wakes = Arc::new(CountWakes::default());
+    let waker = Waker::from(wakes.clone());
+    let mut context = Context::from_waker(&waker);
+    assert!(ready.as_mut().poll(&mut context).is_pending());
+    let summary = Change::Replace(json!({"changedCount": 1}));
+    let files = entities(&[("a", json!({"staged":true}))], &[]);
+    hub.publish_batch([("git:r", summary.clone()), ("git:r:files", files.clone())]);
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    let Poll::Ready(Ok(response)) = ready.poll(&mut context) else {
+        panic!("poll did not receive the completed refresh");
+    };
+    assert_eq!(response.frames.len(), 2);
+    assert_eq!(response.frames[0].change, summary);
+    assert_eq!(response.frames[1].change, files);
+}
+
+#[test]
+fn private_entities_and_summary_share_a_commit_and_survive_only_the_owners_reconnect() {
+    let hub = StateHub::default();
+    hub.publish("agents", entities(&[], &[]));
+    let main = subscribe(&hub, "main", &["agents", "agents:summary"]);
+    let other = subscribe(&hub, "other", &["agents", "agents:summary"]);
+    hub.publish_for(
+        "main",
+        [
+            ("agents", entities(&[("1", json!({"leafId": 1}))], &[])),
+            ("agents:summary", Change::Replace(json!({"activeCount": 1}))),
+        ],
+    );
+    let update = take(&hub, "main", main);
+    assert_eq!(update.frames.len(), 2);
+    hub.publish("agents:summary", Change::Replace(json!({"activeCount": 0})));
+    assert!(take(&hub, "main", update.rev).frames.is_empty());
+    let defaults = take(&hub, "other", other);
+    assert_eq!(defaults.frames.len(), 1);
+    assert_eq!(
+        defaults.frames[0].change,
+        Change::Replace(json!({"activeCount": 0}))
+    );
+    assert_eq!(
+        take(&hub, "other", 0).frames[0].change,
+        Change::Replace(json!({}))
+    );
+    hub.close_window("main");
+    subscribe(&hub, "main", &["agents"]);
+    assert_eq!(
+        take(&hub, "main", 0).frames[0].change,
+        Change::Replace(json!({"1":{"leafId":1}}))
+    );
+    hub.close_window("main");
+    hub.forget_private_topics("main");
+    subscribe(&hub, "main", &["agents"]);
+    assert_eq!(
+        take(&hub, "main", 0).frames[0].change,
+        Change::Replace(json!({}))
+    );
+}
+
+#[test]
+fn forgetting_an_override_wakes_live_subscribers_with_a_global_snapshot() {
+    let hub = StateHub::default();
+    hub.publish("agents", Change::Replace(json!({"global": {}})));
+    hub.publish_for(
+        "main",
+        [("agents", Change::Replace(json!({"private": {}})))],
+    );
+    let rev = subscribe(&hub, "main", &["agents"]);
+    let mut poll = hub.begin_poll("main", rev).unwrap();
+    let mut ready = pin!(poll.ready());
+    let wakes = Arc::new(CountWakes::default());
+    let waker = Waker::from(wakes.clone());
+    let mut context = Context::from_waker(&waker);
+    assert!(ready.as_mut().poll(&mut context).is_pending());
+
+    hub.forget_private_topics("main");
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    let Poll::Ready(Ok(response)) = ready.poll(&mut context) else {
+        panic!("removal did not make the poll ready");
+    };
+    assert!(response.snapshot);
+    assert_eq!(
+        response.frames[0].change,
+        Change::Replace(json!({"global": {}}))
+    );
+}
+
+#[test]
+fn workspace_transaction_replaces_related_topics_and_releases_deleted_spaces() {
+    let hub = StateHub::default();
+    let rev = subscribe(&hub, "main", &["workspace", "space:a", "space:b"]);
+    let updates = vec![
+        ("workspace".into(), Some(json!({"activeId": "a"}))),
+        ("space:a".into(), Some(json!({"tabs": [10]}))),
+    ];
+    assert!(hub.replace_topics(updates.clone()));
+    assert!(!hub.replace_topics(updates));
+    let batch = take(&hub, "main", rev);
+    assert_eq!(batch.frames.len(), 2);
+    hub.replace_topics([
+        ("workspace".into(), Some(json!({"activeId": "b"}))),
+        ("space:a".into(), None),
+        ("space:b".into(), Some(json!({"tabs": [11]}))),
+    ]);
+    let next = take(&hub, "main", batch.rev);
+    assert_eq!(next.frames.len(), 3);
+    assert_eq!(next.frames[1].change, Change::Replace(Value::Null));
+    let restored = take(&hub, "main", 0);
+    assert!(restored.snapshot);
+    let deleted = restored
+        .frames
+        .iter()
+        .find(|frame| frame.topic == "space:a")
+        .unwrap();
+    assert_eq!(deleted.change, Change::Replace(Value::Null));
+    assert!(!hub.lock().topics.contains_key("space:a"));
+}
+
+#[test]
+fn workspace_removal_preserves_the_private_snapshot_and_pending_entities() {
+    let hub = StateHub::default();
+    hub.replace_topics([("space:a".into(), Some(json!({"global": 1})))]);
+    let owner = subscribe(&hub, "main", &["space:a"]);
+    let other = subscribe(&hub, "other", &["space:a"]);
+    hub.publish_for("main", [("space:a", entities(&[("private", json!(2))], &[]))]);
+    assert!(!take(&hub, "main", owner).snapshot);
+
+    let mut poll = hub.begin_poll("main", 0).unwrap();
+    let captured = poll.capture(None).unwrap().unwrap();
+    drop(poll);
+
+    let delta = entities(&[("private", json!(3))], &[]);
+    hub.publish_for("main", [("space:a", delta.clone())]);
+    assert!(hub.replace_topics([("space:a".into(), None)]));
+
+    let snapshot = captured.into_response();
+    assert_eq!(
+        snapshot.frames[0].change,
+        Change::Replace(json!({"global": 1, "private": 2}))
+    );
+    let owner_update = take(&hub, "main", snapshot.rev);
+    assert_eq!(owner_update.frames.len(), 1);
+    assert_eq!(owner_update.frames[0].change, delta);
+    assert_eq!(
+        take(&hub, "other", other).frames[0].change,
+        Change::Replace(Value::Null)
+    );
+
+    hub.forget_private_topics("main");
+    let fallback = take(&hub, "main", owner_update.rev);
+    assert!(fallback.snapshot);
+    assert_eq!(fallback.frames[0].change, Change::Replace(Value::Null));
 }

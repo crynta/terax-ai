@@ -106,11 +106,11 @@ export function ThemesSection() {
           setImportError(`${file.name}: ${result.error}`);
           return;
         }
-        await saveCustomTheme(result.theme);
+        await saveCustomTheme(result.theme, true);
         setThemeId(result.theme.id);
       } catch (e) {
         setImportError(
-          `${file.name}: ${e instanceof Error ? e.message : "failed to read"}`,
+          `${file.name}: ${e instanceof Error ? e.message : String(e)}`,
         );
         return;
       }

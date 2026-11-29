@@ -18,11 +18,14 @@ use super::{ip_kind, is_blocked_host_name, IpKind};
 pub const IDLE_TTL: Duration = Duration::from_secs(90);
 /// Distinct hosts kept warm; a handful of providers plus local servers.
 pub const MAX_CLIENTS: usize = 8;
+const PROVIDER_READ_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Profile {
     /// Provider calls: long-lived streaming responses, bounded redirects.
     Stream,
+    /// Native provider requests carry API credentials and conversation data.
+    Provider,
     /// Local-model reachability probe: short timeout, no redirects.
     Ping,
 }
@@ -168,9 +171,23 @@ pub fn redirect_decision(
     RedirectDecision::Follow
 }
 
-fn redirect_policy(allow_private: bool) -> reqwest::redirect::Policy {
+fn profile_redirect(
+    profile: Profile,
+    next: &reqwest::Url,
+    from: Option<&reqwest::Url>,
+    hops: usize,
+    allow_private: bool,
+) -> RedirectDecision {
+    if profile == Profile::Provider && from.is_some_and(|url| url.origin() != next.origin()) {
+        return RedirectDecision::Stop;
+    }
+    redirect_decision(next, from, hops, allow_private)
+}
+
+fn redirect_policy(profile: Profile, allow_private: bool) -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(move |attempt| {
-        match redirect_decision(
+        match profile_redirect(
+            profile,
             attempt.url(),
             attempt.previous().last(),
             attempt.previous().len(),
@@ -186,6 +203,9 @@ fn redirect_policy(allow_private: bool) -> reqwest::redirect::Policy {
 fn build_client(key: &ClientKey) -> Result<reqwest::Client, String> {
     ensure_crypto_provider();
     let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
+    if key.profile == Profile::Provider {
+        builder = builder.no_proxy().read_timeout(PROVIDER_READ_TIMEOUT);
+    }
     // Pin the resolver to the addresses that passed classification. Without
     // this, reqwest's own lookup could return a different (private or
     // metadata) address between classify and connect. The port is filled in
@@ -195,8 +215,8 @@ fn build_client(key: &ClientKey) -> Result<reqwest::Client, String> {
         builder = builder.resolve_to_addrs(&key.host, &addrs);
     }
     builder = match key.profile {
-        Profile::Stream => builder
-            .redirect(redirect_policy(key.allow_private))
+        Profile::Stream | Profile::Provider => builder
+            .redirect(redirect_policy(key.profile, key.allow_private))
             .pool_idle_timeout(IDLE_TTL)
             .pool_max_idle_per_host(2)
             // One stalled consumer must not starve other streams multiplexed
@@ -502,3 +522,7 @@ mod tests {
         build_client(&ping).expect("ping client");
     }
 }
+
+#[cfg(test)]
+#[path = "tests/provider.rs"]
+mod provider_tests;

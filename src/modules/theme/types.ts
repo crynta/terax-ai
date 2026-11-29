@@ -39,7 +39,7 @@ export type TerminalPalette = Partial<{
   fontFamily: string;
   fontWeight: string;
   fontSize: number;
-  ansi: readonly [
+  ansi: [
     string, string, string, string, string, string, string, string,
     string, string, string, string, string, string, string, string,
   ];
@@ -55,10 +55,9 @@ export type Theme = {
   name: string;
   author?: string;
   description?: string;
-  variants: {
-    light?: ThemeVariant;
-    dark?: ThemeVariant;
-  };
+  variants:
+    | { light: ThemeVariant; dark?: ThemeVariant }
+    | { light?: ThemeVariant; dark: ThemeVariant };
   editorTheme?: {
     light?: string;
     dark?: string;
