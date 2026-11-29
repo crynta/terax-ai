@@ -150,10 +150,14 @@ fn run_query(
             },
             Some(root),
         ) => {
+            #[cfg(windows)]
+            let file_query = target.query.replace('\\', "/");
+            #[cfg(not(windows))]
+            let file_query = target.query.clone();
             let result = search::run_search(
                 index,
                 root.into(),
-                target.query.clone(),
+                file_query,
                 Some(100),
                 Some(scope.workspace),
                 Some(scope.show_hidden),
