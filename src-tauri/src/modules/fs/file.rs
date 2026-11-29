@@ -2,17 +2,19 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 use std::{
     fs,
-    io::{Read, Write},
+    io::{self, Read, Write},
 };
 
-use serde::Serialize;
-use tauri::Emitter;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tauri::{Emitter, Manager};
 use tempfile::NamedTempFile;
 
 use super::blocking;
 use super::index::FileIndexState;
-use super::mutate::note_changed;
-use crate::modules::workspace::{resolve_path, WorkspaceEnv};
+use super::mutate::{note_changed, resolve_authorized_root};
+use super::read_policy::readable;
+use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
 
 const MAX_READ_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
 /// Ceiling for explicit "open anyway"; mirrored as FORCE_READ_LIMIT in useDocument.ts.
@@ -79,22 +81,7 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
         log::debug!("fs_read_file stat({}) failed: {e}", p.display());
         e.to_string()
     })?;
-    if !before.is_file() {
-        return Err("only regular files can be opened in the editor".into());
-    }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    // A FIFO swapped in after the metadata check must not block open().
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options.open(p).map_err(|e| e.to_string())?;
-    let meta = file.metadata().map_err(|e| e.to_string())?;
-    if !meta.is_file() {
-        return Err("only regular files can be opened in the editor".into());
-    }
+    let (file, meta) = open_regular(p, before).map_err(|error| error.to_string())?;
 
     let size = meta.len();
     let limit = if force {
@@ -132,6 +119,33 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
     }
 }
 
+fn open_regular(path: &Path, before: fs::Metadata) -> io::Result<(fs::File, fs::Metadata)> {
+    if !before.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "only regular files can be opened in the editor",
+        ));
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    // A FIFO swapped in after the metadata check must not block open().
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "only regular files can be opened in the editor",
+        ));
+    }
+
+    Ok((file, meta))
+}
+
 fn read_bounded(reader: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader.take(limit + 1).read_to_end(&mut bytes)?;
@@ -145,21 +159,42 @@ pub(super) struct FileWrittenEvent {
     pub(super) source: Option<String>,
 }
 
-/// Atomic write via O_EXCL tempfile in the target's parent, then rename.
-/// The random suffix is what blocks pre-staged symlink attacks.
-pub(crate) fn write_atomic(target: &Path, content: &[u8]) -> std::io::Result<()> {
-    let parent = target.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent")
-    })?;
+
+fn stage_write(target: &Path, content: &[u8]) -> io::Result<NamedTempFile> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
     let mut tmp = NamedTempFile::new_in(parent)?;
     tmp.as_file_mut().write_all(content)?;
     tmp.as_file_mut().sync_all()?;
-    tmp.persist(target).map_err(|e| e.error)?;
+    Ok(tmp)
+}
+
+/// Atomic write via O_EXCL tempfile in the target's parent, then rename.
+pub(crate) fn write_atomic(target: &Path, content: &[u8]) -> io::Result<()> {
+    stage_write(target, content)?
+        .persist(target)
+        .map_err(|e| e.error)?;
     Ok(())
 }
 
-/// Returns the new mtime so the editor can track disk state for conflict
-/// detection without a follow-up stat.
+fn publish_write(
+    tmp: NamedTempFile,
+    target: &Path,
+    original: Option<fs::Metadata>,
+) -> io::Result<(u64, bool)> {
+    let written = tmp.persist(target).map_err(|error| error.error)?;
+    if let Some(original) = &original {
+        let _ = written.set_permissions(original.permissions());
+    }
+    let mtime = written
+        .metadata()
+        .map(|meta| mtime_millis(&meta))
+        .unwrap_or(0);
+    Ok((mtime, original.is_none()))
+}
+
+/// Returns the new mtime without a follow-up stat.
 #[tauri::command]
 #[specta::specta]
 pub async fn fs_write_file(
@@ -174,28 +209,231 @@ pub async fn fs_write_file(
     let (path, mtime) = blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
         let target = resolve_path(&path, &workspace);
-        let _serialized = super::FILE_MUTATIONS
-            .lock()
-            .map_err(|_| "file mutation lock poisoned")?;
-        let original = fs::metadata(&target).ok();
-        write_atomic(&target, content.as_bytes()).map_err(|e| {
-            log::warn!("fs_write_file({}) failed: {e}", target.display());
-            e.to_string()
+        let write = || {
+            let tmp = stage_write(&target, content.as_bytes())?;
+            let _commit = super::FILE_MUTATIONS
+                .lock()
+                .map_err(|_| io::Error::other("file mutation lock poisoned"))?;
+            publish_write(tmp, &target, fs::metadata(&target).ok())
+        };
+        let (mtime, created) = write().map_err(|error| {
+            log::warn!("fs_write_file({}) failed: {error}", target.display());
+            error.to_string()
         })?;
-
-        if let Some(perms) = original.as_ref().map(|m| m.permissions()) {
-            let _ = fs::set_permissions(&target, perms);
-        }
-        if original.is_none() {
+        if created {
             note_changed(&index, &target);
         }
-        let mtime = fs::metadata(&target).map(|m| mtime_millis(&m)).unwrap_or(0);
         Ok((path, mtime))
     })
     .await?;
     let _ = app.emit("fs:file-written", FileWrittenEvent { path, source });
 
     Ok(mtime)
+}
+
+#[derive(Deserialize, Serialize, specta::Type)]
+pub struct EditorFileVersion {
+    hash: String,
+    size: u64,
+}
+
+#[derive(Serialize, specta::Type)]
+pub struct EditorFileRead {
+    file: ReadResult,
+    version: Option<EditorFileVersion>,
+}
+
+#[derive(Serialize, specta::Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum EditorSaveResult {
+    Saved {
+        version: EditorFileVersion,
+        mtime: u64,
+    },
+    Changed,
+    Unavailable,
+}
+
+fn content_version(content: &[u8]) -> EditorFileVersion {
+    EditorFileVersion {
+        hash: format!("{:x}", Sha256::digest(content)),
+        size: content.len() as u64,
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn fs_read_editor_file(
+    path: String,
+    workspace: Option<WorkspaceEnv>,
+    force: bool,
+) -> Result<EditorFileRead, String> {
+    blocking(move || {
+        let target = resolve_path(&path, &WorkspaceEnv::from_option(workspace));
+        let file = read_file_sync(&target, force)?;
+        let version = match &file {
+            ReadResult::Text { content, .. } => Some(content_version(content.as_bytes())),
+            _ => None,
+        };
+        Ok(EditorFileRead { file, version })
+    })
+    .await
+}
+
+fn version_matches(file: fs::File, expected: &EditorFileVersion) -> io::Result<bool> {
+    // Bound the read even if the file grows after checking its metadata.
+    let mut file = file.take(expected.size.saturating_add(1));
+    let mut digest = Sha256::new();
+    let read = io::copy(&mut file, &mut digest)?;
+    Ok(read == expected.size && format!("{:x}", digest.finalize()) == expected.hash)
+}
+
+fn same_snapshot(left: &fs::Metadata, right: &fs::Metadata) -> bool {
+    if !right.is_file()
+        || left.len() != right.len()
+        || left.modified().ok() != right.modified().ok()
+    {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        left.dev() == right.dev()
+            && left.ino() == right.ino()
+            && left.ctime() == right.ctime()
+            && left.ctime_nsec() == right.ctime_nsec()
+    }
+    #[cfg(not(unix))]
+    {
+        left.created().ok() == right.created().ok()
+    }
+}
+
+fn save_editor_file(
+    target: &Path,
+    content: &[u8],
+    expected: Option<&EditorFileVersion>,
+) -> io::Result<(EditorSaveResult, bool)> {
+    let version = content_version(content);
+    let tmp = stage_write(target, content)?;
+    let _commit = super::FILE_MUTATIONS
+        .lock()
+        .map_err(|_| io::Error::other("file mutation lock poisoned"))?;
+    let original = if let Some(expected) = expected {
+        let (file, meta) =
+            match fs::metadata(target).and_then(|before| open_regular(target, before)) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+                    return Ok((EditorSaveResult::Changed, false));
+                }
+                Err(_) => return Ok((EditorSaveResult::Unavailable, false)),
+            };
+        if meta.len() != expected.size {
+            return Ok((EditorSaveResult::Changed, false));
+        }
+        match version_matches(file, expected) {
+            Ok(true) => {}
+            Ok(false) => return Ok((EditorSaveResult::Changed, false)),
+            Err(_) => return Ok((EditorSaveResult::Unavailable, false)),
+        }
+        let Ok(current) = fs::metadata(target) else {
+            return Ok((EditorSaveResult::Unavailable, false));
+        };
+        if !same_snapshot(&meta, &current) {
+            return Ok((EditorSaveResult::Changed, false));
+        }
+        Some(current)
+    } else {
+        fs::metadata(target).ok()
+    };
+    let (mtime, created) = publish_write(tmp, target, original)?;
+    Ok((EditorSaveResult::Saved { version, mtime }, created))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn fs_save_editor_file(
+    path: String,
+    content: String,
+    expected: Option<EditorFileVersion>,
+    workspace: Option<WorkspaceEnv>,
+    app: tauri::AppHandle,
+) -> Result<EditorSaveResult, String> {
+    let handle = app.clone();
+    let (path, result) = blocking(move || {
+        let target = resolve_path(&path, &WorkspaceEnv::from_option(workspace));
+        let (result, created) = save_editor_file(&target, content.as_bytes(), expected.as_ref())
+            .map_err(|error| error.to_string())?;
+        if created {
+            note_changed(&handle.state::<FileIndexState>(), &target);
+        }
+        Ok((path, result))
+    })
+    .await?;
+    if matches!(&result, EditorSaveResult::Saved { .. }) {
+        let _ = app.emit(
+            "fs:file-written",
+            FileWrittenEvent {
+                path,
+                source: Some("editor".to_owned()),
+            },
+        );
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn fs_save_file_as(
+    path: String,
+    root: String,
+    content: String,
+    workspace: Option<WorkspaceEnv>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    blocking(move || {
+        let workspace = WorkspaceEnv::from_option(workspace);
+        let registry = app.state::<WorkspaceRegistry>();
+        let root = resolve_authorized_root(&root, &workspace, &registry)?;
+        let target = resolve_path(&path, &workspace);
+        let target = write_new_file(&target, &root, content.as_bytes())?;
+        note_changed(&app.state::<FileIndexState>(), &target);
+        Ok(())
+    })
+    .await
+}
+
+fn write_new_file(
+    target: &Path,
+    root: &Path,
+    content: &[u8],
+) -> Result<std::path::PathBuf, String> {
+    readable(target)?;
+    let name = target.file_name().ok_or("invalid filename")?;
+    let parent = target.parent().ok_or("path has no parent")?;
+    if !target.is_absolute() {
+        return Err("save destination must be absolute".into());
+    }
+    #[cfg(windows)]
+    if name.to_string_lossy().contains(':') {
+        return Err("invalid filename".into());
+    }
+    let parent = fs::canonicalize(parent).map_err(|error| error.to_string())?;
+    if !parent.starts_with(root) {
+        return Err("save destination is outside the authorized workspace".into());
+    }
+    let target = parent.join(name);
+    readable(&target)?;
+    let mut tmp = NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
+    tmp.as_file_mut()
+        .write_all(content)
+        .map_err(|error| error.to_string())?;
+    tmp.as_file_mut()
+        .sync_all()
+        .map_err(|error| error.to_string())?;
+    tmp.persist_noclobber(&target)
+        .map_err(|error| error.error.to_string())?;
+    Ok(target)
 }
 
 #[tauri::command]
@@ -324,6 +562,10 @@ fn stat_path(path: String, workspace: Option<WorkspaceEnv>) -> Result<FileStat, 
         kind,
     })
 }
+
+#[cfg(test)]
+#[path = "tests/editor_save.rs"]
+mod editor_save_tests;
 
 #[cfg(test)]
 mod tests {

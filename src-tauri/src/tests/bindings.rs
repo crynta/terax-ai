@@ -7,6 +7,7 @@ fn typescript_bindings_match() {
     check_export(super::command_bindings(), "bindings.ts");
     check_export(super::settings_window_bindings(), "settingsBindings.ts");
     check_export(super::chat_bindings(), "chatBindings.ts");
+    check_export(super::editor_bindings(), "editorBindings.ts");
 }
 
 fn check_export(builder: tauri_specta::Builder<tauri::Wry>, filename: &str) {

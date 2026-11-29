@@ -28,6 +28,9 @@ export type PaneCapabilities = {
     undo?(): void;
     redo?(): void;
     save?(): MaybePromise;
+    saveAs?(): MaybePromise;
+    jumpTo?(line: number, column?: number): void;
+    diagnostics?(): { errors: number; warnings: number };
     aiComplete?(): void;
     codeComplete?(): void;
   };

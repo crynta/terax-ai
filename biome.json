@@ -15,7 +15,8 @@
       "web/**/*.ts",
       "web/**/*.tsx",
       "!web/src/core/bindings.ts",
-      "!web/src/core/chatBindings.ts"
+      "!web/src/core/chatBindings.ts",
+      "!web/src/core/editorBindings.ts"
     ]
   },
   "formatter": {

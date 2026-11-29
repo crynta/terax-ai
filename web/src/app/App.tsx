@@ -491,6 +491,17 @@ export function App(props: {
       shellShortcutDisabled(id, e, { activeTab: active(), hasSelection }),
   });
   const paletteActions = () => [
+    ...(paneRuntime.editor()?.saveAs
+      ? [
+          {
+            id: "editor.saveAs",
+            title: "Save As…",
+            group: "Editor",
+            run: () =>
+              void runPaneAction(() => paneRuntime.editor()?.saveAs?.()),
+          },
+        ]
+      : []),
     ...SHORTCUTS.flatMap((item) => {
       const handler = handlers()[item.id];
       if (
@@ -810,6 +821,14 @@ export function App(props: {
         <StatusBar
           cwd={cwd()}
           filePath={filePath(active())}
+          diagnostics={paneRuntime.editor()?.diagnostics?.()}
+          lspStatus={
+            <Show when={active()?.kind === "editor"}>
+              <Loading>
+                <LspStatusPill filePath={filePath(active())} />
+              </Loading>
+            </Show>
+          }
           home={home()}
           environment={meta()?.env}
           onWorkspaceChange={(env) => {
@@ -851,7 +870,9 @@ export function App(props: {
             root={root()}
             env={meta()?.env ?? { kind: "local" }}
             showHidden={!!prefs?.value?.showHidden}
-            onOpenFile={(path) => open({ kind: "editor", path, pin: true })}
+            onOpenFile={(path, line, column) =>
+              void openEditor(path, line, column).catch(reportError)
+            }
             onDismiss={() => setPalette(null)}
           />
         )}
@@ -891,5 +912,14 @@ export function App(props: {
         onConfirm={close.confirm}
       />
     </div>
+  );
+  return (
+    <LspProvider
+      native={native}
+      settings={prefs?.value}
+      environment={environment()}
+    >
+      {shell()}
+    </LspProvider>
   );
 }

@@ -115,10 +115,7 @@ export const commands = {
 	assetGrant: (path: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("asset_grant", { path, workspace }, options),
 	assetRevoke: (token: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("asset_revoke", { token }, options),
 	fsReadProjectMemory: (root: string, checkedPath: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("fs_read_project_memory", { root, checkedPath, workspace }, options),
-	/**
-	 *  Returns the new mtime so the editor can track disk state for conflict
-	 *  detection without a follow-up stat.
-	 */
+	/**  Returns the new mtime without a follow-up stat. */
 	fsWriteFile: (path: string, content: string, workspace: WorkspaceEnv | null, source: string | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("fs_write_file", { path, content, workspace, source }, options),
 	fsStat: (path: string, workspace: WorkspaceEnv | null, localOnly: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<FileStat>("fs_stat", { path, workspace, localOnly }, options),
 	fsCanonicalize: (path: string, workspace: WorkspaceEnv | null, localOnly: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("fs_canonicalize", { path, workspace, localOnly }, options),
@@ -1703,6 +1700,18 @@ export type NotificationTarget_Serialize = {
 	leafId: number,
 };
 
+export type OpenEditorView = OpenEditorView_Serialize | OpenEditorView_Deserialize;
+
+export type OpenEditorView_Deserialize = {
+	spaceId: string,
+	tab: Tab_Deserialize,
+};
+
+export type OpenEditorView_Serialize = {
+	spaceId: string,
+	tab: Tab_Serialize,
+};
+
 export type OpenTab = OpenTab_Serialize | OpenTab_Deserialize;
 
 export type OpenTab_Deserialize = { kind: "terminal"; cwd?: string | null; blocks: boolean; private: boolean } | { kind: "agentGroup"; cwd?: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "aiDiff"; path: string; originalContent: string; proposedContent: string; approvalId: string; isNewFile: boolean } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath?: string | null; title?: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch?: string | null } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath?: string | null };
@@ -3072,12 +3081,16 @@ export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string };
 export type WorkspaceView = WorkspaceView_Serialize | WorkspaceView_Deserialize;
 
 export type WorkspaceView_Deserialize = {
+	/**  Warm editors remain mounted across space switches so their buffers and undo history survive. */
+	openEditors?: OpenEditorView_Deserialize[],
 	spaces: SpaceMeta_Deserialize[],
 	activeId?: string | null,
 	spaceMru: string[],
 };
 
 export type WorkspaceView_Serialize = {
+	/**  Warm editors remain mounted across space switches so their buffers and undo history survive. */
+	openEditors?: OpenEditorView_Serialize[],
 	spaces: SpaceMeta_Serialize[],
 	activeId: string | null,
 	spaceMru: string[],
