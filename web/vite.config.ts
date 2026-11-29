@@ -9,6 +9,7 @@ export default defineConfig({
   publicDir: resolve(import.meta.dirname, "../public"),
   resolve: {
     alias: {
+      "@/lib/fonts": resolve(import.meta.dirname, "../src/lib/fonts.ts"),
       "@": resolve(import.meta.dirname, "src"),
       "@shared": resolve(import.meta.dirname, "../src"),
     },

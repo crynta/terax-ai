@@ -8,10 +8,22 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@codemirror/autocomplete": "^6.20.3",
+    "@codemirror/commands": "^6.11.1",
+    "@codemirror/language": "^6.12.4",
+    "@codemirror/lint": "^6.9.7",
+    "@codemirror/merge": "^6.12.2",
+    "@codemirror/search": "^6.7.2",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.43.13",
     "@hugeicons/core-free-icons": "^4.3.5",
+    "@replit/codemirror-vim": "^6.4.0",
     "@solidjs/web": "2.0.4",
     "@tauri-apps/api": "^2.12.3",
+    "@tauri-apps/plugin-opener": "^2.7.1",
+    "@uiw/codemirror-extensions-basic-setup": "4.25.11",
     "class-variance-authority": "^0.7.1",
+    "codemirror-languageserver": "^1.22.1",
     "solid-js": "2.0.4"
   },
   "devDependencies": {

@@ -4977,6 +4977,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "shared_child",
  "specta",
  "specta-typescript",

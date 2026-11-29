@@ -1,0 +1,122 @@
+// @vitest-environment node
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, posix } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, expect, test } from "vitest";
+import {
+  analyzeDist,
+  chunkName,
+  packagesFromMap,
+  parseHtmlAssets,
+  type StartupTrace,
+  traceStartup,
+  WINDOW_HTML,
+} from "../../../../../scripts/dist-graph.mjs";
+
+const webRoot = fileURLToPath(new URL("../../../..", import.meta.url));
+const editorPackage =
+  /^(?:@codemirror\/|@lezer\/|@replit\/codemirror-|@uiw\/(?:codemirror-|react-codemirror$)|codemirror(?:-|$)|vscode-(?:jsonrpc$|languageserver-))/;
+const requiredEditorPackages = [
+  "@codemirror/view",
+  "@codemirror/lang-javascript",
+  "@codemirror/legacy-modes",
+  "@codemirror/merge",
+  "@replit/codemirror-vim",
+  "codemirror-languageserver",
+];
+
+function startupEditorPackages(trace: StartupTrace) {
+  return [...trace.files].flatMap(([file, { packages }]) =>
+    [...(packages ?? [])]
+      .filter((name) => editorPackage.test(name))
+      .map((name) => `${file}: ${name}`),
+  );
+}
+
+let outDir = "";
+
+beforeAll(() => {
+  outDir = mkdtempSync(join(tmpdir(), "terax-solid-editor-startup-"));
+  execFileSync(
+    process.execPath,
+    [
+      join(webRoot, "node_modules/vite/bin/vite.js"),
+      "build",
+      "--outDir",
+      outDir,
+      "--emptyOutDir",
+      "--sourcemap",
+      "--logLevel",
+      "error",
+    ],
+    {
+      cwd: webRoot,
+      env: { ...process.env, NODE_ENV: "production" },
+      stdio: "pipe",
+      timeout: 90_000,
+    },
+  );
+}, 100_000);
+
+afterAll(() => {
+  if (outDir) rmSync(outDir, { recursive: true, force: true });
+});
+
+test.each(WINDOW_HTML)("%s keeps editor packages out of startup", (html) => {
+  const { trace } = analyzeDist(outDir, [html])[html];
+  expect(trace.missing).toEqual([]);
+  expect(trace.files.size).toBeGreaterThan(0);
+  for (const [file, { packages }] of trace.files) {
+    // Vite generates this virtual helper without sources to map.
+    if (chunkName(file) !== "preload-helper") {
+      expect(packages, `missing sourcemap for ${file}`).not.toBeNull();
+    }
+  }
+  expect(startupEditorPackages(trace)).toEqual([]);
+});
+
+test("ships the editor stack and detects a stray static edge to its bundle", () => {
+  const chunks = readdirSync(join(outDir, "assets"))
+    .filter((file) => file.endsWith(".js.map"))
+    .map((file) => {
+      const path = `assets/${file}`;
+      return {
+        file: path.slice(0, -4),
+        packages: packagesFromMap(readFileSync(join(outDir, path), "utf8")),
+      };
+    });
+
+  const emitted = new Set(
+    chunks.flatMap(({ packages }) => [...(packages ?? [])]),
+  );
+  for (const name of requiredEditorPackages) {
+    expect(emitted, `missing lazy package ${name}`).toContain(name);
+  }
+
+  const lazyEditor = chunks.find(({ packages }) =>
+    packages?.has("@codemirror/view"),
+  );
+  if (!lazyEditor) throw new Error("CodeMirror view chunk is missing");
+  const html = readFileSync(join(outDir, "index.html"), "utf8");
+  const entry = parseHtmlAssets(html).scripts[0].replace(/^\//, "");
+  const trace = traceStartup(html, (file) => {
+    const path = join(outDir, file);
+    if (!existsSync(path)) return null;
+    const text = readFileSync(path, "utf8");
+    if (file !== entry) return text;
+    const specifier = posix.relative(posix.dirname(file), lazyEditor.file);
+    return `import "./${specifier}";\n${text}`;
+  });
+
+  expect(startupEditorPackages(trace)).toContain(
+    `${lazyEditor.file}: @codemirror/view`,
+  );
+});

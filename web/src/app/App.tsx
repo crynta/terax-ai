@@ -18,6 +18,9 @@ import {
 } from "@/core/commands";
 import { useTopic } from "@/core/state";
 import { workspaceTopics } from "@/core/workspace";
+import { LspProvider } from "@/features/lsp/editorLsp";
+import type { InlineCompletionProvider } from "@/features/editor/inlineCompletion";
+import { editorRegistry } from "@/features/editor/registry";
 import { Header } from "@/features/header/Header";
 import {
   activeTerminalCwd,
@@ -50,7 +53,19 @@ import { Button } from "@/ui/button";
 import { KEY_SEP } from "@shared/lib/platform";
 import { isTauri } from "@tauri-apps/api/core";
 import { homeDir } from "@tauri-apps/api/path";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  lazy,
+  Loading,
+  Show,
+} from "solid-js";
+
+const LspStatusPill = lazy(() => import("@/features/lsp/LspStatusPill"), {
+  export: "LspStatusPill",
+});
 
 function filePath(tab?: Tab_Serialize) {
   if (tab?.kind === "editor") return tab.path;
@@ -68,7 +83,11 @@ async function runPaneAction(action: () => void | Promise<void>) {
   }
 }
 
-export function App(props: { registry?: PaneContentRegistry }) {
+export function App(props: {
+  registry?: PaneContentRegistry;
+  completeInline?: InlineCompletionProvider;
+  reviewWrite?: (approvalId: string, approved: boolean) => Promise<void>;
+}) {
   const native = isTauri();
   const { workspace, space } = workspaceTopics(native);
   const prefs = native
@@ -201,6 +220,78 @@ export function App(props: { registry?: PaneContentRegistry }) {
         activateAgent(notification.tabId, notification.leafId);
     },
   });
+  const editorSpaces = createMemo(
+    () =>
+      new Map(
+        (workspace()?.openEditors ?? []).map(
+          ({ spaceId, tab }) => [tab.id, spaceId] as const,
+        ),
+      ),
+  );
+  const panels = createMemo(() => {
+    const tabs = space()?.tabs ?? [];
+    const currentIds = new Set(tabs.map((tab) => tab.id));
+    return [
+      ...tabs,
+      ...(workspace()?.openEditors ?? [])
+        .filter(({ tab }) => !currentIds.has(tab.id))
+        .map(({ tab }) => tab),
+    ];
+  });
+  const [jump, setJump] = createSignal<{
+    tabId: number;
+    line: number;
+    column?: number;
+  }>();
+  let navigation = 0;
+  async function openEditor(path: string, line?: number, column?: number) {
+    const spaceId = meta()?.id;
+    if (!spaceId) return;
+    const request = ++navigation;
+    setJump(undefined);
+    const tabId = await commands.workspaceCommand({
+      kind: "openTab",
+      tab: { kind: "editor", path, pin: true },
+      spaceId,
+      activate: true,
+    });
+    if (
+      line !== undefined &&
+      tabId !== null &&
+      request === navigation &&
+      spaceId === meta()?.id
+    )
+      setJump({ tabId, line, column });
+  }
+  createEffect(
+    () => {
+      const target = jump();
+      const go = paneRuntime.editor()?.jumpTo;
+      return target && go && active()?.id === target.tabId
+        ? { target, go }
+        : undefined;
+    },
+    (request) => {
+      if (!request) return;
+      request.go(request.target.line, request.target.column);
+      setJump(undefined);
+    },
+  );
+  const registry = {
+    ...editorRegistry({
+      spaceFor: (tabId) => {
+        const id = editorSpaces().get(tabId);
+        return id
+          ? workspace()?.spaces.find((space) => space.id === id)
+          : meta();
+      },
+      open: openEditor,
+      close: (tabId) => void close.request({ kind: "tab", tabId }),
+      review: props.reviewWrite,
+      completeInline: props.completeInline,
+    }),
+    ...props.registry,
+  };
   const switcher = createTabSwitcher(space, (tabId) =>
     act({ kind: "focusTab", tabId }),
   );
@@ -349,6 +440,17 @@ export function App(props: { registry?: PaneContentRegistry }) {
       shellShortcutDisabled(id, e, { activeTab: active(), hasSelection }),
   });
   const paletteActions = () => [
+    ...(paneRuntime.editor()?.saveAs
+      ? [
+          {
+            id: "editor.saveAs",
+            title: "Save As…",
+            group: "Editor",
+            run: () =>
+              void runPaneAction(() => paneRuntime.editor()?.saveAs?.()),
+          },
+        ]
+      : []),
     ...SHORTCUTS.flatMap((item) => {
       const handler = handlers()[item.id];
       if (
@@ -405,7 +507,7 @@ export function App(props: { registry?: PaneContentRegistry }) {
       });
     else reportError("No Git repository at this path.");
   }
-  return (
+  const shell = () => (
     <div class="relative flex h-screen flex-col overflow-hidden bg-frame text-foreground">
       <Show when={!zen()}>
         <Header
@@ -462,7 +564,7 @@ export function App(props: { registry?: PaneContentRegistry }) {
             >
               <PaneContent
                 content={{ kind: view, visible: !sidebar.collapsed() }}
-                registry={props.registry}
+                registry={registry}
               />
             </div>
           )}
@@ -470,7 +572,7 @@ export function App(props: { registry?: PaneContentRegistry }) {
           <div class="h-full min-h-0 pl-0.5 pr-2">
             <div class="terax-pane flex h-full min-h-0 flex-col">
               <div ref={surface} class="relative min-h-0 flex-1">
-                <For each={space()?.tabs} keyed={(tab) => tab.id}>
+                <For each={panels()} keyed={(tab) => tab.id}>
                   {(tab) => (
                     <Show
                       when={!tab().cold || tab().id === space()?.activeTabId}
@@ -488,7 +590,7 @@ export function App(props: { registry?: PaneContentRegistry }) {
                         <PaneTree
                           tab={tab()}
                           visible={tab().id === space()?.activeTabId}
-                          registry={props.registry}
+                          registry={registry}
                           runtime={paneRuntime}
                           onError={reportError}
                           onVisibleLeavesChanged={(id, leaves) => {
@@ -510,7 +612,7 @@ export function App(props: { registry?: PaneContentRegistry }) {
                 branch={repo()?.branch}
                 assistantVisible={assistantVisible()}
                 onMode={setInputMode}
-                registry={props.registry}
+                registry={registry}
               />
             </div>
           </div>
@@ -520,6 +622,14 @@ export function App(props: { registry?: PaneContentRegistry }) {
         <StatusBar
           cwd={cwd()}
           filePath={filePath(active())}
+          diagnostics={paneRuntime.editor()?.diagnostics?.()}
+          lspStatus={
+            <Show when={active()?.kind === "editor"}>
+              <Loading>
+                <LspStatusPill filePath={filePath(active())} />
+              </Loading>
+            </Show>
+          }
           home={home()}
           environment={meta()?.env}
           onWorkspaceChange={(env) => {
@@ -560,7 +670,9 @@ export function App(props: { registry?: PaneContentRegistry }) {
             root={root()}
             env={meta()?.env ?? { kind: "local" }}
             showHidden={!!prefs?.value?.showHidden}
-            onOpenFile={(path) => open({ kind: "editor", path, pin: true })}
+            onOpenFile={(path, line, column) =>
+              void openEditor(path, line, column).catch(reportError)
+            }
             onDismiss={() => setPalette(null)}
           />
         )}
@@ -607,5 +719,14 @@ export function App(props: { registry?: PaneContentRegistry }) {
         onConfirm={close.confirm}
       />
     </div>
+  );
+  return (
+    <LspProvider
+      native={native}
+      settings={prefs?.value}
+      environment={environment()}
+    >
+      {shell()}
+    </LspProvider>
   );
 }

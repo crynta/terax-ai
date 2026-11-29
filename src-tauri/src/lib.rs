@@ -388,6 +388,17 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<terax_state::updater::UpdaterSnapshot>()
 }
 
+// These commands only ship in the lazy Solid editor. The React entries still
+// import the original generated command object for their settings bridge.
+fn editor_bindings() -> tauri_specta::Builder<tauri::Wry> {
+    tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
+        fs::file::fs_read_editor_file,
+        fs::file::fs_save_editor_file,
+        fs::file::fs_save_file_as,
+        lsp::lsp_probe,
+    ])
+}
+
 #[cfg(feature = "bench")]
 fn bench_bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
@@ -426,6 +437,7 @@ pub fn run() {
     let control_state = control::ControlState::default();
     let control_for_setup = control_state.clone();
 
+    let editor_handler = editor_bindings().invoke_handler();
     let invoke_handler = command_bindings().invoke_handler();
     #[cfg(feature = "bench")]
     let bench_handler = bench_bindings().invoke_handler();
@@ -476,6 +488,9 @@ pub fn run() {
                 }
                 if let Some(state) = webview.try_state::<net::AiStreamState>() {
                     state.cancel_window(webview.window().label());
+                }
+                if let Some(state) = webview.try_state::<lsp::LspState>() {
+                    state.close_window(webview.label());
                 }
                 if let Some(state) = webview.try_state::<pty::PtyState>() {
                     state.reset_webview(webview.label());
@@ -571,6 +586,9 @@ pub fn run() {
             match invoke.message.command() {
                 "ai_session_load" | "ai_session_save" | "ai_http_stream" | "lsp_spawn"
                 | "pty_write" => raw_handler(invoke),
+                "fs_read_editor_file" | "fs_save_editor_file" | "fs_save_file_as" | "lsp_probe" => {
+                    editor_handler(invoke)
+                }
                 _ => invoke_handler(invoke),
             }
         })
@@ -594,6 +612,9 @@ pub fn run() {
                     app.state::<modules::palette::PaletteState>().close(&label);
                     if let Some(state) = app.try_state::<net::AiStreamState>() {
                         state.cancel_window(&label);
+                    }
+                    if let Some(state) = app.try_state::<lsp::LspState>() {
+                        state.close_window(&label);
                     }
                     if let Some(state) = app.try_state::<pty::PtyState>() {
                         state.destroy_webview(&label);

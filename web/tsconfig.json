@@ -6,6 +6,7 @@
     "jsxImportSource": "@solidjs/web",
     "types": ["node", "vite/client"],
     "paths": {
+      "@/lib/fonts": ["../src/lib/fonts.ts"],
       "@/*": ["./src/*"],
       "@shared/*": ["../src/*"]
     }
