@@ -309,9 +309,19 @@ pub struct Space {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceView {
+    /// Warm editors remain mounted across space switches so their buffers and undo history survive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_editors: Vec<OpenEditorView>,
     pub spaces: Vec<SpaceMeta>,
     pub active_id: Option<SpaceId>,
     pub space_mru: Vec<SpaceId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenEditorView {
+    pub space_id: SpaceId,
+    pub tab: Tab,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Type)]
@@ -386,6 +396,20 @@ impl Workspace {
 
     pub fn view(&self) -> WorkspaceView {
         WorkspaceView {
+            open_editors: self
+                .spaces
+                .iter()
+                .flat_map(|space| {
+                    space
+                        .tabs
+                        .iter()
+                        .filter(|tab| !tab.cold && matches!(tab.kind, TabKind::Editor { .. }))
+                        .map(|tab| OpenEditorView {
+                            space_id: space.meta.id.clone(),
+                            tab: tab.clone(),
+                        })
+                })
+                .collect(),
             spaces: self.spaces.iter().map(|space| space.meta.clone()).collect(),
             active_id: self.active_id.clone(),
             space_mru: self.space_mru.clone(),
@@ -689,7 +713,10 @@ impl Workspace {
         let tab = &source.tabs[from];
         if source.meta.env != self.spaces[to_space].meta.env
             && !tab.cold
-            && matches!(tab.kind, TabKind::Terminal(_))
+            && matches!(
+                tab.kind,
+                TabKind::Terminal(_) | TabKind::Editor { dirty: true, .. }
+            )
         {
             return Err(WorkspaceError::InvalidValue);
         }
