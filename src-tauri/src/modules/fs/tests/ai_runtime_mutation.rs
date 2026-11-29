@@ -190,3 +190,27 @@ fn unconditional_write_publishes_the_staged_file_for_new_and_existing_targets() 
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "replace");
     assert_eq!(std::fs::read_dir(directory).unwrap().count(), 1);
 }
+
+#[cfg(windows)]
+#[test]
+fn direct_write_keeps_the_staged_file_pinned_until_publication() {
+    let temporary = tempfile::tempdir().unwrap();
+    let directory = temporary.path().canonicalize().unwrap();
+    let target = directory.join("created.txt");
+    let redirected = directory.join("redirected.txt");
+    write(&target, b"candidate", None, true, None, || {
+        let staged = std::fs::read_dir(&directory)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_ne!(staged, target);
+        assert_eq!(std::fs::read(&staged).unwrap(), b"candidate");
+        assert!(std::fs::rename(&staged, &redirected).is_err());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"candidate");
+    assert_eq!(std::fs::read_dir(directory).unwrap().count(), 1);
+}
