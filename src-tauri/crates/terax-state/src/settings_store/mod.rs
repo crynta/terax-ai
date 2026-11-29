@@ -117,6 +117,10 @@ impl SettingsStore {
         })
     }
 
+    pub fn read<T>(&self, select: impl FnOnce(&Settings) -> T) -> T {
+        select(&self.shared.lock().settings)
+    }
+
     pub fn update(&self, patch: Map<String, Value>) -> Result<(), FieldErrors> {
         self.change_settings(|settings| settings.apply_patch(patch))
     }

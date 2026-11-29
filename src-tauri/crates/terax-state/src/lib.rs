@@ -2,6 +2,7 @@ pub mod settings;
 pub mod settings_store;
 pub mod shortcuts;
 pub mod themes;
+pub mod workspace;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::poll_fn;
@@ -292,6 +293,40 @@ impl StateHub {
         for waker in wakers {
             waker.wake();
         }
+    }
+
+    /// Commit related topic replacements together, including the disappearance of deleted spaces.
+    pub fn replace_topics(
+        &self,
+        updates: impl IntoIterator<Item = (String, Option<Value>)>,
+    ) -> bool {
+        let mut changed = false;
+        let mut wakers = Vec::new();
+        let mut inner = self.lock();
+        for (topic, next) in updates {
+            if inner.topics.get(&topic) == next.as_ref() {
+                continue;
+            }
+            changed = true;
+            let removed = next.is_none();
+            let change = Change::Replace(next.unwrap_or_default());
+            for window in inner.windows.values_mut() {
+                if window.topics.contains(&topic) {
+                    window.queue(&topic, &change);
+                    wakers.extend(window.waker.take());
+                }
+            }
+            if removed {
+                inner.topics.remove(&topic);
+            } else {
+                change.apply(inner.topics.entry(topic).or_default());
+            }
+        }
+        drop(inner);
+        for waker in wakers {
+            waker.wake();
+        }
+        changed
     }
 
     pub fn open_window(&self, label: &str) {

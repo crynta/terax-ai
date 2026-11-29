@@ -11,3 +11,4 @@ specta = { version = "=2.0.0-rc.28", features = ["derive", "serde_json"] }
 tempfile = "3"
 log = "0.4"
 uuid = { version = "1", features = ["v4"] }
+url = "2"

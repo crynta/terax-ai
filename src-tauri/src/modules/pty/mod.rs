@@ -91,6 +91,23 @@ impl PtyState {
             })
     }
 
+    /// A close plan uses the newest live session for a leaf, just as the terminal view does.
+    pub(crate) fn pane_has_process(&self, owner: &str, pane_id: u32) -> bool {
+        let pid = self
+            .sessions
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|(_, session)| {
+                session.pane_id == Some(pane_id)
+                    && session.owner.as_ref() == owner
+                    && !session.finished.load(Ordering::Acquire)
+            })
+            .max_by_key(|(id, _)| **id)
+            .map(|(_, session)| session.shell_pid);
+        pid.is_some_and(|pid| pid != 0 && foreground::shell_has_children(pid))
+    }
+
     /// The window's page navigated away (reload, HMR): its stream token dies
     /// and its terminals stop producing output until the new page's
     /// `pty_close_all` reaps them, exactly as when their channel went away.
