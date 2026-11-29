@@ -9,7 +9,7 @@ const READ_UTF16_CAP: usize = 25 * 1024;
 const READ_LINE_CAP: u64 = 2000;
 const MISSING_FILE: &str = "AI file not found";
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct QueuedEdit {
     pub id: String,

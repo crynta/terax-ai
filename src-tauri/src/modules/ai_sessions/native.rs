@@ -9,7 +9,7 @@ use super::{
 use super::{Manager, Path, SystemTime, Value};
 use crate::modules::ai::{storage::delete_todos, tool_host::NativeToolResources, RuntimeState};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMeta {
     id: String,
@@ -20,7 +20,7 @@ pub struct SessionMeta {
     extra: serde_json::Map<String, Value>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionList {
     sessions: Vec<SessionMeta>,
@@ -269,6 +269,7 @@ pub async fn delete_conversation(app: &tauri::AppHandle, id: &str) -> Result<(),
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_session_list(app: tauri::AppHandle) -> Result<SessionList, String> {
     with_files(&app, |app, _| {
         let store = app.store(LEGACY_STORE).map_err(|e| e.to_string())?;
@@ -286,6 +287,7 @@ pub async fn ai_session_list(app: tauri::AppHandle) -> Result<SessionList, Strin
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_session_load_conversation(
     app: tauri::AppHandle,
     id: String,
@@ -294,6 +296,7 @@ pub async fn ai_session_load_conversation(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_session_rename(
     app: tauri::AppHandle,
     id: String,
@@ -316,6 +319,7 @@ pub async fn ai_session_rename(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_session_set_active(app: tauri::AppHandle, id: String) -> Result<(), String> {
     with_files(&app, move |app, root| {
         message_path(root, &id)?;

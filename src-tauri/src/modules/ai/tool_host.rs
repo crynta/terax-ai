@@ -198,14 +198,18 @@ impl NativeToolHost {
     fn pty_id(&self, leaf: u32) -> Option<u32> {
         self.app
             .state::<crate::modules::pty::PtyState>()
-            .pane_target(leaf)
-            .filter(|target| *target.owner == self.owner)
-            .map(|target| target.pty_id)
+            .pane_pty(&self.owner, leaf)
     }
 
-    async fn send_pty(&self, pty: u32, bytes: Vec<u8>, cancel: Cancellation) -> Result<(), String> {
+    async fn send_pty(
+        &self,
+        leaf: u32,
+        pty: u32,
+        bytes: Vec<u8>,
+        cancel: Cancellation,
+    ) -> Result<(), String> {
         let state = self.app.state::<crate::modules::pty::PtyState>();
-        state.write_owned(&self.owner, pty, bytes, cancel).await
+        state.write_owned(&self.owner, leaf, pty, bytes, cancel).await
     }
 
     async fn spawn_agent(
@@ -282,7 +286,7 @@ impl NativeToolHost {
         if let Err(error) = crate::modules::agent::agent_enable_hooks("claude".into()).await {
             log::debug!("managed agent hooks unavailable: {error}");
         }
-        self.send_pty(pty, b"claude\r".to_vec(), cancel.clone())
+        self.send_pty(leaf, pty, b"claude\r".to_vec(), cancel.clone())
             .await?;
         let mut token = cancel.clone();
         tokio::select! {
@@ -303,10 +307,11 @@ impl NativeToolHost {
             }) => result.map_err(|_| "agent prompt did not become ready")??,
         }
         let paste = format!("\x1b[200~{prompt}\x1b[201~");
-        self.send_pty(pty, paste.into_bytes(), cancel.clone())
+        self.send_pty(leaf, pty, paste.into_bytes(), cancel.clone())
             .await?;
         tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-        self.send_pty(pty, vec![b'\r'], cancel.clone()).await?;
+        self.send_pty(leaf, pty, vec![b'\r'], cancel.clone())
+            .await?;
         let resources = self.app.state::<NativeToolResources>();
         provisional.register(
             &resources,
@@ -351,10 +356,16 @@ impl NativeToolHost {
         {
             return Err("agent terminal is not ready for follow-up instructions".into());
         }
-        self.send_pty(agent.pty, instruction.clone().into_bytes(), cancel.clone())
-            .await?;
+        self.send_pty(
+            agent.leaf,
+            agent.pty,
+            instruction.clone().into_bytes(),
+            cancel.clone(),
+        )
+        .await?;
         tokio::time::sleep(std::time::Duration::from_millis(90)).await;
-        self.send_pty(agent.pty, vec![b'\r'], cancel).await?;
+        self.send_pty(agent.leaf, agent.pty, vec![b'\r'], cancel)
+            .await?;
         let resources = self.app.state::<NativeToolResources>();
         let mut agents = resources.agents.lock().unwrap();
         let round = agent.rounds + 1;

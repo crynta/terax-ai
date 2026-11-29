@@ -6,7 +6,7 @@ use serde_json::Value;
 
 const VERSION: u64 = 2;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct Conversation {
     version: u64,
     pub messages: Vec<Value>,

@@ -48,7 +48,7 @@ pub trait Journal: Send + Sync {
     }
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Outcome {
     pub steps: usize,

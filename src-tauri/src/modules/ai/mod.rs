@@ -6,7 +6,6 @@ use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::Value;
 use tauri::{AppHandle, Manager, WebviewWindow};
-use tauri_plugin_store::StoreExt;
 use terax_ai::{
     history::Conversation,
     prompt::{self, Attachment, Environment},
@@ -14,6 +13,7 @@ use terax_ai::{
     tools::{self, QueuedEdit, ToolContext},
     wire::{self, ModelSettings},
 };
+use terax_state::settings_store::SettingsStore;
 
 use crate::modules::{ai_sessions, fs, net::ProviderTransport, secrets, workspace::WorkspaceEnv};
 pub(crate) use registry::RuntimeState;
@@ -38,7 +38,7 @@ impl EventSink for SessionSink<'_> {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct StartTurn {
     session_id: String,
@@ -128,55 +128,64 @@ async fn attach_files(
     Ok(())
 }
 
+fn wire_context_limit(limit: f64) -> Result<u64, String> {
+    // Settings use JS numbers, while the wire catalogue uses unsigned token counts.
+    if (0.0..u64::MAX as f64).contains(&limit) && limit.fract() == 0.0 {
+        Ok(limit as u64)
+    } else {
+        Err("Invalid model context limit".into())
+    }
+}
+
+fn model_preferences(
+    store: &SettingsStore,
+    selected: Option<String>,
+) -> Result<(String, ModelSettings, String), String> {
+    store.read_settings(|settings| {
+        Ok((
+            selected.unwrap_or_else(|| settings.default_model_id.clone()),
+            ModelSettings {
+                lmstudio_base_url: Some(settings.lmstudio_base_url.clone()),
+                lmstudio_model_id: Some(settings.lmstudio_model_id.clone()),
+                mlx_base_url: Some(settings.mlx_base_url.clone()),
+                mlx_model_id: Some(settings.mlx_model_id.clone()),
+                ollama_base_url: Some(settings.ollama_base_url.clone()),
+                ollama_model_id: Some(settings.ollama_model_id.clone()),
+                openai_compatible_base_url: Some(settings.openai_compatible_base_url.clone()),
+                openai_compatible_model_id: Some(settings.openai_compatible_model_id.clone()),
+                openai_compatible_context_limit: Some(wire_context_limit(
+                    settings.openai_compatible_context_limit,
+                )?),
+                openrouter_model_id: Some(settings.openrouter_model_id.clone()),
+                custom_endpoints: settings
+                    .custom_endpoints
+                    .iter()
+                    .map(|endpoint| {
+                        Ok(wire::CustomEndpoint {
+                            id: endpoint.id.clone(),
+                            name: endpoint.name.clone(),
+                            base_url: endpoint.base_url.clone(),
+                            model_id: endpoint.model_id.clone(),
+                            context_limit: wire_context_limit(endpoint.context_limit)?,
+                        })
+                    })
+                    .collect::<Result<_, String>>()?,
+            },
+            settings.custom_instructions.clone(),
+        ))
+    })
+}
+
 async fn prepare_model(
     app: &AppHandle,
     selected: Option<String>,
     root: Option<&str>,
     workspace: Option<WorkspaceEnv>,
 ) -> Result<(wire::ModelTarget, Option<String>, String), String> {
+    let (model, settings, instructions) =
+        model_preferences(&app.state::<SettingsStore>(), selected)?;
     let handle = app.clone();
-    let (model, settings, instructions, persona) = fs::blocking(move || {
-        let store = handle
-            .store("terax-settings.json")
-            .map_err(|e| e.to_string())?;
-        let model = selected
-            .or_else(|| {
-                store
-                    .get("defaultModelId")
-                    .and_then(|v| v.as_str().map(str::to_owned))
-            })
-            .unwrap_or_else(|| wire::DEFAULT_MODEL_ID.into());
-        let keys = [
-            "lmstudioBaseURL",
-            "lmstudioModelId",
-            "mlxBaseURL",
-            "mlxModelId",
-            "ollamaBaseURL",
-            "ollamaModelId",
-            "openaiCompatibleBaseURL",
-            "openaiCompatibleModelId",
-            "openaiCompatibleContextLimit",
-            "openrouterModelId",
-            "customEndpoints",
-        ];
-        let values = keys
-            .into_iter()
-            .filter_map(|k| store.get(k).map(|v| (k.to_owned(), v)))
-            .collect();
-        let settings: ModelSettings =
-            serde_json::from_value(Value::Object(values)).map_err(|e| e.to_string())?;
-        let instructions = store
-            .get("customInstructions")
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .unwrap_or_default();
-        Ok((
-            model,
-            settings,
-            instructions,
-            storage::active_persona(&handle, None)?,
-        ))
-    })
-    .await?;
+    let persona = fs::blocking(move || storage::active_persona(&handle, None)).await?;
     let target = wire::resolve_model(&model, &settings).map_err(|e| e.to_string())?;
     let key = if let Some(account) = target.keyring_account.as_deref() {
         secrets::secrets_get(app.clone(), wire::KEYRING_SERVICE.into(), account.into())
@@ -196,6 +205,7 @@ async fn prepare_model(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_start_turn(
     app: AppHandle,
     window: WebviewWindow,
@@ -258,6 +268,7 @@ pub async fn ai_start_turn(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_approval_decision(
     app: AppHandle,
     window: WebviewWindow,
@@ -271,6 +282,7 @@ pub async fn ai_approval_decision(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_cancel_turn(
     app: AppHandle,
     window: WebviewWindow,
@@ -283,6 +295,7 @@ pub async fn ai_cancel_turn(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_pending_plan(
     app: AppHandle,
     window: WebviewWindow,
@@ -296,6 +309,7 @@ pub async fn ai_pending_plan(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_plan_decision(
     app: AppHandle,
     window: WebviewWindow,
@@ -322,6 +336,11 @@ pub async fn ai_plan_decision(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_session_delete_conversation(app: AppHandle, id: String) -> Result<(), String> {
     ai_sessions::delete_conversation(&app, &id).await
 }
+
+#[cfg(test)]
+#[path = "tests/model_settings.rs"]
+mod model_settings_tests;

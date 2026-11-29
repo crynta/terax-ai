@@ -77,11 +77,13 @@ pub(crate) fn delete_todos(app: &tauri::AppHandle, id: &str) -> Result<(), Strin
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_todos_load(app: tauri::AppHandle, id: String) -> Result<Vec<Value>, String> {
     blocking(move || load_todos(&app, &id)).await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_todos_save(
     app: tauri::AppHandle,
     id: String,
@@ -90,7 +92,7 @@ pub async fn ai_todos_save(
     blocking(move || save_todos(&app, &id, todos)).await
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, specta::Type)]
 pub struct Snippet {
     id: String,
     handle: String,
@@ -100,6 +102,7 @@ pub struct Snippet {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_snippets_load(app: tauri::AppHandle) -> Result<Vec<Value>, String> {
     blocking(move || {
         let store = app.store(SNIPPETS).map_err(|e| e.to_string())?;
@@ -109,6 +112,7 @@ pub async fn ai_snippets_load(app: tauri::AppHandle) -> Result<Vec<Value>, Strin
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_snippets_save(app: tauri::AppHandle, snippets: Vec<Snippet>) -> Result<(), String> {
     blocking(move || {
         for snippet in &snippets {
@@ -131,7 +135,7 @@ pub async fn ai_snippets_save(app: tauri::AppHandle, snippets: Vec<Snippet>) -> 
     .await
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
     id: String,
@@ -142,7 +146,7 @@ pub struct Profile {
     built_in: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 enum ProfileIcon {
     Coder,
@@ -153,7 +157,7 @@ enum ProfileIcon {
     Spark,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Profiles {
     custom: Vec<Value>,
@@ -215,11 +219,13 @@ pub fn active_persona(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_profiles_load(app: tauri::AppHandle) -> Result<Profiles, String> {
     blocking(move || load_profiles(&app)).await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_profiles_save(
     app: tauri::AppHandle,
     custom: Option<Vec<Profile>>,

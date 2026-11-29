@@ -58,7 +58,7 @@ pub fn subagent(kind: &str) -> Result<&'static str, String> {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Environment {
     pub workspace_root: Option<String>,
@@ -102,7 +102,7 @@ impl Environment {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -125,7 +125,7 @@ pub enum Attachment {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum SelectionSource {
     Terminal,
