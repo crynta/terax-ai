@@ -6,6 +6,7 @@ import { editorLanguageCatalogPlugin } from "./editorLanguageCatalogPlugin.ts";
 
 export default defineConfig({
   plugins: [editorLanguageCatalogPlugin(), solid(), tailwindcss()],
+  server: { headers: { "Content-Security-Policy": "frame-ancestors 'none'" } },
   publicDir: resolve(import.meta.dirname, "../public"),
   resolve: {
     alias: {
