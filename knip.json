@@ -37,6 +37,19 @@
       "project": [
         "src/**/*.{ts,tsx,css}"
       ]
+    },
+    "web": {
+      "entry": [
+        "src/{app,settings}/main.tsx",
+        "src/**/*.test.{ts,tsx}",
+        "src/core/{commands,state}.ts"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx}"
+      ],
+      "ignoreDependencies": [
+        "@kobalte/core"
+      ]
     }
   }
 }
