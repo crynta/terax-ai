@@ -311,7 +311,7 @@ fn changed_legacy_values_merge_after_restart_without_replaying_unchanged_values(
         .unwrap();
     store
         .migrate_legacy(LegacyHistory {
-            recent_files: Some(r#"{"wsl:Ubuntu /repo":["/repo/changed.ts"]}"#.into()),
+            recent_files: Some(r#"{"wsl:Ubuntu\u0000/repo":["/repo/changed.ts"]}"#.into()),
             ..Default::default()
         })
         .unwrap();
