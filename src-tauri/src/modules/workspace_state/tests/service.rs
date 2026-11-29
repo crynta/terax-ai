@@ -200,7 +200,7 @@ fn large_diff_is_recovered_from_a_snapshot_without_republishing_on_editor_change
             .find(|frame| frame.topic == diff_topic)
             .unwrap()
             .change,
-        Change::Replace(Value::Null)
+        Change::Replace(serde_json::Value::Null)
     );
 }
 
