@@ -169,6 +169,9 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
         pty::pty_open,
         pty::pty_stream_open,
+        modules::state_stream::state_stream_open,
+        modules::state_stream::state_subscribe,
+        modules::state_stream::state_unsubscribe,
         pty::pty_set_presentation,
         pty::pty_set_colors,
         pty::pty_diagnostics,
@@ -381,6 +384,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         // One async scheme multiplexes every terminal's output; see pty/hub.rs.
         .register_asynchronous_uri_scheme_protocol("terax-pty", pty::stream_protocol)
+        .register_asynchronous_uri_scheme_protocol("terax-state", modules::state_stream::protocol)
         .register_asynchronous_uri_scheme_protocol("asset", fs::assets::serve)
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
@@ -390,6 +394,9 @@ pub fn run() {
                 }
                 if let Some(state) = webview.try_state::<pty::PtyState>() {
                     state.reset_webview(webview.label());
+                }
+                if let Some(state) = webview.try_state::<modules::state_stream::StateStream>() {
+                    state.close(webview.label());
                 }
                 // The reloaded page has no decision UI until it announces one.
                 if let Some(state) = webview.try_state::<control::ControlState>() {
@@ -423,6 +430,7 @@ pub fn run() {
             Ok(())
         })
         .manage(pty::PtyState::default())
+        .manage(modules::state_stream::StateStream::default())
         .manage(net::AiStreamState::default())
         .manage(modules::ai_sessions::SessionFilesState::default())
         .manage(modules::window_presentation::WindowPresentationState::default())
@@ -475,6 +483,9 @@ pub fn run() {
                     }
                     if let Some(state) = app.try_state::<pty::PtyState>() {
                         state.destroy_webview(&label);
+                    }
+                    if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
+                        state.close(&label);
                     }
                 }
                 // Servers exit on stdin EOF, but destructors are not guaranteed

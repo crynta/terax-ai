@@ -24,52 +24,12 @@ use super::hub::{Command, Hub, Reply};
 use super::PtyState;
 
 fn http_response(status: u16, body: Vec<u8>, origin: Option<&str>) -> http::Response<Vec<u8>> {
-    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    if status == StatusCode::NO_CONTENT {
-        // The hub never answers 204; it is the CORS preflight verdict.
-        return preflight_response(origin);
-    }
-    let content_type = if status == StatusCode::OK {
-        "application/octet-stream"
-    } else {
-        "text/plain"
-    };
-    cors(
-        http::Response::builder()
-            .status(status)
-            .header(header::CONTENT_TYPE, content_type)
-            // Output is one-shot: never cached, never sniffed.
-            .header(header::CACHE_CONTROL, "no-store")
-            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    crate::modules::stream_admission::http_response(
+        status,
+        body,
         origin,
+        "application/octet-stream",
     )
-    .body(body)
-    .expect("static response headers are valid")
-}
-
-fn preflight_response(origin: Option<&str>) -> http::Response<Vec<u8>> {
-    let builder = http::Response::builder().status(StatusCode::NO_CONTENT);
-    let builder = if origin.is_some() {
-        builder
-            .header(header::ACCESS_CONTROL_ALLOW_METHODS, "POST, OPTIONS")
-            .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "*")
-            .header(header::ACCESS_CONTROL_MAX_AGE, "600")
-    } else {
-        builder
-    };
-    cors(builder, origin)
-        .body(Vec::new())
-        .expect("static response headers are valid")
-}
-
-/// Names the allowed origin (never `*`) and says the answer depends on it. A
-/// refused request names none, so a browser will not hand its answer to a page.
-fn cors(builder: http::response::Builder, origin: Option<&str>) -> http::response::Builder {
-    let builder = builder.header(header::VARY, "Origin");
-    match origin.map(HeaderValue::from_str) {
-        Some(Ok(value)) => builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, value),
-        _ => builder,
-    }
 }
 
 struct TauriReply {
