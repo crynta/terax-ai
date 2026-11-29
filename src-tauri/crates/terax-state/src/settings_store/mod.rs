@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value};
 use tempfile::NamedTempFile;
 
-use crate::settings::{FieldErrors, LspActivation, Settings, SCHEMA_VERSION};
+use crate::settings::{
+    CustomEndpoint, EndpointEdit, FieldErrors, LspActivation, Settings, SCHEMA_VERSION,
+};
 use crate::themes::{validate_theme, Theme};
 use crate::{Change, StateHub};
 
@@ -131,6 +133,72 @@ impl SettingsStore {
 
     pub fn reset(&self, keys: &[String]) -> Result<(), FieldErrors> {
         self.change_settings(false, |settings| settings.reset(keys))
+    }
+
+    pub fn edit_endpoint(
+        &self,
+        id: String,
+        edit: EndpointEdit,
+        durable: bool,
+    ) -> Result<(), FieldErrors> {
+        self.change_settings(durable, |settings| {
+            let mut endpoints = settings.custom_endpoints.clone();
+            let mut patch = Map::new();
+            match edit {
+                EndpointEdit::Add => endpoints.push(CustomEndpoint {
+                    id,
+                    name: String::new(),
+                    base_url: String::new(),
+                    model_id: String::new(),
+                    context_limit: 128_000.0,
+                }),
+                EndpointEdit::Remove => {
+                    endpoints.retain(|e| e.id != id);
+                    if settings.autocomplete_provider
+                        == crate::settings::AutocompleteProvider::OpenaiCompatible
+                        && settings.autocomplete_model_id == format!("compat-{id}")
+                    {
+                        if let Some(next) = endpoints
+                            .iter()
+                            .find(|endpoint| !endpoint.model_id.is_empty())
+                        {
+                            patch.insert(
+                                "autocompleteModelId".into(),
+                                Value::String(format!("compat-{}", next.id)),
+                            );
+                        } else {
+                            let defaults = Settings::default();
+                            patch.insert(
+                                "autocompleteProvider".into(),
+                                serde_json::to_value(defaults.autocomplete_provider).unwrap(),
+                            );
+                            patch.insert(
+                                "autocompleteModelId".into(),
+                                Value::String(defaults.autocomplete_model_id),
+                            );
+                        }
+                    }
+                }
+                field => {
+                    let endpoint = endpoints.iter_mut().find(|e| e.id == id).ok_or_else(|| {
+                        FieldErrors::from([(
+                            "customEndpoints".into(),
+                            "The endpoint was removed".into(),
+                        )])
+                    })?;
+                    match field {
+                        EndpointEdit::Name(value) => endpoint.name = value,
+                        EndpointEdit::BaseUrl(value) => endpoint.base_url = value,
+                        EndpointEdit::ModelId(value) => endpoint.model_id = value,
+                        EndpointEdit::ContextLimit(value) => endpoint.context_limit = value,
+                        EndpointEdit::Add | EndpointEdit::Remove => unreachable!(),
+                    }
+                }
+            }
+            let value = serde_json::to_value(endpoints).expect("serializable custom endpoints");
+            patch.insert("customEndpoints".into(), value);
+            settings.apply_patch(patch)
+        })
     }
 
     pub fn set_lsp_activation(

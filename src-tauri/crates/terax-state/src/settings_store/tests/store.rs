@@ -374,3 +374,35 @@ fn a_one_shot_theme_lookup_reads_the_latest_reducer_value() {
     store.save_theme(theme.clone()).unwrap();
     assert_eq!(store.custom_theme(&theme.id), Some(theme));
 }
+
+#[test]
+fn separate_endpoint_edits_compose_and_cannot_revive_a_removed_endpoint() {
+    use crate::settings::EndpointEdit;
+    let directory = tempfile::tempdir().unwrap();
+    let store = SettingsStore::load(directory.path(), Arc::new(StateHub::default())).unwrap();
+    let edit = |action| store.edit_endpoint("one".into(), action, false);
+    edit(EndpointEdit::Add).unwrap();
+    edit(EndpointEdit::Name("Local".into())).unwrap();
+    edit(EndpointEdit::ModelId("model".into())).unwrap();
+    assert!(edit(EndpointEdit::ContextLimit(5.0)).is_err());
+    store.read(|s| {
+        assert_eq!(s.custom_endpoints[0].name, "Local");
+        assert_eq!(s.custom_endpoints[0].model_id, "model");
+        assert_eq!(s.custom_endpoints[0].context_limit, 128_000.0);
+    });
+    store.update(json!({"autocompleteProvider":"openai-compatible", "autocompleteModelId":"compat-one", "favoriteModelIds":["compat-one"]}).as_object().unwrap().clone()).unwrap();
+    edit(EndpointEdit::Remove).unwrap();
+    store.read(|s| {
+        assert!(s.favorite_model_ids.is_empty());
+        assert_eq!(
+            s.autocomplete_model_id,
+            Settings::default().autocomplete_model_id
+        );
+        assert_eq!(
+            s.autocomplete_provider,
+            Settings::default().autocomplete_provider
+        );
+    });
+    assert!(edit(EndpointEdit::Name("old draft".into())).is_err());
+    assert!(store.read(|s| s.custom_endpoints.is_empty()));
+}
