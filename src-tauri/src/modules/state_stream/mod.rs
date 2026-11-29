@@ -6,7 +6,7 @@ use serde::Deserialize;
 use tauri::http::{self, header, HeaderValue, StatusCode};
 use tauri::ipc::Invoke;
 use tauri::{Manager, Runtime, State, UriSchemeContext, UriSchemeResponder, Webview};
-use terax_state::{PollError, StateHub, StatePoll};
+use terax_state::{Change, PollError, StateHub, StatePoll};
 
 use super::stream_admission::{self, Admission, AllowedOrigins, Incoming, StreamTokens};
 
@@ -15,7 +15,7 @@ const KEEPALIVE: Duration = Duration::from_secs(25);
 
 #[derive(Default)]
 pub struct StateStream {
-    pub hub: StateHub,
+    hub: StateHub,
     lifecycle: Mutex<Documents>,
     tokens: StreamTokens,
     origins: OnceLock<AllowedOrigins>,
@@ -39,6 +39,14 @@ impl specta::function::FunctionArg for Document {
 }
 
 impl StateStream {
+    pub fn publish(&self, topic: &str, change: Change) {
+        self.hub.publish(topic, change);
+    }
+
+    pub fn publish_batch<'a>(&self, changes: impl IntoIterator<Item = (&'a str, Change)>) {
+        self.hub.publish_batch(changes);
+    }
+
     fn lifecycle(&self) -> MutexGuard<'_, Documents> {
         self.lifecycle
             .lock()
