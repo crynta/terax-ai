@@ -13,7 +13,7 @@ runs:
     - name: Install minisign (Linux)
       if: runner.os == 'Linux'
       shell: bash
-      run: sudo apt-get install -y minisign
+      run: bash "$GITHUB_ACTION_PATH/../../../scripts/install-minisign-linux.sh"
 
     - name: Install minisign (macOS)
       if: runner.os == 'macOS'
