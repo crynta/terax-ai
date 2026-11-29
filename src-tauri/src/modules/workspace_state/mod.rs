@@ -4,9 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
 use tauri::{AppHandle, Manager, Webview};
-use tauri_plugin_store::StoreExt;
+use terax_state::settings_store::SettingsStore;
 use terax_state::workspace::close::{CloseOutcome, ClosePlan, ClosePolicy, CloseTarget};
 use terax_state::workspace::pane::PaneAction;
 use terax_state::workspace::persistence::{self, BootOptions, WORKSPACE_STORE_NAME};
@@ -198,21 +197,11 @@ impl WorkspaceService {
     }
 }
 
-fn preference(app: &AppHandle, key: &str) -> Option<Value> {
-    if let Some(store) = app.get_store("terax-settings.json") {
-        return store.get(key);
-    }
-    let path = tauri_plugin_store::resolve_store_path(app, "terax-settings.json").ok()?;
-    let settings: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    settings.get(key).cloned()
-}
-
 fn close_policy(app: &AppHandle) -> ClosePolicy {
-    ClosePolicy {
-        confirm_running_terminal: preference(app, "confirmCloseRunningTerminal")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true),
-    }
+    app.state::<SettingsStore>()
+        .read_settings(|settings| ClosePolicy {
+            confirm_running_terminal: settings.confirm_close_running_terminal,
+        })
 }
 
 fn main_app(webview: &Webview) -> Result<AppHandle, String> {
@@ -255,16 +244,16 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         Err(e) if e.kind() == ErrorKind::NotFound => Workspace::default(),
         Err(e) => return Err(e.to_string()),
     };
-    let default_env = preference(app, "defaultWorkspaceEnv")
-        .and_then(|v| {
-            v.as_str()?
-                .strip_prefix("wsl:")
-                .filter(|d| !d.is_empty())
-                .map(|d| WorkspaceEnv::Wsl {
-                    distro: d.to_owned(),
-                })
-        })
-        .unwrap_or_default();
+    let default_env = app.state::<SettingsStore>().read_settings(|settings| {
+        settings
+            .default_workspace_env
+            .strip_prefix("wsl:")
+            .filter(|distro| !distro.is_empty())
+            .map(|distro| WorkspaceEnv::Wsl {
+                distro: distro.to_owned(),
+            })
+            .unwrap_or_default()
+    });
     let env = model
         .spaces()
         .iter()
