@@ -3,13 +3,32 @@ use crate::modules::git::testutil::TestRepo;
 
 #[test]
 fn history_pages_keep_merge_siblings_and_original_head_after_new_commits() {
-    let repo = TestRepo::new();
+    let repo = TestRepo::unborn();
+    let dated = |args: &[&str], date: &str| {
+        let output = crate::modules::git::testutil::git_command(&repo.root, args)
+            .env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_DATE", date)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    dated(
+        &["commit", "--allow-empty", "-m", "initial"],
+        "2025-01-05T00:00:00Z",
+    );
     repo.git(&["checkout", "-b", "side"]);
     repo.write("side", "side");
-    let side = repo.commit_all("side");
+    repo.git(&["add", "side"]);
+    dated(&["commit", "-m", "side"], "2025-01-03T00:00:00Z");
+    let side = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
     repo.git(&["checkout", "main"]);
     repo.write("main", "main");
-    repo.commit_all("main");
+    repo.git(&["add", "main"]);
+    dated(&["commit", "-m", "main"], "2025-01-04T00:00:00Z");
     repo.git(&["merge", "--no-ff", "--no-edit", "side"]);
 
     let fetch = |limit, cursor| history_page(&repo.registry, &repo.path(), limit, cursor, &repo.ws);
@@ -17,6 +36,11 @@ fn history_pages_keep_merge_siblings_and_original_head_after_new_commits() {
     assert!(whole.next_cursor.is_none());
     assert_eq!(whole.commits.len(), 4);
     assert!(whole.commits.iter().any(|commit| commit.sha == side));
+    for (index, commit) in whole.commits.iter().enumerate() {
+        for parent in &commit.parents {
+            assert!(whole.commits[index + 1..].iter().any(|c| &c.sha == parent));
+        }
+    }
 
     let first = fetch(1, None).unwrap();
     repo.write("new", "after pagination started");
