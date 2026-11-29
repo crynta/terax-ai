@@ -111,7 +111,7 @@ export function buildManagedAgentTools(ctx: ToolContext) {
           ? useManagedAgentsStore.getState().getBySessionId(sessionId)
           : undefined;
         if (!managed) return { active: false };
-        const raw = ctx.readAgentOutput(managed.leafId);
+        const raw = await ctx.readAgentOutput(managed.leafId, lines ?? 120);
         return {
           active: true,
           phase: managed.phase,

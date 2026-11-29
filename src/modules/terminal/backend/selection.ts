@@ -23,19 +23,27 @@ function currentPlatform(): Platform {
   );
 }
 
-export function selectedTerminalBackend(): TerminalBackendKind {
-  const configured = parseTerminalBackend(
-    import.meta.env.VITE_TERMINAL_BACKEND,
+export function nativeTerminalBackendEnabled(): boolean {
+  return (
+    import.meta.env.VITE_TERMINAL_BACKEND === "native" ||
+    storedTerminalBackend() === "native"
   );
-  if (configured) return configured;
-  if (typeof window === "undefined") return DEFAULT_BACKEND;
+}
+
+export function selectedTerminalBackend(): TerminalBackendKind {
+  return (
+    parseTerminalBackend(import.meta.env.VITE_TERMINAL_BACKEND) ??
+    parseTerminalBackend(storedTerminalBackend()) ??
+    DEFAULT_BACKEND
+  );
+}
+
+function storedTerminalBackend(): string | null {
+  if (typeof window === "undefined") return null;
   try {
-    return (
-      parseTerminalBackend(window.localStorage.getItem(STORAGE_KEY)) ??
-      DEFAULT_BACKEND
-    );
+    return window.localStorage.getItem(STORAGE_KEY);
   } catch {
-    return DEFAULT_BACKEND;
+    return null;
   }
 }
 

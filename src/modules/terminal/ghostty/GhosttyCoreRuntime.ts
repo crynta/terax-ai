@@ -13,6 +13,8 @@ import type {
   GhosttyTerminalModelOptions,
 } from "./GhosttyTerminalModel";
 
+import type { TerminalCoreSession } from "./useGhosttyTerminalSession";
+
 const IDLE_WASM_RELEASE_MS = 60_000;
 
 export type GhosttyModelOptions = Omit<
@@ -81,7 +83,7 @@ export class GhosttyCoreRuntime {
 
   async createModel(
     options: GhosttyModelOptions,
-  ): Promise<GhosttyTerminalModelApi> {
+  ): Promise<AdaptedGhosttyTerminalModel> {
     this.cancelIdleRelease();
     if (
       this.models.has(options.leafId) ||
@@ -301,6 +303,17 @@ let sharedRuntime: GhosttyCoreRuntime | null = null;
 export function getGhosttyCoreRuntime(): GhosttyCoreRuntime {
   sharedRuntime ??= new GhosttyCoreRuntime();
   return sharedRuntime;
+}
+
+export async function prepareAdaptedSession() {
+  const runtime = getGhosttyCoreRuntime();
+  await runtime.preload();
+  return async (
+    { leafId }: { leafId: number },
+    options: GhosttyTerminalModelOptions,
+  ): Promise<TerminalCoreSession> => ({
+    model: await runtime.createModel({ leafId, ...options }),
+  });
 }
 
 export function ghosttyCoreRuntimeDiagnostics(): GhosttyRuntimeDiagnostics | null {

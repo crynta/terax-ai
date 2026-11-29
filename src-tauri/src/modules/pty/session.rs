@@ -40,21 +40,41 @@ const WAITER_STACK: usize = 256 * 1024;
 mod agent_inputs_tests;
 
 struct InputMessage {
-    bytes: Vec<u8>,
+    payload: InputPayload,
     cancel: Option<watch::Receiver<bool>>,
     /// Receives the write result; absent for fire-and-forget terminal replies.
     done: Option<oneshot::Sender<Result<(), String>>>,
 }
 
+enum InputPayload {
+    Bytes(Vec<u8>),
+    #[cfg(feature = "native-vt")]
+    Native(super::native_input::NativeInput),
+}
+
 impl InputMessage {
-    fn deliver(self, writer: &mut impl Write) {
+    fn deliver(
+        self,
+        writer: &mut impl Write,
+        #[cfg(feature = "native-vt")] native: Option<&Mutex<super::native::NativeModel>>,
+    ) {
         let cancelled = self.cancel.as_ref().is_some_and(|cancel| *cancel.borrow());
         let result = if cancelled {
             Err("turn cancelled".into())
         } else {
-            writer.write_all(&self.bytes).map_err(|e| {
-                log::debug!("pty write failed: {e}");
-                e.to_string()
+            let bytes = match self.payload {
+                InputPayload::Bytes(bytes) => Ok(bytes),
+                #[cfg(feature = "native-vt")]
+                InputPayload::Native(input) => {
+                    let mut model = native.expect("native input writer").lock().unwrap();
+                    super::native_input::encode(input, &mut model.terminal)
+                }
+            };
+            bytes.and_then(|bytes| {
+                writer.write_all(&bytes).map_err(|e| {
+                    log::debug!("pty write failed: {e}");
+                    e.to_string()
+                })
             })
         };
         if let Some(done) = self.done {
@@ -96,6 +116,8 @@ pub struct Session {
     output: Arc<OutputQueue>,
     /// What the reader answers colour queries from.
     colors: Arc<ColorState>,
+    #[cfg(feature = "native-vt")]
+    native: Option<Arc<Mutex<super::native::NativeModel>>>,
     // Set only after output drains, so registration cannot reap a live queue.
     pub(super) finished: Arc<AtomicBool>,
 }
@@ -144,10 +166,22 @@ impl Session {
     /// Installs the theme colour queries are answered from. A program that
     /// asked for scheme change reports (`CSI ? 2031 h`) hears about a flip at
     /// once, in order with every other terminal reply.
-    pub(super) fn set_colors(&self, colors: TerminalColors) {
+    pub(super) fn set_colors(&self, colors: TerminalColors) -> Result<(), String> {
+        #[cfg(feature = "native-vt")]
+        if let Some(native) = &self.native {
+            let mut native = native.lock().unwrap();
+            native.set_colors(colors)?;
+            self.colors
+                .set_scheme_reports(native.terminal.mode(2031, false).unwrap_or(false));
+            if let Some(scheme) = self.colors.update(colors) {
+                queue_reply(&self.input, scheme.report().to_vec());
+            }
+            queue_reply(&self.input, native.collect_effects(&self.output));
+            return Ok(());
+        }
         if let Some(scheme) = self.colors.update(colors) {
             let queued = self.input.try_send(InputMessage {
-                bytes: scheme.report().to_vec(),
+                payload: InputPayload::Bytes(scheme.report().to_vec()),
                 cancel: None,
                 done: None,
             });
@@ -155,15 +189,21 @@ impl Session {
                 log::debug!("pty colour scheme report dropped: input queue is full");
             }
         }
+        Ok(())
     }
 
     pub(super) fn resize(&self, size: PtySize) -> Result<(), String> {
         let master = self.master.lock().unwrap();
-        master
-            .as_ref()
-            .ok_or("PTY has exited")?
-            .resize(size)
-            .map_err(|e| e.to_string())
+        let master = master.as_ref().ok_or("PTY has exited")?;
+        #[cfg(feature = "native-vt")]
+        if let Some(native) = &self.native {
+            let mut native = native.lock().unwrap();
+            native.resize(size.cols, size.rows, size.pixel_width, size.pixel_height)?;
+            native.dirty(&self.output, Instant::now());
+            drop(native);
+            return master.resize(size).map_err(|e| e.to_string());
+        }
+        master.resize(size).map_err(|e| e.to_string())
     }
 
     /// Queues `bytes` for the writer thread and resolves with the result of
@@ -172,9 +212,56 @@ impl Session {
         self.queue_write(bytes, None).await
     }
 
+    #[cfg(feature = "native-vt")]
+    pub(super) async fn write_native(
+        &self,
+        input: super::native_input::NativeInput,
+    ) -> Result<(), String> {
+        if self.native.is_none() {
+            return Err("PTY uses the webview terminal".into());
+        }
+        self.enqueue(InputPayload::Native(input), None).await
+    }
+
+    #[cfg(feature = "native-vt")]
+    pub(super) fn native_tick(&self, refresh: bool) {
+        if let Some(native) = &self.native {
+            if let Err(error) = native.lock().unwrap().capture(&self.output, refresh) {
+                log::warn!("native terminal frame capture failed: {error}");
+                self.output.fail_native();
+            }
+        }
+    }
+
+    #[cfg(feature = "native-vt")]
+    pub(super) fn native_intent(
+        &self,
+        intent: super::native::NativeIntent,
+    ) -> Result<Option<String>, String> {
+        let mut native = self
+            .native
+            .as_ref()
+            .ok_or("PTY uses the webview terminal")?
+            .lock()
+            .unwrap();
+        let result = native.intent(intent)?;
+        if result.is_none() {
+            queue_reply(&self.input, native.collect_effects(&self.output));
+        }
+        Ok(result)
+    }
+
     pub(super) async fn queue_write(
         &self,
         bytes: Vec<u8>,
+        cancel: Option<watch::Receiver<bool>>,
+    ) -> Result<(), String> {
+        self.enqueue(InputPayload::Bytes(bytes), cancel).await
+    }
+
+    async fn enqueue(
+        &self,
+        payload: InputPayload,
         mut cancel: Option<watch::Receiver<bool>>,
     ) -> Result<(), String> {
         let reserve = self.input.reserve();
@@ -190,13 +277,27 @@ impl Session {
         .map_err(|_| "PTY input is closed".to_string())?;
         let (done, result) = oneshot::channel();
         permit.send(InputMessage {
-            bytes,
+            payload,
             cancel,
             done: Some(done),
         });
         result
             .await
             .map_err(|_| "PTY input is closed".to_string())?
+    }
+}
+
+fn queue_reply(input: &mpsc::Sender<InputMessage>, bytes: Vec<u8>) {
+    if !bytes.is_empty()
+        && input
+            .try_send(InputMessage {
+                payload: InputPayload::Bytes(bytes),
+                cancel: None,
+                done: None,
+            })
+            .is_err()
+    {
+        log::debug!("pty terminal reply dropped: input queue is full");
     }
 }
 
@@ -290,6 +391,8 @@ pub(super) struct Host {
     pub reap: Box<dyn FnOnce() + Send>,
     /// The theme colour queries are answered from; unknown until pushed.
     pub colors: Option<TerminalColors>,
+    #[cfg(feature = "native-vt")]
+    pub native: Option<super::native::NativeModel>,
 }
 
 fn model_signal(transition: &Transition) -> (SignalKind, Option<&str>) {
@@ -319,7 +422,24 @@ pub fn spawn(
     colors: Option<TerminalColors>,
     pane_id: Option<u32>,
     tab_id: Option<u32>,
+    native_vt: bool,
 ) -> Result<Arc<Session>, String> {
+    #[cfg(feature = "native-vt")]
+    let native = if native_vt {
+        let mut native = super::native::NativeModel::new(cols, rows, colors, blocks)?;
+        let app = app.clone();
+        let owner = owner.clone();
+        native
+            .terminal
+            .set_clipboard_writer(move |text| super::native::write_clipboard(&app, &owner, text));
+        Some(native)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "native-vt"))]
+    if native_vt {
+        return Err("Native terminal support is unavailable in this build".into());
+    }
     let emitter = app.clone();
     let registrar = app.clone();
     let link = AgentLink::new();
@@ -364,6 +484,8 @@ pub fn spawn(
                 }
             }),
             colors,
+            #[cfg(feature = "native-vt")]
+            native,
         },
         PtySize {
             rows,
@@ -396,6 +518,8 @@ pub(super) fn spawn_with(
         commit_open,
         reap,
         colors,
+        #[cfg(feature = "native-vt")]
+        native,
     } = host;
     let pty_system = native_pty_system();
     let pair = pty_system.openpty(size).map_err(|e| e.to_string())?;
@@ -431,6 +555,11 @@ pub(super) fn spawn_with(
 
     let finished = Arc::new(AtomicBool::new(false));
     let output = Arc::new(OutputQueue::new(Some(hub.wake())));
+    #[cfg(feature = "native-vt")]
+    let native = native.map(|native| {
+        output.enable_native();
+        Arc::new(Mutex::new(native))
+    });
     let (input, mut input_rx) = mpsc::channel::<InputMessage>(INPUT_QUEUE);
     let color_state = Arc::new(ColorState::new(colors));
 
@@ -464,6 +593,8 @@ pub(super) fn spawn_with(
         master: Arc::new(Mutex::new(Some(pair.master))),
         output: output.clone(),
         colors: color_state.clone(),
+        #[cfg(feature = "native-vt")]
+        native: native.clone(),
         finished: finished.clone(),
     });
 
@@ -471,12 +602,18 @@ pub(super) fn spawn_with(
     // pastes and terminal replies, with no per-write task or lock.
     let spawn_error =
         |what: &str, e: std::io::Error| format!("could not start PTY {what} thread: {e}");
+    #[cfg(feature = "native-vt")]
+    let native_writer = native.clone();
     thread::Builder::new()
         .name("terax-pty-writer".into())
         .stack_size(WRITER_STACK)
         .spawn(move || {
             while let Some(message) = input_rx.blocking_recv() {
-                message.deliver(&mut writer);
+                message.deliver(
+                    &mut writer,
+                    #[cfg(feature = "native-vt")]
+                    native_writer.as_deref(),
+                );
             }
         })
         .map_err(|e| {
@@ -523,6 +660,13 @@ pub(super) fn spawn_with(
                             Signal::Transition(t) => signal(t),
                             Signal::Notification(n) => notify(n.into_event(id)),
                         });
+                        #[cfg(feature = "native-vt")]
+                        if let Some(native) = &native {
+                            let mut model = native.lock().unwrap();
+                            let replies = model.feed(read, &output_r);
+                            queue_reply(&input, replies);
+                            continue;
+                        }
                         let chunk: &[u8] = if da_filter.passes_through(read) {
                             read
                         } else {
@@ -530,16 +674,7 @@ pub(super) fn spawn_with(
                             da_filter.process(read, &mut filtered, |reply| {
                                 // Replies share the ordered input queue; a full
                                 // queue drops one rather than stalling output.
-                                if input
-                                    .try_send(InputMessage {
-                                        bytes: reply.to_vec(),
-                                        cancel: None,
-                                        done: None,
-                                    })
-                                    .is_err()
-                                {
-                                    log::debug!("pty terminal reply dropped: input queue is full");
-                                }
+                                queue_reply(&input, reply.to_vec());
                             });
                             &filtered
                         };
@@ -662,6 +797,11 @@ mod cancellable_input_tests;
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[cfg(feature = "native-vt")]
+    mod native_tests {
+        include!("tests/native_session.rs");
+    }
+
     use super::*;
     use crate::modules::pty::hub::{Endpoint, Reply};
     use crate::modules::pty::wire::{decode_frames, Ack, Frame, StreamRequest};
@@ -781,6 +921,8 @@ mod tests {
                     let _ = reaped.send(());
                 }),
                 colors: None,
+                #[cfg(feature = "native-vt")]
+                native: None,
             },
             reaped_rx,
         )
@@ -976,7 +1118,7 @@ mod tests {
             frontend.poll_once(1, vec![Ack { id: 1, bytes: 0 }]);
         }
         assert_eq!(String::from_utf8_lossy(&frontend.received), first);
-        session.set_colors(theme([0xff, 0xff, 0xff]));
+        session.set_colors(theme([0xff, 0xff, 0xff])).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();

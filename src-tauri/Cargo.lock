@@ -4998,6 +4998,7 @@ dependencies = [
  "terax-cli",
  "terax-control-protocol",
  "terax-state",
+ "terax-vt",
  "tokio",
  "toml 1.1.6+spec-1.1.0",
  "trash",
@@ -5062,6 +5063,20 @@ dependencies = [
  "url",
  "uuid",
 ]
+
+[[package]]
+name = "terax-vt"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "memchr",
+ "serde_json",
+ "terax-vt-sys",
+]
+
+[[package]]
+name = "terax-vt-sys"
+version = "0.1.0"
 
 [[package]]
 name = "thiserror"

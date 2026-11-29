@@ -1,4 +1,3 @@
-import type { GhosttyTerminalEvent } from "@terax/ghostty-core/protocol";
 import type {
   BlockContext,
   BlockMatch,
@@ -7,6 +6,7 @@ import type {
 } from "@/modules/terminal/block/lib/blockTypes";
 import type { BlockMode } from "@/modules/terminal/block/lib/modeMachine";
 import type { GhosttyTerminalModelApi } from "@/modules/terminal/ghostty/GhosttyTerminalModel";
+import type { GhosttyTerminalEvent } from "@terax/ghostty-core/protocol";
 
 const MAX_BLOCKS = 1000;
 const MAX_METADATA_UNITS = 256 * 1024;
@@ -219,6 +219,26 @@ export class GhosttyBlocks {
     };
   }
 
+  readOutputById(id: string): string | null | Promise<string | null> {
+    if (!this.model.readBlockTextAsync)
+      return this.readById(id)?.output ?? null;
+    const entry = this.entries.find((entry) => entry.id === id);
+    if (!entry || this.mode === "alt") return null;
+    const generation = this.clearGeneration;
+    return this.model
+      .readBlockTextAsync(entry.start, entry.end)
+      .then((text) => {
+        if (
+          generation !== this.clearGeneration ||
+          this.model.isDisposed?.() ||
+          this.mode === "alt" ||
+          !this.entries.includes(entry)
+        )
+          return null;
+        return text?.trimEnd() ?? null;
+      });
+  }
+
   visibleBlocks(cellHeight: number): VisibleBlocks {
     if (this.mode === "alt" || this.mode === "plain" || cellHeight <= 0)
       return { blocks: [], sticky: null, generation: this.clearGeneration };
@@ -334,7 +354,17 @@ export class GhosttyBlocks {
       return [];
     const generation = this.clearGeneration;
     const cols = this.model.cols;
+    const stillValid = () =>
+      !signal?.aborted &&
+      generation === this.clearGeneration &&
+      !this.model.isDisposed?.() &&
+      this.mode !== "alt" &&
+      cols === this.model.cols &&
+      this.model.semanticMarkerLine(entry.start) === range.start;
     const matches: BlockMatch[] = [];
+    const batchSize = Math.max(1, Math.min(128, Math.floor(8192 / cols)));
+    let batch: readonly (readonly string[])[] = [];
+    let batchStart = range.start;
     let sliceStart = performance.now();
     for (
       let line = range.start;
@@ -356,19 +386,23 @@ export class GhosttyBlocks {
           signal?.addEventListener("abort", finish, { once: true });
         });
         sliceStart = performance.now();
-        if (
-          signal?.aborted ||
-          generation !== this.clearGeneration ||
-          this.model.isDisposed?.()
-        )
-          return [];
-        if (
-          cols !== this.model.cols ||
-          this.model.semanticMarkerLine(entry.start) !== range.start
-        )
-          return [];
+        if (!stillValid()) return [];
       }
-      for (const match of matchCellText(this.model.readCellLine(line), query)) {
+      let cells: readonly string[];
+      if (this.model.readCellLinesAsync) {
+        if (line === range.start || line >= batchStart + batchSize) {
+          batchStart = line;
+          batch = await this.model.readCellLinesAsync(
+            line,
+            Math.min(range.end, line + batchSize - 1),
+          );
+          if (!stillValid()) return [];
+        }
+        cells = batch[line - batchStart] ?? [];
+      } else {
+        cells = this.model.readCellLine(line);
+      }
+      for (const match of matchCellText(cells, query)) {
         if (line === range.start && match.col < range.startCol) continue;
         if (line === range.end && match.col + match.len > range.endCol + 1)
           continue;

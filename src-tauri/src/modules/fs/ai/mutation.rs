@@ -460,6 +460,7 @@ mod windows {
                 .disable_cleanup(true)
                 .make_in(parent_path, |path| {
                     std::fs::OpenOptions::new()
+                        .write(true)
                         .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
                         .share_mode(FILE_SHARE_READ)
                         .create_new(true)

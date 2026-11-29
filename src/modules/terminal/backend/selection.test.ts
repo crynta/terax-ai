@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   detectPlatform,
+  nativeTerminalBackendEnabled,
   resolveTerminalBackend,
   selectedTerminalBackend,
   setSelectedTerminalBackend,
@@ -15,6 +16,16 @@ describe("terminal backend selection", () => {
 
   it("uses Ghostty WebGPU by default", () => {
     expect(selectedTerminalBackend()).toBe("ghostty-webgpu");
+  });
+
+  it("enables native VT only for the explicit experiment value", () => {
+    const storage = createStorage();
+    vi.stubGlobal("window", { localStorage: storage });
+    expect(nativeTerminalBackendEnabled()).toBe(false);
+    storage.setItem(STORAGE_KEY, "ghostty-webgl");
+    expect(nativeTerminalBackendEnabled()).toBe(false);
+    storage.setItem(STORAGE_KEY, "native");
+    expect(nativeTerminalBackendEnabled()).toBe(true);
   });
 
   it("ignores a retired backend preference", () => {

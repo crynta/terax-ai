@@ -8,7 +8,14 @@ edition = "2021"
 default-run = "terax"
 
 [workspace]
-members = ["crates/terax-ai", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-state"]
+members = [
+    "crates/terax-ai",
+    "crates/terax-cli",
+    "crates/terax-control-protocol",
+    "crates/terax-state",
+    "crates/terax-vt",
+    "crates/terax-vt-sys",
+]
 default-members = [".", "crates/terax-ai", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-state"]
 resolver = "2"
 
@@ -22,7 +29,8 @@ license = "Apache-2.0"
 [features]
 # Real-application benchmark ("app lab", scripts/app-lab). Never part of a shipped build: it adds
 # the bench-only commands in modules/bench.rs and refuses to run under the product identifier.
-bench = []
+bench = ["native-vt"]
+native-vt = ["dep:terax-vt"]
 
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary
@@ -52,6 +60,7 @@ memchr = "2"
 terax-ai = { path = "crates/terax-ai" }
 terax-control-protocol = { path = "crates/terax-control-protocol", features = ["specta"] }
 terax-state = { path = "crates/terax-state" }
+terax-vt = { path = "crates/terax-vt", optional = true }
 portable-pty = "0.9"
 dirs = "7"
 log = "0.4"

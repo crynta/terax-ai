@@ -71,6 +71,13 @@ export class TerminalSelectionController {
     return value === "" ? null : value;
   }
 
+  textAsync(): Promise<string> | null {
+    const selection = this.value;
+    return selection
+      ? (this.options.model.selectionTextAsync?.(selection) ?? null)
+      : null;
+  }
+
   contains(line: number, column: number): boolean {
     const bounds = this.normalizedBounds();
     return bounds ? selectionBoundsContain(bounds, line, column) : false;
