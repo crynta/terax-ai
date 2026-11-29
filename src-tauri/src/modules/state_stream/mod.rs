@@ -83,6 +83,14 @@ impl StateStream {
         if !self.tokens.authorizes(label, token) {
             return Err("state stream is closed");
         }
+        if subscribed
+            && label != "main"
+            && (topic == "workspace"
+                || topic.starts_with("space:")
+                || topic.starts_with("workspace-diff:"))
+        {
+            return Err("workspace topics belong to the main window");
+        }
         if subscribed && !self.hub.is_subscribed(label, &topic) {
             // Reserve the authorized registration before it becomes visible to
             // an outstanding poll. Its demand also pins it against eviction.

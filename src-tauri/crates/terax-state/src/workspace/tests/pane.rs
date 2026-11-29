@@ -398,3 +398,29 @@ fn blocks_disable_split_and_cwd_matching_checks_active_tab_metadata() {
     assert!(workspace.pane_cwd_matches(id, leaf, ""));
     assert_eq!(workspace.spaces[0].tabs[index].title, "blocks");
 }
+
+#[test]
+fn pane_action_wire_rejects_null_numbers_but_allows_omitted_bounds() {
+    use serde_json::{from_value, json};
+
+    assert!(from_value::<PaneAction>(json!({
+        "kind": "resize", "splitId": 1, "ratios": [null, 0.5],
+    }))
+    .is_err());
+    assert!(from_value::<PaneAction>(json!({
+        "kind": "swap", "direction": "right",
+        "bounds": [{"id": 1, "left": null, "right": 2, "top": 0, "bottom": 1}],
+    }))
+    .is_err());
+    assert!(from_value::<PaneAction>(json!({
+        "kind": "resize", "splitId": 1, "ratios": [0.5, 0.5],
+    }))
+    .is_ok());
+    assert_eq!(
+        from_value::<PaneAction>(json!({"kind": "swap", "direction": "right"})).unwrap(),
+        PaneAction::Swap {
+            direction: PaneDirection::Right,
+            bounds: None
+        }
+    );
+}

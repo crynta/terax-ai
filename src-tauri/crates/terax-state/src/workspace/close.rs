@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use super::{LeafId, Space, Tab, TabId, TabKind, Workspace, WorkspaceError};
+use super::{LeafId, Space, Tab, TabId, TabKind, Workspace, WorkspaceEnv, WorkspaceError};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(
@@ -10,13 +10,27 @@ use super::{LeafId, Space, Tab, TabId, TabKind, Workspace, WorkspaceError};
     rename_all_fields = "camelCase"
 )]
 pub enum CloseTarget {
-    Tab { tab_id: TabId },
-    Leaf { leaf_id: LeafId },
-    OtherTabs { anchor_id: TabId },
-    TabsToRight { anchor_id: TabId },
-    Space { space_id: String },
+    Tab {
+        tab_id: TabId,
+    },
+    Leaf {
+        leaf_id: LeafId,
+    },
+    OtherTabs {
+        anchor_id: TabId,
+    },
+    TabsToRight {
+        anchor_id: TabId,
+    },
+    Space {
+        space_id: String,
+    },
     Window,
-    DeletedPaths { paths: Vec<String>, dirty: bool },
+    DeletedPaths {
+        env: WorkspaceEnv,
+        paths: Vec<String>,
+        dirty: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -201,14 +215,14 @@ impl Workspace {
                     }
                 }
             }
-            CloseTarget::DeletedPaths { paths, dirty } => {
+            CloseTarget::DeletedPaths { env, paths, dirty } => {
                 if paths
                     .iter()
                     .any(|path| path.is_empty() || path.contains('\0'))
                 {
                     return Err(WorkspaceError::InvalidValue);
                 }
-                for space in &self.spaces {
+                for space in self.spaces.iter().filter(|space| space.meta.env == env) {
                     for tab in &space.tabs {
                         let path = match &tab.kind {
                             TabKind::Editor {

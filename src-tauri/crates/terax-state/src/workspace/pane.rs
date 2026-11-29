@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use specta_typescript::Number;
 
 use super::{LeafId, TabId, TabKind, Workspace, WorkspaceError};
 
@@ -56,9 +57,13 @@ pub enum PaneNode {
 #[serde(rename_all = "camelCase")]
 pub struct PaneBounds {
     pub id: LeafId,
+    #[specta(type = Number)]
     pub left: f64,
+    #[specta(type = Number)]
     pub right: f64,
+    #[specta(type = Number)]
     pub top: f64,
+    #[specta(type = Number)]
     pub bottom: f64,
 }
 
@@ -84,6 +89,7 @@ pub enum PaneAction {
     },
     Resize {
         split_id: LeafId,
+        #[specta(type = Vec<Number>)]
         ratios: Vec<f64>,
     },
     SetCwd {
@@ -454,7 +460,7 @@ impl TerminalTab {
             .remove_leaf(leaf)
             .expect("tab retains a leaf");
         if self.active_leaf_id == leaf {
-            self.active_leaf_id = next.unwrap_or_else(|| self.tree.leaf_ids()[0]);
+            self.focus(next.unwrap_or_else(|| self.tree.leaf_ids()[0]));
         }
     }
 }

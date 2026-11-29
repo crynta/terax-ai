@@ -3,8 +3,8 @@ use serde_json::{Map, Value};
 
 use super::pane::{equal_ratios, normalized_ratios, SplitDir};
 use super::{
-    PaneNode, Space, SpaceMeta, Tab, TabKind, TerminalTab, Workspace, WorkspaceEnv, WorkspaceError,
-    DEFAULT_SPACE_ID,
+    PaneNode, Space, SpaceMeta, Tab, TabId, TabKind, TerminalTab, Workspace, WorkspaceEnv,
+    WorkspaceError, DEFAULT_SPACE_ID,
 };
 
 pub const WORKSPACE_STORE_NAME: &str = "terax-spaces.json";
@@ -136,7 +136,7 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
             tabs,
             active_tab_id,
             tab_mru: active_tab_id.into_iter().collect(),
-            persisted_active_tab_index: saved_index,
+            persisted_active_tab_id: active_tab_id,
         });
     }
     workspace.active_id = saved_active
@@ -321,34 +321,45 @@ fn write_tab(tab: &Tab) -> Option<DiskTab> {
     }
 }
 
-fn active_disk_index(workspace: &Workspace, space: &Space) -> usize {
-    if workspace.active_id.as_deref() != Some(&space.meta.id) {
-        return space.persisted_active_tab_index;
-    }
-    space
-        .tabs
-        .iter()
-        .filter(|tab| is_persisted(tab))
-        .position(|tab| Some(tab.id) == space.active_tab_id)
-        .unwrap_or(space.persisted_active_tab_index)
+fn active_disk_tab(workspace: &Workspace, space: &Space) -> Option<(usize, TabId)> {
+    let preferred = (workspace.active_id.as_deref() == Some(&space.meta.id))
+        .then_some(space.active_tab_id)
+        .flatten();
+    let tabs = || {
+        space
+            .tabs
+            .iter()
+            .filter(|tab| is_persisted(tab))
+            .enumerate()
+    };
+    let find = |id| tabs().find(|(_, tab)| Some(tab.id) == id);
+    find(preferred)
+        .or_else(|| find(space.persisted_active_tab_id))
+        .or_else(|| tabs().next())
+        .map(|(index, tab)| (index, tab.id))
 }
 
-pub fn active_tab_indexes(workspace: &Workspace) -> Vec<(String, usize)> {
+pub fn active_tab_ids(workspace: &Workspace) -> Vec<(String, Option<TabId>)> {
     workspace
         .spaces
         .iter()
-        .map(|space| (space.meta.id.clone(), active_disk_index(workspace, space)))
+        .map(|space| {
+            (
+                space.meta.id.clone(),
+                active_disk_tab(workspace, space).map(|(_, id)| id),
+            )
+        })
         .collect()
 }
 
-pub fn record_saved_active_tab_indexes(workspace: &mut Workspace, indexes: Vec<(String, usize)>) {
-    for (id, index) in indexes {
+pub fn record_saved_active_tab_ids(workspace: &mut Workspace, tabs: Vec<(String, Option<TabId>)>) {
+    for (id, tab) in tabs {
         if let Some(space) = workspace
             .spaces
             .iter_mut()
             .find(|space| space.meta.id == id)
         {
-            space.persisted_active_tab_index = index;
+            space.persisted_active_tab_id = tab;
         }
     }
 }
@@ -368,7 +379,7 @@ pub fn save_workspace(workspace: &Workspace) -> Result<Vec<u8>, PersistenceError
             format!("state:{}", space.meta.id),
             serde_json::json!({
                 "tabs": tabs,
-                "activeTabIndex": active_disk_index(workspace, space),
+                "activeTabIndex": active_disk_tab(workspace, space).map_or(0, |(index, _)| index),
             }),
         );
     }
@@ -468,7 +479,11 @@ pub fn boot_workspace(
                 .clone()
                 .or_else(|| launch_dir.clone())
                 .or_else(|| home.clone()),
-            env: default_env,
+            env: if explicit_launch_dir.is_some() {
+                WorkspaceEnv::Local
+            } else {
+                default_env
+            },
             color: None,
             created_at: now,
             updated_at: now,
@@ -480,8 +495,31 @@ pub fn boot_workspace(
             tabs: Vec::new(),
             active_tab_id: None,
             tab_mru: Vec::new(),
-            persisted_active_tab_index: 0,
+            persisted_active_tab_id: None,
         });
+    }
+    if let Some(cwd) = &explicit_launch_dir {
+        let active_is_local = workspace.spaces.iter().any(|space| {
+            Some(&space.meta.id) == workspace.active_id.as_ref()
+                && space.meta.env == WorkspaceEnv::Local
+        });
+        if !active_is_local {
+            if let Some(id) = workspace
+                .spaces
+                .iter()
+                .find(|space| space.meta.env == WorkspaceEnv::Local)
+                .map(|space| space.meta.id.clone())
+            {
+                workspace.select_space(&id)?;
+            } else {
+                workspace.create_space(
+                    "Local".into(),
+                    Some(cwd.clone()),
+                    WorkspaceEnv::Local,
+                    now,
+                )?;
+            }
+        }
     }
     let Some(index) = workspace
         .spaces
@@ -491,9 +529,8 @@ pub fn boot_workspace(
         return Ok(());
     };
     let space = &workspace.spaces[index];
-    let local_launch = explicit_launch_dir.filter(|_| space.meta.env == WorkspaceEnv::Local);
-    let has_local_launch = local_launch.is_some();
-    let selected = if let Some(cwd) = local_launch {
+    let explicit = explicit_launch_dir.is_some();
+    let selected = if let Some(cwd) = explicit_launch_dir {
         let target = comparable_cwd(&cwd);
         let matching_tab = space.tabs.iter().find(|tab| match &tab.kind {
             TabKind::Terminal(terminal) => terminal
@@ -525,9 +562,8 @@ pub fn boot_workspace(
     };
     if let Some(id) = selected {
         workspace.spaces[index].select_tab(id);
-        if has_local_launch {
-            let active_index = active_disk_index(workspace, &workspace.spaces[index]);
-            workspace.spaces[index].persisted_active_tab_index = active_index;
+        if explicit {
+            workspace.spaces[index].persisted_active_tab_id = Some(id);
         }
     }
     Ok(())

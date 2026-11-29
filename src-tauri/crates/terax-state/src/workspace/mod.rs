@@ -71,7 +71,9 @@ pub enum TabKind {
     },
     AiDiff {
         path: String,
+        #[serde(skip_serializing, default)]
         original_content: String,
+        #[serde(skip_serializing, default)]
         proposed_content: String,
         approval_id: String,
         status: AiDiffStatus,
@@ -301,7 +303,7 @@ pub struct Space {
     pub tabs: Vec<Tab>,
     pub active_tab_id: Option<TabId>,
     pub tab_mru: Vec<TabId>,
-    pub(crate) persisted_active_tab_index: usize,
+    pub(crate) persisted_active_tab_id: Option<TabId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -496,7 +498,7 @@ impl Workspace {
         space.tabs = vec![terminal];
         space.active_tab_id = Some(id);
         space.tab_mru = vec![id];
-        space.persisted_active_tab_index = 0;
+        space.persisted_active_tab_id = Some(id);
         self.prune_tab_order();
         Ok(disposed)
     }
@@ -634,7 +636,7 @@ impl Workspace {
             tabs: vec![terminal],
             active_tab_id: Some(tab_id),
             tab_mru: vec![tab_id],
-            persisted_active_tab_index: 0,
+            persisted_active_tab_id: Some(tab_id),
         });
         self.select_space(&id)?;
         Ok(tab_id)
@@ -681,6 +683,15 @@ impl Workspace {
                 tabs.insert(insert_at, moved);
             }
             return Ok(());
+        }
+
+        let source = &self.spaces[from_space];
+        let tab = &source.tabs[from];
+        if source.meta.env != self.spaces[to_space].meta.env
+            && !tab.cold
+            && matches!(tab.kind, TabKind::Terminal(_))
+        {
+            return Err(WorkspaceError::InvalidValue);
         }
 
         let source = &mut self.spaces[from_space];
@@ -1184,13 +1195,13 @@ impl Workspace {
                 let (source, tab) = self.tab_location(tab_id)?;
                 let (target, anchor) = self.tab_location(target_tab_id)?;
                 if tab_id != target_tab_id {
-                    self.place_tab_order(tab_id, target_tab_id, edge);
                     self.move_tab(
                         source,
                         tab,
                         target,
                         anchor + usize::from(edge == TabEdge::After),
                     )?;
+                    self.place_tab_order(tab_id, target_tab_id, edge);
                 }
             }
             RenameTab { tab_id, title } => {

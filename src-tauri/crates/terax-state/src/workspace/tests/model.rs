@@ -841,3 +841,33 @@ fn switching_environment_declines_dirty_tabs_and_disposes_only_warm_leaves() {
         .is_empty());
     assert_eq!(ws, before);
 }
+
+#[test]
+fn moving_a_live_terminal_across_environments_preserves_workspace_state() {
+    let mut ws = Workspace::new();
+    let ubuntu = create(&mut ws, "Ubuntu");
+    let terminal = ids(&ws, &ubuntu)[0];
+    let debian = create(&mut ws, "Debian");
+    let anchor = ids(&ws, &debian)[0];
+    ws.spaces[0].meta.env = WorkspaceEnv::Wsl {
+        distro: "Ubuntu".into(),
+    };
+    ws.spaces[1].meta.env = WorkspaceEnv::Wsl {
+        distro: "Debian".into(),
+    };
+    let original = ws.clone();
+    for command in [
+        WorkspaceCommand::MoveTab {
+            tab_id: terminal,
+            target_space_id: debian,
+        },
+        WorkspaceCommand::PlaceTab {
+            tab_id: terminal,
+            target_tab_id: anchor,
+            edge: TabEdge::After,
+        },
+    ] {
+        assert_eq!(ws.apply(command, NOW), Err(WorkspaceError::InvalidValue));
+        assert_eq!(ws, original);
+    }
+}

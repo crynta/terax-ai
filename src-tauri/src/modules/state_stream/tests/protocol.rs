@@ -154,3 +154,23 @@ fn demand_tracks_actual_membership_through_reopen_close_and_stale_commands() {
         ]
     );
 }
+
+#[test]
+fn workspace_topics_are_readable_only_by_main() {
+    let state = StateStream::default();
+    let demand = Demand::default();
+    let main = state.open("main", &demand).unwrap();
+    let settings = state.open("settings", &demand).unwrap();
+    for topic in ["workspace", "space:default", "workspace-diff:1"] {
+        assert_eq!(
+            state.set_subscribed("settings", topic.into(), &settings, true, &demand),
+            Err("workspace topics belong to the main window"),
+        );
+        assert!(state
+            .set_subscribed("main", topic.into(), &main, true, &demand)
+            .is_ok());
+    }
+    assert!(state
+        .set_subscribed("settings", "settings".into(), &settings, true, &demand)
+        .is_ok());
+}

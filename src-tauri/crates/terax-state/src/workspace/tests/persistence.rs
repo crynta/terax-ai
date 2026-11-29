@@ -171,8 +171,8 @@ fn private_and_transient_tabs_do_not_replace_the_previous_disk_selection() {
     let mut workspace = load_workspace(V090).unwrap();
     let preview_id = workspace.spaces[0].tabs[3].id;
     workspace.spaces[0].remember_tab(preview_id);
-    let saved = active_tab_indexes(&workspace);
-    assert_eq!(saved, [("default".to_owned(), 3)]);
+    let saved = active_tab_ids(&workspace);
+    assert_eq!(saved, [("default".to_owned(), Some(preview_id))]);
     let private = workspace
         .fresh_terminal(Some("/private".into()), false, true, true)
         .unwrap();
@@ -194,10 +194,11 @@ fn private_and_transient_tabs_do_not_replace_the_previous_disk_selection() {
     let space = &mut workspace.spaces[0];
     space.tabs.insert(0, private);
     space.tabs.push(diff);
+    space.tabs.swap(1, 4);
     space.remember_tab(private_id);
-    record_saved_active_tab_indexes(&mut workspace, saved);
+    record_saved_active_tab_ids(&mut workspace, saved);
     let disk = disk_value(&workspace);
-    assert_eq!(disk["state:default"]["activeTabIndex"], 3);
+    assert_eq!(disk["state:default"]["activeTabIndex"], 0);
     let tabs = disk["state:default"]["tabs"].as_array().unwrap();
     assert_eq!(tabs.len(), 4);
     assert_eq!(tabs[1]["kind"], "editor");
@@ -310,7 +311,7 @@ fn explicit_launch_overrides_restored_editor_or_opens_in_empty_space() {
     let tab = space.tabs.last().unwrap();
     assert_eq!(Some(tab.id), space.active_tab_id);
     assert_eq!(terminal(tab).cwd.as_deref(), Some("D:/work"));
-    assert_eq!(space.persisted_active_tab_index, initial_count);
+    assert_eq!(space.persisted_active_tab_id, Some(tab.id));
 
     workspace.spaces[0].tabs.clear();
     boot_workspace(&mut workspace, launch(r"/tmp/my\project")).unwrap();
@@ -366,7 +367,7 @@ fn launch_matching_preserves_literal_posix_backslashes_and_drive_roots() {
 }
 
 #[test]
-fn ordinary_boot_preserves_active_tab_and_windows_launch_does_not_override_wsl() {
+fn ordinary_boot_preserves_active_tab_and_explicit_launch_uses_local_space() {
     let mut local = load_workspace(V090).unwrap();
     let local_id = local.spaces[0].active_tab_id;
     boot_workspace(
@@ -384,6 +385,13 @@ fn ordinary_boot_preserves_active_tab_and_windows_launch_does_not_override_wsl()
     boot_workspace(&mut wsl, launch("D:/work")).unwrap();
     assert_eq!(wsl.spaces[1].active_tab_id, wsl_id);
     assert_eq!(wsl.spaces[1].tabs.len(), 1);
+    assert_eq!(wsl.active_id(), Some(DEFAULT_SPACE_ID));
+    let local = &wsl.spaces[0];
+    assert_eq!(
+        terminal(local.tabs.last().unwrap()).cwd.as_deref(),
+        Some("D:/work")
+    );
+    assert_eq!(local.active_tab_id, local.tabs.last().map(|tab| tab.id));
 }
 
 #[test]
@@ -421,4 +429,35 @@ fn invalid_space_metadata_or_unrecognized_store_cannot_seed_defaults() {
         let bytes = serde_json::to_vec(&store).unwrap();
         assert!(load_workspace(&bytes).is_err(), "{store}");
     }
+}
+
+#[test]
+fn explicit_launch_creates_a_local_space_if_only_wsl_is_restored() {
+    let mut workspace = load_workspace(MAIN).unwrap();
+    workspace.spaces.remove(0);
+    let wsl = workspace.spaces[0].clone();
+    boot_workspace(&mut workspace, launch("D:/work")).unwrap();
+    assert_eq!(workspace.spaces[0], wsl);
+    let local = &workspace.spaces[1];
+    assert_eq!(workspace.active_id(), Some(local.meta.id.as_str()));
+    assert_eq!(local.meta.env, WorkspaceEnv::Local);
+    assert_eq!(terminal(&local.tabs[0]).cwd.as_deref(), Some("D:/work"));
+}
+
+#[test]
+fn inactive_space_saves_the_selected_id_at_its_new_position() {
+    let mut workspace = load_workspace(MAIN).unwrap();
+    let local = &mut workspace.spaces[0];
+    let editor = local.active_tab_id.unwrap();
+    local.tabs.swap(0, 1);
+    let disk = disk_value(&workspace);
+    assert_eq!(disk["state:default"]["activeTabIndex"], 0);
+    assert_eq!(
+        active_tab_ids(&workspace)[0],
+        ("default".into(), Some(editor))
+    );
+    let restored = from_json(disk);
+    let local = &restored.spaces[0];
+    assert!(matches!(local.tabs[0].kind, TabKind::Editor { .. }));
+    assert_eq!(local.active_tab_id, Some(local.tabs[0].id));
 }
