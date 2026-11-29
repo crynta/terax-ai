@@ -4,11 +4,9 @@ import {
   DEFAULT_AUTOCOMPLETE_MODEL,
   DEFAULT_MODEL_ID,
   DEFAULT_STT_PROVIDER,
-  isKnownModelId,
   LMSTUDIO_DEFAULT_BASE_URL,
   MLX_DEFAULT_BASE_URL,
   type ModelId,
-  migrateLegacyCompatEndpoint,
   OLLAMA_DEFAULT_BASE_URL,
   OPENAI_COMPATIBLE_DEFAULT_BASE_URL,
   type SttProvider,
@@ -30,7 +28,7 @@ import {
   DEFAULT_SCROLL_SPEED,
 } from "@/modules/terminal/ghostty/input/terminalWheel";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { LazyStore } from "@tauri-apps/plugin-store";
+import { commands } from "../../../web/src/core/bindings";
 
 export type ThemePref = "system" | "light" | "dark";
 
@@ -185,7 +183,7 @@ export type Preferences = {
   agentNotificationSound: boolean;
   agentLaunchCommands: AgentLaunchCommands;
   defaultWorkspaceEnv: string;
-  shortcuts: Record<ShortcutId, KeyBinding[]>;
+  shortcuts: Partial<Record<ShortcutId, KeyBinding[]>>;
   editorAutoSave: boolean;
   editorAutoSaveDelay: number;
   editorFormatOnSave: boolean;
@@ -222,7 +220,6 @@ export type LspCustomServer = {
   rootMarkers: string[];
 };
 
-const STORE_PATH = "terax-settings.json";
 const KEY_THEME = "theme";
 const KEY_THEME_ID = "themeId";
 const KEY_BG_KIND = "backgroundKind";
@@ -262,7 +259,6 @@ const KEY_VIM_MODE = "vimMode";
 const KEY_EDITOR_WORD_WRAP = "editorWordWrap";
 const KEY_EDITOR_WORD_WRAP_COLUMN = "editorWordWrapColumn";
 const KEY_SHOW_HIDDEN = "showHidden";
-const LEGACY_KEY_SHOW_HIDDEN_DIRS = "showHiddenDirectories";
 const KEY_EXPLORER_GIT_DECORATIONS = "explorerGitDecorations";
 const KEY_TERMINAL_RENDERER = "terminalRenderer";
 const KEY_TERMINAL_SCREEN_READER = "terminalScreenReader";
@@ -290,7 +286,6 @@ const KEY_EDITOR_FORMAT_ON_SAVE = "editorFormatOnSave";
 const KEY_EDITOR_FORMATTER = "editorFormatter";
 const KEY_EDITOR_FORMATTER_BY_LANG = "editorFormatterByLang";
 const KEY_EDITOR_CUSTOM_FORMAT_COMMAND = "editorCustomFormatCommand";
-const KEY_LSP_ACTIVATION = "lspActivation";
 const KEY_LSP_CUSTOM_SERVERS = "lspCustomServers";
 
 const TERMINAL_FONT_SIZE_DEFAULT = 14;
@@ -380,7 +375,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   agentNotificationSound: true,
   agentLaunchCommands: DEFAULT_AGENT_LAUNCH_COMMANDS,
   defaultWorkspaceEnv: "local",
-  shortcuts: {} as Record<ShortcutId, KeyBinding[]>,
+  shortcuts: {},
   editorAutoSave: false,
   editorAutoSaveDelay: 1000,
   editorFormatOnSave: false,
@@ -391,240 +386,27 @@ export const DEFAULT_PREFERENCES: Preferences = {
   lspCustomServers: [],
 };
 
-const store = new LazyStore(STORE_PATH, { defaults: {}, autoSave: 200 });
-
-// LazyStore.onChange only fires within the writing process. The settings
-// page lives in a separate webview, so writes there never reach the main
-// window's subscribers. Mirror every setter through a Tauri event so any
-// window can listen.
-const PREFS_CHANGED_EVENT = "terax://prefs-changed";
-
-async function writePref<T>(key: string, value: T): Promise<void> {
-  await store.set(key, value);
-  await store.save();
-  await emit(PREFS_CHANGED_EVENT, { key, value });
+// Desktop commands run on a thread pool. Keep consecutive edits from this
+// window in user order, including when an earlier edit fails validation.
+let pendingWrite: Promise<unknown> = Promise.resolve();
+function queueWrite(run: () => Promise<unknown>): Promise<void> {
+  const next = pendingWrite.then(run);
+  pendingWrite = next.catch(() => {});
+  return next.then(() => {});
 }
 
-export async function loadPreferences(): Promise<Preferences> {
-  // Single IPC roundtrip — fetching keys individually fans out to one
-  // `plugin:store|get` per setting and is the dominant boot cost.
-  const entries = await store.entries();
-  const map = new Map<string, unknown>(entries);
-  const get = <T>(k: string): T | undefined => map.get(k) as T | undefined;
-  return {
-    theme: get<ThemePref>(KEY_THEME) ?? DEFAULT_PREFERENCES.theme,
-    themeId: get<string>(KEY_THEME_ID) ?? DEFAULT_PREFERENCES.themeId,
-    backgroundKind:
-      get<BackgroundKind>(KEY_BG_KIND) ?? DEFAULT_PREFERENCES.backgroundKind,
-    backgroundImageId:
-      get<string | null>(KEY_BG_IMAGE_ID) ??
-      DEFAULT_PREFERENCES.backgroundImageId,
-    backgroundOpacity: clampBgOpacity(
-      get<number>(KEY_BG_OPACITY) ?? DEFAULT_PREFERENCES.backgroundOpacity,
-    ),
-    backgroundBlur: clampBlur(
-      get<number>(KEY_BG_BLUR) ?? DEFAULT_PREFERENCES.backgroundBlur,
-    ),
-    defaultModelId: ((): ModelId => {
-      const stored = get<string>(KEY_DEFAULT_MODEL);
-      return stored && isKnownModelId(stored)
-        ? stored
-        : DEFAULT_PREFERENCES.defaultModelId;
-    })(),
-    editorTheme: ((): EditorThemePref => {
-      const stored = get<string>(KEY_EDITOR_THEME);
-      if (stored === EDITOR_THEME_AUTO || isEditorThemeId(stored))
-        return stored;
-      return DEFAULT_PREFERENCES.editorTheme;
-    })(),
-    editorFontSize: clampEditorFontSize(
-      get<number>(KEY_EDITOR_FONT_SIZE) ?? DEFAULT_PREFERENCES.editorFontSize,
-    ),
-    customInstructions:
-      get<string>(KEY_CUSTOM_INSTRUCTIONS) ??
-      DEFAULT_PREFERENCES.customInstructions,
-    autostart: get<boolean>(KEY_AUTOSTART) ?? DEFAULT_PREFERENCES.autostart,
-    restoreWindowState:
-      get<boolean>(KEY_RESTORE_WINDOW) ??
-      DEFAULT_PREFERENCES.restoreWindowState,
-    windowVibrancy:
-      get<boolean>(KEY_WINDOW_VIBRANCY) ?? DEFAULT_PREFERENCES.windowVibrancy,
-    autocompleteEnabled:
-      get<boolean>(KEY_AUTOCOMPLETE_ENABLED) ??
-      DEFAULT_PREFERENCES.autocompleteEnabled,
-    autocompleteTrigger:
-      get<AutocompleteTrigger>(KEY_AUTOCOMPLETE_TRIGGER) ??
-      DEFAULT_PREFERENCES.autocompleteTrigger,
-    autocompleteProvider:
-      get<AutocompleteProviderId>(KEY_AUTOCOMPLETE_PROVIDER) ??
-      DEFAULT_PREFERENCES.autocompleteProvider,
-    autocompleteModelId: ((): string => {
-      const stored =
-        get<string>(KEY_AUTOCOMPLETE_MODEL) ??
-        DEFAULT_PREFERENCES.autocompleteModelId;
-      const provider =
-        get<AutocompleteProviderId>(KEY_AUTOCOMPLETE_PROVIDER) ??
-        DEFAULT_PREFERENCES.autocompleteProvider;
-      // Groq autocomplete ids come from the catalog, so a model removed
-      // there leaves stale selections pointing at deleted endpoints. Other
-      // providers accept runtime-supplied ids, so keep those untouched.
-      if (provider === "groq" && stored && !isKnownModelId(stored)) {
-        return DEFAULT_AUTOCOMPLETE_MODEL.groq ?? "";
-      }
-      return stored;
-    })(),
-    lmstudioBaseURL:
-      get<string>(KEY_LMSTUDIO_BASE_URL) ?? DEFAULT_PREFERENCES.lmstudioBaseURL,
-    lmstudioModelId:
-      get<string>(KEY_LMSTUDIO_MODEL_ID) ?? DEFAULT_PREFERENCES.lmstudioModelId,
-    mlxBaseURL: get<string>(KEY_MLX_BASE_URL) ?? DEFAULT_PREFERENCES.mlxBaseURL,
-    mlxModelId: get<string>(KEY_MLX_MODEL_ID) ?? DEFAULT_PREFERENCES.mlxModelId,
-    ollamaBaseURL:
-      get<string>(KEY_OLLAMA_BASE_URL) ?? DEFAULT_PREFERENCES.ollamaBaseURL,
-    ollamaModelId:
-      get<string>(KEY_OLLAMA_MODEL_ID) ?? DEFAULT_PREFERENCES.ollamaModelId,
-    openaiCompatibleBaseURL:
-      get<string>(KEY_OPENAI_COMPAT_BASE_URL) ??
-      DEFAULT_PREFERENCES.openaiCompatibleBaseURL,
-    openaiCompatibleModelId:
-      get<string>(KEY_OPENAI_COMPAT_MODEL_ID) ??
-      DEFAULT_PREFERENCES.openaiCompatibleModelId,
-    openaiCompatibleContextLimit:
-      get<number>(KEY_OPENAI_COMPAT_CONTEXT_LIMIT) ??
-      DEFAULT_PREFERENCES.openaiCompatibleContextLimit,
-    customEndpoints: (() => {
-      const stored = get<CustomEndpoint[]>(KEY_CUSTOM_ENDPOINTS);
-      if (stored && stored.length > 0) return stored;
-      return migrateLegacyCompatEndpoint(
-        get<string>(KEY_OPENAI_COMPAT_BASE_URL) ?? "",
-        get<string>(KEY_OPENAI_COMPAT_MODEL_ID) ?? "",
-        get<number>(KEY_OPENAI_COMPAT_CONTEXT_LIMIT) ?? 128_000,
-        crypto.randomUUID().slice(0, 8),
-      );
-    })(),
-    openrouterModelId:
-      get<string>(KEY_OPENROUTER_MODEL_ID) ??
-      DEFAULT_PREFERENCES.openrouterModelId,
-    sttProvider:
-      get<SttProvider>(KEY_STT_PROVIDER) ?? DEFAULT_PREFERENCES.sttProvider,
-    groqSttModel:
-      get<string>(KEY_GROQ_STT_MODEL) ?? DEFAULT_PREFERENCES.groqSttModel,
-    whispercppBaseURL:
-      get<string>(KEY_WHISPERCPP_BASE_URL) ??
-      DEFAULT_PREFERENCES.whispercppBaseURL,
-    favoriteModelIds: (
-      get<string[]>(KEY_FAVORITE_MODELS) ?? DEFAULT_PREFERENCES.favoriteModelIds
-    ).filter(isKnownModelId),
-    recentModelIds: (
-      get<string[]>(KEY_RECENT_MODELS) ?? DEFAULT_PREFERENCES.recentModelIds
-    ).filter(isKnownModelId),
-    vimMode: get<boolean>(KEY_VIM_MODE) ?? DEFAULT_PREFERENCES.vimMode,
-    editorWordWrap:
-      get<boolean>(KEY_EDITOR_WORD_WRAP) ?? DEFAULT_PREFERENCES.editorWordWrap,
-    editorWordWrapColumn: clampEditorWordWrapColumn(
-      get<number>(KEY_EDITOR_WORD_WRAP_COLUMN) ??
-        DEFAULT_PREFERENCES.editorWordWrapColumn,
-    ),
-    showHidden:
-      get<boolean>(KEY_SHOW_HIDDEN) ??
-      get<boolean>(LEGACY_KEY_SHOW_HIDDEN_DIRS) ??
-      DEFAULT_PREFERENCES.showHidden,
-    explorerGitDecorations:
-      get<boolean>(KEY_EXPLORER_GIT_DECORATIONS) ??
-      DEFAULT_PREFERENCES.explorerGitDecorations,
-    terminalRenderer: coerceTerminalRenderer(get<string>(KEY_TERMINAL_RENDERER)),
-    terminalScreenReader: get<boolean>(KEY_TERMINAL_SCREEN_READER) === true,
-    terminalCursorBlink:
-      get<boolean>(KEY_TERMINAL_CURSOR_BLINK) ??
-      DEFAULT_PREFERENCES.terminalCursorBlink,
-    terminalCursorStyle: coerceTerminalCursorStyle(
-      get<unknown>(KEY_TERMINAL_CURSOR_STYLE),
-    ),
-    terminalFontFamily:
-      get<string>(KEY_TERMINAL_FONT_FAMILY) ??
-      DEFAULT_PREFERENCES.terminalFontFamily,
-    terminalFontWeight: coerceFontWeight(
-      get<string>(KEY_TERMINAL_FONT_WEIGHT) ??
-        DEFAULT_PREFERENCES.terminalFontWeight,
-    ),
-    terminalShell:
-      get<string>(KEY_TERMINAL_SHELL) ?? DEFAULT_PREFERENCES.terminalShell,
-    terminalLetterSpacing:
-      get<number>(KEY_TERMINAL_LETTER_SPACING) ??
-      DEFAULT_PREFERENCES.terminalLetterSpacing,
-    terminalFontSize:
-      get<number>(KEY_TERMINAL_FONT_SIZE) ??
-      DEFAULT_PREFERENCES.terminalFontSize,
-    terminalScrollback: clampScrollback(
-      get<number>(KEY_TERMINAL_SCROLLBACK) ??
-        DEFAULT_PREFERENCES.terminalScrollback,
-    ),
-    terminalScrollSpeed: clampScrollSpeed(
-      get<number>(KEY_TERMINAL_SCROLL_SPEED),
-    ),
-    terminalMacOptionAsAlt: coerceMacOptionAsAlt(
-      get<unknown>(KEY_TERMINAL_MAC_OPTION_AS_ALT),
-    ),
-    confirmCloseRunningTerminal:
-      get<boolean>(KEY_CONFIRM_CLOSE_RUNNING_TERMINAL) ??
-      DEFAULT_PREFERENCES.confirmCloseRunningTerminal,
-    lastWslDistro:
-      get<string | null>(KEY_LAST_WSL_DISTRO) ??
-      DEFAULT_PREFERENCES.lastWslDistro,
-    zoomLevel: get<number>(KEY_ZOOM_LEVEL) ?? DEFAULT_PREFERENCES.zoomLevel,
-    agentNotifications:
-      get<boolean>(KEY_AGENT_NOTIFICATIONS) ??
-      DEFAULT_PREFERENCES.agentNotifications,
-    agentNotificationSound:
-      get<boolean>(KEY_AGENT_NOTIFICATION_SOUND) ??
-      DEFAULT_PREFERENCES.agentNotificationSound,
-    agentLaunchCommands: normalizeAgentLaunchCommands(
-      get<unknown>(KEY_AGENT_LAUNCH_COMMANDS),
-    ),
-    defaultWorkspaceEnv:
-      get<string>(KEY_DEFAULT_WORKSPACE_ENV) ??
-      DEFAULT_PREFERENCES.defaultWorkspaceEnv,
-    shortcuts:
-      get<Record<ShortcutId, KeyBinding[]>>(KEY_SHORTCUTS) ??
-      DEFAULT_PREFERENCES.shortcuts,
-    editorAutoSave:
-      get<boolean>(KEY_EDITOR_AUTO_SAVE) ?? DEFAULT_PREFERENCES.editorAutoSave,
-    editorAutoSaveDelay: clampAutoSaveDelay(
-      get<number>(KEY_EDITOR_AUTO_SAVE_DELAY) ??
-        DEFAULT_PREFERENCES.editorAutoSaveDelay,
-    ),
-    editorFormatOnSave:
-      get<boolean>(KEY_EDITOR_FORMAT_ON_SAVE) ??
-      DEFAULT_PREFERENCES.editorFormatOnSave,
-    editorFormatter:
-      get<EditorFormatter>(KEY_EDITOR_FORMATTER) ??
-      DEFAULT_PREFERENCES.editorFormatter,
-    editorFormatterByLang:
-      get<Record<string, EditorFormatter>>(KEY_EDITOR_FORMATTER_BY_LANG) ??
-      DEFAULT_PREFERENCES.editorFormatterByLang,
-    editorCustomFormatCommand:
-      get<string>(KEY_EDITOR_CUSTOM_FORMAT_COMMAND) ??
-      DEFAULT_PREFERENCES.editorCustomFormatCommand,
-    lspActivation:
-      get<Record<string, LspActivation>>(KEY_LSP_ACTIVATION) ??
-      DEFAULT_PREFERENCES.lspActivation,
-    lspCustomServers:
-      get<LspCustomServer[]>(KEY_LSP_CUSTOM_SERVERS) ??
-      DEFAULT_PREFERENCES.lspCustomServers,
-  };
+async function writePref<K extends keyof Preferences>(
+  key: K,
+  value: Preferences[K],
+): Promise<void> {
+  await queueWrite(() => commands.settingsUpdate({ [key]: value }));
 }
 
 export async function setLspActivation(
   id: string,
   value: LspActivation | null,
 ): Promise<void> {
-  const current =
-    ((await store.get(KEY_LSP_ACTIVATION)) as Record<string, LspActivation>) ??
-    {};
-  const next = { ...current };
-  if (value === null) delete next[id];
-  else next[id] = value;
-  await writePref(KEY_LSP_ACTIVATION, next);
+  await queueWrite(() => commands.settingsSetLspActivation(id, value));
 }
 
 export async function setLspCustomServers(
@@ -719,14 +501,16 @@ export async function setAutocompleteEnabled(value: boolean): Promise<void> {
   await writePref(KEY_AUTOCOMPLETE_ENABLED, value);
 }
 
-export async function setAutocompleteProvider(
-  value: AutocompleteProviderId,
+export async function setAutocompleteModel(
+  provider: AutocompleteProviderId,
+  model: string,
 ): Promise<void> {
-  await writePref(KEY_AUTOCOMPLETE_PROVIDER, value);
-}
-
-export async function setAutocompleteModelId(value: string): Promise<void> {
-  await writePref(KEY_AUTOCOMPLETE_MODEL, value);
+  await queueWrite(() =>
+    commands.settingsUpdate({
+      [KEY_AUTOCOMPLETE_PROVIDER]: provider,
+      [KEY_AUTOCOMPLETE_MODEL]: model,
+    }),
+  );
 }
 
 export async function setLmstudioBaseURL(value: string): Promise<void> {
@@ -864,7 +648,9 @@ const TERMINAL_FONT_WEIGHT_VALUES = new Set(["normal", "500", "600", "bold"]);
 /** Renderer for new terminals: WebGPU with WebGL fallback, WebGPU, or WebGL. */
 export type TerminalRendererSetting = "auto" | "webgpu" | "webgl";
 
-export function coerceTerminalRenderer(value: unknown): TerminalRendererSetting {
+export function coerceTerminalRenderer(
+  value: unknown,
+): TerminalRendererSetting {
   return value === "webgl" || value === "webgpu" ? value : "auto";
 }
 
@@ -997,102 +783,9 @@ export async function setDefaultWorkspaceEnv(value: string): Promise<void> {
 }
 
 export async function setShortcuts(
-  value: Record<ShortcutId, KeyBinding[]> | {},
+  value: Preferences["shortcuts"],
 ): Promise<void> {
   await writePref(KEY_SHORTCUTS, value);
-}
-
-export type PrefKey = keyof Preferences;
-
-/** Subscribe to changes from any window (settings → main). */
-export async function onPreferencesChange(
-  cb: (key: PrefKey, value: unknown) => void,
-): Promise<UnlistenFn> {
-  const map: Record<string, PrefKey> = {
-    [KEY_THEME]: "theme",
-    [KEY_THEME_ID]: "themeId",
-    [KEY_BG_KIND]: "backgroundKind",
-    [KEY_BG_IMAGE_ID]: "backgroundImageId",
-    [KEY_BG_OPACITY]: "backgroundOpacity",
-    [KEY_BG_BLUR]: "backgroundBlur",
-    [KEY_WINDOW_VIBRANCY]: "windowVibrancy",
-    [KEY_DEFAULT_MODEL]: "defaultModelId",
-    [KEY_EDITOR_THEME]: "editorTheme",
-    [KEY_EDITOR_FONT_SIZE]: "editorFontSize",
-    [KEY_CUSTOM_INSTRUCTIONS]: "customInstructions",
-    [KEY_AUTOSTART]: "autostart",
-    [KEY_RESTORE_WINDOW]: "restoreWindowState",
-    [KEY_AUTOCOMPLETE_ENABLED]: "autocompleteEnabled",
-    [KEY_AUTOCOMPLETE_TRIGGER]: "autocompleteTrigger",
-    [KEY_AUTOCOMPLETE_PROVIDER]: "autocompleteProvider",
-    [KEY_AUTOCOMPLETE_MODEL]: "autocompleteModelId",
-    [KEY_LMSTUDIO_BASE_URL]: "lmstudioBaseURL",
-    [KEY_LMSTUDIO_MODEL_ID]: "lmstudioModelId",
-    [KEY_MLX_BASE_URL]: "mlxBaseURL",
-    [KEY_MLX_MODEL_ID]: "mlxModelId",
-    [KEY_OLLAMA_BASE_URL]: "ollamaBaseURL",
-    [KEY_OLLAMA_MODEL_ID]: "ollamaModelId",
-    [KEY_OPENAI_COMPAT_BASE_URL]: "openaiCompatibleBaseURL",
-    [KEY_OPENAI_COMPAT_MODEL_ID]: "openaiCompatibleModelId",
-    [KEY_OPENAI_COMPAT_CONTEXT_LIMIT]: "openaiCompatibleContextLimit",
-    [KEY_CUSTOM_ENDPOINTS]: "customEndpoints",
-    [KEY_OPENROUTER_MODEL_ID]: "openrouterModelId",
-    [KEY_STT_PROVIDER]: "sttProvider",
-    [KEY_GROQ_STT_MODEL]: "groqSttModel",
-    [KEY_WHISPERCPP_BASE_URL]: "whispercppBaseURL",
-    [KEY_FAVORITE_MODELS]: "favoriteModelIds",
-    [KEY_RECENT_MODELS]: "recentModelIds",
-    [KEY_VIM_MODE]: "vimMode",
-    [KEY_EDITOR_WORD_WRAP]: "editorWordWrap",
-    [KEY_EDITOR_WORD_WRAP_COLUMN]: "editorWordWrapColumn",
-    [KEY_SHOW_HIDDEN]: "showHidden",
-    [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
-    [KEY_TERMINAL_RENDERER]: "terminalRenderer",
-    [KEY_TERMINAL_SCREEN_READER]: "terminalScreenReader",
-    [KEY_TERMINAL_CURSOR_BLINK]: "terminalCursorBlink",
-    [KEY_TERMINAL_CURSOR_STYLE]: "terminalCursorStyle",
-    [KEY_TERMINAL_FONT_FAMILY]: "terminalFontFamily",
-    [KEY_TERMINAL_FONT_WEIGHT]: "terminalFontWeight",
-    [KEY_TERMINAL_SHELL]: "terminalShell",
-    [KEY_TERMINAL_LETTER_SPACING]: "terminalLetterSpacing",
-    [KEY_TERMINAL_FONT_SIZE]: "terminalFontSize",
-    [KEY_TERMINAL_SCROLLBACK]: "terminalScrollback",
-    [KEY_TERMINAL_SCROLL_SPEED]: "terminalScrollSpeed",
-    [KEY_TERMINAL_MAC_OPTION_AS_ALT]: "terminalMacOptionAsAlt",
-    [KEY_CONFIRM_CLOSE_RUNNING_TERMINAL]: "confirmCloseRunningTerminal",
-    [KEY_LAST_WSL_DISTRO]: "lastWslDistro",
-    [KEY_ZOOM_LEVEL]: "zoomLevel",
-    [KEY_AGENT_NOTIFICATIONS]: "agentNotifications",
-    [KEY_AGENT_NOTIFICATION_SOUND]: "agentNotificationSound",
-    [KEY_AGENT_LAUNCH_COMMANDS]: "agentLaunchCommands",
-    [KEY_DEFAULT_WORKSPACE_ENV]: "defaultWorkspaceEnv",
-    [KEY_SHORTCUTS]: "shortcuts",
-    [KEY_EDITOR_AUTO_SAVE]: "editorAutoSave",
-    [KEY_EDITOR_AUTO_SAVE_DELAY]: "editorAutoSaveDelay",
-    [KEY_EDITOR_FORMAT_ON_SAVE]: "editorFormatOnSave",
-    [KEY_EDITOR_FORMATTER]: "editorFormatter",
-    [KEY_EDITOR_FORMATTER_BY_LANG]: "editorFormatterByLang",
-    [KEY_EDITOR_CUSTOM_FORMAT_COMMAND]: "editorCustomFormatCommand",
-    [KEY_LSP_ACTIVATION]: "lspActivation",
-    [KEY_LSP_CUSTOM_SERVERS]: "lspCustomServers",
-  };
-  // Same-process writes still fire onChange immediately; cross-window writes
-  // arrive via the Tauri event emitted by writePref().
-  const unsubLocal = await store.onChange<unknown>((key, value) => {
-    const mapped = map[key];
-    if (mapped) cb(mapped, value);
-  });
-  const unsubEvent = await listen<{ key: string; value: unknown }>(
-    PREFS_CHANGED_EVENT,
-    (e) => {
-      const mapped = map[e.payload.key];
-      if (mapped) cb(mapped, e.payload.value);
-    },
-  );
-  return () => {
-    unsubLocal();
-    unsubEvent();
-  };
 }
 
 // API key changes are stored in OS keychain (not the prefs store),

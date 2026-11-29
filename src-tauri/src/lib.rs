@@ -11,6 +11,7 @@ use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 #[cfg(target_os = "macos")]
 use tauri::{PhysicalPosition, WindowEvent};
 use tauri_plugin_window_state::StateFlags;
+use terax_state::settings_store::SettingsStore;
 
 /// Drained on first read so HMR / re-mounts can't replay the launch dir.
 #[derive(Default)]
@@ -166,9 +167,15 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
 }
 
 fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
+    let builder = tauri_specta::Builder::new().typ::<terax_state::settings::Settings>();
+    builder.commands(tauri_specta::collect_commands![
         pty::pty_open,
         pty::pty_stream_open,
+        modules::settings::settings_update,
+        modules::settings::settings_reset,
+        modules::settings::settings_set_lsp_activation,
+        modules::settings::themes_custom_save,
+        modules::settings::themes_custom_delete,
         modules::state_stream::state_stream_open,
         modules::state_stream::state_subscribe,
         modules::state_stream::state_unsubscribe,
@@ -373,7 +380,7 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_autostart::Builder::new().build())
-        .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(modules::legacy_store::LegacyStore::default())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(
@@ -410,6 +417,11 @@ pub fn run() {
         .setup(move |_app| {
             #[cfg(feature = "bench")]
             modules::bench::guard(_app.handle())?;
+            let hub = _app
+                .state::<modules::state_stream::StateStream>()
+                .hub
+                .clone();
+            _app.manage(SettingsStore::load(&_app.path().app_data_dir()?, hub)?);
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
             if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
@@ -491,6 +503,11 @@ pub fn run() {
                 // Servers exit on stdin EOF, but destructors are not guaranteed
                 // on process exit; kill explicitly.
                 tauri::RunEvent::Exit => {
+                    if let Some(store) = app.try_state::<SettingsStore>() {
+                        if let Err(error) = store.flush() {
+                            log::error!("Could not flush settings on exit: {error}");
+                        }
+                    }
                     #[cfg(target_os = "macos")]
                     modules::window_presentation::macos::uninstall();
                     if let Some(state) = app.try_state::<lsp::LspState>() {

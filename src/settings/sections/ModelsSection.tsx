@@ -51,8 +51,7 @@ import {
   type AutocompleteTrigger,
   emitKeysChanged,
   setAutocompleteEnabled,
-  setAutocompleteModelId,
-  setAutocompleteProvider,
+  setAutocompleteModel,
   setAutocompleteTrigger,
   setCustomEndpoints,
   setDefaultModel,
@@ -731,11 +730,10 @@ function AutocompleteRow({
   }, [eligible, provider, modelId, customEndpoints]);
 
   const setModel = (id: string, providerId: ProviderId) => {
-    void setAutocompleteProvider(providerId);
     // Compat endpoints store their compat- id; other locals use their own field.
     const keep =
       providerId === "openai-compatible" || !isLocalProvider(providerId);
-    void setAutocompleteModelId(keep ? id : "");
+    void setAutocompleteModel(providerId, keep ? id : "");
   };
 
   const grouped = useMemo(() => {

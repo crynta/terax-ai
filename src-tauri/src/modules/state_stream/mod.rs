@@ -13,7 +13,7 @@ const KEEPALIVE: Duration = Duration::from_secs(25);
 
 #[derive(Default)]
 pub struct StateStream {
-    pub hub: StateHub,
+    pub hub: Arc<StateHub>,
     lifecycle: Mutex<()>,
     tokens: StreamTokens,
     origins: OnceLock<AllowedOrigins>,
