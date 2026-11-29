@@ -214,6 +214,24 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         modules::agent_state::agent_focus,
         modules::agent_state::agent_acknowledge,
         modules::state_stream::state_stream_open,
+        modules::explorer::explorer_open,
+        modules::explorer::explorer_set_expanded,
+        modules::explorer::explorer_refresh,
+        modules::explorer::explorer_set_preferences,
+        modules::explorer::explorer_create,
+        modules::explorer::explorer_rename,
+        modules::explorer::explorer_plan_move,
+        modules::explorer::explorer_relative_path,
+        modules::explorer::explorer_move,
+        modules::explorer::explorer_delete,
+        modules::explorer::explorer_copy,
+        modules::explorer::explorer_clipboard_set,
+        modules::explorer::explorer_paste,
+        modules::scm::scm_open,
+        modules::scm::scm_plan_context,
+        modules::scm::scm_refresh,
+        modules::scm::scm_get_target,
+        modules::scm::scm_set_target,
         modules::state_stream::state_subscribe,
         modules::state_stream::state_unsubscribe,
         pty::pty_set_presentation,
@@ -273,6 +291,8 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         git::commands::git_fetch,
         git::commands::git_pull_ff_only,
         git::commands::git_push,
+        git::commands::git_history_page,
+        git::commands::git_history_remote_web,
         git::commands::git_log,
         git::commands::git_show_commit,
         git::commands::git_commit_files,
@@ -353,6 +373,10 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<terax_state::agents::AgentEntity>()
         .typ::<terax_state::agents::AgentsSummary>()
         .typ::<terax_state::agents::policy::NotificationEffect>()
+        .typ::<terax_state::explorer::Node>()
+        .typ::<terax_state::explorer::Meta>()
+        .typ::<terax_state::scm::ScmSummary>()
+        .typ::<terax_state::scm::ScmFile>()
 }
 
 #[cfg(feature = "bench")]
@@ -448,7 +472,7 @@ pub fn run() {
                     state.reset_webview(webview.label());
                 }
                 if let Some(state) = webview.try_state::<modules::state_stream::StateStream>() {
-                    state.close(webview.label());
+                    state.close(webview.label(), webview.app_handle());
                     modules::agent_state::reset_focus(webview.app_handle(), webview.label());
                 }
                 // The reloaded page has no decision UI until it announces one.
@@ -492,6 +516,8 @@ pub fn run() {
         })
         .manage(modules::agent_state::AgentService::default())
         .manage(pty::PtyState::default())
+        .manage(modules::explorer::ExplorerState::default())
+        .manage(modules::scm::ScmState::default())
         .manage(modules::state_stream::StateStream::default())
         .manage(net::AiStreamState::default())
         .manage(modules::ai_sessions::SessionFilesState::default())
@@ -539,6 +565,11 @@ pub fn run() {
             match event {
                 tauri::RunEvent::WindowEvent {
                     label,
+                    event: tauri::WindowEvent::Focused(true),
+                    ..
+                } => modules::scm::window_focused(app, &label),
+                tauri::RunEvent::WindowEvent {
+                    label,
                     event: tauri::WindowEvent::Destroyed,
                     ..
                 } => {
@@ -552,7 +583,7 @@ pub fn run() {
                         state.destroy_webview(&label);
                     }
                     if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
-                        state.close(&label);
+                        state.close(&label, app);
                         modules::agent_state::close_window(app, &label);
                     }
                 }

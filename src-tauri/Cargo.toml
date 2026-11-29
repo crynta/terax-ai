@@ -79,6 +79,7 @@ bytes = "1"
 futures-util = "0.3"
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tempfile = "3"
+trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
 which = "8.0.4"
 
 [dev-dependencies]

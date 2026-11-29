@@ -350,3 +350,25 @@ fn private_entities_and_summary_share_a_commit_and_survive_only_the_owners_recon
         Change::Replace(json!({}))
     );
 }
+
+#[test]
+fn batch_wakes_a_held_poll_with_the_summary_and_matching_file_changes() {
+    let hub = StateHub::default();
+    let rev = subscribe(&hub, "main", &["git:r", "git:r:files"]);
+    let mut waiting = hub.begin_poll("main", rev).unwrap();
+    let mut ready = pin!(waiting.ready());
+    let wakes = Arc::new(CountWakes::default());
+    let waker = Waker::from(wakes.clone());
+    let mut context = Context::from_waker(&waker);
+    assert!(ready.as_mut().poll(&mut context).is_pending());
+    let summary = Change::Replace(json!({"changedCount": 1}));
+    let files = entities(&[("a", json!({"staged":true}))], &[]);
+    hub.publish_batch([("git:r", summary.clone()), ("git:r:files", files.clone())]);
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    let Poll::Ready(Ok(response)) = ready.poll(&mut context) else {
+        panic!("poll did not receive the completed refresh");
+    };
+    assert_eq!(response.frames.len(), 2);
+    assert_eq!(response.frames[0].change, summary);
+    assert_eq!(response.frames[1].change, files);
+}

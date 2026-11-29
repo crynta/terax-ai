@@ -13,3 +13,7 @@ tempfile = "3"
 log = "0.4"
 uuid = { version = "1", features = ["v4"] }
 url = "2"
+
+[[test]]
+name = "explorer_web_contract"
+path = "src/explorer/tests/web_contract.rs"

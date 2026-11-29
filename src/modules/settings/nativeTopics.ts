@@ -9,7 +9,7 @@ import type { Preferences } from "./store";
 type Topics = { settings: Preferences; "themes:custom": Theme[] };
 type Listener = (value: StateValue) => void;
 
-const retain = createTopicStream(nativeStateTransport, () => {
+const { retain } = createTopicStream(nativeStateTransport, () => {
   const listeners = new Set<Listener>();
   let current: StateValue | undefined;
   return {

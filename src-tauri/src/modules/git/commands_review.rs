@@ -3,6 +3,8 @@
 
 use tauri::{AppHandle, Manager};
 
+use super::commands::mutation;
+
 use crate::modules::git::branch::{self, BranchCreated, UpstreamInfo};
 use crate::modules::git::checkpoint::{self, CheckpointCreated, CheckpointInfo, RestoreReport};
 use crate::modules::git::review::{
@@ -93,10 +95,15 @@ pub async fn git_apply_hunks(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<ApplyOutcome, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        review::apply_hunks(r, &repo_root, &request, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| {
+            review::apply_hunks(r, repo_root, &request, workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
@@ -122,13 +129,18 @@ pub async fn git_worktree_add(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<WorktreeAdded, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
     let base = dirs::home_dir()
         .map(|home| home.join(".terax").join("worktrees"))
         .ok_or_else(|| "could not resolve the home directory".to_string())?;
-    blocking(app, move |r| {
-        worktree::add(r, &repo_root, &request, &base, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| {
+            worktree::add(r, repo_root, &request, &base, workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
@@ -141,11 +153,16 @@ pub async fn git_worktree_remove(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<WorktreeRemoveReport, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        worktree::remove(r, &repo_root, &path, force.unwrap_or(false), &workspace)
-            .map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| {
+            worktree::remove(r, repo_root, &path, force.unwrap_or(false), workspace)
+                .map_err(Into::into)
+        },
+    )
     .await
 }
 
@@ -156,10 +173,13 @@ pub async fn git_worktree_prune(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<PruneReport, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        worktree::prune(r, &repo_root, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| worktree::prune(r, repo_root, workspace).map_err(Into::into),
+    )
     .await
 }
 
@@ -172,10 +192,15 @@ pub async fn git_checkpoint_create(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<CheckpointCreated, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        checkpoint::create(r, &worktree, &task_id, turn, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        worktree,
+        workspace,
+        None,
+        move |r, worktree, workspace| {
+            checkpoint::create(r, worktree, &task_id, turn, workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
@@ -203,11 +228,16 @@ pub async fn git_checkpoint_restore(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<RestoreReport, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        checkpoint::restore(r, &worktree, &reference, force.unwrap_or(false), &workspace)
-            .map_err(Into::into)
-    })
+    mutation(
+        app,
+        worktree,
+        workspace,
+        None,
+        move |r, worktree, workspace| {
+            checkpoint::restore(r, worktree, &reference, force.unwrap_or(false), workspace)
+                .map_err(Into::into)
+        },
+    )
     .await
 }
 
@@ -219,10 +249,15 @@ pub async fn git_checkpoint_prune(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<u32, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        checkpoint::prune(r, &worktree, &task_id, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        worktree,
+        workspace,
+        None,
+        move |r, worktree, workspace| {
+            checkpoint::prune(r, worktree, &task_id, workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
@@ -235,10 +270,15 @@ pub async fn git_branch_create(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<BranchCreated, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        branch::create(r, &repo_root, &name, base.as_deref(), &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| {
+            branch::create(r, repo_root, &name, base.as_deref(), workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
@@ -251,10 +291,15 @@ pub async fn git_branch_rename(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        branch::rename(r, &repo_root, &old_name, &new_name, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| {
+            branch::rename(r, repo_root, &old_name, &new_name, workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
