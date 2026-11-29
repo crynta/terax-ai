@@ -477,6 +477,11 @@ export class WebGpuTerminalSurface
     return this.selection.text();
   }
 
+  getSelectionAsync(): Promise<string> | null {
+    this.selection.reconcile();
+    return this.selection.textAsync();
+  }
+
   searchController(): GhosttySearchController {
     return this.search;
   }
@@ -1103,10 +1108,9 @@ export class WebGpuTerminalSurface
       this.gridResizeCount += 1;
       this.selection.reconcile();
     }
-    if (changed) {
+    if (changed || this.options.model.nativeInput)
       this.options.model.setPixelSize(pixelWidth, pixelHeight);
-      this.forceFullRedraw = true;
-    }
+    if (changed) this.forceFullRedraw = true;
     this.updateScrollbar();
     if (scheduleRender && changed) this.runtime.schedule(this);
   }

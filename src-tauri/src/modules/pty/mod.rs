@@ -3,6 +3,10 @@ mod da_filter;
 mod foreground;
 mod gate;
 mod hub;
+mod native;
+mod native_input;
+#[cfg(feature = "native-vt")]
+pub(crate) use native::stop_clipboard_writes;
 mod output;
 mod presentation;
 mod protocol;
@@ -24,7 +28,7 @@ use portable_pty::PtySize;
 use tauri::Manager;
 
 use crate::modules::control::ControlState;
-use crate::modules::workspace::{user_spawn_cwd_or_home, WorkspaceEnv, WorkspaceRegistry};
+use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry, user_spawn_cwd_or_home};
 use hub::{Command, Hub};
 pub use presentation::PresentationClass;
 pub use protocol::stream_protocol;
@@ -244,6 +248,16 @@ pub enum PtyPane {
     },
 }
 
+#[derive(serde::Deserialize, specta::Type)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum PtyOpenPresentation {
+    Class(PresentationClass),
+    Options {
+        class: PresentationClass,
+        native_vt: bool,
+    },
+}
+
 #[tauri::command]
 #[specta::specta]
 #[allow(clippy::too_many_arguments)]
@@ -256,7 +270,7 @@ pub async fn pty_open(
     blocks: Option<bool>,
     shell: Option<String>,
     pane_id: Option<PtyPane>,
-    presentation: Option<PresentationClass>,
+    presentation: Option<PtyOpenPresentation>,
     colors: Option<TerminalColors>,
 ) -> Result<u32, String> {
     let (pane_id, tab_id) = match pane_id {
@@ -289,7 +303,11 @@ pub async fn pty_open(
         app.get_webview_window(&owner).is_some()
     })?;
     let hub = state.hub.clone();
-    let class = presentation.unwrap_or_default();
+    let (class, native_vt) = match presentation {
+        Some(PtyOpenPresentation::Options { class, native_vt }) => (class, native_vt),
+        Some(PtyOpenPresentation::Class(class)) => (class, false),
+        None => (PresentationClass::default(), false),
+    };
     let result = tauri::async_runtime::spawn_blocking(move || {
         // Authorizing the directory canonicalizes it, which touches the disk
         // (a network volume, or wsl.exe for a WSL workspace): never on a worker.
@@ -314,6 +332,7 @@ pub async fn pty_open(
             colors,
             pane_id,
             tab_id,
+            native_vt,
         )
     })
     .await;
@@ -323,9 +342,11 @@ pub async fn pty_open(
             log::error!("pty_open join failed: {e}");
             e.to_string()
         })?
-        .map_err(|e| {
-            log::error!("pty_open failed: {e}");
-            e
+        .inspect_err(|error| {
+            // The webview reports this expected fallback once per pane.
+            if !error.starts_with(session::NATIVE_INIT_FAILURE) {
+                log::error!("pty_open failed: {error}");
+            }
         })?;
     if let Some(env) = credential {
         control.activate_shell(
@@ -375,11 +396,13 @@ pub async fn pty_write(
 
 #[tauri::command]
 #[specta::specta]
-pub fn pty_resize(
-    state: tauri::State<PtyState>,
+pub async fn pty_resize(
+    state: tauri::State<'_, PtyState>,
     id: u32,
     cols: u16,
     rows: u16,
+    pixel_width: Option<u16>,
+    pixel_height: Option<u16>,
 ) -> Result<(), String> {
     let session = state
         .sessions
@@ -391,26 +414,29 @@ pub fn pty_resize(
             log::warn!("pty_resize: unknown id={id}");
             "no session".to_string()
         })?;
-    let result = session
-        .resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .map_err(|e| {
-            log::warn!("pty_resize id={id} failed: {e}");
-            e
-        });
-    result
+    tauri::async_runtime::spawn_blocking(move || {
+        session
+            .resize(PtySize {
+                rows,
+                cols,
+                pixel_width: pixel_width.unwrap_or(0),
+                pixel_height: pixel_height.unwrap_or(0),
+            })
+            .map_err(|e| {
+                log::warn!("pty_resize id={id} failed: {e}");
+                e
+            })
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Pushes the terminal's theme so colour queries (`OSC 4/10/11/12`,
 /// `CSI ? 996 n`) are answered by the reader without a webview round trip.
 #[tauri::command]
 #[specta::specta]
-pub fn pty_set_colors(
-    state: tauri::State<PtyState>,
+pub async fn pty_set_colors(
+    state: tauri::State<'_, PtyState>,
     id: u32,
     colors: TerminalColors,
 ) -> Result<(), String> {
@@ -421,8 +447,106 @@ pub fn pty_set_colors(
         .get(&id)
         .cloned()
         .ok_or_else(|| "no session".to_string())?;
-    session.set_colors(colors);
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || session.set_colors(colors))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[cfg(feature = "native-vt")]
+fn owned_session(state: &PtyState, owner: &str, id: u32) -> Result<Arc<Session>, String> {
+    state
+        .sessions
+        .read()
+        .unwrap()
+        .get(&id)
+        .filter(|session| session.owner.as_ref() == owner)
+        .cloned()
+        .ok_or_else(|| "no session".to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn pty_native_tick(
+    webview: tauri::Webview,
+    state: tauri::State<'_, PtyState>,
+    ids: Vec<u32>,
+    refresh: Vec<u32>,
+) -> Result<(), String> {
+    check_presentation_batch(&ids)?;
+    check_presentation_batch(&refresh)?;
+    #[cfg(feature = "native-vt")]
+    {
+        let mut requested = std::collections::BTreeMap::new();
+        requested.extend(ids.into_iter().map(|id| (id, false)));
+        requested.extend(refresh.into_iter().map(|id| (id, true)));
+        let targets: Vec<_> = {
+            let sessions = state.sessions.read().unwrap();
+            requested
+                .into_iter()
+                .filter_map(|(id, refresh)| {
+                    let session = sessions
+                        .get(&id)
+                        .filter(|session| session.owner.as_ref() == webview.label())?;
+                    Some((session.clone(), refresh))
+                })
+                .collect()
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            for (session, refresh) in targets {
+                session.native_tick(refresh);
+            }
+        })
+        .await
+        .map_err(|error| error.to_string())
+    }
+    #[cfg(not(feature = "native-vt"))]
+    {
+        let _ = (webview, state);
+        Err("Native terminal support is unavailable in this build".into())
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn pty_native_intent(
+    webview: tauri::Webview,
+    state: tauri::State<'_, PtyState>,
+    id: u32,
+    intent: native::NativeIntent,
+) -> Result<Option<String>, String> {
+    #[cfg(feature = "native-vt")]
+    {
+        let session = owned_session(&state, webview.label(), id)?;
+        tauri::async_runtime::spawn_blocking(move || session.native_intent(intent))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+    #[cfg(not(feature = "native-vt"))]
+    {
+        let _ = (webview, state, id, intent);
+        Err("Native terminal support is unavailable in this build".into())
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn pty_native_input(
+    webview: tauri::Webview,
+    state: tauri::State<'_, PtyState>,
+    id: u32,
+    input: native_input::NativeInput,
+) -> Result<(), String> {
+    #[cfg(feature = "native-vt")]
+    {
+        owned_session(&state, webview.label(), id)?
+            .write_native(input)
+            .await
+    }
+    #[cfg(not(feature = "native-vt"))]
+    {
+        let _ = (webview, state, id, input);
+        Err("Native terminal support is unavailable in this build".into())
+    }
 }
 
 #[tauri::command]
@@ -630,7 +754,7 @@ pub fn pty_list_shells() -> Vec<shell_init::ShellInfo> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::session::{spawn_with, Host};
+    use super::session::{Host, spawn_with};
     use super::*;
     use portable_pty::CommandBuilder;
     use std::time::{Duration, Instant};
@@ -664,6 +788,8 @@ mod tests {
                     }
                 }),
                 colors: None,
+                #[cfg(feature = "native-vt")]
+                native: None,
             },
             PtySize::default(),
             || {
@@ -754,9 +880,11 @@ mod tests {
         state.begin_open(3, Arc::from("survivor"), || true).unwrap();
 
         state.destroy_webview("main");
-        assert!(state
-            .finish_open(2, &session, || panic!("published after destruction"))
-            .is_err());
+        assert!(
+            state
+                .finish_open(2, &session, || panic!("published after destruction"))
+                .is_err()
+        );
         assert!(state.begin_open(4, Arc::from("main"), || false).is_err());
         assert!(state.pending_opens.lock().unwrap().contains_key(&3));
         assert!(!state.sessions.read().unwrap().contains_key(&2));

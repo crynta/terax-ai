@@ -1,4 +1,4 @@
-import { TeraxGhostty } from "@terax/ghostty-core/adapted";
+import { supportsWasmSimd, TeraxGhostty } from "@terax/ghostty-core/adapted";
 import type { GhosttyTerminalConfig } from "@terax/ghostty-core/protocol";
 import { AdaptedGhosttyTerminalModel } from "./AdaptedGhosttyTerminalModel";
 import {
@@ -13,6 +13,8 @@ import type {
   GhosttyTerminalModelOptions,
 } from "./GhosttyTerminalModel";
 
+import type { TerminalCoreSession } from "./useGhosttyTerminalSession";
+
 const IDLE_WASM_RELEASE_MS = 60_000;
 
 export type GhosttyModelOptions = Omit<
@@ -26,6 +28,7 @@ export type GhosttyModelOptions = Omit<
 
 export type GhosttyRuntimeDiagnostics = {
   readonly status: "cold" | "loading" | "ready" | "failed";
+  readonly wasmVariant: "simd" | "scalar";
   /** Linear memory summed over the instances of all live models. */
   readonly wasmMemoryBytes: number;
   /** Live WebAssembly instances: one per model. */
@@ -81,7 +84,7 @@ export class GhosttyCoreRuntime {
 
   async createModel(
     options: GhosttyModelOptions,
-  ): Promise<GhosttyTerminalModelApi> {
+  ): Promise<AdaptedGhosttyTerminalModel> {
     this.cancelIdleRelease();
     if (
       this.models.has(options.leafId) ||
@@ -165,6 +168,7 @@ export class GhosttyCoreRuntime {
     }
     return {
       status: this.status,
+      wasmVariant: supportsWasmSimd() ? "simd" : "scalar",
       wasmMemoryBytes: stats?.totalBytes ?? 0,
       wasmInstanceCount: stats?.instanceCount ?? 0,
       wasmModuleCached: this.ghostty !== null,
@@ -301,6 +305,17 @@ let sharedRuntime: GhosttyCoreRuntime | null = null;
 export function getGhosttyCoreRuntime(): GhosttyCoreRuntime {
   sharedRuntime ??= new GhosttyCoreRuntime();
   return sharedRuntime;
+}
+
+export async function prepareAdaptedSession() {
+  const runtime = getGhosttyCoreRuntime();
+  await runtime.preload();
+  return async (
+    { leafId }: { leafId: number },
+    options: GhosttyTerminalModelOptions,
+  ): Promise<TerminalCoreSession> => ({
+    model: await runtime.createModel({ leafId, ...options }),
+  });
 }
 
 export function ghosttyCoreRuntimeDiagnostics(): GhosttyRuntimeDiagnostics | null {

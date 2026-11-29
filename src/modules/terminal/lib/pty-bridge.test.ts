@@ -210,6 +210,34 @@ describe("PTY bridge over the multiplexed stream", () => {
     await session.close();
   });
 
+  it("classifies only a native initialization rejection from pty_open", async () => {
+    const { openPty } = await load();
+    const { NativeTerminalInitializationError } = await import(
+      "@/modules/terminal/ghostty/initializeTerminalCore"
+    );
+    const initFailure = "native terminal initialization failed: unavailable";
+    const shellFailure = "shell unavailable";
+    const native = vi.fn();
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "pty_stream_open")
+        return Promise.resolve("00000000000000aa");
+      return Promise.reject(initFailure);
+    });
+    await expect(openPty(80, 24, { native, onData: vi.fn() })).rejects.toBeInstanceOf(
+      NativeTerminalInitializationError,
+    );
+    expect(openArguments().presentation).toEqual({
+      class: "focused",
+      nativeVt: true,
+    });
+    await expect(openPty(80, 24, { onData: vi.fn() })).rejects.toBe(initFailure);
+    mocks.invoke.mockRejectedValueOnce(shellFailure);
+    await expect(openPty(80, 24, { native, onData: vi.fn() })).rejects.toBe(
+      shellFailure,
+    );
+    expect(native).not.toHaveBeenCalled();
+  });
+
   it("acknowledges parsed output on the next poll instead of invoking per chunk", async () => {
     const { openPty } = await load();
     nativeInvoke();

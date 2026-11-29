@@ -1,4 +1,3 @@
-import { useCallback, useSyncExternalStore } from "react";
 import { BlockOverlay } from "@/modules/terminal/block/BlockOverlay";
 import { BlockWatermark } from "@/modules/terminal/block/BlockWatermark";
 import { ensureGhosttyBlocks } from "@/modules/terminal/ghostty/ghosttyBlockSessions";
@@ -7,6 +6,7 @@ import {
   focusLeafInput,
   submitToLeaf,
 } from "@/modules/terminal/lib/terminalSessionApi";
+import { useCallback, useSyncExternalStore } from "react";
 
 export default function GhosttyBlockOverlay({ leafId }: { leafId: number }) {
   const state = ensureGhosttyBlocks(leafId);
@@ -26,7 +26,7 @@ export default function GhosttyBlockOverlay({ leafId }: { leafId: number }) {
       <BlockOverlay
         subscribe={state.subscribeViewport}
         getVisible={getVisible}
-        readOutput={(id) => state.controller?.readById(id)?.output ?? null}
+        readOutput={(id) => state.controller?.readOutputById(id) ?? null}
         searchBlock={(id, query, signal) =>
           state.controller?.searchBlock(id, query, signal) ??
           Promise.resolve([])

@@ -69,9 +69,9 @@ export type GhosttyGpuFrameOptions = {
  * Everything a GPU renderer needs for one frame, produced by
  * `GhosttyTerminalModelApi.consumeGpuFrame()`. Cell records are 16 bytes per
  * cell; see `@terax/ghostty-core/adapted` (`GPU_CELL_*`, `decodeGpuCell`) for
- * the exact word layout. `cells` and `memory.buffer` are borrowed: use them
+ * the exact word layout. The cell bytes are borrowed. Use them
  * synchronously (for example `queue.writeBuffer`) before the next call into
- * the model, because any WASM allocation can replace `memory.buffer`.
+ * the model. For the WASM model, an allocation can replace `memory.buffer`.
  * Never store the frame, `cells` or `memory`: each model owns its WebAssembly
  * instance, and a retained reference keeps the whole linear memory alive after
  * `dispose()` (the engine only frees it once nothing references it).
@@ -103,10 +103,10 @@ export type GhosttyGpuFrame = {
    * options). `kind === "none"` means nothing needs drawing.
    */
   readonly damage: TerminalDamage;
-  /** `rows * cols * 16` bytes of cell records, a view into `memory.buffer`. */
+  /** `rows * cols * 16` bytes of cell records. */
   readonly cells: Uint8Array;
-  /** The WASM linear memory backing `cells`, for zero-copy `writeBuffer`. */
-  readonly memory: WebAssembly.Memory;
+  /** When present, the WASM linear memory backing `cells`. */
+  readonly memory?: WebAssembly.Memory;
   /** Visible cells that blink and draw a glyph; arm the blink timer only if > 0. */
   readonly blinkingCells: number;
   /** Glyphs interned in this epoch (valid ids are `1..glyphCount`). */
@@ -172,8 +172,10 @@ export interface GhosttyTerminalModelApi extends TerminalModel {
   };
   lineEndColumn(line: number): number;
   selectionText(selection: TerminalBufferSelection): string;
+  selectionTextAsync?(selection: TerminalBufferSelection): Promise<string>;
   setSelection?(selection: TerminalBufferSelection | null): void;
   trackedSelection?(): TerminalBufferSelection | null;
+  nativeInput?(input: import("./input/nativeInput").NativeInput): boolean;
   encodeKey(event: KeyEvent): Uint8Array;
   mode(mode: number, isAnsi?: boolean): boolean;
   kittyKeyboardFlags?(): number;
@@ -189,7 +191,16 @@ export interface GhosttyTerminalModelApi extends TerminalModel {
   ): string;
   bufferCursorLine?(): number;
   bufferCursorColumn?(): number;
+  readTextAsync?(maxLines: number): Promise<string>;
   readCellLine?(line: number): readonly string[];
+  readCellLinesAsync?(
+    first: number,
+    last: number,
+  ): Promise<readonly (readonly string[])[]>;
+  readBlockTextAsync?(
+    startMarker: number,
+    endMarker: number | null,
+  ): Promise<string | null>;
   blockSearchActive?(): boolean;
   setBlockSearchMatch?(
     match: { line: number; col: number; len: number } | null,

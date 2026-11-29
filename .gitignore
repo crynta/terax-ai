@@ -34,3 +34,6 @@ src-tauri/binaries/
 
 # Python bytecode from the benchmark scripts
 __pycache__/
+
+# Native VT toolchain and source archives
+/.tools/

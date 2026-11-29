@@ -25,6 +25,7 @@ export type TerminalPaneHandle = {
   writeAtPrompt: (data: string) => Promise<boolean>;
   focus: () => void;
   getBuffer: (maxLines?: number) => string | null;
+  getBufferAsync: (maxLines?: number) => Promise<string | null>;
   getSelection: () => string | null;
 };
 
@@ -101,6 +102,7 @@ const GhosttyTerminalPane = memo(
         writeAtPrompt: session.writeAtPrompt,
         focus: session.focus,
         getBuffer: session.getBuffer,
+        getBufferAsync: session.getBufferAsync,
         getSelection: session.getSelection,
       }),
       [session],

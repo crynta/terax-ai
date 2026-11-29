@@ -14,6 +14,9 @@ const KIND_DATA = 1;
 const KIND_EXIT = 2;
 const KIND_FAILED = 3;
 const KIND_SYNC = 4;
+const KIND_NATIVE = 5;
+const KIND_NATIVE_RESET = 6;
+const KIND_NATIVE_DIRTY = 7;
 
 const FRAME_HEADER_BYTES = 9;
 const DATA_PREFIX_BYTES = 8;
@@ -35,6 +38,9 @@ export type PtyAck = { id: number; bytes: number };
 
 export type PtyFrame =
   | { kind: "data"; id: number; offset: number; bytes: Uint8Array }
+  | { kind: "native"; id: number; offset: number; bytes: Uint8Array }
+  | { kind: "native-reset"; id: number; offset: number }
+  | { kind: "native-dirty"; id: number }
   | { kind: "exit"; id: number; code: number }
   | { kind: "failed"; id: number; reason: string }
   | { kind: "sync"; id: number };
@@ -95,19 +101,30 @@ export function decodeFrames(body: Uint8Array): PtyFrame[] {
     const payload = body.subarray(at, at + length);
     at += length;
     switch (kind) {
-      case KIND_DATA: {
-        if (length <= DATA_PREFIX_BYTES)
+      case KIND_DATA:
+      case KIND_NATIVE:
+      case KIND_NATIVE_RESET: {
+        if (
+          kind === KIND_NATIVE_RESET
+            ? length !== DATA_PREFIX_BYTES
+            : length <= DATA_PREFIX_BYTES
+        )
           throw new PtyWireError("empty data frame");
         const low = view.getUint32(at - length, true);
         const high = view.getUint32(at - length + 4, true);
         if (high >= 2 ** 21)
           throw new PtyWireError("stream offset out of range");
-        frames.push({
-          kind: "data",
-          id,
-          offset: high * 2 ** 32 + low,
-          bytes: payload.subarray(DATA_PREFIX_BYTES),
-        });
+        const offset = high * 2 ** 32 + low;
+        if (kind === KIND_NATIVE_RESET) {
+          frames.push({ kind: "native-reset", id, offset });
+        } else {
+          frames.push({
+            kind: kind === KIND_NATIVE ? "native" : "data",
+            id,
+            offset,
+            bytes: payload.subarray(DATA_PREFIX_BYTES),
+          });
+        }
         break;
       }
       case KIND_EXIT:
@@ -132,6 +149,11 @@ export function decodeFrames(body: Uint8Array): PtyFrame[] {
       case KIND_SYNC:
         if (length !== 0) throw new PtyWireError("malformed sync frame");
         frames.push({ kind: "sync", id });
+        break;
+      case KIND_NATIVE_DIRTY:
+        if (length !== 0)
+          throw new PtyWireError("malformed native dirty frame");
+        frames.push({ kind: "native-dirty", id });
         break;
       default:
         throw new PtyWireError(`unknown frame kind ${kind}`);

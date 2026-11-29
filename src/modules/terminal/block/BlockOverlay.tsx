@@ -1,7 +1,6 @@
 import { homeRelativePath } from "@/lib/homeRelativePath";
 import "@/modules/terminal/block/block.css";
 
-import { writeTerminalClipboard } from "@/modules/terminal/lib/terminalClipboard";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -10,6 +9,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { useChatStore } from "@/modules/ai/store/chatStore";
+import { writeTerminalClipboard } from "@/modules/terminal/lib/terminalClipboard";
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
@@ -45,7 +45,7 @@ void homeDir()
 type Props = {
   subscribe: (cb: () => void) => () => void;
   getVisible: () => VisibleBlocks;
-  readOutput: (id: string) => string | null;
+  readOutput: (id: string) => string | null | Promise<string | null>;
   searchBlock: (
     id: string,
     query: string,
@@ -258,11 +258,25 @@ function Toolbar({ block, all, onSearch }: ChromeProps) {
 }
 
 function BlockMenu({ block, all, onSearch }: ChromeProps) {
-  const output = () => all.readOutput(block.id) ?? "";
+  const withOutput = (action: (output: string) => void) => {
+    const output = all.readOutput(block.id);
+    if (output instanceof Promise) {
+      void output.then(
+        (text) => {
+          if (text !== null) action(text);
+        },
+        () => toast.error("Could not read this block"),
+      );
+    } else {
+      action(output ?? "");
+    }
+  };
   const attach = () => {
-    const out = capAttachOutput(output());
-    const text = out ? `$ ${block.command}\n${out}` : `$ ${block.command}`;
-    useChatStore.getState().attachSelection(text, "terminal");
+    withOutput((output) => {
+      const out = capAttachOutput(output);
+      const text = out ? `$ ${block.command}\n${out}` : `$ ${block.command}`;
+      useChatStore.getState().attachSelection(text, "terminal");
+    });
   };
   return (
     <DropdownMenu>
@@ -299,16 +313,18 @@ function BlockMenu({ block, all, onSearch }: ChromeProps) {
           icon={ComputerTerminal02Icon}
           label="Copy output"
           onClick={() => {
-            const o = output();
-            if (o) copy(o, "Output copied");
+            withOutput((output) => {
+              if (output) copy(output, "Output copied");
+            });
           }}
         />
         <MenuItem
           icon={Copy01Icon}
           label="Copy command and output"
           onClick={() => {
-            const text = `$ ${block.command}\n${output()}`;
-            copy(text, "Block copied");
+            withOutput((output) =>
+              copy(`$ ${block.command}\n${output}`, "Block copied"),
+            );
           }}
         />
         <MenuItem

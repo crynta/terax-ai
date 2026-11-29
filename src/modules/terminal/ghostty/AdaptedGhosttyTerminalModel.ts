@@ -401,7 +401,9 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     return this.renderFormatValue;
   }
 
-  consumeGpuFrame(options: GhosttyGpuFrameOptions = {}): GhosttyGpuFrame {
+  consumeGpuFrame(
+    options: GhosttyGpuFrameOptions = {},
+  ): GhosttyGpuFrame & { readonly memory: WebAssembly.Memory } {
     this.assertLive();
     const state = this.ensureGpuState();
 

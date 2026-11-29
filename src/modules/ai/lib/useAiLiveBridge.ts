@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useManagedAgentsStore } from "@/modules/agents/store/managedAgentsStore";
 import {
   findLeafCwd,
+  hasLeaf,
   type TerminalPaneHandle,
   whenSessionReady,
   writeToSession,
@@ -76,15 +77,32 @@ export function useAiLiveBridge(params: Params) {
       return explorerRoot ?? launchCwd ?? home ?? null;
     };
 
+    const readContext = async (leafId: number, maxLines: number) => {
+      const allowed = () =>
+        ref.current.tabs.some(
+          (tab) =>
+            tab.kind === "terminal" &&
+            !tab.private &&
+            hasLeaf(tab.paneTree, leafId),
+        );
+      if (!allowed()) return null;
+      const term = terminalRefs.current.get(leafId);
+      const buffer = await term
+        ?.getBufferAsync(Math.min(300, maxLines))
+        .catch(() => null);
+      if (!buffer || !allowed() || terminalRefs.current.get(leafId) !== term)
+        return null;
+      return redactSensitive(buffer);
+    };
+
     setLive({
       getCwd: findCwd,
-      getTerminalContext: () => {
+      getTerminalContext: (maxLines = 300) => {
         const { activeId, tabs } = ref.current;
         const t = tabs.find((x) => x.id === activeId);
         if (t?.kind !== "terminal") return null;
         if (t.private) return null;
-        const buf = terminalRefs.current.get(t.activeLeafId)?.getBuffer(300);
-        return buf ? redactSensitive(buf) : null;
+        return readContext(t.activeLeafId, maxLines);
       },
       isActiveTerminalPrivate: () => {
         const { activeId, tabs } = ref.current;
@@ -160,10 +178,7 @@ export function useAiLiveBridge(params: Params) {
         })();
         return { tabId, leafId };
       },
-      readLeafBuffer: (leafId: number) => {
-        const buf = terminalRefs.current.get(leafId)?.getBuffer(300);
-        return buf ? redactSensitive(buf) : null;
-      },
+      readLeafBuffer: (leafId, maxLines = 300) => readContext(leafId, maxLines),
     });
   }, [setLive, terminalRefs]);
 }

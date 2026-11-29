@@ -26,6 +26,7 @@ export const WINDOW_HTML = ["index.html", "settings.html"];
 export const FORBIDDEN_CHUNK_PATTERNS = [
   /^ai-/,
   /^streamdown$/,
+  /^GhosttyCoreRuntime$/,
   /^codemirror$/,
   /^cm-(?:lang|legacy)-/,
 ];
