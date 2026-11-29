@@ -87,6 +87,58 @@ fn replace_discards_prior_deltas_but_includes_later_deltas() {
 }
 
 #[test]
+fn pending_bytes_follow_changed_entries_and_reset_on_replace() {
+    let hub = StateHub::default();
+    let rev = subscribe(&hub, "main", &["agents", "settings"]);
+    let untouched = json!({"nested": ["x".repeat(MAX_PENDING_BYTES / 2)]});
+    let initial = entities(&[("keep", untouched.clone()), ("edit", json!("old"))], &[]);
+    let settings = Change::Replace(json!("dark"));
+    let settings_bytes = PENDING_TOPIC_OVERHEAD + "settings".len() + settings.retained_bytes();
+    let assert_bytes = |expected: Change| {
+        let inner = hub.lock();
+        let window = &inner.windows["main"];
+        let (_, pending, charged) = &window.pending[0];
+        let bytes = expected.retained_bytes();
+        assert!(!window.snapshot);
+        assert_eq!(pending.retained_bytes(), bytes);
+        assert_eq!(*charged, PENDING_TOPIC_OVERHEAD + "agents".len() + bytes);
+        assert_eq!(window.pending_bytes, charged + settings_bytes);
+    };
+
+    hub.publish("agents", initial.clone());
+    hub.publish("settings", settings);
+    assert_bytes(initial);
+
+    hub.publish("agents", entities(&[], &["edit", "missing"]));
+    hub.publish("agents", entities(&[], &["missing"]));
+    assert_bytes(entities(
+        &[("keep", untouched.clone())],
+        &["edit", "missing"],
+    ));
+
+    hub.publish("agents", entities(&[("edit", json!("new"))], &[]));
+    hub.publish("agents", entities(&[("edit", json!("newer"))], &[]));
+    assert_bytes(entities(
+        &[("keep", untouched), ("edit", json!("newer"))],
+        &["missing"],
+    ));
+
+    let replacement = Change::Replace(json!({"edit": "reset", "keep": ["payload"]}));
+    hub.publish("agents", replacement.clone());
+    assert_bytes(replacement);
+    hub.publish(
+        "agents",
+        entities(&[("edit", json!("final"))], &["keep", "missing"]),
+    );
+    let expected = Change::Replace(json!({"edit": "final"}));
+    assert_bytes(expected.clone());
+    let response = take(&hub, "main", rev);
+    assert!(!response.snapshot);
+    assert_eq!(response.frames[0].change, expected);
+    assert_eq!(hub.lock().windows["main"].pending_bytes, 0);
+}
+
+#[test]
 fn overflow_forces_snapshot_for_both_topic_count_and_retained_bytes() {
     let hub = StateHub::default();
     let topics: Vec<_> = (0..=MAX_PENDING_TOPICS)
