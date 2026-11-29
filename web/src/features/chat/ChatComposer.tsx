@@ -14,6 +14,8 @@ import { composerTrigger, createComposerPicker } from "./composerPicker";
 
 const VoiceInput = lazy(() => import("./VoiceInput"));
 
+import { type ModelChoice, ModelPicker } from "./ModelPicker";
+
 export interface Draft {
   text: string;
   paths: string[];
@@ -33,12 +35,15 @@ export function ChatComposer(props: {
   cancelPending: boolean;
   enabled: boolean;
   modelId: string;
-  models: { id: string; name: string }[];
+  models: ModelChoice[];
+  favoriteModelIds: readonly string[];
+  recentModelIds: readonly string[];
   activeFile?: string | null;
   planMode: boolean;
   pendingEdits: number;
   onDraft: (draft: Draft) => void;
   onModel: (modelId: string) => void;
+  onFavoriteModel: (modelId: string) => void;
   onPlanMode: (enabled: boolean) => void;
   onReview: () => void;
   onSettings: () => void;
@@ -387,32 +392,15 @@ export function ChatComposer(props: {
           />
           Plan
         </label>
-        <select
-          aria-label="Model"
-          title="Model"
-          class="ml-auto min-w-0 max-w-36 truncate rounded-md border-none bg-transparent px-1 text-[11px] text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          value={props.modelId}
-          onChange={(event) => props.onModel(event.currentTarget.value)}
-        >
-          <Show
-            when={!props.models.some((model) => model.id === props.modelId)}
-          >
-            <option value={props.modelId}>
-              {props.modelId || "Default model"}
-            </option>
-          </Show>
-          <For each={props.models} keyed={(model) => model.id}>
-            {(model) => <option value={model().id}>{model().name}</option>}
-          </For>
-        </select>
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          onClick={props.onSettings}
-        >
-          Configure models
-        </Button>
+        <ModelPicker
+          models={props.models}
+          selected={props.modelId}
+          favorites={props.favoriteModelIds}
+          recent={props.recentModelIds}
+          onSelect={props.onModel}
+          onFavorite={props.onFavoriteModel}
+          onSettings={props.onSettings}
+        />
         <Loading>
           <VoiceInput
             sessionId={props.sessionId}

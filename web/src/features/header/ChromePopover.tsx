@@ -23,6 +23,7 @@ export function ChromePopover(props: {
   trigger: (trigger: Trigger) => Element;
   children: (close: () => void) => Element;
   onOpen?: () => void;
+  initialFocus?: string;
 }) {
   const id = createUniqueId();
   const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
@@ -111,7 +112,10 @@ export function ChromePopover(props: {
       }
     };
     position();
-    (props.menu ? (menuActions()[0] ?? content) : content).focus();
+    const initial = props.initialFocus
+      ? content.querySelector<HTMLElement>(props.initialFocus)
+      : undefined;
+    (initial ?? (props.menu ? menuActions()[0] : undefined) ?? content).focus();
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("focusin", onFocusIn);
     content.addEventListener("keydown", onKeyDown);

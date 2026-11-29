@@ -275,11 +275,10 @@ it("loads migrated history and changes settings from the model picker", async ()
     "STRONG",
   );
   expect(view.client.aiSessionSetActive).toHaveBeenCalledWith(OTHER_SESSION);
-  fireEvent.change(view.getByRole("combobox", { name: "Model" }), {
-    target: { value: "second" },
-  });
+  fireEvent.click(view.getByRole("button", { name: "Model" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Second Model" }));
   expect(view.client.settingsUpdate).toHaveBeenCalledWith(
-    { defaultModelId: "second" },
+    { defaultModelId: "second", recentModelIds: ["second"] },
     true,
   );
   fireEvent.input(view.getByRole("textbox", { name: "Message" }), {
@@ -297,6 +296,73 @@ it("loads migrated history and changes settings from the model picker", async ()
   flush();
   fireEvent.click(view.getByRole("button", { name: "Stop" }));
   expect(view.client.aiCancelTurn).toHaveBeenCalledWith(OTHER_SESSION);
+});
+
+it("filters models by provider, searches with keyboard selection, and persists favorites and recents", async () => {
+  const view = fixture({
+    models: () => [
+      {
+        id: "first",
+        name: "First Model",
+        provider: "OpenAI",
+        keywords: "coding",
+      },
+      {
+        id: "second",
+        name: "Second Model",
+        provider: "Anthropic",
+        keywords: "coding",
+      },
+      {
+        id: "third",
+        name: "Third Model",
+        provider: "Anthropic",
+        keywords: "coding",
+      },
+    ],
+  });
+  await view.findByText("Ask Terax anything");
+  const trigger = view.getByRole("button", { name: "Model" });
+  fireEvent.click(trigger);
+  const search = await screen.findByRole("searchbox", {
+    name: "Search models",
+  });
+  expect(document.activeElement).toBe(search);
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Favorite Second Model" }),
+  );
+  expect(view.client.settingsUpdate).toHaveBeenCalledWith(
+    { favoriteModelIds: ["second"] },
+    true,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Favorites" }));
+  flush();
+  expect(screen.getByRole("button", { name: "Second Model" })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Third Model" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "All" }));
+  fireEvent.click(screen.getByRole("button", { name: "Anthropic" }));
+  fireEvent.input(search, { target: { value: "coding" } });
+  flush();
+  expect(screen.queryByRole("button", { name: "First Model" })).toBeNull();
+  fireEvent.keyDown(search, { key: "ArrowDown" });
+  flush();
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(view.client.settingsUpdate).toHaveBeenCalledWith(
+    { defaultModelId: "third", recentModelIds: ["third"] },
+    true,
+  );
+
+  flush();
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole("button", { name: "Recent" }));
+  flush();
+  expect(screen.getByRole("button", { name: "Third Model" })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Second Model" })).toBeNull();
+  fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Escape" });
+  flush();
+  expect(screen.queryByRole("dialog", { name: "Choose model" })).toBeNull();
+  expect(document.activeElement).toBe(trigger);
 });
 
 it("switches sessions while native work continues and restores its pending approval", async () => {
@@ -440,9 +506,8 @@ it("retries a saved failed user turn by ID without resending the old message", a
 it("shows native usage and a priced last turn", async () => {
   const view = fixture({ models: () => [{ id: "gpt-5.6", name: "GPT 5.6" }] });
   await view.findByText("Ask Terax anything");
-  fireEvent.change(view.getByRole("combobox", { name: "Model" }), {
-    target: { value: "gpt-5.6" },
-  });
+  fireEvent.click(view.getByRole("button", { name: "Model" }));
+  fireEvent.click(await screen.findByRole("button", { name: "GPT 5.6" }));
   fireEvent.input(view.getByRole("textbox", { name: "Message" }), {
     target: { value: "Usage test" },
   });

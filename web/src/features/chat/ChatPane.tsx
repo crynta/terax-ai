@@ -68,6 +68,15 @@ export interface ChatPaneProps {
   ) => Promise<void>;
 }
 
+function sameIds(left?: string[], right?: string[]) {
+  return (
+    left !== undefined &&
+    right !== undefined &&
+    left.length === right.length &&
+    left.every((id, index) => id === right[index])
+  );
+}
+
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
@@ -429,6 +438,10 @@ function ChatSession(
   const [decisionBusy, setDecisionBusy] = createSignal(false);
   const [planError, setPlanError] = createSignal<string>();
   const [modelOverride, setModelOverride] = createSignal<string>();
+  const [favoritesOverride, setFavoritesOverride] = createSignal<string[]>();
+  const [recentsOverride, setRecentsOverride] = createSignal<string[]>();
+  let modelWrite: Promise<unknown> | undefined;
+  let favoriteWrite: Promise<unknown> | undefined;
   const [costOrigin, setCostOrigin] = createSignal<{
     modelId: string;
     previousAttempt?: string;
@@ -570,15 +583,68 @@ function ChatSession(
     },
   );
 
+  createEffect(
+    () =>
+      [
+        props.settings?.favoriteModelIds,
+        props.settings?.recentModelIds,
+      ] as const,
+    ([favorites, recents]) => {
+      setFavoritesOverride((current) =>
+        sameIds(current, favorites) ? undefined : current,
+      );
+      setRecentsOverride((current) =>
+        sameIds(current, recents) ? undefined : current,
+      );
+    },
+  );
   const modelId = () => modelOverride() ?? props.settings?.defaultModelId ?? "";
+  const favorites = () =>
+    favoritesOverride() ?? props.settings?.favoriteModelIds ?? [];
+  const recents = () =>
+    recentsOverride() ?? props.settings?.recentModelIds ?? [];
   const chooseModel = async (id: string) => {
+    const next = [id, ...recents().filter((item) => item !== id)].slice(0, 5);
     setModelOverride(id);
+    setRecentsOverride(next);
+    const save = () =>
+      props.client.settingsUpdate(
+        { defaultModelId: id, recentModelIds: next },
+        true,
+      );
+    const write = modelWrite ? modelWrite.catch(() => {}).then(save) : save();
+    modelWrite = write;
     try {
-      await props.client.settingsUpdate({ defaultModelId: id }, true);
+      await write;
     } catch (error) {
-      if (disposed) return;
-      setModelOverride((current) => (current === id ? undefined : current));
+      if (disposed || modelWrite !== write) return;
+      setModelOverride(undefined);
+      setRecentsOverride(undefined);
       setError(error);
+    } finally {
+      if (modelWrite === write) modelWrite = undefined;
+    }
+  };
+  const toggleFavoriteModel = async (id: string) => {
+    const previous = favorites();
+    const next = previous.includes(id)
+      ? previous.filter((item) => item !== id)
+      : [...previous, id];
+    setFavoritesOverride(next);
+    const save = () =>
+      props.client.settingsUpdate({ favoriteModelIds: next }, true);
+    const write = favoriteWrite
+      ? favoriteWrite.catch(() => {}).then(save)
+      : save();
+    favoriteWrite = write;
+    try {
+      await write;
+    } catch (error) {
+      if (disposed || favoriteWrite !== write) return;
+      setFavoritesOverride(undefined);
+      setError(error);
+    } finally {
+      if (favoriteWrite === write) favoriteWrite = undefined;
     }
   };
 
@@ -814,11 +880,14 @@ function ChatSession(
       }
       models={models()}
       modelId={modelId()}
+      favoriteModelIds={favorites()}
+      recentModelIds={recents()}
       activeFile={props.activeFile}
       planMode={props.planMode}
       pendingEdits={plan().length}
       onDraft={props.onDraft}
       onModel={(id) => void chooseModel(id)}
+      onFavoriteModel={(id) => void toggleFavoriteModel(id)}
       onPlanMode={props.onPlanMode}
       onReview={() => {
         props.onOpenConversation?.();
