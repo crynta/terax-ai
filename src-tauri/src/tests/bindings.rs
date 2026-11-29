@@ -36,7 +36,13 @@ fn typescript_bindings_match() {
         let committed = fs::read_to_string(&committed).expect("read committed TypeScript bindings");
         assert!(
             committed.replace("\r\n", "\n") == generated,
-            "TypeScript bindings drifted. Run TERAX_UPDATE_BINDINGS=1 cargo test -p terax typescript_bindings_match"
+            r#"TypeScript bindings drifted. Regenerate from the repository root.
+POSIX shells
+  TERAX_UPDATE_BINDINGS=1 cargo test --manifest-path src-tauri/Cargo.toml -p terax --lib typescript_bindings_match
+PowerShell
+  $env:TERAX_UPDATE_BINDINGS = "1"
+  cargo test --manifest-path src-tauri/Cargo.toml -p terax --lib typescript_bindings_match
+  Remove-Item Env:TERAX_UPDATE_BINDINGS"#
         );
     }
 }

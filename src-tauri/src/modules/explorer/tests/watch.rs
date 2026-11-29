@@ -1,8 +1,9 @@
 use super::*;
+use crate::modules::state_stream::StateStream;
 use std::collections::BTreeSet;
 use std::path::Path;
 use terax_state::explorer::{Entry, Explorer, Preferences};
-use terax_state::{Change, Entities, StateHub};
+use terax_state::{Change, Entities};
 
 const TOPIC: &str = "explorer:test-root";
 
@@ -20,7 +21,7 @@ fn read_listing(path: &str, git_decorations: bool) -> Vec<Entry> {
         .collect()
 }
 
-fn initial(dir: &Path) -> (Shared, Explorer, StateHub, u64) {
+fn initial(dir: &Path) -> (Shared, Explorer, StateStream, u64) {
     let raw = to_canon(dir);
     let mut set = WatchSet::default();
     assert!(set.add_dir(raw.clone(), dir.to_owned()));
@@ -35,21 +36,22 @@ fn initial(dir: &Path) -> (Shared, Explorer, StateHub, u64) {
     let mut explorer = Explorer::new(raw.clone(), Preferences::default());
     let mut initial = Entities::default();
     explorer.reconcile(&raw, Ok(read_listing(&raw, false)), &mut initial);
-    let hub = StateHub::default();
-    hub.publish(TOPIC, Change::Entities(initial));
+    let stream = StateStream::default();
+    stream.publish(TOPIC, Change::Entities(initial));
+    let hub = stream.test_hub();
     hub.open_window("window");
     assert!(hub.set_subscribed("window", TOPIC.into(), true).unwrap());
     let revision = hub.begin_poll("window", 0).unwrap().timeout().unwrap().rev;
-    (shared, explorer, hub, revision)
+    (shared, explorer, stream, revision)
 }
 
-fn drain(pending: Pending, shared: &Shared, model: &mut Explorer, hub: &StateHub) {
+fn drain(pending: Pending, shared: &Shared, model: &mut Explorer, stream: &StateStream) {
     let mut delta = Entities::default();
     for dir in resolve_changes(pending, shared).report {
         model.reconcile(&dir, Ok(read_listing(&dir, false)), &mut delta);
     }
     if !delta.upsert.is_empty() || !delta.remove.is_empty() {
-        hub.publish(TOPIC, Change::Entities(delta));
+        stream.publish(TOPIC, Change::Entities(delta));
     }
 }
 
@@ -59,7 +61,7 @@ fn one_native_listing_change_only_publishes_affected_rows() {
     let dir = dir.path().canonicalize().unwrap();
     std::fs::write(dir.join("before"), "").unwrap();
     std::fs::write(dir.join("untouched"), "").unwrap();
-    let (shared, mut model, hub, revision) = initial(&dir);
+    let (shared, mut model, stream, revision) = initial(&dir);
     let (tx, rx) = mpsc::channel();
     let mut backend = PlatformBackend::new(Sink {
         tx,
@@ -80,8 +82,9 @@ fn one_native_listing_change_only_publishes_affected_rows() {
             .expect("the platform watcher must report the rename");
         let mut pending = Pending::default();
         pending.merge(event);
-        drain(pending, &shared, &mut model, &hub);
-        let response = hub
+        drain(pending, &shared, &mut model, &stream);
+        let response = stream
+            .test_hub()
             .begin_poll("window", revision)
             .unwrap()
             .timeout()
@@ -108,7 +111,7 @@ fn thousand_native_changes_in_one_burst_publish_one_bounded_delta() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().canonicalize().unwrap();
     std::fs::write(dir.join("0"), "").unwrap();
-    let (shared, mut model, hub, revision) = initial(&dir);
+    let (shared, mut model, stream, revision) = initial(&dir);
     let mut pending = Pending::default();
     let key = to_canon(&dir);
     for i in 1..=1000 {
@@ -122,8 +125,9 @@ fn thousand_native_changes_in_one_burst_publish_one_bounded_delta() {
             ..Batch::default()
         });
     }
-    drain(pending, &shared, &mut model, &hub);
-    let response = hub
+    drain(pending, &shared, &mut model, &stream);
+    let response = stream
+        .test_hub()
         .begin_poll("window", revision)
         .unwrap()
         .timeout()

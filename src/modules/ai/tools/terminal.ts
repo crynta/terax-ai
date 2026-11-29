@@ -49,14 +49,17 @@ export function buildTerminalTools(ctx: ToolContext) {
               "active terminal is in Privacy mode; its buffer is withheld. Ask the user to switch to a regular tab if they want you to see it.",
           };
         }
-        const buffer = ctx.getTerminalContext();
-        if (!buffer) return { output: "", note: "no active terminal" };
         const n = lines ?? 80;
+        const buffer = await ctx.getTerminalContext(n);
+        if (!buffer) return { output: "", note: "no active terminal" };
         const parts = buffer.split("\n");
-        const sliced = parts.length <= n ? buffer : parts.slice(parts.length - n).join("\n");
+        const sliced =
+          parts.length <= n ? buffer : parts.slice(parts.length - n).join("\n");
         const MAX = 24_000;
         const capped =
-          sliced.length > MAX ? `…[truncated]…\n${sliced.slice(sliced.length - MAX)}` : sliced;
+          sliced.length > MAX
+            ? `…[truncated]…\n${sliced.slice(sliced.length - MAX)}`
+            : sliced;
         return { output: capped, lines_returned: Math.min(parts.length, n) };
       },
     }),
@@ -91,9 +94,9 @@ export function buildTerminalTools(ctx: ToolContext) {
         }
         const ok = ctx.openPreview(url);
         if (!ok) return { error: "preview surface unavailable", url };
+
         return { url, ok: true };
       },
     }),
-
   } as const;
 }

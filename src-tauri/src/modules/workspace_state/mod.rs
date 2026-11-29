@@ -10,7 +10,6 @@ use terax_state::workspace::close::{CloseOutcome, ClosePlan, ClosePolicy, CloseT
 use terax_state::workspace::pane::PaneAction;
 use terax_state::workspace::persistence::{self, BootOptions, WORKSPACE_STORE_NAME};
 use terax_state::workspace::{OpenTab, TabId, TabKind, Workspace, WorkspaceCommand, WorkspaceEnv};
-use terax_state::StateHub;
 
 use crate::modules::{fs, pty::PtyState, state_stream::StateStream, workspace};
 use crate::{LaunchInbox, LaunchOwner};
@@ -47,7 +46,7 @@ fn now() -> f64 {
 }
 
 impl Session {
-    fn publish(&mut self, hub: &StateHub, ids: &[String]) -> bool {
+    fn publish(&mut self, stream: &StateStream, ids: &[String]) -> bool {
         let mut updates = vec![(
             "workspace".into(),
             Some(serde_json::json!(self.model.view())),
@@ -87,7 +86,7 @@ impl Session {
             updates.push((format!("workspace-diff:{id}"), None));
         }
         self.published_diffs = live_diffs;
-        hub.replace_topics(updates)
+        stream.replace_topics(updates)
     }
 }
 
@@ -199,11 +198,10 @@ impl WorkspaceService {
 }
 
 fn close_policy(app: &AppHandle) -> ClosePolicy {
-    ClosePolicy {
-        confirm_running_terminal: app
-            .state::<SettingsStore>()
-            .read(|s| s.confirm_close_running_terminal),
-    }
+    app.state::<SettingsStore>()
+        .read_settings(|settings| ClosePolicy {
+            confirm_running_terminal: settings.confirm_close_running_terminal,
+        })
 }
 
 fn main_app(webview: &Webview) -> Result<AppHandle, String> {
@@ -246,12 +244,13 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         Err(e) if e.kind() == ErrorKind::NotFound => Workspace::default(),
         Err(e) => return Err(e.to_string()),
     };
-    let default_env = app.state::<SettingsStore>().read(|s| {
-        s.default_workspace_env
+    let default_env = app.state::<SettingsStore>().read_settings(|settings| {
+        settings
+            .default_workspace_env
             .strip_prefix("wsl:")
-            .filter(|d| !d.is_empty())
-            .map(|d| WorkspaceEnv::Wsl {
-                distro: d.to_owned(),
+            .filter(|distro| !distro.is_empty())
+            .map(|distro| WorkspaceEnv::Wsl {
+                distro: distro.to_owned(),
             })
             .unwrap_or_default()
     });
@@ -307,7 +306,7 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         scheduled: false,
         published_diffs: HashSet::new(),
     });
-    session.publish(&app.state::<StateStream>().hub, &ids);
+    session.publish(&app.state::<StateStream>(), &ids);
     service.changed(session);
     Ok(())
 }
@@ -328,7 +327,7 @@ pub(crate) fn open_pending(app: &AppHandle) -> Result<(), String> {
             .active_id()
             .expect("boot selected a space")
             .to_string();
-        s.publish(&app.state::<StateStream>().hub, &[id]);
+        s.publish(&app.state::<StateStream>(), &[id]);
         service.changed(s);
         Ok(())
     })
@@ -360,7 +359,7 @@ pub(crate) async fn workspace_command(
             if create {
                 affected.extend(s.model.active_id().map(str::to_owned));
             }
-            if s.publish(&app.state::<StateStream>().hub, &affected) {
+            if s.publish(&app.state::<StateStream>(), &affected) {
                 service.changed(s);
             }
             Ok(result)
@@ -408,7 +407,7 @@ pub(crate) async fn workspace_switch_environment(
                 .iter()
                 .map(|space| space.meta.id.clone())
                 .collect::<Vec<_>>();
-            if s.publish(&app.state::<StateStream>().hub, &ids) {
+            if s.publish(&app.state::<StateStream>(), &ids) {
                 service.changed(s);
             }
             Ok(disposed)
@@ -444,7 +443,7 @@ pub(crate) async fn workspace_pane(
                 .model
                 .apply_pane(tab_id, action)
                 .map_err(|e| format!("{e:?}"))?;
-            if s.publish(&app.state::<StateStream>().hub, &[space]) {
+            if s.publish(&app.state::<StateStream>(), &[space]) {
                 service.changed(s);
             }
             Ok(result)
@@ -498,7 +497,7 @@ pub(crate) async fn workspace_close(
                 })
                 .map_err(|e| format!("{e:?}"))?;
             if !result.close_window {
-                s.publish(&app.state::<StateStream>().hub, &result.affected_space_ids);
+                s.publish(&app.state::<StateStream>(), &result.affected_space_ids);
                 service.changed(s);
             }
             Ok(result)

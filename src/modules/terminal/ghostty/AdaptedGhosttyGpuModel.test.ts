@@ -48,7 +48,7 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
       private epoch = 0;
       private readonly glyphs = new Map<number, string>();
 
-      apply(frame: GhosttyGpuFrame): GhosttyGpuFrame {
+      apply<T extends GhosttyGpuFrame>(frame: T): T {
         if (frame.epoch !== this.epoch) {
           this.glyphs.clear();
           this.epoch = frame.epoch;

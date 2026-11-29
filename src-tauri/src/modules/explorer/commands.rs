@@ -80,7 +80,7 @@ pub async fn explorer_open(
                     workspace,
                     tree,
                 ));
-                stream.hub.publish_batch([
+                stream.publish_batch([
                     (root.topic().as_str(), Change::Entities(Entities::default())),
                     (root.meta_topic().as_str(), Change::Replace(initial_meta)),
                 ]);

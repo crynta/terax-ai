@@ -8,10 +8,10 @@ describe("terminal diagnostic startup", () => {
     vi.unstubAllEnvs();
   });
 
-  it("loads independently of xterm and its renderer pool", () => {
+  it("loads independently of the adapted WASM core", () => {
     const graph = traceEager(
       "src/modules/terminal/lib/terminalDiagnostics.ts",
-      ["@xterm"],
+      ["@xterm", "@terax/ghostty-core/adapted"],
     );
     expect([...graph.hits.keys()]).toEqual([]);
   });

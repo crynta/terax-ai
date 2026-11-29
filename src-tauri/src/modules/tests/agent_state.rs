@@ -4,7 +4,7 @@ use terax_state::agents::policy::NotificationDelivery;
 
 fn signal_for(
     owner: &mut Owner,
-    hub: &StateHub,
+    stream: &StateStream,
     kind: SignalKind,
     at: u64,
 ) -> Option<NotificationEffect> {
@@ -18,28 +18,29 @@ fn signal_for(
         },
         at,
     );
-    owner.commit(hub, "main", update, at, NotificationSettings::default)
+    owner.commit(stream, "main", update, at, NotificationSettings::default)
 }
 
 #[test]
 fn routing_uses_facts_from_the_owning_shell_and_publishes_native_history_once() {
     let mut owner = Owner::default();
-    let hub = StateHub::default();
-    initialize(&hub);
+    let stream = StateStream::default();
+    initialize(&stream);
     owner.agents.open(9, Some(3), None);
-    signal_for(&mut owner, &hub, SignalKind::Started, 0);
-    assert!(signal_for(&mut owner, &hub, SignalKind::Attention, 1).is_none());
+    signal_for(&mut owner, &stream, SignalKind::Started, 0);
+    assert!(signal_for(&mut owner, &stream, SignalKind::Attention, 1).is_none());
     owner.focus = Some(AgentFocus {
         window_focused: true,
         visible_leaves: [3, 4].into(),
         focused_leaf: Some(4),
         assistant_visible: false,
     });
-    assert!(signal_for(&mut owner, &hub, SignalKind::Attention, 2).is_none());
+    assert!(signal_for(&mut owner, &stream, SignalKind::Attention, 2).is_none());
     owner.focus.as_mut().unwrap().window_focused = false;
-    let notification = signal_for(&mut owner, &hub, SignalKind::Attention, 3).unwrap();
+    let notification = signal_for(&mut owner, &stream, SignalKind::Attention, 3).unwrap();
     assert_eq!(notification.delivery, NotificationDelivery::Native);
-    assert!(signal_for(&mut owner, &hub, SignalKind::Attention, 4).is_none());
+    assert!(signal_for(&mut owner, &stream, SignalKind::Attention, 4).is_none());
+    let hub = stream.test_hub();
     hub.open_window("main");
     hub.set_subscribed("main", SUMMARY.into(), true).unwrap();
     let frame = hub
@@ -60,7 +61,7 @@ fn routing_uses_facts_from_the_owning_shell_and_publishes_native_history_once() 
 
 #[test]
 fn finished_wakes_native_supervisor_once_and_session_activation_can_claim_queued_review() {
-    let hub = StateHub::default();
+    let stream = StateStream::default();
     let mut owner = Owner::default();
     owner.agents.open(9, Some(3), Some(5));
     let mut ready = owner.watch_reviews();
@@ -72,11 +73,11 @@ fn finished_wakes_native_supervisor_once_and_session_activation_can_claim_queued
         cwd: None,
         max_rounds: None,
     });
-    signal_for(&mut owner, &hub, SignalKind::Started, 1);
-    signal_for(&mut owner, &hub, SignalKind::Finished, 2);
+    signal_for(&mut owner, &stream, SignalKind::Started, 1);
+    signal_for(&mut owner, &stream, SignalKind::Finished, 2);
     assert!(ready.has_changed().unwrap());
     ready.borrow_and_update();
-    signal_for(&mut owner, &hub, SignalKind::Finished, 3);
+    signal_for(&mut owner, &stream, SignalKind::Finished, 3);
     assert!(!ready.has_changed().unwrap());
     assert!(owner.agents.take_reviews("other").1.is_empty());
     assert_eq!(owner.agents.take_reviews("supervisor").1.len(), 1);
@@ -84,28 +85,58 @@ fn finished_wakes_native_supervisor_once_and_session_activation_can_claim_queued
 }
 
 #[test]
-fn delivery_reads_live_notification_preferences_without_a_second_store() {
+fn notification_routing_reads_live_settings_for_each_effect() {
+    use serde_json::{Map, Value};
     use tauri::test::{mock_builder, mock_context, noop_assets};
+    use terax_state::agents::policy::{NotificationIntent, NotificationKind};
     use terax_state::settings_store::SettingsStore;
 
-    let temp = tempfile::tempdir().unwrap();
-    let store = SettingsStore::load(temp.path(), std::sync::Arc::new(StateHub::default())).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let store = SettingsStore::load(directory.path(), |_, _| {}).unwrap();
     let app = mock_builder()
         .manage(store)
         .build(mock_context(noop_assets()))
         .unwrap();
-    let pref = app.state::<SettingsStore>();
-    pref.update(serde_json::from_value(serde_json::json!({"agentNotifications": false})).unwrap())
+    let store = app.state::<SettingsStore>();
+    let stream = StateStream::default();
+    let mut owner = Owner {
+        focus: Some(AgentFocus {
+            window_focused: false,
+            visible_leaves: BTreeSet::new(),
+            focused_leaf: None,
+            assistant_visible: false,
+        }),
+        ..Owner::default()
+    };
+    let mut route = |leaf_id| {
+        let update = Update {
+            notification: Some(NotificationIntent::terminal(
+                "codex",
+                NotificationKind::Attention,
+                None,
+                leaf_id,
+                None,
+            )),
+            ..Update::default()
+        };
+        owner.commit(&stream, "main", update, 0, || {
+            agent_notification::settings(app.handle())
+        })
+    };
+
+    assert!(route(1).unwrap().sound);
+    store
+        .update(Map::from_iter([(
+            "agentNotificationSound".into(),
+            Value::Bool(false),
+        )]))
         .unwrap();
-    assert!(!agent_notification::settings(app.handle()).enabled);
-    pref.update(
-        serde_json::from_value(
-            serde_json::json!({"agentNotifications": true, "agentNotificationSound": false}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let next = agent_notification::settings(app.handle());
-    assert!(next.enabled);
-    assert!(!next.sound);
+    assert!(!route(2).unwrap().sound);
+    store
+        .update(Map::from_iter([(
+            "agentNotifications".into(),
+            Value::Bool(false),
+        )]))
+        .unwrap();
+    assert!(route(3).is_none());
 }

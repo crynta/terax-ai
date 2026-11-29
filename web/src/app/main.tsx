@@ -12,7 +12,7 @@ async function start(root: HTMLElement) {
   const native = isTauri();
   if (native) {
     void migratePalette().catch((error) =>
-      console.error("Could not migrate palette history", error),
+      console.error("Could not migrate palette and updater history", error),
     );
     await commands.ptyCloseAll().catch(console.error);
     await commands.workspaceBoot();

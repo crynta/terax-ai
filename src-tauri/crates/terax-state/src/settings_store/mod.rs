@@ -10,7 +10,7 @@ use tempfile::NamedTempFile;
 
 use crate::settings::{FieldErrors, LspActivation, Settings, SCHEMA_VERSION};
 use crate::themes::{validate_theme, Theme};
-use crate::{Change, StateHub};
+use crate::Change;
 
 const DEBOUNCE: Duration = Duration::from_millis(200);
 const RETRY: Duration = Duration::from_secs(1);
@@ -21,7 +21,7 @@ const SETTINGS_FILE: &str = "terax-settings.json";
 const THEMES_FILE: &str = "terax-custom-themes.json";
 
 pub struct SettingsStore {
-    hub: Arc<StateHub>,
+    publish: Box<dyn Fn(&'static str, Change) + Send + Sync>,
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
 }
@@ -73,7 +73,10 @@ impl Document {
 }
 
 impl SettingsStore {
-    pub fn load(directory: &Path, hub: Arc<StateHub>) -> io::Result<Self> {
+    pub fn load(
+        directory: &Path,
+        publish: impl Fn(&'static str, Change) + Send + Sync + 'static,
+    ) -> io::Result<Self> {
         let (raw_settings, settings_unavailable) = load_document(directory, Document::Settings);
         let needs_migration = raw_settings.as_ref().is_some_and(|settings| {
             settings
@@ -108,17 +111,17 @@ impl SettingsStore {
                 .name("terax-settings".into())
                 .spawn(move || shared.run())?
         };
-        hub.publish(SETTINGS_TOPIC, Change::Replace(settings_snapshot));
-        hub.publish(CUSTOM_THEMES_TOPIC, Change::Replace(themes_snapshot));
+        publish(SETTINGS_TOPIC, Change::Replace(settings_snapshot));
+        publish(CUSTOM_THEMES_TOPIC, Change::Replace(themes_snapshot));
         Ok(Self {
-            hub,
+            publish: Box::new(publish),
             shared,
             worker: Some(worker),
         })
     }
 
-    pub fn read<T>(&self, select: impl FnOnce(&Settings) -> T) -> T {
-        select(&self.shared.lock().settings)
+    pub fn read_settings<T>(&self, read: impl FnOnce(&Settings) -> T) -> T {
+        read(&self.shared.lock().settings)
     }
 
     pub fn update(&self, patch: Map<String, Value>) -> Result<(), FieldErrors> {
@@ -166,7 +169,7 @@ impl SettingsStore {
         change(&mut state.settings)?;
         state.settings_due = Some(Instant::now() + DEBOUNCE);
         // Publish while holding the reducer lock so windows see commit order.
-        self.hub.publish(
+        (self.publish)(
             SETTINGS_TOPIC,
             Change::Replace(settings_value(&state.settings)),
         );
@@ -233,7 +236,7 @@ impl SettingsStore {
         }
         state.themes.insert("themes".into(), Value::Array(next));
         state.themes_due = Some(Instant::now() + DEBOUNCE);
-        self.hub.publish(
+        (self.publish)(
             CUSTOM_THEMES_TOPIC,
             Change::Replace(themes_value(&state.themes)),
         );

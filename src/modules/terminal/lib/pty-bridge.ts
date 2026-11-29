@@ -4,6 +4,7 @@ import {
 } from "@/modules/terminal/lib/agentActivity";
 import {
   type PtyStreamTransport,
+  type PtyNativeOutput,
   PtyOutputHub,
 } from "@/modules/terminal/lib/PtyOutputHub";
 import {
@@ -18,6 +19,7 @@ import {
 } from "@/modules/terminal/lib/ptyPresentation";
 import { tokenBytes } from "@/modules/terminal/lib/ptyWire";
 import type { TerminalGpuTheme } from "@/modules/terminal/ghostty/gpu/terminalVisuals";
+import { NativeTerminalInitializationError } from "@/modules/terminal/ghostty/initializeTerminalCore";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
@@ -87,6 +89,10 @@ export function ptyTransportDiagnostics() {
 }
 
 export type PtyHandlers = {
+  native?: (
+    id: number,
+    fail: (error: unknown) => void,
+  ) => PtyNativeOutput & { refresh(): void; dispose(): void };
   onData: (bytes: Uint8Array) => void | Promise<void>;
   onExit?: (code: number) => void;
   onOutputStatus?: (status: PtyOutputStatus) => void;
@@ -104,6 +110,7 @@ export type PtySession = {
   resize: (cols: number, rows: number) => Promise<void>;
   setColors: (colors: PtyColors) => Promise<void>;
   close: () => Promise<void>;
+  requestNativeRefresh?: () => void;
 };
 
 export async function openPty(
@@ -119,6 +126,7 @@ export async function openPty(
   const stream = outputHub();
   let id: number | null = null;
   let released = false;
+  let nativeOutput: ReturnType<NonNullable<PtyHandlers["native"]>> | undefined;
   let notice: string | number | undefined;
   let progress: ((processedBytes: number) => void) | null = null;
   const receiver = new PtyOutputReceiver(
@@ -150,6 +158,7 @@ export async function openPty(
     released = true;
     receiver.dispose();
     if (id !== null) {
+      nativeOutput?.dispose();
       stream.unregister(id);
       receivers.delete(id);
       clearAgentActivity(id);
@@ -163,6 +172,11 @@ export async function openPty(
   try {
     await ensureAgentActivityListener();
     await stream.ensureStream();
+  } catch (error) {
+    releaseHandlers();
+    throw error;
+  }
+  try {
     id = await invoke<number>("pty_open", {
       cols,
       rows,
@@ -171,11 +185,17 @@ export async function openPty(
       blocks: blocks ?? false,
       shell: shell ?? null,
       paneId: paneId ?? null,
-      presentation: presentation ?? null,
+      presentation: handlers.native
+        ? { class: presentation ?? "focused", nativeVt: true }
+        : (presentation ?? null),
       colors: colors ?? null,
     });
   } catch (error) {
     releaseHandlers();
+    if (handlers.native) {
+      const nativeError = NativeTerminalInitializationError.fromPtyOpen(error);
+      if (nativeError) throw nativeError;
+    }
     throw error;
   }
   const sessionId = id;
@@ -183,15 +203,21 @@ export async function openPty(
     clearAgentActivity(sessionId);
   } else {
     receivers.set(sessionId, receiver);
+    nativeOutput = handlers.native?.(sessionId, (error) => receiver.fail(error));
     // Native holds this terminal's output until it is registered here, so no
     // frame can precede this call.
-    progress = stream.register(sessionId, receiver, (code) => {
-      try {
-        handlers.onExit?.(code);
-      } finally {
-        releaseHandlers();
-      }
-    }).progress;
+    progress = stream.register(
+      sessionId,
+      receiver,
+      (code) => {
+        try {
+          handlers.onExit?.(code);
+        } finally {
+          releaseHandlers();
+        }
+      },
+      nativeOutput,
+    ).progress;
     if (paneId !== undefined && presentation !== undefined)
       bindLeafPty(paneId, sessionId, presentation);
   }
@@ -202,6 +228,9 @@ export async function openPty(
 
   return {
     id: sessionId,
+    ...(nativeOutput && {
+      requestNativeRefresh: nativeOutput.refresh,
+    }),
     // Raw bytes + id header: no JSON round-trip on the per-keystroke path.
     write: (data) =>
       invoke(

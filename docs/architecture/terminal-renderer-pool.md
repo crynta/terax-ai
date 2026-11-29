@@ -2,7 +2,12 @@
 
 This guide elaborates on `TERAX.md`, which takes precedence.
 
-Every terminal leaf owns one libghostty model and one PTY. Renderer leases never
+Every terminal leaf owns one PTY and one libghostty model. Rust creates the
+native model by default. A native initialization failure selects adapted WASM
+for that pane. Setting `terax.experimental.terminal-backend` to `adapted` in
+local storage selects WASM for new panes. Both backends use the same renderers.
+
+Renderer leases never
 own terminal state. Switching tabs, changing graphics APIs, or losing a GPU
 context cannot reset the parser, scrollback, selection, search, or command blocks.
 

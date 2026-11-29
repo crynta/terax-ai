@@ -127,9 +127,10 @@ fn large_diff_is_recovered_from_a_snapshot_without_republishing_on_editor_change
         )
         .unwrap()
         .unwrap();
-    let hub = StateHub::default();
+    let stream = StateStream::default();
+    let hub = stream.test_hub();
     let diff_topic = format!("workspace-diff:{diff}");
-    assert!(session.publish(&hub, &ids));
+    assert!(session.publish(&stream, &ids));
     hub.open_window("main");
     for topic in ["space:default", diff_topic.as_str()] {
         hub.set_subscribed("main", topic.into(), true).unwrap();
@@ -160,7 +161,7 @@ fn large_diff_is_recovered_from_a_snapshot_without_republishing_on_editor_change
             1.0,
         )
         .unwrap();
-    assert!(session.publish(&hub, &ids));
+    assert!(session.publish(&stream, &ids));
     let update = poll(initial.rev);
     assert!(!update.snapshot);
     assert_eq!(update.frames.len(), 1);
@@ -190,7 +191,7 @@ fn large_diff_is_recovered_from_a_snapshot_without_republishing_on_editor_change
         .close_plan(CloseTarget::Tab { tab_id: diff }, policy, |_| false)
         .unwrap();
     session.model.apply_close(plan, policy, |_| false).unwrap();
-    assert!(session.publish(&hub, &ids));
+    assert!(session.publish(&stream, &ids));
     let removal = poll(recovery.rev);
     assert_eq!(
         removal

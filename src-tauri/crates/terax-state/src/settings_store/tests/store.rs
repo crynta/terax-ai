@@ -4,6 +4,12 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use super::*;
+use crate::StateHub;
+
+fn load_store(directory: &Path, hub: &Arc<StateHub>) -> SettingsStore {
+    let hub = Arc::clone(hub);
+    SettingsStore::load(directory, move |topic, change| hub.publish(topic, change)).unwrap()
+}
 
 fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
@@ -48,7 +54,7 @@ fn publishes_both_topics_and_persists_flat_documents_preserving_unknown_data() {
     )
     .unwrap();
     let hub = Arc::new(StateHub::default());
-    let store = SettingsStore::load(directory.path(), hub.clone()).unwrap();
+    let store = load_store(directory.path(), &hub);
     assert_eq!(snapshot(&hub, SETTINGS_TOPIC)["showHidden"], true);
     assert_eq!(snapshot(&hub, CUSTOM_THEMES_TOPIC)[0]["id"], "older");
 
@@ -76,7 +82,7 @@ fn a_malformed_settings_file_leaves_themes_usable_and_the_bad_file_intact() {
     let corrupt = b"{broken";
     fs::write(&path, corrupt).unwrap();
     let hub = Arc::new(StateHub::default());
-    let store = SettingsStore::load(directory.path(), hub.clone()).unwrap();
+    let store = load_store(directory.path(), &hub);
     assert_eq!(snapshot(&hub, SETTINGS_TOPIC)["showHidden"], false);
     assert!(store.update(patch(json!({"showHidden":true}))).is_err());
     assert!(store.reset(&["showHidden".into()]).is_err());
@@ -95,7 +101,7 @@ fn a_malformed_theme_file_leaves_settings_usable_and_the_bad_file_intact() {
     let path = directory.path().join(THEMES_FILE);
     fs::write(&path, "null").unwrap();
     let hub = Arc::new(StateHub::default());
-    let store = SettingsStore::load(directory.path(), hub.clone()).unwrap();
+    let store = load_store(directory.path(), &hub);
     assert_eq!(snapshot(&hub, CUSTOM_THEMES_TOPIC), json!([]));
     assert!(store.save_theme(example_theme("valid")).is_err());
     assert!(store.delete_theme("missing").is_err());
@@ -112,7 +118,7 @@ fn a_malformed_theme_file_leaves_settings_usable_and_the_bad_file_intact() {
 fn concurrent_mutations_are_reflected_in_the_hub_and_on_disk() {
     let directory = tempdir().unwrap();
     let hub = Arc::new(StateHub::default());
-    let store = SettingsStore::load(directory.path(), hub.clone()).unwrap();
+    let store = load_store(directory.path(), &hub);
     let barrier = Barrier::new(2);
     thread::scope(|scope| {
         scope.spawn(|| {
@@ -144,7 +150,7 @@ fn concurrent_mutations_are_reflected_in_the_hub_and_on_disk() {
 #[test]
 fn writes_are_debounced_per_document_and_flush_bypasses_both_deadlines() {
     let directory = tempdir().unwrap();
-    let store = SettingsStore::load(directory.path(), Arc::default()).unwrap();
+    let store = SettingsStore::load(directory.path(), |_, _| {}).unwrap();
     let settings_path = directory.path().join(SETTINGS_FILE);
     let themes_path = directory.path().join(THEMES_FILE);
     let writer = store.shared.writer.lock().unwrap();
@@ -179,7 +185,7 @@ fn writes_are_debounced_per_document_and_flush_bypasses_both_deadlines() {
 #[test]
 fn failed_atomic_replacement_keeps_the_document_dirty_for_retry() {
     let directory = tempdir().unwrap();
-    let store = SettingsStore::load(directory.path(), Arc::default()).unwrap();
+    let store = SettingsStore::load(directory.path(), |_, _| {}).unwrap();
     let path = directory.path().join(SETTINGS_FILE);
     fs::create_dir(&path).unwrap();
     let existing = path.join("existing");
@@ -200,7 +206,7 @@ fn worker_persists_existing_store_migration_without_a_mutation() {
     let directory = tempdir().unwrap();
     let path = directory.path().join(SETTINGS_FILE);
     fs::write(&path, br#"{"showHiddenDirectories":true}"#).unwrap();
-    let _store = SettingsStore::load(directory.path(), Arc::default()).unwrap();
+    let _store = SettingsStore::load(directory.path(), |_, _| {}).unwrap();
 
     let limit = Instant::now() + Duration::from_secs(5);
     loop {
@@ -218,7 +224,7 @@ fn worker_persists_existing_store_migration_without_a_mutation() {
 fn both_subscribed_windows_receive_the_latest_replacements() {
     let directory = tempdir().unwrap();
     let hub = Arc::new(StateHub::default());
-    let store = SettingsStore::load(directory.path(), hub.clone()).unwrap();
+    let store = load_store(directory.path(), &hub);
     let windows = ["main", "settings"].map(|label| {
         hub.open_window(label);
         for topic in [SETTINGS_TOPIC, CUSTOM_THEMES_TOPIC] {
@@ -254,7 +260,7 @@ fn both_subscribed_windows_receive_the_latest_replacements() {
 #[test]
 fn durable_saves_report_disk_errors_and_leave_each_document_retryable() {
     let directory = tempdir().unwrap();
-    let store = SettingsStore::load(directory.path(), Arc::default()).unwrap();
+    let store = SettingsStore::load(directory.path(), |_, _| {}).unwrap();
     let settings = directory.path().join(SETTINGS_FILE);
     let themes = directory.path().join(THEMES_FILE);
     fs::create_dir(&settings).unwrap();
@@ -279,7 +285,7 @@ fn durable_saves_report_disk_errors_and_leave_each_document_retryable() {
 #[test]
 fn durable_saves_acknowledge_only_the_requested_document() {
     let directory = tempdir().unwrap();
-    let store = SettingsStore::load(directory.path(), Arc::default()).unwrap();
+    let store = SettingsStore::load(directory.path(), |_, _| {}).unwrap();
     let settings = directory.path().join(SETTINGS_FILE);
     let themes = directory.path().join(THEMES_FILE);
     fs::create_dir(&settings).unwrap();
@@ -298,7 +304,7 @@ fn durable_saves_acknowledge_only_the_requested_document() {
 #[test]
 fn a_failed_snapshot_preserves_a_newer_pending_edit() {
     let directory = tempdir().unwrap();
-    let store = SettingsStore::load(directory.path(), Arc::default()).unwrap();
+    let store = SettingsStore::load(directory.path(), |_, _| {}).unwrap();
     let path = directory.path().join(SETTINGS_FILE);
     fs::create_dir(&path).unwrap();
     let writer = store.shared.lock_writer();
@@ -330,7 +336,7 @@ fn a_failed_snapshot_preserves_a_newer_pending_edit() {
 #[test]
 fn close_rejects_edits_even_while_waiting_for_the_writer() {
     let directory = tempdir().unwrap();
-    let store = SettingsStore::load(directory.path(), Arc::default()).unwrap();
+    let store = SettingsStore::load(directory.path(), |_, _| {}).unwrap();
     store.update(patch(json!({"editorFontSize":16}))).unwrap();
     store.save_theme(example_theme("before-close")).unwrap();
     let writer = store.shared.lock_writer();
@@ -365,7 +371,7 @@ fn close_rejects_edits_even_while_waiting_for_the_writer() {
 #[test]
 fn a_one_shot_theme_lookup_reads_the_latest_reducer_value() {
     let directory = tempdir().unwrap();
-    let store = SettingsStore::load(directory.path(), Arc::default()).unwrap();
+    let store = SettingsStore::load(directory.path(), |_, _| {}).unwrap();
     let mut theme = example_theme("new-theme");
     assert_eq!(store.custom_theme(&theme.id), None);
     store.save_theme(theme.clone()).unwrap();

@@ -13,13 +13,14 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::output::{InvalidBoundary, OutputCredit, MAX_BUFFERED_BYTES};
-use super::presentation::IMMEDIATE_BYTES;
+use super::presentation::{coalesce_delay, PresentationClass, IMMEDIATE_BYTES};
 use super::wake::Wake;
 
 /// Capacity above which an emptied pending buffer is released instead of kept.
 const RETAINED_CAPACITY: usize = 64 * 1024;
 
 struct QueueState {
+    native: Option<NativeOutput>,
     pending: Vec<u8>,
     /// Bytes at the front of `pending` that were already taken.
     head: usize,
@@ -27,7 +28,7 @@ struct QueueState {
     credit: OutputCredit,
     last_sent_at: Option<Instant>,
     reader_done: bool,
-    reader_failed: bool,
+    failure: Option<&'static str>,
     exit_ack_deadline: Option<(Instant, Duration)>,
     exit_code: Option<i32>,
     drain_timed_out: bool,
@@ -35,6 +36,30 @@ struct QueueState {
     finished: bool,
     /// Extra bytes the reader may retain beyond `MAX_BUFFERED_BYTES`.
     overdraft: usize,
+}
+
+#[derive(Default)]
+struct NativeOutput {
+    visible: bool,
+    dirty_at: Option<Instant>,
+    coalesce_bytes: usize,
+    signaled: bool,
+    reset: Option<u64>,
+    #[cfg(feature = "native-vt")]
+    full: bool,
+    generation: u64,
+    actual_ack: u64,
+}
+
+pub(super) enum NativeControl {
+    Reset(u64),
+    Dirty,
+}
+
+#[cfg(feature = "native-vt")]
+pub(super) struct NativeCapture {
+    generation: u64,
+    pub full: bool,
 }
 
 impl QueueState {
@@ -47,7 +72,33 @@ impl QueueState {
     fn undelivered(&self) -> bool {
         self.pending_len() > 0
             || self.credit.in_flight_chunks() > 0
+            || self.native_needs_frame()
             || (self.exit_code.is_some() && !self.finished)
+    }
+
+    fn native_needs_frame(&self) -> bool {
+        self.native
+            .as_ref()
+            .is_some_and(|state| state.visible && state.dirty_at.is_some())
+    }
+
+    fn reset_native(&mut self, visible: bool, now: Instant) {
+        self.clear_pending();
+        if !visible {
+            self.pending = Vec::new();
+        }
+        self.credit.discard_in_flight();
+        let native = self.native.as_mut().expect("native output");
+        *native = NativeOutput {
+            visible,
+            dirty_at: visible.then_some(now),
+            reset: visible.then(|| self.credit.sent_bytes()),
+            #[cfg(feature = "native-vt")]
+            full: true,
+            generation: native.generation.wrapping_add(1),
+            actual_ack: native.actual_ack,
+            ..NativeOutput::default()
+        };
     }
 
     fn renew_deadline(&mut self) {
@@ -68,6 +119,8 @@ impl QueueState {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Summary {
+    pub native: bool,
+    pub native_needs_frame: bool,
     pub pending_len: usize,
     pub pending_since: Option<Instant>,
     pub last_sent_at: Option<Instant>,
@@ -77,7 +130,7 @@ pub(super) struct Summary {
     pub sent: u64,
     pub acknowledged: u64,
     pub reader_done: bool,
-    pub reader_failed: bool,
+    pub failure: Option<&'static str>,
     pub timed_out: bool,
     pub exit_code: Option<i32>,
     pub finished: bool,
@@ -90,20 +143,26 @@ impl Summary {
         self.exit_code.is_some()
             && !self.finished
             && (self.timed_out
-                || (self.reader_done && self.pending_len == 0 && self.in_flight_chunks == 0))
+                || (self.reader_done
+                    && !self.native_needs_frame
+                    && self.pending_len == 0
+                    && self.in_flight_chunks == 0))
     }
 
     /// Native is idle only because it waits on this PTY's acknowledgement.
     pub fn waits_for_ack(&self) -> bool {
         self.in_flight_bytes > 0
             && ((self.pending_len > 0 && self.room == 0)
-                || (self.pending_len == 0 && (self.reader_done || self.exit_code.is_some())))
+                || (self.pending_len == 0
+                    && ((self.native && self.room == 0)
+                        || self.reader_done
+                        || self.exit_code.is_some())))
     }
 
     /// Exit status to report: delivery failures override the child's status.
     pub fn final_exit_code(&self) -> Option<i32> {
         self.exit_code.map(|code| {
-            if self.timed_out || self.reader_failed {
+            if self.timed_out || self.failure.is_some() {
                 -1
             } else {
                 code
@@ -134,13 +193,14 @@ impl OutputQueue {
     pub fn new(wake: Option<Arc<Wake>>) -> Self {
         Self {
             state: Mutex::new(QueueState {
+                native: None,
                 pending: Vec::new(),
                 head: 0,
                 pending_since: None,
                 credit: OutputCredit::default(),
                 last_sent_at: None,
                 reader_done: false,
-                reader_failed: false,
+                failure: None,
                 exit_ack_deadline: None,
                 exit_code: None,
                 drain_timed_out: false,
@@ -176,6 +236,8 @@ impl OutputQueue {
     pub fn summary(&self) -> Summary {
         let state = self.lock();
         Summary {
+            native: state.native.is_some(),
+            native_needs_frame: state.native_needs_frame(),
             pending_len: state.pending_len(),
             pending_since: state.pending_since,
             last_sent_at: state.last_sent_at,
@@ -185,11 +247,203 @@ impl OutputQueue {
             sent: state.credit.sent_bytes(),
             acknowledged: state.credit.acknowledged_bytes(),
             reader_done: state.reader_done,
-            reader_failed: state.reader_failed,
+            failure: state.failure,
             timed_out: state.drain_timed_out,
             exit_code: state.exit_code,
             finished: state.finished,
         }
+    }
+
+    #[cfg(feature = "native-vt")]
+    pub fn enable_native(&self) {
+        self.lock().native = Some(NativeOutput::default());
+    }
+
+    pub fn set_native_visible(&self, visible: bool, now: Instant) {
+        let mut state = self.lock();
+        if !self.is_closed() && state.native.as_ref().is_some_and(|n| n.visible != visible) {
+            state.reset_native(visible, now);
+            self.changed.notify_all();
+        }
+    }
+
+    pub fn restart_native(&self, now: Instant) {
+        let mut state = self.lock();
+        if self.is_closed() {
+            return;
+        }
+        if let Some(visible) = state.native.as_ref().map(|native| native.visible) {
+            state.reset_native(visible, now);
+        }
+    }
+
+    #[cfg(feature = "native-vt")]
+    pub fn native_acknowledged(&self) -> u64 {
+        self.lock()
+            .native
+            .as_ref()
+            .expect("native output")
+            .actual_ack
+    }
+
+    #[cfg(feature = "native-vt")]
+    pub fn dirty_native(&self, at: Instant) {
+        self.schedule_native(at, 0);
+    }
+
+    #[cfg(feature = "native-vt")]
+    pub fn dirty_native_output(&self, at: Instant, bytes: usize) {
+        self.schedule_native(at, bytes);
+    }
+
+    #[cfg(feature = "native-vt")]
+    fn schedule_native(&self, at: Instant, bytes: usize) {
+        let mut state = self.lock();
+        let native = state.native.as_mut().expect("native output");
+        if !native.visible {
+            return;
+        }
+        if native.dirty_at.is_none_or(|old| at < old) || (native.coalesce_bytes != 0 && bytes == 0)
+        {
+            native.dirty_at = Some(at);
+            native.coalesce_bytes = bytes;
+        } else if native.coalesce_bytes != 0 {
+            let was_due = native.coalesce_bytes >= IMMEDIATE_BYTES;
+            native.coalesce_bytes = native.coalesce_bytes.saturating_add(bytes);
+            if was_due || native.coalesce_bytes < IMMEDIATE_BYTES {
+                return;
+            }
+        } else {
+            return;
+        }
+        drop(state);
+        self.poke();
+    }
+
+    #[cfg(feature = "native-vt")]
+    pub fn defer_native(&self, at: Instant) {
+        let mut state = self.lock();
+        let native = state.native.as_mut().expect("native output");
+        if native.visible {
+            native.dirty_at = Some(at);
+            native.coalesce_bytes = 0;
+            native.signaled = false;
+        }
+        drop(state);
+        self.poke();
+    }
+
+    #[cfg(feature = "native-vt")]
+    pub fn fail_native(&self) {
+        let mut state = self.lock();
+        state.reset_native(false, Instant::now());
+        state.failure = Some("Native terminal failed");
+        self.closed.store(true, Ordering::Release);
+        drop(state);
+        self.changed.notify_all();
+        self.poke();
+    }
+
+    pub fn native_control(
+        &self,
+        now: Instant,
+        class: PresentationClass,
+        mut push: impl FnMut(NativeControl) -> bool,
+    ) -> Option<Instant> {
+        let mut state = self.lock();
+        let pending = state.pending_len();
+        let last_sent_at = state.last_sent_at;
+        let native = state.native.as_mut()?;
+        if self.is_closed() || !native.visible {
+            return None;
+        }
+        if let Some(offset) = native.reset {
+            if !push(NativeControl::Reset(offset)) {
+                return Some(now);
+            }
+            native.reset = None;
+        }
+        let mut due = native.dirty_at?;
+        if native.coalesce_bytes != 0 {
+            let gap = last_sent_at.map(|sent| due.saturating_duration_since(sent));
+            due += coalesce_delay(class, gap, native.coalesce_bytes);
+        }
+        if native.signaled || pending != 0 {
+            return None;
+        }
+        if due <= now && push(NativeControl::Dirty) {
+            native.signaled = true;
+            None
+        } else {
+            Some(due)
+        }
+    }
+
+    #[cfg(feature = "native-vt")]
+    pub fn begin_native_capture(&self, refresh: bool, now: Instant) -> Option<NativeCapture> {
+        let mut state = self.lock();
+        if self.is_closed() || !state.native.as_ref()?.visible {
+            return None;
+        }
+        if refresh {
+            state.reset_native(true, now);
+        }
+        let pending = state.pending_len();
+        let native = state.native.as_mut()?;
+        if pending != 0 || native.dirty_at.is_none_or(|due| due > now) {
+            native.signaled = false;
+            drop(state);
+            self.poke();
+            return None;
+        }
+        // A concurrent poll can deliver the reset while this frame is being
+        // encoded. The capture already services its dirty notification.
+        native.signaled = true;
+        Some(NativeCapture {
+            generation: native.generation,
+            full: native.full,
+        })
+    }
+
+    #[cfg(feature = "native-vt")]
+    pub fn take_native_buffer(&self, capture: &NativeCapture) -> Vec<u8> {
+        let mut state = self.lock();
+        if state.pending_len() == 0
+            && state
+                .native
+                .as_ref()
+                .is_some_and(|native| native.generation == capture.generation)
+        {
+            return std::mem::take(&mut state.pending);
+        }
+        Vec::new()
+    }
+
+    #[cfg(feature = "native-vt")]
+    pub fn commit_native(
+        &self,
+        capture: NativeCapture,
+        bytes: Vec<u8>,
+        now: Instant,
+    ) -> Option<u64> {
+        let mut state = self.lock();
+        let native = state.native.as_mut().expect("native output");
+        if self.is_closed() || native.generation != capture.generation {
+            return None;
+        }
+        native.dirty_at = None;
+        native.coalesce_bytes = 0;
+        native.signaled = false;
+        native.full = false;
+        let end = state.credit.sent_bytes() + bytes.len() as u64;
+        if !bytes.is_empty() {
+            state.pending = bytes;
+            state.head = 0;
+            state.pending_since = Some(now);
+        }
+        drop(state);
+        self.poke();
+        Some(end)
     }
 
     /// Reader side. Blocks while the 2 MiB pending plus in-flight bound (and
@@ -250,6 +504,9 @@ impl OutputQueue {
         if self.is_closed() {
             return None;
         }
+        if state.native.as_ref().is_some_and(|n| n.reset.is_some()) {
+            return None;
+        }
         let n = state.pending_len().min(max).min(state.credit.room());
         if n == 0 {
             return None;
@@ -276,6 +533,9 @@ impl OutputQueue {
         let mut state = self.lock();
         let progressed = state.credit.acknowledge(bytes)?;
         if progressed {
+            if let Some(native) = &mut state.native {
+                native.actual_ack = bytes;
+            }
             state.renew_deadline();
             drop(state);
             self.changed.notify_all();
@@ -301,7 +561,7 @@ impl OutputQueue {
     }
 
     pub fn fail_reading(&self) {
-        self.lock().reader_failed = true;
+        self.lock().failure.get_or_insert("PTY reader failed");
         self.poke();
     }
 
@@ -400,7 +660,7 @@ impl OutputQueue {
             reader_done: state.reader_done,
             closed: self.is_closed(),
             drain_timed_out: state.drain_timed_out,
-            reader_failed: state.reader_failed,
+            reader_failed: state.failure.is_some(),
         }
     }
 

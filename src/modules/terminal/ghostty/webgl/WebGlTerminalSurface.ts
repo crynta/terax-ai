@@ -419,6 +419,11 @@ export class WebGlTerminalSurface
     return this.selection.text();
   }
 
+  getSelectionAsync(): Promise<string> | null {
+    this.selection.reconcile();
+    return this.selection.textAsync();
+  }
+
   searchController(): GhosttySearchController {
     return this.search;
   }

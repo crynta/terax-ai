@@ -8,8 +8,15 @@ edition = "2021"
 default-run = "terax"
 
 [workspace]
-members = ["crates/terax-cli", "crates/terax-control-protocol", "crates/terax-state"]
-default-members = [".", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-state"]
+members = [
+    "crates/terax-ai",
+    "crates/terax-cli",
+    "crates/terax-control-protocol",
+    "crates/terax-state",
+    "crates/terax-vt",
+    "crates/terax-vt-sys",
+]
+default-members = [".", "crates/terax-ai", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-state"]
 resolver = "2"
 
 [workspace.package]
@@ -20,9 +27,11 @@ license = "Apache-2.0"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
+default = ["native-vt"]
 # Real-application benchmark ("app lab", scripts/app-lab). Never part of a shipped build: it adds
 # the bench-only commands in modules/bench.rs and refuses to run under the product identifier.
-bench = []
+bench = ["native-vt"]
+native-vt = ["dep:terax-vt"]
 
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary
@@ -49,8 +58,10 @@ getrandom = "0.4"
 percent-encoding = "2"
 http-range = "0.1"
 memchr = "2"
+terax-ai = { path = "crates/terax-ai" }
 terax-control-protocol = { path = "crates/terax-control-protocol", features = ["specta"] }
 terax-state = { path = "crates/terax-state" }
+terax-vt = { path = "crates/terax-vt", optional = true }
 portable-pty = "0.9"
 dirs = "7"
 log = "0.4"
@@ -125,6 +136,7 @@ windows-sys = { version = "0.61", features = [
 	"Wdk_System_SystemServices",
 	"Win32_Foundation",
 	"Win32_Security",
+	"Win32_Security_Authorization",
 	"Win32_Storage_FileSystem",
 	"Win32_System_Console",
 	"Win32_System_DataExchange",
@@ -132,6 +144,7 @@ windows-sys = { version = "0.61", features = [
 	"Win32_System_IO",
 	"Win32_System_Ole",
 	"Win32_System_SystemInformation",
+	"Win32_System_SystemServices",
 	"Win32_System_ProcessStatus",
 	"Win32_System_Threading",
 	"Win32_System_WindowsProgramming",
@@ -155,7 +168,8 @@ incremental = true
 codegen-units = 1
 lto = "fat"
 opt-level = "s"
-panic = "abort"
+# Native VT panics are caught at the pane boundary.
+panic = "unwind"
 strip = true
 
 # rust-lang/rust#110536: stripping proc-macro dylibs breaks the dlopen rustc does

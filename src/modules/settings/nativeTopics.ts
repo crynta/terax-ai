@@ -1,9 +1,9 @@
+import type { Theme } from "@/modules/theme/types";
 import {
   createTopicStream,
   nativeStateTransport,
   type StateValue,
 } from "../../../web/src/core/stream";
-import type { Theme } from "@/modules/theme/types";
 import type { Preferences } from "./store";
 
 type Topics = { settings: Preferences; "themes:custom": Theme[] };

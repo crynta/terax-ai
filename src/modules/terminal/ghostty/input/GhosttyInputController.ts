@@ -170,6 +170,11 @@ export class GhosttyInputController {
     if (this.disposed || !text) return;
     this.nativeSelection?.reset();
     if (this.options.onPaste?.(text)) return;
+    if (this.options.model.nativeInput) {
+      this.options.model.scrollToBottom();
+      this.options.model.nativeInput({ kind: "paste", text });
+      return;
+    }
     this.emitText(
       encodeTerminalPaste(text, this.options.model.modes().bracketedPaste),
       "paste",
@@ -271,6 +276,10 @@ export class GhosttyInputController {
         );
         return;
       case "key": {
+        if (this.sendNativeKeyDown(event, route.key, route.utf8)) {
+          consume(event);
+          return;
+        }
         const encoded = this.encodeKeyDown(event, route.key, route.utf8);
         if (encoded.byteLength > 0) {
           consume(event);
@@ -297,7 +306,10 @@ export class GhosttyInputController {
     const data = route.forwardKeyWhenEmpty
       ? buildKeyEvent(event, Key.V, KeyAction.PRESS, flags)
       : null;
-    const encoded = data ? this.options.model.encodeKey(data) : null;
+    const encoded =
+      data && !this.options.model.nativeInput
+        ? this.options.model.encodeKey(data)
+        : null;
     const waiting: { released: boolean; mods?: KeyEvent["mods"] } = {
       released: false,
     };
@@ -307,6 +319,18 @@ export class GhosttyInputController {
       if (this.disposed || text === null) return;
       if (text) {
         this.paste(text);
+        return;
+      }
+      if (data && this.options.model.nativeInput) {
+        this.options.model.nativeInput({ kind: "key", ...data });
+        if (waiting.released)
+          this.options.model.nativeInput({
+            kind: "key",
+            ...data,
+            action: KeyAction.RELEASE,
+            mods: waiting.mods ?? data.mods,
+          });
+        else this.pressedKeys.set(code, data);
         return;
       }
       if (!data || !encoded || encoded.byteLength === 0) return;
@@ -371,6 +395,23 @@ export class GhosttyInputController {
     }
   }
 
+  private sendNativeKeyDown(
+    event: KeyboardEvent,
+    key: Key,
+    utf8?: string,
+    fallback?: string,
+  ): boolean {
+    const model = this.options.model;
+    if (!model.nativeInput) return false;
+    const action = event.repeat ? KeyAction.REPEAT : KeyAction.PRESS;
+    const data = buildKeyEvent(event, key, action, this.kittyFlags(), utf8);
+    model.scrollToBottom();
+    model.nativeInput({ kind: "key", ...data, fallback });
+    if (this.kittyFlags() & KITTY_REPORT_EVENT_TYPES)
+      this.pressedKeys.set(event.code, data);
+    return true;
+  }
+
   private encodeKeyDown(
     event: KeyboardEvent,
     key: Key,
@@ -399,6 +440,16 @@ export class GhosttyInputController {
     if (!pressed) return;
     this.pressedKeys.delete(event.code);
     if (event.defaultPrevented || this.composing || event.isComposing) return;
+    if (this.options.model.nativeInput) {
+      this.options.model.nativeInput({
+        kind: "key",
+        ...pressed,
+        action: KeyAction.RELEASE,
+        mods: keyModifiers(event, this.kittyFlags()),
+      });
+      consume(event);
+      return;
+    }
     const encoded = this.options.model.encodeKey({
       ...pressed,
       action: KeyAction.RELEASE,
@@ -419,6 +470,14 @@ export class GhosttyInputController {
     this.pressedKeys.clear();
     if (!reports || this.disposed) return;
     for (const key of pressed) {
+      if (this.options.model.nativeInput) {
+        this.options.model.nativeInput({
+          kind: "key",
+          ...key,
+          action: KeyAction.RELEASE,
+        });
+        continue;
+      }
       const encoded = this.options.model.encodeKey({
         ...key,
         action: KeyAction.RELEASE,
@@ -466,7 +525,9 @@ export class GhosttyInputController {
   };
 
   private readonly handleFocus = (): void => {
-    if (this.options.model.modes().focusReporting) {
+    if (this.options.model.nativeInput)
+      this.options.model.nativeInput({ kind: "focus", focused: true });
+    else if (this.options.model.modes().focusReporting) {
       this.emitText("\x1b[I", "keydown", false, false);
     }
   };
@@ -478,7 +539,9 @@ export class GhosttyInputController {
     this.composing = false;
     this.imeAnchor?.end();
     this.wheel.reset();
-    if (this.options.model.modes().focusReporting) {
+    if (this.options.model.nativeInput)
+      this.options.model.nativeInput({ kind: "focus", focused: false });
+    else if (this.options.model.modes().focusReporting) {
       this.emitText("\x1b[O", "keydown", false, false);
     }
   };
@@ -539,6 +602,10 @@ export class GhosttyInputController {
     if (count === 0) return;
     const times = Math.abs(count);
     if (route === "arrows") {
+      if (model.nativeInput) {
+        model.nativeInput({ kind: "arrows", up: count < 0, times });
+        return;
+      }
       const sequence = cursorKeySequence(
         count < 0 ? "up" : "down",
         model.mode(MODE_CURSOR_KEYS),
@@ -573,6 +640,11 @@ export class GhosttyInputController {
     this.lastSource = source;
     this.lastDataAt = now;
     if (editableText && this.options.onText?.(data)) return;
+    if (
+      keyed &&
+      this.sendNativeKeyDown(keyed.event, keyed.key, undefined, data)
+    )
+      return;
     if (scrollToBottom) this.options.model.scrollToBottom();
     let bytes = keyed
       ? this.encodeKeyDown(keyed.event, keyed.key)

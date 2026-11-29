@@ -38,7 +38,54 @@ export function normalize(
     next[index] = adjusted;
     if (Math.abs(remaining) < EPSILON) break;
   }
-  return next;
+  if (Math.abs(remaining) < EPSILON) return next;
+
+  // Only search across collapse gaps when the continuous repair cannot fit.
+  const ranges = limits.map(({ min, max, collapsed }, index) => {
+    const open = { min, max };
+    if (collapsed === undefined || collapsed === min) return [open];
+    const closed = { min: collapsed, max: collapsed };
+    return next[index] === collapsed ? [closed, open] : [open, closed];
+  });
+  const choices = ranges.map(([first]) => first);
+  const minimum = limits.reduce(
+    (sum, limit) => sum + (limit.collapsed ?? limit.min),
+    0,
+  );
+  const maximum = limits.reduce((sum, limit) => sum + limit.max, 0);
+  const gaps = ranges.flatMap((options, index) =>
+    options.length > 1 ? [index] : [],
+  );
+
+  function choose(depth: number, lower: number, upper: number): boolean {
+    if (lower > 100 + EPSILON || upper < 100 - EPSILON) return false;
+    if (depth === gaps.length) return true;
+    const index = gaps[depth];
+    const { min, max, collapsed } = limits[index];
+    for (const option of ranges[index]) {
+      choices[index] = option;
+      if (
+        choose(
+          depth + 1,
+          lower + option.min - (collapsed ?? min),
+          upper + option.max - max,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (!choose(0, minimum, maximum)) return next;
+
+  const fit = next.map((size, index) => constrain(size, choices[index]));
+  remaining = 100 - fit.reduce((sum, size) => sum + size, 0);
+  for (const [index, size] of fit.entries()) {
+    fit[index] = constrain(size + remaining, choices[index]);
+    remaining -= fit[index] - size;
+    if (Math.abs(remaining) < EPSILON) break;
+  }
+  return fit;
 }
 
 function consume(

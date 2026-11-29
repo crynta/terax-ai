@@ -31,6 +31,22 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("skips numeric IDs occupied by active and closing notices", () => {
+  toast("First", { id: 1, duration: Infinity });
+  toast("Closing", { id: 2, duration: Infinity });
+  toast.dismiss(2);
+  const id = toast("Automatic", { duration: Infinity });
+  const view = render(() => <Toaster />);
+
+  expect(id).toBe(3);
+  expect(view.getByText("First")).toBeTruthy();
+  expect(view.getByText("Closing")).toBeTruthy();
+  expect(view.getByText("Automatic")).toBeTruthy();
+  advance(200);
+  expect(view.queryByText("Closing")).toBeNull();
+  expect(view.getByText("Automatic")).toBeTruthy();
+});
+
 it("replays a notice created before mount and expires it after its full duration", () => {
   const onAutoClose = vi.fn();
   toast.success("Copied", { duration: 1000, onAutoClose });

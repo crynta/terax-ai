@@ -53,7 +53,8 @@ function decodePoll(body: unknown, since: number): PollResponse | undefined {
       !isRecord(frame) ||
       typeof frame.topic !== "string" ||
       frame.rev !== (body.snapshot ? body.rev : since + index + 1) ||
-      !("data" in frame)
+      // biome-ignore lint/suspicious/noPrototypeBuiltins: The React client targets ES2020.
+      !Object.prototype.hasOwnProperty.call(frame, "data")
     ) {
       return undefined;
     }
@@ -89,7 +90,7 @@ interface Sink {
 export function createTopicStream<T extends Sink>(
   transport: StateTransport,
   makeSink: (name: string) => T,
-  onToken?: (token: string | undefined) => void,
+  onTokenChange?: (token: string | undefined) => void,
 ) {
   const topics = new Map<
     string,
@@ -98,20 +99,21 @@ export function createTopicStream<T extends Sink>(
   const subscriptions = new Set<string>();
   let token: string | undefined;
   let sessionUsers = 0;
-  async function open() {
-    if (!token) {
-      token = await transport.open();
-      onToken?.(token);
-    }
-    return token;
-  }
   let since = 0;
   let polling = false;
   let syncing = false;
 
+  async function open() {
+    if (token === undefined) {
+      token = await transport.open();
+      onTokenChange?.(token);
+    }
+    return token;
+  }
+
   function expire() {
     token = undefined;
-    onToken?.(undefined);
+    onTokenChange?.(undefined);
     since = 0;
     subscriptions.clear();
   }
@@ -173,7 +175,7 @@ export function createTopicStream<T extends Sink>(
         // Commands are serialized so a rapid unmount/remount cannot leave
         // the server unsubscribed while the client still has a consumer.
         let retry = false;
-        if (sessionUsers && !token) {
+        if (sessionUsers && token === undefined) {
           try {
             await open();
           } catch {
@@ -211,6 +213,7 @@ export function createTopicStream<T extends Sink>(
         if (retry) {
           await retryDelay();
         } else if (
+          (!sessionUsers || token !== undefined) &&
           [...topics].every(
             ([name, topic]) =>
               topic.count > 0 && (topic.invalid || subscriptions.has(name)),
@@ -241,6 +244,7 @@ export function createTopicStream<T extends Sink>(
       },
     };
   }
+
   function retainSession() {
     sessionUsers++;
     void syncSubscriptions();
@@ -248,6 +252,7 @@ export function createTopicStream<T extends Sink>(
       sessionUsers--;
     };
   }
+
   return { retain, retainSession };
 }
 

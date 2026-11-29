@@ -82,7 +82,7 @@ const Group = createContext<{
   ): void;
   resetDivider(split: number): void;
   toggleDivider(split: number): void;
-  startDrag(): readonly number[] | undefined;
+  startDrag(finish: () => void): readonly number[] | undefined;
   finishDrag(original: readonly number[]): void;
   pointerScale(): number;
 }>();
@@ -119,6 +119,21 @@ export function ResizablePanelGroup(props: GroupProps) {
   let current: readonly number[] = [];
   let originalDrag: readonly number[] | undefined;
   let appliedLayout: Layout | undefined;
+  let finishActiveDrag: (() => void) | undefined;
+  const notifications: (() => void)[] = [];
+  let notifying = false;
+
+  function notify(batch: () => void) {
+    notifications.push(batch);
+    if (notifying) return;
+    notifying = true;
+    try {
+      for (const publish of notifications) publish();
+    } finally {
+      notifications.length = 0;
+      notifying = false;
+    }
+  }
 
   function limits(panel: Panel): Limits {
     const min = Math.min(
@@ -159,8 +174,10 @@ export function ResizablePanelGroup(props: GroupProps) {
     current = next;
     const values = snapshot();
     setLayout(values);
+    const callbacks: (() => void)[] = [];
     for (const [index, panel] of ordered.entries()) {
-      if (!panel.props.onResize) continue;
+      const onResize = panel.props.onResize;
+      if (!onResize) continue;
       const size = {
         asPercentage: next[index],
         inPixels: (next[index] * pixels) / 100,
@@ -171,11 +188,16 @@ export function ResizablePanelGroup(props: GroupProps) {
         previous.inPixels !== size.inPixels
       ) {
         previousSizes.set(panel.id, size);
-        panel.props.onResize(size, panel.id, previous);
+        callbacks.push(() => onResize(size, panel.id, previous));
       }
     }
-    props.onLayoutChange?.(values);
-    if (!originalDrag) props.onLayoutChanged?.(values, { isUserInteraction });
+    const onChange = props.onLayoutChange;
+    const onChanged = originalDrag ? undefined : props.onLayoutChanged;
+    notify(() => {
+      for (const callback of callbacks) callback();
+      onChange?.(values);
+      onChanged?.(values, { isUserInteraction });
+    });
   }
 
   function defaults() {
@@ -231,7 +253,7 @@ export function ResizablePanelGroup(props: GroupProps) {
       nextOrientation === measuredOrientation
     )
       return;
-    originalDrag = undefined;
+    finishActiveDrag?.();
     appliedLayout = declaredLayout;
     if (topologyChanged) {
       if (ordered.length) {
@@ -376,20 +398,24 @@ export function ResizablePanelGroup(props: GroupProps) {
         size === collapsed ? (expanded.get(panel.id) ?? min) : collapsed;
       controller.dividerDelta(split, target - size);
     },
-    startDrag() {
+    startDrag(finish: () => void) {
       if (originalDrag) return undefined;
       originalDrag = current;
+      finishActiveDrag = finish;
       return current;
     },
     finishDrag(original: readonly number[]) {
       if (original !== originalDrag) return;
       originalDrag = undefined;
+      finishActiveDrag = undefined;
       if (
         original.some(
           (value, index) => Math.abs(value - current[index]) >= EPSILON,
         )
       ) {
-        props.onLayoutChanged?.(snapshot(), { isUserInteraction: true });
+        const values = snapshot();
+        const onChanged = props.onLayoutChanged;
+        notify(() => onChanged?.(values, { isUserInteraction: true }));
       }
     },
     pointerScale() {
@@ -569,7 +595,8 @@ export function ResizableHandle(props: HandleProps) {
     const id = event.pointerId;
     const view = handle.ownerDocument.defaultView;
     if (!view) return;
-    const original = group.startDrag();
+    const abort = () => finish?.();
+    const original = group.startDrag(abort);
     if (!original) return;
     const scale = group.pointerScale();
     const move = (next: PointerEvent) => {
@@ -595,7 +622,6 @@ export function ResizableHandle(props: HandleProps) {
       group.finishDrag(original);
       props.onDragging?.(false);
     };
-    const abort = () => finish?.();
     view.addEventListener("pointermove", move, true);
     view.addEventListener("pointerup", end, true);
     view.addEventListener("pointercancel", end, true);

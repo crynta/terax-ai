@@ -24,6 +24,8 @@ fn pty_reader_supplies_agent_inputs_before_session_close() {
             commit_open: None,
             reap: Box::new(|| {}),
             colors: None,
+            #[cfg(feature = "native-vt")]
+            native: None,
         },
         PtySize::default(),
         || {

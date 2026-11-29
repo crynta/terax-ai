@@ -1,3 +1,4 @@
+import { normalize } from "@/ui/resizable/layout";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -8,10 +9,15 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+let remeasure: () => void;
+
 beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
+      constructor(callback: () => void) {
+        remeasure = callback;
+      }
       observe() {}
       disconnect() {}
     },
@@ -185,3 +191,125 @@ it("updates live during a pointer drag and commits once on cancellation", async 
   expect(change.mock.lastCall?.[0]).toEqual(layout);
   expect(commit).not.toHaveBeenCalled();
 });
+
+it("finds a valid normalization across a collapse gap in either direction", () => {
+  expect(
+    normalize(
+      [50, 50],
+      [
+        { min: 40, max: 100, collapsed: 0 },
+        { min: 65, max: 100 },
+      ],
+    ),
+  ).toEqual([0, 100]);
+  expect(
+    normalize(
+      [0, 100],
+      [
+        { min: 40, max: 50, collapsed: 0 },
+        { min: 30, max: 80 },
+      ],
+    ),
+  ).toEqual([40, 60]);
+  expect(
+    normalize(
+      [0, 100],
+      [
+        { min: 40, max: 50, collapsed: 0 },
+        { min: 30, max: 100 },
+      ],
+    ),
+  ).toEqual([0, 100]);
+});
+
+it("publishes reentrant resize notifications in layout order with full panel history", async () => {
+  let first!: ResizablePanelHandle;
+  let second!: ResizablePanelHandle;
+  const commit = vi.fn();
+  const change = vi.fn();
+  const secondResize = vi.fn();
+  render(() => (
+    <ResizablePanelGroup onLayoutChange={change} onLayoutChanged={commit}>
+      <ResizablePanel
+        id="first"
+        panelRef={(panel) => {
+          first = panel;
+        }}
+        onResize={(size) => {
+          if (size.asPercentage === 60) second.resize("30%");
+        }}
+      />
+      <ResizableHandle />
+      <ResizablePanel
+        id="second"
+        panelRef={(panel) => {
+          second = panel;
+        }}
+        onResize={secondResize}
+      />
+    </ResizablePanelGroup>
+  ));
+  await Promise.resolve();
+  commit.mockClear();
+  change.mockClear();
+  secondResize.mockClear();
+
+  first.resize("60%");
+  expect(change.mock.calls).toEqual([
+    [{ first: 60, second: 40 }],
+    [{ first: 70, second: 30 }],
+  ]);
+  expect(commit.mock.calls).toEqual([
+    [{ first: 60, second: 40 }, { isUserInteraction: false }],
+    [{ first: 70, second: 30 }, { isUserInteraction: false }],
+  ]);
+  expect(
+    secondResize.mock.calls.map(([size, , previous]) => [
+      size.asPercentage,
+      previous.asPercentage,
+    ]),
+  ).toEqual([
+    [40, 50],
+    [30, 40],
+  ]);
+});
+
+it.each([true, false])(
+  "finishes a drag on remeasurement and only commits a changed layout (%s)",
+  async (changed) => {
+    const commit = vi.fn();
+    const dragging = vi.fn();
+    const { getByRole } = render(() => (
+      <ResizablePanelGroup onLayoutChanged={commit}>
+        <ResizablePanel id="first" />
+        <ResizableHandle onDragging={dragging} />
+        <ResizablePanel id="second" />
+      </ResizablePanelGroup>
+    ));
+    await Promise.resolve();
+    flush();
+    const divider = getByRole("separator");
+    commit.mockClear();
+    const cursor = document.body.style.cursor;
+    fireEvent.pointerDown(divider, { button: 0, clientX: 500, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 600, pointerId: 1 });
+    if (!changed) fireEvent.pointerMove(window, { clientX: 500, pointerId: 1 });
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
+    remeasure();
+    flush();
+
+    const first = changed ? 60 : 50;
+    const layout = { first, second: 100 - first };
+    expect(dragging.mock.calls).toEqual([[true], [false]]);
+    expect(document.body.style.cursor).toBe(cursor);
+    expect(commit.mock.calls).toEqual([
+      ...(changed ? [[layout, { isUserInteraction: true }]] : []),
+      [layout, { isUserInteraction: false }],
+    ]);
+    fireEvent.pointerMove(window, { clientX: 900, pointerId: 1 });
+    fireEvent.pointerUp(window, { pointerId: 1 });
+    flush();
+    expect(divider.getAttribute("aria-valuenow")).toBe(String(first));
+    expect(commit).toHaveBeenCalledTimes(changed ? 2 : 1);
+  },
+);

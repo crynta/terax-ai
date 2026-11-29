@@ -41,6 +41,7 @@ type FocusItem = {
   element: HTMLButtonElement;
   disabled: () => boolean;
   pressed: () => boolean;
+  value: () => string;
 };
 
 const GroupContext = createContext<{
@@ -185,7 +186,19 @@ export function ToggleGroup(props: GroupProps) {
         if (props.loop !== false)
           target = (target + items.length) % items.length;
         event.preventDefault();
-        items[target]?.focus();
+        const destination = items[target];
+        if (!destination) return;
+        destination.focus();
+        if (
+          props.type === "single" &&
+          (event.key === previous || event.key === next) &&
+          !root.closest('[role="toolbar"]')
+        ) {
+          const item = enabledItems().find(
+            ({ element }) => element === destination,
+          );
+          if (item && !item.pressed()) context.select(item.value(), true);
+        }
       }}
     >
       <GroupContext value={context}>{props.children}</GroupContext>
@@ -222,7 +235,13 @@ export function ToggleGroupItem(props: ItemProps) {
   };
   onSettled(() => {
     const item = element();
-    if (item) return group.register({ element: item, disabled, pressed });
+    if (item)
+      return group.register({
+        element: item,
+        disabled,
+        pressed,
+        value: () => props.value,
+      });
   });
 
   return (

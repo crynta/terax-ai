@@ -54,6 +54,7 @@ function BreadcrumbLink(
 
   return (
     <Comp
+      type={props.as === "button" ? "button" : undefined}
       data-slot="breadcrumb-link"
       class={cn("transition-colors hover:text-foreground", props.class)}
       {...rest}
