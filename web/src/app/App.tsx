@@ -31,6 +31,7 @@ import {
 } from "@/features/panes/PaneContent";
 import { capturePaneBounds, PaneTree } from "@/features/panes/PaneTree";
 import { createPaneRuntime } from "@/features/panes/paneRuntime";
+import { installThemeEditing } from "@/features/settings/appearance/themeEditBridge";
 import {
   installShortcuts,
   SHORTCUTS,
@@ -71,6 +72,7 @@ async function runPaneAction(action: () => void | Promise<void>) {
 export function App(props: { registry?: PaneContentRegistry }) {
   const native = isTauri();
   const { workspace, space } = workspaceTopics(native);
+  installThemeEditing({ native, workspace, space, reportError });
   const prefs = native
     ? (useTopic("settings") as { value?: Settings_Serialize })
     : undefined;

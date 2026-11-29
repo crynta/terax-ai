@@ -1,0 +1,179 @@
+import { commands, type Settings_Serialize } from "@/core/commands";
+import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import defaults from "../../../../../src-tauri/crates/terax-state/src/settings/tests/fixtures/defaults.json";
+import { EditorSection } from "../EditorSection";
+import { SettingsProvider } from "../form";
+
+const topic = vi.hoisted(() => ({
+  read: () => ({}) as unknown as Settings_Serialize,
+}));
+vi.mock("@/core/state", () => ({
+  useTopic: (name: string) => {
+    expect(name).toBe("settings");
+    return {
+      get value() {
+        return topic.read();
+      },
+    };
+  },
+}));
+vi.mock("@/core/commands", () => ({
+  commands: {
+    settingsUpdate: vi.fn(async () => null),
+    settingsSetLspActivation: vi.fn(async () => null),
+    lspDetect: vi.fn(async (command: string) =>
+      command === "rust-analyzer" ? "/opt/bin/rust-analyzer" : null,
+    ),
+  },
+}));
+
+beforeEach(() => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+function mount(overrides: Partial<Settings_Serialize> = {}) {
+  const [prefs, setPrefs] = createSignal({
+    ...defaults,
+    schemaVersion: 1,
+    ...overrides,
+  } as Settings_Serialize);
+  topic.read = prefs;
+  const view = render(() => (
+    <SettingsProvider>
+      <EditorSection />
+    </SettingsProvider>
+  ));
+  return { view, setPrefs };
+}
+
+it("renders conditional editor controls and patches their settings", () => {
+  const { view, setPrefs } = mount();
+  expect(view.queryByRole("spinbutton", { name: "Wrap column" })).toBeNull();
+  view.getByRole("switch", { name: "Word wrap" }).click();
+  expect(commands.settingsUpdate).toHaveBeenLastCalledWith(
+    { editorWordWrap: true },
+    null,
+  );
+
+  setPrefs((previous) => ({
+    ...previous,
+    editorWordWrap: true,
+    editorFormatOnSave: true,
+    editorFormatterByLang: { py: "custom" },
+  }));
+  flush();
+  expect(view.getByRole("textbox", { name: "Custom command" })).toBeDefined();
+  const column = view.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Wrap column",
+  });
+  expect(column.value).toBe("80");
+  column.focus();
+  fireEvent.input(column, { target: { value: "1000" } });
+  column.blur();
+  expect(commands.settingsUpdate).toHaveBeenLastCalledWith(
+    { editorWordWrapColumn: 500 },
+    null,
+  );
+
+  fireEvent.change(view.getByRole("combobox", { name: "Formatter for py" }), {
+    target: { value: "ruff" },
+  });
+  expect(commands.settingsUpdate).toHaveBeenLastCalledWith(
+    { editorFormatterByLang: { py: "ruff" } },
+    null,
+  );
+});
+
+it("activates detected servers and saves custom servers and activation together", async () => {
+  const { view } = mount();
+  await view.findByText("rust-analyzer (rs) - /opt/bin/rust-analyzer");
+  view.getByRole("switch", { name: "Enable Rust language server" }).click();
+  expect(commands.settingsSetLspActivation).toHaveBeenCalledWith(
+    "rust-analyzer",
+    "enabled",
+  );
+
+  view.getByRole("button", { name: "Add custom server" }).click();
+  flush();
+  const dialog = within(
+    view.getByRole("dialog", { name: "Custom language server" }),
+  );
+  fireEvent.input(dialog.getByRole("textbox", { name: "Name" }), {
+    target: { value: "Example" },
+  });
+  fireEvent.input(dialog.getByRole("textbox", { name: "Command" }), {
+    target: { value: "example-ls" },
+  });
+  fireEvent.input(dialog.getByRole("textbox", { name: "File extensions" }), {
+    target: { value: ".Foo, bar" },
+  });
+  flush();
+  vi.mocked(commands.settingsUpdate).mockRejectedValueOnce({
+    lspCustomServers: "Custom language server rejected",
+  });
+  dialog.getByRole("button", { name: "Add server" }).click();
+  expect((await dialog.findByRole("alert")).textContent).toContain(
+    "Custom language server rejected",
+  );
+  dialog.getByRole("button", { name: "Add server" }).click();
+  expect(commands.settingsUpdate).toHaveBeenLastCalledWith(
+    {
+      lspActivation: { "custom-example-ls": "enabled" },
+      lspCustomServers: [
+        {
+          id: "custom-example-ls",
+          name: "Example",
+          command: "example-ls",
+          args: [],
+          languages: { foo: "foo", bar: "foo" },
+          rootMarkers: [],
+        },
+      ],
+    },
+    null,
+  );
+});
+
+it("offers installation for an undetected preset and enables it when rediscovered", async () => {
+  const { view } = mount();
+  await view.findByText(
+    "typescript-language-server (ts, tsx, js, jsx) - not found on PATH",
+  );
+  view
+    .getByRole("switch", { name: "Enable TypeScript language server" })
+    .click();
+  const dialog = within(
+    await view.findByRole("dialog", {
+      name: "Install TypeScript language server",
+    }),
+  );
+  expect(
+    dialog.getByText("npm install -g typescript-language-server typescript"),
+  ).toBeDefined();
+  dialog.getByRole("button", { name: "Check again" }).click();
+  await dialog.findByText(/Still not found/);
+
+  vi.mocked(commands.lspDetect).mockResolvedValueOnce(
+    "/opt/bin/typescript-language-server",
+  );
+  dialog.getByRole("button", { name: "Check again" }).click();
+  await vi.waitFor(() =>
+    expect(commands.settingsSetLspActivation).toHaveBeenCalledExactlyOnceWith(
+      "typescript",
+      "enabled",
+    ),
+  );
+  expect(view.queryByRole("dialog")).toBeNull();
+});
