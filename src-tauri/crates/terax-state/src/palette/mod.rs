@@ -39,7 +39,7 @@ pub struct PaletteQuery {
     pub base: PaletteBase,
     #[serde(default)]
     pub page: PalettePage,
-    /// Enabled actions, including space and tab navigation, in catalogue order.
+    /// Actions, including space and tab navigation, in catalogue order.
     #[serde(default)]
     pub commands: Vec<PaletteCommand>,
     #[serde(default)]

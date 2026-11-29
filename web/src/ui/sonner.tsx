@@ -1,4 +1,4 @@
-import { useTheme } from "@/features/theme/ThemeProvider";
+import { useTheme } from "@/features/theme";
 import { closeToast, type ToastNotification, toastEntries } from "@/ui/toast";
 import type { JSX } from "@solidjs/web";
 import {

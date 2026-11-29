@@ -7,12 +7,12 @@
 //
 // Output is fed through the same GhosttyTerminalModelApi.write() the default workload uses; no
 // PTY, shell, Tauri IPC or React is involved.
-import * as presentationModule from "@/modules/terminal/ghostty/windowPresentation";
-import * as runtimeModule from "@/modules/terminal/ghostty/gpu/WebGpuTerminalRuntime";
-import { WebGpuTerminalSurface } from "@/modules/terminal/ghostty/gpu/WebGpuTerminalSurface";
-import type { getGhosttyCoreRuntime } from "@/modules/terminal/ghostty/GhosttyCoreRuntime";
-import type { GhosttyTerminalModelApi } from "@/modules/terminal/ghostty/GhosttyTerminalModel";
-import type { TerminalGpuTheme } from "@/modules/terminal/ghostty/gpu/terminalVisuals";
+import * as presentationModule from "@/core/windowPresentation";
+import * as runtimeModule from "@/features/terminal/ghostty/gpu/WebGpuTerminalRuntime";
+import { WebGpuTerminalSurface } from "@/features/terminal/ghostty/gpu/WebGpuTerminalSurface";
+import type { getGhosttyCoreRuntime } from "@/features/terminal/ghostty/GhosttyCoreRuntime";
+import type { GhosttyTerminalModelApi } from "@/features/terminal/ghostty/GhosttyTerminalModel";
+import type { TerminalGpuTheme } from "@/features/terminal/ghostty/gpu/terminalVisuals";
 
 export type LabContext = {
   core: ReturnType<typeof getGhosttyCoreRuntime>;

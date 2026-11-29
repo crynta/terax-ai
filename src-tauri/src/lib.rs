@@ -392,23 +392,24 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         vibrancy::window_set_backdrop,
         modules::window_presentation::window_presentation_state,
     ];
-    builder.commands(tauri_specta::Commands(
-        std::sync::Arc::new(move |invoke| match invoke.message.command() {
-            "state_stream_open" => modules::state_stream::invoke_open(invoke),
-            "ai_start_turn" => modules::ai::invoke_start_turn(invoke),
-            _ => handle(invoke),
-        }),
-        std::sync::Arc::new(move |types| {
-            let mut commands = collect(types);
-            commands
-                .functions
-                .extend(specta::function::collect_functions![
-                    modules::state_stream::state_stream_open,
-                    modules::ai::ai_start_turn
-                ](types));
-            commands
-        }),
-    ))
+    builder
+        .commands(tauri_specta::Commands(
+            std::sync::Arc::new(move |invoke| match invoke.message.command() {
+                "state_stream_open" => modules::state_stream::invoke_open(invoke),
+                "ai_start_turn" => modules::ai::invoke_start_turn(invoke),
+                _ => handle(invoke),
+            }),
+            std::sync::Arc::new(move |types| {
+                let mut commands = collect(types);
+                commands
+                    .functions
+                    .extend(specta::function::collect_functions![
+                        modules::state_stream::state_stream_open,
+                        modules::ai::ai_start_turn
+                    ](types));
+                commands
+            }),
+        ))
         .typ::<terax_state::workspace::WorkspaceView>()
         .typ::<terax_state::workspace::SpaceView<'static>>()
         .typ::<terax_state::agents::AgentEntity>()
@@ -419,6 +420,36 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<terax_state::scm::ScmSummary>()
         .typ::<terax_state::scm::ScmFile>()
         .typ::<terax_state::updater::UpdaterSnapshot>()
+}
+
+fn chat_bindings() -> tauri_specta::Builder<tauri::Wry> {
+    tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
+        modules::ai::voice::ai_voice_status,
+        modules::ai::voice::ai_transcribe_voice,
+        modules::ai::integrations::ai_generate_commit_message,
+        modules::ai::integrations::ai_complete_inline,
+        modules::ai::integrations::ai_cancel_inline,
+        modules::ai_sessions::ai_session_create,
+    ])
+}
+
+fn settings_window_bindings() -> tauri_specta::Builder<tauri::Wry> {
+    tauri_specta::Builder::new()
+        .typ::<modules::settings::library::AssistantLibrarySnapshot>()
+        .commands(tauri_specta::collect_commands![
+            modules::settings::library::settings_assistant_library,
+            modules::settings::settings_edit_endpoint,
+            modules::secrets::settings_key_masks,
+        ])
+}
+
+fn editor_bindings() -> tauri_specta::Builder<tauri::Wry> {
+    tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
+        fs::file::fs_read_editor_file,
+        fs::file::fs_save_editor_file,
+        fs::file::fs_save_file_as,
+        lsp::lsp_probe,
+    ])
 }
 
 #[cfg(feature = "bench")]
@@ -459,7 +490,10 @@ pub fn run() {
     let control_state = control::ControlState::default();
     let control_for_setup = control_state.clone();
 
+    let chat_handler = chat_bindings().invoke_handler();
+    let editor_handler = editor_bindings().invoke_handler();
     let invoke_handler = command_bindings().invoke_handler();
+    let settings_handler = settings_window_bindings().invoke_handler();
     #[cfg(feature = "bench")]
     let bench_handler = bench_bindings().invoke_handler();
     // Keep raw IPC bodies, headers, responses and channels on their existing handlers.
@@ -529,6 +563,9 @@ pub fn run() {
                 }
                 if let Some(state) = webview.try_state::<net::AiStreamState>() {
                     state.cancel_window(webview.window().label());
+                }
+                if let Some(state) = webview.try_state::<lsp::LspState>() {
+                    state.close_window(webview.label());
                 }
                 if let Some(state) = webview.try_state::<pty::PtyState>() {
                     state.reset_webview(webview.label());
@@ -619,6 +656,18 @@ pub fn run() {
             match invoke.message.command() {
                 "ai_session_load" | "ai_session_save" | "ai_http_stream" | "lsp_spawn"
                 | "pty_write" => raw_handler(invoke),
+                "ai_session_create"
+                | "ai_generate_commit_message"
+                | "ai_cancel_inline"
+                | "ai_complete_inline"
+                | "ai_voice_status"
+                | "ai_transcribe_voice" => chat_handler(invoke),
+                "settings_assistant_library" | "settings_edit_endpoint" | "settings_key_masks" => {
+                    settings_handler(invoke)
+                }
+                "fs_read_editor_file" | "fs_save_editor_file" | "fs_save_file_as" | "lsp_probe" => {
+                    editor_handler(invoke)
+                }
                 _ => invoke_handler(invoke),
             }
         })
@@ -651,6 +700,9 @@ pub fn run() {
                     }
                     if let Some(state) = app.try_state::<net::AiStreamState>() {
                         state.cancel_window(&label);
+                    }
+                    if let Some(state) = app.try_state::<lsp::LspState>() {
+                        state.close_window(&label);
                     }
                     if let Some(state) = app.try_state::<pty::PtyState>() {
                         state.destroy_webview(&label);

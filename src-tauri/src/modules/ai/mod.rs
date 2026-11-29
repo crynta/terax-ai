@@ -1,12 +1,15 @@
+mod composer;
+pub(crate) mod integrations;
 mod registry;
 pub(crate) mod storage;
 pub(crate) mod tool_host;
 pub(crate) mod turn_events;
+pub(crate) mod voice;
 
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::Value;
-use tauri::ipc::{CommandArg, CommandItem, Invoke};
+use tauri::ipc::{CommandArg, CommandItem, Invoke, InvokeBody};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use terax_ai::{
     history::Conversation,
@@ -18,7 +21,9 @@ use terax_ai::{
 use terax_state::settings_store::SettingsStore;
 
 use crate::modules::{
-    ai_sessions, fs, net::ProviderTransport, secrets,
+    ai_sessions, fs,
+    net::ProviderTransport,
+    secrets,
     state_stream::{Document, StateStream},
     workspace::WorkspaceEnv,
 };
@@ -32,6 +37,7 @@ use turn_events::SessionSink;
 pub struct StartTurn {
     session_id: String,
     model_id: Option<String>,
+    retry_user_id: Option<String>,
     #[serde(default)]
     text: String,
     #[serde(default)]
@@ -176,13 +182,7 @@ async fn prepare_model(
     let handle = app.clone();
     let persona = fs::blocking(move || storage::active_persona(&handle, None)).await?;
     let target = wire::resolve_model(&model, &settings).map_err(|e| e.to_string())?;
-    let key = if let Some(account) = target.keyring_account.as_deref() {
-        secrets::secrets_get(app.clone(), wire::KEYRING_SERVICE.into(), account.into())
-            .await?
-            .filter(|s| !s.is_empty())
-    } else {
-        None
-    };
+    let key = provider_key(app, &target).await?;
     let memory = project_memory(app, root, workspace).await;
     let system = prompt::system(
         &model,
@@ -193,6 +193,32 @@ async fn prepare_model(
     Ok((target, key, system))
 }
 
+async fn provider_key(
+    app: &AppHandle,
+    target: &wire::ModelTarget,
+) -> Result<Option<String>, String> {
+    Ok(if let Some(account) = target.keyring_account.as_deref() {
+        secrets::secrets_get(app.clone(), wire::KEYRING_SERVICE.into(), account.into())
+            .await?
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    })
+}
+
+// Reserve the writer before returning to the IPC loop so an immediate Stop
+// cannot overtake admission. Large attachment payloads are decoded off-thread.
+pub(crate) struct AdmittedTurn {
+    document: Document,
+    lease: registry::Lease,
+}
+
+impl specta::function::FunctionArg for AdmittedTurn {
+    fn to_datatype(_: &mut specta::Types) -> Option<specta::datatype::DataType> {
+        None
+    }
+}
+
 pub(crate) fn invoke_start_turn(invoke: Invoke<tauri::Wry>) -> bool {
     let Invoke {
         message,
@@ -200,9 +226,21 @@ pub(crate) fn invoke_start_turn(invoke: Invoke<tauri::Wry>) -> bool {
         acl,
     } = invoke;
     let webview = message.webview_ref();
-    let document = webview.state::<StateStream>().admit_open(webview.label());
+    let stream = webview.state::<StateStream>();
+    let admission = (|| {
+        let InvokeBody::Json(body) = message.payload() else {
+            return Err("invalid turn request".to_string());
+        };
+        let id = body["request"]["sessionId"]
+            .as_str()
+            .ok_or("missing conversation id")?;
+        let document = stream.admit_open(webview.label())?;
+        let state = webview.state::<RuntimeState>();
+        let lease = stream.with_document(&document, || state.reserve(webview.label(), id))??;
+        Ok(AdmittedTurn { document, lease })
+    })();
     resolver.respond_async(async move {
-        let document = document?;
+        let admission = admission?;
         let item = |key| CommandItem {
             plugin: None,
             name: "ai_start_turn",
@@ -213,7 +251,7 @@ pub(crate) fn invoke_start_turn(invoke: Invoke<tauri::Wry>) -> bool {
         let window = WebviewWindow::from_command(item("window"))?;
         let app = AppHandle::from_command(item("app"))?;
         let request = StartTurn::from_command(item("request"))?;
-        ai_start_turn(app, window, request, document)
+        ai_start_turn(app, window, request, admission)
             .await
             .map_err(Into::into)
     });
@@ -225,12 +263,18 @@ pub(crate) async fn ai_start_turn(
     app: AppHandle,
     window: WebviewWindow,
     request: StartTurn,
-    document: Document,
+    admission: AdmittedTurn,
 ) -> Result<Outcome, String> {
     let state = app.state::<RuntimeState>();
     let stream = app.state::<StateStream>();
     let id = &request.session_id;
-    let lease = stream.with_document(&document, || state.reserve(window.label(), id))??;
+    let AdmittedTurn { document, lease } = admission;
+    let host = NativeToolHost::new(
+        app.clone(),
+        request.workspace.clone(),
+        window.label().into(),
+        Some(document.clone()),
+    );
     let mut cancel = lease.control.cancellation();
     let (target, key, system) = tokio::select! {
         biased;
@@ -240,15 +284,22 @@ pub(crate) async fn ai_start_turn(
     let mut conversation = ai_sessions::load_conversation(&app, id)
         .await?
         .unwrap_or_else(|| Conversation::new(vec![]));
-    let mut attachments = request.attachments;
-    tokio::select! {
-        biased;
-        _ = cancel.wait_for(|v| *v) => return Err("turn cancelled".into()),
-        result = attach_files(&app, request.attachment_paths, request.workspace.clone(), &mut attachments) => result?,
-    }
-    let turn_id = terax_ai::runtime::new_id()?;
-    let message = prompt::user_message(turn_id.clone(), &request.text, attachments)?;
-    conversation.messages.push(message);
+    let attempt_id = terax_ai::runtime::new_id()?;
+    let turn_id = if let Some(id) = request.retry_user_id {
+        prepare_retry(&mut conversation, &id)?;
+        id
+    } else {
+        let mut attachments = request.attachments;
+        tokio::select! {
+            biased;
+            _ = cancel.wait_for(|v| *v) => return Err("turn cancelled".into()),
+            result = attach_files(&app, request.attachment_paths, request.workspace.clone(), &mut attachments) => result?,
+        }
+        let text = composer::expand(&app, request.text).await?;
+        let message = prompt::user_message(attempt_id.clone(), &text, attachments)?;
+        conversation.messages.push(message);
+        attempt_id.clone()
+    };
     let mut history = conversation.messages.clone();
     request.environment.inject(&mut history);
     let journal = SessionJournal {
@@ -265,9 +316,8 @@ pub(crate) async fn ai_start_turn(
         read_only: false,
         state: state.tools(window.label(), id)?,
     };
-    let host = NativeToolHost::new(app.clone(), request.workspace, window.label().into());
-    let sink = SessionSink::new(&stream, &document, id, &turn_id)?;
-    Turn {
+    let sink = SessionSink::new(&stream, &document, id, &turn_id, &attempt_id)?;
+    let result = Turn {
         target: &target,
         key: key.as_deref(),
         http: &ProviderTransport,
@@ -278,7 +328,66 @@ pub(crate) async fn ai_start_turn(
         control: &lease.control,
     }
     .run(history, &system)
-    .await
+    .await;
+    if let Err(error) = &result {
+        // Read the last durable checkpoint, which includes any tools already dispatched.
+        if let Some(mut saved) = ai_sessions::load_conversation(&app, id).await? {
+            if let Some(user) = saved
+                .messages
+                .iter_mut()
+                .rev()
+                .find(|m| m["role"] == "user" && m["id"] == turn_id)
+            {
+                user["teraxTurnError"] = error.clone().into();
+                ai_sessions::save_conversation(&app, id, saved).await?;
+            }
+        }
+    }
+    result
+}
+
+fn prepare_retry(conversation: &mut Conversation, id: &str) -> Result<(), String> {
+    let messages = &mut conversation.messages;
+    let index = messages
+        .iter()
+        .rposition(|m| m["role"] == "user")
+        .ok_or("No failed turn to retry")?;
+    if messages[index]["id"] != id || !messages[index]["teraxTurnError"].is_string() {
+        return Err("Only the latest failed turn can be retried".into());
+    }
+    // Completed tool calls must remain in provider history. An interrupted approval
+    // or dispatch can have an unknown outcome and requires a fresh user decision.
+    for part in messages[index + 1..]
+        .iter()
+        .filter_map(|m| m["parts"].as_array())
+        .flatten()
+    {
+        if part["type"]
+            .as_str()
+            .is_some_and(|t| t == "dynamic-tool" || t.starts_with("tool-"))
+            && !matches!(
+                part["state"].as_str(),
+                Some("output-available" | "output-denied")
+            )
+        {
+            return Err("Check the interrupted tool call before starting a new turn".into());
+        }
+    }
+    if messages.last().is_some_and(|m| {
+        m["metadata"]["error"].is_string()
+            && m["parts"].as_array().is_some_and(|parts| {
+                parts
+                    .iter()
+                    .all(|p| matches!(p["type"].as_str(), Some("text" | "reasoning")))
+            })
+    }) {
+        messages.pop();
+    }
+    messages[index]
+        .as_object_mut()
+        .unwrap()
+        .remove("teraxTurnError");
+    Ok(())
 }
 
 #[tauri::command]
@@ -345,7 +454,7 @@ pub async fn ai_plan_decision(
         plan_mode: false,
         state: tools,
     };
-    let host = NativeToolHost::new(app.clone(), workspace, window.label().into());
+    let host = NativeToolHost::new(app.clone(), workspace, window.label().into(), None);
     tools::apply_plan(&host, &ctx, &edit_id, accept, lease.control.cancellation()).await
 }
 

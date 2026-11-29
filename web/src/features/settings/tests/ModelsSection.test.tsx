@@ -1,0 +1,292 @@
+import type { Settings_Serialize } from "@/core/commands";
+import { SettingsProvider } from "@/features/settings/form";
+import { ModelsSection } from "@/features/settings/ModelsSection";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const ipc = vi.hoisted(() => ({
+  settingsKeyMasks: vi.fn(),
+  secretsSet: vi.fn(),
+  secretsDelete: vi.fn(),
+  settingsUpdate: vi.fn(),
+  settingsEditEndpoint: vi.fn(),
+  lmPing: vi.fn(),
+  useTopic: vi.fn(),
+}));
+
+vi.mock("@/core/commands", () => ({ commands: ipc }));
+vi.mock("@/core/settingsBindings", () => ({ commands: ipc }));
+vi.mock("@/core/state", () => ({ useTopic: ipc.useTopic }));
+
+const base = {
+  defaultModelId: "gpt-5.4-mini",
+  sttProvider: "groq",
+  groqSttModel: "whisper-large-v3-turbo",
+  whispercppBaseURL: "http://127.0.0.1:8080",
+  autocompleteEnabled: false,
+  autocompleteTrigger: "auto",
+  autocompleteProvider: "cerebras",
+  autocompleteModelId: "gpt-oss-120b",
+  shortcuts: {},
+  lmstudioModelId: "",
+  mlxModelId: "",
+  ollamaModelId: "",
+  openrouterModelId: "",
+  openaiCompatibleBaseURL: "",
+  openaiCompatibleModelId: "",
+  customEndpoints: [],
+} satisfies Partial<Settings_Serialize>;
+
+function setup(overrides?: Partial<Settings_Serialize>) {
+  const [prefs, setPrefs] = createSignal<Partial<Settings_Serialize>>({
+    ...base,
+    ...overrides,
+  });
+  ipc.useTopic.mockReturnValue({
+    get value() {
+      return prefs();
+    },
+  });
+  const ui = render(() => (
+    <SettingsProvider>
+      <ModelsSection />
+    </SettingsProvider>
+  ));
+  return {
+    ...ui,
+    patch(fields: Partial<Settings_Serialize>) {
+      setPrefs((previous) => ({ ...previous, ...fields }));
+      flush();
+    },
+  };
+}
+
+function commit(input: HTMLElement, value: string) {
+  fireEvent.input(input, { target: { value } });
+  flush();
+  fireEvent.blur(input);
+}
+
+beforeEach(() => {
+  ipc.settingsKeyMasks.mockResolvedValue([]);
+  ipc.secretsSet.mockResolvedValue(null);
+  ipc.secretsDelete.mockResolvedValue(null);
+  ipc.settingsUpdate.mockResolvedValue(null);
+  ipc.settingsEditEndpoint.mockResolvedValue(null);
+});
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+});
+
+it("loads speech from the snapshot and writes edits through typed settings commands", async () => {
+  const ui = setup();
+  const model = await ui.findByRole<HTMLInputElement>("textbox", {
+    name: "Speech model",
+  });
+  expect(model.value).toBe("whisper-large-v3-turbo");
+  commit(model, " whisper-large-v3 ");
+  expect(ipc.settingsUpdate).toHaveBeenCalledWith(
+    { groqSttModel: "whisper-large-v3" },
+    null,
+  );
+
+  fireEvent.click(ui.getByRole("button", { name: "Voice provider" }));
+  flush();
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: "Whisper.cpp (local)" }),
+  );
+  expect(ipc.settingsUpdate).toHaveBeenLastCalledWith(
+    { sttProvider: "whispercpp" },
+    null,
+  );
+
+  ui.patch({ sttProvider: "whispercpp" });
+  const url = ui.getByRole<HTMLInputElement>("textbox", {
+    name: "Whisper.cpp Base URL",
+  });
+  expect(url.value).toBe("http://127.0.0.1:8080");
+});
+
+it("saves API key drafts exclusively to the keyring and keeps only a mask in the card", async () => {
+  const ui = setup();
+  fireEvent.click(await ui.findByRole("button", { name: "Add provider" }));
+  flush();
+  fireEvent.click(screen.getByRole("menuitem", { name: "OpenAI" }));
+  flush();
+  const input = ui.getByLabelText("API key");
+  fireEvent.input(input, { target: { value: "sk-test-secret-example" } });
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "Save" }));
+
+  await waitFor(() =>
+    expect(ipc.secretsSet).toHaveBeenCalledWith(
+      "terax-ai",
+      "openai-api-key",
+      "sk-test-secret-example",
+    ),
+  );
+  await ui.findByText("Connected");
+  expect(ui.getByText("sk-t••••••••mple")).toBeTruthy();
+  expect(ui.queryByLabelText("API key")).toBeNull();
+  expect(ipc.settingsUpdate).not.toHaveBeenCalled();
+  expect(ipc.settingsEditEndpoint).not.toHaveBeenCalled();
+});
+
+it("reports native context validation and preserves the endpoint if keyring deletion fails", async () => {
+  ipc.settingsEditEndpoint.mockRejectedValueOnce({
+    customEndpoints: "Endpoint requires at least 1000 tokens",
+  });
+  ipc.secretsDelete.mockRejectedValueOnce(new Error("Keyring denied deletion"));
+  const ui = setup({
+    customEndpoints: [
+      {
+        id: "custom",
+        name: "Custom",
+        baseURL: "",
+        modelId: "model",
+        contextLimit: 128000,
+      },
+    ],
+  });
+
+  const context = await ui.findByRole<HTMLInputElement>("textbox", {
+    name: "Context",
+  });
+  expect(context.value).toBe("128000");
+  commit(context, "500");
+  expect((await ui.findByRole("alert")).textContent).toContain(
+    "Endpoint requires at least 1000 tokens",
+  );
+  expect(ipc.settingsEditEndpoint).toHaveBeenCalledWith(
+    "custom",
+    { kind: "contextLimit", value: 500 },
+    false,
+  );
+
+  fireEvent.click(ui.getByRole("button", { name: "Remove endpoint" }));
+  await waitFor(() =>
+    expect(ui.getByRole("alert").textContent).toContain(
+      "Keyring denied deletion",
+    ),
+  );
+  expect(ipc.secretsDelete).toHaveBeenCalledWith(
+    "terax-ai",
+    "compat-custom-api-key",
+  );
+  expect(ipc.settingsEditEndpoint).toHaveBeenCalledTimes(1);
+  expect(ui.getByRole("button", { name: /Custom/ })).toBeTruthy();
+});
+
+it("tests the current local URL draft and connects the local provider after a topic update", async () => {
+  ipc.lmPing.mockResolvedValue(200);
+  const ui = setup({ ollamaBaseURL: "http://localhost:11434/v1" });
+  fireEvent.click(await ui.findByRole("button", { name: "Add provider" }));
+  flush();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Ollama" }));
+  flush();
+
+  const url = ui.getByRole<HTMLInputElement>("textbox", { name: "Base URL" });
+  expect(url.value).toBe("http://localhost:11434/v1");
+  fireEvent.input(url, { target: { value: "http://localhost:9000/v1" } });
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "Test" }));
+  expect(await ui.findByText("Reachable — server responded.")).toBeTruthy();
+  expect(ipc.lmPing).toHaveBeenCalledWith("http://localhost:9000/v1");
+
+  commit(ui.getByRole("textbox", { name: "Model ID" }), "qwen");
+  expect(ipc.settingsUpdate).toHaveBeenCalledWith(
+    { ollamaModelId: "qwen" },
+    null,
+  );
+  ui.patch({ ollamaModelId: "qwen" });
+  expect(ui.getByText("Connected")).toBeTruthy();
+});
+
+it("uses returned masks for connected models and applies chat and autocomplete selections", async () => {
+  ipc.settingsKeyMasks.mockImplementation((_service, accounts: string[]) =>
+    Promise.resolve(
+      accounts.map((account) =>
+        account === "openai-api-key" ? "sk-t••••••••mple" : null,
+      ),
+    ),
+  );
+  const ui = setup({ autocompleteEnabled: true });
+  await ui.findByText("sk-t••••••••mple");
+  expect(ipc.settingsKeyMasks).toHaveBeenCalledWith(
+    "terax-ai",
+    expect.arrayContaining(["openai-api-key"]),
+  );
+
+  fireEvent.click(ui.getByRole("button", { name: "Chat model" }));
+  flush();
+  fireEvent.click(screen.getByRole("menuitem", { name: /^GPT-5\.4 nano/ }));
+  expect(ipc.settingsUpdate).toHaveBeenCalledWith(
+    { defaultModelId: "gpt-5.4-nano" },
+    null,
+  );
+
+  fireEvent.click(ui.getByRole("button", { name: "Autocomplete model" }));
+  flush();
+  fireEvent.click(screen.getByRole("menuitem", { name: /^GPT-5\.4 nano/ }));
+  expect(ipc.settingsUpdate).toHaveBeenCalledWith(
+    { autocompleteProvider: "openai", autocompleteModelId: "gpt-5.4-nano" },
+    null,
+  );
+});
+
+it("selects a configured custom endpoint as the chat model", async () => {
+  const ui = setup({
+    customEndpoints: [
+      {
+        id: "local",
+        name: "Local chat",
+        baseURL: "http://localhost:8080/v1",
+        modelId: "chat",
+        contextLimit: 128000,
+      },
+    ],
+  });
+  fireEvent.click(await ui.findByRole("button", { name: "Chat model" }));
+  flush();
+  fireEvent.click(screen.getByRole("menuitem", { name: /Local chat/ }));
+  expect(ipc.settingsUpdate).toHaveBeenCalledWith(
+    { defaultModelId: "compat-local" },
+    null,
+  );
+});
+
+it("removes an endpoint after deleting its credential", async () => {
+  const ui = setup({
+    customEndpoints: [
+      {
+        id: "custom",
+        name: "Custom",
+        baseURL: "",
+        modelId: "model",
+        contextLimit: 128000,
+      },
+    ],
+  });
+
+  fireEvent.click(await ui.findByRole("button", { name: "Remove endpoint" }));
+  await waitFor(() => expect(ipc.settingsEditEndpoint).toHaveBeenCalled());
+  expect(ipc.settingsEditEndpoint).toHaveBeenCalledWith(
+    "custom",
+    { kind: "remove" },
+    true,
+  );
+  expect(ipc.secretsDelete.mock.invocationCallOrder[0]).toBeLessThan(
+    ipc.settingsEditEndpoint.mock.invocationCallOrder[0],
+  );
+
+  ui.patch({ customEndpoints: [] });
+  expect(ui.queryByRole("button", { name: "Remove endpoint" })).toBeNull();
+});

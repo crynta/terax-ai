@@ -1,54 +1,32 @@
-import {
-  commands,
-  type SpaceView_Serialize,
-  type WorkspaceView,
+import type {
+  SpaceView_Serialize,
+  WorkspaceView_Serialize,
 } from "@/core/commands";
 import { useTopic } from "@/core/state";
-import { onCleanup, Show } from "solid-js";
+import { createEffect, createMemo } from "solid-js";
 
-function DiffSubscription(props: { tabId: number }) {
-  useTopic(`workspace-diff:${props.tabId}`);
-  return null;
-}
-
-function SpaceSubscription(props: { id: string }) {
-  const space = useTopic(`space:${props.id}`) as {
-    readonly value?: SpaceView_Serialize;
-  };
-  const activeDiff = () => {
-    const view = space.value;
-    return view?.tabs.find(
-      (tab) => tab.id === view.activeTabId && tab.kind === "ai-diff",
-    )?.id;
-  };
-  return (
-    <Show when={activeDiff()} keyed>
-      {(tabId: number) => <DiffSubscription tabId={tabId} />}
-    </Show>
-  );
-}
-
-export function WorkspaceSubscriptions() {
-  const workspace = useTopic("workspace") as { readonly value?: WorkspaceView };
-  const flush = () => {
-    void commands
-      .workspaceFlush()
-      .catch((error: unknown) =>
-        console.error("Could not save workspace", error),
-      );
-  };
-  const onVisibility = () => {
-    if (document.visibilityState === "hidden") flush();
-  };
-  window.addEventListener("blur", flush);
-  document.addEventListener("visibilitychange", onVisibility);
-  onCleanup(() => {
-    window.removeEventListener("blur", flush);
-    document.removeEventListener("visibilitychange", onVisibility);
+export function workspaceTopics(native: boolean) {
+  const workspace: { value?: WorkspaceView_Serialize } = native
+    ? (useTopic("workspace") as { value?: WorkspaceView_Serialize })
+    : {};
+  const activeId = createMemo(() => workspace.value?.activeId);
+  const space = createMemo(() => {
+    const id = activeId();
+    return id
+      ? (useTopic(`space:${id}`) as { value?: SpaceView_Serialize })
+      : undefined;
   });
-  return (
-    <Show when={workspace.value?.activeId} keyed>
-      {(id: string) => <SpaceSubscription id={id} />}
-    </Show>
+  const activeDiff = createMemo(() => {
+    const view = space()?.value;
+    const tab = view?.tabs.find((tab) => tab.id === view.activeTabId);
+    return tab?.kind === "ai-diff" ? tab.id : undefined;
+  });
+  createEffect(
+    () => {
+      const id = activeDiff();
+      if (id !== undefined) useTopic(`workspace-diff:${id}`);
+    },
+    () => {},
   );
+  return { workspace: () => workspace.value, space: () => space()?.value };
 }

@@ -6,7 +6,7 @@ import {
   type ResizablePanelHandle,
 } from "@/ui/resizable/Resizable";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 let remeasure: () => void;
@@ -30,6 +30,34 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("applies controlled layout replacements without reporting a user edit", async () => {
+  const [layout, setLayout] = createSignal({ left: 60, right: 40 });
+  const commit = vi.fn();
+  const { getByRole } = render(() => (
+    <ResizablePanelGroup layout={layout()} onLayoutChanged={commit}>
+      <ResizablePanel id="left" />
+      <ResizableHandle />
+      <ResizablePanel id="right" />
+    </ResizablePanelGroup>
+  ));
+  await Promise.resolve();
+  flush();
+  const divider = getByRole("separator");
+  expect(divider.getAttribute("aria-valuenow")).toBe("60");
+  fireEvent.keyDown(divider, { key: "ArrowRight" });
+  expect(commit).toHaveBeenLastCalledWith(
+    { left: 65, right: 35 },
+    { isUserInteraction: true },
+  );
+  setLayout({ left: 42, right: 58 });
+  flush();
+  expect(divider.getAttribute("aria-valuenow")).toBe("42");
+  expect(commit).toHaveBeenLastCalledWith(
+    { left: 42, right: 58 },
+    { isUserInteraction: false },
+  );
 });
 
 it("applies pixel limits, collapses, restores and marks keyboard layout commits", async () => {

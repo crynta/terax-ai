@@ -53,7 +53,7 @@ function decodePoll(body: unknown, since: number): PollResponse | undefined {
       !isRecord(frame) ||
       typeof frame.topic !== "string" ||
       frame.rev !== (body.snapshot ? body.rev : since + index + 1) ||
-      // biome-ignore lint/suspicious/noPrototypeBuiltins: The React client targets ES2020.
+      // biome-ignore lint/suspicious/noPrototypeBuiltins: The webview client targets ES2020.
       !Object.prototype.hasOwnProperty.call(frame, "data")
     ) {
       return undefined;

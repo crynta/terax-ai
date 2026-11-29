@@ -9,7 +9,7 @@ interface ToastAction {
   onClick?: (event: MouseEvent) => void;
 }
 
-export interface ToastOptions {
+interface ToastOptions {
   id?: ToastId;
   description?: ToastContent;
   icon?: JSX.Element;
@@ -31,7 +31,7 @@ interface ToastEntry {
   closing: boolean;
 }
 
-export const TOAST_EXIT_MS = 200;
+const TOAST_EXIT_MS = 200;
 let nextId = 1;
 let entries: ToastEntry[] = [];
 const [toastEntries, setToastEntries] = createSignal<readonly ToastEntry[]>([]);

@@ -37,8 +37,8 @@ run("rustup", [
 
 if (equivalence) {
   run(process.execPath, [
-    "node_modules/vitest/vitest.mjs", "run", "--configLoader", "runner",
-    "src/modules/terminal/ghostty/tests/NativeVtEquivalence.test.ts",
+    "node_modules/vitest/vitest.mjs", "run", "--root", "web", "--configLoader", "runner",
+    "web/src/features/terminal/ghostty/tests/NativeVtEquivalence.test.ts",
   ], {
     env: { ...process.env, TERAX_VT_SPIKE_BIN: native },
     stdio: "inherit",

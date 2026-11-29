@@ -1,4 +1,4 @@
-// Keep this catalog in sync with MODELS in src/modules/ai/config.ts through the React migration.
+// Keep this catalog in sync with MODELS in web/src/features/chat/config.ts.
 const MODEL_IDS: &[&str] = &[
     "claude-fable-5",
     "claude-haiku-4-5",

@@ -29,7 +29,8 @@ impl State {
     fn publish(&self, app: &AppHandle) {
         let data =
             serde_json::to_value(&self.snapshot).expect("the updater snapshot has a JSON shape");
-        app.state::<StateStream>().publish(TOPIC, Change::Replace(data));
+        app.state::<StateStream>()
+            .publish(TOPIC, Change::Replace(data));
     }
 }
 
@@ -49,8 +50,7 @@ pub fn initialize(app: &AppHandle) {
     app.state::<Updater>().lock().publish(app);
 }
 
-/// The Solid main window requests startup through migration, so React and the
-/// native updater cannot schedule competing checks. There is no periodic timer.
+/// Check once after the main window supplies the migrated last-check time.
 pub fn start_after_migration(app: &AppHandle, last_check: Option<u64>) {
     if begin_check(app, false, last_check) {
         tauri::async_runtime::spawn(run_check(app.clone()));

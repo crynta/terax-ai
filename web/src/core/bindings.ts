@@ -115,10 +115,7 @@ export const commands = {
 	assetGrant: (path: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("asset_grant", { path, workspace }, options),
 	assetRevoke: (token: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("asset_revoke", { token }, options),
 	fsReadProjectMemory: (root: string, checkedPath: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("fs_read_project_memory", { root, checkedPath, workspace }, options),
-	/**
-	 *  Returns the new mtime so the editor can track disk state for conflict
-	 *  detection without a follow-up stat.
-	 */
+	/**  Returns the new mtime without a follow-up stat. */
 	fsWriteFile: (path: string, content: string, workspace: WorkspaceEnv | null, source: string | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("fs_write_file", { path, content, workspace, source }, options),
 	fsStat: (path: string, workspace: WorkspaceEnv | null, localOnly: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<FileStat>("fs_stat", { path, workspace, localOnly }, options),
 	fsCanonicalize: (path: string, workspace: WorkspaceEnv | null, localOnly: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("fs_canonicalize", { path, workspace, localOnly }, options),
@@ -174,7 +171,7 @@ export const commands = {
 	gitStage: (repoRoot: string, paths: string[], workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_stage", { repoRoot, paths, workspace }, options),
 	gitUnstage: (repoRoot: string, paths: string[], workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_unstage", { repoRoot, paths, workspace }, options),
 	gitDiscard: (repoRoot: string, entries: DiscardEntry[], workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_discard", { repoRoot, entries, workspace }, options),
-	gitCommit: (repoRoot: string, message: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitCommitResult>("git_commit", { repoRoot, message, workspace }, options),
+	gitCommit: (repoRoot: string, message: CommitMessage, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitCommitResult>("git_commit", { repoRoot, message, workspace }, options),
 	gitFetch: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_fetch", { repoRoot, workspace }, options),
 	gitPullFfOnly: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_pull_ff_only", { repoRoot, workspace }, options),
 	gitPush: (repoRoot: string, setUpstream: boolean | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitPushResult_Serialize>("git_push", { repoRoot, setUpstream, workspace }, options),
@@ -697,7 +694,7 @@ export type ClosePlan = {
 	closeWindow: boolean,
 };
 
-export type CloseTarget = { kind: "tab"; tabId: number } | { kind: "leaf"; leafId: number } | { kind: "otherTabs"; anchorId: number } | { kind: "tabsToRight"; anchorId: number } | { kind: "space"; spaceId: string } | { kind: "window" } | { kind: "deletedPaths"; env: WorkspaceEnv; paths: string[]; dirty: boolean };
+export type CloseTarget = { kind: "tab"; tabId: number } | { kind: "leaf"; leafId: number } | { kind: "exitedLeaf"; leafId: number } | { kind: "otherTabs"; anchorId: number } | { kind: "tabsToRight"; anchorId: number } | { kind: "space"; spaceId: string } | { kind: "window" } | { kind: "deletedPaths"; env: WorkspaceEnv; paths: string[]; dirty: boolean };
 
 export type CommandOutput = CommandOutput_Serialize | CommandOutput_Deserialize;
 
@@ -716,6 +713,8 @@ export type CommandOutput_Serialize = {
 	timed_out: boolean,
 	truncated: boolean,
 };
+
+export type CommitMessage = string | { amend: string };
 
 export type ContentsOmitted = "tooLarge" | "binary" | "submodule" | "disabled";
 
@@ -1701,6 +1700,18 @@ export type NotificationTarget_Serialize = {
 	leafId: number,
 };
 
+export type OpenEditorView = OpenEditorView_Serialize | OpenEditorView_Deserialize;
+
+export type OpenEditorView_Deserialize = {
+	spaceId: string,
+	tab: Tab_Deserialize,
+};
+
+export type OpenEditorView_Serialize = {
+	spaceId: string,
+	tab: Tab_Serialize,
+};
+
 export type OpenTab = OpenTab_Serialize | OpenTab_Deserialize;
 
 export type OpenTab_Deserialize = { kind: "terminal"; cwd?: string | null; blocks: boolean; private: boolean } | { kind: "agentGroup"; cwd?: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "aiDiff"; path: string; originalContent: string; proposedContent: string; approvalId: string; isNewFile: boolean } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath?: string | null; title?: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch?: string | null } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath?: string | null };
@@ -1766,7 +1777,7 @@ export type PaletteQuery_Deserialize = {
 	query: string,
 	base?: PaletteBase,
 	page?: PalettePage,
-	/**  Enabled actions, including space and tab navigation, in catalogue order. */
+	/**  Actions, including space and tab navigation, in catalogue order. */
 	commands?: PaletteCommand_Deserialize[],
 	themes?: PaletteTheme[],
 };
@@ -1775,7 +1786,7 @@ export type PaletteQuery_Serialize = {
 	query: string,
 	base: PaletteBase,
 	page: PalettePage,
-	/**  Enabled actions, including space and tab navigation, in catalogue order. */
+	/**  Actions, including space and tab navigation, in catalogue order. */
 	commands: PaletteCommand_Serialize[],
 	themes: PaletteTheme[],
 };
@@ -2652,6 +2663,7 @@ export type StartTurn = StartTurn_Serialize | StartTurn_Deserialize;
 export type StartTurn_Deserialize = {
 	sessionId: string,
 	modelId?: string | null,
+	retryUserId?: string | null,
 	text?: string,
 	attachments?: Attachment[],
 	attachmentPaths?: string[],
@@ -2663,6 +2675,7 @@ export type StartTurn_Deserialize = {
 export type StartTurn_Serialize = {
 	sessionId: string,
 	modelId: string | null,
+	retryUserId: string | null,
 	text: string,
 	attachments: Attachment[],
 	attachmentPaths: string[],
@@ -3059,21 +3072,25 @@ export type WaitingReason = "permission" | "input" | "idle" | "elicitation" | "a
 
 export type WorkspaceCommand = WorkspaceCommand_Serialize | WorkspaceCommand_Deserialize;
 
-export type WorkspaceCommand_Deserialize = { kind: "createSpace"; name: string; root?: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setSpaceColor"; spaceId: string; color?: number | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Deserialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language?: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "setAiDiffStatus"; approvalId: string; status: AiDiffStatus } | { kind: "retargetPath"; from: string; to: string };
+export type WorkspaceCommand_Deserialize = { kind: "createSpace"; name: string; root?: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setSpaceColor"; spaceId: string; color?: number | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Deserialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language?: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "setAiDiffStatus"; approvalId: string; status: AiDiffStatus } | { kind: "retargetPath"; env?: WorkspaceEnv; from: string; to: string };
 
-export type WorkspaceCommand_Serialize = { kind: "createSpace"; name: string; root: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setSpaceColor"; spaceId: string; color: number | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Serialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "setAiDiffStatus"; approvalId: string; status: AiDiffStatus } | { kind: "retargetPath"; from: string; to: string };
+export type WorkspaceCommand_Serialize = { kind: "createSpace"; name: string; root: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setSpaceColor"; spaceId: string; color: number | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Serialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "setAiDiffStatus"; approvalId: string; status: AiDiffStatus } | { kind: "retargetPath"; env: WorkspaceEnv; from: string; to: string };
 
 export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string };
 
 export type WorkspaceView = WorkspaceView_Serialize | WorkspaceView_Deserialize;
 
 export type WorkspaceView_Deserialize = {
+	/**  Warm editors remain mounted across space switches so their buffers and undo history survive. */
+	openEditors?: OpenEditorView_Deserialize[],
 	spaces: SpaceMeta_Deserialize[],
 	activeId?: string | null,
 	spaceMru: string[],
 };
 
 export type WorkspaceView_Serialize = {
+	/**  Warm editors remain mounted across space switches so their buffers and undo history survive. */
+	openEditors?: OpenEditorView_Serialize[],
 	spaces: SpaceMeta_Serialize[],
 	activeId: string | null,
 	spaceMru: string[],

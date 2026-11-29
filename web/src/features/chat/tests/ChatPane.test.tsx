@@ -1,0 +1,555 @@
+import type { QueuedEdit_Serialize, Value } from "@/core/commands";
+import type { StateValue } from "@/core/stream";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import ChatPane from "../ChatPane";
+import type { ChatClient } from "../runtime";
+
+const TEST_SESSION = "session";
+const OTHER_SESSION = "other";
+const user = {
+  id: "user",
+  role: "user",
+  parts: [{ type: "text", text: "Explain this" }],
+};
+const tool = {
+  type: "tool-write_file",
+  toolCallId: "call",
+  state: "approval-requested",
+  input: { path: "example.txt", content: "Proposed" },
+  approval: { id: "approval" },
+};
+
+let resize: () => void;
+beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: () => void) {
+        resize = callback;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+function fixture(
+  overrides: Partial<ChatClient> = {},
+  onRunInTerminal?: (command: string) => void,
+) {
+  const [topic, setTopic] = createSignal<StateValue>();
+  let history: Value[] = [];
+  const list = {
+    activeId: TEST_SESSION,
+    sessions: [
+      { id: TEST_SESSION, title: "Current chat", createdAt: 1, updatedAt: 1 },
+      { id: OTHER_SESSION, title: "Earlier chat", createdAt: 1, updatedAt: 1 },
+    ],
+  };
+  const client = {
+    aiSessionList: vi.fn(async () => list),
+    aiSessionCreate: vi.fn().mockResolvedValue("new"),
+    aiSessionLoadConversation: vi.fn(async (id: string) => ({
+      version: 2,
+      messages:
+        id === OTHER_SESSION
+          ? [
+              {
+                id: "migrated",
+                role: "assistant",
+                parts: [{ type: "text", text: "**From migrated history**" }],
+              },
+            ]
+          : history,
+    })),
+    aiSessionSetActive: vi.fn().mockResolvedValue(null),
+    aiSessionRename: vi.fn().mockResolvedValue(null),
+    aiSessionDeleteConversation: vi.fn().mockResolvedValue(null),
+    aiProfilesLoad: vi.fn().mockResolvedValue({
+      builtin: [
+        { id: "coder", name: "Coder" },
+        { id: "reviewer", name: "Reviewer" },
+      ],
+      custom: [],
+      activeId: "coder",
+    }),
+    aiProfilesSave: vi.fn().mockResolvedValue(null),
+    aiStartTurn: vi.fn(() => new Promise<never>(() => {})),
+    aiCancelTurn: vi.fn().mockResolvedValue(null),
+    aiApprovalDecision: vi.fn().mockResolvedValue(null),
+    aiPendingPlan: vi.fn().mockResolvedValue([]),
+    aiPlanDecision: vi.fn(),
+    settingsUpdate: vi.fn().mockResolvedValue(null),
+    useTurn: vi.fn((id: string) => ({
+      get value() {
+        return id === TEST_SESSION ? topic() : undefined;
+      },
+    })),
+    models: () => [
+      { id: "first", name: "First Model" },
+      { id: "second", name: "Second Model" },
+    ],
+    ...overrides,
+  } satisfies ChatClient;
+
+  const publish = (
+    events: StateValue[],
+    options: {
+      status?: "running" | "finished" | "failed";
+      first?: number;
+      pending?: { id: string; toolCallId: string };
+      attemptId?: string;
+      checkpoint?: number;
+    } = {},
+  ) => {
+    const first = options.first ?? 0;
+    setTopic({
+      cursor: {
+        turnId: "user",
+        attemptId: options.attemptId ?? "attempt",
+        firstSequence: first,
+        nextSequence: first + events.length,
+        status: options.status ?? "running",
+      },
+      ...(options.pending ? { pendingApproval: options.pending } : {}),
+      ...(options.checkpoint === undefined
+        ? {}
+        : { checkpointSequence: options.checkpoint }),
+      ...Object.fromEntries(
+        events.map((event, index) => [
+          String(first + index).padStart(20, "0"),
+          event,
+        ]),
+      ),
+    });
+    flush();
+  };
+
+  const view = render(() => (
+    <ChatPane
+      client={client}
+      cwd="/workspace"
+      workspaceRoot="/workspace"
+      workspace={{ kind: "local" }}
+      onRunInTerminal={onRunInTerminal}
+      onClose={() => {}}
+      onOpenSettings={() => {}}
+    />
+  ));
+
+  return {
+    ...view,
+    client,
+    publish,
+    setHistory: (messages: Value[]) => {
+      history = messages;
+    },
+  };
+}
+
+const step = { type: "step", value: 1 };
+const delta = (text: string) => ({
+  type: "wire",
+  value: { type: "textDelta", data: text },
+});
+
+it("renders streaming deltas once and follows content until the reader scrolls up", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  view.setHistory([user]);
+  view.publish([step, delta("Hello ")]);
+  await view.findByText("Explain this");
+  await view.findByText("Hello");
+  const viewport = view.getByRole("log").firstElementChild as HTMLDivElement;
+  let height = 500;
+  Object.defineProperties(viewport, {
+    clientHeight: { value: 100 },
+    scrollHeight: { get: () => height },
+  });
+  view.publish([step, delta("Hello "), delta("**world**")]);
+  expect(view.getByText("world").tagName).toBe("STRONG");
+  expect(view.getByText("world").closest("p")?.textContent).toBe("Hello world");
+  resize();
+  await waitFor(() => expect(viewport.scrollTop).toBe(400));
+
+  fireEvent.wheel(viewport, { deltaY: -100 });
+  viewport.scrollTop = 100;
+  fireEvent.scroll(viewport);
+  height = 600;
+  view.publish([step, delta("Hello "), delta("**world**"), delta("!")]);
+  resize();
+  expect(viewport.scrollTop).toBe(100);
+  fireEvent.click(view.getByRole("button", { name: "Scroll to bottom" }));
+  await waitFor(() => expect(viewport.scrollTop).toBe(500));
+});
+
+it("responds to the active approval and renders the returned tool result", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  const event = { type: "approval", value: { id: "approval", call: tool } };
+  view.setHistory([user]);
+  view.publish([step, event], {
+    pending: { id: "approval", toolCallId: "call" },
+  });
+  fireEvent.click(await view.findByText("Inspect tool input"));
+  await view.findByText(/"content": "Proposed"/);
+  fireEvent.click(await view.findByRole("button", { name: "Approve" }));
+  expect(view.client.aiApprovalDecision).toHaveBeenCalledWith(
+    TEST_SESSION,
+    "approval",
+    true,
+  );
+  view.publish([
+    step,
+    event,
+    {
+      type: "toolResult",
+      value: { ...tool, state: "output-available", output: { written: true } },
+    },
+  ]);
+  expect(view.queryByRole("button", { name: "Approve" })).toBeNull();
+  const result = view.getByText("Completed").closest("summary");
+  if (!result) throw new Error("Tool result disclosure is missing");
+  fireEvent.click(result);
+  expect(await view.findByText(/"written": true/)).toBeDefined();
+});
+
+it("recovers from an evicted prefix using the native checkpoint and approval identity", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  const pending = { id: "approval", toolCallId: "call" };
+  view.setHistory([
+    user,
+    {
+      id: "native",
+      role: "assistant",
+      parts: [{ type: "text", text: "Saved checkpoint" }, tool],
+    },
+  ]);
+  view.publish([delta("An unsafe duplicate")], {
+    first: 8,
+    pending,
+    checkpoint: 9,
+  });
+  await view.findByText("Saved checkpoint");
+  expect(view.queryByText("An unsafe duplicate")).toBeNull();
+  fireEvent.click(await view.findByRole("button", { name: "Deny" }));
+  expect(view.client.aiApprovalDecision).toHaveBeenCalledWith(
+    TEST_SESSION,
+    "approval",
+    false,
+  );
+  view.setHistory([
+    user,
+    {
+      id: "native",
+      role: "assistant",
+      parts: [{ type: "text", text: "Later checkpoint" }],
+    },
+  ]);
+  view.publish([], { first: 9, checkpoint: 10 });
+  await view.findByText("Later checkpoint");
+  expect(view.queryByRole("button", { name: "Deny" })).toBeNull();
+});
+
+it("loads migrated history and changes settings from the model picker", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  flush();
+  fireEvent.click(await screen.findByRole("button", { name: "Earlier chat" }));
+  expect((await view.findByText("From migrated history")).tagName).toBe(
+    "STRONG",
+  );
+  expect(view.client.aiSessionSetActive).toHaveBeenCalledWith(OTHER_SESSION);
+  fireEvent.click(view.getByRole("button", { name: "Model" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Second Model" }));
+  expect(view.client.settingsUpdate).toHaveBeenCalledWith(
+    { defaultModelId: "second", recentModelIds: ["second"] },
+    true,
+  );
+  fireEvent.input(view.getByRole("textbox", { name: "Message" }), {
+    target: { value: "Use this model" },
+  });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Send" }));
+  expect(view.client.aiStartTurn).toHaveBeenCalledWith(
+    expect.objectContaining({
+      sessionId: OTHER_SESSION,
+      modelId: "second",
+      text: "Use this model",
+    }),
+  );
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Stop" }));
+  expect(view.client.aiCancelTurn).toHaveBeenCalledWith(OTHER_SESSION);
+});
+
+it("filters models by provider, searches with keyboard selection, and persists favorites and recents", async () => {
+  const view = fixture({
+    models: () => [
+      {
+        id: "first",
+        name: "First Model",
+        provider: "OpenAI",
+        keywords: "coding",
+      },
+      {
+        id: "second",
+        name: "Second Model",
+        provider: "Anthropic",
+        keywords: "coding",
+      },
+      {
+        id: "third",
+        name: "Third Model",
+        provider: "Anthropic",
+        keywords: "coding",
+      },
+    ],
+  });
+  await view.findByText("Ask Terax anything");
+  const trigger = view.getByRole("button", { name: "Model" });
+  fireEvent.click(trigger);
+  const search = await screen.findByRole("searchbox", {
+    name: "Search models",
+  });
+  expect(document.activeElement).toBe(search);
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Favorite Second Model" }),
+  );
+  expect(view.client.settingsUpdate).toHaveBeenCalledWith(
+    { favoriteModelIds: ["second"] },
+    true,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Favorites" }));
+  flush();
+  expect(screen.getByRole("button", { name: "Second Model" })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Third Model" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "All" }));
+  fireEvent.click(screen.getByRole("button", { name: "Anthropic" }));
+  fireEvent.input(search, { target: { value: "coding" } });
+  flush();
+  expect(screen.queryByRole("button", { name: "First Model" })).toBeNull();
+  fireEvent.keyDown(search, { key: "ArrowDown" });
+  flush();
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(view.client.settingsUpdate).toHaveBeenCalledWith(
+    { defaultModelId: "third", recentModelIds: ["third"] },
+    true,
+  );
+
+  flush();
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole("button", { name: "Recent" }));
+  flush();
+  expect(screen.getByRole("button", { name: "Third Model" })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Second Model" })).toBeNull();
+  fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Escape" });
+  flush();
+  expect(screen.queryByRole("dialog", { name: "Choose model" })).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+});
+
+it("switches sessions while native work continues and restores its pending approval", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  fireEvent.input(view.getByRole("textbox", { name: "Message" }), {
+    target: { value: "Start a turn" },
+  });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Send" }));
+  await view.findByRole("button", { name: "Stop" });
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Earlier chat" }));
+  await view.findByText("From migrated history");
+  expect(view.client.aiCancelTurn).not.toHaveBeenCalled();
+  expect(view.queryByRole("button", { name: "Stop" })).toBeNull();
+  view.setHistory([user, { id: "native", role: "assistant", parts: [tool] }]);
+  view.publish([], {
+    first: 7,
+    pending: { id: "approval", toolCallId: "call" },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Current chat" }));
+  fireEvent.click(await view.findByRole("button", { name: "Deny" }));
+  expect(view.client.aiApprovalDecision).toHaveBeenCalledWith(
+    TEST_SESSION,
+    "approval",
+    false,
+  );
+});
+
+it("persists a new session before mounting its history", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New session" }));
+  await waitFor(() => {
+    expect(view.client.aiSessionCreate).toHaveBeenCalledOnce();
+    expect(view.client.aiSessionLoadConversation).toHaveBeenCalledWith("new");
+  });
+});
+
+it("reviews original and proposed content and reports the preserved version on conflict", async () => {
+  const edit: QueuedEdit_Serialize = {
+    id: "edit",
+    kind: "edit",
+    path: "/workspace/example.txt",
+    originalContent: "old value",
+    proposedContent: "new value",
+    isNewFile: false,
+  };
+  let pending = [edit];
+  const decide = vi.fn(
+    async (_session: string, _id: string, accept: boolean) => {
+      if (accept)
+        throw new Error(
+          "file changed during AI write; displaced version saved at /workspace/recovery",
+        );
+      pending = [];
+      return edit;
+    },
+  );
+  const view = fixture({
+    aiPendingPlan: vi.fn(async () => pending),
+    aiPlanDecision: decide,
+  });
+  fireEvent.click(await view.findByRole("button", { name: "Review 1 change" }));
+  flush();
+  fireEvent.click(view.getByText("Show diff"));
+  flush();
+  expect(view.getByText(/old value/)).toBeDefined();
+  expect(view.getByText(/new value/)).toBeDefined();
+  fireEvent.click(view.getByRole("button", { name: "Accept" }));
+  expect((await view.findByRole("alert")).textContent).toContain(
+    "/workspace/recovery",
+  );
+  await waitFor(() => {
+    expect(
+      view.getByRole("button", { name: "Reject" }).hasAttribute("disabled"),
+    ).toBe(false);
+  });
+  fireEvent.click(view.getByRole("button", { name: "Reject" }));
+  await view.findByText("0 pending changes");
+  expect(decide).toHaveBeenCalledWith(TEST_SESSION, edit.id, false, {
+    kind: "local",
+  });
+});
+
+it("restores native todos and refreshes after a successful todo tool result", async () => {
+  let todos = [{ id: "write", title: "Write coverage", status: "pending" }];
+  const loadTodos = vi.fn(async () => todos);
+  const view = fixture({ aiTodosLoad: loadTodos });
+  await view.findByText("Write coverage");
+  expect(view.getByText("0/1")).toBeDefined();
+  todos = [{ ...todos[0], status: "completed" }];
+  const todoResult = {
+    type: "toolResult",
+    value: {
+      type: "tool-todo_write",
+      toolCallId: "todo-call",
+      state: "output-available",
+      output: { ok: true },
+    },
+  };
+  view.publish([step, todoResult]);
+  await view.findByText("1/1");
+  view.publish([step, todoResult, delta("All done")]);
+  expect(loadTodos).toHaveBeenCalledTimes(2);
+});
+
+it("restores a draft after a preparation error before the user message was saved", async () => {
+  const view = fixture({
+    aiStartTurn: vi.fn().mockRejectedValue("Provider credentials unavailable"),
+  });
+  await view.findByText("Ask Terax anything");
+  const input = view.getByRole("textbox", {
+    name: "Message",
+  }) as HTMLTextAreaElement;
+  fireEvent.input(input, { target: { value: "Keep my prompt" } });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Send" }));
+  await view.findByText("Provider credentials unavailable");
+  await waitFor(() => expect(input.value).toBe("Keep my prompt"));
+  expect(view.queryByRole("button", { name: "Stop" })).toBeNull();
+});
+
+it("retries a saved failed user turn by ID without resending the old message", async () => {
+  const view = fixture();
+  view.setHistory([{ ...user, teraxTurnError: "Temporary provider error" }]);
+  await view.findByText("Temporary provider error");
+  fireEvent.click(view.getByRole("button", { name: "Retry" }));
+  expect(view.client.aiStartTurn).toHaveBeenCalledWith(
+    expect.objectContaining({
+      retryUserId: user.id,
+      text: "",
+      attachments: [],
+    }),
+  );
+});
+
+it("shows native usage and a priced last turn", async () => {
+  const view = fixture({ models: () => [{ id: "gpt-5.6", name: "GPT 5.6" }] });
+  await view.findByText("Ask Terax anything");
+  fireEvent.click(view.getByRole("button", { name: "Model" }));
+  fireEvent.click(await screen.findByRole("button", { name: "GPT 5.6" }));
+  fireEvent.input(view.getByRole("textbox", { name: "Message" }), {
+    target: { value: "Usage test" },
+  });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Send" }));
+  view.setHistory([user]);
+  view.publish([
+    step,
+    delta("Done"),
+    {
+      type: "wire",
+      value: {
+        type: "usage",
+        data: { inputTokens: 1000, outputTokens: 200, cachedInputTokens: 100 },
+      },
+    },
+  ]);
+  fireEvent.click(
+    await view.findByRole("button", { name: "Model context usage" }),
+  );
+  await screen.findByRole("dialog", { name: "Model context usage" });
+  expect(screen.getByText("Last request")).toBeDefined();
+  expect(screen.getByText("10%")).toBeDefined();
+  expect(screen.getByText("$0.01")).toBeDefined();
+});
+
+it("offers the terminal action for a settled shell fence when a terminal is available", async () => {
+  const run = vi.fn();
+  const view = fixture({}, run);
+  await view.findByText("Ask Terax anything");
+  const code = "echo hello";
+  view.setHistory([
+    user,
+    {
+      id: "native",
+      role: "assistant",
+      parts: [{ type: "text", text: ["```sh", code, "```"].join("\n") }],
+    },
+  ]);
+  view.publish([step], { status: "finished" });
+  fireEvent.click(
+    await view.findByRole("button", { name: "Run in active terminal" }),
+  );
+  expect(run).toHaveBeenCalledExactlyOnceWith(code);
+});

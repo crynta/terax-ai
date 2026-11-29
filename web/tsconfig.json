@@ -1,15 +1,39 @@
 {
-  "extends": "../tsconfig.json",
   "compilerOptions": {
+    "target": "ES2020",
+    "useDefineForClassFields": true,
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
     "jsx": "preserve",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "jsxImportSource": "@solidjs/web",
-    "types": ["node", "vite/client"],
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "types": [
+      "node",
+      "vite/client",
+      "@webgpu/types"
+    ],
     "paths": {
-      "@/*": ["./src/*"],
-      "@shared/*": ["../src/*"],
-      "@legacy/*": ["../src/*"]
-    }
+      "@/*": [
+        "./src/*"
+      ]
+    },
+    "jsxImportSource": "@solidjs/web"
   },
-  "include": ["src", "vite.config.ts"]
+  "include": [
+    "src",
+    "vite.config.ts",
+    "editorLanguageCatalogPlugin.ts"
+  ]
 }

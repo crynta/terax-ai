@@ -1,0 +1,210 @@
+import { commands } from "@/core/commands";
+import { ChromePopover } from "@/ui/ChromePopover";
+import { Badge } from "@/ui/badge";
+import { Button } from "@/ui/button";
+import { Icon } from "@/ui/Icon";
+import { Input } from "@/ui/input";
+import {
+  ArrowDown01Icon,
+  Cancel01Icon,
+  CheckmarkCircle02Icon,
+} from "@hugeicons/core-free-icons";
+import { createSignal, type Element, Show } from "solid-js";
+
+export const cardClass =
+  "flex flex-col gap-2 rounded-lg border border-border/60 bg-card/60 px-3 py-2.5";
+
+export function FieldRow(props: { label: string; children: Element }) {
+  return (
+    <div class="flex items-center gap-3">
+      <span class="w-16 shrink-0 text-[11px] tracking-tight text-muted-foreground">
+        {props.label}
+      </span>
+      <div class="flex flex-1 items-center">{props.children}</div>
+    </div>
+  );
+}
+
+export function ModelMenu(props: {
+  label: string;
+  summary: Element;
+  disabled?: boolean;
+  align?: "start" | "end";
+  class?: string;
+  triggerClass?: string;
+  children: (close: () => void) => Element;
+}) {
+  return (
+    <ChromePopover
+      label={props.label}
+      align={props.align}
+      menu
+      class={props.class ?? "min-w-70 p-1"}
+      trigger={(trigger) => (
+        <Button
+          aria-label={props.label}
+          aria-haspopup="menu"
+          aria-controls={trigger.open() ? trigger.id : undefined}
+          aria-expanded={trigger.open() ? "true" : "false"}
+          variant="outline"
+          disabled={props.disabled}
+          class={
+            props.triggerClass ??
+            "h-8 flex-1 justify-between gap-2 px-2.5 text-[11.5px]"
+          }
+          onClick={trigger.toggle}
+        >
+          {props.summary}
+          <Show when={!props.triggerClass}>
+            <Icon
+              icon={ArrowDown01Icon}
+              size={11}
+              strokeWidth={2}
+              class="opacity-70"
+            />
+          </Show>
+        </Button>
+      )}
+    >
+      {(close) => props.children(close)}
+    </ChromePopover>
+  );
+}
+
+export function Connected() {
+  return (
+    <Badge
+      variant="outline"
+      class="ml-1 h-4 gap-1 border-border/60 bg-muted/40 px-1.5 text-[10px] font-normal text-muted-foreground"
+    >
+      <Icon icon={CheckmarkCircle02Icon} size={9} strokeWidth={2} />
+      Connected
+    </Badge>
+  );
+}
+
+export function RemoveButton(props: {
+  label: string;
+  onClick: () => void;
+  class?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <Button
+      size="icon"
+      variant="ghost"
+      title={props.label}
+      aria-label={props.label}
+      onClick={props.onClick}
+      disabled={props.disabled}
+      class={`size-7 text-muted-foreground hover:text-destructive ${props.class ?? ""}`}
+    >
+      <Icon icon={Cancel01Icon} size={12} strokeWidth={1.75} />
+    </Button>
+  );
+}
+
+export function ModelInput(props: {
+  label: string;
+  value: string;
+  placeholder: string;
+  save: (value: string) => Promise<void>;
+  class?: string;
+  onDraft?: (value: string) => void;
+  numeric?: boolean;
+}) {
+  const [draft, setDraft] = createSignal(() => props.value);
+  const change = (value: string) => {
+    setDraft(value);
+    props.onDraft?.(value);
+  };
+  return (
+    <Input
+      aria-label={props.label}
+      value={draft()}
+      onInput={(event) => change(event.currentTarget.value)}
+      onBlur={() => {
+        const value = draft().trim();
+        change(value);
+        if (value === props.value) return;
+        void props.save(value).catch(() => {});
+      }}
+      placeholder={props.placeholder}
+      spellcheck={false}
+      inputmode={props.numeric ? "numeric" : undefined}
+      class={props.class ?? "h-8 font-mono text-[11.5px]"}
+    />
+  );
+}
+
+export function useEndpointTest() {
+  const [status, setStatus] = createSignal<"idle" | "testing" | "ok" | "fail">(
+    "idle",
+  );
+  return {
+    status,
+    async run(value: string) {
+      if (status() === "testing") return;
+      setStatus("testing");
+      try {
+        setStatus((await commands.lmPing(value.trim())) > 0 ? "ok" : "fail");
+      } catch {
+        setStatus("fail");
+      }
+    },
+  };
+}
+
+export function EndpointTestStatus(props: {
+  test: ReturnType<typeof useEndpointTest>;
+}) {
+  return (
+    <Show when={props.test.status() !== "idle"}>
+      <span
+        role="status"
+        class={`flex items-center gap-1 text-[10.5px] ${props.test.status() === "fail" ? "text-destructive/80" : "text-muted-foreground"}`}
+      >
+        <Show when={props.test.status() === "ok"}>
+          <Icon icon={CheckmarkCircle02Icon} size={11} strokeWidth={2} />
+        </Show>
+        {props.test.status() === "testing"
+          ? "Testing…"
+          : props.test.status() === "ok"
+            ? "Reachable — server responded."
+            : "Could not reach the server."}
+      </span>
+    </Show>
+  );
+}
+
+export function EndpointUrl(props: {
+  value: string;
+  placeholder: string;
+  save: (value: string) => Promise<void>;
+  test: ReturnType<typeof useEndpointTest>;
+}) {
+  const [draft, setDraft] = createSignal(() => props.value);
+  return (
+    <FieldRow label="Base URL">
+      <div class="flex flex-1 gap-1.5">
+        <ModelInput
+          label="Base URL"
+          value={props.value}
+          placeholder={props.placeholder}
+          save={props.save}
+          onDraft={setDraft}
+          class="h-8 flex-1 font-mono text-[11.5px]"
+        />
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={!draft().trim() || props.test.status() === "testing"}
+          onClick={() => void props.test.run(draft())}
+          class="h-8 px-3 text-[11px]"
+        >
+          Test
+        </Button>
+      </div>
+    </FieldRow>
+  );
+}

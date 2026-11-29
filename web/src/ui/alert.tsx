@@ -1,4 +1,4 @@
-import { cn } from "@shared/lib/utils";
+import { cn } from "@/core/utils";
 import type { JSX } from "@solidjs/web";
 import { cva, type VariantProps } from "class-variance-authority";
 import { omit } from "solid-js";
@@ -33,20 +33,6 @@ function Alert(
   );
 }
 
-function AlertTitle(props: JSX.IntrinsicElements["div"]) {
-  const rest = omit(props, "class");
-  return (
-    <div
-      data-slot="alert-title"
-      class={cn(
-        "font-medium group-has-[>svg]/alert:col-start-2 [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground",
-        props.class,
-      )}
-      {...rest}
-    />
-  );
-}
-
 function AlertDescription(props: JSX.IntrinsicElements["div"]) {
   const rest = omit(props, "class");
   return (
@@ -61,15 +47,4 @@ function AlertDescription(props: JSX.IntrinsicElements["div"]) {
   );
 }
 
-function AlertAction(props: JSX.IntrinsicElements["div"]) {
-  const rest = omit(props, "class");
-  return (
-    <div
-      data-slot="alert-action"
-      class={cn("absolute top-2.5 right-3", props.class)}
-      {...rest}
-    />
-  );
-}
-
-export { Alert, AlertAction, AlertDescription, AlertTitle };
+export { Alert, AlertDescription };

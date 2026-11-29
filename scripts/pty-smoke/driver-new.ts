@@ -1,11 +1,21 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import {
-  openPty,
+  createPtyBridge,
   ptyTransportDiagnostics,
-} from "@/modules/terminal/lib/pty-bridge";
-import { setLeafPresentation } from "@/modules/terminal/lib/ptyPresentation";
-import { encodeRequest, tokenBytes } from "@/modules/terminal/lib/ptyWire";
+} from "@/features/terminal/lib/ptyBridge";
+import { setLeafPresentation } from "@/features/terminal/lib/ptyPresentation";
+import { encodeRequest, tokenBytes } from "@/features/terminal/lib/ptyWire";
 import type { Driver } from "./scenarios";
+
+const openPty = createPtyBridge({
+  getWorkspace: () => ({ kind: "local" }),
+  ensureAgentActivity: async () => {},
+  clearAgentActivity() {},
+  showOutputPaused(status) {
+    console.error("Smoke PTY output", status);
+    return () => {};
+  },
+});
 
 const realFetch = window.fetch.bind(window);
 const wire = { polls: 0, acks: 0, responses: 0, ipcInvokes: 0 };

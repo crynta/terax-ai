@@ -383,7 +383,17 @@ fn retarget_updates_only_path_tabs_preserving_dirty_and_raw_language() {
             rendered: true,
         },
     );
+    let other_environment = WorkspaceCommand::RetargetPath {
+        env: WorkspaceEnv::Wsl {
+            distro: "Ubuntu".to_owned(),
+        },
+        from: "C:/repo/docs".to_owned(),
+        to: "C:/repo/elsewhere".to_owned(),
+    };
+    assert!(ws.affected_spaces(&other_environment).is_empty());
+    apply(&mut ws, other_environment);
     let rename = WorkspaceCommand::RetargetPath {
+        env: WorkspaceEnv::Local,
         from: "C:/repo/docs".to_owned(),
         to: r"C:\repo\manual".to_owned(),
     };
@@ -870,4 +880,55 @@ fn moving_a_live_terminal_across_environments_preserves_workspace_state() {
         assert_eq!(ws.apply(command, NOW), Err(WorkspaceError::InvalidValue));
         assert_eq!(ws, original);
     }
+}
+
+#[test]
+fn warm_editor_follows_its_space_and_cannot_move_a_dirty_buffer_to_another_environment() {
+    let mut ws = Workspace::new();
+    let a = create(&mut ws, "A");
+    let b = create(&mut ws, "B");
+    let id = open(&mut ws, &a, editor("/same/path", true), true);
+    let cold = open(&mut ws, &b, editor("/cold", true), false);
+    ws.tab_mut(cold).unwrap().cold = true; // Restored editor before first focus.
+    assert!(ws
+        .view()
+        .open_editors
+        .iter()
+        .all(|entry| entry.tab.id != cold));
+    apply(
+        &mut ws,
+        WorkspaceCommand::SetEditorDirty {
+            tab_id: id,
+            dirty: true,
+        },
+    );
+    apply(
+        &mut ws,
+        WorkspaceCommand::SwitchSpace {
+            space_id: b.clone(),
+        },
+    );
+    let editors = ws.view().open_editors;
+    assert_eq!(editors.len(), 2);
+    assert_eq!(editors[0].space_id, a);
+    assert_eq!(editors[0].tab.id, id);
+    ws.spaces
+        .iter_mut()
+        .find(|space| space.meta.id == b)
+        .unwrap()
+        .meta
+        .env = WorkspaceEnv::Wsl {
+        distro: "Debian".into(),
+    };
+    assert_eq!(
+        ws.apply(
+            WorkspaceCommand::MoveTab {
+                tab_id: id,
+                target_space_id: b
+            },
+            NOW
+        ),
+        Err(WorkspaceError::InvalidValue)
+    );
+    assert_eq!(ws.view().open_editors[0].space_id, a);
 }

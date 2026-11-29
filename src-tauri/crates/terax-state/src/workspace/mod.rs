@@ -267,6 +267,8 @@ pub enum WorkspaceCommand {
         status: AiDiffStatus,
     },
     RetargetPath {
+        #[serde(default)]
+        env: WorkspaceEnv,
         from: String,
         to: String,
     },
@@ -309,9 +311,19 @@ pub struct Space {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceView {
+    /// Warm editors remain mounted across space switches so their buffers and undo history survive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_editors: Vec<OpenEditorView>,
     pub spaces: Vec<SpaceMeta>,
     pub active_id: Option<SpaceId>,
     pub space_mru: Vec<SpaceId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenEditorView {
+    pub space_id: SpaceId,
+    pub tab: Tab,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Type)]
@@ -386,6 +398,20 @@ impl Workspace {
 
     pub fn view(&self) -> WorkspaceView {
         WorkspaceView {
+            open_editors: self
+                .spaces
+                .iter()
+                .flat_map(|space| {
+                    space
+                        .tabs
+                        .iter()
+                        .filter(|tab| !tab.cold && matches!(tab.kind, TabKind::Editor { .. }))
+                        .map(|tab| OpenEditorView {
+                            space_id: space.meta.id.clone(),
+                            tab: tab.clone(),
+                        })
+                })
+                .collect(),
             spaces: self.spaces.iter().map(|space| space.meta.clone()).collect(),
             active_id: self.active_id.clone(),
             space_mru: self.space_mru.clone(),
@@ -689,7 +715,10 @@ impl Workspace {
         let tab = &source.tabs[from];
         if source.meta.env != self.spaces[to_space].meta.env
             && !tab.cold
-            && matches!(tab.kind, TabKind::Terminal(_))
+            && matches!(
+                tab.kind,
+                TabKind::Terminal(_) | TabKind::Editor { dirty: true, .. }
+            )
         {
             return Err(WorkspaceError::InvalidValue);
         }
@@ -1061,10 +1090,10 @@ impl Workspace {
                 vec![existing.map_or_else(|| space_id.clone(), id_of)]
             }
             SwitchSpace { space_id } | FocusTabByIndex { space_id, .. } => vec![space_id.clone()],
-            RetargetPath { from, .. } => {
+            RetargetPath { from, env, .. } => {
                 let from = normalize_path(from);
                 self.spaces.iter().filter(|space| {
-                    space.tabs.iter().any(|tab| {
+                    space.meta.env == *env && space.tabs.iter().any(|tab| {
                         matches!(&tab.kind, TabKind::Editor { path, .. } | TabKind::Markdown { path, .. }
                             if suffix_under(&normalize_path(path), &from).is_some())
                     })
@@ -1274,19 +1303,24 @@ impl Workspace {
                     *current = status;
                 }
             }
-            RetargetPath { from, to } => {
+            RetargetPath { from, to, env } => {
                 validate_name(&from)?;
                 validate_name(&to)?;
                 let from = normalize_path(&from);
                 let to = normalize_path(&to);
-                for tab in self.spaces.iter_mut().flat_map(|space| &mut space.tabs) {
+                for tab in self
+                    .spaces
+                    .iter_mut()
+                    .filter(|space| space.meta.env == env)
+                    .flat_map(|space| &mut space.tabs)
+                {
                     if let TabKind::Editor { path, .. } | TabKind::Markdown { path, .. } =
                         &mut tab.kind
                     {
                         let normalized = normalize_path(path);
                         if let Some(suffix) = suffix_under(&normalized, &from) {
                             *path = format!("{to}{suffix}");
-                            tab.title = basename(path).to_owned();
+                            tab.title = path.rsplit('/').next().unwrap_or(path).to_owned();
                         }
                     }
                 }
@@ -1405,8 +1439,14 @@ fn validate_env(env: &WorkspaceEnv) -> Result<(), WorkspaceError> {
     Ok(())
 }
 
-fn normalize_path(path: &str) -> String {
-    path.replace('\\', "/")
+fn normalize_path(path: &str) -> std::borrow::Cow<'_, str> {
+    // Windows paths can arrive with either separator. In a POSIX absolute
+    // path a backslash belongs to the filename.
+    if (path.starts_with('/') && !path.starts_with("//")) || !path.contains('\\') {
+        path.into()
+    } else {
+        path.replace('\\', "/").into()
+    }
 }
 
 fn suffix_under<'a>(path: &'a str, root: &str) -> Option<&'a str> {

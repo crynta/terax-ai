@@ -370,6 +370,8 @@ fn deleted_paths_keep_dirty_edits_and_seed_spaces_that_lose_their_last_tab() {
     let deleted = vec!["C:/repo".into()];
     assert!(path_at_or_under("C:\\repo\\sub\\main.rs", "C:/repo/sub"));
     assert!(!path_at_or_under("C:/repo2/main.rs", "C:/repo"));
+    assert!(!path_at_or_under(r"/repo/a\b/file.rs", "/repo/a/b"));
+    assert!(path_at_or_under(r"/repo/a\b/file.rs", r"/repo/a\b"));
     let clean = plan(
         &workspace,
         CloseTarget::DeletedPaths {
@@ -502,6 +504,10 @@ fn final_shell_exit_requests_window_close_only_for_sole_global_tab() {
         Ok(CloseTarget::Window)
     );
 
+    let last = plan(&workspace, CloseTarget::ExitedLeaf { leaf_id: leaf });
+    assert!(last.close_window);
+    assert!(finish(&mut workspace, last).dispose_leaf_ids.is_empty());
+
     let sibling = workspace
         .apply_pane(
             tab,
@@ -528,6 +534,10 @@ fn final_shell_exit_requests_window_close_only_for_sole_global_tab() {
         workspace.close_target_for_exited_leaf(leaf),
         Ok(CloseTarget::Leaf { leaf_id: leaf })
     );
+    let exited = plan(&workspace, CloseTarget::ExitedLeaf { leaf_id: leaf });
+    assert!(!exited.close_window);
+    assert_eq!(finish(&mut workspace, exited).dispose_leaf_ids, vec![leaf]);
+    assert_ne!(active_tab(&workspace, &space), Some(tab));
 }
 
 #[test]

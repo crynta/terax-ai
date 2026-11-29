@@ -102,6 +102,7 @@ macro_rules! settings {
                 let provider_changed = patch.contains_key("autocompleteProvider");
                 let model_changed = patch.contains_key("autocompleteModelId");
                 let endpoints_changed = patch.contains_key("customEndpoints");
+                let default_model_changed = patch.contains_key("defaultModelId");
                 let favorites_changed = patch.contains_key("favoriteModelIds");
                 let recents_changed = patch.contains_key("recentModelIds");
 
@@ -127,6 +128,14 @@ macro_rules! settings {
                     } else if provider_changed {
                         candidate.repair_autocomplete_model();
                     }
+                }
+
+                if default_model_changed {
+                    if !is_available_model(&candidate.default_model_id, &candidate.custom_endpoints) {
+                        errors.insert("defaultModelId".into(), "Unknown model".into());
+                    }
+                } else if endpoints_changed {
+                    candidate.repair_default_model();
                 }
 
                 for (key, changed, models) in [
@@ -191,8 +200,7 @@ settings! {
     background_blur: i32 = 0 => "backgroundBlur",
         patch = integer::<0, 64>, disk = load_blur;
     window_vibrancy: bool = false => "windowVibrancy";
-    default_model_id: String = "gpt-5.4-mini".into() => "defaultModelId",
-        patch = known_model, disk = known_model;
+    default_model_id: String = "gpt-5.4-mini".into() => "defaultModelId";
     editor_theme: EditorTheme = EditorTheme::Auto => "editorTheme";
     editor_font_size: i32 = 13 => "editorFontSize",
         patch = integer::<8, 32>, disk = clamp_integer::<8, 32>;
@@ -286,7 +294,20 @@ impl Settings {
         self.repair_model_lists();
     }
 
+    fn repair_default_model(&mut self) {
+        if is_available_model(&self.default_model_id, &self.custom_endpoints) {
+            return;
+        }
+        self.default_model_id = self
+            .default_model_id
+            .strip_prefix("compat-")
+            .and_then(|_| self.custom_endpoints.first())
+            .map(|endpoint| format!("compat-{}", endpoint.id))
+            .unwrap_or_else(|| Self::default().default_model_id);
+    }
+
     fn repair_model_lists(&mut self) {
+        self.repair_default_model();
         self.favorite_model_ids
             .retain(|id| is_available_model(id, &self.custom_endpoints));
         self.recent_model_ids
@@ -387,15 +408,6 @@ fn context_limit(value: Value) -> Result<f64, String> {
 
 fn valid_context_limit(value: f64) -> bool {
     value >= 1000.0 && value.fract() == 0.0
-}
-
-fn known_model(value: Value) -> Result<String, String> {
-    let value: String = from_value(value)?;
-    if is_known_model(&value) {
-        Ok(value)
-    } else {
-        Err("Unknown model".into())
-    }
 }
 
 fn is_available_model(id: &str, endpoints: &[CustomEndpoint]) -> bool {

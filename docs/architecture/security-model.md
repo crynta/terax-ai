@@ -9,14 +9,14 @@ Terax runs shells, reads and writes files, and sends data to AI providers. The s
 The main trust boundaries are:
 
 1. **IPC boundary** - commands registered in `src-tauri/src/lib.rs`, gated by `src-tauri/capabilities/default.json`.
-2. **File-system boundary** - AI tools go through `src/modules/ai/lib/security.ts`; PTY spawn goes through the workspace authorization registry.
+2. **File-system boundary** - AI tools go through `src-tauri/crates/terax-ai/src/tools/security.rs`; PTY spawn goes through the workspace authorization registry.
 3. **Network boundary** - AI HTTP proxy in `src-tauri/src/modules/net.rs` with SSRF and DNS-rebinding defenses.
 4. **Secret-storage boundary** - keys live in the OS keychain, never on disk or in `localStorage`.
 5. **Terminal escape-sequence boundary** - OSC sequences are parsed and acted on, but never blindly trusted to mutate state.
 
 ## Secret-path deny-list
 
-`src/modules/ai/lib/security.ts` refuses reads and writes of obvious secret paths. This applies **on both read and write** and must never be bypassed.
+`src-tauri/crates/terax-ai/src/tools/security.rs` refuses reads and writes of obvious secret paths. This applies **on both read and write** and must never be bypassed.
 
 Blocked categories include:
 
@@ -42,13 +42,7 @@ This is the allow side of the file-system boundary. Any new feature that spawns 
 
 ## AI tool approval flow
 
-In `src/modules/ai/tools/tools.ts`:
-
-- Read-only tools (`read_file`, `list_directory`, `grep`, `glob`) auto-execute after passing the deny-list.
-- Mutating tools (`write_file`, `edit`, `multi_edit`, `create_directory`, `run_command`, `shell_session_run`, `shell_bg_spawn`) set `needsApproval: true`. The AI SDK pauses and surfaces a `tool-approval-request` part rendered as a confirmation card.
-- `edit` / `multi_edit` enforce a read-before-edit invariant: the model must have read the file earlier in the session.
-
-Auto-send after approval uses `lastAssistantMessageIsCompleteWithApprovalResponses`.
+The Rust turn loop requests approval before executing tools that mutate files or launch commands. The chat UI submits the user's decision to the native runtime. The native tool host enforces workspace authorization and secret-path restrictions when it executes an approved operation.
 
 ## SSRF and DNS rebinding defense
 

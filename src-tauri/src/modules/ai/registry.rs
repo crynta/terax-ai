@@ -1,6 +1,7 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use terax_ai::{runtime::TurnControl, tools::ToolState};
 
@@ -13,6 +14,7 @@ struct Registry {
     busy: HashMap<String, (String, Arc<TurnControl>)>,
     legacy: HashMap<String, LegacyAccess>,
     tools: HashMap<(String, String), Arc<ToolState>>,
+    inline_cancels: VecDeque<(String, Instant)>,
 }
 
 #[derive(Default)]
@@ -72,7 +74,45 @@ impl RuntimeState {
         if !crate::modules::ai_sessions::valid_id(id) {
             return Err("invalid conversation id".into());
         }
+        self.reserve_key(owner, id)
+    }
+
+    pub(super) fn reserve_key(&self, owner: &str, id: &str) -> Result<Lease, String> {
         let mut r = self.0.lock().unwrap();
+        self.reserve_locked(&mut r, owner, id)
+    }
+
+    pub(super) fn reserve_inline(&self, owner: &str, key: &str) -> Result<Option<Lease>, String> {
+        let mut r = self.0.lock().unwrap();
+        r.expire_inline_cancels();
+        if let Some(index) = r.inline_cancels.iter().position(|(id, _)| id == key) {
+            r.inline_cancels.remove(index);
+            return Ok(None);
+        }
+        self.reserve_locked(&mut r, owner, key).map(Some)
+    }
+
+    pub(super) fn cancel_inline(&self, owner: &str, key: &str) {
+        let mut r = self.0.lock().unwrap();
+        if let Some((window, control)) = r.busy.get(key) {
+            if window == owner {
+                control.cancel();
+            }
+            return;
+        }
+        // The cancel command can reach the runtime before the completion
+        // command's async body is polled. Keep an admission record for that race.
+        r.expire_inline_cancels();
+        if r.inline_cancels.iter().any(|(id, _)| id == key) {
+            return;
+        }
+        if r.inline_cancels.len() == 128 {
+            r.inline_cancels.pop_front();
+        }
+        r.inline_cancels.push_back((key.into(), Instant::now()));
+    }
+
+    fn reserve_locked(&self, r: &mut Registry, owner: &str, id: &str) -> Result<Lease, String> {
         if r.busy.contains_key(id) || r.legacy.contains_key(id) {
             return Err("conversation is busy".into());
         }
@@ -88,7 +128,7 @@ impl RuntimeState {
         })
     }
 
-    /// Keep React's queued writes ordered by the file gate and prevent a
+    /// Keep legacy IPC writes ordered by the file gate and prevent a
     /// native turn from starting until all of those writes are done.
     pub(crate) fn reserve_legacy(&self, id: &str, deleting: bool) -> Result<LegacyLease, String> {
         if !crate::modules::ai_sessions::valid_id(id) {
@@ -163,6 +203,19 @@ impl RuntimeState {
             }
         }
         registry.tools.retain(|(window, _), _| window != owner);
+    }
+}
+
+impl Registry {
+    fn expire_inline_cancels(&mut self) {
+        let now = Instant::now();
+        while self
+            .inline_cancels
+            .front()
+            .is_some_and(|(_, received)| now.duration_since(*received) >= Duration::from_secs(10))
+        {
+            self.inline_cancels.pop_front();
+        }
     }
 }
 
