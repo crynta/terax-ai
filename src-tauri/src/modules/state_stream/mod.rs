@@ -52,6 +52,18 @@ impl StateStream {
         self.hub.publish_batch(changes);
     }
 
+    pub fn replace_topics(
+        &self,
+        updates: impl IntoIterator<Item = (String, Option<serde_json::Value>)>,
+    ) -> bool {
+        self.hub.replace_topics(updates)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_hub(&self) -> &StateHub {
+        &self.hub
+    }
+
     fn lifecycle(&self) -> MutexGuard<'_, Documents> {
         self.lifecycle
             .lock()
