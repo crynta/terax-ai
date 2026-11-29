@@ -1,33 +1,13 @@
-import { commands, type WorkspaceView } from "@/core/commands";
+import type { SpaceView_Serialize, WorkspaceView_Serialize } from "@/core/commands";
 import { useTopic } from "@/core/state";
-import { onCleanup, Show } from "solid-js";
+import { createMemo } from "solid-js";
 
-function SpaceSubscription(props: { id: string }) {
-  useTopic(`space:${props.id}`);
-  return null;
-}
-
-export function WorkspaceSubscriptions() {
-  const workspace = useTopic("workspace") as { readonly value?: WorkspaceView };
-  const flush = () => {
-    void commands
-      .workspaceFlush()
-      .catch((error: unknown) =>
-        console.error("Could not save workspace", error),
-      );
-  };
-  const onVisibility = () => {
-    if (document.visibilityState === "hidden") flush();
-  };
-  window.addEventListener("blur", flush);
-  document.addEventListener("visibilitychange", onVisibility);
-  onCleanup(() => {
-    window.removeEventListener("blur", flush);
-    document.removeEventListener("visibilitychange", onVisibility);
+export function workspaceTopics(native: boolean) {
+  const workspace: { value?: WorkspaceView_Serialize } = native ? useTopic("workspace") as { value?: WorkspaceView_Serialize } : {};
+  const activeId = createMemo(() => workspace.value?.activeId);
+  const space = createMemo(() => {
+    const id = activeId();
+    return id ? useTopic(`space:${id}`) as { value?: SpaceView_Serialize } : undefined;
   });
-  return (
-    <Show when={workspace.value?.activeId} keyed>
-      {(id: string) => <SpaceSubscription id={id} />}
-    </Show>
-  );
+  return { workspace: () => workspace.value, space: () => space()?.value };
 }
