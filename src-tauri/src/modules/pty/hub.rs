@@ -23,9 +23,12 @@ use super::output::MAX_IN_FLIGHT_BYTES;
 #[cfg(test)]
 use super::presentation::IMMEDIATE_BYTES;
 use super::presentation::{coalesce_delay, PresentationClass, ALIGN_WINDOW};
-use super::queue::{Deadline, OutputQueue, Summary};
+use super::queue::{Deadline, NativeControl, OutputQueue, Summary};
 use super::wake::Wake;
 use super::wire::{Ack, ResponseBuilder, StreamRequest, MAX_FRAME_PAYLOAD};
+use crate::modules::stream_admission::os_token;
+#[cfg(test)]
+use crate::modules::stream_admission::{random_token, TOKEN_UNAVAILABLE};
 
 /// A held poll is answered with an empty response this often, so a webview
 /// that silently dropped the request recovers and an idle stream proves life.
@@ -140,7 +143,7 @@ impl HubStats {
     }
 }
 
-#[derive(Serialize, Clone, Copy, Debug)]
+#[derive(Serialize, Clone, Copy, Debug, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct HubDiagnostics {
     pub(super) wakeups: u64,
@@ -226,12 +229,12 @@ impl HubCore {
                 release(stream.held.take(), STATUS_SUPERSEDED);
                 stream.token = Some(token);
                 self.tokens.publish(&label, token);
-                self.detach(&label);
+                self.detach(&label, now);
                 reply(Ok(token));
             }
-            Command::ResetWebview { label } => self.reset(&label),
+            Command::ResetWebview { label } => self.reset(&label, now),
             Command::RemoveWebview { label } => {
-                self.reset(&label);
+                self.reset(&label, now);
                 self.streams.remove(&label);
                 self.entries.retain(|_, entry| entry.label != label);
             }
@@ -241,6 +244,8 @@ impl HubCore {
                 queue,
                 class,
             } => {
+                let window_hidden = self.streams.get(&label).is_some_and(|s| s.window_hidden);
+                queue.set_native_visible(!window_hidden && class.is_visible(), now);
                 self.entries.insert(
                     id,
                     Entry {
@@ -273,17 +278,26 @@ impl HubCore {
                 class,
                 seq,
             } => {
+                let window_hidden = self.streams.get(&label).is_some_and(|s| s.window_hidden);
                 for id in ids {
                     if let Some(entry) = self.entries.get_mut(&id).filter(|e| e.label == label) {
                         if seq > entry.reported_seq {
                             entry.reported = class;
                             entry.reported_seq = seq;
+                            entry
+                                .queue
+                                .set_native_visible(!window_hidden && class.is_visible(), now);
                         }
                     }
                 }
             }
             Command::WindowHidden { label, hidden } => {
-                self.streams.entry(label).or_default().window_hidden = hidden;
+                self.streams.entry(label.clone()).or_default().window_hidden = hidden;
+                for entry in self.entries.values().filter(|e| e.label == label) {
+                    entry
+                        .queue
+                        .set_native_visible(!hidden && entry.reported.is_visible(), now);
+                }
             }
             Command::Request {
                 label,
@@ -294,19 +308,20 @@ impl HubCore {
         }
     }
 
-    fn reset(&mut self, label: &Arc<str>) {
+    fn reset(&mut self, label: &Arc<str>, now: Instant) {
         self.tokens.revoke(label);
         if let Some(stream) = self.streams.get_mut(label) {
             stream.token = None;
             release(stream.held.take(), STATUS_GONE);
         }
-        self.detach(label);
+        self.detach(label, now);
     }
 
-    fn detach(&mut self, label: &Arc<str>) {
+    fn detach(&mut self, label: &Arc<str>, now: Instant) {
         for entry in self.entries.values_mut().filter(|e| &e.label == label) {
             entry.attached = false;
             entry.nudged = None;
+            entry.queue.restart_native(now);
         }
     }
 
@@ -409,16 +424,25 @@ impl HubCore {
             if entry.failed {
                 continue;
             }
-            let reason = entry
-                .failure
-                .take()
-                .or(summary.reader_failed.then_some("PTY reader failed"));
+            let reason = entry.failure.take().or(summary.failure);
             if let Some(reason) = reason {
                 if body.push_failed(*id, reason) {
                     entry.failed = true;
                     stats.failed += 1;
                 } else {
                     entry.failure = Some(reason);
+                }
+            }
+            if summary.native && !entry.failed {
+                if let Some(due) =
+                    entry
+                        .queue
+                        .native_control(now, entry.reported, |control| match control {
+                            NativeControl::Reset(offset) => body.push_native_reset(*id, offset),
+                            NativeControl::Dirty => body.push_native_dirty(*id),
+                        })
+                {
+                    earliest(next, due);
                 }
             }
         }
@@ -435,6 +459,7 @@ impl HubCore {
                 };
                 Some(Candidate {
                     id: *id,
+                    native: summary.native,
                     class,
                     due: due_at(class, summary, now)?,
                 })
@@ -453,12 +478,14 @@ impl HubCore {
                     if *served >= PER_PTY_RESPONSE_BYTES {
                         continue;
                     }
-                    let queue = &self.entries[&candidate.id].queue;
-                    let taken = body.push_data_with(
-                        candidate.id,
-                        MAX_FRAME_PAYLOAD.min(PER_PTY_RESPONSE_BYTES - *served),
-                        |out, max| queue.take_into(out, max, now),
-                    );
+                    let entry = &self.entries[&candidate.id];
+                    let max = MAX_FRAME_PAYLOAD.min(PER_PTY_RESPONSE_BYTES - *served);
+                    let take = |out: &mut Vec<u8>, max| entry.queue.take_into(out, max, now);
+                    let taken = if candidate.native {
+                        body.push_native_with(candidate.id, max, take)
+                    } else {
+                        body.push_data_with(candidate.id, max, take)
+                    };
                     if let Some(bytes) = taken {
                         *served += bytes;
                         stats.data_frames += 1;
@@ -474,6 +501,11 @@ impl HubCore {
 
         let mut finished = Vec::new();
         for (id, summary) in &summaries {
+            let entry = self.entries.get_mut(id).expect("listed entry");
+            if entry.failure.is_some() {
+                // A failed notification that did not fit must precede exit.
+                continue;
+            }
             if summary.exit_ready() {
                 let code = summary.final_exit_code().unwrap_or(-1);
                 if body.push_exit(*id, code) {
@@ -482,7 +514,6 @@ impl HubCore {
                 }
                 continue;
             }
-            let entry = self.entries.get_mut(id).expect("listed entry");
             if entry.failed || !summary.waits_for_ack() {
                 continue;
             }
@@ -543,6 +574,7 @@ impl HubStats {
 
 struct Candidate {
     id: u32,
+    native: bool,
     class: PresentationClass,
     due: Instant,
 }
@@ -554,6 +586,9 @@ fn due_at(class: PresentationClass, summary: &Summary, now: Instant) -> Option<I
         return None;
     }
     let since = summary.pending_since.unwrap_or(now);
+    if summary.native {
+        return Some(since);
+    }
     let gap = summary
         .last_sent_at
         .map(|sent| since.saturating_duration_since(sent));
@@ -639,29 +674,6 @@ impl Hub {
     }
 }
 
-const TOKEN_UNAVAILABLE: &str =
-    "the operating system could not supply random bytes, so the PTY stream cannot be opened securely";
-
-/// An unguessable non-zero token from the given entropy source. There is no
-/// fallback: a token derived from the clock could be predicted by another
-/// frame, so failing to get randomness refuses the stream.
-fn random_token<E>(mut fill: impl FnMut(&mut [u8]) -> Result<(), E>) -> Result<u64, &'static str> {
-    // A zero token is only ever a bug (the wire's "no token"), 2^-64 per draw.
-    for _ in 0..4 {
-        let mut bytes = [0u8; 8];
-        fill(&mut bytes).map_err(|_| TOKEN_UNAVAILABLE)?;
-        let token = u64::from_le_bytes(bytes);
-        if token != 0 {
-            return Ok(token);
-        }
-    }
-    Err(TOKEN_UNAVAILABLE)
-}
-
-fn os_token() -> Result<u64, &'static str> {
-    random_token(getrandom::fill)
-}
-
 fn run(shared: Arc<Shared>) {
     let mut core = HubCore::new(
         Box::new(os_token),
@@ -685,6 +697,11 @@ fn run(shared: Arc<Shared>) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "native-vt")]
+    mod native_tests {
+        include!("tests/native_hub.rs");
+    }
+
     use super::super::presentation::{INTERACTIVE_COALESCE, SUSTAINED_COALESCE, SUSTAINED_WINDOW};
     use super::super::wire::{decode_frames, Frame, RESPONSE_CAP};
     use super::*;
@@ -830,6 +847,13 @@ mod tests {
                         Frame::Exit { id, code } => (id, format!("exit {code}")),
                         Frame::Failed { id, reason } => (id, format!("failed {reason}")),
                         Frame::Sync { id } => (id, "sync".to_string()),
+                        Frame::Native {
+                            id,
+                            offset,
+                            payload,
+                        } => (id, format!("native@{offset}+{}", payload.len())),
+                        Frame::NativeReset { id, offset } => (id, format!("reset@{offset}")),
+                        Frame::NativeDirty { id } => (id, "dirty".into()),
                     });
                 }
             }
@@ -2005,6 +2029,7 @@ mod tests {
                             }
                             Frame::Exit { code, .. } => self.exit = Some((now_ms, code)),
                             Frame::Failed { reason, .. } => panic!("failed frame: {reason}"),
+                            other => panic!("unexpected frame {other:?}"),
                         }
                     }
                     if self.exit.is_none() && self.poll_out && self.needs_ack_only() {
@@ -2052,7 +2077,10 @@ mod tests {
         let (mut produced, mut elapsed) = (0u64, 0u64);
         while fe.exit.is_none() {
             elapsed += 1;
-            assert!(elapsed < 20_000, "no exit frame within 20 s of virtual time");
+            assert!(
+                elapsed < 20_000,
+                "no exit frame within 20 s of virtual time"
+            );
             h.advance(ms(1));
             if produced < total {
                 let n = produce_per_ms.min(total - produced);

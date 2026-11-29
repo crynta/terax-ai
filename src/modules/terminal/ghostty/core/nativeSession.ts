@@ -1,0 +1,164 @@
+import type { GhosttyTerminalModelOptions } from "@/modules/terminal/ghostty/GhosttyTerminalModel";
+import { ghosttyBlocks } from "@/modules/terminal/ghostty/ghosttyBlockSessions";
+import type {
+  GhosttySession,
+  TerminalCoreSession,
+} from "@/modules/terminal/ghostty/ghosttySession";
+import type { NativeInput } from "@/modules/terminal/ghostty/input/nativeInput";
+import { invoke } from "@tauri-apps/api/core";
+import { Key, KeyAction, Mods } from "@terax/ghostty-core/protocol";
+import { NativeTerminalModel } from "./NativeTerminalModel";
+import { NativeFrameReceiver } from "./nativeFrame";
+import { createNativePtyOutput } from "./nativePtyOutput";
+import { registerNativeTick } from "./nativeTick";
+
+const MAX_PENDING_CONTROL_COMMANDS = 2048;
+const textEncoder = new TextEncoder();
+
+export function createNativeSession(
+  session: GhosttySession,
+  options: GhosttyTerminalModelOptions,
+  onFrame: () => boolean,
+): TerminalCoreSession {
+  const writer = session.writer;
+  let pendingControls = 0;
+  const enqueueControl = (
+    run: (id: number) => Promise<unknown>,
+    cancel?: () => void,
+  ): boolean => {
+    if (pendingControls >= MAX_PENDING_CONTROL_COMMANDS) return false;
+    pendingControls++;
+    const accepted = writer.enqueue({
+      byteLength: 0,
+      run(id) {
+        pendingControls--;
+        return run(id);
+      },
+      cancel() {
+        pendingControls--;
+        cancel?.();
+      },
+    });
+    if (!accepted) pendingControls--;
+    return accepted;
+  };
+  let pendingFit: [number, number, number, number] | null = null;
+  const resize = (
+    cols: number,
+    rows: number,
+    pixelWidth: number,
+    pixelHeight: number,
+  ) => {
+    if (!session.pty) {
+      pendingFit = [cols, rows, pixelWidth, pixelHeight];
+      return;
+    }
+    enqueueControl((id) =>
+      invoke("pty_resize", { id, cols, rows, pixelWidth, pixelHeight }),
+    );
+  };
+  const model = new NativeTerminalModel(
+    options,
+    (intent) =>
+      enqueueControl((id) => invoke("pty_native_intent", { id, intent })),
+    (intent) => {
+      if (!session.pty) return Promise.resolve(null);
+      return new Promise((resolve, reject) => {
+        const cancel = () =>
+          reject(new Error("Terminal output is unavailable"));
+        if (
+          !enqueueControl(
+            (id) =>
+              invoke<string | null>("pty_native_intent", { id, intent }).then(
+                resolve,
+                reject,
+              ),
+            cancel,
+          )
+        )
+          cancel();
+      });
+    },
+    (input) => enqueueNativeTerminalInput(session, input),
+    resize,
+  );
+  const frames = new NativeFrameReceiver((frame) => {
+    if (onFrame()) model.apply(frame);
+  });
+  let output: ReturnType<typeof createNativePtyOutput> | undefined;
+
+  return {
+    model,
+    setPaneVisible(visible) {
+      output?.setPaneVisible(visible);
+      frames.setPaneVisible(visible);
+      return model.setPaneVisible(visible);
+    },
+    flushFit() {
+      if (!pendingFit) return;
+      resize(...pendingFit);
+      pendingFit = null;
+    },
+    connectOutput(id: number, fail: (error: unknown) => void) {
+      const tick = registerNativeTick(id, (error) => {
+        tick.dispose();
+        fail(error);
+      });
+      const connection = createNativePtyOutput({
+        receive: (bytes) => frames.receive(bytes),
+        reset: () => {
+          frames.reset();
+          model.resetPresentation();
+        },
+        requestTick: tick.request,
+      });
+      output = connection;
+      connection.setPaneVisible(session.visible);
+      return {
+        ...connection,
+        refresh: () => tick.request(true),
+        dispose: () => {
+          tick.dispose();
+          frames.reset();
+          output = undefined;
+        },
+      };
+    },
+  };
+}
+
+function enqueueNativeTerminalInput(
+  session: GhosttySession,
+  input: NativeInput,
+): boolean {
+  if (session.disposed || session.shellExited) return false;
+  if (
+    input.kind !== "submit" &&
+    ghosttyBlocks(session.leafId)?.getMode() === "prompt"
+  ) {
+    if (
+      input.kind === "key" &&
+      input.key === Key.C &&
+      input.action !== KeyAction.RELEASE &&
+      input.mods & Mods.CTRL
+    ) {
+      return session.writer.enqueue(Uint8Array.of(3));
+    }
+    return false;
+  }
+  if (
+    !session.writer.enqueue({
+      byteLength: textEncoder.encode(JSON.stringify(input)).byteLength,
+      run: (id) => invoke("pty_native_input", { id, input }),
+    })
+  )
+    return false;
+  if (
+    (input.kind === "key" &&
+      input.action !== KeyAction.RELEASE &&
+      (input.key === Key.ENTER || input.key === Key.KP_ENTER)) ||
+    (input.kind === "paste" && /[\r\n]/.test(input.text))
+  )
+    session.commandTracked = false;
+  return true;
+}

@@ -4,7 +4,7 @@ Terax loads `TERAX.md` from the workspace root as agent memory (similar to AGENT
 
 ## Project
 
-**Terax**: open-source AI-native terminal emulator. Tauri 2 + Rust (`portable-pty`) backend, React 19 + TypeScript + libghostty-vt WASM client (WebGPU, Terax WebGL fallback), BYOK AI via Vercel AI SDK v6.
+**Terax**: open-source AI-native terminal emulator. Tauri 2 + Rust (`portable-pty`) backend, React 19 + TypeScript + native libghostty-vt terminal (WebGPU, Terax WebGL fallback), BYOK AI via Vercel AI SDK v6.
 
 - Bundle id: `app.crynta.terax`
 - Package manager: **pnpm**
@@ -32,12 +32,13 @@ A change to a core subsystem (terminal/shell spawn, workspace auth, git, fs, IPC
 ## Terminal migration status
 
 libghostty-vt is the only terminal model. WebGPU is the default renderer and
-Terax WebGL is the compatibility fallback. Each leaf owns one persistent model
-in its own WebAssembly instance (the module is compiled once and shared), so
-closing a leaf drops its linear memory and scrollback instead of leaving a
-high-water mark; nothing may retain a view into a disposed model's memory.
-Scrollback summed over all leaves is capped by a budget (192 MiB, scaled fairly
-between leaves, never pruning history already held). Presentation resources are
+Terax WebGL is the compatibility fallback. Each leaf owns a native libghostty-vt
+model in the PTY host. Visible panes receive packed row damage over the PTY
+stream. During this release, a pane that fails native initialization, or selects
+`terax.experimental.terminal-backend=adapted` in local storage, loads the adapted
+WASM runtime and gets its own instance. Closing a leaf releases its model.
+Native scrollback is capped at 8 MiB per leaf and the configured line limit.
+Adapted leaves share a 192 MiB budget without pruning history already held. Presentation resources are
 shared, bounded, and released for hidden leaves.
 All visible WebGPU panes of a window draw into one canvas that covers the
 terminal area (`gpu/WebGpuWindowCanvas.ts`; the `[data-terminal-area]` layer of
@@ -104,7 +105,7 @@ fallback defers the same way per pane (top-anchored).
 The WebGPU path (renderer v2, `docs/architecture/terminal-renderer-v2.md`) runs
 no per-cell JavaScript. Ghostty encodes 16-byte cell records natively and
 reports only rows whose bytes changed. The surface uploads those ranges straight
-from WASM memory (`consumeGpuFrame`) into a storage buffer, and nothing may call
+from the model’s packed frame (`consumeGpuFrame`) into a storage buffer, and nothing may call
 the model between that frame and the upload because the view is borrowed. It
 never touches the structure-of-arrays APIs, which would flip the model's format;
 only the WebGL fallback uses them. A background pass derives each cell from its
@@ -146,7 +147,7 @@ computing shapes are drawn procedurally at exactly the cell size, not from the
 font, with Ghostty's sprite geometry (`gpu/BuiltinGlyphs.ts`, pure, shared by
 the WebGPU and WebGL atlases), so borders and bars join seamlessly at every size
 and ratio. They ignore bold and italic and skip the text contrast curve.
-Native cell, grapheme and hyperlink presentation buffers allocate on first use
+Adapted WASM cell, grapheme and hyperlink presentation buffers allocate on first use
 and return to the WASM allocator when a pane is hidden. Hidden parsing does not
 rebuild them. Window pauses (occlusion, sleep) retain them and the uploaded cell
 data.
@@ -235,7 +236,7 @@ OSC 8 links take precedence. Links use pointer events (the selection controller 
 only the latest pending value across the window.
 
 The adapted Ghostty revision is pinned in `packages/ghostty-core/adapted/UPSTREAM.md`.
-Both SIMD and scalar artifacts are shipped; the loader fetches only the variant
+Both SIMD and scalar fallback artifacts are shipped. An adapted pane fetches only the variant
 the webview supports. Scalar validation explicitly disables SIMD instructions
 and types. This avoids changing OS minimums solely for the WASM SIMD requirement;
 actual older WKWebView and WebKitGTK compatibility still needs platform tests.

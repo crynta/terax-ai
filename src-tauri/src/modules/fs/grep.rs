@@ -25,7 +25,7 @@ const INTERACTIVE_KEY: &str = "grep-interactive";
 /// keystrokes spawned a dozen threads per query.
 const WALK_THREADS: usize = 4;
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 pub struct GrepHit {
     pub path: String,
     pub rel: String,
@@ -33,7 +33,7 @@ pub struct GrepHit {
     pub text: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 pub struct GrepResponse {
     pub hits: Vec<GrepHit>,
     pub truncated: bool,
@@ -174,6 +174,7 @@ fn search_tree(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_grep(
     pattern: String,
     root: String,
@@ -239,6 +240,7 @@ pub fn run_grep(
 /// generation is bumped when the command is dispatched, so the previous walk
 /// stops even though it is still occupying a blocking thread.
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_grep_interactive(
     supersede: State<'_, Supersede>,
     pattern: String,
@@ -285,19 +287,20 @@ pub fn run_grep_interactive(
     ))
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 pub struct GlobHit {
     pub path: String,
     pub rel: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 pub struct GlobResponse {
     pub hits: Vec<GlobHit>,
     pub truncated: bool,
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_glob(
     pattern: String,
     root: String,

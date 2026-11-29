@@ -147,13 +147,17 @@ Latest installers are on the [Releases](https://github.com/crynta/terax-ai/relea
 - Rust (stable), https://rustup.rs
 - Node 22+ and [pnpm](https://pnpm.io)
 - Tauri prerequisites for your platform, https://tauri.app/start/prerequisites/
+- Python 3.12+ and `minisign` on PATH for native terminal provisioning.
 
 **Run**
 ```bash
+python3 scripts/provision-native-vt.py  # use python on Windows
 pnpm install
 pnpm tauri dev          # development
 pnpm tauri build        # production bundle
 ```
+
+To share verified native inputs across checkouts, set `TERAX_VT_TOOLS` to the provisioned `.tools` directory.
 
 **Checks**
 ```bash

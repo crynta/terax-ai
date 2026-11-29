@@ -3,7 +3,7 @@ import type { GhosttyTerminalModelApi } from "../GhosttyTerminalModel";
 export type MouseHost = {
   readonly model: Pick<
     GhosttyTerminalModelApi,
-    "cols" | "rows" | "mode" | "modes"
+    "cols" | "rows" | "mode" | "modes" | "nativeInput"
   >;
   readonly pointerTarget: HTMLElement;
   readonly cellSize: () => { width: number; height: number };
@@ -146,6 +146,7 @@ export class TerminalMouse {
   wheel(event: MouseEvent, up: boolean, times: number): void {
     const position = this.position(event);
     if (!position || times <= 0) return;
+    if (this.nativeReport(up ? 64 : 65, position, false, event, times)) return;
     const report = this.report(up ? 64 : 65, position, false, event);
     const reports = new Uint8Array(report.length * times);
     for (let index = 0; index < times; index++)
@@ -208,12 +209,32 @@ export class TerminalMouse {
       : Uint8Array.from(bytes);
   }
 
+  private nativeReport(
+    button: number,
+    position: { col: number; row: number },
+    release: boolean,
+    event: MouseEvent,
+    times: number,
+  ): boolean {
+    if (!this.host.model.nativeInput) return false;
+    this.host.model.nativeInput({
+      kind: "mouse",
+      button,
+      ...position,
+      release,
+      modifiers: terminalMouseModifiers(event),
+      times,
+    });
+    return true;
+  }
+
   private send(
     button: number,
     position: { col: number; row: number },
     release: boolean,
     event: MouseEvent,
   ): void {
+    if (this.nativeReport(button, position, release, event, 1)) return;
     if (release && this.host.model.mode(9)) return;
     this.host.send(this.report(button, position, release, event));
   }

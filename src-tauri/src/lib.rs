@@ -11,23 +11,54 @@ use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 #[cfg(target_os = "macos")]
 use tauri::{PhysicalPosition, WindowEvent};
 use tauri_plugin_window_state::StateFlags;
+use terax_state::settings_store::SettingsStore;
 
-/// Drained on first read so HMR / re-mounts can't replay the launch dir.
 #[derive(Default)]
-struct LaunchDir(Mutex<Option<String>>);
+struct LaunchInbox {
+    pending: LaunchTarget,
+    owner: LaunchOwner,
+}
 
-/// Drained on first read so HMR / re-mounts can't replay the launch files.
-#[derive(Default)]
-struct LaunchFiles(Mutex<Vec<String>>);
+#[derive(Default, PartialEq, Eq)]
+enum LaunchOwner {
+    #[default]
+    Pending,
+    Legacy,
+    Native,
+}
 
-#[tauri::command]
-fn get_launch_dir(state: State<'_, LaunchDir>) -> Option<String> {
-    state.0.lock().expect("LaunchDir mutex poisoned").take()
+impl LaunchInbox {
+    #[cfg(target_os = "macos")]
+    fn opened(&mut self, target: &LaunchTarget) {
+        self.pending.dir.clone_from(&target.dir);
+        if self.owner == LaunchOwner::Legacy {
+            self.pending.files.clone_from(&target.files);
+        } else {
+            self.pending.files.extend_from_slice(&target.files);
+        }
+    }
 }
 
 #[tauri::command]
-fn get_launch_files(state: State<'_, LaunchFiles>) -> Vec<String> {
-    std::mem::take(&mut *state.0.lock().expect("LaunchFiles mutex poisoned"))
+#[specta::specta]
+fn get_launch_dir(state: State<'_, Mutex<LaunchInbox>>) -> Option<String> {
+    let mut inbox = state.lock().unwrap();
+    if inbox.owner == LaunchOwner::Native {
+        return None;
+    }
+    inbox.owner = LaunchOwner::Legacy;
+    inbox.pending.dir.take()
+}
+
+#[tauri::command]
+#[specta::specta]
+fn get_launch_files(state: State<'_, Mutex<LaunchInbox>>) -> Vec<String> {
+    let mut inbox = state.lock().unwrap();
+    if inbox.owner == LaunchOwner::Native {
+        return Vec::new();
+    }
+    inbox.owner = LaunchOwner::Legacy;
+    std::mem::take(&mut inbox.pending.files)
 }
 
 enum LaunchEntry {
@@ -86,6 +117,7 @@ const fn settings_always_on_top(is_macos: bool) -> bool {
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Result<(), String> {
     let url_path = match tab.as_deref() {
         Some(t) if !t.is_empty() => format!("settings.html?tab={}", t),
@@ -162,6 +194,216 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     Ok(())
 }
 
+fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
+    let builder = tauri_specta::Builder::new().typ::<terax_state::settings::Settings>();
+    let builder = builder.commands(tauri_specta::collect_commands![
+        pty::pty_open,
+        pty::pty_native_tick,
+        pty::pty_native_intent,
+        pty::pty_native_input,
+        pty::pty_stream_open,
+        modules::settings::settings_update::<tauri::Wry>,
+        modules::settings::settings_reset,
+        modules::settings::settings_set_lsp_activation,
+        modules::settings::themes_custom_save,
+        modules::settings::themes_custom_get,
+        modules::settings::themes_custom_delete,
+        modules::workspace_state::workspace_boot,
+        modules::workspace_state::workspace_command,
+        modules::workspace_state::workspace_switch_environment,
+        modules::workspace_state::workspace_pane,
+        modules::workspace_state::workspace_close_plan,
+        modules::workspace_state::workspace_close,
+        modules::workspace_state::workspace_flush,
+        modules::agent_state::agent_focus,
+        modules::agent_state::agent_acknowledge,
+        modules::palette::palette_query,
+        modules::palette::palette_record_use,
+        modules::palette::palette_record_recent_file,
+        modules::palette::palette_migrate_legacy,
+        modules::updater::updater_check_now,
+        modules::updater::updater_download_and_install,
+        modules::updater::updater_dismiss,
+        modules::state_stream::state_stream_open,
+        modules::explorer::explorer_open,
+        modules::explorer::explorer_set_expanded,
+        modules::explorer::explorer_refresh,
+        modules::explorer::explorer_set_preferences,
+        modules::explorer::explorer_create,
+        modules::explorer::explorer_rename,
+        modules::explorer::explorer_plan_move,
+        modules::explorer::explorer_relative_path,
+        modules::explorer::explorer_move,
+        modules::explorer::explorer_delete,
+        modules::explorer::explorer_copy,
+        modules::explorer::explorer_clipboard_set,
+        modules::explorer::explorer_paste,
+        modules::scm::scm_open,
+        modules::scm::scm_plan_context,
+        modules::scm::scm_refresh,
+        modules::scm::scm_get_target,
+        modules::scm::scm_set_target,
+        modules::state_stream::state_subscribe,
+        modules::state_stream::state_unsubscribe,
+        pty::pty_set_presentation,
+        pty::pty_set_colors,
+        pty::pty_diagnostics,
+        pty::pty_resize,
+        pty::pty_close,
+        pty::pty_close_all,
+        pty::pty_has_foreground_process,
+        pty::pty_has_foreground_job,
+        pty::pty_shell_name,
+        pty::pty_session_shell,
+        pty::pty_list_shells,
+        fs::tree::list_subdirs,
+        fs::tree::fs_read_dir,
+        fs::file::fs_read_file,
+        fs::ai::ai_read_file,
+        fs::ai::ai_read_dir,
+        fs::ai::ai_grep,
+        fs::ai::ai_glob,
+        fs::assets::asset_grant,
+        fs::assets::asset_revoke,
+        fs::project_memory::fs_read_project_memory,
+        fs::file::fs_write_file,
+        fs::file::fs_stat,
+        fs::file::fs_canonicalize,
+        fs::mutate::fs_create_file,
+        fs::mutate::fs_create_dir,
+        fs::mutate::fs_rename,
+        fs::mutate::fs_move,
+        fs::mutate::fs_delete,
+        fs::mutate::fs_delete_batch,
+        fs::copy::fs_copy,
+        fs::clipboard::fs_clipboard_paths,
+        fs::watch::fs_watch_add,
+        fs::watch::fs_watch_remove,
+        lsp::lsp_detect,
+        lsp::lsp_host_pid,
+        lsp::lsp_resolve_root,
+        lsp::lsp_send,
+        lsp::lsp_kill,
+        fs::search::fs_search,
+        fs::search::fs_warm_index,
+        fs::search::fs_list_files,
+        fs::grep::fs_grep,
+        fs::grep::fs_grep_interactive,
+        fs::grep::fs_glob,
+        git::commands::git_resolve_repo,
+        git::commands::git_panel_snapshot,
+        git::commands::git_status,
+        git::commands::git_diff,
+        git::commands::git_diff_content,
+        git::commands::git_stage,
+        git::commands::git_unstage,
+        git::commands::git_discard,
+        git::commands::git_commit,
+        git::commands::git_fetch,
+        git::commands::git_pull_ff_only,
+        git::commands::git_push,
+        git::commands::git_history_page,
+        git::commands::git_history_remote_web,
+        git::commands::git_log,
+        git::commands::git_show_commit,
+        git::commands::git_commit_files,
+        git::commands::git_commit_file_diff,
+        git::commands::git_remote_url,
+        git::commands::git_list_branches,
+        git::commands::git_checkout_branch,
+        git::commands_review::git_merge_base,
+        git::commands_review::git_diff_summary,
+        git::commands_review::git_diff_file,
+        git::commands_review::git_apply_hunks,
+        git::commands_review::git_worktree_list,
+        git::commands_review::git_worktree_add,
+        git::commands_tasks::task_project_config,
+        git::commands_tasks::task_worktree_list,
+        git::commands_tasks::task_worktree_create,
+        git::commands_tasks::task_worktree_prepare_archive,
+        git::commands_tasks::task_worktree_archive,
+        git::commands_tasks::task_worktree_restore,
+        git::commands_tasks::task_worktree_disk_usage,
+        git::commands_review::git_worktree_remove,
+        git::commands_review::git_worktree_prune,
+        git::commands_review::git_checkpoint_create,
+        git::commands_review::git_checkpoint_list,
+        git::commands_review::git_checkpoint_restore,
+        git::commands_review::git_checkpoint_prune,
+        git::commands_review::git_branch_create,
+        git::commands_review::git_branch_rename,
+        git::commands_review::git_upstream_info,
+        git::commands_review::git_watch,
+        git::commands_review::git_unwatch,
+        shell::shell_run_command,
+        shell::shell_session_open,
+        shell::shell_session_run,
+        shell::shell_session_close,
+        shell::shell_bg_spawn,
+        shell::shell_bg_logs,
+        shell::shell_bg_kill,
+        shell::shell_bg_list,
+        workspace::wsl_list_distros,
+        workspace::wsl_default_distro,
+        workspace::ipc::wsl_home,
+        workspace::workspace_authorize,
+        workspace::workspace_current_dir,
+        control::control_frontend_ready,
+        control::control_respond,
+        modules::agent_events::agent_decisions_ready,
+        modules::agent_events::agent_decision_respond,
+        get_launch_dir,
+        get_launch_files,
+        open_settings_window,
+        agent::agent_enable_hooks,
+        agent::agent_disable_hooks,
+        agent::agent_hooks_plan,
+        agent::agent_hooks_apply,
+        agent::agent_hooks_status,
+        secrets::secrets_get,
+        secrets::secrets_set,
+        secrets::secrets_delete,
+        secrets::secrets_get_all,
+        net::lm_ping,
+        net::ai_http_cancel,
+        net::ai_http_ack,
+        modules::ai_sessions::ai_session_delete,
+        modules::ai_sessions::ai_session_finish_migration,
+        modules::ai_sessions::ai_session_prune_backup,
+        history::history_suggest,
+        history::history_commands,
+        history::history_record,
+        history::history_list,
+        vibrancy::window_backdrop_kind,
+        vibrancy::window_set_backdrop,
+        modules::window_presentation::window_presentation_state,
+    ]);
+    builder
+        .typ::<terax_state::workspace::WorkspaceView>()
+        .typ::<terax_state::workspace::SpaceView<'static>>()
+        .typ::<terax_state::agents::AgentEntity>()
+        .typ::<terax_state::agents::AgentsSummary>()
+        .typ::<terax_state::agents::policy::NotificationEffect>()
+        .typ::<terax_state::explorer::Node>()
+        .typ::<terax_state::explorer::Meta>()
+        .typ::<terax_state::scm::ScmSummary>()
+        .typ::<terax_state::scm::ScmFile>()
+        .typ::<terax_state::updater::UpdaterSnapshot>()
+}
+
+#[cfg(feature = "bench")]
+fn bench_bindings() -> tauri_specta::Builder<tauri::Wry> {
+    tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
+        modules::bench::bench_config,
+        modules::bench::bench_window,
+        modules::bench::bench_exit,
+    ])
+}
+
+#[cfg(test)]
+#[path = "tests/bindings.rs"]
+mod bindings_tests;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
@@ -187,7 +429,30 @@ pub fn run() {
     let control_state = control::ControlState::default();
     let control_for_setup = control_state.clone();
 
+    let invoke_handler = command_bindings().invoke_handler();
+    #[cfg(feature = "bench")]
+    let bench_handler = bench_bindings().invoke_handler();
+    // Keep raw IPC bodies, headers, responses and channels on their existing handlers.
+    let raw_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        pty::pty_write,
+        lsp::lsp_spawn,
+        net::ai_http_stream,
+        modules::ai_sessions::ai_session_load,
+        modules::ai_sessions::ai_session_save,
+    ];
+
     let builder = tauri::Builder::default();
+    #[cfg(feature = "native-vt")]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("terminal-clipboard")
+            .on_event(|_, event| {
+                if matches!(event, tauri::RunEvent::Exit) {
+                    pty::stop_clipboard_writes();
+                }
+            })
+            .build(),
+    );
+    // The terminal clipboard guard runs before this plugin drops its handle.
     let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -205,7 +470,7 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_autostart::Builder::new().build())
-        .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(modules::legacy_store::LegacyStore::default())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(
@@ -216,16 +481,26 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         // One async scheme multiplexes every terminal's output; see pty/hub.rs.
         .register_asynchronous_uri_scheme_protocol("terax-pty", pty::stream_protocol)
+        .register_asynchronous_uri_scheme_protocol("terax-state", modules::state_stream::protocol)
         .register_asynchronous_uri_scheme_protocol("asset", fs::assets::serve)
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                if let Some(grants) = webview.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(webview.label()); }
+                if let Some(grants) = webview.try_state::<fs::assets::AssetGrants>() {
+                    grants.revoke_owner(webview.label());
+                }
                 if let Some(state) = webview.try_state::<net::AiStreamState>() {
                     state.cancel_window(webview.window().label());
                 }
                 if let Some(state) = webview.try_state::<pty::PtyState>() {
                     state.reset_webview(webview.label());
                 }
+                if let Some(state) = webview.try_state::<modules::state_stream::StateStream>() {
+                    state.close(webview.label(), webview.app_handle());
+                    modules::agent_state::reset_focus(webview.app_handle(), webview.label());
+                }
+                webview
+                    .state::<modules::palette::PaletteState>()
+                    .close(webview.label());
                 // The reloaded page has no decision UI until it announces one.
                 if let Some(state) = webview.try_state::<control::ControlState>() {
                     state
@@ -238,8 +513,17 @@ pub fn run() {
         .setup(move |_app| {
             #[cfg(feature = "bench")]
             modules::bench::guard(_app.handle())?;
+            let hub = _app
+                .state::<modules::state_stream::StateStream>()
+                .hub
+                .clone();
+            _app.manage(SettingsStore::load(&_app.path().app_data_dir()?, hub)?);
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
+            modules::agent_state::initialize(
+                &_app.state::<modules::state_stream::StateStream>().hub,
+            );
+            modules::updater::initialize(_app.handle());
             if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
                 log::warn!("could not start Terax control server: {error}");
             }
@@ -257,7 +541,13 @@ pub fn run() {
             }
             Ok(())
         })
+        .manage(modules::agent_state::AgentService::default())
+        .manage(modules::updater::Updater::default())
+        .manage(modules::palette::PaletteState::default())
         .manage(pty::PtyState::default())
+        .manage(modules::explorer::ExplorerState::default())
+        .manage(modules::scm::ScmState::default())
+        .manage(modules::state_stream::StateStream::default())
         .manage(net::AiStreamState::default())
         .manage(modules::ai_sessions::SessionFilesState::default())
         .manage(modules::window_presentation::WindowPresentationState::default())
@@ -279,173 +569,68 @@ pub fn run() {
             }
             registry
         })
-        .manage(LaunchDir(Mutex::new(cli_dir)))
-        .manage(LaunchFiles(Mutex::new(launch.files)))
-        .invoke_handler(tauri::generate_handler![
-            pty::pty_open,
-            pty::pty_write,
-            pty::pty_stream_open,
-            pty::pty_set_presentation,
-            pty::pty_set_colors,
-            pty::pty_diagnostics,
-            pty::pty_resize,
-            pty::pty_close,
-            pty::pty_close_all,
-            pty::pty_has_foreground_process,
-            pty::pty_has_foreground_job,
-            pty::pty_shell_name,
-            pty::pty_session_shell,
-            pty::pty_list_shells,
-            fs::tree::list_subdirs,
-            fs::tree::fs_read_dir,
-            fs::file::fs_read_file,
-            fs::ai::ai_read_file,
-            fs::ai::ai_read_dir,
-            fs::ai::ai_grep,
-            fs::ai::ai_glob,
-            fs::assets::asset_grant,
-            fs::assets::asset_revoke,
-            fs::project_memory::fs_read_project_memory,
-            fs::file::fs_write_file,
-            fs::file::fs_stat,
-            fs::file::fs_canonicalize,
-            fs::mutate::fs_create_file,
-            fs::mutate::fs_create_dir,
-            fs::mutate::fs_rename,
-            fs::mutate::fs_move,
-            fs::mutate::fs_delete,
-            fs::mutate::fs_delete_batch,
-            fs::copy::fs_copy,
-            fs::clipboard::fs_clipboard_paths,
-            fs::watch::fs_watch_add,
-            fs::watch::fs_watch_remove,
-            lsp::lsp_detect,
-            lsp::lsp_host_pid,
-            lsp::lsp_resolve_root,
-            lsp::lsp_spawn,
-            lsp::lsp_send,
-            lsp::lsp_kill,
-            fs::search::fs_search,
-            fs::search::fs_warm_index,
-            fs::search::fs_list_files,
-            fs::grep::fs_grep,
-            fs::grep::fs_grep_interactive,
-            fs::grep::fs_glob,
-            git::commands::git_resolve_repo,
-            git::commands::git_panel_snapshot,
-            git::commands::git_status,
-            git::commands::git_diff,
-            git::commands::git_diff_content,
-            git::commands::git_stage,
-            git::commands::git_unstage,
-            git::commands::git_discard,
-            git::commands::git_commit,
-            git::commands::git_fetch,
-            git::commands::git_pull_ff_only,
-            git::commands::git_push,
-            git::commands::git_log,
-            git::commands::git_show_commit,
-            git::commands::git_commit_files,
-            git::commands::git_commit_file_diff,
-            git::commands::git_remote_url,
-            git::commands::git_list_branches,
-            git::commands::git_checkout_branch,
-            git::commands_review::git_merge_base,
-            git::commands_review::git_diff_summary,
-            git::commands_review::git_diff_file,
-            git::commands_review::git_apply_hunks,
-            git::commands_review::git_worktree_list,
-            git::commands_review::git_worktree_add,
-            git::commands_tasks::task_project_config,
-            git::commands_tasks::task_worktree_list,
-            git::commands_tasks::task_worktree_create,
-            git::commands_tasks::task_worktree_prepare_archive,
-            git::commands_tasks::task_worktree_archive,
-            git::commands_tasks::task_worktree_restore,
-            git::commands_tasks::task_worktree_disk_usage,
-            git::commands_review::git_worktree_remove,
-            git::commands_review::git_worktree_prune,
-            git::commands_review::git_checkpoint_create,
-            git::commands_review::git_checkpoint_list,
-            git::commands_review::git_checkpoint_restore,
-            git::commands_review::git_checkpoint_prune,
-            git::commands_review::git_branch_create,
-            git::commands_review::git_branch_rename,
-            git::commands_review::git_upstream_info,
-            git::commands_review::git_watch,
-            git::commands_review::git_unwatch,
-            shell::shell_run_command,
-            shell::shell_session_open,
-            shell::shell_session_run,
-            shell::shell_session_close,
-            shell::shell_bg_spawn,
-            shell::shell_bg_logs,
-            shell::shell_bg_kill,
-            shell::shell_bg_list,
-            workspace::wsl_list_distros,
-            workspace::wsl_default_distro,
-            workspace::ipc::wsl_home,
-            workspace::workspace_authorize,
-            workspace::workspace_current_dir,
-            control::control_frontend_ready,
-            control::control_respond,
-            modules::agent_events::agent_decisions_ready,
-            modules::agent_events::agent_decision_respond,
-            get_launch_dir,
-            get_launch_files,
-            open_settings_window,
-            agent::agent_enable_hooks,
-            agent::agent_disable_hooks,
-            agent::agent_hooks_plan,
-            agent::agent_hooks_apply,
-            agent::agent_hooks_status,
-            secrets::secrets_get,
-            secrets::secrets_set,
-            secrets::secrets_delete,
-            secrets::secrets_get_all,
-            net::lm_ping,
-            net::ai_http_stream,
-            net::ai_http_cancel,
-            net::ai_http_ack,
-            modules::ai_sessions::ai_session_load,
-            modules::ai_sessions::ai_session_save,
-            modules::ai_sessions::ai_session_delete,
-            modules::ai_sessions::ai_session_finish_migration,
-            modules::ai_sessions::ai_session_prune_backup,
-            history::history_suggest,
-            history::history_commands,
-            history::history_record,
-            history::history_list,
-            vibrancy::window_backdrop_kind,
-            vibrancy::window_set_backdrop,
-            modules::window_presentation::window_presentation_state,
+        .manage(Mutex::new(LaunchInbox {
+            pending: launch,
+            ..Default::default()
+        }))
+        .manage(modules::workspace_state::WorkspaceService::default())
+        .invoke_handler(move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
             #[cfg(feature = "bench")]
-            modules::bench::bench_config,
-            #[cfg(feature = "bench")]
-            modules::bench::bench_window,
-            #[cfg(feature = "bench")]
-            modules::bench::bench_exit,
-        ])
+            if matches!(
+                invoke.message.command(),
+                "bench_config" | "bench_window" | "bench_exit"
+            ) {
+                return bench_handler(invoke);
+            }
+            match invoke.message.command() {
+                "ai_session_load" | "ai_session_save" | "ai_http_stream" | "lsp_spawn"
+                | "pty_write" => raw_handler(invoke),
+                _ => invoke_handler(invoke),
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
             match event {
                 tauri::RunEvent::WindowEvent {
                     label,
+                    event: tauri::WindowEvent::Focused(true),
+                    ..
+                } => modules::scm::window_focused(app, &label),
+                tauri::RunEvent::WindowEvent {
+                    label,
                     event: tauri::WindowEvent::Destroyed,
                     ..
                 } => {
-                    if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(&label); }
+                    if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() {
+                        grants.revoke_owner(&label);
+                    }
+                    app.state::<modules::palette::PaletteState>().close(&label);
                     if let Some(state) = app.try_state::<net::AiStreamState>() {
                         state.cancel_window(&label);
                     }
                     if let Some(state) = app.try_state::<pty::PtyState>() {
                         state.destroy_webview(&label);
                     }
+                    if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
+                        state.close(&label, app);
+                        modules::agent_state::close_window(app, &label);
+                    }
                 }
                 // Servers exit on stdin EOF, but destructors are not guaranteed
                 // on process exit; kill explicitly.
                 tauri::RunEvent::Exit => {
+                    if let Some(store) = app.try_state::<SettingsStore>() {
+                        if let Err(error) = store.close() {
+                            log::error!("Could not flush settings on exit: {error}");
+                        }
+                    }
+                    if let Err(e) = app
+                        .state::<modules::workspace_state::WorkspaceService>()
+                        .flush()
+                    {
+                        log::error!("Could not save workspace on exit: {e}");
+                    }
                     #[cfg(target_os = "macos")]
                     modules::window_presentation::macos::uninstall();
                     if let Some(state) = app.try_state::<lsp::LspState>() {
@@ -476,12 +661,20 @@ pub fn run() {
                         if let Some(registry) = app.try_state::<workspace::WorkspaceRegistry>() {
                             let _ = registry.authorize(dir);
                         }
-                        if let Some(state) = app.try_state::<LaunchDir>() {
-                            *state.0.lock().expect("LaunchDir mutex poisoned") = Some(dir.clone());
-                        }
                     }
-                    if let Some(state) = app.try_state::<LaunchFiles>() {
-                        *state.0.lock().expect("LaunchFiles mutex poisoned") = target.files.clone();
+                    let native_owner = {
+                        let state = app.state::<Mutex<LaunchInbox>>();
+                        let mut inbox = state.lock().unwrap();
+                        inbox.opened(&target);
+                        inbox.owner == LaunchOwner::Native
+                    };
+                    if native_owner {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            if let Err(e) = modules::workspace_state::open_pending(&app) {
+                                log::warn!("Could not open requested files: {e}");
+                            }
+                        });
                     }
                     let _ = app.emit("terax:open-file", target.files);
                 }

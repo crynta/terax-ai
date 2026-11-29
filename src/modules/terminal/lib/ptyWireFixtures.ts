@@ -9,13 +9,17 @@ export function encodeFrames(frames: readonly PtyFrame[]): Uint8Array {
     let kind: number;
     let payload: Uint8Array;
     switch (frame.kind) {
-      case "data": {
-        kind = 1;
-        payload = new Uint8Array(8 + frame.bytes.length);
+      case "data":
+      case "native":
+      case "native-reset": {
+        kind = frame.kind === "data" ? 1 : frame.kind === "native" ? 5 : 6;
+        payload = new Uint8Array(
+          8 + (frame.kind === "native-reset" ? 0 : frame.bytes.length),
+        );
         const view = new DataView(payload.buffer);
         view.setUint32(0, frame.offset % 2 ** 32, true);
         view.setUint32(4, Math.floor(frame.offset / 2 ** 32), true);
-        payload.set(frame.bytes, 8);
+        if (frame.kind !== "native-reset") payload.set(frame.bytes, 8);
         break;
       }
       case "exit":
@@ -28,7 +32,8 @@ export function encodeFrames(frames: readonly PtyFrame[]): Uint8Array {
         payload = encoder.encode(frame.reason);
         break;
       case "sync":
-        kind = 4;
+      case "native-dirty":
+        kind = frame.kind === "sync" ? 4 : 7;
         payload = new Uint8Array(0);
         break;
     }

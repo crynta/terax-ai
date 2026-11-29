@@ -10,8 +10,8 @@ vi.mock("@/modules/terminal/ghostty/windowPresentation", () => ({
     return () => bridge.listeners.delete(callback);
   },
 }));
-vi.mock("@/modules/terminal/ghostty/GhosttyCoreRuntime", () => ({
-  ghosttyCoreRuntimeDiagnostics: () => ({ wasmMemoryBytes: 0 }),
+vi.mock("@/modules/terminal/ghostty/adaptedCore", () => ({
+  adaptedCoreDiagnostics: () => null,
 }));
 vi.mock("@/modules/terminal/ghostty/gpu/WebGpuTerminalRuntime", () => ({
   webGpuTerminalRuntimeDiagnostics: () => null,

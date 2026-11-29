@@ -191,9 +191,15 @@ def build(args, source: Path, output: Path, target_dir: Path) -> Path:
     env = {**os.environ, "TERAX_BENCH": "1", "TERAX_BENCH_IDENTIFIER": IDENTIFIER, "CARGO_TARGET_DIR": str(target_dir)}
     started = time.monotonic()
     with (output / "build.log").open("w") as log:
+        print("Building the CLI sidecar...", flush=True)
+        cli = ["node", str(source / "scripts/build-cli.mjs")]
+        if args.profile == "release":
+            cli.append("--release")
+        subprocess.run(cli, cwd=source, env=env, stdout=log, stderr=log, check=True)
+        frontend_started = time.monotonic()
         print("Building the frontend (TERAX_BENCH=1)...", flush=True)
         subprocess.run([str(source / "node_modules/.bin/vite"), "build", "--outDir", str(dist), "--emptyOutDir"], cwd=source, env=env, stdout=log, stderr=log, check=True)
-        frontend_s = time.monotonic() - started
+        frontend_s = time.monotonic() - frontend_started
         print("Building the app (cargo %s, feature bench)..." % args.profile, flush=True)
         command = [str(source / "node_modules/.bin/tauri"), "build", "--bundles", "app", "--features", "bench", "--config", str(config)]
         if args.profile == "debug":

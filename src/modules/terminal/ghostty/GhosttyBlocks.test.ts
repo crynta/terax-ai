@@ -1,11 +1,11 @@
 import { readFile } from "node:fs/promises";
-import { beforeAll, describe, expect, it, vi } from "vitest";
-import { TeraxGhostty } from "@terax/ghostty-core/adapted";
 import { AdaptedGhosttyTerminalModel } from "@/modules/terminal/ghostty/AdaptedGhosttyTerminalModel";
 import {
   GhosttyBlocks,
   matchCellText,
 } from "@/modules/terminal/ghostty/GhosttyBlocks";
+import { TeraxGhostty } from "@terax/ghostty-core/adapted";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
   "Ghostty command blocks (%s)",
@@ -77,6 +77,39 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
         expect(await complete).toEqual([{ line: 1000, col: 0, len: 6 }]);
       } finally {
         vi.useRealTimers();
+        dispose();
+      }
+    });
+
+    it("uses Rust marker text and history cells for offscreen block actions", async () => {
+      const { model, blocks, write, dispose } = create();
+      try {
+        write(
+          `\x1b]133;C;long\x07needle\r\n${"line\r\n".repeat(18)}tail\x1b]133;D;0\x07`,
+        );
+        expect(model.viewportOriginLine()).toBeGreaterThan(0);
+        const readText = vi.fn(async () => "needle\n…\ntail\n");
+        const readCells = vi.fn(async (first: number, last: number) =>
+          Array.from({ length: last - first + 1 }, (_, index) =>
+            first + index === 0 ? [..."needle"] : [],
+          ),
+        );
+        Object.assign(model, {
+          readBlockTextAsync: readText,
+          readCellLinesAsync: readCells,
+        });
+        const readViewport = vi.spyOn(model, "readCellLine");
+        expect(await blocks.readOutputById("1")).toBe("needle\n…\ntail");
+        expect(readText).toHaveBeenCalledExactlyOnceWith(
+          expect.any(Number),
+          expect.any(Number),
+        );
+        expect(await blocks.searchBlock("1", "needle")).toEqual([
+          { line: 0, col: 0, len: 6 },
+        ]);
+        expect(readCells).toHaveBeenCalledExactlyOnceWith(0, 19);
+        expect(readViewport).not.toHaveBeenCalled();
+      } finally {
         dispose();
       }
     });

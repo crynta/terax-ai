@@ -260,7 +260,7 @@ impl RepoWatch {
     }
 }
 
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Clone, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitWatchInfo {
     pub watching: bool,
@@ -277,6 +277,19 @@ pub struct GitWatchInfo {
 struct ChangedPayload {
     repo: String,
     kinds: Vec<&'static str>,
+}
+
+pub(crate) fn matching_kinds<'a>(
+    source_repo: &str,
+    kinds: &'a [&'static str],
+    subscribed_repo: &str,
+    filter: Option<&'a [&'a str]>,
+) -> impl Iterator<Item = &'static str> + 'a {
+    let matches = source_repo == subscribed_repo;
+    kinds
+        .iter()
+        .copied()
+        .filter(move |kind| matches && filter.is_none_or(|allowed| allowed.contains(kind)))
 }
 
 enum Msg {
@@ -435,6 +448,7 @@ impl Host for AppHost {
     }
 
     fn emit(&self, payload: ChangedPayload) {
+        super::super::scm::watched(&self.0, &payload.repo, &payload.kinds);
         let _ = self.0.emit(EVENT, payload);
     }
 }
@@ -838,7 +852,7 @@ mod tests {
     type Event = (String, Vec<&'static str>);
 
     #[derive(Clone, Default)]
-    struct FakeHost {
+    pub(super) struct FakeHost {
         watched: Arc<Mutex<BTreeSet<PathBuf>>>,
         events: Arc<Mutex<Vec<Event>>>,
     }
@@ -864,7 +878,7 @@ mod tests {
         }
     }
 
-    fn engine_for(repo: &TestRepo) -> (Engine<FakeHost>, FakeHost, String, Layout) {
+    pub(super) fn engine_for(repo: &TestRepo) -> (Engine<FakeHost>, FakeHost, String, Layout) {
         let host = FakeHost::default();
         let engine = Engine {
             host: host.clone(),
@@ -877,11 +891,11 @@ mod tests {
         (engine, host, resolved.git_path, layout)
     }
 
-    fn touched(dirs: &[&str]) -> HashSet<String> {
+    pub(super) fn touched(dirs: &[&str]) -> HashSet<String> {
         dirs.iter().map(|d| d.to_string()).collect()
     }
 
-    fn events(host: &FakeHost) -> Vec<Vec<&'static str>> {
+    pub(super) fn events(host: &FakeHost) -> Vec<Vec<&'static str>> {
         std::mem::take(&mut *host.events.lock().unwrap())
             .into_iter()
             .map(|(_, kinds)| kinds)
@@ -1512,3 +1526,7 @@ mod tests {
         assert_eq!(collect_ref_dirs(common, 2).len(), 2);
     }
 }
+
+#[cfg(test)]
+#[path = "tests/scm_watch.rs"]
+mod scm_tests;

@@ -3,55 +3,11 @@
 //! and line counting. No I/O; everything is bytes in, structures out, so the
 //! callers can be tested against real repositories and this against fixtures.
 
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 
 pub const BINARY_SNIFF_BYTES: usize = 8000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum LineKind {
-    Context,
-    Add,
-    Remove,
-}
-
-fn serialize_lossy<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(&String::from_utf8_lossy(bytes))
-}
-
-/// One line of a hunk. `text` keeps the bytes git printed (a CRLF file keeps
-/// its `\r`), minus the leading marker and the line feed; it is only turned
-/// into a string at the serialization boundary, so a patch rebuilt from these
-/// lines is byte-exact even for files that are not UTF-8.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiffLine {
-    pub kind: LineKind,
-    #[serde(serialize_with = "serialize_lossy")]
-    pub text: Vec<u8>,
-    pub old_line: Option<u32>,
-    pub new_line: Option<u32>,
-    /// A "\ No newline at end of file" marker follows this line.
-    pub no_newline: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiffHunk {
-    /// Content-derived and stable for a given hunk of a given diff; the apply
-    /// commands re-diff and select by it, so a selection made against an older
-    /// diff can never silently land on different lines.
-    pub id: String,
-    #[serde(serialize_with = "serialize_lossy")]
-    pub header: Vec<u8>,
-    pub old_start: u32,
-    pub old_lines: u32,
-    pub new_start: u32,
-    pub new_lines: u32,
-    pub lines: Vec<DiffLine>,
-    pub added: u32,
-    pub removed: u32,
-}
+pub use terax_state::review::{DiffHunk, DiffLine, LineKind};
 
 /// One file's section of a patch.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -359,7 +315,7 @@ pub fn count_lines(content: &[u8]) -> u32 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum FileStatus {
     Added,
@@ -373,6 +329,10 @@ pub enum FileStatus {
 }
 
 impl FileStatus {
+    pub(super) fn allows_hunks(self, binary: bool, submodule: bool, symlink: bool) -> bool {
+        self == Self::Modified && !binary && !submodule && !symlink
+    }
+
     fn from_raw(letter: u8) -> Option<Self> {
         Some(match letter {
             b'A' => Self::Added,
@@ -387,7 +347,7 @@ impl FileStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffFileSummary {
     pub path: String,
@@ -499,7 +459,7 @@ pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
         .collect()
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffTotals {
     pub files: u32,

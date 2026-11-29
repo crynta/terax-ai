@@ -40,12 +40,18 @@ jobs:
       - name: Test
         run: pnpm test
 
+      - name: Test Solid frontend
+        run: pnpm test:web
+
       - name: React Compiler healthcheck (advisory)
         run: pnpm exec react-compiler-healthcheck
         continue-on-error: true
 
       - name: Build frontend
         run: pnpm build
+
+      - name: Build Solid frontend
+        run: pnpm build:web
 
       - name: Size budget
         run: pnpm size
@@ -106,6 +112,11 @@ jobs:
             librsvg2-dev \
             libssl-dev
 
+      - uses: ./.github/actions/native-vt
+        with:
+          platform: ubuntu-22.04
+          target: x86_64-unknown-linux-gnu
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -149,7 +160,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-24.04-arm]
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -162,7 +181,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev
 
+      - uses: ./.github/actions/native-vt
+        with:
+          platform: ${{ matrix.os }}
+          target: ${{ matrix.target }}
+
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+          components: clippy
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -176,9 +203,32 @@ jobs:
         working-directory: src-tauri
         run: cargo check --all-targets --locked
 
-      - name: cargo nextest
+      - name: Clippy with native VT
+        working-directory: src-tauri
+        run: cargo clippy --all-targets --locked -p terax -p terax-vt -p terax-vt-sys -- -D warnings
+
+      - name: Link and run native VT tests
+        working-directory: src-tauri
+        run: cargo test --locked -p terax-vt -p terax-vt-sys
+
+      - name: cargo nextest with native VT
         working-directory: src-tauri
         run: cargo nextest run --locked --retries 2
+
+      - uses: pnpm/action-setup@v6
+        if: runner.os == 'macOS'
+
+      - uses: actions/setup-node@v7
+        if: runner.os == 'macOS'
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Compare native VT and shipped WASM frames
+        if: runner.os == 'macOS'
+        run: |
+          pnpm install --frozen-lockfile
+          node scripts/vt-spike/run.mjs --equivalence
 
   coverage:
     runs-on: ubuntu-22.04
@@ -196,6 +246,11 @@ jobs:
             libgtk-3-dev \
             librsvg2-dev \
             libssl-dev
+
+      - uses: ./.github/actions/native-vt
+        with:
+          platform: ubuntu-22.04
+          target: x86_64-unknown-linux-gnu
 
       - uses: dtolnay/rust-toolchain@stable
         with:

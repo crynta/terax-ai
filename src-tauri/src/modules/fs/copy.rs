@@ -10,23 +10,24 @@ use std::io;
 use std::path::{Path, PathBuf};
 use tauri::Manager;
 
-const MAX_COPY_SOURCES: usize = 1024;
+pub(crate) const MAX_COPY_SOURCES: usize = 1024;
 const MAX_COPY_SUFFIX: usize = 10_000;
 const MAX_COPY_DEPTH: usize = 128;
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, specta::Type)]
 pub struct CopyResult {
     pub created: Vec<String>,
     pub failed: Vec<CopyFailure>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct CopyFailure {
     pub source: String,
     pub message: String,
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_copy(
     app: tauri::AppHandle,
     sources: Vec<String>,
@@ -81,13 +82,25 @@ fn copy_batch(
     index: &FileIndexState,
     rename_on_conflict: bool,
 ) -> Result<CopyResult, String> {
+    let dest = copy_destination(dest_dir, root, workspace, registry)?;
+    copy_to_directory(sources, dest_dir, &dest, index, rename_on_conflict)
+}
+
+/// Copies into an already-authorized canonical destination while using the
+/// caller's workspace spelling for the result paths.
+pub(crate) fn copy_to_directory(
+    sources: Vec<String>,
+    dest_dir: &str,
+    dest: &Path,
+    index: &FileIndexState,
+    rename_on_conflict: bool,
+) -> Result<CopyResult, String> {
     if sources.len() > MAX_COPY_SOURCES {
         return Err(format!("copy at most {MAX_COPY_SOURCES} items at a time"));
     }
-    let dest = copy_destination(dest_dir, root, workspace, registry)?;
     let mut result = CopyResult::default();
     for source in sources {
-        match copy_item(Path::new(&source), &dest, rename_on_conflict) {
+        match copy_item(Path::new(&source), dest, rename_on_conflict) {
             Ok(name) => result
                 .created
                 .push(to_canon(Path::new(dest_dir).join(name))),
@@ -98,7 +111,7 @@ fn copy_batch(
         }
     }
     if !result.created.is_empty() {
-        note_dir_changed(index, &dest);
+        note_dir_changed(index, dest);
     }
     Ok(result)
 }

@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "jsx": "preserve",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsxImportSource": "@solidjs/web",
+    "types": ["node", "vite/client", "@webgpu/types"],
+    "paths": {
+      "@/*": ["./src/*", "../src/*"],
+      "@shared/*": ["../src/*"]
+    }
+  },
+  "include": ["src", "../src/vite-env.d.ts", "vite.config.ts"]
+}

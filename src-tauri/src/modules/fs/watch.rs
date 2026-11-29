@@ -89,11 +89,14 @@ struct Running {
 pub type Tap = Arc<dyn Fn(&[String]) + Send + Sync>;
 
 type Taps = Arc<RwLock<Vec<(u64, Tap)>>>;
+type ListingTap = fn(&AppHandle, &[String], &[String]);
+type ListingTapSlot = Arc<RwLock<Option<ListingTap>>>;
 
 #[derive(Default)]
 pub struct FsWatchState {
     inner: Mutex<Option<Running>>,
     taps: Taps,
+    listing_tap: ListingTapSlot,
     next_tap: std::sync::atomic::AtomicU64,
 }
 
@@ -102,7 +105,7 @@ struct ChangedPayload {
     paths: Vec<String>,
 }
 
-fn start(app: &AppHandle, taps: Taps) -> Result<Running, String> {
+fn start(app: &AppHandle, taps: Taps, listing_tap: ListingTapSlot) -> Result<Running, String> {
     let (tx, rx) = mpsc::channel::<Batch>();
     let shared = Arc::new(Shared {
         set: Mutex::new(WatchSet::default()),
@@ -121,7 +124,7 @@ fn start(app: &AppHandle, taps: Taps) -> Result<Running, String> {
     std::thread::Builder::new()
         .name("terax-fs-watch".into())
         .stack_size(256 * 1024)
-        .spawn(move || drain_loop(rx, drain_shared, app, index, taps))
+        .spawn(move || drain_loop(rx, drain_shared, app, index, taps, listing_tap))
         .map_err(|e| e.to_string())?;
     Ok(Running {
         shared,
@@ -136,6 +139,7 @@ fn drain_loop(
     app: AppHandle,
     index: FileIndexState,
     taps: Taps,
+    listing_tap: ListingTapSlot,
 ) {
     loop {
         let Ok(first) = rx.recv() else { return };
@@ -155,27 +159,44 @@ fn drain_loop(
             }
         }
 
-        let Changes { touched, report } = resolve_changes(pending, &shared);
+        let Changes {
+            touched,
+            report,
+            ignore_rules,
+        } = resolve_changes(pending, &shared);
         // The file list cache hears about every touched directory, whether or not the
         // frontend does: an edited ignore file changes the list without changing a name.
         for path in &touched {
             index.note_change(path);
         }
-        if !touched.is_empty() {
-            let listeners: Vec<Tap> = taps
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .map(|(_, tap)| tap.clone())
-                .collect();
-            for tap in listeners {
-                tap(&touched);
-            }
-        }
-        if report.is_empty() {
+        notify(&taps, &touched);
+        if report.is_empty() && ignore_rules.is_empty() {
             continue;
         }
-        let _ = app.emit("fs:changed", ChangedPayload { paths: report });
+        let tap = *listing_tap
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(tap) = tap {
+            tap(&app, &report, &ignore_rules);
+        }
+        if !report.is_empty() {
+            let _ = app.emit("fs:changed", ChangedPayload { paths: report });
+        }
+    }
+}
+
+fn notify(taps: &Taps, paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    let listeners: Vec<Tap> = taps
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(_, tap)| tap.clone())
+        .collect();
+    for tap in listeners {
+        tap(paths);
     }
 }
 
@@ -186,6 +207,7 @@ struct Changes {
     /// What the frontend is told: the touched directories whose listing moved, plus registered
     /// files inside them whose stamp moved.
     report: Vec<String>,
+    ignore_rules: Vec<String>,
 }
 
 /// Watched directories that changed, plus registered files inside them whose
@@ -227,14 +249,23 @@ fn resolve_changes_with(
             {
                 return None;
             }
-            Some(ListingSnapshot::read(path, scan))
+            let snapshot = ListingSnapshot::read(path, scan);
+            let ignore_changed = match (snapshot.stamp, previous) {
+                (Some(stamp), Some(previous)) => stamp.ignores_changed(previous),
+                _ => true,
+            };
+            Some((snapshot, ignore_changed))
         })
         .collect();
     let mut set = shared.set.lock().unwrap_or_else(|e| e.into_inner());
     let stamp_of = |path: &str| FileStamp::of(std::path::Path::new(path));
     let mut report = Vec::new();
+    let mut ignore_rules = Vec::new();
     for (dir, snapshot) in touched.iter().zip(snapshots) {
-        if let Some(snapshot) = snapshot {
+        if let Some((snapshot, ignore_changed)) = snapshot {
+            if ignore_changed {
+                ignore_rules.push(dir.clone());
+            }
             if set.listing_changed(dir, snapshot.signature) {
                 report.push(dir.clone());
             }
@@ -242,11 +273,15 @@ fn resolve_changes_with(
         }
         report.extend(set.changed_files_in(dir, &stamp_of));
     }
-    Changes { touched, report }
+    Changes {
+        touched,
+        report,
+        ignore_rules,
+    }
 }
 
 // Canonical keys keep add/remove symmetric regardless of how the path was spelled.
-fn prepare_dirs(
+pub(crate) fn prepare_dirs(
     registry: &WorkspaceRegistry,
     workspace: &WorkspaceEnv,
     paths: Vec<String>,
@@ -290,7 +325,7 @@ impl FsWatchState {
             if !create {
                 return Ok(None);
             }
-            *guard = Some(start(app, self.taps.clone())?);
+            *guard = Some(start(app, self.taps.clone(), self.listing_tap.clone())?);
         }
         Ok(guard.as_mut().map(f))
     }
@@ -305,6 +340,14 @@ impl FsWatchState {
             .unwrap_or_else(|e| e.into_inner())
             .push((id, tap));
         id
+    }
+
+    /// Receives the same coalesced, listing-filtered paths as `fs:changed`.
+    pub(crate) fn set_listing_tap(&self, tap: Option<ListingTap>) {
+        *self
+            .listing_tap
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = tap;
     }
 
     pub(crate) fn remove_tap(&self, id: u64) {
@@ -401,6 +444,7 @@ impl Running {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_watch_add(
     app: AppHandle,
     paths: Vec<String>,
@@ -437,6 +481,7 @@ pub async fn fs_watch_add(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_watch_remove(
     app: AppHandle,
     paths: Vec<String>,
@@ -849,6 +894,23 @@ mod tests {
     }
 
     #[test]
+    fn ignore_rule_edits_are_reported_separately_from_ordinary_listing_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let ignore = dir.path().join(".gitignore");
+        std::fs::write(&ignore, "before\n").unwrap();
+        let shared = shared_watching(dir.path());
+
+        std::fs::write(dir.path().join("ordinary"), "").unwrap();
+        let changes = resolve_changes(burst(dir.path()), &shared);
+        assert_eq!(changes.report, [to_canon(dir.path())]);
+        assert!(changes.ignore_rules.is_empty());
+
+        std::fs::write(ignore, "src/*.txt\n").unwrap();
+        let changes = resolve_changes(burst(dir.path()), &shared);
+        assert_eq!(changes.ignore_rules, [to_canon(dir.path())]);
+    }
+
+    #[test]
     fn a_registered_file_is_still_reported_when_only_its_contents_change() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("open.ts");
@@ -865,3 +927,7 @@ mod tests {
         assert_eq!(changes.report, vec![to_canon(&file)]);
     }
 }
+
+#[cfg(test)]
+#[path = "../explorer/tests/watch.rs"]
+mod explorer_tests;
