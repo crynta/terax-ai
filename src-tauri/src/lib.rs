@@ -12,24 +12,52 @@ use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri::{PhysicalPosition, WindowEvent};
 use tauri_plugin_window_state::StateFlags;
 
-/// Drained on first read so HMR / re-mounts can't replay the launch dir.
 #[derive(Default)]
-struct LaunchDir(Mutex<Option<String>>);
+struct LaunchInbox {
+    pending: LaunchTarget,
+    owner: LaunchOwner,
+}
 
-/// Drained on first read so HMR / re-mounts can't replay the launch files.
-#[derive(Default)]
-struct LaunchFiles(Mutex<Vec<String>>);
+#[derive(Default, PartialEq, Eq)]
+enum LaunchOwner {
+    #[default]
+    Pending,
+    Legacy,
+    Native,
+}
 
-#[tauri::command]
-#[specta::specta]
-fn get_launch_dir(state: State<'_, LaunchDir>) -> Option<String> {
-    state.0.lock().expect("LaunchDir mutex poisoned").take()
+impl LaunchInbox {
+    #[cfg(target_os = "macos")]
+    fn opened(&mut self, target: &LaunchTarget) {
+        self.pending.dir.clone_from(&target.dir);
+        if self.owner == LaunchOwner::Legacy {
+            self.pending.files.clone_from(&target.files);
+        } else {
+            self.pending.files.extend_from_slice(&target.files);
+        }
+    }
 }
 
 #[tauri::command]
 #[specta::specta]
-fn get_launch_files(state: State<'_, LaunchFiles>) -> Vec<String> {
-    std::mem::take(&mut *state.0.lock().expect("LaunchFiles mutex poisoned"))
+fn get_launch_dir(state: State<'_, Mutex<LaunchInbox>>) -> Option<String> {
+    let mut inbox = state.lock().unwrap();
+    if inbox.owner == LaunchOwner::Native {
+        return None;
+    }
+    inbox.owner = LaunchOwner::Legacy;
+    inbox.pending.dir.take()
+}
+
+#[tauri::command]
+#[specta::specta]
+fn get_launch_files(state: State<'_, Mutex<LaunchInbox>>) -> Vec<String> {
+    let mut inbox = state.lock().unwrap();
+    if inbox.owner == LaunchOwner::Native {
+        return Vec::new();
+    }
+    inbox.owner = LaunchOwner::Legacy;
+    std::mem::take(&mut inbox.pending.files)
 }
 
 enum LaunchEntry {
@@ -166,9 +194,16 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
 }
 
 fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
+    let builder = tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
         pty::pty_open,
         pty::pty_stream_open,
+        modules::workspace_state::workspace_boot,
+        modules::workspace_state::workspace_command,
+        modules::workspace_state::workspace_switch_environment,
+        modules::workspace_state::workspace_pane,
+        modules::workspace_state::workspace_close_plan,
+        modules::workspace_state::workspace_close,
+        modules::workspace_state::workspace_flush,
         modules::state_stream::state_stream_open,
         modules::state_stream::state_subscribe,
         modules::state_stream::state_unsubscribe,
@@ -302,7 +337,10 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         vibrancy::window_backdrop_kind,
         vibrancy::window_set_backdrop,
         modules::window_presentation::window_presentation_state,
-    ])
+    ]);
+    builder
+        .typ::<terax_state::workspace::WorkspaceView>()
+        .typ::<terax_state::workspace::SpaceView<'static>>()
 }
 
 #[cfg(feature = "bench")]
@@ -452,8 +490,11 @@ pub fn run() {
             }
             registry
         })
-        .manage(LaunchDir(Mutex::new(cli_dir)))
-        .manage(LaunchFiles(Mutex::new(launch.files)))
+        .manage(Mutex::new(LaunchInbox {
+            pending: launch,
+            ..Default::default()
+        }))
+        .manage(modules::workspace_state::WorkspaceService::default())
         .invoke_handler(move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
             #[cfg(feature = "bench")]
             if matches!(
@@ -491,6 +532,12 @@ pub fn run() {
                 // Servers exit on stdin EOF, but destructors are not guaranteed
                 // on process exit; kill explicitly.
                 tauri::RunEvent::Exit => {
+                    if let Err(e) = app
+                        .state::<modules::workspace_state::WorkspaceService>()
+                        .flush()
+                    {
+                        log::error!("Could not save workspace on exit: {e}");
+                    }
                     #[cfg(target_os = "macos")]
                     modules::window_presentation::macos::uninstall();
                     if let Some(state) = app.try_state::<lsp::LspState>() {
@@ -521,12 +568,20 @@ pub fn run() {
                         if let Some(registry) = app.try_state::<workspace::WorkspaceRegistry>() {
                             let _ = registry.authorize(dir);
                         }
-                        if let Some(state) = app.try_state::<LaunchDir>() {
-                            *state.0.lock().expect("LaunchDir mutex poisoned") = Some(dir.clone());
-                        }
                     }
-                    if let Some(state) = app.try_state::<LaunchFiles>() {
-                        *state.0.lock().expect("LaunchFiles mutex poisoned") = target.files.clone();
+                    let native_owner = {
+                        let state = app.state::<Mutex<LaunchInbox>>();
+                        let mut inbox = state.lock().unwrap();
+                        inbox.opened(&target);
+                        inbox.owner == LaunchOwner::Native
+                    };
+                    if native_owner {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            if let Err(e) = modules::workspace_state::open_pending(&app) {
+                                log::warn!("Could not open requested files: {e}");
+                            }
+                        });
                     }
                     let _ = app.emit("terax:open-file", target.files);
                 }

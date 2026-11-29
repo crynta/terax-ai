@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 // Short TTL keeps the auth-check TOCTOU window tight while still coalescing the
 // burst of canonicalize calls within a single panel refresh (~100ms).
@@ -304,7 +304,7 @@ pub fn launch_cwd_snapshot() -> Option<PathBuf> {
     LAUNCH_CWD.get().and_then(|o| o.clone())
 }
 
-fn resolve_launch_dir() -> PathBuf {
+pub(super) fn resolve_launch_dir() -> PathBuf {
     if let Some(cwd) = launch_cwd_snapshot() {
         return cwd;
     }
@@ -430,25 +430,7 @@ fn compute_appimage_env_overrides(
     out
 }
 
-#[derive(Clone, Debug, Default, Deserialize, specta::Type)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum WorkspaceEnv {
-    #[default]
-    Local,
-    Wsl {
-        distro: String,
-    },
-}
-
-impl WorkspaceEnv {
-    pub fn from_option(workspace: Option<Self>) -> Self {
-        workspace.unwrap_or_default()
-    }
-
-    pub fn is_wsl(&self) -> bool {
-        matches!(self, Self::Wsl { .. })
-    }
-}
+pub use terax_state::workspace::WorkspaceEnv;
 
 #[derive(Clone, Debug, Serialize, specta::Type)]
 pub struct WslDistro {

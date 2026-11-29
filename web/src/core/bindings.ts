@@ -15,6 +15,13 @@ export const commands = {
 	 *  supersedes the previous stream and detaches its terminals.
 	 */
 	ptyStreamOpen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("pty_stream_open", undefined, options),
+	workspaceBoot: (options?: InvokeOptions) => __TAURI_INVOKE<null>("workspace_boot", undefined, options),
+	workspaceCommand: (command: WorkspaceCommand_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("workspace_command", { command }, options),
+	workspaceSwitchEnvironment: (spaceId: string, env: WorkspaceEnv, options?: InvokeOptions) => __TAURI_INVOKE<number[]>("workspace_switch_environment", { spaceId, env }, options),
+	workspacePane: (tabId: number, action: PaneAction_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("workspace_pane", { tabId, action }, options),
+	workspaceClosePlan: (target: CloseTarget, options?: InvokeOptions) => __TAURI_INVOKE<ClosePlan>("workspace_close_plan", { target }, options),
+	workspaceClose: (confirmed: ClosePlan, options?: InvokeOptions) => __TAURI_INVOKE<CloseOutcome>("workspace_close", { confirmed }, options),
+	workspaceFlush: (options?: InvokeOptions) => __TAURI_INVOKE<null>("workspace_flush", undefined, options),
 	stateStreamOpen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("state_stream_open", undefined, options),
 	stateSubscribe: (topic: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("state_subscribe", { topic, token }, options),
 	stateUnsubscribe: (topic: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("state_unsubscribe", { topic, token }, options),
@@ -244,6 +251,8 @@ export type Action = {
 	run: string,
 };
 
+export type AiDiffStatus = "pending" | "approved" | "rejected";
+
 export type ApplyHunksRequest = ApplyHunksRequest_Serialize | ApplyHunksRequest_Deserialize;
 
 export type ApplyHunksRequest_Deserialize = {
@@ -444,6 +453,24 @@ export type CheckpointLimits = {
 	/**  Restoring puts files back; what was staged is not recorded. */
 	capturesIndexState: boolean,
 };
+
+export type CloseOutcome = {
+	disposeLeafIds: number[],
+	affectedSpaceIds: string[],
+	closeWindow: boolean,
+};
+
+export type ClosePlan = {
+	target: CloseTarget,
+	closeTabIds: number[],
+	leafIds: number[],
+	dirtyTabIds: number[],
+	busyLeafIds: number[],
+	affectedSpaceIds: string[],
+	closeWindow: boolean,
+};
+
+export type CloseTarget = { kind: "tab"; tabId: number } | { kind: "leaf"; leafId: number } | { kind: "otherTabs"; anchorId: number } | { kind: "tabsToRight"; anchorId: number } | { kind: "space"; spaceId: string } | { kind: "window" } | { kind: "deletedPaths"; paths: string[]; dirty: boolean };
 
 export type CommandOutput = CommandOutput_Serialize | CommandOutput_Deserialize;
 
@@ -750,6 +777,8 @@ export type GitDiffContentResult = {
 	fallbackPatch: string,
 	truncated: boolean,
 };
+
+export type GitDiffMode = "-" | "+";
 
 export type GitDiffResult = {
 	diffText: string,
@@ -1082,9 +1111,37 @@ export type ListFilesResult = {
 	truncated: boolean,
 };
 
+export type OpenTab = OpenTab_Serialize | OpenTab_Deserialize;
+
+export type OpenTab_Deserialize = { kind: "terminal"; cwd?: string | null; blocks: boolean; private: boolean } | { kind: "agentGroup"; cwd?: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "aiDiff"; path: string; originalContent: string; proposedContent: string; approvalId: string; isNewFile: boolean } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath?: string | null; title?: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch?: string | null } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath?: string | null };
+
+export type OpenTab_Serialize = { kind: "terminal"; cwd: string | null; blocks: boolean; private: boolean } | { kind: "agentGroup"; cwd: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "aiDiff"; path: string; originalContent: string; proposedContent: string; approvalId: string; isNewFile: boolean } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath: string | null; title: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch: string | null } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath: string | null };
+
 export type OutputDiagnostics = {
 	shellPid: number,
 } & QueueDiagnostics;
+
+export type PaneAction = PaneAction_Serialize | PaneAction_Deserialize;
+
+export type PaneAction_Deserialize = { kind: "split"; direction: SplitDir } | { kind: "focus"; leafId: number } | { kind: "cycle"; forward: boolean } | { kind: "swap"; direction: PaneDirection; bounds?: PaneBounds[] | null } | { kind: "resize"; splitId: number; ratios: (number | null)[] } | { kind: "setCwd"; leafId: number; cwd: string };
+
+export type PaneAction_Serialize = { kind: "split"; direction: SplitDir } | { kind: "focus"; leafId: number } | { kind: "cycle"; forward: boolean } | { kind: "swap"; direction: PaneDirection; bounds: PaneBounds[] | null } | { kind: "resize"; splitId: number; ratios: (number | null)[] } | { kind: "setCwd"; leafId: number; cwd: string };
+
+export type PaneBounds = {
+	id: number,
+	left: number | null,
+	right: number | null,
+	top: number | null,
+	bottom: number | null,
+};
+
+export type PaneDirection = "left" | "right" | "up" | "down";
+
+export type PaneNode = PaneNode_Serialize | PaneNode_Deserialize;
+
+export type PaneNode_Deserialize = { kind: "leaf"; id: number; slotId?: number | null; cwd?: string | null } | { kind: "split"; id: number; dir: SplitDir; children: PaneNode_Deserialize[]; ratios: (number | null)[] };
+
+export type PaneNode_Serialize = { kind: "leaf"; id: number; slotId: number | null; cwd: string | null } | { kind: "split"; id: number; dir: SplitDir; children: PaneNode_Serialize[]; ratios: (number | null)[] };
 
 export type Ports = Ports_Serialize | Ports_Deserialize;
 
@@ -1395,7 +1452,73 @@ export type Skipped = {
 	reason: string,
 };
 
+export type SpaceMeta = SpaceMeta_Serialize | SpaceMeta_Deserialize;
+
+export type SpaceMeta_Deserialize = {
+	id: string,
+	name: string,
+	root?: string | null,
+	env?: WorkspaceEnv,
+	color?: number | null,
+	createdAt: number | null,
+	updatedAt: number | null,
+};
+
+export type SpaceMeta_Serialize = {
+	id: string,
+	name: string,
+	root: string | null,
+	env: WorkspaceEnv,
+	color?: number,
+	createdAt: number | null,
+	updatedAt: number | null,
+};
+
+export type SpaceView = SpaceView_Serialize | SpaceView_Deserialize;
+
+export type SpaceView_Deserialize = {
+	tabs: Tab_Deserialize[],
+	activeTabId?: number | null,
+	tabMru: number[],
+};
+
+export type SpaceView_Serialize = {
+	tabs: Tab_Serialize[],
+	activeTabId: number | null,
+	tabMru: number[],
+};
+
+export type SplitDir = "row" | "col";
+
 export type StatKind = "file" | "dir" | "symlink";
+
+export type Step = "previous" | "next";
+
+export type Tab = Tab_Serialize | Tab_Deserialize;
+
+export type TabEdge = "before" | "after";
+
+export type TabKind = TabKind_Serialize | TabKind_Deserialize;
+
+export type TabKind_Deserialize = {
+	kind: "terminal",
+} & TerminalTab_Deserialize | ({ kind: "editor"; path: string; dirty: boolean; preview: boolean; overrideLanguage?: string | null }) & { approvalId?: never; isNewFile?: never; mode?: never; originalContent?: never; originalPath?: never; proposedContent?: never; repoRoot?: never; sha?: never; shortSha?: never; status?: never; subject?: never; url?: never } | ({ kind: "preview"; url: string }) & { approvalId?: never; dirty?: never; isNewFile?: never; mode?: never; originalContent?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; proposedContent?: never; repoRoot?: never; sha?: never; shortSha?: never; status?: never; subject?: never } | ({ kind: "markdown"; path: string; overrideLanguage?: string | null }) & { approvalId?: never; dirty?: never; isNewFile?: never; mode?: never; originalContent?: never; originalPath?: never; preview?: never; proposedContent?: never; repoRoot?: never; sha?: never; shortSha?: never; status?: never; subject?: never; url?: never } | ({ kind: "ai-diff"; path: string; originalContent: string; proposedContent: string; approvalId: string; status: AiDiffStatus; isNewFile: boolean }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-diff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath?: string | null; preview: boolean }) & { approvalId?: never; dirty?: never; isNewFile?: never; originalContent?: never; overrideLanguage?: never; proposedContent?: never; sha?: never; shortSha?: never; status?: never; subject?: never; url?: never } | ({ kind: "git-history"; repoRoot: string }) & { approvalId?: never; dirty?: never; isNewFile?: never; mode?: never; originalContent?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; proposedContent?: never; sha?: never; shortSha?: never; status?: never; subject?: never; url?: never } | ({ kind: "git-commit-file"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath?: string | null }) & { approvalId?: never; dirty?: never; isNewFile?: never; mode?: never; originalContent?: never; overrideLanguage?: never; preview?: never; proposedContent?: never; status?: never; url?: never };
+
+export type TabKind_Serialize = {
+	kind: "terminal",
+} & TerminalTab_Serialize | ({ kind: "editor"; path: string; dirty: boolean; preview: boolean; overrideLanguage: string | null }) & { approvalId?: never; isNewFile?: never; mode?: never; originalContent?: never; originalPath?: never; proposedContent?: never; repoRoot?: never; sha?: never; shortSha?: never; status?: never; subject?: never; url?: never } | ({ kind: "preview"; url: string }) & { approvalId?: never; dirty?: never; isNewFile?: never; mode?: never; originalContent?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; proposedContent?: never; repoRoot?: never; sha?: never; shortSha?: never; status?: never; subject?: never } | ({ kind: "markdown"; path: string; overrideLanguage: string | null }) & { approvalId?: never; dirty?: never; isNewFile?: never; mode?: never; originalContent?: never; originalPath?: never; preview?: never; proposedContent?: never; repoRoot?: never; sha?: never; shortSha?: never; status?: never; subject?: never; url?: never } | ({ kind: "ai-diff"; path: string; originalContent: string; proposedContent: string; approvalId: string; status: AiDiffStatus; isNewFile: boolean }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-diff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath: string | null; preview: boolean }) & { approvalId?: never; dirty?: never; isNewFile?: never; originalContent?: never; overrideLanguage?: never; proposedContent?: never; sha?: never; shortSha?: never; status?: never; subject?: never; url?: never } | ({ kind: "git-history"; repoRoot: string }) & { approvalId?: never; dirty?: never; isNewFile?: never; mode?: never; originalContent?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; proposedContent?: never; sha?: never; shortSha?: never; status?: never; subject?: never; url?: never } | ({ kind: "git-commit-file"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath: string | null }) & { approvalId?: never; dirty?: never; isNewFile?: never; mode?: never; originalContent?: never; overrideLanguage?: never; preview?: never; proposedContent?: never; status?: never; url?: never };
+
+export type Tab_Deserialize = {
+	id: number,
+	title: string,
+	cold: boolean,
+} & TabKind_Deserialize;
+
+export type Tab_Serialize = {
+	id: number,
+	title: string,
+	cold: boolean,
+} & TabKind_Serialize;
 
 export type TaskArchive = TaskArchive_Serialize | TaskArchive_Deserialize;
 
@@ -1501,6 +1624,26 @@ export type TerminalColors = {
 	palette: [([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number])],
 };
 
+export type TerminalTab = TerminalTab_Serialize | TerminalTab_Deserialize;
+
+export type TerminalTab_Deserialize = {
+	tree: PaneNode_Deserialize,
+	activeLeafId: number,
+	cwd?: string | null,
+	blocks: boolean,
+	private: boolean,
+	customTitle?: string | null,
+};
+
+export type TerminalTab_Serialize = {
+	tree: PaneNode_Serialize,
+	activeLeafId: number,
+	cwd: string | null,
+	blocks: boolean,
+	private: boolean,
+	customTitle: string | null,
+};
+
 export type UpstreamInfo = UpstreamInfo_Serialize | UpstreamInfo_Deserialize;
 
 export type UpstreamInfo_Deserialize = {
@@ -1537,7 +1680,27 @@ export type UpstreamInfo_Serialize = {
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 
+export type WorkspaceCommand = WorkspaceCommand_Serialize | WorkspaceCommand_Deserialize;
+
+export type WorkspaceCommand_Deserialize = { kind: "createSpace"; name: string; root?: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setSpaceColor"; spaceId: string; color?: number | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Deserialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language?: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "setAiDiffStatus"; approvalId: string; status: AiDiffStatus } | { kind: "retargetPath"; from: string; to: string };
+
+export type WorkspaceCommand_Serialize = { kind: "createSpace"; name: string; root: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setSpaceColor"; spaceId: string; color: number | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Serialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "setAiDiffStatus"; approvalId: string; status: AiDiffStatus } | { kind: "retargetPath"; from: string; to: string };
+
 export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string };
+
+export type WorkspaceView = WorkspaceView_Serialize | WorkspaceView_Deserialize;
+
+export type WorkspaceView_Deserialize = {
+	spaces: SpaceMeta_Deserialize[],
+	activeId?: string | null,
+	spaceMru: string[],
+};
+
+export type WorkspaceView_Serialize = {
+	spaces: SpaceMeta_Serialize[],
+	activeId: string | null,
+	spaceMru: string[],
+};
 
 export type WorktreeAddRequest = WorktreeAddRequest_Serialize | WorktreeAddRequest_Deserialize;
 
