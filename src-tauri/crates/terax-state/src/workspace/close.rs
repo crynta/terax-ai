@@ -72,12 +72,8 @@ fn same_members<T: PartialEq>(left: &[T], right: &[T]) -> bool {
 }
 
 pub(crate) fn path_at_or_under(path: &str, root: &str) -> bool {
-    let path = path.replace('\\', "/");
-    let root = root.replace('\\', "/");
-    path == root
-        || path
-            .strip_prefix(&root)
-            .is_some_and(|rest| rest.starts_with('/'))
+    crate::explorer::relative_to(&super::normalize_path(path), &super::normalize_path(root))
+        .is_some()
 }
 
 impl ClosePlan {

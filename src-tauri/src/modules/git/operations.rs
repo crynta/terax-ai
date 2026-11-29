@@ -435,19 +435,28 @@ pub fn commit(
     registry: &WorkspaceRegistry,
     repo_root: &str,
     message: &str,
+    amend: bool,
     workspace: &WorkspaceEnv,
 ) -> Result<GitCommitResult> {
     let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
     ensure_git_available(&repo_root.workspace)?;
     let trimmed = message.trim();
-    if trimmed.is_empty() {
+    let mut args = vec!["commit"];
+    if amend {
+        args.push("--amend");
+    }
+    if !trimmed.is_empty() {
+        args.extend(["-m", trimmed]);
+    } else if amend {
+        args.push("--no-edit");
+    } else {
         return Err(GitError::EmptyCommitMessage);
     }
 
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
-        [OsStr::new("commit"), OsStr::new("-m"), OsStr::new(trimmed)],
+        args,
         DEFAULT_TIMEOUT_SECS,
     )?;
     if output.exit_code != Some(0) && nothing_to_commit(&output) {

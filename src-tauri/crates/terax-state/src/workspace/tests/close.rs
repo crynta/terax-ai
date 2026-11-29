@@ -370,6 +370,8 @@ fn deleted_paths_keep_dirty_edits_and_seed_spaces_that_lose_their_last_tab() {
     let deleted = vec!["C:/repo".into()];
     assert!(path_at_or_under("C:\\repo\\sub\\main.rs", "C:/repo/sub"));
     assert!(!path_at_or_under("C:/repo2/main.rs", "C:/repo"));
+    assert!(!path_at_or_under(r"/repo/a\b/file.rs", "/repo/a/b"));
+    assert!(path_at_or_under(r"/repo/a\b/file.rs", r"/repo/a\b"));
     let clean = plan(
         &workspace,
         CloseTarget::DeletedPaths {

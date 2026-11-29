@@ -1,0 +1,486 @@
+import {
+  commands,
+  type GitChangedFile_Serialize,
+  type GitFileDiff_Serialize,
+  type ScmSummary_Serialize,
+  type WorkspaceEnv,
+} from "@/core/commands";
+import { SourceControlPanel } from "@/features/source-control/SourceControlPanel";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { createSignal, createStore, flush, untrack } from "solid-js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const { topic } = vi.hoisted(() => ({ topic: vi.fn() }));
+vi.mock("@tauri-apps/plugin-opener", () => ({
+  revealItemInDir: vi.fn(async () => undefined),
+}));
+vi.mock("@/core/state", () => ({
+  useTopic: topic,
+  useStateStreamToken: () => () => "session",
+}));
+
+const summary: ScmSummary_Serialize = {
+  repoRoot: "/repo",
+  branch: "main",
+  upstream: "origin/main",
+  ahead: 0,
+  behind: 0,
+  isDetached: false,
+  isLoading: false,
+  truncated: false,
+  changedCount: 1,
+  stagedCount: 0,
+  unstagedCount: 1,
+  localError: null,
+  lastRemoteError: null,
+};
+const file: GitChangedFile_Serialize = {
+  path: "src/file.ts",
+  originalPath: null,
+  indexStatus: " ",
+  worktreeStatus: "M",
+  staged: false,
+  unstaged: true,
+  untracked: false,
+  statusLabel: "Modified",
+};
+const topics = {
+  repoId: "1",
+  repoRoot: summary.repoRoot,
+  summaryTopic: "scm.summary.1",
+  filesTopic: "scm.files.1",
+};
+const diff: GitFileDiff_Serialize = {
+  path: file.path,
+  oldPath: null,
+  status: "modified",
+  unchanged: false,
+  binary: false,
+  submodule: false,
+  symlink: false,
+  added: 1,
+  removed: 0,
+  hunks: [
+    {
+      id: "hunk-id",
+      header: "@@ -1 +1,2 @@",
+      oldStart: 1,
+      oldLines: 1,
+      newStart: 1,
+      newLines: 2,
+      lines: [
+        {
+          kind: "add",
+          text: "changed",
+          oldLine: null,
+          newLine: 2,
+          noNewline: false,
+        },
+      ],
+      added: 1,
+      removed: 0,
+    },
+  ],
+  fingerprint: "diff-fingerprint",
+  truncated: false,
+  contents: null,
+  contentsOmitted: "disabled",
+  from: { kind: "index" },
+  to: { kind: "worktree" },
+};
+
+beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(160);
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function panel(
+  next: Partial<ScmSummary_Serialize> = {},
+  currentFile = file,
+  workspace: WorkspaceEnv | null = null,
+) {
+  const [model, setModel] = createStore({
+    summary: { value: { ...summary, ...next } },
+    files: { value: { [currentFile.path]: currentFile } },
+  });
+  topic.mockImplementation((name) =>
+    untrack(() => (name === topics.summaryTopic ? model.summary : model.files)),
+  );
+  const openDiff = vi.fn();
+  const openFile = vi.fn();
+  const [visible, setVisible] = createSignal(true);
+  const [repo, setRepo] = createSignal<typeof topics>();
+  setRepo(topics);
+  flush();
+  const ui = render(() => (
+    <SourceControlPanel
+      topics={repo()}
+      visible={visible()}
+      workspace={workspace}
+      onOpenFile={openFile}
+      onOpenDiff={openDiff}
+    />
+  ));
+  flush();
+  return { ...ui, openDiff, openFile, setModel, setVisible, setRepo };
+}
+
+async function settle() {
+  await Promise.resolve();
+  await Promise.resolve();
+  flush();
+}
+
+it("uses topic changes to update rows and opens the matching staged or unstaged diff", async () => {
+  const stage = vi.spyOn(commands, "gitStage").mockResolvedValue(null);
+  const unstage = vi
+    .spyOn(commands, "gitUnstage")
+    .mockRejectedValue("index locked");
+  const ui = panel();
+  fireEvent.click(
+    ui.getByRole("button", { name: "Open diff for src/file.ts" }),
+  );
+  expect(ui.openDiff).toHaveBeenLastCalledWith(
+    expect.objectContaining({ mode: "-", path: file.path }),
+  );
+  fireEvent.click(ui.getByRole("checkbox", { name: "Stage src/file.ts" }));
+  expect(stage).toHaveBeenCalledWith("/repo", [file.path], null);
+  await settle();
+
+  ui.setModel((draft) => {
+    draft.files.value[file.path] = { ...file, staged: true, unstaged: false };
+    draft.summary.value.stagedCount = 1;
+  });
+  flush();
+
+  fireEvent.click(
+    ui.getByRole("button", { name: "Open diff for src/file.ts" }),
+  );
+  expect(ui.openDiff).toHaveBeenLastCalledWith(
+    expect.objectContaining({ mode: "+", path: file.path }),
+  );
+  fireEvent.click(ui.getByRole("checkbox", { name: "Unstage src/file.ts" }));
+  expect(unstage).toHaveBeenCalledWith("/repo", [file.path], null);
+  await settle();
+  expect(ui.getByRole("alert").textContent).toBe("index locked");
+});
+
+it("confirms file discard and preserves the draft on a failed commit", async () => {
+  const discard = vi.spyOn(commands, "gitDiscard").mockResolvedValue(null);
+  const commit = vi
+    .spyOn(commands, "gitCommit")
+    .mockRejectedValueOnce("pre-commit failed")
+    .mockResolvedValueOnce({ commitSha: "123456789", summary: "Updated" });
+  const ui = panel({ stagedCount: 1 }, { ...file, untracked: true });
+  fireEvent.click(ui.getByRole("button", { name: `Discard ${file.path}` }));
+  flush();
+  expect(discard).not.toHaveBeenCalled();
+  fireEvent.click(ui.getByRole("button", { name: "Discard" }));
+  expect(discard).toHaveBeenCalledWith(
+    "/repo",
+    [{ path: file.path, untracked: true }],
+    null,
+  );
+  await settle();
+
+  const message = ui.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Commit message",
+  });
+  fireEvent.input(message, { target: { value: "Updated" } });
+  flush();
+  fireEvent.keyDown(message, { key: "Enter", ctrlKey: true });
+  expect(commit).toHaveBeenLastCalledWith("/repo", "Updated", null);
+  await settle();
+  expect(message.value).toBe("Updated");
+  expect(ui.getByRole("alert").textContent).toBe("pre-commit failed");
+
+  fireEvent.input(message, { target: { value: "" } });
+  fireEvent.click(ui.getByRole("checkbox", { name: "Amend last commit" }));
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "Amend" }));
+  expect(commit).toHaveBeenLastCalledWith("/repo", { amend: "" }, null);
+  await settle();
+  expect(ui.getByText("Amended 1234567 Updated")).toBeTruthy();
+});
+
+it("reports remote progress and failures and checks out a selected branch", async () => {
+  let finishFetch!: (value: null) => void;
+  const fetch = vi.spyOn(commands, "gitFetch").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finishFetch = resolve;
+      }),
+  );
+  const pull = vi
+    .spyOn(commands, "gitPullFfOnly")
+    .mockRejectedValue("cannot fast-forward");
+  const push = vi
+    .spyOn(commands, "gitPush")
+    .mockResolvedValue({ remote: "origin", branch: "main", pushed: true });
+  vi.spyOn(commands, "gitListBranches").mockResolvedValue({
+    branches: [
+      {
+        name: "feature",
+        kind: "local",
+        worktreePath: null,
+        isHead: false,
+        isDetached: false,
+      },
+    ],
+  });
+  const checkout = vi
+    .spyOn(commands, "gitCheckoutBranch")
+    .mockResolvedValue(null);
+  const ui = panel({ behind: 1 });
+  fireEvent.click(ui.getByRole("button", { name: "Fetch from remote" }));
+  flush();
+  expect(fetch).toHaveBeenCalledWith("/repo", null);
+  expect(ui.getByText("Fetching…")).toBeTruthy();
+  finishFetch(null);
+  await settle();
+  expect(ui.getByText("Fetch completed")).toBeTruthy();
+
+  fireEvent.click(ui.getByRole("button", { name: "Pull (fast-forward)" }));
+  expect(pull).toHaveBeenCalledWith("/repo", null);
+  await settle();
+  expect(ui.getByRole("alert").textContent).toBe("cannot fast-forward");
+
+  ui.setModel((draft) => {
+    draft.summary.value.behind = 0;
+    draft.summary.value.ahead = 1;
+  });
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "Push" }));
+  await settle();
+  expect(push).toHaveBeenCalledWith("/repo", null, null);
+  expect(ui.getByText("Pushed to origin/main")).toBeTruthy();
+
+  fireEvent.click(ui.getByRole("button", { name: "Switch branch" }));
+  await settle();
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "feature" }));
+  await settle();
+  expect(checkout).toHaveBeenCalledWith("/repo", "feature", null);
+  expect(ui.getByText("Checked out feature")).toBeTruthy();
+});
+
+it("sends Rust hunk IDs and scopes, shows refusal, and confirms hunk discard", async () => {
+  const load = vi.spyOn(commands, "gitDiffFile").mockResolvedValue(diff);
+  const apply = vi
+    .spyOn(commands, "gitApplyHunks")
+    .mockResolvedValueOnce({
+      applied: false,
+      refusal: {
+        code: "staleHunks",
+        message: "Hunk changed",
+        hunkIds: ["hunk-id"],
+      },
+    })
+    .mockResolvedValueOnce({ applied: true, refusal: null });
+  const ui = panel();
+  fireEvent.click(ui.getByRole("button", { name: "Actions for src/file.ts" }));
+  flush();
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: "Manage Unstaged Hunks…" }),
+  );
+  await settle();
+  expect(load).toHaveBeenCalledWith(
+    "/repo",
+    { kind: "unstaged" },
+    file.path,
+    null,
+    false,
+    null,
+  );
+
+  const base = {
+    scope: { kind: "unstaged" },
+    path: file.path,
+    oldPath: null,
+    selection: { kind: "hunks", items: [{ id: "hunk-id" }] },
+  };
+  fireEvent.click(ui.getByRole("button", { name: "Stage Hunk" }));
+  await settle();
+  expect(apply).toHaveBeenLastCalledWith(
+    "/repo",
+    { ...base, mode: "stage" },
+    null,
+  );
+  expect(ui.getByRole("alert").textContent).toBe("Hunk changed");
+
+  const discardHunk = ui.getByRole<HTMLButtonElement>("button", {
+    name: "Discard Hunk",
+  });
+  await vi.waitFor(() => expect(discardHunk.disabled).toBe(false));
+  fireEvent.click(discardHunk);
+  flush();
+  expect(apply).toHaveBeenCalledTimes(1);
+  fireEvent.click(ui.getByRole("button", { name: "Discard" }));
+  await settle();
+  expect(apply).toHaveBeenLastCalledWith(
+    "/repo",
+    { ...base, mode: "revert" },
+    null,
+  );
+  expect(ui.getByText("Hunk discarded.")).toBeTruthy();
+});
+
+it("unstages a single hunk from the index without exposing a worktree discard action", async () => {
+  const load = vi.spyOn(commands, "gitDiffFile").mockResolvedValue(diff);
+  const apply = vi
+    .spyOn(commands, "gitApplyHunks")
+    .mockResolvedValue({ applied: true, refusal: null });
+  const ui = panel(
+    { stagedCount: 1 },
+    { ...file, staged: true, unstaged: false },
+  );
+  fireEvent.click(ui.getByRole("button", { name: "Actions for src/file.ts" }));
+  flush();
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: "Manage Staged Hunks…" }),
+  );
+  await settle();
+  expect(load).toHaveBeenCalledWith(
+    "/repo",
+    { kind: "staged" },
+    file.path,
+    null,
+    false,
+    null,
+  );
+  expect(ui.queryByRole("button", { name: "Discard Hunk" })).toBeNull();
+  fireEvent.click(ui.getByRole("button", { name: "Unstage Hunk" }));
+  await settle();
+  expect(apply).toHaveBeenCalledWith(
+    "/repo",
+    {
+      scope: { kind: "staged" },
+      path: file.path,
+      oldPath: null,
+      mode: "unstage",
+      selection: { kind: "hunks", items: [{ id: "hunk-id" }] },
+    },
+    null,
+  );
+  expect(ui.getByText("Hunk unstaged.")).toBeTruthy();
+});
+
+it("retains the current repository draft and selection through opening a diff and hiding the panel", async () => {
+  let finishCommit!: (result: { commitSha: string; summary: string }) => void;
+  const commit = vi.spyOn(commands, "gitCommit").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finishCommit = resolve;
+      }),
+  );
+  const ui = panel({ stagedCount: 1 });
+  const draft = () =>
+    ui.getByRole<HTMLTextAreaElement>("textbox", { name: "Commit message" });
+  fireEvent.input(draft(), { target: { value: "Keep this draft" } });
+  flush();
+  fireEvent.click(
+    ui.getByRole("button", { name: "Open diff for src/file.ts" }),
+  );
+  flush();
+  expect(draft().value).toBe("Keep this draft");
+  expect(ui.getByRole("option").getAttribute("aria-selected")).toBe("true");
+
+  ui.setVisible(false);
+  ui.setRepo(undefined);
+  flush();
+  expect(ui.queryByRole("textbox")).toBeNull();
+  ui.setRepo({ ...topics });
+  ui.setVisible(true);
+  flush();
+  expect(draft().value).toBe("Keep this draft");
+  expect(ui.getByRole("option").getAttribute("aria-selected")).toBe("true");
+  expect(
+    ui.getByRole<HTMLButtonElement>("button", {
+      name: "Generate commit message",
+    }).disabled,
+  ).toBe(true);
+
+  fireEvent.click(ui.getByRole("button", { name: "Commit" }));
+  ui.setVisible(false);
+  flush();
+  finishCommit({ commitSha: "12345678", summary: "Keep this draft" });
+  await settle();
+  ui.setVisible(true);
+  flush();
+  expect(commit).toHaveBeenCalledOnce();
+  expect(draft().value).toBe("");
+});
+
+it("discards all worktree changes in one confirmed command and preserves staged-only entries", async () => {
+  const discard = vi.spyOn(commands, "gitDiscard").mockResolvedValue(null);
+  const ui = panel();
+  ui.setModel((draft) => {
+    draft.files.value["untracked.txt"] = {
+      ...file,
+      path: "untracked.txt",
+      untracked: true,
+    };
+    draft.files.value["staged.ts"] = {
+      ...file,
+      path: "staged.ts",
+      staged: true,
+      unstaged: false,
+    };
+  });
+  flush();
+  fireEvent.click(
+    ui.getByRole("button", { name: "Discard all unstaged changes" }),
+  );
+  flush();
+  expect(discard).not.toHaveBeenCalled();
+  expect(
+    ui.getByText("Discard unstaged changes in 2 files? This cannot be undone."),
+  ).toBeTruthy();
+  fireEvent.click(ui.getByRole("button", { name: "Discard" }));
+  await settle();
+  expect(discard).toHaveBeenCalledWith(
+    "/repo",
+    [
+      { path: file.path, untracked: false },
+      { path: "untracked.txt", untracked: true },
+    ],
+    null,
+  );
+});
+
+it("preserves literal POSIX backslashes when opening a file from its context menu", () => {
+  const path = "src/literal\\name.ts";
+  const ui = panel({}, { ...file, path });
+  fireEvent.click(ui.getByRole("button", { name: `Actions for ${path}` }));
+  flush();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Open File" }));
+  expect(ui.openFile).toHaveBeenCalledWith(`/repo/${path}`);
+});
+
+it("passes a host UNC path to the native opener for WSL reveal", () => {
+  const ui = panel({}, file, { kind: "wsl", distro: "Ubuntu" });
+  fireEvent.click(ui.getByRole("button", { name: `Actions for ${file.path}` }));
+  flush();
+  fireEvent.click(screen.getByRole("menuitem", { name: /^Reveal in / }));
+  expect(revealItemInDir).toHaveBeenCalledWith(
+    `//wsl.localhost/Ubuntu/repo/${file.path}`,
+  );
+});

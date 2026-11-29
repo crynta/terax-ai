@@ -137,6 +137,8 @@ export function WorkspaceInputBar(props: {
   cwd: string | null;
   home: string | null;
   branch?: string | null;
+  attachment?: string;
+  consumeAttachment?(): void;
   assistantVisible: boolean;
   conversationVisible?: boolean;
   onMode: (value: InputMode) => void;

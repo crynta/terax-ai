@@ -1,0 +1,760 @@
+import { ShellDialog } from "@/app/ShellDialog";
+import {
+  commands,
+  type GitBranchEntry_Serialize,
+  type GitChangedFile_Serialize,
+  type OpenTab_Deserialize,
+  type ScmSummary_Serialize,
+  type ScmTopics,
+  type WorkspaceEnv,
+} from "@/core/commands";
+import { useStateStreamToken, useTopic } from "@/core/state";
+import { Menu, type MenuAction } from "@/features/tabs/Menu";
+import { Button } from "@/ui/button";
+import { Checkbox } from "@/ui/checkbox";
+import { Icon } from "@/ui/Icon";
+import { Spinner } from "@/ui/spinner";
+import { Textarea } from "@/ui/textarea";
+import {
+  AiContentGenerator02Icon,
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  ArrowUp01Icon,
+  Download01Icon,
+  FolderCloudIcon,
+  FolderGitTwoIcon,
+  GitBranchIcon,
+  Refresh01Icon,
+} from "@hugeicons/core-free-icons";
+import { IS_MAC, IS_WINDOWS } from "@shared/lib/platform";
+import {
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  Show,
+  untrack,
+} from "solid-js";
+import { ChangedFiles, fileName } from "./ChangedFiles";
+import { HunkDialog, type HunkTarget } from "./HunkDialog";
+
+type Props = {
+  visible?: boolean;
+  topics: ScmTopics | null | undefined;
+  workspace: WorkspaceEnv | null;
+  openError?: string;
+  fixed?: boolean;
+  onRetry?(): void;
+  onPinRepository?(repoRoot: string): void;
+  onFollowRepositoryContext?(): void;
+  onNavigateToPath?(path: string): void;
+  onOpenFile?(path: string): void;
+  onOpenDiff(
+    tab: Extract<OpenTab_Deserialize, { kind: "gitDiff" }>,
+  ): void | Promise<void>;
+  onOpenHistory?(): void | Promise<void>;
+};
+
+function PanelCenter(props: {
+  title: string;
+  body?: string;
+  onRetry?: () => void;
+}) {
+  return (
+    <div class="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-xs text-muted-foreground">
+      <span class="font-medium text-foreground">{props.title}</span>
+      <Show when={props.body}>
+        <p>{props.body}</p>
+      </Show>
+      <Show when={props.onRetry}>
+        {(retry) => (
+          <Button size="sm" onClick={() => retry()()}>
+            Retry
+          </Button>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+type Draft = {
+  repoId: string;
+  message: string;
+  amend: boolean;
+  selected?: string;
+  edit: symbol;
+};
+
+const emptyDraft = (repoId: string): Draft => ({
+  repoId,
+  message: "",
+  amend: false,
+  edit: Symbol(),
+});
+
+export function SourceControlPanel(props: Props) {
+  const [draft, setDraft] = createSignal<Draft>();
+  const [busy, setBusy] = createSignal("");
+  let running = false;
+  function begin(label: string) {
+    if (running) return;
+    running = true;
+    setBusy(label);
+    return () => {
+      running = false;
+      setBusy("");
+    };
+  }
+  return (
+    <Show when={props.visible !== false}>
+      <aside
+        class="flex h-full min-w-0 flex-col [contain:layout_style]"
+        aria-label="Source control"
+      >
+        <Show
+          when={props.topics}
+          keyed
+          fallback={
+            <PanelCenter
+              title={
+                props.openError
+                  ? "Source control error"
+                  : props.topics === undefined
+                    ? "Loading repository"
+                    : "No repository"
+              }
+              body={
+                props.openError ??
+                (props.topics === null
+                  ? "The active workspace is not inside a Git repository."
+                  : undefined)
+              }
+              onRetry={props.openError ? props.onRetry : undefined}
+            />
+          }
+        >
+          {(topics) => (
+            <RepositoryPanel
+              panel={props}
+              topics={topics}
+              draft={draft()}
+              busy={busy()}
+              begin={begin}
+              updateDraft={(update) => setDraft(update)}
+            />
+          )}
+        </Show>
+      </aside>
+    </Show>
+  );
+}
+
+type Feedback = { kind: "success" | "error"; text: string };
+
+function RepositoryPanel(props: {
+  panel: Props;
+  topics: ScmTopics;
+  draft?: Draft;
+  busy: string;
+  begin(label: string): (() => void) | undefined;
+  updateDraft(update: (current: Draft | undefined) => Draft | undefined): void;
+}) {
+  const panel = () => props.panel;
+  const topics = untrack(() => props.topics);
+  const summaryStore = useTopic(topics.summaryTopic) as {
+    value?: ScmSummary_Serialize;
+  };
+  const filesStore = useTopic(topics.filesTopic) as {
+    value?: Record<string, GitChangedFile_Serialize>;
+  };
+  const token = useStateStreamToken();
+  const summary = () => summaryStore.value;
+  const repo = () => topics.repoRoot;
+  const workspace = () => panel().workspace;
+  const files = createMemo(() => Object.values(filesStore.value ?? {}));
+  const draft = () =>
+    props.draft?.repoId === topics.repoId ? props.draft : undefined;
+  const message = () => draft()?.message ?? "";
+  const amend = () => draft()?.amend ?? false;
+  const selected = () => draft()?.selected;
+  const editDraft = (
+    edit: Partial<Pick<Draft, "message" | "amend" | "selected">>,
+  ) =>
+    props.updateDraft((current) => {
+      const previous =
+        current?.repoId === topics.repoId ? current : emptyDraft(topics.repoId);
+      return {
+        ...previous,
+        ...edit,
+        edit:
+          edit.message !== undefined || edit.amend !== undefined
+            ? Symbol()
+            : previous.edit,
+      };
+    });
+  const busy = () => props.busy;
+  const [feedback, setFeedback] = createSignal<Feedback>();
+  const [discard, setDiscard] =
+    createSignal<readonly GitChangedFile_Serialize[]>();
+  const [hunkTarget, setHunkTarget] = createSignal<HunkTarget>();
+  const [branches, setBranches] = createSignal<GitBranchEntry_Serialize[]>();
+  const [branchError, setBranchError] = createSignal<string>();
+  const [branchAnchor, setBranchAnchor] = createSignal<HTMLButtonElement>();
+  const amendId = createUniqueId();
+  let active = true;
+  let branchRequest = 0;
+  onCleanup(() => {
+    active = false;
+  });
+
+  async function run(
+    label: string,
+    perform: () => Promise<string> | Promise<void>,
+  ) {
+    const finish = props.begin(label);
+    if (!finish) return;
+    setFeedback(undefined);
+    try {
+      const result = await perform();
+      if (active && result) setFeedback({ kind: "success", text: result });
+    } catch (error) {
+      if (active) setFeedback({ kind: "error", text: String(error) });
+    } finally {
+      finish();
+    }
+  }
+
+  function stage(paths: string[], unstage: boolean) {
+    if (!paths.length) return;
+    void run(unstage ? "Unstaging…" : "Staging…", async () => {
+      const operation = unstage ? commands.gitUnstage : commands.gitStage;
+      await operation(repo(), paths, workspace());
+    });
+  }
+
+  function confirmDiscard(files: readonly GitChangedFile_Serialize[]) {
+    setDiscard(undefined);
+    void run("Discarding…", async () => {
+      await commands.gitDiscard(
+        repo(),
+        files.map(({ path, untracked }) => ({ path, untracked })),
+        workspace(),
+      );
+    });
+  }
+
+  const canCommit = () =>
+    !busy() && (amend() || (!!summary()?.stagedCount && !!message().trim()));
+  function commit() {
+    if (!canCommit()) return;
+    const isAmend = amend();
+    const text = message().trim();
+    const submitted = draft();
+    void run(isAmend ? "Amending…" : "Committing…", async () => {
+      const result = await commands.gitCommit(
+        repo(),
+        isAmend ? { amend: text } : text,
+        workspace(),
+      );
+      props.updateDraft((current) =>
+        current?.repoId === topics.repoId && current.edit === submitted?.edit
+          ? { ...current, message: "", amend: false, edit: Symbol() }
+          : current,
+      );
+      return `${isAmend ? "Amended" : "Committed"} ${result.commitSha.slice(0, 7)} ${result.summary}`;
+    });
+  }
+
+  const hasUpstream = () => !!summary()?.upstream;
+  const diverged = () => !!summary()?.ahead && !!summary()?.behind;
+  function fetchRemote() {
+    void run("Fetching…", async () => {
+      await commands.gitFetch(repo(), workspace());
+      return "Fetch completed";
+    });
+  }
+  function pull() {
+    void run("Pulling…", async () => {
+      await commands.gitPullFfOnly(repo(), workspace());
+      return "Pull completed";
+    });
+  }
+  function push() {
+    const upstream = summary()?.upstream;
+    void run("Pushing…", async () => {
+      const result = await commands.gitPush(repo(), null, workspace());
+      return result.pushed
+        ? upstream
+          ? `Pushed to ${upstream}`
+          : "Push completed"
+        : "Nothing to push";
+    });
+  }
+  function refresh() {
+    const session = token();
+    if (!session) return;
+    void run("Refreshing…", async () => {
+      await commands.scmRefresh(topics.repoId, "auto", session);
+    });
+  }
+
+  function reportOpenError(error: unknown) {
+    if (active) setFeedback({ kind: "error", text: String(error) });
+  }
+
+  function openDiff(file: GitChangedFile_Serialize, staged: boolean) {
+    editDraft({ selected: file.path });
+    void Promise.resolve(
+      panel().onOpenDiff({
+        kind: "gitDiff",
+        path: file.path,
+        repoRoot: repo(),
+        mode: staged ? "+" : "-",
+        originalPath: file.originalPath,
+        pin: false,
+      }),
+    ).catch(reportOpenError);
+  }
+
+  function openBranches(anchor: HTMLButtonElement) {
+    const id = ++branchRequest;
+    setBranchAnchor(anchor);
+    setBranches(undefined);
+    setBranchError(undefined);
+    void commands.gitListBranches(repo(), workspace()).then(
+      (result) => {
+        if (active && id === branchRequest) setBranches(result.branches);
+      },
+      (error) => {
+        if (active && id === branchRequest) setBranchError(String(error));
+      },
+    );
+  }
+
+  const branchActions = createMemo<MenuAction[]>(() => {
+    const list: MenuAction[] = [
+      { label: "Repository", detail: repo(), disabled: true, select() {} },
+    ];
+    if (panel().fixed && panel().onFollowRepositoryContext)
+      list.push({
+        label: "Follow Active Context",
+        select: () => panel().onFollowRepositoryContext?.(),
+      });
+    if (!panel().fixed && panel().onPinRepository)
+      list.push({
+        label: "Pin Repository",
+        select: () => panel().onPinRepository?.(repo()),
+      });
+    const entries = branches();
+    if (!entries?.length) {
+      list.push({
+        label:
+          branchError() ??
+          (entries ? "No branches found." : "Loading branches…"),
+        disabled: true,
+        select() {},
+      });
+      return list;
+    }
+    const local = entries.filter((entry) => entry.kind === "local");
+    const worktrees = entries.filter((entry) => entry.kind === "worktree");
+    if (local.length)
+      list.push({ label: "Local Branches", disabled: true, select() {} });
+    for (const entry of local) {
+      list.push({
+        id: `branch:${entry.name}`,
+        label: entry.name,
+        checked: entry.isHead,
+        disabled: entry.isHead || !!busy(),
+        select: () =>
+          void run("Checking out…", async () => {
+            await commands.gitCheckoutBranch(repo(), entry.name, workspace());
+            return `Checked out ${entry.name}`;
+          }),
+      });
+    }
+    if (worktrees.length)
+      list.push({ label: "Worktrees", disabled: true, select() {} });
+    for (const entry of worktrees) {
+      list.push({
+        id: `worktree:${entry.worktreePath ?? entry.name}`,
+        label: entry.name,
+        detail: entry.worktreePath ?? undefined,
+        disabled: !panel().onNavigateToPath || !entry.worktreePath,
+        select: () => {
+          if (entry.worktreePath)
+            panel().onNavigateToPath?.(entry.worktreePath);
+        },
+      });
+    }
+    return list;
+  });
+
+  const status = createMemo<Feedback | undefined>(() => {
+    const local = feedback();
+    if (local?.kind === "error") return local;
+    const remoteError = summary()?.lastRemoteError;
+    return remoteError ? { kind: "error", text: remoteError } : local;
+  });
+
+  return (
+    <>
+      <header class="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 pb-2.5 pt-3">
+        <div class="flex min-w-0 items-center gap-1.5">
+          <button
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={branchAnchor() ? "true" : "false"}
+            aria-label="Switch branch"
+            title={repo()}
+            disabled={!!busy()}
+            class="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md bg-foreground/5 px-2 py-1 text-[11.5px] font-medium leading-none hover:bg-foreground/10"
+            onClick={(event) => openBranches(event.currentTarget)}
+          >
+            <Icon
+              icon={FolderGitTwoIcon}
+              size={12}
+              class="shrink-0 text-muted-foreground"
+            />
+            <span class="max-w-22 truncate">
+              {fileName(repo(), IS_WINDOWS && workspace()?.kind !== "wsl")}
+            </span>
+            <span class="text-muted-foreground/60">/</span>
+            <span class="max-w-24 truncate">
+              {summary()?.branch || "Loading"}
+            </span>
+          </button>
+          <Show when={summary()?.ahead}>
+            {(count) => (
+              <span
+                title="Commits ahead"
+                class="flex items-center rounded-md border border-border/60 px-1 py-0.5 text-[10px] text-muted-foreground"
+              >
+                <Icon icon={ArrowUp01Icon} size={9} />
+                {count()}
+              </span>
+            )}
+          </Show>
+          <Show when={summary()?.behind}>
+            {(count) => (
+              <span
+                title="Commits behind"
+                class="flex items-center rounded-md border border-border/60 px-1 py-0.5 text-[10px] text-muted-foreground"
+              >
+                <Icon icon={ArrowDown01Icon} size={9} />
+                {count()}
+              </span>
+            )}
+          </Show>
+          <Show when={summary()?.isDetached}>
+            <span class="rounded bg-muted/55 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+              detached
+            </span>
+          </Show>
+        </div>
+        <div class="flex shrink-0 items-center gap-0.5">
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Fetch from remote"
+            title="Fetch from remote"
+            disabled={!!busy() || !hasUpstream()}
+            onClick={fetchRemote}
+          >
+            <Show
+              when={busy() === "Fetching…"}
+              fallback={<Icon icon={FolderCloudIcon} size={14} />}
+            >
+              <Spinner class="size-3" />
+            </Show>
+          </Button>
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Pull (fast-forward)"
+            title={
+              diverged()
+                ? "Branch diverged — resolve in terminal"
+                : "Pull (fast-forward)"
+            }
+            disabled={
+              !!busy() || !hasUpstream() || !summary()?.behind || diverged()
+            }
+            onClick={pull}
+          >
+            <Show
+              when={busy() === "Pulling…"}
+              fallback={<Icon icon={Download01Icon} size={14} />}
+            >
+              <Spinner class="size-3" />
+            </Show>
+          </Button>
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Refresh source control"
+            title="Refresh source control"
+            disabled={!!busy() || !token()}
+            onClick={refresh}
+          >
+            <Show
+              when={busy() === "Refreshing…"}
+              fallback={<Icon icon={Refresh01Icon} size={14} />}
+            >
+              <Spinner class="size-3" />
+            </Show>
+          </Button>
+        </div>
+      </header>
+      <Show when={branchAnchor()}>
+        {(anchor) => (
+          <Menu
+            x={anchor().getBoundingClientRect().left}
+            y={anchor().getBoundingClientRect().bottom + 4}
+            actions={branchActions}
+            onClose={() => {
+              const button = anchor();
+              setBranchAnchor(undefined);
+              button.focus();
+            }}
+          />
+        )}
+      </Show>
+      <Show when={panel().onOpenHistory}>
+        {(open) => (
+          <button
+            type="button"
+            class="flex shrink-0 items-center gap-2 border-b border-border/40 px-3 py-2 text-left text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground"
+            onClick={() =>
+              void Promise.resolve(open()()).catch(reportOpenError)
+            }
+          >
+            <Icon icon={GitBranchIcon} size={13} />
+            <span class="flex-1 text-xs font-medium">Commit Graph</span>
+            <Icon icon={ArrowRight01Icon} size={12} class="opacity-50" />
+          </button>
+        )}
+      </Show>
+
+      <Show
+        when={summary() && !summary()?.isLoading}
+        fallback={<PanelCenter title="Loading repository" />}
+      >
+        <Show when={summary()?.localError}>
+          {(error) => (
+            <PanelCenter
+              title="Source control error"
+              body={error()}
+              onRetry={refresh}
+            />
+          )}
+        </Show>
+        <div class="relative shrink-0 space-y-2 border-b border-border/40 bg-gradient-to-b from-card/65 to-card/30 p-2.5">
+          <div class="relative rounded-lg border border-border/70 bg-background/95 shadow-sm">
+            <Textarea
+              aria-label="Commit message"
+              placeholder="Commit message"
+              value={message()}
+              disabled={!!busy()}
+              class="min-h-[72px] resize-none rounded-lg border-0 bg-transparent px-3 pb-7 pr-8 pt-2.5 text-[12.5px] leading-snug shadow-none focus-visible:ring-0"
+              onInput={(event) =>
+                editDraft({ message: event.currentTarget.value })
+              }
+              onKeyDown={(event) => {
+                if (
+                  event.key !== "Enter" ||
+                  !(event.metaKey || event.ctrlKey) ||
+                  event.isComposing
+                )
+                  return;
+                event.preventDefault();
+                commit();
+              }}
+            />
+            <span
+              class="absolute right-1 top-1"
+              title="Commit message generation requires the Rust AI provider"
+            >
+              <button
+                type="button"
+                aria-label="Generate commit message"
+                disabled
+                class="inline-flex size-6 cursor-not-allowed items-center justify-center rounded-md text-muted-foreground opacity-50"
+              >
+                <Icon
+                  icon={AiContentGenerator02Icon}
+                  size={14}
+                  strokeWidth={1.75}
+                />
+              </button>
+            </span>
+            <span class="pointer-events-none absolute bottom-2.5 left-3 text-[10px] text-muted-foreground">
+              {message().length
+                ? `Ch: ${message().length}`
+                : `${IS_MAC ? "⌘↩" : "Ctrl+Enter"} to commit`}
+            </span>
+          </div>
+          <label
+            for={amendId}
+            class="flex w-fit cursor-pointer items-center gap-2 pl-1 text-[11px] text-muted-foreground"
+          >
+            <Checkbox
+              id={amendId}
+              checked={amend()}
+              disabled={!!busy()}
+              onCheckedChange={(amend) => editDraft({ amend })}
+            />
+            Amend last commit
+          </label>
+          <div class="flex min-w-0 items-center gap-1.5 text-[10.5px] text-muted-foreground">
+            <span
+              aria-hidden="true"
+              class={[
+                "size-1.5 shrink-0 rounded-full",
+                canCommit()
+                  ? "bg-foreground/80"
+                  : summary()?.stagedCount
+                    ? "bg-muted-foreground/60"
+                    : "bg-muted-foreground/30",
+              ]}
+            />
+            <span class="truncate font-medium text-foreground/85">
+              {summary()?.stagedCount
+                ? `${summary()?.stagedCount} ${summary()?.stagedCount === 1 ? "file" : "files"} staged`
+                : "Nothing staged"}
+            </span>
+            <span class="ml-auto shrink-0 truncate text-muted-foreground/65">
+              {summary()?.upstream ?? "No upstream"}
+            </span>
+          </div>
+          <div class="grid grid-cols-2 gap-1.5">
+            <Button
+              type="button"
+              size="xs"
+              class="h-7 text-[11.5px] font-semibold shadow-sm"
+              disabled={!canCommit()}
+              onClick={commit}
+            >
+              {busy() === "Committing…" || busy() === "Amending…"
+                ? busy()
+                : amend()
+                  ? "Amend"
+                  : "Commit"}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              class="h-7 text-[11.5px]"
+              disabled={
+                !!busy() ||
+                !hasUpstream() ||
+                !!summary()?.behind ||
+                summary()?.isDetached
+              }
+              onClick={push}
+            >
+              {busy() === "Pushing…" ? busy() : "Push"}
+            </Button>
+          </div>
+          <Show when={busy()}>
+            {(activity) => (
+              <div
+                role="status"
+                class="flex items-center gap-1.5 text-[11px] text-muted-foreground"
+              >
+                <Spinner class="size-3" />
+                {activity()}
+              </div>
+            )}
+          </Show>
+          <Show when={status()}>
+            {(item) => (
+              <div
+                role={item().kind === "error" ? "alert" : "status"}
+                class={
+                  item().kind === "error"
+                    ? "break-words text-[11px] text-destructive"
+                    : "break-words text-[11px] text-muted-foreground"
+                }
+              >
+                {item().text}
+              </div>
+            )}
+          </Show>
+        </div>
+        <Show when={summary()?.truncated}>
+          <p class="px-3 py-1 text-[11px] text-muted-foreground">
+            Showing a limited set of changed files.
+          </p>
+        </Show>
+        <Show when={diverged()}>
+          <p class="mx-2 mt-1 rounded-md border border-border/60 bg-foreground/[0.04] px-2 py-1.5 text-[10.5px] text-muted-foreground">
+            Diverged from upstream — resolve in terminal
+          </p>
+        </Show>
+        <Show
+          when={files().length}
+          fallback={<PanelCenter title="Working tree clean" />}
+        >
+          <ChangedFiles
+            repoRoot={repo()}
+            workspace={workspace()}
+            files={files()}
+            selected={selected()}
+            busy={!!busy()}
+            truncated={!!summary()?.truncated}
+            onStage={stage}
+            onRefresh={refresh}
+            onDiscard={(files) => setDiscard(files)}
+            onOpen={openDiff}
+            onHunks={setHunkTarget}
+            onOpenFile={panel().onOpenFile}
+            onError={reportOpenError}
+          />
+        </Show>
+      </Show>
+
+      <Show when={discard()} keyed>
+        {(files) => (
+          <ShellDialog
+            title="Discard changes?"
+            onDismiss={() => setDiscard(undefined)}
+          >
+            <p class="text-xs text-muted-foreground">
+              {files.length === 1
+                ? `Discard changes in “${files[0].path}”? This cannot be undone.`
+                : `Discard unstaged changes in ${files.length} files? This cannot be undone.`}
+            </p>
+            <div class="flex justify-end gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setDiscard(undefined)}
+              >
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                variant="destructive"
+                onClick={() => confirmDiscard(files)}
+              >
+                Discard
+              </Button>
+            </div>
+          </ShellDialog>
+        )}
+      </Show>
+      <Show when={hunkTarget()} keyed>
+        {(target) => (
+          <HunkDialog
+            repoRoot={repo()}
+            workspace={workspace()}
+            target={target}
+            onDismiss={() => setHunkTarget(undefined)}
+          />
+        )}
+      </Show>
+    </>
+  );
+}
