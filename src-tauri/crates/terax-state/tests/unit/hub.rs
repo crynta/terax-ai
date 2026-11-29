@@ -343,3 +343,34 @@ fn ten_thousand_publishes_across_fifty_topics_keep_one_bounded_patch_each() {
         );
     }
 }
+
+#[test]
+fn workspace_transaction_replaces_related_topics_and_releases_deleted_spaces() {
+    let hub = StateHub::default();
+    let rev = subscribe(&hub, "main", &["workspace", "space:a", "space:b"]);
+    let updates = vec![
+        ("workspace".into(), Some(json!({"activeId": "a"}))),
+        ("space:a".into(), Some(json!({"tabs": [10]}))),
+    ];
+    assert!(hub.replace_topics(updates.clone()));
+    assert!(!hub.replace_topics(updates));
+    let batch = take(&hub, "main", rev);
+    assert_eq!(batch.frames.len(), 2);
+    hub.replace_topics([
+        ("workspace".into(), Some(json!({"activeId": "b"}))),
+        ("space:a".into(), None),
+        ("space:b".into(), Some(json!({"tabs": [11]}))),
+    ]);
+    let next = take(&hub, "main", batch.rev);
+    assert_eq!(next.frames.len(), 3);
+    assert_eq!(next.frames[1].change, Change::Replace(Value::Null));
+    let restored = take(&hub, "main", 0);
+    assert!(restored.snapshot);
+    let deleted = restored
+        .frames
+        .iter()
+        .find(|frame| frame.topic == "space:a")
+        .unwrap();
+    assert_eq!(deleted.change, Change::Replace(Value::Null));
+    assert!(!hub.lock().topics.contains_key("space:a"));
+}

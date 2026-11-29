@@ -25,3 +25,4 @@ pub(crate) mod stream_admission;
 pub mod vibrancy;
 pub mod window_presentation;
 pub mod workspace;
+pub(crate) mod workspace_state;

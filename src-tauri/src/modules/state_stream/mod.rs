@@ -52,6 +52,18 @@ impl StateStream {
         self.hub.publish_batch(changes);
     }
 
+    pub fn replace_topics(
+        &self,
+        updates: impl IntoIterator<Item = (String, Option<serde_json::Value>)>,
+    ) -> bool {
+        self.hub.replace_topics(updates)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_hub(&self) -> &StateHub {
+        &self.hub
+    }
+
     fn lifecycle(&self) -> MutexGuard<'_, Documents> {
         self.lifecycle
             .lock()
@@ -112,6 +124,14 @@ impl StateStream {
         let _lifecycle = self.lifecycle();
         if !self.tokens.authorizes(label, token) {
             return Err("state stream is closed");
+        }
+        if subscribed
+            && label != "main"
+            && (topic == "workspace"
+                || topic.starts_with("space:")
+                || topic.starts_with("workspace-diff:"))
+        {
+            return Err("workspace topics belong to the main window");
         }
         self.hub.set_subscribed(label, topic, subscribed)
     }

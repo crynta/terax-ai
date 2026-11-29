@@ -2,6 +2,7 @@ pub mod settings;
 pub mod settings_store;
 pub mod shortcuts;
 pub mod themes;
+pub mod workspace;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::poll_fn;
@@ -56,6 +57,19 @@ enum TopicValue {
 }
 
 impl TopicValue {
+    fn matches(&self, value: &Value) -> bool {
+        match (self, value) {
+            (Self::Object(shared), Value::Object(object)) => {
+                shared.len() == object.len()
+                    && object.iter().all(|(key, value)| {
+                        shared.get(key).is_some_and(|entry| entry.as_ref() == value)
+                    })
+            }
+            (Self::Other(shared), value) => shared.as_ref() == value,
+            (Self::Object(_), _) => false,
+        }
+    }
+
     fn into_value(self) -> Value {
         match self {
             Self::Object(object) => Value::Object(
@@ -369,6 +383,44 @@ impl StateHub {
         for waker in wakers {
             waker.wake();
         }
+    }
+
+    /// Commit related topic replacements together, including the disappearance of deleted spaces.
+    pub fn replace_topics(
+        &self,
+        updates: impl IntoIterator<Item = (String, Option<Value>)>,
+    ) -> bool {
+        let mut changed = false;
+        let mut wakers = Vec::new();
+        let mut inner = self.lock();
+        for (topic, next) in updates {
+            match (inner.topics.get(&topic), &next) {
+                (Some(current), Some(next)) if current.matches(next) => continue,
+                (None, None) => continue,
+                _ => {}
+            }
+            changed = true;
+            let removed = next.is_none();
+            let change = Change::Replace(next.unwrap_or_default());
+            let bytes = change.retained_bytes();
+            let change = SharedChange::new(change);
+            for window in inner.windows.values_mut() {
+                if window.topics.contains(&topic) {
+                    window.queue(&topic, &change, bytes);
+                    wakers.extend(window.waker.take());
+                }
+            }
+            if removed {
+                inner.topics.remove(&topic);
+            } else {
+                change.apply(&mut inner.topics, &topic);
+            }
+        }
+        drop(inner);
+        for waker in wakers {
+            waker.wake();
+        }
+        changed
     }
 
     pub fn open_window(&self, label: &str) {
