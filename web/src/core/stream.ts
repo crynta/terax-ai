@@ -53,7 +53,8 @@ function decodePoll(body: unknown, since: number): PollResponse | undefined {
       !isRecord(frame) ||
       typeof frame.topic !== "string" ||
       frame.rev !== (body.snapshot ? body.rev : since + index + 1) ||
-      !("data" in frame)
+      // biome-ignore lint/suspicious/noPrototypeBuiltins: The React client targets ES2020.
+      !Object.prototype.hasOwnProperty.call(frame, "data")
     ) {
       return undefined;
     }
@@ -89,6 +90,7 @@ interface Sink {
 export function createTopicStream<T extends Sink>(
   transport: StateTransport,
   makeSink: (name: string) => T,
+  onTokenChange?: (token: string | undefined) => void,
 ) {
   const topics = new Map<
     string,
@@ -96,12 +98,22 @@ export function createTopicStream<T extends Sink>(
   >();
   const subscriptions = new Set<string>();
   let token: string | undefined;
+  let sessionUsers = 0;
   let since = 0;
   let polling = false;
   let syncing = false;
 
+  async function open() {
+    if (token === undefined) {
+      token = await transport.open();
+      onTokenChange?.(token);
+    }
+    return token;
+  }
+
   function expire() {
     token = undefined;
+    onTokenChange?.(undefined);
     since = 0;
     subscriptions.clear();
   }
@@ -163,6 +175,14 @@ export function createTopicStream<T extends Sink>(
         // Commands are serialized so a rapid unmount/remount cannot leave
         // the server unsubscribed while the client still has a consumer.
         let retry = false;
+        if (sessionUsers && token === undefined) {
+          try {
+            await open();
+          } catch {
+            await retryDelay();
+            continue;
+          }
+        }
         for (const [name, topic] of topics) {
           try {
             if (topic.count === 0 && subscriptions.has(name) && token) {
@@ -172,9 +192,8 @@ export function createTopicStream<T extends Sink>(
             if (topic.count === 0) {
               topics.delete(name);
             } else if (!topic.invalid && !subscriptions.has(name)) {
-              token ??= await transport.open();
+              const activeToken = await open();
               if (topic.count === 0) continue;
-              const activeToken = token;
               await transport.subscribe(name, activeToken);
               if (token === activeToken) subscriptions.add(name);
             }
@@ -194,6 +213,7 @@ export function createTopicStream<T extends Sink>(
         if (retry) {
           await retryDelay();
         } else if (
+          (!sessionUsers || token !== undefined) &&
           [...topics].every(
             ([name, topic]) =>
               topic.count > 0 && (topic.invalid || subscriptions.has(name)),
@@ -207,7 +227,7 @@ export function createTopicStream<T extends Sink>(
     }
   }
 
-  return function retain(name: string) {
+  function retain(name: string) {
     let entry = topics.get(name);
     if (!entry) {
       entry = { sink: makeSink(name), count: 0, invalid: false };
@@ -223,7 +243,17 @@ export function createTopicStream<T extends Sink>(
         if (topic.count === 0) void syncSubscriptions();
       },
     };
-  };
+  }
+
+  function retainSession() {
+    sessionUsers++;
+    void syncSubscriptions();
+    return () => {
+      sessionUsers--;
+    };
+  }
+
+  return { retain, retainSession };
 }
 
 async function setSubscription(

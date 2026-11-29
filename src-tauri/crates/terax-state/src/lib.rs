@@ -1,4 +1,8 @@
 pub mod agents;
+pub mod explorer;
+pub mod history;
+pub mod review;
+pub mod scm;
 pub mod settings;
 pub mod settings_store;
 pub mod shortcuts;
@@ -377,6 +381,7 @@ impl StateHub {
         self.publish_prepared([(topic, SharedChange::new(change), bytes)]);
     }
 
+    /// Install related frames together so polls observe one completed refresh.
     pub fn publish_batch<'a>(&self, changes: impl IntoIterator<Item = (&'a str, Change)>) {
         let prepared: Vec<_> = changes
             .into_iter()
@@ -402,6 +407,11 @@ impl StateHub {
         for waker in wakers {
             waker.wake();
         }
+    }
+
+    /// Release the cached snapshot when its domain model is evicted.
+    pub fn remove_topic(&self, topic: &str) {
+        self.lock().topics.remove(topic);
     }
 
     /// Private topic snapshots survive a stream reconnect and are never queued to another window.
@@ -504,7 +514,7 @@ impl StateHub {
         changed
     }
 
-    pub fn open_window(&self, label: &str) {
+    pub fn open_window(&self, label: &str) -> BTreeSet<String> {
         let mut inner = self.lock();
         inner.generation += 1;
         let generation = inner.generation;
@@ -522,16 +532,19 @@ impl StateHub {
             },
         );
         drop(inner);
-        if let Some(waker) = old.and_then(|window| window.waker) {
-            waker.wake();
-        }
+        detached_topics(old)
     }
 
-    pub fn close_window(&self, label: &str) {
+    pub fn close_window(&self, label: &str) -> BTreeSet<String> {
         let old = self.lock().windows.remove(label);
-        if let Some(waker) = old.and_then(|window| window.waker) {
-            waker.wake();
-        }
+        detached_topics(old)
+    }
+
+    pub fn is_subscribed(&self, label: &str, topic: &str) -> bool {
+        self.lock()
+            .windows
+            .get(label)
+            .is_some_and(|w| w.topics.contains(topic))
     }
 
     pub fn set_subscribed(
@@ -539,7 +552,7 @@ impl StateHub {
         label: &str,
         topic: String,
         subscribed: bool,
-    ) -> Result<(), &'static str> {
+    ) -> Result<bool, &'static str> {
         if topic.is_empty() || topic.len() > MAX_TOPIC_BYTES {
             return Err("invalid state topic");
         }
@@ -566,7 +579,7 @@ impl StateHub {
         if let Some(waker) = waker {
             waker.wake();
         }
-        Ok(())
+        Ok(changed)
     }
 
     pub fn begin_poll(&self, label: &str, since: u64) -> Result<StatePoll<'_>, PollError> {
@@ -583,6 +596,16 @@ impl StateHub {
             since,
         })
     }
+}
+
+fn detached_topics(window: Option<Window>) -> BTreeSet<String> {
+    let Some(window) = window else {
+        return BTreeSet::new();
+    };
+    if let Some(waker) = window.waker {
+        waker.wake();
+    }
+    window.topics
 }
 
 #[derive(Debug, PartialEq, Eq)]

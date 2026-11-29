@@ -9,6 +9,7 @@ pub mod app_menu;
 #[cfg(feature = "bench")]
 pub mod bench;
 pub mod control;
+pub mod explorer;
 pub mod fs;
 pub mod git;
 pub mod history;
@@ -19,6 +20,7 @@ pub mod net;
 pub mod proc;
 pub mod pty;
 pub mod runtime;
+pub mod scm;
 pub mod secrets;
 pub mod settings;
 pub mod shell;

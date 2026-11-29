@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -9,9 +9,32 @@ use tauri::{Manager, Runtime, State, UriSchemeContext, UriSchemeResponder, Webvi
 use terax_state::{Change, PollError, StateHub, StatePoll};
 
 use super::stream_admission::{self, Admission, AllowedOrigins, Incoming, StreamTokens};
+use super::{explorer, scm};
 
 const MAX_REQUEST_BYTES: usize = 128;
 const KEEPALIVE: Duration = Duration::from_secs(25);
+
+pub(crate) trait TopicDemand {
+    fn set_demand(&self, label: &str, topic: &str, subscribed: bool) -> bool;
+    fn close_window(&self, label: &str);
+}
+
+impl TopicDemand for tauri::AppHandle {
+    fn set_demand(&self, label: &str, topic: &str, subscribed: bool) -> bool {
+        if topic.starts_with("explorer:") {
+            explorer::set_subscribed(self, topic, label, subscribed)
+        } else if topic.starts_with("git:") {
+            scm::set_subscribed(self, topic, label, subscribed)
+        } else {
+            true
+        }
+    }
+
+    fn close_window(&self, label: &str) {
+        explorer::close_window(self, label);
+        scm::close_window(self, label);
+    }
+}
 
 #[derive(Default)]
 pub struct StateStream {
@@ -71,6 +94,10 @@ impl StateStream {
         self.hub.replace_topics(updates)
     }
 
+    pub fn remove_topic(&self, topic: &str) {
+        self.hub.remove_topic(topic);
+    }
+
     #[cfg(test)]
     pub(crate) fn test_hub(&self) -> &StateHub {
         &self.hub
@@ -94,35 +121,43 @@ impl StateStream {
         })
     }
 
-    fn open(&self, document: Document) -> Result<String, &'static str> {
+    fn open(&self, document: Document, demand: &impl TopicDemand) -> Result<String, &'static str> {
         let token = stream_admission::os_token()
             .map_err(|_| "the operating system could not issue a state stream token")?;
         let lifecycle = self.lifecycle();
         if lifecycle.by_label.get(&document.label) != Some(&document.generation) {
             return Err("state stream document is no longer current");
         }
-        self.hub.open_window(&document.label);
+        let topics = self.hub.open_window(&document.label);
+        Self::detach_demand(&document.label, topics, demand);
         self.tokens.publish(&Arc::from(document.label), token);
         Ok(format!("{token:016x}"))
     }
 
-    pub fn page_started(&self, label: &str) {
+    pub(crate) fn page_started(&self, label: &str, demand: &impl TopicDemand) {
         let mut lifecycle = self.lifecycle();
         lifecycle.generation += 1;
         let generation = lifecycle.generation;
         lifecycle.by_label.insert(label.to_owned(), generation);
-        self.revoke_stream(label);
+        self.revoke_stream(label, demand);
     }
 
-    pub fn close(&self, label: &str) {
+    pub(crate) fn close(&self, label: &str, demand: &impl TopicDemand) {
         let mut lifecycle = self.lifecycle();
         lifecycle.by_label.remove(label);
-        self.revoke_stream(label);
+        self.revoke_stream(label, demand);
     }
 
-    fn revoke_stream(&self, label: &str) {
+    fn revoke_stream(&self, label: &str, demand: &impl TopicDemand) {
         self.tokens.revoke(label);
-        self.hub.close_window(label);
+        Self::detach_demand(label, self.hub.close_window(label), demand);
+    }
+
+    fn detach_demand(label: &str, topics: BTreeSet<String>, demand: &impl TopicDemand) {
+        for topic in topics {
+            demand.set_demand(label, &topic, false);
+        }
+        demand.close_window(label);
     }
 
     fn set_subscribed(
@@ -131,6 +166,7 @@ impl StateStream {
         topic: String,
         token: &str,
         subscribed: bool,
+        demand: &impl TopicDemand,
     ) -> Result<(), &'static str> {
         let token = decode_token(token).ok_or("invalid state stream token")?;
         let _lifecycle = self.lifecycle();
@@ -145,7 +181,36 @@ impl StateStream {
         {
             return Err("workspace topics belong to the main window");
         }
-        self.hub.set_subscribed(label, topic, subscribed)
+        if subscribed && !self.hub.is_subscribed(label, &topic) {
+            // Reserve the authorized registration before it becomes visible to
+            // an outstanding poll. Its demand also pins it against eviction.
+            if !demand.set_demand(label, &topic, true) {
+                return Err("unknown state topic");
+            }
+            if let Err(error) = self.hub.set_subscribed(label, topic.clone(), true) {
+                demand.set_demand(label, &topic, false);
+                return Err(error);
+            }
+        } else if !subscribed && self.hub.set_subscribed(label, topic.clone(), false)? {
+            demand.set_demand(label, &topic, false);
+        }
+        Ok(())
+    }
+
+    /// Commit a registration prepared off-thread only if its originating page
+    /// still owns the stream. The callback must not perform I/O.
+    pub(crate) fn with_open_window<T>(
+        &self,
+        label: &str,
+        token: &str,
+        work: impl FnOnce() -> T,
+    ) -> Result<T, &'static str> {
+        let token = decode_token(token).ok_or("invalid state stream token")?;
+        let _lifecycle = self.lifecycle();
+        if !self.tokens.authorizes(label, token) {
+            return Err("state stream is closed");
+        }
+        Ok(work())
     }
 
     fn begin_poll(&self, label: &str, request: PollRequest) -> Result<StatePoll<'_>, PollError> {
@@ -167,7 +232,8 @@ pub(crate) fn invoke_open(invoke: Invoke<tauri::Wry>) -> bool {
     let app = webview.app_handle().clone();
     invoke.resolver.respond_async(async move {
         let document = document?;
-        state_stream_open(app.state::<StateStream>(), document).map_err(Into::into)
+        let state = app.state::<StateStream>();
+        state_stream_open(state, document, app.clone()).map_err(Into::into)
     });
     true
 }
@@ -176,8 +242,9 @@ pub(crate) fn invoke_open(invoke: Invoke<tauri::Wry>) -> bool {
 pub(crate) fn state_stream_open(
     state: State<'_, StateStream>,
     document: Document,
+    app: tauri::AppHandle,
 ) -> Result<String, String> {
-    state.open(document).map_err(str::to_owned)
+    state.open(document, &app).map_err(str::to_owned)
 }
 
 #[tauri::command]
@@ -189,7 +256,7 @@ pub async fn state_subscribe(
     token: String,
 ) -> Result<(), String> {
     state
-        .set_subscribed(webview.label(), topic, &token, true)
+        .set_subscribed(webview.label(), topic, &token, true, webview.app_handle())
         .map_err(str::to_owned)
 }
 
@@ -202,7 +269,7 @@ pub async fn state_unsubscribe(
     token: String,
 ) -> Result<(), String> {
     state
-        .set_subscribed(webview.label(), topic, &token, false)
+        .set_subscribed(webview.label(), topic, &token, false, webview.app_handle())
         .map_err(str::to_owned)
 }
 

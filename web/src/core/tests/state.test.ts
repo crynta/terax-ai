@@ -32,9 +32,11 @@ function fakeStream() {
         }),
     ),
   };
-  const { useTopic } = createStateClient(transport);
+  const { useTopic, useStateStreamToken } = createStateClient(transport);
   return {
     ...transport,
+    session: () =>
+      createRoot((dispose) => ({ token: useStateStreamToken(), dispose })),
     mount: (name: string) =>
       createRoot((dispose) => ({ store: useTopic(name), dispose })),
     async nextPoll(since: number, count: number) {
@@ -292,4 +294,77 @@ it("starts healthy subscriptions while another topic is rejected", async () => {
     ),
   );
   stream.send({ rev: 3, snapshot: true, frames: [] });
+});
+
+it("opens scoped registrations on the same session as the first topic", async () => {
+  const stream = fakeStream();
+  const registration = stream.session();
+  await vi.waitFor(() => {
+    flush();
+    expect(registration.token()).toBe("token");
+  });
+  expect(stream.poll).not.toHaveBeenCalled();
+  const files = stream.mount("git:r1:files");
+  await stream.nextPoll(0, 1);
+  expect(stream.open).toHaveBeenCalledOnce();
+  expect(stream.subscribe).toHaveBeenCalledExactlyOnceWith(
+    "git:r1:files",
+    registration.token(),
+  );
+  files.dispose();
+  registration.dispose();
+  await vi.waitFor(() => expect(stream.unsubscribe).toHaveBeenCalledOnce());
+  stream.send({ rev: 1, snapshot: true, frames: [] });
+});
+
+it("retries an SCM subscription while its registration is pending", async () => {
+  commands.stateStreamOpen.mockClear().mockResolvedValue("scm-token");
+  let registered = false;
+  commands.stateSubscribe
+    .mockClear()
+    .mockRejectedValueOnce("state stream is closed")
+    .mockImplementation(() =>
+      registered ? Promise.resolve() : Promise.reject("unknown state topic"),
+    );
+  commands.stateUnsubscribe.mockClear().mockResolvedValue(undefined);
+
+  const stream = fakeStream();
+  const fetchPoll = vi.fn((_url: string, init: RequestInit) => {
+    const { token, since } = JSON.parse(String(init.body));
+    return stream.poll(token, since).then((body) => Response.json(body));
+  });
+  vi.stubGlobal("fetch", fetchPoll);
+  const view = createRoot((dispose) => ({
+    store: useTopic("git:r1:files"),
+    dispose,
+  }));
+  try {
+    await vi.waitFor(() =>
+      expect(commands.stateSubscribe).toHaveBeenCalledTimes(2),
+    );
+    expect(fetchPoll).not.toHaveBeenCalled();
+    registered = true;
+    await vi.waitFor(() => expect(fetchPoll).toHaveBeenCalledOnce());
+    expect(commands.stateSubscribe).toHaveBeenLastCalledWith(
+      "git:r1:files",
+      "scm-token",
+    );
+    stream.send({
+      rev: 2,
+      snapshot: true,
+      frames: [
+        { topic: "git:r1:files", rev: 2, kind: "replace", data: { file: "M" } },
+      ],
+    });
+    await vi.waitFor(() => {
+      flush();
+      expect(snapshot(view.store)).toEqual({ value: { file: "M" } });
+    });
+    view.dispose();
+    await vi.waitFor(() => expect(commands.stateUnsubscribe).toHaveBeenCalled());
+    stream.send({ rev: 2, snapshot: true, frames: [] });
+  } finally {
+    view.dispose();
+    vi.unstubAllGlobals();
+  }
 });

@@ -30,6 +30,29 @@ export const commands = {
 	workspaceFlush: (options?: InvokeOptions) => __TAURI_INVOKE<null>("workspace_flush", undefined, options),
 	agentFocus: (focus: AgentFocus_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_focus", { focus }, options),
 	agentAcknowledge: (acknowledgement: AgentAcknowledgement, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_acknowledge", { acknowledgement }, options),
+	/**  Returns this page's stable Explorer ID for a space and workspace root. */
+	explorerOpen: (spaceId: string, root: string, workspace: WorkspaceEnv | null, preferences: Preferences, token: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("explorer_open", { spaceId, root, workspace, preferences, token }, options),
+	explorerSetExpanded: (rootId: string, path: string, expanded: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("explorer_set_expanded", { rootId, path, expanded }, options),
+	explorerRefresh: (rootId: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("explorer_refresh", { rootId, path }, options),
+	explorerSetPreferences: (rootId: string, preferences: Preferences, options?: InvokeOptions) => __TAURI_INVOKE<null>("explorer_set_preferences", { rootId, preferences }, options),
+	explorerCreate: (rootId: string, parent: string, name: string, directory: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("explorer_create", { rootId, parent, name, directory }, options),
+	explorerRename: (rootId: string, path: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("explorer_rename", { rootId, path, name }, options),
+	explorerPlanMove: (rootId: string, sources: string[], hoveredPath: string | null, insideExplorer: boolean, options?: InvokeOptions) => __TAURI_INVOKE<MoveItem[]>("explorer_plan_move", { rootId, sources, hoveredPath, insideExplorer }, options),
+	explorerRelativePath: (rootId: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("explorer_relative_path", { rootId, path }, options),
+	explorerMove: (rootId: string, from: string, to: string, expectedConflict: string | null, options?: InvokeOptions) => __TAURI_INVOKE<FsMoveResult>("explorer_move", { rootId, from, to, expectedConflict }, options),
+	explorerDelete: (rootId: string, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<FsDeleteBatchResult>("explorer_delete", { rootId, paths }, options),
+	explorerCopy: (rootId: string, sources: string[], destDir: string, renameOnConflict: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<CopyResult>("explorer_copy", { rootId, sources, destDir, renameOnConflict }, options),
+	/**
+	 *  Stores the selection in this page's file clipboard. The source workspace and
+	 *  its paths are authorized again at paste time, including across spaces.
+	 */
+	explorerClipboardSet: (rootId: string, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("explorer_clipboard_set", { rootId, paths }, options),
+	explorerPaste: (rootId: string, selected: string | null, options?: InvokeOptions) => __TAURI_INVOKE<CopyResult>("explorer_paste", { rootId, selected }, options),
+	scmOpen: (cwd: string, workspace: WorkspaceEnv | null, token: string, options?: InvokeOptions) => __TAURI_INVOKE<ScmTopics | null>("scm_open", { cwd, workspace, token }, options),
+	scmPlanContext: (spaceId: string, workspaceKey: string, input: ContextInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ContextPlan_Serialize>("scm_plan_context", { spaceId, workspaceKey, input }, options),
+	scmRefresh: (repoId: string, mode: RefreshMode, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("scm_refresh", { repoId, mode, token }, options),
+	scmGetTarget: (spaceId: string, workspaceKey: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("scm_get_target", { spaceId, workspaceKey }, options),
+	scmSetTarget: (spaceId: string, workspaceKey: string, repoId: string | null, token: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("scm_set_target", { spaceId, workspaceKey, repoId, token }, options),
 	stateSubscribe: (topic: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("state_subscribe", { topic, token }, options),
 	stateUnsubscribe: (topic: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("state_unsubscribe", { topic, token }, options),
 	/**
@@ -145,6 +168,8 @@ export const commands = {
 	gitFetch: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_fetch", { repoRoot, workspace }, options),
 	gitPullFfOnly: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_pull_ff_only", { repoRoot, workspace }, options),
 	gitPush: (repoRoot: string, setUpstream: boolean | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitPushResult_Serialize>("git_push", { repoRoot, setUpstream, workspace }, options),
+	gitHistoryPage: (repoRoot: string, limit: number | null, cursor: GitHistoryCursor | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitHistoryPage_Serialize>("git_history_page", { repoRoot, limit, cursor, workspace }, options),
+	gitHistoryRemoteWeb: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<RemoteWebInfo | null>("git_history_remote_web", { repoRoot, workspace }, options),
 	gitLog: (repoRoot: string, limit: number | null, beforeSha: string | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitLogEntry[]>("git_log", { repoRoot, limit, beforeSha, workspace }, options),
 	gitShowCommit: (repoRoot: string, sha: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitDiffResult>("git_show_commit", { repoRoot, sha, workspace }, options),
 	gitCommitFiles: (repoRoot: string, sha: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitCommitFileChange_Serialize[]>("git_commit_files", { repoRoot, sha, workspace }, options),
@@ -258,6 +283,12 @@ export type Action = {
 	name: string,
 	run: string,
 };
+
+export type ActiveTab = ActiveTab_Serialize | ActiveTab_Deserialize;
+
+export type ActiveTab_Deserialize = { kind: "terminal"; cwd?: string | null } | { kind: "editor"; path: string } | { kind: "git-diff"; repoRoot: string } | { kind: "git-commit-file"; repoRoot: string } | { kind: "git-history"; repoRoot: string } | { kind: "other" };
+
+export type ActiveTab_Serialize = { kind: "terminal"; cwd: string | null } | { kind: "editor"; path: string } | { kind: "git-diff"; repoRoot: string } | { kind: "git-commit-file"; repoRoot: string } | { kind: "git-history"; repoRoot: string } | { kind: "other" };
 
 export type Activity = "idle" | "finished" | "working" | "attention";
 
@@ -649,6 +680,62 @@ export type CommandOutput_Serialize = {
 
 export type ContentsOmitted = "tooLarge" | "binary" | "submodule" | "disabled";
 
+export type ContextInput = ContextInput_Serialize | ContextInput_Deserialize;
+
+export type ContextInput_Deserialize = {
+	enabled: boolean,
+	sidebarCollapsed: boolean,
+	sidebarView: SidebarView,
+	activeTab: ActiveTab_Deserialize,
+	explorerGitDecorations: boolean,
+	explorerRoot?: string | null,
+	workspaceFallbackPath?: string | null,
+	hasOpenGitTab: boolean,
+	ageMs?: number | null,
+	loaded: LoadedContext_Deserialize,
+};
+
+export type ContextInput_Serialize = {
+	enabled: boolean,
+	sidebarCollapsed: boolean,
+	sidebarView: SidebarView,
+	activeTab: ActiveTab_Serialize,
+	explorerGitDecorations: boolean,
+	explorerRoot: string | null,
+	workspaceFallbackPath: string | null,
+	hasOpenGitTab: boolean,
+	ageMs: number | null,
+	loaded: LoadedContext_Serialize,
+};
+
+export type ContextPlan = ContextPlan_Serialize | ContextPlan_Deserialize;
+
+export type ContextPlan_Deserialize = {
+	activeContextPath?: string | null,
+	summaryPath?: string | null,
+	graphPath?: string | null,
+	consumers: StatusConsumers,
+	live: boolean,
+	pinPending: boolean,
+	reusableRepoRoot?: string | null,
+	refresh: ContextRefresh,
+	beginRefresh?: LoadedContext_Deserialize | null,
+};
+
+export type ContextPlan_Serialize = {
+	activeContextPath: string | null,
+	summaryPath: string | null,
+	graphPath: string | null,
+	consumers: StatusConsumers,
+	live: boolean,
+	pinPending: boolean,
+	reusableRepoRoot: string | null,
+	refresh: ContextRefresh,
+	beginRefresh: LoadedContext_Serialize | null,
+};
+
+export type ContextRefresh = "reset" | "refresh" | "reuse" | "clear" | "keep";
+
 export type ControlError = {
 	code: string,
 	message: string,
@@ -840,7 +927,16 @@ export type EditorFormatter = "lsp" | "biome" | "prettier" | "ruff" | "rustfmt" 
 
 export type EditorTheme = "auto" | "kanagawa" | "kanagawa-lotus" | "kanagawa-dragon" | "tokyo-night" | "catppuccin-mocha" | "catppuccin-latte" | "rose-pine" | "rose-pine-dawn" | "everforest" | "everforest-light" | "dracula" | "solarized-dark" | "solarized-light" | "nord" | "gruvbox-dark" | "atomone" | "aura" | "copilot" | "github-dark" | "github-light" | "xcode-dark" | "xcode-light";
 
-export type EntryKind = "file" | "dir" | "symlink";
+export type Entry = {
+	name: string,
+	kind: EntryKind,
+	gitignored: boolean,
+	size: number,
+	mtime: number,
+};
+
+/**  Order matches the existing Explorer directory listing, including broken links. */
+export type EntryKind = "dir" | "symlink" | "file";
 
 export type FileContents = {
 	original: string,
@@ -927,6 +1023,8 @@ export type GitChangedFile_Serialize = {
 	untracked: boolean,
 	statusLabel: string,
 };
+
+export type GitCode = "D" | "R" | "A" | "U" | "M";
 
 export type GitCommitFileChange = GitCommitFileChange_Serialize | GitCommitFileChange_Deserialize;
 
@@ -1076,6 +1174,28 @@ export type GitFileDiff_Serialize = {
 	to: DiffSide_Serialize,
 };
 
+export type GitHistoryCursor = {
+	head: string,
+	offset: number,
+	graph: GraphState,
+};
+
+export type GitHistoryPage = GitHistoryPage_Serialize | GitHistoryPage_Deserialize;
+
+export type GitHistoryPage_Deserialize = {
+	commits: GitLogEntry[],
+	rows: GraphRow[],
+	railWidth: number,
+	nextCursor?: GitHistoryCursor | null,
+};
+
+export type GitHistoryPage_Serialize = {
+	commits: GitLogEntry[],
+	rows: GraphRow[],
+	railWidth: number,
+	nextCursor: GitHistoryCursor | null,
+};
+
 export type GitLogEntry = {
 	sha: string,
 	shortSha: string,
@@ -1189,6 +1309,23 @@ export type GlobHit = {
 export type GlobResponse = {
 	hits: GlobHit[],
 	truncated: boolean,
+};
+
+export type GraphEdge = { kind: "straight"; lane: number; color: string } | { kind: "merge"; fromLane: number; toLane: number; color: string } | { kind: "branch"; fromLane: number; toLane: number; color: string };
+
+export type GraphRow = {
+	sha: string,
+	lane: number,
+	nodeColor: string,
+	laneCount: number,
+	topEdges: GraphEdge[],
+	bottomEdges: GraphEdge[],
+};
+
+/**  Each lane holds the commit it expects next. Empty slots can be reused. */
+export type GraphState = {
+	lanes: (string | null)[],
+	maxLaneCount: number,
 };
 
 export type GrepHit = {
@@ -1314,6 +1451,28 @@ export type ListFilesResult = {
 	truncated: boolean,
 };
 
+export type LoadedContext = LoadedContext_Serialize | LoadedContext_Deserialize;
+
+export type LoadedContext_Deserialize = {
+	contextPath?: string | null,
+	repoRoot?: string | null,
+	hasRepo: boolean,
+	hasStatus: boolean,
+	isLoading: boolean,
+	localError?: string | null,
+	lastRemoteError?: string | null,
+};
+
+export type LoadedContext_Serialize = {
+	contextPath: string | null,
+	repoRoot: string | null,
+	hasRepo: boolean,
+	hasStatus: boolean,
+	isLoading: boolean,
+	localError: string | null,
+	lastRemoteError: string | null,
+};
+
 export type LocalAgentStatus = "working" | "waiting";
 
 export type LspActivation = "enabled" | "dismissed";
@@ -1358,6 +1517,34 @@ export type ManagedAgent_Serialize = {
 };
 
 export type ManagedPhase = "spawning" | "working" | "reviewing" | "done";
+
+export type Meta = {
+	root: string,
+	expanded: string[],
+	preferences: Preferences,
+};
+
+export type MoveItem = {
+	from: string,
+	to: string,
+	name: string,
+};
+
+export type Node = Node_Serialize | Node_Deserialize;
+
+export type Node_Deserialize = {
+	entry?: Entry | null,
+	children?: string[] | null,
+	error?: string | null,
+	gitStatus?: GitCode | null,
+};
+
+export type Node_Serialize = {
+	entry: Entry | null,
+	children: string[] | null,
+	error: string | null,
+	gitStatus: GitCode | null,
+};
 
 export type NotificationDelivery = "native" | "toast" | "bell";
 
@@ -1461,6 +1648,11 @@ export type Ports_Serialize = {
 	perTask: number,
 };
 
+export type Preferences = {
+	showHidden: boolean,
+	gitDecorations: boolean,
+};
+
 export type PresentationClass =
 /**  Visible and the active pane: the user is typing here. */
 "focused" |
@@ -1546,6 +1738,8 @@ export type ReadResult = { kind: "text"; content: string; size: number; mtime: n
 /**  File exceeds MAX_READ_BYTES. UI decides whether to offer "open anyway". */
 { kind: "toolarge"; size: number; limit: number };
 
+export type RefreshMode = "focus" | "local" | "auto" | "always";
+
 export type Refusal = {
 	code: RefusalCode,
 	message: string,
@@ -1553,6 +1747,16 @@ export type Refusal = {
 };
 
 export type RefusalCode = "unchanged" | "staleHunks" | "wholeFileOnly" | "unsupportedScope" | "invalidSelection" | "patchRejected" | "needsSeparateScopes";
+
+export type RemoteWebHost = "github" | "gitlab" | "bitbucket";
+
+export type RemoteWebInfo = {
+	host: RemoteWebHost,
+	hostname: string,
+	owner: string,
+	repo: string,
+	baseUrl: string,
+};
 
 export type RemoveBlocker = "locked" | "dirty" | "unmerged" |
 /**
@@ -1662,6 +1866,47 @@ export type SafetySnapshot = {
 	ref: string,
 	commit: string,
 	tree: string,
+};
+
+export type ScmSummary = ScmSummary_Serialize | ScmSummary_Deserialize;
+
+export type ScmSummary_Deserialize = {
+	repoRoot: string,
+	branch: string,
+	upstream?: string | null,
+	ahead: number,
+	behind: number,
+	isDetached: boolean,
+	isLoading: boolean,
+	truncated: boolean,
+	changedCount: number,
+	stagedCount: number,
+	unstagedCount: number,
+	localError?: string | null,
+	lastRemoteError?: string | null,
+};
+
+export type ScmSummary_Serialize = {
+	repoRoot: string,
+	branch: string,
+	upstream: string | null,
+	ahead: number,
+	behind: number,
+	isDetached: boolean,
+	isLoading: boolean,
+	truncated: boolean,
+	changedCount: number,
+	stagedCount: number,
+	unstagedCount: number,
+	localError: string | null,
+	lastRemoteError: string | null,
+};
+
+export type ScmTopics = {
+	repoId: string,
+	repoRoot: string,
+	summaryTopic: string,
+	filesTopic: string,
 };
 
 export type Scripts = Scripts_Serialize | Scripts_Deserialize;
@@ -2060,6 +2305,8 @@ export type ShellInfo = {
 
 export type ShortcutId = "terminal.clear" | "commandPalette.open" | "commandPalette.files" | "commandPalette.content" | "settings.open" | "tab.new" | "tab.newBlock" | "tab.newPrivate" | "tab.newPreview" | "tab.newEditor" | "tab.close" | "pane.splitRight" | "pane.splitDown" | "pane.focusNext" | "pane.focusPrev" | "pane.swapLeft" | "pane.swapRight" | "pane.swapUp" | "pane.swapDown" | "pane.source" | "terminal.toggleInput" | "blocks.prev" | "blocks.next" | "tab.next" | "tab.prev" | "tab.selectByIndex" | "space.next" | "space.prev" | "space.overview" | "explorer.search" | "search.focus" | "ai.toggle" | "ai.toggleMini" | "ai.askSelection" | "agent.focusAttention" | "sidebar.toggle" | "explorer.focus" | "explorer.toggleHidden" | "view.zoomIn" | "view.zoomOut" | "view.zoomReset" | "view.zenMode" | "editor.undo" | "editor.redo" | "editor.save" | "editor.aiComplete" | "editor.codeComplete";
 
+export type SidebarView = "source-control" | "explorer" | "other";
+
 export type Skipped = {
 	path: string,
 	reason: string,
@@ -2104,6 +2351,12 @@ export type SpaceView_Serialize = {
 export type SplitDir = "row" | "col";
 
 export type StatKind = "file" | "dir" | "symlink";
+
+export type StatusConsumers = {
+	panel: boolean,
+	gitTab: boolean,
+	explorerDecorations: boolean,
+};
 
 export type Step = "previous" | "next";
 

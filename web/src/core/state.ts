@@ -1,4 +1,10 @@
-import { createStore, getOwner, onCleanup, reconcile } from "solid-js";
+import {
+  createSignal,
+  createStore,
+  getOwner,
+  onCleanup,
+  reconcile,
+} from "solid-js";
 import {
   createTopicStream,
   isRecord,
@@ -37,8 +43,21 @@ function createTopic() {
 }
 
 export function createStateClient(transport: StateTransport) {
-  const retain = createTopicStream(transport, createTopic);
+  const [sessionToken, setSessionToken] = createSignal<string>();
+  const { retain, retainSession } = createTopicStream(
+    transport,
+    createTopic,
+    setSessionToken,
+  );
   return {
+    // Scoped native commands register their root or repository before the
+    // client knows its topic names. Reopen them when this generation changes.
+    useStateStreamToken() {
+      if (!getOwner())
+        throw new Error("useStateStreamToken requires a Solid owner");
+      onCleanup(retainSession());
+      return sessionToken;
+    },
     useTopic(name: string): Readonly<{ value?: StateValue }> {
       if (!getOwner()) throw new Error("useTopic requires a Solid owner");
       const { sink, release } = retain(name);
@@ -48,4 +67,5 @@ export function createStateClient(transport: StateTransport) {
   };
 }
 
-export const { useTopic } = createStateClient(nativeStateTransport);
+export const { useTopic, useStateStreamToken } =
+  createStateClient(nativeStateTransport);
