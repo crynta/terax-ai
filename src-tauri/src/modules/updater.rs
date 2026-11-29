@@ -3,7 +3,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Manager};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri_plugin_updater::{Update, UpdaterBuilder, UpdaterExt};
 use terax_state::updater::{
     self, CheckResult, ManualUpdateInfo, NativeUpdateInfo, UpdaterSnapshot,
 };
@@ -95,16 +95,21 @@ async fn available_release(app: &AppHandle) -> Result<Option<Release>, String> {
             .await
             .map(|release| release.map(Release::Manual));
     }
-    let updater = app
-        .updater_builder()
-        .timeout(CHECK_TIMEOUT)
-        .build()
-        .map_err(|error| error.to_string())?;
-    updater
-        .check()
+    check_native(app.updater_builder(), CHECK_TIMEOUT)
         .await
         .map(|release| release.map(|update| Release::Native(Box::new(update))))
         .map_err(|error| error.to_string())
+}
+
+async fn check_native(
+    builder: UpdaterBuilder,
+    check_timeout: Duration,
+) -> tauri_plugin_updater::Result<Option<Update>> {
+    let mut release = builder.timeout(check_timeout).build()?.check().await?;
+    if let Some(update) = &mut release {
+        update.timeout = Some(DOWNLOAD_TIMEOUT);
+    }
+    Ok(release)
 }
 
 #[derive(serde::Deserialize)]
@@ -245,8 +250,7 @@ pub async fn updater_download_and_install(app: AppHandle) -> Result<(), String> 
     Ok(())
 }
 
-async fn install(app: AppHandle, mut update: Update) {
-    update.timeout = Some(DOWNLOAD_TIMEOUT);
+async fn install(app: AppHandle, update: Update) {
     let updater = app.state::<Updater>();
     let mut last_progress = None::<Instant>;
     let download = update
