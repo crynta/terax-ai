@@ -5,14 +5,18 @@ fn stop_skips_input_that_is_still_queued() {
     let (stop, cancel) = watch::channel(false);
     let (done, mut result) = oneshot::channel();
     let message = InputMessage {
-        bytes: vec![b'\r'],
+        payload: InputPayload::Bytes(vec![b'\r']),
         cancel: Some(cancel),
         done: Some(done),
     };
     stop.send(true).unwrap();
 
     let mut received = Vec::new();
-    message.deliver(&mut received);
+    message.deliver(
+        &mut received,
+        #[cfg(feature = "native-vt")]
+        None,
+    );
     assert!(received.is_empty());
     assert_eq!(result.try_recv().unwrap().unwrap_err(), "turn cancelled");
 }
@@ -35,10 +39,14 @@ fn stop_preserves_the_actual_outcome_of_a_started_write() {
     let (stop, cancel) = watch::channel(false);
     let (done, mut result) = oneshot::channel();
     InputMessage {
-        bytes: b"prompt\r".to_vec(),
+        payload: InputPayload::Bytes(b"prompt\r".to_vec()),
         cancel: Some(cancel),
         done: Some(done),
     }
-    .deliver(&mut StopOnWrite(stop));
+    .deliver(
+        &mut StopOnWrite(stop),
+        #[cfg(feature = "native-vt")]
+        None,
+    );
     assert_eq!(result.try_recv().unwrap(), Ok(()));
 }
