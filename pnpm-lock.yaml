@@ -332,12 +332,18 @@ importers:
 
   web:
     dependencies:
+      '@hugeicons/core-free-icons':
+        specifier: ^4.3.5
+        version: 4.3.5
       '@solidjs/web':
         specifier: 2.0.4
         version: 2.0.4(solid-js@2.0.4)
       '@tauri-apps/api':
         specifier: ^2.12.3
         version: 2.12.3
+      class-variance-authority:
+        specifier: ^0.7.1
+        version: 0.7.1
       solid-js:
         specifier: 2.0.4
         version: 2.0.4
@@ -348,6 +354,9 @@ importers:
       '@solidjs/vite-plugin':
         specifier: 3.0.1
         version: 3.0.1(@babel/core@7.29.7)(@solidjs/web@2.0.4(solid-js@2.0.4))(solid-js@2.0.4)(vite@8.3.1(@types/node@25.9.3)(jiti@2.7.0)(yaml@2.9.1))
+      '@tailwindcss/vite':
+        specifier: ^4.3.3
+        version: 4.3.3(vite@8.3.1(@types/node@25.9.3)(jiti@2.7.0)(yaml@2.9.1))
       '@types/node':
         specifier: ^25.9.3
         version: 25.9.3
