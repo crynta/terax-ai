@@ -39,17 +39,6 @@ impl Entities {
         }
         target.extend(self.upsert);
     }
-
-    fn merge(&mut self, next: Self) {
-        for id in next.remove {
-            self.upsert.remove(&id);
-            self.remove.insert(id);
-        }
-        for (id, value) in next.upsert {
-            self.remove.remove(&id);
-            self.upsert.insert(id, value);
-        }
-    }
 }
 
 impl Change {
@@ -57,14 +46,6 @@ impl Change {
         match self {
             Self::Replace(value) => *target = value,
             Self::Entities(entities) => entities.apply(target),
-        }
-    }
-
-    fn merge(&mut self, next: Self) {
-        match (self, next) {
-            (old, Self::Replace(value)) => *old = Self::Replace(value),
-            (Self::Replace(value), Self::Entities(entities)) => entities.apply(value),
-            (Self::Entities(old), Self::Entities(next)) => old.merge(next),
         }
     }
 
@@ -102,6 +83,122 @@ fn value_bytes(value: &Value) -> usize {
     }
 }
 
+enum PendingChange {
+    Replace(Value),
+    Entries {
+        entries: PendingEntries,
+        replace: bool,
+    },
+}
+
+#[derive(Default)]
+struct PendingEntries {
+    upsert: BTreeMap<String, (Value, usize)>,
+    remove: BTreeSet<String>,
+    bytes: usize,
+}
+
+impl PendingEntries {
+    fn new(upsert: impl IntoIterator<Item = (String, Value)>, remove: BTreeSet<String>) -> Self {
+        let mut bytes = remove.iter().map(|id| ENTRY_OVERHEAD + id.capacity()).sum();
+        let upsert = upsert
+            .into_iter()
+            .map(|(id, value)| {
+                let cost = entry_bytes((&id, &value));
+                bytes += cost;
+                (id, (value, cost))
+            })
+            .collect();
+        Self {
+            upsert,
+            remove,
+            bytes,
+        }
+    }
+
+    fn merge(&mut self, next: Entities, replace: bool) {
+        for id in next.remove {
+            if let Some((_, cost)) = self.upsert.remove(&id) {
+                self.bytes -= cost;
+            }
+            let cost = ENTRY_OVERHEAD + id.capacity();
+            if !replace && self.remove.insert(id) {
+                self.bytes += cost;
+            }
+        }
+        for (id, value) in next.upsert {
+            if let Some(id) = self.remove.take(&id) {
+                self.bytes -= ENTRY_OVERHEAD + id.capacity();
+            }
+            let cost = entry_bytes((&id, &value));
+            if let Some((_, old_cost)) = self.upsert.insert(id, (value, cost)) {
+                self.bytes -= old_cost;
+            }
+            self.bytes += cost;
+        }
+    }
+}
+
+impl PendingChange {
+    fn new(change: Change) -> Self {
+        match change {
+            Change::Replace(Value::Object(object)) => Self::Entries {
+                entries: PendingEntries::new(object, BTreeSet::new()),
+                replace: true,
+            },
+            Change::Replace(value) => Self::Replace(value),
+            Change::Entities(Entities { upsert, remove }) => Self::Entries {
+                entries: PendingEntries::new(upsert, remove),
+                replace: false,
+            },
+        }
+    }
+
+    fn merge(&mut self, next: Change) {
+        match (self, next) {
+            (old, replace @ Change::Replace(_)) => *old = Self::new(replace),
+            (Self::Entries { entries, replace }, Change::Entities(next)) => {
+                entries.merge(next, *replace);
+            }
+            (old, Change::Entities(next)) => {
+                let mut entries = PendingEntries::default();
+                entries.merge(next, true);
+                *old = Self::Entries {
+                    entries,
+                    replace: true,
+                };
+            }
+        }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Replace(value) => value_bytes(value),
+            Self::Entries { entries, .. } => entries.bytes,
+        }
+    }
+
+    fn into_change(self) -> Change {
+        match self {
+            Self::Replace(value) => Change::Replace(value),
+            Self::Entries { entries, replace } => {
+                let upsert = entries
+                    .upsert
+                    .into_iter()
+                    .map(|(id, (value, _))| (id, value));
+                if replace {
+                    Change::Replace(Value::Object(upsert.collect()))
+                } else {
+                    Change::Entities(Entities {
+                        upsert: upsert.collect(),
+                        remove: entries.remove,
+                    })
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Serialize, Type)]
 pub struct Frame {
     pub topic: String,
@@ -134,7 +231,7 @@ struct Window {
     rev: u64,
     topics: BTreeSet<String>,
     snapshot: bool,
-    pending: Vec<(String, Change, usize)>,
+    pending: Vec<(String, PendingChange, usize)>,
     pending_bytes: usize,
     polling: bool,
     waker: Option<Waker>,
@@ -163,7 +260,8 @@ impl Window {
             self.pending_bytes += *bytes;
         } else {
             let bytes = PENDING_TOPIC_OVERHEAD + topic.len() + change_bytes;
-            self.pending.push((topic.to_owned(), change.clone(), bytes));
+            self.pending
+                .push((topic.to_owned(), PendingChange::new(change.clone()), bytes));
             self.pending_bytes += bytes;
         }
         if self.pending_bytes > MAX_PENDING_BYTES || self.pending.len() > MAX_PENDING_TOPICS {
@@ -374,7 +472,7 @@ impl StatePoll<'_> {
                     Frame {
                         topic,
                         rev: window.rev,
-                        change,
+                        change: change.into_change(),
                     }
                 })
                 .collect()
