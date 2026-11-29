@@ -139,15 +139,15 @@ fn read_bounded(reader: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
 }
 
 #[derive(Serialize, Clone)]
-struct FileWrittenEvent {
-    path: String,
+pub(super) struct FileWrittenEvent {
+    pub(super) path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    source: Option<String>,
+    pub(super) source: Option<String>,
 }
 
 /// Atomic write via O_EXCL tempfile in the target's parent, then rename.
 /// The random suffix is what blocks pre-staged symlink attacks.
-fn write_atomic(target: &Path, content: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(target: &Path, content: &[u8]) -> std::io::Result<()> {
     let parent = target.parent().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent")
     })?;
@@ -174,6 +174,9 @@ pub async fn fs_write_file(
     let (path, mtime) = blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
         let target = resolve_path(&path, &workspace);
+        let _serialized = super::FILE_MUTATIONS
+            .lock()
+            .map_err(|_| "file mutation lock poisoned")?;
         let original = fs::metadata(&target).ok();
         write_atomic(&target, content.as_bytes()).map_err(|e| {
             log::warn!("fs_write_file({}) failed: {e}", target.display());
@@ -258,7 +261,7 @@ pub async fn fs_stat(
 }
 
 #[cfg(any(windows, test))]
-fn canonical_wsl_path(path: &str, distro: &str) -> Result<String, String> {
+pub(crate) fn canonical_wsl_path(path: &str, distro: &str) -> Result<String, String> {
     for host in ["wsl.localhost", "wsl$"] {
         let prefix = format!("//{host}/{distro}");
         if path

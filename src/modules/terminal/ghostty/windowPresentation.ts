@@ -1,10 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { setNativeLiveResize } from "@/modules/terminal/lib/terminalResizeGesture";
+import { setNativeLiveResize } from "../lib/terminalResizeGesture";
 import {
   WindowPresentationPolicy,
   type WindowPresentation,
-} from "@/modules/terminal/ghostty/WindowPresentationPolicy";
+} from "./WindowPresentationPolicy";
 
 type NativePresentation = {
   revision: number;

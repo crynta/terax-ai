@@ -9,13 +9,14 @@ default-run = "terax"
 
 [workspace]
 members = [
+    "crates/terax-ai",
     "crates/terax-cli",
     "crates/terax-control-protocol",
     "crates/terax-state",
     "crates/terax-vt",
     "crates/terax-vt-sys",
 ]
-default-members = [".", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-state"]
+default-members = [".", "crates/terax-ai", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-state"]
 resolver = "2"
 
 [workspace.package]
@@ -56,6 +57,7 @@ getrandom = "0.4"
 percent-encoding = "2"
 http-range = "0.1"
 memchr = "2"
+terax-ai = { path = "crates/terax-ai" }
 terax-control-protocol = { path = "crates/terax-control-protocol", features = ["specta"] }
 terax-state = { path = "crates/terax-state" }
 terax-vt = { path = "crates/terax-vt", optional = true }
@@ -87,9 +89,11 @@ bytes = "1"
 futures-util = "0.3"
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tempfile = "3"
+trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
 which = "8.0.4"
 
 [dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 specta-typescript = "=0.0.15"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["typescript"] }
 terax-cli = { path = "crates/terax-cli" }
@@ -131,6 +135,7 @@ windows-sys = { version = "0.61", features = [
 	"Wdk_System_SystemServices",
 	"Win32_Foundation",
 	"Win32_Security",
+	"Win32_Security_Authorization",
 	"Win32_Storage_FileSystem",
 	"Win32_System_Console",
 	"Win32_System_DataExchange",
@@ -138,6 +143,7 @@ windows-sys = { version = "0.61", features = [
 	"Win32_System_IO",
 	"Win32_System_Ole",
 	"Win32_System_SystemInformation",
+	"Win32_System_SystemServices",
 	"Win32_System_ProcessStatus",
 	"Win32_System_Threading",
 	"Win32_System_WindowsProgramming",

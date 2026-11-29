@@ -1,0 +1,78 @@
+use tauri::{AppHandle, Manager, State};
+use terax_state::settings::{FieldErrors, LspActivation, SettingsPatch};
+use terax_state::settings_store::SettingsStore;
+use terax_state::themes::Theme;
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_update<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    patch: SettingsPatch,
+    durable: Option<bool>,
+) -> Result<(), FieldErrors> {
+    if durable == Some(true) {
+        tauri::async_runtime::spawn_blocking(move || {
+            app.state::<SettingsStore>().update_durable(patch.0)
+        })
+        .await
+        .map_err(|error| FieldErrors::from([("store".into(), error.to_string())]))?
+    } else {
+        app.state::<SettingsStore>().update(patch.0)
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_reset(
+    state: State<'_, SettingsStore>,
+    keys: Vec<String>,
+) -> Result<(), FieldErrors> {
+    state.reset(&keys)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_set_lsp_activation(
+    state: State<'_, SettingsStore>,
+    id: String,
+    value: Option<LspActivation>,
+) -> Result<(), FieldErrors> {
+    state.set_lsp_activation(id, value)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn themes_custom_save(
+    app: AppHandle,
+    theme: Theme,
+    durable: Option<bool>,
+) -> Result<(), String> {
+    if durable == Some(true) {
+        tauri::async_runtime::spawn_blocking(move || {
+            app.state::<SettingsStore>().save_theme_durable(theme)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    } else {
+        app.state::<SettingsStore>().save_theme(theme)
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn themes_custom_get(app: AppHandle, id: String) -> Option<Theme> {
+    app.state::<SettingsStore>().custom_theme(&id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn themes_custom_delete(
+    state: State<'_, SettingsStore>,
+    id: String,
+) -> Result<(), String> {
+    state.delete_theme(&id)
+}
+
+#[cfg(test)]
+#[path = "settings/tests/ipc.rs"]
+mod tests;

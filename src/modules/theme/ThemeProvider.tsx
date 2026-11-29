@@ -8,17 +8,13 @@ import {
 } from "react";
 import {
   DEFAULT_THEME_ID,
-  loadPreferences,
-  onPreferencesChange,
   setTheme as persistTheme,
   setThemeId as persistThemeId,
   type ThemePref,
 } from "@/modules/settings/store";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import { applyTheme, clearTheme } from "./applyTheme";
-import {
-  listCustomThemes,
-  onCustomThemesChange,
-} from "./customThemes";
+import { watchCustomThemes } from "./customThemes";
 import { SurfaceLayer } from "./SurfaceLayer";
 import { getBuiltinTheme, getDefaultTheme } from "./themes";
 import type { Theme } from "./types";
@@ -82,40 +78,24 @@ export function ThemeProvider({ children, defaultMode = "system" }: ThemeProvide
   );
 
   useEffect(() => {
-    let alive = true;
-    void loadPreferences().then((p) => {
-      if (!alive) return;
-      setModeState(p.theme);
-      setThemeIdState(p.themeId);
-      writeFastMode(p.theme);
-      writeFastThemeId(p.themeId);
-    });
-    const unlistenP = onPreferencesChange((key, value) => {
-      if (key === "theme" && (value === "system" || value === "light" || value === "dark")) {
-        setModeState(value);
-        writeFastMode(value);
-      } else if (key === "themeId" && typeof value === "string") {
-        setThemeIdState(value);
-        writeFastThemeId(value);
+    const apply = (state: ReturnType<typeof usePreferencesStore.getState>, previous?: typeof state) => {
+      if (!state.hydrated) return;
+      if (!previous?.hydrated || state.theme !== previous.theme) {
+        setModeState(state.theme);
+        writeFastMode(state.theme);
       }
-    });
-    return () => {
-      alive = false;
-      void unlistenP.then((fn) => fn());
+      if (!previous?.hydrated || state.themeId !== previous.themeId) {
+        setThemeIdState(state.themeId);
+        writeFastThemeId(state.themeId);
+      }
     };
+    const stop = usePreferencesStore.subscribe(apply);
+    apply(usePreferencesStore.getState());
+    void usePreferencesStore.getState().init();
+    return stop;
   }, []);
 
-  useEffect(() => {
-    let alive = true;
-    void listCustomThemes().then((list) => { if (alive) setCustomThemes(list); });
-    const unlisten = onCustomThemesChange(() => {
-      void listCustomThemes().then((list) => setCustomThemes(list));
-    });
-    return () => {
-      alive = false;
-      void unlisten.then((fn) => fn());
-    };
-  }, []);
+  useEffect(() => watchCustomThemes(setCustomThemes), []);
 
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");

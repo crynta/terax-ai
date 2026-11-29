@@ -1,5 +1,6 @@
 use tauri::{AppHandle, Manager};
 
+use super::commands::mutation;
 use super::project_config::{self, ProjectConfig};
 use super::task_worktree::{
     self, DiskUsage, TaskArchive, TaskCreateRequest, TaskCreated, TaskRecord,
@@ -20,6 +21,33 @@ async fn blocking<T: Send + 'static>(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+async fn mutate<T: Send + 'static>(
+    app: AppHandle,
+    repo_root: String,
+    workspace: Option<WorkspaceEnv>,
+    operation: impl FnOnce(
+            &WorkspaceRegistry,
+            &str,
+            &WorkspaceEnv,
+            &std::path::Path,
+        ) -> super::errors::Result<T>
+        + Send
+        + 'static,
+) -> Result<T, String> {
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |registry, repo_root, workspace| {
+            let home =
+                dirs::home_dir().ok_or_else(|| "could not resolve home directory".to_string())?;
+            operation(registry, repo_root, workspace, &home).map_err(String::from)
+        },
+    )
+    .await
 }
 
 #[tauri::command]
@@ -56,15 +84,14 @@ pub async fn task_worktree_create(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<TaskCreated, String> {
-    blocking(app, move |r, home| {
-        task_worktree::create(
-            r,
-            &repo_root,
-            &request,
-            &WorkspaceEnv::from_option(workspace),
-            home,
-        )
-    })
+    mutate(
+        app,
+        repo_root,
+        workspace,
+        move |r, repo_root, workspace, home| {
+            task_worktree::create(r, repo_root, &request, workspace, home)
+        },
+    )
     .await
 }
 
@@ -76,15 +103,14 @@ pub async fn task_worktree_prepare_archive(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<TaskArchive, String> {
-    blocking(app, move |r, home| {
-        task_worktree::prepare_archive(
-            r,
-            &repo_root,
-            &task_id,
-            &WorkspaceEnv::from_option(workspace),
-            home,
-        )
-    })
+    mutate(
+        app,
+        repo_root,
+        workspace,
+        move |r, repo_root, workspace, home| {
+            task_worktree::prepare_archive(r, repo_root, &task_id, workspace, home)
+        },
+    )
     .await
 }
 
@@ -97,16 +123,21 @@ pub async fn task_worktree_archive(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<TaskArchive, String> {
-    blocking(app, move |r, home| {
-        task_worktree::archive(
-            r,
-            &repo_root,
-            &task_id,
-            force.unwrap_or(false),
-            &WorkspaceEnv::from_option(workspace),
-            home,
-        )
-    })
+    mutate(
+        app,
+        repo_root,
+        workspace,
+        move |r, repo_root, workspace, home| {
+            task_worktree::archive(
+                r,
+                repo_root,
+                &task_id,
+                force.unwrap_or(false),
+                workspace,
+                home,
+            )
+        },
+    )
     .await
 }
 
@@ -119,16 +150,21 @@ pub async fn task_worktree_restore(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<TaskCreated, String> {
-    blocking(app, move |r, home| {
-        task_worktree::restore(
-            r,
-            &repo_root,
-            &task_id,
-            reference.as_deref(),
-            &WorkspaceEnv::from_option(workspace),
-            home,
-        )
-    })
+    mutate(
+        app,
+        repo_root,
+        workspace,
+        move |r, repo_root, workspace, home| {
+            task_worktree::restore(
+                r,
+                repo_root,
+                &task_id,
+                reference.as_deref(),
+                workspace,
+                home,
+            )
+        },
+    )
     .await
 }
 

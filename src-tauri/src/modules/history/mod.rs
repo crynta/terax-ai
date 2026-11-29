@@ -119,6 +119,10 @@ fn is_executable(entry: &std::fs::DirEntry) -> bool {
 }
 
 impl HistoryState {
+    pub(crate) fn list(&self, query: &str, limit: usize) -> Vec<String> {
+        self.with_index(|i| i.list(query, limit))
+    }
+
     fn with_index<T>(&self, f: impl FnOnce(&mut HistoryIndex) -> T) -> T {
         let mut guard = self.0.index.lock().unwrap_or_else(|e| e.into_inner());
         let index = guard.get_or_insert_with(|| HistoryIndex::build(read_histories()));
@@ -190,7 +194,7 @@ pub async fn history_list(
     limit: Option<usize>,
 ) -> Result<Vec<String>, String> {
     Ok(run(state.inner(), false, move |s| {
-        s.with_index(|i| i.list(&query, limit.unwrap_or(200)))
+        s.list(&query, limit.unwrap_or(200))
     })
     .await
     .unwrap_or_default())
