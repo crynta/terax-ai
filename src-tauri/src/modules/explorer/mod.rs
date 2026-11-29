@@ -62,6 +62,18 @@ struct Session {
     git_marker_present: bool,
 }
 
+impl Session {
+    fn finish_repo_discovery(&mut self, needed: bool, repo: Option<String>) -> Option<String> {
+        if needed {
+            self.repo = repo;
+            None
+        } else {
+            self.tried_repo = false;
+            repo
+        }
+    }
+}
+
 #[derive(Default)]
 struct Pending {
     running: bool,
@@ -515,9 +527,8 @@ impl Root {
                     None
                 });
         let mut session = lock(&self.session);
-        if self.needs_git(&session) {
-            session.repo = repo;
-        } else if let Some(repo) = repo {
+        let needed = self.needs_git(&session);
+        if let Some(repo) = session.finish_repo_discovery(needed, repo) {
             drop(session);
             super::scm::unsubscribe_decorations(app, &repo, &self.owner);
         }
