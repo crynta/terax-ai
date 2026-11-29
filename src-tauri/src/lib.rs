@@ -421,6 +421,18 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<terax_state::updater::UpdaterSnapshot>()
 }
 
+// The React settings bridge still imports the shared command object.
+fn chat_bindings() -> tauri_specta::Builder<tauri::Wry> {
+    tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
+        modules::ai::voice::ai_voice_status,
+        modules::ai::voice::ai_transcribe_voice,
+        modules::ai::integrations::ai_generate_commit_message,
+        modules::ai::integrations::ai_complete_inline,
+        modules::ai::integrations::ai_cancel_inline,
+        modules::ai_sessions::ai_session_create,
+    ])
+}
+
 #[cfg(feature = "bench")]
 fn bench_bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
@@ -459,6 +471,7 @@ pub fn run() {
     let control_state = control::ControlState::default();
     let control_for_setup = control_state.clone();
 
+    let chat_handler = chat_bindings().invoke_handler();
     let invoke_handler = command_bindings().invoke_handler();
     #[cfg(feature = "bench")]
     let bench_handler = bench_bindings().invoke_handler();
@@ -619,6 +632,12 @@ pub fn run() {
             match invoke.message.command() {
                 "ai_session_load" | "ai_session_save" | "ai_http_stream" | "lsp_spawn"
                 | "pty_write" => raw_handler(invoke),
+                "ai_session_create"
+                | "ai_generate_commit_message"
+                | "ai_cancel_inline"
+                | "ai_complete_inline"
+                | "ai_voice_status"
+                | "ai_transcribe_voice" => chat_handler(invoke),
                 _ => invoke_handler(invoke),
             }
         })

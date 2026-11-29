@@ -1,0 +1,102 @@
+import type { PaneNode, Tab } from "@/core/commands";
+import type {
+  PaneCapabilities,
+  PaneRuntime,
+} from "@/features/panes/paneRuntime";
+import { dynamic } from "@solidjs/web";
+import type { Component } from "solid-js";
+
+export type TerminalTab = Extract<Tab, { kind: "terminal" }>;
+export type PaneLeaf = Extract<PaneNode, { kind: "leaf" }>;
+type AuxiliaryKind = "chat" | "explorer" | "source-control";
+type PaneKind = Tab["kind"] | AuxiliaryKind;
+
+export type PaneContentData<K extends PaneKind = PaneKind> =
+  K extends "terminal"
+    ? {
+        kind: K;
+        tab: TerminalTab;
+        leaf: PaneLeaf;
+        visible: boolean;
+        focused: boolean;
+      }
+    : K extends AuxiliaryKind
+      ? { kind: K; visible: boolean }
+      : { kind: K; tab: Extract<Tab, { kind: K }>; visible: boolean };
+
+type PaneContentProps<K extends PaneKind = PaneKind> =
+  K extends keyof PaneCapabilities
+    ? PaneContentData<K> & {
+        registerCapabilities(capabilities: PaneCapabilities[K]): () => void;
+      }
+    : PaneContentData<K>;
+
+export type PaneContentRegistry = {
+  [K in PaneKind]?: Component<PaneContentProps<K>>;
+};
+
+const LABELS: Record<PaneKind, string> = {
+  terminal: "Terminal",
+  editor: "Editor",
+  preview: "Preview",
+  markdown: "Markdown preview",
+  "ai-diff": "AI diff",
+  "git-diff": "Git diff",
+  "git-history": "Git history",
+  "git-commit-file": "Commit file",
+  chat: "Chat",
+  explorer: "Explorer",
+  "source-control": "Source control",
+};
+
+function Placeholder(props: PaneContentData) {
+  return (
+    <div
+      data-pane-placeholder={props.kind}
+      class="grid h-full w-full place-items-center text-xs text-muted-foreground"
+    >
+      {LABELS[props.kind]}
+    </div>
+  );
+}
+
+export function PaneContent(props: {
+  content: PaneContentData;
+  registry?: PaneContentRegistry;
+  runtime?: PaneRuntime;
+}) {
+  const Content = dynamic(() => {
+    // The selected renderer receives the matching variant of the same union.
+    return (props.registry?.[props.content.kind] ?? Placeholder) as Component<
+      PaneContentData & {
+        registerCapabilities: typeof registerCapabilities;
+      }
+    >;
+  });
+  function registerCapabilities(
+    capabilities: PaneCapabilities[keyof PaneCapabilities],
+  ) {
+    const { runtime } = props;
+    const kind = props.content.kind;
+    if (
+      !runtime ||
+      (kind !== "terminal" && kind !== "editor" && kind !== "git-history")
+    )
+      return () => {};
+    const scope = () => {
+      const content = props.content;
+      if (content.kind !== kind || !content.visible) return;
+      return {
+        tabId: content.tab.id,
+        leafId: content.kind === "terminal" ? content.leaf.id : undefined,
+      };
+    };
+    // The renderer's kind selects the matching capability interface in PaneContentProps.
+    return runtime.register({ kind, scope, capabilities } as Parameters<
+      PaneRuntime["register"]
+    >[0]);
+  }
+  return (
+    <Content {...props.content} registerCapabilities={registerCapabilities} />
+  );
+}

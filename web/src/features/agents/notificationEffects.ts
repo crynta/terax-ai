@@ -11,7 +11,7 @@ export async function listenForAgentNotificationEffects(
     ({ payload }) => {
       if (!active || payload.delivery === "bell") return;
       if (payload.sound) {
-        void import("@legacy/modules/agents/lib/sound")
+        void import("@shared/modules/agents/lib/sound")
           .then(({ playAgentNotificationSound }) => {
             if (active) playAgentNotificationSound();
           })

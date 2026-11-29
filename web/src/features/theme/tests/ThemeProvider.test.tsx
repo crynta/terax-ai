@@ -96,8 +96,16 @@ it("hydrates both topic snapshots and keeps hover previews out of persistent set
   await theme.setMode("system");
   await theme.setThemeId("terax-default");
   expect(ipc.invoke.mock.calls).toEqual([
-    ["settings_update", { patch: { theme: "system" } }],
-    ["settings_update", { patch: { themeId: "terax-default" } }],
+    [
+      "settings_update",
+      { patch: { theme: "system" }, durable: null },
+      undefined,
+    ],
+    [
+      "settings_update",
+      { patch: { themeId: "terax-default" }, durable: null },
+      undefined,
+    ],
   ]);
   setPrefs({ theme: "system", themeId: "terax-default", windowVibrancy: true });
   flush();

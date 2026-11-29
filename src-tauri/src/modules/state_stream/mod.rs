@@ -63,6 +63,7 @@ struct DocumentState {
     completed_ai_topic: Option<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Document {
     label: String,
     generation: u64,

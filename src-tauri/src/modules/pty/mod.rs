@@ -49,13 +49,18 @@ pub struct PaneTarget {
 
 pub struct PtyState {
     sessions: RwLock<HashMap<u32, Arc<Session>>>,
-    pending_opens: Mutex<HashMap<u32, Arc<str>>>,
+    pending_opens: Mutex<HashMap<u32, PendingOpen>>,
     // Starts at 1 so freshly-handed-out ids are never 0, which the frontend
     // sometimes treats as "unset". Increments monotonically; never reused.
     next_id: AtomicU32,
     hub: Hub,
     /// Resolved from the app's config on the first `terax-pty` request.
     origins: OnceLock<gate::AllowedOrigins>,
+}
+
+struct PendingOpen {
+    owner: Arc<str>,
+    pane_id: Option<u32>,
 }
 
 impl Default for PtyState {
@@ -84,13 +89,14 @@ impl PtyState {
         &self,
         id: u32,
         owner: Arc<str>,
+        pane_id: Option<u32>,
         is_live: impl FnOnce() -> bool,
     ) -> Result<(), String> {
         let mut pending = self.pending_opens.lock().unwrap();
         if !is_live() {
             return Err("PTY owner is unavailable".into());
         }
-        pending.insert(id, owner);
+        pending.insert(id, PendingOpen { owner, pane_id });
         Ok(())
     }
 
@@ -152,6 +158,59 @@ impl PtyState {
         Self::latest_pane(&self.sessions.read().unwrap(), pane_id, Some(owner)).map(|(id, _)| id)
     }
 
+    pub(crate) fn owned_tail(
+        &self,
+        owner: &str,
+        pane_id: u32,
+        expected: Option<u32>,
+    ) -> Result<Option<String>, String> {
+        let sessions = self.sessions.read().unwrap();
+        let terminal = Self::latest_pane(&sessions, pane_id, Some(owner))
+            .filter(|(id, _)| expected.is_none_or(|expected| *id == expected));
+        let Some((_, session)) = terminal else {
+            return if expected.is_some() {
+                Err("agent terminal is no longer available".into())
+            } else {
+                Ok(None)
+            };
+        };
+        #[cfg(feature = "native-vt")]
+        {
+            session
+                .native_intent(native::NativeIntent::Tail { lines: 300 })
+                .map_err(|error| {
+                    if error == "PTY uses the webview terminal" {
+                        "Terminal scrollback is unavailable in the adapted terminal".into()
+                    } else {
+                        error
+                    }
+                })
+        }
+        #[cfg(not(feature = "native-vt"))]
+        {
+            let _ = session;
+            Err("Terminal scrollback requires native terminal support".into())
+        }
+    }
+
+    pub(crate) fn close_owned_pane(&self, owner: &str, pane_id: u32) {
+        let owned: Vec<_> = {
+            let mut pending = self.pending_opens.lock().unwrap();
+            pending.retain(|_, open| open.owner.as_ref() != owner || open.pane_id != Some(pane_id));
+            self.sessions
+                .write()
+                .unwrap()
+                .extract_if(|_, session| {
+                    session.owner.as_ref() == owner && session.pane_id == Some(pane_id)
+                })
+                .collect()
+        };
+        for (id, session) in owned {
+            self.hub.submit(Command::Unregister { id });
+            reap(id, session, "provisional agent closed");
+        }
+    }
+
     pub(crate) async fn write_owned(
         &self,
         owner: &str,
@@ -192,7 +251,7 @@ impl PtyState {
     pub fn destroy_webview(&self, label: &str) {
         let owned: Vec<(u32, Arc<Session>)> = {
             let mut pending = self.pending_opens.lock().unwrap();
-            pending.retain(|_, owner| &**owner != label);
+            pending.retain(|_, open| open.owner.as_ref() != label);
             self.hub.submit(Command::RemoveWebview {
                 label: Arc::from(label),
             });
@@ -317,9 +376,19 @@ pub async fn pty_open(
     let pending_credential = credential.as_ref().map(|env| control.pending_shell(env));
     let control_app = app.clone();
     let owner: Arc<str> = Arc::from(webview.label());
-    state.begin_open(id, owner.clone(), || {
-        app.get_webview_window(&owner).is_some()
-    })?;
+    let begin = || {
+        state.begin_open(id, owner.clone(), pane_id, || {
+            app.get_webview_window(&owner).is_some()
+        })
+    };
+    if let Some((tab, leaf)) = tab_id.zip(pane_id) {
+        if owner.as_ref() != "main" {
+            return Err("workspace terminals belong to the main window".into());
+        }
+        crate::modules::workspace_state::with_terminal_leaf(&app, tab, leaf, begin)?;
+    } else {
+        begin()?;
+    }
     let hub = state.hub.clone();
     let (class, native_vt) = match presentation {
         Some(PtyOpenPresentation::Options { class, native_vt }) => (class, native_vt),
@@ -903,17 +972,43 @@ mod tests {
     }
 
     #[test]
+    fn provisional_pane_cleanup_disarms_only_its_own_pending_opens() {
+        let state = PtyState::default();
+        state
+            .begin_open(1, Arc::from("main"), Some(9), || true)
+            .unwrap();
+        state
+            .begin_open(2, Arc::from("main"), Some(10), || true)
+            .unwrap();
+        state
+            .begin_open(3, Arc::from("other"), Some(9), || true)
+            .unwrap();
+
+        state.close_owned_pane("main", 9);
+        let pending = state.pending_opens.lock().unwrap();
+        assert!(!pending.contains_key(&1));
+        assert!(pending.contains_key(&2));
+        assert!(pending.contains_key(&3));
+    }
+
+    #[test]
     fn destroying_a_webview_invalidates_its_pending_opens_before_publication() {
         let state = Arc::new(PtyState::default());
         let session = open(&state, 1, "survivor");
-        state.begin_open(2, Arc::from("main"), || true).unwrap();
-        state.begin_open(3, Arc::from("survivor"), || true).unwrap();
+        state
+            .begin_open(2, Arc::from("main"), None, || true)
+            .unwrap();
+        state
+            .begin_open(3, Arc::from("survivor"), None, || true)
+            .unwrap();
 
         state.destroy_webview("main");
         assert!(state
             .finish_open(2, &session, || panic!("published after destruction"))
             .is_err());
-        assert!(state.begin_open(4, Arc::from("main"), || false).is_err());
+        assert!(state
+            .begin_open(4, Arc::from("main"), None, || false)
+            .is_err());
         assert!(state.pending_opens.lock().unwrap().contains_key(&3));
         assert!(!state.sessions.read().unwrap().contains_key(&2));
 

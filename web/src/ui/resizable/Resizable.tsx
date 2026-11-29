@@ -2,6 +2,7 @@ import { cn } from "@shared/lib/utils";
 import type { JSX } from "@solidjs/web";
 import {
   createContext,
+  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
@@ -31,6 +32,7 @@ type DivProps = Omit<JSX.HTMLAttributes<HTMLDivElement>, "ref" | "style"> & {
 type GroupProps = DivProps & {
   orientation?: Orientation;
   defaultLayout?: Layout;
+  layout?: Layout;
   onLayoutChange?: (layout: Layout) => void;
   onLayoutChanged?: (
     layout: Layout,
@@ -97,6 +99,7 @@ export function ResizablePanelGroup(props: GroupProps) {
     props,
     "orientation",
     "defaultLayout",
+    "layout",
     "onLayoutChange",
     "onLayoutChanged",
     "elementRef",
@@ -115,6 +118,7 @@ export function ResizablePanelGroup(props: GroupProps) {
   let ordered: Panel[] = [];
   let current: readonly number[] = [];
   let originalDrag: readonly number[] | undefined;
+  let appliedLayout: Layout | undefined;
   let finishActiveDrag: (() => void) | undefined;
   const notifications: (() => void)[] = [];
   let notifying = false;
@@ -199,6 +203,7 @@ export function ResizablePanelGroup(props: GroupProps) {
   function defaults() {
     const declared = ordered.map(
       ({ id, props: panel }) =>
+        props.layout?.[id] ??
         props.defaultLayout?.[id] ??
         (panel.defaultSize === undefined
           ? undefined
@@ -217,6 +222,7 @@ export function ResizablePanelGroup(props: GroupProps) {
   }
 
   function measure() {
+    const declaredLayout = props.layout;
     const nextOrientation = orientation();
     const vertical = nextOrientation === "vertical";
     const axis = vertical ? "offsetHeight" : "offsetWidth";
@@ -239,13 +245,16 @@ export function ResizablePanelGroup(props: GroupProps) {
     const topologyChanged =
       next.length !== ordered.length ||
       next.some((panel, index) => panel !== ordered[index]);
+    const layoutChanged = declaredLayout !== appliedLayout;
     if (
       !topologyChanged &&
+      !layoutChanged &&
       available === pixels &&
       nextOrientation === measuredOrientation
     )
       return;
     finishActiveDrag?.();
+    appliedLayout = declaredLayout;
     if (topologyChanged) {
       if (ordered.length) {
         recentLayouts.delete(topologyKey);
@@ -268,15 +277,26 @@ export function ResizablePanelGroup(props: GroupProps) {
     const previousLimits = ordered.map(limits);
     measuredOrientation = nextOrientation;
     pixels = available;
-    const measured = topologyChanged
-      ? (recentLayouts.get(topologyKey) ?? defaults())
-      : current.map((size, index) =>
-          size === previousLimits[index].collapsed
-            ? (limits(ordered[index]).collapsed ?? size)
-            : size,
-        );
+    const measured =
+      (layoutChanged || topologyChanged) && declaredLayout
+        ? defaults()
+        : topologyChanged
+          ? (recentLayouts.get(topologyKey) ?? defaults())
+          : current.map((size, index) =>
+              size === previousLimits[index].collapsed
+                ? (limits(ordered[index]).collapsed ?? size)
+                : size,
+            );
     report(normalizeLayout(measured), false, true);
   }
+
+  createEffect(
+    () => props.layout,
+    () => {
+      if (element?.isConnected) measure();
+    },
+    { defer: true },
+  );
 
   function panelHandle(panel: Panel): ResizablePanelHandle {
     const getSize = () => {

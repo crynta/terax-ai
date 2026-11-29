@@ -1263,6 +1263,29 @@ pub fn resolve_model(model_id: &str, settings: &ModelSettings) -> Result<ModelTa
         .iter()
         .find(|model| model.id == model_id)
         .ok_or_else(|| WireError("Unknown assistant model".into()))?;
+    target_for_model(model, settings, None)
+}
+
+pub fn resolve_completion_model(
+    provider: &str,
+    model_id: &str,
+    settings: &ModelSettings,
+) -> Result<ModelTarget, WireError> {
+    let model = MODELS
+        .iter()
+        .filter(|model| model.provider == provider)
+        .find(|model| model.id == model_id)
+        .or_else(|| MODELS.iter().find(|model| model.provider == provider))
+        .ok_or_else(|| WireError("Unknown autocomplete provider".into()))?;
+    target_for_model(model, settings, Some(model_id))
+}
+
+fn target_for_model(
+    model: &ModelInfo,
+    settings: &ModelSettings,
+    completion_model: Option<&str>,
+) -> Result<ModelTarget, WireError> {
+    let model_id = model.id;
     let provider = PROVIDERS
         .iter()
         .find(|provider| provider.id == model.provider)
@@ -1337,7 +1360,8 @@ pub fn resolve_model(model_id: &str, settings: &ModelSettings) -> Result<ModelTa
             provider.label
         )));
     }
-    let model_id = model_id
+    let model_id = completion_model
+        .or(model_id)
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .ok_or_else(|| WireError(format!("{} has no model ID configured", provider.label)))?;

@@ -12,6 +12,8 @@
     "@solidjs/web": "2.0.4",
     "@tauri-apps/api": "^2.12.3",
     "class-variance-authority": "^0.7.1",
+    "diff": "8.0.4",
+    "marked": "17.0.6",
     "solid-js": "2.0.4"
   },
   "devDependencies": {

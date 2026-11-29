@@ -218,6 +218,75 @@ async fn guarded_request(
     Ok(request)
 }
 
+/// Audio uses the guarded public provider resolver or addresses proven to be
+/// loopback. The voice client never follows redirects or consults proxy settings.
+pub(crate) async fn voice_request(
+    url: &str,
+    local: bool,
+    headers: HashMap<String, String>,
+    body: Bytes,
+    timeout: Duration,
+) -> Result<String, String> {
+    const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+    let request = async {
+        let request = if local {
+            let parsed = validate_url(url, true)?;
+            let host = parsed.host_str().ok_or("missing host")?;
+            let ips = voice_loopback_addresses(host)?;
+            client_for(Profile::Voice, host, &ips, true)?
+                .post(parsed)
+                .headers(sanitize_headers(Some(headers))?)
+                .body(body)
+        } else {
+            guarded_request(
+                Profile::Voice,
+                url,
+                "POST",
+                false,
+                Some(headers),
+                Some(body),
+            )
+            .await
+            .map_err(|error| error.message)?
+        };
+        let mut response = request
+            .send()
+            .await
+            .map_err(|err| err.without_url().to_string())?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("Transcription failed (HTTP {status})"));
+        }
+        let mut text = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|err| err.without_url().to_string())?
+        {
+            if chunk.len() > MAX_RESPONSE_BYTES - text.len() {
+                return Err("Transcription exceeds the response size limit".into());
+            }
+            text.extend_from_slice(&chunk);
+        }
+        String::from_utf8(text).map_err(|_| "Transcription was not valid text".into())
+    };
+    tokio::time::timeout(timeout, request)
+        .await
+        .map_err(|_| "Transcription timed out")?
+}
+
+pub(crate) fn voice_loopback_addresses(host: &str) -> Result<Vec<IpAddr>, String> {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    if host.eq_ignore_ascii_case("localhost") {
+        return Ok(vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]);
+    }
+    let ip = host.trim_matches(['[', ']']).parse::<IpAddr>().ok();
+    match ip {
+        Some(ip) if ip.is_loopback() => Ok(vec![ip]),
+        _ => Err("Whisper.cpp requires a loopback address".into()),
+    }
+}
+
 fn previous_response_not_found(body: &[u8]) -> bool {
     serde_json::from_slice::<serde_json::Value>(body)
         .is_ok_and(|body| body["error"]["code"] == "previous_response_not_found")
