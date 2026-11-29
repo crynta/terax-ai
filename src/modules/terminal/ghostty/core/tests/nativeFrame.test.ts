@@ -196,6 +196,9 @@ describe("native terminal model", () => {
     model.apply(frame);
     expect(model.deferPresentation()).toBe(true);
     model.resetPresentation();
+    const invalid = { ...frame, glyphs: [{ id: 2, text: "B", style: 0 }] };
+    expect(() => model.apply(invalid)).toThrow("out of order");
+    expect(model.consumeGpuFrame().cells.byteLength).toBe(0);
     model.apply(frame);
     expect(model.deferPresentation()).toBe(false);
     expect(model.grapheme(0, 0)).toBe("A");

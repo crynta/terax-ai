@@ -167,12 +167,6 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
       !resized
     )
       return;
-    if (resized) {
-      this.grid = takeGrid(size, frame.rows);
-      this.soa = null;
-      this.firstDirty = Infinity;
-      this.lastDirty = -1;
-    }
     if (frame.full) this.full = true;
     if (epochChanged || frame.glyphs[0]?.id === 1) {
       this.glyphs.length = 0;
@@ -182,6 +176,12 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
       if (glyph.id !== this.glyphs.length + 1)
         throw new Error("Native terminal glyph ids are out of order");
       this.glyphs.push(glyph);
+    }
+    if (resized) {
+      this.grid = takeGrid(size, frame.rows);
+      this.soa = null;
+      this.firstDirty = Infinity;
+      this.lastDirty = -1;
     }
     if (frame.linksReset) {
       this.links.clear();
