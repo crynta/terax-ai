@@ -324,6 +324,9 @@ fn trailing_tool_start_and_unrelated_tool_traffic_preserve_approval() {
     assert_eq!(run.agent().state, State::NeedsApproval);
     assert_eq!(run.agent().pending_permissions[0].tool, "Bash");
     run.tool(Hook::ToolEnd, "Bash", "npm test", Some("t-1"));
+    assert_eq!(pending_ids(&run), [Some("d-1")]);
+    assert_eq!(run.agent().attention_since, since);
+    run.resolve(Some("d-1"), Some("allow"));
     assert_eq!(run.agent().state, State::Working);
     assert!(run.agent().pending_permissions.is_empty());
     assert_eq!(run.agent().attention_since, None);

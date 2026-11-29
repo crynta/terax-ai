@@ -82,3 +82,30 @@ fn finished_wakes_native_supervisor_once_and_session_activation_can_claim_queued
     assert_eq!(owner.agents.take_reviews("supervisor").1.len(), 1);
     assert!(owner.agents.take_reviews("supervisor").1.is_empty());
 }
+
+#[test]
+fn delivery_reads_live_notification_preferences_without_a_second_store() {
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+    use terax_state::settings_store::SettingsStore;
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = SettingsStore::load(temp.path(), std::sync::Arc::new(StateHub::default())).unwrap();
+    let app = mock_builder()
+        .manage(store)
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let pref = app.state::<SettingsStore>();
+    pref.update(serde_json::from_value(serde_json::json!({"agentNotifications": false})).unwrap())
+        .unwrap();
+    assert!(!agent_notification::settings(app.handle()).enabled);
+    pref.update(
+        serde_json::from_value(
+            serde_json::json!({"agentNotifications": true, "agentNotificationSound": false}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let next = agent_notification::settings(app.handle());
+    assert!(next.enabled);
+    assert!(!next.sound);
+}
