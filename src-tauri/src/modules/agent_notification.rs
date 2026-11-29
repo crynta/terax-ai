@@ -5,7 +5,7 @@ use terax_state::agents::policy::{NotificationDelivery, NotificationEffect, Noti
 
 const EFFECT_EVENT: &str = "terax:agent-notification-effect";
 
-pub(super) async fn load_settings(app: &AppHandle) -> Result<(), String> {
+pub(super) async fn load_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     if app.get_store("terax-settings.json").is_some() {
         return Ok(());
     }

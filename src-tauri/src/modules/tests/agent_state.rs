@@ -82,3 +82,46 @@ fn finished_wakes_native_supervisor_once_and_session_activation_can_claim_queued
     assert_eq!(owner.agents.take_reviews("supervisor").1.len(), 1);
     assert!(owner.agents.take_reviews("supervisor").1.is_empty());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_cold_notification_store_loads_off_the_calling_thread() {
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+    use tauri::utils::config::AppDirectoriesOverride;
+    use tauri_plugin_store::{resolve_store_path, StoreExt};
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut context = mock_context(noop_assets());
+    context.config_mut().app.app_directories_override =
+        Some(AppDirectoriesOverride::Root(temp.path().into()));
+
+    let plugin = tauri_plugin_store::Builder::new()
+        .default_deserialize_fn(|bytes| {
+            let mut fields: std::collections::HashMap<_, _> = serde_json::from_slice(bytes)?;
+            fields.insert(
+                "readerThread".into(),
+                serde_json::json!(format!("{:?}", std::thread::current().id())),
+            );
+            Ok(fields)
+        })
+        .build();
+    let app = mock_builder().plugin(plugin).build(context).unwrap();
+    let handle = app.handle();
+    let file = "terax-settings.json";
+    let path = resolve_store_path(handle, file).unwrap();
+    assert!(path.starts_with(temp.path()));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, br#"{"agentNotifications":false}"#).unwrap();
+
+    let caller = format!("{:?}", std::thread::current().id());
+    agent_notification::load_settings(handle).await.unwrap();
+    let store = handle.get_store(file).unwrap();
+    assert_ne!(store.get("readerThread").unwrap().as_str().unwrap(), caller);
+    assert_eq!(store.get("agentNotifications"), Some(false.into()));
+
+    std::fs::write(path, br#"{"agentNotifications":true}"#).unwrap();
+    agent_notification::load_settings(handle).await.unwrap();
+    assert_eq!(
+        handle.get_store(file).unwrap().get("agentNotifications"),
+        Some(false.into())
+    );
+}
