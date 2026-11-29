@@ -1,6 +1,10 @@
 use serde_json::json;
 
-use super::{load_shortcuts, parse_shortcuts_for_platform, ShortcutId};
+use super::{load_shortcuts, parse_shortcuts_for_platform, ShortcutBindings, ShortcutId};
+
+fn parse(raw: &serde_json::Value, mac: bool) -> Result<ShortcutBindings, String> {
+    parse_shortcuts_for_platform(raw, &ShortcutBindings::new(), mac)
+}
 
 #[test]
 fn preserves_logical_key_modifiers_and_explicitly_disabled_actions() {
@@ -8,7 +12,7 @@ fn preserves_logical_key_modifiers_and_explicitly_disabled_actions() {
         "tab.new": [{"key": "Ó", "meta": true, "ctrl": false}],
         "tab.close": []
     });
-    let parsed = parse_shortcuts_for_platform(&overrides, true).unwrap();
+    let parsed = parse(&overrides, true).unwrap();
     assert_eq!(serde_json::to_value(parsed).unwrap(), overrides);
 }
 
@@ -25,7 +29,7 @@ fn rejects_unknown_actions_and_invalid_binding_shapes() {
         json!({"tab.new": [{"key": "Tab", "shift": true}]}),
         json!({"tab.new": [{"key": "Dead", "alt": true}]}),
     ] {
-        assert!(parse_shortcuts_for_platform(&raw, true).is_err(), "{raw}");
+        assert!(parse(&raw, true).is_err(), "{raw}");
     }
 }
 
@@ -35,11 +39,11 @@ fn rejects_case_insensitive_duplicates_in_overlapping_scopes() {
         "editor.save": [{"key": "S", "ctrl": true}],
         "tab.new": [{"key": "s", "ctrl": true, "shift": false}]
     });
-    let error = parse_shortcuts_for_platform(&duplicated, false).unwrap_err();
+    let error = parse(&duplicated, false).unwrap_err();
     assert_eq!(error, "tab.new[0] conflicts with editor.save");
 
     let repeated = json!({"tab.new": [{"key": "F9", "shift": true}, {"key": "f9", "shift": true}]});
-    assert!(parse_shortcuts_for_platform(&repeated, false).is_err());
+    assert!(parse(&repeated, false).is_err());
 }
 
 #[test]
@@ -51,17 +55,17 @@ fn permits_disjoint_scopes_documented_overlap_and_default_overrides() {
         "terminal.clear": [{"key": "K", "meta": true}],
         "commandPalette.open": [{"key": "k", "meta": true}]
     });
-    assert!(parse_shortcuts_for_platform(&scoped, true).is_ok());
+    assert!(parse(&scoped, true).is_ok());
 }
 
 #[test]
 fn protects_platform_numbered_tab_jumps() {
     let mac = json!({"tab.new": [{"key": "9", "meta": true}]});
     let windows_linux = json!({"tab.new": [{"key": "@", "ctrl": true, "shift": true}]});
-    assert!(parse_shortcuts_for_platform(&mac, true).is_err());
-    assert!(parse_shortcuts_for_platform(&mac, false).is_ok());
-    assert!(parse_shortcuts_for_platform(&windows_linux, false).is_err());
-    assert!(parse_shortcuts_for_platform(&windows_linux, true).is_ok());
+    assert!(parse(&mac, true).is_err());
+    assert!(parse(&mac, false).is_ok());
+    assert!(parse(&windows_linux, false).is_err());
+    assert!(parse(&windows_linux, true).is_ok());
 }
 
 #[test]

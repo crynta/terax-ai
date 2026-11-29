@@ -1,4 +1,4 @@
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 use terax_state::settings::{FieldErrors, LspActivation, SettingsPatch};
 use terax_state::settings_store::SettingsStore;
 use terax_state::themes::Theme;
@@ -6,10 +6,19 @@ use terax_state::themes::Theme;
 #[tauri::command]
 #[specta::specta]
 pub async fn settings_update(
-    state: State<'_, SettingsStore>,
+    app: AppHandle,
     patch: SettingsPatch,
+    durable: Option<bool>,
 ) -> Result<(), FieldErrors> {
-    state.update(patch.0)
+    if durable == Some(true) {
+        tauri::async_runtime::spawn_blocking(move || {
+            app.state::<SettingsStore>().update_durable(patch.0)
+        })
+        .await
+        .map_err(|error| FieldErrors::from([("store".into(), error.to_string())]))?
+    } else {
+        app.state::<SettingsStore>().update(patch.0)
+    }
 }
 
 #[tauri::command]
@@ -34,10 +43,25 @@ pub async fn settings_set_lsp_activation(
 #[tauri::command]
 #[specta::specta]
 pub async fn themes_custom_save(
-    state: State<'_, SettingsStore>,
+    app: AppHandle,
     theme: Theme,
+    durable: Option<bool>,
 ) -> Result<(), String> {
-    state.save_theme(theme)
+    if durable == Some(true) {
+        tauri::async_runtime::spawn_blocking(move || {
+            app.state::<SettingsStore>().save_theme_durable(theme)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    } else {
+        app.state::<SettingsStore>().save_theme(theme)
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn themes_custom_get(app: AppHandle, id: String) -> Option<Theme> {
+    app.state::<SettingsStore>().custom_theme(&id)
 }
 
 #[tauri::command]

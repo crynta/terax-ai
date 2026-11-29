@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import {
   deleteCustomTheme,
-  listCustomThemes,
+  getCustomTheme,
   saveCustomTheme,
   watchCustomThemes,
 } from "../customThemes";
@@ -17,15 +17,11 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 const theme: Theme = { id: "one", name: "One", variants: { dark: {} } };
 
-it("releases a one-time theme read even when a cached snapshot arrives synchronously", async () => {
-  const release = vi.fn();
-  watch.mockImplementationOnce((topic, send) => {
-    expect(topic).toBe("themes:custom");
-    send([theme]);
-    return release;
-  });
-  await expect(listCustomThemes()).resolves.toEqual([theme]);
-  expect(release).toHaveBeenCalledOnce();
+it("reads the requested theme from native state without subscribing", async () => {
+  invoke.mockResolvedValueOnce(theme);
+  await expect(getCustomTheme(theme.id)).resolves.toEqual(theme);
+  expect(invoke).toHaveBeenLastCalledWith("themes_custom_get", { id: "one" }, undefined);
+  expect(watch).not.toHaveBeenCalled();
 });
 
 it("delivers replacement lists and releases persistent subscriptions", () => {
@@ -42,11 +38,16 @@ it("delivers replacement lists and releases persistent subscriptions", () => {
   expect(release).toHaveBeenCalledOnce();
 });
 
-it("delegates upsert and deletion to the single native writer", async () => {
+it("uses debounced edits and forwards a durable save failure to the importer", async () => {
+  invoke.mockClear();
+  const failure = "terax-custom-themes.json could not be replaced";
+  invoke.mockResolvedValueOnce(null).mockRejectedValueOnce(failure);
   await saveCustomTheme(theme);
+  await expect(saveCustomTheme(theme, true)).rejects.toBe(failure);
   await deleteCustomTheme(theme.id);
   expect(invoke.mock.calls.map(([name, args]) => [name, args])).toEqual([
-    ["themes_custom_save", { theme }],
+    ["themes_custom_save", { theme, durable: false }],
+    ["themes_custom_save", { theme, durable: true }],
     ["themes_custom_delete", { id: "one" }],
   ]);
 });

@@ -8,19 +8,15 @@ export function watchCustomThemes(
   return watchNativeTopic("themes:custom", listener);
 }
 
-export async function listCustomThemes(): Promise<Theme[]> {
-  let stop: (() => void) | undefined;
-  try {
-    return await new Promise<Theme[]>((resolve) => {
-      stop = watchCustomThemes(resolve);
-    });
-  } finally {
-    stop?.();
-  }
+export async function getCustomTheme(id: string): Promise<Theme | null> {
+  return commands.themesCustomGet(id);
 }
 
-export async function saveCustomTheme(theme: Theme): Promise<void> {
-  await commands.themesCustomSave(theme);
+export async function saveCustomTheme(
+  theme: Theme,
+  durable = false,
+): Promise<void> {
+  await commands.themesCustomSave(theme, durable);
 }
 
 export async function deleteCustomTheme(id: string): Promise<void> {

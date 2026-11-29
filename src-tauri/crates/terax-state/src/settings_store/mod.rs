@@ -118,11 +118,15 @@ impl SettingsStore {
     }
 
     pub fn update(&self, patch: Map<String, Value>) -> Result<(), FieldErrors> {
-        self.change_settings(|settings| settings.apply_patch(patch))
+        self.change_settings(false, |settings| settings.apply_patch(patch))
+    }
+
+    pub fn update_durable(&self, patch: Map<String, Value>) -> Result<(), FieldErrors> {
+        self.change_settings(true, |settings| settings.apply_patch(patch))
     }
 
     pub fn reset(&self, keys: &[String]) -> Result<(), FieldErrors> {
-        self.change_settings(|settings| settings.reset(keys))
+        self.change_settings(false, |settings| settings.reset(keys))
     }
 
     pub fn set_lsp_activation(
@@ -130,7 +134,7 @@ impl SettingsStore {
         id: String,
         value: Option<LspActivation>,
     ) -> Result<(), FieldErrors> {
-        self.change_settings(|settings| {
+        self.change_settings(false, |settings| {
             let mut activation = settings.lsp_activation.clone();
             if let Some(value) = value {
                 activation.insert(id, value);
@@ -144,14 +148,16 @@ impl SettingsStore {
 
     fn change_settings(
         &self,
+        durable: bool,
         change: impl FnOnce(&mut Settings) -> Result<(), FieldErrors>,
     ) -> Result<(), FieldErrors> {
+        let _writer = durable.then(|| self.shared.lock_writer());
         let mut state = self.shared.lock();
+        if state.stopping {
+            return Err(store_field_error("The settings store is closing"));
+        }
         if state.settings_unavailable {
-            return Err(FieldErrors::from([(
-                "store".into(),
-                "The settings file could not be read".into(),
-            )]));
+            return Err(store_field_error("The settings file could not be read"));
         }
         change(&mut state.settings)?;
         state.settings_due = Some(Instant::now() + DEBOUNCE);
@@ -161,22 +167,50 @@ impl SettingsStore {
             Change::Replace(settings_value(&state.settings)),
         );
         self.shared.changed.notify_one();
+        if durable {
+            self.shared
+                .write_document(state, Document::Settings)
+                .map_err(store_field_error)?;
+        }
         Ok(())
     }
 
     pub fn save_theme(&self, theme: Theme) -> Result<(), String> {
+        self.save_theme_with_persistence(theme, false)
+    }
+
+    pub fn save_theme_durable(&self, theme: Theme) -> Result<(), String> {
+        self.save_theme_with_persistence(theme, true)
+    }
+
+    fn save_theme_with_persistence(&self, theme: Theme, durable: bool) -> Result<(), String> {
         let theme = theme.validate()?;
         let id = theme.id.clone();
         let theme = serde_json::to_value(theme).expect("serializable theme");
-        self.change_themes(&id, Some(theme))
+        self.change_themes(&id, Some(theme), durable)
     }
 
     pub fn delete_theme(&self, id: &str) -> Result<(), String> {
-        self.change_themes(id, None)
+        self.change_themes(id, None, false)
     }
 
-    fn change_themes(&self, id: &str, theme: Option<Value>) -> Result<(), String> {
+    pub fn custom_theme(&self, id: &str) -> Option<Theme> {
+        let state = self.shared.lock();
+        state
+            .themes
+            .get("themes")?
+            .as_array()?
+            .iter()
+            .filter(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+            .find_map(|entry| validate_theme(entry).ok())
+    }
+
+    fn change_themes(&self, id: &str, theme: Option<Value>, durable: bool) -> Result<(), String> {
+        let _writer = durable.then(|| self.shared.lock_writer());
         let mut state = self.shared.lock();
+        if state.stopping {
+            return Err("The settings store is closing".into());
+        }
         if state.themes_unavailable {
             return Err("The custom themes file could not be read".into());
         }
@@ -200,7 +234,18 @@ impl SettingsStore {
             Change::Replace(themes_value(&state.themes)),
         );
         self.shared.changed.notify_one();
+        if durable {
+            self.shared
+                .write_document(state, Document::Themes)
+                .map_err(|error| error.to_string())?;
+        }
         Ok(())
+    }
+
+    pub fn close(&self) -> io::Result<()> {
+        self.shared.lock().stopping = true;
+        self.shared.changed.notify_one();
+        self.flush()
     }
 
     pub fn flush(&self) -> io::Result<()> {
@@ -210,13 +255,11 @@ impl SettingsStore {
 
 impl Drop for SettingsStore {
     fn drop(&mut self) {
-        self.shared.lock().stopping = true;
-        self.shared.changed.notify_one();
+        if let Err(error) = self.close() {
+            log::error!("Could not flush settings on shutdown: {error}");
+        }
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
-        }
-        if let Err(error) = self.flush() {
-            log::error!("Could not flush settings on shutdown: {error}");
         }
     }
 }
@@ -224,6 +267,34 @@ impl Drop for SettingsStore {
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_writer(&self) -> MutexGuard<'_, ()> {
+        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write_document(
+        &self,
+        mut state: MutexGuard<'_, State>,
+        document: Document,
+    ) -> io::Result<()> {
+        *document.deadline(&mut state) = None;
+        let snapshot = document.snapshot(&state);
+        drop(state);
+        self.write_snapshot(document, &snapshot)
+    }
+
+    fn write_snapshot(&self, document: Document, snapshot: &Value) -> io::Result<()> {
+        let path = self.directory.join(document.filename());
+        if let Err(error) = write_atomic(&path, snapshot) {
+            // Preserve the deadline of any edit accepted during replacement.
+            document
+                .deadline(&mut self.lock())
+                .get_or_insert_with(|| Instant::now() + RETRY);
+            self.changed.notify_one();
+            return Err(store_error(&path, error));
+        }
+        Ok(())
     }
 
     fn run(&self) {
@@ -258,7 +329,7 @@ impl Shared {
     fn write_pending(&self, flush: bool) -> io::Result<()> {
         // Serialize file replacement across debounce and flush without holding
         // the reducer lock during disk operations.
-        let _writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let _writer = self.lock_writer();
         let pending = {
             let mut state = self.lock();
             let now = Instant::now();
@@ -274,18 +345,17 @@ impl Shared {
         };
         let mut result = Ok(());
         for (document, snapshot) in pending.into_iter().flatten() {
-            let path = self.directory.join(document.filename());
-            if let Err(error) = write_atomic(&path, &snapshot) {
-                // A newer update can supersede this failed snapshot.
-                document
-                    .deadline(&mut self.lock())
-                    .get_or_insert_with(|| Instant::now() + RETRY);
-                result = Err(store_error(&path, error));
+            if let Err(error) = self.write_snapshot(document, &snapshot) {
+                result = Err(error);
             }
         }
         self.changed.notify_one();
         result
     }
+}
+
+fn store_field_error(error: impl ToString) -> FieldErrors {
+    FieldErrors::from([("store".into(), error.to_string())])
 }
 
 fn settings_value(settings: &Settings) -> Value {

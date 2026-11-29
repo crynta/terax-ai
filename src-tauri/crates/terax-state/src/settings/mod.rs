@@ -31,7 +31,8 @@ impl<'de> Deserialize<'de> for SettingsPatch {
 
 macro_rules! settings {
     ($($field:ident : $ty:ty = $default:expr => $key:literal
-       $(, patch = $patch:expr)? $(, disk = $disk:expr)?;)+) => {
+       $(, patch = $patch:expr)? $(, disk = $disk:expr)? $(, wire = $wire:ty)?
+       $(, edit = $edit:path)?;)+) => {
         #[derive(Debug, Clone, PartialEq, Serialize, Type)]
         pub struct Settings {
             #[serde(rename = "schemaVersion")]
@@ -51,6 +52,7 @@ macro_rules! settings {
             $(
                 #[serde(rename = $key)]
                 #[specta(optional)]
+                $(#[specta(type = $wire)])?
                 $field: $ty,
             )+
         }
@@ -106,7 +108,7 @@ macro_rules! settings {
                 for (key, value) in patch {
                     let result = match key.as_str() {
                         $(
-                            $key => settings!(@parse value $(, $patch)?)
+                            $key => settings!(@patch value, &self.$field $(, $patch)? $(, edit = $edit)?)
                                 .map(|value| candidate.$field = value),
                         )+
                         _ => Err("Unknown setting".into()),
@@ -171,6 +173,10 @@ macro_rules! settings {
         }
     };
 
+    (@patch $value:ident, $previous:expr, edit = $edit:path) => { $edit(&$value, $previous) };
+    (@patch $value:ident, $previous:expr $(, $parser:expr)?) => {
+        settings!(@parse $value $(, $parser)?)
+    };
     (@parse $value:ident) => { from_value($value) };
     (@parse $value:ident, $parser:expr) => { ($parser)($value) };
 }
@@ -181,7 +187,7 @@ settings! {
     background_kind: BackgroundKind = BackgroundKind::None => "backgroundKind";
     background_image_id: Option<String> = None => "backgroundImageId";
     background_opacity: f64 = 0.5 => "backgroundOpacity",
-        patch = number::<0, 1>, disk = load_opacity;
+        patch = number::<0, 1>, disk = load_opacity, wire = specta_typescript::Number;
     background_blur: i32 = 0 => "backgroundBlur",
         patch = integer::<0, 64>, disk = load_blur;
     window_vibrancy: bool = false => "windowVibrancy";
@@ -205,7 +211,7 @@ settings! {
     ollama_model_id: String = String::new() => "ollamaModelId";
     openai_compatible_base_url: String = String::new() => "openaiCompatibleBaseURL";
     openai_compatible_model_id: String = String::new() => "openaiCompatibleModelId";
-    openai_compatible_context_limit: f64 = 128_000.0 => "openaiCompatibleContextLimit", patch = context_limit;
+    openai_compatible_context_limit: f64 = 128_000.0 => "openaiCompatibleContextLimit", patch = context_limit, wire = specta_typescript::Number;
     custom_endpoints: Vec<CustomEndpoint> = Vec::new() => "customEndpoints",
         patch = custom_endpoints, disk = load_list;
     openrouter_model_id: String = String::new() => "openrouterModelId";
@@ -228,16 +234,16 @@ settings! {
     terminal_font_weight: TerminalFontWeight = TerminalFontWeight::Normal => "terminalFontWeight",
         disk = |value| from_value(Value::String(trimmed(value)?));
     terminal_shell: String = String::new() => "terminalShell", patch = trimmed;
-    terminal_letter_spacing: f64 = 0.0 => "terminalLetterSpacing", patch = whole_number::<-10, 10>;
-    terminal_font_size: f64 = 14.0 => "terminalFontSize", patch = whole_number::<8, 32>;
+    terminal_letter_spacing: f64 = 0.0 => "terminalLetterSpacing", patch = whole_number::<-10, 10>, wire = specta_typescript::Number;
+    terminal_font_size: f64 = 14.0 => "terminalFontSize", patch = whole_number::<8, 32>, wire = specta_typescript::Number;
     terminal_scrollback: i32 = 2000 => "terminalScrollback",
         patch = integer::<200, 50_000>, disk = clamp_integer::<200, 50_000>;
     terminal_scroll_speed: f64 = 1.0 => "terminalScrollSpeed",
-        patch = scaled_number::<10, 1000, 100>, disk = clamp_number::<10, 1000, 100>;
+        patch = scaled_number::<10, 1000, 100>, disk = clamp_number::<10, 1000, 100>, wire = specta_typescript::Number;
     terminal_mac_option_as_alt: MacOptionAsAlt = MacOptionAsAlt::Off => "terminalMacOptionAsAlt";
     confirm_close_running_terminal: bool = true => "confirmCloseRunningTerminal";
     last_wsl_distro: Option<String> = None => "lastWslDistro";
-    zoom_level: f64 = 1.0 => "zoomLevel", patch = scaled_number::<50, 200, 100>;
+    zoom_level: f64 = 1.0 => "zoomLevel", patch = scaled_number::<50, 200, 100>, wire = specta_typescript::Number;
     agent_notifications: bool = true => "agentNotifications";
     agent_notification_sound: bool = true => "agentNotificationSound";
     agent_launch_commands: AgentLaunchCommands = AgentLaunchCommands::default() => "agentLaunchCommands",
@@ -245,7 +251,7 @@ settings! {
         disk = |value| Ok::<_, String>(AgentLaunchCommands::load(&value));
     default_workspace_env: String = "local".into() => "defaultWorkspaceEnv", patch = workspace_env;
     shortcuts: ShortcutBindings = ShortcutBindings::new() => "shortcuts",
-        patch = |value| parse_shortcuts(&value), disk = |value| Ok::<_, String>(load_shortcuts(&value));
+        disk = |value| Ok::<_, String>(load_shortcuts(&value)), edit = parse_shortcuts;
     editor_auto_save: bool = false => "editorAutoSave";
     editor_auto_save_delay: i32 = 1000 => "editorAutoSaveDelay",
         patch = integer::<100, 60_000>, disk = clamp_integer::<100, 60_000>;

@@ -175,6 +175,7 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         modules::settings::settings_reset,
         modules::settings::settings_set_lsp_activation,
         modules::settings::themes_custom_save,
+        modules::settings::themes_custom_get,
         modules::settings::themes_custom_delete,
         modules::state_stream::state_stream_open,
         modules::state_stream::state_subscribe,
@@ -504,7 +505,7 @@ pub fn run() {
                 // on process exit; kill explicitly.
                 tauri::RunEvent::Exit => {
                     if let Some(store) = app.try_state::<SettingsStore>() {
-                        if let Err(error) = store.flush() {
+                        if let Err(error) = store.close() {
                             log::error!("Could not flush settings on exit: {error}");
                         }
                     }
