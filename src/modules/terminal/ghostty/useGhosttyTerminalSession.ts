@@ -84,6 +84,7 @@ export type GhosttySession = {
   initialCwd: string | undefined;
   lastCwd: string | null;
   model: GhosttyTerminalModelApi | null;
+  setPaneVisible?: TerminalCoreSession["setPaneVisible"];
   surface: GhosttySurface | null;
   surfaceOptions: GhosttySurfaceBaseOptions | null;
   input: GhosttyInputController | null;
@@ -129,6 +130,7 @@ const oscClipboard = new LatestClipboardWrite(writeTerminalClipboard);
 
 export type TerminalCoreSession = {
   model: GhosttyTerminalModelApi;
+  setPaneVisible?(visible: boolean): boolean;
   connectOutput?: PtyHandlers["native"];
   flushFit?(): void;
 };
@@ -229,11 +231,7 @@ export function useGhosttyTerminalSession({
     session.focused = focused;
     if (!visible || !focused) session.cancelFocusRetry?.();
     setLeafPresentation(leafId, visible, focused);
-    if (
-      !session.shellExited &&
-      session.model?.setPaneVisible?.(visible) &&
-      visible
-    )
+    if (!session.shellExited && session.setPaneVisible?.(visible) && visible)
       session.pty?.requestNativeRefresh?.();
     ghosttyBlocks(leafId)?.setVisible(visible);
     const surface = session.surface;
@@ -520,6 +518,7 @@ async function respawnGhosttySession(
   ghosttyBlocks(leafId)?.detach();
   session.model?.dispose();
   session.model = null;
+  session.setPaneVisible = undefined;
   session.callbacks.onModel?.(null);
   session.ptyResize.reset();
   session.writer.detach();
@@ -625,6 +624,7 @@ function initializeSession(session: GhosttySession): Promise<void> {
         ghosttyBlocks(session.leafId)?.detach();
         session.model?.dispose();
         session.model = null;
+        session.setPaneVisible = undefined;
         session.writer.clear();
         session.ptyResize.reset();
       }
@@ -739,7 +739,7 @@ async function initializeSessionGeneration(
     mark("firstOutputMs");
     return true;
   };
-  const { model, connectOutput, flushFit } = await createCore(
+  const { model, connectOutput, flushFit, setPaneVisible } = await createCore(
     session,
     modelOptions,
     recordOutput,
@@ -750,6 +750,8 @@ async function initializeSessionGeneration(
   }
   mark("modelReadyMs");
   session.model = model;
+  session.setPaneVisible = setPaneVisible;
+  setPaneVisible?.(session.visible);
   session.callbacks.onModel?.(model);
   const blockSession = ghosttyBlocks(session.leafId);
   if (blockSession) {

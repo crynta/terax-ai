@@ -10,14 +10,9 @@ describe("native presentation ticks", () => {
   beforeEach(() => {
     command.mockReset();
     vi.useFakeTimers();
-    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
-      setTimeout(() => callback(0), 16),
-    );
-    vi.stubGlobal("cancelAnimationFrame", clearTimeout);
   });
 
   afterEach(() => {
-    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
@@ -29,7 +24,8 @@ describe("native presentation ticks", () => {
     first.request(true);
     first.request();
     second.request();
-    await vi.advanceTimersByTimeAsync(16);
+    expect(command).not.toHaveBeenCalled();
+    await Promise.resolve();
     expect(command).toHaveBeenCalledExactlyOnceWith("pty_native_tick", {
       ids: [1, 2],
       refresh: [1],
@@ -47,7 +43,7 @@ describe("native presentation ticks", () => {
     const second = registerNativeTick(2, cancelled);
     first.request();
     second.request();
-    await vi.advanceTimersByTimeAsync(16);
+    await vi.advanceTimersByTimeAsync(0);
     second.dispose();
     await vi.advanceTimersByTimeAsync(150);
     expect(command).toHaveBeenCalledTimes(3);
@@ -58,5 +54,13 @@ describe("native presentation ticks", () => {
     expect(report).toHaveBeenCalledExactlyOnceWith(error);
     expect(cancelled).not.toHaveBeenCalled();
     first.dispose();
+  });
+
+  it("drops queued work if a pane closes before the batch", async () => {
+    const pane = registerNativeTick(1, vi.fn());
+    pane.request();
+    pane.dispose();
+    await Promise.resolve();
+    expect(command).not.toHaveBeenCalled();
   });
 });

@@ -9,7 +9,7 @@ type Registration = {
 type Request = { registration: Registration; refresh: boolean };
 const pending = new Map<number, Request>();
 const retries = new Map<ReturnType<typeof setTimeout>, Request[]>();
-let frame: number | null = null;
+let flushQueued = false;
 
 export function registerNativeTick(id: number, fail: (error: unknown) => void) {
   const registration = { id, live: true, fail };
@@ -20,8 +20,12 @@ export function registerNativeTick(id: number, fail: (error: unknown) => void) {
         registration,
         refresh: refresh || pending.get(id)?.refresh === true,
       });
-      frame ??= requestAnimationFrame(() => {
-        frame = null;
+      if (flushQueued) return;
+      flushQueued = true;
+      // The native queue already coalesces output, and the renderer has its
+      // own frame pacer. Batch all dirty signals from this poll in one invoke.
+      queueMicrotask(() => {
+        flushQueued = false;
         const batch = [...pending.values()];
         pending.clear();
         void send(batch, 0);
@@ -34,10 +38,6 @@ export function registerNativeTick(id: number, fail: (error: unknown) => void) {
         if (batch.some(({ registration }) => registration.live)) continue;
         clearTimeout(timer);
         retries.delete(timer);
-      }
-      if (frame !== null && pending.size === 0) {
-        cancelAnimationFrame(frame);
-        frame = null;
       }
     },
   };
