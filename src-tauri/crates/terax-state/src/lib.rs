@@ -394,7 +394,26 @@ impl StateHub {
     }
 
     pub fn forget_private_topics(&self, label: &str) {
-        self.lock().private_topics.remove(label);
+        let mut inner = self.lock();
+        let Some(removed) = inner.private_topics.remove(label) else {
+            return;
+        };
+        let waker = inner.windows.get_mut(label).and_then(|window| {
+            if window
+                .topics
+                .iter()
+                .any(|topic| removed.contains_key(topic))
+            {
+                window.invalidate();
+                window.waker.take()
+            } else {
+                None
+            }
+        });
+        drop(inner);
+        if let Some(waker) = waker {
+            waker.wake();
+        }
     }
 
     /// Release the cached snapshot when its domain model is evicted.

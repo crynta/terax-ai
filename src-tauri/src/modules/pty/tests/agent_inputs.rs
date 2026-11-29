@@ -21,6 +21,7 @@ fn pty_reader_supplies_agent_inputs_before_session_close() {
             close_agent: Some(Arc::new(move || {
                 let _ = exit.send(None);
             })),
+            commit_open: None,
             reap: Box::new(|| {}),
             colors: None,
         },

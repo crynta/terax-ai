@@ -240,8 +240,17 @@ pub(super) fn pty_closed(app: &AppHandle, id: u32) {
     update_pty(app, id, |model, _| model.close(id));
 }
 
-pub(super) fn signal(app: &AppHandle, id: u32, kind: SignalKind, agent: Option<&str>) {
+pub(super) fn signal(
+    app: &AppHandle,
+    id: u32,
+    kind: SignalKind,
+    agent: Option<&str>,
+    link: &super::pty::agent_detect::AgentLink,
+) {
     update_pty(app, id, |model, at| {
+        if kind == SignalKind::Exited && link.is_armed() {
+            return Update::default();
+        }
         model.apply(
             id,
             ModelEvent::Signal {
@@ -255,8 +264,16 @@ pub(super) fn signal(app: &AppHandle, id: u32, kind: SignalKind, agent: Option<&
     });
 }
 
-pub(super) fn hook(app: &AppHandle, event: &AgentEvent) {
+pub(super) fn hook(
+    app: &AppHandle,
+    event: &AgentEvent,
+    link: &super::pty::agent_detect::AgentLink,
+    run: Option<u64>,
+) {
     update_pty(app, event.pty_id, |model, _| {
+        if !run.is_some_and(|run| link.is_current_run(run)) {
+            return Update::default();
+        }
         model.apply(event.pty_id, ModelEvent::Hook(event), elapsed_ms())
     });
 }
@@ -284,9 +301,16 @@ pub async fn agent_focus(webview: Webview, focus: AgentFocus) -> Result<(), Stri
     {
         return Err("invalid visible agent leaves".into());
     }
-    webview
-        .state::<AgentService>()
-        .lock()
+    let service = webview.state::<AgentService>();
+    let mut registry = service.lock();
+    if webview
+        .app_handle()
+        .get_webview_window(webview.label())
+        .is_none()
+    {
+        return Err("agent focus window is unavailable".into());
+    }
+    registry
         .windows
         .entry(webview.label().into())
         .or_default()

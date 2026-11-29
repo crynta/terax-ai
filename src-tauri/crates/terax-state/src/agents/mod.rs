@@ -10,7 +10,7 @@ use policy::{
     NotificationKind, NotificationState,
 };
 use reducer::{
-    attention_order, notification_effect, reduce_agent, Agent, AgentState, ModelEvent, SignalKind,
+    accepted_notification, attention_order, reduce_agent, Agent, AgentState, ModelEvent, SignalKind,
 };
 use serde::Serialize;
 use specta::Type;
@@ -143,12 +143,18 @@ impl WindowAgents {
         let leaf = terminal
             .leaf_id
             .filter(|&leaf| self.pty_for_leaf(leaf) == Some(id));
-        let managed = leaf.and_then(|leaf| self.managed.remove(&leaf));
         update.summary_changed = terminal.live().is_some();
-        if update.summary_changed || managed.is_some() {
+        if update.summary_changed || leaf.is_some_and(|leaf| self.managed.contains_key(&leaf)) {
             update.entities.remove.insert(id.to_string());
         }
         self.terminals.remove(&id);
+        if let Some(leaf) = leaf.filter(|leaf| self.managed.contains_key(leaf)) {
+            if let Some(previous) = self.pty_for_leaf(leaf) {
+                self.project(previous, &mut update);
+            } else {
+                self.managed.remove(&leaf);
+            }
+        }
         update
     }
 
@@ -209,7 +215,13 @@ impl WindowAgents {
                 match e.facts.kind {
                     HookKind::PermissionRequest => Some(NotificationKind::Attention),
                     HookKind::Notification
-                        if notification_effect(e.facts.notification_type.as_deref()).is_some() =>
+                        if accepted_notification(
+                            e.facts.notification_type.as_deref(),
+                            terminal
+                                .live()
+                                .map_or(AgentState::Idle, |agent| agent.state),
+                        )
+                        .is_some() =>
                     {
                         Some(NotificationKind::Attention)
                     }
@@ -224,6 +236,7 @@ impl WindowAgents {
             ModelEvent::Acknowledge { .. } => (None, true),
             _ => return update,
         };
+        let admitted_hook = matches!(event, ModelEvent::Hook(_));
         let before = terminal.live().map(|a| (a.state, a.attention_since));
         if !reduce_agent(&mut terminal.agent, event)
             && !(ack && terminal.activity() == Some(Activity::Attention))
@@ -268,14 +281,22 @@ impl WindowAgents {
                 None,
             ));
         }
-        if let Some(leaf) = leaf_id.filter(|&leaf| self.pty_for_leaf(leaf) == Some(id)) {
-            if state.is_none() {
+        if let Some((leaf, current)) =
+            leaf_id.and_then(|leaf| self.pty_for_leaf(leaf).map(|current| (leaf, current)))
+        {
+            if state.is_none() && current == id {
                 self.managed.remove(&leaf);
-            } else if notification == Some(NotificationKind::Finished) {
+            } else if notification == Some(NotificationKind::Finished)
+                && (current == id || admitted_hook)
+            {
+                // A hook can pass the native pane lookup immediately before a handoff.
                 if let Some(managed) = self.managed.get_mut(&leaf) {
                     let was_pending = managed.pending_review;
                     managed.on_finished(None);
                     update.review_queued = !was_pending && managed.pending_review;
+                    if update.review_queued && current != id {
+                        self.project(current, &mut update);
+                    }
                 }
             }
         }

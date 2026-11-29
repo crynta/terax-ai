@@ -372,3 +372,31 @@ fn batch_wakes_a_held_poll_with_the_summary_and_matching_file_changes() {
     assert_eq!(response.frames[0].change, summary);
     assert_eq!(response.frames[1].change, files);
 }
+
+#[test]
+fn forgetting_an_override_wakes_live_subscribers_with_a_global_snapshot() {
+    let hub = StateHub::default();
+    hub.publish("agents", Change::Replace(json!({"global": {}})));
+    hub.publish_for(
+        "main",
+        [("agents", Change::Replace(json!({"private": {}})))],
+    );
+    let rev = subscribe(&hub, "main", &["agents"]);
+    let mut poll = hub.begin_poll("main", rev).unwrap();
+    let mut ready = pin!(poll.ready());
+    let wakes = Arc::new(CountWakes::default());
+    let waker = Waker::from(wakes.clone());
+    let mut context = Context::from_waker(&waker);
+    assert!(ready.as_mut().poll(&mut context).is_pending());
+
+    hub.forget_private_topics("main");
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    let Poll::Ready(Ok(response)) = ready.poll(&mut context) else {
+        panic!("removal did not make the poll ready");
+    };
+    assert!(response.snapshot);
+    assert_eq!(
+        response.frames[0].change,
+        Change::Replace(json!({"global": {}}))
+    );
+}

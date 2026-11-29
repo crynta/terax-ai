@@ -18,7 +18,7 @@ use terax_control_protocol::hook::{
 use terax_control_protocol::{ControlRequest, ControlResponse};
 
 use crate::modules::agent_state;
-use crate::modules::pty::agent_detect::{AgentSignal, HookIntent};
+use crate::modules::pty::agent_detect::{AgentLink, AgentSignal, HookIntent};
 use crate::modules::pty::PaneTarget;
 
 pub const AGENT_EVENT: &str = "terax:agent-event";
@@ -34,7 +34,7 @@ const BUCKET_IDLE: Duration = Duration::from_secs(60);
 /// Everything the hook handler needs from the running app.
 pub trait AgentHost: Send + Sync {
     fn pane(&self, pane_id: u32, expected_pty: Option<u32>) -> Option<PaneTarget>;
-    fn emit_event(&self, owner: &str, event: &AgentEvent);
+    fn emit_event(&self, owner: &str, event: &AgentEvent, link: &AgentLink, run: Option<u64>);
     fn emit_signal(&self, signal: AgentSignal);
 }
 
@@ -47,8 +47,8 @@ impl AgentHost for TauriAgentHost<'_> {
             .pane_target(pane_id, expected_pty)
     }
 
-    fn emit_event(&self, owner: &str, event: &AgentEvent) {
-        agent_state::hook(self.0, event);
+    fn emit_event(&self, owner: &str, event: &AgentEvent, link: &AgentLink, run: Option<u64>) {
+        agent_state::hook(self.0, event, link, run);
         let _ = self.0.emit_to(owner, AGENT_EVENT, event);
     }
 
@@ -468,16 +468,18 @@ fn handle_impl(
     }
 
     let intent = intent_for(&facts);
-    let transitions = target.link.apply_hook(agent.as_str(), intent);
+    let (transitions, run) = target.link.apply_hook(agent.as_str(), intent);
 
     let wait = params
         .wait_secs
         .filter(|_| facts.decision_capable && state.broker.ui_ready(&target.owner))
         .map(|secs| Duration::from_secs(u64::from(secs.min(MAX_DECISION_SECS))));
-    let pending = wait.and_then(|wait| match state.broker.register(target.pty_id, &target.owner) {
-        Ok((id, receiver)) => Some((wait, id, receiver)),
-        Err(_) => None,
-    });
+    let pending = wait.and_then(
+        |wait| match state.broker.register(target.pty_id, &target.owner) {
+            Ok((id, receiver)) => Some((wait, id, receiver)),
+            Err(_) => None,
+        },
+    );
     if let Some((_, id, _)) = &pending {
         if let Some(permission) = facts.permission.as_mut() {
             permission.request_id = Some(id.clone());
@@ -491,7 +493,7 @@ fn handle_impl(
         at: now_ms(),
     };
     let preview = facts.permission.clone();
-    host.emit_event(&target.owner, &event(facts));
+    host.emit_event(&target.owner, &event(facts), &target.link, run);
     for transition in transitions {
         host.emit_signal(transition.into_signal(target.pty_id));
     }
@@ -535,7 +537,7 @@ fn handle_impl(
         permission.outcome = Some(outcome.to_string());
         permission
     });
-    host.emit_event(&target.owner, &event(resolved));
+    host.emit_event(&target.owner, &event(resolved), &target.link, run);
     accepted(request, Some(decision))
 }
 
@@ -610,7 +612,7 @@ pub(crate) mod test_host {
                 .filter(|target| expected_pty.is_none_or(|id| id == target.pty_id))
         }
 
-        fn emit_event(&self, _: &str, event: &AgentEvent) {
+        fn emit_event(&self, _: &str, event: &AgentEvent, _: &AgentLink, _: Option<u64>) {
             self.events.lock().unwrap().push(event.clone());
         }
 

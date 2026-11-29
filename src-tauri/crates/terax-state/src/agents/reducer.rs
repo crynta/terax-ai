@@ -261,7 +261,9 @@ impl Agent {
                 }
             }
             let answered = self.pending_permissions.iter().position(|pending| {
-                pending.tool == tool.name && pending.input_preview == tool.input_preview
+                pending.request_id.is_none()
+                    && pending.tool == tool.name
+                    && pending.input_preview == tool.input_preview
             });
             if let Some(index) = answered {
                 self.pending_permissions.remove(index);
@@ -383,6 +385,17 @@ pub fn notification_effect(kind: Option<&str>) -> Option<NotificationEffect> {
         _ => (AgentState::NeedsInput, Reason::Attention),
     };
     Some(NotificationEffect { state, reason })
+}
+
+pub(super) fn accepted_notification(
+    kind: Option<&str>,
+    state: AgentState,
+) -> Option<NotificationEffect> {
+    notification_effect(kind).filter(|effect| {
+        state != AgentState::NeedsApproval
+            && (effect.state == AgentState::NeedsApproval
+                || !matches!(state, AgentState::Done | AgentState::Error))
+    })
 }
 
 /// Applies an event to its PTY's agent and reports whether it changed.
@@ -509,6 +522,13 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         agent.agent = name.into();
     }
     agent.provenance = Provenance::Hook;
+    if let (Some(previous), Some(next)) = (&agent.session_id, &facts.session_id) {
+        if previous != next && !next.is_empty() {
+            agent.last_message = None;
+            agent.transcript_path = None;
+            agent.cwd = None;
+        }
+    }
     update_text(&mut agent.session_id, &facts.session_id);
     update_text(&mut agent.transcript_path, &facts.transcript_path);
     update_text(&mut agent.cwd, &facts.cwd);
@@ -549,12 +569,9 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         }
         HookKind::Notification => {
             update_text(&mut agent.last_message, &facts.message);
-            let effect = notification_effect(facts.notification_type.as_deref()).filter(|effect| {
-                agent.state != State::NeedsApproval
-                    && (effect.state == State::NeedsApproval
-                        || !matches!(agent.state, State::Done | State::Error))
-            });
-            if let Some(effect) = effect {
+            if let Some(effect) =
+                accepted_notification(facts.notification_type.as_deref(), agent.state)
+            {
                 agent.set_state(effect.state, Some(effect.reason), at);
             }
         }
