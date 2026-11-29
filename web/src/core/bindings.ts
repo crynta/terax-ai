@@ -1695,7 +1695,7 @@ export type PaletteQuery_Deserialize = {
 	query: string,
 	base?: PaletteBase,
 	page?: PalettePage,
-	/**  Enabled actions, including space and tab navigation, in catalogue order. */
+	/**  Actions, including space and tab navigation, in catalogue order. */
 	commands?: PaletteCommand_Deserialize[],
 	themes?: PaletteTheme[],
 };
@@ -1704,7 +1704,7 @@ export type PaletteQuery_Serialize = {
 	query: string,
 	base: PaletteBase,
 	page: PalettePage,
-	/**  Enabled actions, including space and tab navigation, in catalogue order. */
+	/**  Actions, including space and tab navigation, in catalogue order. */
 	commands: PaletteCommand_Serialize[],
 	themes: PaletteTheme[],
 };

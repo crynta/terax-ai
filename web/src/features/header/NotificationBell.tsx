@@ -1,9 +1,11 @@
 import {
   type AgentEntity,
   type AgentNotification,
+  type AgentState,
   type AgentsSummary,
   commands,
 } from "@/core/commands";
+import { AgentPermission } from "@/features/agents/AgentPermission";
 import { AgentAlerts } from "@/features/header/AgentAlerts";
 import { AgentMark } from "@/features/header/AgentMark";
 import { ChromePopover } from "@/features/header/ChromePopover";
@@ -23,6 +25,17 @@ const notificationLabels = {
   attention: "needs input",
   finished: "finished",
   error: "failed",
+};
+
+const statusLabels: Record<AgentState, string> = {
+  starting: "starting",
+  working: "working",
+  "needs-input": "waiting",
+  "needs-approval": "waiting",
+  done: "finished",
+  error: "failed",
+  idle: "idle",
+  exited: "exited",
 };
 
 function relativeTime(at: number): string {
@@ -63,7 +76,7 @@ export function NotificationBell(props: {
     <ChromePopover
       label={label}
       align="end"
-      class="w-80 overflow-hidden"
+      class="w-80"
       onOpen={() => acknowledge("read-history")}
       trigger={(trigger) => (
         <Button
@@ -125,7 +138,7 @@ export function NotificationBell(props: {
                 {(status) => (
                   <StatusRow
                     agent="Terax"
-                    waiting={status() === "waiting"}
+                    state={status() === "waiting" ? "needs-input" : "working"}
                     onClick={() => {
                       close();
                       props.onActivateLocal();
@@ -133,20 +146,42 @@ export function NotificationBell(props: {
                   />
                 )}
               </Show>
-              <For each={active()}>
+              <For each={active()} keyed={(entity) => entity.session?.ptyId}>
                 {(entity) => (
-                  <StatusRow
-                    agent={entity.session?.agent ?? ""}
-                    waiting={
-                      entity.session?.state === "needs-input" ||
-                      entity.session?.state === "needs-approval"
-                    }
-                    onClick={() => {
-                      if (entity.tabId == null || entity.leafId == null) return;
-                      close();
-                      props.onActivate(entity.tabId, entity.leafId);
-                    }}
-                  />
+                  <Show when={entity().session}>
+                    {(session) => (
+                      <>
+                        <StatusRow
+                          agent={session().agent}
+                          state={session().state}
+                          disabled={
+                            entity().tabId == null || entity().leafId == null
+                          }
+                          onClick={() => {
+                            const { tabId, leafId } = entity();
+                            if (tabId == null || leafId == null) return;
+                            close();
+                            props.onActivate(tabId, leafId);
+                          }}
+                        />
+                        <For
+                          each={session().pendingPermissions}
+                          keyed={(permission) =>
+                            permission.requestId ??
+                            JSON.stringify([
+                              permission.at,
+                              permission.tool,
+                              permission.inputPreview,
+                            ])
+                          }
+                        >
+                          {(permission) => (
+                            <AgentPermission permission={permission()} />
+                          )}
+                        </For>
+                      </>
+                    )}
+                  </Show>
                 )}
               </For>
               <Show
@@ -161,6 +196,7 @@ export function NotificationBell(props: {
                   <button
                     type="button"
                     class={rowClass}
+                    disabled={item.source === "terminal" && item.tabId == null}
                     onClick={() => activate(item, close)}
                   >
                     <span class="flex w-4 shrink-0 items-center justify-center">
@@ -203,22 +239,31 @@ export function NotificationBell(props: {
 
 function StatusRow(props: {
   agent: string;
-  waiting: boolean;
+  state: AgentState;
+  disabled?: boolean;
   onClick: () => void;
 }) {
+  const waiting = () =>
+    props.state === "needs-input" || props.state === "needs-approval";
   return (
-    <button type="button" class={rowClass} onClick={() => props.onClick()}>
+    <button
+      type="button"
+      class={rowClass}
+      disabled={props.disabled}
+      aria-label={`${displayAgent(props.agent)} ${statusLabels[props.state]}`}
+      onClick={() => props.onClick()}
+    >
       <AgentMark agent={props.agent} size={16} />
       <span class="flex-1 truncate text-sm text-foreground">
         {displayAgent(props.agent)}
       </span>
       <span
-        class={`flex items-center gap-1.5 text-xs ${props.waiting ? "font-medium text-primary" : "text-muted-foreground"}`}
+        class={`flex items-center gap-1.5 text-xs ${waiting() ? "font-medium text-primary" : "text-muted-foreground"}`}
       >
-        <Show when={props.waiting}>
+        <Show when={waiting()}>
           <span class="size-1.5 rounded-full bg-primary" />
         </Show>
-        {props.waiting ? "waiting" : "working"}
+        {statusLabels[props.state]}
       </span>
     </button>
   );

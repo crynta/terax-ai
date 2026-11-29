@@ -16,15 +16,16 @@ import {
   type WorkspaceCommand_Deserialize,
   type WorkspaceEnv,
 } from "@/core/commands";
-import { useTopic } from "@/core/state";
+import { useStateStreamToken, useTopic } from "@/core/state";
 import { workspaceTopics } from "@/core/workspace";
+import { createAgentDecisionReadiness } from "@/features/agents/decisionReadiness";
+import { createEditorOpener } from "@/features/panes/openEditor";
 import { Header } from "@/features/header/Header";
 import {
   activeTerminalCwd,
   type InputMode,
   WorkspaceInputBar,
 } from "@/features/input-bar/WorkspaceInputBar";
-import { ShellPalette } from "@/features/palette/ShellPalette";
 import {
   PaneContent,
   type PaneContentRegistry,
@@ -33,7 +34,6 @@ import { capturePaneBounds, PaneTree } from "@/features/panes/PaneTree";
 import { createPaneRuntime } from "@/features/panes/paneRuntime";
 import {
   installShortcuts,
-  SHORTCUTS,
   type ShortcutHandlers,
   shellShortcutDisabled,
   shortcutLabel,
@@ -44,13 +44,24 @@ import { SpaceSwitcher } from "@/features/spaces/SpaceSwitcher";
 import { StatusBar } from "@/features/statusbar/StatusBar";
 import { AgentLauncher } from "@/features/tabs/AgentLauncher";
 import { TabBar } from "@/features/tabs/TabBar";
-import { tabLabel } from "@/features/tabs/tabPresentation";
 import { UpdaterNotice } from "@/features/updater/UpdaterNotice";
 import { Button } from "@/ui/button";
 import { KEY_SEP } from "@shared/lib/platform";
 import { isTauri } from "@tauri-apps/api/core";
 import { homeDir } from "@tauri-apps/api/path";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  lazy,
+  Loading,
+  Show,
+} from "solid-js";
+
+const WorkspacePalette = lazy(
+  () => import("@/features/palette/WorkspacePalette"),
+);
 
 function filePath(tab?: Tab_Serialize) {
   if (tab?.kind === "editor") return tab.path;
@@ -106,6 +117,10 @@ export function App(props: { registry?: PaneContentRegistry }) {
   };
   const [home, setHome] = createSignal<string | null>(null);
   const [zen, setZen] = createSignal(false);
+  const streamToken = native ? useStateStreamToken() : undefined;
+  createAgentDecisionReadiness(
+    () => !!streamToken?.() && !!entities?.value && !!summary?.value && !zen(),
+  );
   const [overview, setOverview] = createSignal(false);
   const [palette, setPalette] = createSignal<
     "commands" | "files" | "content" | null
@@ -124,6 +139,18 @@ export function App(props: { registry?: PaneContentRegistry }) {
   let explorer: HTMLDivElement | undefined;
   let surface!: HTMLDivElement;
   let focusSearch: (() => void) | undefined;
+  let explorerSearch: (() => void) | undefined;
+  let searchOnMount = false;
+  function registerExplorerSearch(focus: () => void) {
+    explorerSearch = focus;
+    if (searchOnMount) {
+      searchOnMount = false;
+      focus();
+    }
+    return () => {
+      if (explorerSearch === focus) explorerSearch = undefined;
+    };
+  }
   const sidebar = createSidebar(
     () =>
       explorer && {
@@ -179,6 +206,13 @@ export function App(props: { registry?: PaneContentRegistry }) {
     const id = meta()?.id;
     if (id) act({ kind: "openTab", spaceId: id, tab, activate: true });
   }
+  const openEditor = createEditorOpener({
+    spaceId: () => meta()?.id,
+    root,
+    env: environment,
+    active,
+    editor: paneRuntime.editor,
+  });
   function terminal(blocks = false, privateTab = false) {
     open({ kind: "terminal", cwd: root(), blocks, private: privateTab });
   }
@@ -271,6 +305,21 @@ export function App(props: { registry?: PaneContentRegistry }) {
     "pane.swapDown": () => swap("down"),
     "sidebar.toggle": sidebar.toggle,
     "pane.source": () => sidebar.cycleView("source-control"),
+    "explorer.search": () => {
+      if (!props.registry?.explorer) return setPalette("files");
+      sidebar.openView("explorer");
+      if (explorerSearch) {
+        const focus = explorerSearch;
+        requestAnimationFrame(() => {
+          if (
+            explorerSearch === focus &&
+            sidebar.view() === "explorer" &&
+            !sidebar.collapsed()
+          )
+            focus();
+        });
+      } else searchOnMount = true;
+    },
     "explorer.focus": sidebar.toggleExplorerFocus,
     "explorer.toggleHidden": () => {
       void commands
@@ -348,43 +397,6 @@ export function App(props: { registry?: PaneContentRegistry }) {
       (Object.hasOwn(runtimeHandlers(), id) && !runtimeHandlers()[id]) ||
       shellShortcutDisabled(id, e, { activeTab: active(), hasSelection }),
   });
-  const paletteActions = () => [
-    ...SHORTCUTS.flatMap((item) => {
-      const handler = handlers()[item.id];
-      if (
-        !handler ||
-        item.id === "tab.selectByIndex" ||
-        item.id.startsWith("commandPalette.") ||
-        item.id === "tab.next" ||
-        item.id === "tab.prev"
-      )
-        return [];
-      return [
-        {
-          id: item.id,
-          title: item.label,
-          group: item.group,
-          run: () => handler(new KeyboardEvent("keydown")),
-        },
-      ];
-    }),
-    ...(workspace()?.spaces ?? [])
-      .filter((s) => s.id !== meta()?.id)
-      .map((s) => ({
-        id: `spaces.switch.${s.id}`,
-        title: `Switch to ${s.name}`,
-        group: "Spaces",
-        run: () => act({ kind: "switchSpace", spaceId: s.id }),
-      })),
-    ...(space()?.tabs ?? [])
-      .filter((t) => t.id !== active()?.id)
-      .map((t) => ({
-        id: `tabs.switch.${t.id}`,
-        title: tabLabel(t),
-        group: "Tabs",
-        run: () => act({ kind: "focusTab", tabId: t.id }),
-      })),
-  ];
   async function openGitHistory() {
     const path = root();
     const spaceId = meta()?.id;
@@ -461,7 +473,15 @@ export function App(props: { registry?: PaneContentRegistry }) {
               class="h-full min-h-0 terax-panel-in"
             >
               <PaneContent
-                content={{ kind: view, visible: !sidebar.collapsed() }}
+                content={
+                  view === "explorer"
+                    ? {
+                        kind: view,
+                        visible: !sidebar.collapsed(),
+                        registerSearch: registerExplorerSearch,
+                      }
+                    : { kind: view, visible: !sidebar.collapsed() }
+                }
                 registry={props.registry}
               />
             </div>
@@ -554,15 +574,40 @@ export function App(props: { registry?: PaneContentRegistry }) {
       <TabSwitcherHud view={space()} controller={switcher} />
       <Show when={palette()} keyed>
         {(mode) => (
-          <ShellPalette
-            initialMode={mode}
-            actions={paletteActions()}
-            root={root()}
-            env={meta()?.env ?? { kind: "local" }}
-            showHidden={!!prefs?.value?.showHidden}
-            onOpenFile={(path) => open({ kind: "editor", path, pin: true })}
-            onDismiss={() => setPalette(null)}
-          />
+          <Loading>
+            <WorkspacePalette
+              initialMode={mode}
+              handlers={handlers()}
+              shortcut={shortcut}
+              openShortcuts={() => settings("shortcuts")}
+              openGit={() => void openGitHistory().catch(reportError)}
+              newSpace={() => {
+                const env = environment();
+                if (env)
+                  act({
+                    kind: "createSpace",
+                    name: `Space ${(workspace()?.spaces.length ?? 0) + 1}`,
+                    root: root(),
+                    env,
+                  });
+              }}
+              switchSpace={(spaceId) => act({ kind: "switchSpace", spaceId })}
+              switchTab={(tabId) => act({ kind: "focusTab", tabId })}
+              spaces={workspace()?.spaces ?? []}
+              activeSpaceId={meta()?.id}
+              tabs={space()?.tabs ?? []}
+              activeTab={active()}
+              searchable={!!paneRuntime.search()}
+              root={root()}
+              env={environment() ?? { kind: "local" }}
+              showHidden={!!prefs?.value?.showHidden}
+              onOpenFile={(path, line, column) =>
+                void openEditor(path, line, column).catch(reportError)
+              }
+              insertCommand={paneRuntime.terminal()?.insertCommand}
+              onDismiss={() => setPalette(null)}
+            />
+          </Loading>
         )}
       </Show>
       <Show when={dialog() === "editor" && meta()}>

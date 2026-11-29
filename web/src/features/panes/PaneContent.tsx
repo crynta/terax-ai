@@ -20,9 +20,15 @@ export type PaneContentData<K extends PaneKind = PaneKind> =
         visible: boolean;
         focused: boolean;
       }
-    : K extends AuxiliaryKind
-      ? { kind: K; visible: boolean }
-      : { kind: K; tab: Extract<Tab, { kind: K }>; visible: boolean };
+    : K extends "explorer"
+      ? {
+          kind: K;
+          visible: boolean;
+          registerSearch?(focus: () => void): () => void;
+        }
+      : K extends AuxiliaryKind
+        ? { kind: K; visible: boolean }
+        : { kind: K; tab: Extract<Tab, { kind: K }>; visible: boolean };
 
 type PaneContentProps<K extends PaneKind = PaneKind> =
   K extends keyof PaneCapabilities

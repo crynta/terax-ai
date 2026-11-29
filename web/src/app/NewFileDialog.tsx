@@ -1,5 +1,6 @@
 import { ShellDialog } from "@/app/ShellDialog";
 import { commands, type WorkspaceEnv } from "@/core/commands";
+import { openPinnedEditor } from "@/features/panes/openEditor";
 import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import { createSignal, onSettled } from "solid-js";
@@ -35,19 +36,14 @@ export function NewFileDialog(props: {
     const path = name.startsWith("/")
       ? name
       : `${props.root.replace(/\/$/, "")}/${name}`;
-    const spaceId = props.spaceId;
+    const { spaceId, root, env } = props;
     submitting = true;
     try {
       if (created?.path !== path || created.spaceId !== spaceId) {
-        await commands.fsCreateFile(path, props.env);
+        await commands.fsCreateFile(path, env);
         created = { path, spaceId };
       }
-      await commands.workspaceCommand({
-        kind: "openTab",
-        spaceId,
-        activate: true,
-        tab: { kind: "editor", path, pin: true },
-      });
+      await openPinnedEditor(spaceId, root, env, path);
       props.dismiss();
     } catch (reason) {
       setError(String(reason));
