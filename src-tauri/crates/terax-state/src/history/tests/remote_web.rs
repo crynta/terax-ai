@@ -115,3 +115,24 @@ fn names_each_supported_host() {
         assert_eq!(parse_remote_web_url(Some(raw)).unwrap().host_label(), label);
     }
 }
+
+#[test]
+fn parses_ssh_urls_with_or_without_a_port() {
+    for remote in [
+        "ssh://git@github.com/owner/repo.git",
+        "ssh://git@GitHub.com:22/owner/repo.git",
+    ] {
+        assert_eq!(parse_remote_web_url(Some(remote)), Some(expected_github()));
+    }
+}
+
+#[test]
+fn keeps_the_full_gitlab_namespace() {
+    let info = parse_remote_web_url(Some("git@gitlab.com:group/subgroup/project.git")).unwrap();
+    assert_eq!(info.owner, "group/subgroup");
+    assert_eq!(info.repo, "project");
+    assert_eq!(
+        info.commit_web_url("abc"),
+        "https://gitlab.com/group/subgroup/project/-/commit/abc",
+    );
+}

@@ -7,9 +7,7 @@ pub fn relative_path_for_copy<'a>(root: &str, path: &'a str) -> &'a str {
     if path == root {
         "."
     } else {
-        path.strip_prefix(root)
-            .and_then(|suffix| suffix.strip_prefix('/'))
-            .unwrap_or(path)
+        relative_to(path, root).unwrap_or(path)
     }
 }
 

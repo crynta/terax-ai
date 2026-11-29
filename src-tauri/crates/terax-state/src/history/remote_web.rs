@@ -43,10 +43,12 @@ pub fn parse_remote_web_url(raw: Option<&str>) -> Option<RemoteWebInfo> {
     let raw = raw?.trim();
     let (prefix, remainder) = raw.split_once(':')?;
     let (hostname, path) = if remainder.starts_with("//")
-        && matches!(prefix.to_ascii_lowercase().as_str(), "http" | "https")
-    {
+        && matches!(
+            prefix.to_ascii_lowercase().as_str(),
+            "http" | "https" | "ssh"
+        ) {
         let url = Url::parse(raw).ok()?;
-        (url.host_str()?.to_owned(), url.path().to_owned())
+        (url.host_str()?.to_ascii_lowercase(), url.path().to_owned())
     } else {
         if raw.starts_with('/') || raw.contains(['\r', '\n']) {
             return None;
@@ -65,6 +67,7 @@ pub fn parse_remote_web_url(raw: Option<&str>) -> Option<RemoteWebInfo> {
         _ => return None,
     };
 
+    let path = path.trim_end_matches('/');
     let mut end = path.len();
     if path
         .get(end.saturating_sub(4)..)
@@ -73,8 +76,18 @@ pub fn parse_remote_web_url(raw: Option<&str>) -> Option<RemoteWebInfo> {
         end -= 4;
     }
     let mut parts = path[..end].split('/').filter(|part| !part.is_empty());
-    let owner = parts.next()?.to_owned();
-    let repo = parts.next()?.to_owned();
+    let first = parts.next()?;
+    let second = parts.next()?;
+    let mut owner = first.to_owned();
+    let mut repo = second;
+    if host == RemoteWebHost::Gitlab {
+        for part in parts {
+            owner.push('/');
+            owner.push_str(repo);
+            repo = part;
+        }
+    }
+    let repo = repo.to_owned();
     let base_url = format!("https://{hostname}/{owner}/{repo}");
     Some(RemoteWebInfo {
         host,

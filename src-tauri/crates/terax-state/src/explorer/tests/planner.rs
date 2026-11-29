@@ -269,3 +269,9 @@ fn plans_only_sources_that_need_moving_in_selection_order() {
         ["a.ts", "b.ts"]
     );
 }
+
+#[test]
+fn copying_paths_relative_to_filesystem_roots() {
+    assert_eq!(relative_path_for_copy("/", "/etc/hosts"), "etc/hosts");
+    assert_eq!(relative_path_for_copy("C:/", "C:/data/file"), "data/file");
+}

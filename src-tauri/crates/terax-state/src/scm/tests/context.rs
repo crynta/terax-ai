@@ -461,3 +461,20 @@ fn showing_consumer_refreshes_stale_status() {
     assert!(hidden.begin_refresh.is_none());
     assert!(shown.begin_refresh.unwrap().has_status);
 }
+
+#[test]
+fn current_symlink_context_reuses_fresh_status() {
+    let loaded = LoadedContext {
+        repo_root: Some("/real/repo".into()),
+        context_path: Some("/work/link/src".into()),
+        ..loaded()
+    };
+    assert_eq!(
+        plan_context_refresh(true, true, Some("/work/link/src"), &loaded, 500),
+        ContextRefresh::Reuse,
+    );
+    assert_eq!(
+        plan_context_refresh(true, true, Some("/work/another"), &loaded, 500),
+        ContextRefresh::Refresh,
+    );
+}
