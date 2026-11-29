@@ -33,6 +33,7 @@ import {
   type PaneContentRegistry,
 } from "@/features/panes/PaneContent";
 import { capturePaneBounds, PaneTree } from "@/features/panes/PaneTree";
+import { previewRegistry } from "@/features/preview/registry";
 import { createPaneRuntime } from "@/features/panes/paneRuntime";
 import {
   installShortcuts,
@@ -68,7 +69,7 @@ const LspStatusPill = lazy(() => import("@/features/lsp/LspStatusPill"), {
 });
 
 function filePath(tab?: Tab_Serialize) {
-  if (tab?.kind === "editor") return tab.path;
+  if (tab?.kind === "editor" || tab?.kind === "markdown") return tab.path;
   if (tab?.kind !== "git-diff" && tab?.kind !== "git-commit-file") return null;
   return /^([A-Za-z]:|\/|\\)/.test(tab.path)
     ? tab.path
@@ -277,7 +278,18 @@ export function App(props: {
       setJump(undefined);
     },
   );
+  const previews = previewRegistry({
+    spaceId: () => meta()?.id,
+    workspace: environment,
+    root: () => {
+      const terminal = space()?.tabs.find(
+        (tab) => tab.kind === "terminal" && tab.cwd,
+      );
+      return cwd() ?? (terminal?.kind === "terminal" ? terminal.cwd : null);
+    },
+  });
   const registry = {
+    ...previews.registry,
     ...editorRegistry({
       spaceFor: (tabId) => {
         const id = editorSpaces().get(tabId);
@@ -671,7 +683,11 @@ export function App(props: {
             env={meta()?.env ?? { kind: "local" }}
             showHidden={!!prefs?.value?.showHidden}
             onOpenFile={(path, line, column) =>
-              void openEditor(path, line, column).catch(reportError)
+              void (
+                line === undefined
+                  ? previews.openFile(path)
+                  : openEditor(path, line, column)
+              ).catch(reportError)
             }
             onDismiss={() => setPalette(null)}
           />
