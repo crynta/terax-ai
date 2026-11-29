@@ -293,8 +293,7 @@ async function setSubscription(
     await command(topic, token);
   } catch (error) {
     if (error === "state stream is closed") throw new StreamExpired();
-    if (error === "invalid state topic" || error === "unknown state topic")
-      throw new InvalidTopic();
+    if (error === "invalid state topic") throw new InvalidTopic();
     throw error;
   }
 }
