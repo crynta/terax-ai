@@ -8,7 +8,7 @@ use tauri::{AppHandle, Manager, State};
 
 /// Tells the file-list cache that something under `path` changed. The watcher
 /// only covers expanded directories, so our own mutations report themselves.
-pub(super) fn note_changed(index: &FileIndexState, entry: &Path) {
+pub(crate) fn note_changed(index: &FileIndexState, entry: &Path) {
     note_dir_changed(index, entry.parent().unwrap_or(entry));
 }
 
@@ -17,7 +17,7 @@ pub(super) fn note_dir_changed(index: &FileIndexState, dir: &Path) {
     index.note_change(&super::to_canon(canonical));
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(
     tag = "status",
     rename_all = "snake_case",
@@ -28,11 +28,11 @@ pub enum FsMoveResult {
     Conflict { replaceable: bool, token: String },
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FsDeleteBatchResult {
-    deleted: Vec<String>,
-    failed: usize,
+    pub(crate) deleted: Vec<String>,
+    pub(crate) failed: usize,
 }
 
 fn metadata_if_exists(path: &Path) -> io::Result<Option<std::fs::Metadata>> {
@@ -50,7 +50,7 @@ fn is_conflict(error: &io::Error) -> bool {
     )
 }
 
-fn resolve_authorized_root(
+pub(crate) fn resolve_authorized_root(
     root: &str,
     workspace: &WorkspaceEnv,
     registry: &WorkspaceRegistry,
@@ -69,7 +69,7 @@ fn resolve_authorized_root(
     }
 }
 
-fn authorize_mutation_entry(path: &Path, root: &Path) -> Result<(), String> {
+pub(crate) fn authorize_mutation_entry(path: &Path, root: &Path) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("path has no parent: {}", path.display()))?;
@@ -233,6 +233,7 @@ fn remove_path(path: &Path) -> io::Result<()> {
 
 /// Creates a new empty file. Fails if the file already exists.
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_create_file(
     index: State<'_, FileIndexState>,
     path: String,
@@ -249,20 +250,26 @@ pub async fn fs_create_file(
     .await
 }
 
-fn create_file(p: &Path) -> Result<(), String> {
-    if p.exists() {
-        return Err(format!("already exists: {}", p.display()));
-    }
-    std::fs::write(p, "").map_err(|e| {
-        log::debug!("fs_create_file({}) failed: {e}", p.display());
-        e.to_string()
-    })
+pub(crate) fn create_file(p: &Path) -> Result<(), String> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(p)
+        .map(|_| ())
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                return format!("already exists: {}", p.display());
+            }
+            log::debug!("fs_create_file({}) failed: {e}", p.display());
+            e.to_string()
+        })
 }
 
 /// Creates a new directory. Fails if the directory already exists.
 /// Parents are created as needed — matches the common "new folder" UX
 /// where typing "a/b/c" creates the full chain.
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_create_dir(
     index: State<'_, FileIndexState>,
     path: String,
@@ -279,7 +286,7 @@ pub async fn fs_create_dir(
     .await
 }
 
-fn create_dir(p: &Path) -> Result<(), String> {
+pub(crate) fn create_dir(p: &Path) -> Result<(), String> {
     if p.exists() {
         return Err(format!("already exists: {}", p.display()));
     }
@@ -291,6 +298,7 @@ fn create_dir(p: &Path) -> Result<(), String> {
 
 /// Renames (or moves) a path. Refuses to overwrite an existing target.
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_rename(
     index: State<'_, FileIndexState>,
     from: String,
@@ -329,6 +337,7 @@ fn rename(from_p: &Path, to_p: &Path) -> Result<(), String> {
 
 /// Moves a path without clobbering unless replacement was explicitly approved.
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_move(
     app: AppHandle,
     from: String,
@@ -351,7 +360,7 @@ pub async fn fs_move(
     .await
 }
 
-fn fs_move_impl(
+pub(crate) fn fs_move_impl(
     from: &str,
     to: &str,
     root: &Path,
@@ -410,6 +419,7 @@ fn fs_move_impl(
 /// Deletes a file or directory (recursively for dirs). Callers are
 /// responsible for confirming destructive operations with the user.
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_delete(
     index: State<'_, FileIndexState>,
     path: String,
@@ -434,6 +444,7 @@ fn delete_path(p: &Path) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_delete_batch(
     app: AppHandle,
     paths: Vec<String>,

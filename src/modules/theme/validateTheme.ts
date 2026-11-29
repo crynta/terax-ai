@@ -138,18 +138,18 @@ export function validateTheme(raw: unknown): ValidationResult {
     return { ok: false, error: "name must be a non-empty string" };
   }
   if (!isObj(raw.variants)) return { ok: false, error: "variants must be an object" };
-  const variants: Theme["variants"] = {};
-  if (raw.variants.light !== undefined) {
-    const v = parseVariant(raw.variants.light, "variants.light");
-    if (typeof v === "string") return { ok: false, error: v };
-    variants.light = v;
-  }
-  if (raw.variants.dark !== undefined) {
-    const v = parseVariant(raw.variants.dark, "variants.dark");
-    if (typeof v === "string") return { ok: false, error: v };
-    variants.dark = v;
-  }
-  if (!variants.light && !variants.dark) {
+  const light =
+    raw.variants.light === undefined
+      ? undefined
+      : parseVariant(raw.variants.light, "variants.light");
+  if (typeof light === "string") return { ok: false, error: light };
+  const dark =
+    raw.variants.dark === undefined
+      ? undefined
+      : parseVariant(raw.variants.dark, "variants.dark");
+  if (typeof dark === "string") return { ok: false, error: dark };
+  const variants = light && dark ? { light, dark } : light ? { light } : dark ? { dark } : null;
+  if (!variants) {
     return { ok: false, error: "variants must contain at least one of: light, dark" };
   }
   const theme: Theme = {

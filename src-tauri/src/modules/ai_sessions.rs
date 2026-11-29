@@ -659,12 +659,14 @@ pub async fn ai_session_save(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_session_delete(app: tauri::AppHandle, id: String) -> Result<(), String> {
     delete_conversation(&app, &id).await
 }
 
 /// Verifies the migrated conversations and removes the pre-migration copy.
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_session_finish_migration(
     app: tauri::AppHandle,
     state: State<'_, SessionFilesState>,
@@ -681,6 +683,7 @@ pub async fn ai_session_finish_migration(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_session_prune_backup(
     app: tauri::AppHandle,
     state: State<'_, SessionFilesState>,

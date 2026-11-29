@@ -415,7 +415,7 @@ impl OutputQueue {
     }
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct QueueDiagnostics {
     pub sent_bytes: u64,

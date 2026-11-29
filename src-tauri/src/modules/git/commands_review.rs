@@ -3,6 +3,8 @@
 
 use tauri::{AppHandle, Manager};
 
+use super::commands::mutation;
+
 use crate::modules::git::branch::{self, BranchCreated, UpstreamInfo};
 use crate::modules::git::checkpoint::{self, CheckpointCreated, CheckpointInfo, RestoreReport};
 use crate::modules::git::review::{
@@ -28,6 +30,7 @@ where
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_merge_base(
     repo_root: String,
     a: String,
@@ -43,6 +46,7 @@ pub async fn git_merge_base(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_diff_summary(
     repo_root: String,
     scope: GitDiffScope,
@@ -57,6 +61,7 @@ pub async fn git_diff_summary(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_diff_file(
     repo_root: String,
     scope: GitDiffScope,
@@ -83,20 +88,27 @@ pub async fn git_diff_file(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_apply_hunks(
     repo_root: String,
     request: ApplyHunksRequest,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<ApplyOutcome, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        review::apply_hunks(r, &repo_root, &request, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| {
+            review::apply_hunks(r, repo_root, &request, workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_worktree_list(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
@@ -110,23 +122,30 @@ pub async fn git_worktree_list(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_worktree_add(
     repo_root: String,
     request: WorktreeAddRequest,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<WorktreeAdded, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
     let base = dirs::home_dir()
         .map(|home| home.join(".terax").join("worktrees"))
         .ok_or_else(|| "could not resolve the home directory".to_string())?;
-    blocking(app, move |r| {
-        worktree::add(r, &repo_root, &request, &base, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| {
+            worktree::add(r, repo_root, &request, &base, workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_worktree_remove(
     repo_root: String,
     path: String,
@@ -134,28 +153,38 @@ pub async fn git_worktree_remove(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<WorktreeRemoveReport, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        worktree::remove(r, &repo_root, &path, force.unwrap_or(false), &workspace)
-            .map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| {
+            worktree::remove(r, repo_root, &path, force.unwrap_or(false), workspace)
+                .map_err(Into::into)
+        },
+    )
     .await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_worktree_prune(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<PruneReport, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        worktree::prune(r, &repo_root, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| worktree::prune(r, repo_root, workspace).map_err(Into::into),
+    )
     .await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_checkpoint_create(
     worktree: String,
     task_id: String,
@@ -163,14 +192,20 @@ pub async fn git_checkpoint_create(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<CheckpointCreated, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        checkpoint::create(r, &worktree, &task_id, turn, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        worktree,
+        workspace,
+        None,
+        move |r, worktree, workspace| {
+            checkpoint::create(r, worktree, &task_id, turn, workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_checkpoint_list(
     worktree: String,
     task_id: String,
@@ -185,6 +220,7 @@ pub async fn git_checkpoint_list(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_checkpoint_restore(
     worktree: String,
     reference: String,
@@ -192,29 +228,41 @@ pub async fn git_checkpoint_restore(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<RestoreReport, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        checkpoint::restore(r, &worktree, &reference, force.unwrap_or(false), &workspace)
-            .map_err(Into::into)
-    })
+    mutation(
+        app,
+        worktree,
+        workspace,
+        None,
+        move |r, worktree, workspace| {
+            checkpoint::restore(r, worktree, &reference, force.unwrap_or(false), workspace)
+                .map_err(Into::into)
+        },
+    )
     .await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_checkpoint_prune(
     worktree: String,
     task_id: String,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<u32, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        checkpoint::prune(r, &worktree, &task_id, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        worktree,
+        workspace,
+        None,
+        move |r, worktree, workspace| {
+            checkpoint::prune(r, worktree, &task_id, workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_branch_create(
     repo_root: String,
     name: String,
@@ -222,14 +270,20 @@ pub async fn git_branch_create(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<BranchCreated, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        branch::create(r, &repo_root, &name, base.as_deref(), &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| {
+            branch::create(r, repo_root, &name, base.as_deref(), workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_branch_rename(
     repo_root: String,
     old_name: String,
@@ -237,14 +291,20 @@ pub async fn git_branch_rename(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        branch::rename(r, &repo_root, &old_name, &new_name, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| {
+            branch::rename(r, repo_root, &old_name, &new_name, workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_upstream_info(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
@@ -258,6 +318,7 @@ pub async fn git_upstream_info(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_watch(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
@@ -277,6 +338,7 @@ pub async fn git_watch(
 /// `repo` is the `repo` key `git_watch` returned. Nothing is resolved or run:
 /// the worktree may already be gone, and its watch must still be released.
 #[tauri::command]
+#[specta::specta]
 pub async fn git_unwatch(repo: String, app: AppHandle) -> Result<(), String> {
     app.state::<GitWatchState>().unsubscribe(&repo);
     Ok(())

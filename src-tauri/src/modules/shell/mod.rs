@@ -25,7 +25,7 @@ const DEFAULT_TIMEOUT_SECS: u64 = 30;
 const MAX_TIMEOUT_SECS: u64 = 300;
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 pub struct CommandOutput {
     pub stdout: String,
     pub stderr: String,
@@ -39,6 +39,7 @@ pub struct CommandOutput {
 /// the user's interactive PTY — that would fight their input. AI tool calls
 /// are presented in chat as their own structured result.
 #[tauri::command]
+#[specta::specta]
 pub async fn shell_run_command(
     app: tauri::AppHandle,
     command: String,
@@ -163,6 +164,7 @@ impl Default for ShellState {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn shell_session_open(
     app: tauri::AppHandle,
     cwd: Option<String>,
@@ -205,6 +207,7 @@ fn register_session(app: &tauri::AppHandle, initial: String, workspace: Workspac
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn shell_session_run(
     app: tauri::AppHandle,
     id: u32,
@@ -238,12 +241,14 @@ pub async fn shell_session_run(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn shell_session_close(state: tauri::State<ShellState>, id: u32) -> Result<(), String> {
     state.sessions.write().unwrap().remove(&id);
     Ok(())
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn shell_bg_spawn(
     app: tauri::AppHandle,
     command: String,
@@ -268,6 +273,7 @@ pub async fn shell_bg_spawn(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn shell_bg_logs(
     state: tauri::State<ShellState>,
     handle: u32,
@@ -284,6 +290,7 @@ pub fn shell_bg_logs(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn shell_bg_kill(state: tauri::State<ShellState>, handle: u32) -> Result<(), String> {
     if let Some(proc) = state.bg.read().unwrap().get(&handle).cloned() {
         proc.kill();
@@ -292,6 +299,7 @@ pub fn shell_bg_kill(state: tauri::State<ShellState>, handle: u32) -> Result<(),
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn shell_bg_list(state: tauri::State<ShellState>) -> Result<Vec<BackgroundProcInfo>, String> {
     let map = state.bg.read().unwrap();
     let mut out = Vec::with_capacity(map.len());

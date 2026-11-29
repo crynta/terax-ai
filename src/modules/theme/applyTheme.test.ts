@@ -109,7 +109,7 @@ describe("theme application", () => {
     );
     expect(written.size).toBeGreaterThan(0);
 
-    applyTheme(theme({}), "dark");
+    applyTheme(theme({} as Theme["variants"]), "dark");
 
     expect(written.size).toBe(0);
 
