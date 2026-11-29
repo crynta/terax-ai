@@ -83,6 +83,7 @@ trash = { version = "5.4", default-features = false, features = ["coinit_apartme
 which = "8.0.4"
 
 [dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 specta-typescript = "=0.0.15"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["typescript"] }
 terax-cli = { path = "crates/terax-cli" }

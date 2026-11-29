@@ -250,3 +250,127 @@ fn both_subscribed_windows_receive_the_latest_replacements() {
         assert_eq!(themes[0]["id"], "new-theme");
     }
 }
+
+#[test]
+fn durable_saves_report_disk_errors_and_leave_each_document_retryable() {
+    let directory = tempdir().unwrap();
+    let store = SettingsStore::load(directory.path(), Arc::default()).unwrap();
+    let settings = directory.path().join(SETTINGS_FILE);
+    let themes = directory.path().join(THEMES_FILE);
+    fs::create_dir(&settings).unwrap();
+    fs::create_dir(&themes).unwrap();
+
+    let errors = store
+        .update_durable(patch(json!({"showHidden":true})))
+        .unwrap_err();
+    assert!(errors["store"].contains(SETTINGS_FILE));
+    let error = store
+        .save_theme_durable(example_theme("imported"))
+        .unwrap_err();
+    assert!(error.contains(THEMES_FILE));
+
+    fs::remove_dir(&settings).unwrap();
+    fs::remove_dir(&themes).unwrap();
+    store.flush().unwrap();
+    assert_eq!(read_json(&settings)["showHidden"], true);
+    assert_eq!(read_json(&themes)["themes"][0]["id"], "imported");
+}
+
+#[test]
+fn durable_saves_acknowledge_only_the_requested_document() {
+    let directory = tempdir().unwrap();
+    let store = SettingsStore::load(directory.path(), Arc::default()).unwrap();
+    let settings = directory.path().join(SETTINGS_FILE);
+    let themes = directory.path().join(THEMES_FILE);
+    fs::create_dir(&settings).unwrap();
+    store.update(patch(json!({"editorFontSize":16}))).unwrap();
+
+    store.save_theme_durable(example_theme("imported")).unwrap();
+    assert_eq!(read_json(&themes)["themes"][0]["id"], "imported");
+    fs::remove_dir(&settings).unwrap();
+    store
+        .update_durable(patch(json!({"showHidden":true})))
+        .unwrap();
+    assert_eq!(read_json(&settings)["showHidden"], true);
+    assert_eq!(read_json(&settings)["editorFontSize"], 16.0);
+}
+
+#[test]
+fn a_failed_snapshot_preserves_a_newer_pending_edit() {
+    let directory = tempdir().unwrap();
+    let store = SettingsStore::load(directory.path(), Arc::default()).unwrap();
+    let path = directory.path().join(SETTINGS_FILE);
+    fs::create_dir(&path).unwrap();
+    let writer = store.shared.lock_writer();
+    store.update(patch(json!({"editorFontSize":16}))).unwrap();
+    let snapshot = {
+        let mut state = store.shared.lock();
+        state.settings_due = None;
+        Document::Settings.snapshot(&state)
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            store.update(patch(json!({"editorFontSize":17}))).unwrap();
+        });
+    });
+    let deadline = store.shared.lock().settings_due;
+    assert!(deadline.is_some());
+    assert!(store
+        .shared
+        .write_snapshot(Document::Settings, &snapshot)
+        .is_err());
+    assert_eq!(store.shared.lock().settings_due, deadline);
+    drop(writer);
+
+    fs::remove_dir(&path).unwrap();
+    store.flush().unwrap();
+    assert_eq!(read_json(&path)["editorFontSize"], 17.0);
+}
+
+#[test]
+fn close_rejects_edits_even_while_waiting_for_the_writer() {
+    let directory = tempdir().unwrap();
+    let store = SettingsStore::load(directory.path(), Arc::default()).unwrap();
+    store.update(patch(json!({"editorFontSize":16}))).unwrap();
+    store.save_theme(example_theme("before-close")).unwrap();
+    let writer = store.shared.lock_writer();
+    thread::scope(|scope| {
+        let closing = scope.spawn(|| store.close());
+        let limit = Instant::now() + Duration::from_secs(5);
+        while !store.shared.lock().stopping && Instant::now() < limit {
+            thread::yield_now();
+        }
+        let stopping = store.shared.lock().stopping;
+        let result = store.update(patch(json!({"editorFontSize":17})));
+        let reset = store.reset(&["editorFontSize".into()]);
+        let theme = store.delete_theme("before-close");
+        drop(writer);
+        closing.join().unwrap().unwrap();
+        assert!(stopping, "close did not mark the store as stopping");
+        assert!(result.is_err());
+        assert!(reset.is_err());
+        assert!(theme.is_err());
+    });
+
+    assert_eq!(
+        read_json(&directory.path().join(SETTINGS_FILE))["editorFontSize"],
+        16.0
+    );
+    assert_eq!(
+        read_json(&directory.path().join(THEMES_FILE))["themes"][0]["id"],
+        "before-close"
+    );
+}
+
+#[test]
+fn a_one_shot_theme_lookup_reads_the_latest_reducer_value() {
+    let directory = tempdir().unwrap();
+    let store = SettingsStore::load(directory.path(), Arc::default()).unwrap();
+    let mut theme = example_theme("new-theme");
+    assert_eq!(store.custom_theme(&theme.id), None);
+    store.save_theme(theme.clone()).unwrap();
+    assert_eq!(store.custom_theme(&theme.id), Some(theme.clone()));
+    theme.name = "Updated".into();
+    store.save_theme(theme.clone()).unwrap();
+    assert_eq!(store.custom_theme(&theme.id), Some(theme));
+}

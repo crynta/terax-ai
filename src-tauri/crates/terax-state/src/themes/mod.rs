@@ -16,12 +16,23 @@ pub struct Theme {
     pub editor_theme: Option<ThemeEditorVariants>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct ThemeVariants {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub light: Option<ThemeVariant>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dark: Option<ThemeVariant>,
+// The Specta field overrides already describe a non-null value. Use the
+// qualified Serde predicate so the exporter does not strip a second Option.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
+#[serde(untagged)]
+pub enum ThemeVariants {
+    Light {
+        light: ThemeVariant,
+        #[serde(skip_serializing_if = "std::option::Option::is_none")]
+        #[specta(optional, type = ThemeVariant)]
+        dark: Option<ThemeVariant>,
+    },
+    Dark {
+        dark: ThemeVariant,
+        #[serde(skip_serializing_if = "std::option::Option::is_none")]
+        #[specta(optional, type = ThemeVariant)]
+        light: Option<ThemeVariant>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -52,7 +63,8 @@ macro_rules! theme_strings {
         #[serde(rename_all = "camelCase")]
         pub struct $name {
             $(
-                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[serde(default, skip_serializing_if = "std::option::Option::is_none")]
+                #[specta(optional, type = String)]
                 pub $field: Option<String>,
             )+
             $($($extra)*)?
@@ -97,13 +109,17 @@ theme_strings!(ThemeTerminalPalette, {
     cursor_accent => "cursorAccent",
     selection => "selection",
 }, {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "std::option::Option::is_none")]
+    #[specta(optional, type = String)]
     pub font_family: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "std::option::Option::is_none")]
+    #[specta(optional, type = String)]
     pub font_weight: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "std::option::Option::is_none")]
+    #[specta(optional, type = u8)]
     pub font_size: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "std::option::Option::is_none")]
+    #[specta(optional, type = [String; 16])]
     pub ansi: Option<[String; 16]>,
 });
 
@@ -232,13 +248,11 @@ pub fn validate_theme(raw: &Value) -> Result<Theme, String> {
             .map(|raw| parse_variant(raw, &format!("variants.{mode}")))
             .transpose()
     };
-    let variants = ThemeVariants {
-        light: variant("light")?,
-        dark: variant("dark")?,
+    let variants = match (variant("light")?, variant("dark")?) {
+        (Some(light), dark) => ThemeVariants::Light { light, dark },
+        (light, Some(dark)) => ThemeVariants::Dark { dark, light },
+        (None, None) => return Err("variants must contain at least one of: light, dark".into()),
     };
-    if variants.light.is_none() && variants.dark.is_none() {
-        return Err("variants must contain at least one of: light, dark".into());
-    }
     let optional_text = |key: &str| raw.get(key).and_then(Value::as_str).map(str::to_owned);
     let editor_theme = raw
         .get("editorTheme")

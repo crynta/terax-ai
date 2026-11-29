@@ -55,10 +55,9 @@ export type Theme = {
   name: string;
   author?: string;
   description?: string;
-  variants: {
-    light?: ThemeVariant;
-    dark?: ThemeVariant;
-  };
+  variants:
+    | { light: ThemeVariant; dark?: ThemeVariant }
+    | { light?: ThemeVariant; dark: ThemeVariant };
   editorTheme?: {
     light?: string;
     dark?: string;

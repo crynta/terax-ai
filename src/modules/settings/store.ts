@@ -398,8 +398,9 @@ function queueWrite(run: () => Promise<unknown>): Promise<void> {
 async function writePref<K extends keyof Preferences>(
   key: K,
   value: Preferences[K],
+  durable = false,
 ): Promise<void> {
-  await queueWrite(() => commands.settingsUpdate({ [key]: value }));
+  await queueWrite(() => commands.settingsUpdate({ [key]: value }, durable));
 }
 
 export async function setLspActivation(
@@ -506,10 +507,13 @@ export async function setAutocompleteModel(
   model: string,
 ): Promise<void> {
   await queueWrite(() =>
-    commands.settingsUpdate({
-      [KEY_AUTOCOMPLETE_PROVIDER]: provider,
-      [KEY_AUTOCOMPLETE_MODEL]: model,
-    }),
+    commands.settingsUpdate(
+      {
+        [KEY_AUTOCOMPLETE_PROVIDER]: provider,
+        [KEY_AUTOCOMPLETE_MODEL]: model,
+      },
+      false,
+    ),
   );
 }
 
@@ -556,12 +560,16 @@ export async function setOpenaiCompatibleContextLimit(
 
 export async function setCustomEndpoints(
   value: CustomEndpoint[],
+  durable = false,
 ): Promise<void> {
-  await writePref(KEY_CUSTOM_ENDPOINTS, value);
+  await writePref(KEY_CUSTOM_ENDPOINTS, value, durable);
 }
 
-export async function setOpenrouterModelId(value: string): Promise<void> {
-  await writePref(KEY_OPENROUTER_MODEL_ID, value);
+export async function setOpenrouterModelId(
+  value: string,
+  durable = false,
+): Promise<void> {
+  await writePref(KEY_OPENROUTER_MODEL_ID, value, durable);
 }
 
 export async function setSttProvider(value: SttProvider): Promise<void> {

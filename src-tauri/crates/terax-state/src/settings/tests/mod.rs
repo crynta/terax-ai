@@ -346,3 +346,31 @@ fn favorites_and_recents_keep_only_available_catalog_and_endpoint_models() {
     assert!(settings.favorite_model_ids.is_empty());
     assert_eq!(settings.recent_model_ids, ["gpt-5.4-mini"]);
 }
+
+#[test]
+fn edits_shortcuts_without_rejecting_untouched_legacy_conflicts() {
+    let mut settings = Settings::from_store(object(json!({
+        "shortcuts": {
+            "tab.new": [{"key": "p", "meta": true}],
+            "tab.close": [{"key": "P", "meta": true}]
+        }
+    })));
+    let mut shortcuts = serde_json::to_value(&settings.shortcuts).unwrap();
+    shortcuts["settings.open"] = json!([{"key": "F8", "meta": true}]);
+    settings
+        .apply_patch(Map::from_iter([("shortcuts".into(), shortcuts.clone())]))
+        .unwrap();
+
+    shortcuts["settings.open"] = json!([{"key": "p", "meta": true}]);
+    assert!(settings
+        .apply_patch(Map::from_iter([("shortcuts".into(), shortcuts.clone())]))
+        .unwrap_err()
+        .contains_key("shortcuts"));
+
+    shortcuts["settings.open"] = json!([{"key": "F8", "meta": true}]);
+    shortcuts["tab.new"] = json!([{"key": "p", "meta": true}, {"key": "p", "meta": true}]);
+    assert!(settings
+        .apply_patch(Map::from_iter([("shortcuts".into(), shortcuts)]))
+        .unwrap_err()
+        .contains_key("shortcuts"));
+}

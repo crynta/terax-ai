@@ -150,8 +150,10 @@ function reportCredentialRemovalError(error: unknown): void {
 }
 
 function reportPartialRemovalError(error: unknown): void {
+  const storeError =
+    error && typeof error === "object" && "store" in error ? error.store : undefined;
   toast.error("Credential removed; settings may be incomplete", {
-    description: String(error),
+    description: typeof storeError === "string" ? storeError : String(error),
   });
 }
 
@@ -263,7 +265,7 @@ export function ModelsSection() {
         );
       }
       const cleanup = await Promise.allSettled([
-        setCustomEndpoints(remaining),
+        setCustomEndpoints(remaining, true),
         emitKeysChanged(),
       ]);
       const failed = [...history, ...cleanup].find(
@@ -350,7 +352,7 @@ export function ModelsSection() {
     await onClearKey(id);
     try {
       if (id === "openrouter") {
-        await setOpenrouterModelId("");
+        await setOpenrouterModelId("", true);
       } else if (isLocalProvider(id)) {
         const cfg = localConfig(id);
         if (cfg) {

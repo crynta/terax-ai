@@ -229,16 +229,23 @@ fn parse_binding(raw: &Value) -> Result<KeyBinding, String> {
     Ok(binding)
 }
 
-pub fn parse_shortcuts(raw: &Value) -> Result<ShortcutBindings, String> {
-    parse_shortcuts_for_platform(raw, cfg!(target_os = "macos"))
+pub fn parse_shortcuts(
+    raw: &Value,
+    current: &ShortcutBindings,
+) -> Result<ShortcutBindings, String> {
+    parse_shortcuts_for_platform(raw, current, cfg!(target_os = "macos"))
 }
 
-fn parse_shortcuts_for_platform(raw: &Value, mac: bool) -> Result<ShortcutBindings, String> {
+fn parse_shortcuts_for_platform(
+    raw: &Value,
+    current: &ShortcutBindings,
+    mac: bool,
+) -> Result<ShortcutBindings, String> {
     let raw = raw
         .as_object()
         .ok_or("must be an object keyed by shortcut action")?;
     let mut shortcuts = ShortcutBindings::new();
-    let mut seen = HashMap::<Chord, Vec<(ShortcutId, &str)>>::new();
+    let mut seen = HashMap::<Chord, Vec<(ShortcutId, &str, bool)>>::new();
     for (key, bindings) in raw {
         let id = parse_id(key).ok_or_else(|| format!("{key} is not a shortcut action"))?;
         if id == ShortcutId::TabSelectByIndex {
@@ -248,20 +255,27 @@ fn parse_shortcuts_for_platform(raw: &Value, mac: bool) -> Result<ShortcutBindin
             .as_array()
             .ok_or_else(|| format!("{key} must be an array"))?;
         let mut bindings = Vec::with_capacity(items.len());
+        let mut existing = HashMap::<Chord, usize>::new();
+        for binding in current.get(&id).into_iter().flatten() {
+            *existing.entry(Chord::from(binding)).or_default() += 1;
+        }
         for (index, item) in items.iter().enumerate() {
             let binding = parse_binding(item).map_err(|error| format!("{key}[{index}] {error}"))?;
             let chord = Chord::from(&binding);
-            if chord.is_numbered_tab(mac) {
+            let remaining = existing.entry(chord.clone()).or_default();
+            let unchanged = *remaining > 0;
+            *remaining = remaining.saturating_sub(1);
+            if !unchanged && chord.is_numbered_tab(mac) {
                 return Err(format!("{key}[{index}] conflicts with tab.selectByIndex"));
             }
             let owners = seen.entry(chord.clone()).or_default();
-            if let Some((_, owner)) = owners
+            if let Some((_, owner, _)) = owners
                 .iter()
-                .find(|(other, _)| chord.shares_scope(id, *other))
+                .find(|(other, _, old)| (!unchanged || !old) && chord.shares_scope(id, *other))
             {
                 return Err(format!("{key}[{index}] conflicts with {owner}"));
             }
-            owners.push((id, key));
+            owners.push((id, key, unchanged));
             bindings.push(binding);
         }
         shortcuts.insert(id, bindings);

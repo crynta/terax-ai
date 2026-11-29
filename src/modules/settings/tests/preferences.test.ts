@@ -5,6 +5,7 @@ import {
   type Preferences,
   setAutocompleteModel,
   setBackgroundImageId,
+  setCustomEndpoints,
 } from "../store";
 import { usePreferencesStore } from "../preferences";
 
@@ -49,10 +50,11 @@ it("sends nullable updates and coupled model changes as atomic patches", async (
   await setBackgroundImageId(null);
   await setAutocompleteModel("openrouter", "vendor/model");
   expect(invoke.mock.calls.map(([name, args]) => [name, args])).toEqual([
-    ["settings_update", { patch: { backgroundImageId: null } }],
+    ["settings_update", { patch: { backgroundImageId: null }, durable: false }],
     [
       "settings_update",
       {
+        durable: false,
         patch: {
           autocompleteProvider: "openrouter",
           autocompleteModelId: "vendor/model",
@@ -80,5 +82,18 @@ it("keeps rapid edits ordered when an earlier command fails", async () => {
   await second;
   expect(invoke.mock.calls[1][1]).toEqual({
     patch: { backgroundImageId: "two" },
+    durable: false,
   });
+});
+
+
+it("passes durable endpoint save failures through the preference queue", async () => {
+  const failure = { store: "The settings file could not be replaced" };
+  invoke.mockRejectedValueOnce(failure);
+  await expect(setCustomEndpoints([], true)).rejects.toBe(failure);
+  expect(invoke).toHaveBeenLastCalledWith(
+    "settings_update",
+    { patch: { customEndpoints: [] }, durable: true },
+    undefined,
+  );
 });
