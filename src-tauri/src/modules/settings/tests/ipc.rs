@@ -12,7 +12,11 @@ use terax_state::{Change, StateHub};
 fn theme_patches_publish_and_persist_through_native_ipc() {
     let directory = tempfile::tempdir().unwrap();
     let hub = Arc::new(StateHub::default());
-    let store = SettingsStore::load(directory.path(), hub.clone()).unwrap();
+    let publish_hub = Arc::clone(&hub);
+    let store = SettingsStore::load(directory.path(), move |topic, change| {
+        publish_hub.publish(topic, change);
+    })
+    .unwrap();
     let app = mock_builder()
         .manage(store)
         .invoke_handler(tauri::generate_handler![super::settings_update])
