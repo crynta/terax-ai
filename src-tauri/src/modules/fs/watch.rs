@@ -89,7 +89,7 @@ struct Running {
 pub type Tap = Arc<dyn Fn(&[String]) + Send + Sync>;
 
 type Taps = Arc<RwLock<Vec<(u64, Tap)>>>;
-type ListingTap = fn(&AppHandle, &[String]);
+type ListingTap = fn(&AppHandle, &[String], &[String]);
 type ListingTapSlot = Arc<RwLock<Option<ListingTap>>>;
 
 #[derive(Default)]
@@ -159,23 +159,29 @@ fn drain_loop(
             }
         }
 
-        let Changes { touched, report } = resolve_changes(pending, &shared);
+        let Changes {
+            touched,
+            report,
+            ignore_rules,
+        } = resolve_changes(pending, &shared);
         // The file list cache hears about every touched directory, whether or not the
         // frontend does: an edited ignore file changes the list without changing a name.
         for path in &touched {
             index.note_change(path);
         }
         notify(&taps, &touched);
-        if report.is_empty() {
+        if report.is_empty() && ignore_rules.is_empty() {
             continue;
         }
         let tap = *listing_tap
             .read()
             .unwrap_or_else(|error| error.into_inner());
         if let Some(tap) = tap {
-            tap(&app, &report);
+            tap(&app, &report, &ignore_rules);
         }
-        let _ = app.emit("fs:changed", ChangedPayload { paths: report });
+        if !report.is_empty() {
+            let _ = app.emit("fs:changed", ChangedPayload { paths: report });
+        }
     }
 }
 
@@ -201,6 +207,7 @@ struct Changes {
     /// What the frontend is told: the touched directories whose listing moved, plus registered
     /// files inside them whose stamp moved.
     report: Vec<String>,
+    ignore_rules: Vec<String>,
 }
 
 /// Watched directories that changed, plus registered files inside them whose
@@ -242,14 +249,23 @@ fn resolve_changes_with(
             {
                 return None;
             }
-            Some(ListingSnapshot::read(path, scan))
+            let snapshot = ListingSnapshot::read(path, scan);
+            let ignore_changed = match (snapshot.stamp, previous) {
+                (Some(stamp), Some(previous)) => stamp.ignores_changed(previous),
+                _ => true,
+            };
+            Some((snapshot, ignore_changed))
         })
         .collect();
     let mut set = shared.set.lock().unwrap_or_else(|e| e.into_inner());
     let stamp_of = |path: &str| FileStamp::of(std::path::Path::new(path));
     let mut report = Vec::new();
+    let mut ignore_rules = Vec::new();
     for (dir, snapshot) in touched.iter().zip(snapshots) {
-        if let Some(snapshot) = snapshot {
+        if let Some((snapshot, ignore_changed)) = snapshot {
+            if ignore_changed {
+                ignore_rules.push(dir.clone());
+            }
             if set.listing_changed(dir, snapshot.signature) {
                 report.push(dir.clone());
             }
@@ -257,7 +273,11 @@ fn resolve_changes_with(
         }
         report.extend(set.changed_files_in(dir, &stamp_of));
     }
-    Changes { touched, report }
+    Changes {
+        touched,
+        report,
+        ignore_rules,
+    }
 }
 
 // Canonical keys keep add/remove symmetric regardless of how the path was spelled.
@@ -871,6 +891,23 @@ mod tests {
         std::fs::remove_file(dir.path().join("b.ts")).unwrap();
         let changes = resolve_changes(burst(dir.path()), &shared);
         assert_eq!(changes.report, vec![to_canon(dir.path())]);
+    }
+
+    #[test]
+    fn ignore_rule_edits_are_reported_separately_from_ordinary_listing_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let ignore = dir.path().join(".gitignore");
+        std::fs::write(&ignore, "before\n").unwrap();
+        let shared = shared_watching(dir.path());
+
+        std::fs::write(dir.path().join("ordinary"), "").unwrap();
+        let changes = resolve_changes(burst(dir.path()), &shared);
+        assert_eq!(changes.report, [to_canon(dir.path())]);
+        assert!(changes.ignore_rules.is_empty());
+
+        std::fs::write(ignore, "src/*.txt\n").unwrap();
+        let changes = resolve_changes(burst(dir.path()), &shared);
+        assert_eq!(changes.ignore_rules, [to_canon(dir.path())]);
     }
 
     #[test]

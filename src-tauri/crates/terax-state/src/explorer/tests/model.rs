@@ -116,7 +116,7 @@ fn maps_and_bubbles_git_status_with_path_aliases() {
     assert_eq!(status_code("R", " ", false, false), GitCode::R);
     assert_eq!(status_code("C", " ", false, false), GitCode::R);
     let statuses = build_status_map([
-        (r"src\a.ts", GitCode::M),
+        ("src/a.ts", GitCode::M),
         ("b.ts", GitCode::U),
         ("src/c.ts", GitCode::D),
     ]);
@@ -127,6 +127,7 @@ fn maps_and_bubbles_git_status_with_path_aliases() {
         ("/repo/src/a.ts", vec!["/repo"], Some("src/a.ts")),
         ("/repo", vec!["/repo"], Some("")),
         ("/other/a.ts", vec!["/repo"], None),
+        #[cfg(windows)]
         (r"C:\repo\src\a.ts", vec!["C:/repo/"], Some("src/a.ts")),
         (
             "/tmp/proj/a.ts",
@@ -246,4 +247,14 @@ fn metadata_only_edits_do_not_change_the_tree_snapshot() {
     let mut delta = Entities::default();
     tree.reconcile("/repo", Ok(vec![file]), &mut delta);
     assert!(delta.upsert.is_empty() && delta.remove.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn git_status_keeps_unix_backslashes_distinct_from_separators() {
+    let statuses = build_status_map([(r"src\a.ts", GitCode::A), ("src/a.ts", GitCode::M)]);
+    let literal = repo_relative_path(r"/repo/src\a.ts", ["/repo"]).unwrap();
+    assert_eq!(statuses.get(&literal), Some(&GitCode::A));
+    assert_eq!(statuses.get("src/a.ts"), Some(&GitCode::M));
+    assert_eq!(statuses.get("src"), Some(&GitCode::M));
 }

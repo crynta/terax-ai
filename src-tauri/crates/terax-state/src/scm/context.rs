@@ -266,7 +266,12 @@ fn plan_context_refresh(
     if !enabled {
         return ContextRefresh::Reset;
     }
-    let same_repo = repository_contains_context(loaded.repo_root.as_deref(), context_path);
+    let same_repo = repository_for_context(
+        loaded.repo_root.as_deref(),
+        loaded.context_path.as_deref(),
+        context_path,
+    )
+    .is_some();
     if !live {
         return if same_repo || (!loaded.has_repo && loaded.repo_root.is_none()) {
             ContextRefresh::Keep

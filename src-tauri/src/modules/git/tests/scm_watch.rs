@@ -85,7 +85,7 @@ fn watcher_events_publish_only_the_affected_status_entities() {
 }
 
 #[test]
-fn a_thousand_worktree_changes_coalesce_to_one_files_frame() {
+fn a_thousand_worktree_changes_deliver_one_files_frame() {
     let repo = TestRepo::new();
     let (mut engine, host, key, layout) = engine_for(&repo);
     engine.subscribe(key, layout);
@@ -115,6 +115,7 @@ fn a_thousand_worktree_changes_coalesce_to_one_files_frame() {
     let patch = poll(&hub, initial.rev);
     assert_eq!(patch.frames.len(), 1);
     assert_eq!(model.files().len(), 1000);
+    queue.completed(Duration::from_millis(200));
     assert_eq!(queue.take_due(Duration::from_secs(60)), None);
 }
 

@@ -67,12 +67,55 @@ struct Live {
     decorations: HashMap<String, usize>,
     decorations_pending: bool,
     running: bool,
-    watch_attempted: bool,
+    watch_attempts: usize,
+    watch_due: Duration,
+    fetching: bool,
     watch_key: Option<String>,
-    remote_result: Option<Result<(), String>>,
+    remote_result: Option<(Instant, Result<(), String>)>,
 }
 
 impl Live {
+    fn request_decorations(&mut self, now: Duration, follow_up: bool) {
+        self.decorations_pending = true;
+        self.queue.request(now, RefreshMode::Local, follow_up);
+    }
+
+    fn record_remote(&mut self, completed: Instant, result: Result<(), String>) {
+        if self
+            .remote_result
+            .as_ref()
+            .is_none_or(|(previous, _)| completed >= *previous)
+        {
+            self.remote_result = Some((completed, result));
+        }
+    }
+
+    fn retry_watch(&mut self, now: Duration) {
+        if let Some(delay) = WATCH_RETRIES.get(self.watch_attempts.saturating_sub(1)) {
+            self.watch_due = now + *delay;
+        }
+    }
+
+    fn watch_due(&self) -> Option<Duration> {
+        (self.watch_key.is_none() && self.watch_attempts <= WATCH_RETRIES.len())
+            .then_some(self.watch_due)
+    }
+
+    fn can_fetch(&self, generation: u64, now: Duration, mode: RefreshMode) -> bool {
+        self.generation == generation
+            && !self.topics.is_empty()
+            && !self.fetching
+            && self.queue.should_fetch(now, mode, true)
+    }
+
+    fn claim_fetch(&mut self, generation: u64, now: Duration, mode: RefreshMode) -> bool {
+        if !self.can_fetch(generation, now, mode) {
+            return false;
+        }
+        self.fetching = true;
+        true
+    }
+
     fn active(&self) -> bool {
         !self.topics.is_empty() || !self.decorations.is_empty()
     }
@@ -87,6 +130,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 const MAX_REPOSITORIES: usize = 256;
+const WATCH_RETRIES: &[Duration] = &[Duration::from_secs(1), Duration::from_secs(4)];
 
 fn workspace_key(workspace: &WorkspaceEnv) -> Option<String> {
     match workspace {
@@ -133,6 +177,7 @@ impl ScmState {
                     let live = lock(&repo.live);
                     if live.active()
                         || live.running
+                        || live.fetching
                         || inner
                             .targets
                             .values()
@@ -251,6 +296,16 @@ pub fn subscribe_decorations(
     Ok(Some(repo.topics.repo_id.clone()))
 }
 
+pub(super) fn refresh_decorations(app: &AppHandle, repo_id: &str, owner: &str) {
+    if let Some(repo) = app.state::<ScmState>().get(repo_id) {
+        let mut live = lock(&repo.live);
+        if live.decorations.contains_key(owner) {
+            live.request_decorations(repo.opened.elapsed(), true);
+            repo.ready.notify_one();
+        }
+    }
+}
+
 pub fn unsubscribe_decorations(app: &AppHandle, repo_id: &str, owner: &str) {
     let state = app.state::<ScmState>();
     let inner = lock(&state.inner);
@@ -307,7 +362,9 @@ fn change_interest(
         let stream = app.state::<StateStream>();
         publish_summary(&stream, &repo.topics, &live.model);
         stream.hub.remove_topic(&repo.topics.files_topic);
-        live.watch_attempted = false;
+        live.running = false;
+        live.watch_attempts = 0;
+        live.watch_due = Duration::ZERO;
         if let Some(key) = live.watch_key.take() {
             app.state::<GitWatchState>().unsubscribe(&key);
         }
@@ -322,17 +379,17 @@ fn change_interest(
         );
     }
     if decorations && subscribe {
-        live.decorations_pending = true;
-    }
-    if active && (!was_active || decorations && subscribe) {
+        live.request_decorations(repo.opened.elapsed(), false);
+    } else if active && !was_active {
         live.queue
             .request(repo.opened.elapsed(), RefreshMode::Local, false);
     }
     let start = active && !live.running;
     live.running |= start;
+    let generation = live.generation;
     drop(live);
     if start {
-        tauri::async_runtime::spawn(run(app.clone(), repo));
+        tauri::async_runtime::spawn(run(app.clone(), repo, generation));
     } else {
         repo.ready.notify_one();
     }
@@ -403,17 +460,25 @@ pub fn watched(app: &AppHandle, repo_root: &str, kinds: &[&'static str]) {
             .cloned()
     };
     if let Some(repo) = repo {
-        const STATUS_CHANGES: &[&str] = &["head", "index", "refs", "worktree"];
-        if matching_kinds(
-            repo_root,
-            kinds,
-            &repo.topics.repo_root,
-            Some(STATUS_CHANGES),
-        )
-        .next()
-        .is_some()
-        {
-            request(&repo, RefreshMode::Local, true, false);
+        request_watched(&repo, repo_root, kinds, repo.opened.elapsed());
+    }
+}
+
+fn request_watched(repo: &Repository, repo_root: &str, kinds: &[&'static str], elapsed: Duration) {
+    const STATUS_CHANGES: &[&str] = &["head", "index", "refs", "worktree"];
+    if matching_kinds(
+        repo_root,
+        kinds,
+        &repo.topics.repo_root,
+        Some(STATUS_CHANGES),
+    )
+    .next()
+    .is_some()
+    {
+        let mut live = lock(&repo.live);
+        if live.active() {
+            live.queue.request(elapsed, RefreshMode::Local, true);
+            repo.ready.notify_one();
         }
     }
 }
@@ -426,6 +491,7 @@ pub(super) fn mutated(
     remote: Option<RemoteAction>,
     result: Result<(), &str>,
 ) {
+    let completed = Instant::now();
     let state = app.state::<ScmState>();
     if lock(&state.inner).repos.is_empty() {
         return;
@@ -444,8 +510,7 @@ pub(super) fn mutated(
     };
     if let Some(repo) = repo {
         if remote.is_some() {
-            let mut live = lock(&repo.live);
-            live.remote_result = Some(result.map_err(str::to_owned));
+            lock(&repo.live).record_remote(completed, result.map_err(str::to_owned));
         }
         request(
             &repo,
@@ -462,27 +527,39 @@ enum Work {
     Wait(Option<Duration>),
 }
 
-fn next_work(repo: &Repository) -> Option<Work> {
+fn next_work(repo: &Repository, generation: u64, now: Duration) -> Option<Work> {
     let mut live = lock(&repo.live);
+    if live.generation != generation {
+        return None;
+    }
     if !live.active() {
         live.running = false;
         return None;
     }
-    if !live.watch_attempted && !repo.workspace.is_wsl() {
-        live.watch_attempted = true;
-        return Some(Work::Watch(live.generation));
+    let watch_due = if repo.workspace.is_wsl() {
+        None
+    } else {
+        live.watch_due()
+    };
+    if watch_due.is_some_and(|due| due <= now) {
+        live.watch_attempts += 1;
+        return Some(Work::Watch(generation));
     }
-    let now = repo.opened.elapsed();
     if let Some(mode) = live.queue.take_due(now) {
         return Some(Work::Status(live.generation, mode));
     }
     Some(Work::Wait(
-        live.queue.next_due().map(|due| due.saturating_sub(now)),
+        live.queue
+            .next_due()
+            .into_iter()
+            .chain(watch_due)
+            .min()
+            .map(|due| due.saturating_sub(now)),
     ))
 }
 
-async fn run(app: AppHandle, repo: Arc<Repository>) {
-    while let Some(work) = next_work(&repo) {
+async fn run(app: AppHandle, repo: Arc<Repository>, generation: u64) {
+    while let Some(work) = next_work(&repo, generation, repo.opened.elapsed()) {
         match work {
             Work::Watch(generation) => {
                 let app = app.clone();
@@ -520,17 +597,19 @@ fn watch(app: &AppHandle, repo: &Repository, generation: u64) {
     }
     let state = app.state::<GitWatchState>();
     let registry = app.state::<WorkspaceRegistry>();
-    let Ok(info) = state.subscribe(app, &registry, &repo.topics.repo_root, &repo.workspace) else {
-        return;
-    };
-    if info.watching {
-        let mut live = lock(&repo.live);
-        if live.generation == generation {
-            live.watch_key = Some(info.repo);
-        } else {
-            drop(live);
-            state.unsubscribe(&info.repo);
+    let result = state.subscribe(app, &registry, &repo.topics.repo_root, &repo.workspace);
+    let mut live = lock(&repo.live);
+    match result {
+        Ok(info) if info.watching => {
+            if live.generation == generation {
+                live.watch_key = Some(info.repo);
+            } else {
+                drop(live);
+                state.unsubscribe(&info.repo);
+            }
         }
+        _ if live.generation == generation => live.retry_watch(repo.opened.elapsed()),
+        _ => {}
     }
 }
 
@@ -541,26 +620,37 @@ fn refresh(app: &AppHandle, repo: &Repository, generation: u64, mode: RefreshMod
     let registry = app.state::<WorkspaceRegistry>();
     let root = &repo.topics.repo_root;
     let mut status = operations::status(&registry, root, &repo.workspace);
-    let mut fetch_result = None;
     if let Ok(snapshot) = &status {
-        let should_fetch = {
-            let live = lock(&repo.live);
-            live.generation == generation
-                && !live.topics.is_empty()
-                && live
-                    .queue
-                    .should_fetch(repo.opened.elapsed(), mode, snapshot.upstream.is_some())
+        let mut admitted = false;
+        let eligible = snapshot.upstream.is_some()
+            && lock(&repo.live).can_fetch(generation, repo.opened.elapsed(), mode);
+        let result = if eligible {
+            operations::fetch_if(&registry, root, &repo.workspace, || {
+                admitted = lock(&repo.live).claim_fetch(generation, repo.opened.elapsed(), mode);
+                admitted
+            })
+        } else {
+            Ok(())
         };
-        if should_fetch {
-            let result = operations::fetch(&registry, root, &repo.workspace);
-            if result.is_ok() {
-                lock(&repo.live).queue.fetched(repo.opened.elapsed());
-                if lock(&repo.live).generation != generation {
-                    return;
-                }
+        if admitted || result.is_err() {
+            let completed = Instant::now();
+            let succeeded = result.is_ok();
+            let mut live = lock(&repo.live);
+            if admitted {
+                live.fetching = false;
+            }
+            if live.generation != generation {
+                return;
+            }
+            if succeeded {
+                live.queue
+                    .fetched(completed.saturating_duration_since(repo.opened));
+            }
+            live.record_remote(completed, result.map_err(Into::into));
+            drop(live);
+            if succeeded {
                 status = operations::status(&registry, root, &repo.workspace);
             }
-            fetch_result = Some(result);
         }
     }
 
@@ -575,11 +665,8 @@ fn refresh(app: &AppHandle, repo: &Repository, generation: u64, mode: RefreshMod
         .clone()
         .expect("opened SCM repository has a summary");
     summary.is_loading = false;
-    if let Some(result) = fetch_result {
-        summary.last_remote_error = result.err().map(Into::into);
-    }
-    if let Some(result) = live.remote_result.take() {
-        summary.last_remote_error = result.err();
+    if let Some((_, result)) = &live.remote_result {
+        summary.last_remote_error = result.as_ref().err().cloned();
     }
     let stream = app.state::<StateStream>();
     let add_decorations =
@@ -775,3 +862,7 @@ pub async fn scm_plan_context(
         pinned.as_deref(),
     ))
 }
+
+#[cfg(test)]
+#[path = "tests/refresh.rs"]
+mod tests;

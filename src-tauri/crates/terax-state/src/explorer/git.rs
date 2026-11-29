@@ -34,7 +34,9 @@ pub fn status_code(index: &str, worktree: &str, unstaged: bool, untracked: bool)
 }
 
 fn normalize(path: &str) -> String {
-    path.replace('\\', "/").trim_end_matches('/').to_owned()
+    #[cfg(windows)]
+    let path = path.replace('\\', "/");
+    path.trim_end_matches('/').to_owned()
 }
 
 pub fn repo_relative_path<'a>(

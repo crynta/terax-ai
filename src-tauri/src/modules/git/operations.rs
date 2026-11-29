@@ -514,8 +514,9 @@ pub fn push(
 /// to the remote git is configured to push the branch to (`pushRemote`, then
 /// `remote.pushDefault`), else `origin`, else the only remote.
 fn push_set_upstream(repo_root: &ResolvedGitDirectory) -> Result<GitPushResult> {
-    let branch = crate::modules::git::branch::current_branch(repo_root)?
-        .ok_or_else(|| GitError::command("git push", "HEAD is detached; check out a branch first"))?;
+    let branch = crate::modules::git::branch::current_branch(repo_root)?.ok_or_else(|| {
+        GitError::command("git push", "HEAD is detached; check out a branch first")
+    })?;
     let remotes = crate::modules::git::branch::list_remotes(repo_root)?;
     let remote = crate::modules::git::branch::push_remote_for(repo_root, &branch, &remotes)?
         .ok_or_else(|| {
@@ -580,6 +581,7 @@ pub fn log(
         limit.clamp(1, MAX_LOG_LIMIT),
         cursor.as_deref(),
         0,
+        false,
     )
 }
 
@@ -609,7 +611,7 @@ pub fn history_page(
     // Keep the revision walk rooted at the original head. Walking from the
     // last commit's first parent loses other branches still pending at the cut.
     let limit = limit.clamp(1, MAX_LOG_LIMIT);
-    let mut commits = read_log(&repo_root, limit + 1, head.as_deref(), offset)?;
+    let mut commits = read_log(&repo_root, limit + 1, head.as_deref(), offset, true)?;
     let rows = terax_state::history::layout_graph(
         commits
             .iter()
@@ -628,12 +630,19 @@ pub fn history_page(
             .filter(|head| full_sha(head))
             .ok_or_else(|| GitError::command("git log", "cannot continue history page"))?;
         if page_len == 0 || !graph.is_valid(full_sha) {
-            return Err(GitError::command("git log", "cannot continue history graph"));
+            return Err(GitError::command(
+                "git log",
+                "cannot continue history graph",
+            ));
         }
         let offset = offset
             .checked_add(page_len as u32)
             .ok_or_else(|| GitError::command("git log", "history cursor overflow"))?;
-        Some(GitHistoryCursor { head, offset, graph })
+        Some(GitHistoryCursor {
+            head,
+            offset,
+            graph,
+        })
     } else {
         None
     };
@@ -650,6 +659,7 @@ fn read_log(
     count: u32,
     revision: Option<&str>,
     offset: u32,
+    graph_order: bool,
 ) -> Result<Vec<GitLogEntry>> {
     let count_arg = format!("--max-count={count}");
     let format_arg = format!("--format={LOG_FORMAT}");
@@ -661,6 +671,9 @@ fn read_log(
         OsStr::new(&count_arg),
         OsStr::new(&format_arg),
     ];
+    if graph_order {
+        args.push(OsStr::new("--date-order"));
+    }
     if offset > 0 {
         args.push(OsStr::new(&skip_arg));
     }
@@ -1089,8 +1102,20 @@ pub fn fetch(
     repo_root: &str,
     workspace: &WorkspaceEnv,
 ) -> Result<()> {
+    fetch_if(registry, repo_root, workspace, || true)
+}
+
+pub(crate) fn fetch_if(
+    registry: &WorkspaceRegistry,
+    repo_root: &str,
+    workspace: &WorkspaceEnv,
+    should_start: impl FnOnce() -> bool,
+) -> Result<()> {
     let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
     ensure_git_available(&repo_root.workspace)?;
+    if !should_start() {
+        return Ok(());
+    }
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),

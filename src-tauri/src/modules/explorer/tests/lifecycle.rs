@@ -115,3 +115,12 @@ fn reopening_a_dormant_root_applies_preferences_without_clearing_expansion() {
     assert!(session.tree.meta.expanded.contains("/repo/folder"));
     assert!(delta.upsert.is_empty());
 }
+
+#[test]
+fn ignore_rules_invalidate_loaded_descendants_without_affecting_siblings() {
+    let rules = BTreeSet::from(["/repo/sub".into()]);
+    assert!(ignore_affects("/repo/sub", &rules));
+    assert!(ignore_affects("/repo/sub/build/src", &rules));
+    assert!(!ignore_affects("/repo", &rules));
+    assert!(!ignore_affects("/repo/submarine", &rules));
+}
