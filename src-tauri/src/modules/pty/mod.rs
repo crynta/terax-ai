@@ -91,6 +91,23 @@ impl PtyState {
             })
     }
 
+    pub(crate) async fn write_owned(
+        &self,
+        owner: &str,
+        id: u32,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        let session = self
+            .sessions
+            .read()
+            .unwrap()
+            .get(&id)
+            .filter(|session| &*session.owner == owner && !session.finished.load(Ordering::Acquire))
+            .cloned()
+            .ok_or("agent terminal is no longer available")?;
+        session.write(bytes).await
+    }
+
     /// The window's page navigated away (reload, HMR): its stream token dies
     /// and its terminals stop producing output until the new page's
     /// `pty_close_all` reaps them, exactly as when their channel went away.

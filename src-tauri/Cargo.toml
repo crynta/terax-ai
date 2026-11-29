@@ -8,8 +8,8 @@ edition = "2021"
 default-run = "terax"
 
 [workspace]
-members = ["crates/terax-cli", "crates/terax-control-protocol"]
-default-members = [".", "crates/terax-cli", "crates/terax-control-protocol"]
+members = ["crates/terax-ai", "crates/terax-cli", "crates/terax-control-protocol"]
+default-members = [".", "crates/terax-ai", "crates/terax-cli", "crates/terax-control-protocol"]
 resolver = "2"
 
 [workspace.package]
@@ -47,6 +47,7 @@ getrandom = "0.4"
 percent-encoding = "2"
 http-range = "0.1"
 memchr = "2"
+terax-ai = { path = "crates/terax-ai" }
 terax-control-protocol = { path = "crates/terax-control-protocol" }
 portable-pty = "0.9"
 dirs = "7"

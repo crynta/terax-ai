@@ -138,10 +138,10 @@ fn read_bounded(reader: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
 }
 
 #[derive(Serialize, Clone)]
-struct FileWrittenEvent {
-    path: String,
+pub(super) struct FileWrittenEvent {
+    pub(super) path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    source: Option<String>,
+    pub(super) source: Option<String>,
 }
 
 /// Atomic write via O_EXCL tempfile in the target's parent, then rename.
@@ -254,7 +254,7 @@ pub async fn fs_stat(
 }
 
 #[cfg(any(windows, test))]
-fn canonical_wsl_path(path: &str, distro: &str) -> Result<String, String> {
+pub(crate) fn canonical_wsl_path(path: &str, distro: &str) -> Result<String, String> {
     for host in ["wsl.localhost", "wsl$"] {
         let prefix = format!("//{host}/{distro}");
         if path

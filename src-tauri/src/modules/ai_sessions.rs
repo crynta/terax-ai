@@ -25,10 +25,14 @@ use serde_json::{Map, Value};
 use tauri::ipc::{Request, Response};
 use tauri::{Manager, State};
 
-use super::ipc_body;
+use super::{ai::RuntimeState, ipc_body};
+
+mod native;
+pub use native::*;
 
 /// A conversation larger than this is refused rather than held in memory.
 const MAX_CONVERSATION_BYTES: usize = 128 * 1024 * 1024;
+const MAX_VERSIONED_BYTES: usize = MAX_CONVERSATION_BYTES + 32;
 const MAX_OPTIONS_BYTES: usize = 1024;
 const LEGACY_BACKUP: &str = "terax-ai-sessions.before-message-files.json";
 const LEGACY_STORE: &str = "terax-ai-sessions.json";
@@ -39,7 +43,7 @@ pub struct SessionFilesState {
     gate: Arc<tokio::sync::Mutex<()>>,
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -99,17 +103,30 @@ enum Stored {
 }
 
 fn read_stored(path: &Path) -> Result<Stored, String> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Stored::Missing),
         Err(error) => return Err(error.to_string()),
     };
-    if bytes.len() > MAX_CONVERSATION_BYTES {
+    let mut bytes = Vec::new();
+    file.take(MAX_VERSIONED_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_VERSIONED_BYTES {
         return Err("conversation is too large to open".into());
     }
-    Ok(match validate_conversation(&bytes) {
-        Ok(()) => Stored::Valid(bytes),
-        Err(reason) => Stored::Invalid(reason),
+    Ok(match bytes.iter().find(|b| !b.is_ascii_whitespace()) {
+        Some(b'{') => match terax_ai::history::validate_versioned(&bytes) {
+            Ok(()) => Stored::Valid(bytes),
+            Err(error @ terax_ai::history::DecodeError::Version(_)) => {
+                return Err(error.to_string());
+            }
+            Err(error) => Stored::Invalid(error.to_string()),
+        },
+        _ => match validate_conversation(&bytes) {
+            Ok(()) => Stored::Valid(bytes),
+            Err(reason) => Stored::Invalid(reason),
+        },
     })
 }
 
@@ -162,8 +179,8 @@ fn read_messages(root: &Path, id: &str) -> Result<Option<Vec<u8>>, String> {
 fn message_file_is_valid(root: &Path, id: &str) -> bool {
     message_path(root, id)
         .ok()
-        .and_then(|path| fs::read(path).ok())
-        .is_some_and(|bytes| validate_conversation(&bytes).is_ok())
+        .and_then(|path| read_stored(&path).ok())
+        .is_some_and(|stored| matches!(stored, Stored::Valid(_)))
 }
 
 #[derive(Clone, Copy)]
@@ -275,26 +292,59 @@ fn keep_previous(path: &Path) {
     }
 }
 
-/// First and last bytes only: a torn or zero-filled file fails this without
-/// reading a multi-megabyte conversation.
-fn looks_complete(path: &Path) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileEdges {
+    UiMessages,
+    Current,
+    OtherObject,
+    Unknown,
+}
+
+/// Check the edges of our own files before rotating the backup. Arbitrary
+/// objects need validation, while the format we write has a canonical header.
+fn file_edges(path: &Path) -> FileEdges {
     const EDGE: u64 = 64;
     let Ok(mut file) = fs::File::open(path) else {
-        return false;
+        return FileEdges::Unknown;
     };
     let Ok(length) = file.metadata().map(|m| m.len()) else {
-        return false;
+        return FileEdges::Unknown;
     };
-    let mut head: Vec<u8> = Vec::new();
-    let mut tail: Vec<u8> = Vec::new();
-    let read = (&mut file)
-        .take(EDGE)
-        .read_to_end(&mut head)
-        .and_then(|_| file.seek(SeekFrom::Start(length.saturating_sub(EDGE))))
-        .and_then(|_| (&mut file).take(EDGE).read_to_end(&mut tail));
+    if length > MAX_VERSIONED_BYTES as u64 {
+        return FileEdges::Unknown;
+    }
+    let count = length.min(EDGE) as usize;
+    let mut head = [0; EDGE as usize];
+    let mut tail = [0; EDGE as usize];
+    let head = &mut head[..count];
+    let tail = &mut tail[..count];
+    let read = file
+        .read_exact(head)
+        .and_then(|_| file.seek(SeekFrom::Start(length - count as u64)))
+        .and_then(|_| file.read_exact(tail));
+    if read.is_err() {
+        return FileEdges::Unknown;
+    }
     let first = head.iter().find(|b| !b.is_ascii_whitespace());
     let last = tail.iter().rev().find(|b| !b.is_ascii_whitespace());
-    read.is_ok() && first == Some(&b'[') && last == Some(&b']')
+    match (first, last) {
+        (Some(b'['), Some(b']')) => FileEdges::UiMessages,
+        (Some(b'{'), Some(b'}'))
+            if terax_ai::history::has_current_prefix(head) && tail.ends_with(b"]}") =>
+        {
+            FileEdges::Current
+        }
+        (Some(b'{'), Some(b'}')) => FileEdges::OtherObject,
+        _ => FileEdges::Unknown,
+    }
+}
+
+fn looks_complete(path: &Path) -> bool {
+    match file_edges(path) {
+        FileEdges::UiMessages | FileEdges::Current => true,
+        FileEdges::OtherObject => matches!(read_stored(path), Ok(Stored::Valid(_))),
+        FileEdges::Unknown => false,
+    }
 }
 
 /// Keeps the pre-migration store next to the new files until the migration is
@@ -342,6 +392,25 @@ fn write_messages(
             return Ok(());
         }
     }
+    // React keeps sending the original array over binary IPC. Keep a
+    // converted file in the native format and fail closed on newer schemas.
+    let versioned = match file_edges(&path) {
+        FileEdges::Current => true,
+        FileEdges::UiMessages => false,
+        _ => match read_stored(&path)? {
+            Stored::Valid(old) => old.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{'),
+            _ => false,
+        },
+    };
+    let encoded;
+    let bytes = if versioned {
+        let (conversation, _) =
+            terax_ai::history::Conversation::decode(bytes).map_err(|e| e.to_string())?;
+        encoded = conversation.encode().map_err(|e| e.to_string())?;
+        &encoded
+    } else {
+        bytes
+    };
     atomic_write(
         &path,
         bytes,
@@ -396,6 +465,7 @@ fn delete_messages(root: &Path, id: &str) -> Result<(), String> {
     for target in [
         quarantine_path(&path),
         quarantine_path(&backup),
+        sibling(&path, ".v1.bak"),
         backup,
         path,
     ] {
@@ -529,7 +599,17 @@ pub async fn ai_session_load(
     let guard = state.gate.clone().lock_owned().await;
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
-        read_messages(&root, &id)
+        let bytes = read_messages(&root, &id)?;
+        match bytes {
+            Some(bytes) if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') => {
+                let (conversation, _) =
+                    terax_ai::history::Conversation::decode(&bytes).map_err(|e| e.to_string())?;
+                serde_json::to_vec(&conversation.messages)
+                    .map(Some)
+                    .map_err(|e| e.to_string())
+            }
+            bytes => Ok(bytes),
+        }
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -554,6 +634,9 @@ pub async fn ai_session_save(
         .and_then(|value| {
             serde_json::from_str(value).map_err(|_| "invalid conversation options")
         })?;
+    let lease = app
+        .state::<RuntimeState>()
+        .reserve_legacy(&options.id, false)?;
     // The task outlives the borrowed IPC buffer; conversations are small
     // relative to the cost of keeping the borrow across a blocking write.
     let bytes = ipc_body::bytes_of(
@@ -566,26 +649,18 @@ pub async fn ai_session_save(
     let guard = state.gate.clone().lock_owned().await;
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
-        write_messages(&root, &options.id, &bytes, options.migrate, options.durable)
+        lease.check_write()?;
+        let result = write_messages(&root, &options.id, &bytes, options.migrate, options.durable);
+        drop(lease);
+        result
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn ai_session_delete(
-    app: tauri::AppHandle,
-    state: State<'_, SessionFilesState>,
-    id: String,
-) -> Result<(), String> {
-    let root = data_dir(&app)?;
-    let guard = state.gate.clone().lock_owned().await;
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = guard;
-        delete_messages(&root, &id)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+pub async fn ai_session_delete(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    delete_conversation(&app, &id).await
 }
 
 /// Verifies the migrated conversations and removes the pre-migration copy.

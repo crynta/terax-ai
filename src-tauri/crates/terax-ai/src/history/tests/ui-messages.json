@@ -1,0 +1,33 @@
+[
+  {
+    "id": "m_user_1",
+    "role": "user",
+    "metadata": {"createdAt": 1795951222032, "providerId": "anthropic"},
+    "parts": [
+      {"type": "text", "text": "<selection source=\"editor\">\nexport const current = 1;\n</selection>\n\nWhy does opening Settings reset my selection?"},
+      {"type": "file", "mediaType": "image/png", "filename": "settings.png", "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII="}
+    ]
+  },
+  {
+    "id": "m_assistant_1",
+    "role": "assistant",
+    "metadata": {"usage": {"inputTokens": 2591, "outputTokens": 182, "cacheReadInputTokens": 2000}, "finishReason": "tool-calls"},
+    "parts": [
+      {"type": "step-start"},
+      {"type": "reasoning", "text": "Inspect the state reset on open.", "state": "done", "providerMetadata": {"anthropic": {"signature": "EqABCwICGAQ"}, "google": {"thoughtSignature": "CmUBJ3hf0f"}}},
+      {"type": "text", "text": "I’ll trace the active selection through Settings.", "state": "done"},
+      {"type": "tool-read_file", "toolCallId": "toolu_01read", "state": "output-available", "input": {"path": "src/settings.ts"}, "output": {"content": "export const current = 1;"}, "callProviderMetadata": {"openai": {"itemId": "fc_read"}}},
+      {"type": "step-start"},
+      {"type": "tool-edit", "toolCallId": "toolu_01edit", "state": "approval-responded", "input": {"path": "src/settings.ts", "old_string": "1", "new_string": "2"}, "approval": {"id": "apr_01edit", "approved": true}},
+      {"type": "tool-bash_run", "toolCallId": "toolu_01run", "state": "approval-requested", "input": {"command": "pnpm check-types"}, "approval": {"id": "apr_01run"}},
+      {"type": "tool-write_file", "toolCallId": "toolu_01write", "state": "output-denied", "input": {"path": "src/state.ts", "content": ""}, "approval": {"id": "apr_01write", "approved": false, "reason": "Keep the existing state."}},
+      {"type": "tool-glob", "toolCallId": "toolu_01glob", "state": "output-error", "input": {"pattern": "**/*.ts"}, "errorText": "workspace unavailable"},
+      {"type": "tool-grep", "toolCallId": "toolu_01grep", "state": "input-streaming", "input": {"pattern": "selection"}},
+      {"type": "tool-todo_write", "toolCallId": "toolu_01todo", "state": "input-available", "input": {"todos": []}},
+      {"type": "dynamic-tool", "toolName": "inspect", "toolCallId": "call_dyn", "state": "output-available", "input": {}, "output": {"answer": null}},
+      {"type": "source-url", "sourceId": "ref1", "url": "https://example.com/settings", "title": "Settings"},
+      {"type": "source-document", "sourceId": "ref2", "mediaType": "text/plain", "title": "Settings notes", "filename": "settings.txt"},
+      {"type": "data-compaction", "id": "marker-1", "data": {"elidedParts": 3}, "extension": {"revision": 7}}
+    ]
+  }
+]

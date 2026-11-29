@@ -186,6 +186,71 @@ fn build_request(
     Ok(req)
 }
 
+async fn guarded_request(
+    profile: Profile,
+    url: &str,
+    method: &str,
+    allow_private: bool,
+    headers: Option<HashMap<String, String>>,
+    body: Option<Bytes>,
+) -> Result<reqwest::RequestBuilder, String> {
+    let parsed = validate_url(url, allow_private)?;
+    let host = parsed.host_str().ok_or("missing host")?;
+    let ips = classify_and_collect_safe_ips(host, allow_private).await?;
+    let client = client_for(profile, host, &ips, allow_private)?;
+    build_request(&client, method, parsed, headers, body)
+}
+
+pub(crate) struct ProviderTransport;
+
+impl terax_ai::runtime::Transport for ProviderTransport {
+    fn send(
+        &self,
+        request: terax_ai::wire::HttpRequest,
+    ) -> futures_util::future::BoxFuture<
+        '_,
+        Result<terax_ai::runtime::Body, terax_ai::runtime::RequestError>,
+    > {
+        use terax_ai::runtime::{Body, RequestError};
+        Box::pin(async move {
+            let permanent = |message| RequestError {
+                message,
+                retryable: false,
+            };
+            let body = serde_json::to_vec(&request.body).map_err(|e| permanent(e.to_string()))?;
+            if body.len() > MAX_REQUEST_BYTES {
+                return Err(permanent("provider request exceeds size limit".into()));
+            }
+            let req = guarded_request(
+                Profile::Provider,
+                &request.url,
+                "POST",
+                request.allow_private,
+                Some(request.headers.into_iter().collect()),
+                Some(body.into()),
+            )
+            .await
+            .map_err(permanent)?;
+            let response = req.send().await.map_err(|e| RequestError {
+                retryable: e.is_connect() || e.is_timeout(),
+                message: e.without_url().to_string(),
+            })?;
+            let status = response.status();
+            if !status.is_success() {
+                return Err(RequestError {
+                    retryable: status.is_server_error() || matches!(status.as_u16(), 408 | 429),
+                    message: format!("provider returned HTTP {status}"),
+                });
+            }
+            Ok(Box::pin(
+                response
+                    .bytes_stream()
+                    .map(|r| r.map_err(|e| e.without_url().to_string())),
+            ) as Body)
+        })
+    }
+}
+
 fn header_map_to_strings(headers: &HeaderMap) -> HashMap<String, String> {
     let mut out = HashMap::with_capacity(headers.len());
     for (k, v) in headers {
@@ -262,11 +327,9 @@ pub async fn ai_http_stream(
     tauri::async_runtime::spawn(async move {
         let run = async {
             let allow_private = allow_private_network.unwrap_or(false);
-            let parsed = validate_url(&url, allow_private)?;
-            let host = parsed.host_str().ok_or("missing host")?.to_string();
-            let safe_ips = classify_and_collect_safe_ips(&host, allow_private).await?;
-            let client = client_for(Profile::Stream, &host, &safe_ips, allow_private)?;
-            let request = build_request(&client, &method, parsed, headers, body)?;
+            let request =
+                guarded_request(Profile::Stream, &url, &method, allow_private, headers, body)
+                    .await?;
             let response = request.send().await.map_err(|e| e.to_string())?;
             let metadata = serde_json::to_vec(&StreamHeaders {
                 status: response.status().as_u16(),

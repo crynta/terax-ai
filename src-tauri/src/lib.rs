@@ -219,7 +219,17 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("asset", fs::assets::serve)
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                if let Some(grants) = webview.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(webview.label()); }
+                if let Some(grants) = webview.try_state::<fs::assets::AssetGrants>() {
+                    grants.revoke_owner(webview.label());
+                }
+                if let Some(state) = webview.try_state::<modules::ai::RuntimeState>() {
+                    state.close_window(webview.label());
+                }
+                if let Some(resources) =
+                    webview.try_state::<modules::ai::tool_host::NativeToolResources>()
+                {
+                    resources.close_window(webview.label());
+                }
                 if let Some(state) = webview.try_state::<net::AiStreamState>() {
                     state.cancel_window(webview.window().label());
                 }
@@ -259,6 +269,8 @@ pub fn run() {
         })
         .manage(pty::PtyState::default())
         .manage(net::AiStreamState::default())
+        .manage(modules::ai::RuntimeState::default())
+        .manage(modules::ai::tool_host::NativeToolResources::default())
         .manage(modules::ai_sessions::SessionFilesState::default())
         .manage(modules::window_presentation::WindowPresentationState::default())
         .manage(control_state)
@@ -407,6 +419,22 @@ pub fn run() {
             net::ai_http_stream,
             net::ai_http_cancel,
             net::ai_http_ack,
+            modules::ai::ai_start_turn,
+            modules::ai::ai_approval_decision,
+            modules::ai::ai_cancel_turn,
+            modules::ai::ai_pending_plan,
+            modules::ai::ai_plan_decision,
+            modules::ai::ai_session_delete_conversation,
+            modules::ai_sessions::ai_session_list,
+            modules::ai_sessions::ai_session_load_conversation,
+            modules::ai_sessions::ai_session_rename,
+            modules::ai_sessions::ai_session_set_active,
+            modules::ai::storage::ai_todos_load,
+            modules::ai::storage::ai_todos_save,
+            modules::ai::storage::ai_snippets_load,
+            modules::ai::storage::ai_snippets_save,
+            modules::ai::storage::ai_profiles_load,
+            modules::ai::storage::ai_profiles_save,
             modules::ai_sessions::ai_session_load,
             modules::ai_sessions::ai_session_save,
             modules::ai_sessions::ai_session_delete,
@@ -435,7 +463,17 @@ pub fn run() {
                     event: tauri::WindowEvent::Destroyed,
                     ..
                 } => {
-                    if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(&label); }
+                    if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() {
+                        grants.revoke_owner(&label);
+                    }
+                    if let Some(state) = app.try_state::<modules::ai::RuntimeState>() {
+                        state.close_window(&label);
+                    }
+                    if let Some(resources) =
+                        app.try_state::<modules::ai::tool_host::NativeToolResources>()
+                    {
+                        resources.close_window(&label);
+                    }
                     if let Some(state) = app.try_state::<net::AiStreamState>() {
                         state.cancel_window(&label);
                     }

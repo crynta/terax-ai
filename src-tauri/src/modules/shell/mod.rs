@@ -65,13 +65,13 @@ pub async fn shell_run_command(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        run_blocking(trimmed, cwd_path, workspace, dur)
+        run_blocking_inner(trimmed, cwd_path, workspace, dur, None)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-fn clamp_timeout(timeout_secs: Option<u64>) -> Duration {
+pub(crate) fn clamp_timeout(timeout_secs: Option<u64>) -> Duration {
     Duration::from_secs(
         timeout_secs
             .unwrap_or(DEFAULT_TIMEOUT_SECS)
@@ -84,15 +84,7 @@ pub(crate) fn run_blocking_inner(
     cwd: Option<String>,
     workspace: WorkspaceEnv,
     dur: Duration,
-) -> Result<CommandOutput, String> {
-    run_blocking(command, cwd, workspace, dur)
-}
-
-fn run_blocking(
-    command: String,
-    cwd: Option<String>,
-    workspace: WorkspaceEnv,
-    dur: Duration,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<CommandOutput, String> {
     let mut cmd = build_oneshot_command(&command, &workspace, cwd.as_deref())?;
     if let (WorkspaceEnv::Local, Some(dir)) = (&workspace, cwd) {
@@ -103,15 +95,16 @@ fn run_blocking(
         .stderr(Stdio::piped());
     crate::modules::proc::hide_console(&mut cmd);
 
-    let captured = capture::run(
-        &mut cmd,
-        dur,
-        Limits {
-            stdout: MAX_OUTPUT_BYTES,
-            stderr: MAX_OUTPUT_BYTES,
-            stop_on_stdout_cap: false,
-        },
-    )
+    let limits = Limits {
+        stdout: MAX_OUTPUT_BYTES,
+        stderr: MAX_OUTPUT_BYTES,
+        stop_on_stdout_cap: false,
+    };
+    let captured = if cancelled.is_some() {
+        capture::run_with_cancellation(&mut cmd, dur, limits, None, cancelled)
+    } else {
+        capture::run(&mut cmd, dur, limits)
+    }
     .map_err(|e| {
         log::warn!("shell_run_command failed: {e}");
         e.to_string()
@@ -348,6 +341,7 @@ mod tests {
             None,
             WorkspaceEnv::Local,
             Duration::from_secs(timeout_secs),
+            None,
         )
         .expect("run")
     }

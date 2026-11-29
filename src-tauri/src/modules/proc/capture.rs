@@ -8,7 +8,7 @@ use std::io::{self, Read};
 use std::process::Command;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use shared_child::SharedChild;
 
@@ -135,9 +135,57 @@ pub fn run_with_input(
     limits: Limits,
     input: Option<Vec<u8>>,
 ) -> io::Result<Captured> {
+    run_with_cancellation(cmd, timeout, limits, input, None)
+}
+
+pub(crate) fn run_with_cancellation(
+    cmd: &mut Command,
+    timeout: Duration,
+    limits: Limits,
+    input: Option<Vec<u8>>,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> io::Result<Captured> {
+    let cancellation = || io::Error::new(io::ErrorKind::Interrupted, "turn cancelled");
+    if cancelled.is_some_and(|check| check()) {
+        return Err(cancellation());
+    }
+
+    #[cfg(unix)]
+    if cancelled.is_some() {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let child = Arc::new(SharedChild::spawn(cmd)?);
-    let fail = |error: io::Error| {
+    #[cfg(windows)]
+    let job = if cancelled.is_some() {
+        match super::job::ProcessJob::create_for(child.id()) {
+            Ok(job) => Some(job),
+            Err(error) if child.try_wait()?.is_some() => {
+                log::debug!("short-lived shell already exited before job assignment: {error}");
+                None
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
+    let kill = || {
+        #[cfg(unix)]
+        if cancelled.is_some() {
+            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+        }
+        #[cfg(windows)]
+        if let Some(job) = &job {
+            job.terminate();
+        }
         let _ = child.kill();
+    };
+    let fail = |error: io::Error| {
+        kill();
         let _ = child.wait();
         error
     };
@@ -159,10 +207,31 @@ pub fn run_with_input(
         feed_stdin(&child, input).map_err(fail)?;
     }
 
-    let (exit_code, timed_out) = match child.wait_timeout(timeout)? {
+    let deadline = Instant::now() + timeout;
+    let mut remaining = timeout;
+    let status = loop {
+        if cancelled.is_some_and(|check| check()) {
+            return Err(fail(cancellation()));
+        }
+        let wait = if cancelled.is_some() {
+            remaining.min(Duration::from_millis(50))
+        } else {
+            remaining
+        };
+        match child.wait_timeout(wait).map_err(fail)? {
+            Some(status) => break Some(status),
+            None => {
+                remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() || cancelled.is_none() {
+                    break None;
+                }
+            }
+        }
+    };
+    let (exit_code, timed_out) = match status {
         Some(status) => (status.code(), false),
         None => {
-            let _ = child.kill();
+            kill();
             let _ = child.wait();
             (None, true)
         }
