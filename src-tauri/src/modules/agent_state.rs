@@ -11,7 +11,7 @@ use terax_state::agents::policy::{
 };
 use terax_state::agents::reducer::{ModelEvent, SignalKind};
 use terax_state::agents::{Update, WindowAgents};
-use terax_state::{Change, StateHub};
+use terax_state::Change;
 use tokio::sync::watch;
 
 use super::{agent_notification, state_stream::StateStream};
@@ -76,29 +76,31 @@ impl AgentService {
     }
 }
 
-pub fn initialize(hub: &StateHub) {
-    hub.publish(ENTITIES, Change::Entities(Default::default()));
-    hub.publish(
-        SUMMARY,
-        Change::Replace(serde_json::json!(WindowAgents::default().summary())),
-    );
+pub fn initialize(stream: &StateStream) {
+    stream.publish_batch([
+        (ENTITIES, Change::Entities(Default::default())),
+        (
+            SUMMARY,
+            Change::Replace(serde_json::json!(WindowAgents::default().summary())),
+        ),
+    ]);
 }
 
-fn publish(hub: &StateHub, label: &str, model: &WindowAgents, update: Update) {
+fn publish(stream: &StateStream, label: &str, model: &WindowAgents, update: Update) {
     let changed = !update.entities.upsert.is_empty() || !update.entities.remove.is_empty();
     let entities = changed.then_some((ENTITIES, Change::Entities(update.entities)));
     let summary = update
         .summary_changed
         .then(|| (SUMMARY, Change::Replace(serde_json::json!(model.summary()))));
     if entities.is_some() || summary.is_some() {
-        hub.publish_for(label, entities.into_iter().chain(summary));
+        stream.publish_for(label, entities.into_iter().chain(summary));
     }
 }
 
 impl Owner {
     fn commit(
         &mut self,
-        hub: &StateHub,
+        stream: &StateStream,
         label: &str,
         mut update: Update,
         now: u64,
@@ -115,7 +117,7 @@ impl Owner {
         });
         let queued = update.review_queued;
         update.summary_changed |= effect.is_some();
-        publish(hub, label, &self.agents, update);
+        publish(stream, label, &self.agents, update);
         if queued {
             if let Some(ready) = &self.review_ready {
                 ready.send_replace(());
@@ -151,13 +153,9 @@ pub fn update_window<T>(
     let mut registry = service.lock();
     let owner = registry.windows.entry(label.to_owned()).or_default();
     let (update, result) = action(&mut owner.agents);
-    let effect = owner.commit(
-        &app.state::<StateStream>().hub,
-        label,
-        update,
-        now_ms(),
-        || agent_notification::settings(app),
-    );
+    let effect = owner.commit(&app.state::<StateStream>(), label, update, now_ms(), || {
+        agent_notification::settings(app)
+    });
     drop(registry);
     if let Some(effect) = effect {
         agent_notification::deliver(app, label, effect);
@@ -189,7 +187,7 @@ fn update_pty(app: &AppHandle, id: u32, apply: impl FnOnce(&mut WindowAgents, u6
     let update = apply(&mut owner.agents, now);
     let schedule_expiry = update.schedule_expiry;
     let effect = owner
-        .commit(&app.state::<StateStream>().hub, label, update, now, || {
+        .commit(&app.state::<StateStream>(), label, update, now, || {
             agent_notification::settings(app)
         })
         .map(|effect| (label.clone(), effect));
@@ -216,12 +214,7 @@ async fn expire_finished(app: AppHandle) {
             let mut next: Option<u64> = None;
             for (label, owner) in &mut registry.windows {
                 let update = owner.agents.expire(now);
-                publish(
-                    &app.state::<StateStream>().hub,
-                    label,
-                    &owner.agents,
-                    update,
-                );
+                publish(&app.state::<StateStream>(), label, &owner.agents, update);
                 if let Some(deadline) = owner.agents.next_expiry() {
                     next = Some(next.map_or(deadline, |at| at.min(deadline)));
                 }
@@ -288,7 +281,7 @@ pub(crate) fn close_window(app: &AppHandle, label: &str) {
     let service = app.state::<AgentService>();
     let mut registry = service.lock();
     registry.windows.remove(label);
-    app.state::<StateStream>().hub.forget_private_topics(label);
+    app.state::<StateStream>().forget_private_topics(label);
 }
 
 #[tauri::command]
@@ -301,7 +294,6 @@ pub async fn agent_focus(webview: Webview, focus: AgentFocus) -> Result<(), Stri
     {
         return Err("invalid visible agent leaves".into());
     }
-    agent_notification::load_settings(webview.app_handle()).await?;
     let service = webview.state::<AgentService>();
     let mut registry = service.lock();
     if webview
