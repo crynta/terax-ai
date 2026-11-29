@@ -176,7 +176,7 @@ export interface GhosttyTerminalModelApi extends TerminalModel {
   selectionTextAsync?(selection: TerminalBufferSelection): Promise<string>;
   setSelection?(selection: TerminalBufferSelection | null): void;
   trackedSelection?(): TerminalBufferSelection | null;
-  nativeInput?(input: import("./input/nativeInput").NativeInput): void;
+  nativeInput?(input: import("./input/nativeInput").NativeInput): boolean;
   encodeKey(event: KeyEvent): Uint8Array;
   mode(mode: number, isAnsi?: boolean): boolean;
   kittyKeyboardFlags?(): number;

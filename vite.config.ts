@@ -73,7 +73,8 @@ function eagerChunk(id: string): string | null {
   if (id.includes("vite/preload-helper") || id.includes("/vite/dist/"))
     return "react";
 
-  if (id.includes("/packages/ghostty-core/")) return "ghostty-vt";
+  // Share the protocol constants while the adapted runtime owns the WASM bridge.
+  if (id.endsWith("/packages/ghostty-core/lib/types.ts")) return "ghostty-vt";
 
   const pkg = packageOf(id);
   if (!pkg) return null;

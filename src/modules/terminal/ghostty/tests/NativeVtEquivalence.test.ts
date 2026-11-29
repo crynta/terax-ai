@@ -120,7 +120,7 @@ describe.skipIf(!native)("native VT and shipped adapted WASM", () => {
       options,
       () => true,
       async () => null,
-      () => {},
+      () => true,
       () => {},
     );
     let checkpoint = 0;

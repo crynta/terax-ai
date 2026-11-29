@@ -47,7 +47,10 @@ def get_verified(downloads, name, base, digest, key, offline):
             if offline:
                 raise SystemExit(f"Missing offline input {destination}")
             fresh = Path(staging) / destination.name
-            with urllib.request.urlopen(base + destination.name, timeout=60) as response:
+            request = urllib.request.Request(
+                base + destination.name, headers={"User-Agent": "terax-provision/1"}
+            )
+            with urllib.request.urlopen(request, timeout=60) as response:
                 with fresh.open("wb") as output:
                     shutil.copyfileobj(response, output)
             paths.append(fresh)

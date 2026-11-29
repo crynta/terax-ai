@@ -238,6 +238,7 @@ describe("built startup graph", () => {
       // Terminal code the primary chunk (size-limit) must not carry.
       "legacyComputing",
       "GhosttySearchEngine",
+      "nativeSession",
     ]) {
       const file = chunks.find((f) => chunkName(f) === stem);
       expect(file, `${stem} chunk should be emitted`).toBeDefined();
@@ -248,6 +249,46 @@ describe("built startup graph", () => {
         ([other, code]) => other !== file && code.includes(file as string),
       );
       expect(referenced, `${stem} must be referenced by a dynamic import`).toBe(
+        true,
+      );
+    }
+  });
+
+  it("loads the native and adapted model code only for their own terminal backend", () => {
+    const assets = join(outDir, "assets");
+    const chunks = readdirSync(assets).filter((file) => file.endsWith(".js"));
+    const native = chunks.find((file) => chunkName(file) === "nativeSession");
+    const traceTerminal = (stems: string[]) =>
+      traceStartup(
+        chunks
+          .filter((file) => stems.includes(chunkName(file)))
+          .map(
+            (file) => `<script type="module" src="/assets/${file}"></script>`,
+          )
+          .join(""),
+        (file) => {
+          const path = join(outDir, file);
+          return existsSync(path) ? readFileSync(path, "utf8") : null;
+        },
+      );
+    const session = "useGhosttyTerminalSession";
+    const adapted = traceTerminal([session, "GhosttyCoreRuntime"]);
+    expect(adapted.files.has(`assets/${native}`)).toBe(false);
+
+    const nativeTrace = traceTerminal([session, "nativeSession"]);
+    expect([...nativeTrace.files.keys()].map(chunkName)).not.toContain(
+      "GhosttyCoreRuntime",
+    );
+    const sources: string[] = JSON.parse(
+      readFileSync(join(assets, `${native}.map`), "utf8"),
+    ).sources;
+    for (const module of [
+      "NativeTerminalModel",
+      "nativeFrame",
+      "nativePtyOutput",
+      "nativeTick",
+    ]) {
+      expect(sources.some((source) => source.endsWith(`/${module}.ts`))).toBe(
         true,
       );
     }
