@@ -438,12 +438,18 @@ impl NativeToolHost {
                     if *cancel.borrow() {
                         return Err("turn cancelled".into());
                     }
+                    let wsl = workspace.is_wsl();
                     let job =
                         shell::background::spawn(command.clone(), Some(cwd.clone()), workspace)?;
                     let mut jobs = resources.jobs.lock().unwrap();
                     if *cancel.borrow() {
                         drop(jobs);
                         job.kill();
+                        if wsl {
+                            return Err(
+                                "turn cancelled; the WSL workload may still be running".into()
+                            );
+                        }
                         return Err("turn cancelled".into());
                     }
                     let handle = resources
@@ -477,6 +483,7 @@ impl NativeToolHost {
                         .cloned();
                     if let Some(job) = job {
                         job.kill();
+                        return background_stop_result(handle, &workspace);
                     }
                     Ok(json!({"handle":handle,"ok":true}))
                 }
@@ -622,6 +629,13 @@ impl ToolHost for NativeToolHost {
             }
         })
     }
+}
+
+fn background_stop_result(handle: u32, workspace: &WorkspaceEnv) -> Result<Value, String> {
+    if workspace.is_wsl() {
+        return Err("stop requested; the WSL workload may still be running".into());
+    }
+    Ok(json!({"handle":handle,"ok":true}))
 }
 
 fn serialize(value: impl Serialize) -> Result<Value, String> {

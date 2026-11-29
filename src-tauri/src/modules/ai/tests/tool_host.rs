@@ -67,3 +67,17 @@ fn only_unregistered_tabs_close_when_spawn_ends() {
     assert!(resources.agents.lock().unwrap().contains_key(&key));
     assert_eq!(*surface.0.lock().unwrap(), vec![1, 3]);
 }
+
+#[test]
+fn background_stop_distinguishes_local_jobs_from_unconfirmed_wsl_workloads() {
+    assert_eq!(
+        background_stop_result(7, &WorkspaceEnv::Local).unwrap(),
+        json!({"handle":7,"ok":true})
+    );
+    let workspace = WorkspaceEnv::Wsl {
+        distro: "Ubuntu".into(),
+    };
+    assert!(background_stop_result(7, &workspace)
+        .unwrap_err()
+        .contains("WSL workload may still be running"));
+}
