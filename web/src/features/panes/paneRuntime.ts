@@ -12,6 +12,7 @@ export type PaneCapabilities = {
     toggleInput?(): void;
     navigateBlocks?(direction: -1 | 1): void;
     cd?(path: string): MaybePromise;
+    submit?(command: string): MaybePromise;
     selection?(): string | null;
   };
   editor: {

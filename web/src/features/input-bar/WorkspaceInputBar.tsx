@@ -127,6 +127,7 @@ export function WorkspaceInputBar(props: {
   home: string | null;
   branch?: string | null;
   assistantVisible: boolean;
+  conversationVisible?: boolean;
   onMode: (value: InputMode) => void;
   registry?: PaneContentRegistry;
 }) {
@@ -145,10 +146,10 @@ export function WorkspaceInputBar(props: {
     () => ({
       open: open(),
       terminal: props.terminal,
-      assistant: props.assistantVisible,
+      assistant: props.assistantVisible || !!props.conversationVisible,
     }),
     ({ open, terminal, assistant }) => {
-      if (open) setMounted(true);
+      if (open || assistant) setMounted(true);
       if (assistant) setChatLoaded(true);
       if (open && terminal && props.native && !shellRequested) {
         shellRequested = true;
@@ -178,7 +179,7 @@ export function WorkspaceInputBar(props: {
   );
 
   return (
-    <Show when={open() || mounted()}>
+    <Show when={open() || props.conversationVisible || mounted()}>
       <div
         data-ai-input-bar=""
         data-state={open() ? "open" : "closed"}
@@ -221,7 +222,13 @@ export function WorkspaceInputBar(props: {
               </Show>
               <div class="flex items-end gap-2.5">
                 <div class="relative min-w-0 flex-1">
-                  <Show when={chatLoaded() || props.assistantVisible}>
+                  <Show
+                    when={
+                      chatLoaded() ||
+                      props.assistantVisible ||
+                      props.conversationVisible
+                    }
+                  >
                     <div
                       ref={composer}
                       hidden={!props.assistantVisible}
@@ -231,7 +238,10 @@ export function WorkspaceInputBar(props: {
                         content={{
                           kind: "chat",
                           get visible() {
-                            return props.assistantVisible;
+                            return (
+                              props.assistantVisible ||
+                              !!props.conversationVisible
+                            );
                           },
                         }}
                         registry={props.registry}

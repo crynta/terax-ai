@@ -8,6 +8,7 @@ import { createWindowLifecycle } from "@/app/windowLifecycle";
 import {
   type AgentEntity_Serialize,
   type AgentsSummary_Serialize,
+  type Attachment,
   commands,
   type OpenTab_Deserialize,
   type PaneAction_Deserialize,
@@ -46,11 +47,19 @@ import { AgentLauncher } from "@/features/tabs/AgentLauncher";
 import { TabBar } from "@/features/tabs/TabBar";
 import { tabLabel } from "@/features/tabs/tabPresentation";
 import { UpdaterNotice } from "@/features/updater/UpdaterNotice";
-import { Button } from "@/ui/button";
 import { KEY_SEP } from "@shared/lib/platform";
 import { isTauri } from "@tauri-apps/api/core";
 import { homeDir } from "@tauri-apps/api/path";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  lazy,
+  Show,
+} from "solid-js";
+
+const ChatSurface = lazy(() => import("@/features/chat/ChatSurface"));
 
 function filePath(tab?: Tab_Serialize) {
   if (tab?.kind === "editor") return tab.path;
@@ -110,13 +119,75 @@ export function App(props: { registry?: PaneContentRegistry }) {
   const [palette, setPalette] = createSignal<
     "commands" | "files" | "content" | null
   >(null);
-  const [dialog, setDialog] = createSignal<
-    "editor" | "agents" | "ai-mini" | null
-  >(null);
+  const [dialog, setDialog] = createSignal<"editor" | "agents" | null>(null);
   const [assistantVisible, setAssistantVisible] = createSignal(false);
-  const openAssistant = () => setAssistantVisible(true);
-  const toggleAssistant = () => setAssistantVisible((open) => !open);
-  const setInputMode = (mode: InputMode) => setAssistantVisible(mode === "ai");
+  const [mini, setMini] = createSignal(false);
+  const [selection, setSelection] =
+    createSignal<Extract<Attachment, { kind: "selection" }>>();
+  const openAssistant = () => {
+    setMini(false);
+    setAssistantVisible(true);
+  };
+  const registry: PaneContentRegistry = {
+    chat: (pane) => (
+      <ChatSurface
+        visible={pane.visible}
+        mini={mini()}
+        expand={openAssistant}
+        onOpenConversation={() => setMini(true)}
+        settings={prefs?.value}
+        cwd={privateTerminal() ? null : cwd()}
+        workspaceRoot={meta()?.root}
+        activeFile={filePath(active())}
+        terminalPrivate={privateTerminal()}
+        workspace={environment()}
+        selection={selection()}
+        onSelectionConsumed={() => setSelection(undefined)}
+        onRunInTerminal={
+          paneRuntime.terminal()?.submit && !privateTerminal()
+            ? (command) => {
+                void runPaneAction(() =>
+                  paneRuntime.terminal()?.submit?.(command),
+                );
+              }
+            : undefined
+        }
+        onReviewEdit={
+          props.registry?.["ai-diff"]
+            ? async (sessionId, edit) => {
+                const id = meta()?.id;
+                if (!id) throw new Error("The review workspace is unavailable");
+                const { createNativeAiIntegrations } = await import(
+                  "@/features/chat/nativeIntegrations"
+                );
+                await createNativeAiIntegrations()
+                  .reviewedWrites(
+                    (scope) =>
+                      workspace()?.spaces.find((s) => s.id === scope)?.env,
+                  )
+                  .open(id, sessionId, edit);
+              }
+            : undefined
+        }
+        onClose={() => setMini(false)}
+        onOpenSettings={() => settings("models")}
+      />
+    ),
+    ...props.registry,
+  };
+  function privateTerminal() {
+    const tab = active();
+    return tab?.kind === "terminal" && tab.private;
+  }
+
+  const toggleAssistant = () => {
+    setMini(false);
+    setAssistantVisible((open) => !open);
+  };
+  const setInputMode = (mode: InputMode) => {
+    setMini(false);
+    setAssistantVisible(mode === "ai");
+  };
   const [visible, setVisible] = createSignal<{
     tab: number;
     leaves: readonly number[];
@@ -291,8 +362,21 @@ export function App(props: { registry?: PaneContentRegistry }) {
     "commandPalette.files": () => setPalette("files"),
     "commandPalette.content": () => setPalette("content"),
     "ai.toggle": toggleAssistant,
-    "ai.toggleMini": () => setDialog("ai-mini"),
-    "ai.askSelection": openAssistant,
+    "ai.toggleMini": () => {
+      setMini((open) => !open);
+    },
+    "ai.askSelection": () => {
+      if (privateTerminal()) return;
+      const terminal = paneRuntime.terminal();
+      const text = terminal?.selection?.() ?? window.getSelection()?.toString();
+      if (!text?.trim()) return;
+      setSelection({
+        kind: "selection",
+        source: active()?.kind === "terminal" ? "terminal" : "editor",
+        text,
+      });
+      openAssistant();
+    },
     "agent.focusAttention": () => {
       const id = summary?.value?.nextWaiting;
       const agent = id != null ? entities?.value?.[id] : undefined;
@@ -306,7 +390,7 @@ export function App(props: { registry?: PaneContentRegistry }) {
     return {
       "terminal.clear": terminal?.clear && (() => terminal.clear?.()),
       "terminal.toggleInput":
-        props.registry?.chat && blockTab()
+        blockTab() && (props.registry?.chat || !terminal?.toggleInput)
           ? toggleAssistant
           : terminal?.toggleInput && (() => terminal.toggleInput?.()),
       "blocks.prev":
@@ -462,7 +546,7 @@ export function App(props: { registry?: PaneContentRegistry }) {
             >
               <PaneContent
                 content={{ kind: view, visible: !sidebar.collapsed() }}
-                registry={props.registry}
+                registry={registry}
               />
             </div>
           )}
@@ -488,7 +572,7 @@ export function App(props: { registry?: PaneContentRegistry }) {
                         <PaneTree
                           tab={tab()}
                           visible={tab().id === space()?.activeTabId}
-                          registry={props.registry}
+                          registry={registry}
                           runtime={paneRuntime}
                           onError={reportError}
                           onVisibleLeavesChanged={(id, leaves) => {
@@ -509,8 +593,9 @@ export function App(props: { registry?: PaneContentRegistry }) {
                 home={home()}
                 branch={repo()?.branch}
                 assistantVisible={assistantVisible()}
+                conversationVisible={mini()}
                 onMode={setInputMode}
-                registry={props.registry}
+                registry={registry}
               />
             </div>
           </div>
@@ -588,16 +673,6 @@ export function App(props: { registry?: PaneContentRegistry }) {
               />
             )}
           </Show>
-        </ShellDialog>
-      </Show>
-      <Show when={dialog() === "ai-mini"}>
-        <ShellDialog title="AI mini window" onDismiss={() => setDialog(null)}>
-          <p class="text-xs text-muted-foreground">
-            The AI mini window is pending.
-          </p>
-          <Button variant="ghost" onClick={() => setDialog(null)}>
-            Close
-          </Button>
         </ShellDialog>
       </Show>
       <CloseDialog
