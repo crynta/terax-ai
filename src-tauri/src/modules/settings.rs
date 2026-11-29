@@ -1,5 +1,7 @@
+pub mod library;
+
 use tauri::{AppHandle, Manager, State};
-use terax_state::settings::{FieldErrors, LspActivation, SettingsPatch};
+use terax_state::settings::{EndpointEdit, FieldErrors, LspActivation, SettingsPatch};
 use terax_state::settings_store::SettingsStore;
 use terax_state::themes::Theme;
 
@@ -19,6 +21,22 @@ pub async fn settings_update<R: tauri::Runtime>(
     } else {
         app.state::<SettingsStore>().update(patch.0)
     }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_edit_endpoint(
+    app: AppHandle,
+    id: String,
+    edit: EndpointEdit,
+    durable: bool,
+) -> Result<(), FieldErrors> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<SettingsStore>()
+            .edit_endpoint(id, edit, durable)
+    })
+    .await
+    .map_err(|error| FieldErrors::from([("store".into(), error.to_string())]))?
 }
 
 #[tauri::command]

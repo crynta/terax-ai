@@ -433,6 +433,18 @@ fn chat_bindings() -> tauri_specta::Builder<tauri::Wry> {
     ])
 }
 
+// The legacy React bundle imports the original generated command table as a value.
+// Keep settings-window-only commands in a separate, lazily imported binding.
+fn settings_window_bindings() -> tauri_specta::Builder<tauri::Wry> {
+    tauri_specta::Builder::new()
+        .typ::<modules::settings::library::AssistantLibrarySnapshot>()
+        .commands(tauri_specta::collect_commands![
+            modules::settings::library::settings_assistant_library,
+            modules::settings::settings_edit_endpoint,
+            modules::secrets::settings_key_masks,
+        ])
+}
+
 #[cfg(feature = "bench")]
 fn bench_bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
@@ -473,6 +485,7 @@ pub fn run() {
 
     let chat_handler = chat_bindings().invoke_handler();
     let invoke_handler = command_bindings().invoke_handler();
+    let settings_handler = settings_window_bindings().invoke_handler();
     #[cfg(feature = "bench")]
     let bench_handler = bench_bindings().invoke_handler();
     // Keep raw IPC bodies, headers, responses and channels on their existing handlers.
@@ -638,6 +651,9 @@ pub fn run() {
                 | "ai_complete_inline"
                 | "ai_voice_status"
                 | "ai_transcribe_voice" => chat_handler(invoke),
+                "settings_assistant_library" | "settings_edit_endpoint" | "settings_key_masks" => {
+                    settings_handler(invoke)
+                }
                 _ => invoke_handler(invoke),
             }
         })

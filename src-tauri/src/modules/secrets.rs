@@ -513,3 +513,31 @@ fn get_all_secrets(
             .collect())
     }
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_key_masks(
+    app: AppHandle,
+    service: String,
+    accounts: Vec<String>,
+) -> Result<Vec<Option<String>>, String> {
+    let keys = secrets_get_all(app, service, accounts).await?;
+    Ok(keys
+        .into_iter()
+        .map(|key| key.map(|key| mask_key(&key)))
+        .collect())
+}
+
+fn mask_key(key: &str) -> String {
+    let length = key.chars().count();
+    if length <= 8 {
+        return "•".repeat(length);
+    }
+    let prefix: String = key.chars().take(4).collect();
+    let suffix: String = key.chars().skip(length - 4).collect();
+    format!("{prefix}••••••••{suffix}")
+}
+
+#[cfg(test)]
+#[path = "secrets/tests/masking.rs"]
+mod masking_tests;

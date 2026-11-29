@@ -1,5 +1,3 @@
-import type { LspCustomServer } from "@/modules/settings/store";
-
 export type LspPreset = {
   id: string;
   name: string;
@@ -14,6 +12,11 @@ export type LspPreset = {
   /** Absent for user-defined servers. */
   install?: { command: string; docsUrl: string };
 };
+
+type LspCustomServer = Pick<
+  LspPreset,
+  "id" | "name" | "command" | "args" | "languages" | "rootMarkers"
+>;
 
 export const LSP_PRESETS: LspPreset[] = [
   {

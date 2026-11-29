@@ -5,6 +5,7 @@ use specta_typescript::Typescript;
 #[test]
 fn typescript_bindings_match() {
     check_export(super::command_bindings(), "bindings.ts");
+    check_export(super::settings_window_bindings(), "settingsBindings.ts");
     check_export(super::chat_bindings(), "chatBindings.ts");
 }
 

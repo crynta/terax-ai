@@ -17,6 +17,9 @@ vi.mock("@/core/state", () => ({
   useTopic: vi.fn(),
   useStateStreamToken: () => () => "session",
 }));
+vi.mock("@/features/settings/appearance/themeEditBridge", () => ({
+  installThemeEditing: vi.fn(),
+}));
 vi.mock("@/app/windowLifecycle", () => ({
   createWindowLifecycle: () => ({
     close: { pending: () => null, request: vi.fn() },
