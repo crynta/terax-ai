@@ -213,6 +213,13 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         modules::workspace_state::workspace_flush,
         modules::agent_state::agent_focus,
         modules::agent_state::agent_acknowledge,
+        modules::palette::palette_query,
+        modules::palette::palette_record_use,
+        modules::palette::palette_record_recent_file,
+        modules::palette::palette_migrate_legacy,
+        modules::updater::updater_check_now,
+        modules::updater::updater_download_and_install,
+        modules::updater::updater_dismiss,
         modules::state_stream::state_stream_open,
         modules::explorer::explorer_open,
         modules::explorer::explorer_set_expanded,
@@ -377,6 +384,7 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<terax_state::explorer::Meta>()
         .typ::<terax_state::scm::ScmSummary>()
         .typ::<terax_state::scm::ScmFile>()
+        .typ::<terax_state::updater::UpdaterSnapshot>()
 }
 
 #[cfg(feature = "bench")]
@@ -475,6 +483,9 @@ pub fn run() {
                     state.close(webview.label(), webview.app_handle());
                     modules::agent_state::reset_focus(webview.app_handle(), webview.label());
                 }
+                webview
+                    .state::<modules::palette::PaletteState>()
+                    .close(webview.label());
                 // The reloaded page has no decision UI until it announces one.
                 if let Some(state) = webview.try_state::<control::ControlState>() {
                     state
@@ -497,6 +508,7 @@ pub fn run() {
             modules::agent_state::initialize(
                 &_app.state::<modules::state_stream::StateStream>().hub,
             );
+            modules::updater::initialize(_app.handle());
             if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
                 log::warn!("could not start Terax control server: {error}");
             }
@@ -515,6 +527,8 @@ pub fn run() {
             Ok(())
         })
         .manage(modules::agent_state::AgentService::default())
+        .manage(modules::updater::Updater::default())
+        .manage(modules::palette::PaletteState::default())
         .manage(pty::PtyState::default())
         .manage(modules::explorer::ExplorerState::default())
         .manage(modules::scm::ScmState::default())
@@ -576,6 +590,7 @@ pub fn run() {
                     if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() {
                         grants.revoke_owner(&label);
                     }
+                    app.state::<modules::palette::PaletteState>().close(&label);
                     if let Some(state) = app.try_state::<net::AiStreamState>() {
                         state.cancel_window(&label);
                     }
