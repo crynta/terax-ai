@@ -53,6 +53,13 @@ export const commands = {
 	scmRefresh: (repoId: string, mode: RefreshMode, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("scm_refresh", { repoId, mode, token }, options),
 	scmGetTarget: (spaceId: string, workspaceKey: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("scm_get_target", { spaceId, workspaceKey }, options),
 	scmSetTarget: (spaceId: string, workspaceKey: string, repoId: string | null, token: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("scm_set_target", { spaceId, workspaceKey, repoId, token }, options),
+	paletteQuery: (query: PaletteQuery_Deserialize | null, scope: PaletteScope_Deserialize, generation: number, options?: InvokeOptions) => __TAURI_INVOKE<PaletteReply_Serialize>("palette_query", { query, scope, generation }, options),
+	paletteRecordUse: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("palette_record_use", { id }, options),
+	paletteRecordRecentFile: (root: string, path: string, workspace: WorkspaceEnv, options?: InvokeOptions) => __TAURI_INVOKE<null>("palette_record_recent_file", { root, path, workspace }, options),
+	paletteMigrateLegacy: (input: LegacyHistory_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("palette_migrate_legacy", { input }, options),
+	updaterCheckNow: (options?: InvokeOptions) => __TAURI_INVOKE<null>("updater_check_now", undefined, options),
+	updaterDownloadAndInstall: (options?: InvokeOptions) => __TAURI_INVOKE<null>("updater_download_and_install", undefined, options),
+	updaterDismiss: (options?: InvokeOptions) => __TAURI_INVOKE<null>("updater_dismiss", undefined, options),
 	stateSubscribe: (topic: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("state_subscribe", { topic, token }, options),
 	stateUnsubscribe: (topic: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("state_unsubscribe", { topic, token }, options),
 	/**
@@ -951,6 +958,20 @@ export type FileStat = {
 
 export type FileStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "typeChanged" | "unmerged" | "untracked";
 
+export type FileTarget = FileTarget_Serialize | FileTarget_Deserialize;
+
+export type FileTarget_Deserialize = {
+	query: string,
+	line?: number | null,
+	column?: number | null,
+};
+
+export type FileTarget_Serialize = {
+	query: string,
+	line: number | null,
+	column: number | null,
+};
+
 export type FrontendResponse = FrontendResponse_Serialize | FrontendResponse_Deserialize;
 
 export type FrontendResponse_Deserialize = {
@@ -1444,6 +1465,20 @@ export type Layout_Serialize = {
 	default: CardLayout_Serialize,
 };
 
+export type LegacyHistory = LegacyHistory_Serialize | LegacyHistory_Deserialize;
+
+export type LegacyHistory_Deserialize = {
+	mru?: string | null,
+	recentFiles?: string | null,
+	lastCheck?: string | null,
+};
+
+export type LegacyHistory_Serialize = {
+	mru: string | null,
+	recentFiles: string | null,
+	lastCheck: string | null,
+};
+
 export type LineKind = "context" | "add" | "remove";
 
 export type ListFilesResult = {
@@ -1518,6 +1553,13 @@ export type ManagedAgent_Serialize = {
 
 export type ManagedPhase = "spawning" | "working" | "reviewing" | "done";
 
+export type ManualUpdateInfo = {
+	version: string,
+	currentVersion: string,
+	body: string,
+	releaseUrl: string,
+};
+
 export type Meta = {
 	root: string,
 	expanded: string[],
@@ -1528,6 +1570,18 @@ export type MoveItem = {
 	from: string,
 	to: string,
 	name: string,
+};
+
+export type NativeUpdateInfo = NativeUpdateInfo_Serialize | NativeUpdateInfo_Deserialize;
+
+export type NativeUpdateInfo_Deserialize = {
+	version: string,
+	body?: string | null,
+};
+
+export type NativeUpdateInfo_Serialize = {
+	version: string,
+	body: string | null,
 };
 
 export type Node = Node_Serialize | Node_Deserialize;
@@ -1591,6 +1645,106 @@ export type OpenTab_Serialize = { kind: "terminal"; cwd: string | null; blocks: 
 export type OutputDiagnostics = {
 	shellPid: number,
 } & QueueDiagnostics;
+
+export type PaletteBase = "commands" | "files";
+
+export type PaletteCommand = PaletteCommand_Serialize | PaletteCommand_Deserialize;
+
+export type PaletteCommand_Deserialize = {
+	/**  Action IDs share one namespace across all command groups. */
+	id: string,
+	title: string,
+	group: string,
+	keywords?: string[],
+};
+
+export type PaletteCommand_Serialize = {
+	/**  Action IDs share one namespace across all command groups. */
+	id: string,
+	title: string,
+	group: string,
+	keywords: string[],
+};
+
+export type PaletteContentHit = {
+	path: string,
+	rel: string,
+	line: number,
+	text: string,
+};
+
+export type PaletteFileHit = {
+	path: string,
+	rel: string,
+	name: string,
+	score: number,
+	/**  Matched scalar offsets in the relative path. */
+	indices: number[],
+};
+
+export type PaletteHint = {
+	sigil: string,
+	label: string,
+};
+
+export type PalettePage = "root" | "themes";
+
+export type PaletteQuery = PaletteQuery_Serialize | PaletteQuery_Deserialize;
+
+export type PaletteQuery_Deserialize = {
+	query: string,
+	base?: PaletteBase,
+	page?: PalettePage,
+	/**  Enabled actions, including space and tab navigation, in catalogue order. */
+	commands?: PaletteCommand_Deserialize[],
+	themes?: PaletteTheme[],
+};
+
+export type PaletteQuery_Serialize = {
+	query: string,
+	base: PaletteBase,
+	page: PalettePage,
+	/**  Enabled actions, including space and tab navigation, in catalogue order. */
+	commands: PaletteCommand_Serialize[],
+	themes: PaletteTheme[],
+};
+
+export type PaletteReply = PaletteReply_Serialize | PaletteReply_Deserialize;
+
+export type PaletteReply_Deserialize = {
+	generation: number,
+	rows?: PaletteRows_Deserialize | null,
+};
+
+export type PaletteReply_Serialize = {
+	generation: number,
+	rows: PaletteRows_Serialize | null,
+};
+
+export type PaletteRows = PaletteRows_Serialize | PaletteRows_Deserialize;
+
+export type PaletteRows_Deserialize = { mode: "commands"; rows: string[] } | { mode: "themes"; rows: string[] } | { mode: "files"; target: FileTarget_Deserialize; rows: PaletteFileHit[] } | { mode: "content"; rows: PaletteContentHit[] } | { mode: "history"; rows: string[] } | { mode: "help"; hints: PaletteHint[] };
+
+export type PaletteRows_Serialize = { mode: "commands"; rows: string[] } | { mode: "themes"; rows: string[] } | { mode: "files"; target: FileTarget_Serialize; rows: PaletteFileHit[] } | { mode: "content"; rows: PaletteContentHit[] } | { mode: "history"; rows: string[] } | { mode: "help"; hints: PaletteHint[] };
+
+export type PaletteScope = PaletteScope_Serialize | PaletteScope_Deserialize;
+
+export type PaletteScope_Deserialize = {
+	root?: string | null,
+	workspace?: WorkspaceEnv,
+	showHidden?: boolean,
+};
+
+export type PaletteScope_Serialize = {
+	root: string | null,
+	workspace: WorkspaceEnv,
+	showHidden: boolean,
+};
+
+export type PaletteTheme = {
+	id: string,
+	name: string,
+};
 
 export type PaneAction = PaneAction_Serialize | PaneAction_Deserialize;
 
@@ -2679,6 +2833,24 @@ export type Theme_Serialize = {
 	description?: string,
 	editorTheme?: ThemeEditorVariants_Serialize,
 };
+
+export type UpdaterSnapshot = UpdaterSnapshot_Serialize | UpdaterSnapshot_Deserialize;
+
+export type UpdaterSnapshot_Deserialize = {
+	status: UpdaterStatus_Deserialize,
+	lastCheck?: number | null,
+};
+
+export type UpdaterSnapshot_Serialize = {
+	status: UpdaterStatus_Serialize,
+	lastCheck: number | null,
+};
+
+export type UpdaterStatus = UpdaterStatus_Serialize | UpdaterStatus_Deserialize;
+
+export type UpdaterStatus_Deserialize = { kind: "idle" } | { kind: "checking" } | { kind: "uptodate" } | { kind: "available"; update: NativeUpdateInfo_Deserialize } | { kind: "manual-available"; info: ManualUpdateInfo } | { kind: "downloading"; downloaded: number | null; contentLength?: number | null } | { kind: "ready" } | { kind: "error"; message: string };
+
+export type UpdaterStatus_Serialize = { kind: "idle" } | { kind: "checking" } | { kind: "uptodate" } | { kind: "available"; update: NativeUpdateInfo_Serialize } | { kind: "manual-available"; info: ManualUpdateInfo } | { kind: "downloading"; downloaded: number | null; contentLength: number | null } | { kind: "ready" } | { kind: "error"; message: string };
 
 export type UpstreamInfo = UpstreamInfo_Serialize | UpstreamInfo_Deserialize;
 

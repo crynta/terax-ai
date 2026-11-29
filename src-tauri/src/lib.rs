@@ -232,6 +232,13 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         modules::scm::scm_refresh,
         modules::scm::scm_get_target,
         modules::scm::scm_set_target,
+        modules::palette::palette_query,
+        modules::palette::palette_record_use,
+        modules::palette::palette_record_recent_file,
+        modules::palette::palette_migrate_legacy,
+        modules::updater::updater_check_now,
+        modules::updater::updater_download_and_install,
+        modules::updater::updater_dismiss,
         modules::state_stream::state_subscribe,
         modules::state_stream::state_unsubscribe,
         pty::pty_set_presentation,
@@ -391,6 +398,7 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<terax_state::explorer::Meta>()
         .typ::<terax_state::scm::ScmSummary>()
         .typ::<terax_state::scm::ScmFile>()
+        .typ::<terax_state::updater::UpdaterSnapshot>()
 }
 
 #[cfg(feature = "bench")]
@@ -487,6 +495,9 @@ pub fn run() {
                 if let Some(state) = webview.try_state::<pty::PtyState>() {
                     state.reset_webview(webview.label());
                 }
+                webview
+                    .state::<modules::palette::PaletteState>()
+                    .close(webview.label());
                 // The reloaded page has no decision UI until it announces one.
                 if let Some(state) = webview.try_state::<control::ControlState>() {
                     state
@@ -505,6 +516,7 @@ pub fn run() {
             _app.manage(SettingsStore::load(&_app.path().app_data_dir()?, publish)?);
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
+            modules::updater::initialize(_app.handle());
             modules::agent_state::initialize(&_app.state::<modules::state_stream::StateStream>());
             if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
                 log::warn!("could not start Terax control server: {error}");
@@ -523,6 +535,8 @@ pub fn run() {
             }
             Ok(())
         })
+        .manage(modules::updater::Updater::default())
+        .manage(modules::palette::PaletteState::default())
         .manage(modules::agent_state::AgentService::default())
         .manage(pty::PtyState::default())
         .manage(modules::explorer::ExplorerState::default())
@@ -582,6 +596,7 @@ pub fn run() {
                     event: tauri::WindowEvent::Destroyed,
                     ..
                 } => {
+                    app.state::<modules::palette::PaletteState>().close(&label);
                     if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
                         state.close(&label, app);
                         modules::agent_state::close_window(app, &label);
