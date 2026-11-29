@@ -383,7 +383,17 @@ fn retarget_updates_only_path_tabs_preserving_dirty_and_raw_language() {
             rendered: true,
         },
     );
+    let other_environment = WorkspaceCommand::RetargetPath {
+        env: WorkspaceEnv::Wsl {
+            distro: "Ubuntu".to_owned(),
+        },
+        from: "C:/repo/docs".to_owned(),
+        to: "C:/repo/elsewhere".to_owned(),
+    };
+    assert!(ws.affected_spaces(&other_environment).is_empty());
+    apply(&mut ws, other_environment);
     let rename = WorkspaceCommand::RetargetPath {
+        env: WorkspaceEnv::Local,
         from: "C:/repo/docs".to_owned(),
         to: r"C:\repo\manual".to_owned(),
     };
