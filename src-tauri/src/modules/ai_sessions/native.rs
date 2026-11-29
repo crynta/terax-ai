@@ -7,7 +7,10 @@ use super::{
     Commit, FileEdges, SessionFilesState, LEGACY_KEY_PREFIX, LEGACY_STORE, MAX_VERSIONED_BYTES,
 };
 use super::{Manager, Path, SystemTime, Value};
-use crate::modules::ai::{storage::delete_todos, tool_host::NativeToolResources, RuntimeState};
+use crate::modules::{
+    ai::{storage::delete_todos, tool_host::NativeToolResources, turn_events, RuntimeState},
+    state_stream::StateStream,
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -245,6 +248,7 @@ pub async fn delete_conversation(app: &tauri::AppHandle, id: &str) -> Result<(),
         // A queued save that entered the registry before this delete can
         // still be waiting on the file gate. It must not recreate the file.
         lease.mark_deleted();
+        app.state::<StateStream>().forget_ai_turn(&turn_events::topic(&id));
         let legacy_key = format!("{LEGACY_KEY_PREFIX}{id}");
         store.delete(legacy_key);
         store.save().map_err(|e| e.to_string())?;

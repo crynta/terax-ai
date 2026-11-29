@@ -1,42 +1,31 @@
 mod registry;
 pub(crate) mod storage;
 pub(crate) mod tool_host;
+pub(crate) mod turn_events;
 
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::Value;
+use tauri::ipc::{CommandArg, CommandItem, Invoke};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use terax_ai::{
     history::Conversation,
     prompt::{self, Attachment, Environment},
-    runtime::{Event, EventSink, Journal, Outcome, Turn},
+    runtime::{Journal, Outcome, Turn},
     tools::{self, QueuedEdit, ToolContext},
     wire::{self, ModelSettings},
 };
 use terax_state::settings_store::SettingsStore;
 
-use crate::modules::{ai_sessions, fs, net::ProviderTransport, secrets, workspace::WorkspaceEnv};
+use crate::modules::{
+    ai_sessions, fs, net::ProviderTransport, secrets,
+    state_stream::{Document, StateStream},
+    workspace::WorkspaceEnv,
+};
 pub(crate) use registry::RuntimeState;
 use tool_host::NativeToolHost;
 
-/// Installed by the window state hub when it is present.
-pub(crate) trait SessionEvents: Send + Sync {
-    fn publish(&self, owner: &str, session_id: &str, event: Event<'_>);
-}
-
-struct SessionSink<'a> {
-    owner: &'a str,
-    session: &'a str,
-    events: Option<tauri::State<'a, Box<dyn SessionEvents>>>,
-}
-
-impl EventSink for SessionSink<'_> {
-    fn publish(&self, event: Event<'_>) {
-        if let Some(events) = &self.events {
-            events.publish(self.owner, self.session, event);
-        }
-    }
-}
+use turn_events::SessionSink;
 
 #[derive(Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -204,16 +193,44 @@ async fn prepare_model(
     Ok((target, key, system))
 }
 
-#[tauri::command]
+pub(crate) fn invoke_start_turn(invoke: Invoke<tauri::Wry>) -> bool {
+    let Invoke {
+        message,
+        resolver,
+        acl,
+    } = invoke;
+    let webview = message.webview_ref();
+    let document = webview.state::<StateStream>().admit_open(webview.label());
+    resolver.respond_async(async move {
+        let document = document?;
+        let item = |key| CommandItem {
+            plugin: None,
+            name: "ai_start_turn",
+            key,
+            message: &message,
+            acl: &acl,
+        };
+        let window = WebviewWindow::from_command(item("window"))?;
+        let app = AppHandle::from_command(item("app"))?;
+        let request = StartTurn::from_command(item("request"))?;
+        ai_start_turn(app, window, request, document)
+            .await
+            .map_err(Into::into)
+    });
+    true
+}
+
 #[specta::specta]
-pub async fn ai_start_turn(
+pub(crate) async fn ai_start_turn(
     app: AppHandle,
     window: WebviewWindow,
     request: StartTurn,
+    document: Document,
 ) -> Result<Outcome, String> {
     let state = app.state::<RuntimeState>();
+    let stream = app.state::<StateStream>();
     let id = &request.session_id;
-    let lease = state.reserve(window.label(), id)?;
+    let lease = stream.with_document(&document, || state.reserve(window.label(), id))??;
     let mut cancel = lease.control.cancellation();
     let (target, key, system) = tokio::select! {
         biased;
@@ -229,7 +246,8 @@ pub async fn ai_start_turn(
         _ = cancel.wait_for(|v| *v) => return Err("turn cancelled".into()),
         result = attach_files(&app, request.attachment_paths, request.workspace.clone(), &mut attachments) => result?,
     }
-    let message = prompt::user_message(terax_ai::runtime::new_id()?, &request.text, attachments)?;
+    let turn_id = terax_ai::runtime::new_id()?;
+    let message = prompt::user_message(turn_id.clone(), &request.text, attachments)?;
     conversation.messages.push(message);
     let mut history = conversation.messages.clone();
     request.environment.inject(&mut history);
@@ -248,11 +266,7 @@ pub async fn ai_start_turn(
         state: state.tools(window.label(), id)?,
     };
     let host = NativeToolHost::new(app.clone(), request.workspace, window.label().into());
-    let sink = SessionSink {
-        owner: window.label(),
-        session: id,
-        events: app.try_state(),
-    };
+    let sink = SessionSink::new(&stream, &document, id, &turn_id)?;
     Turn {
         target: &target,
         key: key.as_deref(),

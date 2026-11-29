@@ -258,7 +258,6 @@ export const commands = {
 	 *  Tauri runs a plain command.
 	 */
 	aiHttpAck: (requestId: string, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_http_ack", { requestId, bytes }, options),
-	aiStartTurn: (request: StartTurn_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Outcome>("ai_start_turn", { request }, options),
 	aiApprovalDecision: (id: string, approvalId: string, approved: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_approval_decision", { id, approvalId, approved }, options),
 	aiCancelTurn: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_cancel_turn", { id }, options),
 	aiPendingPlan: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<QueuedEdit_Serialize[]>("ai_pending_plan", { id }, options),
@@ -299,6 +298,7 @@ export const commands = {
 	windowSetBackdrop: (enabled: boolean, dark: boolean, background: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("window_set_backdrop", { enabled, dark, background }, options),
 	windowPresentationState: (options?: InvokeOptions) => __TAURI_INVOKE<PresentationSnapshot>("window_presentation_state", undefined, options),
 	stateStreamOpen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("state_stream_open", undefined, options),
+	aiStartTurn: (request: StartTurn_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Outcome>("ai_start_turn", { request }, options),
 };
 
 /* Types */

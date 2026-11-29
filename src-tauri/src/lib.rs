@@ -363,7 +363,6 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         net::lm_ping,
         net::ai_http_cancel,
         net::ai_http_ack,
-        modules::ai::ai_start_turn,
         modules::ai::ai_approval_decision,
         modules::ai::ai_cancel_turn,
         modules::ai::ai_pending_plan,
@@ -393,6 +392,7 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
     builder.commands(tauri_specta::Commands(
         std::sync::Arc::new(move |invoke| match invoke.message.command() {
             "state_stream_open" => modules::state_stream::invoke_open(invoke),
+            "ai_start_turn" => modules::ai::invoke_start_turn(invoke),
             _ => handle(invoke),
         }),
         std::sync::Arc::new(move |types| {
@@ -400,7 +400,8 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands
                 .functions
                 .extend(specta::function::collect_functions![
-                    modules::state_stream::state_stream_open
+                    modules::state_stream::state_stream_open,
+                    modules::ai::ai_start_turn
                 ](types));
             commands
         }),
@@ -506,9 +507,6 @@ pub fn run() {
                 }
                 if let Some(grants) = webview.try_state::<fs::assets::AssetGrants>() {
                     grants.revoke_owner(webview.label());
-                }
-                if let Some(state) = webview.try_state::<modules::ai::RuntimeState>() {
-                    state.close_window(webview.label());
                 }
                 if let Some(resources) =
                     webview.try_state::<modules::ai::tool_host::NativeToolResources>()
@@ -631,9 +629,6 @@ pub fn run() {
                     }
                     if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() {
                         grants.revoke_owner(&label);
-                    }
-                    if let Some(state) = app.try_state::<modules::ai::RuntimeState>() {
-                        state.close_window(&label);
                     }
                     if let Some(resources) =
                         app.try_state::<modules::ai::tool_host::NativeToolResources>()

@@ -42,7 +42,7 @@ pub struct Entities {
 impl Change {
     fn retained_bytes(&self) -> usize {
         match self {
-            Self::Replace(value) => value_bytes(value),
+            Self::Replace(value) => retained_value_bytes(value),
             Self::Entities(entities) => {
                 entities.upsert.iter().map(entry_bytes).sum::<usize>()
                     + entities
@@ -150,14 +150,15 @@ const ENTRY_OVERHEAD: usize = 1024;
 const PENDING_TOPIC_OVERHEAD: usize = 128;
 
 fn entry_bytes((key, value): (&String, &Value)) -> usize {
-    ENTRY_OVERHEAD + key.capacity() + value_bytes(value)
+    ENTRY_OVERHEAD + key.capacity() + retained_value_bytes(value)
 }
 
-fn value_bytes(value: &Value) -> usize {
+/// Conservative estimate used to bound retained state-stream payloads.
+pub fn retained_value_bytes(value: &Value) -> usize {
     match value {
         Value::String(text) => text.capacity(),
         Value::Array(items) => {
-            items.capacity() * size_of::<Value>() + items.iter().map(value_bytes).sum::<usize>()
+            items.capacity() * size_of::<Value>() + items.iter().map(retained_value_bytes).sum::<usize>()
         }
         Value::Object(items) => items.iter().map(entry_bytes).sum(),
         _ => 0,
@@ -211,7 +212,7 @@ impl PendingEntries {
             if let Some(id) = self.remove.take(id) {
                 self.bytes -= ENTRY_OVERHEAD + id.capacity();
             }
-            let cost = ENTRY_OVERHEAD + id.len() + value_bytes(value);
+            let cost = ENTRY_OVERHEAD + id.len() + retained_value_bytes(value);
             if let Some((_, old_cost)) = self.upsert.insert(id.clone(), (value.clone(), cost)) {
                 self.bytes -= old_cost;
             }
@@ -254,7 +255,7 @@ impl PendingChange {
 
     fn retained_bytes(&self) -> usize {
         match self {
-            Self::Replace(value) => value_bytes(value),
+            Self::Replace(value) => retained_value_bytes(value),
             Self::Entries { entries, .. } => entries.bytes,
         }
     }
@@ -417,10 +418,10 @@ impl StateHub {
     }
 
     /// Private topic snapshots survive a stream reconnect and are never queued to another window.
-    pub fn publish_for(
+    pub fn publish_for<'a>(
         &self,
         label: &str,
-        changes: impl IntoIterator<Item = (&'static str, Change)>,
+        changes: impl IntoIterator<Item = (&'a str, Change)>,
     ) {
         let mut inner = self.lock();
         let Inner {
@@ -455,6 +456,32 @@ impl StateHub {
             change.apply(topics, topic);
         }
         drop(inner);
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    pub fn forget_private_topic(&self, label: &str, topic: &str) {
+        let mut inner = self.lock();
+        let Some(topics) = inner.private_topics.get_mut(label) else {
+            return;
+        };
+        let Some(removed) = topics.remove(topic) else {
+            return;
+        };
+        if topics.is_empty() {
+            inner.private_topics.remove(label);
+        }
+        let waker = inner.windows.get_mut(label).and_then(|window| {
+            if window.topics.contains(topic) {
+                window.invalidate();
+                window.waker.take()
+            } else {
+                None
+            }
+        });
+        drop(inner);
+        drop(removed);
         if let Some(waker) = waker {
             waker.wake();
         }
