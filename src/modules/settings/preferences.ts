@@ -1,10 +1,6 @@
+import { watchNativeTopic } from "./nativeTopics";
 import { create } from "zustand";
-import {
-  DEFAULT_PREFERENCES,
-  loadPreferences,
-  onPreferencesChange,
-  type Preferences,
-} from "./store";
+import { DEFAULT_PREFERENCES, type Preferences } from "./store";
 
 type State = Preferences & {
   hydrated: boolean;
@@ -50,23 +46,36 @@ export const usePreferencesStore = create<State>((set) => ({
   hydrated: false,
   init: () => {
     if (initPromise) return initPromise;
-    initPromise = (async () => {
-      try {
-        const prefs = await loadPreferences();
-        set({ ...prefs, hydrated: true });
-        mirrorBgFastPath(prefs.backgroundKind, prefs.backgroundImageId);
-        void onPreferencesChange((key, value) => {
-          set({ [key]: value } as Partial<State>);
-          if (key === "backgroundKind" || key === "backgroundImageId") {
-            const s = usePreferencesStore.getState();
-            mirrorBgFastPath(s.backgroundKind, s.backgroundImageId);
-          }
-        });
-      } catch (e) {
-        initPromise = null;
-        throw e;
-      }
-    })();
+    initPromise = new Promise<void>((resolve) => {
+      watchNativeTopic("settings", (prefs) => {
+        const previous = usePreferencesStore.getState();
+        const changes: Partial<Preferences> = {};
+        // Keep unknown disk keys out of Zustand and stable nested values out
+        // of subscribers when a different preference changed.
+        for (const key of Object.keys(
+          DEFAULT_PREFERENCES,
+        ) as (keyof Preferences)[]) {
+          const value = prefs[key];
+          if (value === previous[key]) continue;
+          if (
+            value &&
+            typeof value === "object" &&
+            JSON.stringify(value) === JSON.stringify(previous[key])
+          )
+            continue;
+          Object.assign(changes, { [key]: value });
+        }
+        set({ ...changes, hydrated: true });
+        if (
+          !previous.hydrated ||
+          "backgroundKind" in changes ||
+          "backgroundImageId" in changes
+        ) {
+          mirrorBgFastPath(prefs.backgroundKind, prefs.backgroundImageId);
+        }
+        resolve();
+      });
+    });
     return initPromise;
   },
 }));

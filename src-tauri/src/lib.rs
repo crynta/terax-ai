@@ -11,6 +11,7 @@ use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 #[cfg(target_os = "macos")]
 use tauri::{PhysicalPosition, WindowEvent};
 use tauri_plugin_window_state::StateFlags;
+use terax_state::settings_store::SettingsStore;
 
 #[derive(Default)]
 struct LaunchInbox {
@@ -194,9 +195,16 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
 }
 
 fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
-    let builder = tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
+    let builder = tauri_specta::Builder::new().typ::<terax_state::settings::Settings>();
+    let tauri_specta::Commands(handle, collect) = tauri_specta::collect_commands![
         pty::pty_open,
         pty::pty_stream_open,
+        modules::settings::settings_update::<tauri::Wry>,
+        modules::settings::settings_reset,
+        modules::settings::settings_set_lsp_activation,
+        modules::settings::themes_custom_save,
+        modules::settings::themes_custom_get,
+        modules::settings::themes_custom_delete,
         modules::workspace_state::workspace_boot,
         modules::workspace_state::workspace_command,
         modules::workspace_state::workspace_switch_environment,
@@ -204,7 +212,6 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         modules::workspace_state::workspace_close_plan,
         modules::workspace_state::workspace_close,
         modules::workspace_state::workspace_flush,
-        modules::state_stream::state_stream_open,
         modules::state_stream::state_subscribe,
         modules::state_stream::state_unsubscribe,
         pty::pty_set_presentation,
@@ -337,8 +344,22 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         vibrancy::window_backdrop_kind,
         vibrancy::window_set_backdrop,
         modules::window_presentation::window_presentation_state,
-    ]);
-    builder
+    ];
+    builder.commands(tauri_specta::Commands(
+        std::sync::Arc::new(move |invoke| match invoke.message.command() {
+            "state_stream_open" => modules::state_stream::invoke_open(invoke),
+            _ => handle(invoke),
+        }),
+        std::sync::Arc::new(move |types| {
+            let mut commands = collect(types);
+            commands
+                .functions
+                .extend(specta::function::collect_functions![
+                    modules::state_stream::state_stream_open
+                ](types));
+            commands
+        }),
+    ))
         .typ::<terax_state::workspace::WorkspaceView>()
         .typ::<terax_state::workspace::SpaceView<'static>>()
 }
@@ -411,7 +432,7 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_autostart::Builder::new().build())
-        .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(modules::legacy_store::LegacyStore::default())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(
@@ -426,15 +447,15 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("asset", fs::assets::serve)
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                if let Some(state) = webview.try_state::<modules::state_stream::StateStream>() {
+                    state.page_started(webview.label());
+                }
                 if let Some(grants) = webview.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(webview.label()); }
                 if let Some(state) = webview.try_state::<net::AiStreamState>() {
                     state.cancel_window(webview.window().label());
                 }
                 if let Some(state) = webview.try_state::<pty::PtyState>() {
                     state.reset_webview(webview.label());
-                }
-                if let Some(state) = webview.try_state::<modules::state_stream::StateStream>() {
-                    state.close(webview.label());
                 }
                 // The reloaded page has no decision UI until it announces one.
                 if let Some(state) = webview.try_state::<control::ControlState>() {
@@ -448,6 +469,10 @@ pub fn run() {
         .setup(move |_app| {
             #[cfg(feature = "bench")]
             modules::bench::guard(_app.handle())?;
+            let publish = _app
+                .state::<modules::state_stream::StateStream>()
+                .publisher();
+            _app.manage(SettingsStore::load(&_app.path().app_data_dir()?, publish)?);
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
             if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
@@ -518,15 +543,15 @@ pub fn run() {
                     event: tauri::WindowEvent::Destroyed,
                     ..
                 } => {
+                    if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
+                        state.close(&label);
+                    }
                     if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(&label); }
                     if let Some(state) = app.try_state::<net::AiStreamState>() {
                         state.cancel_window(&label);
                     }
                     if let Some(state) = app.try_state::<pty::PtyState>() {
                         state.destroy_webview(&label);
-                    }
-                    if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
-                        state.close(&label);
                     }
                 }
                 // Servers exit on stdin EOF, but destructors are not guaranteed
@@ -537,6 +562,11 @@ pub fn run() {
                         .flush()
                     {
                         log::error!("Could not save workspace on exit: {e}");
+                    }
+                    if let Some(store) = app.try_state::<SettingsStore>() {
+                        if let Err(error) = store.close() {
+                            log::error!("Could not flush settings on exit: {error}");
+                        }
                     }
                     #[cfg(target_os = "macos")]
                     modules::window_presentation::macos::uninstall();

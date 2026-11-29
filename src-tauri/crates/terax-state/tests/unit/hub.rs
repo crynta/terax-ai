@@ -74,6 +74,60 @@ fn patch_order_and_entity_coalescing_converge_with_snapshot() {
 }
 
 #[test]
+fn captured_snapshot_keeps_the_batched_values_and_revision_across_a_publish() {
+    let hub = StateHub::default();
+    let tree = json!({"old": {"text": "x".repeat(MAX_PENDING_BYTES)}});
+    hub.publish_batch([
+        ("tree", Change::Replace(tree.clone())),
+        ("meta", Change::Replace(json!(1))),
+    ]);
+    hub.open_window("main");
+    for topic in ["tree", "meta"] {
+        hub.set_subscribed("main", topic.into(), true).unwrap();
+    }
+    let mut poll = hub.begin_poll("main", 0).unwrap();
+    let captured = poll.capture(None).unwrap().unwrap();
+    let captured_tree = &captured.snapshot.as_ref().unwrap()[1].1;
+    let Some(TopicValue::Object(object)) = captured_tree else {
+        panic!("the tree was not captured");
+    };
+    {
+        let inner = hub.lock();
+        let TopicValue::Object(current) = &inner.topics["tree"] else {
+            panic!("the tree was not retained");
+        };
+        assert!(Arc::ptr_eq(object, current));
+    }
+
+    hub.publish_batch([
+        ("tree", entities(&[("new", json!(true))], &["old"])),
+        ("meta", Change::Replace(json!(2))),
+    ]);
+
+    let response = captured.into_response();
+    assert_eq!(
+        serde_json::to_value(response).unwrap(),
+        json!({
+            "rev": 1, "snapshot": true, "frames": [
+                {"topic": "meta", "rev": 1, "kind": "replace", "data": 1},
+                {"topic": "tree", "rev": 1, "kind": "replace", "data": tree}
+            ]
+        })
+    );
+    drop(poll);
+    let patch = take(&hub, "main", 1);
+    assert!(!patch.snapshot);
+    assert_eq!(patch.rev, 3);
+    let snapshot = take(&hub, "main", 1);
+    assert!(snapshot.snapshot);
+    assert_eq!(snapshot.frames[0].change, Change::Replace(json!(2)));
+    assert_eq!(
+        snapshot.frames[1].change,
+        Change::Replace(json!({"new": true}))
+    );
+}
+
+#[test]
 fn replace_discards_prior_deltas_but_includes_later_deltas() {
     let hub = StateHub::default();
     let rev = subscribe(&hub, "main", &["agents"]);
@@ -151,15 +205,27 @@ fn overflow_forces_snapshot_for_both_topic_count_and_retained_bytes() {
     }
     let snapshot = take(&hub, "main", rev);
     assert!(snapshot.snapshot);
+    assert_eq!(snapshot.rev, rev + 1);
     assert_eq!(snapshot.frames.len(), topics.len());
+    assert_eq!(snapshot.frames[0].change, Change::Replace(json!("0")));
 
     let large = Value::String("x".repeat(MAX_PENDING_BYTES / 2));
     hub.publish("0", entities(&[("first", large.clone())], &[]));
-    hub.publish("0", entities(&[("second", large)], &[]));
-    let window = &hub.lock().windows["main"];
-    assert!(window.snapshot);
-    assert_eq!(window.pending_bytes, 0);
-    assert!(window.pending.is_empty());
+    hub.publish("0", entities(&[("second", large.clone())], &[]));
+    {
+        let inner = hub.lock();
+        let window = &inner.windows["main"];
+        assert!(window.snapshot);
+        assert_eq!(window.pending_bytes, 0);
+        assert!(window.pending.is_empty());
+    }
+    let recovered = take(&hub, "main", snapshot.rev);
+    assert!(recovered.snapshot);
+    assert_eq!(recovered.rev, snapshot.rev + 1);
+    assert_eq!(
+        recovered.frames[0].change,
+        Change::Replace(json!({"first": large, "second": large}))
+    );
 }
 
 #[test]
