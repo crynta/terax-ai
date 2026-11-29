@@ -1,4 +1,4 @@
-import { TeraxGhostty } from "@terax/ghostty-core/adapted";
+import { supportsWasmSimd, TeraxGhostty } from "@terax/ghostty-core/adapted";
 import type { GhosttyTerminalConfig } from "@terax/ghostty-core/protocol";
 import { AdaptedGhosttyTerminalModel } from "./AdaptedGhosttyTerminalModel";
 import {
@@ -28,6 +28,7 @@ export type GhosttyModelOptions = Omit<
 
 export type GhosttyRuntimeDiagnostics = {
   readonly status: "cold" | "loading" | "ready" | "failed";
+  readonly wasmVariant: "simd" | "scalar";
   /** Linear memory summed over the instances of all live models. */
   readonly wasmMemoryBytes: number;
   /** Live WebAssembly instances: one per model. */
@@ -167,6 +168,7 @@ export class GhosttyCoreRuntime {
     }
     return {
       status: this.status,
+      wasmVariant: supportsWasmSimd() ? "simd" : "scalar",
       wasmMemoryBytes: stats?.totalBytes ?? 0,
       wasmInstanceCount: stats?.instanceCount ?? 0,
       wasmModuleCached: this.ghostty !== null,

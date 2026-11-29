@@ -3,8 +3,7 @@ import { subscribeWindowPresentation } from "@/modules/terminal/ghostty/windowPr
 import { invoke } from "@tauri-apps/api/core";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { terminalRendererReport } from "@/modules/terminal/backend/selection";
-import { supportsWasmSimd } from "@terax/ghostty-core/adapted";
-import { ghosttyCoreRuntimeDiagnostics } from "@/modules/terminal/ghostty/GhosttyCoreRuntime";
+import { adaptedCoreDiagnostics } from "@/modules/terminal/ghostty/adaptedCore";
 import { webGpuTerminalRuntimeDiagnostics } from "@/modules/terminal/ghostty/gpu/WebGpuTerminalRuntime";
 import { webGlTerminalRuntimeDiagnostics } from "@/modules/terminal/ghostty/webgl/WebGlTerminalRuntime";
 import {
@@ -17,11 +16,12 @@ import { windowPresentationDiagnostics } from "@/modules/terminal/ghostty/window
 import { terminalCanvasDiagnostics } from "./canvasDiagnostics";
 
 export function terminalDebugStats() {
+  const ghosttyCore = adaptedCoreDiagnostics();
   return {
     schemaVersion: 1,
     timestamp: Date.now(),
     presentation: windowPresentationDiagnostics(),
-    wasmVariant: supportsWasmSimd() ? "simd" : "scalar",
+    wasmVariant: ghosttyCore?.wasmVariant ?? null,
     renderer: {
       ...terminalRendererReport(
         usePreferencesStore.getState().terminalRenderer,
@@ -30,7 +30,7 @@ export function terminalDebugStats() {
       canvases: terminalCanvasDiagnostics(),
     },
     ptyTransport: ptyTransportDiagnostics(),
-    ghosttyCore: ghosttyCoreRuntimeDiagnostics(),
+    ghosttyCore,
     ghosttyWebGpu: webGpuTerminalRuntimeDiagnostics(),
     ghosttyWebGl: webGlTerminalRuntimeDiagnostics(),
     ghosttySessions: ghosttySessionDiagnostics(),
@@ -90,7 +90,7 @@ function resourceSample() {
   return {
     timestamp: Date.now(),
     presentation: windowPresentationDiagnostics(),
-    core: ghosttyCoreRuntimeDiagnostics(),
+    core: adaptedCoreDiagnostics(),
     surfaces: ghosttySessionResourceTotals(),
     webgpu: gpu && {
       canvases: gpu.canvases,

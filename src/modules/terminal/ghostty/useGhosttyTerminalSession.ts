@@ -15,7 +15,10 @@ import {
 } from "@/lib/fonts";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { TerminalBackendKind } from "@/modules/terminal/backend/contracts";
-import { nativeTerminalBackendEnabled } from "@/modules/terminal/backend/selection";
+import {
+  selectedTerminalCore,
+  type TerminalCoreKind,
+} from "@/modules/terminal/backend/selection";
 import { setLeafPresentation } from "@/modules/terminal/lib/ptyPresentation";
 import { PtyResizeDelivery } from "@/modules/terminal/lib/ptyResizeDelivery";
 import { useTerminalFont } from "@/modules/terminal/lib/useTerminalFont";
@@ -33,6 +36,11 @@ import { isAgentActivePty } from "../lib/agentActivity";
 import { openPty, type PtyHandlers, type PtySession } from "../lib/pty-bridge";
 import { writeTerminalClipboard } from "../lib/terminalClipboard";
 import { LatestClipboardWrite } from "@/modules/terminal/lib/LatestClipboardWrite";
+import { loadAdaptedCore } from "./adaptedCore";
+import {
+  initializeTerminalCore,
+  NativeTerminalInitializationError,
+} from "./initializeTerminalCore";
 import { GhosttySemanticEventRouter } from "./core/GhosttySemanticEventRouter";
 import type {
   GhosttyTerminalModelApi,
@@ -81,6 +89,7 @@ type Callbacks = {
 export type GhosttySession = {
   readonly leafId: number;
   readonly backend: GhosttyBackend;
+  nativeInitFailed: boolean;
   initialCwd: string | undefined;
   lastCwd: string | null;
   model: GhosttyTerminalModelApi | null;
@@ -509,20 +518,8 @@ async function respawnGhosttySession(
   const session = sessions.get(leafId);
   if (!session || session.disposed) return false;
   session.generation += 1;
-  session.cancelFocusRetry?.();
-  session.input?.dispose();
-  session.input = null;
-  session.surface?.dispose();
-  session.surface = null;
-  session.surfaceOptions = null;
-  ghosttyBlocks(leafId)?.detach();
-  session.model?.dispose();
-  session.model = null;
-  session.setPaneVisible = undefined;
-  session.callbacks.onModel?.(null);
-  session.ptyResize.reset();
   session.writer.detach();
-  session.writer.clear();
+  disposeSessionPresentation(session);
   await session.pty?.close();
   session.pty = null;
   session.shellExited = false;
@@ -537,6 +534,22 @@ async function respawnGhosttySession(
   session.initializing = null;
   await initializeSession(session);
   return true;
+}
+
+function disposeSessionPresentation(session: GhosttySession): void {
+  session.cancelFocusRetry?.();
+  session.input?.dispose();
+  session.input = null;
+  session.surface?.dispose();
+  session.surface = null;
+  session.surfaceOptions = null;
+  ghosttyBlocks(session.leafId)?.detach();
+  session.model?.dispose();
+  session.model = null;
+  session.setPaneVisible = undefined;
+  session.callbacks.onModel?.(null);
+  session.ptyResize.reset();
+  session.writer.clear();
 }
 
 /** Live sessions, for the lazily loaded diagnostics (`sessionDiagnostics.ts`). */
@@ -568,6 +581,7 @@ function ensureSession(
   const session: GhosttySession = {
     leafId,
     backend,
+    nativeInitFailed: false,
     initialCwd,
     lastCwd: null,
     model: null,
@@ -611,23 +625,26 @@ function ensureSession(
 function initializeSession(session: GhosttySession): Promise<void> {
   return startSessionInitialization(
     session,
-    (generation) => initializeSessionGeneration(session, generation),
+    (generation) =>
+      initializeTerminalCore(
+        session.nativeInitFailed ? "adapted" : selectedTerminalCore(),
+        (kind) => initializeSessionGeneration(session, generation, kind),
+        () => !session.disposed && generation === session.generation,
+        (error) => {
+          session.nativeInitFailed = true;
+          disposeSessionPresentation(session);
+          session.rendererError = null;
+          session.callbacks.onError?.(null);
+          console.warn(
+            `[terax] Native terminal initialization failed for pane ${session.leafId}; using adapted WASM:`,
+            error.message,
+          );
+        },
+      ),
     (error) => {
       session.cancelFocusRetry?.();
       session.shellExited = session.pty === null;
-      if (!session.pty) {
-        session.input?.dispose();
-        session.input = null;
-        session.surface?.dispose();
-        session.surface = null;
-        session.surfaceOptions = null;
-        ghosttyBlocks(session.leafId)?.detach();
-        session.model?.dispose();
-        session.model = null;
-        session.setPaneVisible = undefined;
-        session.writer.clear();
-        session.ptyResize.reset();
-      }
+      if (!session.pty) disposeSessionPresentation(session);
       session.startupError = toError(error).message;
       console.error("[terax] Ghostty session initialization failed:", error);
       session.callbacks.onError?.(sessionFailure(session));
@@ -638,6 +655,7 @@ function initializeSession(session: GhosttySession): Promise<void> {
 async function initializeSessionGeneration(
   session: GhosttySession,
   generation: number,
+  core: TerminalCoreKind,
 ): Promise<void> {
   const preferences = usePreferencesStore.getState();
   const startup = createStartupTimings();
@@ -650,11 +668,13 @@ async function initializeSessionGeneration(
   };
   const theme = readTerminalGpuTheme();
   const coreReady = (
-    nativeTerminalBackendEnabled()
-      ? import("./core/nativeSession").then((module) => module.createNativeSession)
-      : import("./GhosttyCoreRuntime").then((module) =>
-          module.prepareAdaptedSession(),
-        )
+    core === "native"
+      ? import("./core/nativeSession")
+          .then(({ createNativeSession }) => createNativeSession)
+          .catch((error: unknown) => {
+            throw new NativeTerminalInitializationError(error);
+          })
+      : loadAdaptedCore()
   ).then((createCore) => {
     mark("coreReadyMs");
     return createCore;
@@ -739,11 +759,16 @@ async function initializeSessionGeneration(
     mark("firstOutputMs");
     return true;
   };
-  const { model, connectOutput, flushFit, setPaneVisible } = await createCore(
-    session,
-    modelOptions,
-    recordOutput,
-  );
+  let coreSession: TerminalCoreSession;
+  try {
+    coreSession = await createCore(session, modelOptions, recordOutput);
+  } catch (error) {
+    if (core === "native") {
+      throw new NativeTerminalInitializationError(error);
+    }
+    throw error;
+  }
+  const { model, connectOutput, flushFit, setPaneVisible } = coreSession;
   if (!alive()) {
     model.dispose();
     return;
@@ -813,7 +838,8 @@ async function initializeSessionGeneration(
       if (webGpuFallbackStarted) return;
       webGpuFallbackStarted = true;
       queueMicrotask(() => {
-        void recoverGhosttyRenderer(session, generation, error);
+        if (session.model === model)
+          void recoverGhosttyRenderer(session, generation, error);
       });
     },
   };
