@@ -27,6 +27,7 @@ license = "Apache-2.0"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
+default = ["native-vt"]
 # Real-application benchmark ("app lab", scripts/app-lab). Never part of a shipped build: it adds
 # the bench-only commands in modules/bench.rs and refuses to run under the product identifier.
 bench = ["native-vt"]
@@ -167,7 +168,8 @@ incremental = true
 codegen-units = 1
 lto = "fat"
 opt-level = "s"
-panic = "abort"
+# Native VT panics are caught at the pane boundary.
+panic = "unwind"
 strip = true
 
 # rust-lang/rust#110536: stripping proc-macro dylibs breaks the dlopen rustc does

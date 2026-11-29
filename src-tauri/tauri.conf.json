@@ -7,6 +7,7 @@
     "beforeDevCommand": "pnpm build:cli:dev && pnpm dev",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "pnpm build:cli && pnpm build",
+    "features": ["native-vt"],
     "frontendDist": "../dist",
     "removeUnusedCommands": true
   },

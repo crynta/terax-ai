@@ -7,9 +7,9 @@ import {
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, matchesGlob } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, assert, beforeAll, describe, expect, it } from "vitest";
 import {
   analyzeDist,
   chunkName,
@@ -239,6 +239,7 @@ describe("built startup graph", () => {
       "legacyComputing",
       "GhosttySearchEngine",
       "nativeSession",
+      "GhosttyCoreRuntime",
     ]) {
       const file = chunks.find((f) => chunkName(f) === stem);
       expect(file, `${stem} chunk should be emitted`).toBeDefined();
@@ -279,6 +280,55 @@ describe("built startup graph", () => {
     expect([...nativeTrace.files.keys()].map(chunkName)).not.toContain(
       "GhosttyCoreRuntime",
     );
+    const startup = analyzeDist(outDir, ["index.html"])["index.html"].trace
+      .files;
+    const budgets: { path: string[] }[] = JSON.parse(
+      readFileSync(join(root, ".size-limit.json"), "utf8"),
+    );
+    for (const [backend, trace] of [
+      ["GhosttyCoreRuntime", adapted],
+      ["nativeSession", nativeTrace],
+    ] as const) {
+      const budget = budgets.find((group) =>
+        group.path.includes(`dist/assets/${backend}-*.js`),
+      );
+      assert.isDefined(budget);
+      const files = [...trace.files.keys()].map((file) => `dist/${file}`);
+      for (const glob of budget.path) {
+        expect(
+          files.some((file) => matchesGlob(file, glob)),
+          glob,
+        ).toBe(true);
+      }
+      for (const file of trace.files.keys()) {
+        if (startup.has(file)) continue;
+        expect(
+          budget.path.some((glob) => matchesGlob(`dist/${file}`, glob)),
+          file,
+        ).toBe(true);
+      }
+    }
+    const sourcesIn = (trace: ReturnType<typeof traceStartup>): string[] =>
+      [...trace.files.keys()].flatMap((file) => {
+        const map = join(outDir, `${file}.map`);
+        return existsSync(map)
+          ? JSON.parse(readFileSync(map, "utf8")).sources
+          : [];
+      });
+    // A shared or renamed chunk can hide the WASM bridge even when its entry stays lazy.
+    const wasmSources = (sources: string[]) =>
+      sources.filter((file) =>
+        /\/ghostty-core\/(?:lib\/)?adapted\/|\/AdaptedGhosttyTerminalModel\.ts$/.test(
+          file,
+        ),
+      );
+    expect(wasmSources(sourcesIn(adapted)).length).toBeGreaterThan(0);
+    expect(wasmSources(sourcesIn(nativeTrace))).toEqual([]);
+    for (const html of ["index.html", "settings.html"]) {
+      expect(
+        wasmSources(sourcesIn(analyzeDist(outDir, [html])[html].trace)),
+      ).toEqual([]);
+    }
     const sources: string[] = JSON.parse(
       readFileSync(join(assets, `${native}.map`), "utf8"),
     ).sources;

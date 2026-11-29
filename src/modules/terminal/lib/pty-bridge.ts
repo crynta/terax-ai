@@ -19,6 +19,7 @@ import {
 } from "@/modules/terminal/lib/ptyPresentation";
 import { tokenBytes } from "@/modules/terminal/lib/ptyWire";
 import type { TerminalGpuTheme } from "@/modules/terminal/ghostty/gpu/terminalVisuals";
+import { NativeTerminalInitializationError } from "@/modules/terminal/ghostty/initializeTerminalCore";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
@@ -171,6 +172,11 @@ export async function openPty(
   try {
     await ensureAgentActivityListener();
     await stream.ensureStream();
+  } catch (error) {
+    releaseHandlers();
+    throw error;
+  }
+  try {
     id = await invoke<number>("pty_open", {
       cols,
       rows,
@@ -186,6 +192,10 @@ export async function openPty(
     });
   } catch (error) {
     releaseHandlers();
+    if (handlers.native) {
+      const nativeError = NativeTerminalInitializationError.fromPtyOpen(error);
+      if (nativeError) throw nativeError;
+    }
     throw error;
   }
   const sessionId = id;

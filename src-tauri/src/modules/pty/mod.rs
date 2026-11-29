@@ -360,9 +360,11 @@ pub async fn pty_open(
             log::error!("pty_open join failed: {e}");
             e.to_string()
         })?
-        .map_err(|e| {
-            log::error!("pty_open failed: {e}");
-            e
+        .inspect_err(|error| {
+            // The webview reports this expected fallback once per pane.
+            if !error.starts_with(session::NATIVE_INIT_FAILURE) {
+                log::error!("pty_open failed: {error}");
+            }
         })?;
     if let Some(env) = credential {
         control.activate_shell(

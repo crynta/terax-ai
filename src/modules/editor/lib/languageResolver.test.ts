@@ -1,9 +1,15 @@
-import { highlightingFor, syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, highlightingFor } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { highlightTree } from "@lezer/highlight";
 import { describe, expect, it } from "vitest";
 import { resolveDisplayName, resolveLanguage } from "./languageResolver";
 import { EDITOR_THEME_EXT } from "./themes";
+
+function completeTree(state: EditorState) {
+  const tree = ensureSyntaxTree(state, state.doc.length, 1000);
+  if (!tree) throw new Error("Editor fixture did not finish parsing");
+  return tree;
+}
 
 describe("resolveDisplayName", () => {
   it.each(["/project/script.luau", "C:\\project\\SCRIPT.LUAU"])(
@@ -20,7 +26,7 @@ describe("resolveDisplayName", () => {
       });
       const highlighted: string[] = [];
       highlightTree(
-        syntaxTree(state),
+        completeTree(state),
         { style: (tags) => highlightingFor(state, tags) },
         (from, to) => highlighted.push(code.slice(from, to)),
       );
@@ -81,7 +87,7 @@ describe("resolveDisplayName", () => {
       doc: "{#if ready}<button on:click={run}>{label}</button>{/if}",
       extensions: [result.ext],
     });
-    const tree = syntaxTree(state).toString();
+    const tree = completeTree(state).toString();
     expect(tree).toContain("IfBlock");
     expect(tree).toContain("DirectiveOn");
   });
@@ -131,9 +137,10 @@ describe("JavaScript and TypeScript highlighting", () => {
           doc: code,
           extensions: [result.ext, themeExt],
         });
+        const tree = completeTree(state);
         const spans: { from: number; to: number; classes: string }[] = [];
         highlightTree(
-          syntaxTree(state),
+          tree,
           { style: (tags) => highlightingFor(state, tags) },
           (from, to, classes) => spans.push({ from, to, classes }),
         );
@@ -149,7 +156,7 @@ describe("JavaScript and TypeScript highlighting", () => {
         expect(styleAt("const")).not.toBe(styleAt('"hello"'));
         if (ext.endsWith("x")) expect(styleAt("div")).toBeTruthy();
         if (code.includes(": string")) {
-          expect(syntaxTree(state).toString()).toContain("TypeAnnotation");
+          expect(tree.toString()).toContain("TypeAnnotation");
         }
       },
     );

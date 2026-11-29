@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   detectPlatform,
-  nativeTerminalBackendEnabled,
   resolveTerminalBackend,
   selectedTerminalBackend,
+  selectedTerminalCore,
   setSelectedTerminalBackend,
   terminalBackendFor,
   terminalRendererReport,
@@ -18,14 +18,31 @@ describe("terminal backend selection", () => {
     expect(selectedTerminalBackend()).toBe("ghostty-webgpu");
   });
 
-  it("enables native VT only for the explicit experiment value", () => {
+  it("uses native VT with absent, legacy, or unknown experiment values", () => {
     const storage = createStorage();
     vi.stubGlobal("window", { localStorage: storage });
-    expect(nativeTerminalBackendEnabled()).toBe(false);
-    storage.setItem(STORAGE_KEY, "ghostty-webgl");
-    expect(nativeTerminalBackendEnabled()).toBe(false);
-    storage.setItem(STORAGE_KEY, "native");
-    expect(nativeTerminalBackendEnabled()).toBe(true);
+    expect(selectedTerminalCore()).toBe("native");
+    for (const value of ["ghostty-webgl", "native", "xterm-webgl"]) {
+      storage.setItem(STORAGE_KEY, value);
+      expect(selectedTerminalCore()).toBe("native");
+    }
+  });
+
+  it("selects adapted VT only for its explicit override", () => {
+    const storage = createStorage();
+    vi.stubGlobal("window", { localStorage: storage });
+    storage.setItem(STORAGE_KEY, "adapted");
+    expect(selectedTerminalCore()).toBe("adapted");
+    expect(selectedTerminalBackend()).toBe("ghostty-webgpu");
+  });
+
+  it("defaults to native VT when local storage is unavailable", () => {
+    vi.stubGlobal("window", {
+      get localStorage() {
+        throw new Error("storage blocked");
+      },
+    });
+    expect(selectedTerminalCore()).toBe("native");
   });
 
   it("ignores a retired backend preference", () => {

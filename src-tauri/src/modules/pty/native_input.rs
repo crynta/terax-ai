@@ -38,11 +38,14 @@ pub enum NativeInput {
 }
 
 #[cfg(feature = "native-vt")]
+use super::native::NativeFailure;
+
+#[cfg(feature = "native-vt")]
 pub(super) fn encode(
     input: NativeInput,
     terminal: &mut terax_vt::Terminal,
-) -> Result<Vec<u8>, String> {
-    let mode = |n| terminal.mode(n, false).map_err(|e| e.to_string());
+) -> Result<Vec<u8>, NativeFailure> {
+    let mode = |n| terminal.mode(n, false).map_err(NativeFailure::fault);
     let submit = matches!(&input, NativeInput::Submit { .. });
     match input {
         NativeInput::Key {
@@ -55,11 +58,12 @@ pub(super) fn encode(
         } => {
             if key > 174
                 || action > 2
+                || unshifted_codepoint.is_some_and(|base| char::from_u32(base).is_none())
                 || mods > 63
                 || utf8.as_ref().is_some_and(|s| s.len() > 128)
                 || fallback.as_ref().is_some_and(|s| s.len() > 128)
             {
-                return Err("invalid key event".into());
+                return Err(NativeFailure::request("invalid key event"));
             }
             // vt-1.0.2 inserted Fn between F25 and FnLock in its C key enum.
             let key = u32::from(key) + u32::from(key >= 146);
@@ -71,7 +75,7 @@ pub(super) fn encode(
                     utf8.as_deref().unwrap_or(""),
                     unshifted_codepoint.unwrap_or(0),
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(NativeFailure::fault)?;
             Ok(if bytes.is_empty() && action != 0 {
                 fallback.unwrap_or_default().into_bytes()
             } else {
@@ -80,7 +84,7 @@ pub(super) fn encode(
         }
         NativeInput::Paste { text } | NativeInput::Submit { text } => {
             if text.len() > 8 * 1024 * 1024 {
-                return Err("paste exceeds 8 MiB".into());
+                return Err(NativeFailure::request("paste exceeds 8 MiB"));
             }
             let text = text.replace("\r\n", "\r").replace('\n', "\r");
             let mut bytes = if (!submit || text.contains(['\r', '\x1b'])) && mode(2004)? {
@@ -104,9 +108,9 @@ pub(super) fn encode(
         }),
         NativeInput::Arrows { up, times } => {
             if times > 10 {
-                return Err("invalid wheel count".into());
+                return Err(NativeFailure::request("invalid wheel count"));
             }
-            if !terminal.alternate_screen().map_err(|e| e.to_string())? || !mode(1007)? {
+            if !terminal.alternate_screen().map_err(NativeFailure::fault)? || !mode(1007)? {
                 return Ok(Vec::new());
             }
             Ok([
@@ -130,7 +134,7 @@ pub(super) fn encode(
                 || col == 0
                 || row == 0
             {
-                return Err("invalid mouse report".into());
+                return Err(NativeFailure::request("invalid mouse report"));
             }
             let x10 = mode(9)?;
             if !(x10 || mode(1000)? || mode(1002)? || mode(1003)?) || (release && x10) {

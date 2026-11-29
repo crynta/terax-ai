@@ -23,11 +23,10 @@ function currentPlatform(): Platform {
   );
 }
 
-export function nativeTerminalBackendEnabled(): boolean {
-  return (
-    import.meta.env.VITE_TERMINAL_BACKEND === "native" ||
-    storedTerminalBackend() === "native"
-  );
+export type TerminalCoreKind = "native" | "adapted";
+
+export function selectedTerminalCore(): TerminalCoreKind {
+  return storedTerminalBackend() === "adapted" ? "adapted" : "native";
 }
 
 export function selectedTerminalBackend(): TerminalBackendKind {

@@ -16,6 +16,12 @@ use terax_vt_sys as sys;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Error(sys::GhosttyResult);
 
+impl Error {
+    pub fn is_invalid_value(self) -> bool {
+        self.0 == sys::GHOSTTY_INVALID_VALUE
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "libghostty-vt returned {}", self.0)
