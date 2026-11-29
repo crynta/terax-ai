@@ -215,7 +215,7 @@ pub fn set_subscribed(app: &AppHandle, topic: &str, owner: &str, subscribed: boo
         root.demand.fetch_add(1, AcqRel) == 0
     } else {
         root.demand
-            .fetch_update(AcqRel, Acquire, |n| n.checked_sub(1))
+            .try_update(AcqRel, Acquire, |n| n.checked_sub(1))
             .ok()
             == Some(1)
     };
