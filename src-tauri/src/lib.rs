@@ -363,6 +363,21 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         net::lm_ping,
         net::ai_http_cancel,
         net::ai_http_ack,
+        modules::ai::ai_approval_decision,
+        modules::ai::ai_cancel_turn,
+        modules::ai::ai_pending_plan,
+        modules::ai::ai_plan_decision,
+        modules::ai::ai_session_delete_conversation,
+        modules::ai_sessions::ai_session_list,
+        modules::ai_sessions::ai_session_load_conversation,
+        modules::ai_sessions::ai_session_rename,
+        modules::ai_sessions::ai_session_set_active,
+        modules::ai::storage::ai_todos_load,
+        modules::ai::storage::ai_todos_save,
+        modules::ai::storage::ai_snippets_load,
+        modules::ai::storage::ai_snippets_save,
+        modules::ai::storage::ai_profiles_load,
+        modules::ai::storage::ai_profiles_save,
         modules::ai_sessions::ai_session_delete,
         modules::ai_sessions::ai_session_finish_migration,
         modules::ai_sessions::ai_session_prune_backup,
@@ -377,6 +392,7 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
     builder.commands(tauri_specta::Commands(
         std::sync::Arc::new(move |invoke| match invoke.message.command() {
             "state_stream_open" => modules::state_stream::invoke_open(invoke),
+            "ai_start_turn" => modules::ai::invoke_start_turn(invoke),
             _ => handle(invoke),
         }),
         std::sync::Arc::new(move |types| {
@@ -384,7 +400,8 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands
                 .functions
                 .extend(specta::function::collect_functions![
-                    modules::state_stream::state_stream_open
+                    modules::state_stream::state_stream_open,
+                    modules::ai::ai_start_turn
                 ](types));
             commands
         }),
@@ -488,7 +505,14 @@ pub fn run() {
                     state.page_started(webview.label(), webview.app_handle());
                     modules::agent_state::reset_focus(webview.app_handle(), webview.label());
                 }
-                if let Some(grants) = webview.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(webview.label()); }
+                if let Some(grants) = webview.try_state::<fs::assets::AssetGrants>() {
+                    grants.revoke_owner(webview.label());
+                }
+                if let Some(resources) =
+                    webview.try_state::<modules::ai::tool_host::NativeToolResources>()
+                {
+                    resources.close_window(webview.label());
+                }
                 if let Some(state) = webview.try_state::<net::AiStreamState>() {
                     state.cancel_window(webview.window().label());
                 }
@@ -543,6 +567,8 @@ pub fn run() {
         .manage(modules::scm::ScmState::default())
         .manage(modules::state_stream::StateStream::default())
         .manage(net::AiStreamState::default())
+        .manage(modules::ai::RuntimeState::default())
+        .manage(modules::ai::tool_host::NativeToolResources::default())
         .manage(modules::ai_sessions::SessionFilesState::default())
         .manage(modules::window_presentation::WindowPresentationState::default())
         .manage(control_state)
@@ -601,7 +627,14 @@ pub fn run() {
                         state.close(&label, app);
                         modules::agent_state::close_window(app, &label);
                     }
-                    if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(&label); }
+                    if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() {
+                        grants.revoke_owner(&label);
+                    }
+                    if let Some(resources) =
+                        app.try_state::<modules::ai::tool_host::NativeToolResources>()
+                    {
+                        resources.close_window(&label);
+                    }
                     if let Some(state) = app.try_state::<net::AiStreamState>() {
                         state.cancel_window(&label);
                     }

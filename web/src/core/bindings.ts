@@ -258,6 +258,21 @@ export const commands = {
 	 *  Tauri runs a plain command.
 	 */
 	aiHttpAck: (requestId: string, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_http_ack", { requestId, bytes }, options),
+	aiApprovalDecision: (id: string, approvalId: string, approved: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_approval_decision", { id, approvalId, approved }, options),
+	aiCancelTurn: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_cancel_turn", { id }, options),
+	aiPendingPlan: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<QueuedEdit_Serialize[]>("ai_pending_plan", { id }, options),
+	aiPlanDecision: (id: string, editId: string, accept: boolean, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<QueuedEdit_Serialize>("ai_plan_decision", { id, editId, accept, workspace }, options),
+	aiSessionDeleteConversation: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_session_delete_conversation", { id }, options),
+	aiSessionList: (options?: InvokeOptions) => __TAURI_INVOKE<SessionList_Serialize>("ai_session_list", undefined, options),
+	aiSessionLoadConversation: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Conversation | null>("ai_session_load_conversation", { id }, options),
+	aiSessionRename: (id: string, title: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_session_rename", { id, title }, options),
+	aiSessionSetActive: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_session_set_active", { id }, options),
+	aiTodosLoad: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Value[]>("ai_todos_load", { id }, options),
+	aiTodosSave: (id: string, todos: Value[], options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_todos_save", { id, todos }, options),
+	aiSnippetsLoad: (options?: InvokeOptions) => __TAURI_INVOKE<Value[]>("ai_snippets_load", undefined, options),
+	aiSnippetsSave: (snippets: Snippet[], options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_snippets_save", { snippets }, options),
+	aiProfilesLoad: (options?: InvokeOptions) => __TAURI_INVOKE<Profiles>("ai_profiles_load", undefined, options),
+	aiProfilesSave: (custom: Profile[] | null, activeId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_profiles_save", { custom, activeId }, options),
 	aiSessionDelete: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_session_delete", { id }, options),
 	/**  Verifies the migrated conversations and removes the pre-migration copy. */
 	aiSessionFinishMigration: (ids: string[], options?: InvokeOptions) => __TAURI_INVOKE<boolean>("ai_session_finish_migration", { ids }, options),
@@ -283,6 +298,7 @@ export const commands = {
 	windowSetBackdrop: (enabled: boolean, dark: boolean, background: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("window_set_backdrop", { enabled, dark, background }, options),
 	windowPresentationState: (options?: InvokeOptions) => __TAURI_INVOKE<PresentationSnapshot>("window_presentation_state", undefined, options),
 	stateStreamOpen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("state_stream_open", undefined, options),
+	aiStartTurn: (request: StartTurn_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Outcome>("ai_start_turn", { request }, options),
 };
 
 /* Types */
@@ -492,6 +508,8 @@ export type ApplySelection_Serialize =
  *  binary, mode-only, symlink and submodule changes.
  */
 { kind: "file" } | { kind: "hunks"; items: HunkSelection_Serialize[] };
+
+export type Attachment = { kind: "selection"; source: SelectionSource; text: string } | { kind: "text"; name: string; mediaType: string; text: string } | { kind: "image"; name: string; mediaType: string; url: string };
 
 export type AutocompleteProvider = "openai" | "anthropic" | "google" | "xai" | "cerebras" | "groq" | "deepseek" | "mistral" | "openrouter" | "openai-compatible" | "lmstudio" | "mlx" | "ollama";
 
@@ -748,6 +766,11 @@ export type ControlError = {
 	message: string,
 };
 
+export type Conversation = {
+	version: number,
+	messages: Value[],
+};
+
 export type CopyFailure = {
 	source: string,
 	message: string,
@@ -944,6 +967,22 @@ export type Entry = {
 
 /**  Order matches the existing Explorer directory listing, including broken links. */
 export type EntryKind = "dir" | "symlink" | "file";
+
+export type Environment = Environment_Serialize | Environment_Deserialize;
+
+export type Environment_Deserialize = {
+	workspaceRoot?: string | null,
+	cwd?: string | null,
+	activeFile?: string | null,
+	terminalPrivate?: boolean,
+};
+
+export type Environment_Serialize = {
+	workspaceRoot: string | null,
+	cwd: string | null,
+	activeFile: string | null,
+	terminalPrivate: boolean,
+};
 
 export type FileContents = {
 	original: string,
@@ -1642,6 +1681,12 @@ export type OpenTab_Deserialize = { kind: "terminal"; cwd?: string | null; block
 
 export type OpenTab_Serialize = { kind: "terminal"; cwd: string | null; blocks: boolean; private: boolean } | { kind: "agentGroup"; cwd: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "aiDiff"; path: string; originalContent: string; proposedContent: string; approvalId: string; isNewFile: boolean } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath: string | null; title: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch: string | null } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath: string | null };
 
+export type Outcome = {
+	steps: number,
+	hitStepCap: boolean,
+	finishReason: string,
+};
+
 export type OutputDiagnostics = {
 	shellPid: number,
 } & QueueDiagnostics;
@@ -1828,6 +1873,23 @@ export type PresentationSnapshot = {
 	liveResize: boolean,
 };
 
+export type Profile = {
+	id: string,
+	name: string,
+	description: string,
+	instructions: string,
+	icon: ProfileIcon,
+	builtIn: boolean,
+};
+
+export type ProfileIcon = "coder" | "architect" | "reviewer" | "security" | "designer" | "spark";
+
+export type Profiles = {
+	custom: Value[],
+	builtin: Value[],
+	activeId: string,
+};
+
 export type ProjectConfig = ProjectConfig_Serialize | ProjectConfig_Deserialize;
 
 export type ProjectConfig_Deserialize = {
@@ -1886,6 +1948,28 @@ export type QueueDiagnostics = {
 	closed: boolean,
 	drainTimedOut: boolean,
 	readerFailed: boolean,
+};
+
+export type QueuedEdit = QueuedEdit_Serialize | QueuedEdit_Deserialize;
+
+export type QueuedEdit_Deserialize = {
+	id: string,
+	kind: string,
+	path: string,
+	originalContent: string,
+	proposedContent: string,
+	isNewFile: boolean,
+	description?: string | null,
+};
+
+export type QueuedEdit_Serialize = {
+	id: string,
+	kind: string,
+	path: string,
+	originalContent: string,
+	proposedContent: string,
+	isNewFile: boolean,
+	description?: string,
 };
 
 export type ReadResult = { kind: "text"; content: string; size: number; mtime: number } | { kind: "binary"; size: number } |
@@ -2126,6 +2210,27 @@ export type SearchResult_Serialize = {
 	/**  A newer query from the same caller replaced this one; `hits` is empty. */
 	cancelled: boolean,
 };
+
+export type SelectionSource = "terminal" | "editor";
+
+export type SessionList = SessionList_Serialize | SessionList_Deserialize;
+
+export type SessionList_Deserialize = {
+	sessions: SessionMeta[],
+	activeId?: string | null,
+};
+
+export type SessionList_Serialize = {
+	sessions: SessionMeta[],
+	activeId: string | null,
+};
+
+export type SessionMeta = {
+	id: string,
+	title: string,
+	createdAt: number,
+	updatedAt: number,
+} & { [key in string]: Value };
 
 export type SessionRunOutput = SessionRunOutput_Serialize | SessionRunOutput_Deserialize;
 
@@ -2466,6 +2571,14 @@ export type Skipped = {
 	reason: string,
 };
 
+export type Snippet = {
+	id: string,
+	handle: string,
+	name: string,
+	description: string,
+	content: string,
+};
+
 export type SpaceMeta = SpaceMeta_Serialize | SpaceMeta_Deserialize;
 
 export type SpaceMeta_Deserialize = {
@@ -2503,6 +2616,30 @@ export type SpaceView_Serialize = {
 };
 
 export type SplitDir = "row" | "col";
+
+export type StartTurn = StartTurn_Serialize | StartTurn_Deserialize;
+
+export type StartTurn_Deserialize = {
+	sessionId: string,
+	modelId?: string | null,
+	text?: string,
+	attachments?: Attachment[],
+	attachmentPaths?: string[],
+	environment?: Environment_Deserialize,
+	workspace?: WorkspaceEnv | null,
+	planMode?: boolean,
+};
+
+export type StartTurn_Serialize = {
+	sessionId: string,
+	modelId: string | null,
+	text: string,
+	attachments: Attachment[],
+	attachmentPaths: string[],
+	environment: Environment_Serialize,
+	workspace: WorkspaceEnv | null,
+	planMode: boolean,
+};
 
 export type StatKind = "file" | "dir" | "symlink";
 

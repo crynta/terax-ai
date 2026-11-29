@@ -3,6 +3,7 @@ pub mod agent_events;
 pub mod agent_json;
 mod agent_notification;
 pub mod agent_state;
+pub mod ai;
 pub mod ai_sessions;
 #[cfg(target_os = "macos")]
 pub mod app_menu;

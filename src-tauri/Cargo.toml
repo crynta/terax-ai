@@ -8,8 +8,8 @@ edition = "2021"
 default-run = "terax"
 
 [workspace]
-members = ["crates/terax-cli", "crates/terax-control-protocol", "crates/terax-state"]
-default-members = [".", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-state"]
+members = ["crates/terax-ai", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-state"]
+default-members = [".", "crates/terax-ai", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-state"]
 resolver = "2"
 
 [workspace.package]
@@ -49,6 +49,7 @@ getrandom = "0.4"
 percent-encoding = "2"
 http-range = "0.1"
 memchr = "2"
+terax-ai = { path = "crates/terax-ai" }
 terax-control-protocol = { path = "crates/terax-control-protocol", features = ["specta"] }
 terax-state = { path = "crates/terax-state" }
 portable-pty = "0.9"
@@ -125,6 +126,7 @@ windows-sys = { version = "0.61", features = [
 	"Wdk_System_SystemServices",
 	"Win32_Foundation",
 	"Win32_Security",
+	"Win32_Security_Authorization",
 	"Win32_Storage_FileSystem",
 	"Win32_System_Console",
 	"Win32_System_DataExchange",
@@ -132,6 +134,7 @@ windows-sys = { version = "0.61", features = [
 	"Win32_System_IO",
 	"Win32_System_Ole",
 	"Win32_System_SystemInformation",
+	"Win32_System_SystemServices",
 	"Win32_System_ProcessStatus",
 	"Win32_System_Threading",
 	"Win32_System_WindowsProgramming",

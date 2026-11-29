@@ -110,44 +110,62 @@ impl PtyState {
         Ok(())
     }
 
+    fn latest_pane<'a>(
+        sessions: &'a HashMap<u32, Arc<Session>>,
+        pane_id: u32,
+        owner: Option<&str>,
+    ) -> Option<(u32, &'a Arc<Session>)> {
+        sessions
+            .iter()
+            .filter(|(_, session)| {
+                session.pane_id == Some(pane_id)
+                    && owner.is_none_or(|owner| session.owner.as_ref() == owner)
+                    && !session.finished.load(Ordering::Acquire)
+            })
+            .max_by_key(|(id, _)| **id)
+            .map(|(id, session)| (*id, session))
+    }
+
     /// Validates the live terminal generation against the newest terminal in
     /// the same window and pane. Pane ids are local to their windows.
     pub fn pane_target(&self, pane_id: u32, expected_pty: Option<u32>) -> Option<PaneTarget> {
         let sessions = self.sessions.read().unwrap();
         let owner = match expected_pty {
-            Some(id) => Some(&sessions.get(&id)?.owner),
+            Some(id) => Some(sessions.get(&id)?.owner.as_ref()),
             None => None,
         };
-        let (id, session) = sessions
-            .iter()
-            .filter(|(_, session)| {
-                session.pane_id == Some(pane_id)
-                    && owner.is_none_or(|owner| session.owner == *owner)
-                    && !session.finished.load(Ordering::Acquire)
-            })
-            .max_by_key(|(id, _)| **id)?;
+        let (id, session) = Self::latest_pane(&sessions, pane_id, owner)?;
         expected_pty
-            .is_none_or(|expected| *id == expected)
+            .is_none_or(|expected| id == expected)
             .then(|| PaneTarget {
-                pty_id: *id,
+                pty_id: id,
                 owner: session.owner.clone(),
                 link: session.link.clone(),
             })
     }
 
+    pub(crate) fn pane_pty(&self, owner: &str, pane_id: u32) -> Option<u32> {
+        Self::latest_pane(&self.sessions.read().unwrap(), pane_id, Some(owner)).map(|(id, _)| id)
+    }
+
+    pub(crate) async fn write_owned(
+        &self,
+        owner: &str,
+        pane_id: u32,
+        expected_pty: u32,
+        bytes: Vec<u8>,
+        cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(), String> {
+        let session = Self::latest_pane(&self.sessions.read().unwrap(), pane_id, Some(owner))
+            .filter(|(id, _)| *id == expected_pty)
+            .map(|(_, session)| Arc::clone(session))
+            .ok_or("agent terminal is no longer available")?;
+        session.queue_write(bytes, Some(cancel)).await
+    }
+
     /// A close plan uses the newest live session for a leaf, just as the terminal view does.
     pub(crate) fn pane_has_process(&self, owner: &str, pane_id: u32) -> bool {
-        let pid = self
-            .sessions
-            .read()
-            .unwrap()
-            .iter()
-            .filter(|(_, session)| {
-                session.pane_id == Some(pane_id)
-                    && session.owner.as_ref() == owner
-                    && !session.finished.load(Ordering::Acquire)
-            })
-            .max_by_key(|(id, _)| **id)
+        let pid = Self::latest_pane(&self.sessions.read().unwrap(), pane_id, Some(owner))
             .map(|(_, session)| session.shell_pid);
         pid.is_some_and(|pid| pid != 0 && foreground::shell_has_children(pid))
     }
@@ -710,8 +728,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_pane_resolves_to_its_newest_live_terminal_only() {
+    #[tokio::test]
+    async fn a_pane_resolves_to_its_newest_live_terminal_only() {
         let state = Arc::new(PtyState::default());
         let first = open_in_pane(&state, 1, "main", Some(7));
         let other = open_in_pane(&state, 2, "main", Some(8));
@@ -732,6 +750,18 @@ mod tests {
         let second_window = open_in_pane(&state, 5, "second", Some(7));
         assert_eq!(&*state.pane_target(7, Some(4)).unwrap().owner, "main");
         assert_eq!(&*state.pane_target(7, Some(5)).unwrap().owner, "second");
+        assert_eq!(state.pane_pty("main", 7), Some(4));
+        assert_eq!(state.pane_pty("second", 7), Some(5));
+        assert_eq!(state.pane_pty("unknown", 7), None);
+        let (_stop, cancel) = tokio::sync::watch::channel(false);
+        for (pane, pty) in [(7, 1), (7, 5), (8, 4)] {
+            assert_eq!(
+                state
+                    .write_owned("main", pane, pty, Vec::new(), cancel.clone())
+                    .await,
+                Err("agent terminal is no longer available".into())
+            );
+        }
 
         // A closed or finished terminal is no longer reachable.
         drop(state.take(4));
