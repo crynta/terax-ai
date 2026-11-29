@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use specta::Type;
 use tempfile::NamedTempFile;
 
@@ -19,6 +20,23 @@ pub struct LegacyHistory {
     pub mru: Option<String>,
     pub recent_files: Option<String>,
     pub last_check: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+struct LegacyReceipt {
+    mru: Option<[u8; 32]>,
+    recent_files: Option<[u8; 32]>,
+    last_check: Option<[u8; 32]>,
+}
+
+fn take_unacknowledged(value: Option<String>, receipt: &mut Option<[u8; 32]>) -> Option<String> {
+    let value = value?;
+    let digest = Sha256::digest(value.as_bytes()).into();
+    if *receipt == Some(digest) {
+        return None;
+    }
+    *receipt = Some(digest);
+    Some(value)
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -77,6 +95,8 @@ pub struct HistorySnapshot {
     recent: RecentFiles,
     last_check: Option<u64>,
     migrated: bool,
+    #[serde(default)]
+    legacy_receipt: LegacyReceipt,
 }
 
 impl HistorySnapshot {
@@ -175,13 +195,25 @@ impl HistoryStore {
         sync_parent: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
         let mut current = self.lock();
-        if current.migrated {
-            if input.mru.is_none() && input.recent_files.is_none() && input.last_check.is_none() {
-                return Ok(());
-            }
-            // A previous attempt or process may have replaced the file and
-            // failed before confirming the directory entry was durable.
-            return sync_parent(self.parent());
+        let mut legacy_receipt = current.legacy_receipt.clone();
+        let had_legacy =
+            input.mru.is_some() || input.recent_files.is_some() || input.last_check.is_some();
+        let input = LegacyHistory {
+            mru: take_unacknowledged(input.mru, &mut legacy_receipt.mru),
+            recent_files: take_unacknowledged(input.recent_files, &mut legacy_receipt.recent_files),
+            last_check: take_unacknowledged(input.last_check, &mut legacy_receipt.last_check),
+        };
+        if current.migrated
+            && input.mru.is_none()
+            && input.recent_files.is_none()
+            && input.last_check.is_none()
+        {
+            // A previous replacement may exist without a confirmed directory sync.
+            return if had_legacy {
+                sync_parent(self.parent())
+            } else {
+                Ok(())
+            };
         }
         let mru = parse_legacy_object(input.mru.as_deref())?
             .into_iter()
@@ -198,8 +230,9 @@ impl HistoryStore {
             recent,
             last_check: last_check.max(current.last_check),
             migrated: true,
+            legacy_receipt,
         };
-        // Live writes may land before the webview can deliver its old storage.
+        // Keep live timestamps and recent-file order when merging a legacy payload.
         for (id, time) in &current.mru {
             let previous = next.mru.entry(id.clone()).or_default();
             *previous = (*previous).max(*time);
