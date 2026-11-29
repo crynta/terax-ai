@@ -195,8 +195,8 @@ impl ScmState {
                 .ids
                 .remove(&repo_key(&repo.topics.repo_root, &repo.workspace));
             inner.repos.remove(&repo.topics.repo_id);
-            state.hub.remove_topic(&repo.topics.summary_topic);
-            state.hub.remove_topic(&repo.topics.files_topic);
+            state.remove_topic(&repo.topics.summary_topic);
+            state.remove_topic(&repo.topics.files_topic);
         }
 
         inner.next_id += 1;
@@ -361,7 +361,7 @@ fn change_interest(
         live.model = ScmModel::opened(summary);
         let stream = app.state::<StateStream>();
         publish_summary(&stream, &repo.topics, &live.model);
-        stream.hub.remove_topic(&repo.topics.files_topic);
+        stream.remove_topic(&repo.topics.files_topic);
         live.running = false;
         live.watch_attempts = 0;
         live.watch_due = Duration::ZERO;
@@ -373,7 +373,7 @@ fn change_interest(
         app.state::<ScmState>()
             .active_repos
             .fetch_add(1, Ordering::Relaxed);
-        app.state::<StateStream>().hub.publish(
+        app.state::<StateStream>().publish(
             &repo.topics.files_topic,
             Change::Entities(Default::default()),
         );
@@ -674,7 +674,7 @@ fn refresh(app: &AppHandle, repo: &Repository, generation: u64, mode: RefreshMod
             Ok(snapshot) => {
                 let (changed, entities) = reconcile_status(&mut live.model, summary, snapshot);
                 let files_changed = !entities.upsert.is_empty() || !entities.remove.is_empty();
-                stream.hub.publish_batch(
+                stream.publish_batch(
                     changed
                         .then(|| {
                             (
@@ -708,9 +708,7 @@ fn refresh(app: &AppHandle, repo: &Repository, generation: u64, mode: RefreshMod
 }
 
 fn publish_summary(stream: &StateStream, topics: &ScmTopics, model: &ScmModel) {
-    stream
-        .hub
-        .publish(&topics.summary_topic, summary_change(model));
+    stream.publish(&topics.summary_topic, summary_change(model));
 }
 
 fn summary_change(model: &ScmModel) -> Change {

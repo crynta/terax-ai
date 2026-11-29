@@ -219,9 +219,9 @@ impl Registry {
             return;
         };
         self.recent.retain(|entry| entry != id);
-        let hub = &app.state::<StateStream>().hub;
-        hub.remove_topic(&item.root.topic());
-        hub.remove_topic(&item.root.meta_topic());
+        let stream = app.state::<StateStream>();
+        stream.remove_topic(&item.root.topic());
+        stream.remove_topic(&item.root.meta_topic());
         if item.root.demand.swap(0, AcqRel) > 0 {
             self.sync_tap(app, false);
             item.root.queue(app, |pending| pending.resync = true);
@@ -493,7 +493,7 @@ impl Root {
                 ),
             )
         });
-        stream.hub.publish_batch(entries.into_iter().chain(meta));
+        stream.publish_batch(entries.into_iter().chain(meta));
     }
 
     fn sync_repo(&self, app: &AppHandle, refresh_git: bool) {

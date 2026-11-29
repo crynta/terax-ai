@@ -2,20 +2,26 @@ use super::tests::{engine_for, events, touched};
 use super::*;
 use crate::modules::git::{operations, testutil::TestRepo};
 use crate::modules::scm::{reconcile_status, summary_from_info};
+use crate::modules::state_stream::StateStream;
 use terax_state::scm::{RefreshMode, RefreshQueue, ScmModel};
-use terax_state::{Change, Response, StateHub};
+use terax_state::{Change, Response};
 
 const TOPIC: &str = "git:r1:files";
 
-fn poll(hub: &StateHub, since: u64) -> Response {
-    hub.begin_poll("test", since).unwrap().timeout().unwrap()
+fn poll(stream: &StateStream, since: u64) -> Response {
+    stream
+        .test_hub()
+        .begin_poll("test", since)
+        .unwrap()
+        .timeout()
+        .unwrap()
 }
 
-fn publish(repo: &TestRepo, model: &mut ScmModel, hub: &StateHub) {
+fn publish(repo: &TestRepo, model: &mut ScmModel, stream: &StateStream) {
     let status = operations::status(&repo.registry, &repo.path(), &repo.ws).unwrap();
     let (_, files) = reconcile_status(model, model.summary.clone().unwrap(), status);
     if !files.upsert.is_empty() || !files.remove.is_empty() {
-        hub.publish(TOPIC, Change::Entities(files));
+        stream.publish(TOPIC, Change::Entities(files));
     }
 }
 
@@ -33,11 +39,12 @@ fn watcher_events_publish_only_the_affected_status_entities() {
         .unwrap()
         .unwrap();
     let mut model = ScmModel::opened(summary_from_info(info));
-    let hub = StateHub::default();
+    let stream = StateStream::default();
+    let hub = stream.test_hub();
     hub.open_window("test");
     hub.set_subscribed("test", TOPIC.into(), true).unwrap();
-    publish(&repo, &mut model, &hub);
-    let initial = poll(&hub, 0);
+    publish(&repo, &mut model, &stream);
+    let initial = poll(&stream, 0);
     assert!(initial.snapshot);
 
     repo.write("dir/a", "new change");
@@ -50,8 +57,8 @@ fn watcher_events_publish_only_the_affected_status_entities() {
         queue.take_due(Duration::from_millis(200)),
         Some(RefreshMode::Local)
     );
-    publish(&repo, &mut model, &hub);
-    let patch = poll(&hub, initial.rev);
+    publish(&repo, &mut model, &stream);
+    let patch = poll(&stream, initial.rev);
     assert!(!patch.snapshot);
     assert_eq!(patch.frames.len(), 1);
     let Change::Entities(files) = &patch.frames[0].change else {
@@ -65,7 +72,7 @@ fn watcher_events_publish_only_the_affected_status_entities() {
 
     engine.unsubscribe(&key);
     hub.set_subscribed("test", TOPIC.into(), false).unwrap();
-    hub.remove_topic(TOPIC);
+    stream.remove_topic(TOPIC);
     model = ScmModel::opened(model.summary.take().unwrap());
     repo.write("dir/b", "base b");
     engine.flush(touched(&[&to_canon(repo.root.join("dir"))]));
@@ -73,8 +80,8 @@ fn watcher_events_publish_only_the_affected_status_entities() {
 
     engine.subscribe(key, layout);
     hub.set_subscribed("test", TOPIC.into(), true).unwrap();
-    publish(&repo, &mut model, &hub);
-    let reopened = poll(&hub, patch.rev);
+    publish(&repo, &mut model, &stream);
+    let reopened = poll(&stream, patch.rev);
     assert!(reopened.snapshot);
     assert_eq!(reopened.frames.len(), 1);
     let Change::Replace(files) = &reopened.frames[0].change else {
@@ -93,10 +100,11 @@ fn a_thousand_worktree_changes_deliver_one_files_frame() {
         .unwrap()
         .unwrap();
     let mut model = ScmModel::opened(summary_from_info(info));
-    let hub = StateHub::default();
+    let stream = StateStream::default();
+    let hub = stream.test_hub();
     hub.open_window("test");
     hub.set_subscribed("test", TOPIC.into(), true).unwrap();
-    let initial = poll(&hub, 0);
+    let initial = poll(&stream, 0);
 
     let mut queue = RefreshQueue::default();
     let root = to_canon(&repo.root);
@@ -111,8 +119,8 @@ fn a_thousand_worktree_changes_deliver_one_files_frame() {
         queue.take_due(Duration::from_millis(200)),
         Some(RefreshMode::Local)
     );
-    publish(&repo, &mut model, &hub);
-    let patch = poll(&hub, initial.rev);
+    publish(&repo, &mut model, &stream);
+    let patch = poll(&stream, initial.rev);
     assert_eq!(patch.frames.len(), 1);
     assert_eq!(model.files().len(), 1000);
     queue.completed(Duration::from_millis(200));
