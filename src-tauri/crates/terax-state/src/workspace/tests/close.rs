@@ -319,8 +319,16 @@ fn a_new_pane_in_an_approved_tab_requires_a_fresh_plan() {
     let mut workspace = Workspace::new();
     let a = create_space(&mut workspace, "a");
     let anchor = editor(&mut workspace, &a, "/a/editor");
-    let (terminal, _) = terminal(&mut workspace, &a);
+    let (terminal, original_leaf) = terminal(&mut workspace, &a);
     let pending = plan(&workspace, CloseTarget::OtherTabs { anchor_id: anchor });
+    assert_eq!(
+        workspace
+            .clone()
+            .apply_close(pending.clone(), NO_PROMPT, |_| false)
+            .unwrap()
+            .dispose_leaf_ids,
+        [original_leaf],
+    );
     workspace
         .apply_pane(
             terminal,
@@ -330,7 +338,7 @@ fn a_new_pane_in_an_approved_tab_requires_a_fresh_plan() {
         )
         .unwrap();
     assert_eq!(
-        workspace.apply_close(pending, CHECK_PROCESSES, |_| true),
+        workspace.apply_close(pending, NO_PROMPT, |_| false),
         Err(WorkspaceError::StaleClosePlan)
     );
 }
@@ -365,6 +373,7 @@ fn deleted_paths_keep_dirty_edits_and_seed_spaces_that_lose_their_last_tab() {
     let clean = plan(
         &workspace,
         CloseTarget::DeletedPaths {
+            env: WorkspaceEnv::Local,
             paths: deleted.clone(),
             dirty: false,
         },
@@ -381,6 +390,7 @@ fn deleted_paths_keep_dirty_edits_and_seed_spaces_that_lose_their_last_tab() {
     let pending = plan(
         &workspace,
         CloseTarget::DeletedPaths {
+            env: WorkspaceEnv::Local,
             paths: deleted,
             dirty: true,
         },
@@ -518,4 +528,82 @@ fn final_shell_exit_requests_window_close_only_for_sole_global_tab() {
         workspace.close_target_for_exited_leaf(leaf),
         Ok(CloseTarget::Leaf { leaf_id: leaf })
     );
+}
+
+#[test]
+fn deleted_paths_match_only_the_environment_of_the_deletion() {
+    let mut workspace = Workspace::new();
+    let ubuntu = create_space(&mut workspace, "ubuntu");
+    let debian = create_space(&mut workspace, "debian");
+    let ubuntu_env = WorkspaceEnv::Wsl {
+        distro: "Ubuntu".into(),
+    };
+    workspace.spaces[0].meta.env = ubuntu_env.clone();
+    workspace.spaces[1].meta.env = WorkspaceEnv::Wsl {
+        distro: "Debian".into(),
+    };
+    let deleted = editor(&mut workspace, &ubuntu, "/home/dev/app.rs");
+    let sibling = editor(&mut workspace, &debian, "/home/dev/app.rs");
+    let close = plan(
+        &workspace,
+        CloseTarget::DeletedPaths {
+            env: ubuntu_env,
+            paths: vec!["/home/dev/app.rs".into()],
+            dirty: false,
+        },
+    );
+    assert_eq!(close.close_tab_ids, [deleted]);
+    finish(&mut workspace, close);
+    assert!(workspace.space_for_tab(sibling).is_some());
+}
+
+#[test]
+fn closing_the_active_leaf_restores_the_surviving_cwd_for_the_next_split() {
+    let mut ws = Workspace::new();
+    let space = create_space(&mut ws, "project");
+    let (tab, left) = terminal(&mut ws, &space);
+    ws.apply_pane(
+        tab,
+        PaneAction::SetCwd {
+            leaf_id: left,
+            cwd: "/one".into(),
+        },
+    )
+    .unwrap();
+    let right = ws
+        .apply_pane(
+            tab,
+            PaneAction::Split {
+                direction: SplitDir::Row,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    ws.apply_pane(
+        tab,
+        PaneAction::SetCwd {
+            leaf_id: right,
+            cwd: "/two".into(),
+        },
+    )
+    .unwrap();
+
+    let pending = plan(&ws, CloseTarget::Leaf { leaf_id: left });
+    let mut control = ws.clone();
+    finish(&mut control, pending);
+    assert!(control.pane_cwd_matches(tab, right, "/two"));
+
+    let pending = plan(&ws, CloseTarget::Leaf { leaf_id: right });
+    finish(&mut ws, pending);
+    assert!(ws.pane_cwd_matches(tab, left, "/one"));
+    let next = ws
+        .apply_pane(
+            tab,
+            PaneAction::Split {
+                direction: SplitDir::Row,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert!(ws.pane_cwd_matches(tab, next, "/one"));
 }
