@@ -1,3 +1,4 @@
+import { commands } from "@/core/commands";
 import { useTopic } from "@/core/state";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@shared/lib/platform";
 import { bindTerminalWindowFocus } from "@shared/modules/terminal/ghostty/renderScheduling";
@@ -16,7 +17,7 @@ import {
   bindDomWindowFocus,
   installWindowActivity,
 } from "@shared/modules/theme/windowActivity";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import {
   createContext,
   createEffect,
@@ -220,12 +221,12 @@ export function ThemeProvider(props: {
     },
     previewThemeId: setPreview,
     async setMode(next) {
-      if (native) await invoke("settings_update", { patch: { theme: next } });
+      if (native) await commands.settingsUpdate({ theme: next }, null);
       else setLocalMode(next);
     },
     async setThemeId(id) {
       setPreview(null);
-      if (native) await invoke("settings_update", { patch: { themeId: id } });
+      if (native) await commands.settingsUpdate({ themeId: id }, null);
       else setLocalId(id);
     },
   };

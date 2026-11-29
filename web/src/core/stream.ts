@@ -174,7 +174,12 @@ export function createTopicStream<T extends Sink>(
         // the server unsubscribed while the client still has a consumer.
         let retry = false;
         if (sessionUsers && !token) {
-          try { await open(); } catch { await retryDelay(); continue; }
+          try {
+            await open();
+          } catch {
+            await retryDelay();
+            continue;
+          }
         }
         for (const [name, topic] of topics) {
           try {
@@ -239,7 +244,9 @@ export function createTopicStream<T extends Sink>(
   function retainSession() {
     sessionUsers++;
     void syncSubscriptions();
-    return () => { sessionUsers--; };
+    return () => {
+      sessionUsers--;
+    };
   }
   return { retain, retainSession };
 }

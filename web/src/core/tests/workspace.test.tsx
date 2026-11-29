@@ -60,7 +60,10 @@ it("subscribes to diff content only while the diff tab is active", () => {
     }
     return {};
   });
-  const { unmount } = render(() => { const model = workspaceTopics(true); return <output>{model.space()?.activeTabId}</output>; });
+  const { unmount } = render(() => {
+    const model = workspaceTopics(true);
+    return <output>{model.space()?.activeTabId}</output>;
+  });
   flush();
   expect([...subscribed]).toEqual(["workspace", "space:first"]);
   setActiveTabId(2);

@@ -1,4 +1,4 @@
-import type { ShortcutId } from "@/modules/shortcuts/shortcuts";
+import type { ShortcutId } from "../shortcuts";
 
 function isPaneSwapShortcut(id: ShortcutId): boolean {
   return (

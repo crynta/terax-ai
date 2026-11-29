@@ -1,9 +1,15 @@
-import { createSignal, createStore, getOwner, onCleanup, reconcile } from "solid-js";
+import {
+  createSignal,
+  createStore,
+  getOwner,
+  onCleanup,
+  reconcile,
+} from "solid-js";
 import {
   createTopicStream,
+  type EntityPatch,
   isRecord,
   nativeStateTransport,
-  type EntityPatch,
   type StateTransport,
   type StateValue,
 } from "./stream";
@@ -38,10 +44,15 @@ function createTopic() {
 
 export function createStateClient(transport: StateTransport) {
   const [sessionToken, setSessionToken] = createSignal<string>();
-  const { retain, retainSession } = createTopicStream(transport, createTopic, setSessionToken);
+  const { retain, retainSession } = createTopicStream(
+    transport,
+    createTopic,
+    setSessionToken,
+  );
   return {
     useStateStreamToken() {
-      if (!getOwner()) throw new Error("useStateStreamToken requires a Solid owner");
+      if (!getOwner())
+        throw new Error("useStateStreamToken requires a Solid owner");
       onCleanup(retainSession());
       return sessionToken;
     },
@@ -54,4 +65,5 @@ export function createStateClient(transport: StateTransport) {
   };
 }
 
-export const { useTopic, useStateStreamToken } = createStateClient(nativeStateTransport);
+export const { useTopic, useStateStreamToken } =
+  createStateClient(nativeStateTransport);
