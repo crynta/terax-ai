@@ -1,5 +1,5 @@
 import type { SpaceView_Serialize, Tab_Serialize } from "@/core/commands";
-import { TabIcon, tabLabel } from "@/features/tabs/tabPresentation";
+import { TabIcon, tabLabel } from "@/features/tabs";
 import { createSignal, For, onSettled, Show } from "solid-js";
 
 export function createTabSwitcher(

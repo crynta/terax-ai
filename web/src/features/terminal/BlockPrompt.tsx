@@ -1,20 +1,20 @@
 import { commands, type WorkspaceEnv } from "@/core/commands";
 import { runScopeHandlers } from "@codemirror/view";
-import { IS_WINDOWS } from "@shared/lib/platform";
-import { completeShellPath } from "@shared/modules/terminal/block/lib/completeShellPath";
-import type { BlockMode } from "@shared/modules/terminal/block/lib/modeMachine";
+import { IS_WINDOWS } from "@/core/platform";
+import { completeShellPath } from "@/features/terminal/block/lib/completeShellPath";
+import type { BlockMode } from "@/features/terminal/block/lib/modeMachine";
 import {
   createShellEditor,
   shellPlaceholder,
-} from "@shared/modules/terminal/block/lib/shellEditorCore";
-import { ensureGhosttyBlocks } from "@shared/modules/terminal/ghostty/ghosttyBlockSessions";
+} from "@/features/terminal/block/lib/shellEditorCore";
+import { ensureGhosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
 import {
   focusGhosttySession,
   ghosttyCwdForLeaf,
   ghosttySelectionForLeaf,
   interruptGhosttySession,
   submitToGhosttySession,
-} from "@shared/modules/terminal/ghostty/ghosttySession";
+} from "@/features/terminal/ghostty/ghosttySession";
 import {
   createEffect,
   createMemo,

@@ -45,14 +45,14 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-vi.mock("@shared/modules/terminal/ghostty/ghosttyBlockSessions", () => ({
+vi.mock("@/features/terminal/ghostty/ghosttyBlockSessions", () => ({
   ensureGhosttyBlocks: () => mocks.state,
 }));
-vi.mock("@shared/modules/terminal/ghostty/ghosttySession", () => ({
+vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
   ghosttyBlockCellHeight: () => 18,
   submitToGhosttySession: mocks.submit,
 }));
-vi.mock("@shared/modules/terminal/lib/terminalClipboard", () => ({
+vi.mock("@/features/terminal/lib/terminalClipboard", () => ({
   writeTerminalClipboard: mocks.copy,
 }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false }));

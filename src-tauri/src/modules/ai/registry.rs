@@ -128,7 +128,7 @@ impl RuntimeState {
         })
     }
 
-    /// Keep React's queued writes ordered by the file gate and prevent a
+    /// Keep legacy IPC writes ordered by the file gate and prevent a
     /// native turn from starting until all of those writes are done.
     pub(crate) fn reserve_legacy(&self, id: &str, deleting: bool) -> Result<LegacyLease, String> {
         if !crate::modules::ai_sessions::valid_id(id) {

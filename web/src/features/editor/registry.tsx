@@ -1,13 +1,9 @@
 import type { InlineCompletionProvider } from "./inlineCompletion";
-import type { SpaceMeta_Serialize } from "@/core/commands";
-import type {
-  PaneContentData,
-  PaneContentRegistry,
-} from "@/features/panes/PaneContent";
+import type { SpaceMeta_Serialize, WorkspaceEnv } from "@/core/commands";
+import type { PaneContentRegistry } from "@/features/panes";
 import { lazy, Loading, Show } from "solid-js";
 
 const FilePane = lazy(() => import("./FilePane"), { export: "FilePane" });
-const GitDiff = lazy(() => import("./DiffPane"), { export: "GitDiffPane" });
 const AiDiff = lazy(() => import("./DiffPane"), { export: "AiDiffPane" });
 
 export function editorRegistry(options: {
@@ -15,33 +11,32 @@ export function editorRegistry(options: {
   close(tabId: number): void;
   open(path: string, line?: number, column?: number): Promise<void>;
   completeInline?: InlineCompletionProvider;
+  nativeCompletion?: (
+    ...args: [...Parameters<InlineCompletionProvider>, WorkspaceEnv | undefined]
+  ) => ReturnType<InlineCompletionProvider>;
   review?: (approvalId: string, approved: boolean) => Promise<void>;
 }): PaneContentRegistry {
-  const gitDiff = (props: PaneContentData<"git-diff" | "git-commit-file">) => (
-    <Show when={props.visible}>
-      <Loading>
-        <GitDiff
-          tab={props.tab}
-          workspace={options.spaceFor(props.tab.id)?.env}
-        />
-      </Loading>
-    </Show>
-  );
   return {
-    editor: (props) => (
-      <Loading>
-        <FilePane
-          {...props}
-          workspace={options.spaceFor(props.tab.id)?.env}
-          workspaceRoot={options.spaceFor(props.tab.id)?.root}
-          onClose={() => options.close(props.tab.id)}
-          onOpenFile={options.open}
-          completeInline={options.completeInline}
-        />
-      </Loading>
-    ),
-    "git-diff": gitDiff,
-    "git-commit-file": gitDiff,
+    editor: (props) => {
+      const native = options.nativeCompletion;
+      const completeInline =
+        options.completeInline ??
+        (native &&
+          ((request, signal) =>
+            native(request, signal, options.spaceFor(props.tab.id)?.env)));
+      return (
+        <Loading>
+          <FilePane
+            {...props}
+            workspace={options.spaceFor(props.tab.id)?.env}
+            workspaceRoot={options.spaceFor(props.tab.id)?.root}
+            onClose={() => options.close(props.tab.id)}
+            onOpenFile={options.open}
+            completeInline={completeInline}
+          />
+        </Loading>
+      );
+    },
     "ai-diff": (props) => (
       <Show when={props.visible}>
         <Loading>

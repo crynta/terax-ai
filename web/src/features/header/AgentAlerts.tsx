@@ -8,7 +8,7 @@ import {
   Loading03Icon,
   Notification03Icon,
 } from "@hugeicons/core-free-icons";
-import { displayAgent } from "@shared/modules/agents/lib/format";
+import { displayAgent } from "@/features/agents";
 import { createSignal, For, onSettled, Show } from "solid-js";
 
 const agents = ["claude", "codex", "gemini", "pi"] as const;

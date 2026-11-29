@@ -6,7 +6,7 @@ import {
   type Geom,
   MIN_H,
   type ResizeDir,
-} from "@shared/modules/ai/lib/miniWindowGeometry";
+} from "@/features/chat/lib/miniWindowGeometry";
 import { Portal } from "@solidjs/web";
 import { createEffect, For } from "solid-js";
 import ChatPane from "./ChatPane";

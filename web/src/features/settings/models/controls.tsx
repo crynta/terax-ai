@@ -1,5 +1,5 @@
 import { commands } from "@/core/commands";
-import { ChromePopover } from "@/features/header/ChromePopover";
+import { ChromePopover } from "@/ui/ChromePopover";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";

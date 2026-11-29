@@ -23,7 +23,8 @@ The app runs from an isolated bundle (identifier app.crynta.terax.app-lab, its o
 the user's profile; the bench build refuses to start under the product identifier. Build once
 (`--build-only`, release with the feature, a separate cargo target dir) and reuse with
 `--reuse-build`. To measure a pristine revision rather than the working tree use
-`scripts/app-lab/export-tree.sh DEST [REV]` and pass `--source DEST`.
+`scripts/app-lab/export-tree.sh DEST [REV]` and pass `--source DEST`. The revision must include the
+React-era or Solid app-lab instrumentation, and its matching frontend dependencies must be available.
 
 Every run writes one JSON report (raw samples, a 1 Hz counter timeline, derived metrics and a
 human summary); `--compare A.json [B.json ...]` prints deltas (medians when repeated).
@@ -199,7 +200,7 @@ def build(args, source: Path, output: Path, target_dir: Path) -> Path:
         frontend_started = time.monotonic()
         print("Building the frontend (TERAX_BENCH=1)...", flush=True)
         # Historical exported revisions used a root Vite project.
-        frontend = ["web"] if not (source / "vite.config.ts").exists() else []
+        frontend = ["web"] if (source / "web/src/features/bench/driver.ts").exists() else []
         subprocess.run([str(source / "node_modules/.bin/vite"), "build", *frontend, "--outDir", str(dist), "--emptyOutDir"], cwd=source, env=env, stdout=log, stderr=log, check=True)
         frontend_s = time.monotonic() - frontend_started
         print("Building the app (cargo %s, feature bench)..." % args.profile, flush=True)
@@ -478,6 +479,8 @@ def run(args, app: Path, source: Path, output: Path) -> int:
             args.cwd_shell = output / "workspace"
             subprocess.run([shutil.which("node"), str(HERE / "fs-churn.mjs"), "prepare", str(args.cwd_shell), str(REPO)], check=True)
         scenario["cwds"] = {"shell": str(args.cwd_shell.resolve())}
+        if not (args.cwd_shell / "web/src/features/explorer").is_dir():
+            scenario["fsSourceDirs"] = ["src", "src/modules", "src/modules/explorer"]
         env["TERAX_BENCH_SCENARIO"] = json.dumps(scenario)
     launch_args = [str(args.cwd_shell.resolve())] if args.cwd_shell else []
     process = subprocess.Popen([str(executable), *launch_args], cwd=home, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)

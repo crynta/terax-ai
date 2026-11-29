@@ -1,5 +1,5 @@
 import { commands, type Tab } from "@/core/commands";
-import type { SearchTarget } from "@/features/header/SearchInline";
+import type { SearchTarget } from "@/core/searchTarget";
 import {
   createEffect,
   createMemo,
@@ -25,12 +25,11 @@ export type PaneCapabilities = {
   editor: {
     search?: PaneSearch<"editor">;
     openSearch?(): void;
-    gotoLine?(line: number, column?: number): void;
     undo?(): void;
     redo?(): void;
     save?(): MaybePromise;
     saveAs?(): MaybePromise;
-    jumpTo?(line: number, column?: number): void;
+    jumpTo?(line: number, column?: number, focus?: boolean): void;
     diagnostics?(): { errors: number; warnings: number };
     aiComplete?(): void;
     codeComplete?(): void;
@@ -69,7 +68,27 @@ export function createPaneRuntime(
   activeSpaceId: () => string | undefined,
 ) {
   const [registrations, setRegistrations] = createSignal<Registration[]>([]);
+  const pendingJumps = new Map<number, { line: number; focus: boolean }>();
+
+  function deliverJump(registration: Registration) {
+    if (registration.kind !== "editor" || !registration.capabilities.jumpTo)
+      return;
+    const tabId = untrack(() => registration.scope()?.tabId);
+    if (tabId === undefined) return;
+    const request = pendingJumps.get(tabId);
+    if (!request) return;
+    pendingJumps.delete(tabId);
+    registration.capabilities.jumpTo(request.line, undefined, request.focus);
+  }
+
+  function navigateEditor(tabId: number, line: number, focus: boolean) {
+    pendingJumps.set(tabId, { line, focus });
+    for (const registration of untrack(registrations))
+      deliverJump(registration);
+  }
+
   function register(registration: Registration) {
+    deliverJump(registration);
     setRegistrations((list) => [...list, registration]);
     return () =>
       setRegistrations((list) => list.filter((item) => item !== registration));
@@ -95,6 +114,7 @@ export function createPaneRuntime(
   }>();
   onCleanup(() => {
     latest = undefined;
+    pendingJumps.clear();
   });
 
   createEffect(
@@ -104,7 +124,7 @@ export function createPaneRuntime(
         spaceId: activeSpaceId(),
         tabId: tab?.id,
         path: tab?.kind === "editor" ? tab.path : undefined,
-        capability: activeEditor()?.gotoLine,
+        capability: activeEditor()?.jumpTo,
         arrival: arrival(),
       };
     },
@@ -187,6 +207,7 @@ export function createPaneRuntime(
   return {
     register,
     beginEditorNavigation,
+    navigateEditor,
     terminal: () => {
       const item = current();
       return item?.kind === "terminal" ? item.capabilities : undefined;

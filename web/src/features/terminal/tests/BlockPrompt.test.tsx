@@ -1,5 +1,5 @@
-import type { BlockMode } from "@shared/modules/terminal/block/lib/modeMachine";
-import type { createShellEditor } from "@shared/modules/terminal/block/lib/shellEditorCore";
+import type { BlockMode } from "@/features/terminal/block/lib/modeMachine";
+import type { createShellEditor } from "@/features/terminal/block/lib/shellEditorCore";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
@@ -77,14 +77,14 @@ vi.mock("@/core/commands", () => ({ commands: mocks.commands }));
 vi.mock("@codemirror/view", () => ({
   runScopeHandlers: mocks.runScopeHandlers,
 }));
-vi.mock("@shared/modules/terminal/block/lib/shellEditorCore", () => ({
+vi.mock("@/features/terminal/block/lib/shellEditorCore", () => ({
   createShellEditor: mocks.createEditor,
   shellPlaceholder: (shortcut: string) => `Hint ${shortcut}`,
 }));
-vi.mock("@shared/modules/terminal/ghostty/ghosttyBlockSessions", () => ({
+vi.mock("@/features/terminal/ghostty/ghosttyBlockSessions", () => ({
   ensureGhosttyBlocks: (id: number) => mocks.states.get(id),
 }));
-vi.mock("@shared/modules/terminal/ghostty/ghosttySession", () => ({
+vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
   focusGhosttySession: mocks.focusTerminal,
   ghosttyCwdForLeaf: (id: number) => `/fixture/${id}`,
   ghosttySelectionForLeaf: mocks.selectedText,

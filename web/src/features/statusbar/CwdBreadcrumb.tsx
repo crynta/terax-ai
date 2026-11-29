@@ -1,5 +1,5 @@
 import { commands, type WorkspaceEnv } from "@/core/commands";
-import { ChromePopover } from "@/features/header/ChromePopover";
+import { ChromePopover } from "@/ui/ChromePopover";
 import { type Segment, segmentsFromCwd } from "@/features/statusbar/pathUtils";
 import { Badge } from "@/ui/badge";
 import {

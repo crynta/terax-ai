@@ -23,7 +23,7 @@ const mocks = vi.hoisted(() => {
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({ listen: mocks.listen }),
 }));
-vi.mock("@shared/modules/agents/lib/sound", () => ({
+vi.mock("@/features/agents/lib/sound", () => ({
   playAgentNotificationSound: mocks.play,
 }));
 

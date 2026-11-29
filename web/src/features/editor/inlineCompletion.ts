@@ -13,11 +13,11 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
-import { normalizeIndent } from "@shared/modules/editor/lib/autocomplete/normalizeIndent";
+import { normalizeIndent } from "@/features/editor/lib/autocomplete/normalizeIndent";
 import {
   type CompletionRequest,
   trimContext,
-} from "@shared/modules/editor/lib/autocomplete/prompt";
+} from "@/features/editor/lib/autocomplete/prompt";
 
 export type InlineCompletionProvider = (
   request: CompletionRequest,

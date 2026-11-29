@@ -2,7 +2,7 @@ import { commands, type PaneNode, type Tab } from "@/core/commands";
 import {
   PaneContent,
   type PaneContentRegistry,
-} from "@/features/panes/PaneContent";
+} from "@/features/panes";
 import { Icon } from "@/ui/Icon";
 import {
   AiContentGenerator02Icon,
@@ -11,8 +11,8 @@ import {
   GitBranchIcon,
   TerminalIcon,
 } from "@hugeicons/core-free-icons";
-import { homeRelativePath } from "@shared/lib/homeRelativePath";
-import { IS_LINUX, IS_MAC, IS_WINDOWS } from "@shared/lib/platform";
+import { homeRelativePath } from "@/core/homeRelativePath";
+import { IS_LINUX, IS_MAC, IS_WINDOWS } from "@/core/platform";
 import type { JSX } from "@solidjs/web";
 import {
   type Component,
@@ -137,8 +137,6 @@ export function WorkspaceInputBar(props: {
   cwd: string | null;
   home: string | null;
   branch?: string | null;
-  attachment?: string;
-  consumeAttachment?(): void;
   assistantVisible: boolean;
   conversationVisible?: boolean;
   onMode: (value: InputMode) => void;

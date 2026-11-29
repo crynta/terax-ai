@@ -1,4 +1,4 @@
-import type { Theme, ThemeMode } from "@shared/modules/theme/types";
+import type { Theme, ThemeMode } from "@/features/theme/types";
 import { createRoot, createSignal, flush } from "solid-js";
 import { expect, it, vi } from "vitest";
 import {
@@ -18,7 +18,7 @@ vi.mock("@/features/theme/ThemeProvider", () => ({
   useTheme: mocks.useTheme,
 }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
-vi.mock("@shared/lib/fonts", () => ({
+vi.mock("@/core/fonts", () => ({
   resolveFontFamily: (name: string) => name || "Detected Mono",
   subscribeSymbolFonts: mocks.subscribeSymbolFonts,
   symbolFontEpoch: mocks.symbolFontEpoch,

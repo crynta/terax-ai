@@ -2,7 +2,7 @@ import type { QueuedEdit_Serialize } from "@/core/commands";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import { ArrowDown01Icon, FileEditIcon } from "@hugeicons/core-free-icons";
-import { cn } from "@shared/lib/utils";
+import { cn } from "@/core/utils";
 import { diffLines } from "diff";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { basename } from "./turnView";

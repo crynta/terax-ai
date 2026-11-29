@@ -40,18 +40,10 @@ jobs:
       - name: Test
         run: pnpm test
 
-      - name: Test Solid frontend
-        run: pnpm test:web
-
-      - name: React Compiler healthcheck (advisory)
-        run: pnpm exec react-compiler-healthcheck
-        continue-on-error: true
-
       - name: Build frontend
         run: pnpm build
 
-      - name: Build Solid frontend
-        run: pnpm build:web
+      - run: pnpm check:dist
 
       - name: Size budget
         run: pnpm size
@@ -78,7 +70,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Terminal models, input, blocks, transport, and renderer lifecycle
-        run: pnpm exec vitest run src/modules/terminal
+        run: pnpm exec vitest run --root web src/features/terminal
 
       - uses: actions/cache@v6
         if: matrix.os == 'macos-latest'

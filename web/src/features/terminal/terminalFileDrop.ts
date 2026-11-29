@@ -1,13 +1,13 @@
 import { commands } from "@/core/commands";
 import { toast } from "@/ui/toast";
-import { nativeDropClientPoint } from "@shared/lib/nativeDropPoint";
-import { IS_WINDOWS } from "@shared/lib/platform";
-import { shellDialect } from "@shared/lib/shellQuote";
+import { nativeDropClientPoint } from "@/core/nativeDropPoint";
+import { IS_WINDOWS } from "@/core/platform";
+import { shellDialect } from "@/core/shellQuote";
 import {
   ghosttyPtyIdForLeaf,
   pasteIntoGhosttySession,
-} from "@shared/modules/terminal/ghostty/ghosttySession";
-import { formatDroppedPaths } from "@shared/modules/terminal/lib/quoteShellPath";
+} from "@/features/terminal/ghostty/ghosttySession";
+import { formatDroppedPaths } from "@/features/terminal/lib/quoteShellPath";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { createSignal, onSettled } from "solid-js";

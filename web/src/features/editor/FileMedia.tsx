@@ -1,13 +1,13 @@
 import type { WorkspaceEnv } from "@/core/commands";
-import { createAssetGrant } from "@/features/preview/assetGrant";
+import { createAssetGrant } from "@/core/assetGrant";
 import {
   bindMediaPlayback,
   type MediaPreviewKind,
-} from "@shared/modules/editor/lib/mediaPreview";
+} from "@/features/editor/lib/mediaPreview";
 import {
   getWindowInactive,
   subscribeWindowInactive,
-} from "@shared/modules/theme/windowActivity";
+} from "@/features/theme";
 import {
   createEffect,
   createSignal,

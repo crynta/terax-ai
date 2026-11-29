@@ -11,7 +11,7 @@ const commands = vi.hoisted(() => ({
   gitCommitFileDiff: vi.fn(),
 }));
 vi.mock("@/core/commands", () => ({ commands }));
-vi.mock("@/lib/fonts", () => ({ detectMonoFontFamily: () => "monospace" }));
+vi.mock("@/core/fonts", () => ({ detectMonoFontFamily: () => "monospace" }));
 
 type WorkingTab = Extract<Tab, { kind: "git-diff" }>;
 type CommitTab = Extract<Tab, { kind: "git-commit-file" }>;

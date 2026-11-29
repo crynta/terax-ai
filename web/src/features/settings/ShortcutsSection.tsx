@@ -1,5 +1,5 @@
 import type { KeyBinding, ShortcutId } from "@/core/commands";
-import { shortcutLabel } from "@/features/shortcuts/shortcuts";
+import { shortcutLabel } from "@/features/shortcuts";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import { Input } from "@/ui/input";
@@ -12,7 +12,7 @@ import {
 import {
   SHORTCUT_GROUPS,
   SHORTCUTS,
-} from "@shared/modules/shortcuts/shortcuts";
+} from "@/features/shortcuts";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { SectionHeader, useSettings } from "./form";
 

@@ -1,5 +1,5 @@
 import { Button } from "@/ui/button";
-import type { HighlightedNode } from "@shared/components/ai-elements/chat-code-lezer";
+import type { HighlightedNode } from "@/core/codeHighlight";
 import { dynamic } from "@solidjs/web";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { lexer, type MarkedToken, type Token } from "marked";
@@ -328,7 +328,7 @@ function FencedCode(props: {
       setNodes(null);
       if (!source) return;
       let stale = false;
-      void import("@shared/components/ai-elements/chat-code-lezer")
+      void import("@/core/codeHighlight")
         .then(({ highlight }) => highlight(source.text, source.lang))
         .then((result) => {
           if (!stale) setNodes(result);

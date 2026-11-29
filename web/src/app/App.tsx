@@ -2,8 +2,16 @@ import { CloseDialog } from "@/app/CloseDialog";
 import { reportError } from "@/app/close";
 import { NewFileDialog } from "@/app/NewFileDialog";
 import { repositorySummary } from "@/app/repositorySummary";
+import {
+  AfterFirstShow,
+  FileExplorer,
+  GitDiffPane,
+  GitHistoryPane,
+  SourceControlPanel,
+} from "@/app/repositoryViews";
 import { ShellDialog } from "@/app/ShellDialog";
 import { createTabSwitcher, TabSwitcherHud } from "@/app/TabSwitcher";
+import { installThemeEditing } from "@/app/theme-editing/themeEditBridge";
 import { createWindowLifecycle } from "@/app/windowLifecycle";
 import {
   type AgentEntity_Serialize,
@@ -17,46 +25,51 @@ import {
   type WorkspaceCommand_Deserialize,
   type WorkspaceEnv,
 } from "@/core/commands";
+import { KEY_SEP } from "@/core/platform";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import { workspaceTopics } from "@/core/workspace";
-import type { FileExplorerHandle } from "@/features/explorer/FileExplorer";
-import {
-  GitDiffPane,
-  AfterFirstShow,
-  FileExplorer,
-  SourceControlPanel,
-  GitHistoryPane,
-} from "@/app/repositoryViews";
-import { isMarkdownPath } from "@shared/lib/utils";
-import { Header } from "@/features/header/Header";
+import { createAgentDecisionReadiness } from "@/features/agents";
+import { loadBenchBridge } from "@/features/bench";
+import { loadChatIntegrations, loadChatSurface } from "@/features/chat";
+import { installControlBridge } from "@/features/control";
+import type { InlineCompletionProvider } from "@/features/editor";
+import { editorRegistry } from "@/features/editor";
+import type { FileExplorerHandle } from "@/features/explorer";
+import { Header } from "@/features/header";
 import {
   activeTerminalCwd,
   type InputMode,
   WorkspaceInputBar,
-} from "@/features/input-bar/WorkspaceInputBar";
+} from "@/features/input-bar";
+import { LspProvider, loadLspStatusPill } from "@/features/lsp";
+import { loadWorkspacePalette } from "@/features/palette";
 import {
+  capturePaneBounds,
+  createEditorOpener,
+  createPaneRuntime,
   PaneContent,
-  type PaneContentRegistry,
   type PaneContentData,
-} from "@/features/panes/PaneContent";
-import { capturePaneBounds, PaneTree } from "@/features/panes/PaneTree";
-import { previewRegistry } from "@/features/preview/registry";
-import { createPaneRuntime } from "@/features/panes/paneRuntime";
-import { installThemeEditing } from "@/features/settings/appearance/themeEditBridge";
+  type PaneContentRegistry,
+  PaneTree,
+} from "@/features/panes";
+import { previewRegistry } from "@/features/preview";
 import {
   installShortcuts,
   type ShortcutHandlers,
   shellShortcutDisabled,
   shortcutLabel,
   tabDigit,
-} from "@/features/shortcuts/shortcuts";
-import { createSidebar, Sidebar } from "@/features/sidebar/Sidebar";
-import { SpaceSwitcher } from "@/features/spaces/SpaceSwitcher";
-import { StatusBar } from "@/features/statusbar/StatusBar";
-import { AgentLauncher } from "@/features/tabs/AgentLauncher";
-import { TabBar } from "@/features/tabs/TabBar";
-import { UpdaterNotice } from "@/features/updater/UpdaterNotice";
-import { KEY_SEP } from "@shared/lib/platform";
+} from "@/features/shortcuts";
+import { createSidebar, Sidebar } from "@/features/sidebar";
+import { SpaceSwitcher } from "@/features/spaces";
+import { StatusBar } from "@/features/statusbar";
+import { AgentLauncher, TabBar } from "@/features/tabs";
+import type { createTerminalFeature } from "@/features/terminal";
+import {
+  loadTerminalDiagnostics,
+  terminalDiagnosticsEnabled,
+} from "@/features/terminal";
+import { UpdaterNotice } from "@/features/updater";
 import { isTauri } from "@tauri-apps/api/core";
 import { homeDir } from "@tauri-apps/api/path";
 import {
@@ -64,11 +77,18 @@ import {
   createMemo,
   createSignal,
   For,
+  Loading,
   lazy,
   Show,
 } from "solid-js";
 
-const ChatSurface = lazy(() => import("@/features/chat/ChatSurface"));
+const LspStatusPill = lazy(loadLspStatusPill, {
+  export: "LspStatusPill",
+});
+
+const ChatSurface = lazy(loadChatSurface);
+const WorkspacePalette = lazy(loadWorkspacePalette);
+const BenchBridge = __TERAX_BENCH__ ? lazy(loadBenchBridge) : null;
 
 function filePath(tab?: Tab_Serialize) {
   if (tab?.kind === "editor" || tab?.kind === "markdown") return tab.path;
@@ -89,6 +109,8 @@ async function runPaneAction(action: () => void | Promise<void>) {
 export function App(props: {
   registry?: PaneContentRegistry;
   terminals?: typeof createTerminalFeature;
+  completeInline?: InlineCompletionProvider;
+  reviewWrite?: (approvalId: string, approved: boolean) => Promise<void>;
 }) {
   const native = isTauri();
   const { workspace, space } = workspaceTopics(native);
@@ -96,6 +118,13 @@ export function App(props: {
   const prefs = native
     ? (useTopic("settings") as { value?: Settings_Serialize })
     : undefined;
+  if (native && terminalDiagnosticsEnabled()) {
+    void loadTerminalDiagnostics().then(({ installTerminalDiagnostics }) =>
+      installTerminalDiagnostics(
+        () => prefs?.value?.terminalRenderer ?? "auto",
+      ),
+    );
+  }
   const entities = native
     ? (useTopic("agents") as { value?: Record<string, AgentEntity_Serialize> })
     : undefined;
@@ -121,6 +150,12 @@ export function App(props: {
     space()?.tabs.find((tab) => tab.id === space()?.activeTabId),
   );
   const paneRuntime = createPaneRuntime(active, () => meta()?.id);
+  if (native) {
+    installControlBridge({
+      ready: () => workspace()?.activeId != null,
+      navigate: paneRuntime.navigateEditor,
+    });
+  }
   const cwd = createMemo(() => activeTerminalCwd(active()));
   const activeTerminal = () => {
     const tab = active();
@@ -146,53 +181,6 @@ export function App(props: {
     setMini(false);
     setAssistantVisible(true);
   };
-  const registry: PaneContentRegistry = {
-    chat: (pane) => (
-      <ChatSurface
-        visible={pane.visible}
-        mini={mini()}
-        expand={openAssistant}
-        onOpenConversation={() => setMini(true)}
-        settings={prefs?.value}
-        cwd={privateTerminal() ? null : cwd()}
-        workspaceRoot={meta()?.root}
-        activeFile={filePath(active())}
-        terminalPrivate={privateTerminal()}
-        workspace={environment()}
-        selection={selection()}
-        onSelectionConsumed={() => setSelection(undefined)}
-        onRunInTerminal={
-          paneRuntime.terminal()?.submit && !privateTerminal()
-            ? (command) => {
-                void runPaneAction(() =>
-                  paneRuntime.terminal()?.submit?.(command),
-                );
-              }
-            : undefined
-        }
-        onReviewEdit={
-          props.registry?.["ai-diff"]
-            ? async (sessionId, edit) => {
-                const id = meta()?.id;
-                if (!id) throw new Error("The review workspace is unavailable");
-                const { createNativeAiIntegrations } = await import(
-                  "@/features/chat/nativeIntegrations"
-                );
-                await createNativeAiIntegrations()
-                  .reviewedWrites(
-                    (scope) =>
-                      workspace()?.spaces.find((s) => s.id === scope)?.env,
-                  )
-                  .open(id, sessionId, edit);
-              }
-            : undefined
-        }
-        onClose={() => setMini(false)}
-        onOpenSettings={() => settings("models")}
-      />
-    ),
-    ...props.registry,
-  };
   function privateTerminal() {
     const tab = active();
     return tab?.kind === "terminal" && tab.private;
@@ -211,8 +199,24 @@ export function App(props: {
     leaves: readonly number[];
   }>();
   const [attachment, setAttachment] = createSignal<string>();
+  function attachFile(path: string) {
+    if (privateTerminal()) return;
+    setAttachment(path);
+    openAssistant();
+  }
   let explorer: FileExplorerHandle | undefined;
   let pendingSearch = false;
+  let explorerSearch: (() => void) | undefined;
+  function registerExplorerSearch(focus: () => void) {
+    explorerSearch = focus;
+    if (pendingSearch) {
+      pendingSearch = false;
+      focus();
+    }
+    return () => {
+      if (explorerSearch === focus) explorerSearch = undefined;
+    };
+  }
   let pendingFocus = false;
   let surface!: HTMLDivElement;
   let focusSearch: (() => void) | undefined;
@@ -284,13 +288,6 @@ export function App(props: {
     const id = meta()?.id;
     if (id) act({ kind: "openTab", spaceId: id, tab, activate: true });
   }
-  const openEditor = createEditorOpener({
-    spaceId: () => meta()?.id,
-    root,
-    env: environment,
-    active,
-    editor: paneRuntime.editor,
-  });
   function terminal(blocks = false, privateTab = false) {
     open({ kind: "terminal", cwd: root(), blocks, private: privateTab });
   }
@@ -314,6 +311,49 @@ export function App(props: {
         activateAgent(notification.tabId, notification.leafId);
     },
   });
+  const editorSpaces = createMemo(
+    () =>
+      new Map(
+        (workspace()?.openEditors ?? []).map(
+          ({ spaceId, tab }) => [tab.id, spaceId] as const,
+        ),
+      ),
+  );
+  const panels = createMemo(() => {
+    const tabs = space()?.tabs ?? [];
+    const currentIds = new Set(tabs.map((tab) => tab.id));
+    return [
+      ...tabs,
+      ...(workspace()?.openEditors ?? [])
+        .filter(({ tab }) => !currentIds.has(tab.id))
+        .map(({ tab }) => tab),
+    ];
+  });
+  const openEditor = createEditorOpener({
+    spaceId: () => meta()?.id,
+    root,
+    env: environment,
+    active,
+    editor: paneRuntime.editor,
+  });
+  const previews = previewRegistry({
+    spaceId: () => meta()?.id,
+    workspace: environment,
+    root: () => {
+      const terminal = space()?.tabs.find(
+        (tab) => tab.kind === "terminal" && tab.cwd,
+      );
+      return cwd() ?? (terminal?.kind === "terminal" ? terminal.cwd : null);
+    },
+  });
+  async function openPaletteFile(path: string, line?: number, column?: number) {
+    if (line !== undefined) return openEditor(path, line, column);
+    const paletteRoot = root();
+    const env = environment();
+    const tabId = await previews.openFile(path);
+    if (tabId != null && paletteRoot && env)
+      await commands.paletteRecordRecentFile(paletteRoot, path, env);
+  }
   const terminalFeature = props.terminals?.({
     space,
     spaceId: () => meta()?.id,
@@ -321,18 +361,39 @@ export function App(props: {
     close: close.request,
     beginEditorNavigation: paneRuntime.beginEditorNavigation,
     toggleAssistant,
-    attach: props.registry?.chat
-      ? (text) => {
-          setAttachment(text);
-          openAssistant();
+    attach: (text) => {
+      if (privateTerminal()) return;
+      setSelection({ kind: "selection", source: "terminal", text });
+      openAssistant();
+    },
+  });
+  const review = async () => {
+    const { nativeAiIntegrations } = await loadChatIntegrations();
+    return nativeAiIntegrations.reviewedWrites(
+      (id) => workspace()?.spaces.find((space) => space.id === id)?.env,
+    );
+  };
+  const editorViews = editorRegistry({
+    spaceFor: (tabId) => {
+      const id = editorSpaces().get(tabId);
+      return id ? workspace()?.spaces.find((space) => space.id === id) : meta();
+    },
+    open: openEditor,
+    close: (tabId) => void close.request({ kind: "tab", tabId }),
+    review:
+      props.reviewWrite ??
+      (async (id, approved) => (await review()).decide(id, approved)),
+    completeInline: props.completeInline,
+    nativeCompletion: native
+      ? async (request, signal, workspace) => {
+          const { nativeAiIntegrations } = await loadChatIntegrations();
+          return nativeAiIntegrations.inlineCompletion(workspace)(
+            request,
+            signal,
+          );
         }
       : undefined,
   });
-  const registry = createMemo<PaneContentRegistry | undefined>(() =>
-    terminalFeature && prefs?.value && environment()
-      ? { terminal: terminalFeature.Terminal, ...props.registry }
-      : props.registry,
-  );
   const switcher = createTabSwitcher(space, (tabId) =>
     act({ kind: "focusTab", tabId }),
   );
@@ -403,26 +464,15 @@ export function App(props: {
     "pane.swapDown": () => swap("down"),
     "sidebar.toggle": sidebar.toggle,
     "pane.source": () => sidebar.cycleView("source-control"),
-    "explorer.search": () => {
-      if (!props.registry?.explorer) return setPalette("files");
-      sidebar.openView("explorer");
-      if (explorerSearch) {
-        const focus = explorerSearch;
-        requestAnimationFrame(() => {
-          if (
-            explorerSearch === focus &&
-            sidebar.view() === "explorer" &&
-            !sidebar.collapsed()
-          )
-            focus();
-        });
-      } else searchOnMount = true;
-    },
     "explorer.focus": sidebar.toggleExplorerFocus,
     "explorer.search": () => {
       sidebar.openView("explorer");
-      if (explorer && !sidebar.collapsed()) explorer.focusSearch();
-      else pendingSearch = true;
+      const focus = explorerSearch ?? explorer?.focusSearch;
+      if (!focus) pendingSearch = true;
+      else
+        requestAnimationFrame(() => {
+          if (sidebar.view() === "explorer" && !sidebar.collapsed()) focus();
+        });
     },
     "explorer.toggleHidden": () => {
       sidebar.openView("explorer");
@@ -472,9 +522,7 @@ export function App(props: {
     return {
       "terminal.clear": terminal?.clear && (() => terminal.clear?.()),
       "terminal.toggleInput":
-        blockTab() && (props.registry?.chat || !terminal?.toggleInput)
-          ? toggleAssistant
-          : terminal?.toggleInput && (() => terminal.toggleInput?.()),
+        terminal?.toggleInput ?? (blockTab() ? toggleAssistant : undefined),
       "blocks.prev":
         terminal?.navigateBlocks && (() => terminal.navigateBlocks?.(-1)),
       "blocks.next":
@@ -514,54 +562,6 @@ export function App(props: {
       (Object.hasOwn(runtimeHandlers(), id) && !runtimeHandlers()[id]) ||
       shellShortcutDisabled(id, e, { activeTab: active(), hasSelection }),
   });
-  const paletteActions = () => [
-    ...(paneRuntime.editor()?.saveAs
-      ? [
-          {
-            id: "editor.saveAs",
-            title: "Save As…",
-            group: "Editor",
-            run: () =>
-              void runPaneAction(() => paneRuntime.editor()?.saveAs?.()),
-          },
-        ]
-      : []),
-    ...SHORTCUTS.flatMap((item) => {
-      const handler = handlers()[item.id];
-      if (
-        !handler ||
-        item.id === "tab.selectByIndex" ||
-        item.id.startsWith("commandPalette.") ||
-        item.id === "tab.next" ||
-        item.id === "tab.prev"
-      )
-        return [];
-      return [
-        {
-          id: item.id,
-          title: item.label,
-          group: item.group,
-          run: () => handler(new KeyboardEvent("keydown")),
-        },
-      ];
-    }),
-    ...(workspace()?.spaces ?? [])
-      .filter((s) => s.id !== meta()?.id)
-      .map((s) => ({
-        id: `spaces.switch.${s.id}`,
-        title: `Switch to ${s.name}`,
-        group: "Spaces",
-        run: () => act({ kind: "switchSpace", spaceId: s.id }),
-      })),
-    ...(space()?.tabs ?? [])
-      .filter((t) => t.id !== active()?.id)
-      .map((t) => ({
-        id: `tabs.switch.${t.id}`,
-        title: tabLabel(t),
-        group: "Tabs",
-        run: () => act({ kind: "focusTab", tabId: t.id }),
-      })),
-  ];
   async function openGitHistory(path = repository.graphPath() ?? root()) {
     const spaceId = meta()?.id,
       env = environment();
@@ -572,11 +572,7 @@ export function App(props: {
     open({ kind: "gitHistory", repoRoot: info.repoRoot, branch: info.branch });
   }
   function openFile(path: string, pin = false) {
-    open(
-      isMarkdownPath(path)
-        ? { kind: "markdown", path }
-        : { kind: "editor", path, pin },
-    );
+    void previews.openFile(path, pin).catch(reportError);
   }
   function openTerminal(path: string) {
     open({ kind: "terminal", cwd: path, blocks: false, private: false });
@@ -653,12 +649,7 @@ export function App(props: {
             onPathsDeleted={closeDeleted}
             canReplacePath={canReplace}
             pathDropTarget={p.pathDrop}
-            onAttachToAgent={(path) => {
-              if (props.registry?.chat) {
-                setAttachment(path);
-                openAssistant();
-              } else settings("models");
-            }}
+            onAttachToAgent={attachFile}
             register={(handle) => {
               explorer = handle;
               if (handle && pendingFocus) {
@@ -695,6 +686,13 @@ export function App(props: {
             onOpenFile={openFile}
             onOpenDiff={open}
             onOpenHistory={() => openGitHistory().catch(reportError)}
+            generateCommitMessage={async (repoRoot, workspace) => {
+              const { nativeAiIntegrations } = await loadChatIntegrations();
+              return nativeAiIntegrations.generateCommitMessage(
+                repoRoot,
+                workspace ?? undefined,
+              );
+            }}
           />
         </Loading>
       </AfterFirstShow>
@@ -713,11 +711,58 @@ export function App(props: {
         </Loading>
       </Show>
     ),
+  };
+  const registry: PaneContentRegistry = {
+    ...views,
+    ...previews.registry,
+    ...editorViews,
     "git-diff": DiffView,
     "git-commit-file": DiffView,
+    get terminal() {
+      return prefs?.value && environment()
+        ? terminalFeature?.Terminal
+        : undefined;
+    },
+    chat: (pane) => (
+      <Loading>
+        <ChatSurface
+          visible={pane.visible}
+          mini={mini()}
+          expand={openAssistant}
+          onOpenConversation={() => setMini(true)}
+          settings={prefs?.value}
+          cwd={privateTerminal() ? null : cwd()}
+          workspaceRoot={meta()?.root}
+          activeFile={filePath(active())}
+          terminalPrivate={privateTerminal()}
+          workspace={environment()}
+          selection={selection()}
+          onSelectionConsumed={() => setSelection(undefined)}
+          onRunInTerminal={
+            paneRuntime.terminal()?.submit && !privateTerminal()
+              ? (command) => {
+                  void runPaneAction(() =>
+                    paneRuntime.terminal()?.submit?.(command),
+                  );
+                }
+              : undefined
+          }
+          attachmentPath={pane.attachment}
+          onAttachmentConsumed={pane.consumeAttachment}
+          onReviewEdit={async (sessionId, edit) => {
+            const id = meta()?.id;
+            if (!id) throw new Error("The review workspace is unavailable");
+            await (await review()).open(id, sessionId, edit);
+            setMini(false);
+          }}
+          onClose={() => setMini(false)}
+          onOpenSettings={() => settings("models")}
+        />
+      </Loading>
+    ),
+    ...props.registry,
   };
-  const registry = createMemo(() => ({ ...views, ...props.registry }));
-  return (
+  const shell = () => (
     <div class="relative flex h-screen flex-col overflow-hidden bg-frame text-foreground">
       <Show when={!zen()}>
         <Header
@@ -769,7 +814,16 @@ export function App(props: {
           renderView={(view) => (
             <div tabindex={-1} class="h-full min-h-0 terax-panel-in">
               <PaneContent
-                content={{ kind: view, visible: !sidebar.collapsed() }}
+                content={
+                  view === "explorer"
+                    ? {
+                        kind: view,
+                        visible: !sidebar.collapsed(),
+                        pathDrop: terminalFeature?.pathDrop,
+                        registerSearch: registerExplorerSearch,
+                      }
+                    : { kind: view, visible: !sidebar.collapsed() }
+                }
                 registry={registry}
               />
             </div>
@@ -787,7 +841,7 @@ export function App(props: {
                   aria-hidden="true"
                   class="zoom-exempt pointer-events-none absolute inset-0 overflow-hidden"
                 />
-                <For each={space()?.tabs} keyed={(tab) => tab.id}>
+                <For each={panels()} keyed={(tab) => tab.id}>
                   {(tab) => (
                     <Show
                       when={!tab().cold || tab().id === space()?.activeTabId}
@@ -820,20 +874,18 @@ export function App(props: {
               </div>
               <WorkspaceInputBar
                 native={native}
-                prompt={terminalFeature?.Prompt}
-                leafId={activeTerminal()?.activeLeafId}
-                shortcut={shortcut("terminal.toggleInput")}
-                attachment={attachment()}
-                consumeAttachment={() => setAttachment(undefined)}
                 block={blockTab()}
                 terminal={active()?.kind === "terminal"}
                 cwd={cwd()}
                 home={home()}
                 branch={repo()?.branch}
+                prompt={terminalFeature?.Prompt}
+                leafId={activeTerminal()?.activeLeafId}
+                shortcut={shortcut("terminal.toggleInput")}
                 attachment={attachment()}
                 consumeAttachment={() => setAttachment(undefined)}
-                assistantVisible={assistantVisible()}
                 conversationVisible={mini()}
+                assistantVisible={assistantVisible()}
                 onMode={setInputMode}
                 registry={registry}
               />
@@ -888,21 +940,47 @@ export function App(props: {
       <TabSwitcherHud view={space()} controller={switcher} />
       <Show when={palette()} keyed>
         {(mode) => (
-          <ShellPalette
-            initialMode={mode}
-            actions={paletteActions()}
-            root={root()}
-            env={meta()?.env ?? { kind: "local" }}
-            showHidden={!!prefs?.value?.showHidden}
-            onOpenFile={(path, line, column) =>
-              void (
-                line === undefined
-                  ? previews.openFile(path)
-                  : openEditor(path, line, column)
-              ).catch(reportError)
-            }
-            onDismiss={() => setPalette(null)}
-          />
+          <Loading>
+            <WorkspacePalette
+              initialMode={mode}
+              handlers={handlers()}
+              shortcut={shortcut}
+              openShortcuts={() => settings("shortcuts")}
+              openGit={() => void openGitHistory().catch(reportError)}
+              newSpace={() => {
+                const env = environment();
+                if (env)
+                  act({
+                    kind: "createSpace",
+                    name: `Space ${(workspace()?.spaces.length ?? 0) + 1}`,
+                    root: root(),
+                    env,
+                  });
+              }}
+              switchSpace={(spaceId) => act({ kind: "switchSpace", spaceId })}
+              switchTab={(tabId) => act({ kind: "focusTab", tabId })}
+              spaces={workspace()?.spaces ?? []}
+              activeSpaceId={meta()?.id}
+              tabs={space()?.tabs ?? []}
+              activeTab={active()}
+              searchable={!!paneRuntime.search()}
+              root={root()}
+              env={environment() ?? { kind: "local" }}
+              showHidden={!!prefs?.value?.showHidden}
+              onOpenFile={(path, line, column) =>
+                void openPaletteFile(path, line, column).catch(reportError)
+              }
+              saveAs={
+                paneRuntime.editor()?.saveAs
+                  ? () =>
+                      void runPaneAction(() => paneRuntime.editor()?.saveAs?.())
+                  : undefined
+              }
+              launchAgents={() => setDialog("agents")}
+              insertCommand={paneRuntime.terminal()?.insertCommand}
+              onDismiss={() => setPalette(null)}
+            />
+          </Loading>
         )}
       </Show>
       <Show when={dialog() === "editor" && meta()}>
@@ -933,6 +1011,15 @@ export function App(props: {
           </Show>
         </ShellDialog>
       </Show>
+      {__TERAX_BENCH__ && BenchBridge && (
+        <Loading>
+          <BenchBridge
+            space={space}
+            spaceId={() => meta()?.id}
+            renderer={() => prefs?.value?.terminalRenderer ?? "auto"}
+          />
+        </Loading>
+      )}
       <CloseDialog
         plan={close.pending()}
         tabs={space()?.tabs ?? []}

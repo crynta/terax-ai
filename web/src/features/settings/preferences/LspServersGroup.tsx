@@ -15,8 +15,8 @@ import {
   Refresh01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
-import { allServers, type LspPreset } from "@shared/modules/lsp/lib/presets";
-import { resolveLspSwitchState } from "@shared/settings/components/lspSwitchState";
+import { allServers, type LspPreset } from "@/core/lspPresets";
+import { resolveLspSwitchState } from "@/features/settings/components/lspSwitchState";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   createEffect,

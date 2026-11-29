@@ -5,7 +5,7 @@
 #   export-tree.sh DEST [REV]        REV defaults to HEAD
 #
 # The repository is read-only. DEST must not exist yet.
-set -eu
+set -euo pipefail
 dest="${1:?usage: export-tree.sh DEST [REV]}"
 rev="${2:-HEAD}"
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -21,8 +21,12 @@ else
 fi
 mkdir -p "$dest"
 git -C "$repo" archive "$rev" | tar -x -C "$dest"
-ln -s "$repo/node_modules" "$dest/node_modules"
-if [ "$frontend" = web ] && [ -d "$repo/web/node_modules" ]; then
-  ln -s "$repo/web/node_modules" "$dest/web/node_modules"
+if cmp -s "$repo/pnpm-lock.yaml" "$dest/pnpm-lock.yaml" && [ -d "$repo/node_modules" ]; then
+  ln -s "$repo/node_modules" "$dest/node_modules"
+  if [ "$frontend" = web ] && [ -d "$repo/web/node_modules" ]; then
+    ln -s "$repo/web/node_modules" "$dest/web/node_modules"
+  fi
+else
+  echo "Install the exported revision's dependencies with pnpm install --frozen-lockfile in $dest."
 fi
 echo "exported $rev to $dest"

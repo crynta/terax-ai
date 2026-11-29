@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@/core/commands", () => ({ commands: mocks }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false }));
-vi.mock("@shared/modules/terminal/ghostty/ghosttySession", () => ({
+vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
   ghosttyPtyIdForLeaf: mocks.ptyForLeaf,
   pasteIntoGhosttySession: mocks.paste,
 }));

@@ -7,8 +7,8 @@ import {
   type PaneNode,
   type Tab,
 } from "@/core/commands";
-import { listenForAgentNotificationEffects } from "@/features/agents/notificationEffects";
-import { paneLeafIds } from "@/features/panes/PaneTree";
+import { listenForAgentNotificationEffects } from "@/features/agents";
+import { paneLeafIds } from "@/features/panes";
 import { toast } from "@/ui/toast";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";

@@ -8,7 +8,7 @@ const native = vi.hoisted(() => ({
   wslListDistros: vi.fn(),
 }));
 vi.mock("@/core/commands", () => ({ commands: native }));
-vi.mock("@shared/lib/platform", () => ({ IS_WINDOWS: true }));
+vi.mock("@/core/platform", () => ({ IS_WINDOWS: true }));
 
 afterEach(cleanup);
 

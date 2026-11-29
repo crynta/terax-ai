@@ -11,10 +11,7 @@ const mocks = vi.hoisted(() => {
     model: () => null,
     screenReader: () => false,
     focus: vi.fn(),
-    write: vi.fn(),
     writeAtPrompt: vi.fn(),
-    getBuffer: vi.fn(),
-    getBufferAsync: vi.fn(),
     getSelection: vi.fn(),
   };
   return {
@@ -39,10 +36,10 @@ vi.mock("../createTerminalSession", () => ({
 vi.mock("../TerminalBlockOverlay", () => ({
   default: () => null,
 }));
-vi.mock("@shared/modules/terminal/ghostty/ghosttySession", () => ({
+vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
   ghosttyBlockGeometry: () => ({ top: 10, height: 20 }),
 }));
-vi.mock("@shared/modules/terminal/ghostty/ghosttyBlockSessions", () => ({
+vi.mock("@/features/terminal/ghostty/ghosttyBlockSessions", () => ({
   ghosttyBlocks: () => mocks.blocks,
 }));
 

@@ -5,17 +5,17 @@ import {
   type AgentsSummary,
   commands,
 } from "@/core/commands";
-import { AgentPermission } from "@/features/agents/AgentPermission";
+import { AgentPermission } from "@/features/agents";
 import { AgentAlerts } from "@/features/header/AgentAlerts";
 import { AgentMark } from "@/features/header/AgentMark";
-import { ChromePopover } from "@/features/header/ChromePopover";
+import { ChromePopover } from "@/ui/ChromePopover";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import {
   CheckmarkCircle02Icon,
   Notification01Icon,
 } from "@hugeicons/core-free-icons";
-import { displayAgent } from "@shared/modules/agents/lib/format";
+import { displayAgent } from "@/features/agents";
 import { createMemo, For, Show } from "solid-js";
 
 const label = "Agent notifications";

@@ -14,8 +14,8 @@ import {
   Tick02Icon,
   ToolsIcon,
 } from "@hugeicons/core-free-icons";
-import { cn } from "@shared/lib/utils";
-import { estimateMessageHeight } from "@shared/modules/ai/components/messageHeightEstimate";
+import { cn } from "@/core/utils";
+import { estimateMessageHeight } from "@/features/chat/components/messageHeightEstimate";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { ChatMarkdown } from "./ChatMarkdown";
 import {

@@ -1,4 +1,4 @@
-import { ChromePopover } from "@/features/header/ChromePopover";
+import { ChromePopover } from "@/ui/ChromePopover";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import {
@@ -6,7 +6,7 @@ import {
   FavouriteIcon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
-import { cn } from "@shared/lib/utils";
+import { cn } from "@/core/utils";
 import { createMemo, createSignal, For, Show } from "solid-js";
 
 export interface ModelChoice {

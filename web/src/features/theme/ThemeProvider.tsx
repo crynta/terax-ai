@@ -1,22 +1,22 @@
 import { commands } from "@/core/commands";
 import { useTopic } from "@/core/state";
-import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@shared/lib/platform";
-import { bindTerminalWindowFocus } from "@shared/modules/terminal/ghostty/renderScheduling";
-import { subscribeWindowPresentation } from "@shared/modules/terminal/ghostty/windowPresentation";
-import { applyTheme, clearTheme } from "@shared/modules/theme/applyTheme";
-import { installLivePageResizeInBrowser } from "@shared/modules/theme/livePageResize";
-import { getBuiltinTheme, getDefaultTheme } from "@shared/modules/theme/themes";
+import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/core/platform";
+import { bindTerminalWindowFocus } from "@/core/renderScheduling";
+import { subscribeWindowPresentation } from "@/core/windowPresentation";
+import { applyTheme, clearTheme } from "@/features/theme/applyTheme";
+import { installLivePageResizeInBrowser } from "@/features/theme/livePageResize";
+import { getBuiltinTheme, getDefaultTheme } from "@/features/theme/themes";
 import {
   DEFAULT_THEME_ID,
   type Theme,
   type ThemeMode,
-} from "@shared/modules/theme/types";
-import { validateTheme } from "@shared/modules/theme/validateTheme";
-import { applyVibrancy } from "@shared/modules/theme/vibrancy";
+} from "@/features/theme/types";
+import { validateTheme } from "@/features/theme/validateTheme";
+import { applyVibrancy } from "@/features/theme/vibrancy";
 import {
   bindDomWindowFocus,
   installWindowActivity,
-} from "@shared/modules/theme/windowActivity";
+} from "@/features/theme/windowActivity";
 import { isTauri } from "@tauri-apps/api/core";
 import {
   createContext,

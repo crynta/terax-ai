@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   writeToGhosttySession: vi.fn(),
 }));
 vi.mock("@/core/commands", () => ({ commands: mocks }));
-vi.mock("@shared/modules/terminal/ghostty/ghosttySession", () => mocks);
+vi.mock("@/features/terminal/ghostty/ghosttySession", () => mocks);
 
 const group: SpaceView_Serialize = {
   activeTabId: 44,

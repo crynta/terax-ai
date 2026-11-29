@@ -9,7 +9,7 @@ import {
   type Eol,
   normalizeToLf,
   restoreEol,
-} from "@shared/modules/editor/lib/eol";
+} from "@/features/editor/lib/eol";
 
 export const FORCE_READ_LIMIT = 50 * 1024 * 1024;
 export type DocumentState =

@@ -1,5 +1,5 @@
 import type { EditorFormatter } from "@/core/commands";
-import { quoteShellArg } from "@shared/lib/shellQuote";
+import { quoteShellArg } from "@/core/shellQuote";
 
 export type ExternalFormatter = Exclude<EditorFormatter, "lsp">;
 

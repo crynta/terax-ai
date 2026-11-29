@@ -1,5 +1,5 @@
 import type { Meta, Node_Serialize } from "@/core/commands";
-import { pathBasename } from "@shared/modules/explorer/lib/pathParent";
+import { pathBasename } from "@/core/pathParent";
 
 export type TreeNodes = Record<string, Node_Serialize | undefined>;
 export type Edit = { path: string; kind: "rename" | "file" | "dir" };

@@ -1,6 +1,6 @@
 import type { GitChangedFile_Serialize, WorkspaceEnv } from "@/core/commands";
 import { hostRevealPath, revealLabel } from "@/core/desktopPaths";
-import { Menu, type MenuAction } from "@/features/tabs/Menu";
+import { Menu, type MenuAction } from "@/ui/Menu";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
 import { FileIcon } from "@/ui/FileIcon";
@@ -13,7 +13,7 @@ import {
   MoreHorizontalIcon,
   RemoveSquareIcon,
 } from "@hugeicons/core-free-icons";
-import { IS_WINDOWS } from "@shared/lib/platform";
+import { IS_WINDOWS } from "@/core/platform";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { createMemo, createSignal, createUniqueId, Show } from "solid-js";

@@ -1,6 +1,6 @@
 import type { EditorFormatter } from "@/core/commands";
-import { shortcutLabel } from "@/features/shortcuts/shortcuts";
-import { EXPOSED_LANGUAGES } from "@/features/tabs/languageCatalog";
+import { shortcutLabel } from "@/features/shortcuts";
+import { EXPOSED_LANGUAGES } from "@/features/tabs";
 import { Icon } from "@/ui/Icon";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { For, Show } from "solid-js";

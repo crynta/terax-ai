@@ -1,4 +1,4 @@
-import { shortcutLabel } from "@/features/shortcuts/shortcuts";
+import { shortcutLabel } from "@/features/shortcuts";
 import { Switch } from "@/ui/switch";
 import {
   compatModelIdForEndpoint,
@@ -12,7 +12,7 @@ import {
   PROVIDERS,
   type ProviderId,
   providerNeedsKey,
-} from "@shared/modules/ai/config";
+} from "@/features/chat";
 import { createMemo, For, Show } from "solid-js";
 import { useSettings } from "../form";
 import { cardClass, FieldRow, ModelMenu } from "./controls";
@@ -89,9 +89,6 @@ function ModelOptions(props: {
 export function Defaults(props: { configured: ReadonlySet<ProviderId> }) {
   const settings = useSettings();
   const prefs = () => settings.prefs;
-  const defaults = createMemo(() =>
-    MODELS.filter((model) => props.configured.has(model.provider)),
-  );
   const endpoints = createMemo(() =>
     prefs().customEndpoints.map(({ contextLimit, ...endpoint }) => ({
       ...endpoint,
@@ -105,6 +102,10 @@ export function Defaults(props: { configured: ReadonlySet<ProviderId> }) {
         getCompatModelInfo(compatModelIdForEndpoint(endpoint.id), endpoints()),
       ),
   );
+  const defaults = createMemo(() => [
+    ...MODELS.filter((model) => props.configured.has(model.provider)),
+    ...compatible(),
+  ]);
   const autoModels = createMemo(() => [
     ...ELIGIBLE,
     ...MODELS.filter(
@@ -115,7 +116,7 @@ export function Defaults(props: { configured: ReadonlySet<ProviderId> }) {
     ),
     ...compatible(),
   ]);
-  const autoConfigured = createMemo(
+  const configuredWithEndpoints = createMemo(
     () => new Set([...props.configured, "openai-compatible" as const]),
   );
   const currentAuto = createMemo(() => {
@@ -147,8 +148,9 @@ export function Defaults(props: { configured: ReadonlySet<ProviderId> }) {
             summary={
               <Summary
                 model={
-                  MODELS.find((model) => model.id === prefs().defaultModelId) ??
-                  DEFAULT_MODEL
+                  [...MODELS, ...compatible()].find(
+                    (model) => model.id === prefs().defaultModelId,
+                  ) ?? DEFAULT_MODEL
                 }
               />
             }
@@ -156,7 +158,7 @@ export function Defaults(props: { configured: ReadonlySet<ProviderId> }) {
             {(close) => (
               <ModelOptions
                 models={defaults()}
-                configured={props.configured}
+                configured={configuredWithEndpoints()}
                 selected={prefs().defaultModelId}
                 onSelect={(model) => {
                   put({ defaultModelId: model.id });
@@ -183,7 +185,7 @@ export function Defaults(props: { configured: ReadonlySet<ProviderId> }) {
               {(close) => (
                 <ModelOptions
                   models={autoModels()}
-                  configured={autoConfigured()}
+                  configured={configuredWithEndpoints()}
                   selected={prefs().autocompleteModelId}
                   onSelect={(model) => {
                     const keep =

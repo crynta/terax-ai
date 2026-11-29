@@ -1,7 +1,7 @@
-import type { BeginEditorNavigation } from "@/features/panes/paneRuntime";
-import { ghosttyBlocks } from "@shared/modules/terminal/ghostty/ghosttyBlockSessions";
-import { ghosttyBlockGeometry } from "@shared/modules/terminal/ghostty/ghosttySession";
-import type { TerminalSearchController } from "@shared/modules/terminal/search/TerminalSearchController";
+import type { BeginEditorNavigation } from "@/features/panes";
+import { ghosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
+import { ghosttyBlockGeometry } from "@/features/terminal/ghostty/ghosttySession";
+import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import {
   createSignal,
   Loading,
@@ -16,11 +16,9 @@ const AccessibleOutput = lazy(() => import("./TerminalAccessibleOutput"));
 const BlockOverlay = lazy(() => import("./TerminalBlockOverlay"));
 
 export type TerminalPaneHandle = {
-  write(data: string): void;
-  writeAtPrompt(data: string): Promise<boolean>;
+  writeAtPrompt(data: string, stillFocused?: () => boolean): Promise<boolean>;
+  submitAtPrompt(data: string, stillFocused: () => boolean): Promise<boolean>;
   focus(): void;
-  getBuffer(maxLines?: number): string | null;
-  getBufferAsync(maxLines?: number): Promise<string | null>;
   getSelection(): string | null;
 };
 

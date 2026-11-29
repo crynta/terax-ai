@@ -5,9 +5,9 @@ import {
   CopyIcon,
   TerminalIcon,
 } from "@hugeicons/core-free-icons";
-import { openExternalUrl } from "@shared/lib/external-link";
-import { cn } from "@shared/lib/utils";
-import type { HastNode } from "@shared/modules/markdown/lib/assetPath";
+import { openExternalUrl } from "@/core/external-link";
+import { cn } from "@/core/utils";
+import type { HastNode } from "@/features/markdown/lib/assetPath";
 import { classifyImage, classifyLink } from "./markdownContent";
 import { downloadImage } from "./markdownDownloads";
 import { codeIcon, previewIcon } from "./markdownIcons";
@@ -218,7 +218,7 @@ function codeBlock(code: HastNode, language: string, options: RenderOptions) {
     }
   } else {
     pre.textContent = text;
-    void import("@shared/components/ai-elements/chat-code-lezer")
+    void import("@/core/codeHighlight")
       .then(({ highlight }) =>
         options.signal.aborted ? null : highlight(text, lower),
       )

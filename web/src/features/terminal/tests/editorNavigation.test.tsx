@@ -44,10 +44,10 @@ function mount() {
   const [active, setActive] = createSignal<Tab>(terminal);
   const [space, setSpace] = createSignal("work");
   const [mounted, setMounted] = createSignal(false);
-  const gotoLine = vi.fn();
+  const jumpTo = vi.fn();
   const registry: PaneContentRegistry = {
     editor(props) {
-      onSettled(() => props.registerCapabilities({ gotoLine }));
+      onSettled(() => props.registerCapabilities({ jumpTo }));
       return <div>Registered editor</div>;
     },
   };
@@ -88,7 +88,7 @@ function mount() {
     );
     flush();
   }
-  return { ui, setActive, setSpace, setMounted, gotoLine, click };
+  return { ui, setActive, setSpace, setMounted, jumpTo, click };
 }
 
 afterEach(() => {
@@ -117,24 +117,24 @@ it("delivers the exact link location when the opened editor mounts, and when an 
   });
   view.setActive(editor);
   flush();
-  expect(view.gotoLine).not.toHaveBeenCalled();
+  expect(view.jumpTo).not.toHaveBeenCalled();
   view.setMounted(true);
   flush();
   expect(view.ui.getByText("Registered editor")).toBeTruthy();
-  expect(view.gotoLine).toHaveBeenCalledExactlyOnceWith(12, 34);
+  expect(view.jumpTo).toHaveBeenCalledExactlyOnceWith(12, 34);
 
   view.setActive(terminal);
   flush();
   await view.click(56, 7);
   view.setActive(editor);
   flush();
-  expect(view.gotoLine).toHaveBeenCalledOnce();
+  expect(view.jumpTo).toHaveBeenCalledOnce();
   finishOpen(editor.id);
   await vi.waitFor(() => {
     flush();
-    expect(view.gotoLine).toHaveBeenLastCalledWith(56, 7);
+    expect(view.jumpTo).toHaveBeenLastCalledWith(56, 7);
   });
-  expect(view.gotoLine).toHaveBeenCalledTimes(2);
+  expect(view.jumpTo).toHaveBeenCalledTimes(2);
 });
 
 it("discards clicks superseded by a newer request, tab change, or space change", async () => {
@@ -155,7 +155,7 @@ it("discards clicks superseded by a newer request, tab change, or space change",
   view.setActive(editor);
   view.setMounted(true);
   flush();
-  expect(view.gotoLine).toHaveBeenCalledExactlyOnceWith(20, 3);
+  expect(view.jumpTo).toHaveBeenCalledExactlyOnceWith(20, 3);
 
   view.setActive(terminal);
   flush();
@@ -164,7 +164,7 @@ it("discards clicks superseded by a newer request, tab change, or space change",
   flush();
   view.setActive(editor);
   flush();
-  expect(view.gotoLine).toHaveBeenCalledOnce();
+  expect(view.jumpTo).toHaveBeenCalledOnce();
 
   view.setActive(terminal);
   flush();
@@ -174,5 +174,5 @@ it("discards clicks superseded by a newer request, tab change, or space change",
   flush();
   view.setSpace("work");
   flush();
-  expect(view.gotoLine).toHaveBeenCalledOnce();
+  expect(view.jumpTo).toHaveBeenCalledOnce();
 });

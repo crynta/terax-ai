@@ -1,22 +1,23 @@
+import { loadFileExplorer } from "@/features/explorer";
 import { createMemo, type Element, lazy, Show } from "solid-js";
 
 export const FileExplorer = lazy(() =>
-  import("@/features/explorer/FileExplorer").then((m) => ({
+  loadFileExplorer().then((m) => ({
     default: m.FileExplorer,
   })),
 );
 export const SourceControlPanel = lazy(() =>
-  import("@/features/source-control/SourceControlPanel").then((m) => ({
+  import("@/features/source-control").then((m) => ({
     default: m.SourceControlPanel,
   })),
 );
 export const GitHistoryPane = lazy(() =>
-  import("@/features/git-history/GitHistoryPane").then((m) => ({
+  import("@/features/git-history").then((m) => ({
     default: m.GitHistoryPane,
   })),
 );
 export const GitDiffPane = lazy(() =>
-  import("@/features/git-diff/GitDiffPane").then((m) => ({
+  import("@/features/git-diff").then((m) => ({
     default: m.GitDiffPane,
   })),
 );

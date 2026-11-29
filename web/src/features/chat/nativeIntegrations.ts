@@ -4,7 +4,7 @@ import {
   type QueuedEdit_Serialize,
   type WorkspaceEnv,
 } from "@/core/commands";
-import type { CompletionRequest } from "@shared/modules/editor/lib/autocomplete/prompt";
+import type { CompletionRequest } from "@/features/editor";
 
 type NativeReview = {
   id: string;
@@ -140,3 +140,5 @@ export function createNativeAiIntegrations(
   };
   return integrations;
 }
+
+export const nativeAiIntegrations = createNativeAiIntegrations();

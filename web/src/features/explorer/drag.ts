@@ -1,5 +1,5 @@
-import { nativeDropClientPoint } from "@shared/lib/nativeDropPoint";
-import { IS_WINDOWS } from "@shared/lib/platform";
+import { nativeDropClientPoint } from "@/core/nativeDropPoint";
+import { IS_WINDOWS } from "@/core/platform";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { createEffect, createSignal, onCleanup } from "solid-js";

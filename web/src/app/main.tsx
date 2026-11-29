@@ -1,14 +1,19 @@
-import "@shared/styles/globals.css";
+import { loadTerminalFeature } from "@/features/terminal";
+import "@/app/styles/globals.css";
 import { App } from "@/app/App";
 import { commands } from "@/core/commands";
 import { migratePalette } from "@/core/migratePalette";
-import { ThemeProvider } from "@/features/theme/ThemeProvider";
+import { ThemeProvider } from "@/features/theme";
 import { Toaster } from "@/ui/sonner";
 import { render } from "@solidjs/web";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 async function start(root: HTMLElement) {
+  if (__TERAX_BENCH__) {
+    const { installBenchEarly } = await import("@/features/bench");
+    await installBenchEarly();
+  }
   const native = isTauri();
   if (native) {
     void migratePalette().catch((error) =>
@@ -18,8 +23,7 @@ async function start(root: HTMLElement) {
     await commands.workspaceBoot();
   }
   const terminals = native
-    ? (await import("@/features/terminal/terminalFeature"))
-        .createTerminalFeature
+    ? (await loadTerminalFeature()).createTerminalFeature
     : undefined;
   render(
     () => (

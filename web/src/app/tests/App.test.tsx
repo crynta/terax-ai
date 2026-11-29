@@ -312,3 +312,69 @@ it("routes real palette selections to the focused terminal and registered explor
     Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
   }
 });
+
+it("attaches a terminal renderer to the Rust-provisioned managed agent tab", async () => {
+  const terminalTab = {
+    id: 40,
+    title: "Managed agent",
+    kind: "terminal",
+    activeLeafId: 91,
+    blocks: false,
+    private: false,
+    cold: false,
+    cwd: "/work",
+    customTitle: null,
+    tree: { kind: "leaf", id: 91, cwd: "/work", slotId: null },
+  } as const;
+  const [managed, setManaged] = createSignal(false);
+  const [dropTarget] = createSignal<number | null>(null);
+  vi.mocked(useTopic).mockImplementation(
+    (name): ReturnType<typeof useTopic> => {
+      if (name === "workspace")
+        return {
+          value: {
+            activeId: "a",
+            spaces: [
+              {
+                id: "a",
+                name: "Project",
+                root: "/work",
+                env: { kind: "local" },
+              },
+            ],
+          },
+        };
+      if (name === "settings") return { value: {} };
+      if (name === "space:a")
+        return {
+          get value() {
+            return managed()
+              ? { activeTabId: 40, tabMru: [40], tabs: [terminalTab] }
+              : { activeTabId: null, tabMru: [], tabs: [] };
+          },
+        };
+      return {};
+    },
+  );
+  const view = render(() => (
+    <App
+      terminals={() => ({
+        Terminal: (props) => <span>{`PTY leaf ${props.leaf.id}`}</span>,
+        launch: vi.fn(),
+        dispose: vi.fn(),
+        Prompt: () => null,
+        pathDrop: {
+          target: dropTarget,
+          updateTarget: () => false,
+          dropPath: () => false,
+          clearTarget: () => {},
+        },
+      })}
+      registry={{ explorer: () => null }}
+    />
+  ));
+  expect(view.queryByText("PTY leaf 91")).toBeNull();
+  setManaged(true);
+  flush();
+  expect(await view.findByText("PTY leaf 91")).toBeTruthy();
+});

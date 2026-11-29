@@ -7,7 +7,7 @@ import {
   ViewIcon,
   ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
-import type { ProviderInfo } from "@shared/modules/ai/config";
+import type { ProviderInfo } from "@/features/chat";
 import { createSignal, Show } from "solid-js";
 import { RemoveButton } from "./controls";
 

@@ -1,4 +1,4 @@
-import { cn } from "@shared/lib/utils";
+import { cn } from "@/core/utils";
 import type { JSX } from "@solidjs/web";
 import { omit } from "solid-js";
 
@@ -44,31 +44,6 @@ function CardTitle(props: JSX.IntrinsicElements["div"]) {
   );
 }
 
-function CardDescription(props: JSX.IntrinsicElements["div"]) {
-  const rest = omit(props, "class");
-  return (
-    <div
-      data-slot="card-description"
-      class={cn("text-sm text-muted-foreground", props.class)}
-      {...rest}
-    />
-  );
-}
-
-function CardAction(props: JSX.IntrinsicElements["div"]) {
-  const rest = omit(props, "class");
-  return (
-    <div
-      data-slot="card-action"
-      class={cn(
-        "col-start-2 row-span-2 row-start-1 self-start justify-self-end",
-        props.class,
-      )}
-      {...rest}
-    />
-  );
-}
-
 function CardContent(props: JSX.IntrinsicElements["div"]) {
   const rest = omit(props, "class");
   return (
@@ -80,26 +55,4 @@ function CardContent(props: JSX.IntrinsicElements["div"]) {
   );
 }
 
-function CardFooter(props: JSX.IntrinsicElements["div"]) {
-  const rest = omit(props, "class");
-  return (
-    <div
-      data-slot="card-footer"
-      class={cn(
-        "flex items-center rounded-b-4xl px-6 group-data-[size=sm]/card:px-4 [.border-t]:pt-6 group-data-[size=sm]/card:[.border-t]:pt-4",
-        props.class,
-      )}
-      {...rest}
-    />
-  );
-}
-
-export {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-};
+export { Card, CardContent, CardHeader, CardTitle };

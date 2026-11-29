@@ -2,7 +2,7 @@ import { commands } from "@/core/commands";
 import { emit } from "@tauri-apps/api/event";
 import { appConfigDir, join } from "@tauri-apps/api/path";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { THEME_EDIT_EVENT, type ThemeEditRequest } from "./themeEditBridge";
+import { THEME_EDIT_EVENT, type ThemeEditRequest } from "@/core/themeEditRequest";
 
 export async function handOffThemeEdit(request: ThemeEditRequest) {
   await emit(THEME_EDIT_EVENT, request);

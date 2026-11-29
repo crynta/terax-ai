@@ -1,11 +1,11 @@
 import type { Settings_Serialize } from "@/core/commands";
 import { useTopic } from "@/core/state";
-import { ChromePopover } from "@/features/header/ChromePopover";
-import { shortcutLabel } from "@/features/shortcuts/shortcuts";
+import { ChromePopover } from "@/ui/ChromePopover";
+import { shortcutLabel } from "@/features/shortcuts";
 import { Icon } from "@/ui/Icon";
 import { toast } from "@/ui/toast";
-import { homeRelativePath } from "@shared/lib/homeRelativePath";
-import "@shared/modules/terminal/block/block.css";
+import { homeRelativePath } from "@/core/homeRelativePath";
+import "@/features/terminal/block/block.css";
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
@@ -23,18 +23,18 @@ import type {
   BlockMatch,
   PositionedBlock,
   VisibleBlocks,
-} from "@shared/modules/terminal/block/lib/blockTypes";
-import { capAttachOutput } from "@shared/modules/terminal/block/lib/outputCap";
+} from "@/features/terminal/block/lib/blockTypes";
+import { capAttachOutput } from "@/features/terminal/block/lib/outputCap";
 import {
   ensureGhosttyBlocks,
   type GhosttyBlockSession,
   type WatermarkState,
-} from "@shared/modules/terminal/ghostty/ghosttyBlockSessions";
+} from "@/features/terminal/ghostty/ghosttyBlockSessions";
 import {
   ghosttyBlockCellHeight,
   submitToGhosttySession,
-} from "@shared/modules/terminal/ghostty/ghosttySession";
-import { writeTerminalClipboard } from "@shared/modules/terminal/lib/terminalClipboard";
+} from "@/features/terminal/ghostty/ghosttySession";
+import { writeTerminalClipboard } from "@/features/terminal/lib/terminalClipboard";
 import { isTauri } from "@tauri-apps/api/core";
 import { homeDir } from "@tauri-apps/api/path";
 import {

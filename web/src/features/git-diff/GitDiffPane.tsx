@@ -9,7 +9,7 @@ import { Badge } from "@/ui/badge";
 import { ScrollArea } from "@/ui/scroll-area";
 import { Spinner } from "@/ui/spinner";
 import type { Extension } from "@codemirror/state";
-import { resolveLanguage } from "@shared/modules/editor/lib/languageResolver";
+import { resolveLanguage } from "@/features/editor";
 import {
   createEffect,
   createMemo,

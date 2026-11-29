@@ -1,6 +1,6 @@
-import { ChromePopover } from "@/features/header/ChromePopover";
+import { ChromePopover } from "@/ui/ChromePopover";
 import { Button } from "@/ui/button";
-import { estimateCost } from "@shared/modules/ai/config";
+import { estimateCost } from "@/features/chat/config";
 import { createMemo, Show } from "solid-js";
 import type { ChatMessage, TokenUsage } from "./turnView";
 

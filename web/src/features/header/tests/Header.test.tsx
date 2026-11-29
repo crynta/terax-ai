@@ -15,7 +15,7 @@ const native = vi.hoisted(() => ({
 }));
 
 vi.mock("@/core/commands", () => ({ commands: native }));
-vi.mock("@shared/lib/platform", () => ({
+vi.mock("@/core/platform", () => ({
   IS_MAC: true,
   USE_CUSTOM_WINDOW_CONTROLS: false,
 }));

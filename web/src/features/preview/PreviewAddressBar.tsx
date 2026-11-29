@@ -1,4 +1,4 @@
-import { ChromePopover } from "@/features/header/ChromePopover";
+import { ChromePopover } from "@/ui/ChromePopover";
 import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import { Icon } from "@/ui/Icon";

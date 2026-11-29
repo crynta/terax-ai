@@ -10,17 +10,8 @@ const server = await createServer({
 });
 
 try {
-  const modules = "/src/modules/explorer/lib";
-  const [
-    { iconEngine },
-    { explorerGitTextClass },
-    { isPasteShortcut },
-    { relativePath },
-    { planVisibilityEdge },
-  ] = await Promise.all(
-    ["iconEngine", "gitStatusColor", "clipboardPaste", "contextActions", "watchRegistry"].map(
-      (module) => server.ssrLoadModule(`${modules}/${module}.ts`),
-    ),
+  const { iconEngine } = await server.ssrLoadModule(
+    "/web/src/core/file-icons/iconEngine.ts",
   );
   const iconIds = new Map();
   function identifyIcon(url) {
@@ -34,24 +25,6 @@ try {
       folders: input.folders.map(([name, expanded]) =>
         identifyIcon(iconEngine.folderIconUrl(name, expanded)),
       ),
-      colors: input.statuses.map(explorerGitTextClass),
-      shortcuts: input.shortcuts.map(([isMac, event]) =>
-        isPasteShortcut(
-          {
-            key: "v",
-            ctrlKey: false,
-            metaKey: false,
-            altKey: false,
-            shiftKey: false,
-            ...event,
-          },
-          isMac,
-        ),
-      ),
-      visibility: input.visibility.map(([active, stale, hasRoot]) =>
-        planVisibilityEdge({ active, stale, hasRoot }),
-      ),
-      paths: input.paths.map(([root, path]) => relativePath(root, path)),
     }),
   );
 } finally {

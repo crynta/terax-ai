@@ -12,7 +12,7 @@ const mock = vi.hoisted(() => ({
   openUrl: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("../markdownDocument", () => ({ createMarkdownDocument: mock.status }));
-vi.mock("@/features/preview/assetGrant", () => ({
+vi.mock("@/core/assetGrant", () => ({
   createAssetGrant: () => ({
     urlFor: mock.urlFor,
     error: mock.error,

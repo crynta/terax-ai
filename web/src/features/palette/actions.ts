@@ -4,12 +4,12 @@ import type {
   Tab_Serialize,
 } from "@/core/commands";
 import type { PaletteAction } from "@/features/palette/ShellPalette";
-import { paneLeafIds } from "@/features/panes/PaneTree";
+import { paneLeafIds } from "@/features/panes";
 import {
   SHORTCUTS,
   type ShortcutHandlers,
-} from "@/features/shortcuts/shortcuts";
-import { tabLabel } from "@/features/tabs/tabPresentation";
+} from "@/features/shortcuts";
+import { tabLabel } from "@/features/tabs";
 import {
   Cancel01Icon,
   DashboardSquare01Icon,
@@ -222,6 +222,8 @@ type Context = {
   openShortcuts(): void;
   newSpace(): void;
   openGit(): void;
+  saveAs?(): void;
+  launchAgents?(): void;
   switchSpace(id: string): void;
   switchTab(id: number): void;
   spaces: readonly SpaceMeta_Serialize[];
@@ -271,6 +273,22 @@ export function paletteActions(ctx: Context): PaletteAction[] {
     disabledReason: reasons[entry.id],
     run: entry.shortcutId ? runShortcut(entry.shortcutId) : commands[entry.id],
   }));
+  if (ctx.saveAs)
+    actions.push({
+      id: "editor.saveAs",
+      title: "Save file as…",
+      group: "Editor",
+      icon: FileEditIcon,
+      run: ctx.saveAs,
+    });
+  if (ctx.launchAgents)
+    actions.push({
+      id: "agent.launch",
+      title: "Launch agents",
+      group: "AI",
+      icon: TerminalIcon,
+      run: ctx.launchAgents,
+    });
   for (const space of ctx.spaces) {
     actions.push({
       id: `spaces.switch.${space.id}`,

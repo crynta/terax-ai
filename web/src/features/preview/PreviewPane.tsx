@@ -6,7 +6,7 @@ import {
   InformationCircleIcon,
   LinkSquare02Icon,
 } from "@hugeicons/core-free-icons";
-import { loopbackPreviewOrigin } from "@shared/modules/preview/lib/previewUrl";
+import { loopbackPreviewOrigin } from "@/features/preview/lib/previewUrl";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   createEffect,

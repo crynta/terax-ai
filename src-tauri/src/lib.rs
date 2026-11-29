@@ -392,23 +392,24 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         vibrancy::window_set_backdrop,
         modules::window_presentation::window_presentation_state,
     ];
-    builder.commands(tauri_specta::Commands(
-        std::sync::Arc::new(move |invoke| match invoke.message.command() {
-            "state_stream_open" => modules::state_stream::invoke_open(invoke),
-            "ai_start_turn" => modules::ai::invoke_start_turn(invoke),
-            _ => handle(invoke),
-        }),
-        std::sync::Arc::new(move |types| {
-            let mut commands = collect(types);
-            commands
-                .functions
-                .extend(specta::function::collect_functions![
-                    modules::state_stream::state_stream_open,
-                    modules::ai::ai_start_turn
-                ](types));
-            commands
-        }),
-    ))
+    builder
+        .commands(tauri_specta::Commands(
+            std::sync::Arc::new(move |invoke| match invoke.message.command() {
+                "state_stream_open" => modules::state_stream::invoke_open(invoke),
+                "ai_start_turn" => modules::ai::invoke_start_turn(invoke),
+                _ => handle(invoke),
+            }),
+            std::sync::Arc::new(move |types| {
+                let mut commands = collect(types);
+                commands
+                    .functions
+                    .extend(specta::function::collect_functions![
+                        modules::state_stream::state_stream_open,
+                        modules::ai::ai_start_turn
+                    ](types));
+                commands
+            }),
+        ))
         .typ::<terax_state::workspace::WorkspaceView>()
         .typ::<terax_state::workspace::SpaceView<'static>>()
         .typ::<terax_state::agents::AgentEntity>()
@@ -421,7 +422,6 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<terax_state::updater::UpdaterSnapshot>()
 }
 
-// The React settings bridge still imports the shared command object.
 fn chat_bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
         modules::ai::voice::ai_voice_status,
@@ -433,8 +433,6 @@ fn chat_bindings() -> tauri_specta::Builder<tauri::Wry> {
     ])
 }
 
-// The legacy React bundle imports the original generated command table as a value.
-// Keep settings-window-only commands in a separate, lazily imported binding.
 fn settings_window_bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::new()
         .typ::<modules::settings::library::AssistantLibrarySnapshot>()
@@ -445,8 +443,6 @@ fn settings_window_bindings() -> tauri_specta::Builder<tauri::Wry> {
         ])
 }
 
-// These commands only ship in the lazy Solid editor. The React entries still
-// import the original generated command object for their settings bridge.
 fn editor_bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
         fs::file::fs_read_editor_file,

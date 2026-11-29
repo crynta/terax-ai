@@ -14,7 +14,7 @@ import {
   PlugIcon,
   ServerStack01Icon,
 } from "@hugeicons/core-free-icons";
-import type { ProviderId } from "@shared/modules/ai/config";
+import type { ProviderId } from "@/features/chat";
 
 const ICON_BY_PROVIDER = {
   openai: ChatGptIcon,

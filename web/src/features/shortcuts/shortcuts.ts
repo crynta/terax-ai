@@ -1,14 +1,14 @@
 import type { KeyBinding, ShortcutId, Tab } from "@/core/commands";
-import { resolveShortcut } from "@shared/modules/shortcuts/lib/resolveShortcut";
+import { resolveShortcut } from "@/features/shortcuts/lib/resolveShortcut";
 import {
   shouldDisableAskSelection,
   shouldDisablePaneSwapShortcut,
-} from "@shared/modules/shortcuts/lib/shortcutScope";
+} from "@/features/shortcuts/lib/shortcutScope";
 import {
   getBindingTokens,
   SHORTCUTS,
-} from "@shared/modules/shortcuts/shortcuts";
-import { isTerminalSurfaceTarget } from "@shared/modules/terminal/lib/terminalSurfaceTarget";
+} from "@/features/shortcuts/shortcutCatalog";
+import { isTerminalSurfaceTarget } from "@/core/terminalSurfaceTarget";
 import { createMemo, onSettled } from "solid-js";
 
 export type { ShortcutId } from "@/core/commands";
@@ -16,7 +16,7 @@ export {
   buildShortcuts,
   SHORTCUTS,
   tabDigit,
-} from "@shared/modules/shortcuts/shortcuts";
+} from "@/features/shortcuts/shortcutCatalog";
 
 export type ShortcutHandlers = Partial<
   Record<ShortcutId, (event: KeyboardEvent) => void>
@@ -24,7 +24,7 @@ export type ShortcutHandlers = Partial<
 type Overrides = Partial<Record<ShortcutId, KeyBinding[]>>;
 
 // Specta accepts null for omitted modifiers. The shared resolver coerces these
-// with Boolean, but its React callers only use booleans and undefined.
+// with Boolean. The shortcut catalog uses booleans and undefined.
 function normalizeOverrides(user: Overrides) {
   const shortcuts: Parameters<typeof resolveShortcut>[1]["user"] = {};
   for (const { id } of SHORTCUTS) {

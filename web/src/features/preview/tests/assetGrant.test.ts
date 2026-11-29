@@ -1,6 +1,6 @@
 import { createRoot, createSignal, flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createAssetGrant } from "../assetGrant";
+import { createAssetGrant } from "../../../core/assetGrant";
 
 const native = vi.hoisted(() => ({
   grant: vi.fn(),

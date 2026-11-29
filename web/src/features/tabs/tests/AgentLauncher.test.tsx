@@ -1,6 +1,6 @@
 import { commands } from "@/core/commands";
 import { AgentLauncher } from "@/features/tabs/AgentLauncher";
-import { DEFAULT_AGENT_LAUNCH_COMMANDS } from "@shared/modules/agents/lib/launcher";
+import { DEFAULT_AGENT_LAUNCH_COMMANDS } from "@/features/agents/lib/launcher";
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";

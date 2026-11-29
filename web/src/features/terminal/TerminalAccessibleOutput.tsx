@@ -1,6 +1,6 @@
-import { changedTerminalText } from "@shared/modules/terminal/ghostty/core/accessibleTerminalText";
-import type { GhosttyTerminalModelApi } from "@shared/modules/terminal/ghostty/GhosttyTerminalModel";
-import { subscribeWindowPresentation } from "@shared/modules/terminal/ghostty/windowPresentation";
+import { changedTerminalText } from "@/features/terminal/ghostty/core/accessibleTerminalText";
+import type { GhosttyTerminalModelApi } from "@/features/terminal/ghostty/GhosttyTerminalModel";
+import { subscribeWindowPresentation } from "@/core/windowPresentation";
 import { createEffect, createSignal } from "solid-js";
 
 export default function TerminalAccessibleOutput(props: {

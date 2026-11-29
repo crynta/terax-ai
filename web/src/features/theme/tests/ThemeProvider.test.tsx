@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { URL as FileURL } from "node:url";
 import { cleanup, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -17,15 +18,15 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
   isTauri: () => true,
   invoke: ipc.invoke,
 }));
-vi.mock("@shared/modules/theme/vibrancy", () => ({
+vi.mock("@/features/theme/vibrancy", () => ({
   applyVibrancy: ipc.applyVibrancy,
 }));
-vi.mock("@shared/modules/theme/bgImageStore", () => ({
+vi.mock("@/features/theme/bgImageStore", () => ({
   getBgImage: ipc.getBgImage,
 }));
 
-vi.mock("@shared/modules/theme/surfaceFrame", async (original) => ({
-  ...(await original<typeof import("@shared/modules/theme/surfaceFrame")>()),
+vi.mock("@/features/theme/surfaceFrame", async (original) => ({
+  ...(await original<typeof import("@/features/theme/surfaceFrame")>()),
   renderStillFrame: ipc.renderStillFrame,
 }));
 
@@ -240,15 +241,13 @@ it("reuses a frozen frame while inactive and releases both image URLs on removal
   expect(revoke.mock.calls).toEqual([["blob:animated"], ["blob:still"]]);
 });
 
-it.each(["index.html", "settings.html"])(
-  "keeps the %s pre-paint script identical across entries",
-  (name) => {
-    const script = (path: string) =>
-      readFileSync(new URL(path, import.meta.url), "utf8").match(
-        /<script>[\s\S]*?<\/script>/,
-      )?.[0];
-    const source = script(`../../../../../${name}`);
-    expect(source).toContain("terax-ui-theme-shadow");
-    expect(script(`../../../../${name}`)).toBe(source);
-  },
-);
+it("renders the same pre-paint script in both windows", () => {
+  const prepaint = (name: string) =>
+    readFileSync(
+      new FileURL(`../../../../${name}`, import.meta.url),
+      "utf8",
+    ).match(/<script>[\s\S]*?<\/script>/)?.[0];
+  const main = prepaint("index.html");
+  expect(main).toContain("terax-ui-theme-shadow");
+  expect(prepaint("settings.html")).toBe(main);
+});

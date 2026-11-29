@@ -1,4 +1,4 @@
-import { pathParts } from "@shared/modules/command-palette/lib/quickOpen";
+import { pathParts } from "@/features/palette/lib/quickOpen";
 import { createMemo, For, Show } from "solid-js";
 
 export function FilePath(props: { path: string; indices: readonly number[] }) {

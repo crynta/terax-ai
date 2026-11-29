@@ -5,17 +5,17 @@ import {
   type SpaceView_Serialize,
   type WorkspaceEnv,
 } from "@/core/commands";
-import type { PaneContentRegistry } from "@/features/panes/PaneContent";
-import type { BeginEditorNavigation } from "@/features/panes/paneRuntime";
+import type { PaneContentRegistry } from "@/features/panes";
+import type { BeginEditorNavigation } from "@/features/panes";
 import { toast } from "@/ui/toast";
-import { quotePathArg, shellDialect } from "@shared/lib/shellQuote";
-import { ghosttyBlocks } from "@shared/modules/terminal/ghostty/ghosttyBlockSessions";
+import { quotePathArg, shellDialect } from "@/core/shellQuote";
+import { ghosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
 import {
   clearGhosttySession,
   disposeGhosttySession,
   ghosttyPtyIdForLeaf,
-} from "@shared/modules/terminal/ghostty/ghosttySession";
-import type { TerminalSearchController } from "@shared/modules/terminal/search/TerminalSearchController";
+} from "@/features/terminal/ghostty/ghosttySession";
+import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import {
   type Accessor,
   createSignal,
@@ -71,6 +71,55 @@ export function createTerminalFeature(options: {
       props.registerCapabilities({
         get search() {
           return search() && searchTarget;
+        },
+        async submit(text) {
+          const terminal = handle;
+          const stillFocused = () =>
+            handle === terminal && props.focused && !props.tab.private;
+          if (!terminal || !stillFocused() || !text.trim()) return;
+          if (/\p{Cc}/u.test(text.replace(/[\n\r\t]/g, "")))
+            throw new Error(
+              "The command contains terminal control characters.",
+            );
+          if (await terminal.submitAtPrompt(text, stillFocused))
+            terminal.focus();
+          else if (stillFocused())
+            throw new Error("Return to the shell prompt to run this command.");
+        },
+        insertCommand(text) {
+          const terminal = handle;
+          const stillFocused = () => handle === terminal && !!props.focused;
+          if (!terminal || !stillFocused() || !text) return;
+          const blocks = ghosttyBlocks(leafId);
+          const blockPrompt = blocks?.getMode() === "prompt";
+          // Plain PTY input must not submit the recalled entry or send control keys.
+          const checkedText = blockPrompt
+            ? text.replace(/[\n\r\t]/g, "")
+            : text;
+          if (/\p{Cc}/u.test(checkedText)) {
+            toast("Cannot insert this history entry", {
+              description: blockPrompt
+                ? "The entry contains terminal control characters."
+                : "The shell prompt accepts single-line history without control characters.",
+            });
+            return;
+          }
+          if (blockPrompt) {
+            blocks.paste?.(text);
+            return;
+          }
+          void terminal
+            .writeAtPrompt(text, stillFocused)
+            .then((inserted) => {
+              if (!stillFocused()) return;
+              if (inserted) terminal.focus();
+              else
+                toast("Terminal is busy", {
+                  description:
+                    "Return to the shell prompt to recall a command.",
+                });
+            })
+            .catch(reportError);
         },
         clear: () => {
           clearGhosttySession(leafId);

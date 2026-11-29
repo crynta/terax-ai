@@ -5,8 +5,8 @@ import {
   MinusSignIcon,
   SquareIcon,
 } from "@hugeicons/core-free-icons";
-import { USE_CUSTOM_WINDOW_CONTROLS } from "@shared/lib/platform";
-import { cn } from "@shared/lib/utils";
+import { USE_CUSTOM_WINDOW_CONTROLS } from "@/core/platform";
+import { cn } from "@/core/utils";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createEffect, createSignal, type Element, Show } from "solid-js";
 

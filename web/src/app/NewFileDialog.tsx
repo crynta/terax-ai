@@ -1,6 +1,6 @@
 import { ShellDialog } from "@/app/ShellDialog";
 import { commands, type WorkspaceEnv } from "@/core/commands";
-import { openPinnedEditor } from "@/features/panes/openEditor";
+import { openPinnedEditor } from "@/features/panes";
 import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import { createSignal, onSettled } from "solid-js";

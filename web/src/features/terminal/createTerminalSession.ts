@@ -1,13 +1,13 @@
-import type { BeginEditorNavigation } from "@/features/panes/paneRuntime";
-import { terminalBackendFor } from "@shared/modules/terminal/backend/selection";
-import type { GhosttyTerminalModelApi } from "@shared/modules/terminal/ghostty/GhosttyTerminalModel";
+import type { BeginEditorNavigation } from "@/features/panes";
+import { terminalBackendFor } from "@/features/terminal/backend/selection";
+import type { GhosttyTerminalModelApi } from "@/features/terminal/ghostty/GhosttyTerminalModel";
 import {
   type GhosttySessionFailure,
   ghosttyBackendForLeaf,
   ghosttySessionActions,
   mountGhosttySession,
-} from "@shared/modules/terminal/ghostty/ghosttySession";
-import type { TerminalSearchController } from "@shared/modules/terminal/search/TerminalSearchController";
+} from "@/features/terminal/ghostty/ghosttySession";
+import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import { type Accessor, createEffect, createSignal, untrack } from "solid-js";
 import { useTerminalSessionServices } from "./sessionServices";
 
@@ -31,7 +31,7 @@ export function createTerminalSession(options: Options) {
   const { font, settings, services, themeRevision } =
     useTerminalSessionServices(options.beginEditorNavigation);
 
-  // Match the React pane: choose the renderer once for the life of this leaf.
+  // Choose the renderer once for the life of this leaf.
   const backend =
     ghosttyBackendForLeaf(options.leafId) ??
     untrack(() => terminalBackendFor(settings().terminalRenderer));

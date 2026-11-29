@@ -1,5 +1,5 @@
 import { commands } from "@/core/commands";
-import { ChromePopover } from "@/features/header/ChromePopover";
+import { ChromePopover } from "@/ui/ChromePopover";
 import { Icon } from "@/ui/Icon";
 import { toast } from "@/ui/toast";
 import {
@@ -10,8 +10,8 @@ import {
   SourceCodeIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
-import type { LspPreset } from "@shared/modules/lsp/lib/presets";
-import { serverForLanguage } from "@shared/modules/lsp/lib/presets";
+import type { LspPreset } from "@/core/lspPresets";
+import { serverForLanguage } from "@/core/lspPresets";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   createEffect,

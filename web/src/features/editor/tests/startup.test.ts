@@ -55,7 +55,7 @@ beforeAll(() => {
   execFileSync(
     process.execPath,
     [
-      join(webRoot, "node_modules/vite/bin/vite.js"),
+      join(webRoot, "../node_modules/vite/bin/vite.js"),
       "build",
       "--outDir",
       outDir,
@@ -81,11 +81,14 @@ test.each(WINDOW_HTML)("%s keeps editor packages out of startup", (html) => {
   const { trace } = analyzeDist(outDir, [html])[html];
   expect(trace.missing).toEqual([]);
   expect(trace.files.size).toBeGreaterThan(0);
-  for (const [file, { packages }] of trace.files) {
-    // Vite generates this virtual helper without sources to map.
-    if (chunkName(file) !== "preload-helper") {
-      expect(packages, `missing sourcemap for ${file}`).not.toBeNull();
-    }
+  for (const [file, { code, packages }] of trace.files) {
+    // Vite and Rolldown generate these helpers without source modules.
+    if (["preload-helper", "rolldown-runtime"].includes(chunkName(file)))
+      continue;
+    // A chunk that only forwards static imports has no mapped code. Its
+    // dependencies are still checked through the startup trace.
+    if (/^(?:\s*import\s*["'][^"']+["'];?\s*)+$/.test(code)) continue;
+    expect(packages, `missing sourcemap for ${file}`).not.toBeNull();
   }
   expect(startupEditorPackages(trace)).toEqual([]);
   for (const { packages } of trace.files.values()) {

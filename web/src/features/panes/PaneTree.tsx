@@ -9,7 +9,7 @@ import type { PaneRuntime } from "@/features/panes/paneRuntime";
 import {
   beginTerminalResizeInteraction,
   endTerminalResizeInteraction,
-} from "@shared/modules/terminal/lib/terminalResizeInteraction";
+} from "@/core/terminalResizeInteraction";
 import { Button } from "@/ui/button";
 import {
   ResizableHandle,

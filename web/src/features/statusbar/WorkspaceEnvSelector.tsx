@@ -1,5 +1,5 @@
 import { commands, type WorkspaceEnv, type WslDistro } from "@/core/commands";
-import { ChromePopover } from "@/features/header/ChromePopover";
+import { ChromePopover } from "@/ui/ChromePopover";
 import { Icon } from "@/ui/Icon";
 import { Refresh01Icon, ServerStack03Icon } from "@hugeicons/core-free-icons";
 import { createSignal, For, onCleanup, Show } from "solid-js";

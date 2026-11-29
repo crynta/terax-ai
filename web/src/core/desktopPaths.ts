@@ -1,5 +1,5 @@
 import type { WorkspaceEnv } from "@/core/commands";
-import { IS_MAC, IS_WINDOWS } from "@shared/lib/platform";
+import { IS_MAC, IS_WINDOWS } from "@/core/platform";
 
 export const revealLabel = IS_MAC
   ? "Reveal in Finder"

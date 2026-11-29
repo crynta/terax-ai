@@ -7,7 +7,7 @@ import type {
   Value,
   WorkspaceEnv,
 } from "@/core/commands";
-import { ChromePopover } from "@/features/header/ChromePopover";
+import { ChromePopover } from "@/ui/ChromePopover";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import {
@@ -17,8 +17,8 @@ import {
   Delete02Icon,
   Edit02Icon,
 } from "@hugeicons/core-free-icons";
-import { cn } from "@shared/lib/utils";
-import { getModelContextLimit } from "@shared/modules/ai/config";
+import { cn } from "@/core/utils";
+import { getModelContextLimit } from "@/features/chat/config";
 import { Portal } from "@solidjs/web";
 import {
   createEffect,
@@ -56,6 +56,8 @@ export interface ChatPaneProps {
   terminalPrivate?: boolean;
   selection?: Extract<Attachment, { kind: "selection" }>;
   onSelectionConsumed?: () => void;
+  attachmentPath?: string;
+  onAttachmentConsumed?: () => void;
   composerHost?: HTMLElement;
   onOpenConversation?: () => void;
   onExpand?: () => void;
@@ -385,6 +387,8 @@ export default function ChatPane(props: ChatPaneProps) {
             workspace={props.workspace}
             activeFile={props.activeFile}
             terminalPrivate={props.terminalPrivate}
+            attachmentPath={props.attachmentPath}
+            onAttachmentConsumed={props.onAttachmentConsumed}
             selection={props.selection}
             onSelectionConsumed={props.onSelectionConsumed}
             pending={pendingSessions().has(id)}
@@ -571,6 +575,21 @@ function ChatSession(
           attachments: [...props.draft.attachments, selection],
         });
         props.onSelectionConsumed?.();
+      });
+    },
+  );
+  createEffect(
+    () => (props.visible !== false ? props.attachmentPath : undefined),
+    (path) => {
+      if (!path) return;
+      untrack(() => {
+        if (!props.draft.paths.includes(path)) {
+          props.onDraft({
+            ...props.draft,
+            paths: [...props.draft.paths, path],
+          });
+        }
+        props.onAttachmentConsumed?.();
       });
     },
   );
@@ -994,7 +1013,10 @@ function ChatSession(
               ? (edit) => {
                   void props
                     .onReviewEdit?.(props.sessionId, edit)
-                    .then(loadPlan)
+                    .then(() => {
+                      setReview(false);
+                      return loadPlan();
+                    })
                     .catch((error: unknown) => setPlanError(message(error)));
                 }
               : undefined

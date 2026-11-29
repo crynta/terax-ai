@@ -1,5 +1,5 @@
 import type { EditorTheme } from "@/core/commands";
-import { useTheme } from "@/features/theme/ThemeProvider";
+import { useTheme } from "@/features/theme";
 import { defaultKeymap } from "@codemirror/commands";
 import {
   defaultHighlightStyle,
@@ -20,8 +20,8 @@ import {
 import {
   buildSharedExtensions,
   DEFAULT_INDENT,
-} from "@shared/modules/editor/lib/extensions";
-import { EDITOR_THEME_EXT } from "@shared/modules/editor/lib/themes";
+} from "@/core/editor/extensions";
+import { EDITOR_THEME_EXT } from "@/core/editor/themes";
 import { createEffect, createMemo, onSettled, untrack } from "solid-js";
 
 const DIFF_THEME = EditorView.theme({

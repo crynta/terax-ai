@@ -12,13 +12,13 @@ import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import { Textarea } from "@/ui/textarea";
 import { Icon } from "@/ui/Icon";
-import { cn } from "@shared/lib/utils";
-import { BUILTIN_AGENTS, newAgentId } from "@shared/modules/ai/lib/agents";
+import { cn } from "@/core/utils";
+import { BUILTIN_AGENTS, newAgentId } from "@/features/chat";
 import {
   newSnippetId,
   normalizeHandle,
   isValidHandle,
-} from "@shared/modules/ai/lib/snippets";
+} from "@/features/chat";
 import { listen } from "@tauri-apps/api/event";
 import {
   Add01Icon,
@@ -65,7 +65,7 @@ export function AgentsSection() {
     const refresh = () => {
       if (active) void form.run(() => commands.settingsAssistantLibrary(null));
     };
-    // The React assistant also changes the active profile.
+    // Refresh when another window changes the assistant library.
     const listeners = [
       "terax://ai-agents-changed",
       "terax://ai-snippets-changed",

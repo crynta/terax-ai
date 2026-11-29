@@ -5,12 +5,12 @@ import {
   type WorkspaceView_Serialize,
 } from "@/core/commands";
 import { useTopic } from "@/core/state";
-import type { BeginEditorNavigation } from "@/features/panes/paneRuntime";
+import type { BeginEditorNavigation } from "@/features/panes";
 import { toast } from "@/ui/toast";
 import {
   createPtyBridge,
   type PtyColors,
-} from "@shared/modules/terminal/lib/ptyBridge";
+} from "@/features/terminal/lib/ptyBridge";
 import { isTauri } from "@tauri-apps/api/core";
 import { untrack } from "solid-js";
 import { useTerminalAgents } from "./terminalAgents";
@@ -113,7 +113,7 @@ export function useTerminalSessionServices(
       isAgentActive: (ptyId: number) =>
         untrack(() => agents()?.[ptyId]?.activity != null),
       activateLink: (
-        hit: import("@shared/modules/terminal/ghostty/core/terminalLinks").TerminalLinkHit,
+        hit: import("@/features/terminal/ghostty/core/terminalLinks").TerminalLinkHit,
         context: {
           cwd: string | null;
           isCurrent: () => boolean;

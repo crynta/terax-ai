@@ -1,6 +1,6 @@
 import type { WorkspaceView_Serialize } from "@/core/commands";
-import type { TerminalLinkHit } from "@shared/modules/terminal/ghostty/core/terminalLinks";
-import type { createPtyBridge } from "@shared/modules/terminal/lib/ptyBridge";
+import type { TerminalLinkHit } from "@/features/terminal/ghostty/core/terminalLinks";
+import type { createPtyBridge } from "@/features/terminal/lib/ptyBridge";
 import { createRoot, createSignal, flush } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { useTerminalSessionServices } from "../sessionServices";
@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/core/commands", () => ({ commands: { ptyOpen: mocks.ptyOpen } }));
 vi.mock("@/core/state", () => ({ useTopic: mocks.useTopic }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
-vi.mock("@shared/modules/terminal/lib/ptyBridge", () => ({
+vi.mock("@/features/terminal/lib/ptyBridge", () => ({
   createPtyBridge: mocks.createPtyBridge,
 }));
 vi.mock("../terminalSettings", () => ({

@@ -6,13 +6,13 @@ import type {
   TabEdge,
 } from "@/core/commands";
 import { useTopic } from "@/core/state";
-import { InlineRename } from "@/features/tabs/InlineRename";
+import { InlineRename } from "@/ui/InlineRename";
 import {
   type TabAgents,
   TabIcon,
   tabLabel,
-} from "@/features/tabs/tabPresentation";
-import { workspaceAction } from "@/features/tabs/workspaceAction";
+} from "@/features/tabs";
+import { workspaceAction } from "@/features/tabs";
 import { Icon } from "@/ui/Icon";
 import { Kbd } from "@/ui/kbd";
 import {

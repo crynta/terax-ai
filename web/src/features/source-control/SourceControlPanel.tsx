@@ -9,7 +9,7 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { useStateStreamToken, useTopic } from "@/core/state";
-import { Menu, type MenuAction } from "@/features/tabs/Menu";
+import { Menu, type MenuAction } from "@/ui/Menu";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
 import { Icon } from "@/ui/Icon";
@@ -26,7 +26,7 @@ import {
   GitBranchIcon,
   Refresh01Icon,
 } from "@hugeicons/core-free-icons";
-import { IS_MAC, IS_WINDOWS } from "@shared/lib/platform";
+import { IS_MAC, IS_WINDOWS } from "@/core/platform";
 import {
   createMemo,
   createSignal,
@@ -53,6 +53,10 @@ type Props = {
     tab: Extract<OpenTab_Deserialize, { kind: "gitDiff" }>,
   ): void | Promise<void>;
   onOpenHistory?(): void | Promise<void>;
+  generateCommitMessage?(
+    repo: string,
+    workspace: WorkspaceEnv | null,
+  ): Promise<string>;
 };
 
 function PanelCenter(props: {
@@ -245,6 +249,25 @@ function RepositoryPanel(props: {
 
   const canCommit = () =>
     !busy() && (amend() || (!!summary()?.stagedCount && !!message().trim()));
+  function generateCommitMessage() {
+    const generate = panel().generateCommitMessage;
+    if (!generate || busy() || !summary()?.stagedCount) return;
+    const env = workspace();
+    const original = draft()?.edit;
+    void run("Generating commit message…", async () => {
+      const message = await generate(repo(), env);
+      if (!active || workspace() !== env) return;
+      props.updateDraft((current) => {
+        if (current?.edit !== original) return current;
+        return {
+          ...(current ?? emptyDraft(topics.repoId)),
+          message,
+          edit: Symbol(),
+        };
+      });
+    });
+  }
+
   function commit() {
     if (!canCommit()) return;
     const isAmend = amend();
@@ -573,13 +596,18 @@ function RepositoryPanel(props: {
             />
             <span
               class="absolute right-1 top-1"
-              title="Commit message generation requires the Rust AI provider"
+              title="Generate commit message from staged changes"
             >
               <button
                 type="button"
                 aria-label="Generate commit message"
-                disabled
-                class="inline-flex size-6 cursor-not-allowed items-center justify-center rounded-md text-muted-foreground opacity-50"
+                disabled={
+                  !!busy() ||
+                  !summary()?.stagedCount ||
+                  !panel().generateCommitMessage
+                }
+                onClick={generateCommitMessage}
+                class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
               >
                 <Icon
                   icon={AiContentGenerator02Icon}

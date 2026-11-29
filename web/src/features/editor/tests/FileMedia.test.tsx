@@ -1,7 +1,7 @@
 import { commands } from "@/core/commands";
 import { FileMedia } from "@/features/editor/FileMedia";
 import { cleanup, render } from "@solidjs/testing-library";
-import { installWindowActivity } from "@shared/modules/theme/windowActivity";
+import { installWindowActivity } from "@/features/theme/windowActivity";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 

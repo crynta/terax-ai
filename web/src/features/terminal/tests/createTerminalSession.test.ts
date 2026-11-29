@@ -12,7 +12,7 @@ const session = vi.hoisted(() => ({
   mount: vi.fn(() => attachment),
   applyTheme: vi.fn(),
 }));
-vi.mock("@shared/modules/terminal/ghostty/ghosttySession", () => ({
+vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
   mountGhosttySession: session.mount,
   ghosttyBackendForLeaf: () => undefined,
   ghosttySessionActions: () => ({ applyTheme: session.applyTheme }),

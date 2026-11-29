@@ -5,7 +5,7 @@ import type { Plugin } from "vite";
 
 const virtualId = "virtual:terax-editor-language-catalog";
 const sourcePath = fileURLToPath(
-  new URL("../src/modules/editor/lib/languageDefinitions.ts", import.meta.url),
+  new URL("./src/features/editor/lib/languageDefinitions.ts", import.meta.url),
 );
 
 export function editorLanguageCatalogPlugin(): Plugin {

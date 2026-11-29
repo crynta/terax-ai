@@ -1,4 +1,4 @@
-import type { GhosttyTerminalModelApi } from "@shared/modules/terminal/ghostty/GhosttyTerminalModel";
+import type { GhosttyTerminalModelApi } from "@/features/terminal/ghostty/GhosttyTerminalModel";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
@@ -8,7 +8,7 @@ const presentation = vi.hoisted(() => ({
   setVisibility: (_visible: boolean) => {},
   unsubscribe: vi.fn(),
 }));
-vi.mock("@shared/modules/terminal/ghostty/windowPresentation", () => ({
+vi.mock("@/core/windowPresentation", () => ({
   subscribeWindowPresentation(callback: (state: { visible: boolean }) => void) {
     presentation.setVisibility = (visible) => callback({ visible });
     callback({ visible: true });

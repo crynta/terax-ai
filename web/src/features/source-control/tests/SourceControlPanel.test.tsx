@@ -117,6 +117,10 @@ function panel(
   next: Partial<ScmSummary_Serialize> = {},
   currentFile = file,
   workspace: WorkspaceEnv | null = null,
+  generateCommitMessage?: (
+    repo: string,
+    workspace: WorkspaceEnv | null,
+  ) => Promise<string>,
 ) {
   const [model, setModel] = createStore({
     summary: { value: { ...summary, ...next } },
@@ -138,6 +142,7 @@ function panel(
       workspace={workspace}
       onOpenFile={openFile}
       onOpenDiff={openDiff}
+      generateCommitMessage={generateCommitMessage}
     />
   ));
   flush();
@@ -182,6 +187,27 @@ it("uses topic changes to update rows and opens the matching staged or unstaged 
   expect(unstage).toHaveBeenCalledWith("/repo", [file.path], null);
   await settle();
   expect(ui.getByRole("alert").textContent).toBe("index locked");
+});
+
+it("generates a staged commit message in the repository workspace", async () => {
+  const env: WorkspaceEnv = { kind: "wsl", distro: "Debian" };
+  const generate = vi.fn(async () => "Update staged files");
+  const ui = panel({}, file, env, generate);
+  const button = ui.getByRole<HTMLButtonElement>("button", {
+    name: "Generate commit message",
+  });
+  expect(button.disabled).toBe(true);
+  ui.setModel((draft) => {
+    draft.summary.value.stagedCount = 1;
+  });
+  flush();
+  fireEvent.click(button);
+  await settle();
+  expect(generate).toHaveBeenCalledExactlyOnceWith("/repo", env);
+  expect(
+    ui.getByRole<HTMLTextAreaElement>("textbox", { name: "Commit message" })
+      .value,
+  ).toBe("Update staged files");
 });
 
 it("confirms file discard and preserves the draft on a failed commit", async () => {

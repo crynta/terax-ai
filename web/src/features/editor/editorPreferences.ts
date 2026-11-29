@@ -1,7 +1,7 @@
 import type { Settings_Serialize } from "@/core/bindings";
 import { useTopic } from "@/core/state";
-import { useTheme } from "@/features/theme/ThemeProvider";
-import { EDITOR_THEME_EXT } from "@shared/modules/editor/lib/themes";
+import { useTheme } from "@/features/theme";
+import { EDITOR_THEME_EXT } from "@/core/editor/themes";
 import { isTauri } from "@tauri-apps/api/core";
 import type { Extension } from "@codemirror/state";
 import { createMemo } from "solid-js";

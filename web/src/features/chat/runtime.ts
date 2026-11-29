@@ -5,7 +5,7 @@ import {
   compatModelIdForEndpoint,
   MODELS,
   PROVIDERS,
-} from "@shared/modules/ai/config";
+} from "@/features/chat/config";
 import { listen } from "@tauri-apps/api/event";
 import type { ModelChoice } from "./ModelPicker";
 

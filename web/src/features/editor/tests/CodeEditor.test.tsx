@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { CodeEditor, SYNTAX_MAX_BYTES } from "../CodeEditor";
 import { defaultEditorPreferences } from "../editorPreferences";
 
-vi.mock("@/lib/fonts", () => ({ detectMonoFontFamily: () => "monospace" }));
+vi.mock("@/core/fonts", () => ({ detectMonoFontFamily: () => "monospace" }));
 
 afterEach(cleanup);
 

@@ -2,7 +2,7 @@ import { Button } from "@/ui/button";
 import {
   deleteBgImage,
   importBgImageFromFile,
-} from "@shared/modules/theme/bgImageStore";
+} from "@/features/theme";
 import { createSignal, Show } from "solid-js";
 import { useSettings } from "../form";
 

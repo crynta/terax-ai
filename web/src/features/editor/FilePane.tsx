@@ -1,54 +1,37 @@
-import { commands, type WorkspaceEnv } from "@/core/commands";
+import { commands } from "@/core/commands";
 import { commands as editorCommands } from "@/core/editorBindings";
-import { FileMedia } from "@/features/editor/FileMedia";
+import { watchPreviewFile } from "@/core/watchPreviewFile";
 import {
   createFileDocument,
   type DocumentConflict,
   type DocumentState,
   FORCE_READ_LIMIT,
 } from "@/features/editor/document";
-import { watchPreviewFile } from "@/features/preview/watchPreviewFile";
-import type { PaneContentData } from "@/features/panes/PaneContent";
-import type { PaneCapabilities } from "@/features/panes/paneRuntime";
+import { FileMedia } from "@/features/editor/FileMedia";
+import { mediaPreviewKind } from "@/features/editor/lib/mediaPreview";
+import type { PaneContentData } from "@/features/panes";
 import { toast } from "@/ui/toast";
-import { mediaPreviewKind } from "@shared/modules/editor/lib/mediaPreview";
 import {
   createEffect,
   createMemo,
   createSignal,
-  lazy,
   Loading,
+  lazy,
   Match,
   Show,
   Switch,
 } from "solid-js";
-import type { InlineCompletionProvider } from "./inlineCompletion";
+import type {
+  FilePaneProps,
+  PendingJump,
+  TextPaneRuntime,
+} from "./filePaneTypes";
+
+type EditorTab = PaneContentData<"editor">["tab"];
 
 const TextFilePane = lazy(() => import("./TextFilePane"), {
   export: "TextFilePane",
 });
-
-export type PendingJump = { line: number; column?: number };
-
-export type TextPaneRuntime = {
-  autoSaveDelay(): number | null;
-  saved(): void;
-  capabilities: PaneCapabilities["editor"];
-};
-
-type EditorTab = PaneContentData<"editor">["tab"];
-export type FilePaneProps = PaneContentData<"editor"> & {
-  completeInline?: InlineCompletionProvider;
-  registerCapabilities(capabilities: PaneCapabilities["editor"]): () => void;
-  workspace?: WorkspaceEnv;
-  workspaceRoot?: string | null;
-  onClose?(): void;
-  onOpenFile?(
-    path: string,
-    line?: number,
-    column?: number,
-  ): void | Promise<void>;
-};
 
 function formatBytes(n: number) {
   if (n < 1024) return `${n} B`;
@@ -179,8 +162,8 @@ export function FilePane(props: FilePaneProps) {
       };
     },
   );
-  function deferJump(line: number, column?: number) {
-    pendingJump = { line, column };
+  function deferJump(line: number, column?: number, focus = true) {
+    pendingJump = { line, column, focus };
   }
 
   createEffect(textRuntime, (runtime) =>

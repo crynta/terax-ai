@@ -1,6 +1,6 @@
 import { Icon } from "@/ui/Icon";
 import { Loading03Icon } from "@hugeicons/core-free-icons";
-import { cn } from "@shared/lib/utils";
+import { cn } from "@/core/utils";
 import type { JSX } from "@solidjs/web";
 import { omit } from "solid-js";
 

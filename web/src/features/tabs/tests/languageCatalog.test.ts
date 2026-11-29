@@ -7,8 +7,8 @@ import {
   LANGUAGES,
   ALL_LANGUAGES as legacyAll,
   EXPOSED_LANGUAGES as legacyExposed,
-} from "@shared/modules/editor/lib/languageDefinitions";
-import { resolveDisplayName as legacyDisplayName } from "@shared/modules/editor/lib/languageResolver";
+} from "@/features/editor/lib/languageDefinitions";
+import { resolveDisplayName as legacyDisplayName } from "@/features/editor/lib/languageResolver";
 import { expect, it } from "vitest";
 import catalogue from "virtual:terax-editor-language-catalog";
 

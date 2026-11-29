@@ -1,12 +1,12 @@
 import { type Backdrop, commands, type EditorTheme } from "@/core/commands";
-import { useTheme } from "@/features/theme/ThemeProvider";
+import { useTheme } from "@/features/theme";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import { Switch } from "@/ui/switch";
 import { Edit02Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
-import { listBuiltinThemes } from "@shared/modules/theme/themes";
-import { DEFAULT_THEME_ID, type Theme } from "@shared/modules/theme/types";
-import { validateTheme } from "@shared/modules/theme/validateTheme";
+import { listBuiltinThemes } from "@/features/theme/themes";
+import { DEFAULT_THEME_ID, type Theme } from "@/features/theme";
+import { validateTheme } from "@/features/theme";
 import {
   createMemo,
   createSignal,

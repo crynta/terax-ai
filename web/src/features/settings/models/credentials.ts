@@ -1,7 +1,6 @@
 import { commands } from "@/core/commands";
 import { commands as settingsCommands } from "@/core/settingsBindings";
-import { KEYRING_SERVICE } from "@shared/modules/ai/config";
-import { emit } from "@tauri-apps/api/event";
+import { KEYRING_SERVICE } from "@/features/chat";
 import { createEffect, createSignal } from "solid-js";
 import { useSettings } from "../form";
 
@@ -63,8 +62,6 @@ export function useCredentials(accounts: () => string) {
 
   return {
     ready,
-    // The React window still listens to the cross-window keyring notification.
-    notify: () => emit("terax://ai-keys-changed"),
     masked: (account: string) => masks()[account] ?? null,
     save: (account: string, value: string) => change(account, value),
     clear: (account: string) => change(account, null),

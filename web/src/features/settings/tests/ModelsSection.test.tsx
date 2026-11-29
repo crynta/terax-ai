@@ -18,14 +18,12 @@ const ipc = vi.hoisted(() => ({
   settingsUpdate: vi.fn(),
   settingsEditEndpoint: vi.fn(),
   lmPing: vi.fn(),
-  emit: vi.fn(),
   useTopic: vi.fn(),
 }));
 
 vi.mock("@/core/commands", () => ({ commands: ipc }));
 vi.mock("@/core/settingsBindings", () => ({ commands: ipc }));
 vi.mock("@/core/state", () => ({ useTopic: ipc.useTopic }));
-vi.mock("@tauri-apps/api/event", () => ({ emit: ipc.emit }));
 
 const base = {
   defaultModelId: "gpt-5.4-mini",
@@ -82,7 +80,6 @@ beforeEach(() => {
   ipc.secretsDelete.mockResolvedValue(null);
   ipc.settingsUpdate.mockResolvedValue(null);
   ipc.settingsEditEndpoint.mockResolvedValue(null);
-  ipc.emit.mockResolvedValue(undefined);
 });
 afterEach(() => {
   cleanup();
@@ -141,7 +138,6 @@ it("saves API key drafts exclusively to the keyring and keeps only a mask in the
   expect(ui.queryByLabelText("API key")).toBeNull();
   expect(ipc.settingsUpdate).not.toHaveBeenCalled();
   expect(ipc.settingsEditEndpoint).not.toHaveBeenCalled();
-  expect(ipc.emit).toHaveBeenCalledWith("terax://ai-keys-changed");
 });
 
 it("reports native context validation and preserves the endpoint if keyring deletion fails", async () => {
@@ -246,8 +242,28 @@ it("uses returned masks for connected models and applies chat and autocomplete s
   );
 });
 
-it("keeps a successful endpoint removal when the key change notification fails", async () => {
-  ipc.emit.mockRejectedValueOnce(new Error("Notification failed"));
+it("selects a configured custom endpoint as the chat model", async () => {
+  const ui = setup({
+    customEndpoints: [
+      {
+        id: "local",
+        name: "Local chat",
+        baseURL: "http://localhost:8080/v1",
+        modelId: "chat",
+        contextLimit: 128000,
+      },
+    ],
+  });
+  fireEvent.click(await ui.findByRole("button", { name: "Chat model" }));
+  flush();
+  fireEvent.click(screen.getByRole("menuitem", { name: /Local chat/ }));
+  expect(ipc.settingsUpdate).toHaveBeenCalledWith(
+    { defaultModelId: "compat-local" },
+    null,
+  );
+});
+
+it("removes an endpoint after deleting its credential", async () => {
   const ui = setup({
     customEndpoints: [
       {
@@ -261,9 +277,7 @@ it("keeps a successful endpoint removal when the key change notification fails",
   });
 
   fireEvent.click(await ui.findByRole("button", { name: "Remove endpoint" }));
-  const failure = await ui.findByRole("alert");
-  expect(failure.textContent).toContain("Credential removed");
-  expect(failure.textContent).toContain("Notification failed");
+  await waitFor(() => expect(ipc.settingsEditEndpoint).toHaveBeenCalled());
   expect(ipc.settingsEditEndpoint).toHaveBeenCalledWith(
     "custom",
     { kind: "remove" },
@@ -271,9 +285,6 @@ it("keeps a successful endpoint removal when the key change notification fails",
   );
   expect(ipc.secretsDelete.mock.invocationCallOrder[0]).toBeLessThan(
     ipc.settingsEditEndpoint.mock.invocationCallOrder[0],
-  );
-  expect(ipc.settingsEditEndpoint.mock.invocationCallOrder[0]).toBeLessThan(
-    ipc.emit.mock.invocationCallOrder[0],
   );
 
   ui.patch({ customEndpoints: [] });

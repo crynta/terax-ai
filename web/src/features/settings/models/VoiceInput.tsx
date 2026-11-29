@@ -4,7 +4,7 @@ import { Mic01Icon } from "@hugeicons/core-free-icons";
 import {
   STT_PROVIDER_LABELS,
   WHISPERCPP_DEFAULT_BASE_URL,
-} from "@shared/modules/ai/config";
+} from "@/features/chat";
 import { For, Show } from "solid-js";
 import { useSettings } from "../form";
 import { cardClass, FieldRow, ModelInput, ModelMenu } from "./controls";

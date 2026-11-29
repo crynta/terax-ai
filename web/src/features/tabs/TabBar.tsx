@@ -25,13 +25,13 @@ import {
   onSettled,
   Show,
 } from "solid-js";
-import { InlineRename } from "./InlineRename";
+import { InlineRename } from "../../ui/InlineRename";
 import {
   ALL_LANGUAGES,
   EXPOSED_LANGUAGES,
   resolveDisplayName,
 } from "./languageCatalog";
-import { Menu, type MenuAction } from "./Menu";
+import { Menu, type MenuAction } from "../../ui/Menu";
 import { type TabAgents, TabIcon, tabLabel } from "./tabPresentation";
 import { tabWheelPixels } from "./tabWheel";
 import { workspaceAction } from "./workspaceAction";

@@ -1,5 +1,5 @@
 import { commands, type WorkspaceEnv } from "@/core/commands";
-import { checkReadable } from "@shared/modules/ai/lib/security";
+import { checkReadable } from "@/core/pathReadPolicy";
 import { createEffect, createSignal } from "solid-js";
 
 interface Trigger {

@@ -10,7 +10,7 @@ import {
   type ProviderInfo,
   providerNeedsKey,
   providerSupportsKey,
-} from "@shared/modules/ai/config";
+} from "@/features/chat";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { SectionHeader, useSettings } from "./form";
 import { ModelMenu } from "./models/controls";
@@ -175,25 +175,15 @@ export function ModelsSection() {
     } catch (error) {
       throw new Error(`Could not remove credential. ${String(error)}`);
     }
-    const failures: unknown[] = [];
     try {
       await cleanup?.();
     } catch (error) {
-      failures.push(error);
-    }
-    try {
-      await credentials.notify();
-    } catch (error) {
-      failures.push(error);
-    }
-    if (failures.length) {
-      const details = failures.map((error) =>
+      const detail =
         error && typeof error === "object" && "store" in error
           ? String(error.store)
-          : String(error),
-      );
+          : String(error);
       throw new Error(
-        `Credential removed; settings may be incomplete. ${details.join(" ")}`,
+        `Credential removed; settings may be incomplete. ${detail}`,
       );
     }
   }
@@ -204,18 +194,7 @@ export function ModelsSection() {
         return credentials.masked(account);
       },
       save: (value: string) =>
-        mutate(id, async () => {
-          await credentials.save(account, value);
-          await settings.run(async () => {
-            try {
-              await credentials.notify();
-            } catch (error) {
-              throw new Error(
-                `Credential saved. Could not notify other windows. ${String(error)}`,
-              );
-            }
-          });
-        }),
+        mutate(id, () => credentials.save(account, value)),
       clear: () =>
         void settings.run(() => mutate(id, () => clearCredential(account))),
     };

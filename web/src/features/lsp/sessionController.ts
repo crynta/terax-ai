@@ -1,12 +1,12 @@
 import type { LspCustomServer } from "@/core/commands";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import type { TeraxLspClient } from "@shared/modules/lsp/lib/client";
+import type { TeraxLspClient } from "@/features/lsp/lib/client";
 import {
   type LspPreset,
   serverForLanguage,
-} from "@shared/modules/lsp/lib/presets";
-import { fileUriToPath, pathToFileUri } from "@shared/modules/lsp/lib/uri";
+} from "@/core/lspPresets";
+import { fileUriToPath, pathToFileUri } from "@/features/lsp/lib/uri";
 import type { Transport } from "codemirror-languageserver";
 
 export type LspSpawnConfig = {
@@ -188,7 +188,7 @@ export function createLspSessionController(platform: Platform) {
 
     const uri = pathToFileUri(path);
     const languageId = preset.languages[langId] ?? langId;
-    const mod = await import("@shared/modules/lsp/lib/client");
+    const mod = await import("@/features/lsp/lib/client");
     if (managed.closing) return null;
     const extension: Extension = [
       mod.lspInteractions({
@@ -260,7 +260,7 @@ export function createLspSessionController(platform: Platform) {
 
     const [transport, { TeraxLspClient }] = await Promise.all([
       platform.transport(),
-      import("@shared/modules/lsp/lib/client"),
+      import("@/features/lsp/lib/client"),
     ]).catch((error) => {
       store.removeSessionQuiet(key);
       throw error;
@@ -512,7 +512,7 @@ export function createLspSessionController(platform: Platform) {
   ): Promise<"done" | "unsupported"> {
     if (sessions.size === 0) return "unsupported";
     const { formatDocumentAndWait } = await import(
-      "@shared/modules/lsp/lib/client"
+      "@/features/lsp/lib/client"
     );
     return formatDocumentAndWait(view);
   }

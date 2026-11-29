@@ -8,7 +8,7 @@ import { FileIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
 import { Spinner } from "@/ui/spinner";
 import { Copy01Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
-import { cn } from "@shared/lib/utils";
+import { cn } from "@/core/utils";
 import { Portal } from "@solidjs/web";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { createSignal, For, Match, onSettled, Show, Switch } from "solid-js";

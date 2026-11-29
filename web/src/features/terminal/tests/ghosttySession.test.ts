@@ -2,11 +2,13 @@ import {
   disposeGhosttySession,
   ghosttyBackendForLeaf,
   ghosttyPtyIdForLeaf,
+  ghosttySessionActions,
   ghosttySessionsForDiagnostics,
   mountGhosttySession,
   whenGhosttySessionReady,
   writeToGhosttySession,
-} from "@shared/modules/terminal/ghostty/ghosttySession";
+} from "@/features/terminal/ghostty/ghosttySession";
+import * as promptInjection from "@/features/terminal/lib/promptInjection";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const search = vi.hoisted(() => ({
@@ -18,6 +20,7 @@ const search = vi.hoisted(() => ({
 const renderer = vi.hoisted(() => ({
   backend: "ghostty-webgpu",
   attach: vi.fn(),
+  focus: vi.fn(),
   detach: vi.fn(),
   setVisible: vi.fn(),
   setFocused: vi.fn(),
@@ -63,24 +66,24 @@ const openPty = vi.fn<
   requestNativeRefresh: refresh,
 }));
 
-vi.mock("@shared/lib/fonts", () => ({ ensureMonoFontsLoaded: async () => {} }));
-vi.mock("@shared/modules/terminal/lib/ptyPresentation", () => ({
+vi.mock("@/core/fonts", () => ({ ensureMonoFontsLoaded: async () => {} }));
+vi.mock("@/features/terminal/lib/ptyPresentation", () => ({
   setLeafPresentation: vi.fn(),
   forgetLeafPresentation: vi.fn(),
 }));
-vi.mock("@shared/modules/terminal/ghostty/core/nativeSession", () => ({
+vi.mock("@/features/terminal/ghostty/core/nativeSession", () => ({
   createNativeSession: native,
 }));
-vi.mock("@shared/modules/terminal/ghostty/adaptedCore", () => ({
+vi.mock("@/features/terminal/ghostty/adaptedCore", () => ({
   loadAdaptedCore: async () => adapted,
 }));
-vi.mock("@shared/modules/terminal/ghostty/gpu/WebGpuTerminalRuntime", () => ({
+vi.mock("@/features/terminal/ghostty/gpu/WebGpuTerminalRuntime", () => ({
   getWebGpuTerminalRuntime: async () => ({}),
 }));
-vi.mock("@shared/modules/terminal/ghostty/gpu/WebGpuTerminalSurface", () => ({
+vi.mock("@/features/terminal/ghostty/gpu/WebGpuTerminalSurface", () => ({
   WebGpuTerminalSurface: { create: createRenderer },
 }));
-vi.mock("@shared/modules/terminal/ghostty/webgl/WebGlTerminalSurface", () => ({
+vi.mock("@/features/terminal/ghostty/webgl/WebGlTerminalSurface", () => ({
   WebGlTerminalSurface: class {
     readonly backend = failedFallback.backend;
     readonly attach = failedFallback.attach;
@@ -89,15 +92,12 @@ vi.mock("@shared/modules/terminal/ghostty/webgl/WebGlTerminalSurface", () => ({
     readonly eventTarget = renderer.eventTarget;
   },
 }));
-vi.mock(
-  "@shared/modules/terminal/ghostty/input/GhosttyInputController",
-  () => ({
-    GhosttyInputController: class {
-      dispose() {}
-    },
-  }),
-);
-vi.mock("@shared/modules/terminal/ghostty/gpu/terminalVisuals", () => ({
+vi.mock("@/features/terminal/ghostty/input/GhosttyInputController", () => ({
+  GhosttyInputController: class {
+    dispose() {}
+  },
+}));
+vi.mock("@/features/terminal/ghostty/gpu/terminalVisuals", () => ({
   fontSpecKey: JSON.stringify,
   measureTerminalFont: async (font: unknown) => ({ font }),
   readTerminalGpuTheme: () => ({
@@ -307,5 +307,23 @@ it("keeps the original renderer, search and PTY when live WebGL replacement fail
     expect(search.resume).toHaveBeenCalledOnce();
   } finally {
     log.mockRestore();
+  }
+});
+
+it("drops a history write when its leaf loses focus before the prompt guard runs", async () => {
+  const guard = vi.spyOn(promptInjection, "writeAtShellPrompt");
+  try {
+    mount(document.createElement("div")).setPresentation(true, true);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    let focused = true;
+    const recall = ghosttySessionActions(leafId).writeAtPrompt(
+      "git status",
+      () => focused,
+    );
+    focused = false;
+    expect(await recall).toBe(false);
+    expect(guard).not.toHaveBeenCalled();
+  } finally {
+    guard.mockRestore();
   }
 });

@@ -13,12 +13,12 @@ import {
   Moon02Icon,
   Sun03Icon,
 } from "@hugeicons/core-free-icons";
-import { IS_MAC } from "@shared/lib/platform";
-import { cn } from "@shared/lib/utils";
+import { IS_MAC } from "@/core/platform";
+import { cn } from "@/core/utils";
 import {
   type OsNotificationResult,
   testAgentOsNotification,
-} from "@shared/modules/agents/lib/notify";
+} from "@/features/agents";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { createSignal, For, onSettled, Show } from "solid-js";
 import { SectionHeader, SettingGroup, SettingRow, useSettings } from "./form";

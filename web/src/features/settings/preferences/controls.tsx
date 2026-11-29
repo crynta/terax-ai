@@ -2,7 +2,7 @@ import type { SettingsPatch_Deserialize } from "@/core/commands";
 import { Icon } from "@/ui/Icon";
 import { Switch } from "@/ui/switch";
 import { UnfoldMoreIcon } from "@hugeicons/core-free-icons";
-import { cn } from "@shared/lib/utils";
+import { cn } from "@/core/utils";
 import { createEffect, For } from "solid-js";
 import { SettingRow, useSettings } from "../form";
 

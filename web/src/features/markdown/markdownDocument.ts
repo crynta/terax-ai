@@ -1,6 +1,6 @@
 import { commands, type ReadResult, type WorkspaceEnv } from "@/core/commands";
-import { watchPreviewFile } from "@/features/preview/watchPreviewFile";
-import { createCoalescer } from "@shared/modules/markdown/lib/liveReload";
+import { watchPreviewFile } from "@/core/watchPreviewFile";
+import { createCoalescer } from "@/core/fileReload";
 import {
   type Accessor,
   createEffect,

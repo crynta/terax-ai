@@ -5,7 +5,7 @@ import type {
 import type { EndpointEdit } from "@/core/settingsBindings";
 import { Icon } from "@/ui/Icon";
 import { ArrowUpRight01Icon, ChevronDown } from "@hugeicons/core-free-icons";
-import type { ProviderInfo } from "@shared/modules/ai/config";
+import type { ProviderInfo } from "@/features/chat";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { createSignal, Show } from "solid-js";
 import { useSettings } from "../form";

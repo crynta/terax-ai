@@ -1,5 +1,5 @@
 import type { Attachment, WorkspaceEnv } from "@/core/commands";
-import { ChromePopover } from "@/features/header/ChromePopover";
+import { ChromePopover } from "@/ui/ChromePopover";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import {
@@ -7,7 +7,7 @@ import {
   ArrowUp01Icon,
   Cancel01Icon,
 } from "@hugeicons/core-free-icons";
-import { checkReadable } from "@shared/modules/ai/lib/security";
+import { checkReadable } from "@/core/pathReadPolicy";
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, Loading, lazy, onCleanup, Show } from "solid-js";
 import { composerTrigger, createComposerPicker } from "./composerPicker";

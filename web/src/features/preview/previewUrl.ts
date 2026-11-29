@@ -1,4 +1,4 @@
-import { isAllowedPreviewUrl as allowedWebUrl } from "@shared/modules/preview/lib/previewUrl";
+import { isAllowedPreviewUrl as allowedWebUrl } from "@/features/preview/lib/previewUrl";
 
 export function isAllowedPreviewUrl(raw: string): boolean {
   if (!allowedWebUrl(raw)) return false;

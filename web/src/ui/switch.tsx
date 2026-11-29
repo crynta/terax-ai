@@ -1,4 +1,4 @@
-import { cn } from "@shared/lib/utils";
+import { cn } from "@/core/utils";
 import { omit } from "solid-js";
 import { createCheckControl, type NativeCheckProps } from "./check-control";
 

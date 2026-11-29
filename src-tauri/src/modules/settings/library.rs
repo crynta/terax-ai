@@ -167,7 +167,7 @@ fn update_library<R: Runtime>(
     );
     if let Some((store, event)) = changed {
         let saved = store.save();
-        // The existing React window refreshes its projection on these events.
+        // Notify the main window after its profile or snippet library changes.
         app.emit_to("main", event, ()).map_err(|e| e.to_string())?;
         saved.map_err(|e| e.to_string())?;
     }

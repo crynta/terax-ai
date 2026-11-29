@@ -1,26 +1,23 @@
 import { ShellDialog } from "@/app/ShellDialog";
 import { commands, type Settings_Serialize } from "@/core/commands";
+import { parentDir } from "@/core/pathParent";
 import { useTopic } from "@/core/state";
+import { isMarkdownPath } from "@/core/utils";
 import { CodeEditor, SYNTAX_MAX_BYTES } from "@/features/editor/CodeEditor";
 import type {
-  FilePaneProps,
-  TextPaneRuntime,
-  PendingJump,
-} from "@/features/editor/FilePane";
-import type {
   createFileDocument,
-  DocumentState,
   DocumentConflict,
+  DocumentState,
 } from "@/features/editor/document";
 import { useEditorPreferences } from "@/features/editor/editorPreferences";
-import { MarkdownViewToggle } from "@/features/markdown/MarkdownViewToggle";
 import {
   buildFormatterCommand,
   resolveFormatter,
 } from "@/features/editor/formatterConfig";
-import { createEditorLsp } from "@/features/lsp/editorLsp";
+import { createEditorLsp } from "@/features/lsp";
 import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
+import { MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
 import { toast } from "@/ui/toast";
 import { startCompletion } from "@codemirror/autocomplete";
 import { redo, undo } from "@codemirror/commands";
@@ -37,8 +34,6 @@ import {
   setSearchQuery,
 } from "@codemirror/search";
 import { EditorView } from "@codemirror/view";
-import { isMarkdownPath } from "@shared/lib/utils";
-import { parentDir } from "@shared/modules/explorer/lib/pathParent";
 import {
   createEffect,
   createMemo,
@@ -46,6 +41,11 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import type {
+  FilePaneProps,
+  PendingJump,
+  TextPaneRuntime,
+} from "./filePaneTypes";
 import type { createInlineCompletion } from "./inlineCompletion";
 
 type TextFileProps = FilePaneProps & {
@@ -54,7 +54,7 @@ type TextFileProps = FilePaneProps & {
   conflict: DocumentConflict | null;
   document(): ReturnType<typeof createFileDocument> | undefined;
   takePendingJump(): PendingJump | undefined;
-  deferJump(line: number, column?: number): void;
+  deferJump(line: number, column?: number, focus?: boolean): void;
   bindTextRuntime(runtime: TextPaneRuntime): () => void;
   reportError(error: unknown): void;
 };
@@ -192,9 +192,9 @@ export function TextFilePane(props: TextFileProps) {
       });
   }
 
-  function jumpTo(line: number, column?: number) {
+  function jumpTo(line: number, column?: number, focus = true) {
     if (!view) {
-      props.deferJump(line, column);
+      props.deferJump(line, column, focus);
       return;
     }
     props.takePendingJump();
@@ -207,7 +207,7 @@ export function TextFilePane(props: TextFileProps) {
       selection: { anchor },
       effects: EditorView.scrollIntoView(anchor, { y: "center" }),
     });
-    view.focus();
+    if (focus && props.visible) view.focus();
   }
 
   createEffect(
@@ -223,7 +223,8 @@ export function TextFilePane(props: TextFileProps) {
     if (!next) setDiagnostics({ errors: 0, warnings: 0 });
     if (!next) return;
     const pendingJump = props.takePendingJump();
-    if (pendingJump) jumpTo(pendingJump.line, pendingJump.column);
+    if (pendingJump)
+      jumpTo(pendingJump.line, pendingJump.column, pendingJump.focus);
     else if (props.visible) next.focus();
   }
 

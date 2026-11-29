@@ -1,10 +1,10 @@
 import "./markdownPreview.css";
 import type { WorkspaceEnv } from "@/core/commands";
-import { createAssetGrant } from "@/features/preview/assetGrant";
-import { previewBoundary } from "@shared/modules/markdown/lib/assetPath";
-import { findMarkdownFragment } from "@shared/modules/markdown/lib/headingAnchors";
+import { createAssetGrant } from "@/core/assetGrant";
+import { previewBoundary } from "@/features/markdown/lib/assetPath";
+import { findMarkdownFragment } from "@/features/markdown/lib/headingAnchors";
 import { createEffect, createMemo, Show } from "solid-js";
-import { type MarkdownView, MarkdownViewToggle } from "./MarkdownViewToggle";
+import { type MarkdownView, MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
 import { parseMarkdown } from "./markdownContent";
 import {
   createMarkdownDocument,

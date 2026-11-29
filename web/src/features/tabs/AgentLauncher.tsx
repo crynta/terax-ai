@@ -16,7 +16,7 @@ import {
   DEFAULT_AGENT_LAUNCH_COMMANDS,
   findAgentLauncher,
   validateAgentLaunchCommand,
-} from "@shared/modules/agents/lib/launcher";
+} from "@/features/agents";
 import { createSignal, createUniqueId, For, onCleanup } from "solid-js";
 import { AgentGlyph } from "./tabPresentation";
 import { workspaceAction } from "./workspaceAction";

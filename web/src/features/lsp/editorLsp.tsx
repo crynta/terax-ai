@@ -7,7 +7,7 @@ import {
 import { toast } from "@/ui/toast";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { serverForLanguage } from "@shared/modules/lsp/lib/presets";
+import { serverForLanguage } from "@/core/lspPresets";
 import {
   createContext,
   createEffect,

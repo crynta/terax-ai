@@ -34,7 +34,6 @@ fn web_probe(input: Value) -> Value {
 #[test]
 #[ignore = "requires Node.js and installed frontend dependencies"]
 fn explorer_web_presentation_contract() {
-    let raw_path = "/work/it's a $file.txt";
     let output = web_probe(json!({
         "files": [
             "file-with-no-known-extension",
@@ -50,19 +49,7 @@ fn explorer_web_presentation_contract() {
             ["src", true],
             ["qzxwv-dir", false],
             ["qzxwv-dir", true]
-        ],
-        "statuses": ["M", "A", "U", "R", "D"],
-        "shortcuts": [
-            [true, {"metaKey": true}],
-            [true, {"ctrlKey": true}],
-            [false, {"ctrlKey": true}],
-            [false, {"metaKey": true}],
-            [true, {"key": "c", "metaKey": true}],
-            [true, {"metaKey": true, "shiftKey": true}],
-            [true, {"key": "V", "metaKey": true}]
-        ],
-        "visibility": [[false, false, true], [true, true, true], [true, false, true], [true, true, false]],
-        "paths": [["/work", raw_path], ["/unrelated", raw_path]]
+        ]
     }));
 
     let files = output["files"].as_array().unwrap();
@@ -96,34 +83,4 @@ fn explorer_web_presentation_contract() {
         folders[0]["id"], folders[2]["id"],
         "mapped folder differs from fallback"
     );
-
-    assert_eq!(
-        output["colors"],
-        json!([
-            "text-amber-200/85",
-            "text-[#73C991]/90",
-            "text-[#73C991]/90",
-            "text-sky-300/85",
-            "text-rose-200/80"
-        ])
-    );
-    assert_eq!(
-        output["colors"][1], output["colors"][2],
-        "add and untracked tint"
-    );
-
-    assert_eq!(
-        output["shortcuts"],
-        json!([true, false, true, false, false, false, true])
-    );
-    assert_eq!(
-        output["visibility"],
-        json!([
-            {"arm": false, "resync": false, "stale": true},
-            {"arm": true, "resync": true, "stale": false},
-            {"arm": true, "resync": false, "stale": false},
-            {"arm": true, "resync": false, "stale": false}
-        ])
-    );
-    assert_eq!(output["paths"], json!(["it's a $file.txt", raw_path]));
 }

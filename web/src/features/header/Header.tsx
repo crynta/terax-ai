@@ -1,9 +1,9 @@
+import type { SearchTarget } from "@/core/searchTarget";
 import { WindowControls } from "@/app/WindowControls";
 import type { AgentEntity, AgentsSummary } from "@/core/commands";
 import { NotificationBell } from "@/features/header/NotificationBell";
 import {
   SearchInline,
-  type SearchTarget,
 } from "@/features/header/SearchInline";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
@@ -12,7 +12,7 @@ import {
   Settings01Icon,
   SidebarLeftIcon,
 } from "@hugeicons/core-free-icons";
-import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@shared/lib/platform";
+import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/core/platform";
 import { type Accessor, createSignal, type Element, onSettled } from "solid-js";
 
 type Props = {

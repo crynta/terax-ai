@@ -1,11 +1,11 @@
-import { TerminalLinkInteraction } from "@shared/modules/terminal/ghostty/core/TerminalLinkInteraction";
-import type { TerminalLinkHit } from "@shared/modules/terminal/ghostty/core/terminalLinks";
-import type { GhosttyTerminalModelApi } from "@shared/modules/terminal/ghostty/GhosttyTerminalModel";
-import { GhosttyInputController } from "@shared/modules/terminal/ghostty/input/GhosttyInputController";
+import { TerminalLinkInteraction } from "@/features/terminal/ghostty/core/TerminalLinkInteraction";
+import type { TerminalLinkHit } from "@/features/terminal/ghostty/core/terminalLinks";
+import type { GhosttyTerminalModelApi } from "@/features/terminal/ghostty/GhosttyTerminalModel";
+import { GhosttyInputController } from "@/features/terminal/ghostty/input/GhosttyInputController";
 import { describe, expect, it, vi } from "vitest";
 
 const reads = vi.hoisted(() => [] as ((text: string) => void)[]);
-vi.mock("@shared/modules/terminal/lib/terminalClipboard", () => ({
+vi.mock("@/features/terminal/lib/terminalClipboard", () => ({
   readTerminalClipboard: () =>
     new Promise<string>((resolve) => {
       reads.push(resolve);

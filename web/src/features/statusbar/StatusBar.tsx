@@ -8,7 +8,7 @@ import {
   CancelCircleIcon,
   IncognitoIcon,
 } from "@hugeicons/core-free-icons";
-import { IS_WINDOWS } from "@shared/lib/platform";
+import { IS_WINDOWS } from "@/core/platform";
 import { type Element, Show } from "solid-js";
 
 type Diagnostics = { errors: number; warnings: number };

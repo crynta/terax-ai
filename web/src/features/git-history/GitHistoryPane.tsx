@@ -7,7 +7,7 @@ import {
   type RemoteWebInfo,
   type WorkspaceEnv,
 } from "@/core/commands";
-import type { PaneCapabilities } from "@/features/panes/paneRuntime";
+import type { PaneCapabilities } from "@/features/panes";
 import { Button } from "@/ui/button";
 import { Spinner } from "@/ui/spinner";
 import { VirtualList } from "@/ui/virtual-list/VirtualList";

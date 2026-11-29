@@ -12,7 +12,7 @@ const nativeWindow = vi.hoisted(() => ({
   onResized: vi.fn(),
 }));
 
-vi.mock("@shared/lib/platform", () => ({
+vi.mock("@/core/platform", () => ({
   get USE_CUSTOM_WINDOW_CONTROLS() {
     return platform.custom;
   },

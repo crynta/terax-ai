@@ -1,6 +1,6 @@
 import { Icon } from "@/ui/Icon";
 import { MinusSignIcon, Tick02Icon } from "@hugeicons/core-free-icons";
-import { cn } from "@shared/lib/utils";
+import { cn } from "@/core/utils";
 import { omit, Show } from "solid-js";
 import {
   type CheckedState,

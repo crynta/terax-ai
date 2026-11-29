@@ -102,6 +102,8 @@ theme_strings!(ThemeColors, {
     radius => "radius",
 });
 
+type AnsiPalette = [String; 16];
+
 theme_strings!(ThemeTerminalPalette, {
     background => "background",
     foreground => "foreground",
@@ -119,8 +121,8 @@ theme_strings!(ThemeTerminalPalette, {
     #[specta(optional, type = u8)]
     pub font_size: Option<u8>,
     #[serde(default, skip_serializing_if = "std::option::Option::is_none")]
-    #[specta(optional, type = [String; 16])]
-    pub ansi: Option<[String; 16]>,
+    #[specta(optional, type = AnsiPalette)]
+    pub ansi: Option<AnsiPalette>,
 });
 
 fn trim_text(value: &str) -> &str {

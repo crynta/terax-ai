@@ -1,8 +1,8 @@
 import { commands, type WorkspaceEnv } from "@/core/commands";
 import { toast } from "@/ui/toast";
-import { openExternalUrl } from "@shared/lib/external-link";
-import type { TerminalLinkHit } from "@shared/modules/terminal/ghostty/core/terminalLinks";
-import { activateTerminalLink } from "@shared/modules/terminal/lib/terminalLinkActivation";
+import { openExternalUrl } from "@/core/external-link";
+import type { TerminalLinkHit } from "@/features/terminal/ghostty/core/terminalLinks";
+import { activateTerminalLink } from "@/features/terminal/lib/terminalLinkActivation";
 import { homeDir } from "@tauri-apps/api/path";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { hostname } from "@tauri-apps/plugin-os";

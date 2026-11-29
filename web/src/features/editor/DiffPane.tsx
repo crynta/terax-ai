@@ -1,64 +1,18 @@
-import {
-  commands,
-  type GitDiffContentResult,
-  type WorkspaceEnv,
-} from "@/core/commands";
 import { useTopic } from "@/core/state";
 import { CodeEditor } from "@/features/editor/CodeEditor";
 import { useEditorPreferences } from "@/features/editor/editorPreferences";
-import type { PaneContentData } from "@/features/panes/PaneContent";
+import type { PaneContentData } from "@/features/panes";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
-import { ScrollArea } from "@/ui/scroll-area";
-import { Spinner } from "@/ui/spinner";
 import { presentableDiff, unifiedMergeView } from "@codemirror/merge";
 import type { Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { Cancel01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
-import { resolveLanguage } from "@shared/modules/editor/lib/languageResolver";
+import { resolveLanguage } from "@/features/editor/lib/languageResolver";
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
 
-type GitTab = PaneContentData<"git-diff" | "git-commit-file">["tab"];
 type AiTab = PaneContentData<"ai-diff">["tab"];
-
-const DIFF_THEME = EditorView.theme({
-  "&.cm-merge-b .cm-changedText, .cm-changedText": {
-    background: "rgba(110, 200, 120, 0.20) !important",
-    borderRadius: "3px",
-    padding: "0 1px",
-  },
-  ".cm-deletedChunk .cm-deletedText, &.cm-merge-b .cm-deletedText": {
-    background: "rgba(220, 90, 90, 0.22) !important",
-    borderRadius: "3px",
-    padding: "0 1px",
-  },
-  "&.cm-merge-b .cm-changedLine, .cm-changedLine, .cm-inlineChangedLine": {
-    backgroundColor: "rgba(110, 200, 120, 0.05) !important",
-  },
-  ".cm-deletedChunk": {
-    backgroundColor: "rgba(220, 90, 90, 0.05) !important",
-    paddingTop: "1px",
-    paddingBottom: "1px",
-  },
-  "&.cm-merge-b .cm-changedLineGutter, .cm-changedLineGutter": {
-    background: "rgba(110, 200, 120, 0.55) !important",
-  },
-  ".cm-deletedLineGutter, &.cm-merge-a .cm-changedLineGutter": {
-    background: "rgba(220, 90, 90, 0.5) !important",
-  },
-  ".cm-changeGutter": {
-    width: "2px !important",
-    paddingLeft: "0 !important",
-  },
-  ".cm-collapsedLines": {
-    backgroundColor: "transparent",
-    color: "var(--muted-foreground, #9ca3af)",
-    fontSize: "10.5px",
-    padding: "2px 8px",
-    opacity: 0.7,
-  },
-});
 
 const aiTheme = EditorView.theme({
   ".cm-changedText": { background: "#88ff881a !important" },
@@ -68,7 +22,6 @@ function MergeEditor(props: {
   path: string;
   original: string;
   modified: string;
-  ai?: boolean;
 }) {
   const preferences = useEditorPreferences();
   const [language, setLanguage] = createSignal<{ ext: Extension }>();
@@ -97,7 +50,7 @@ function MergeEditor(props: {
       syntaxHighlightDeletions: true,
       collapseUnchanged: { margin: 3, minSize: 6 },
     }),
-    props.ai ? aiTheme : DIFF_THEME,
+    aiTheme,
   ]);
   return (
     <Show when={language()}>
@@ -114,149 +67,12 @@ function MergeEditor(props: {
   );
 }
 
-function patchStats(patch: string) {
-  let added = 0;
-  let removed = 0;
-  for (const line of patch.split("\n")) {
-    if (line.startsWith("+") && !line.startsWith("+++ ")) added++;
-    else if (line.startsWith("-") && !line.startsWith("--- ")) removed++;
-  }
-  return { added, removed };
-}
-
 function Stats(props: { added: number; removed: number }) {
   return (
     <span class="flex shrink-0 items-center gap-1.5 text-[10.5px] tabular-nums">
       <span class="text-emerald-600 dark:text-emerald-400">+{props.added}</span>
       <span class="text-rose-600 dark:text-rose-400">−{props.removed}</span>
     </span>
-  );
-}
-
-export function GitDiffPane(props: { tab: GitTab; workspace?: WorkspaceEnv }) {
-  const [result, setResult] = createSignal<GitDiffContentResult>();
-  const [error, setError] = createSignal<string>();
-  createEffect(
-    () => {
-      const tab = props.tab;
-      return [
-        tab.kind,
-        tab.repoRoot,
-        tab.path,
-        tab.originalPath ?? null,
-        tab.kind === "git-diff" ? tab.mode : tab.sha,
-        props.workspace ?? null,
-      ] as const;
-    },
-    ([kind, root, path, original, revision, env]) => {
-      let active = true;
-      setResult(undefined);
-      setError(undefined);
-      const request =
-        kind === "git-diff"
-          ? commands.gitDiffContent(root, path, revision === "+", original, env)
-          : commands.gitCommitFileDiff(root, revision, path, original, env);
-      void request.then(
-        (value) => {
-          if (active) setResult(value);
-        },
-        (reason) => {
-          if (active) setError(String(reason));
-        },
-      );
-      return () => {
-        active = false;
-      };
-    },
-  );
-  const fallback = createMemo(() => {
-    const data = result();
-    if (data?.isBinary) return "Binary / patch fallback";
-    if (
-      data &&
-      (data.truncated ||
-        Math.max(data.originalContent.length, data.modifiedContent.length) >
-          256 * 1024)
-    )
-      return "Large file / patch view";
-  });
-  const stats = createMemo(() =>
-    patchStats(fallback() ? (result()?.fallbackPatch ?? "") : ""),
-  );
-  return (
-    <div class="flex h-full min-h-0 flex-col bg-background">
-      <div class="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border/60 px-3">
-        <div class="flex min-w-0 items-center gap-2">
-          <Badge variant="outline" class="text-[10px] uppercase tracking-wide">
-            {props.tab.kind === "git-diff"
-              ? props.tab.mode
-              : props.tab.shortSha}
-          </Badge>
-          <Show when={fallback()}>
-            {(label) => (
-              <Badge variant="secondary" class="text-[10px]">
-                {label()}
-              </Badge>
-            )}
-          </Show>
-          <span
-            class="truncate font-mono text-[11px] text-muted-foreground"
-            title={props.tab.path}
-          >
-            {props.tab.path}
-          </span>
-        </div>
-        <div class="flex shrink-0 items-center gap-3 text-[10.5px] tabular-nums text-muted-foreground">
-          <span class="truncate max-w-80 font-mono">{props.tab.repoRoot}</span>
-          <Show when={fallback()}>
-            <Stats {...stats()} />
-          </Show>
-        </div>
-      </div>
-      <div class="min-h-0 flex-1 overflow-hidden">
-        <Show
-          when={result()}
-          fallback={
-            <div class="flex h-full items-center justify-center gap-2 text-[11px] text-muted-foreground">
-              <Show
-                when={error()}
-                fallback={
-                  <>
-                    <Spinner class="size-3" /> Loading diff…
-                  </>
-                }
-              >
-                {(reason) => (
-                  <span class="text-destructive" role="alert">
-                    {reason()}
-                  </span>
-                )}
-              </Show>
-            </div>
-          }
-        >
-          {(data) => (
-            <Show
-              when={!fallback()}
-              fallback={
-                <ScrollArea class="h-full">
-                  <pre class="min-h-full whitespace-pre-wrap wrap-break-word p-4 font-mono text-[12px] leading-relaxed text-muted-foreground">
-                    {data().fallbackPatch ||
-                      "Diff preview is not available for this file."}
-                  </pre>
-                </ScrollArea>
-              }
-            >
-              <MergeEditor
-                path={props.tab.path}
-                original={data().originalContent}
-                modified={data().modifiedContent}
-              />
-            </Show>
-          )}
-        </Show>
-      </div>
-    </div>
   );
 }
 
@@ -373,7 +189,6 @@ export function AiDiffPane(props: { tab: AiTab; review?: Review }) {
               path={props.tab.path}
               original={data().originalContent}
               modified={data().proposedContent}
-              ai
             />
           )}
         </Show>

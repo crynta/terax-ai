@@ -19,16 +19,16 @@ import {
   vimCompartment,
   wordWrapExtension,
   wrapCompartment,
-} from "@shared/modules/editor/lib/extensions";
-import { detectIndentUnit } from "@shared/modules/editor/lib/indent";
+} from "@/core/editor/extensions";
+import { detectIndentUnit } from "@/features/editor/lib/indent";
 import {
   resolveLanguage,
   resolveLanguageSync,
-} from "@shared/modules/editor/lib/languageResolver";
+} from "@/features/editor/lib/languageResolver";
 import {
   initVimGlobals,
   vimHandlersExtension,
-} from "@shared/modules/editor/lib/vim";
+} from "@/features/editor/lib/vim";
 import { basicSetup } from "@uiw/codemirror-extensions-basic-setup";
 import { createEffect, createSignal, untrack } from "solid-js";
 import {

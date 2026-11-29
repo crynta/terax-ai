@@ -1,11 +1,11 @@
-import { isExternalUrl } from "@shared/lib/external-link";
-import { checkReadable } from "@shared/modules/ai/lib/security";
+import { isExternalUrl } from "@/core/external-link";
+import { checkReadable } from "@/core/pathReadPolicy";
 import {
   type HastNode,
   isAllowedLocalImage,
   resolveRelativeAsset,
-} from "@shared/modules/markdown/lib/assetPath";
-import { rehypeHeadingAnchors } from "@shared/modules/markdown/lib/headingAnchors";
+} from "@/features/markdown/lib/assetPath";
+import { rehypeHeadingAnchors } from "@/features/markdown/lib/headingAnchors";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";

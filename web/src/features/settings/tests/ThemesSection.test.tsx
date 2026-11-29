@@ -35,7 +35,7 @@ vi.mock("@tauri-apps/api/path", () => ({
   appConfigDir: async () => "/terax/config",
   join: async (...parts: string[]) => parts.join("/"),
 }));
-vi.mock("@shared/modules/theme/bgImageStore", () => ipc);
+vi.mock("@/features/theme/bgImageStore", () => ipc);
 
 beforeEach(() => {
   vi.resetAllMocks();

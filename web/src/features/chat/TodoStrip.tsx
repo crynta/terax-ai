@@ -2,7 +2,7 @@ import type { Value } from "@/core/commands";
 import { Icon } from "@/ui/Icon";
 import { Spinner } from "@/ui/spinner";
 import { CheckmarkSquare02Icon, SquareIcon } from "@hugeicons/core-free-icons";
-import { cn } from "@shared/lib/utils";
+import { cn } from "@/core/utils";
 import { createMemo, For, Show } from "solid-js";
 import { record, string } from "./turnView";
 

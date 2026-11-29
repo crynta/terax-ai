@@ -1,16 +1,16 @@
 import { commands, type SpaceView_Serialize } from "@/core/commands";
-import { paneLeafIds } from "@/features/panes/PaneTree";
+import { paneLeafIds } from "@/features/panes";
 import { toast } from "@/ui/toast";
 import {
   type AgentLaunchRequest,
   findAgentLauncher,
   validateAgentLaunchCommand,
-} from "@shared/modules/agents/lib/launcher";
+} from "@/features/agents";
 import {
   ghosttyPtyIdForLeaf,
   whenGhosttySessionReady,
   writeToGhosttySession,
-} from "@shared/modules/terminal/ghostty/ghosttySession";
+} from "@/features/terminal/ghostty/ghosttySession";
 import { type Accessor, createEffect, createSignal, onCleanup } from "solid-js";
 
 type Launch = {

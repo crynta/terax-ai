@@ -7,7 +7,7 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { hostRevealPath, revealLabel } from "@/core/desktopPaths";
-import { Menu, type MenuAction } from "@/features/tabs/Menu";
+import { Menu, type MenuAction } from "@/ui/Menu";
 import { Button } from "@/ui/button";
 import { FileIcon, FolderIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
@@ -28,9 +28,9 @@ import {
   IS_MAC,
   IS_WINDOWS,
   isPrimaryModifierPressed,
-} from "@shared/lib/platform";
-import { excludeNestedSources } from "@shared/modules/explorer/lib/batchMove";
-import { parentDir } from "@shared/modules/explorer/lib/pathParent";
+} from "@/core/platform";
+import { excludeNestedSources } from "@/features/explorer/lib/batchMove";
+import { parentDir } from "@/core/pathParent";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
