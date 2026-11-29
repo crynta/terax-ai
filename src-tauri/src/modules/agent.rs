@@ -437,7 +437,7 @@ fn pi_after(existing: Option<&str>, action: Action, path: &Path) -> Result<Optio
     }
 }
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct HooksPlan {
     pub agent: String,
@@ -588,17 +588,20 @@ fn run_action(agent: &str, action: Action) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn agent_enable_hooks(agent: String) -> Result<(), String> {
     super::fs::blocking(move || run_action(&agent, Action::Install)).await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn agent_disable_hooks(agent: String) -> Result<(), String> {
     super::fs::blocking(move || run_action(&agent, Action::Uninstall)).await
 }
 
 /// What installing or removing would change, for a diff preview.
 #[tauri::command]
+#[specta::specta]
 pub async fn agent_hooks_plan(agent: String, action: String) -> Result<HooksPlan, String> {
     let action = Action::parse(&action)?;
     super::fs::blocking(move || plan(&agent, action)).await
@@ -606,6 +609,7 @@ pub async fn agent_hooks_plan(agent: String, action: String) -> Result<HooksPlan
 
 /// Applies a previewed plan; refused when the file changed after the preview.
 #[tauri::command]
+#[specta::specta]
 pub async fn agent_hooks_apply(
     agent: String,
     action: String,
@@ -626,6 +630,7 @@ pub async fn agent_hooks_apply(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn agent_hooks_status(agent: String) -> bool {
     tauri::async_runtime::spawn_blocking(move || hooks_status(&agent))
         .await

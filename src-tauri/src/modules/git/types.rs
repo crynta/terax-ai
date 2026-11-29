@@ -7,7 +7,7 @@ pub(crate) const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 pub(crate) const MIN_GIT_VERSION: &str = "2.23";
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitRepoInfo {
     pub repo_root: String,
@@ -16,7 +16,7 @@ pub struct GitRepoInfo {
     pub is_detached: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitChangedFile {
     pub path: String,
@@ -29,7 +29,7 @@ pub struct GitChangedFile {
     pub status_label: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitStatusSnapshot {
     pub repo_root: String,
@@ -42,28 +42,28 @@ pub struct GitStatusSnapshot {
     pub changed_files: Vec<GitChangedFile>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitPanelSnapshot {
     pub repo: Option<GitRepoInfo>,
     pub status: Option<GitStatusSnapshot>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscardEntry {
     pub path: String,
     pub untracked: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitDiffResult {
     pub diff_text: String,
     pub truncated: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitDiffContentResult {
     pub original_content: String,
@@ -73,14 +73,14 @@ pub struct GitDiffContentResult {
     pub truncated: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitCommitResult {
     pub commit_sha: String,
     pub summary: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitCommitFileChange {
     pub path: String,
@@ -92,7 +92,7 @@ pub struct GitCommitFileChange {
     pub is_binary: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitLogEntry {
     pub sha: String,
@@ -107,7 +107,7 @@ pub struct GitLogEntry {
     pub deletions: u32,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitPushResult {
     pub remote: Option<String>,
@@ -115,7 +115,7 @@ pub struct GitPushResult {
     pub pushed: bool,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitBranchEntry {
     pub name: String,
@@ -125,7 +125,7 @@ pub struct GitBranchEntry {
     pub is_detached: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitBranchListResult {
     pub branches: Vec<GitBranchEntry>,

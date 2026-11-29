@@ -153,6 +153,7 @@ where
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn history_suggest(
     state: tauri::State<'_, HistoryState>,
     line: String,
@@ -165,6 +166,7 @@ pub async fn history_suggest(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn history_commands(
     state: tauri::State<'_, HistoryState>,
     prefix: String,
@@ -181,6 +183,7 @@ pub async fn history_commands(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn history_list(
     state: tauri::State<'_, HistoryState>,
     query: String,
@@ -197,6 +200,7 @@ pub async fn history_list(
 // re-read. Only ever fed prompt-mode commands, never raw running-mode input,
 // so passwords typed into a running command never enter history.
 #[tauri::command]
+#[specta::specta]
 pub async fn history_record(
     state: tauri::State<'_, HistoryState>,
     command: String,

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::errors::{GitError, Result};
 use super::project_config::Ports;
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum TaskStatus {
     Creating,
@@ -16,7 +16,7 @@ pub enum TaskStatus {
     Archived,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskRecord {
     pub id: String,
@@ -35,7 +35,7 @@ pub struct TaskRecord {
     pub shared_links: std::collections::BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSnapshot {
     pub reference: String,

@@ -7,7 +7,7 @@ use serde::{Serialize, Serializer};
 
 pub const BINARY_SNIFF_BYTES: usize = 8000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum LineKind {
     Context,
@@ -23,11 +23,12 @@ fn serialize_lossy<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, 
 /// its `\r`), minus the leading marker and the line feed; it is only turned
 /// into a string at the serialization boundary, so a patch rebuilt from these
 /// lines is byte-exact even for files that are not UTF-8.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffLine {
     pub kind: LineKind,
     #[serde(serialize_with = "serialize_lossy")]
+    #[specta(type = String)]
     pub text: Vec<u8>,
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
@@ -35,7 +36,7 @@ pub struct DiffLine {
     pub no_newline: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffHunk {
     /// Content-derived and stable for a given hunk of a given diff; the apply
@@ -43,6 +44,7 @@ pub struct DiffHunk {
     /// diff can never silently land on different lines.
     pub id: String,
     #[serde(serialize_with = "serialize_lossy")]
+    #[specta(type = String)]
     pub header: Vec<u8>,
     pub old_start: u32,
     pub old_lines: u32,
@@ -359,7 +361,7 @@ pub fn count_lines(content: &[u8]) -> u32 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum FileStatus {
     Added,
@@ -387,7 +389,7 @@ impl FileStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffFileSummary {
     pub path: String,
@@ -499,7 +501,7 @@ pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
         .collect()
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffTotals {
     pub files: u32,

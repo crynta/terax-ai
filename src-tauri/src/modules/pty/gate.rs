@@ -1,197 +1,44 @@
-//! Admission control for the `terax-pty` scheme: everything that can be
-//! decided without waking the hub thread.
-//!
-//! The scheme is reachable from every frame of a webview, including preview
-//! iframes that load arbitrary pages, so each request is judged on the
-//! handler's own thread by cheap, pure checks before it costs a hub wake-up:
-//! the route, the `Origin` header, the body length, the framing, and finally
-//! the stream token the hub published for this webview.
+use crate::modules::stream_admission;
 
-use std::collections::HashMap;
-use std::sync::{Arc, PoisonError, RwLock};
-
-use tauri::http::{Method, StatusCode};
-use tauri::Url;
+pub(super) use stream_admission::{AllowedOrigins, Incoming, StreamTokens};
 
 use super::hub::Endpoint;
 use super::wire::{decode_request, StreamRequest, MAX_REQUEST_LEN};
 
-/// The stream token of each webview, published by the hub thread (which owns
-/// issuing and revoking them) so request handlers can reject a missing or
-/// stale token without a round trip to it.
-#[derive(Default)]
-pub(super) struct StreamTokens {
-    by_label: RwLock<HashMap<Arc<str>, u64>>,
-}
-
-impl StreamTokens {
-    pub fn publish(&self, label: &Arc<str>, token: u64) {
-        self.by_label
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(label.clone(), token);
-    }
-
-    pub fn revoke(&self, label: &str) {
-        self.by_label
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(label);
-    }
-
-    pub fn authorizes(&self, label: &str, token: u64) -> bool {
-        self.by_label
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(label)
-            .is_some_and(|issued| ct_eq(*issued, token))
-    }
-}
-
-/// Branch-free equality, so the comparison time does not depend on how many
-/// leading bits of a guess are right.
-fn ct_eq(a: u64, b: u64) -> bool {
-    let diff = std::hint::black_box(a ^ b);
-    (diff | diff.wrapping_neg()) >> 63 == 0
-}
-
-/// The origins the application's own pages are served from. A request from any
-/// other origin (a preview iframe, a page the user browsed to) is refused, and
-/// a response only ever names one of these in `Access-Control-Allow-Origin`.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct AllowedOrigins {
-    origins: Vec<Arc<str>>,
-}
-
-impl AllowedOrigins {
-    /// Mirrors how Tauri derives the window origin: the dev server's origin in
-    /// a dev build, otherwise `tauri://localhost`, or `{http,https}://tauri.localhost`
-    /// on Windows (the scheme depends on `useHttpsScheme`, so both are allowed).
-    pub fn for_app(dev_url: Option<&Url>, dev: bool, windows: bool) -> Self {
-        let dev_origin = dev_url
-            .filter(|_| dev)
-            .and_then(|url| Some(format!("{}://{}{}", url.scheme(), url.host()?, port(url))));
-        let origins = match dev_origin {
-            Some(origin) => vec![origin],
-            None if windows => vec![
-                "http://tauri.localhost".to_string(),
-                "https://tauri.localhost".to_string(),
-            ],
-            None => vec!["tauri://localhost".to_string()],
-        };
-        Self {
-            origins: origins.into_iter().map(Arc::from).collect(),
-        }
-    }
-
-    /// The origin to name in the response, or `None` when the request must be
-    /// refused. A request without an `Origin` header is not a cross-origin
-    /// browser request (browsers always attach one to a POST), so the token
-    /// alone authorizes it, and the response names the application's own
-    /// origin, which is what a browser enforcing CORS on it would compare.
-    pub fn check(&self, header: Option<&[u8]>) -> Option<Arc<str>> {
-        match header {
-            None => self.origins.first().cloned(),
-            Some(value) => self
-                .origins
-                .iter()
-                .find(|origin| origin.as_bytes() == value)
-                .cloned(),
-        }
-    }
-}
-
-fn port(url: &Url) -> String {
-    url.port()
-        .map(|port| format!(":{port}"))
-        .unwrap_or_default()
-}
-
-/// One request as the scheme handler sees it.
-pub(super) struct Incoming<'a> {
-    pub label: &'a str,
-    pub method: &'a Method,
-    pub path: &'a str,
-    pub origin: Option<&'a [u8]>,
-    pub body: &'a [u8],
-}
-
-/// What to do with a request. `origin` is what the response may name in
-/// `Access-Control-Allow-Origin`; a refused request names none.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Admission {
-    Preflight {
-        origin: Arc<str>,
-    },
-    Forward {
-        endpoint: Endpoint,
-        request: StreamRequest,
-        origin: Arc<str>,
-    },
-    Reject {
-        status: StatusCode,
-        message: &'static str,
-        origin: Option<Arc<str>>,
-    },
-}
-
-fn reject(status: StatusCode, message: &'static str) -> Admission {
-    Admission::Reject {
-        status,
-        message,
-        origin: None,
-    }
-}
+pub(super) type Admission = stream_admission::Admission<Endpoint, StreamRequest>;
 
 pub(super) fn admit(
     origins: &AllowedOrigins,
     tokens: &StreamTokens,
     incoming: &Incoming<'_>,
 ) -> Admission {
-    // First, and for every method: a foreign page learns nothing about the
-    // scheme, not even which routes exist.
-    let Some(origin) = origins.check(incoming.origin) else {
-        return reject(StatusCode::FORBIDDEN, "origin is not allowed");
-    };
-    let refuse = |status, message| Admission::Reject {
-        status,
-        message,
-        origin: Some(origin.clone()),
-    };
-    let preflight = incoming.method == Method::OPTIONS;
-    let endpoint = match incoming.path {
-        "/poll" => Endpoint::Poll,
-        "/ack" => Endpoint::Ack,
-        _ if preflight => return Admission::Preflight { origin },
-        _ => return refuse(StatusCode::NOT_FOUND, "unknown terax-pty endpoint"),
-    };
-    if preflight {
-        return Admission::Preflight { origin };
-    }
-    if incoming.method != Method::POST {
-        return refuse(StatusCode::METHOD_NOT_ALLOWED, "only POST is allowed");
-    }
-    if incoming.body.len() > MAX_REQUEST_LEN {
-        return refuse(StatusCode::PAYLOAD_TOO_LARGE, "request body is too large");
-    }
-    let request = match decode_request(incoming.body) {
-        Ok(request) => request,
-        Err(error) => return refuse(StatusCode::BAD_REQUEST, error.message()),
-    };
-    if !tokens.authorizes(incoming.label, request.token) {
-        return refuse(StatusCode::FORBIDDEN, "stale or missing stream token");
-    }
-    Admission::Forward {
-        endpoint,
-        request,
-        origin,
-    }
+    stream_admission::admit(
+        origins,
+        tokens,
+        incoming,
+        |path| match path {
+            "/poll" => Some(Endpoint::Poll),
+            "/ack" => Some(Endpoint::Ack),
+            _ => None,
+        },
+        |body| {
+            decode_request(body)
+                .map(|request| (request.token, request))
+                .map_err(|error| error.message())
+        },
+        MAX_REQUEST_LEN,
+        "unknown terax-pty endpoint",
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::modules::pty::wire::{encode_request, Ack, MAX_ACKS_PER_REQUEST};
+    use crate::modules::stream_admission::ct_eq;
+    use std::sync::Arc;
+    use tauri::http::{Method, StatusCode};
+    use tauri::Url;
 
     fn origins() -> AllowedOrigins {
         AllowedOrigins::for_app(None, false, false)

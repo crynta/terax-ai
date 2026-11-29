@@ -698,11 +698,13 @@ fn forward_to_frontend(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn control_frontend_ready(state: tauri::State<'_, ControlState>, ready: bool) {
     state.0.frontend_ready.store(ready, Ordering::Release);
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn control_respond(
     state: tauri::State<'_, ControlState>,
     request_id: String,

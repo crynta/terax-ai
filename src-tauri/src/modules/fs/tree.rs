@@ -9,7 +9,7 @@ use serde::Serialize;
 use super::blocking;
 use crate::modules::workspace::{resolve_path, WorkspaceEnv};
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum EntryKind {
     File,
@@ -17,7 +17,7 @@ pub enum EntryKind {
     Symlink,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 pub struct DirEntry {
     pub name: String,
     pub kind: EntryKind,
@@ -132,6 +132,7 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
 /// opts into the per-entry `gitignored` flag; off by default so non-explorer
 /// callers pay nothing.
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_read_dir(
     path: String,
     show_hidden: bool,
@@ -228,6 +229,7 @@ pub fn read_dir_entries(
 /// Symlinks to directories are included (matches shell `cd` semantics).
 /// Hidden entries are filtered by dot-prefix only.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_subdirs(
     path: String,
     show_hidden: bool,

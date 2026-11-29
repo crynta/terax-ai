@@ -21,6 +21,7 @@ where
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_resolve_repo(
     cwd: String,
     workspace: Option<WorkspaceEnv>,
@@ -34,6 +35,7 @@ pub async fn git_resolve_repo(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_panel_snapshot(
     cwd: String,
     workspace: Option<WorkspaceEnv>,
@@ -47,6 +49,7 @@ pub async fn git_panel_snapshot(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_status(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
@@ -60,6 +63,7 @@ pub async fn git_status(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_diff(
     repo_root: String,
     path: Option<String>,
@@ -75,6 +79,7 @@ pub async fn git_diff(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_diff_content(
     repo_root: String,
     path: String,
@@ -99,6 +104,7 @@ pub async fn git_diff_content(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_stage(
     repo_root: String,
     paths: Vec<String>,
@@ -113,6 +119,7 @@ pub async fn git_stage(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_unstage(
     repo_root: String,
     paths: Vec<String>,
@@ -127,6 +134,7 @@ pub async fn git_unstage(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_discard(
     repo_root: String,
     entries: Vec<DiscardEntry>,
@@ -141,6 +149,7 @@ pub async fn git_discard(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_commit(
     repo_root: String,
     message: String,
@@ -155,6 +164,7 @@ pub async fn git_commit(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_fetch(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
@@ -168,6 +178,7 @@ pub async fn git_fetch(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_pull_ff_only(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
@@ -181,6 +192,7 @@ pub async fn git_pull_ff_only(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_push(
     repo_root: String,
     set_upstream: Option<bool>,
@@ -196,6 +208,7 @@ pub async fn git_push(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_log(
     repo_root: String,
     limit: Option<u32>,
@@ -218,6 +231,7 @@ pub async fn git_log(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_show_commit(
     repo_root: String,
     sha: String,
@@ -232,6 +246,7 @@ pub async fn git_show_commit(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_commit_files(
     repo_root: String,
     sha: String,
@@ -246,6 +261,7 @@ pub async fn git_commit_files(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_commit_file_diff(
     repo_root: String,
     sha: String,
@@ -270,6 +286,7 @@ pub async fn git_commit_file_diff(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_remote_url(
     repo_root: String,
     name: Option<String>,
@@ -285,6 +302,7 @@ pub async fn git_remote_url(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_list_branches(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
@@ -298,6 +316,7 @@ pub async fn git_list_branches(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_checkout_branch(
     repo_root: String,
     branch: String,

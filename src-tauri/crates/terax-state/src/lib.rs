@@ -1,0 +1,369 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::poll_fn;
+use std::mem::size_of;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::task::{Poll, Waker};
+
+use serde::Serialize;
+use serde_json::Value;
+use specta::Type;
+
+const MAX_TOPIC_BYTES: usize = 256;
+const MAX_SUBSCRIPTIONS: usize = 256;
+const MAX_PENDING_TOPICS: usize = 64;
+const MAX_PENDING_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Type)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum Change {
+    Replace(Value),
+    Entities(Entities),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Type)]
+pub struct Entities {
+    pub upsert: BTreeMap<String, Value>,
+    pub remove: BTreeSet<String>,
+}
+
+impl Entities {
+    fn apply(self, target: &mut Value) {
+        if !target.is_object() {
+            *target = Value::Object(Default::default());
+        }
+        let target = target.as_object_mut().expect("initialized to an object");
+        for id in self.remove {
+            target.remove(&id);
+        }
+        target.extend(self.upsert);
+    }
+
+    fn merge(&mut self, next: Self) {
+        for id in next.remove {
+            self.upsert.remove(&id);
+            self.remove.insert(id);
+        }
+        for (id, value) in next.upsert {
+            self.remove.remove(&id);
+            self.upsert.insert(id, value);
+        }
+    }
+}
+
+impl Change {
+    fn apply(self, target: &mut Value) {
+        match self {
+            Self::Replace(value) => *target = value,
+            Self::Entities(entities) => entities.apply(target),
+        }
+    }
+
+    fn merge(&mut self, next: Self) {
+        match (self, next) {
+            (old, Self::Replace(value)) => *old = Self::Replace(value),
+            (Self::Replace(value), Self::Entities(entities)) => entities.apply(value),
+            (Self::Entities(old), Self::Entities(next)) => old.merge(next),
+        }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Replace(value) => value_bytes(value),
+            Self::Entities(entities) => {
+                entities.upsert.iter().map(entry_bytes).sum::<usize>()
+                    + entities
+                        .remove
+                        .iter()
+                        .map(|id| ENTRY_OVERHEAD + id.capacity())
+                        .sum::<usize>()
+            }
+        }
+    }
+}
+
+// A small object can allocate a whole B-tree node for one entry.
+const ENTRY_OVERHEAD: usize = 1024;
+const PENDING_TOPIC_OVERHEAD: usize = 128;
+
+fn entry_bytes((key, value): (&String, &Value)) -> usize {
+    ENTRY_OVERHEAD + key.capacity() + value_bytes(value)
+}
+
+fn value_bytes(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.capacity(),
+        Value::Array(items) => {
+            items.capacity() * size_of::<Value>() + items.iter().map(value_bytes).sum::<usize>()
+        }
+        Value::Object(items) => items.iter().map(entry_bytes).sum(),
+        _ => 0,
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize, Type)]
+pub struct Frame {
+    pub topic: String,
+    pub rev: u64,
+    #[serde(flatten)]
+    pub change: Change,
+}
+
+#[derive(Debug, PartialEq, Serialize, Type)]
+pub struct Response {
+    pub rev: u64,
+    pub snapshot: bool,
+    pub frames: Vec<Frame>,
+}
+
+#[derive(Default)]
+pub struct StateHub {
+    inner: Mutex<Inner>,
+}
+
+#[derive(Default)]
+struct Inner {
+    topics: HashMap<String, Value>,
+    windows: HashMap<String, Window>,
+    generation: u64,
+}
+
+struct Window {
+    generation: u64,
+    rev: u64,
+    topics: BTreeSet<String>,
+    snapshot: bool,
+    pending: Vec<(String, Change, usize)>,
+    pending_bytes: usize,
+    polling: bool,
+    waker: Option<Waker>,
+}
+
+impl Window {
+    fn invalidate(&mut self) {
+        self.snapshot = true;
+        self.pending.clear();
+        self.pending_bytes = 0;
+    }
+
+    fn queue(&mut self, topic: &str, change: &Change) {
+        if self.snapshot {
+            return;
+        }
+        let change_bytes = change.retained_bytes();
+        if change_bytes > MAX_PENDING_BYTES {
+            self.invalidate();
+            return;
+        }
+        if let Some((_, pending, bytes)) = self.pending.iter_mut().find(|item| item.0 == topic) {
+            self.pending_bytes -= *bytes;
+            pending.merge(change.clone());
+            *bytes = PENDING_TOPIC_OVERHEAD + topic.len() + pending.retained_bytes();
+            self.pending_bytes += *bytes;
+        } else {
+            let bytes = PENDING_TOPIC_OVERHEAD + topic.len() + change_bytes;
+            self.pending.push((topic.to_owned(), change.clone(), bytes));
+            self.pending_bytes += bytes;
+        }
+        if self.pending_bytes > MAX_PENDING_BYTES || self.pending.len() > MAX_PENDING_TOPICS {
+            self.invalidate();
+        }
+    }
+}
+
+impl StateHub {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn publish(&self, topic: &str, change: Change) {
+        let mut wakers = Vec::new();
+        let mut inner = self.lock();
+        for window in inner.windows.values_mut() {
+            if window.topics.contains(topic) {
+                window.queue(topic, &change);
+                wakers.extend(window.waker.take());
+            }
+        }
+        change.apply(inner.topics.entry(topic.to_owned()).or_default());
+        drop(inner);
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+
+    pub fn open_window(&self, label: &str) {
+        let mut inner = self.lock();
+        inner.generation += 1;
+        let generation = inner.generation;
+        let old = inner.windows.insert(
+            label.to_owned(),
+            Window {
+                generation,
+                rev: 0,
+                topics: BTreeSet::new(),
+                snapshot: true,
+                pending: Vec::new(),
+                pending_bytes: 0,
+                polling: false,
+                waker: None,
+            },
+        );
+        drop(inner);
+        if let Some(waker) = old.and_then(|window| window.waker) {
+            waker.wake();
+        }
+    }
+
+    pub fn close_window(&self, label: &str) {
+        let old = self.lock().windows.remove(label);
+        if let Some(waker) = old.and_then(|window| window.waker) {
+            waker.wake();
+        }
+    }
+
+    pub fn set_subscribed(
+        &self,
+        label: &str,
+        topic: String,
+        subscribed: bool,
+    ) -> Result<(), &'static str> {
+        if topic.is_empty() || topic.len() > MAX_TOPIC_BYTES {
+            return Err("invalid state topic");
+        }
+        let mut inner = self.lock();
+        let window = inner
+            .windows
+            .get_mut(label)
+            .ok_or("state stream is closed")?;
+        let changed = if subscribed {
+            if window.topics.len() == MAX_SUBSCRIPTIONS && !window.topics.contains(&topic) {
+                return Err("too many state subscriptions");
+            }
+            window.topics.insert(topic)
+        } else {
+            window.topics.remove(&topic)
+        };
+        let waker = if changed {
+            window.invalidate();
+            window.waker.take()
+        } else {
+            None
+        };
+        drop(inner);
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+        Ok(())
+    }
+
+    pub fn begin_poll(&self, label: &str, since: u64) -> Result<StatePoll<'_>, PollError> {
+        let mut inner = self.lock();
+        let window = inner.windows.get_mut(label).ok_or(PollError::Closed)?;
+        if window.polling {
+            return Err(PollError::Outstanding);
+        }
+        window.polling = true;
+        Ok(StatePoll {
+            hub: self,
+            label: label.to_owned(),
+            generation: window.generation,
+            since,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PollError {
+    Closed,
+    Outstanding,
+}
+
+pub struct StatePoll<'a> {
+    hub: &'a StateHub,
+    label: String,
+    generation: u64,
+    since: u64,
+}
+
+impl StatePoll<'_> {
+    pub async fn ready(&mut self) -> Result<Response, PollError> {
+        poll_fn(|cx| match self.response(Some(cx.waker())) {
+            Ok(Some(response)) => Poll::Ready(Ok(response)),
+            Ok(None) => Poll::Pending,
+            Err(error) => Poll::Ready(Err(error)),
+        })
+        .await
+    }
+
+    pub fn timeout(&mut self) -> Result<Response, PollError> {
+        self.response(None)
+            .map(|response| response.expect("timeout response"))
+    }
+
+    fn response(&mut self, waker: Option<&Waker>) -> Result<Option<Response>, PollError> {
+        let mut inner = self.hub.lock();
+        let Inner {
+            topics, windows, ..
+        } = &mut *inner;
+        let window = windows
+            .get_mut(&self.label)
+            .filter(|window| window.generation == self.generation)
+            .ok_or(PollError::Closed)?;
+        let snapshot = window.snapshot || self.since != window.rev || self.since == 0;
+        if !snapshot && window.pending.is_empty() {
+            if let Some(waker) = waker {
+                window.waker = Some(waker.clone());
+                return Ok(None);
+            }
+        }
+        window.waker = None;
+        let frames = if snapshot {
+            window.rev += 1;
+            window.pending.clear();
+            window
+                .topics
+                .iter()
+                .map(|topic| Frame {
+                    topic: topic.clone(),
+                    rev: window.rev,
+                    change: Change::Replace(topics.get(topic).cloned().unwrap_or(Value::Null)),
+                })
+                .collect()
+        } else {
+            window
+                .pending
+                .drain(..)
+                .map(|(topic, change, _)| {
+                    window.rev += 1;
+                    Frame {
+                        topic,
+                        rev: window.rev,
+                        change,
+                    }
+                })
+                .collect()
+        };
+        window.pending_bytes = 0;
+        window.snapshot = false;
+        Ok(Some(Response {
+            rev: window.rev,
+            snapshot,
+            frames,
+        }))
+    }
+}
+
+impl Drop for StatePoll<'_> {
+    fn drop(&mut self) {
+        if let Some(window) = self.hub.lock().windows.get_mut(&self.label) {
+            if window.generation == self.generation {
+                window.waker = None;
+                window.polling = false;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/hub.rs"]
+mod tests;

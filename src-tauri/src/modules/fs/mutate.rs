@@ -17,7 +17,7 @@ pub(super) fn note_dir_changed(index: &FileIndexState, dir: &Path) {
     index.note_change(&super::to_canon(canonical));
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(
     tag = "status",
     rename_all = "snake_case",
@@ -28,7 +28,7 @@ pub enum FsMoveResult {
     Conflict { replaceable: bool, token: String },
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FsDeleteBatchResult {
     deleted: Vec<String>,
@@ -233,6 +233,7 @@ fn remove_path(path: &Path) -> io::Result<()> {
 
 /// Creates a new empty file. Fails if the file already exists.
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_create_file(
     index: State<'_, FileIndexState>,
     path: String,
@@ -263,6 +264,7 @@ fn create_file(p: &Path) -> Result<(), String> {
 /// Parents are created as needed — matches the common "new folder" UX
 /// where typing "a/b/c" creates the full chain.
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_create_dir(
     index: State<'_, FileIndexState>,
     path: String,
@@ -291,6 +293,7 @@ fn create_dir(p: &Path) -> Result<(), String> {
 
 /// Renames (or moves) a path. Refuses to overwrite an existing target.
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_rename(
     index: State<'_, FileIndexState>,
     from: String,
@@ -329,6 +332,7 @@ fn rename(from_p: &Path, to_p: &Path) -> Result<(), String> {
 
 /// Moves a path without clobbering unless replacement was explicitly approved.
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_move(
     app: AppHandle,
     from: String,
@@ -410,6 +414,7 @@ fn fs_move_impl(
 /// Deletes a file or directory (recursively for dirs). Callers are
 /// responsible for confirming destructive operations with the user.
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_delete(
     index: State<'_, FileIndexState>,
     path: String,
@@ -434,6 +439,7 @@ fn delete_path(p: &Path) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_delete_batch(
     app: AppHandle,
     paths: Vec<String>,

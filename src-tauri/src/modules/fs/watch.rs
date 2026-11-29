@@ -401,6 +401,7 @@ impl Running {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_watch_add(
     app: AppHandle,
     paths: Vec<String>,
@@ -437,6 +438,7 @@ pub async fn fs_watch_add(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_watch_remove(
     app: AppHandle,
     paths: Vec<String>,
