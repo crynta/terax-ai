@@ -169,6 +169,8 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
         pty::pty_open,
         pty::pty_stream_open,
+        modules::agent_state::agent_focus,
+        modules::agent_state::agent_acknowledge,
         modules::state_stream::state_stream_open,
         modules::state_stream::state_subscribe,
         modules::state_stream::state_unsubscribe,
@@ -303,6 +305,9 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         vibrancy::window_set_backdrop,
         modules::window_presentation::window_presentation_state,
     ])
+    .typ::<terax_state::agents::AgentEntity>()
+    .typ::<terax_state::agents::AgentsSummary>()
+    .typ::<terax_state::agents::policy::NotificationEffect>()
 }
 
 #[cfg(feature = "bench")]
@@ -397,6 +402,7 @@ pub fn run() {
                 }
                 if let Some(state) = webview.try_state::<modules::state_stream::StateStream>() {
                     state.close(webview.label());
+                    modules::agent_state::reset_focus(webview.app_handle(), webview.label());
                 }
                 // The reloaded page has no decision UI until it announces one.
                 if let Some(state) = webview.try_state::<control::ControlState>() {
@@ -412,6 +418,7 @@ pub fn run() {
             modules::bench::guard(_app.handle())?;
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
+            modules::agent_state::initialize(&_app.state::<modules::state_stream::StateStream>().hub);
             if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
                 log::warn!("could not start Terax control server: {error}");
             }
@@ -429,6 +436,7 @@ pub fn run() {
             }
             Ok(())
         })
+        .manage(modules::agent_state::AgentService::default())
         .manage(pty::PtyState::default())
         .manage(modules::state_stream::StateStream::default())
         .manage(net::AiStreamState::default())
@@ -486,6 +494,7 @@ pub fn run() {
                     }
                     if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
                         state.close(&label);
+                        modules::agent_state::close_window(app, &label);
                     }
                 }
                 // Servers exit on stdin EOF, but destructors are not guaranteed

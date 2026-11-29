@@ -6,7 +6,7 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
-	ptyOpen: (cols: number, rows: number, cwd: string | null, workspace: WorkspaceEnv | null, blocks: boolean | null, shell: string | null, paneId: number | null, presentation: PresentationClass | null, colors: TerminalColors | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("pty_open", { cols, rows, cwd, workspace, blocks, shell, paneId, presentation, colors }, options),
+	ptyOpen: (cols: number, rows: number, cwd: string | null, workspace: WorkspaceEnv | null, blocks: boolean | null, shell: string | null, paneId: PtyPane | null, presentation: PresentationClass | null, colors: TerminalColors | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("pty_open", { cols, rows, cwd, workspace, blocks, shell, paneId, presentation, colors }, options),
 	/**
 	 *  Opens (or reopens) this webview's output stream and returns the secret
 	 *  that authorizes its `terax-pty` requests. Only the page's own frame can
@@ -15,6 +15,8 @@ export const commands = {
 	 *  supersedes the previous stream and detaches its terminals.
 	 */
 	ptyStreamOpen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("pty_stream_open", undefined, options),
+	agentFocus: (focus: AgentFocus_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_focus", { focus }, options),
+	agentAcknowledge: (acknowledgement: AgentAcknowledgement, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_acknowledge", { acknowledgement }, options),
 	stateStreamOpen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("state_stream_open", undefined, options),
 	stateSubscribe: (topic: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("state_subscribe", { topic, token }, options),
 	stateUnsubscribe: (topic: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("state_unsubscribe", { topic, token }, options),
@@ -188,7 +190,7 @@ export const commands = {
 	controlFrontendReady: (ready: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("control_frontend_ready", { ready }, options),
 	controlRespond: (requestId: string, response: FrontendResponse_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("control_respond", { requestId, response }, options),
 	agentDecisionsReady: (ready: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("agent_decisions_ready", { ready }, options),
-	/**  Answers a pending permission request. False when it already ended. */
+	/**  Answers a pending permission request owned by the caller. */
 	agentDecisionRespond: (requestId: string, decision: HookDecision_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("agent_decision_respond", { requestId, decision }, options),
 	getLaunchDir: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_launch_dir", undefined, options),
 	getLaunchFiles: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("get_launch_files", undefined, options),
@@ -242,6 +244,140 @@ export const commands = {
 export type Action = {
 	name: string,
 	run: string,
+};
+
+export type Activity = "idle" | "finished" | "working" | "attention";
+
+export type Agent = Agent_Serialize | Agent_Deserialize;
+
+export type AgentAcknowledgement = { kind: "activity"; ptyIds: number[] } | { kind: "read-history" } | { kind: "clear-history" };
+
+export type AgentEntity = AgentEntity_Serialize | AgentEntity_Deserialize;
+
+export type AgentEntity_Deserialize = {
+	ptyId?: number | null,
+	leafId?: number | null,
+	tabId?: number | null,
+	activity?: Activity | null,
+	session?: Agent_Deserialize | null,
+	managed?: ManagedAgent_Deserialize | null,
+};
+
+export type AgentEntity_Serialize = {
+	ptyId: number | null,
+	leafId: number | null,
+	tabId: number | null,
+	activity: Activity | null,
+	session: Agent_Serialize | null,
+	managed: ManagedAgent_Serialize | null,
+};
+
+export type AgentFocus = AgentFocus_Serialize | AgentFocus_Deserialize;
+
+export type AgentFocus_Deserialize = {
+	windowFocused: boolean,
+	visibleLeaves: number[],
+	focusedLeaf?: number | null,
+	assistantVisible: boolean,
+};
+
+export type AgentFocus_Serialize = {
+	windowFocused: boolean,
+	visibleLeaves: number[],
+	focusedLeaf: number | null,
+	assistantVisible: boolean,
+};
+
+export type AgentNotification = AgentNotification_Serialize | AgentNotification_Deserialize;
+
+export type AgentNotification_Deserialize = {
+	id: string,
+	at: number,
+	read: boolean,
+	title: string,
+	body?: string | null,
+} & NotificationTarget_Deserialize;
+
+export type AgentNotification_Serialize = {
+	id: string,
+	at: number,
+	read: boolean,
+	title: string,
+	body: string | null,
+} & NotificationTarget_Serialize;
+
+export type AgentSource = "terminal" | "local";
+
+export type AgentState = "starting" | "working" | "needs-input" | "needs-approval" | "done" | "error" | "idle" | "exited";
+
+export type Agent_Deserialize = {
+	ptyId: number,
+	paneId?: number | null,
+	agent: string,
+	state: AgentState,
+	waitingReason?: WaitingReason | null,
+	sessionId?: string | null,
+	transcriptPath?: string | null,
+	cwd?: string | null,
+	lastMessage?: string | null,
+	lastPrompt?: string | null,
+	currentTool?: CurrentTool_Deserialize | null,
+	runningTools: { [key in string]: CurrentTool_Deserialize },
+	subagents: { [key in string]: SubagentSummary_Deserialize },
+	pendingPermissions: PendingPermission_Deserialize[],
+	turn: number,
+	provenance: Provenance,
+	startedAt: number,
+	updatedAt: number,
+	stateSince: number,
+	attentionSince?: number | null,
+};
+
+export type Agent_Serialize = {
+	ptyId: number,
+	paneId: number | null,
+	agent: string,
+	state: AgentState,
+	waitingReason: WaitingReason | null,
+	sessionId: string | null,
+	transcriptPath: string | null,
+	cwd: string | null,
+	lastMessage: string | null,
+	lastPrompt: string | null,
+	currentTool: CurrentTool_Serialize | null,
+	runningTools: { [key in string]: CurrentTool_Serialize },
+	subagents: { [key in string]: SubagentSummary_Serialize },
+	pendingPermissions: PendingPermission_Serialize[],
+	turn: number,
+	provenance: Provenance,
+	startedAt: number,
+	updatedAt: number,
+	stateSince: number,
+	attentionSince: number | null,
+};
+
+export type AgentsSummary = AgentsSummary_Serialize | AgentsSummary_Deserialize;
+
+export type AgentsSummary_Deserialize = {
+	activeCount: number,
+	waitingCount: number,
+	unreadCount: number,
+	badge: number,
+	attentionQueue: number[],
+	nextWaiting?: number | null,
+	local?: LocalAgentStatus | null,
+	history: AgentNotification_Deserialize[],
+};
+
+export type AgentsSummary_Serialize = {
+	activeCount: number,
+	waitingCount: number,
+	unreadCount: number,
+	badge: number,
+	attentionQueue: number[],
+	nextWaiting: number | null,
+	local: LocalAgentStatus | null,
+	history: AgentNotification_Serialize[],
 };
 
 export type ApplyHunksRequest = ApplyHunksRequest_Serialize | ApplyHunksRequest_Deserialize;
@@ -478,6 +614,22 @@ export type CopyFailure = {
 export type CopyResult = {
 	created: string[],
 	failed: CopyFailure[],
+};
+
+export type CurrentTool = CurrentTool_Serialize | CurrentTool_Deserialize;
+
+export type CurrentTool_Deserialize = {
+	id?: string | null,
+	name: string,
+	inputPreview: string,
+	startedAt: number,
+};
+
+export type CurrentTool_Serialize = {
+	id: string | null,
+	name: string,
+	inputPreview: string,
+	startedAt: number,
 };
 
 export type DiffFileSummary = DiffFileSummary_Serialize | DiffFileSummary_Deserialize;
@@ -1082,9 +1234,99 @@ export type ListFilesResult = {
 	truncated: boolean,
 };
 
+export type LocalAgentStatus = "working" | "waiting";
+
+export type ManagedAgent = ManagedAgent_Serialize | ManagedAgent_Deserialize;
+
+export type ManagedAgent_Deserialize = {
+	leafId: number,
+	tabId: number,
+	sessionId: string,
+	task: string,
+	cwd?: string | null,
+	rounds: number,
+	maxRounds: number,
+	phase: ManagedPhase,
+	reviewedAtRound?: number | null,
+	pendingReview: boolean,
+};
+
+export type ManagedAgent_Serialize = {
+	leafId: number,
+	tabId: number,
+	sessionId: string,
+	task: string,
+	cwd: string | null,
+	rounds: number,
+	maxRounds: number,
+	phase: ManagedPhase,
+	reviewedAtRound: number | null,
+	pendingReview: boolean,
+};
+
+export type ManagedPhase = "spawning" | "working" | "reviewing" | "done";
+
+export type NotificationDelivery = "native" | "toast" | "bell";
+
+export type NotificationEffect = NotificationEffect_Serialize | NotificationEffect_Deserialize;
+
+export type NotificationEffect_Deserialize = {
+	notification: AgentNotification_Deserialize,
+	delivery: NotificationDelivery,
+	sound: boolean,
+};
+
+export type NotificationEffect_Serialize = {
+	notification: AgentNotification_Serialize,
+	delivery: NotificationDelivery,
+	sound: boolean,
+};
+
+export type NotificationKind = "attention" | "finished" | "error";
+
+export type NotificationTarget = NotificationTarget_Serialize | NotificationTarget_Deserialize;
+
+export type NotificationTarget_Deserialize = {
+	source: AgentSource,
+	agent: string,
+	kind: NotificationKind,
+	tabId?: number | null,
+	leafId: number,
+};
+
+export type NotificationTarget_Serialize = {
+	source: AgentSource,
+	agent: string,
+	kind: NotificationKind,
+	tabId: number | null,
+	leafId: number,
+};
+
 export type OutputDiagnostics = {
 	shellPid: number,
 } & QueueDiagnostics;
+
+export type PendingPermission = PendingPermission_Serialize | PendingPermission_Deserialize;
+
+export type PendingPermission_Deserialize = {
+	requestId?: string | null,
+	tool: string,
+	inputPreview: string,
+	suggestions: PermissionSuggestion[],
+	at: number,
+};
+
+export type PendingPermission_Serialize = {
+	requestId: string | null,
+	tool: string,
+	inputPreview: string,
+	suggestions: PermissionSuggestion[],
+	at: number,
+};
+
+export type PermissionSuggestion = {
+	label: string,
+};
 
 export type Ports = Ports_Serialize | Ports_Deserialize;
 
@@ -1137,6 +1379,8 @@ export type ProjectConfig_Serialize = {
 	actions: Action[],
 };
 
+export type Provenance = "process" | "osc" | "hook";
+
 export type PruneReport = {
 	pruned: string[],
 };
@@ -1156,6 +1400,9 @@ export type PtyDiagnostics_Serialize = {
 	hub: HubDiagnostics,
 	sessions: PtySessionDiagnostics[],
 };
+
+/**  Legacy callers pass the leaf alone. The workspace-aware shell also supplies its tab. */
+export type PtyPane = number | { leafId: number; tabId: number };
 
 export type PtySessionDiagnostics = {
 	id: number,
@@ -1397,6 +1644,28 @@ export type Skipped = {
 
 export type StatKind = "file" | "dir" | "symlink";
 
+export type SubagentState = "running" | "done";
+
+export type SubagentSummary = SubagentSummary_Serialize | SubagentSummary_Deserialize;
+
+export type SubagentSummary_Deserialize = {
+	id: string,
+	type: string,
+	state: SubagentState,
+	startedAt: number,
+	endedAt?: number | null,
+	message?: string | null,
+};
+
+export type SubagentSummary_Serialize = {
+	id: string,
+	type: string,
+	state: SubagentState,
+	startedAt: number,
+	endedAt: number | null,
+	message: string | null,
+};
+
 export type TaskArchive = TaskArchive_Serialize | TaskArchive_Deserialize;
 
 export type TaskArchive_Deserialize = {
@@ -1536,6 +1805,8 @@ export type UpstreamInfo_Serialize = {
 };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
+
+export type WaitingReason = "permission" | "input" | "idle" | "elicitation" | "attention" | "error";
 
 export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string };
 

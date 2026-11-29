@@ -1,0 +1,464 @@
+pub mod managed;
+pub mod policy;
+pub mod reducer;
+
+use std::collections::{BTreeMap, VecDeque};
+
+use managed::{ManagedAgent, ManagedPhase, ManagedRegistration, ManagedReview};
+use policy::{
+    AgentNotification, LocalAgentStatus, LocalRunState, LocalRunStatus, NotificationIntent,
+    NotificationKind, NotificationState,
+};
+use reducer::{
+    attention_order, notification_effect, reduce_agent, Agent, AgentState, ModelEvent, SignalKind,
+};
+use serde::Serialize;
+use specta::Type;
+use terax_control_protocol::hook::HookKind;
+
+use crate::Entities;
+
+const FINISHED_TTL_MS: u64 = 6_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum Activity {
+    Idle,
+    Finished,
+    Working,
+    Attention,
+}
+
+#[derive(Default)]
+struct Terminal {
+    leaf_id: Option<u32>,
+    tab_id: Option<u32>,
+    agent: Option<Agent>,
+    acknowledged: bool,
+    finished_until: Option<u64>,
+}
+
+impl Terminal {
+    fn live(&self) -> Option<&Agent> {
+        self.agent
+            .as_ref()
+            .filter(|a| a.state != AgentState::Exited)
+    }
+
+    fn activity(&self) -> Option<Activity> {
+        Some(match self.live()?.state {
+            AgentState::Starting | AgentState::Working => Activity::Working,
+            AgentState::Done if self.finished_until.is_some() => Activity::Finished,
+            AgentState::NeedsInput | AgentState::NeedsApproval | AgentState::Error
+                if !self.acknowledged =>
+            {
+                Activity::Attention
+            }
+            _ => Activity::Idle,
+        })
+    }
+}
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentEntity<'a> {
+    pub pty_id: Option<u32>,
+    pub leaf_id: Option<u32>,
+    pub tab_id: Option<u32>,
+    pub activity: Option<Activity>,
+    pub session: Option<&'a Agent>,
+    pub managed: Option<&'a ManagedAgent>,
+}
+
+#[derive(Default)]
+pub struct Update {
+    pub entities: Entities,
+    pub summary_changed: bool,
+    pub review_queued: bool,
+    pub schedule_expiry: bool,
+    pub notification: Option<NotificationIntent>,
+}
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentsSummary<'a> {
+    pub active_count: usize,
+    pub waiting_count: usize,
+    pub unread_count: usize,
+    pub badge: usize,
+    pub attention_queue: Vec<u32>,
+    pub next_waiting: Option<u32>,
+    pub local: Option<LocalAgentStatus>,
+    pub history: &'a VecDeque<AgentNotification>,
+}
+
+#[derive(Default)]
+pub struct WindowAgents {
+    terminals: BTreeMap<u32, Terminal>,
+    managed: BTreeMap<u32, ManagedAgent>,
+    local: LocalRunState,
+    pub notifications: NotificationState,
+}
+
+impl WindowAgents {
+    pub fn owns(&self, pty_id: u32) -> bool {
+        self.terminals.contains_key(&pty_id)
+    }
+
+    fn pty_for_leaf(&self, leaf_id: u32) -> Option<u32> {
+        self.terminals
+            .iter()
+            .rev()
+            .find(|(_, terminal)| terminal.leaf_id == Some(leaf_id))
+            .map(|(&id, _)| id)
+    }
+
+    pub fn open(&mut self, id: u32, leaf_id: Option<u32>, tab_id: Option<u32>) -> Update {
+        let mut update = Update::default();
+        let previous = leaf_id.and_then(|leaf| self.pty_for_leaf(leaf));
+        self.terminals.insert(
+            id,
+            Terminal {
+                leaf_id,
+                tab_id,
+                ..Default::default()
+            },
+        );
+        if let Some(leaf) = leaf_id.filter(|leaf| self.managed.contains_key(leaf)) {
+            if let Some(previous) = previous {
+                self.project(previous, &mut update);
+            } else {
+                update.entities.remove.insert(format!("leaf:{leaf}"));
+            }
+            self.project(id, &mut update);
+        }
+        update
+    }
+
+    pub fn close(&mut self, id: u32) -> Update {
+        let mut update = Update::default();
+        let Some(terminal) = self.terminals.get(&id) else {
+            return update;
+        };
+        let leaf = terminal
+            .leaf_id
+            .filter(|&leaf| self.pty_for_leaf(leaf) == Some(id));
+        let managed = leaf.and_then(|leaf| self.managed.remove(&leaf));
+        update.summary_changed = terminal.live().is_some();
+        if update.summary_changed || managed.is_some() {
+            update.entities.remove.insert(id.to_string());
+        }
+        self.terminals.remove(&id);
+        update
+    }
+
+    fn project(&self, id: u32, update: &mut Update) {
+        let terminal = &self.terminals[&id];
+        let session = terminal.live();
+        let managed = terminal
+            .leaf_id
+            .filter(|&leaf| self.managed.contains_key(&leaf) && self.pty_for_leaf(leaf) == Some(id))
+            .and_then(|leaf| self.managed.get(&leaf));
+        if session.is_none() && managed.is_none() {
+            update.entities.remove.insert(id.to_string());
+        } else {
+            let view = AgentEntity {
+                pty_id: Some(id),
+                leaf_id: terminal.leaf_id,
+                tab_id: terminal.tab_id.or_else(|| managed.map(|m| m.tab_id)),
+                activity: terminal.activity(),
+                session,
+                managed,
+            };
+            update
+                .entities
+                .upsert
+                .insert(id.to_string(), serde_json::json!(view));
+        }
+    }
+
+    pub fn apply(&mut self, id: u32, event: ModelEvent<'_>, now: u64) -> Update {
+        let mut update = Update::default();
+        let Some(terminal) = self.terminals.get_mut(&id) else {
+            return update;
+        };
+        // Detector working repeats have no new evidence or change in presentation.
+        if matches!(
+            &event,
+            ModelEvent::Signal {
+                kind: SignalKind::Working,
+                ..
+            }
+        ) && terminal.live().is_some_and(|a| {
+            a.state == AgentState::Working && a.provenance == reducer::Provenance::Osc
+        }) {
+            return update;
+        }
+        let (notification, ack) = match &event {
+            ModelEvent::Signal {
+                kind, id: input, ..
+            } if *input == id => (
+                match kind {
+                    SignalKind::Attention => Some(NotificationKind::Attention),
+                    SignalKind::Finished => Some(NotificationKind::Finished),
+                    _ => None,
+                },
+                false,
+            ),
+            ModelEvent::Hook(e) if e.pty_id == id && Some(e.pane_id) == terminal.leaf_id => (
+                match e.facts.kind {
+                    HookKind::PermissionRequest => Some(NotificationKind::Attention),
+                    HookKind::Notification
+                        if notification_effect(e.facts.notification_type.as_deref()).is_some() =>
+                    {
+                        Some(NotificationKind::Attention)
+                    }
+                    HookKind::Stop if e.facts.reason.as_deref() != Some("aborted") => {
+                        Some(NotificationKind::Finished)
+                    }
+                    HookKind::StopFailure => Some(NotificationKind::Error),
+                    _ => None,
+                },
+                false,
+            ),
+            ModelEvent::Acknowledge { .. } => (None, true),
+            _ => return update,
+        };
+        let before = terminal.live().map(|a| (a.state, a.attention_since));
+        if !reduce_agent(&mut terminal.agent, event)
+            && !(ack && terminal.activity() == Some(Activity::Attention))
+        {
+            return update;
+        }
+        if let Some(agent) = &mut terminal.agent {
+            agent.pane_id = terminal.leaf_id;
+        }
+        let after = terminal.live().map(|a| (a.state, a.attention_since));
+        update.summary_changed = before != after;
+        let state = after.map(|(state, _)| state);
+        if update.summary_changed || notification.is_some() {
+            terminal.acknowledged = false;
+        }
+        if ack {
+            terminal.acknowledged = true;
+        }
+        let notification = notification.filter(|kind| {
+            matches!(
+                (kind, state),
+                (
+                    NotificationKind::Attention,
+                    Some(AgentState::NeedsApproval | AgentState::NeedsInput)
+                ) | (NotificationKind::Finished, Some(AgentState::Done))
+                    | (NotificationKind::Error, Some(AgentState::Error))
+            )
+        });
+        if notification == Some(NotificationKind::Finished) {
+            terminal.finished_until = Some(now.saturating_add(FINISHED_TTL_MS));
+            update.schedule_expiry = true;
+        } else if state != Some(AgentState::Done) {
+            terminal.finished_until = None;
+        }
+        let leaf_id = terminal.leaf_id;
+        if let (Some(kind), Some(leaf), Some(agent)) = (notification, leaf_id, terminal.live()) {
+            update.notification = Some(NotificationIntent::terminal(
+                &agent.agent,
+                kind,
+                terminal.tab_id,
+                leaf,
+                None,
+            ));
+        }
+        if let Some(leaf) = leaf_id.filter(|&leaf| self.pty_for_leaf(leaf) == Some(id)) {
+            if state.is_none() {
+                self.managed.remove(&leaf);
+            } else if notification == Some(NotificationKind::Finished) {
+                if let Some(managed) = self.managed.get_mut(&leaf) {
+                    let was_pending = managed.pending_review;
+                    managed.on_finished(None);
+                    update.review_queued = !was_pending && managed.pending_review;
+                }
+            }
+        }
+        self.project(id, &mut update);
+        update
+    }
+
+    pub fn acknowledge(&mut self, ids: &[u32], at: u64) -> Update {
+        let mut update = Update::default();
+        for &id in ids {
+            let changed = self.apply(id, ModelEvent::Acknowledge { at }, at);
+            update.summary_changed |= changed.summary_changed;
+            update.entities.upsert.extend(changed.entities.upsert);
+        }
+        update
+    }
+
+    pub fn next_expiry(&self) -> Option<u64> {
+        self.terminals
+            .values()
+            .filter_map(|t| t.finished_until)
+            .min()
+    }
+
+    pub fn expire(&mut self, now: u64) -> Update {
+        let mut update = Update::default();
+        let expired: Vec<_> = self
+            .terminals
+            .iter_mut()
+            .filter_map(|(&id, terminal)| {
+                if terminal.finished_until.is_some_and(|until| until <= now) {
+                    terminal.finished_until = None;
+                    Some(id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for id in expired {
+            self.project(id, &mut update);
+        }
+        update
+    }
+
+    pub fn tab_activity(&self, ids: &[u32]) -> Option<(Activity, Option<&str>)> {
+        let mut best = None;
+        for terminal in ids.iter().filter_map(|id| self.terminals.get(id)) {
+            let Some(activity) = terminal.activity() else {
+                continue;
+            };
+            let name = match activity {
+                Activity::Working | Activity::Idle => terminal
+                    .live()
+                    .map(|a| a.agent.as_str())
+                    .filter(|name| !name.is_empty() && *name != "agent"),
+                _ => None,
+            };
+            if activity == Activity::Idle && name.is_none() {
+                continue;
+            }
+            if best.is_none_or(|(old, old_name): (Activity, Option<&str>)| {
+                activity > old || activity == old && old_name.is_none() && name.is_some()
+            }) {
+                best = Some((activity, name));
+            }
+        }
+        best
+    }
+
+    pub fn summary(&self) -> AgentsSummary<'_> {
+        let live = || self.terminals.values().filter_map(Terminal::live);
+        let ranked = attention_order(live(), true);
+        let next_waiting = ranked
+            .iter()
+            .max_by_key(|a| (a.attention_since, std::cmp::Reverse(a.pty_id)))
+            .map(|a| a.pty_id);
+        let local = self.local.live_status();
+        let waiting_count = ranked.len() + usize::from(local == Some(LocalAgentStatus::Waiting));
+        let history = self.notifications.history();
+        AgentsSummary {
+            active_count: live().count() + usize::from(local.is_some()),
+            waiting_count,
+            unread_count: history.iter().filter(|n| !n.read).count(),
+            badge: waiting_count
+                + history
+                    .iter()
+                    .filter(|n| !n.read && n.target.kind != NotificationKind::Attention)
+                    .count(),
+            attention_queue: ranked.into_iter().map(|a| a.pty_id).collect(),
+            next_waiting,
+            local,
+            history,
+        }
+    }
+
+    pub fn local_status(&mut self, status: LocalRunStatus, error: Option<String>) -> Update {
+        let before = self.local.live_status();
+        let notification = self.local.update(status, error);
+        Update {
+            notification,
+            summary_changed: before != self.local.live_status(),
+            ..Default::default()
+        }
+    }
+
+    fn project_leaf(&self, leaf: u32) -> Update {
+        let mut update = Update::default();
+        if let Some(id) = self.pty_for_leaf(leaf) {
+            self.project(id, &mut update);
+        } else if let Some(managed) = self.managed.get(&leaf) {
+            let entity = AgentEntity {
+                pty_id: None,
+                leaf_id: Some(leaf),
+                tab_id: Some(managed.tab_id),
+                session: None,
+                managed: Some(managed),
+                activity: None,
+            };
+            update
+                .entities
+                .upsert
+                .insert(format!("leaf:{leaf}"), serde_json::json!(entity));
+        } else {
+            update.entities.remove.insert(format!("leaf:{leaf}"));
+        }
+        update
+    }
+
+    pub fn register_managed(&mut self, registration: ManagedRegistration) -> Update {
+        let leaf = registration.leaf_id;
+        self.managed.insert(leaf, ManagedAgent::new(registration));
+        self.project_leaf(leaf)
+    }
+
+    pub fn set_managed_phase(&mut self, leaf: u32, phase: ManagedPhase) -> Update {
+        let Some(agent) = self.managed.get_mut(&leaf) else {
+            return Update::default();
+        };
+        if agent.phase == phase {
+            return Update::default();
+        }
+        agent.phase = phase;
+        self.project_leaf(leaf)
+    }
+
+    pub fn bump_round(&mut self, leaf: u32) -> Update {
+        let Some(agent) = self.managed.get_mut(&leaf) else {
+            return Update::default();
+        };
+        agent.bump_round();
+        self.project_leaf(leaf)
+    }
+
+    pub fn remove_managed(&mut self, leaf: u32) -> Update {
+        if self.managed.remove(&leaf).is_none() {
+            return Update::default();
+        }
+        self.project_leaf(leaf)
+    }
+
+    pub fn take_reviews(&mut self, session: &str) -> (Update, Vec<ManagedReview>) {
+        let mut update = Update::default();
+        let mut reviews = Vec::new();
+        let pending: Vec<_> = self
+            .managed
+            .values()
+            .filter(|m| m.pending_review && m.session_id == session)
+            .map(|m| m.leaf_id)
+            .collect();
+        for leaf in pending {
+            reviews.extend(
+                self.managed
+                    .get_mut(&leaf)
+                    .unwrap()
+                    .take_pending_review(session),
+            );
+            let changes = self.project_leaf(leaf).entities;
+            update.entities.upsert.extend(changes.upsert);
+        }
+        (update, reviews)
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/registry.rs"]
+mod tests;

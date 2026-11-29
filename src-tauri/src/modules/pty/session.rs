@@ -6,10 +6,11 @@ use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use tauri::{AppHandle, Emitter, Manager};
+use terax_state::agents::reducer::SignalKind;
 use tokio::sync::{mpsc, oneshot};
 
 use super::agent_detect::{
-    AgentDetector, AgentLink, AgentSignal, Signal, TerminalNotificationEvent,
+    AgentDetector, AgentLink, Signal, TerminalNotificationEvent, Transition,
 };
 use super::da_filter::DaFilter;
 use super::hub::{Command, Hub};
@@ -17,6 +18,7 @@ use super::presentation::PresentationClass;
 use super::queue::{OutputQueue, QueueDiagnostics};
 use super::shell_init;
 use super::terminal_colors::{ColorState, TerminalColors};
+use crate::modules::agent_state;
 use crate::modules::workspace::WorkspaceEnv;
 
 const AGENT_EVENT: &str = "terax:agent-signal";
@@ -32,6 +34,10 @@ const INPUT_QUEUE: usize = 64;
 const READER_STACK: usize = 256 * 1024;
 const WRITER_STACK: usize = 128 * 1024;
 const WAITER_STACK: usize = 256 * 1024;
+
+#[cfg(all(test, unix))]
+#[path = "tests/agent_inputs.rs"]
+mod agent_inputs_tests;
 
 struct InputMessage {
     bytes: Vec<u8>,
@@ -61,6 +67,7 @@ pub struct Session {
     pub pane_id: Option<u32>,
     /// Agent state shared with the control server's structured hooks.
     pub link: Arc<AgentLink>,
+    close_agent: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Label of the webview that opened this PTY and receives its output.
     pub owner: Arc<str>,
     pub killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
@@ -78,6 +85,7 @@ pub struct Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.output.close();
+        self.close_agent();
         #[cfg(unix)]
         self.reader_control.cancel();
         // If the session Arc is dropped without an explicit pty_close (e.g.
@@ -107,6 +115,12 @@ impl Session {
         self.output.close();
         #[cfg(unix)]
         self.reader_control.cancel();
+    }
+
+    pub(super) fn close_agent(&self) {
+        if let Some(close) = &self.close_agent {
+            close();
+        }
     }
 
     /// Installs the theme colour queries are answered from. A program that
@@ -221,16 +235,27 @@ pub(super) struct Host {
     pub owner: Arc<str>,
     pub hub: Hub,
     pub class: PresentationClass,
-    /// Agent detector transitions (an app event in production).
-    pub signal: Arc<dyn Fn(AgentSignal) + Send + Sync>,
+    /// Agent detector transitions.
+    pub signal: Arc<dyn Fn(Transition) + Send + Sync>,
     /// Bell and OSC notifications from programs that are not known agents.
     pub notify: Arc<dyn Fn(TerminalNotificationEvent) + Send + Sync>,
     pub pane_id: Option<u32>,
     pub link: Arc<AgentLink>,
+    pub close_agent: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Runs on the waiter thread once the exit frame was delivered.
     pub reap: Box<dyn FnOnce() + Send>,
     /// The theme colour queries are answered from; unknown until pushed.
     pub colors: Option<TerminalColors>,
+}
+
+fn model_signal(transition: &Transition) -> (SignalKind, Option<&str>) {
+    match transition {
+        Transition::Started { agent } => (SignalKind::Started, Some(agent)),
+        Transition::Working => (SignalKind::Working, None),
+        Transition::Attention => (SignalKind::Attention, None),
+        Transition::Finished => (SignalKind::Finished, None),
+        Transition::Exited => (SignalKind::Exited, None),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -249,23 +274,35 @@ pub fn spawn(
     control: Option<crate::modules::control::ShellControlEnv>,
     colors: Option<TerminalColors>,
     pane_id: Option<u32>,
+    tab_id: Option<u32>,
 ) -> Result<Arc<Session>, String> {
+    agent_state::pty_opened(&app, id, &owner, pane_id, tab_id);
     let emitter = app.clone();
     let notifier = app.clone();
-    spawn_with(
+    let closer = app.clone();
+    let closed = AtomicBool::new(false);
+    let close_agent = Arc::new(move || {
+        if !closed.swap(true, Ordering::AcqRel) {
+            agent_state::pty_closed(&closer, id);
+        }
+    });
+    let result = spawn_with(
         Host {
             id,
             owner,
             hub,
             class,
-            signal: Arc::new(move |signal| {
-                let _ = emitter.emit(AGENT_EVENT, signal);
+            signal: Arc::new(move |transition| {
+                let (kind, agent) = model_signal(&transition);
+                agent_state::signal(&emitter, id, kind, agent);
+                let _ = emitter.emit(AGENT_EVENT, transition.into_signal(id));
             }),
             notify: Arc::new(move |notification| {
                 let _ = notifier.emit(NOTIFICATION_EVENT, notification);
             }),
             pane_id,
             link: AgentLink::new(),
+            close_agent: Some(close_agent.clone()),
             reap: Box::new(move || {
                 if let Some(state) = app.try_state::<super::PtyState>() {
                     if let Some(s) = state.take(id) {
@@ -282,7 +319,11 @@ pub fn spawn(
             pixel_height: 0,
         },
         move || shell_init::build_command(cwd, workspace, blocks, shell, control),
-    )
+    );
+    if result.is_err() {
+        close_agent();
+    }
+    result
 }
 
 pub(super) fn spawn_with(
@@ -302,6 +343,7 @@ pub(super) fn spawn_with(
         notify,
         pane_id,
         link,
+        close_agent,
         reap,
         colors,
     } = host;
@@ -367,6 +409,7 @@ pub(super) fn spawn_with(
         shell_program,
         pane_id,
         link: link.clone(),
+        close_agent: close_agent.clone(),
         owner,
         killer: Mutex::new(killer),
         input: input.clone(),
@@ -427,7 +470,7 @@ pub(super) fn spawn_with(
                         }
                         let read = &buf[..n];
                         agent_detect.process(read, |event| match event {
-                            Signal::Transition(t) => signal(t.into_signal(id)),
+                            Signal::Transition(t) => signal(t),
                             Signal::Notification(n) => notify(n.into_event(id)),
                         });
                         let chunk: &[u8] = if da_filter.passes_through(read) {
@@ -473,7 +516,7 @@ pub(super) fn spawn_with(
             }
             agent_detect.finish(|event| {
                 if let Signal::Transition(t) = event {
-                    signal(t.into_signal(id));
+                    signal(t);
                 }
             });
             output_r.finish_reading();
@@ -509,6 +552,9 @@ pub(super) fn spawn_with(
                 log::error!("pty reader thread panicked: {e:?}");
                 output_e.fail_reading();
                 output_e.finish_reading();
+            }
+            if let Some(close) = close_agent {
+                close();
             }
             // The hub sends the exit frame once the reader drained and every
             // data frame was acknowledged (or the drain deadline passed).
@@ -659,6 +705,7 @@ mod tests {
                 notify: Arc::new(|_| {}),
                 pane_id: None,
                 link: AgentLink::new(),
+                close_agent: None,
                 reap: Box::new(move || {
                     let _ = reaped.send(());
                 }),
