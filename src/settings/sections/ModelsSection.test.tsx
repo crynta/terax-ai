@@ -129,7 +129,7 @@ it("keeps endpoint removal moving after a settings write fails", async () => {
   state.invoke.mockResolvedValue(undefined);
   state.setFavoriteModelIds.mockRejectedValue(new Error("settings failed"));
   await card(ModelsSection(), "custom")?.onRemove();
-  expect(state.setCustomEndpoints).toHaveBeenCalledWith([]);
+  expect(state.setCustomEndpoints).toHaveBeenCalledWith([], true);
   expect(state.emitKeysChanged).toHaveBeenCalled();
   expect(state.error).toHaveBeenCalledWith(
     "Credential removed; settings may be incomplete",
@@ -139,11 +139,21 @@ it("keeps endpoint removal moving after a settings write fails", async () => {
   );
 });
 
+it("reports the native disk error after successful credential deletion", async () => {
+  state.invoke.mockResolvedValue(undefined);
+  state.setCustomEndpoints.mockRejectedValue({ store: "settings replacement failed" });
+  await card(ModelsSection(), "custom")?.onRemove();
+  expect(state.error).toHaveBeenCalledWith(
+    "Credential removed; settings may be incomplete",
+    { description: "settings replacement failed" },
+  );
+});
+
 it("reports a notification failure after successful deletion without abandoning provider cleanup", async () => {
   state.invoke.mockResolvedValue(undefined);
   state.emitKeysChanged.mockRejectedValue(new Error("notification failed"));
   await card(ModelsSection(), "openrouter")?.onRemove();
-  expect(state.setOpenrouterModelId).toHaveBeenCalledWith("");
+  expect(state.setOpenrouterModelId).toHaveBeenCalledWith("", true);
   expect(state.error).toHaveBeenCalledWith(
     "Credential removed; settings may be incomplete",
     {

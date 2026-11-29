@@ -37,6 +37,21 @@
       "project": [
         "src/**/*.{ts,tsx,css}"
       ]
+    },
+    "web": {
+      "entry": [
+        "src/{app,settings}/main.tsx",
+        "src/**/*.test.{ts,tsx}",
+        "src/core/{commands,state}.ts",
+        "src/ui/*.tsx",
+        "src/ui/resizable/Resizable.tsx",
+        "src/ui/virtual-list/VirtualList.tsx",
+        "src/ui/toast.ts",
+        "src/app/WindowControls.tsx"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx,css}"
+      ]
     }
   }
 }

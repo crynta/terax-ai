@@ -136,6 +136,7 @@ fn blocking_secret<T: Send + 'static>(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn secrets_get(
     app: AppHandle,
     service: String,
@@ -171,6 +172,7 @@ fn get_secret(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn secrets_set(
     app: AppHandle,
     service: String,
@@ -211,6 +213,7 @@ fn set_secret(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn secrets_delete(
     app: AppHandle,
     service: String,
@@ -470,6 +473,7 @@ mod tests {
 
 /// Batch read — single IPC roundtrip for the cold-boot fan-out.
 #[tauri::command]
+#[specta::specta]
 pub async fn secrets_get_all(
     app: AppHandle,
     service: String,
@@ -509,3 +513,31 @@ fn get_all_secrets(
             .collect())
     }
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_key_masks(
+    app: AppHandle,
+    service: String,
+    accounts: Vec<String>,
+) -> Result<Vec<Option<String>>, String> {
+    let keys = secrets_get_all(app, service, accounts).await?;
+    Ok(keys
+        .into_iter()
+        .map(|key| key.map(|key| mask_key(&key)))
+        .collect())
+}
+
+fn mask_key(key: &str) -> String {
+    let length = key.chars().count();
+    if length <= 8 {
+        return "•".repeat(length);
+    }
+    let prefix: String = key.chars().take(4).collect();
+    let suffix: String = key.chars().skip(length - 4).collect();
+    format!("{prefix}••••••••{suffix}")
+}
+
+#[cfg(test)]
+#[path = "secrets/tests/masking.rs"]
+mod masking_tests;

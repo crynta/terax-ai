@@ -26,6 +26,9 @@ use super::presentation::{coalesce_delay, PresentationClass, ALIGN_WINDOW};
 use super::queue::{Deadline, OutputQueue, Summary};
 use super::wake::Wake;
 use super::wire::{Ack, ResponseBuilder, StreamRequest, MAX_FRAME_PAYLOAD};
+use crate::modules::stream_admission::os_token;
+#[cfg(test)]
+use crate::modules::stream_admission::{random_token, TOKEN_UNAVAILABLE};
 
 /// A held poll is answered with an empty response this often, so a webview
 /// that silently dropped the request recovers and an idle stream proves life.
@@ -140,7 +143,7 @@ impl HubStats {
     }
 }
 
-#[derive(Serialize, Clone, Copy, Debug)]
+#[derive(Serialize, Clone, Copy, Debug, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct HubDiagnostics {
     pub(super) wakeups: u64,
@@ -637,29 +640,6 @@ impl Hub {
             .push(command);
         self.shared.wake.poke();
     }
-}
-
-const TOKEN_UNAVAILABLE: &str =
-    "the operating system could not supply random bytes, so the PTY stream cannot be opened securely";
-
-/// An unguessable non-zero token from the given entropy source. There is no
-/// fallback: a token derived from the clock could be predicted by another
-/// frame, so failing to get randomness refuses the stream.
-fn random_token<E>(mut fill: impl FnMut(&mut [u8]) -> Result<(), E>) -> Result<u64, &'static str> {
-    // A zero token is only ever a bug (the wire's "no token"), 2^-64 per draw.
-    for _ in 0..4 {
-        let mut bytes = [0u8; 8];
-        fill(&mut bytes).map_err(|_| TOKEN_UNAVAILABLE)?;
-        let token = u64::from_le_bytes(bytes);
-        if token != 0 {
-            return Ok(token);
-        }
-    }
-    Err(TOKEN_UNAVAILABLE)
-}
-
-fn os_token() -> Result<u64, &'static str> {
-    random_token(getrandom::fill)
 }
 
 fn run(shared: Arc<Shared>) {

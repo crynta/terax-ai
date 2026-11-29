@@ -17,7 +17,8 @@ use terax_control_protocol::hook::{
 };
 use terax_control_protocol::{ControlRequest, ControlResponse};
 
-use crate::modules::pty::agent_detect::{AgentSignal, HookIntent};
+use crate::modules::agent_state;
+use crate::modules::pty::agent_detect::{AgentLink, AgentSignal, HookIntent};
 use crate::modules::pty::PaneTarget;
 
 pub const AGENT_EVENT: &str = "terax:agent-event";
@@ -32,21 +33,22 @@ const BUCKET_IDLE: Duration = Duration::from_secs(60);
 
 /// Everything the hook handler needs from the running app.
 pub trait AgentHost: Send + Sync {
-    fn pane(&self, pane_id: u32) -> Option<PaneTarget>;
-    fn emit_event(&self, owner: &str, event: &AgentEvent);
+    fn pane(&self, pane_id: u32, expected_pty: Option<u32>) -> Option<PaneTarget>;
+    fn emit_event(&self, owner: &str, event: &AgentEvent, link: &AgentLink, run: Option<u64>);
     fn emit_signal(&self, signal: AgentSignal);
 }
 
 pub struct TauriAgentHost<'a>(pub &'a tauri::AppHandle);
 
 impl AgentHost for TauriAgentHost<'_> {
-    fn pane(&self, pane_id: u32) -> Option<PaneTarget> {
+    fn pane(&self, pane_id: u32, expected_pty: Option<u32>) -> Option<PaneTarget> {
         self.0
             .try_state::<crate::modules::pty::PtyState>()?
-            .pane_target(pane_id)
+            .pane_target(pane_id, expected_pty)
     }
 
-    fn emit_event(&self, owner: &str, event: &AgentEvent) {
+    fn emit_event(&self, owner: &str, event: &AgentEvent, link: &AgentLink, run: Option<u64>) {
+        agent_state::hook(self.0, event, link, run);
         let _ = self.0.emit_to(owner, AGENT_EVENT, event);
     }
 
@@ -87,7 +89,7 @@ pub enum Busy {
 }
 
 struct Pending {
-    pane_id: u32,
+    pty_id: u32,
     window: String,
     sender: SyncSender<HookDecision>,
 }
@@ -145,7 +147,7 @@ impl DecisionBroker {
 
     pub fn register(
         &self,
-        pane_id: u32,
+        pty_id: u32,
         window: &str,
     ) -> Result<(String, Receiver<HookDecision>), Busy> {
         let mut pending = self
@@ -157,7 +159,7 @@ impl DecisionBroker {
         }
         if pending
             .values()
-            .filter(|entry| entry.pane_id == pane_id)
+            .filter(|entry| entry.pty_id == pty_id)
             .count()
             >= MAX_PENDING_PER_PANE
         {
@@ -168,7 +170,7 @@ impl DecisionBroker {
         pending.insert(
             id.clone(),
             Pending {
-                pane_id,
+                pty_id,
                 window: window.to_string(),
                 sender,
             },
@@ -176,13 +178,17 @@ impl DecisionBroker {
         Ok((id, receiver))
     }
 
-    /// Delivers the user's answer; false when the request is gone.
-    pub fn resolve(&self, id: &str, decision: HookDecision) -> bool {
-        let entry = self
+    /// Delivers the owning window's answer while the request is pending.
+    pub fn resolve(&self, window: &str, id: &str, decision: HookDecision) -> bool {
+        let mut pending = self
             .pending
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .remove(id);
+            .unwrap_or_else(|poison| poison.into_inner());
+        if pending.get(id).is_none_or(|entry| entry.window != window) {
+            return false;
+        }
+        let entry = pending.remove(id);
+        drop(pending);
         entry.is_some_and(|entry| entry.sender.send(decision).is_ok())
     }
 
@@ -425,16 +431,13 @@ fn handle_impl(
     let Some(pane_id) = request.caller.pane_id else {
         return reject(request, "unknown_pane", "hook requires a Terax pane");
     };
-    let Some(target) = host.pane(pane_id) else {
-        return reject(request, "unknown_pane", "pane has no live terminal");
+    let Some(target) = host.pane(pane_id, expected_pty) else {
+        return if expected_pty.is_some() {
+            reject(request, "unauthorized", "pane credential generation expired")
+        } else {
+            reject(request, "unknown_pane", "pane has no live terminal")
+        };
     };
-    if expected_pty.is_some_and(|id| id != target.pty_id) {
-        return reject(
-            request,
-            "unauthorized",
-            "pane credential generation expired",
-        );
-    }
     let mut facts = match normalize(agent, &params.event, &params.payload) {
         Ok(facts) => facts,
         Err(NormalizeError::UnsupportedEvent) => {
@@ -452,7 +455,7 @@ fn handle_impl(
             .limiter
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .allow(pane_id, Instant::now());
+            .allow(target.pty_id, Instant::now());
         if !allowed {
             return ControlResponse::success(
                 request.id.clone(),
@@ -465,16 +468,18 @@ fn handle_impl(
     }
 
     let intent = intent_for(&facts);
-    let transitions = target.link.apply_hook(agent.as_str(), intent);
+    let (transitions, run) = target.link.apply_hook(agent.as_str(), intent);
 
     let wait = params
         .wait_secs
         .filter(|_| facts.decision_capable && state.broker.ui_ready(&target.owner))
         .map(|secs| Duration::from_secs(u64::from(secs.min(MAX_DECISION_SECS))));
-    let pending = wait.and_then(|wait| match state.broker.register(pane_id, &target.owner) {
-        Ok((id, receiver)) => Some((wait, id, receiver)),
-        Err(_) => None,
-    });
+    let pending = wait.and_then(
+        |wait| match state.broker.register(target.pty_id, &target.owner) {
+            Ok((id, receiver)) => Some((wait, id, receiver)),
+            Err(_) => None,
+        },
+    );
     if let Some((_, id, _)) = &pending {
         if let Some(permission) = facts.permission.as_mut() {
             permission.request_id = Some(id.clone());
@@ -488,7 +493,7 @@ fn handle_impl(
         at: now_ms(),
     };
     let preview = facts.permission.clone();
-    host.emit_event(&target.owner, &event(facts));
+    host.emit_event(&target.owner, &event(facts), &target.link, run);
     for transition in transitions {
         host.emit_signal(transition.into_signal(target.pty_id));
     }
@@ -502,10 +507,7 @@ fn handle_impl(
         await_decision(&receiver, wait, DECISION_POLL, || {
             if !state.broker.ui_ready(&target.owner) {
                 Some(Cancel::UiGone)
-            } else if host
-                .pane(pane_id)
-                .is_none_or(|live| live.pty_id != target.pty_id)
-            {
+            } else if host.pane(pane_id, Some(target.pty_id)).is_none() {
                 Some(Cancel::PaneClosed)
             } else if peer_closed(stream) {
                 Some(Cancel::AgentGone)
@@ -535,11 +537,12 @@ fn handle_impl(
         permission.outcome = Some(outcome.to_string());
         permission
     });
-    host.emit_event(&target.owner, &event(resolved));
+    host.emit_event(&target.owner, &event(resolved), &target.link, run);
     accepted(request, Some(decision))
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn agent_decisions_ready(
     webview: tauri::Webview,
     state: tauri::State<'_, crate::modules::control::ControlState>,
@@ -551,14 +554,19 @@ pub fn agent_decisions_ready(
         .set_window_ready(webview.label(), ready);
 }
 
-/// Answers a pending permission request. False when it already ended.
+/// Answers a pending permission request owned by the caller.
 #[tauri::command]
+#[specta::specta]
 pub fn agent_decision_respond(
+    webview: tauri::Webview,
     state: tauri::State<'_, crate::modules::control::ControlState>,
     request_id: String,
     decision: HookDecision,
 ) -> bool {
-    state.hooks().broker.resolve(&request_id, decision)
+    state
+        .hooks()
+        .broker
+        .resolve(webview.label(), &request_id, decision)
 }
 
 #[cfg(test)]
@@ -597,13 +605,14 @@ pub(crate) mod test_host {
     }
 
     impl AgentHost for FakeHost {
-        fn pane(&self, pane_id: u32) -> Option<PaneTarget> {
+        fn pane(&self, pane_id: u32, expected_pty: Option<u32>) -> Option<PaneTarget> {
             (pane_id == 3)
                 .then(|| self.live.lock().unwrap().clone())
                 .flatten()
+                .filter(|target| expected_pty.is_none_or(|id| id == target.pty_id))
         }
 
-        fn emit_event(&self, _: &str, event: &AgentEvent) {
+        fn emit_event(&self, _: &str, event: &AgentEvent, _: &AgentLink, _: Option<u64>) {
             self.events.lock().unwrap().push(event.clone());
         }
 
@@ -832,14 +841,16 @@ mod tests {
                     }
                     thread::sleep(Duration::from_millis(5));
                 };
+                assert!(!state.broker.resolve("settings", &id, HookDecision::Ask));
                 assert!(state.broker.resolve(
+                    "main",
                     &id,
                     HookDecision::Deny {
                         message: Some("no".into()),
                         interrupt: false
                     }
                 ));
-                assert!(!state.broker.resolve(&id, HookDecision::Ask));
+                assert!(!state.broker.resolve("main", &id, HookDecision::Ask));
             })
         };
         let response = handle(
@@ -1240,7 +1251,7 @@ mod tests {
         };
         assert!(state
             .broker
-            .resolve(&id, HookDecision::Allow { remember: None }));
+            .resolve("main", &id, HookDecision::Allow { remember: None }));
         let last = serving.join().unwrap();
         assert_eq!(
             result(&last),

@@ -44,7 +44,7 @@ pub struct BackgroundProc {
     pub exit_unknown: AtomicBool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 pub struct BackgroundLogResponse {
     pub bytes: String,
     pub next_offset: u64,
@@ -53,7 +53,7 @@ pub struct BackgroundLogResponse {
     pub exit_code: Option<i32>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 pub struct BackgroundProcInfo {
     pub handle: u32,
     pub command: String,

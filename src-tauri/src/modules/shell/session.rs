@@ -17,7 +17,7 @@ pub struct ShellSession {
     sentinel: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 pub struct SessionRunOutput {
     pub stdout: String,
     pub stderr: String,

@@ -1,5 +1,6 @@
 packages:
   - packages/*
+  - web
 
 minimumReleaseAge: 4320
 minimumReleaseAgeStrict: true

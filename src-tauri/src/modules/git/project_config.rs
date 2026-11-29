@@ -10,7 +10,7 @@ use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
 const CONFIG_LIMIT: u64 = 256 * 1024;
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, specta::Type)]
 #[serde(default)]
 pub struct ProjectConfig {
     pub worktree: WorktreeConfig,
@@ -20,7 +20,7 @@ pub struct ProjectConfig {
     pub actions: Vec<Action>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, specta::Type)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct WorktreeConfig {
     pub dir: String,
@@ -40,7 +40,7 @@ impl Default for WorktreeConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, specta::Type)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct Scripts {
     pub setup: String,
@@ -60,14 +60,14 @@ impl Default for Scripts {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum RunMode {
     Concurrent,
     Exclusive,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, specta::Type)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct Ports {
     pub base: u16,
@@ -83,13 +83,13 @@ impl Default for Ports {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, specta::Type)]
 #[serde(default)]
 pub struct Layout {
     pub default: CardLayout,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, specta::Type)]
 #[serde(default)]
 pub struct CardLayout {
     pub cards: Vec<String>,
@@ -103,7 +103,7 @@ impl Default for CardLayout {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, specta::Type)]
 pub struct Action {
     pub name: String,
     pub run: String,

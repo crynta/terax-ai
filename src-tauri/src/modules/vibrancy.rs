@@ -4,7 +4,7 @@ use serde::Serialize;
 ///
 /// Linux is `None` on purpose: blur there is owned by the compositor, not the
 /// app, so the settings toggle is hidden rather than offered as a dead switch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "kebab-case")]
 pub enum Backdrop {
     /// macOS `NSVisualEffectView`.
@@ -26,6 +26,7 @@ pub fn backdrop_for(os: &str, build: u32) -> Backdrop {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn window_backdrop_kind() -> Backdrop {
     backdrop_for(std::env::consts::OS, os_build())
 }
@@ -62,6 +63,7 @@ pub fn parse_hex_rgb(value: &str) -> Option<[u8; 3]> {
 /// `dark` only matters for Mica, which tints its own backdrop and cannot read
 /// the webview's theme.
 #[tauri::command]
+#[specta::specta]
 pub fn window_set_backdrop(
     window: tauri::WebviewWindow,
     enabled: bool,

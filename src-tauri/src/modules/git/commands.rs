@@ -1,9 +1,11 @@
 use tauri::{AppHandle, Manager};
+use terax_state::scm::RemoteAction;
 
 use crate::modules::git::operations;
 use crate::modules::git::types::{
     DiscardEntry, GitBranchListResult, GitCommitFileChange, GitCommitResult, GitDiffContentResult,
-    GitDiffResult, GitLogEntry, GitPanelSnapshot, GitPushResult, GitRepoInfo, GitStatusSnapshot,
+    GitDiffResult, GitHistoryCursor, GitHistoryPage, GitLogEntry, GitPanelSnapshot, GitPushResult,
+    GitRepoInfo, GitStatusSnapshot,
 };
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
@@ -20,7 +22,37 @@ where
     .map_err(|e| e.to_string())?
 }
 
+pub(super) async fn mutation<F, T>(
+    app: AppHandle,
+    repo_root: String,
+    workspace: Option<WorkspaceEnv>,
+    remote: Option<RemoteAction>,
+    f: F,
+) -> Result<T, String>
+where
+    F: FnOnce(&WorkspaceRegistry, &str, &WorkspaceEnv) -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    let workspace = WorkspaceEnv::from_option(workspace);
+    tauri::async_runtime::spawn_blocking(move || {
+        let registry = app.state::<WorkspaceRegistry>();
+        let result = f(&registry, &repo_root, &workspace);
+        super::super::scm::mutated(
+            &app,
+            &registry,
+            &repo_root,
+            &workspace,
+            remote,
+            result.as_ref().map(|_| ()).map_err(String::as_str),
+        );
+        result
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
+#[specta::specta]
 pub async fn git_resolve_repo(
     cwd: String,
     workspace: Option<WorkspaceEnv>,
@@ -34,6 +66,7 @@ pub async fn git_resolve_repo(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_panel_snapshot(
     cwd: String,
     workspace: Option<WorkspaceEnv>,
@@ -47,6 +80,7 @@ pub async fn git_panel_snapshot(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_status(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
@@ -60,6 +94,7 @@ pub async fn git_status(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_diff(
     repo_root: String,
     path: Option<String>,
@@ -75,6 +110,7 @@ pub async fn git_diff(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_diff_content(
     repo_root: String,
     path: String,
@@ -99,103 +135,146 @@ pub async fn git_diff_content(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_stage(
     repo_root: String,
     paths: Vec<String>,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        operations::stage(r, &repo_root, &paths, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| {
+            operations::stage(r, repo_root, &paths, workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_unstage(
     repo_root: String,
     paths: Vec<String>,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        operations::unstage(r, &repo_root, &paths, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| {
+            operations::unstage(r, repo_root, &paths, workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_discard(
     repo_root: String,
     entries: Vec<DiscardEntry>,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        operations::discard(r, &repo_root, &entries, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| {
+            operations::discard(r, repo_root, &entries, workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_commit(
     repo_root: String,
     message: String,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<GitCommitResult, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        operations::commit(r, &repo_root, &message, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| {
+            operations::commit(r, repo_root, &message, workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_fetch(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        operations::fetch(r, &repo_root, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        Some(RemoteAction::Fetch),
+        move |r, repo_root, workspace| {
+            operations::fetch(r, repo_root, workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_pull_ff_only(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        operations::pull_ff_only(r, &repo_root, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        Some(RemoteAction::Pull),
+        move |r, repo_root, workspace| {
+            operations::pull_ff_only(r, repo_root, workspace).map_err(Into::into)
+        },
+    )
     .await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_push(
     repo_root: String,
     set_upstream: Option<bool>,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<GitPushResult, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        operations::push(r, &repo_root, set_upstream.unwrap_or(false), &workspace)
-            .map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        Some(RemoteAction::Push),
+        move |r, repo_root, workspace| {
+            operations::push(r, repo_root, set_upstream.unwrap_or(false), workspace)
+                .map_err(Into::into)
+        },
+    )
     .await
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_log(
     repo_root: String,
     limit: Option<u32>,
@@ -218,6 +297,24 @@ pub async fn git_log(
 }
 
 #[tauri::command]
+#[specta::specta]
+pub async fn git_history_page(
+    repo_root: String,
+    limit: Option<u32>,
+    cursor: Option<GitHistoryCursor>,
+    workspace: Option<WorkspaceEnv>,
+    app: AppHandle,
+) -> Result<GitHistoryPage, String> {
+    let workspace = WorkspaceEnv::from_option(workspace);
+    blocking(app, move |r| {
+        operations::history_page(r, &repo_root, limit.unwrap_or(30), cursor, &workspace)
+            .map_err(Into::into)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn git_show_commit(
     repo_root: String,
     sha: String,
@@ -232,6 +329,7 @@ pub async fn git_show_commit(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_commit_files(
     repo_root: String,
     sha: String,
@@ -246,6 +344,7 @@ pub async fn git_commit_files(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_commit_file_diff(
     repo_root: String,
     sha: String,
@@ -270,6 +369,7 @@ pub async fn git_commit_file_diff(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_remote_url(
     repo_root: String,
     name: Option<String>,
@@ -285,6 +385,24 @@ pub async fn git_remote_url(
 }
 
 #[tauri::command]
+#[specta::specta]
+pub async fn git_history_remote_web(
+    repo_root: String,
+    workspace: Option<WorkspaceEnv>,
+    app: AppHandle,
+) -> Result<Option<terax_state::history::RemoteWebInfo>, String> {
+    let workspace = WorkspaceEnv::from_option(workspace);
+    blocking(app, move |r| {
+        let remote = operations::remote_url(r, &repo_root, "origin", &workspace)?;
+        Ok(terax_state::history::parse_remote_web_url(
+            remote.as_deref(),
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn git_list_branches(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
@@ -298,15 +416,21 @@ pub async fn git_list_branches(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_checkout_branch(
     repo_root: String,
     branch: String,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    blocking(app, move |r| {
-        operations::checkout_branch(r, &repo_root, &branch, &workspace).map_err(Into::into)
-    })
+    mutation(
+        app,
+        repo_root,
+        workspace,
+        None,
+        move |r, repo_root, workspace| {
+            operations::checkout_branch(r, repo_root, &branch, workspace).map_err(Into::into)
+        },
+    )
     .await
 }

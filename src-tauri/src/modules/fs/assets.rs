@@ -81,6 +81,7 @@ impl AssetGrants {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn asset_grant(
     app: tauri::AppHandle,
     webview: tauri::Webview,
@@ -101,6 +102,7 @@ pub async fn asset_grant(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn asset_revoke(state: tauri::State<AssetGrants>, webview: tauri::Webview, token: String) {
     let mut state = state.0.lock().unwrap();
     let grants = &mut state.grants;

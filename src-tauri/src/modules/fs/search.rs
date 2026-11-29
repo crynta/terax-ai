@@ -3,14 +3,14 @@ use std::path::Path;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 use super::index::{FileIndexState, IndexKey, Packed};
 use super::supersede::Supersede;
 use super::{blocking, display_path};
 use crate::modules::workspace::{resolve_path, WorkspaceEnv};
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, specta::Type)]
 pub struct SearchHit {
     /// Absolute path of the matched file.
     pub path: String,
@@ -34,7 +34,7 @@ pub struct SearchOptions {
     pub with_indices: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 pub struct SearchResult {
     pub hits: Vec<SearchHit>,
     /// True if the scan stopped early (entry budget or hit cap reached).
@@ -68,10 +68,10 @@ const MAX_SEARCH_LIMIT: usize = 1000;
 
 /// Fuzzy file search over the cached file list of `root`.
 #[tauri::command]
+#[specta::specta]
 #[allow(clippy::too_many_arguments)]
 pub async fn fs_search(
-    index: State<'_, FileIndexState>,
-    supersede: State<'_, Supersede>,
+    app: AppHandle,
     root: String,
     query: String,
     limit: Option<usize>,
@@ -81,6 +81,12 @@ pub async fn fs_search(
     files_only: Option<bool>,
     with_indices: Option<bool>,
 ) -> Result<SearchResult, String> {
+    let index = app
+        .try_state::<FileIndexState>()
+        .ok_or("file index state is unavailable")?;
+    let supersede = app
+        .try_state::<Supersede>()
+        .ok_or("search state is unavailable")?;
     let options = SearchOptions {
         files_only: files_only.unwrap_or(false),
         with_indices: with_indices.unwrap_or(false),
@@ -181,6 +187,7 @@ fn search_key(root_path: &Path, show_hidden: Option<bool>) -> IndexKey {
 /// Builds (or reuses) the file index of `root` without ranking anything, so
 /// the first real query does not pay for the walk.
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_warm_index(
     index: State<'_, FileIndexState>,
     supersede: State<'_, Supersede>,
@@ -279,13 +286,14 @@ fn rank_fuzzy(
     Some(scored)
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 pub struct ListFilesResult {
     pub files: Vec<String>,
     pub truncated: bool,
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_list_files(
     index: State<'_, FileIndexState>,
     root: String,
