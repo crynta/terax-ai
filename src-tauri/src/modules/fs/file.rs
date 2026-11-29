@@ -172,6 +172,9 @@ pub async fn fs_write_file(
     let (path, mtime) = blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
         let target = resolve_path(&path, &workspace);
+        let _serialized = super::FILE_MUTATIONS
+            .lock()
+            .map_err(|_| "file mutation lock poisoned")?;
         let original = fs::metadata(&target).ok();
         write_atomic(&target, content.as_bytes()).map_err(|e| {
             log::warn!("fs_write_file({}) failed: {e}", target.display());

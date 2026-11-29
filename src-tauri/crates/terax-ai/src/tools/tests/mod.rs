@@ -727,3 +727,122 @@ async fn cancelling_a_stalled_read_releases_the_tool_state() {
     error(&result, "turn cancelled");
     assert!(ctx.state.inner.try_lock().is_ok());
 }
+
+#[tokio::test]
+async fn paginated_reads_do_not_seed_default_deduplication_and_same_size_edits_invalidate_it() {
+    let host = Host::default();
+    let ctx = context();
+    let path = json!({"path":"a.txt"});
+    put(&host, text("Ab\nsecond"));
+    let page = run(
+        &host,
+        &ctx,
+        "read_file",
+        json!({"path":"a.txt","offset":1,"limit":1}),
+    )
+    .await;
+    assert_eq!(page["content"], "second");
+    assert_eq!(
+        run(&host, &ctx, "read_file", path.clone()).await["content"],
+        "Ab\nsecond"
+    );
+    assert_eq!(
+        run(&host, &ctx, "read_file", path.clone()).await["unchanged"],
+        true
+    );
+    put(&host, text("BA\nsecond"));
+    assert_eq!(
+        run(&host, &ctx, "read_file", path).await["content"],
+        "BA\nsecond"
+    );
+}
+
+#[tokio::test]
+async fn long_line_continuation_resumes_on_a_utf8_boundary() {
+    let host = Host::default();
+    let ctx = context();
+    let prefix = "界".repeat(25_599);
+    put(&host, text(&format!("{prefix}🚀tail\nsecond")));
+    let schema = schemas(&ctx)
+        .into_iter()
+        .find(|tool| tool["name"] == "read_file")
+        .unwrap();
+    assert!(
+        schema["description"]
+            .as_str()
+            .unwrap()
+            .contains("25,600 UTF-16 code units")
+    );
+    let first = run(&host, &ctx, "read_file", json!({"path":"a.txt"})).await;
+    assert_eq!(first["content"], prefix);
+    assert_eq!(
+        first["next"],
+        json!({"offset":0,"byte_offset":prefix.len()})
+    );
+    let mut next = first["next"].clone();
+    next["path"] = json!("a.txt");
+    let rest = run(&host, &ctx, "read_file", next).await;
+    assert_eq!(rest["content"], "🚀tail\nsecond");
+    assert!(rest["next"].is_null());
+    let line = run(
+        &host,
+        &ctx,
+        "read_file",
+        json!({"path":"a.txt","offset":1,"limit":1}),
+    )
+    .await;
+    assert_eq!(line["content"], "second");
+    error(
+        &run(
+            &host,
+            &ctx,
+            "read_file",
+            json!({"path":"a.txt","byte_offset":1}),
+        )
+        .await,
+        "UTF-8 boundary",
+    );
+}
+
+#[tokio::test]
+async fn successful_write_does_not_authorize_edit_and_plan_edits_report_pending() {
+    let host = Host::default();
+    let mut ctx = context();
+    let write = run(
+        &host,
+        &ctx,
+        "write_file",
+        json!({"path":"a.txt","content":"one"}),
+    )
+    .await;
+    assert_eq!(write["bytesWritten"], 3);
+    let edit = json!({"path":"a.txt","old_string":"one","new_string":"two"});
+    error(
+        &run(&host, &ctx, "edit", edit.clone()).await,
+        "read-before-edit",
+    );
+    run(&host, &ctx, "read_file", json!({"path":"a.txt"})).await;
+    ctx.plan_mode = true;
+    let batch = json!({"path":"a.txt","edits":[{"old_string":"one","new_string":"three"}]});
+    for (tool, input) in [("edit", edit), ("multi_edit", batch)] {
+        let result = run(&host, &ctx, tool, input).await;
+        assert_eq!(result["queued_for_plan_review"], true);
+        assert_eq!(result["replacements"], 1);
+        assert!(result["bytesWritten"].is_null());
+    }
+    assert_eq!(
+        host.files.lock().unwrap().get("/project/a.txt"),
+        Some(&text("one"))
+    );
+}
+
+#[test]
+fn quoted_secret_assignments_redact_spaces_and_escapes() {
+    let output = redact::sensitive(
+        r#"DB_PASSWORD="two \"words\"" CLIENT_SECRET='two \'words\'' PASSWORD=plain keep"#,
+    );
+    assert_eq!(
+        output,
+        r#"DB_PASSWORD="<REDACTED>" CLIENT_SECRET='<REDACTED>' PASSWORD=<REDACTED> keep"#
+    );
+}

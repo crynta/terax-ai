@@ -3,6 +3,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const READ_UTF16_CAP: usize = 25 * 1024;
 const READ_LINE_CAP: u64 = 2000;
@@ -151,7 +152,9 @@ pub async fn apply_plan(
             }
         };
         host.call(ctx, request, cancel).await?;
-        state.reads.remove(&format!("{scope}\x00{}", edit.path));
+        if let Some(digest) = state.reads.get_mut(&format!("{scope}\x00{}", edit.path)) {
+            *digest = None;
+        }
     }
     Ok(state.plan.remove(i))
 }
@@ -182,16 +185,7 @@ async fn read(
     serde_json::from_value(result).map_err(|e| e.to_string())
 }
 
-fn fingerprint(text: &str, size: u64) -> (u64, u32) {
-    (
-        size,
-        text.encode_utf16().fold(5381_u32, |hash, unit| {
-            hash.wrapping_mul(33).wrapping_add(unit.into())
-        }),
-    )
-}
-
-fn read_window(text: &str, start: u64, limit: u64) -> (&str, u64, u64, bool) {
+fn read_window(text: &str, start: u64, limit: u64) -> (&str, u64, u64) {
     let requested_end = start.saturating_add(limit);
     let mut total = 1;
     let mut begin = 0;
@@ -211,14 +205,7 @@ fn read_window(text: &str, start: u64, limit: u64) -> (&str, u64, u64, bool) {
     } else {
         ""
     };
-    let mut units = 0;
-    for (boundary, ch) in selected.char_indices() {
-        units += ch.len_utf16();
-        if units > READ_UTF16_CAP {
-            return (&selected[..boundary], total, end, true);
-        }
-    }
-    (selected, total, end, end < total)
+    (selected, total, end)
 }
 
 #[derive(Deserialize)]
@@ -320,28 +307,62 @@ async fn file_operation(
     if name == "read_file" {
         let offset = integer(&input, "offset", 0, u64::MAX)?;
         let limit = integer(&input, "limit", 1, 10_000)?;
+        let byte_offset = integer(&input, "byte_offset", 0, u64::MAX)?;
         return match read(host, ctx, &path, cancel).await? {
             ReadResult::Text { content, size } => {
-                let digest = fingerprint(&content, size);
-                let previous = state.reads.insert(key, digest);
-                let full = offset.is_none() && limit.is_none();
-                if full && previous == Some(digest) {
+                let full = offset.is_none() && limit.is_none() && byte_offset.is_none();
+                let digest = full.then(|| Sha256::digest(content.as_bytes()).into());
+                if digest.is_some() && state.reads.get(&key) == Some(&digest) {
                     return Ok(json!({"path":path,"unchanged":true,"size":size}));
                 }
                 let start = offset.unwrap_or(0);
-                let (content, total_lines, end, truncated) =
+                let (selected, total_lines, end) =
                     read_window(&content, start, limit.unwrap_or(READ_LINE_CAP));
+                let first_line_len = selected.find('\n').unwrap_or(selected.len());
+                let skip = usize::try_from(byte_offset.unwrap_or(0))
+                    .ok()
+                    .filter(|&skip| skip <= first_line_len && selected.is_char_boundary(skip))
+                    .ok_or("byte_offset must be a UTF-8 boundary within the starting line")?;
+                let selected = &selected[skip..];
+                let mut units = 0;
+                let mut clip = selected.len();
+                for (boundary, ch) in selected.char_indices() {
+                    units += ch.len_utf16();
+                    if units > READ_UTF16_CAP {
+                        clip = boundary;
+                        break;
+                    }
+                }
+                if full {
+                    state.reads.insert(key, digest);
+                } else {
+                    state.reads.entry(key).or_default();
+                }
+                let shown = &selected[..clip];
                 let mut result =
-                    json!({"path":path,"content":content,"size":size,"total_lines":total_lines});
+                    json!({"path":path,"content":shown,"size":size,"total_lines":total_lines});
+                let (next_line, next_byte) = if clip < selected.len() {
+                    if let Some((before, after)) = shown.rsplit_once('\n') {
+                        (start + 1 + before.matches('\n').count() as u64, after.len())
+                    } else {
+                        (start, skip + clip)
+                    }
+                } else {
+                    (end, 0)
+                };
                 if !full {
                     result["start_line"] = json!(start);
-                    result["end_line"] = json!(end);
+                    result["end_line"] = json!(if clip < selected.len() {
+                        next_line + 1
+                    } else {
+                        end
+                    });
                 }
-                if truncated {
+                if clip < selected.len() || end < total_lines {
                     result["truncated"] = json!(true);
-                    if full {
-                        result["hint"] = json!("call read_file with offset to continue");
-                    }
+                    result["next"] = json!({"offset":next_line,"byte_offset":next_byte});
+                    result["hint"] =
+                        json!("call read_file with the offset and byte_offset in next");
                 }
                 Ok(result)
             }
@@ -393,7 +414,7 @@ async fn file_operation(
         _ => return Err(format!("unknown file tool {name}")),
     };
     let mut result = json!({"path":path,"ok":true});
-    if is_edit || name == "write_file" && !ctx.plan_mode {
+    if !ctx.plan_mode && (is_edit || name == "write_file") {
         result["bytesWritten"] = json!(content.encode_utf16().count());
     }
     if is_edit {
@@ -414,25 +435,21 @@ async fn file_operation(
             description: (name == "create_directory").then(|| "Create directory".into()),
             scope: host.scope_id(),
         });
-        if !is_edit {
-            result["queued_for_plan_review"] = json!(true);
-        }
+        result["queued_for_plan_review"] = json!(true);
     } else {
         let request = if name == "create_directory" {
             HostRequest::CreateDirectory { path }
         } else {
             HostRequest::WriteFile {
                 path,
-                content: content.clone(),
+                content,
                 expected: original,
                 new_file: false,
             }
         };
         host.call(ctx, request, cancel).await?;
-        if name != "create_directory" {
-            state
-                .reads
-                .insert(key, fingerprint(&content, content.len() as u64));
+        if let Some(digest) = state.reads.get_mut(&key) {
+            *digest = None;
         }
     }
     Ok(result)

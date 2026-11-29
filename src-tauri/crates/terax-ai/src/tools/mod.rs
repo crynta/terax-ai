@@ -18,7 +18,7 @@ pub struct ToolState {
 
 #[derive(Default)]
 struct State {
-    reads: HashMap<String, (u64, u32)>,
+    reads: HashMap<String, Option<[u8; 32]>>,
     plan: Vec<QueuedEdit>,
     next_edit: u64,
 }

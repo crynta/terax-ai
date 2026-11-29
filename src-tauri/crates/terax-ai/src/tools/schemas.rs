@@ -22,8 +22,8 @@ pub fn definitions(read_only: bool) -> Vec<Value> {
     let tools = vec![
         definition(
             "read_file",
-            "Read a UTF-8 text file. Defaults to the first 2000 lines, capped at 25KB. Use offset and limit to continue. Refuses binary, oversized, and sensitive files. Repeated full reads can return unchanged.",
-            json!({"path":path,"offset":integer(0, u64::MAX),"limit":integer(1,10000)}),
+            "Read a UTF-8 text file. Defaults to the first 2000 lines, capped at 25,600 UTF-16 code units. Use the offset and byte_offset in next to continue, or offset and limit for line ranges. byte_offset counts UTF-8 bytes within the starting line. Refuses binary, oversized, and sensitive files. Repeated full reads can return unchanged.",
+            json!({"path":path,"offset":integer(0, u64::MAX),"byte_offset":integer(0,u64::MAX),"limit":integer(1,10000)}),
             &["path"],
         ),
         definition(

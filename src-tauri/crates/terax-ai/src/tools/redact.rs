@@ -39,7 +39,7 @@ pub fn sensitive(text: &str) -> Cow<'_, str> {
             .collect()
     });
     let assignment = ASSIGNMENT.get_or_init(|| Regex::new(
-        r#"(?i)\b((?:[A-Z][A-Z0-9_]*)?(?:API[_-]?KEY|SECRET(?:[_-]?KEY)?|ACCESS[_-]?TOKEN|AUTH[_-]?TOKEN|PASSWORD|PASSWD|PRIVATE[_-]?KEY|CLIENT[_-]?SECRET)[A-Z0-9_]*)\s*[:=]\s*(?:"([^\s"';|&]+)"|'([^\s"';|&]+)'|[^\s"';|&]+)"#
+        r#"(?i)\b((?:[A-Z][A-Z0-9_]*)?(?:API[_-]?KEY|SECRET(?:[_-]?KEY)?|ACCESS[_-]?TOKEN|AUTH[_-]?TOKEN|PASSWORD|PASSWD|PRIVATE[_-]?KEY|CLIENT[_-]?SECRET)[A-Z0-9_]*)\s*[:=]\s*(?:"((?:[^"\\]|\\(?s:.))*)"|'((?:[^'\\]|\\(?s:.))*)'|[^\s"';|&]+)"#
     ).unwrap());
     let mut out = Cow::Borrowed(text);
     for (re, mask) in rules {

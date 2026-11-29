@@ -504,8 +504,7 @@ pub(crate) async fn runtime_mutate(
 ) -> Result<(), String> {
     let work_app = app.clone();
     let (path, file_written) = super::blocking(move || {
-        static MUTATIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _serialized = MUTATIONS
+        let _serialized = super::FILE_MUTATIONS
             .lock()
             .map_err(|_| "AI file mutation lock poisoned")?;
         if *cancel.borrow() {
@@ -551,6 +550,7 @@ pub(crate) async fn runtime_mutate(
                     content.as_bytes(),
                     metadata.as_ref(),
                     new_file,
+                    expected.as_deref().map(str::as_bytes),
                     || {
                         if *cancel.borrow() {
                             return Err("turn cancelled".into());
@@ -558,7 +558,7 @@ pub(crate) async fn runtime_mutate(
                         if mutation_path(&work_app, &requested)? != target {
                             return Err("AI destination changed during write".into());
                         }
-                        if let Some(expected) = expected {
+                        if let Some(expected) = expected.as_deref() {
                             let registry = work_app.state::<WorkspaceRegistry>();
                             match read_file(&registry, &target, 10 * 1024 * 1024)? {
                                 ReadResult::Text { content, .. } if content == expected => {}
