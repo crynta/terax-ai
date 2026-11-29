@@ -103,6 +103,36 @@ fn reviewed_write_releases_the_matching_displaced_version() {
     assert_eq!(std::fs::read_dir(directory).unwrap().count(), 1);
 }
 
+#[cfg(windows)]
+#[test]
+fn reviewed_write_cleans_up_when_an_open_target_denies_delete_sharing() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let directory = temporary.path().canonicalize().unwrap();
+    let target = directory.join("reviewed.txt");
+    std::fs::write(&target, "reviewed").unwrap();
+    let reader = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&target)
+        .unwrap();
+
+    let result = write(
+        &target,
+        b"candidate",
+        None,
+        false,
+        Some(b"reviewed"),
+        || Ok(()),
+    );
+    drop(reader);
+    assert!(result.is_err());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "reviewed");
+    assert_eq!(std::fs::read_dir(directory).unwrap().count(), 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn publication_uses_the_pinned_private_staging_directory() {

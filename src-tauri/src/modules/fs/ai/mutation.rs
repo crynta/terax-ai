@@ -576,7 +576,7 @@ mod windows {
         }
 
         pub(super) fn persist(
-            mut self,
+            self,
             target: &Path,
             new_file: bool,
             expected: Option<&[u8]>,
@@ -590,21 +590,20 @@ mod windows {
             {
                 return Err("AI directory changed during mutation".into());
             }
-            let Self::Reviewed {
-                file, directory, ..
-            } = &mut self
-            else {
-                let Self::Direct(direct) = &mut self else {
-                    unreachable!()
-                };
-                return direct.persist(target, new_file);
+            let (file, mut directory) = match self {
+                Self::Direct(mut direct) => return direct.persist(target, new_file),
+                Self::Reviewed {
+                    file, directory, ..
+                } => (file, directory),
             };
+            // ReplaceFileW opens the replacement exclusively.
+            let staged = file.into_temp_path();
             let expected = expected.ok_or("reviewed AI write requires original contents")?;
             let displaced = directory.path.join("displaced");
             if unsafe {
                 ReplaceFileW(
                     wide(target).as_ptr(),
-                    wide(file.path()).as_ptr(),
+                    wide(&staged).as_ptr(),
                     wide(&displaced).as_ptr(),
                     0,
                     ptr::null(),
