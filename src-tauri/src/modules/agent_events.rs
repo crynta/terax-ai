@@ -433,11 +433,7 @@ fn handle_impl(
     };
     let Some(target) = host.pane(pane_id, expected_pty) else {
         return if expected_pty.is_some() {
-            reject(
-                request,
-                "unauthorized",
-                "pane credential generation expired",
-            )
+            reject(request, "unauthorized", "pane credential generation expired")
         } else {
             reject(request, "unknown_pane", "pane has no live terminal")
         };
