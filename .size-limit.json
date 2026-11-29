@@ -19,23 +19,23 @@
     "gzip": true
   },
   {
-    "name": "Ghostty primary terminal JS (lazy entry and shared presentation)",
-    "path": [
-      "dist/assets/useGhosttyTerminalSession-*.js",
-      "dist/assets/TerminalFitQueue-*.js",
-      "dist/assets/ghostty-vt-*.js",
-      "dist/assets/GhosttyCoreRuntime-*.js"
-    ],
-    "limit": "72 KB",
-    "gzip": true
-  },
-  {
-    "name": "Native trial primary terminal JS (lazy entry and shared presentation)",
+    "name": "Native terminal JS (default model and shared presentation)",
     "path": [
       "dist/assets/useGhosttyTerminalSession-*.js",
       "dist/assets/TerminalFitQueue-*.js",
       "dist/assets/ghostty-vt-*.js",
       "dist/assets/nativeSession-*.js"
+    ],
+    "limit": "72 KB",
+    "gzip": true
+  },
+  {
+    "name": "Adapted terminal JS (fallback model and shared presentation)",
+    "path": [
+      "dist/assets/useGhosttyTerminalSession-*.js",
+      "dist/assets/TerminalFitQueue-*.js",
+      "dist/assets/ghostty-vt-*.js",
+      "dist/assets/GhosttyCoreRuntime-*.js"
     ],
     "limit": "72 KB",
     "gzip": true
@@ -50,7 +50,7 @@
     "gzip": true
   },
   {
-    "name": "Ghostty terminal WASM variants (one loaded per webview)",
+    "name": "Adapted fallback WASM variants (one loads for the first adapted pane)",
     "path": [
       "dist/assets/ghostty-vt-*.wasm"
     ],
