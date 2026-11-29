@@ -3,6 +3,11 @@ use std::hint::black_box;
 use std::io::{self, Read, Write};
 use std::time::Instant;
 
+// Exercise the application's actual PTY envelope without linking Tauri into the harness.
+#[allow(dead_code)]
+#[path = "../../../src/modules/pty/wire.rs"]
+mod wire;
+
 use serde_json::json;
 use terax_vt::{RenderBridge, Terminal};
 
@@ -94,6 +99,32 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut terminal = Terminal::new(cols, rows, history_lines)?;
         terminal.set_scrollback_limits(history_bytes, history_lines)?;
         terminals.push((terminal, RenderBridge::new()?));
+    }
+
+    if kind == "wire" {
+        let (terminal, bridge) = &mut terminals[0];
+        let mut packet = Vec::new();
+        let mut offset = 0u64;
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        for tick in ticks {
+            terminal.write(tick);
+            bridge.capture(terminal)?.encode(&mut packet)?;
+            for chunk in terax_vt::frame::pty_chunks(&packet) {
+                let mut response = wire::ResponseBuilder::new();
+                response
+                    .push_native_with(1, chunk.len(), |body, room| {
+                        let len = chunk.len().min(room);
+                        body.extend_from_slice(&chunk[..len]);
+                        Some((offset, len))
+                    })
+                    .ok_or("no frame room")?;
+                let response = response.into_body();
+                out.write_all(&(response.len() as u32).to_le_bytes())?;
+                out.write_all(&response)?;
+                offset += chunk.len() as u64;
+            }
+        }
+        return Ok(());
     }
 
     if kind == "snapshot" {

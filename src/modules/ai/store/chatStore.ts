@@ -28,7 +28,9 @@ import { persistDelay } from "../lib/persistSchedule";
 
 export type Live = {
   getCwd: () => string | null;
-  getTerminalContext: () => string | null;
+  getTerminalContext: (
+    maxLines?: number,
+  ) => string | null | Promise<string | null>;
   isActiveTerminalPrivate: () => boolean;
   injectIntoActivePty: (text: string) => boolean;
   getWorkspaceRoot: () => string | null;
@@ -38,7 +40,10 @@ export type Live = {
     prompt: string,
     sessionId: string,
   ) => { tabId: number; leafId: number } | null;
-  readLeafBuffer: (leafId: number) => string | null;
+  readLeafBuffer: (
+    leafId: number,
+    maxLines?: number,
+  ) => string | null | Promise<string | null>;
 };
 
 export type AgentRunStatus =

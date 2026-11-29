@@ -4,6 +4,7 @@ import {
 } from "@/modules/terminal/lib/agentActivity";
 import {
   type PtyStreamTransport,
+  type PtyNativeReceiver,
   PtyOutputHub,
 } from "@/modules/terminal/lib/PtyOutputHub";
 import {
@@ -87,6 +88,7 @@ export function ptyTransportDiagnostics() {
 }
 
 export type PtyHandlers = {
+  native?: Pick<PtyNativeReceiver, "receive" | "reset">;
   onData: (bytes: Uint8Array) => void | Promise<void>;
   onExit?: (code: number) => void;
   onOutputStatus?: (status: PtyOutputStatus) => void;
@@ -104,6 +106,7 @@ export type PtySession = {
   resize: (cols: number, rows: number) => Promise<void>;
   setColors: (colors: PtyColors) => Promise<void>;
   close: () => Promise<void>;
+  requestNativeRefresh?: () => void;
 };
 
 export async function openPty(
@@ -119,6 +122,12 @@ export async function openPty(
   const stream = outputHub();
   let id: number | null = null;
   let released = false;
+  let nativeTick: ReturnType<
+    typeof import("@/modules/terminal/ghostty/core/nativeTick")["registerNativeTick"]
+  > | null = null;
+  let nativeTicks:
+    | typeof import("@/modules/terminal/ghostty/core/nativeTick")
+    | null = null;
   let notice: string | number | undefined;
   let progress: ((processedBytes: number) => void) | null = null;
   const receiver = new PtyOutputReceiver(
@@ -150,6 +159,7 @@ export async function openPty(
     released = true;
     receiver.dispose();
     if (id !== null) {
+      nativeTick?.dispose();
       stream.unregister(id);
       receivers.delete(id);
       clearAgentActivity(id);
@@ -161,6 +171,8 @@ export async function openPty(
   const presentation =
     paneId === undefined ? undefined : leafPresentationClass(paneId);
   try {
+    if (handlers.native)
+      nativeTicks = await import("@/modules/terminal/ghostty/core/nativeTick");
     await ensureAgentActivityListener();
     await stream.ensureStream();
     id = await invoke<number>("pty_open", {
@@ -171,7 +183,9 @@ export async function openPty(
       blocks: blocks ?? false,
       shell: shell ?? null,
       paneId: paneId ?? null,
-      presentation: presentation ?? null,
+      presentation: handlers.native
+        ? { class: presentation ?? "focused", nativeVt: true }
+        : (presentation ?? null),
       colors: colors ?? null,
     });
   } catch (error) {
@@ -183,15 +197,28 @@ export async function openPty(
     clearAgentActivity(sessionId);
   } else {
     receivers.set(sessionId, receiver);
+    nativeTick =
+      nativeTicks?.registerNativeTick(sessionId, (error) => {
+        nativeTick?.dispose();
+        receiver.fail(error);
+      }) ?? null;
     // Native holds this terminal's output until it is registered here, so no
     // frame can precede this call.
-    progress = stream.register(sessionId, receiver, (code) => {
-      try {
-        handlers.onExit?.(code);
-      } finally {
-        releaseHandlers();
-      }
-    }).progress;
+    progress = stream.register(
+      sessionId,
+      receiver,
+      (code) => {
+        try {
+          handlers.onExit?.(code);
+        } finally {
+          releaseHandlers();
+        }
+      },
+      handlers.native && {
+        ...handlers.native,
+        requestTick: (refresh) => nativeTick?.request(refresh),
+      },
+    ).progress;
     if (paneId !== undefined && presentation !== undefined)
       bindLeafPty(paneId, sessionId, presentation);
   }
@@ -202,6 +229,9 @@ export async function openPty(
 
   return {
     id: sessionId,
+    ...(nativeTick && {
+      requestNativeRefresh: () => nativeTick?.request(true),
+    }),
     // Raw bytes + id header: no JSON round-trip on the per-keystroke path.
     write: (data) =>
       invoke(

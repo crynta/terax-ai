@@ -23,7 +23,21 @@
     "path": [
       "dist/assets/useGhosttyTerminalSession-*.js",
       "dist/assets/TerminalFitQueue-*.js",
-      "dist/assets/ghostty-vt-*.js"
+      "dist/assets/ghostty-vt-*.js",
+      "dist/assets/GhosttyCoreRuntime-*.js"
+    ],
+    "limit": "72 KB",
+    "gzip": true
+  },
+  {
+    "name": "Native trial primary terminal JS (lazy entry and shared presentation)",
+    "path": [
+      "dist/assets/useGhosttyTerminalSession-*.js",
+      "dist/assets/TerminalFitQueue-*.js",
+      "dist/assets/ghostty-vt-*.js",
+      "dist/assets/NativeTerminalModel-*.js",
+      "dist/assets/nativeFrame-*.js",
+      "dist/assets/nativeTick-*.js"
     ],
     "limit": "72 KB",
     "gzip": true

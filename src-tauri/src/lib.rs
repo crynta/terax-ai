@@ -168,6 +168,9 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
 fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
         pty::pty_open,
+        pty::pty_native_tick,
+        pty::pty_native_intent,
+        pty::pty_native_input,
         pty::pty_stream_open,
         modules::state_stream::state_stream_open,
         modules::state_stream::state_subscribe,
@@ -356,6 +359,17 @@ pub fn run() {
     ];
 
     let builder = tauri::Builder::default();
+    #[cfg(feature = "native-vt")]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("terminal-clipboard")
+            .on_event(|_, event| {
+                if matches!(event, tauri::RunEvent::Exit) {
+                    pty::stop_clipboard_writes();
+                }
+            })
+            .build(),
+    );
+    // The terminal clipboard guard runs before this plugin drops its handle.
     let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
     #[cfg(target_os = "macos")]
     let builder = builder

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { TeraxGhostty } from "@terax/ghostty-core/adapted";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -10,10 +11,32 @@ import {
   SCROLLBACK_LINES,
   workload,
 } from "../../../../../scripts/vt-spike/workloads.mjs";
+import { decodeFrames } from "../../lib/ptyWire";
+import { NativeTerminalModel } from "../core/NativeTerminalModel";
+import { NativeFrameReceiver } from "../core/nativeFrame";
 import { AdaptedGhosttyTerminalModel } from "../AdaptedGhosttyTerminalModel";
 
 const native = process.env.TERAX_VT_SPIKE_BIN;
+const editors = ["vim", "nvim"].map(
+  (name) =>
+    [
+      name,
+      [
+        "shell$ ",
+        ...["start", "exit"].map((phase) =>
+          readFileSync(
+            new URL(
+              `../../../../../src-tauri/crates/terax-vt/src/tests/fixtures/${name}-${phase}.vt`,
+              import.meta.url,
+            ),
+          ),
+        ),
+      ],
+    ] as const,
+);
 const fixtures = [
+  ...editors,
+  ["tmux DCS passthrough", ["shell$ ", "\x1bPtmux;\x1b\x1b]11;?\x07\x1b\\", "after"]],
   [
     "glyph epoch rollover",
     Array.from({ length: 10 }, (_, batch) => {
@@ -22,6 +45,24 @@ const fixtures = [
       ).join("");
       return `\x1b[H${glyphs}`;
     }),
+  ],
+  [
+    "terminal controls and trim",
+    [
+      "shell$ ",
+      "\x1b]2;embedded title\x07\x00x\u009by",
+      "\r\n" + "log\r\n".repeat(220),
+      "\x1b[3J",
+    ],
+  ],
+  [
+    "editor alternate screen",
+    [
+      "primary",
+      "\x1b[?1049h\x1b[?1h\x1b[?1002h\x1b[?1006h\x1b[>3u\x1b[Heditor",
+      "\x1b[3;5H\x1b[6n",
+      "\x1b[<u\x1b[?1006l\x1b[?1002l\x1b[?1l\x1b[?1049l",
+    ],
   ],
   ["streaming", workload("streaming", 3)],
   ["one-row", [...workload("one-row", 3), ""]],
@@ -42,20 +83,6 @@ const fixtures = [
   ],
 ] as const;
 
-type NativeSnapshot = {
-  cols: number;
-  rows: number;
-  glyphs: number[];
-  words: number[];
-  epoch: number;
-  dirtyRows: number[];
-  fullDamage: boolean;
-  blinkingCells: number;
-  cursor: number[];
-  wrapped: boolean[];
-  links: [number, string][];
-};
-
 describe.skipIf(!native)("native VT and shipped adapted WASM", () => {
   let ghostty: TeraxGhostty;
   beforeAll(async () => {
@@ -70,144 +97,93 @@ describe.skipIf(!native)("native VT and shipped adapted WASM", () => {
 
   it.each(fixtures)("%s produces equivalent GPU frames", (name, ticks) => {
     if (!native) throw new Error("Set TERAX_VT_SPIKE_BIN to the built example");
-    const snapshot = spawnSync(
+    const editor = name === "vim" || name === "nvim";
+    const cols = editor ? 40 : COLS;
+    const rows = editor ? 8 : ROWS;
+    const run = spawnSync(
       native,
-      ["snapshot", 1, COLS, ROWS, SCROLLBACK_LINES, SCROLLBACK_BYTES, 0].map(
+      ["wire", 1, cols, rows, SCROLLBACK_LINES, SCROLLBACK_BYTES, 0].map(
         String,
       ),
-      {
-        input: packTicks([...ticks]),
-        encoding: "utf8",
-        maxBuffer: 8 * 1024 * 1024,
-      },
+      { input: packTicks([...ticks]), maxBuffer: 16 * 1024 * 1024 },
     );
-    if (snapshot.error) throw snapshot.error;
-    expect(snapshot.status, snapshot.stderr).toBe(0);
-    const frames: NativeSnapshot[] = snapshot.stdout
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    expect(frames).toHaveLength(ticks.length);
-
-    const model = new AdaptedGhosttyTerminalModel(ghostty, {
+    if (run.error) throw run.error;
+    expect(run.status, run.stderr.toString()).toBe(0);
+    const options = {
       backend: "ghostty-webgpu",
-      cols: COLS,
-      rows: ROWS,
+      cols,
+      rows,
       config: { scrollbackLimit: SCROLLBACK_LINES },
-    });
-    const glyphs: number[] = [];
-    const differences: string[] = [];
-    let epoch: number | undefined;
+    } as const;
+    const reference = new AdaptedGhosttyTerminalModel(ghostty, options);
+    const model = new NativeTerminalModel(
+      options,
+      () => true,
+      async () => null,
+      () => {},
+      () => {},
+    );
+    let checkpoint = 0;
     const epochs = new Set<number>();
+    const receiver = new NativeFrameReceiver((frame) => {
+      model.apply(frame);
+      const tick = ticks[checkpoint++];
+      reference.write(
+        typeof tick === "string" ? new TextEncoder().encode(tick) : tick,
+      );
+      const expected = reference.consumeGpuFrame();
+      const actual = model.consumeGpuFrame();
+      expect(
+        Buffer.compare(Buffer.from(expected.cells), Buffer.from(actual.cells)),
+        `cell bytes at checkpoint ${checkpoint}`,
+      ).toBe(0);
+      expect(actual.dirtyRanges).toEqual(expected.dirtyRanges);
+      expect(actual.newGlyphs).toEqual(expected.newGlyphs);
+      expect([
+        actual.rows,
+        actual.cols,
+        actual.epoch,
+        actual.fullDamage,
+        actual.blinkingCells,
+      ]).toEqual([
+        expected.rows,
+        expected.cols,
+        expected.epoch,
+        expected.fullDamage,
+        expected.blinkingCells,
+      ]);
+      expect(model.cursor()).toMatchObject(reference.cursor());
+      const links = model.linkSource(),
+        refLinks = reference.linkSource();
+      expect(Array.from(links.rowWrapped, Boolean)).toEqual(
+        Array.from(refLinks.rowWrapped, Boolean),
+      );
+      for (let i = 0; i < links.cellCount; i++) {
+        if (links.linkIds[i] || refLinks.linkIds[i])
+          expect(links.hyperlinkAt(i)).toBe(refLinks.hyperlinkAt(i));
+      }
+      epochs.add(actual.epoch);
+    });
+    let offset = 0;
     try {
-      for (const [checkpoint, tick] of ticks.entries()) {
-        model.write(new TextEncoder().encode(tick));
-        const frame = model.consumeGpuFrame();
-        const expected = frames[checkpoint];
-        expect([frame.cols, frame.rows]).toEqual([
-          expected.cols,
-          expected.rows,
-        ]);
-        const bytes = frame.cells;
-        const nativeBytes = Buffer.from(
-          Uint32Array.from(expected.words).buffer,
-        );
-        if (!nativeBytes.equals(bytes)) {
-          const first = nativeBytes.findIndex(
-            (value, index) => value !== bytes[index],
-          );
-          const cell = Math.floor(first / 16);
-          const nativeCell = nativeBytes.subarray(cell * 16, cell * 16 + 16);
-          const wasmCell = Buffer.from(
-            bytes.subarray(cell * 16, cell * 16 + 16),
-          );
-          differences.push(
-            `checkpoint ${checkpoint}, row ${Math.floor(cell / COLS)}, col ${cell % COLS}: native ${nativeCell.toString("hex")}, WASM ${wasmCell.toString("hex")}`,
-          );
-        }
-
-        epochs.add(frame.epoch);
-        expect(frame.epoch).toBe(expected.epoch);
-        if (frame.epoch !== epoch) glyphs.length = 0;
-        epoch = frame.epoch;
-        for (const glyph of frame.newGlyphs) {
-          const codepoints = Array.from(
-            glyph.text,
-            (scalar) => scalar.codePointAt(0) ?? 0,
-          );
-          glyphs.push(glyph.id, glyph.style, codepoints.length, ...codepoints);
-        }
-        const glyphBytes = Buffer.from(Uint32Array.from(glyphs).buffer);
-        const nativeGlyphBytes = Buffer.from(
-          Uint32Array.from(expected.glyphs).buffer,
-        );
-        if (!nativeGlyphBytes.equals(glyphBytes)) {
-          const first = nativeGlyphBytes.findIndex(
-            (value, index) => value !== glyphBytes[index],
-          );
-          const word =
-            first < 0
-              ? Math.min(glyphs.length, expected.glyphs.length)
-              : Math.floor(first / 4);
-          differences.push(
-            `checkpoint ${checkpoint}, glyph word ${word}: native ${expected.glyphs[word]}, WASM ${glyphs[word]} (lengths ${expected.glyphs.length}/${glyphs.length})`,
-          );
-        }
-
-        const dirtyRows = frame.dirtyRanges.flatMap(({ start, end }) =>
-          Array.from({ length: end - start + 1 }, (_, index) => start + index),
-        );
-        if (dirtyRows.join() !== expected.dirtyRows.join()) {
-          differences.push(
-            `checkpoint ${checkpoint}, dirty rows: native [${expected.dirtyRows}], WASM [${dirtyRows}]`,
-          );
-        }
-        const cursor = model.cursor();
-        const cursorFields = [
-          cursor.x,
-          cursor.y,
-          Number(cursor.visible),
-          Number(cursor.blinking),
-          ["block", "bar", "underline"].indexOf(cursor.style),
-        ];
-        if (cursorFields.join() !== expected.cursor.join()) {
-          differences.push(
-            `checkpoint ${checkpoint}, cursor [x,y,visible,blink,style]: native [${expected.cursor}], WASM [${cursorFields}]`,
-          );
-        }
-        const source = model.linkSource();
-        const wrapped = Array.from(source.rowWrapped, Boolean);
-        if (wrapped.join() !== expected.wrapped.join()) {
-          differences.push(
-            `checkpoint ${checkpoint}, wrapped row markers differ`,
-          );
-        }
-        const links: [number, string][] = [];
-        for (let index = 0; index < source.linkIds.length; index += 1) {
-          if (!source.linkIds[index]) continue;
-          const link = source.hyperlinkAt(index);
-          if (link != null) links.push([index, link]);
-        }
-        if (JSON.stringify(links) !== JSON.stringify(expected.links)) {
-          differences.push(
-            `checkpoint ${checkpoint}, OSC 8 cell links: native ${JSON.stringify(expected.links)}, WASM ${JSON.stringify(links)}`,
-          );
-        }
-        if (frame.blinkingCells !== expected.blinkingCells) {
-          differences.push(
-            `checkpoint ${checkpoint}, blinking cells: native ${expected.blinkingCells}, WASM ${frame.blinkingCells}`,
-          );
-        }
-        if (frame.fullDamage !== expected.fullDamage) {
-          differences.push(
-            `checkpoint ${checkpoint}, full damage: native ${expected.fullDamage}, WASM ${frame.fullDamage}`,
-          );
+      for (let pos = 0; pos < run.stdout.length; ) {
+        const length = run.stdout.readUInt32LE(pos);
+        pos += 4;
+        const envelope = decodeFrames(run.stdout.subarray(pos, pos + length));
+        pos += length;
+        for (const part of envelope) {
+          if (part.kind !== "native")
+            throw new Error("Expected a native PTY frame");
+          expect(part.offset).toBe(offset);
+          offset += part.bytes.length;
+          receiver.receive(part.bytes);
         }
       }
+      expect(checkpoint).toBe(ticks.length);
+      if (name === "glyph epoch rollover") expect(epochs.size).toBe(2);
     } finally {
+      reference.dispose();
       model.dispose();
     }
-    if (name === "glyph epoch rollover") expect(epochs.size).toBe(2);
-    expect(differences).toEqual([]);
   });
 });

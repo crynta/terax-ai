@@ -81,7 +81,7 @@ export class GhosttyCoreRuntime {
 
   async createModel(
     options: GhosttyModelOptions,
-  ): Promise<GhosttyTerminalModelApi> {
+  ): Promise<AdaptedGhosttyTerminalModel> {
     this.cancelIdleRelease();
     if (
       this.models.has(options.leafId) ||

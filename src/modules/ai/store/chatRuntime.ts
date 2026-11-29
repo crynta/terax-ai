@@ -23,7 +23,8 @@ function makeChat(sessionId: string): Chat<UIMessage> {
   const toolContext: ToolContext = {
     getCwd: () => useChatStore.getState().live.getCwd(),
     getWorkspaceRoot: () => useChatStore.getState().live.getWorkspaceRoot(),
-    getTerminalContext: () => useChatStore.getState().live.getTerminalContext(),
+    getTerminalContext: (maxLines) =>
+      useChatStore.getState().live.getTerminalContext(maxLines),
     isActiveTerminalPrivate: () =>
       useChatStore.getState().live.isActiveTerminalPrivate(),
     injectIntoActivePty: (text) =>
@@ -31,8 +32,8 @@ function makeChat(sessionId: string): Chat<UIMessage> {
     openPreview: (url) => useChatStore.getState().live.openPreview(url),
     spawnAgent: (prompt) =>
       useChatStore.getState().live.spawnManagedAgent(prompt, sessionId),
-    readAgentOutput: (leafId) =>
-      useChatStore.getState().live.readLeafBuffer(leafId),
+    readAgentOutput: (leafId, maxLines) =>
+      useChatStore.getState().live.readLeafBuffer(leafId, maxLines),
     readCache,
     getSessionId: () => sessionId,
   };

@@ -129,6 +129,54 @@ describe("PtyOutputHub", () => {
     vi.restoreAllMocks();
   });
 
+  it("requests a native refresh on a gap and acknowledges the replacement", async () => {
+    await hub.ensureStream();
+    const receiver = new PtyOutputReceiver(vi.fn(), vi.fn(), vi.fn());
+    receiver.start();
+    const native = {
+      receive: vi.fn(() => true),
+      reset: vi.fn(),
+      requestTick: vi.fn(),
+    };
+    hub.register(3, receiver, vi.fn(), native);
+    await flush();
+    transport.held.respond([
+      { kind: "native", id: 3, offset: 128, bytes: bytes(128) },
+    ]);
+    await flush();
+    expect(native.requestTick).toHaveBeenCalledWith(true);
+    expect(native.receive).not.toHaveBeenCalled();
+    transport.held.respond([
+      { kind: "native-reset", id: 3, offset: 256 },
+      { kind: "native-dirty", id: 3 },
+      { kind: "native", id: 3, offset: 256, bytes: bytes(64) },
+      { kind: "sync", id: 3 },
+    ]);
+    await flush();
+    expect(native.reset).toHaveBeenCalledTimes(1);
+    expect(native.requestTick).toHaveBeenLastCalledWith(false);
+    expect(native.receive).toHaveBeenCalledWith(bytes(64));
+    expect(transport.acks[0].acks).toEqual([{ id: 3, bytes: 320 }]);
+  });
+
+  it("requests recovery when a poll carrying a native frame could have been lost", async () => {
+    await hub.ensureStream();
+    const receiver = new PtyOutputReceiver(vi.fn(), vi.fn(), vi.fn());
+    receiver.start();
+    const native = {
+      receive: vi.fn(() => true),
+      reset: vi.fn(),
+      requestTick: vi.fn(),
+    };
+    hub.register(4, receiver, vi.fn(), native);
+    await flush();
+    transport.held.respond();
+    await flush();
+    transport.held.fail();
+    await flush();
+    expect(native.requestTick).toHaveBeenCalledWith(true);
+  });
+
   it("shares one parse budget across cheap frames and terminals", async () => {
     await hub.ensureStream();
     let now = 0;

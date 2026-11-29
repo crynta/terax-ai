@@ -1,11 +1,13 @@
+mod controls;
 mod effects;
 pub mod frame;
 pub mod render;
+mod shell_markers;
 mod text;
 
 pub use effects::TerminalEvent;
 pub use render::RenderBridge;
-pub use text::{Cell, TrackedCell};
+pub use text::{Cell, Search, SearchMatch, TrackedCell};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{cell::UnsafeCell, ffi::c_void, fmt, ptr};
@@ -33,6 +35,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct Terminal {
     identity: u64,
+    shell_prefix: Vec<u8>,
+    escaped_keys: [bool; sys::GHOSTTY_KEY_PASTE as usize + 1],
     raw: sys::GhosttyTerminal,
     // C callbacks run synchronously on this terminal's thread. The box keeps
     // userdata stable when the Rust handle moves. No borrow spans a C call.
@@ -51,12 +55,23 @@ impl Terminal {
         unsafe { check(sys::ghostty_terminal_new(ptr::null(), &mut raw, cols, rows))? };
         let mut terminal = Self {
             raw,
+            shell_prefix: Vec::new(),
+            escaped_keys: [false; sys::GHOSTTY_KEY_PASTE as usize + 1],
             effects: Box::default(),
             identity: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         };
         terminal.set_scrollback_limits(8 * 1024 * 1024, scrollback_lines)?;
         terminal.set_colors([255; 3], [0; 3], [255; 3])?;
         terminal.install_effects()?;
+        let terminfo = byte_string(b"xterm-ghostty");
+        unsafe {
+            terminal.set(
+                sys::GHOSTTY_TERMINAL_OPT_TERMINFO_NAME,
+                ptr::from_ref(&terminfo).cast(),
+            )?;
+        }
+        terminal.effects.get_mut().size.columns = cols;
+        terminal.effects.get_mut().size.rows = rows;
         Ok(terminal)
     }
 
@@ -83,6 +98,8 @@ impl Terminal {
         background: [u8; 3],
         cursor: [u8; 3],
     ) -> Result<(), Error> {
+        let [r, g, b] = background.map(u32::from);
+        self.effects.get_mut().light = r * 2126 + g * 7152 + b * 722 >= 1_275_000;
         for (option, [r, g, b]) in [
             (sys::GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, foreground),
             (sys::GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, background),
@@ -122,11 +139,30 @@ impl Terminal {
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
+        if self.effects.get_mut().markers_enabled() {
+            self.write_block_bytes(bytes);
+        } else {
+            self.write_raw(bytes);
+        }
+    }
+    fn write_raw(&mut self, bytes: &[u8]) {
         unsafe { sys::ghostty_terminal_vt_write(self.raw, bytes.as_ptr(), bytes.len()) };
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), Error> {
-        unsafe { check(sys::ghostty_terminal_resize(self.raw, cols, rows, 1, 1)) }
+        let size = self.effects.get_mut().size;
+        unsafe {
+            check(sys::ghostty_terminal_resize(
+                self.raw,
+                cols,
+                rows,
+                size.cell_width,
+                size.cell_height,
+            ))?
+        };
+        self.effects.get_mut().size.columns = cols;
+        self.effects.get_mut().size.rows = rows;
+        Ok(())
     }
 
     pub fn mode(&self, number: u16, ansi: bool) -> Result<bool, Error> {
@@ -154,6 +190,23 @@ impl Terminal {
         mods: sys::GhosttyMods,
         text: &str,
     ) -> Result<Vec<u8>, Error> {
+        self.encode_key_event(key, action, mods, text, 0)
+    }
+
+    pub fn encode_key_event(
+        &self,
+        key: u32,
+        action: u32,
+        mods: u16,
+        text: &str,
+        base: u32,
+    ) -> Result<Vec<u8>, Error> {
+        if key > sys::GHOSTTY_KEY_PASTE
+            || action > sys::GHOSTTY_KEY_ACTION_REPEAT
+            || char::from_u32(base).is_none()
+        {
+            return Err(Error(sys::GHOSTTY_INVALID_VALUE));
+        }
         let mut encoder = ptr::null_mut();
         let mut event = ptr::null_mut();
         unsafe {
@@ -166,6 +219,7 @@ impl Terminal {
                 check(sys::ghostty_key_event_set_key(event, key))?;
                 check(sys::ghostty_key_event_set_action(event, action))?;
                 check(sys::ghostty_key_event_set_mods(event, mods))?;
+                check(sys::ghostty_key_event_set_unshifted_codepoint(event, base))?;
                 check(sys::ghostty_key_event_set_utf8(
                     event,
                     byte_string(text.as_bytes()),
@@ -208,3 +262,7 @@ fn read_buffer(
 #[cfg(test)]
 #[path = "tests/terminal.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/corpus.rs"]
+mod corpus;

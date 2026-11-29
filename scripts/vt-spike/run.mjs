@@ -9,8 +9,8 @@ import {
 const root = fileURLToPath(new URL("../../", import.meta.url));
 process.chdir(root);
 const native = resolve(
-  process.env.CARGO_TARGET_DIR ?? "target",
-  "release/examples/vt_spike",
+  process.env.CARGO_TARGET_DIR ?? "src-tauri/target",
+  process.platform === "win32" ? "release/examples/vt_spike.exe" : "release/examples/vt_spike",
 );
 const runs = 5;
 const requested = process.argv.slice(2);
@@ -32,7 +32,7 @@ function run(command, args, options) {
 
 run("rustup", [
   "run", "1.98.1", "cargo", "build", "--locked", "--release",
-  "-p", "terax-vt", "--example", "vt_spike",
+  "--manifest-path", "src-tauri/Cargo.toml", "-p", "terax-vt", "--example", "vt_spike",
 ], { stdio: "inherit" });
 
 if (equivalence) {

@@ -155,8 +155,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-24.04-arm]
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            zig-sha256: b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            zig-sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            zig-sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            zig-sha256: a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
     runs-on: ${{ matrix.os }}
+    env:
+      TERAX_VT_ARCHIVE_DIR: ${{ github.workspace }}/.tools/vt-archives
     steps:
       - uses: actions/checkout@v7
         with:
@@ -166,9 +180,36 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev minisign
+
+      - name: Install minisign (macOS)
+        if: runner.os == 'macOS'
+        run: brew install minisign
+
+      - name: Install minisign (Windows)
+        if: runner.os == 'Windows'
+        run: choco install minisign --yes --no-progress
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Provision verified Ghostty VT and Zig inputs
+        run: python scripts/provision-native-vt.py --zig-sha256 ${{ matrix.zig-sha256 }}
+
+      - uses: actions/cache@v6
+        with:
+          path: .tools/vt-archives/${{ matrix.target }}
+          # The provisioning script pins both Ghostty archive hashes and Zig.
+          key: ghostty-vt-${{ matrix.os }}-${{ matrix.target }}-${{ hashFiles('scripts/provision-native-vt.py', 'src-tauri/crates/terax-vt-sys/build.rs') }}
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+          components: clippy
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -182,9 +223,32 @@ jobs:
         working-directory: src-tauri
         run: cargo check --all-targets --locked
 
-      - name: cargo nextest
+      - name: Clippy with native VT
         working-directory: src-tauri
-        run: cargo nextest run --locked --retries 2
+        run: cargo clippy --all-targets --locked --features native-vt -p terax -p terax-vt -p terax-vt-sys -- -D warnings
+
+      - name: Link and run native VT tests
+        working-directory: src-tauri
+        run: cargo test --locked -p terax-vt -p terax-vt-sys
+
+      - name: cargo nextest with native VT
+        working-directory: src-tauri
+        run: cargo nextest run --locked --features native-vt --retries 2
+
+      - uses: pnpm/action-setup@v6
+        if: runner.os == 'macOS'
+
+      - uses: actions/setup-node@v7
+        if: runner.os == 'macOS'
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Compare native VT and shipped WASM frames
+        if: runner.os == 'macOS'
+        run: |
+          pnpm install --frozen-lockfile
+          node scripts/vt-spike/run.mjs --equivalence
 
   coverage:
     runs-on: ubuntu-22.04

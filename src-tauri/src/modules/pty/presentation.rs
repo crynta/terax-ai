@@ -40,6 +40,10 @@ pub enum PresentationClass {
 }
 
 impl PresentationClass {
+    pub(super) fn is_visible(self) -> bool {
+        matches!(self, Self::Focused | Self::Visible)
+    }
+
     /// Lower is served first when a response runs out of room.
     pub(super) fn priority(self) -> u8 {
         match self {

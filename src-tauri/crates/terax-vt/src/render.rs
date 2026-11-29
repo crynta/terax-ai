@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, c_void};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 use terax_vt_sys::*;
@@ -36,7 +36,7 @@ pub struct RowMetadata {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Glyph {
-    pub codepoints: Rc<[u32]>,
+    pub codepoints: Arc<[u32]>,
     pub style: u32,
 }
 
@@ -112,7 +112,7 @@ impl Drop for NativeRender {
 struct GlyphTable {
     entries: Vec<Glyph>,
     ascii: [[u32; 4]; 128],
-    others: [HashMap<Rc<[u32]>, u32>; 4],
+    others: [HashMap<Arc<[u32]>, u32>; 4],
     words: usize,
 }
 
@@ -150,11 +150,11 @@ impl GlyphTable {
         }
 
         let id = self.entries.len() as u32 + 1;
-        let codepoints: Rc<[u32]> = codepoints.into();
+        let codepoints: Arc<[u32]> = codepoints.into();
         if ascii {
             self.ascii[codepoints[0] as usize][style] = id;
         } else {
-            self.others[style].insert(Rc::clone(&codepoints), id);
+            self.others[style].insert(Arc::clone(&codepoints), id);
         }
         self.entries.push(Glyph {
             codepoints,
@@ -174,8 +174,8 @@ pub struct RenderBridge {
     valid: bool,
     epoch: u32,
     glyphs: GlyphTable,
-    links: Vec<Rc<[u8]>>,
-    link_map: HashMap<Rc<[u8]>, u32>,
+    links: Vec<Arc<[u8]>>,
+    link_map: HashMap<Arc<[u8]>, u32>,
     link_bytes: usize,
     link_scratch: Vec<u8>,
     records: Vec<[u32; 4]>,
@@ -561,10 +561,10 @@ impl RenderBridge {
         if let Some(&id) = self.link_map.get(uri) {
             return Ok(id);
         }
-        let uri: Rc<[u8]> = uri.into();
+        let uri: Arc<[u8]> = uri.into();
         let id = self.links.len() as u32 + 1;
         self.link_bytes += uri.len();
-        self.link_map.insert(Rc::clone(&uri), id);
+        self.link_map.insert(Arc::clone(&uri), id);
         self.links.push(uri);
         Ok(id)
     }

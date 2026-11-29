@@ -785,48 +785,57 @@ describe("GhosttyInputController", () => {
     controller.dispose();
   });
 
-  it("commits IME text once and leaves dead-key composition to the webview", () => {
-    const input = new FakeTextArea();
-    const onData = vi.fn();
-    const model = inputModel();
-    const encodeKey = vi.fn(() => new Uint8Array(0));
-    const controller = new GhosttyInputController({
-      model: { ...model, encodeKey },
-      input: input as unknown as HTMLTextAreaElement,
-      pointerTarget: new FakeElement() as unknown as HTMLElement,
-      cellSize: () => ({ width: 10, height: 20 }),
-      onData,
-      onCopy: () => false,
-      isMac: false,
-    });
-    input.dispatchEvent(keyboardEvent({ key: "Dead", code: "Quote" }));
-    expect(encodeKey).not.toHaveBeenCalled();
-    input.dispatchEvent(new Event("compositionstart"));
-    input.dispatchEvent(
-      keyboardEvent({ key: "a", code: "KeyA", isComposing: true }),
-    );
-    input.dispatchEvent(
-      Object.assign(new Event("beforeinput"), {
-        inputType: "insertCompositionText",
-        data: "あ",
-        isComposing: true,
-      }),
-    );
-    expect(onData).not.toHaveBeenCalled();
-    input.dispatchEvent(
-      Object.assign(new Event("compositionend"), { data: "あ" }),
-    );
-    input.dispatchEvent(
-      Object.assign(new Event("beforeinput", { cancelable: true }), {
-        inputType: "insertText",
-        data: "あ",
-        isComposing: false,
-      }),
-    );
-    expect(onData).toHaveBeenCalledOnce();
-    expect(new TextDecoder().decode(onData.mock.calls[0][0])).toBe("あ");
-    controller.dispose();
-  });
+  it.each([false, true])(
+    "commits IME text once and leaves dead-key composition to the webview (native %s)",
+    (native) => {
+      const input = new FakeTextArea();
+      const onData = vi.fn();
+      const model = inputModel();
+      const encodeKey = vi.fn(() => new Uint8Array(0));
+      const nativeInput = vi.fn();
+      const controller = new GhosttyInputController({
+        model: {
+          ...model,
+          encodeKey,
+          nativeInput: native ? nativeInput : undefined,
+        },
+        input: input as unknown as HTMLTextAreaElement,
+        pointerTarget: new FakeElement() as unknown as HTMLElement,
+        cellSize: () => ({ width: 10, height: 20 }),
+        onData,
+        onCopy: () => false,
+        isMac: false,
+      });
+      input.dispatchEvent(keyboardEvent({ key: "Dead", code: "Quote" }));
+      expect(encodeKey).not.toHaveBeenCalled();
+      input.dispatchEvent(new Event("compositionstart"));
+      input.dispatchEvent(
+        keyboardEvent({ key: "a", code: "KeyA", isComposing: true }),
+      );
+      input.dispatchEvent(
+        Object.assign(new Event("beforeinput"), {
+          inputType: "insertCompositionText",
+          data: "あ",
+          isComposing: true,
+        }),
+      );
+      expect(onData).not.toHaveBeenCalled();
+      input.dispatchEvent(
+        Object.assign(new Event("compositionend"), { data: "あ" }),
+      );
+      input.dispatchEvent(
+        Object.assign(new Event("beforeinput", { cancelable: true }), {
+          inputType: "insertText",
+          data: "あ",
+          isComposing: false,
+        }),
+      );
+      expect(onData).toHaveBeenCalledOnce();
+      expect(new TextDecoder().decode(onData.mock.calls[0][0])).toBe("あ");
+      expect(nativeInput).not.toHaveBeenCalled();
+      controller.dispose();
+    },
+  );
 
   it("encodes AltGr characters and keeps a duplicate beforeinput from typing twice", () => {
     const input = new FakeTextArea();

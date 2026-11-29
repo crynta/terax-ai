@@ -32,9 +32,18 @@ export interface PtyStreamTransport {
   ack(body: Uint8Array<ArrayBuffer>): Promise<PtyStreamResponse>;
 }
 
+export type PtyNativeReceiver = {
+  receive(bytes: Uint8Array): boolean;
+  reset(): void;
+  requestTick(refresh?: boolean): void;
+};
+
 type Entry = {
   readonly id: number;
   readonly receiver: PtyOutputReceiver;
+  readonly native?: PtyNativeReceiver;
+  recovering: boolean;
+  malformed: number;
   readonly onExit: (code: number) => void;
   /** Bytes delivered to the receiver: the offset the next data frame must carry. */
   received: number;
@@ -121,11 +130,15 @@ export class PtyOutputHub {
     id: number,
     receiver: PtyOutputReceiver,
     onExit: (code: number) => void,
+    native?: PtyNativeReceiver,
   ): PtyStreamHandle {
     const entry: Entry = {
       id,
       receiver,
       onExit,
+      native,
+      recovering: false,
+      malformed: 0,
       received: 0,
       target: 0,
       sent: 0,
@@ -286,6 +299,8 @@ export class PtyOutputHub {
     if (this.poll !== current) return;
     this.poll = null;
     if (response.status !== 200) {
+      if (response.status !== 403 && response.status !== 410)
+        this.refreshNativeEntries();
       this.requestRefused(included, response.status);
       return;
     }
@@ -310,7 +325,16 @@ export class PtyOutputHub {
   ): void {
     if (this.poll !== current) return; // aborted by stop()
     this.poll = null;
+    this.refreshNativeEntries();
     this.requestFailed(included, error);
+  }
+
+  private refreshNativeEntries(): void {
+    for (const entry of this.entries.values()) {
+      if (!entry.native || entry.dead || !entry.attachSent) continue;
+      entry.recovering = true;
+      entry.native.requestTick(true);
+    }
   }
 
   private queueAckOnly(): void {
@@ -383,6 +407,13 @@ export class PtyOutputHub {
       if (!entry || entry.dead) continue;
       switch (frame.kind) {
         case "data":
+          if (entry.native) {
+            this.failEntry(
+              entry,
+              new Error("Unexpected raw output for native terminal"),
+            );
+            break;
+          }
           if (frame.offset !== entry.received) {
             this.failEntry(
               entry,
@@ -395,6 +426,44 @@ export class PtyOutputHub {
           entry.received += frame.bytes.length;
           this.stats.dataBytes += frame.bytes.length;
           entry.receiver.receive(frame.bytes, parseDeadline);
+          break;
+        case "native-dirty":
+          entry.native?.requestTick(entry.recovering);
+          break;
+        case "native-reset":
+          if (!entry.native || frame.offset < entry.received) break;
+          entry.native.reset();
+          entry.recovering = false;
+          entry.received = frame.offset;
+          entry.target = frame.offset;
+          entry.sent = Math.max(entry.sent, frame.offset);
+          entry.confirmed = Math.max(entry.confirmed, frame.offset);
+          break;
+        case "native":
+          if (!entry.native) {
+            this.failEntry(
+              entry,
+              new Error("Unexpected native terminal frame"),
+            );
+            break;
+          }
+          if (entry.recovering || frame.offset !== entry.received) {
+            entry.recovering = true;
+            entry.native.requestTick(true);
+            break;
+          }
+          try {
+            if (entry.native.receive(frame.bytes)) entry.malformed = 0;
+            entry.received += frame.bytes.length;
+            this.stats.dataBytes += frame.bytes.length;
+            this.progress(entry, entry.received);
+          } catch (error) {
+            if (++entry.malformed >= 2) this.failEntry(entry, error);
+            else {
+              entry.recovering = true;
+              entry.native.requestTick(true);
+            }
+          }
           break;
         case "exit":
           entry.dead = true;

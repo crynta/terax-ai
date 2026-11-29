@@ -26,21 +26,44 @@ export default function TerminalAccessibleOutput({
     if (!visible) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let presented = false;
+    let disposed = false;
+    let reading = false;
+    let pending = false;
     let previous = "";
-    const update = () => {
+    const update = async () => {
       timer = null;
-      if (!presented || model.isDisposed?.()) return;
+      if (!presented || disposed || model.isDisposed?.()) return;
       const start = model.viewportOriginLine();
-      const next =
-        model
-          .readTextRange?.(start, start + Math.min(model.rows, 256) - 1)
-          .slice(0, 64 * 1024) ?? "";
-      setText(next);
-      announce(previous, next);
-      previous = next;
+      const end = start + Math.min(model.rows, 256) - 1;
+      const cached = () => model.readTextRange?.(start, end) ?? "";
+      reading = true;
+      try {
+        const value = model.selectionTextAsync
+          ? await model
+              .selectionTextAsync({
+                anchor: { line: start, column: 0 },
+                focus: { line: end, column: model.cols - 1 },
+                rectangular: false,
+              })
+              .catch(cached)
+          : cached();
+        if (!presented || disposed || model.isDisposed?.()) return;
+        const next = value.slice(0, 64 * 1024);
+        setText(next);
+        announce(previous, next);
+        previous = next;
+      } finally {
+        reading = false;
+        if (pending) {
+          pending = false;
+          schedule();
+        }
+      }
     };
     const schedule = () => {
-      if (presented && timer === null) timer = setTimeout(update, 250);
+      if (!presented || disposed) return;
+      if (reading) pending = true;
+      else if (timer === null) timer = setTimeout(() => void update(), 250);
     };
     const unlisten = subscribeWindowPresentation((state) => {
       presented = state.visible;
@@ -52,6 +75,7 @@ export default function TerminalAccessibleOutput({
     });
     const unsubscribe = model.subscribeDamage(schedule);
     return () => {
+      disposed = true;
       unlisten();
       unsubscribe();
       if (timer !== null) clearTimeout(timer);

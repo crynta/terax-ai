@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::render::{Cursor, Glyph, RowMetadata};
 
@@ -18,7 +18,7 @@ pub struct RenderFrame<'a> {
     pub blinking_cells: u32,
     pub glyphs: &'a [Glyph],
     pub glyph_start: usize,
-    pub links: &'a [Rc<[u8]>],
+    pub links: &'a [Arc<[u8]>],
     pub link_start: usize,
     pub links_reset: bool,
 }

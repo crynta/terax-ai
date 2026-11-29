@@ -23,6 +23,18 @@ function currentPlatform(): Platform {
   );
 }
 
+export function nativeTerminalBackendEnabled(): boolean {
+  if (import.meta.env.VITE_TERMINAL_BACKEND === "native") return true;
+  try {
+    return (
+      typeof window !== "undefined" &&
+      window.localStorage.getItem(STORAGE_KEY) === "native"
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function selectedTerminalBackend(): TerminalBackendKind {
   const configured = parseTerminalBackend(
     import.meta.env.VITE_TERMINAL_BACKEND,

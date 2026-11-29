@@ -6,7 +6,10 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
-	ptyOpen: (cols: number, rows: number, cwd: string | null, workspace: WorkspaceEnv | null, blocks: boolean | null, shell: string | null, paneId: number | null, presentation: PresentationClass | null, colors: TerminalColors | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("pty_open", { cols, rows, cwd, workspace, blocks, shell, paneId, presentation, colors }, options),
+	ptyOpen: (cols: number, rows: number, cwd: string | null, workspace: WorkspaceEnv | null, blocks: boolean | null, shell: string | null, paneId: number | null, presentation: PtyOpenPresentation | null, colors: TerminalColors | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("pty_open", { cols, rows, cwd, workspace, blocks, shell, paneId, presentation, colors }, options),
+	ptyNativeTick: (ids: number[], refresh: number[], options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_native_tick", { ids, refresh }, options),
+	ptyNativeIntent: (id: number, intent: NativeIntent_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pty_native_intent", { id, intent }, options),
+	ptyNativeInput: (id: number, input: NativeInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_native_input", { id, input }, options),
 	/**
 	 *  Opens (or reopens) this webview's output stream and returns the secret
 	 *  that authorizes its `terax-pty` requests. Only the page's own frame can
@@ -37,7 +40,7 @@ export const commands = {
 	 */
 	ptySetColors: (id: number, colors: TerminalColors, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_set_colors", { id, colors }, options),
 	ptyDiagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<PtyDiagnostics_Serialize>("pty_diagnostics", undefined, options),
-	ptyResize: (id: number, cols: number, rows: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_resize", { id, cols, rows }, options),
+	ptyResize: (id: number, cols: number, rows: number, pixelWidth: number | null, pixelHeight: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_resize", { id, cols, rows, pixelWidth, pixelHeight }, options),
 	ptyClose: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_close", { id }, options),
 	ptyCloseAll: (options?: InvokeOptions) => __TAURI_INVOKE<number>("pty_close_all", undefined, options),
 	ptyHasForegroundProcess: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("pty_has_foreground_process", { id }, options),
@@ -348,6 +351,17 @@ export type BackgroundProcInfo_Serialize = {
 export type BranchCreated = {
 	name: string,
 	commit: string,
+};
+
+export type BufferPoint = {
+	line: number,
+	column: number,
+};
+
+export type BufferSelection = {
+	anchor: BufferPoint,
+	focus: BufferPoint,
+	rectangular: boolean,
 };
 
 export type CardLayout = CardLayout_Serialize | CardLayout_Deserialize;
@@ -1082,6 +1096,18 @@ export type ListFilesResult = {
 	truncated: boolean,
 };
 
+export type NativeInput = NativeInput_Serialize | NativeInput_Deserialize;
+
+export type NativeInput_Deserialize = { kind: "key"; key: number; action: number; mods: number; utf8?: string | null; unshiftedCodepoint?: number | null; fallback?: string | null } | { kind: "paste"; text: string } | { kind: "submit"; text: string } | { kind: "focus"; focused: boolean } | { kind: "arrows"; up: boolean; times: number } | { kind: "mouse"; button: number; col: number; row: number; release: boolean; modifiers: number; times: number };
+
+export type NativeInput_Serialize = { kind: "key"; key: number; action: number; mods: number; utf8: string | null; unshiftedCodepoint: number | null; fallback: string | null } | { kind: "paste"; text: string } | { kind: "submit"; text: string } | { kind: "focus"; focused: boolean } | { kind: "arrows"; up: boolean; times: number } | { kind: "mouse"; button: number; col: number; row: number; release: boolean; modifiers: number; times: number };
+
+export type NativeIntent = NativeIntent_Serialize | NativeIntent_Deserialize;
+
+export type NativeIntent_Deserialize = { kind: "scrollBy"; lines: number } | { kind: "scrollTo"; offset: number } | { kind: "clear" } | { kind: "cursor"; style: string; blinking: boolean } | { kind: "pixelSize"; widthPx: number; heightPx: number } | { kind: "search"; query: string } | { kind: "searchSelect"; direction: SearchDirection } | { kind: "selection"; selection?: BufferSelection | null; seq: number } | { kind: "text"; anchor: BufferPoint; focus: BufferPoint; rectangular?: boolean | null } | { kind: "markerText"; startMarker: number; endMarker?: number | null } | { kind: "lines"; first: number; last: number } | { kind: "tail"; lines: number } | { kind: "markers"; enabled: boolean } | { kind: "scrollback"; lines: number };
+
+export type NativeIntent_Serialize = { kind: "scrollBy"; lines: number } | { kind: "scrollTo"; offset: number } | { kind: "clear" } | { kind: "cursor"; style: string; blinking: boolean } | { kind: "pixelSize"; widthPx: number; heightPx: number } | { kind: "search"; query: string } | { kind: "searchSelect"; direction: SearchDirection } | { kind: "selection"; selection: BufferSelection | null; seq: number } | { kind: "text"; anchor: BufferPoint; focus: BufferPoint; rectangular: boolean | null } | { kind: "markerText"; startMarker: number; endMarker: number | null } | { kind: "lines"; first: number; last: number } | { kind: "tail"; lines: number } | { kind: "markers"; enabled: boolean } | { kind: "scrollback"; lines: number };
+
 export type OutputDiagnostics = {
 	shellPid: number,
 } & QueueDiagnostics;
@@ -1156,6 +1182,8 @@ export type PtyDiagnostics_Serialize = {
 	hub: HubDiagnostics,
 	sessions: PtySessionDiagnostics[],
 };
+
+export type PtyOpenPresentation = PresentationClass | { class: PresentationClass; nativeVt: boolean };
 
 export type PtySessionDiagnostics = {
 	id: number,
@@ -1311,6 +1339,8 @@ export type Scripts_Serialize = {
 	archive: string,
 	runMode: RunMode,
 };
+
+export type SearchDirection = "next" | "previous";
 
 export type SearchHit = SearchHit_Serialize | SearchHit_Deserialize;
 
