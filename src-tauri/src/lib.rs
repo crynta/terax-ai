@@ -199,7 +199,7 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
     let builder = builder.commands(tauri_specta::collect_commands![
         pty::pty_open,
         pty::pty_stream_open,
-        modules::settings::settings_update,
+        modules::settings::settings_update::<tauri::Wry>,
         modules::settings::settings_reset,
         modules::settings::settings_set_lsp_activation,
         modules::settings::themes_custom_save,
