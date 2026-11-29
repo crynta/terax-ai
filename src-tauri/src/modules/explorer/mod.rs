@@ -67,6 +67,8 @@ struct Pending {
     running: bool,
     resync: bool,
     repo_sync: bool,
+    refresh_git: bool,
+    ignore_rules: BTreeSet<String>,
     touched: BTreeSet<String>,
     git: BTreeMap<String, BTreeMap<String, GitCode>>,
 }
@@ -95,7 +97,13 @@ impl ExplorerState {
     }
 }
 
-fn watch_changed(app: &AppHandle, paths: &[String]) {
+fn ignore_affects(dir: &str, rules: &BTreeSet<String>) -> bool {
+    rules
+        .iter()
+        .any(|root| model::relative_to(dir, root).is_some())
+}
+
+fn watch_changed(app: &AppHandle, paths: &[String], ignore_rules: &[String]) {
     let state = app.state::<ExplorerState>();
     let roots = lock(&state.registry)
         .roots
@@ -110,8 +118,19 @@ fn watch_changed(app: &AppHandle, paths: &[String]) {
             .filter(|path| model::relative_to(path, &base).is_some())
             .cloned()
             .collect::<Vec<_>>();
-        if !touched.is_empty() {
-            root.queue(app, |pending| pending.touched.extend(touched));
+        let ignores = ignore_rules
+            .iter()
+            .filter(|path| {
+                model::relative_to(path, &base).is_some()
+                    || model::relative_to(&base, path).is_some()
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if !touched.is_empty() || !ignores.is_empty() {
+            root.queue(app, |pending| {
+                pending.touched.extend(touched);
+                pending.ignore_rules.extend(ignores);
+            });
         }
     }
 }
@@ -355,11 +374,12 @@ impl Root {
 
     fn drain(&self, app: &AppHandle) {
         loop {
-            let (resync, touched, git) = {
+            let (resync, refresh_git, touched, ignore_rules, git) = {
                 let mut pending = lock(&self.pending);
                 if !pending.resync
                     && !pending.repo_sync
                     && pending.touched.is_empty()
+                    && pending.ignore_rules.is_empty()
                     && pending.git.is_empty()
                 {
                     pending.running = false;
@@ -368,7 +388,9 @@ impl Root {
                 pending.repo_sync = false;
                 (
                     std::mem::take(&mut pending.resync),
+                    std::mem::take(&mut pending.refresh_git),
                     std::mem::take(&mut pending.touched),
+                    std::mem::take(&mut pending.ignore_rules),
                     std::mem::take(&mut pending.git),
                 )
             };
@@ -380,7 +402,7 @@ impl Root {
                 session.active = false;
                 self.sync_watches(app, &mut session);
                 drop(session);
-                self.sync_repo(app);
+                self.sync_repo(app, false);
                 continue;
             }
             if resync || !session.active {
@@ -394,12 +416,21 @@ impl Root {
                     .collect();
                 self.refresh_dirs(app, &mut session, dirs, &mut delta);
             } else {
-                let dirs = session
+                let mut dirs: BTreeSet<_> = session
                     .armed
                     .iter()
                     .filter(|(_, path)| touched.contains(&to_canon(path)))
                     .map(|(raw, _)| raw.clone())
                     .collect();
+                if session.tree.meta.preferences.git_decorations && !ignore_rules.is_empty() {
+                    dirs.extend(session.tree.loaded_dirs().filter_map(|dir| {
+                        let canonical =
+                            session.armed.get(dir).cloned().or_else(|| {
+                                resolve_path(dir, &self.workspace).canonicalize().ok()
+                            })?;
+                        ignore_affects(&to_canon(canonical), &ignore_rules).then(|| dir.to_owned())
+                    }));
+                }
                 self.refresh_dirs(app, &mut session, dirs, &mut delta);
             }
             if session.tree.meta.preferences.git_decorations
@@ -421,7 +452,7 @@ impl Root {
             }
             self.publish(app, &session, delta, session.tree.meta != before);
             drop(session);
-            self.sync_repo(app);
+            self.sync_repo(app, refresh_git);
         }
     }
 
@@ -453,7 +484,7 @@ impl Root {
         stream.hub.publish_batch(entries.into_iter().chain(meta));
     }
 
-    fn sync_repo(&self, app: &AppHandle) {
+    fn sync_repo(&self, app: &AppHandle, refresh_git: bool) {
         let mut session = lock(&self.session);
         if !self.needs_git(&session) {
             session.tried_repo = false;
@@ -464,7 +495,16 @@ impl Root {
             return;
         }
         if session.tried_repo {
-            return;
+            if refresh_git {
+                if let Some(repo) = session.repo.clone() {
+                    drop(session);
+                    super::scm::refresh_decorations(app, &repo, &self.owner);
+                    return;
+                }
+                session.tried_repo = false;
+            } else {
+                return;
+            }
         }
         session.tried_repo = true;
         drop(session);
@@ -599,6 +639,8 @@ impl Root {
     fn set_preferences(self: &Arc<Self>, app: &AppHandle, preferences: model::Preferences) {
         let mut session = lock(&self.session);
         let mut delta = Entities::default();
+        let refresh_git =
+            preferences.git_decorations && !session.tree.meta.preferences.git_decorations;
         if !session.tree.set_preferences(preferences, &mut delta) {
             return;
         }
@@ -607,7 +649,10 @@ impl Root {
             self.refresh_dirs(app, &mut session, dirs, &mut delta);
         }
         self.publish(app, &session, delta, true);
-        self.queue(app, |pending| pending.repo_sync = true);
+        self.queue(app, |pending| {
+            pending.repo_sync = true;
+            pending.refresh_git |= refresh_git;
+        });
     }
 
     fn parent(&self, path: &str) -> String {

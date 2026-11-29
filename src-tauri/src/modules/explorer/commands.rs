@@ -230,39 +230,54 @@ pub async fn explorer_create(
         {
             return Err("invalid explorer entry name".into());
         }
-        let path = model::join_path(&parent, name);
+        let name = if cfg!(windows) && !root.workspace.is_wsl() {
+            std::borrow::Cow::Owned(name.replace('\\', "/"))
+        } else {
+            std::borrow::Cow::Borrowed(name)
+        };
+        let path = model::join_path(&parent, &name);
         let resolved = root.check_path(&path)?;
         if path == parent || resolved == resolve_path(&parent, &root.workspace) {
             return Err("invalid explorer entry name".into());
         }
-        if directory {
-            let mut ancestor = resolved.parent();
-            while let Some(path) = ancestor {
-                match path.symlink_metadata() {
-                    Ok(_) => {
-                        let canonical =
-                            std::fs::canonicalize(path).map_err(|error| error.to_string())?;
-                        if !canonical.starts_with(&root.canonical) {
-                            return Err("directory is outside the authorized explorer root".into());
-                        }
-                        break;
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        ancestor = path.parent()
-                    }
-                    Err(error) => return Err(error.to_string()),
-                }
-            }
-            create_dir(&resolved)?;
+        let actual_parent = root.parent(&path);
+        let (ancestor, result) = if directory {
+            let ancestor = create_ancestor(&root, &actual_parent)?;
+            (ancestor, create_dir(&resolved))
         } else {
             root.check_mutation(&app, &path)?;
-            create_file(&resolved)?;
-        }
+            (actual_parent.clone(), create_file(&resolved))
+        };
+        // Recursive creation can add intermediate entries even when a later step fails.
         note_changed(&app.state::<FileIndexState>(), &resolved);
-        root.refresh_paths(&app, [parent]);
-        Ok(())
+        root.refresh_paths(&app, [ancestor, actual_parent]);
+        result
     })
     .await
+}
+
+fn create_ancestor(root: &Root, parent: &str) -> Result<String, String> {
+    let mut ancestor = parent.to_owned();
+    loop {
+        let resolved = resolve_path(&ancestor, &root.workspace);
+        match resolved.symlink_metadata() {
+            Ok(_) => {
+                let canonical = resolved.canonicalize().map_err(|error| error.to_string())?;
+                if !canonical.starts_with(&root.canonical) {
+                    return Err("directory is outside the authorized explorer root".into());
+                }
+                return Ok(ancestor);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let next = root.parent(&ancestor);
+                if next == ancestor {
+                    return Err(error.to_string());
+                }
+                ancestor = next;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
 }
 
 #[tauri::command]
@@ -393,8 +408,7 @@ pub async fn explorer_delete(
             failed: 0,
         };
         let mut changed = BTreeSet::new();
-        for path in model::exclude_nested_sources(paths, cfg!(windows) && !root.workspace.is_wsl())
-        {
+        for path in plan_trash(&root, paths) {
             match root.check_mutation(&app, &path).and_then(|resolved| {
                 // The trash library receives the entry path, never the target of a symlink.
                 trash_entry(&root.workspace, &path, &resolved)?;
@@ -415,6 +429,48 @@ pub async fn explorer_delete(
         Ok(result)
     })
     .await
+}
+
+fn plan_trash(root: &Root, mut paths: Vec<String>) -> Vec<String> {
+    if cfg!(windows) && !root.workspace.is_wsl() {
+        for path in &mut paths {
+            *path = path.replace('\\', "/");
+        }
+    }
+    let mut entries: Vec<_> = paths
+        .into_iter()
+        .map(|path| {
+            let info = root.check_path(&path).ok().and_then(|resolved| {
+                authorize_mutation_entry(&resolved, &root.canonical).ok()?;
+                let metadata = resolved.symlink_metadata().ok()?;
+                let entry = resolved
+                    .parent()?
+                    .canonicalize()
+                    .ok()?
+                    .join(resolved.file_name()?);
+                Some((entry, metadata.is_dir()))
+            });
+            (path, info)
+        })
+        .collect();
+    let directories: BTreeSet<_> = entries
+        .iter()
+        .filter_map(|(_, info)| {
+            let (path, is_dir) = info.as_ref()?;
+            is_dir.then_some(path.clone())
+        })
+        .collect();
+    entries.retain(|(_, info)| {
+        info.as_ref().is_none_or(|(path, _)| {
+            !path
+                .ancestors()
+                .skip(1)
+                .any(|ancestor| directories.contains(ancestor))
+        })
+    });
+    // A selected link must stay in place until entries reached through it are trashed.
+    entries.sort_by_key(|(path, _)| std::cmp::Reverse(path.matches('/').count()));
+    entries.into_iter().map(|(path, _)| path).collect()
 }
 
 fn trash_entry(workspace: &WorkspaceEnv, _path: &str, resolved: &Path) -> Result<(), String> {
@@ -636,3 +692,7 @@ impl Clipboard {
 #[cfg(test)]
 #[path = "tests/clipboard.rs"]
 mod clipboard_tests;
+
+#[cfg(test)]
+#[path = "tests/mutations.rs"]
+mod mutation_tests;
