@@ -124,3 +124,19 @@ fn ignore_rules_invalidate_loaded_descendants_without_affecting_siblings() {
     assert!(!ignore_affects("/repo", &rules));
     assert!(!ignore_affects("/repo/submarine", &rules));
 }
+
+#[test]
+fn discarded_repository_discovery_can_run_again_on_reenable() {
+    let mut registry = Registry::default();
+    let root = create(&mut registry, "main", "space", "1");
+    let mut session = lock(&root.session);
+    for discovered in [None, Some("repo".to_owned())] {
+        session.tried_repo = true;
+        assert_eq!(
+            session.finish_repo_discovery(false, discovered.clone()),
+            discovered
+        );
+        assert!(!session.tried_repo);
+        assert!(session.repo.is_none());
+    }
+}
