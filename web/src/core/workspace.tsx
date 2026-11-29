@@ -1,10 +1,31 @@
-import { commands, type WorkspaceView } from "@/core/commands";
+import {
+  commands,
+  type SpaceView_Serialize,
+  type WorkspaceView,
+} from "@/core/commands";
 import { useTopic } from "@/core/state";
 import { onCleanup, Show } from "solid-js";
 
-function SpaceSubscription(props: { id: string }) {
-  useTopic(`space:${props.id}`);
+function DiffSubscription(props: { tabId: number }) {
+  useTopic(`workspace-diff:${props.tabId}`);
   return null;
+}
+
+function SpaceSubscription(props: { id: string }) {
+  const space = useTopic(`space:${props.id}`) as {
+    readonly value?: SpaceView_Serialize;
+  };
+  const activeDiff = () => {
+    const view = space.value;
+    return view?.tabs.find(
+      (tab) => tab.id === view.activeTabId && tab.kind === "ai-diff",
+    )?.id;
+  };
+  return (
+    <Show when={activeDiff()} keyed>
+      {(tabId: number) => <DiffSubscription tabId={tabId} />}
+    </Show>
+  );
 }
 
 export function WorkspaceSubscriptions() {

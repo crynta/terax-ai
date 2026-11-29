@@ -1,5 +1,6 @@
+use std::collections::HashSet;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -9,13 +10,15 @@ use tauri_plugin_store::StoreExt;
 use terax_state::workspace::close::{CloseOutcome, ClosePlan, ClosePolicy, CloseTarget};
 use terax_state::workspace::pane::PaneAction;
 use terax_state::workspace::persistence::{self, BootOptions, WORKSPACE_STORE_NAME};
-use terax_state::workspace::{OpenTab, TabId, Workspace, WorkspaceCommand, WorkspaceEnv};
+use terax_state::workspace::{OpenTab, TabId, TabKind, Workspace, WorkspaceCommand, WorkspaceEnv};
 use terax_state::StateHub;
 
 use crate::modules::{fs, pty::PtyState, state_stream::StateStream, workspace};
 use crate::{LaunchInbox, LaunchOwner};
 
 const DEBOUNCE: Duration = Duration::from_secs(3);
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const MAX_RETRY: Duration = Duration::from_secs(30);
 
 struct Session {
     model: Workspace,
@@ -25,6 +28,7 @@ struct Session {
     saved: u64,
     deadline: Instant,
     scheduled: bool,
+    published_diffs: HashSet<TabId>,
 }
 
 #[derive(Default)]
@@ -43,15 +47,70 @@ fn now() -> f64 {
         .as_millis() as f64
 }
 
-fn publish(hub: &StateHub, model: &Workspace, ids: &[String]) -> bool {
-    let mut updates = vec![("workspace".into(), Some(serde_json::json!(model.view())))];
-    updates.extend(ids.iter().map(|id| {
-        (
-            format!("space:{id}"),
-            model.space_view(id).map(|view| serde_json::json!(view)),
-        )
-    }));
-    hub.replace_topics(updates)
+impl Session {
+    fn publish(&mut self, hub: &StateHub, ids: &[String]) -> bool {
+        let mut updates = vec![(
+            "workspace".into(),
+            Some(serde_json::json!(self.model.view())),
+        )];
+        updates.extend(ids.iter().map(|id| {
+            (
+                format!("space:{id}"),
+                self.model
+                    .space_view(id)
+                    .map(|view| serde_json::json!(view)),
+            )
+        }));
+
+        // Diff text is immutable for the lifetime of its tab ID. Keep its
+        // content in a dedicated topic so metadata changes never queue it.
+        let mut live_diffs = HashSet::new();
+        for tab in self.model.spaces().iter().flat_map(|space| &space.tabs) {
+            if let TabKind::AiDiff {
+                original_content,
+                proposed_content,
+                ..
+            } = &tab.kind
+            {
+                live_diffs.insert(tab.id);
+                if !self.published_diffs.remove(&tab.id) {
+                    updates.push((
+                        format!("workspace-diff:{}", tab.id),
+                        Some(serde_json::json!({
+                            "originalContent": original_content,
+                            "proposedContent": proposed_content,
+                        })),
+                    ));
+                }
+            }
+        }
+        for id in self.published_diffs.drain() {
+            updates.push((format!("workspace-diff:{id}"), None));
+        }
+        self.published_diffs = live_diffs;
+        hub.replace_topics(updates)
+    }
+}
+
+fn write_workspace(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or("missing workspace directory")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    fs::file::write_atomic(path, bytes).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
+    {
+        // The store's app-data directory may itself have just been created.
+        // Sync both entries on every write so failed syncs remain retryable.
+        sync_directory(parent).map_err(|e| e.to_string())?;
+        if let Some(ancestor) = parent.parent() {
+            sync_directory(ancestor).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn sync_directory(path: &Path) -> std::io::Result<()> {
+    std::fs::File::open(path)?.sync_all()
 }
 
 impl WorkspaceService {
@@ -72,33 +131,48 @@ impl WorkspaceService {
         session.scheduled = true;
         let service = self.clone();
         tauri::async_runtime::spawn(async move {
+            let mut retry = FIRST_RETRY;
             loop {
-                let delay = {
-                    let mut slot = service.0.session.lock().unwrap();
-                    let Some(session) = slot.as_mut() else { return };
-                    let delay = session.deadline.saturating_duration_since(Instant::now());
-                    if delay.is_zero() || session.saved == session.generation {
-                        session.scheduled = false;
+                let session_service = service.clone();
+                let delay = fs::blocking(move || {
+                    session_service.with_session(|session| {
                         if session.saved == session.generation {
-                            return;
+                            session.scheduled = false;
+                            return Ok(None);
+                        }
+                        Ok(Some(
+                            session.deadline.saturating_duration_since(Instant::now()),
+                        ))
+                    })
+                })
+                .await;
+                match delay {
+                    Ok(None) => return,
+                    Ok(Some(delay)) if delay.is_zero() => {
+                        let writer = service.clone();
+                        match fs::blocking(move || writer.flush()).await {
+                            Ok(()) => retry = FIRST_RETRY,
+                            Err(e) => {
+                                log::error!("Could not save workspace: {e}");
+                                tokio::time::sleep(retry).await;
+                                retry = (retry * 2).min(MAX_RETRY);
+                            }
                         }
                     }
-                    delay
-                };
-                if delay.is_zero() {
-                    if let Err(e) = fs::blocking(move || service.flush()).await {
-                        log::error!("Could not save workspace: {e}");
+                    Ok(Some(delay)) => tokio::time::sleep(delay).await,
+                    Err(e) => {
+                        log::error!("Could not check workspace autosave: {e}");
+                        tokio::time::sleep(retry).await;
+                        retry = (retry * 2).min(MAX_RETRY);
                     }
-                    return;
                 }
-                tokio::time::sleep(delay).await;
             }
         });
     }
 
     pub(crate) fn flush(&self) -> Result<(), String> {
         let mut last_write = self.0.last_write.lock().unwrap();
-        let (path, generation, bytes, indexes) = {
+        let (path, generation, bytes, active_tabs) = {
             let slot = self.0.session.lock().unwrap();
             let Some(session) = slot.as_ref() else {
                 return Ok(());
@@ -110,18 +184,16 @@ impl WorkspaceService {
                 session.path.clone(),
                 session.generation,
                 persistence::save_workspace(&session.model).map_err(|e| e.to_string())?,
-                persistence::active_tab_indexes(&session.model),
+                persistence::active_tab_ids(&session.model),
             )
         };
         if last_write.as_ref() != Some(&bytes) {
-            std::fs::create_dir_all(path.parent().ok_or("missing workspace directory")?)
-                .map_err(|e| e.to_string())?;
-            fs::file::write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
+            write_workspace(&path, &bytes)?;
             *last_write = Some(bytes);
         }
         self.with_session(|session| {
             session.saved = generation;
-            persistence::record_saved_active_tab_indexes(&mut session.model, indexes);
+            persistence::record_saved_active_tab_ids(&mut session.model, active_tabs);
             Ok(())
         })
     }
@@ -236,7 +308,6 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         .iter()
         .map(|s| s.meta.id.clone())
         .collect::<Vec<_>>();
-    publish(&app.state::<StateStream>().hub, &model, &ids);
     let session = slot.insert(Session {
         model,
         path,
@@ -245,7 +316,9 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         pending_plan: None,
         deadline: Instant::now(),
         scheduled: false,
+        published_diffs: HashSet::new(),
     });
+    session.publish(&app.state::<StateStream>().hub, &ids);
     service.changed(session);
     Ok(())
 }
@@ -266,7 +339,7 @@ pub(crate) fn open_pending(app: &AppHandle) -> Result<(), String> {
             .active_id()
             .expect("boot selected a space")
             .to_string();
-        publish(&app.state::<StateStream>().hub, &s.model, &[id]);
+        s.publish(&app.state::<StateStream>().hub, &[id]);
         service.changed(s);
         Ok(())
     })
@@ -298,7 +371,7 @@ pub(crate) async fn workspace_command(
             if create {
                 affected.extend(s.model.active_id().map(str::to_owned));
             }
-            if publish(&app.state::<StateStream>().hub, &s.model, &affected) {
+            if s.publish(&app.state::<StateStream>().hub, &affected) {
                 service.changed(s);
             }
             Ok(result)
@@ -346,7 +419,7 @@ pub(crate) async fn workspace_switch_environment(
                 .iter()
                 .map(|space| space.meta.id.clone())
                 .collect::<Vec<_>>();
-            if publish(&app.state::<StateStream>().hub, &s.model, &ids) {
+            if s.publish(&app.state::<StateStream>().hub, &ids) {
                 service.changed(s);
             }
             Ok(disposed)
@@ -382,7 +455,7 @@ pub(crate) async fn workspace_pane(
                 .model
                 .apply_pane(tab_id, action)
                 .map_err(|e| format!("{e:?}"))?;
-            if publish(&app.state::<StateStream>().hub, &s.model, &[space]) {
+            if s.publish(&app.state::<StateStream>().hub, &[space]) {
                 service.changed(s);
             }
             Ok(result)
@@ -436,11 +509,7 @@ pub(crate) async fn workspace_close(
                 })
                 .map_err(|e| format!("{e:?}"))?;
             if !result.close_window {
-                publish(
-                    &app.state::<StateStream>().hub,
-                    &s.model,
-                    &result.affected_space_ids,
-                );
+                s.publish(&app.state::<StateStream>().hub, &result.affected_space_ids);
                 service.changed(s);
             }
             Ok(result)

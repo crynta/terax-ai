@@ -53,6 +53,14 @@ impl StateStream {
         if !self.tokens.authorizes(label, token) {
             return Err("state stream is closed");
         }
+        if subscribed
+            && label != "main"
+            && (topic == "workspace"
+                || topic.starts_with("space:")
+                || topic.starts_with("workspace-diff:"))
+        {
+            return Err("workspace topics belong to the main window");
+        }
         self.hub.set_subscribed(label, topic, subscribed)
     }
 

@@ -99,3 +99,22 @@ async fn admitted_old_token_cannot_poll_new_generation_and_poll_keeps_alive() {
         serde_json::json!({"rev": 1, "snapshot": false, "frames": []})
     );
 }
+
+#[test]
+fn workspace_topics_are_readable_only_by_main() {
+    let state = StateStream::default();
+    let main = state.open("main").unwrap();
+    let settings = state.open("settings").unwrap();
+    for topic in ["workspace", "space:default", "workspace-diff:1"] {
+        assert_eq!(
+            state.set_subscribed("settings", topic.into(), &settings, true),
+            Err("workspace topics belong to the main window"),
+        );
+        assert!(state
+            .set_subscribed("main", topic.into(), &main, true)
+            .is_ok());
+    }
+    assert!(state
+        .set_subscribed("settings", "settings".into(), &settings, true)
+        .is_ok());
+}
