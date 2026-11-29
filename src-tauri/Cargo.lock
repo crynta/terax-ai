@@ -5030,10 +5030,15 @@ dependencies = [
 name = "terax-state"
 version = "0.9.0"
 dependencies = [
+ "log",
  "serde",
  "serde_json",
  "specta",
+ "specta-typescript",
+ "tempfile",
  "terax-control-protocol",
+ "url",
+ "uuid",
 ]
 
 [[package]]

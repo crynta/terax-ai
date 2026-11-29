@@ -11,25 +11,54 @@ use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 #[cfg(target_os = "macos")]
 use tauri::{PhysicalPosition, WindowEvent};
 use tauri_plugin_window_state::StateFlags;
+use terax_state::settings_store::SettingsStore;
 
-/// Drained on first read so HMR / re-mounts can't replay the launch dir.
 #[derive(Default)]
-struct LaunchDir(Mutex<Option<String>>);
+struct LaunchInbox {
+    pending: LaunchTarget,
+    owner: LaunchOwner,
+}
 
-/// Drained on first read so HMR / re-mounts can't replay the launch files.
-#[derive(Default)]
-struct LaunchFiles(Mutex<Vec<String>>);
+#[derive(Default, PartialEq, Eq)]
+enum LaunchOwner {
+    #[default]
+    Pending,
+    Legacy,
+    Native,
+}
 
-#[tauri::command]
-#[specta::specta]
-fn get_launch_dir(state: State<'_, LaunchDir>) -> Option<String> {
-    state.0.lock().expect("LaunchDir mutex poisoned").take()
+impl LaunchInbox {
+    #[cfg(target_os = "macos")]
+    fn opened(&mut self, target: &LaunchTarget) {
+        self.pending.dir.clone_from(&target.dir);
+        if self.owner == LaunchOwner::Legacy {
+            self.pending.files.clone_from(&target.files);
+        } else {
+            self.pending.files.extend_from_slice(&target.files);
+        }
+    }
 }
 
 #[tauri::command]
 #[specta::specta]
-fn get_launch_files(state: State<'_, LaunchFiles>) -> Vec<String> {
-    std::mem::take(&mut *state.0.lock().expect("LaunchFiles mutex poisoned"))
+fn get_launch_dir(state: State<'_, Mutex<LaunchInbox>>) -> Option<String> {
+    let mut inbox = state.lock().unwrap();
+    if inbox.owner == LaunchOwner::Native {
+        return None;
+    }
+    inbox.owner = LaunchOwner::Legacy;
+    inbox.pending.dir.take()
+}
+
+#[tauri::command]
+#[specta::specta]
+fn get_launch_files(state: State<'_, Mutex<LaunchInbox>>) -> Vec<String> {
+    let mut inbox = state.lock().unwrap();
+    if inbox.owner == LaunchOwner::Native {
+        return Vec::new();
+    }
+    inbox.owner = LaunchOwner::Legacy;
+    std::mem::take(&mut inbox.pending.files)
 }
 
 enum LaunchEntry {
@@ -166,12 +195,25 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
 }
 
 fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
+    let builder = tauri_specta::Builder::new().typ::<terax_state::settings::Settings>();
+    let tauri_specta::Commands(handle, collect) = tauri_specta::collect_commands![
         pty::pty_open,
         pty::pty_stream_open,
+        modules::settings::settings_update::<tauri::Wry>,
+        modules::settings::settings_reset,
+        modules::settings::settings_set_lsp_activation,
+        modules::settings::themes_custom_save,
+        modules::settings::themes_custom_get,
+        modules::settings::themes_custom_delete,
+        modules::workspace_state::workspace_boot,
+        modules::workspace_state::workspace_command,
+        modules::workspace_state::workspace_switch_environment,
+        modules::workspace_state::workspace_pane,
+        modules::workspace_state::workspace_close_plan,
+        modules::workspace_state::workspace_close,
+        modules::workspace_state::workspace_flush,
         modules::agent_state::agent_focus,
         modules::agent_state::agent_acknowledge,
-        modules::state_stream::state_stream_open,
         modules::state_stream::state_subscribe,
         modules::state_stream::state_unsubscribe,
         pty::pty_set_presentation,
@@ -304,10 +346,27 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         vibrancy::window_backdrop_kind,
         vibrancy::window_set_backdrop,
         modules::window_presentation::window_presentation_state,
-    ])
-    .typ::<terax_state::agents::AgentEntity>()
-    .typ::<terax_state::agents::AgentsSummary>()
-    .typ::<terax_state::agents::policy::NotificationEffect>()
+    ];
+    builder.commands(tauri_specta::Commands(
+        std::sync::Arc::new(move |invoke| match invoke.message.command() {
+            "state_stream_open" => modules::state_stream::invoke_open(invoke),
+            _ => handle(invoke),
+        }),
+        std::sync::Arc::new(move |types| {
+            let mut commands = collect(types);
+            commands
+                .functions
+                .extend(specta::function::collect_functions![
+                    modules::state_stream::state_stream_open
+                ](types));
+            commands
+        }),
+    ))
+        .typ::<terax_state::workspace::WorkspaceView>()
+        .typ::<terax_state::workspace::SpaceView<'static>>()
+        .typ::<terax_state::agents::AgentEntity>()
+        .typ::<terax_state::agents::AgentsSummary>()
+        .typ::<terax_state::agents::policy::NotificationEffect>()
 }
 
 #[cfg(feature = "bench")]
@@ -378,7 +437,7 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_autostart::Builder::new().build())
-        .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(modules::legacy_store::LegacyStore::default())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(
@@ -393,16 +452,16 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("asset", fs::assets::serve)
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                if let Some(state) = webview.try_state::<modules::state_stream::StateStream>() {
+                    state.page_started(webview.label());
+                    modules::agent_state::reset_focus(webview.app_handle(), webview.label());
+                }
                 if let Some(grants) = webview.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(webview.label()); }
                 if let Some(state) = webview.try_state::<net::AiStreamState>() {
                     state.cancel_window(webview.window().label());
                 }
                 if let Some(state) = webview.try_state::<pty::PtyState>() {
                     state.reset_webview(webview.label());
-                }
-                if let Some(state) = webview.try_state::<modules::state_stream::StateStream>() {
-                    state.close(webview.label());
-                    modules::agent_state::reset_focus(webview.app_handle(), webview.label());
                 }
                 // The reloaded page has no decision UI until it announces one.
                 if let Some(state) = webview.try_state::<control::ControlState>() {
@@ -416,9 +475,13 @@ pub fn run() {
         .setup(move |_app| {
             #[cfg(feature = "bench")]
             modules::bench::guard(_app.handle())?;
+            let publish = _app
+                .state::<modules::state_stream::StateStream>()
+                .publisher();
+            _app.manage(SettingsStore::load(&_app.path().app_data_dir()?, publish)?);
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
-            modules::agent_state::initialize(&_app.state::<modules::state_stream::StateStream>().hub);
+            modules::agent_state::initialize(&_app.state::<modules::state_stream::StateStream>());
             if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
                 log::warn!("could not start Terax control server: {error}");
             }
@@ -460,8 +523,11 @@ pub fn run() {
             }
             registry
         })
-        .manage(LaunchDir(Mutex::new(cli_dir)))
-        .manage(LaunchFiles(Mutex::new(launch.files)))
+        .manage(Mutex::new(LaunchInbox {
+            pending: launch,
+            ..Default::default()
+        }))
+        .manage(modules::workspace_state::WorkspaceService::default())
         .invoke_handler(move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
             #[cfg(feature = "bench")]
             if matches!(
@@ -485,6 +551,10 @@ pub fn run() {
                     event: tauri::WindowEvent::Destroyed,
                     ..
                 } => {
+                    if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
+                        state.close(&label);
+                        modules::agent_state::close_window(app, &label);
+                    }
                     if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(&label); }
                     if let Some(state) = app.try_state::<net::AiStreamState>() {
                         state.cancel_window(&label);
@@ -492,14 +562,21 @@ pub fn run() {
                     if let Some(state) = app.try_state::<pty::PtyState>() {
                         state.destroy_webview(&label);
                     }
-                    if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
-                        state.close(&label);
-                        modules::agent_state::close_window(app, &label);
-                    }
                 }
                 // Servers exit on stdin EOF, but destructors are not guaranteed
                 // on process exit; kill explicitly.
                 tauri::RunEvent::Exit => {
+                    if let Err(e) = app
+                        .state::<modules::workspace_state::WorkspaceService>()
+                        .flush()
+                    {
+                        log::error!("Could not save workspace on exit: {e}");
+                    }
+                    if let Some(store) = app.try_state::<SettingsStore>() {
+                        if let Err(error) = store.close() {
+                            log::error!("Could not flush settings on exit: {error}");
+                        }
+                    }
                     #[cfg(target_os = "macos")]
                     modules::window_presentation::macos::uninstall();
                     if let Some(state) = app.try_state::<lsp::LspState>() {
@@ -530,12 +607,20 @@ pub fn run() {
                         if let Some(registry) = app.try_state::<workspace::WorkspaceRegistry>() {
                             let _ = registry.authorize(dir);
                         }
-                        if let Some(state) = app.try_state::<LaunchDir>() {
-                            *state.0.lock().expect("LaunchDir mutex poisoned") = Some(dir.clone());
-                        }
                     }
-                    if let Some(state) = app.try_state::<LaunchFiles>() {
-                        *state.0.lock().expect("LaunchFiles mutex poisoned") = target.files.clone();
+                    let native_owner = {
+                        let state = app.state::<Mutex<LaunchInbox>>();
+                        let mut inbox = state.lock().unwrap();
+                        inbox.opened(&target);
+                        inbox.owner == LaunchOwner::Native
+                    };
+                    if native_owner {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            if let Err(e) = modules::workspace_state::open_pending(&app) {
+                                log::warn!("Could not open requested files: {e}");
+                            }
+                        });
                     }
                     let _ = app.emit("terax:open-file", target.files);
                 }
