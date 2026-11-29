@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use super::{validate_theme, Theme};
+use super::{validate_theme, Theme, ThemeVariants};
 
 #[test]
 fn trims_and_sanitizes_legacy_imports() {
@@ -123,13 +123,10 @@ fn typed_themes_still_require_validation_before_persistence() {
         "variants": {"light": {"terminal": {"fontSize": 8}}}
     });
     let mut unchecked: Theme = serde_json::from_value(raw).unwrap();
-    unchecked
-        .variants
-        .light
-        .as_mut()
-        .unwrap()
-        .terminal
-        .font_size = Some(7);
+    let ThemeVariants::Light { light, .. } = &mut unchecked.variants else {
+        panic!("expected a light variant");
+    };
+    light.terminal.font_size = Some(7);
     assert!(unchecked
         .validate()
         .unwrap_err()
