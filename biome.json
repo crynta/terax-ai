@@ -11,7 +11,10 @@
       "src/**/*.tsx",
       "packages/ghostty-core/lib/official/**/*.ts",
       "!src/components/ui/**",
-      "!src/components/ai-elements/**"
+      "!src/components/ai-elements/**",
+      "web/**/*.ts",
+      "web/**/*.tsx",
+      "!web/src/core/bindings.ts"
     ]
   },
   "formatter": {

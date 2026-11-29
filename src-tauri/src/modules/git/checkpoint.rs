@@ -435,7 +435,7 @@ fn snapshot_index(
     })
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckpointInfo {
     #[serde(rename = "ref")]
@@ -454,7 +454,7 @@ pub struct CheckpointInfo {
 
 /// What a checkpoint does and does not capture, stated in the result so the UI
 /// never has to assume.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckpointLimits {
     /// The snapshot is not atomic: files written while it runs may be mixed.
@@ -473,7 +473,7 @@ const LIMITS: CheckpointLimits = CheckpointLimits {
     captures_index_state: false,
 };
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckpointCreated {
     #[serde(flatten)]
@@ -907,21 +907,21 @@ pub fn prune(
     Ok(names.len() as u32)
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangedPath {
     pub path: String,
     pub status: FileStatus,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Skipped {
     pub path: String,
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum RestoreRefusal {
     /// Files changed since the latest checkpoint, or since the last restore
@@ -929,7 +929,7 @@ pub enum RestoreRefusal {
     ChangedSinceLatest,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreReport {
     pub restored: bool,
@@ -961,7 +961,7 @@ pub struct RestoreReport {
     pub atomic: bool,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SafetySnapshot {
     #[serde(rename = "ref")]

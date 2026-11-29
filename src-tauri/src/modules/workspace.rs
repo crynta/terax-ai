@@ -251,6 +251,7 @@ pub fn bootstrap_registry(registry: &WorkspaceRegistry) {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn workspace_authorize(
     app: tauri::AppHandle,
     path: String,
@@ -269,6 +270,7 @@ pub async fn workspace_authorize(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn workspace_current_dir(app: tauri::AppHandle) -> Result<String, String> {
     crate::modules::fs::blocking(move || {
         let launch = resolve_launch_dir();
@@ -428,7 +430,7 @@ fn compute_appimage_env_overrides(
     out
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum WorkspaceEnv {
     #[default]
@@ -448,7 +450,7 @@ impl WorkspaceEnv {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, specta::Type)]
 pub struct WslDistro {
     pub name: String,
     pub default: bool,
@@ -555,10 +557,8 @@ pub fn decode_command_output(bytes: &[u8]) -> String {
         } else {
             0
         };
-        let units: Vec<u16> = bytes[start..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
+        let (pairs, _) = bytes[start..].as_chunks::<2>();
+        let units: Vec<u16> = pairs.iter().copied().map(u16::from_le_bytes).collect();
         String::from_utf16_lossy(&units)
     } else {
         String::from_utf8_lossy(bytes).into_owned()
@@ -659,6 +659,7 @@ fn list_distros_blocking() -> Result<Vec<WslDistro>, String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn wsl_list_distros() -> Result<Vec<WslDistro>, String> {
     #[cfg(not(windows))]
     {
@@ -673,6 +674,7 @@ pub async fn wsl_list_distros() -> Result<Vec<WslDistro>, String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn wsl_default_distro() -> Result<Option<String>, String> {
     #[cfg(not(windows))]
     {
@@ -717,6 +719,7 @@ pub fn wsl_home(distro: String) -> Result<String, String> {
 /// counterparts are also called synchronously from the PTY spawn path.
 pub mod ipc {
     #[tauri::command]
+    #[specta::specta]
     pub async fn wsl_home(distro: String) -> Result<String, String> {
         crate::modules::fs::blocking(move || super::wsl_home(distro)).await
     }

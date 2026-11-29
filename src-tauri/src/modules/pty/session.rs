@@ -39,7 +39,7 @@ struct InputMessage {
     done: Option<oneshot::Sender<Result<(), String>>>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct OutputDiagnostics {
     shell_pid: u32,

@@ -31,7 +31,7 @@ const MAX_INCLUDE_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_INCLUDE_WALK_ENTRIES: usize = 100_000;
 const MAX_DIRTY_REPORTED: usize = 50;
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeEntry {
     pub path: String,
@@ -177,7 +177,7 @@ pub fn list(
     Ok(entries)
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(tag = "mode", rename_all = "camelCase")]
 pub enum WorktreeBranch {
     NewBranch { name: String },
@@ -185,7 +185,7 @@ pub enum WorktreeBranch {
     Detach,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeAddRequest {
     /// Absolute location. Omitted: `<worktrees dir>/<project>/<task>`.
@@ -201,7 +201,7 @@ pub struct WorktreeAddRequest {
     pub include: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeAdded {
     pub path: String,
@@ -816,7 +816,7 @@ fn copy_included_inner(
     Ok(report)
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum RemoveBlocker {
     Locked,
@@ -998,7 +998,7 @@ pub fn summarize_ignored(listing: &[u8], identical: impl Fn(&str) -> bool) -> Ig
     summary
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeRemoveReport {
     pub removed: bool,
@@ -1308,7 +1308,7 @@ fn remove_inner(
     Ok(report)
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PruneReport {
     pub pruned: Vec<String>,

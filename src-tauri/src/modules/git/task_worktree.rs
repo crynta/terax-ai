@@ -18,7 +18,7 @@ use super::worktree::{self, WorktreeAddRequest, WorktreeBranch, WorktreeRemoveRe
 use crate::modules::fs::to_canon;
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TaskBase {
     Current,
@@ -26,14 +26,14 @@ pub enum TaskBase {
     Origin { branch: String },
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskCreateRequest {
     pub name: String,
     pub base: Option<TaskBase>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskCreated {
     pub task: TaskRecord,
@@ -45,7 +45,7 @@ pub struct TaskCreated {
     pub include_truncated: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskArchive {
     pub task: TaskRecord,
@@ -784,7 +784,7 @@ pub fn restore(
     )
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DiskUsage {
     pub bytes: u64,

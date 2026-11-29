@@ -1,6 +1,7 @@
 use tauri::AppHandle;
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_clipboard_paths(app: AppHandle) -> Result<Vec<String>, String> {
     #[cfg(windows)]
     {

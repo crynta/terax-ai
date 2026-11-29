@@ -40,7 +40,7 @@ const UNTRACKED_COUNT_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_DIFF_LINES: usize = 20_000;
 const MAX_SYNTH_LINES: usize = MAX_DIFF_LINES;
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum CheckpointEndpoint {
     Ref {
@@ -56,7 +56,7 @@ pub enum CheckpointEndpoint {
     },
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum GitDiffScope {
     /// HEAD to the working tree, staged and unstaged together, plus untracked.
@@ -77,7 +77,7 @@ pub enum GitDiffScope {
 }
 
 /// One side of a diff, as the content fetcher needs to read it.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum DiffSide {
     Rev {
@@ -273,7 +273,7 @@ fn diff_command(flags: &[&str], scope: &ResolvedScope, pathspecs: &[String]) -> 
     args
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitDiffSummary {
     pub files: Vec<DiffFileSummary>,
@@ -459,7 +459,7 @@ fn summarize_untracked(repo: &ResolvedGitDirectory, paths: &[String]) -> Vec<Dif
         .collect()
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ContentsOmitted {
     TooLarge,
@@ -468,14 +468,14 @@ pub enum ContentsOmitted {
     Disabled,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FileContents {
     pub original: String,
     pub modified: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitFileDiff {
     pub path: String,
@@ -761,7 +761,7 @@ pub fn diff_file(
 
 // ---------------------------------------------------------------- apply
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ApplyMode {
     Stage,
@@ -769,7 +769,7 @@ pub enum ApplyMode {
     Revert,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 pub struct HunkSelection {
     pub id: String,
     /// Indices into the hunk's `lines` of the changed lines to take; omitted
@@ -777,7 +777,7 @@ pub struct HunkSelection {
     pub lines: Option<Vec<u32>>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ApplySelection {
     /// The whole file: also the only way to act on added, deleted, renamed,
@@ -788,7 +788,7 @@ pub enum ApplySelection {
     },
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyHunksRequest {
     pub scope: GitDiffScope,
@@ -798,7 +798,7 @@ pub struct ApplyHunksRequest {
     pub selection: ApplySelection,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum RefusalCode {
     Unchanged,
@@ -810,7 +810,7 @@ pub enum RefusalCode {
     NeedsSeparateScopes,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Refusal {
     pub code: RefusalCode,
@@ -819,7 +819,7 @@ pub struct Refusal {
 }
 
 /// Nothing is changed when `applied` is false.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyOutcome {
     pub applied: bool,

@@ -168,12 +168,10 @@ fn reap(id: u32, session: Arc<Session>, reason: &str) {
 }
 
 #[tauri::command]
+#[specta::specta]
 #[allow(clippy::too_many_arguments)]
 pub async fn pty_open(
-    app: tauri::AppHandle,
     webview: tauri::Webview,
-    state: tauri::State<'_, PtyState>,
-    control: tauri::State<'_, ControlState>,
     cols: u16,
     rows: u16,
     cwd: Option<String>,
@@ -186,6 +184,13 @@ pub async fn pty_open(
 ) -> Result<u32, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let blocks = blocks.unwrap_or(false);
+    let state = webview
+        .try_state::<PtyState>()
+        .ok_or("PTY state is unavailable")?;
+    let control = webview
+        .try_state::<ControlState>()
+        .ok_or("control state is unavailable")?;
+    let app = webview.app_handle().clone();
     // A Windows helper cannot execute inside WSL without explicit path and
     // network translation. Do not inject credentials for a broken command.
     let control_env = if workspace.is_wsl() {
@@ -300,6 +305,7 @@ pub async fn pty_write(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn pty_resize(
     state: tauri::State<PtyState>,
     id: u32,
@@ -333,6 +339,7 @@ pub fn pty_resize(
 /// Pushes the terminal's theme so colour queries (`OSC 4/10/11/12`,
 /// `CSI ? 996 n`) are answered by the reader without a webview round trip.
 #[tauri::command]
+#[specta::specta]
 pub fn pty_set_colors(
     state: tauri::State<PtyState>,
     id: u32,
@@ -350,6 +357,7 @@ pub fn pty_set_colors(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn pty_close(state: tauri::State<PtyState>, id: u32) -> Result<(), String> {
     // Detached drop: on Windows `ClosePseudoConsole` can block until conhost
     // drains, which would freeze this Tauri worker thread and stall IPC.
@@ -364,6 +372,7 @@ pub fn pty_close(state: tauri::State<PtyState>, id: u32) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn pty_has_foreground_process(state: tauri::State<PtyState>, id: u32) -> Result<bool, String> {
     let sessions = state.sessions.read().unwrap();
     let session = sessions.get(&id).ok_or_else(|| {
@@ -381,6 +390,7 @@ pub fn pty_has_foreground_process(state: tauri::State<PtyState>, id: u32) -> Res
 // owns the tty (tcgetpgrp != shell pgid). Stricter and cheaper than
 // pty_has_foreground_process, which counts background children too.
 #[tauri::command]
+#[specta::specta]
 pub fn pty_has_foreground_job(state: tauri::State<PtyState>, id: u32) -> Result<bool, String> {
     let sessions = state.sessions.read().unwrap();
     let session = sessions.get(&id).ok_or_else(|| {
@@ -410,6 +420,7 @@ pub fn pty_has_foreground_job(state: tauri::State<PtyState>, id: u32) -> Result<
 // A fresh webview load orphans the previous frontend's sessions in this still
 // running process; reap them on boot before any new tab spawns.
 #[tauri::command]
+#[specta::specta]
 pub fn pty_close_all(state: tauri::State<PtyState>) -> Result<usize, String> {
     let drained: Vec<(u32, Arc<Session>)> = {
         let mut sessions = state.sessions.write().unwrap();
@@ -432,6 +443,7 @@ pub fn pty_close_all(state: tauri::State<PtyState>) -> Result<usize, String> {
 /// even though the custom protocol is reachable from any frame. Reopening
 /// supersedes the previous stream and detaches its terminals.
 #[tauri::command]
+#[specta::specta]
 pub async fn pty_stream_open(
     webview: tauri::Webview,
     state: tauri::State<'_, PtyState>,
@@ -464,6 +476,7 @@ pub async fn pty_stream_open(
 /// arrivals only if the webview delivered separate requests in order, and
 /// would put every report on the main thread for nothing.
 #[tauri::command]
+#[specta::specta]
 pub async fn pty_set_presentation(
     webview: tauri::Webview,
     state: tauri::State<'_, PtyState>,
@@ -481,7 +494,7 @@ pub async fn pty_set_presentation(
     Ok(())
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PtyDiagnostics {
     host_pid: u32,
@@ -490,7 +503,7 @@ pub struct PtyDiagnostics {
     sessions: Vec<PtySessionDiagnostics>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, specta::Type)]
 struct PtySessionDiagnostics {
     id: u32,
     #[serde(flatten)]
@@ -498,6 +511,7 @@ struct PtySessionDiagnostics {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn pty_diagnostics(state: tauri::State<PtyState>) -> PtyDiagnostics {
     let host_pid = std::process::id();
     let sessions = state
@@ -519,6 +533,7 @@ pub fn pty_diagnostics(state: tauri::State<PtyState>) -> PtyDiagnostics {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn pty_session_shell(
     state: tauri::State<PtyState>,
     webview: tauri::Webview,
@@ -533,11 +548,13 @@ pub fn pty_session_shell(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn pty_shell_name() -> String {
     shell_init::detect_shell_name()
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn pty_list_shells() -> Vec<shell_init::ShellInfo> {
     shell_init::list_shells()
 }

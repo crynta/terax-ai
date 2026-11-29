@@ -45,7 +45,7 @@ fn guard_environment(identifier: &str, isolated: Option<&str>) -> Result<(), Str
 }
 
 /// What the orchestrator passed through the environment.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchConfig {
     scenario: Option<Value>,
@@ -63,6 +63,7 @@ fn parse_scenario(raw: Option<&str>) -> Result<Option<Value>, String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn bench_config(app: AppHandle) -> Result<BenchConfig, String> {
     guard(&app)?;
     Ok(BenchConfig {
@@ -73,7 +74,7 @@ pub fn bench_config(app: AppHandle) -> Result<BenchConfig, String> {
 }
 
 /// A native window action. Sizes are points; resizing keeps the top-left corner fixed.
-#[derive(Deserialize, Debug, PartialEq)]
+#[derive(Deserialize, Debug, PartialEq, specta::Type)]
 #[serde(tag = "cmd", rename_all = "camelCase")]
 pub enum WindowAction {
     Snapshot,
@@ -150,6 +151,7 @@ fn order_out() -> String {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn bench_window(app: AppHandle, action: WindowAction) -> Result<Value, String> {
     guard(&app)?;
     let window = app
@@ -159,6 +161,7 @@ pub async fn bench_window(app: AppHandle, action: WindowAction) -> Result<Value,
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn bench_exit(app: AppHandle) {
     app.exit(0);
 }

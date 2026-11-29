@@ -1,0 +1,575 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::poll_fn;
+use std::mem::size_of;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Poll, Waker};
+
+use serde::Serialize;
+use serde_json::Value;
+use specta::Type;
+
+const MAX_TOPIC_BYTES: usize = 256;
+const MAX_SUBSCRIPTIONS: usize = 256;
+const MAX_PENDING_TOPICS: usize = 64;
+const MAX_PENDING_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Type)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum Change {
+    Replace(Value),
+    Entities(Entities),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Type)]
+pub struct Entities {
+    pub upsert: BTreeMap<String, Value>,
+    pub remove: BTreeSet<String>,
+}
+
+impl Change {
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Replace(value) => value_bytes(value),
+            Self::Entities(entities) => {
+                entities.upsert.iter().map(entry_bytes).sum::<usize>()
+                    + entities
+                        .remove
+                        .iter()
+                        .map(|id| ENTRY_OVERHEAD + id.capacity())
+                        .sum::<usize>()
+            }
+        }
+    }
+}
+
+type SharedObject = BTreeMap<String, Arc<Value>>;
+
+#[derive(Clone)]
+enum TopicValue {
+    Object(Arc<SharedObject>),
+    Other(Arc<Value>),
+}
+
+impl TopicValue {
+    fn into_value(self) -> Value {
+        match self {
+            Self::Object(object) => Value::Object(
+                object
+                    .iter()
+                    .map(|(id, value)| (id.clone(), value.as_ref().clone()))
+                    .collect(),
+            ),
+            Self::Other(value) => Arc::unwrap_or_clone(value),
+        }
+    }
+}
+
+enum SharedChange {
+    Replace(TopicValue),
+    Entities {
+        upsert: SharedObject,
+        remove: BTreeSet<String>,
+    },
+}
+
+impl SharedChange {
+    fn new(change: Change) -> Self {
+        match change {
+            Change::Replace(Value::Object(object)) => {
+                Self::Replace(TopicValue::Object(Arc::new(share_entries(object))))
+            }
+            Change::Replace(value) => Self::Replace(TopicValue::Other(Arc::new(value))),
+            Change::Entities(Entities { upsert, remove }) => Self::Entities {
+                upsert: share_entries(upsert),
+                remove,
+            },
+        }
+    }
+
+    fn apply(self, topics: &mut HashMap<String, TopicValue>, topic: &str) {
+        match self {
+            Self::Replace(value) => {
+                topics.insert(topic.to_owned(), value);
+            }
+            Self::Entities { upsert, remove } => {
+                let value = topics
+                    .entry(topic.to_owned())
+                    .or_insert_with(|| TopicValue::Object(Arc::default()));
+                if !matches!(value, TopicValue::Object(_)) {
+                    *value = TopicValue::Object(Arc::default());
+                }
+                let TopicValue::Object(object) = value else {
+                    unreachable!();
+                };
+                // A live snapshot shares the map. Copy its keys and handles without copying payloads.
+                let object = Arc::make_mut(object);
+                for id in remove {
+                    object.remove(&id);
+                }
+                object.extend(upsert);
+            }
+        }
+    }
+}
+
+fn share_entries(entries: impl IntoIterator<Item = (String, Value)>) -> SharedObject {
+    entries
+        .into_iter()
+        .map(|(id, value)| (id, Arc::new(value)))
+        .collect()
+}
+
+// A small object can allocate a whole B-tree node for one entry.
+const ENTRY_OVERHEAD: usize = 1024;
+const PENDING_TOPIC_OVERHEAD: usize = 128;
+
+fn entry_bytes((key, value): (&String, &Value)) -> usize {
+    ENTRY_OVERHEAD + key.capacity() + value_bytes(value)
+}
+
+fn value_bytes(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.capacity(),
+        Value::Array(items) => {
+            items.capacity() * size_of::<Value>() + items.iter().map(value_bytes).sum::<usize>()
+        }
+        Value::Object(items) => items.iter().map(entry_bytes).sum(),
+        _ => 0,
+    }
+}
+
+enum PendingChange {
+    Replace(Arc<Value>),
+    Entries {
+        entries: PendingEntries,
+        replace: bool,
+    },
+}
+
+#[derive(Default)]
+struct PendingEntries {
+    upsert: BTreeMap<String, (Arc<Value>, usize)>,
+    remove: BTreeSet<String>,
+    bytes: usize,
+}
+
+impl PendingEntries {
+    fn new(upsert: &SharedObject, remove: BTreeSet<String>) -> Self {
+        let mut bytes = remove.iter().map(|id| ENTRY_OVERHEAD + id.capacity()).sum();
+        let upsert = upsert
+            .iter()
+            .map(|(id, value)| {
+                let id = id.clone();
+                let cost = entry_bytes((&id, value));
+                bytes += cost;
+                (id, (value.clone(), cost))
+            })
+            .collect();
+        Self {
+            upsert,
+            remove,
+            bytes,
+        }
+    }
+
+    fn merge(&mut self, upsert: &SharedObject, remove: &BTreeSet<String>, replace: bool) {
+        for id in remove {
+            if let Some((_, cost)) = self.upsert.remove(id) {
+                self.bytes -= cost;
+            }
+            if !replace && self.remove.insert(id.clone()) {
+                self.bytes += ENTRY_OVERHEAD + id.len();
+            }
+        }
+        for (id, value) in upsert {
+            if let Some(id) = self.remove.take(id) {
+                self.bytes -= ENTRY_OVERHEAD + id.capacity();
+            }
+            let cost = ENTRY_OVERHEAD + id.len() + value_bytes(value);
+            if let Some((_, old_cost)) = self.upsert.insert(id.clone(), (value.clone(), cost)) {
+                self.bytes -= old_cost;
+            }
+            self.bytes += cost;
+        }
+    }
+}
+
+impl PendingChange {
+    fn new(change: &SharedChange) -> Self {
+        match change {
+            SharedChange::Replace(TopicValue::Object(object)) => Self::Entries {
+                entries: PendingEntries::new(object, BTreeSet::new()),
+                replace: true,
+            },
+            SharedChange::Replace(TopicValue::Other(value)) => Self::Replace(value.clone()),
+            SharedChange::Entities { upsert, remove } => Self::Entries {
+                entries: PendingEntries::new(upsert, remove.clone()),
+                replace: false,
+            },
+        }
+    }
+
+    fn merge(&mut self, next: &SharedChange) {
+        match (self, next) {
+            (old, replace @ SharedChange::Replace(_)) => *old = Self::new(replace),
+            (Self::Entries { entries, replace }, SharedChange::Entities { upsert, remove }) => {
+                entries.merge(upsert, remove, *replace);
+            }
+            (old, SharedChange::Entities { upsert, remove }) => {
+                let mut entries = PendingEntries::default();
+                entries.merge(upsert, remove, true);
+                *old = Self::Entries {
+                    entries,
+                    replace: true,
+                };
+            }
+        }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Replace(value) => value_bytes(value),
+            Self::Entries { entries, .. } => entries.bytes,
+        }
+    }
+
+    fn into_change(self) -> Change {
+        match self {
+            Self::Replace(value) => Change::Replace(Arc::unwrap_or_clone(value)),
+            Self::Entries { entries, replace } => {
+                let upsert = entries
+                    .upsert
+                    .into_iter()
+                    .map(|(id, (value, _))| (id, Arc::unwrap_or_clone(value)));
+                if replace {
+                    Change::Replace(Value::Object(upsert.collect()))
+                } else {
+                    Change::Entities(Entities {
+                        upsert: upsert.collect(),
+                        remove: entries.remove,
+                    })
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize, Type)]
+pub struct Frame {
+    pub topic: String,
+    pub rev: u64,
+    #[serde(flatten)]
+    pub change: Change,
+}
+
+#[derive(Debug, PartialEq, Serialize, Type)]
+pub struct Response {
+    pub rev: u64,
+    pub snapshot: bool,
+    pub frames: Vec<Frame>,
+}
+
+#[derive(Default)]
+pub struct StateHub {
+    inner: Mutex<Inner>,
+}
+
+#[derive(Default)]
+struct Inner {
+    topics: HashMap<String, TopicValue>,
+    windows: HashMap<String, Window>,
+    generation: u64,
+}
+
+struct Window {
+    generation: u64,
+    rev: u64,
+    topics: BTreeSet<String>,
+    snapshot: bool,
+    pending: Vec<(String, PendingChange, usize)>,
+    pending_bytes: usize,
+    polling: bool,
+    waker: Option<Waker>,
+}
+
+impl Window {
+    fn invalidate(&mut self) {
+        self.snapshot = true;
+        self.pending.clear();
+        self.pending_bytes = 0;
+    }
+
+    fn queue(&mut self, topic: &str, change: &SharedChange, change_bytes: usize) {
+        if self.snapshot {
+            return;
+        }
+        if change_bytes > MAX_PENDING_BYTES {
+            self.invalidate();
+            return;
+        }
+        if let Some((_, pending, bytes)) = self.pending.iter_mut().find(|item| item.0 == topic) {
+            self.pending_bytes -= *bytes;
+            pending.merge(change);
+            *bytes = PENDING_TOPIC_OVERHEAD + topic.len() + pending.retained_bytes();
+            self.pending_bytes += *bytes;
+        } else {
+            let bytes = PENDING_TOPIC_OVERHEAD + topic.len() + change_bytes;
+            self.pending
+                .push((topic.to_owned(), PendingChange::new(change), bytes));
+            self.pending_bytes += bytes;
+        }
+        if self.pending_bytes > MAX_PENDING_BYTES || self.pending.len() > MAX_PENDING_TOPICS {
+            self.invalidate();
+        }
+    }
+}
+
+impl StateHub {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn publish(&self, topic: &str, change: Change) {
+        let bytes = change.retained_bytes();
+        self.publish_prepared([(topic, SharedChange::new(change), bytes)]);
+    }
+
+    pub fn publish_batch<'a>(&self, changes: impl IntoIterator<Item = (&'a str, Change)>) {
+        let prepared: Vec<_> = changes
+            .into_iter()
+            .map(|(topic, change)| {
+                let bytes = change.retained_bytes();
+                (topic, SharedChange::new(change), bytes)
+            })
+            .collect();
+        self.publish_prepared(prepared);
+    }
+
+    fn publish_prepared<'a>(
+        &self,
+        changes: impl IntoIterator<Item = (&'a str, SharedChange, usize)>,
+    ) {
+        let mut wakers = Vec::new();
+        let mut inner = self.lock();
+        for (topic, change, bytes) in changes {
+            for window in inner.windows.values_mut() {
+                if window.topics.contains(topic) {
+                    window.queue(topic, &change, bytes);
+                    wakers.extend(window.waker.take());
+                }
+            }
+            change.apply(&mut inner.topics, topic);
+        }
+        drop(inner);
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+
+    pub fn open_window(&self, label: &str) {
+        let mut inner = self.lock();
+        inner.generation += 1;
+        let generation = inner.generation;
+        let old = inner.windows.insert(
+            label.to_owned(),
+            Window {
+                generation,
+                rev: 0,
+                topics: BTreeSet::new(),
+                snapshot: true,
+                pending: Vec::new(),
+                pending_bytes: 0,
+                polling: false,
+                waker: None,
+            },
+        );
+        drop(inner);
+        if let Some(waker) = old.and_then(|window| window.waker) {
+            waker.wake();
+        }
+    }
+
+    pub fn close_window(&self, label: &str) {
+        let old = self.lock().windows.remove(label);
+        if let Some(waker) = old.and_then(|window| window.waker) {
+            waker.wake();
+        }
+    }
+
+    pub fn set_subscribed(
+        &self,
+        label: &str,
+        topic: String,
+        subscribed: bool,
+    ) -> Result<(), &'static str> {
+        if topic.is_empty() || topic.len() > MAX_TOPIC_BYTES {
+            return Err("invalid state topic");
+        }
+        let mut inner = self.lock();
+        let window = inner
+            .windows
+            .get_mut(label)
+            .ok_or("state stream is closed")?;
+        let changed = if subscribed {
+            if window.topics.len() == MAX_SUBSCRIPTIONS && !window.topics.contains(&topic) {
+                return Err("too many state subscriptions");
+            }
+            window.topics.insert(topic)
+        } else {
+            window.topics.remove(&topic)
+        };
+        let waker = if changed {
+            window.invalidate();
+            window.waker.take()
+        } else {
+            None
+        };
+        drop(inner);
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+        Ok(())
+    }
+
+    pub fn begin_poll(&self, label: &str, since: u64) -> Result<StatePoll<'_>, PollError> {
+        let mut inner = self.lock();
+        let window = inner.windows.get_mut(label).ok_or(PollError::Closed)?;
+        if window.polling {
+            return Err(PollError::Outstanding);
+        }
+        window.polling = true;
+        Ok(StatePoll {
+            hub: self,
+            label: label.to_owned(),
+            generation: window.generation,
+            since,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PollError {
+    Closed,
+    Outstanding,
+}
+
+pub struct StatePoll<'a> {
+    hub: &'a StateHub,
+    label: String,
+    generation: u64,
+    since: u64,
+}
+
+struct CapturedResponse {
+    rev: u64,
+    snapshot: Option<Vec<(String, Option<TopicValue>)>>,
+    pending: Vec<(String, PendingChange, usize)>,
+}
+
+impl CapturedResponse {
+    fn into_response(self) -> Response {
+        let snapshot = self.snapshot.is_some();
+        let frames = if let Some(topics) = self.snapshot {
+            topics
+                .into_iter()
+                .map(|(topic, value)| Frame {
+                    topic,
+                    rev: self.rev,
+                    change: Change::Replace(value.map_or(Value::Null, TopicValue::into_value)),
+                })
+                .collect()
+        } else {
+            let previous_rev = self.rev - self.pending.len() as u64;
+            self.pending
+                .into_iter()
+                .enumerate()
+                .map(|(index, (topic, change, _))| Frame {
+                    topic,
+                    rev: previous_rev + index as u64 + 1,
+                    change: change.into_change(),
+                })
+                .collect()
+        };
+        Response {
+            rev: self.rev,
+            snapshot,
+            frames,
+        }
+    }
+}
+
+impl StatePoll<'_> {
+    pub async fn ready(&mut self) -> Result<Response, PollError> {
+        poll_fn(|cx| match self.response(Some(cx.waker())) {
+            Ok(Some(response)) => Poll::Ready(Ok(response)),
+            Ok(None) => Poll::Pending,
+            Err(error) => Poll::Ready(Err(error)),
+        })
+        .await
+    }
+
+    pub fn timeout(&mut self) -> Result<Response, PollError> {
+        self.response(None)
+            .map(|response| response.expect("timeout response"))
+    }
+
+    fn response(&mut self, waker: Option<&Waker>) -> Result<Option<Response>, PollError> {
+        self.capture(waker)
+            .map(|response| response.map(CapturedResponse::into_response))
+    }
+
+    fn capture(&mut self, waker: Option<&Waker>) -> Result<Option<CapturedResponse>, PollError> {
+        let mut inner = self.hub.lock();
+        let Inner {
+            topics, windows, ..
+        } = &mut *inner;
+        let window = windows
+            .get_mut(&self.label)
+            .filter(|window| window.generation == self.generation)
+            .ok_or(PollError::Closed)?;
+        let snapshot = window.snapshot || self.since != window.rev || self.since == 0;
+        if !snapshot && window.pending.is_empty() {
+            if let Some(waker) = waker {
+                window.waker = Some(waker.clone());
+                return Ok(None);
+            }
+        }
+        window.waker = None;
+        let pending = std::mem::take(&mut window.pending);
+        let snapshot = if snapshot {
+            window.rev += 1;
+            Some(
+                window
+                    .topics
+                    .iter()
+                    .map(|topic| (topic.clone(), topics.get(topic).cloned()))
+                    .collect(),
+            )
+        } else {
+            window.rev += pending.len() as u64;
+            None
+        };
+        window.pending_bytes = 0;
+        window.snapshot = false;
+        Ok(Some(CapturedResponse {
+            rev: window.rev,
+            snapshot,
+            pending,
+        }))
+    }
+}
+
+impl Drop for StatePoll<'_> {
+    fn drop(&mut self) {
+        if let Some(window) = self.hub.lock().windows.get_mut(&self.label) {
+            if window.generation == self.generation {
+                window.waker = None;
+                window.polling = false;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/hub.rs"]
+mod tests;

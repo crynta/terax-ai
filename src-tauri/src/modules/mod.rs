@@ -18,6 +18,8 @@ pub mod pty;
 pub mod runtime;
 pub mod secrets;
 pub mod shell;
+pub mod state_stream;
+pub(crate) mod stream_admission;
 pub mod vibrancy;
 pub mod window_presentation;
 pub mod workspace;
