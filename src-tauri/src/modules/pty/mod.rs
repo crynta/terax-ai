@@ -96,6 +96,7 @@ impl PtyState {
         owner: &str,
         id: u32,
         bytes: Vec<u8>,
+        cancel: tokio::sync::watch::Receiver<bool>,
     ) -> Result<(), String> {
         let session = self
             .sessions
@@ -105,7 +106,7 @@ impl PtyState {
             .filter(|session| &*session.owner == owner && !session.finished.load(Ordering::Acquire))
             .cloned()
             .ok_or("agent terminal is no longer available")?;
-        session.write(bytes).await
+        session.queue_write(bytes, Some(cancel)).await
     }
 
     /// The window's page navigated away (reload, HMR): its stream token dies

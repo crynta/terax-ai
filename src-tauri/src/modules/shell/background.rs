@@ -1,14 +1,14 @@
 use std::io::Read;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
-use shared_child::SharedChild;
 
 use super::ringbuffer::BoundedRingBuffer;
+use crate::modules::proc::group::ProcessGroup;
 use crate::modules::workspace::{resolve_path, WorkspaceEnv};
 
 const RING_CAP: usize = 4 * 1024 * 1024;
@@ -23,22 +23,29 @@ fn spawn_thread(name: &str, work: impl FnOnce() + Send + 'static) -> Result<(), 
         .map_err(|e| e.to_string())
 }
 
-fn pump(mut pipe: impl Read, proc: &BackgroundProc) {
+fn pump(mut pipe: impl Read, buffer: &Mutex<BoundedRingBuffer>) {
     let mut buf = [0u8; 8192];
     loop {
         match pipe.read(&mut buf) {
             Ok(0) | Err(_) => break,
-            Ok(n) => proc.buffer.lock().unwrap().push(&buf[..n]),
+            Ok(n) => buffer.lock().unwrap().push(&buf[..n]),
         }
     }
+}
+
+enum JobEvent {
+    PipeDrained,
+    Stop,
 }
 
 pub struct BackgroundProc {
     pub command: String,
     pub cwd: Option<String>,
     pub started_at_ms: u64,
-    pub child: Arc<SharedChild>,
-    pub buffer: Mutex<BoundedRingBuffer>,
+    group: Arc<ProcessGroup>,
+    events: mpsc::Sender<JobEvent>,
+    stop_requested: AtomicBool,
+    buffer: Arc<Mutex<BoundedRingBuffer>>,
     pub exited: AtomicBool,
     pub exit_code: AtomicI32,
     pub exit_unknown: AtomicBool,
@@ -82,7 +89,10 @@ impl BackgroundProc {
     }
 
     pub fn kill(&self) {
-        let _ = self.child.kill();
+        if !self.stop_requested.swap(true, Ordering::AcqRel) {
+            self.group.kill();
+            let _ = self.events.send(JobEvent::Stop);
+        }
     }
 
     pub fn info(&self, handle: u32) -> BackgroundProcInfo {
@@ -133,40 +143,39 @@ pub fn spawn(
         .stderr(Stdio::piped());
     crate::modules::proc::hide_console(&mut cmd);
 
-    let shared = Arc::new(SharedChild::spawn(&mut cmd).map_err(|e| e.to_string())?);
-    let kill_on_fail = || {
-        let _ = shared.kill();
+    let group = Arc::new(ProcessGroup::spawn(&mut cmd).map_err(|e| e.to_string())?);
+    let fail = |error: String| {
+        let _ = group.finish();
+        error
     };
-    let stdout_pipe = shared.take_stdout().ok_or_else(|| {
-        kill_on_fail();
-        "no stdout pipe".to_string()
-    })?;
-    let stderr_pipe = shared.take_stderr().ok_or_else(|| {
-        kill_on_fail();
-        "no stderr pipe".to_string()
-    })?;
-    let child = shared;
+    let stdout_pipe = group
+        .child
+        .take_stdout()
+        .ok_or_else(|| fail("no stdout pipe".into()))?;
+    let stderr_pipe = group
+        .child
+        .take_stderr()
+        .ok_or_else(|| fail("no stderr pipe".into()))?;
 
     let started_at_ms = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
 
+    let (events, received) = mpsc::channel();
     let proc = Arc::new(BackgroundProc {
         command: trimmed,
         cwd,
         started_at_ms,
-        child,
-        buffer: Mutex::new(BoundedRingBuffer::new(RING_CAP)),
+        group: Arc::clone(&group),
+        events: events.clone(),
+        stop_requested: AtomicBool::new(false),
+        buffer: Arc::new(Mutex::new(BoundedRingBuffer::new(RING_CAP))),
         exited: AtomicBool::new(false),
         exit_code: AtomicI32::new(0),
         exit_unknown: AtomicBool::new(false),
     });
 
-    let fail = |error: String| {
-        proc.kill();
-        error
-    };
     for (name, pipe) in [
         (
             "terax-bg-out",
@@ -177,24 +186,58 @@ pub fn spawn(
             Box::new(stderr_pipe) as Box<dyn Read + Send>,
         ),
     ] {
-        let proc_ref = proc.clone();
-        spawn_thread(name, move || pump(pipe, &proc_ref)).map_err(fail)?;
-    }
-    {
-        let proc_ref = proc.clone();
-        let child_for_wait = proc.child.clone();
-        spawn_thread("terax-bg-wait", move || {
-            match child_for_wait.wait() {
-                Ok(status) => match status.code() {
-                    Some(code) => proc_ref.exit_code.store(code, Ordering::Release),
-                    None => proc_ref.exit_unknown.store(true, Ordering::Release),
-                },
-                Err(_) => proc_ref.exit_unknown.store(true, Ordering::Release),
-            }
-            proc_ref.exited.store(true, Ordering::Release);
+        let buffer = proc.buffer.clone();
+        let events = events.clone();
+        spawn_thread(name, move || {
+            pump(pipe, &buffer);
+            let _ = events.send(JobEvent::PipeDrained);
         })
         .map_err(fail)?;
     }
+    drop(events);
+
+    let weak = Arc::downgrade(&proc);
+    let waiter_group = Arc::clone(&group);
+    spawn_thread("terax-bg-wait", move || {
+        #[cfg(unix)]
+        let root_exited = waiter_group.has_exited(true).map(|_| ());
+        #[cfg(windows)]
+        let root_exited = waiter_group.child.wait().map(|_| ());
+        // A worker can continue to use the job's output after its shell exits.
+        // Keep the group until both pumps finish, or an explicit stop ends it.
+        let mut drained = 0;
+        if root_exited.is_ok() {
+            while drained < 2 {
+                match received.recv() {
+                    Ok(JobEvent::PipeDrained) => drained += 1,
+                    Ok(JobEvent::Stop) | Err(_) => break,
+                }
+            }
+        }
+        let status = waiter_group.finish();
+        // A detached child may still hold a pipe after a stop. Reap the root
+        // before waiting for the last logs, and bound the wait in that case.
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while drained < 2 {
+            match received.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(JobEvent::PipeDrained) => drained += 1,
+                Ok(JobEvent::Stop) => {}
+                Err(_) => break,
+            }
+        }
+        if let Some(proc) = weak.upgrade() {
+            match status.ok().and_then(|status| status.code()) {
+                Some(code) => proc.exit_code.store(code, Ordering::Release),
+                None => proc.exit_unknown.store(true, Ordering::Release),
+            }
+            proc.exited.store(true, Ordering::Release);
+        }
+    })
+    .map_err(fail)?;
 
     Ok(proc)
 }
+
+#[cfg(all(test, unix))]
+#[path = "tests/background.rs"]
+mod background_tests;

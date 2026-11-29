@@ -30,25 +30,33 @@ pub(crate) struct NativeToolResources {
 
 impl NativeToolResources {
     pub(crate) fn close_session(&self, _app: &AppHandle, session_id: &str) {
-        self.close_owned(|(id, _, _)| id == session_id);
+        Self::stop_jobs(self.detach(|(id, _, _)| id == session_id));
     }
 
     pub(crate) fn close_window(&self, owner: &str) {
-        self.close_owned(|(_, window, _)| window == owner);
+        let jobs = self.detach(|(_, window, _)| window == owner);
+        if !jobs.is_empty() {
+            tauri::async_runtime::spawn_blocking(move || Self::stop_jobs(jobs));
+        }
     }
 
-    fn close_owned(&self, remove: impl Fn(&ResourceKey) -> bool) {
+    fn detach(&self, remove: impl Fn(&ResourceKey) -> bool) -> Vec<Jobs> {
         self.shells.lock().unwrap().retain(|key, _| !remove(key));
         self.agents.lock().unwrap().retain(|key, _| !remove(key));
-        self.jobs.lock().unwrap().retain(|key, jobs| {
-            if !remove(key) {
-                return true;
-            }
-            for job in jobs.values() {
+        self.jobs
+            .lock()
+            .unwrap()
+            .extract_if(|key, _| remove(key))
+            .map(|(_, jobs)| jobs)
+            .collect()
+    }
+
+    fn stop_jobs(owned: Vec<Jobs>) {
+        for jobs in owned {
+            for job in jobs.into_values() {
                 job.kill();
             }
-            false
-        });
+        }
     }
 }
 
@@ -67,6 +75,9 @@ pub(crate) enum LiveRequest {
 }
 
 pub(crate) trait LiveTools: Send + Sync + 'static {
+    /// Enqueue closure of this specific tab on its owning surface.
+    fn close_agent_tab(&self, owner: &str, session: &str, tab: u64);
+
     fn call<'a>(
         &'a self,
         owner: &'a str,
@@ -74,6 +85,39 @@ pub(crate) trait LiveTools: Send + Sync + 'static {
         request: LiveRequest,
         cancel: Cancellation,
     ) -> BoxFuture<'a, Result<Value, String>>;
+}
+
+struct ProvisionalTab<'a> {
+    live: &'a dyn LiveTools,
+    owner: &'a str,
+    session: &'a str,
+    tab: Option<u64>,
+}
+
+impl ProvisionalTab<'_> {
+    fn register(
+        mut self,
+        resources: &NativeToolResources,
+        key: ResourceKey,
+        agent: ManagedAgent,
+        cancel: &Cancellation,
+    ) -> Result<(), String> {
+        let mut agents = resources.agents.lock().unwrap();
+        if *cancel.borrow() {
+            return Err("prompt was delivered; the turn stopped before agent registration".into());
+        }
+        agents.insert(key, agent);
+        self.tab = None;
+        Ok(())
+    }
+}
+
+impl Drop for ProvisionalTab<'_> {
+    fn drop(&mut self) {
+        if let Some(tab) = self.tab {
+            self.live.close_agent_tab(self.owner, self.session, tab);
+        }
+    }
 }
 
 pub(crate) struct LiveToolSurface(pub(crate) Arc<dyn LiveTools>);
@@ -143,10 +187,9 @@ impl NativeToolHost {
     fn agent(&self, ctx: &ToolContext) -> Option<ManagedAgent> {
         let resources = self.app.state::<NativeToolResources>();
         let key = self.key(ctx);
-        let mut agents = resources.agents.lock().unwrap();
-        let agent = *agents.get(&key)?;
+        let agent = *resources.agents.lock().unwrap().get(&key)?;
         if self.pty_id(agent.leaf) != Some(agent.pty) {
-            agents.remove(&key);
+            resources.agents.lock().unwrap().remove(&key);
             return None;
         }
         Some(agent)
@@ -160,18 +203,9 @@ impl NativeToolHost {
             .map(|target| target.pty_id)
     }
 
-    async fn send_pty(
-        &self,
-        pty: u32,
-        bytes: Vec<u8>,
-        mut cancel: Cancellation,
-    ) -> Result<(), String> {
+    async fn send_pty(&self, pty: u32, bytes: Vec<u8>, cancel: Cancellation) -> Result<(), String> {
         let state = self.app.state::<crate::modules::pty::PtyState>();
-        tokio::select! {
-            biased;
-            _ = cancel.wait_for(|value| *value) => Err("turn cancelled".into()),
-            result = state.write_owned(&self.owner, pty, bytes) => result,
-        }
+        state.write_owned(&self.owner, pty, bytes, cancel).await
     }
 
     async fn spawn_agent(
@@ -204,12 +238,27 @@ impl NativeToolHost {
         } else {
             None
         };
-        let created = self
-            .live(ctx, LiveRequest::CreateAgentTab { cwd }, cancel.clone())
+        let live = self
+            .live
+            .as_deref()
+            .ok_or("managed agent tab surface unavailable")?;
+        let created = live
+            .call(
+                &self.owner,
+                &ctx.session_id,
+                LiveRequest::CreateAgentTab { cwd },
+                cancel.clone(),
+            )
             .await?;
         let tab = created["tab_id"]
             .as_u64()
             .ok_or("agent tab missing tab ID")?;
+        let provisional = ProvisionalTab {
+            live,
+            owner: &self.owner,
+            session: &ctx.session_id,
+            tab: Some(tab),
+        };
         let leaf = u32::try_from(
             created["leaf_id"]
                 .as_u64()
@@ -259,18 +308,16 @@ impl NativeToolHost {
         tokio::time::sleep(std::time::Duration::from_millis(120)).await;
         self.send_pty(pty, vec![b'\r'], cancel.clone()).await?;
         let resources = self.app.state::<NativeToolResources>();
-        let mut agents = resources.agents.lock().unwrap();
-        if *cancel.borrow() {
-            return Err("turn cancelled".into());
-        }
-        agents.insert(
+        provisional.register(
+            &resources,
             self.key(ctx),
             ManagedAgent {
                 leaf,
                 pty,
                 rounds: 0,
             },
-        );
+            &cancel,
+        )?;
         Ok(
             json!({"ok":true,"tab_id":tab,"message":"Claude Code agent spawned. It will start working shortly."}),
         )
@@ -307,18 +354,17 @@ impl NativeToolHost {
         self.send_pty(agent.pty, instruction.clone().into_bytes(), cancel.clone())
             .await?;
         tokio::time::sleep(std::time::Duration::from_millis(90)).await;
-        self.send_pty(agent.pty, vec![b'\r'], cancel.clone())
-            .await?;
+        self.send_pty(agent.pty, vec![b'\r'], cancel).await?;
         let resources = self.app.state::<NativeToolResources>();
         let mut agents = resources.agents.lock().unwrap();
-        if *cancel.borrow() {
-            return Err("turn cancelled".into());
-        }
-        let agent = agents
+        let round = agent.rounds + 1;
+        if let Some(active) = agents
             .get_mut(&self.key(ctx))
-            .ok_or("managed agent closed")?;
-        agent.rounds += 1;
-        Ok(json!({"ok":true,"sent":instruction,"round":agent.rounds}))
+            .filter(|active| active.pty == agent.pty)
+        {
+            active.rounds = round;
+        }
+        Ok(json!({"ok":true,"sent":instruction,"round":round}))
     }
 
     async fn agent_output(&self, ctx: &ToolContext, cancel: Cancellation) -> Result<Value, String> {
@@ -354,21 +400,18 @@ impl NativeToolHost {
                     command,
                     timeout_secs,
                 } => {
-                    let shell = {
+                    let existing = resources.shells.lock().unwrap().get(&key).cloned();
+                    let shell = if let Some(shell) = existing {
+                        shell
+                    } else {
+                        let start = cwd.ok_or("no active terminal cwd or workspace root")?;
+                        let start = checked_cwd(&app, &workspace, &start)?;
+                        let new = Arc::new(Mutex::new(ShellSession::new(start, workspace.clone())));
                         let mut shells = resources.shells.lock().unwrap();
                         if *cancel.borrow() {
                             return Err("turn cancelled".into());
                         }
-                        if let Some(shell) = shells.get(&key) {
-                            Arc::clone(shell)
-                        } else {
-                            let start = cwd.ok_or("no active terminal cwd or workspace root")?;
-                            let start = checked_cwd(&app, &workspace, &start)?;
-                            let shell =
-                                Arc::new(Mutex::new(ShellSession::new(start, workspace.clone())));
-                            shells.insert(key, Arc::clone(&shell));
-                            shell
-                        }
+                        Arc::clone(shells.entry(key).or_insert(new))
                     };
                     let shell = shell.lock().unwrap();
                     let canonical = checked_cwd(&app, &workspace, &shell.current_cwd())?;
@@ -392,13 +435,14 @@ impl NativeToolHost {
                         .or(cwd)
                         .ok_or("no active terminal cwd or workspace root")?;
                     let cwd = checked_cwd(&app, &workspace, &cwd)?;
-                    let mut jobs = resources.jobs.lock().unwrap();
                     if *cancel.borrow() {
                         return Err("turn cancelled".into());
                     }
                     let job =
                         shell::background::spawn(command.clone(), Some(cwd.clone()), workspace)?;
+                    let mut jobs = resources.jobs.lock().unwrap();
                     if *cancel.borrow() {
+                        drop(jobs);
                         job.kill();
                         return Err("turn cancelled".into());
                     }
@@ -424,13 +468,14 @@ impl NativeToolHost {
                     serialize(job.read_logs(since_offset.unwrap_or(0)))
                 }
                 HostRequest::BackgroundKill { handle } => {
-                    if let Some(job) = resources
+                    let job = resources
                         .jobs
                         .lock()
                         .unwrap()
                         .get(&key)
                         .and_then(|jobs| jobs.get(&handle))
-                    {
+                        .cloned();
+                    if let Some(job) = job {
                         job.kill();
                     }
                     Ok(json!({"handle":handle,"ok":true}))
@@ -595,3 +640,7 @@ fn checked_cwd(app: &AppHandle, workspace: &WorkspaceEnv, cwd: &str) -> Result<S
     }
     Ok(canonical)
 }
+
+#[cfg(test)]
+#[path = "tests/tool_host.rs"]
+mod tests;

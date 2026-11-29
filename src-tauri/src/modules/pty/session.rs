@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::agent_detect::{
     AgentDetector, AgentLink, AgentSignal, Signal, TerminalNotificationEvent,
@@ -35,8 +35,26 @@ const WAITER_STACK: usize = 256 * 1024;
 
 struct InputMessage {
     bytes: Vec<u8>,
+    cancel: Option<watch::Receiver<bool>>,
     /// Receives the write result; absent for fire-and-forget terminal replies.
     done: Option<oneshot::Sender<Result<(), String>>>,
+}
+
+impl InputMessage {
+    fn deliver(self, writer: &mut impl Write) {
+        let cancelled = self.cancel.as_ref().is_some_and(|cancel| *cancel.borrow());
+        let result = if cancelled {
+            Err("turn cancelled".into())
+        } else {
+            writer.write_all(&self.bytes).map_err(|e| {
+                log::debug!("pty write failed: {e}");
+                e.to_string()
+            })
+        };
+        if let Some(done) = self.done {
+            let _ = done.send(result);
+        }
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -116,6 +134,7 @@ impl Session {
         if let Some(scheme) = self.colors.update(colors) {
             let queued = self.input.try_send(InputMessage {
                 bytes: scheme.report().to_vec(),
+                cancel: None,
                 done: None,
             });
             if queued.is_err() {
@@ -136,14 +155,31 @@ impl Session {
     /// Queues `bytes` for the writer thread and resolves with the result of
     /// the actual pipe write, so callers still see real I/O errors in order.
     pub(super) async fn write(&self, bytes: Vec<u8>) -> Result<(), String> {
+        self.queue_write(bytes, None).await
+    }
+
+    pub(super) async fn queue_write(
+        &self,
+        bytes: Vec<u8>,
+        mut cancel: Option<watch::Receiver<bool>>,
+    ) -> Result<(), String> {
+        let reserve = self.input.reserve();
+        let permit = if let Some(token) = &mut cancel {
+            tokio::select! {
+                biased;
+                Ok(_) = token.wait_for(|value| *value) => return Err("turn cancelled".into()),
+                permit = reserve => permit,
+            }
+        } else {
+            reserve.await
+        }
+        .map_err(|_| "PTY input is closed".to_string())?;
         let (done, result) = oneshot::channel();
-        self.input
-            .send(InputMessage {
-                bytes,
-                done: Some(done),
-            })
-            .await
-            .map_err(|_| "PTY input is closed".to_string())?;
+        permit.send(InputMessage {
+            bytes,
+            cancel,
+            done: Some(done),
+        });
         result
             .await
             .map_err(|_| "PTY input is closed".to_string())?
@@ -385,13 +421,7 @@ pub(super) fn spawn_with(
         .stack_size(WRITER_STACK)
         .spawn(move || {
             while let Some(message) = input_rx.blocking_recv() {
-                let result = writer.write_all(&message.bytes).map_err(|e| {
-                    log::debug!("pty write failed: {e}");
-                    e.to_string()
-                });
-                if let Some(done) = message.done {
-                    let _ = done.send(result);
-                }
+                message.deliver(&mut writer);
             }
         })
         .map_err(|e| spawn_error("writer", e))?;
@@ -440,6 +470,7 @@ pub(super) fn spawn_with(
                                 if input
                                     .try_send(InputMessage {
                                         bytes: reply.to_vec(),
+                                        cancel: None,
                                         done: None,
                                     })
                                     .is_err()
@@ -543,6 +574,10 @@ impl Drop for Registration {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/cancellable_input.rs"]
+mod cancellable_input_tests;
 
 #[cfg(all(test, unix))]
 mod tests {

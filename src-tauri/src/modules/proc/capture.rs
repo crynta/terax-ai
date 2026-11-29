@@ -12,12 +12,15 @@ use std::time::{Duration, Instant};
 
 use shared_child::SharedChild;
 
+use super::group::ProcessGroup;
+
 const READER_STACK: usize = 128 * 1024;
 const READ_CHUNK: usize = 16 * 1024;
 /// How long output may keep arriving after a child exited normally. A
 /// backgrounded grandchild (`cmd &`) inherits the pipes and would otherwise
 /// pin the caller until it exits.
 const EXITED_DRAIN_GRACE: Duration = Duration::from_millis(750);
+const CANCEL_POLL: Duration = Duration::from_millis(50);
 const KILLED_DRAIN_GRACE: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy)]
@@ -52,7 +55,12 @@ struct Reader {
 
 /// Keeps reading past the cap so the child never blocks on a full pipe, unless
 /// `on_cap` is given, which is called once when the cap is first exceeded.
-fn drain<R: Read>(mut reader: R, cap: usize, shared: &Mutex<Drained>, on_cap: Option<&dyn Fn()>) {
+fn drain<R: Read>(
+    mut reader: R,
+    cap: usize,
+    shared: &Mutex<Drained>,
+    mut on_cap: Option<Box<dyn FnOnce() + Send>>,
+) {
     let mut buf = [0u8; READ_CHUNK];
     loop {
         match reader.read(&mut buf) {
@@ -65,7 +73,7 @@ fn drain<R: Read>(mut reader: R, cap: usize, shared: &Mutex<Drained>, on_cap: Op
                     let first = !out.truncated;
                     out.truncated = true;
                     drop(out);
-                    if let (true, Some(stop)) = (first, on_cap) {
+                    if let (true, Some(stop)) = (first, on_cap.take()) {
                         stop();
                     }
                 }
@@ -78,7 +86,7 @@ fn spawn_reader<R: Read + Send + 'static>(
     name: &'static str,
     reader: R,
     cap: usize,
-    on_cap: Option<Arc<SharedChild>>,
+    on_cap: Option<Box<dyn FnOnce() + Send>>,
 ) -> io::Result<Reader> {
     let shared = Arc::new(Mutex::new(Drained::default()));
     let (tx, done) = mpsc::channel();
@@ -87,12 +95,7 @@ fn spawn_reader<R: Read + Send + 'static>(
         .name(name.into())
         .stack_size(READER_STACK)
         .spawn(move || {
-            let stop = on_cap.map(|child| {
-                move || {
-                    let _ = child.kill();
-                }
-            });
-            drain(reader, cap, &writer, stop.as_ref().map(|f| f as &dyn Fn()));
+            drain(reader, cap, &writer, on_cap);
             let _ = tx.send(());
         })?;
     Ok(Reader { shared, done })
@@ -150,43 +153,25 @@ pub(crate) fn run_with_cancellation(
         return Err(cancellation());
     }
 
-    #[cfg(unix)]
-    if cancelled.is_some() {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-    let child = Arc::new(SharedChild::spawn(cmd)?);
-    #[cfg(windows)]
-    let job = if cancelled.is_some() {
-        match super::job::ProcessJob::create_for(child.id()) {
-            Ok(job) => Some(job),
-            Err(error) if child.try_wait()?.is_some() => {
-                log::debug!("short-lived shell already exited before job assignment: {error}");
-                None
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
-            }
-        }
+    let group = if cancelled.is_some() {
+        Some(Arc::new(ProcessGroup::spawn(cmd)?))
     } else {
         None
     };
-    let kill = || {
-        #[cfg(unix)]
-        if cancelled.is_some() {
-            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-        }
-        #[cfg(windows)]
-        if let Some(job) = &job {
-            job.terminate();
-        }
-        let _ = child.kill();
+    let child = match &group {
+        Some(group) => Arc::clone(&group.child),
+        None => Arc::new(SharedChild::spawn(cmd)?),
     };
-    let fail = |error: io::Error| {
-        kill();
-        let _ = child.wait();
+    let terminate = || {
+        if let Some(group) = &group {
+            group.finish()
+        } else {
+            let _ = child.kill();
+            child.wait()
+        }
+    };
+    let fail = |error| {
+        let _ = terminate();
         error
     };
     let stdout = child
@@ -195,55 +180,99 @@ pub(crate) fn run_with_cancellation(
     let stderr = child
         .take_stderr()
         .ok_or_else(|| fail(io::Error::other("no stderr pipe")))?;
-    let stdout_reader = spawn_reader(
-        "terax-cap-out",
-        stdout,
-        limits.stdout,
-        limits.stop_on_stdout_cap.then(|| child.clone()),
-    )
-    .map_err(fail)?;
+    let on_cap = limits.stop_on_stdout_cap.then(|| {
+        let group = group.clone();
+        let child = child.clone();
+        Box::new(move || {
+            if let Some(group) = group {
+                group.kill();
+            } else {
+                let _ = child.kill();
+            }
+        }) as Box<dyn FnOnce() + Send>
+    });
+    let stdout_reader =
+        spawn_reader("terax-cap-out", stdout, limits.stdout, on_cap).map_err(fail)?;
     let stderr_reader = spawn_reader("terax-cap-err", stderr, limits.stderr, None).map_err(fail)?;
     if let Some(input) = input {
         feed_stdin(&child, input).map_err(fail)?;
     }
 
-    let deadline = Instant::now() + timeout;
-    let mut remaining = timeout;
-    let status = loop {
-        if cancelled.is_some_and(|check| check()) {
-            return Err(fail(cancellation()));
-        }
-        let wait = if cancelled.is_some() {
-            remaining.min(Duration::from_millis(50))
-        } else {
-            remaining
-        };
-        match child.wait_timeout(wait).map_err(fail)? {
-            Some(status) => break Some(status),
-            None => {
-                remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() || cancelled.is_none() {
-                    break None;
+    let (out, err, exit_code, timed_out) =
+        if let (Some(group), Some(cancelled)) = (&group, cancelled) {
+            let deadline = Instant::now() + timeout;
+            let exited = loop {
+                if cancelled() {
+                    return Err(fail(cancellation()));
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                #[cfg(unix)]
+                let exited = group.has_exited(false).map_err(fail)?;
+                #[cfg(windows)]
+                let exited = child.try_wait().map_err(fail)?.is_some();
+                if exited || remaining.is_zero() {
+                    break exited;
+                }
+                thread::sleep(CANCEL_POLL.min(remaining));
+            };
+
+            let mut timed_out = !exited;
+            if exited {
+                // Keep the process group owned until output collection finishes, even
+                // after the root shell exits. Apply a single grace to both pipes.
+                let drain_deadline = (Instant::now() + EXITED_DRAIN_GRACE).min(deadline);
+                for reader in [&stdout_reader, &stderr_reader] {
+                    loop {
+                        if cancelled() {
+                            return Err(fail(cancellation()));
+                        }
+                        let wait = drain_deadline.saturating_duration_since(Instant::now());
+                        match reader.done.recv_timeout(CANCEL_POLL.min(wait)) {
+                            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(mpsc::RecvTimeoutError::Timeout) if wait.is_zero() => {
+                                timed_out = drain_deadline == deadline;
+                                break;
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        }
+                    }
                 }
             }
-        }
-    };
-    let (exit_code, timed_out) = match status {
-        Some(status) => (status.code(), false),
-        None => {
-            kill();
-            let _ = child.wait();
-            (None, true)
-        }
-    };
-
-    let grace = if timed_out {
-        KILLED_DRAIN_GRACE
-    } else {
-        EXITED_DRAIN_GRACE
-    };
-    let out = collect(&stdout_reader, grace);
-    let err = collect(&stderr_reader, grace);
+            if cancelled() {
+                return Err(fail(cancellation()));
+            }
+            let status = group.finish()?;
+            let grace = if !exited {
+                KILLED_DRAIN_GRACE
+            } else {
+                Duration::ZERO
+            };
+            (
+                collect(&stdout_reader, grace),
+                collect(&stderr_reader, grace),
+                if timed_out { None } else { status.code() },
+                timed_out,
+            )
+        } else {
+            let (exit_code, timed_out) = match child.wait_timeout(timeout).map_err(fail)? {
+                Some(status) => (status.code(), false),
+                None => {
+                    let _ = terminate();
+                    (None, true)
+                }
+            };
+            let grace = if timed_out {
+                KILLED_DRAIN_GRACE
+            } else {
+                EXITED_DRAIN_GRACE
+            };
+            (
+                collect(&stdout_reader, grace),
+                collect(&stderr_reader, grace),
+                exit_code,
+                timed_out,
+            )
+        };
     Ok(Captured {
         stdout: out.bytes,
         stderr: err.bytes,
@@ -397,3 +426,7 @@ mod tests {
         assert!(run(&mut cmd, Duration::from_secs(1), LIMITS).is_err());
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "tests/cancellable_capture.rs"]
+mod cancellable_capture_tests;
