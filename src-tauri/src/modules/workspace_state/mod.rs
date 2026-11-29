@@ -197,6 +197,37 @@ impl WorkspaceService {
     }
 }
 
+fn terminal_leaf(
+    model: &Workspace,
+    tab: TabId,
+    leaf: u32,
+) -> Option<(
+    &terax_state::workspace::TerminalTab,
+    &terax_state::workspace::SpaceMeta,
+)> {
+    let space = model.space_for_tab(tab)?;
+    let tab = space.tabs.iter().find(|candidate| candidate.id == tab)?;
+    match &tab.kind {
+        TabKind::Terminal(terminal) if terminal.tree.has_leaf(leaf) => {
+            Some((terminal, &space.meta))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn with_terminal_leaf<T>(
+    app: &AppHandle,
+    tab: TabId,
+    leaf: u32,
+    action: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    app.state::<WorkspaceService>().with_session(|session| {
+        terminal_leaf(&session.model, tab, leaf)
+            .ok_or("workspace terminal is no longer available")?;
+        action()
+    })
+}
+
 fn close_policy(app: &AppHandle) -> ClosePolicy {
     app.state::<SettingsStore>()
         .read_settings(|settings| ClosePolicy {
@@ -516,3 +547,5 @@ pub(crate) async fn workspace_flush(webview: Webview) -> Result<(), String> {
 #[cfg(test)]
 #[path = "tests/service.rs"]
 mod tests;
+
+pub(crate) mod assistant;

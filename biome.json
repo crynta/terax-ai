@@ -14,7 +14,8 @@
       "!src/components/ai-elements/**",
       "web/**/*.ts",
       "web/**/*.tsx",
-      "!web/src/core/bindings.ts"
+      "!web/src/core/bindings.ts",
+      "!web/src/core/chatBindings.ts"
     ]
   },
   "formatter": {

@@ -26,6 +26,8 @@ pub enum Profile {
     Stream,
     /// Native provider requests carry API credentials and conversation data.
     Provider,
+    /// Audio upload with direct connections and redirects disabled.
+    Voice,
     /// Local-model reachability probe: short timeout, no redirects.
     Ping,
 }
@@ -205,6 +207,8 @@ fn build_client(key: &ClientKey) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
     if key.profile == Profile::Provider {
         builder = builder.no_proxy().read_timeout(PROVIDER_READ_TIMEOUT);
+    } else if key.profile == Profile::Voice {
+        builder = builder.no_proxy();
     }
     // Pin the resolver to the addresses that passed classification. Without
     // this, reqwest's own lookup could return a different (private or
@@ -224,6 +228,7 @@ fn build_client(key: &ClientKey) -> Result<reqwest::Client, String> {
             // the sum of a few stream windows.
             .http2_initial_stream_window_size(256 * 1024)
             .http2_initial_connection_window_size(2 * 1024 * 1024),
+        Profile::Voice => builder.redirect(reqwest::redirect::Policy::none()),
         Profile::Ping => builder
             .timeout(Duration::from_secs(5))
             .redirect(reqwest::redirect::Policy::none()),

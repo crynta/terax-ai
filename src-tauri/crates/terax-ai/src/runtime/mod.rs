@@ -25,6 +25,7 @@ pub enum Event<'a> {
     SubagentStep { kind: &'a str, step: usize },
     Finished(&'a Outcome),
     Failed(&'a str),
+    CheckpointSaved,
     CheckpointFailed(&'a str),
 }
 

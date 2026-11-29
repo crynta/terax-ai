@@ -2652,6 +2652,7 @@ export type StartTurn = StartTurn_Serialize | StartTurn_Deserialize;
 export type StartTurn_Deserialize = {
 	sessionId: string,
 	modelId?: string | null,
+	retryUserId?: string | null,
 	text?: string,
 	attachments?: Attachment[],
 	attachmentPaths?: string[],
@@ -2663,6 +2664,7 @@ export type StartTurn_Deserialize = {
 export type StartTurn_Serialize = {
 	sessionId: string,
 	modelId: string | null,
+	retryUserId: string | null,
 	text: string,
 	attachments: Attachment[],
 	attachmentPaths: string[],

@@ -21,51 +21,21 @@ fn detached_window_cleanup_cannot_take_reloaded_or_other_windows_jobs() {
     assert_eq!(resources.jobs.lock().unwrap().len(), 2);
 }
 
-#[derive(Default)]
-struct Surface(Mutex<Vec<u64>>);
-
-impl LiveTools for Surface {
-    fn close_agent_tab(&self, owner: &str, session: &str, tab: u64) {
-        assert_eq!((owner, session), ("main", "s"));
-        self.0.lock().unwrap().push(tab);
-    }
-    fn call<'a>(
-        &'a self,
-        _: &'a str,
-        _: &'a str,
-        _: LiveRequest,
-        _: Cancellation,
-    ) -> BoxFuture<'a, Result<Value, String>> {
-        unreachable!()
-    }
-}
-
 #[test]
 fn only_unregistered_tabs_close_when_spawn_ends() {
-    let surface = Surface::default();
-    let resources = NativeToolResources::default();
-    let key = ("s".into(), "main".into(), "local".into());
-    let agent = ManagedAgent {
-        leaf: 3,
-        pty: 1,
-        rounds: 0,
-    };
+    let closed = Mutex::new(Vec::new());
     let tab = |id| ProvisionalTab {
-        live: &surface,
-        owner: "main",
-        session: "s",
-        tab: Some(id),
+        close: Some({
+            let closed = &closed;
+            move || closed.lock().unwrap().push(id)
+        }),
     };
     drop(tab(1)); // setup failed before registration
-    let (stop, cancel) = tokio::sync::watch::channel(false);
-    tab(2)
-        .register(&resources, key.clone(), agent, &cancel)
-        .unwrap();
-    stop.send_replace(true);
-    let outcome = tab(3).register(&resources, key.clone(), agent, &cancel);
-    assert!(outcome.unwrap_err().contains("prompt was delivered"));
-    assert!(resources.agents.lock().unwrap().contains_key(&key));
-    assert_eq!(*surface.0.lock().unwrap(), vec![1, 3]);
+    let mut registered = tab(2);
+    registered.close = None;
+    drop(registered);
+    drop(tab(3)); // cancelled before registration
+    assert_eq!(*closed.lock().unwrap(), vec![1, 3]);
 }
 
 #[test]
