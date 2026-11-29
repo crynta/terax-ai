@@ -53,7 +53,8 @@ function decodePoll(body: unknown, since: number): PollResponse | undefined {
       !isRecord(frame) ||
       typeof frame.topic !== "string" ||
       frame.rev !== (body.snapshot ? body.rev : since + index + 1) ||
-      !Object.hasOwn(frame, "data")
+      // biome-ignore lint/suspicious/noPrototypeBuiltins: The React client targets ES2020.
+      !Object.prototype.hasOwnProperty.call(frame, "data")
     ) {
       return undefined;
     }
@@ -89,7 +90,7 @@ interface Sink {
 export function createTopicStream<T extends Sink>(
   transport: StateTransport,
   makeSink: (name: string) => T,
-  onTokenChange: (token: string | undefined) => void,
+  onTokenChange?: (token: string | undefined) => void,
 ) {
   const topics = new Map<
     string,
@@ -105,14 +106,14 @@ export function createTopicStream<T extends Sink>(
   async function open() {
     if (token === undefined) {
       token = await transport.open();
-      onTokenChange(token);
+      onTokenChange?.(token);
     }
     return token;
   }
 
   function expire() {
     token = undefined;
-    onTokenChange(undefined);
+    onTokenChange?.(undefined);
     since = 0;
     subscriptions.clear();
   }
