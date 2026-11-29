@@ -14,19 +14,20 @@ const MAX_COPY_SOURCES: usize = 1024;
 const MAX_COPY_SUFFIX: usize = 10_000;
 const MAX_COPY_DEPTH: usize = 128;
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, specta::Type)]
 pub struct CopyResult {
     pub created: Vec<String>,
     pub failed: Vec<CopyFailure>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct CopyFailure {
     pub source: String,
     pub message: String,
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_copy(
     app: tauri::AppHandle,
     sources: Vec<String>,

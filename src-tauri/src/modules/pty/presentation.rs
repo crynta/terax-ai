@@ -25,7 +25,7 @@ pub(super) const IMMEDIATE_BYTES: usize = 256 * 1024;
 /// wakeups across terminals line up instead of fanning out.
 pub(super) const ALIGN_WINDOW: Duration = INTERACTIVE_COALESCE;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Hash, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum PresentationClass {
     /// Visible and the active pane: the user is typing here.

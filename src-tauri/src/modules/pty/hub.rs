@@ -140,7 +140,7 @@ impl HubStats {
     }
 }
 
-#[derive(Serialize, Clone, Copy, Debug)]
+#[derive(Serialize, Clone, Copy, Debug, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct HubDiagnostics {
     pub(super) wakeups: u64,

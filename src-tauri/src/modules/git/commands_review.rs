@@ -28,6 +28,7 @@ where
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_merge_base(
     repo_root: String,
     a: String,
@@ -43,6 +44,7 @@ pub async fn git_merge_base(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_diff_summary(
     repo_root: String,
     scope: GitDiffScope,
@@ -57,6 +59,7 @@ pub async fn git_diff_summary(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_diff_file(
     repo_root: String,
     scope: GitDiffScope,
@@ -83,6 +86,7 @@ pub async fn git_diff_file(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_apply_hunks(
     repo_root: String,
     request: ApplyHunksRequest,
@@ -97,6 +101,7 @@ pub async fn git_apply_hunks(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_worktree_list(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
@@ -110,6 +115,7 @@ pub async fn git_worktree_list(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_worktree_add(
     repo_root: String,
     request: WorktreeAddRequest,
@@ -127,6 +133,7 @@ pub async fn git_worktree_add(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_worktree_remove(
     repo_root: String,
     path: String,
@@ -143,6 +150,7 @@ pub async fn git_worktree_remove(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_worktree_prune(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
@@ -156,6 +164,7 @@ pub async fn git_worktree_prune(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_checkpoint_create(
     worktree: String,
     task_id: String,
@@ -171,6 +180,7 @@ pub async fn git_checkpoint_create(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_checkpoint_list(
     worktree: String,
     task_id: String,
@@ -185,6 +195,7 @@ pub async fn git_checkpoint_list(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_checkpoint_restore(
     worktree: String,
     reference: String,
@@ -201,6 +212,7 @@ pub async fn git_checkpoint_restore(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_checkpoint_prune(
     worktree: String,
     task_id: String,
@@ -215,6 +227,7 @@ pub async fn git_checkpoint_prune(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_branch_create(
     repo_root: String,
     name: String,
@@ -230,6 +243,7 @@ pub async fn git_branch_create(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_branch_rename(
     repo_root: String,
     old_name: String,
@@ -245,6 +259,7 @@ pub async fn git_branch_rename(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_upstream_info(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
@@ -258,6 +273,7 @@ pub async fn git_upstream_info(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn git_watch(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
@@ -277,6 +293,7 @@ pub async fn git_watch(
 /// `repo` is the `repo` key `git_watch` returned. Nothing is resolved or run:
 /// the worktree may already be gone, and its watch must still be released.
 #[tauri::command]
+#[specta::specta]
 pub async fn git_unwatch(repo: String, app: AppHandle) -> Result<(), String> {
     app.state::<GitWatchState>().unsubscribe(&repo);
     Ok(())

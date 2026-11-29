@@ -136,6 +136,7 @@ fn blocking_secret<T: Send + 'static>(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn secrets_get(
     app: AppHandle,
     service: String,
@@ -171,6 +172,7 @@ fn get_secret(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn secrets_set(
     app: AppHandle,
     service: String,
@@ -211,6 +213,7 @@ fn set_secret(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn secrets_delete(
     app: AppHandle,
     service: String,
@@ -470,6 +473,7 @@ mod tests {
 
 /// Batch read — single IPC roundtrip for the cold-boot fan-out.
 #[tauri::command]
+#[specta::specta]
 pub async fn secrets_get_all(
     app: AppHandle,
     service: String,

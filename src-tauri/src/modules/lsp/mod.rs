@@ -40,11 +40,13 @@ impl LspState {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn lsp_host_pid() -> u32 {
     std::process::id()
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn lsp_detect(command: String) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
         env::resolve_binary(&command).map(|p| p.to_string_lossy().into_owned())
@@ -107,6 +109,7 @@ pub async fn lsp_spawn(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn lsp_resolve_root(path: String, markers: Vec<String>) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || resolve_root(&path, &markers))
         .await
@@ -138,6 +141,7 @@ fn resolve_root(path: &str, markers: &[String]) -> Option<String> {
 // Async so a stalled server with a full stdin pipe blocks a worker
 // thread, never the main thread.
 #[tauri::command]
+#[specta::specta]
 pub async fn lsp_send(
     state: tauri::State<'_, LspState>,
     id: u32,
@@ -156,6 +160,7 @@ pub async fn lsp_send(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn lsp_kill(state: tauri::State<'_, LspState>, id: u32) -> Result<(), String> {
     let session = state.sessions.read().unwrap().get(&id).cloned();
     if let Some(session) = session {

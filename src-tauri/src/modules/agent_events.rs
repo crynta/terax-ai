@@ -540,6 +540,7 @@ fn handle_impl(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn agent_decisions_ready(
     webview: tauri::Webview,
     state: tauri::State<'_, crate::modules::control::ControlState>,
@@ -553,6 +554,7 @@ pub fn agent_decisions_ready(
 
 /// Answers a pending permission request. False when it already ended.
 #[tauri::command]
+#[specta::specta]
 pub fn agent_decision_respond(
     state: tauri::State<'_, crate::modules::control::ControlState>,
     request_id: String,

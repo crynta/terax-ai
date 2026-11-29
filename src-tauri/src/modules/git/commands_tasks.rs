@@ -23,6 +23,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn task_project_config(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
@@ -35,6 +36,7 @@ pub async fn task_project_config(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn task_worktree_list(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
@@ -47,6 +49,7 @@ pub async fn task_worktree_list(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn task_worktree_create(
     repo_root: String,
     request: TaskCreateRequest,
@@ -66,6 +69,7 @@ pub async fn task_worktree_create(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn task_worktree_prepare_archive(
     repo_root: String,
     task_id: String,
@@ -85,6 +89,7 @@ pub async fn task_worktree_prepare_archive(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn task_worktree_archive(
     repo_root: String,
     task_id: String,
@@ -106,6 +111,7 @@ pub async fn task_worktree_archive(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn task_worktree_restore(
     repo_root: String,
     task_id: String,
@@ -127,6 +133,7 @@ pub async fn task_worktree_restore(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn task_worktree_disk_usage(
     repo_root: String,
     task_id: String,

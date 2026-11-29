@@ -21,11 +21,13 @@ struct LaunchDir(Mutex<Option<String>>);
 struct LaunchFiles(Mutex<Vec<String>>);
 
 #[tauri::command]
+#[specta::specta]
 fn get_launch_dir(state: State<'_, LaunchDir>) -> Option<String> {
     state.0.lock().expect("LaunchDir mutex poisoned").take()
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_launch_files(state: State<'_, LaunchFiles>) -> Vec<String> {
     std::mem::take(&mut *state.0.lock().expect("LaunchFiles mutex poisoned"))
 }
@@ -86,6 +88,7 @@ const fn settings_always_on_top(is_macos: bool) -> bool {
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Result<(), String> {
     let url_path = match tab.as_deref() {
         Some(t) if !t.is_empty() => format!("settings.html?tab={}", t),
@@ -162,6 +165,156 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     Ok(())
 }
 
+fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
+    tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
+        pty::pty_open,
+        pty::pty_stream_open,
+        pty::pty_set_presentation,
+        pty::pty_set_colors,
+        pty::pty_diagnostics,
+        pty::pty_resize,
+        pty::pty_close,
+        pty::pty_close_all,
+        pty::pty_has_foreground_process,
+        pty::pty_has_foreground_job,
+        pty::pty_shell_name,
+        pty::pty_session_shell,
+        pty::pty_list_shells,
+        fs::tree::list_subdirs,
+        fs::tree::fs_read_dir,
+        fs::file::fs_read_file,
+        fs::ai::ai_read_file,
+        fs::ai::ai_read_dir,
+        fs::ai::ai_grep,
+        fs::ai::ai_glob,
+        fs::assets::asset_grant,
+        fs::assets::asset_revoke,
+        fs::project_memory::fs_read_project_memory,
+        fs::file::fs_write_file,
+        fs::file::fs_stat,
+        fs::file::fs_canonicalize,
+        fs::mutate::fs_create_file,
+        fs::mutate::fs_create_dir,
+        fs::mutate::fs_rename,
+        fs::mutate::fs_move,
+        fs::mutate::fs_delete,
+        fs::mutate::fs_delete_batch,
+        fs::copy::fs_copy,
+        fs::clipboard::fs_clipboard_paths,
+        fs::watch::fs_watch_add,
+        fs::watch::fs_watch_remove,
+        lsp::lsp_detect,
+        lsp::lsp_host_pid,
+        lsp::lsp_resolve_root,
+        lsp::lsp_send,
+        lsp::lsp_kill,
+        fs::search::fs_search,
+        fs::search::fs_warm_index,
+        fs::search::fs_list_files,
+        fs::grep::fs_grep,
+        fs::grep::fs_grep_interactive,
+        fs::grep::fs_glob,
+        git::commands::git_resolve_repo,
+        git::commands::git_panel_snapshot,
+        git::commands::git_status,
+        git::commands::git_diff,
+        git::commands::git_diff_content,
+        git::commands::git_stage,
+        git::commands::git_unstage,
+        git::commands::git_discard,
+        git::commands::git_commit,
+        git::commands::git_fetch,
+        git::commands::git_pull_ff_only,
+        git::commands::git_push,
+        git::commands::git_log,
+        git::commands::git_show_commit,
+        git::commands::git_commit_files,
+        git::commands::git_commit_file_diff,
+        git::commands::git_remote_url,
+        git::commands::git_list_branches,
+        git::commands::git_checkout_branch,
+        git::commands_review::git_merge_base,
+        git::commands_review::git_diff_summary,
+        git::commands_review::git_diff_file,
+        git::commands_review::git_apply_hunks,
+        git::commands_review::git_worktree_list,
+        git::commands_review::git_worktree_add,
+        git::commands_tasks::task_project_config,
+        git::commands_tasks::task_worktree_list,
+        git::commands_tasks::task_worktree_create,
+        git::commands_tasks::task_worktree_prepare_archive,
+        git::commands_tasks::task_worktree_archive,
+        git::commands_tasks::task_worktree_restore,
+        git::commands_tasks::task_worktree_disk_usage,
+        git::commands_review::git_worktree_remove,
+        git::commands_review::git_worktree_prune,
+        git::commands_review::git_checkpoint_create,
+        git::commands_review::git_checkpoint_list,
+        git::commands_review::git_checkpoint_restore,
+        git::commands_review::git_checkpoint_prune,
+        git::commands_review::git_branch_create,
+        git::commands_review::git_branch_rename,
+        git::commands_review::git_upstream_info,
+        git::commands_review::git_watch,
+        git::commands_review::git_unwatch,
+        shell::shell_run_command,
+        shell::shell_session_open,
+        shell::shell_session_run,
+        shell::shell_session_close,
+        shell::shell_bg_spawn,
+        shell::shell_bg_logs,
+        shell::shell_bg_kill,
+        shell::shell_bg_list,
+        workspace::wsl_list_distros,
+        workspace::wsl_default_distro,
+        workspace::ipc::wsl_home,
+        workspace::workspace_authorize,
+        workspace::workspace_current_dir,
+        control::control_frontend_ready,
+        control::control_respond,
+        modules::agent_events::agent_decisions_ready,
+        modules::agent_events::agent_decision_respond,
+        get_launch_dir,
+        get_launch_files,
+        open_settings_window,
+        agent::agent_enable_hooks,
+        agent::agent_disable_hooks,
+        agent::agent_hooks_plan,
+        agent::agent_hooks_apply,
+        agent::agent_hooks_status,
+        secrets::secrets_get,
+        secrets::secrets_set,
+        secrets::secrets_delete,
+        secrets::secrets_get_all,
+        net::lm_ping,
+        net::ai_http_cancel,
+        net::ai_http_ack,
+        modules::ai_sessions::ai_session_delete,
+        modules::ai_sessions::ai_session_finish_migration,
+        modules::ai_sessions::ai_session_prune_backup,
+        history::history_suggest,
+        history::history_commands,
+        history::history_record,
+        history::history_list,
+        vibrancy::window_backdrop_kind,
+        vibrancy::window_set_backdrop,
+        modules::window_presentation::window_presentation_state,
+    ])
+}
+
+#[cfg(feature = "bench")]
+fn bench_bindings() -> tauri_specta::Builder<tauri::Wry> {
+    tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
+        modules::bench::bench_config,
+        modules::bench::bench_window,
+        modules::bench::bench_exit,
+    ])
+}
+
+#[cfg(test)]
+#[path = "tests/bindings.rs"]
+mod bindings_tests;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
@@ -186,6 +339,18 @@ pub fn run() {
     workspace::init_launch_cwd(cli_dir.as_deref());
     let control_state = control::ControlState::default();
     let control_for_setup = control_state.clone();
+
+    let invoke_handler = command_bindings().invoke_handler();
+    #[cfg(feature = "bench")]
+    let bench_handler = bench_bindings().invoke_handler();
+    // Keep raw IPC bodies, headers, responses and channels on their existing handlers.
+    let raw_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        pty::pty_write,
+        lsp::lsp_spawn,
+        net::ai_http_stream,
+        modules::ai_sessions::ai_session_load,
+        modules::ai_sessions::ai_session_save,
+    ];
 
     let builder = tauri::Builder::default();
     let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
@@ -281,151 +446,20 @@ pub fn run() {
         })
         .manage(LaunchDir(Mutex::new(cli_dir)))
         .manage(LaunchFiles(Mutex::new(launch.files)))
-        .invoke_handler(tauri::generate_handler![
-            pty::pty_open,
-            pty::pty_write,
-            pty::pty_stream_open,
-            pty::pty_set_presentation,
-            pty::pty_set_colors,
-            pty::pty_diagnostics,
-            pty::pty_resize,
-            pty::pty_close,
-            pty::pty_close_all,
-            pty::pty_has_foreground_process,
-            pty::pty_has_foreground_job,
-            pty::pty_shell_name,
-            pty::pty_session_shell,
-            pty::pty_list_shells,
-            fs::tree::list_subdirs,
-            fs::tree::fs_read_dir,
-            fs::file::fs_read_file,
-            fs::ai::ai_read_file,
-            fs::ai::ai_read_dir,
-            fs::ai::ai_grep,
-            fs::ai::ai_glob,
-            fs::assets::asset_grant,
-            fs::assets::asset_revoke,
-            fs::project_memory::fs_read_project_memory,
-            fs::file::fs_write_file,
-            fs::file::fs_stat,
-            fs::file::fs_canonicalize,
-            fs::mutate::fs_create_file,
-            fs::mutate::fs_create_dir,
-            fs::mutate::fs_rename,
-            fs::mutate::fs_move,
-            fs::mutate::fs_delete,
-            fs::mutate::fs_delete_batch,
-            fs::copy::fs_copy,
-            fs::clipboard::fs_clipboard_paths,
-            fs::watch::fs_watch_add,
-            fs::watch::fs_watch_remove,
-            lsp::lsp_detect,
-            lsp::lsp_host_pid,
-            lsp::lsp_resolve_root,
-            lsp::lsp_spawn,
-            lsp::lsp_send,
-            lsp::lsp_kill,
-            fs::search::fs_search,
-            fs::search::fs_warm_index,
-            fs::search::fs_list_files,
-            fs::grep::fs_grep,
-            fs::grep::fs_grep_interactive,
-            fs::grep::fs_glob,
-            git::commands::git_resolve_repo,
-            git::commands::git_panel_snapshot,
-            git::commands::git_status,
-            git::commands::git_diff,
-            git::commands::git_diff_content,
-            git::commands::git_stage,
-            git::commands::git_unstage,
-            git::commands::git_discard,
-            git::commands::git_commit,
-            git::commands::git_fetch,
-            git::commands::git_pull_ff_only,
-            git::commands::git_push,
-            git::commands::git_log,
-            git::commands::git_show_commit,
-            git::commands::git_commit_files,
-            git::commands::git_commit_file_diff,
-            git::commands::git_remote_url,
-            git::commands::git_list_branches,
-            git::commands::git_checkout_branch,
-            git::commands_review::git_merge_base,
-            git::commands_review::git_diff_summary,
-            git::commands_review::git_diff_file,
-            git::commands_review::git_apply_hunks,
-            git::commands_review::git_worktree_list,
-            git::commands_review::git_worktree_add,
-            git::commands_tasks::task_project_config,
-            git::commands_tasks::task_worktree_list,
-            git::commands_tasks::task_worktree_create,
-            git::commands_tasks::task_worktree_prepare_archive,
-            git::commands_tasks::task_worktree_archive,
-            git::commands_tasks::task_worktree_restore,
-            git::commands_tasks::task_worktree_disk_usage,
-            git::commands_review::git_worktree_remove,
-            git::commands_review::git_worktree_prune,
-            git::commands_review::git_checkpoint_create,
-            git::commands_review::git_checkpoint_list,
-            git::commands_review::git_checkpoint_restore,
-            git::commands_review::git_checkpoint_prune,
-            git::commands_review::git_branch_create,
-            git::commands_review::git_branch_rename,
-            git::commands_review::git_upstream_info,
-            git::commands_review::git_watch,
-            git::commands_review::git_unwatch,
-            shell::shell_run_command,
-            shell::shell_session_open,
-            shell::shell_session_run,
-            shell::shell_session_close,
-            shell::shell_bg_spawn,
-            shell::shell_bg_logs,
-            shell::shell_bg_kill,
-            shell::shell_bg_list,
-            workspace::wsl_list_distros,
-            workspace::wsl_default_distro,
-            workspace::ipc::wsl_home,
-            workspace::workspace_authorize,
-            workspace::workspace_current_dir,
-            control::control_frontend_ready,
-            control::control_respond,
-            modules::agent_events::agent_decisions_ready,
-            modules::agent_events::agent_decision_respond,
-            get_launch_dir,
-            get_launch_files,
-            open_settings_window,
-            agent::agent_enable_hooks,
-            agent::agent_disable_hooks,
-            agent::agent_hooks_plan,
-            agent::agent_hooks_apply,
-            agent::agent_hooks_status,
-            secrets::secrets_get,
-            secrets::secrets_set,
-            secrets::secrets_delete,
-            secrets::secrets_get_all,
-            net::lm_ping,
-            net::ai_http_stream,
-            net::ai_http_cancel,
-            net::ai_http_ack,
-            modules::ai_sessions::ai_session_load,
-            modules::ai_sessions::ai_session_save,
-            modules::ai_sessions::ai_session_delete,
-            modules::ai_sessions::ai_session_finish_migration,
-            modules::ai_sessions::ai_session_prune_backup,
-            history::history_suggest,
-            history::history_commands,
-            history::history_record,
-            history::history_list,
-            vibrancy::window_backdrop_kind,
-            vibrancy::window_set_backdrop,
-            modules::window_presentation::window_presentation_state,
+        .invoke_handler(move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
             #[cfg(feature = "bench")]
-            modules::bench::bench_config,
-            #[cfg(feature = "bench")]
-            modules::bench::bench_window,
-            #[cfg(feature = "bench")]
-            modules::bench::bench_exit,
-        ])
+            if matches!(
+                invoke.message.command(),
+                "bench_config" | "bench_window" | "bench_exit"
+            ) {
+                return bench_handler(invoke);
+            }
+            match invoke.message.command() {
+                "ai_session_load" | "ai_session_save" | "ai_http_stream" | "lsp_spawn"
+                | "pty_write" => raw_handler(invoke),
+                _ => invoke_handler(invoke),
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {

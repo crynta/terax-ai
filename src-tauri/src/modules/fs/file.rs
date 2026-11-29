@@ -19,7 +19,7 @@ const MAX_READ_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
 const FORCE_MAX_READ_BYTES: u64 = 50 * 1024 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum ReadResult {
     Text {
@@ -37,7 +37,7 @@ pub enum ReadResult {
     },
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum StatKind {
     File,
@@ -45,7 +45,7 @@ pub enum StatKind {
     Symlink,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 pub struct FileStat {
     pub size: u64,
     pub mtime: u64,
@@ -61,6 +61,7 @@ fn mtime_millis(meta: &fs::Metadata) -> u64 {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_read_file(
     path: String,
     workspace: Option<WorkspaceEnv>,
@@ -160,6 +161,7 @@ fn write_atomic(target: &Path, content: &[u8]) -> std::io::Result<()> {
 /// Returns the new mtime so the editor can track disk state for conflict
 /// detection without a follow-up stat.
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_write_file(
     path: String,
     content: String,
@@ -194,6 +196,7 @@ pub async fn fs_write_file(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_canonicalize(
     path: String,
     workspace: Option<WorkspaceEnv>,
@@ -224,6 +227,7 @@ pub async fn fs_canonicalize(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_stat(
     path: String,
     workspace: Option<WorkspaceEnv>,

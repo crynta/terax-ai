@@ -260,7 +260,7 @@ impl RepoWatch {
     }
 }
 
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Clone, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitWatchInfo {
     pub watching: bool,
