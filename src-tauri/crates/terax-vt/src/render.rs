@@ -246,7 +246,10 @@ impl RenderBridge {
     /// After losing a frame, request a complete viewport and new tables on the next capture.
     pub fn request_full_refresh(&mut self) {
         self.valid = false;
-        self.reset_glyphs();
+        // A new bridge already starts with a full viewport and empty tables.
+        if self.terminal_identity.is_some() {
+            self.reset_glyphs();
+        }
     }
 
     fn reset_glyphs(&mut self) {
