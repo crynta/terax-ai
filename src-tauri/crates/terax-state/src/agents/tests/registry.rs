@@ -244,3 +244,87 @@ fn unnamed_idle_terminal_has_no_icon_and_another_working_terminal_can_supply_one
     model.apply(1, ModelEvent::Acknowledge { at: 3 }, 3);
     assert!(model.tab_activity(&[1]).is_none());
 }
+
+#[test]
+fn an_ignored_idle_hook_preserves_visual_acknowledgement() {
+    let mut model = WindowAgents::default();
+    start(&mut model, 2);
+    let mut event = AgentEvent {
+        pane_id: 12,
+        pty_id: 2,
+        agent: AgentName::Claude,
+        facts: HookFacts::new(HookKind::PermissionRequest),
+        at: 10,
+    };
+    assert!(model
+        .apply(2, ModelEvent::Hook(&event), 10)
+        .notification
+        .is_some());
+    model.acknowledge(&[2], 11);
+    event.at = 12;
+    event.facts = HookFacts::new(HookKind::Notification);
+    event.facts.notification_type = Some("idle_prompt".into());
+    let update = model.apply(2, ModelEvent::Hook(&event), 12);
+    assert!(update.notification.is_none());
+    assert_eq!(update.entities.upsert["2"]["activity"], "idle");
+    event.at = 13;
+    event.facts = HookFacts::new(HookKind::PermissionRequest);
+    let update = model.apply(2, ModelEvent::Hook(&event), 13);
+    assert!(update.notification.is_some());
+    assert_eq!(update.entities.upsert["2"]["activity"], "attention");
+}
+
+#[test]
+fn closing_replacement_first_restores_the_previous_managed_terminal() {
+    let mut model = WindowAgents::default();
+    model.register_managed(ManagedRegistration {
+        leaf_id: 12,
+        tab_id: 2,
+        session_id: "chat".into(),
+        task: "check".into(),
+        cwd: None,
+        max_rounds: None,
+    });
+    model.open(2, Some(12), Some(2));
+    signal(&mut model, 2, Started, 10);
+    model.open(3, Some(12), Some(2));
+    let change = model.close(3);
+    assert!(change.entities.remove.contains("3"));
+    assert_eq!(change.entities.upsert["2"]["managed"]["phase"], "spawning");
+    assert!(signal(&mut model, 2, Finished, 20).review_queued);
+    assert_eq!(model.take_reviews("chat").1.len(), 1);
+    model.close(2);
+    assert!(!model.managed.contains_key(&12));
+}
+
+#[test]
+fn a_hook_admitted_before_handoff_queues_review_on_the_replacement() {
+    let mut model = WindowAgents::default();
+    model.register_managed(ManagedRegistration {
+        leaf_id: 12,
+        tab_id: 2,
+        session_id: "chat".into(),
+        task: "check".into(),
+        cwd: None,
+        max_rounds: None,
+    });
+    model.open(2, Some(12), Some(2));
+    signal(&mut model, 2, Started, 10);
+    model.open(3, Some(12), Some(2));
+    assert!(!signal(&mut model, 2, Finished, 20).review_queued);
+
+    let event = AgentEvent {
+        pane_id: 12,
+        pty_id: 2,
+        agent: AgentName::Claude,
+        facts: HookFacts::new(HookKind::Stop),
+        at: 21,
+    };
+    let update = model.apply(2, ModelEvent::Hook(&event), 21);
+    assert!(update.review_queued);
+    assert_eq!(
+        update.entities.upsert["3"]["managed"]["pendingReview"],
+        true
+    );
+    assert_eq!(model.take_reviews("chat").1.len(), 1);
+}

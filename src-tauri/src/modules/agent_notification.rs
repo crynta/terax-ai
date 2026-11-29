@@ -5,14 +5,20 @@ use terax_state::agents::policy::{NotificationDelivery, NotificationEffect, Noti
 
 const EFFECT_EVENT: &str = "terax:agent-notification-effect";
 
-pub(super) fn load_settings(app: &AppHandle) -> Result<(), String> {
-    if app.get_store("terax-settings.json").is_none() {
+pub(super) async fn load_settings(app: &AppHandle) -> Result<(), String> {
+    if app.get_store("terax-settings.json").is_some() {
+        return Ok(());
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
         app.store_builder("terax-settings.json")
             .auto_save(std::time::Duration::from_millis(200))
             .build()
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 pub(super) fn settings(app: &AppHandle) -> NotificationSettings {
