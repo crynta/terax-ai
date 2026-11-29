@@ -46,9 +46,6 @@
       ],
       "project": [
         "src/**/*.{ts,tsx}"
-      ],
-      "ignoreDependencies": [
-        "@kobalte/core"
       ]
     }
   }
