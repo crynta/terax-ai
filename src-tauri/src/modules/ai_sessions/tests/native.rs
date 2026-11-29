@@ -91,3 +91,15 @@ fn file_edges_distinguish_canonical_envelopes_from_torn_or_foreign_files() {
     fs::write(&path, br#"{"version":3,"messages":[]}"#).unwrap();
     assert!(file_edges(&path) == FileEdges::OtherObject);
 }
+
+#[test]
+fn durable_saves_refresh_named_sessions_and_partial_checkpoints_keep_the_timestamp() {
+    let mut session = session_meta("old", "Project".into());
+    session.updated_at = 1;
+    let conversation = Conversation::new(Vec::new());
+    assert!(!update_after_save(&mut session, &conversation, false));
+    assert_eq!(session.updated_at, 1);
+    assert!(update_after_save(&mut session, &conversation, true));
+    assert_eq!(session.title, "Project");
+    assert!(session.updated_at > 1);
+}

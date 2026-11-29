@@ -178,21 +178,13 @@ async fn prepare_model(
     })
     .await?;
     let target = wire::resolve_model(&model, &settings).map_err(|e| e.to_string())?;
-    let mut key = None;
-    for account in [
-        target.keyring_account.as_deref(),
-        target.fallback_keyring_account,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        key = secrets::secrets_get(app.clone(), wire::KEYRING_SERVICE.into(), account.into())
+    let key = if let Some(account) = target.keyring_account.as_deref() {
+        secrets::secrets_get(app.clone(), wire::KEYRING_SERVICE.into(), account.into())
             .await?
-            .filter(|s| !s.is_empty());
-        if key.is_some() {
-            break;
-        }
-    }
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
     let memory = project_memory(app, root, workspace).await;
     let system = prompt::system(
         &model,

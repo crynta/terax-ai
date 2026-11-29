@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::{IpAddr, ToSocketAddrs};
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{future::Abortable, FutureExt, StreamExt};
@@ -9,6 +10,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{InvokeBody, JavaScriptChannelId, Request, Response};
 use tauri::{State, WebviewWindow};
+use terax_ai::runtime::RequestError;
 
 mod clients;
 mod ip;
@@ -39,10 +41,31 @@ fn is_blocked_host_name(host: &str) -> bool {
     )
 }
 
+fn permanent(message: String) -> RequestError {
+    RequestError {
+        message,
+        retryable: false,
+        previous_response_missing: false,
+    }
+}
+
+fn dns_failure(error: std::io::Error) -> RequestError {
+    use std::io::ErrorKind;
+    // Some system resolvers report transient and permanent lookup failures
+    // with the same opaque I/O kind. Bound retries in the runtime in that case.
+    RequestError {
+        retryable: !matches!(
+            error.kind(),
+            ErrorKind::NotFound | ErrorKind::InvalidInput | ErrorKind::PermissionDenied
+        ),
+        ..permanent(format!("dns: {error}"))
+    }
+}
+
 /// Resolve `host` once and return both its safety classification and the
 /// concrete IPs we resolved. Callers can pin reqwest to these IPs to defeat
 /// DNS rebinding (where a second lookup returns a different address).
-async fn resolve_and_classify(host: &str) -> Result<(IpKind, Vec<IpAddr>), String> {
+async fn resolve_and_classify(host: &str) -> Result<(IpKind, Vec<IpAddr>), RequestError> {
     // Direct literal? Skip DNS. `Url::host_str` keeps the brackets of IPv6.
     if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
         return Ok((ip_kind(ip), vec![ip]));
@@ -54,10 +77,10 @@ async fn resolve_and_classify(host: &str) -> Result<(IpKind, Vec<IpAddr>), Strin
             .map(|it| it.map(|a| a.ip()).collect::<Vec<_>>())
     })
     .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| format!("dns: {e}"))?;
+    .map_err(|e| permanent(e.to_string()))?
+    .map_err(dns_failure)?;
     if lookup.is_empty() {
-        return Err("dns: no addresses".into());
+        return Err(permanent("dns: no addresses".into()));
     }
     let mut worst = IpKind::Public;
     for ip in &lookup {
@@ -99,14 +122,14 @@ fn validate_url(url: &str, allow_private: bool) -> Result<reqwest::Url, String> 
 async fn classify_and_collect_safe_ips(
     host: &str,
     allow_private: bool,
-) -> Result<Vec<IpAddr>, String> {
+) -> Result<Vec<IpAddr>, RequestError> {
     let (worst, ips) = resolve_and_classify(host).await?;
     match worst {
-        IpKind::BlockedMetadata => return Err(format!("host not allowed: {host}")),
+        IpKind::BlockedMetadata => return Err(permanent(format!("host not allowed: {host}"))),
         IpKind::Loopback | IpKind::Private if !allow_private => {
-            return Err(format!(
+            return Err(permanent(format!(
                 "host {host} resolves to a private/loopback address; this endpoint requires explicit opt-in",
-            ));
+            )));
         }
         _ => {}
     }
@@ -119,7 +142,7 @@ async fn classify_and_collect_safe_ips(
         })
         .collect();
     if safe.is_empty() {
-        return Err(format!("host {host}: no safe IPs"));
+        return Err(permanent(format!("host {host}: no safe IPs")));
     }
     Ok(safe)
 }
@@ -155,7 +178,9 @@ pub async fn lm_ping(base_url: String) -> Result<u16, String> {
         .host_str()
         .ok_or_else(|| "missing host".to_string())?
         .to_string();
-    let safe_ips = classify_and_collect_safe_ips(&host, true).await?;
+    let safe_ips = classify_and_collect_safe_ips(&host, true)
+        .await
+        .map_err(|e| e.message)?;
 
     let client = client_for(Profile::Ping, &host, &safe_ips, true)?;
     client
@@ -169,23 +194,6 @@ pub async fn lm_ping(base_url: String) -> Result<u16, String> {
 // AI HTTP proxy — bypasses webview CORS / Mixed-Content / PNA so local-network
 // model servers (LM Studio, Ollama, vLLM) work in the production bundle.
 
-fn build_request(
-    client: &reqwest::Client,
-    method: &str,
-    url: reqwest::Url,
-    headers: Option<HashMap<String, String>>,
-    body: Option<Bytes>,
-) -> Result<reqwest::RequestBuilder, String> {
-    let method = Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-    let mut req = client.request(method, url);
-    let map = sanitize_headers(headers)?;
-    req = req.headers(map);
-    if let Some(b) = body {
-        req = req.body(b);
-    }
-    Ok(req)
-}
-
 async fn guarded_request(
     profile: Profile,
     url: &str,
@@ -193,12 +201,44 @@ async fn guarded_request(
     allow_private: bool,
     headers: Option<HashMap<String, String>>,
     body: Option<Bytes>,
-) -> Result<reqwest::RequestBuilder, String> {
-    let parsed = validate_url(url, allow_private)?;
-    let host = parsed.host_str().ok_or("missing host")?;
+) -> Result<reqwest::RequestBuilder, RequestError> {
+    let parsed = validate_url(url, allow_private).map_err(permanent)?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| permanent("missing host".into()))?;
+    let method = Method::from_bytes(method.as_bytes()).map_err(|e| permanent(e.to_string()))?;
+    let headers = sanitize_headers(headers).map_err(permanent)?;
     let ips = classify_and_collect_safe_ips(host, allow_private).await?;
-    let client = client_for(profile, host, &ips, allow_private)?;
-    build_request(&client, method, parsed, headers, body)
+    let client = client_for(profile, host, &ips, allow_private).map_err(permanent)?;
+    let mut request = client.request(method, parsed).headers(headers);
+    if let Some(body) = body {
+        request = request.body(body);
+    }
+    Ok(request)
+}
+
+fn previous_response_not_found(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .is_ok_and(|body| body["error"]["code"] == "previous_response_not_found")
+}
+
+async fn detects_missing_previous_response(mut response: reqwest::Response) -> bool {
+    const MAX_ERROR_BYTES: usize = 8 * 1024;
+    let read = async {
+        let mut body = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) if chunk.len() <= MAX_ERROR_BYTES - body.len() => {
+                    body.extend_from_slice(&chunk);
+                }
+                Ok(None) => return previous_response_not_found(&body),
+                _ => return false,
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), read)
+        .await
+        .unwrap_or(false)
 }
 
 pub(crate) struct ProviderTransport;
@@ -211,12 +251,9 @@ impl terax_ai::runtime::Transport for ProviderTransport {
         '_,
         Result<terax_ai::runtime::Body, terax_ai::runtime::RequestError>,
     > {
-        use terax_ai::runtime::{Body, RequestError};
+        use terax_ai::runtime::Body;
         Box::pin(async move {
-            let permanent = |message| RequestError {
-                message,
-                retryable: false,
-            };
+            let has_previous_response = request.body["previous_response_id"].is_string();
             let body = serde_json::to_vec(&request.body).map_err(|e| permanent(e.to_string()))?;
             if body.len() > MAX_REQUEST_BYTES {
                 return Err(permanent("provider request exceeds size limit".into()));
@@ -229,17 +266,19 @@ impl terax_ai::runtime::Transport for ProviderTransport {
                 Some(request.headers.into_iter().collect()),
                 Some(body.into()),
             )
-            .await
-            .map_err(permanent)?;
+            .await?;
             let response = req.send().await.map_err(|e| RequestError {
                 retryable: e.is_connect() || e.is_timeout(),
-                message: e.without_url().to_string(),
+                ..permanent(e.without_url().to_string())
             })?;
             let status = response.status();
             if !status.is_success() {
                 return Err(RequestError {
                     retryable: status.is_server_error() || matches!(status.as_u16(), 408 | 429),
-                    message: format!("provider returned HTTP {status}"),
+                    previous_response_missing: has_previous_response
+                        && matches!(status.as_u16(), 400 | 404)
+                        && detects_missing_previous_response(response).await,
+                    ..permanent(format!("provider returned HTTP {status}"))
                 });
             }
             Ok(Box::pin(
@@ -329,7 +368,8 @@ pub async fn ai_http_stream(
             let allow_private = allow_private_network.unwrap_or(false);
             let request =
                 guarded_request(Profile::Stream, &url, &method, allow_private, headers, body)
-                    .await?;
+                    .await
+                    .map_err(|e| e.message)?;
             let response = request.send().await.map_err(|e| e.to_string())?;
             let metadata = serde_json::to_vec(&StreamHeaders {
                 status: response.status().as_u16(),
@@ -455,6 +495,10 @@ pub async fn ai_http_ack(
 ) -> Result<(), String> {
     state.acknowledge(window.label(), &request_id, bytes)
 }
+
+#[cfg(test)]
+#[path = "net/tests/guarded_provider.rs"]
+mod guarded_provider_tests;
 
 #[cfg(test)]
 mod tests {

@@ -9,9 +9,11 @@ use tokio::{
     time::{self, Instant},
 };
 
+#[derive(Debug)]
 pub struct RequestError {
     pub message: String,
     pub retryable: bool,
+    pub previous_response_missing: bool,
 }
 pub type Body = BoxStream<'static, Result<Bytes, String>>;
 
@@ -67,16 +69,23 @@ impl<'a> Checkpoint<'a> {
     }
 
     async fn save(&mut self, decoder: &Decoder, usage: Option<&Value>) -> Result<(), String> {
-        self.first_pending = None;
-        self.due = None;
-        *self.last_saved = Some(Instant::now());
         let partial = json!({
             "role": "assistant",
             "id": self.id,
             "parts": decoder.snapshot_parts(),
             "metadata": {"usage": usage},
         });
-        self.journal.save_checkpoint(self.tail, partial).await
+        let result = self.journal.save_checkpoint(self.tail, partial).await;
+        let now = Instant::now();
+        if result.is_ok() {
+            self.first_pending = None;
+            self.due = None;
+            *self.last_saved = Some(now);
+        } else {
+            self.first_pending = Some(now);
+            self.due = Some(now + MIN_INTERVAL);
+        }
+        result
     }
 }
 
@@ -91,16 +100,21 @@ pub(super) async fn stream_step(
 ) -> Result<Step, Incomplete> {
     let mut decoder = Decoder::for_target(target);
     let result: Result<_,String> = async {
-        for attempt in 0..3 {
-            let encoded = wire::encode(target, key, request).map_err(|e| e.to_string())?;
-            let response = cancellable(cancel, http.send(encoded)).await?;
-            let mut body = match response {
-                Ok(body) => body,
-                Err(e) if e.retryable && attempt < 2 => {
-                    backoff(cancel, attempt).await?;
-                    continue;
+        let mut request = *request;
+        'attempts: for attempt in 0..3 {
+            let mut body = loop {
+                let encoded = wire::encode(target, key, &request).map_err(|e| e.to_string())?;
+                match cancellable(cancel, http.send(encoded)).await? {
+                    Ok(body) => break body,
+                    Err(e) if e.previous_response_missing && request.previous_response_id.is_some() => {
+                        request.previous_response_id = None;
+                    }
+                    Err(e) if e.retryable && attempt < 2 => {
+                        backoff(cancel, attempt).await?;
+                        continue 'attempts;
+                    }
+                    Err(e) => return Err(e.message),
                 }
-                Err(e) => return Err(e.message),
             };
             let mut delivered = false;
             let mut usage = None;

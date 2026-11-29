@@ -11,6 +11,7 @@ pub struct HttpRequest {
     pub allow_private: bool,
 }
 
+#[derive(Clone, Copy)]
 pub struct StepRequest<'a> {
     pub stable_system: &'a str,
     pub plan_system: Option<&'a str>,
@@ -326,12 +327,19 @@ fn responses(target: &ModelTarget, step: &StepRequest<'_>) -> Result<Value, Wire
         };
         input.extend(system_strings(step).map(|text| json!({"role": role, "content":text})));
     }
-    for message in step.messages {
+    let messages = if previous_id.is_some() {
+        &step.messages[step.messages.len().saturating_sub(1)..]
+    } else {
+        step.messages
+    };
+    for message in messages {
         let role = role(message);
         if !matches!(role, "user" | "assistant") {
             continue;
         }
         let mut items = Vec::new();
+        let mut text_items = BTreeMap::<&str, usize>::new();
+        let mut last_identified_text = None;
         let mut results = Vec::new();
         for part in values(&message["parts"]) {
             if previous_id.is_none() {
@@ -345,22 +353,31 @@ fn responses(target: &ModelTarget, step: &StepRequest<'_>) -> Result<Value, Wire
                         vec![json!({"type": "input_text", "text": text(part)})],
                     ),
                     "text" => {
-                        if let Some(id) = item_id {
-                            if seen_items.insert(id) {
-                                items.push(json!({"type":"item_reference", "id":id}));
-                            }
+                        let content = json!({"type": "output_text", "text": text(part)});
+                        if let Some(&index) = item_id.and_then(|id| text_items.get(id)) {
+                            items[index]["content"]
+                                .as_array_mut()
+                                .expect("assistant content")
+                                .push(content);
+                        } else if item_id.is_none()
+                            && meta["phase"].is_null()
+                            && last_identified_text != items.len().checked_sub(1)
+                        {
+                            push_blocks(&mut items, "assistant", "content", vec![content]);
                         } else {
-                            let content = json!({"type": "output_text", "text": text(part)});
-                            if let Some(phase) = meta["phase"].as_str() {
-                                items.push(
-                                    json!({"role":"assistant","content":[content],"phase":phase}),
-                                );
-                            } else {
-                                push_blocks(&mut items, "assistant", "content", vec![content]);
+                            if let Some(id) = item_id {
+                                text_items.insert(id, items.len());
+                                last_identified_text = Some(items.len());
                             }
+                            let mut message = json!({"role":"assistant","content":[content]});
+                            if let Some(phase) = meta["phase"].as_str() {
+                                message["phase"] = json!(phase);
+                            }
+                            items.push(message);
                         }
                     }
                     "reasoning" if role == "assistant" => {
+                        // Local replay can only carry reasoning that the provider made portable.
                         if let Some(encrypted) = meta["reasoningEncryptedContent"].as_str() {
                             let mut item = json!({"type":"reasoning", "encrypted_content":encrypted, "summary":[]});
                             if let Some(id) = item_id {
@@ -374,10 +391,6 @@ fn responses(target: &ModelTarget, step: &StepRequest<'_>) -> Result<Value, Wire
                                     json!([{"type":"summary_text", "text":text(part)}]);
                             }
                             items.push(item);
-                        } else if let Some(id) = item_id
-                            && seen_items.insert(id)
-                        {
-                            items.push(json!({"type":"item_reference", "id":id}));
                         }
                     }
                     _ if role == "user" && is_image(part) => push_blocks(

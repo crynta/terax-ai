@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use serde_json::{Value, json};
 
@@ -19,6 +19,8 @@ pub struct Decoder {
     calls: BTreeMap<u64, Call>,
     call_ids: BTreeSet<String>,
     usage: Option<Usage>,
+    anthropic_uncached_input: u64,
+    anthropic_cache_write: u64,
     finish_reason: Option<String>,
     closed: bool,
     received: usize,
@@ -44,6 +46,8 @@ impl Decoder {
             calls: BTreeMap::new(),
             call_ids: BTreeSet::new(),
             usage: None,
+            anthropic_uncached_input: 0,
+            anthropic_cache_write: 0,
             finish_reason: None,
             closed: false,
             received: 0,
@@ -257,18 +261,19 @@ impl Decoder {
     }
 
     fn ready(&mut self, index: u64, events: &mut Vec<WireEvent>) -> Result<(), WireError> {
-        let call = self
-            .calls
-            .remove(&index)
-            .ok_or_else(|| malformed("tool completion without an open call"))?;
-        let input = if call.arguments.is_empty() {
+        let Entry::Occupied(pending) = self.calls.entry(index) else {
+            return Err(malformed("tool completion without an open call"));
+        };
+        let arguments = &pending.get().arguments;
+        let input = if arguments.is_empty() {
             json!({})
         } else {
-            serde_json::from_str(&call.arguments).map_err(|_| malformed("tool argument JSON"))?
+            serde_json::from_str(arguments).map_err(|_| malformed("tool argument JSON"))?
         };
         if !input.is_object() {
             return Err(malformed("tool arguments must be an object"));
         }
+        let call = pending.remove();
         let mut part = json!({
             "type": format!("tool-{}", call.name), "toolCallId": call.id, "state": "input-available", "input": input,
         });
@@ -319,9 +324,7 @@ impl Decoder {
     ) -> Result<(), WireError> {
         match kind {
             "message_start" => {
-                if value["message"]["usage"].is_object() {
-                    self.usage = Some(anthropic_usage(&value["message"]["usage"]));
-                }
+                self.merge_anthropic_usage(&value["message"]["usage"]);
             }
             "content_block_start" => {
                 let index = number(value, "index")?;
@@ -404,18 +407,7 @@ impl Decoder {
                 }
             }
             "message_delta" => {
-                if value["usage"].is_object() {
-                    let aggregate = self.usage.get_or_insert_with(Usage::default);
-                    if let Some(output) = value["usage"]["output_tokens"].as_u64() {
-                        aggregate.output_tokens = output;
-                    }
-                    if value["usage"]["input_tokens"].is_number() {
-                        aggregate.input_tokens = anthropic_usage(&value["usage"]).input_tokens;
-                    }
-                    if let Some(cached) = value["usage"]["cache_read_input_tokens"].as_u64() {
-                        aggregate.cached_input_tokens = cached;
-                    }
-                }
+                self.merge_anthropic_usage(&value["usage"]);
                 if let Some(reason) = value["delta"]["stop_reason"].as_str() {
                     self.finish_reason = Some(normalize_finish(reason).into());
                 }
@@ -433,6 +425,29 @@ impl Decoder {
             _ => {}
         }
         Ok(())
+    }
+
+    fn merge_anthropic_usage(&mut self, value: &Value) {
+        if !value.is_object() {
+            return;
+        }
+        let usage = self.usage.get_or_insert_with(Usage::default);
+        if let Some(input) = value["input_tokens"].as_u64() {
+            self.anthropic_uncached_input = input;
+        }
+        if let Some(read) = value["cache_read_input_tokens"].as_u64() {
+            usage.cached_input_tokens = read;
+        }
+        if let Some(write) = value["cache_creation_input_tokens"].as_u64() {
+            self.anthropic_cache_write = write;
+        }
+        if let Some(output) = value["output_tokens"].as_u64() {
+            usage.output_tokens = output;
+        }
+        usage.input_tokens = self
+            .anthropic_uncached_input
+            .saturating_add(usage.cached_input_tokens)
+            .saturating_add(self.anthropic_cache_write);
     }
 
     fn responses(
@@ -595,6 +610,9 @@ impl Decoder {
                 if self.parts[slot].get("providerMetadata") != Some(&meta) || !summary.is_empty() {
                     self.text((index, 0), &summary, true, Some(meta), events);
                 }
+            }
+            Some("function_call") if item["status"] == "incomplete" => {
+                return Err(malformed("unfinished tool arguments"));
             }
             Some("function_call") if self.calls.contains_key(&index) => {
                 if let Some(arguments) = item["arguments"].as_str() {
@@ -790,17 +808,6 @@ fn array(value: &Value) -> impl Iterator<Item = &Value> {
 
 fn count(value: &Value, name: &str) -> u64 {
     value[name].as_u64().unwrap_or_default()
-}
-
-fn anthropic_usage(value: &Value) -> Usage {
-    let cached = count(value, "cache_read_input_tokens");
-    Usage {
-        input_tokens: count(value, "input_tokens")
-            .saturating_add(cached)
-            .saturating_add(count(value, "cache_creation_input_tokens")),
-        output_tokens: count(value, "output_tokens"),
-        cached_input_tokens: cached,
-    }
 }
 
 fn normalize_finish(reason: &str) -> &str {

@@ -13,6 +13,7 @@ enum Reply {
     PendingAfter(Bytes),
     CompletesAfter(Bytes),
     RetryableFailure,
+    MissingPreviousResponse,
 }
 
 struct TransportStub {
@@ -51,6 +52,12 @@ impl Transport for TransportStub {
                 Reply::RetryableFailure => Err(RequestError {
                     message: "busy".into(),
                     retryable: true,
+                    previous_response_missing: false,
+                }),
+                Reply::MissingPreviousResponse => Err(RequestError {
+                    message: "provider returned HTTP 400".into(),
+                    retryable: false,
+                    previous_response_missing: true,
                 }),
             }
         })
@@ -82,11 +89,35 @@ impl ToolHost for HostStub {
 }
 
 #[derive(Default)]
-struct JournalStub(Mutex<Vec<Value>>, tokio::sync::Notify);
+struct JournalStub {
+    saved: Mutex<Vec<Value>>,
+    checkpoint: tokio::sync::Notify,
+    fail_checkpoint_once: std::sync::atomic::AtomicBool,
+    fail_tool_state: Option<&'static str>,
+}
+
+impl JournalStub {
+    async fn wait_for_checkpoint(&self) {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            self.checkpoint.notified(),
+        )
+        .await
+        .expect("timed out waiting for a saved checkpoint");
+    }
+}
 
 impl Journal for JournalStub {
     fn save<'a>(&'a self, tail: &'a [Value]) -> BoxFuture<'a, Result<(), String>> {
-        *self.0.lock().unwrap() = tail.to_owned();
+        if let Some(state) = self.fail_tool_state
+            && tail
+                .iter()
+                .flat_map(|m| m["parts"].as_array().into_iter().flatten())
+                .any(|p| p["state"] == state)
+        {
+            return Box::pin(async { Err("journal unavailable".into()) });
+        }
+        *self.saved.lock().unwrap() = tail.to_owned();
         Box::pin(async { Ok(()) })
     }
 
@@ -96,10 +127,16 @@ impl Journal for JournalStub {
         partial: Value,
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
+            if self
+                .fail_checkpoint_once
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err("transient checkpoint failure".into());
+            }
             let mut snapshot = tail.to_vec();
             snapshot.push(partial);
             self.save(&snapshot).await?;
-            self.1.notify_one();
+            self.checkpoint.notify_one();
             Ok(())
         })
     }
@@ -243,7 +280,7 @@ async fn approval_and_denial_persist_and_resume() {
         let decision = async {
             let event = until(&mut events, |event| event["type"] == "approval").await;
             let id = event["value"]["id"].as_str().unwrap();
-            let tail = fixture.journal.0.lock().unwrap().clone();
+            let tail = fixture.journal.saved.lock().unwrap().clone();
             let tool_part = part(&tail[0], "tool-bash_run");
             assert_eq!(tool_part["approval"]["id"], id);
             assert_eq!(tool_part["state"], "approval-requested");
@@ -256,7 +293,7 @@ async fn approval_and_denial_persist_and_resume() {
         assert_eq!(outcome.unwrap().steps, 2);
         let shell = fixture.host.shell.lock().unwrap();
         assert_eq!(shell.len(), usize::from(approved));
-        let tail = fixture.journal.0.lock().unwrap();
+        let tail = fixture.journal.saved.lock().unwrap();
         let tool_part = part(&tail[0], "tool-bash_run");
         assert_eq!(tool_part["approval"]["approved"], approved);
         assert_eq!(
@@ -283,6 +320,69 @@ async fn approval_and_denial_persist_and_resume() {
 }
 
 #[tokio::test]
+async fn responses_continuation_recovers_expired_response_with_saved_tool_output() {
+    let responses = |frames: &[Value]| {
+        Reply::Body(
+            frames
+                .iter()
+                .map(|frame| Ok(Bytes::from(format!("data: {frame}\n\n"))))
+                .collect(),
+        )
+    };
+    let (mut fixture, mut events) = Fixture::new(vec![
+        responses(&[
+            json!({"type":"response.output_item.done","output_index":0,"item":{
+                "id":"msg_old","type":"message","phase":"commentary",
+                "content":[{"type":"output_text","text":"I will check."}]
+            }}),
+            json!({"type":"response.output_item.done","output_index":1,"item":{
+                "id":"fc_old","type":"function_call","call_id":"call_1","name":"bash_run",
+                "status":"completed","arguments":json!({"command":"pnpm check-types"}).to_string()
+            }}),
+            json!({"type":"response.completed","response":{"id":"resp_expired"}}),
+        ]),
+        Reply::MissingPreviousResponse,
+        responses(&[
+            json!({"type":"response.output_text.delta","output_index":0,"delta":"Checked."}),
+            json!({"type":"response.completed","response":{"id":"resp_fresh"}}),
+        ]),
+    ]);
+    fixture.target = resolve_model("gpt-5.4-mini", &ModelSettings::default()).unwrap();
+    let decision = async {
+        let event = until(&mut events, |event| event["type"] == "approval").await;
+        fixture
+            .control
+            .decide(event["value"]["id"].as_str().unwrap(), true)
+            .unwrap();
+    };
+    let (outcome, ()) = tokio::join!(fixture.turn(), decision);
+    assert_eq!(outcome.unwrap().steps, 2);
+    assert_eq!(*fixture.host.shell.lock().unwrap(), ["pnpm check-types"]);
+
+    let requests = fixture.http.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[1]["previous_response_id"], "resp_expired");
+    let continuation = requests[1]["input"].as_array().unwrap();
+    assert_eq!(continuation.len(), 1);
+    assert_eq!(continuation[0]["type"], "function_call_output");
+    assert_eq!(continuation[0]["call_id"], "call_1");
+    assert!(requests[2].get("previous_response_id").is_none());
+    let replay = requests[2]["input"].as_array().unwrap();
+    assert!(replay.iter().any(|item| item["role"] == "user"));
+    assert!(
+        replay
+            .iter()
+            .any(|item| item["content"][0]["text"] == "I will check.")
+    );
+    assert!(
+        replay
+            .iter()
+            .any(|item| item["type"] == "function_call" && item["call_id"] == "call_1")
+    );
+    assert_eq!(replay.last(), continuation.first());
+}
+
+#[tokio::test]
 async fn cancellation_during_approval_never_calls_the_host() {
     let (fixture, mut events) = Fixture::new(vec![tool_call(
         1,
@@ -303,7 +403,7 @@ async fn cancellation_during_approval_never_calls_the_host() {
     assert_eq!(outcome.unwrap_err(), "turn cancelled");
     assert!(fixture.host.shell.lock().unwrap().is_empty());
     assert_eq!(
-        part(&fixture.journal.0.lock().unwrap()[0], "tool-bash_run")["state"],
+        part(&fixture.journal.saved.lock().unwrap()[0], "tool-bash_run")["state"],
         "output-denied"
     );
 }
@@ -324,7 +424,7 @@ async fn cancellation_interrupts_a_stalled_stream_and_keeps_partial_text() {
     let (outcome, ()) = tokio::join!(fixture.turn(), cancel);
     assert_eq!(outcome.unwrap_err(), "turn cancelled");
     assert_eq!(
-        part(&fixture.journal.0.lock().unwrap()[0], "text")["text"],
+        part(&fixture.journal.saved.lock().unwrap()[0], "text")["text"],
         "Started"
     );
     assert_eq!(fixture.http.requests.lock().unwrap().len(), 1);
@@ -357,7 +457,7 @@ async fn parent_tool_loop_stops_at_twenty_four_steps() {
     let outcome = fixture.turn().await.unwrap();
     assert_eq!(outcome.steps, 24);
     assert!(outcome.hit_step_cap);
-    assert_eq!(fixture.journal.0.lock().unwrap().len(), 24);
+    assert_eq!(fixture.journal.saved.lock().unwrap().len(), 24);
 }
 
 #[tokio::test]
@@ -387,7 +487,7 @@ async fn child_caps_at_twelve_and_denies_tools_outside_its_read_only_set() {
             .iter()
             .any(|tool| tool["function"]["name"] == "bash_run")
     );
-    let tail = fixture.journal.0.lock().unwrap();
+    let tail = fixture.journal.saved.lock().unwrap();
     assert_eq!(
         part(&tail[0], "tool-run_subagent")["output"]["stepCount"],
         12
@@ -417,10 +517,10 @@ async fn a_quiet_stream_checkpoints_partial_parts_then_abort_flushes_the_same_me
         })
         .await;
         let started = tokio::time::Instant::now();
-        assert!(fixture.journal.0.lock().unwrap().is_empty());
-        fixture.journal.1.notified().await;
+        assert!(fixture.journal.saved.lock().unwrap().is_empty());
+        fixture.journal.wait_for_checkpoint().await;
         assert_eq!(started.elapsed(), std::time::Duration::from_secs(1));
-        let tail = fixture.journal.0.lock().unwrap().clone();
+        let tail = fixture.journal.saved.lock().unwrap().clone();
         assert_eq!(part(&tail[0], "text")["text"], "Checking");
         assert_eq!(part(&tail[0], "reasoning")["text"], "Inspect the source");
         let tool = part(&tail[0], "tool-read_file");
@@ -431,7 +531,7 @@ async fn a_quiet_stream_checkpoints_partial_parts_then_abort_flushes_the_same_me
     };
     let (result, checkpoint_id) = tokio::join!(fixture.turn(), inspect_checkpoint);
     assert_eq!(result.unwrap_err(), "turn cancelled");
-    let tail = fixture.journal.0.lock().unwrap();
+    let tail = fixture.journal.saved.lock().unwrap();
     assert_eq!(tail.len(), 1);
     assert_eq!(tail[0]["id"], checkpoint_id);
     assert_eq!(tail[0]["metadata"]["error"], "turn cancelled");
@@ -448,16 +548,88 @@ async fn terminal_stream_flush_replaces_a_checkpoint_with_the_completed_message(
         None,
     ))]);
     let inspect_checkpoint = async {
-        fixture.journal.1.notified().await;
-        let tail = fixture.journal.0.lock().unwrap();
+        fixture.journal.wait_for_checkpoint().await;
+        let tail = fixture.journal.saved.lock().unwrap();
         assert_eq!(part(&tail[0], "text")["text"], "Check");
         tail[0]["id"].clone()
     };
     let (result, checkpoint_id) = tokio::join!(fixture.turn(), inspect_checkpoint);
     assert_eq!(result.unwrap().steps, 1);
-    let tail = fixture.journal.0.lock().unwrap();
+    let tail = fixture.journal.saved.lock().unwrap();
     assert_eq!(tail.len(), 1);
     assert_eq!(tail[0]["id"], checkpoint_id);
     assert_eq!(part(&tail[0], "text")["text"], "Check done.");
     assert_eq!(tail[0]["metadata"]["finishReason"], "stop");
+}
+
+#[tokio::test]
+async fn approval_survives_a_failed_result_save_and_a_failed_intent_save_prevents_dispatch() {
+    for (failure, calls, saved) in [
+        ("output-error", 0, "approval-requested"),
+        ("output-available", 1, "output-error"),
+    ] {
+        let (mut fixture, mut events) = Fixture::new(vec![tool_call(
+            1,
+            "bash_run",
+            &json!({"command":"echo ok"}),
+        )]);
+        fixture.journal.fail_tool_state = Some(failure);
+        let approve = async {
+            let event = until(&mut events, |e| e["type"] == "approval").await;
+            fixture
+                .control
+                .decide(event["value"]["id"].as_str().unwrap(), true)
+                .unwrap();
+        };
+        let (outcome, ()) = tokio::join!(fixture.turn(), approve);
+        assert_eq!(outcome.unwrap_err(), "journal unavailable");
+        assert_eq!(fixture.host.shell.lock().unwrap().len(), calls);
+        let snapshot = fixture.journal.saved.lock().unwrap();
+        let tool = part(&snapshot[0], "tool-bash_run");
+        assert_eq!(tool["state"], saved);
+        if calls == 1 {
+            assert_eq!(tool["approval"]["approved"], true);
+            assert!(
+                tool["errorText"]
+                    .as_str()
+                    .unwrap()
+                    .contains("outcome is unknown")
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn retries_a_failed_checkpoint_while_the_stream_is_quiet() {
+    let (fixture, mut events) = Fixture::new(vec![Reply::PendingAfter(sse(
+        json!({"content":"partial"}),
+        None,
+    ))]);
+    fixture
+        .journal
+        .fail_checkpoint_once
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let inspect = async {
+        until(&mut events, |e| e["type"] == "checkpointFailed").await;
+        let failed_at = tokio::time::Instant::now();
+        fixture.journal.wait_for_checkpoint().await;
+        assert_eq!(failed_at.elapsed(), std::time::Duration::from_secs(2));
+        assert_eq!(
+            part(&fixture.journal.saved.lock().unwrap()[0], "text")["text"],
+            "partial"
+        );
+        fixture.control.cancel();
+    };
+    let (result, ()) = tokio::join!(fixture.turn(), inspect);
+    assert_eq!(result.unwrap_err(), "turn cancelled");
+}
+
+#[test]
+fn labels_use_the_filename_for_either_path_separator() {
+    for path in [r"C:\work\src\main.rs", "/work/src/main.rs"] {
+        assert_eq!(
+            label::step_label(&[json!({"type":"tool-read_file","input":{"path":path}})]).as_deref(),
+            Some("Reading main.rs")
+        );
+    }
 }

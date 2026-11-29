@@ -123,11 +123,7 @@ impl Turn<'_> {
                 stable_system: system,
                 plan_system: (ctx.plan_mode && child.is_none()).then_some(prompt::PLAN.trim_end()),
                 tools: &tools,
-                messages: if previous.is_some() {
-                    &history[history.len() - 1..]
-                } else {
-                    &history
-                },
+                messages: &history,
                 previous_response_id: previous.as_deref(),
                 temperature: None,
             };
@@ -210,6 +206,11 @@ impl Turn<'_> {
                         decision?;
                         continue;
                     }
+                    // If dispatch is interrupted, the saved result must be safe to replay
+                    // as history even when the tool already changed the workspace.
+                    part["state"] = "output-error".into();
+                    part["errorText"] = "Execution approved. The outcome is unknown until a result is saved. Check the workspace before retrying.".into();
+                    self.journal.save(&history[original..]).await?;
                 }
                 let output = if !available
                     || (child.is_some()
@@ -226,6 +227,9 @@ impl Turn<'_> {
                     tools::execute(self.host, ctx, &name, input, approved, cancel.clone()).await
                 };
                 let part = &mut history[last]["parts"][i];
+                if approved {
+                    part.as_object_mut().unwrap().remove("errorText");
+                }
                 part["state"] = "output-available".into();
                 part["output"] = output;
                 events.publish(Event::ToolResult(part));

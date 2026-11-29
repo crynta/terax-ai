@@ -28,7 +28,7 @@ pub(super) fn step_label(parts: &[Value]) -> Option<String> {
         let path = input["path"]
             .as_str()
             .unwrap_or("")
-            .rsplit('/')
+            .rsplit(['/', '\\'])
             .next()
             .unwrap_or("");
         let pattern = || clipped(input["pattern"].as_str().unwrap_or(""), 40);

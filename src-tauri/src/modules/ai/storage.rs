@@ -161,14 +161,31 @@ pub struct Profiles {
     active_id: String,
 }
 
+static PROFILE_ACCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn selected_profile<'a>(
+    candidate: Option<&'a str>,
+    builtin: &[Value],
+    custom: &[Value],
+) -> &'a str {
+    candidate
+        .filter(|id| {
+            builtin
+                .iter()
+                .chain(custom)
+                .any(|p| p["id"].as_str() == Some(*id))
+        })
+        .unwrap_or(DEFAULT_PROFILE)
+}
+
 fn load_profiles(app: &tauri::AppHandle) -> Result<Profiles, String> {
+    let _guard = PROFILE_ACCESS.lock().unwrap();
     let store = app.store(PROFILES).map_err(|e| e.to_string())?;
     let custom = stored_list(&store, "customAgents")?;
     let builtin = builtin_profiles();
-    let active_id = store
-        .get("activeAgentId")
-        .and_then(|id| id.as_str().map(str::to_owned))
-        .unwrap_or_else(|| DEFAULT_PROFILE.into());
+    let stored = store.get("activeAgentId");
+    let active_id =
+        selected_profile(stored.as_ref().and_then(Value::as_str), &builtin, &custom).to_owned();
     Ok(Profiles {
         custom,
         builtin,
@@ -209,22 +226,36 @@ pub async fn ai_profiles_save(
     active_id: Option<String>,
 ) -> Result<(), String> {
     blocking(move || {
+        let _guard = PROFILE_ACCESS.lock().unwrap();
         let store = app.store(PROFILES).map_err(|e| e.to_string())?;
-        if let Some(custom) = custom {
+        let replace_custom = custom.is_some();
+        let custom = if let Some(custom) = custom {
             if custom
                 .iter()
                 .any(|p| !valid_id(&p.id) || p.built_in || p.name.trim().is_empty())
             {
                 return Err("invalid custom agent profile".into());
             }
-            store.set(
-                "customAgents",
-                serde_json::to_value(custom).map_err(|e| e.to_string())?,
-            );
+            custom
+                .into_iter()
+                .map(serde_json::to_value)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        } else {
+            stored_list(&store, "customAgents")?
+        };
+        let stored = store.get("activeAgentId");
+        let candidate = active_id
+            .as_deref()
+            .or_else(|| stored.as_ref().and_then(Value::as_str));
+        let selected = selected_profile(candidate, &builtin_profiles(), &custom);
+        if active_id.as_deref().is_some_and(|id| id != selected) {
+            return Err("unknown active agent profile".into());
         }
-        if let Some(id) = active_id {
-            store.set("activeAgentId", Value::String(id));
+        if replace_custom {
+            store.set("customAgents", Value::Array(custom));
         }
+        store.set("activeAgentId", selected);
         store.save().map_err(|e| e.to_string())?;
         app.emit("terax://ai-agents-changed", ())
             .map_err(|e| e.to_string())
@@ -303,3 +334,7 @@ fn builtin_profiles() -> Vec<Value> {
         }),
     ]
 }
+
+#[cfg(test)]
+#[path = "tests/storage.rs"]
+mod tests;

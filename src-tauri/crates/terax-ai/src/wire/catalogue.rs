@@ -1233,7 +1233,6 @@ pub struct ModelTarget {
     pub provider: &'static str,
     pub model_id: String,
     pub keyring_account: Option<String>,
-    pub fallback_keyring_account: Option<&'static str>,
     pub key_required: bool,
     pub context_limit: u64,
     pub keeps_reasoning: bool,
@@ -1258,7 +1257,6 @@ pub fn resolve_model(model_id: &str, settings: &ModelSettings) -> Result<ModelTa
         )?;
         target.context_limit = endpoint.context_limit;
         target.keyring_account = Some(format!("compat-{endpoint_id}-api-key"));
-        target.fallback_keyring_account = Some("openai-compatible-api-key");
         return Ok(target);
     }
     let model = MODELS
@@ -1349,7 +1347,6 @@ pub fn resolve_model(model_id: &str, settings: &ModelSettings) -> Result<ModelTa
         model_id: model_id.to_owned(),
         keyring_account: (!provider.keyring_account.is_empty())
             .then(|| provider.keyring_account.to_owned()),
-        fallback_keyring_account: None,
         key_required: !provider.key_optional && !provider.keyring_account.is_empty(),
         context_limit: if model.provider == "openai-compatible" {
             settings

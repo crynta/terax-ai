@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 fn tool_name(part: &Value) -> Option<&str> {
     let kind = part["type"].as_str()?;
@@ -108,33 +108,34 @@ pub fn prepare_history(messages: &mut Vec<Value>, keeps_reasoning: bool, limit: 
     if bytes < threshold(55) {
         return 0;
     }
-    let mut last_read = HashMap::new();
-    let mut mutated = HashSet::new();
-    for (i, m) in messages.iter().enumerate() {
-        for p in parts(m) {
-            let Some(path) = p["input"]["path"].as_str() else {
+    let mut superseded = HashSet::new();
+    let mut stale = false;
+    for message in messages.iter_mut().rev() {
+        for part in message["parts"].as_array_mut().into_iter().flatten().rev() {
+            let Some(path) = part["input"]["path"].as_str() else {
                 continue;
             };
-            match tool_name(p) {
+            let output = &part["output"];
+            if part["state"] != "output-available" || output.get("error").is_some() {
+                continue;
+            }
+            match tool_name(part) {
                 Some("read_file") => {
-                    last_read.insert(path.to_string(), i);
+                    if superseded.contains(path) {
+                        stale |= elide(part);
+                    } else if output["content"].is_string()
+                        && output.get("start_line").is_none()
+                        && output["truncated"] != true
+                    {
+                        superseded.insert(path.to_owned());
+                    }
                 }
-                Some("edit" | "multi_edit" | "write_file" | "create_directory") => {
-                    mutated.insert(path.to_string());
+                Some("edit" | "multi_edit" | "write_file" | "create_directory")
+                    if output["queued_for_plan_review"] != true =>
+                {
+                    superseded.insert(path.to_owned());
                 }
                 _ => {}
-            }
-        }
-    }
-    let mut stale = false;
-    for (i, m) in messages.iter_mut().enumerate() {
-        for p in m["parts"].as_array_mut().into_iter().flatten() {
-            if tool_name(p) == Some("read_file")
-                && p["input"]["path"].as_str().is_some_and(|path| {
-                    mutated.contains(path) || last_read.get(path).is_some_and(|latest| *latest > i)
-                })
-            {
-                stale |= elide(p);
             }
         }
     }

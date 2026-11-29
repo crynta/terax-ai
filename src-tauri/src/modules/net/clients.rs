@@ -18,6 +18,7 @@ use super::{ip_kind, is_blocked_host_name, IpKind};
 pub const IDLE_TTL: Duration = Duration::from_secs(90);
 /// Distinct hosts kept warm; a handful of providers plus local servers.
 pub const MAX_CLIENTS: usize = 8;
+const PROVIDER_READ_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Profile {
@@ -202,6 +203,9 @@ fn redirect_policy(profile: Profile, allow_private: bool) -> reqwest::redirect::
 fn build_client(key: &ClientKey) -> Result<reqwest::Client, String> {
     ensure_crypto_provider();
     let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
+    if key.profile == Profile::Provider {
+        builder = builder.no_proxy().read_timeout(PROVIDER_READ_TIMEOUT);
+    }
     // Pin the resolver to the addresses that passed classification. Without
     // this, reqwest's own lookup could return a different (private or
     // metadata) address between classify and connect. The port is filled in

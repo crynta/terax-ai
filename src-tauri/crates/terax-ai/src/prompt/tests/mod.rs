@@ -79,7 +79,7 @@ fn compaction_elides_only_stale_results_and_preserves_tool_arguments() {
         read("1", "a"),
         read("2", "a"),
         read("3", "b"),
-        json!({"role":"assistant","parts":[{"type":"tool-edit","input":{"path":"b"}}]}),
+        json!({"role":"assistant","parts":[{"type":"tool-edit","input":{"path":"b"},"state":"output-available","output":{"ok":true}}]}),
     ];
     assert_eq!(prepare_history(&mut messages, true, 100_000), 0);
     assert_eq!(prepare_history(&mut messages, true, 1_000), 1);
@@ -124,4 +124,18 @@ fn migration_replays_completed_steps_in_order() {
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0]["parts"][0]["type"], "tool-read_file");
     assert_eq!(messages[1]["parts"][0]["text"], "read one");
+}
+
+#[test]
+fn compaction_preserves_the_read_after_a_mutation_in_the_same_step() {
+    let mut message = read("before", "a");
+    message["parts"].as_array_mut().unwrap().extend([
+        json!({"type":"tool-edit","input":{"path":"a"},"state":"output-available","output":{"ok":true}}),
+        read("after", "a")["parts"][0].clone(),
+        json!({"type":"tool-read_file","input":{"path":"a"},"state":"output-available","output":{"unchanged":true}}),
+    ]);
+    let mut history = vec![message];
+    prepare_history(&mut history, true, 1_000);
+    assert_eq!(history[0]["parts"][0]["output"]["__elided"], true);
+    assert!(history[0]["parts"][2]["output"]["content"].is_string());
 }

@@ -143,6 +143,98 @@ fn responses_continuation_sends_only_tool_outputs_and_replays_encrypted_reasonin
 }
 
 #[test]
+fn responses_full_history_replays_grouped_assistant_text_inline() {
+    let (_, parts) = transcript(
+        Protocol::Responses,
+        &[
+            json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"msg_old","delta":"first"}),
+            json!({"type":"response.output_item.done","output_index":0,"item":{
+                "type":"message","id":"msg_old","phase":"commentary",
+                "content":[{"type":"output_text","text":"first"},{"type":"output_text","text":"second"}]
+            }}),
+            json!({"type":"response.output_item.done","output_index":1,"item":{
+                "type":"message","id":"msg_final","phase":"final_answer",
+                "content":[{"type":"output_text","text":"answer"}]
+            }}),
+            json!({"type":"response.completed","response":{"id":"resp_old"}}),
+        ],
+    );
+    assert_eq!(parts[0]["providerMetadata"]["openai"]["itemId"], "msg_old");
+    let replay = request(
+        "gpt-5.4-mini",
+        &[json!({"role":"assistant","parts":parts})],
+        None,
+    );
+    assert_eq!(
+        replay["input"].as_array().unwrap()[2..],
+        [
+            json!({"role":"assistant","phase":"commentary","content":[
+                {"type":"output_text","text":"first"},{"type":"output_text","text":"second"}
+            ]}),
+            json!({"role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"answer"}]}),
+        ]
+    );
+}
+
+#[test]
+fn responses_does_not_finalize_explicitly_incomplete_calls() {
+    let item = json!({
+        "type":"function_call","id":"fc_partial","call_id":"partial","name":"lookup",
+        "status":"incomplete","arguments":"{}"
+    });
+    for terminal in [
+        json!({"type":"response.output_item.done","output_index":0,"item":item}),
+        json!({"type":"response.incomplete","response":{"output":[item]}}),
+    ] {
+        for started in [false, true] {
+            let mut frames = Vec::new();
+            if started {
+                frames.push(
+                    json!({"type":"response.output_item.added","output_index":0,"item":item}),
+                );
+            }
+            frames.push(terminal.clone());
+            let (events, parts) = transcript(Protocol::Responses, &frames);
+            assert!(matches!(events.last(), Some(WireEvent::Error(_))));
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, WireEvent::ToolCallReady { .. }))
+            );
+            assert!(parts.iter().all(|part| part["state"] != "input-available"));
+        }
+    }
+}
+
+#[test]
+fn anthropic_usage_merges_omitted_and_explicit_zero_counters() {
+    for (delta, input_tokens, cached_input_tokens) in [
+        (json!({"input_tokens":13,"output_tokens":5}), 20, 3),
+        (
+            json!({"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":5}),
+            13,
+            0,
+        ),
+    ] {
+        let (events, _) = transcript(
+            Protocol::Anthropic,
+            &[
+                json!({"type":"message_start","message":{"usage":{
+                    "input_tokens":13,"cache_read_input_tokens":3,"cache_creation_input_tokens":4,"output_tokens":1
+                }}}),
+                json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":delta}),
+                json!({"type":"message_stop"}),
+            ],
+        );
+        assert!(events.contains(&WireEvent::Usage(Usage {
+            input_tokens,
+            cached_input_tokens,
+            output_tokens: 5,
+        })));
+    }
+}
+
+#[test]
 fn compatible_interleaves_parallel_calls_and_folds_usage_after_finish_reason() {
     let (events, parts) = transcript(
         Protocol::Chat,
@@ -242,7 +334,8 @@ fn gemini_round_trips_signatures_with_correlated_tool_responses() {
 #[test]
 fn endpoint_policy_and_keys_follow_the_typescript_configuration() {
     let settings: ModelSettings = serde_json::from_value(json!({"customEndpoints":[
-        {"id":"nightly","name":"Nightly","baseURL":"http://127.0.0.1:8888/v1/","modelId":" my-model ","contextLimit":4800}
+        {"id":"nightly","name":"Nightly","baseURL":"http://127.0.0.1:8888/v1/","modelId":" my-model ","contextLimit":4800},
+        {"id":"other","name":"Other","baseURL":"https://example.test/v1","modelId":"other","contextLimit":4800}
     ]})).unwrap();
     let target = resolve_model("compat-nightly", &settings).unwrap();
     assert_eq!(
@@ -250,8 +343,11 @@ fn endpoint_policy_and_keys_follow_the_typescript_configuration() {
         Some("compat-nightly-api-key")
     );
     assert_eq!(
-        target.fallback_keyring_account,
-        Some("openai-compatible-api-key")
+        resolve_model("compat-other", &settings)
+            .unwrap()
+            .keyring_account
+            .as_deref(),
+        Some("compat-other-api-key")
     );
     assert_eq!(target.context_limit, 4800);
     let http = encode(
@@ -281,10 +377,21 @@ fn split_sse_and_midstream_error_do_not_finalize_partial_tool_calls() {
         decoder.push(b"data: {\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\r\r"),
         vec![WireEvent::TextDelta("ok".into())]
     );
+    let tool = decoder.push(b"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_partial\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\"}}]}}]}\n\n");
+    assert!(matches!(
+        tool.as_slice(),
+        [
+            WireEvent::ToolCallStart { .. },
+            WireEvent::ToolCallDelta { .. }
+        ]
+    ));
     assert!(
         matches!(decoder.push(b"event: error\ndata: {\"message\":\"secret\"}\n\n").as_slice(), [WireEvent::Error(message)] if !message.contains("secret"))
     );
     assert!(decoder.finish().is_empty());
+    let parts = decoder.snapshot_parts();
+    assert_eq!(parts[1]["state"], "input-streaming");
+    assert_eq!(parts[1]["rawInput"], "{");
 
     let mut truncated = Decoder::new(Protocol::Anthropic);
     truncated
@@ -293,6 +400,32 @@ fn split_sse_and_midstream_error_do_not_finalize_partial_tool_calls() {
         truncated.finish().as_slice(),
         [WireEvent::Error(_)]
     ));
+}
+
+#[test]
+fn invalid_tool_arguments_preserve_partial_input_and_metadata() {
+    let partial = "{\"value\":";
+    let mut decoder = Decoder::new(Protocol::Responses);
+    for frame in [
+        json!({"type":"response.output_item.added","output_index":0,"item":{
+            "type":"function_call","id":"fc_partial","call_id":"partial","name":"lookup","arguments":""
+        }}),
+        json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":partial}),
+    ] {
+        decoder.push(format!("data: {frame}\n\n").as_bytes());
+    }
+    let terminal = json!({"type":"response.output_item.done","output_index":0,"item":{
+        "type":"function_call","call_id":"partial","name":"lookup","status":"completed"
+    }});
+    let error = decoder.push(format!("data: {terminal}\n\n").as_bytes());
+    assert!(matches!(error.as_slice(), [WireEvent::Error(_)]));
+    let parts = decoder.snapshot_parts();
+    assert_eq!(parts[0]["state"], "input-streaming");
+    assert_eq!(parts[0]["rawInput"], partial);
+    assert_eq!(
+        parts[0]["callProviderMetadata"]["openai"]["itemId"],
+        "fc_partial"
+    );
 }
 
 #[test]

@@ -188,24 +188,6 @@ async fn save_conversation_with_durability(
         let path = message_path(root, &id)?;
         let store = app.store(LEGACY_STORE).map_err(|e| e.to_string())?;
         let mut sessions = metadata(&store)?;
-        let mut changed = false;
-        let mut added = false;
-        match sessions.iter_mut().find(|session| session.id == id) {
-            Some(session) if session.title.is_empty() || session.title == "New chat" => {
-                let title = derive_title(&conversation.messages);
-                if session.title != title {
-                    session.title = title;
-                    session.updated_at = now_ms();
-                    changed = true;
-                }
-            }
-            Some(_) => {}
-            None => {
-                sessions.insert(0, session_meta(&id, derive_title(&conversation.messages)));
-                changed = true;
-                added = true;
-            }
-        }
         // Reject unsupported versions and archive unconverted data even for
         // callers that save without first loading.
         if file_edges(&path) != FileEdges::Current {
@@ -215,6 +197,13 @@ async fn save_conversation_with_durability(
             }
         }
         write_versioned(&path, &conversation, true, durable)?;
+        let added = !sessions.iter().any(|session| session.id == id);
+        let changed = if let Some(session) = sessions.iter_mut().find(|session| session.id == id) {
+            update_after_save(session, &conversation, durable)
+        } else {
+            sessions.insert(0, session_meta(&id, derive_title(&conversation.messages)));
+            true
+        };
         if changed {
             set_metadata(&store, &sessions)?;
             if added && store.get("activeId").is_none_or(|id| id.is_null()) {
@@ -225,6 +214,25 @@ async fn save_conversation_with_durability(
         Ok(())
     })
     .await
+}
+
+fn update_after_save(
+    session: &mut SessionMeta,
+    conversation: &Conversation,
+    durable: bool,
+) -> bool {
+    let mut changed = durable;
+    if session.title.is_empty() || session.title == "New chat" {
+        let title = derive_title(&conversation.messages);
+        if session.title != title {
+            session.title = title;
+            changed = true;
+        }
+    }
+    if changed {
+        session.updated_at = now_ms();
+    }
+    changed
 }
 
 pub async fn delete_conversation(app: &tauri::AppHandle, id: &str) -> Result<(), String> {

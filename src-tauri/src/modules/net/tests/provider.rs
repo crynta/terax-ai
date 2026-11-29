@@ -1,4 +1,4 @@
-use super::{profile_redirect, Profile, RedirectDecision};
+use super::{build_client, profile_redirect, ClientKey, Profile, RedirectDecision};
 use reqwest::Url;
 
 #[test]
@@ -31,4 +31,20 @@ fn credentials_and_request_bodies_stay_on_the_configured_origin() {
         ),
         RedirectDecision::Follow
     );
+}
+
+#[test]
+fn provider_client_disables_proxy_and_uses_an_inactivity_timeout() {
+    let client = build_client(&ClientKey::new(
+        Profile::Provider,
+        "example.test",
+        &["127.0.0.1".parse().unwrap()],
+        true,
+    ))
+    .unwrap();
+    // reqwest reports configured proxies and timeout modes in Client::Debug.
+    let configuration = format!("{client:?}");
+    assert!(!configuration.contains("proxies:"));
+    assert!(configuration.contains("read_timeout: 120s"));
+    assert!(!configuration.contains("TotalTimeout:"));
 }
