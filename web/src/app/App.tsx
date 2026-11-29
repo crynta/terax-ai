@@ -40,6 +40,7 @@ import {
   type PaneContentData,
 } from "@/features/panes/PaneContent";
 import { capturePaneBounds, PaneTree } from "@/features/panes/PaneTree";
+import { previewRegistry } from "@/features/preview/registry";
 import { createPaneRuntime } from "@/features/panes/paneRuntime";
 import { installThemeEditing } from "@/features/settings/appearance/themeEditBridge";
 import {
@@ -70,7 +71,7 @@ import {
 const ChatSurface = lazy(() => import("@/features/chat/ChatSurface"));
 
 function filePath(tab?: Tab_Serialize) {
-  if (tab?.kind === "editor") return tab.path;
+  if (tab?.kind === "editor" || tab?.kind === "markdown") return tab.path;
   if (tab?.kind !== "git-diff" && tab?.kind !== "git-commit-file") return null;
   return /^([A-Za-z]:|\/|\\)/.test(tab.path)
     ? tab.path
@@ -894,7 +895,11 @@ export function App(props: {
             env={meta()?.env ?? { kind: "local" }}
             showHidden={!!prefs?.value?.showHidden}
             onOpenFile={(path, line, column) =>
-              void openEditor(path, line, column).catch(reportError)
+              void (
+                line === undefined
+                  ? previews.openFile(path)
+                  : openEditor(path, line, column)
+              ).catch(reportError)
             }
             onDismiss={() => setPalette(null)}
           />

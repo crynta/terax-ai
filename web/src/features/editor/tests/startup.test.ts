@@ -33,6 +33,13 @@ const requiredEditorPackages = [
   "codemirror-languageserver",
 ];
 
+const markdownPackages = [
+  "remark-parse",
+  "remark-gfm",
+  "rehype-raw",
+  "rehype-sanitize",
+];
+
 function startupEditorPackages(trace: StartupTrace) {
   return [...trace.files].flatMap(([file, { packages }]) =>
     [...(packages ?? [])]
@@ -81,6 +88,46 @@ test.each(WINDOW_HTML)("%s keeps editor packages out of startup", (html) => {
     }
   }
   expect(startupEditorPackages(trace)).toEqual([]);
+  for (const { packages } of trace.files.values()) {
+    for (const name of markdownPackages)
+      expect(packages?.has(name)).toBeFalsy();
+  }
+});
+
+test("opens asset previews without reaching the text editor bundle", () => {
+  const readChunk = (file: string) => {
+    const path = join(outDir, file);
+    return existsSync(path) ? readFileSync(path, "utf8") : null;
+  };
+  const sources = readdirSync(join(outDir, "assets"))
+    .filter((file) => file.endsWith(".js.map"))
+    .map((file) => {
+      const map = readChunk(`assets/${file}`);
+      return {
+        chunk: `assets/${file.slice(0, -4)}`,
+        sources: (JSON.parse(map ?? "{}").sources ?? []) as string[],
+      };
+    });
+  const fileChunk = sources.find((map) =>
+    map.sources.some((source) => source.endsWith("/editor/FilePane.tsx")),
+  )?.chunk;
+  const textChunk = sources.find((map) =>
+    map.sources.some((source) => source.endsWith("/editor/TextFilePane.tsx")),
+  )?.chunk;
+  if (!fileChunk || !textChunk)
+    throw new Error("Editor pane chunks are missing");
+
+  const trace = traceStartup(
+    `<script type="module" src="/${fileChunk}"></script>`,
+    readChunk,
+  );
+  expect(trace.missing).toEqual([]);
+  expect(trace.files.has(textChunk)).toBe(false);
+  expect(startupEditorPackages(trace)).toEqual([]);
+  for (const { packages } of trace.files.values()) {
+    for (const name of markdownPackages)
+      expect(packages?.has(name)).toBeFalsy();
+  }
 });
 
 test("ships the editor stack and detects a stray static edge to its bundle", () => {
@@ -97,7 +144,7 @@ test("ships the editor stack and detects a stray static edge to its bundle", () 
   const emitted = new Set(
     chunks.flatMap(({ packages }) => [...(packages ?? [])]),
   );
-  for (const name of requiredEditorPackages) {
+  for (const name of [...requiredEditorPackages, ...markdownPackages]) {
     expect(emitted, `missing lazy package ${name}`).toContain(name);
   }
 

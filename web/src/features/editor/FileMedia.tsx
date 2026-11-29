@@ -1,9 +1,13 @@
-import { commands, type WorkspaceEnv } from "@/core/commands";
+import type { WorkspaceEnv } from "@/core/commands";
+import { createAssetGrant } from "@/features/preview/assetGrant";
 import {
   bindMediaPlayback,
   type MediaPreviewKind,
 } from "@shared/modules/editor/lib/mediaPreview";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import {
+  getWindowInactive,
+  subscribeWindowInactive,
+} from "@shared/modules/theme/windowActivity";
 import {
   createEffect,
   createSignal,
@@ -18,43 +22,26 @@ function Playback(props: {
   src: string;
   active: boolean;
 }) {
-  const [windowActive, setWindowActive] = createSignal(true);
-  let media!: HTMLMediaElement;
+  const [inactive, setInactive] = createSignal(getWindowInactive());
+  const [media, setMedia] = createSignal<HTMLMediaElement>();
   onSettled(() => {
-    const root = document.documentElement;
-    const sync = () =>
-      setWindowActive(
-        !root.hasAttribute("data-window-inactive") &&
-          document.visibilityState === "visible" &&
-          document.hasFocus(),
-      );
-    const observer = new MutationObserver(sync);
-    observer.observe(root, {
-      attributes: true,
-      attributeFilter: ["data-window-inactive"],
-    });
-    document.addEventListener("visibilitychange", sync);
-    window.addEventListener("focus", sync);
-    window.addEventListener("blur", sync);
+    const sync = () => setInactive(getWindowInactive());
+    const stop = subscribeWindowInactive(sync);
     sync();
-    return () => {
-      observer.disconnect();
-      document.removeEventListener("visibilitychange", sync);
-      window.removeEventListener("focus", sync);
-      window.removeEventListener("blur", sync);
-    };
+    return stop;
   });
-  const active = () => props.active && windowActive();
-  createEffect(active, (next) => bindMediaPlayback(media, next));
+  const active = () => props.active && !inactive();
+  createEffect(
+    () => ({ element: media(), active: active() }),
+    ({ element, active }) => element && bindMediaPlayback(element, active),
+  );
   return (
     <Show
       when={props.kind === "video"}
       fallback={
         // biome-ignore lint/a11y/useMediaCaption: Local file previews cannot assume a caption track.
         <audio
-          ref={(element) => {
-            media = element;
-          }}
+          ref={setMedia}
           controls
           preload="metadata"
           class="w-full max-w-md"
@@ -65,9 +52,7 @@ function Playback(props: {
     >
       {/* biome-ignore lint/a11y/useMediaCaption: Local file previews cannot assume captions. */}
       <video
-        ref={(element) => {
-          media = element;
-        }}
+        ref={setMedia}
         controls
         preload="metadata"
         class="max-w-full max-h-full"
@@ -84,54 +69,24 @@ export function FileMedia(props: {
   workspace: WorkspaceEnv | null;
   active: boolean;
 }) {
-  const [attempt, retry] = createSignal(0);
-  const [asset, setAsset] = createSignal<{ url?: string; error?: string }>({});
-  createEffect(
-    () => ({
-      path: props.path,
-      workspace: props.workspace,
-      attempt: attempt(),
-    }),
-    ({ path, workspace }) => {
-      let disposed = false;
-      let token: string | undefined;
-      setAsset({});
-      const revoke = (value: string) =>
-        void commands.assetRevoke(value).catch(() => {});
-      void commands.assetGrant(path, workspace).then(
-        (result) => {
-          if (disposed) revoke(result);
-          else {
-            token = result;
-            setAsset({
-              url: `${convertFileSrc(path)}?token=${encodeURIComponent(result)}`,
-            });
-          }
-        },
-        (error) => {
-          if (!disposed) setAsset({ error: String(error) });
-        },
-      );
-      return () => {
-        disposed = true;
-        if (token) revoke(token);
-      };
-    },
+  const grant = createAssetGrant(
+    () => props.path,
+    () => props.workspace,
   );
   const name = () => props.path.split(/[\\/]/).pop();
   return (
     <Show
-      when={asset().url}
+      when={grant.urlFor(props.path)}
       fallback={
         <div class="p-4 text-xs text-muted-foreground">
-          <Show when={asset().error} fallback="Loading media preview…">
+          <Show when={grant.error()} fallback="Loading media preview…">
             {(error) => (
               <>
                 <p role="alert">Media preview unavailable: {error()}</p>
                 <button
                   type="button"
                   class="mt-2 underline"
-                  onClick={() => retry((value) => value + 1)}
+                  onClick={grant.retry}
                 >
                   Retry
                 </button>
