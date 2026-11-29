@@ -1,0 +1,12 @@
+[package]
+name = "terax-vt"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde_json = "1"
+terax-vt-sys = { path = "../terax-vt-sys" }
+
+[dev-dependencies]
+libc = "0.2"

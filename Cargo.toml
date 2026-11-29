@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/terax-vt", "crates/terax-vt-sys"]
+resolver = "3"
