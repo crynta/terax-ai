@@ -28,7 +28,17 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type KeyboardEvent, useMemo, useState } from "react";
+import { toast } from "sonner";
 import { SectionHeader } from "../components/SectionHeader";
+
+function saveShortcuts(next: Parameters<typeof setShortcuts>[0]) {
+  void setShortcuts(next).catch((error: unknown) => {
+    const message = error && typeof error === "object" && "shortcuts" in error
+      ? String(error.shortcuts)
+      : "The shortcut settings could not be saved.";
+    toast.error(message);
+  });
+}
 
 export function ShortcutsSection() {
   const userShortcuts = usePreferencesStore((s) => s.shortcuts);
@@ -50,23 +60,23 @@ export function ShortcutsSection() {
 
   const onRecord = (id: ShortcutId, binding: KeyBinding) => {
     const next = { ...userShortcuts, [id]: [binding] };
-    void setShortcuts(next);
+    saveShortcuts(next);
     setRecordingId(null);
   };
 
   const onClear = (id: ShortcutId) => {
     const next = { ...userShortcuts, [id]: [] };
-    void setShortcuts(next);
+    saveShortcuts(next);
   };
 
   const onResetShortcut = (id: ShortcutId) => {
     const next = { ...userShortcuts };
     delete next[id];
-    void setShortcuts(next);
+    saveShortcuts(next);
   };
 
   const onResetAll = () => {
-    void setShortcuts({});
+    saveShortcuts({});
     setResetDialogOpen(false);
   };
 

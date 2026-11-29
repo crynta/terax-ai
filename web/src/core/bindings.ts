@@ -15,6 +15,12 @@ export const commands = {
 	 *  supersedes the previous stream and detaches its terminals.
 	 */
 	ptyStreamOpen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("pty_stream_open", undefined, options),
+	settingsUpdate: (patch: SettingsPatch_Deserialize, durable: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_update", { patch, durable }, options),
+	settingsReset: (keys: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_reset", { keys }, options),
+	settingsSetLspActivation: (id: string, value: LspActivation | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_lsp_activation", { id, value }, options),
+	themesCustomSave: (theme: Theme_Deserialize, durable: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("themes_custom_save", { theme, durable }, options),
+	themesCustomGet: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Theme_Serialize | null>("themes_custom_get", { id }, options),
+	themesCustomDelete: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("themes_custom_delete", { id }, options),
 	stateSubscribe: (topic: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("state_subscribe", { topic, token }, options),
 	stateUnsubscribe: (topic: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("state_unsubscribe", { topic, token }, options),
 	/**
@@ -244,6 +250,15 @@ export type Action = {
 	run: string,
 };
 
+export type AgentLaunchCommands = {
+	claude: string,
+	codex: string,
+	gemini: string,
+	pi: string,
+	opencode: string,
+	grok: string,
+};
+
 export type ApplyHunksRequest = ApplyHunksRequest_Serialize | ApplyHunksRequest_Deserialize;
 
 export type ApplyHunksRequest_Deserialize = {
@@ -295,6 +310,10 @@ export type ApplySelection_Serialize =
  */
 { kind: "file" } | { kind: "hunks"; items: HunkSelection_Serialize[] };
 
+export type AutocompleteProvider = "openai" | "anthropic" | "google" | "xai" | "cerebras" | "groq" | "deepseek" | "mistral" | "openrouter" | "openai-compatible" | "lmstudio" | "mlx" | "ollama";
+
+export type AutocompleteTrigger = "auto" | "manual";
+
 /**
  *  The translucent window backdrop a platform can provide.
  *
@@ -306,6 +325,8 @@ export type Backdrop =
 "vibrancy" |
 /**  Windows 11 Mica. */
 "mica" | "none";
+
+export type BackgroundKind = "none" | "image";
 
 export type BackgroundLogResponse = BackgroundLogResponse_Serialize | BackgroundLogResponse_Deserialize;
 
@@ -480,6 +501,14 @@ export type CopyResult = {
 	failed: CopyFailure[],
 };
 
+export type CustomEndpoint = {
+	id: string,
+	name: string,
+	baseURL: string,
+	modelId: string,
+	contextLimit: number | null,
+};
+
 export type DiffFileSummary = DiffFileSummary_Serialize | DiffFileSummary_Deserialize;
 
 export type DiffFileSummary_Deserialize = {
@@ -627,6 +656,10 @@ export type DiskUsage = {
 	entries: number,
 	truncated: boolean,
 };
+
+export type EditorFormatter = "lsp" | "biome" | "prettier" | "ruff" | "rustfmt" | "gofmt" | "clang-format" | "shfmt" | "zigfmt" | "custom";
+
+export type EditorTheme = "auto" | "kanagawa" | "kanagawa-lotus" | "kanagawa-dragon" | "tokyo-night" | "catppuccin-mocha" | "catppuccin-latte" | "rose-pine" | "rose-pine-dawn" | "everforest" | "everforest-light" | "dracula" | "solarized-dark" | "solarized-light" | "nord" | "gruvbox-dark" | "atomone" | "aura" | "copilot" | "github-dark" | "github-light" | "xcode-dark" | "xcode-light";
 
 export type EntryKind = "file" | "dir" | "symlink";
 
@@ -1065,6 +1098,24 @@ export type HunkSelection_Serialize = {
 	lines: number[] | null,
 };
 
+export type KeyBinding = KeyBinding_Serialize | KeyBinding_Deserialize;
+
+export type KeyBinding_Deserialize = {
+	key: string,
+	ctrl?: boolean | null,
+	shift?: boolean | null,
+	alt?: boolean | null,
+	meta?: boolean | null,
+};
+
+export type KeyBinding_Serialize = {
+	key: string,
+	ctrl?: boolean,
+	shift?: boolean,
+	alt?: boolean,
+	meta?: boolean,
+};
+
 export type Layout = Layout_Serialize | Layout_Deserialize;
 
 export type Layout_Deserialize = {
@@ -1081,6 +1132,19 @@ export type ListFilesResult = {
 	files: string[],
 	truncated: boolean,
 };
+
+export type LspActivation = "enabled" | "dismissed";
+
+export type LspCustomServer = {
+	id: string,
+	name: string,
+	command: string,
+	args: string[],
+	languages: { [key in string]: string },
+	rootMarkers: string[],
+};
+
+export type MacOptionAsAlt = "off" | "left" | "right" | "both";
 
 export type OutputDiagnostics = {
 	shellPid: number,
@@ -1380,6 +1444,306 @@ export type SessionRunOutput_Serialize = {
 	cwd_after: string,
 };
 
+export type Settings = Settings_Serialize | Settings_Deserialize;
+
+/**
+ *  Keep the raw values until validation so one malformed field does not hide
+ *  errors in other fields, and explicit nulls remain distinct from omissions.
+ */
+export type SettingsPatch = SettingsPatch_Serialize | SettingsPatch_Deserialize;
+
+export type SettingsPatchFields = SettingsPatchFields_Serialize | SettingsPatchFields_Deserialize;
+
+export type SettingsPatchFields_Deserialize = {
+	theme?: ThemePref,
+	themeId?: string,
+	backgroundKind?: BackgroundKind,
+	backgroundImageId?: string | null,
+	backgroundOpacity?: number,
+	backgroundBlur?: number,
+	windowVibrancy?: boolean,
+	defaultModelId?: string,
+	editorTheme?: EditorTheme,
+	editorFontSize?: number,
+	customInstructions?: string,
+	autostart?: boolean,
+	restoreWindowState?: boolean,
+	autocompleteEnabled?: boolean,
+	autocompleteTrigger?: AutocompleteTrigger,
+	autocompleteProvider?: AutocompleteProvider,
+	autocompleteModelId?: string,
+	lmstudioBaseURL?: string,
+	lmstudioModelId?: string,
+	mlxBaseURL?: string,
+	mlxModelId?: string,
+	ollamaBaseURL?: string,
+	ollamaModelId?: string,
+	openaiCompatibleBaseURL?: string,
+	openaiCompatibleModelId?: string,
+	openaiCompatibleContextLimit?: number,
+	customEndpoints?: CustomEndpoint[],
+	openrouterModelId?: string,
+	sttProvider?: SttProvider,
+	groqSttModel?: string,
+	whispercppBaseURL?: string,
+	favoriteModelIds?: string[],
+	recentModelIds?: string[],
+	vimMode?: boolean,
+	editorWordWrap?: boolean,
+	editorWordWrapColumn?: number,
+	showHidden?: boolean,
+	explorerGitDecorations?: boolean,
+	terminalRenderer?: TerminalRenderer,
+	terminalScreenReader?: boolean,
+	terminalCursorBlink?: boolean,
+	terminalCursorStyle?: TerminalCursorStyle,
+	terminalFontFamily?: string,
+	terminalFontWeight?: TerminalFontWeight,
+	terminalShell?: string,
+	terminalLetterSpacing?: number,
+	terminalFontSize?: number,
+	terminalScrollback?: number,
+	terminalScrollSpeed?: number,
+	terminalMacOptionAsAlt?: MacOptionAsAlt,
+	confirmCloseRunningTerminal?: boolean,
+	lastWslDistro?: string | null,
+	zoomLevel?: number,
+	agentNotifications?: boolean,
+	agentNotificationSound?: boolean,
+	agentLaunchCommands?: AgentLaunchCommands,
+	defaultWorkspaceEnv?: string,
+	shortcuts?: Partial<{ [key in ShortcutId]: KeyBinding_Deserialize[] }>,
+	editorAutoSave?: boolean,
+	editorAutoSaveDelay?: number,
+	editorFormatOnSave?: boolean,
+	editorFormatter?: EditorFormatter,
+	editorFormatterByLang?: { [key in string]: EditorFormatter },
+	editorCustomFormatCommand?: string,
+	lspActivation?: { [key in string]: LspActivation },
+	lspCustomServers?: LspCustomServer[],
+};
+
+export type SettingsPatchFields_Serialize = {
+	theme?: ThemePref,
+	themeId?: string,
+	backgroundKind?: BackgroundKind,
+	backgroundImageId?: string | null,
+	backgroundOpacity?: number,
+	backgroundBlur?: number,
+	windowVibrancy?: boolean,
+	defaultModelId?: string,
+	editorTheme?: EditorTheme,
+	editorFontSize?: number,
+	customInstructions?: string,
+	autostart?: boolean,
+	restoreWindowState?: boolean,
+	autocompleteEnabled?: boolean,
+	autocompleteTrigger?: AutocompleteTrigger,
+	autocompleteProvider?: AutocompleteProvider,
+	autocompleteModelId?: string,
+	lmstudioBaseURL?: string,
+	lmstudioModelId?: string,
+	mlxBaseURL?: string,
+	mlxModelId?: string,
+	ollamaBaseURL?: string,
+	ollamaModelId?: string,
+	openaiCompatibleBaseURL?: string,
+	openaiCompatibleModelId?: string,
+	openaiCompatibleContextLimit?: number,
+	customEndpoints?: CustomEndpoint[],
+	openrouterModelId?: string,
+	sttProvider?: SttProvider,
+	groqSttModel?: string,
+	whispercppBaseURL?: string,
+	favoriteModelIds?: string[],
+	recentModelIds?: string[],
+	vimMode?: boolean,
+	editorWordWrap?: boolean,
+	editorWordWrapColumn?: number,
+	showHidden?: boolean,
+	explorerGitDecorations?: boolean,
+	terminalRenderer?: TerminalRenderer,
+	terminalScreenReader?: boolean,
+	terminalCursorBlink?: boolean,
+	terminalCursorStyle?: TerminalCursorStyle,
+	terminalFontFamily?: string,
+	terminalFontWeight?: TerminalFontWeight,
+	terminalShell?: string,
+	terminalLetterSpacing?: number,
+	terminalFontSize?: number,
+	terminalScrollback?: number,
+	terminalScrollSpeed?: number,
+	terminalMacOptionAsAlt?: MacOptionAsAlt,
+	confirmCloseRunningTerminal?: boolean,
+	lastWslDistro?: string | null,
+	zoomLevel?: number,
+	agentNotifications?: boolean,
+	agentNotificationSound?: boolean,
+	agentLaunchCommands?: AgentLaunchCommands,
+	defaultWorkspaceEnv?: string,
+	shortcuts?: Partial<{ [key in ShortcutId]: KeyBinding_Serialize[] }>,
+	editorAutoSave?: boolean,
+	editorAutoSaveDelay?: number,
+	editorFormatOnSave?: boolean,
+	editorFormatter?: EditorFormatter,
+	editorFormatterByLang?: { [key in string]: EditorFormatter },
+	editorCustomFormatCommand?: string,
+	lspActivation?: { [key in string]: LspActivation },
+	lspCustomServers?: LspCustomServer[],
+};
+
+/**
+ *  Keep the raw values until validation so one malformed field does not hide
+ *  errors in other fields, and explicit nulls remain distinct from omissions.
+ */
+export type SettingsPatch_Deserialize = SettingsPatchFields_Deserialize;
+
+/**
+ *  Keep the raw values until validation so one malformed field does not hide
+ *  errors in other fields, and explicit nulls remain distinct from omissions.
+ */
+export type SettingsPatch_Serialize = SettingsPatchFields_Serialize;
+
+export type Settings_Deserialize = {
+	schemaVersion: number,
+	theme: ThemePref,
+	themeId: string,
+	backgroundKind: BackgroundKind,
+	backgroundImageId?: string | null,
+	backgroundOpacity: number | null,
+	backgroundBlur: number,
+	windowVibrancy: boolean,
+	defaultModelId: string,
+	editorTheme: EditorTheme,
+	editorFontSize: number,
+	customInstructions: string,
+	autostart: boolean,
+	restoreWindowState: boolean,
+	autocompleteEnabled: boolean,
+	autocompleteTrigger: AutocompleteTrigger,
+	autocompleteProvider: AutocompleteProvider,
+	autocompleteModelId: string,
+	lmstudioBaseURL: string,
+	lmstudioModelId: string,
+	mlxBaseURL: string,
+	mlxModelId: string,
+	ollamaBaseURL: string,
+	ollamaModelId: string,
+	openaiCompatibleBaseURL: string,
+	openaiCompatibleModelId: string,
+	openaiCompatibleContextLimit: number | null,
+	customEndpoints: CustomEndpoint[],
+	openrouterModelId: string,
+	sttProvider: SttProvider,
+	groqSttModel: string,
+	whispercppBaseURL: string,
+	favoriteModelIds: string[],
+	recentModelIds: string[],
+	vimMode: boolean,
+	editorWordWrap: boolean,
+	editorWordWrapColumn: number,
+	showHidden: boolean,
+	explorerGitDecorations: boolean,
+	terminalRenderer: TerminalRenderer,
+	terminalScreenReader: boolean,
+	terminalCursorBlink: boolean,
+	terminalCursorStyle: TerminalCursorStyle,
+	terminalFontFamily: string,
+	terminalFontWeight: TerminalFontWeight,
+	terminalShell: string,
+	terminalLetterSpacing: number | null,
+	terminalFontSize: number | null,
+	terminalScrollback: number,
+	terminalScrollSpeed: number | null,
+	terminalMacOptionAsAlt: MacOptionAsAlt,
+	confirmCloseRunningTerminal: boolean,
+	lastWslDistro?: string | null,
+	zoomLevel: number | null,
+	agentNotifications: boolean,
+	agentNotificationSound: boolean,
+	agentLaunchCommands: AgentLaunchCommands,
+	defaultWorkspaceEnv: string,
+	shortcuts: Partial<{ [key in ShortcutId]: KeyBinding_Deserialize[] }>,
+	editorAutoSave: boolean,
+	editorAutoSaveDelay: number,
+	editorFormatOnSave: boolean,
+	editorFormatter: EditorFormatter,
+	editorFormatterByLang: { [key in string]: EditorFormatter },
+	editorCustomFormatCommand: string,
+	lspActivation: { [key in string]: LspActivation },
+	lspCustomServers: LspCustomServer[],
+};
+
+export type Settings_Serialize = {
+	schemaVersion: number,
+	theme: ThemePref,
+	themeId: string,
+	backgroundKind: BackgroundKind,
+	backgroundImageId: string | null,
+	backgroundOpacity: number | null,
+	backgroundBlur: number,
+	windowVibrancy: boolean,
+	defaultModelId: string,
+	editorTheme: EditorTheme,
+	editorFontSize: number,
+	customInstructions: string,
+	autostart: boolean,
+	restoreWindowState: boolean,
+	autocompleteEnabled: boolean,
+	autocompleteTrigger: AutocompleteTrigger,
+	autocompleteProvider: AutocompleteProvider,
+	autocompleteModelId: string,
+	lmstudioBaseURL: string,
+	lmstudioModelId: string,
+	mlxBaseURL: string,
+	mlxModelId: string,
+	ollamaBaseURL: string,
+	ollamaModelId: string,
+	openaiCompatibleBaseURL: string,
+	openaiCompatibleModelId: string,
+	openaiCompatibleContextLimit: number | null,
+	customEndpoints: CustomEndpoint[],
+	openrouterModelId: string,
+	sttProvider: SttProvider,
+	groqSttModel: string,
+	whispercppBaseURL: string,
+	favoriteModelIds: string[],
+	recentModelIds: string[],
+	vimMode: boolean,
+	editorWordWrap: boolean,
+	editorWordWrapColumn: number,
+	showHidden: boolean,
+	explorerGitDecorations: boolean,
+	terminalRenderer: TerminalRenderer,
+	terminalScreenReader: boolean,
+	terminalCursorBlink: boolean,
+	terminalCursorStyle: TerminalCursorStyle,
+	terminalFontFamily: string,
+	terminalFontWeight: TerminalFontWeight,
+	terminalShell: string,
+	terminalLetterSpacing: number | null,
+	terminalFontSize: number | null,
+	terminalScrollback: number,
+	terminalScrollSpeed: number | null,
+	terminalMacOptionAsAlt: MacOptionAsAlt,
+	confirmCloseRunningTerminal: boolean,
+	lastWslDistro: string | null,
+	zoomLevel: number | null,
+	agentNotifications: boolean,
+	agentNotificationSound: boolean,
+	agentLaunchCommands: AgentLaunchCommands,
+	defaultWorkspaceEnv: string,
+	shortcuts: Partial<{ [key in ShortcutId]: KeyBinding_Serialize[] }>,
+	editorAutoSave: boolean,
+	editorAutoSaveDelay: number,
+	editorFormatOnSave: boolean,
+	editorFormatter: EditorFormatter,
+	editorFormatterByLang: { [key in string]: EditorFormatter },
+	editorCustomFormatCommand: string,
+	lspActivation: { [key in string]: LspActivation },
+	lspCustomServers: LspCustomServer[],
+};
+
 export type ShellInfo = {
 	name: string,
 	path: string,
@@ -1390,12 +1754,16 @@ export type ShellInfo = {
 	integrated: boolean,
 };
 
+export type ShortcutId = "terminal.clear" | "commandPalette.open" | "commandPalette.files" | "commandPalette.content" | "settings.open" | "tab.new" | "tab.newBlock" | "tab.newPrivate" | "tab.newPreview" | "tab.newEditor" | "tab.close" | "pane.splitRight" | "pane.splitDown" | "pane.focusNext" | "pane.focusPrev" | "pane.swapLeft" | "pane.swapRight" | "pane.swapUp" | "pane.swapDown" | "pane.source" | "terminal.toggleInput" | "blocks.prev" | "blocks.next" | "tab.next" | "tab.prev" | "tab.selectByIndex" | "space.next" | "space.prev" | "space.overview" | "explorer.search" | "search.focus" | "ai.toggle" | "ai.toggleMini" | "ai.askSelection" | "agent.focusAttention" | "sidebar.toggle" | "explorer.focus" | "explorer.toggleHidden" | "view.zoomIn" | "view.zoomOut" | "view.zoomReset" | "view.zenMode" | "editor.undo" | "editor.redo" | "editor.save" | "editor.aiComplete" | "editor.codeComplete";
+
 export type Skipped = {
 	path: string,
 	reason: string,
 };
 
 export type StatKind = "file" | "dir" | "symlink";
+
+export type SttProvider = "openai" | "groq" | "whispercpp";
 
 export type TaskArchive = TaskArchive_Serialize | TaskArchive_Deserialize;
 
@@ -1499,6 +1867,152 @@ export type TerminalColors = {
 	background: [number, number, number],
 	cursor: [number, number, number],
 	palette: [([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number]), ([number, number, number])],
+};
+
+export type TerminalCursorStyle = "bar" | "block" | "underline";
+
+export type TerminalFontWeight = "normal" | "500" | "600" | "bold";
+
+export type TerminalRenderer = "auto" | "webgpu" | "webgl";
+
+export type Theme = Theme_Serialize | Theme_Deserialize;
+
+export type ThemeColors = ThemeColors_Serialize | ThemeColors_Deserialize;
+
+export type ThemeColors_Deserialize = {
+	background?: string,
+	foreground?: string,
+	card?: string,
+	cardForeground?: string,
+	popover?: string,
+	popoverForeground?: string,
+	primary?: string,
+	primaryForeground?: string,
+	secondary?: string,
+	secondaryForeground?: string,
+	muted?: string,
+	mutedForeground?: string,
+	accent?: string,
+	accentForeground?: string,
+	destructive?: string,
+	border?: string,
+	input?: string,
+	ring?: string,
+	sidebar?: string,
+	sidebarForeground?: string,
+	sidebarPrimary?: string,
+	sidebarPrimaryForeground?: string,
+	sidebarAccent?: string,
+	sidebarAccentForeground?: string,
+	sidebarBorder?: string,
+	sidebarRing?: string,
+	radius?: string,
+};
+
+export type ThemeColors_Serialize = {
+	background?: string,
+	foreground?: string,
+	card?: string,
+	cardForeground?: string,
+	popover?: string,
+	popoverForeground?: string,
+	primary?: string,
+	primaryForeground?: string,
+	secondary?: string,
+	secondaryForeground?: string,
+	muted?: string,
+	mutedForeground?: string,
+	accent?: string,
+	accentForeground?: string,
+	destructive?: string,
+	border?: string,
+	input?: string,
+	ring?: string,
+	sidebar?: string,
+	sidebarForeground?: string,
+	sidebarPrimary?: string,
+	sidebarPrimaryForeground?: string,
+	sidebarAccent?: string,
+	sidebarAccentForeground?: string,
+	sidebarBorder?: string,
+	sidebarRing?: string,
+	radius?: string,
+};
+
+export type ThemeEditorVariants = ThemeEditorVariants_Serialize | ThemeEditorVariants_Deserialize;
+
+export type ThemeEditorVariants_Deserialize = {
+	light?: string | null,
+	dark?: string | null,
+};
+
+export type ThemeEditorVariants_Serialize = {
+	light?: string,
+	dark?: string,
+};
+
+export type ThemePref = "system" | "light" | "dark";
+
+export type ThemeTerminalPalette = ThemeTerminalPalette_Serialize | ThemeTerminalPalette_Deserialize;
+
+export type ThemeTerminalPalette_Deserialize = {
+	background?: string,
+	foreground?: string,
+	cursor?: string,
+	cursorAccent?: string,
+	selection?: string,
+	fontFamily?: string,
+	fontWeight?: string,
+	fontSize?: number,
+	ansi?: [string, string, string, string, string, string, string, string, string, string, string, string, string, string, string, string],
+};
+
+export type ThemeTerminalPalette_Serialize = {
+	background?: string,
+	foreground?: string,
+	cursor?: string,
+	cursorAccent?: string,
+	selection?: string,
+	fontFamily?: string,
+	fontWeight?: string,
+	fontSize?: number,
+	ansi?: [string, string, string, string, string, string, string, string, string, string, string, string, string, string, string, string],
+};
+
+export type ThemeVariant = ThemeVariant_Serialize | ThemeVariant_Deserialize;
+
+export type ThemeVariant_Deserialize = {
+	colors?: ThemeColors_Deserialize,
+	terminal?: ThemeTerminalPalette_Deserialize,
+};
+
+export type ThemeVariant_Serialize = {
+	colors: ThemeColors_Serialize,
+	terminal: ThemeTerminalPalette_Serialize,
+};
+
+export type ThemeVariants = ThemeVariants_Serialize | ThemeVariants_Deserialize;
+
+export type ThemeVariants_Deserialize = { light: ThemeVariant_Deserialize; dark?: ThemeVariant_Deserialize } | { dark: ThemeVariant_Deserialize; light?: ThemeVariant_Deserialize };
+
+export type ThemeVariants_Serialize = { light: ThemeVariant_Serialize; dark?: ThemeVariant_Serialize } | { dark: ThemeVariant_Serialize; light?: ThemeVariant_Serialize };
+
+export type Theme_Deserialize = {
+	id: string,
+	name: string,
+	variants: ThemeVariants_Deserialize,
+	author?: string | null,
+	description?: string | null,
+	editorTheme?: ThemeEditorVariants_Deserialize | null,
+};
+
+export type Theme_Serialize = {
+	id: string,
+	name: string,
+	variants: ThemeVariants_Serialize,
+	author?: string,
+	description?: string,
+	editorTheme?: ThemeEditorVariants_Serialize,
 };
 
 export type UpstreamInfo = UpstreamInfo_Serialize | UpstreamInfo_Deserialize;

@@ -15,7 +15,7 @@ const KEEPALIVE: Duration = Duration::from_secs(25);
 
 #[derive(Default)]
 pub struct StateStream {
-    hub: StateHub,
+    hub: Arc<StateHub>,
     lifecycle: Mutex<Documents>,
     tokens: StreamTokens,
     origins: OnceLock<AllowedOrigins>,
@@ -39,6 +39,11 @@ impl specta::function::FunctionArg for Document {
 }
 
 impl StateStream {
+    pub fn publisher(&self) -> impl Fn(&'static str, Change) + Send + Sync + 'static {
+        let hub = Arc::clone(&self.hub);
+        move |topic, change| hub.publish(topic, change)
+    }
+
     pub fn publish(&self, topic: &str, change: Change) {
         self.hub.publish(topic, change);
     }
