@@ -28,7 +28,7 @@ struct QueueState {
     credit: OutputCredit,
     last_sent_at: Option<Instant>,
     reader_done: bool,
-    reader_failed: bool,
+    failure: Option<&'static str>,
     exit_ack_deadline: Option<(Instant, Duration)>,
     exit_code: Option<i32>,
     drain_timed_out: bool,
@@ -130,7 +130,7 @@ pub(super) struct Summary {
     pub sent: u64,
     pub acknowledged: u64,
     pub reader_done: bool,
-    pub reader_failed: bool,
+    pub failure: Option<&'static str>,
     pub timed_out: bool,
     pub exit_code: Option<i32>,
     pub finished: bool,
@@ -162,7 +162,7 @@ impl Summary {
     /// Exit status to report: delivery failures override the child's status.
     pub fn final_exit_code(&self) -> Option<i32> {
         self.exit_code.map(|code| {
-            if self.timed_out || self.reader_failed {
+            if self.timed_out || self.failure.is_some() {
                 -1
             } else {
                 code
@@ -200,7 +200,7 @@ impl OutputQueue {
                 credit: OutputCredit::default(),
                 last_sent_at: None,
                 reader_done: false,
-                reader_failed: false,
+                failure: None,
                 exit_ack_deadline: None,
                 exit_code: None,
                 drain_timed_out: false,
@@ -247,7 +247,7 @@ impl OutputQueue {
             sent: state.credit.sent_bytes(),
             acknowledged: state.credit.acknowledged_bytes(),
             reader_done: state.reader_done,
-            reader_failed: state.reader_failed,
+            failure: state.failure,
             timed_out: state.drain_timed_out,
             exit_code: state.exit_code,
             finished: state.finished,
@@ -261,7 +261,7 @@ impl OutputQueue {
 
     pub fn set_native_visible(&self, visible: bool, now: Instant) {
         let mut state = self.lock();
-        if state.native.as_ref().is_some_and(|n| n.visible != visible) {
+        if !self.is_closed() && state.native.as_ref().is_some_and(|n| n.visible != visible) {
             state.reset_native(visible, now);
             self.changed.notify_all();
         }
@@ -269,6 +269,9 @@ impl OutputQueue {
 
     pub fn restart_native(&self, now: Instant) {
         let mut state = self.lock();
+        if self.is_closed() {
+            return;
+        }
         if let Some(visible) = state.native.as_ref().map(|native| native.visible) {
             state.reset_native(visible, now);
         }
@@ -334,9 +337,10 @@ impl OutputQueue {
     pub fn fail_native(&self) {
         let mut state = self.lock();
         state.reset_native(false, Instant::now());
-        state.reader_failed = true;
-        drop(state);
+        state.failure = Some("Native terminal failed");
         self.closed.store(true, Ordering::Release);
+        drop(state);
+        self.changed.notify_all();
         self.poke();
     }
 
@@ -557,7 +561,7 @@ impl OutputQueue {
     }
 
     pub fn fail_reading(&self) {
-        self.lock().reader_failed = true;
+        self.lock().failure.get_or_insert("PTY reader failed");
         self.poke();
     }
 
@@ -656,7 +660,7 @@ impl OutputQueue {
             reader_done: state.reader_done,
             closed: self.is_closed(),
             drain_timed_out: state.drain_timed_out,
-            reader_failed: state.reader_failed,
+            reader_failed: state.failure.is_some(),
         }
     }
 

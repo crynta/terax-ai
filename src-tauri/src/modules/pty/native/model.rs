@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use terax_vt::{render::Cursor, Cell, RenderBridge, Search, Terminal, TerminalEvent};
 
-use super::{NativeIntent, SearchDirection};
+use super::{NativeFailure, NativeIntent, SearchDirection};
 use crate::modules::pty::{queue::OutputQueue, terminal_colors::TerminalColors};
 
 const DEFAULT_SCROLLBACK: usize = 10_000;
@@ -35,7 +35,7 @@ struct MetadataTrailer<'a> {
 pub(in crate::modules::pty) struct NativeModel {
     search: Option<Search>,
     pub terminal: Terminal,
-    render: Option<RenderBridge>,
+    render: RenderBridge,
     size: (u16, u16),
     held_until: Option<Instant>,
     events: VecDeque<(usize, Value)>,
@@ -67,7 +67,7 @@ impl NativeModel {
         let mut model = Self {
             search: None,
             terminal,
-            render: None,
+            render: RenderBridge::new().map_err(error)?,
             size: (cols, rows),
             held_until: None,
             events: VecDeque::new(),
@@ -100,14 +100,22 @@ impl NativeModel {
         self.terminal.set_palette(&colors.palette).map_err(error)
     }
 
-    pub fn resize(&mut self, cols: u16, rows: u16, width: u16, height: u16) -> Result<(), String> {
-        Self::validate_size(cols, rows)?;
+    pub fn resize(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        width: u16,
+        height: u16,
+    ) -> Result<(), NativeFailure> {
+        Self::validate_size(cols, rows).map_err(NativeFailure::Request)?;
         if width != 0 && height != 0 {
             self.terminal
                 .resize_pixels(cols, rows, u32::from(width), u32::from(height))
-                .map_err(error)?;
+                .map_err(NativeFailure::fault)?;
         } else {
-            self.terminal.resize(cols, rows).map_err(error)?;
+            self.terminal
+                .resize(cols, rows)
+                .map_err(NativeFailure::fault)?;
         }
         self.size = (cols, rows);
         self.search_changed = true;
@@ -227,43 +235,50 @@ impl NativeModel {
         }
     }
 
-    pub fn intent(&mut self, intent: NativeIntent) -> Result<Option<String>, String> {
+    pub fn intent(&mut self, intent: NativeIntent) -> Result<Option<String>, NativeFailure> {
         match intent {
-            NativeIntent::ScrollBy { lines } => self.terminal.scroll_by(lines).map_err(error)?,
-            NativeIntent::ScrollTo { offset } => {
-                self.terminal.scroll_to(offset as usize).map_err(error)?
-            }
-            NativeIntent::Clear => self.terminal.clear().map_err(error)?,
+            NativeIntent::ScrollBy { lines } => self
+                .terminal
+                .scroll_by(lines)
+                .map_err(NativeFailure::fault)?,
+            NativeIntent::ScrollTo { offset } => self
+                .terminal
+                .scroll_to(offset as usize)
+                .map_err(NativeFailure::fault)?,
+            NativeIntent::Clear => self.terminal.clear().map_err(NativeFailure::fault)?,
             NativeIntent::Cursor { style, blinking } => self
                 .terminal
                 .set_cursor_options(&style, blinking)
-                .map_err(error)?,
+                .map_err(NativeFailure::view)?,
             NativeIntent::PixelSize {
                 width_px,
                 height_px,
             } => {
                 if width_px > 100_000 || height_px > 100_000 {
-                    return Err("Invalid native terminal pixel dimensions".into());
+                    return Err(NativeFailure::request(
+                        "Invalid native terminal pixel dimensions",
+                    ));
                 }
                 self.terminal
                     .set_pixel_size(width_px, height_px)
-                    .map_err(error)?;
+                    .map_err(NativeFailure::fault)?;
             }
             NativeIntent::Search { query } => {
                 if query.len() > 4096 {
-                    return Err("Terminal search query is too long".into());
+                    return Err(NativeFailure::request("Terminal search query is too long"));
                 }
                 if query.is_empty() {
                     self.search = None;
                 } else {
                     if self.search.is_none() {
-                        self.search = Some(Search::new(&mut self.terminal).map_err(error)?);
+                        self.search =
+                            Some(Search::new(&mut self.terminal).map_err(NativeFailure::fault)?);
                     }
                     self.search
                         .as_mut()
                         .expect("search")
                         .set_needle(&query)
-                        .map_err(error)?;
+                        .map_err(NativeFailure::fault)?;
                 }
                 self.search_generation = self.search_generation.wrapping_add(1);
             }
@@ -271,7 +286,7 @@ impl NativeModel {
                 if let Some(search) = &mut self.search {
                     search
                         .select(matches!(direction, SearchDirection::Next))
-                        .map_err(error)?;
+                        .map_err(NativeFailure::fault)?;
                 }
             }
             NativeIntent::Selection { selection, seq } => {
@@ -287,7 +302,7 @@ impl NativeModel {
                 if self.terminal.select_rectangle(range, rectangular).is_err() {
                     // The frontend may still have the previous viewport after a
                     // prune or resize. Clear an obsolete selection.
-                    self.terminal.select(None).map_err(error)?;
+                    self.terminal.select(None).map_err(NativeFailure::fault)?;
                 }
                 self.selection_seq = seq;
             }
@@ -308,11 +323,14 @@ impl NativeModel {
             }
             NativeIntent::Lines { first, last } => {
                 let (cols, rows) = self.size;
-                let (_, history) = self.terminal.scroll_position().map_err(error)?;
+                let (_, history) = self
+                    .terminal
+                    .scroll_position()
+                    .map_err(NativeFailure::fault)?;
                 let last = last.min((history + usize::from(rows) - 1) as u32);
                 let count = last.saturating_sub(first) as usize + 1;
                 if count > 128 || count * usize::from(cols) > 32_768 {
-                    return Err("Terminal line range is too large".into());
+                    return Err(NativeFailure::request("Terminal line range is too large"));
                 }
                 let lines = (first..=last)
                     .map(|row| {
@@ -321,11 +339,16 @@ impl NativeModel {
                             .collect::<Result<Vec<_>, _>>()
                     })
                     .collect::<Result<Vec<_>, _>>()
-                    .map_err(error)?;
-                return serde_json::to_string(&lines).map(Some).map_err(error);
+                    .map_err(NativeFailure::view)?;
+                return serde_json::to_string(&lines)
+                    .map(Some)
+                    .map_err(NativeFailure::fault);
             }
             NativeIntent::Tail { lines } => {
-                let (_, history) = self.terminal.scroll_position().map_err(error)?;
+                let (_, history) = self
+                    .terminal
+                    .scroll_position()
+                    .map_err(NativeFailure::fault)?;
                 let (cols, rows) = self.size;
                 let end = (history + usize::from(rows)) as u32;
                 let count = lines.min(300).min((1024 * 1024) / u32::from(cols));
@@ -349,20 +372,25 @@ impl NativeModel {
             NativeIntent::Scrollback { lines } => self
                 .terminal
                 .set_scrollback_limits(8 * 1024 * 1024, (lines as usize).min(1_000_000))
-                .map_err(error)?,
+                .map_err(NativeFailure::fault)?,
         };
         self.search_changed = true;
         Ok(None)
     }
 
-    fn read_text(&self, start: Cell, end: Cell, rectangular: bool) -> Result<String, String> {
+    fn read_text(
+        &self,
+        start: Cell,
+        end: Cell,
+        rectangular: bool,
+    ) -> Result<String, NativeFailure> {
         if (end.row - start.row) as usize * usize::from(self.size.0) > 1024 * 1024 {
-            return Err("Terminal text range is too large".into());
+            return Err(NativeFailure::request("Terminal text range is too large"));
         }
         let bytes = self
             .terminal
             .text_rectangle(start, end, rectangular)
-            .map_err(error)?;
+            .map_err(NativeFailure::view)?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
@@ -370,8 +398,12 @@ impl NativeModel {
         &self,
         start_id: u32,
         end_id: Option<u32>,
-    ) -> Result<Option<String>, String> {
-        if self.terminal.alternate_screen().map_err(error)? {
+    ) -> Result<Option<String>, NativeFailure> {
+        if self
+            .terminal
+            .alternate_screen()
+            .map_err(NativeFailure::fault)?
+        {
             return Ok(None);
         }
         let markers = self.terminal.marker_positions();
@@ -393,15 +425,24 @@ impl NativeModel {
             }
             end
         } else {
-            let (_, history) = self.terminal.scroll_position().map_err(error)?;
-            let (_, cursor_row) = self.terminal.cursor_position().map_err(error)?;
+            let (_, history) = self
+                .terminal
+                .scroll_position()
+                .map_err(NativeFailure::fault)?;
+            let (_, cursor_row) = self
+                .terminal
+                .cursor_position()
+                .map_err(NativeFailure::fault)?;
             Cell {
                 row: history as u32 + u32::from(cursor_row),
                 col: self.size.0,
             }
         };
         if end.col == 0 {
-            end.row -= 1;
+            let Some(previous_row) = end.row.checked_sub(1) else {
+                return Ok(Some(String::new()));
+            };
+            end.row = previous_row;
             end.col = self.size.0;
         }
         end.col -= 1;
@@ -435,15 +476,10 @@ impl NativeModel {
                 .push_back((0, json!({"type":"overflow","dropped":dropped})));
         }
         let (metadata, search_pending) = self.metadata()?;
-        let render = match &mut self.render {
-            Some(render) => {
-                if ticket.full {
-                    render.request_full_refresh();
-                }
-                render
-            }
-            None => self.render.insert(RenderBridge::new().map_err(error)?),
-        };
+        let render = &mut self.render;
+        if ticket.full {
+            render.request_full_refresh();
+        }
         let frame = render.capture(&mut self.terminal).map_err(error)?;
         let cursor = frame.cursor;
         let has_new_events = self.events.len() > self.event_delivery.map_or(0, |(_, count)| count);

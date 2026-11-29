@@ -424,10 +424,7 @@ impl HubCore {
             if entry.failed {
                 continue;
             }
-            let reason = entry
-                .failure
-                .take()
-                .or(summary.reader_failed.then_some("PTY reader failed"));
+            let reason = entry.failure.take().or(summary.failure);
             if let Some(reason) = reason {
                 if body.push_failed(*id, reason) {
                     entry.failed = true;
@@ -504,6 +501,11 @@ impl HubCore {
 
         let mut finished = Vec::new();
         for (id, summary) in &summaries {
+            let entry = self.entries.get_mut(id).expect("listed entry");
+            if entry.failure.is_some() {
+                // A failed notification that did not fit must precede exit.
+                continue;
+            }
             if summary.exit_ready() {
                 let code = summary.final_exit_code().unwrap_or(-1);
                 if body.push_exit(*id, code) {
@@ -512,7 +514,6 @@ impl HubCore {
                 }
                 continue;
             }
-            let entry = self.entries.get_mut(id).expect("listed entry");
             if entry.failed || !summary.waits_for_ack() {
                 continue;
             }

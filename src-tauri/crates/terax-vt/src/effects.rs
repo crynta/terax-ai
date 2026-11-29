@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, ffi::c_void, mem, ptr, slice};
 use terax_vt_sys as sys;
 
-use crate::{Cell, Error, Terminal, TrackedCell, controls::cursor};
+use crate::{controls::cursor, Cell, Error, Terminal, TrackedCell};
 
 const REPLY_LIMIT: usize = 256 * 1024;
 const EVENT_PAYLOAD_LIMIT: usize = 256 * 1024;
@@ -46,6 +46,7 @@ pub(super) struct Effects {
     event_bytes: usize,
     dropped_events: usize,
     held: bool,
+    callback_panicked: bool,
 }
 
 impl Default for Effects {
@@ -66,6 +67,7 @@ impl Default for Effects {
             event_bytes: 0,
             dropped_events: 0,
             held: false,
+            callback_panicked: false,
         }
     }
 }
@@ -198,29 +200,46 @@ impl Terminal {
         )
     }
 
+    pub fn callback_panicked(&mut self) -> bool {
+        self.effects.get_mut().callback_panicked
+    }
+
     pub fn render_held(&self) -> bool {
         unsafe { (*self.effects.get()).held }
     }
 }
 
-// Each callback is registered with the stable Effects pointer above. The
-// terminal is single-threaded and the callbacks never re-enter the parser.
+// Effects is registered as stable userdata. Callbacks run synchronously on
+// the terminal thread and never re-enter the parser. Return to Ghostty before
+// reporting a Rust panic so an unwind never crosses the C ABI.
+unsafe fn run_callback(userdata: *mut c_void, run: impl FnOnce(&mut Effects)) {
+    let effects = unsafe { &mut *userdata.cast::<Effects>() };
+    if !effects.callback_panicked
+        && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(effects))).is_err()
+    {
+        effects.callback_panicked = true;
+    }
+}
+
 unsafe extern "C" fn reply(
     _: sys::GhosttyTerminal,
     userdata: *mut c_void,
     data: *const u8,
     len: usize,
 ) {
-    if len == 0 {
-        return;
-    }
-    let effects = unsafe { &mut *userdata.cast::<Effects>() };
-    let bytes = unsafe { slice::from_raw_parts(data, len) };
-    let tail = &bytes[len.saturating_sub(REPLY_LIMIT)..];
-    effects
-        .replies
-        .drain(..(effects.replies.len() + tail.len()).saturating_sub(REPLY_LIMIT));
-    effects.replies.extend(tail);
+    unsafe {
+        run_callback(userdata, |effects| {
+            if len == 0 {
+                return;
+            }
+            let bytes = slice::from_raw_parts(data, len);
+            let tail = &bytes[len.saturating_sub(REPLY_LIMIT)..];
+            effects
+                .replies
+                .drain(..(effects.replies.len() + tail.len()).saturating_sub(REPLY_LIMIT));
+            effects.replies.extend(tail);
+        })
+    };
 }
 
 unsafe fn copy_string(value: sys::GhosttyString) -> Vec<u8> {
@@ -235,80 +254,92 @@ unsafe extern "C" fn prompt(
     userdata: *mut c_void,
     event: *const sys::GhosttyTerminalSemanticPrompt,
 ) {
-    let effects = unsafe { &mut *userdata.cast::<Effects>() };
-    let event = unsafe { &*event };
-    let marker = if event.kind == sys::GHOSTTY_SEMANTIC_PROMPT_INPUT_START {
-        None
-    } else {
-        effects.mark(terminal)
+    unsafe {
+        run_callback(userdata, |effects| {
+            let event = &*event;
+            let marker = if event.kind == sys::GHOSTTY_SEMANTIC_PROMPT_INPUT_START {
+                None
+            } else {
+                effects.mark(terminal)
+            };
+            let block_input = !effects.direct_input;
+            effects.enqueue(event.command.len.saturating_add(event.error.len), || {
+                TerminalEvent::SemanticPrompt {
+                    marker,
+                    block_input,
+                    kind: event.kind,
+                    prompt_kind: event.prompt_kind,
+                    command: copy_string(event.command),
+                    error: copy_string(event.error),
+                    exit_code: event.has_exit_code.then_some(event.exit_code),
+                }
+            });
+        })
     };
-    let block_input = !effects.direct_input;
-    effects.enqueue(event.command.len.saturating_add(event.error.len), || {
-        TerminalEvent::SemanticPrompt {
-            marker,
-            block_input,
-            kind: event.kind,
-            prompt_kind: event.prompt_kind,
-            command: unsafe { copy_string(event.command) },
-            error: unsafe { copy_string(event.error) },
-            exit_code: event.has_exit_code.then_some(event.exit_code),
-        }
-    });
 }
 
 unsafe extern "C" fn pwd(terminal: sys::GhosttyTerminal, userdata: *mut c_void) {
-    let effects = unsafe { &mut *userdata.cast::<Effects>() };
-    let mut value = sys::GhosttyString {
-        ptr: ptr::null(),
-        len: 0,
+    unsafe {
+        run_callback(userdata, |effects| {
+            let mut value = sys::GhosttyString {
+                ptr: ptr::null(),
+                len: 0,
+            };
+            if sys::ghostty_terminal_get(
+                terminal,
+                sys::GHOSTTY_TERMINAL_DATA_PWD,
+                ptr::from_mut(&mut value).cast(),
+            ) == sys::GHOSTTY_SUCCESS
+            {
+                effects.enqueue(value.len, || TerminalEvent::Pwd(copy_string(value)));
+            }
+        })
     };
-    if unsafe {
-        sys::ghostty_terminal_get(
-            terminal,
-            sys::GHOSTTY_TERMINAL_DATA_PWD,
-            ptr::from_mut(&mut value).cast(),
-        )
-    } == sys::GHOSTTY_SUCCESS
-    {
-        effects.enqueue(value.len, || {
-            TerminalEvent::Pwd(unsafe { copy_string(value) })
-        });
-    }
 }
 
 unsafe extern "C" fn render_hold(_: sys::GhosttyTerminal, userdata: *mut c_void, held: bool) {
-    let effects = unsafe { &mut *userdata.cast::<Effects>() };
-    effects.held = held;
-    effects.enqueue(0, || TerminalEvent::RenderHold(held));
+    unsafe {
+        run_callback(userdata, |effects| {
+            effects.held = held;
+            effects.enqueue(0, || TerminalEvent::RenderHold(held));
+        })
+    };
 }
 
 unsafe extern "C" fn reset(_: sys::GhosttyTerminal, userdata: *mut c_void) {
-    let effects = unsafe { &mut *userdata.cast::<Effects>() };
-    effects.clear_markers();
-    effects.enqueue(0, || TerminalEvent::Reset);
+    unsafe {
+        run_callback(userdata, |effects| {
+            effects.clear_markers();
+            effects.enqueue(0, || TerminalEvent::Reset);
+        })
+    };
 }
 
 unsafe extern "C" fn bell(_: sys::GhosttyTerminal, userdata: *mut c_void) {
-    unsafe { &mut *userdata.cast::<Effects>() }.enqueue(0, || TerminalEvent::Bell);
+    unsafe {
+        run_callback(userdata, |effects| {
+            effects.enqueue(0, || TerminalEvent::Bell);
+        })
+    };
 }
 
 unsafe extern "C" fn title(terminal: sys::GhosttyTerminal, userdata: *mut c_void) {
-    let mut value = sys::GhosttyString {
-        ptr: ptr::null(),
-        len: 0,
+    unsafe {
+        run_callback(userdata, |effects| {
+            let mut value = sys::GhosttyString {
+                ptr: ptr::null(),
+                len: 0,
+            };
+            if sys::ghostty_terminal_get(
+                terminal,
+                sys::GHOSTTY_TERMINAL_DATA_TITLE,
+                ptr::from_mut(&mut value).cast(),
+            ) == sys::GHOSTTY_SUCCESS
+            {
+                effects.enqueue(value.len, || TerminalEvent::Title(copy_string(value)));
+            }
+        })
     };
-    if unsafe {
-        sys::ghostty_terminal_get(
-            terminal,
-            sys::GHOSTTY_TERMINAL_DATA_TITLE,
-            ptr::from_mut(&mut value).cast(),
-        )
-    } == sys::GHOSTTY_SUCCESS
-    {
-        unsafe { &mut *userdata.cast::<Effects>() }.enqueue(value.len, || {
-            TerminalEvent::Title(unsafe { copy_string(value) })
-        });
-    }
 }
 
 unsafe extern "C" fn size(
@@ -359,50 +390,56 @@ unsafe extern "C" fn clipboard(
     userdata: *mut c_void,
     write: *const sys::GhosttyClipboardWrite,
 ) {
-    let write = unsafe { &*write };
-    // Reply within the callback, after the native clipboard accepted the complete write.
-    let result =
-        if write.location != sys::GHOSTTY_CLIPBOARD_LOCATION_STANDARD || write.contents_len != 1 {
-            sys::GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED
-        } else {
-            let content = unsafe { &*write.contents };
-            let mime = if content.mime.len == 0 {
-                &[]
-            } else {
-                unsafe { slice::from_raw_parts(content.mime.ptr, content.mime.len) }
-            };
-            if mime != b"text/plain" && mime != b"text/plain;charset=utf-8" {
+    unsafe {
+        run_callback(userdata, |effects| {
+            let write = &*write;
+            // Reply within the callback, after the native clipboard accepted the complete write.
+            let result = if write.location != sys::GHOSTTY_CLIPBOARD_LOCATION_STANDARD
+                || write.contents_len != 1
+            {
                 sys::GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED
-            } else if content.data.len == 0 || content.data.len > CLIPBOARD_LIMIT {
-                sys::GHOSTTY_CLIPBOARD_WRITE_RESULT_INVALID_DATA
             } else {
-                let data = unsafe { slice::from_raw_parts(content.data.ptr, content.data.len) };
-                let writer = unsafe { &mut *userdata.cast::<Effects>() }
-                    .clipboard_writer
-                    .as_mut();
-                match (writer, std::str::from_utf8(data)) {
-                    (None, _) => sys::GHOSTTY_CLIPBOARD_WRITE_RESULT_DENIED,
-                    (_, Err(_)) => sys::GHOSTTY_CLIPBOARD_WRITE_RESULT_INVALID_DATA,
-                    (Some(writer), Ok(text)) => {
-                        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| writer(text)))
-                            .unwrap_or(false)
-                        {
-                            sys::GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS
-                        } else {
-                            sys::GHOSTTY_CLIPBOARD_WRITE_RESULT_IO_ERROR
+                let content = &*write.contents;
+                let mime = if content.mime.len == 0 {
+                    &[]
+                } else {
+                    slice::from_raw_parts(content.mime.ptr, content.mime.len)
+                };
+                if mime != b"text/plain" && mime != b"text/plain;charset=utf-8" {
+                    sys::GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED
+                } else if content.data.len == 0 || content.data.len > CLIPBOARD_LIMIT {
+                    sys::GHOSTTY_CLIPBOARD_WRITE_RESULT_INVALID_DATA
+                } else {
+                    let data = slice::from_raw_parts(content.data.ptr, content.data.len);
+                    let writer = effects.clipboard_writer.as_mut();
+                    match (writer, std::str::from_utf8(data)) {
+                        (None, _) => sys::GHOSTTY_CLIPBOARD_WRITE_RESULT_DENIED,
+                        (_, Err(_)) => sys::GHOSTTY_CLIPBOARD_WRITE_RESULT_INVALID_DATA,
+                        (Some(writer), Ok(text)) => {
+                            let accepted =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    writer(text)
+                                }));
+                            if accepted.is_err() {
+                                effects.callback_panicked = true;
+                            }
+                            if accepted.unwrap_or(false) {
+                                sys::GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS
+                            } else {
+                                sys::GHOSTTY_CLIPBOARD_WRITE_RESULT_IO_ERROR
+                            }
                         }
                     }
                 }
+            };
+            if let Some(reply) = write.reply {
+                let response = sys::GhosttyClipboardWriteReply {
+                    size: size_of::<sys::GhosttyClipboardWriteReply>(),
+                    result,
+                    remember: false,
+                };
+                reply(write, &response);
             }
-        };
-    if let Some(reply) = write.reply {
-        let response = sys::GhosttyClipboardWriteReply {
-            size: size_of::<sys::GhosttyClipboardWriteReply>(),
-            result,
-            remember: false,
-        };
-        unsafe {
-            reply(write, &response);
-        }
-    }
+        })
+    };
 }

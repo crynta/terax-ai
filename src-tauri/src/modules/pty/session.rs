@@ -13,11 +13,15 @@ use super::agent_detect::{
 };
 use super::da_filter::DaFilter;
 use super::hub::{Command, Hub};
+#[cfg(feature = "native-vt")]
+use super::native::{NativeFailure, NativeModel};
 use super::presentation::PresentationClass;
 use super::queue::{OutputQueue, QueueDiagnostics};
 use super::shell_init;
 use super::terminal_colors::{ColorState, TerminalColors};
 use crate::modules::workspace::WorkspaceEnv;
+
+pub(super) const NATIVE_INIT_FAILURE: &str = "native terminal initialization failed:";
 
 const AGENT_EVENT: &str = "terax:agent-signal";
 const NOTIFICATION_EVENT: &str = "terax:terminal-notification";
@@ -69,7 +73,7 @@ pub struct Session {
     pub link: Arc<AgentLink>,
     /// Label of the webview that opened this PTY and receives its output.
     pub owner: Arc<str>,
-    pub killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    pub killer: Arc<Mutex<Box<dyn ChildKiller + Send + Sync>>>,
     /// Feeds the per-session writer thread, which keeps input ordered and off
     /// every async worker.
     input: mpsc::Sender<InputMessage>,
@@ -78,9 +82,67 @@ pub struct Session {
     /// What the reader answers colour queries from.
     colors: Arc<ColorState>,
     #[cfg(feature = "native-vt")]
-    native: Option<Arc<Mutex<super::native::NativeModel>>>,
+    native: Option<Arc<NativePane>>,
     // Set only after output drains, so registration cannot reap a live queue.
     pub(super) finished: Arc<AtomicBool>,
+}
+
+#[cfg(feature = "native-vt")]
+struct NativePane {
+    id: u32,
+    model: Mutex<Option<NativeModel>>,
+    output: Arc<OutputQueue>,
+    killer: Arc<Mutex<Box<dyn ChildKiller + Send + Sync>>>,
+    #[cfg(unix)]
+    reader_control: Arc<super::unix_reader::ReaderControl>,
+}
+
+#[cfg(feature = "native-vt")]
+impl NativePane {
+    fn run<T>(
+        &self,
+        operation: &'static str,
+        run: impl FnOnce(&mut NativeModel) -> Result<T, NativeFailure>,
+    ) -> Result<T, String> {
+        // Catch while holding the guard so an unwind cannot poison it. Removing
+        // the model under that same guard prevents any subsequent Ghostty call.
+        let mut slot = self.model.lock().unwrap();
+        let model = slot.as_mut().ok_or("Native terminal failed")?;
+        let result = catch_native(|| run(model));
+        let error = if model.terminal.callback_panicked() {
+            "terminal callback panicked".into()
+        } else {
+            match result {
+                Ok(Ok(value)) => return Ok(value),
+                Ok(Err(NativeFailure::Request(error))) => return Err(error),
+                Ok(Err(NativeFailure::Fault(error))) => error,
+                Err(error) => error.into(),
+            }
+        };
+        let failed = slot.take();
+        self.output.fail_native();
+        drop(slot);
+        #[cfg(unix)]
+        self.reader_control.cancel();
+        log::warn!(
+            "native terminal {operation} failed for PTY id={}: {error}",
+            self.id
+        );
+        if let Err(error) = self.killer.lock().unwrap().kill() {
+            log::debug!(
+                "native terminal failure: kill id={} returned {error}",
+                self.id
+            );
+        }
+        // Destruction belongs to this pane too, including during recovery.
+        let _ = catch_native(|| drop(failed));
+        Err("Native terminal failed".into())
+    }
+}
+
+#[cfg(feature = "native-vt")]
+fn catch_native<T>(run: impl FnOnce() -> T) -> Result<T, &'static str> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(|_| "terminal panicked")
 }
 
 impl Drop for Session {
@@ -123,15 +185,20 @@ impl Session {
     pub(super) fn set_colors(&self, colors: TerminalColors) -> Result<(), String> {
         #[cfg(feature = "native-vt")]
         if let Some(native) = &self.native {
-            let mut native = native.lock().unwrap();
-            native.set_colors(colors)?;
-            self.colors
-                .set_scheme_reports(native.terminal.mode(2031, false).unwrap_or(false));
-            if let Some(scheme) = self.colors.update(colors) {
-                queue_reply(&self.input, scheme.report().to_vec());
-            }
-            queue_reply(&self.input, native.collect_effects(&self.output));
-            return Ok(());
+            return native.run("set colors", |model| {
+                model.set_colors(colors).map_err(NativeFailure::Fault)?;
+                self.colors.set_scheme_reports(
+                    model
+                        .terminal
+                        .mode(2031, false)
+                        .map_err(NativeFailure::fault)?,
+                );
+                if let Some(scheme) = self.colors.update(colors) {
+                    queue_reply(&self.input, scheme.report().to_vec());
+                }
+                queue_reply(&self.input, model.collect_effects(&self.output));
+                Ok(())
+            });
         }
         if let Some(scheme) = self.colors.update(colors) {
             let queued = self.input.try_send(InputMessage {
@@ -150,11 +217,11 @@ impl Session {
         let master = master.as_ref().ok_or("PTY has exited")?;
         #[cfg(feature = "native-vt")]
         if let Some(native) = &self.native {
-            let mut native = native.lock().unwrap();
-            native.resize(size.cols, size.rows, size.pixel_width, size.pixel_height)?;
-            native.dirty(&self.output, Instant::now());
-            drop(native);
-            return master.resize(size).map_err(|e| e.to_string());
+            native.run("resize", |model| {
+                model.resize(size.cols, size.rows, size.pixel_width, size.pixel_height)?;
+                model.dirty(&self.output, Instant::now());
+                Ok(())
+            })?;
         }
         master.resize(size).map_err(|e| e.to_string())
     }
@@ -179,10 +246,11 @@ impl Session {
     #[cfg(feature = "native-vt")]
     pub(super) fn native_tick(&self, refresh: bool) {
         if let Some(native) = &self.native {
-            if let Err(error) = native.lock().unwrap().capture(&self.output, refresh) {
-                log::warn!("native terminal frame capture failed: {error}");
-                self.output.fail_native();
-            }
+            let _ = native.run("capture", |model| {
+                model
+                    .capture(&self.output, refresh)
+                    .map_err(NativeFailure::Fault)
+            });
         }
     }
 
@@ -191,17 +259,16 @@ impl Session {
         &self,
         intent: super::native::NativeIntent,
     ) -> Result<Option<String>, String> {
-        let mut native = self
-            .native
+        self.native
             .as_ref()
             .ok_or("PTY uses the webview terminal")?
-            .lock()
-            .unwrap();
-        let result = native.intent(intent)?;
-        if result.is_none() {
-            queue_reply(&self.input, native.collect_effects(&self.output));
-        }
-        Ok(result)
+            .run("intent", |model| {
+                let result = model.intent(intent)?;
+                if result.is_none() {
+                    queue_reply(&self.input, model.collect_effects(&self.output));
+                }
+                Ok(result)
+            })
     }
 
     async fn enqueue(&self, payload: InputPayload) -> Result<(), String> {
@@ -337,19 +404,21 @@ pub fn spawn(
 ) -> Result<Arc<Session>, String> {
     #[cfg(feature = "native-vt")]
     let native = if native_vt {
-        let mut native = super::native::NativeModel::new(cols, rows, colors, blocks)?;
-        let app = app.clone();
-        let owner = owner.clone();
-        native
-            .terminal
-            .set_clipboard_writer(move |text| super::native::write_clipboard(&app, &owner, text));
-        Some(native)
+        Some(init_native(|| {
+            let mut native = NativeModel::new(cols, rows, colors, blocks)?;
+            let app = app.clone();
+            let owner = owner.clone();
+            native.terminal.set_clipboard_writer(move |text| {
+                super::native::write_clipboard(&app, &owner, text)
+            });
+            Ok(native)
+        })?)
     } else {
         None
     };
     #[cfg(not(feature = "native-vt"))]
     if native_vt {
-        return Err("Native terminal support is unavailable in this build".into());
+        return Err(native_init_error("support is unavailable in this build"));
     }
     let emitter = app.clone();
     let notifier = app.clone();
@@ -386,6 +455,17 @@ pub fn spawn(
         },
         move || shell_init::build_command(cwd, workspace, blocks, shell, control),
     )
+}
+
+#[cfg(feature = "native-vt")]
+fn init_native(init: impl FnOnce() -> Result<NativeModel, String>) -> Result<NativeModel, String> {
+    catch_native(init)
+        .map_err(native_init_error)?
+        .map_err(native_init_error)
+}
+
+fn native_init_error(error: impl std::fmt::Display) -> String {
+    format!("{NATIVE_INIT_FAILURE} {error}")
 }
 
 pub(super) fn spawn_with(
@@ -446,10 +526,18 @@ pub(super) fn spawn_with(
 
     let finished = Arc::new(AtomicBool::new(false));
     let output = Arc::new(OutputQueue::new(Some(hub.wake())));
+    let killer = Arc::new(Mutex::new(killer));
     #[cfg(feature = "native-vt")]
     let native = native.map(|native| {
         output.enable_native();
-        Arc::new(Mutex::new(native))
+        Arc::new(NativePane {
+            id,
+            model: Mutex::new(Some(native)),
+            output: output.clone(),
+            killer: killer.clone(),
+            #[cfg(unix)]
+            reader_control: reader_control.clone(),
+        })
     });
     let (input, mut input_rx) = mpsc::channel::<InputMessage>(INPUT_QUEUE);
     let color_state = Arc::new(ColorState::new(colors));
@@ -478,7 +566,7 @@ pub(super) fn spawn_with(
         pane_id,
         link: link.clone(),
         owner,
-        killer: Mutex::new(killer),
+        killer,
         input: input.clone(),
         master: Arc::new(Mutex::new(Some(pair.master))),
         output: output.clone(),
@@ -502,14 +590,14 @@ pub(super) fn spawn_with(
                 let bytes = match message.payload {
                     InputPayload::Bytes(bytes) => Ok(bytes),
                     #[cfg(feature = "native-vt")]
-                    InputPayload::Native(input) => {
-                        let mut model = native_writer
-                            .as_ref()
-                            .expect("native input writer")
-                            .lock()
-                            .unwrap();
-                        super::native_input::encode(input, &mut model.terminal)
-                    }
+                    InputPayload::Native(input) => native_writer
+                        .as_ref()
+                        .ok_or_else(|| "PTY uses the webview terminal".to_string())
+                        .and_then(|native| {
+                            native.run("encode input", |model| {
+                                super::native_input::encode(input, &mut model.terminal)
+                            })
+                        }),
                 };
                 let result = bytes.and_then(|bytes| {
                     writer.write_all(&bytes).map_err(|e| {
@@ -560,9 +648,10 @@ pub(super) fn spawn_with(
                         });
                         #[cfg(feature = "native-vt")]
                         if let Some(native) = &native {
-                            let mut model = native.lock().unwrap();
-                            let replies = model.feed(read, &output_r);
-                            queue_reply(&input, replies);
+                            let _ = native.run("parse output", |model| {
+                                queue_reply(&input, model.feed(read, &output_r));
+                                Ok(())
+                            });
                             continue;
                         }
                         let chunk: &[u8] = if da_filter.passes_through(read) {
