@@ -263,6 +263,9 @@ html[data-live-resize] body::after {
   visibility: hidden;
   pointer-events: none;
 }
+body[data-dialog-open] .terax-bg-surface {
+  z-index: 40 !important;
+}
 .zoom-content {
   zoom: var(--app-zoom);
 }
