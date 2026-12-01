@@ -275,7 +275,7 @@ export class GhosttyInputController {
         if (encoded.byteLength > 0) {
           consume(event);
           if (
-            route.key === Key.C &&
+            (event.key === "c" || event.key === "C") &&
             event.ctrlKey &&
             !event.shiftKey &&
             !event.altKey &&

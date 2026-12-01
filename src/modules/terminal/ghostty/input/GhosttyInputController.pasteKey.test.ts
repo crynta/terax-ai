@@ -1,10 +1,5 @@
 import type { GhosttyTerminalModelApi } from "@/modules/terminal/ghostty/GhosttyTerminalModel";
-import {
-  Key,
-  KeyAction,
-  type KeyEvent,
-  Mods,
-} from "@terax/ghostty-core/protocol";
+import { KeyAction, type KeyEvent, Mods } from "@terax/ghostty-core/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeElement, FakeTextArea } from "./fakeTextArea";
 import { GhosttyInputController } from "./GhosttyInputController";
@@ -51,17 +46,19 @@ function harness(flags: number) {
     }),
     encodeKey: (event: KeyEvent) =>
       new TextEncoder().encode(
-        event.key === Key.C
+        event.utf8 === "c"
           ? flags === 0
             ? "\x03"
             : "\x1b[99;5u"
-          : flags === 0
-            ? "\x16"
-            : event.action === KeyAction.RELEASE
-              ? (event.mods & Mods.CTRL) !== 0
-                ? RELEASE
-                : "\x1b[118;1:3u"
-              : PRESS,
+          : event.utf8 === "x"
+            ? "\x1b[120;5u"
+            : flags === 0
+              ? "\x16"
+              : event.action === KeyAction.RELEASE
+                ? (event.mods & Mods.CTRL) !== 0
+                  ? RELEASE
+                  : "\x1b[118;1:3u"
+                : PRESS,
       ),
     kittyKeyboardFlags: () => flags,
   } as unknown as GhosttyTerminalModelApi;
@@ -80,11 +77,12 @@ function harness(flags: number) {
     repeat = false,
     ctrlKey = true,
     letter = "v",
+    code = `Key${letter.toUpperCase()}`,
   ) =>
     input.dispatchEvent(
       Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
         key: letter,
-        code: `Key${letter.toUpperCase()}`,
+        code,
         keyCode: letter.toUpperCase().charCodeAt(0),
         ctrlKey,
         shiftKey: false,
@@ -114,11 +112,12 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
   });
 
   it.each([
-    [0, "\x03"],
-    [3, "\x1b[99;5u"],
+    [0, "\x03", "KeyC"],
+    [3, "\x1b[99;5u", "KeyC"],
+    [3, "\x1b[99;5u", "KeyX"],
   ])(
-    "discards pending pastes when Ctrl+C is forwarded (flags: %s)",
-    async (flags, interrupt) => {
+    "discards pending pastes when Ctrl+C is forwarded (flags: %s, sequence: %s, code: %s)",
+    async (flags, interrupt, code) => {
       const { controller, key, pressPaste, sent } = harness(flags);
       try {
         const first = pressPaste();
@@ -127,7 +126,7 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
         await settle();
         expect(sent()).toEqual([]);
 
-        key("keydown", false, true, "c");
+        key("keydown", false, true, "c", code);
         const next = pressPaste();
         next.resolve("next");
         await settle();
@@ -141,6 +140,19 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
       }
     },
   );
+
+  it("keeps a pending paste when the physical C key sends Ctrl+X", async () => {
+    const { controller, key, pressPaste, sent } = harness(3);
+    try {
+      const read = pressPaste();
+      key("keydown", false, true, "x", "KeyC");
+      read.resolve("paste");
+      await settle();
+      expect(sent()).toEqual(["\x1b[120;5u", "paste"]);
+    } finally {
+      controller.dispose();
+    }
+  });
 
   it("suppresses Windows Ctrl+V when the preceding copy fails", async () => {
     const { controller, key, sent } = harness(3);
