@@ -14,6 +14,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
+import {
+  finishTabPointerGesture,
+  tabDragStarted,
+  type TabPointerGesture,
+} from "./lib/tabPointerGesture";
 import { AgentIcon } from "@/modules/agents/lib/agentIcon";
 import type { AgentLaunchRequest } from "@/modules/agents/lib/launcher";
 import {
@@ -114,12 +119,7 @@ export function TabBar({
   const [draggingId, setDraggingId] = useState<number | null>(null);
   const [dropGap, setDropGap] = useState<number | null>(null);
   const [showAllLanguages, setShowAllLanguages] = useState(false);
-  const drag = useRef<{
-    pointerId: number;
-    startX: number;
-    fromId: number;
-    active: boolean;
-  } | null>(null);
+  const drag = useRef<TabPointerGesture | null>(null);
 
   // Play the enter animation only for tabs opened after the first paint, never
   // the restored set and never on switch/reorder (triggers are keyed, so they
@@ -182,10 +182,12 @@ export function TabBar({
     return els.length;
   };
 
-  const endDrag = (currentTarget: HTMLElement) => {
+  const endDrag = (currentTarget: HTMLElement, pointerId: number) => {
     const st = drag.current;
-    if (st) currentTarget.releasePointerCapture?.(st.pointerId);
+    if (!st || st.pointerId !== pointerId) return;
     drag.current = null;
+    if (currentTarget.hasPointerCapture(pointerId))
+      currentTarget.releasePointerCapture(pointerId);
     setDraggingId(null);
     setDropGap(null);
     document.body.style.userSelect = "";
@@ -298,7 +300,7 @@ export function TabBar({
                   data-tab-id={t.id}
                   data-tab-active={isActive ? "true" : undefined}
                   onPointerDown={(e) => {
-                    if (e.button !== 0) return;
+                    if (e.button !== 0 || drag.current) return;
                     if ((e.target as HTMLElement).closest("[data-no-drag]"))
                       return;
                     drag.current = {
@@ -313,7 +315,7 @@ export function TabBar({
                     const st = drag.current;
                     if (!st || st.pointerId !== e.pointerId) return;
                     if (!st.active) {
-                      if (Math.abs(e.clientX - st.startX) < 4) return;
+                      if (!tabDragStarted(st, e.clientX)) return;
                       st.active = true;
                       setDraggingId(st.fromId);
                       document.body.style.userSelect = "none";
@@ -322,15 +324,21 @@ export function TabBar({
                     setDropGap(gapAtX(e.clientX));
                   }}
                   onPointerUp={(e) => {
-                    const st = drag.current;
-                    if (st?.active && dropGap !== null) {
-                      onReorder(st.fromId, dropGap);
-                    } else if (st && !st.active) {
-                      onSelect(t.id);
-                    }
-                    endDrag(e.currentTarget);
+                    const commit = finishTabPointerGesture(
+                      drag.current,
+                      e.pointerId,
+                      e.button,
+                    );
+                    if (!commit) return;
+                    const gap = commit.reorder ? gapAtX(e.clientX) : null;
+                    endDrag(e.currentTarget, e.pointerId);
+                    if (gap === null) onSelect(commit.tabId);
+                    else onReorder(commit.tabId, gap);
                   }}
-                  onPointerCancel={(e) => endDrag(e.currentTarget)}
+                  onPointerCancel={(e) => endDrag(e.currentTarget, e.pointerId)}
+                  onLostPointerCapture={(e) =>
+                    endDrag(e.currentTarget, e.pointerId)
+                  }
                   onDoubleClick={() => isPreview && onPin(t.id)}
                   onAuxClick={(e) => {
                     if (e.button === 1 && canClose) {
