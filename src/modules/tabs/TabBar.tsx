@@ -119,7 +119,9 @@ export function TabBar({
   const [draggingId, setDraggingId] = useState<number | null>(null);
   const [dropGap, setDropGap] = useState<number | null>(null);
   const [showAllLanguages, setShowAllLanguages] = useState(false);
-  const drag = useRef<TabPointerGesture | null>(null);
+  const drag = useRef<(TabPointerGesture & { target: HTMLElement }) | null>(
+    null,
+  );
 
   // Play the enter animation only for tabs opened after the first paint, never
   // the restored set and never on switch/reorder (triggers are keyed, so they
@@ -182,16 +184,34 @@ export function TabBar({
     return els.length;
   };
 
-  const endDrag = (currentTarget: HTMLElement, pointerId: number) => {
+  const endDrag = useCallback((pointerId: number) => {
     const st = drag.current;
     if (!st || st.pointerId !== pointerId) return;
     drag.current = null;
-    if (currentTarget.hasPointerCapture(pointerId))
-      currentTarget.releasePointerCapture(pointerId);
+    if (st.target.hasPointerCapture(pointerId))
+      st.target.releasePointerCapture(pointerId);
     setDraggingId(null);
     setDropGap(null);
-    document.body.style.userSelect = "";
-  };
+  }, []);
+
+  useLayoutEffect(() => {
+    const st = drag.current;
+    if (
+      st &&
+      (editingId === st.fromId || !tabs.some((tab) => tab.id === st.fromId))
+    )
+      endDrag(st.pointerId);
+  }, [tabs, editingId, endDrag]);
+
+  useLayoutEffect(() => {
+    if (draggingId === null) return;
+    const { style } = document.body;
+    const previous = style.userSelect;
+    style.userSelect = "none";
+    return () => {
+      style.userSelect = previous;
+    };
+  }, [draggingId]);
 
   // Horizontal wheel scroll without holding shift.
   useEffect(() => {
@@ -308,6 +328,7 @@ export function TabBar({
                       startX: e.clientX,
                       fromId: t.id,
                       active: false,
+                      target: e.currentTarget,
                     };
                     e.currentTarget.setPointerCapture(e.pointerId);
                   }}
@@ -318,7 +339,6 @@ export function TabBar({
                       if (!tabDragStarted(st, e.clientX)) return;
                       st.active = true;
                       setDraggingId(st.fromId);
-                      document.body.style.userSelect = "none";
                     }
                     e.preventDefault();
                     setDropGap(gapAtX(e.clientX));
@@ -331,14 +351,12 @@ export function TabBar({
                     );
                     if (!commit) return;
                     const gap = commit.reorder ? gapAtX(e.clientX) : null;
-                    endDrag(e.currentTarget, e.pointerId);
+                    endDrag(e.pointerId);
                     if (gap === null) onSelect(commit.tabId);
                     else onReorder(commit.tabId, gap);
                   }}
-                  onPointerCancel={(e) => endDrag(e.currentTarget, e.pointerId)}
-                  onLostPointerCapture={(e) =>
-                    endDrag(e.currentTarget, e.pointerId)
-                  }
+                  onPointerCancel={(e) => endDrag(e.pointerId)}
+                  onLostPointerCapture={(e) => endDrag(e.pointerId)}
                   onDoubleClick={() => isPreview && onPin(t.id)}
                   onAuxClick={(e) => {
                     if (e.button === 1 && canClose) {
