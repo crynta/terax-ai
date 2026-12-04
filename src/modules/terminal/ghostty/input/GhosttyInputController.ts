@@ -180,8 +180,7 @@ export class GhosttyInputController {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const entry of this.pasteQueue) entry.cancel();
-    this.pasteQueue.clear();
+    this.cancelPendingPastes();
     this.pasteKeys.clear();
     this.imeAnchor?.end();
     this.mouse?.dispose();
@@ -257,6 +256,7 @@ export class GhosttyInputController {
     switch (route.kind) {
       case "bytes":
         consume(event);
+        if (route.text === "\x03") this.cancelPendingPastes();
         this.emitText(route.text, "keydown");
         return;
       case "text":
@@ -274,6 +274,15 @@ export class GhosttyInputController {
         const encoded = this.encodeKeyDown(event, route.key, route.utf8);
         if (encoded.byteLength > 0) {
           consume(event);
+          if (
+            (event.key === "c" || event.key === "C") &&
+            event.ctrlKey &&
+            !event.shiftKey &&
+            !event.altKey &&
+            !event.metaKey
+          ) {
+            this.cancelPendingPastes();
+          }
           this.options.model.scrollToBottom();
           this.options.onData(encoded);
         }
@@ -357,6 +366,11 @@ export class GhosttyInputController {
     void Promise.race([readTerminalClipboard(), deadline])
       .catch(() => "")
       .then(finish);
+  }
+
+  private cancelPendingPastes(): void {
+    for (const entry of this.pasteQueue) entry.cancel();
+    this.pasteQueue.clear();
   }
 
   private drainPastes(): void {

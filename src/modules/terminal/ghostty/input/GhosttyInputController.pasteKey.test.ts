@@ -46,13 +46,19 @@ function harness(flags: number) {
     }),
     encodeKey: (event: KeyEvent) =>
       new TextEncoder().encode(
-        flags === 0
-          ? "\x16"
-          : event.action === KeyAction.RELEASE
-            ? (event.mods & Mods.CTRL) !== 0
-              ? RELEASE
-              : "\x1b[118;1:3u"
-            : PRESS,
+        event.utf8 === "c"
+          ? flags === 0
+            ? "\x03"
+            : "\x1b[99;5u"
+          : event.utf8 === "x"
+            ? "\x1b[120;5u"
+            : flags === 0
+              ? "\x16"
+              : event.action === KeyAction.RELEASE
+                ? (event.mods & Mods.CTRL) !== 0
+                  ? RELEASE
+                  : "\x1b[118;1:3u"
+                : PRESS,
       ),
     kittyKeyboardFlags: () => flags,
   } as unknown as GhosttyTerminalModelApi;
@@ -66,12 +72,18 @@ function harness(flags: number) {
     isMac: false,
     isWindows: true,
   });
-  const key = (type: "keydown" | "keyup", repeat = false, ctrlKey = true) =>
+  const key = (
+    type: "keydown" | "keyup",
+    repeat = false,
+    ctrlKey = true,
+    letter = "v",
+    code = `Key${letter.toUpperCase()}`,
+  ) =>
     input.dispatchEvent(
       Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
-        key: "v",
-        code: "KeyV",
-        keyCode: 86,
+        key: letter,
+        code,
+        keyCode: letter.toUpperCase().charCodeAt(0),
         ctrlKey,
         shiftKey: false,
         altKey: false,
@@ -97,6 +109,49 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it.each([
+    [0, "\x03", "KeyC"],
+    [3, "\x1b[99;5u", "KeyC"],
+    [3, "\x1b[99;5u", "KeyX"],
+  ])(
+    "discards pending pastes when Ctrl+C is forwarded (flags: %s, sequence: %s, code: %s)",
+    async (flags, interrupt, code) => {
+      const { controller, key, pressPaste, sent } = harness(flags);
+      try {
+        const first = pressPaste();
+        const second = pressPaste();
+        second.resolve("second");
+        await settle();
+        expect(sent()).toEqual([]);
+
+        key("keydown", false, true, "c", code);
+        const next = pressPaste();
+        next.resolve("next");
+        await settle();
+        expect(sent()).toEqual([interrupt, "next"]);
+
+        first.resolve("first");
+        await settle();
+        expect(sent()).toEqual([interrupt, "next"]);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it("keeps a pending paste when the physical C key sends Ctrl+X", async () => {
+    const { controller, key, pressPaste, sent } = harness(3);
+    try {
+      const read = pressPaste();
+      key("keydown", false, true, "x", "KeyC");
+      read.resolve("paste");
+      await settle();
+      expect(sent()).toEqual(["\x1b[120;5u", "paste"]);
+    } finally {
+      controller.dispose();
+    }
   });
 
   it("suppresses Windows Ctrl+V when the preceding copy fails", async () => {
