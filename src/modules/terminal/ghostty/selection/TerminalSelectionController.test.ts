@@ -345,6 +345,36 @@ describe("terminal selection pointer ownership", () => {
     }
   });
 
+  it("does not schedule another scroll when scrollback prunes the selection", () => {
+    let frame: FrameRequestCallback | undefined;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frame = callback;
+      return 1;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const fixture = dragFixture();
+    const scrollBy = vi.mocked(fixture.model.scrollBy);
+    scrollBy.mockImplementation(() => {
+      fixture.model.setSelection?.(null);
+      return true;
+    });
+    try {
+      fixture.pointer("pointerdown", 15);
+      fixture.pointer("pointermove", 45, -20);
+      expect(fixture.controller.value).not.toBeNull();
+      const tick = frame;
+      frame = undefined;
+      tick?.(16);
+
+      expect(scrollBy).toHaveBeenCalledOnce();
+      expect(fixture.controller.value).toBeNull();
+      expect(frame).toBeUndefined();
+    } finally {
+      fixture.controller.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("stops autoscrolling when the pane grows under a stationary pointer", () => {
     let frame: FrameRequestCallback | undefined;
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
