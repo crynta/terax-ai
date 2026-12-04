@@ -168,6 +168,18 @@ export class GhosttyInputController {
 
   paste(text: string): void {
     if (this.disposed || !text) return;
+    if (this.pasteQueue.size > 0) {
+      this.enqueuePaste({
+        deliver: () => this.deliverPaste(text),
+        cancel: () => {},
+      });
+      this.drainPastes();
+      return;
+    }
+    this.deliverPaste(text);
+  }
+
+  private deliverPaste(text: string): void {
     this.nativeSelection?.reset();
     if (this.options.onPaste?.(text)) return;
     this.emitText(
@@ -284,6 +296,17 @@ export class GhosttyInputController {
     }
   };
 
+  private enqueuePaste(entry: QueuedPaste): void {
+    if (this.pasteQueue.size === MAX_QUEUED_PASTES) {
+      const oldest = this.pasteQueue.values().next().value;
+      if (oldest) {
+        this.pasteQueue.delete(oldest);
+        oldest.cancel();
+      }
+    }
+    this.pasteQueue.add(entry);
+  }
+
   private pasteFromClipboard(
     event: KeyboardEvent,
     route: Extract<KeyRoute, { kind: "paste" }>,
@@ -306,7 +329,7 @@ export class GhosttyInputController {
       if (this.pasteKeys.get(code) === waiting) this.pasteKeys.delete(code);
       if (this.disposed || text === null) return;
       if (text) {
-        this.paste(text);
+        this.deliverPaste(text);
         return;
       }
       if (!data || !encoded || encoded.byteLength === 0) return;
@@ -329,13 +352,6 @@ export class GhosttyInputController {
       if (release.byteLength > 0) this.options.onData(release);
     };
 
-    if (this.pasteQueue.size === MAX_QUEUED_PASTES) {
-      const oldest = this.pasteQueue.values().next().value;
-      if (oldest) {
-        this.pasteQueue.delete(oldest);
-        oldest.cancel();
-      }
-    }
     let expire = () => {};
     const deadline = new Promise<null>((resolve) => {
       expire = () => resolve(null);
@@ -348,7 +364,7 @@ export class GhosttyInputController {
         deliver(null);
       },
     };
-    this.pasteQueue.add(entry);
+    this.enqueuePaste(entry);
     const finish = (text: string | null) => {
       clearTimeout(timer);
       if (this.pasteQueue.has(entry)) entry.deliver = () => deliver(text);

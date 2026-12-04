@@ -314,6 +314,33 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
     controller.dispose();
   });
 
+  it.each(["paste", "beforeinput"])(
+    "keeps native %s behind a keyboard paste already waiting for data",
+    async (type) => {
+      const { controller, input, pressPaste, sent } = harness(0);
+      try {
+        const first = pressPaste();
+        const nativePaste = Object.assign(
+          new Event(type, { cancelable: true }),
+          {
+            clipboardData: { getData: () => "second" },
+            inputType: "insertFromPaste",
+            data: "second",
+          },
+        );
+        input.dispatchEvent(nativePaste);
+        expect(nativePaste.defaultPrevented).toBe(true);
+        expect(sent()).toEqual([]);
+
+        first.resolve("first");
+        await settle();
+        expect(sent()).toEqual(["first", "second"]);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
   it("has no release to report outside the key event protocol", async () => {
     const { controller, key, sent } = harness(0);
     key("keydown");
