@@ -368,6 +368,7 @@ describe("terminal selection pointer ownership", () => {
 
       expect(scrollBy).toHaveBeenCalledOnce();
       expect(fixture.controller.value).toBeNull();
+      expect(fixture.hasCapture()).toBe(false);
       expect(frame).toBeUndefined();
     } finally {
       fixture.controller.dispose();

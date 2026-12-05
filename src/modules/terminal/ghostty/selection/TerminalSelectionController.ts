@@ -94,7 +94,7 @@ export class TerminalSelectionController {
     }
     if (!tracked) {
       this.anchorRange = null;
-      this.stopAutoScroll();
+      this.suspend();
     }
     this.options.onChange();
     return true;
