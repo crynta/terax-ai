@@ -91,7 +91,7 @@ libc = "0.2"
 # inotify (Linux) and ReadDirectoryChangesW (Windows). macOS drives FSEvents
 # directly (see fs/watch/macos.rs), which keeps notify out of that build.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-notify = "8.2.0"
+notify = "9.0.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6", default-features = false, features = [
