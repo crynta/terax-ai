@@ -151,6 +151,13 @@ export class TerminalSelectionController {
       return;
     }
 
+    if (this.pointerId !== null && event.pointerId !== this.pointerId) {
+      // Do not let another pointer replace the drag or send a compatibility
+      // mousedown that could change its selection mode.
+      event.preventDefault();
+      return;
+    }
+
     const point = this.pointFromEvent(event);
     if (!point) return;
     // Canceling mouse pointerdown would suppress the native click count.
