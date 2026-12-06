@@ -1236,7 +1236,17 @@ mod auth_tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, &link).expect("symlink");
         #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(&outside, &link).expect("symlink");
+        if let Err(error) = std::os::windows::fs::symlink_dir(&outside, &link) {
+            // An unelevated Windows user can only create symlinks with
+            // Developer Mode on. Without it there is no link to test; any
+            // other failure still fails the test.
+            assert!(
+                crate::modules::git::task_worktree::link_privilege_missing(&error, true),
+                "symlink: {error}"
+            );
+            eprintln!("skipped: creating a symlink needs Developer Mode or an elevated shell");
+            return;
+        }
         let reg = WorkspaceRegistry::default();
         reg.authorize(&allowed).expect("authorize root");
         let s = link.to_string_lossy().into_owned();
