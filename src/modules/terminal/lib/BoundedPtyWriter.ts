@@ -8,9 +8,14 @@ export class BoundedPtyWriter {
   private pty: PtyWriter | null = null;
   private flushing = false;
   private disposed = false;
-  pendingBytes = 0;
+  private queuedBytes = 0;
+  private inFlightBytes = 0;
 
   constructor(private readonly onError: (error: unknown) => void) {}
+
+  get pendingBytes(): number {
+    return this.queuedBytes + this.inFlightBytes;
+  }
 
   attach(pty: PtyWriter): void {
     if (this.disposed) return;
@@ -24,7 +29,7 @@ export class BoundedPtyWriter {
 
   clear(): void {
     this.queue.length = 0;
-    this.pendingBytes = 0;
+    this.queuedBytes = 0;
   }
 
   enqueue(bytes: Uint8Array): boolean {
@@ -45,7 +50,7 @@ export class BoundedPtyWriter {
       )
         this.queue.push(bytes.subarray(offset, offset + MAX_WRITE_BATCH_BYTES));
     }
-    this.pendingBytes += bytes.byteLength;
+    this.queuedBytes += bytes.byteLength;
     void this.flush();
     return true;
   }
@@ -54,7 +59,7 @@ export class BoundedPtyWriter {
     this.disposed = true;
     this.pty = null;
     this.queue.length = 0;
-    this.pendingBytes = 0;
+    this.queuedBytes = 0;
   }
 
   private async flush(): Promise<void> {
@@ -64,11 +69,14 @@ export class BoundedPtyWriter {
       while (!this.disposed && this.pty && this.queue.length > 0) {
         const pty = this.pty;
         const batch = this.takeBatch();
+        this.inFlightBytes = batch.byteLength;
         try {
           await pty.write(batch);
         } catch (error) {
           this.onError(error);
           return;
+        } finally {
+          this.inFlightBytes = 0;
         }
       }
     } finally {
@@ -93,7 +101,7 @@ export class BoundedPtyWriter {
     if (count === 1) {
       const single = this.queue.shift();
       if (!single) return new Uint8Array(0);
-      this.pendingBytes -= single.byteLength;
+      this.queuedBytes -= single.byteLength;
       return single;
     }
     const batch = new Uint8Array(length);
@@ -104,7 +112,7 @@ export class BoundedPtyWriter {
       offset += chunk.byteLength;
     }
     this.queue.splice(0, count);
-    this.pendingBytes -= length;
+    this.queuedBytes -= length;
     return batch;
   }
 }

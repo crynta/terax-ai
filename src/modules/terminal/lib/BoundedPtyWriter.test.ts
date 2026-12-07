@@ -2,6 +2,31 @@ import { describe, expect, it, vi } from "vitest";
 import { BoundedPtyWriter } from "./BoundedPtyWriter";
 
 describe("BoundedPtyWriter", () => {
+  it("counts an in-flight write toward the pending input limit", async () => {
+    let finish = () => {};
+    const write = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const writer = new BoundedPtyWriter(vi.fn());
+    try {
+      writer.attach({ write });
+      expect(writer.enqueue(new Uint8Array(256 * 1024))).toBe(true);
+      expect(write).toHaveBeenCalledOnce();
+      expect(writer.pendingBytes).toBe(256 * 1024);
+      expect(writer.enqueue(Uint8Array.of(1))).toBe(false);
+      finish();
+      await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+      expect(writer.pendingBytes).toBe(192 * 1024);
+      expect(writer.enqueue(Uint8Array.of(1))).toBe(true);
+    } finally {
+      writer.dispose();
+      finish();
+    }
+  });
+
   it("splits a large paste into bounded writes without reordering bytes", async () => {
     const maxBatch = 64 * 1024;
     const paste = Uint8Array.from(
