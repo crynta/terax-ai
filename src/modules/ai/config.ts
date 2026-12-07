@@ -702,7 +702,7 @@ export const MODELS = [
     provider: "edenai",
     label: "Eden AI",
     hint: "Configurable",
-    description: "Any Eden AI model by id (e.g. openai/gpt-4o-mini). EU endpoint available.",
+    description: "Any Eden AI model by id (e.g. gpt-4o-mini), as GET /v3/models returns it. EU endpoint available.",
     capabilities: { intelligence: 3, speed: 3, cost: 3 },
   },
 
