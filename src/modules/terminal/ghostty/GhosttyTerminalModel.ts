@@ -1,3 +1,4 @@
+import type { StyledScreen } from "./core/styledViewport";
 import type {
   TerminalBackendKind,
   TerminalDamage,
@@ -169,6 +170,17 @@ export interface GhosttyTerminalModelApi extends TerminalModel {
   scrollToBottom(): boolean;
   clear(): void;
   revision(): number;
+  /**
+   * The last `maxLines` lines as text, the visible ones with their resolved
+   * colours and text styles; null while the view is scrolled up. Cells are
+   * read in whichever format the model already produces (never switching it),
+   * so a renderer loses no damage, and a released render state is released
+   * again.
+   */
+  readStyledScreen?(
+    maxLines: number,
+    defaultBackground: number,
+  ): StyledScreen | null;
   viewportOriginLine(): number;
   bufferLineAtViewportRow(row: number): number;
   wordRangeAt(point: TerminalBufferPoint): {

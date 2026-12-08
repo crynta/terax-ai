@@ -3,8 +3,12 @@ import {
   clampScrollSpeed,
   cursorKeySequence,
   DEFAULT_SCROLL_SPEED,
+  encodeMouseReport,
+  MAX_WHEEL_REPORTS_PER_EVENT,
   MAX_SCROLL_SPEED,
   MIN_SCROLL_SPEED,
+  programWheelInput,
+  programWheelRoute,
   LINES_PER_WHEEL_REPORT,
   WheelAccumulator,
   wheelLines,
@@ -164,5 +168,88 @@ describe("wheelUnits", () => {
     expect(wheelUnits("report", -1.5)).toBe(-0.5);
     expect(wheelUnits("arrows", 6)).toBe(6);
     expect(wheelUnits("scrollback", -2.5)).toBe(-2.5);
+  });
+});
+
+function program(
+  modes: Partial<{ mouseTracking: boolean; alternateScreen: boolean }>,
+  on: number[] = [],
+) {
+  return {
+    cols: 80,
+    rows: 24,
+    modes: () => ({ mouseTracking: false, alternateScreen: false, ...modes }),
+    mode: (mode: number) => on.includes(mode),
+  };
+}
+
+const text = (bytes: Uint8Array | null) =>
+  bytes === null ? null : new TextDecoder().decode(bytes);
+
+describe("encodeMouseReport", () => {
+  const at = { button: 64, modifiers: 0, col: 3, row: 4, release: false };
+
+  it("writes SGR, X10 and UTF-8 forms", () => {
+    expect(text(encodeMouseReport(at, { sgr: true, utf8: false }))).toBe(
+      "\x1b[<64;3;4M",
+    );
+    expect(
+      text(
+        encodeMouseReport({ ...at, release: true }, { sgr: true, utf8: false }),
+      ),
+    ).toBe("\x1b[<64;3;4m");
+    expect([...encodeMouseReport(at, { sgr: false, utf8: false })]).toEqual([
+      27, 91, 77, 96, 35, 36,
+    ]);
+    expect([
+      ...encodeMouseReport(
+        { ...at, modifiers: 4, button: 4, release: true },
+        { sgr: false, utf8: false },
+      ),
+    ]).toEqual([27, 91, 77, 39, 35, 36]);
+    expect(
+      [
+        ...encodeMouseReport({ ...at, col: 900 }, { sgr: false, utf8: false }),
+      ][4],
+    ).toBe(255);
+    expect(
+      text(encodeMouseReport({ ...at, col: 300 }, { sgr: false, utf8: true })),
+    ).toBe(`\x1b[M${String.fromCharCode(96, 332, 36)}`);
+  });
+});
+
+describe("programWheelInput", () => {
+  it("leaves the terminal's own scrollback to the viewer", () => {
+    expect(programWheelRoute(program({}))).toBeNull();
+    expect(programWheelRoute(program({ alternateScreen: true }))).toBeNull();
+    expect(
+      programWheelInput(program({ alternateScreen: true }), -3),
+    ).toBeNull();
+  });
+
+  it("sends wheel notches to a program that tracks the mouse", () => {
+    const tracking = program(
+      { mouseTracking: true, alternateScreen: true },
+      [1006],
+    );
+    expect(programWheelRoute(tracking)).toBe("report");
+    expect(text(programWheelInput(tracking, -2))).toBe(
+      "\x1b[<64;40;8M\x1b[<64;40;8M",
+    );
+    expect(text(programWheelInput(tracking, 1))).toBe("\x1b[<65;40;8M");
+    expect(programWheelInput(tracking, 0)).toBeNull();
+    expect(programWheelInput(tracking, Number.NaN)).toBeNull();
+    expect(text(programWheelInput(tracking, -99))?.split("M").length).toBe(
+      MAX_WHEEL_REPORTS_PER_EVENT + 1,
+    );
+  });
+
+  it("sends cursor keys under alternate scroll, in the program's cursor key mode", () => {
+    const arrows = program({ alternateScreen: true }, [1007]);
+    expect(programWheelRoute(arrows)).toBe("arrows");
+    expect(text(programWheelInput(arrows, -2))).toBe("\x1b[A\x1b[A");
+    expect(
+      text(programWheelInput(program({ alternateScreen: true }, [1007, 1]), 1)),
+    ).toBe("\x1bOB");
   });
 });

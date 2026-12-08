@@ -7,12 +7,16 @@ import {
   ghosttyLeafHasForegroundProcess,
   ghosttyLeafIdForPty,
   ghosttyCwdForLeaf,
+  ghosttyProgramScroll,
   ghosttyPtyIdForLeaf,
+  ghosttyRevisionForLeaf,
   ghosttyScreenForLeaf,
   ghosttySelectionForLeaf,
+  ghosttyStyledScreenForLeaf,
   hasGhosttySession,
   interruptGhosttySession,
   pasteIntoGhosttySession,
+  scrollGhosttyProgram,
   submitToGhosttySession,
   whenGhosttySessionReady,
   writeToGhosttySession,
@@ -62,6 +66,32 @@ export function leafScreen(
   maxLines: number,
 ): { text: string; cols: number } | null {
   return ghosttyScreenForLeaf(leafId, maxLines);
+}
+
+/**
+ * Whether the leaf's program scrolls itself (a full-screen program on the
+ * alternate screen): "report" takes wheel notches, "arrows" lines.
+ */
+export function leafProgramScroll(leafId: number): "report" | "arrows" | null {
+  return ghosttyProgramScroll(leafId);
+}
+
+/** Wheel steps for that program; positive scrolls toward newer output. */
+export function scrollLeafProgram(leafId: number, steps: number): boolean {
+  return scrollGhosttyProgram(leafId, steps);
+}
+
+/** A number that changes whenever the leaf's terminal content does. */
+export function leafRevision(leafId: number): number | null {
+  return ghosttyRevisionForLeaf(leafId);
+}
+
+/** The last lines with the visible ones in their real colours (see the model). */
+export function leafStyledScreen(
+  leafId: number,
+  maxLines: number,
+): ReturnType<typeof ghosttyStyledScreenForLeaf> {
+  return ghosttyStyledScreenForLeaf(leafId, maxLines);
 }
 
 export function leafCwd(leafId: number): string | null {

@@ -222,7 +222,9 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("asset", fs::assets::serve)
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                if let Some(grants) = webview.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(webview.label()); }
+                if let Some(grants) = webview.try_state::<fs::assets::AssetGrants>() {
+                    grants.revoke_owner(webview.label());
+                }
                 if let Some(state) = webview.try_state::<net::AiStreamState>() {
                     state.cancel_window(webview.window().label());
                 }
@@ -418,12 +420,15 @@ pub fn run() {
             modules::mobile::mobile_revoke,
             modules::mobile::mobile_respond,
             modules::mobile::mac_rest_active,
-            modules::pane_focus::menutools_pane_focused,
+            modules::pane_focus::menutools_pane_seen,
             modules::mobile::mobile_push,
             modules::mobile::mobile_set_mac_sharing,
             modules::mobile::mobile_set_private_panes,
             modules::agent_events::agent_decisions_ready,
             modules::agent_events::agent_decision_respond,
+            modules::agent_events::agent_chat,
+            modules::agent_events::agent_subagent_chat,
+            modules::agent_events::agent_brief,
             get_launch_dir,
             get_launch_files,
             open_settings_window,
@@ -480,7 +485,9 @@ pub fn run() {
                     event: tauri::WindowEvent::Destroyed,
                     ..
                 } => {
-                    if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() { grants.revoke_owner(&label); }
+                    if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() {
+                        grants.revoke_owner(&label);
+                    }
                     if let Some(state) = app.try_state::<net::AiStreamState>() {
                         state.cancel_window(&label);
                     }

@@ -5,6 +5,8 @@ export type PhoneAlert = {
   title: string;
   body?: string;
   leaf: number;
+  /** Agent id (`claude`, `codex`, ...): the phone's icon and per-agent filter. */
+  agent?: string;
 };
 
 /**

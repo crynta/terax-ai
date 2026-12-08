@@ -20,6 +20,28 @@ import type {
   KeyEvent,
 } from "@terax/ghostty-core/protocol";
 import { CellFlags } from "@terax/ghostty-core/protocol";
+import {
+  GPU_ATTR_SHIFT,
+  GPU_ATTR_STRIKETHROUGH,
+  GPU_ATTR_UNDERLINE_MASK,
+  GPU_ATTR_WIDE_LEAD,
+  GPU_CELL_WORDS,
+  GPU_GLYPH_BOLD,
+  GPU_GLYPH_ID_MASK,
+  GPU_GLYPH_ITALIC,
+} from "@terax/ghostty-core/adapted";
+import {
+  composeStyledScreen,
+  encodeStyledRows,
+  rgbaWordToRgb,
+  STYLE_BOLD,
+  STYLE_FAINT,
+  STYLE_ITALIC,
+  STYLE_STRIKE,
+  STYLE_UNDERLINE,
+  type StyledScreen,
+  type StyledViewport,
+} from "./core/styledViewport";
 import { PromptPresentationGate } from "./core/PromptPresentationGate";
 import { ResizePromptHold } from "./core/ResizePromptHold";
 import {
@@ -576,6 +598,140 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
   viewportOriginLine(): number {
     this.assertLive();
     return this.terminal.scrollbar().offset;
+  }
+
+  readStyledScreen(
+    maxLines: number,
+    defaultBackground: number,
+  ): StyledScreen | null {
+    this.assertLive();
+    if (this.scrollPosition().offset !== 0) return null;
+    const rows = this.rowsValue;
+    const origin = this.viewportOriginLine();
+    const first = Math.max(
+      0,
+      origin - Math.max(0, Math.floor(maxLines) - rows),
+    );
+    const scrollback =
+      origin > first ? this.terminal.readTextRange(first, origin - 1) : "";
+    return composeStyledScreen(
+      scrollback,
+      this.readStyledViewport(defaultBackground),
+    );
+  }
+
+  private readStyledViewport(defaultBackground: number): StyledViewport {
+    const released = this.presentationResourcesReleased;
+    try {
+      const rows = this.rowsValue;
+      const cols = this.colsValue;
+      const origin = this.viewportOriginLine();
+      const lines = this.readBufferLines(origin, origin + rows - 1);
+      const text = (row: number, col: number) =>
+        lines.get(origin + row)?.cells[col] ?? "";
+      const wrapped = (row: number) =>
+        lines.get(origin + row)?.wrapped === true;
+      return this.renderFormatValue === "gpu"
+        ? this.styledFromGpu(rows, cols, text, wrapped, defaultBackground)
+        : this.styledFromSoa(rows, cols, text, wrapped, defaultBackground);
+    } finally {
+      if (released) this.releasePresentationResources();
+    }
+  }
+
+  private styledFromGpu(
+    rows: number,
+    cols: number,
+    text: (row: number, col: number) => string,
+    wrapped: (row: number) => boolean,
+    defaultBackground: number,
+  ): StyledViewport {
+    const state = this.ensureGpuState();
+    const words = state.cellWords;
+    const glyphStyles = new Map<number, number>();
+    for (const glyph of this.terminal.gpuGlyphTable()) {
+      glyphStyles.set(glyph.id, glyph.style);
+    }
+    const plain = { fg: 0, bg: defaultBackground, flags: 0 };
+    return encodeStyledRows(
+      rows,
+      cols,
+      (row, col) => {
+        if (state.cols !== cols || row >= state.rows) {
+          return { text: text(row, col), style: plain };
+        }
+        const base = (row * cols + col) * GPU_CELL_WORDS;
+        if (col > 0) {
+          const before = words[base - GPU_CELL_WORDS] >>> GPU_ATTR_SHIFT;
+          if ((before & GPU_ATTR_WIDE_LEAD) !== 0) {
+            return { text: null, style: plain };
+          }
+        }
+        const word0 = words[base];
+        const attrs = word0 >>> GPU_ATTR_SHIFT;
+        const fg = words[base + 1];
+        const glyph = glyphStyles.get(word0 & GPU_GLYPH_ID_MASK) ?? 0;
+        let flags = 0;
+        if ((glyph & GPU_GLYPH_BOLD) !== 0) flags |= STYLE_BOLD;
+        if ((glyph & GPU_GLYPH_ITALIC) !== 0) flags |= STYLE_ITALIC;
+        if ((attrs & GPU_ATTR_UNDERLINE_MASK) !== 0) flags |= STYLE_UNDERLINE;
+        if ((attrs & GPU_ATTR_STRIKETHROUGH) !== 0) flags |= STYLE_STRIKE;
+        if (fg >>> 24 < 255) flags |= STYLE_FAINT;
+        return {
+          text: text(row, col),
+          style: {
+            fg: rgbaWordToRgb(fg),
+            bg: rgbaWordToRgb(words[base + 2]),
+            flags,
+          },
+        };
+      },
+      defaultBackground,
+      wrapped,
+    );
+  }
+
+  private styledFromSoa(
+    rows: number,
+    cols: number,
+    text: (row: number, col: number) => string,
+    wrapped: (row: number) => boolean,
+    defaultBackground: number,
+  ): StyledViewport {
+    const state = this.ensureRenderState();
+    const plain = { fg: 0, bg: defaultBackground, flags: 0 };
+    const rgb = (colors: Uint8Array, at: number) =>
+      (colors[at] << 16) | (colors[at + 1] << 8) | colors[at + 2];
+    return encodeStyledRows(
+      rows,
+      cols,
+      (row, col) => {
+        const index = row * cols + col;
+        if (state.cols !== cols || index >= state.cellCount) {
+          return { text: text(row, col), style: plain };
+        }
+        if (rendererWidth(state.widths[index]) === 0) {
+          return { text: null, style: plain };
+        }
+        const style = state.styleFlags[index];
+        let fg = rgb(state.foregroundRgba, index * 4);
+        let bg = rgb(state.backgroundRgba, index * 4);
+        if ((style & (1 << 4)) !== 0) [fg, bg] = [bg, fg];
+        let flags = 0;
+        if ((style & (1 << 0)) !== 0) flags |= STYLE_BOLD;
+        if ((style & (1 << 1)) !== 0) flags |= STYLE_ITALIC;
+        if ((style & (1 << 2)) !== 0) flags |= STYLE_FAINT;
+        if ((style & (1 << 6)) !== 0) flags |= STYLE_STRIKE;
+        if (state.underlineStyles[index] !== 0) flags |= STYLE_UNDERLINE;
+        const invisible = (style & (1 << 5)) !== 0;
+        return {
+          text: invisible ? " " : text(row, col),
+          style: { fg, bg, flags },
+        };
+      },
+      defaultBackground,
+      wrapped,
+    );
   }
 
   bufferLineAtViewportRow(row: number): number {

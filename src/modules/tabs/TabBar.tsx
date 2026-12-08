@@ -22,22 +22,18 @@ import {
 } from "@/modules/editor/lib/languageDefinitions";
 import { resolveDisplayName } from "@/modules/editor/lib/languageResolver";
 import { FileIcon } from "@/modules/explorer/FileIcon";
-import {
-  leafIds,
-  ptyIdForLeaf,
-  useAgentActivityStore,
-} from "@/modules/terminal";
+import { useAgentMarks } from "@/modules/agent-list/marksStore";
+import { useAgentRegistry } from "@/modules/agent-list/registryStore";
+import { leafIds, ptyIdForLeaf } from "@/modules/terminal";
 import {
   ArrowRight01Icon,
   Cancel01Icon,
   CancelCircleIcon,
-  CheckmarkCircle01Icon,
   Clock01Icon,
   ComputerTerminal02Icon,
   GitCompareIcon,
   Globe02Icon,
   IncognitoIcon,
-  Message02Icon,
   PencilEdit02Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
@@ -51,7 +47,7 @@ import {
   useState,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { selectTabAgentStatus } from "./lib/tabAgentStatus";
+import { type TabAgentBadge, tabAgentStatus } from "./lib/tabAgentStatus";
 import { labelFor } from "./lib/tabLabel";
 import { untitledHasContent } from "./lib/untitledTabs";
 import type { EditorTab, Tab, TerminalTab } from "./lib/useTabs";
@@ -619,60 +615,90 @@ function DropIndicator() {
   );
 }
 
-/** Live pty ids behind a terminal tab; resolved at read time, not render time. */
-function terminalPtyIds(tab: TerminalTab): number[] {
-  const ptyIds: number[] = [];
-  for (const leaf of leafIds(tab.paneTree)) {
-    const id = ptyIdForLeaf(leaf);
-    if (id !== null) ptyIds.push(id);
-  }
-  return ptyIds;
-}
-
 /**
- * Agent-aware terminal tab icon. The selector reduces the global activity maps
- * to this tab's own `{ state, agent }`, and `useShallow` keeps that result
- * stable, so an agent signal on one tab re-renders only that tab's icon.
- * Non-terminal tabs never reach this component and subscribe to nothing.
+ * Terminal tab icon: the agent's own mark, never swapped for its state, with a
+ * badge notched into its corner (Needs you amber, Done blue, Working a stepped
+ * spinner), read from the same agent model as the pane headers. Both selectors
+ * reduce to this tab's panes, so a change elsewhere does not re-render it.
  */
 function TerminalTabIcon({ tab }: { tab: TerminalTab }) {
-  const agentStatus = useAgentActivityStore(
-    useShallow((s) => selectTabAgentStatus(s, terminalPtyIds(tab))),
+  const leaves = leafIds(tab.paneTree);
+  const unread = useAgentMarks(
+    useShallow((s) => leaves.filter((leaf) => leaf in s.unread)),
   );
-  if (agentStatus.state === "attention") {
+  const status = useAgentRegistry(
+    useShallow((s) =>
+      tabAgentStatus(
+        leaves.map((leaf) => {
+          const ptyId = ptyIdForLeaf(leaf);
+          const entry = ptyId === null ? undefined : s.registry[ptyId];
+          return entry && { ...entry, unread: unread.includes(leaf) };
+        }),
+      ),
+    ),
+  );
+  if (!status.agent) {
     return (
       <HugeiconsIcon
-        icon={Message02Icon}
+        icon={ComputerTerminal02Icon}
         size={14}
         strokeWidth={2}
         className="shrink-0"
       />
-    );
-  }
-  if (agentStatus.state === "finished") {
-    return (
-      <HugeiconsIcon
-        icon={CheckmarkCircle01Icon}
-        size={14}
-        strokeWidth={2}
-        className="shrink-0"
-      />
-    );
-  }
-  if (
-    (agentStatus.state === "working" || agentStatus.state === "idle") &&
-    agentStatus.agent
-  ) {
-    return (
-      <AgentIcon agent={agentStatus.agent} size={14} className="shrink-0" />
     );
   }
   return (
-    <HugeiconsIcon
-      icon={ComputerTerminal02Icon}
-      size={14}
-      strokeWidth={2}
-      className="shrink-0"
+    <span className="relative flex size-3.5 shrink-0">
+      <span className="flex size-3.5" style={status.badge ? NOTCH : undefined}>
+        <AgentIcon agent={status.agent} size={14} />
+      </span>
+      {status.badge && <TabAgentBadgeMark badge={status.badge} />}
+    </span>
+  );
+}
+
+// Cuts the icon's corner around the badge so it reads on any tab background.
+const NOTCH_MASK =
+  "radial-gradient(circle at 12.5px 12.5px, transparent 4.75px, #000 5.25px)";
+const NOTCH = { maskImage: NOTCH_MASK, WebkitMaskImage: NOTCH_MASK };
+
+const BADGE_LABEL: Record<TabAgentBadge, string> = {
+  "needs-you": "Needs you",
+  working: "Working",
+  done: "Done",
+};
+
+function TabAgentBadgeMark({ badge }: { badge: TabAgentBadge }) {
+  const label = BADGE_LABEL[badge];
+  if (badge === "working") {
+    return (
+      <svg
+        role="img"
+        aria-label={label}
+        viewBox="0 0 8 8"
+        className="absolute -right-0.5 -bottom-0.5 size-[7px] animate-spin text-emerald-500"
+      >
+        <circle
+          cx="4"
+          cy="4"
+          r="3"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeDasharray="13 19"
+        />
+      </svg>
+    );
+  }
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      className={cn(
+        "absolute -right-0.5 -bottom-0.5 size-[7px] rounded-full",
+        badge === "needs-you" ? "bg-amber-500" : "bg-sky-500",
+      )}
     />
   );
 }

@@ -1,3 +1,4 @@
+import type { StyledScreen } from "@/modules/terminal/ghostty/core/styledViewport";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import { loadSessionRenderer } from "@/modules/terminal/ghostty/loadSessionRenderer";
 import { currentWorkspaceEnv, workspaceScopeKey } from "@/modules/workspace";
@@ -71,6 +72,11 @@ import { getWebGpuTerminalRuntime } from "./gpu/WebGpuTerminalRuntime";
 import { WebGpuTerminalSurface } from "./gpu/WebGpuTerminalSurface";
 import { handleCellClick, type CellClickDeps } from "./input/cellClickCursor";
 import { GhosttyInputController } from "./input/GhosttyInputController";
+import { animationFrames } from "@/modules/terminal/ghostty/input/smoothScroll";
+import {
+  programWheelInput,
+  programWheelRoute,
+} from "@/modules/terminal/ghostty/input/terminalWheel";
 import {
   encodeTerminalSubmission,
   enqueueTerminalInput,
@@ -404,6 +410,24 @@ export function writeToGhosttySession(leafId: number, data: string): boolean {
   return enqueueTerminalInput(session, textEncoder.encode(data));
 }
 
+/** How a wheel without a pointer reaches the leaf's program; null: scrollback. */
+export function ghosttyProgramScroll(
+  leafId: number,
+): "report" | "arrows" | null {
+  const model = sessions.get(leafId)?.model;
+  return model && !model.isDisposed?.() ? programWheelRoute(model) : null;
+}
+
+export function scrollGhosttyProgram(leafId: number, steps: number): boolean {
+  const session = sessions.get(leafId);
+  const model = session?.model;
+  if (!session || !model || session.shellExited || session.disposed)
+    return false;
+  if (model.isDisposed?.()) return false;
+  const bytes = programWheelInput(model, steps);
+  return bytes !== null && enqueueTerminalInput(session, bytes);
+}
+
 export function submitToGhosttySession(leafId: number, text: string): boolean {
   const session = sessions.get(leafId);
   if (!session || session.shellExited || session.disposed) return false;
@@ -461,6 +485,37 @@ export function ghosttyScreenForLeaf(
   const model = sessions.get(leafId)?.model;
   if (!model) return null;
   return { text: model.readText(maxLines), cols: model.cols };
+}
+
+/** Changes whenever the terminal's content does; cheap enough to poll. */
+export function ghosttyRevisionForLeaf(leafId: number): number | null {
+  const model = sessions.get(leafId)?.model;
+  return model && !model.isDisposed?.() ? model.revision() : null;
+}
+
+/**
+ * The last lines with the visible ones coloured, plus the theme's default
+ * colours. `screen` is null while the view is scrolled up.
+ */
+export function ghosttyStyledScreenForLeaf(
+  leafId: number,
+  maxLines: number,
+): {
+  screen: StyledScreen | null;
+  cols: number;
+  foreground: number;
+  background: number;
+} | null {
+  const model = sessions.get(leafId)?.model;
+  if (!model || model.isDisposed?.()) return null;
+  const theme = readTerminalGpuTheme();
+  const background = rgbToInt(theme.background);
+  return {
+    screen: model.readStyledScreen?.(maxLines, background) ?? null,
+    cols: model.cols,
+    foreground: rgbToInt(theme.foreground),
+    background,
+  };
 }
 
 export function ghosttyCwdForLeaf(leafId: number): string | null {
@@ -1018,6 +1073,7 @@ function createGhosttyInput(
     }),
     gridShiftY: () => surface.gridShiftY(),
     scrollSpeed: () => usePreferencesStore.getState().terminalScrollSpeed,
+    smoothScrollFrames: animationFrames,
     macOptionAsAlt: () => usePreferencesStore.getState().terminalMacOptionAsAlt,
     onData: (bytes) => {
       if (

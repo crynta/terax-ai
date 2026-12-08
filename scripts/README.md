@@ -45,6 +45,8 @@ cargo test --locked
 
 See [FORK.md](../FORK.md) for the accepted warning baseline and [the testing guide](../docs/contributing/testing.md) for subsystem requirements. Format only touched files.
 
+To try the phone's Agents view without a real agent, run `python3 scripts/fork/fake-agent.py [demo|work|permission|ask]` in a terminal of the running app. It sends the hook calls Claude Code sends, writes a matching transcript, and draws Claude-style menus, so permission requests, questions, working cards and ended agents all appear on the phone (`--help` for details).
+
 ## Size and performance diagnostics
 
 | Command | What it measures |

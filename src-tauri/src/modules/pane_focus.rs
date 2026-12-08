@@ -1,8 +1,9 @@
-//! Tells MenuTools which terminal pane the user is looking at. MenuTools keeps
-//! a finished agent session marked "to check" until the user acts on it; a
-//! pane coming forward in Terax is one such act, and only Terax can see it.
-//! The window reports the focused pane, this finds its shell, and MenuTools
-//! checks the sessions running under that shell (`paneFocused`).
+//! Tells MenuTools that the user has seen an agent's finished turn. MenuTools
+//! tracks agent sessions on its own and keeps a finished one "to check" until
+//! the user acts on it; looking at the pane in Terax is one such act, and only
+//! Terax can see it. The window reports the pane the moment its agent model
+//! marks the turn seen, this finds the pane's shell, and MenuTools checks the
+//! sessions running under that shell (`paneSeen`).
 
 use serde_json::{json, Value};
 
@@ -22,13 +23,13 @@ pub fn shell_of(leaf: u32, shells: &[(u32, u32)]) -> Option<u32> {
 pub fn request(shell: u32) -> Value {
     json!({
         "method": "action",
-        "params": { "name": "paneFocused", "pid": shell },
+        "params": { "name": "paneSeen", "pid": shell },
     })
 }
 
 /// Fire and forget: MenuTools not running is the usual case on most Macs.
 #[tauri::command]
-pub fn menutools_pane_focused(app: tauri::AppHandle, leaf_id: u32) {
+pub fn menutools_pane_seen(app: tauri::AppHandle, leaf_id: u32) {
     #[cfg(target_os = "macos")]
     {
         use tauri::Manager;
@@ -64,10 +65,10 @@ mod tests {
     }
 
     #[test]
-    fn asks_menutools_to_check_the_pane() {
+    fn tells_menutools_the_pane_was_seen() {
         assert_eq!(
             request(4242),
-            json!({"method":"action","params":{"name":"paneFocused","pid":4242}})
+            json!({"method":"action","params":{"name":"paneSeen","pid":4242}})
         );
     }
 }

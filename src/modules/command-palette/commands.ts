@@ -55,6 +55,7 @@ export type CommandPaletteActionContext = {
   closeActiveTabOrPane: () => void;
   splitPaneRight: () => void;
   splitPaneDown: () => void;
+  zoomPane?: () => void;
   focusSearch: () => void;
   focusExplorerSearch: () => void;
   toggleSidebar: () => void;
@@ -82,6 +83,11 @@ export function createCommandItems(
     : 0;
   const onlyOneTab = ctx.tabs.length < 2;
   const noWorkspaceRoot = !ctx.explorerRoot && !ctx.home;
+  const zoomDisabled = !activeTerminalTab
+    ? "No terminal tab"
+    : activePaneCount < 2
+      ? "Only one pane"
+      : undefined;
   const splitDisabled = !activeTerminalTab
     ? "No terminal tab"
     : activePaneCount >= MAX_PANES_PER_TAB
@@ -260,6 +266,16 @@ export function createCommandItems(
       shortcutId: "pane.splitDown",
       disabledReason: splitDisabled,
       run: ctx.splitPaneDown,
+    },
+    {
+      id: "pane.zoom",
+      title: "Zoom or restore pane",
+      group: "Panes",
+      keywords: ["terminal", "pane", "zoom", "maximize", "focus", "fullscreen"],
+      icon: LayoutTwoColumnIcon,
+      shortcutId: "pane.zoom",
+      disabledReason: zoomDisabled,
+      run: ctx.zoomPane ?? noop,
     },
     {
       id: "git.graph",

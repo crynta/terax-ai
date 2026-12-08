@@ -2,6 +2,14 @@
 // Shows Terax's agent alerts while the page is closed. The push service only relays ciphertext;
 // the browser decrypts it for this worker. A tap opens the page on that terminal.
 
+// Agents with their own notification icon (`/agent-<name>.png`); others get the generic mark.
+const AGENT_ICONS = ["claude", "codex", "antigravity", "gemini", "opencode", "grok", "qwen", "copilot", "kimi", "pi", "cursor", "agent"];
+
+function agentIcon(agent) {
+  if (typeof agent !== "string" || !agent) return "/icon-192.png";
+  return `/agent-${AGENT_ICONS.includes(agent) ? agent : "agent"}.png`;
+}
+
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 
@@ -21,7 +29,7 @@ self.addEventListener("push", (event) => {
       if (alarm) for (const old of await self.registration.getNotifications()) if (old.data?.view === "mac") old.close();
       await self.registration.showNotification(title, {
         body: typeof alert.body === "string" ? alert.body : "",
-        icon: "/icon-192.png",
+        icon: alarm ? "/icon-192.png" : agentIcon(alert.agent),
         // Android draws the status bar icon from this image's alpha only.
         badge: "/badge-96.png",
         tag: alarm ? `terax-alarm-${Date.now()}` : leaf === null ? `terax-${kind}` : `terax-${leaf}-${kind}`,

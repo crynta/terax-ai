@@ -29,6 +29,82 @@ pub struct Alert {
     #[serde(default)]
     pub body: Option<String>,
     pub leaf: u32,
+    /// The agent's id (`claude`, `codex`, ...), so a phone can pick its icon and filter.
+    #[serde(default)]
+    pub agent: Option<String>,
+}
+
+const MAX_MUTED: usize = 32;
+const MAX_AGENT_CHARS: usize = 32;
+
+/// Which alerts one phone wants. MenuTools' alarm always rings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlertPrefs {
+    pub attention: bool,
+    pub finished: bool,
+    pub muted: Vec<String>,
+}
+
+impl Default for AlertPrefs {
+    fn default() -> Self {
+        Self {
+            attention: true,
+            finished: true,
+            muted: Vec::new(),
+        }
+    }
+}
+
+impl AlertPrefs {
+    fn allows(&self, alert: &Alert) -> bool {
+        let kind = match alert.kind.as_str() {
+            "attention" => self.attention,
+            "finished" => self.finished,
+            _ => true,
+        };
+        kind && alert
+            .agent
+            .as_deref()
+            .is_none_or(|agent| !self.muted.iter().any(|muted| muted == agent))
+    }
+}
+
+fn agent_id(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= MAX_AGENT_CHARS
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// `{ attention?: bool, finished?: bool, muted?: [agent id] }`; anything else is refused.
+pub fn parse_prefs(value: &Value) -> Result<AlertPrefs, PushError> {
+    let object = value
+        .as_object()
+        .ok_or(PushError::Subscription("preferences must be an object"))?;
+    let flag = |name: &str| match object.get(name) {
+        None => Ok(true),
+        Some(Value::Bool(on)) => Ok(*on),
+        Some(_) => Err(PushError::Subscription("preference must be true or false")),
+    };
+    let muted = match object.get("muted") {
+        None => Vec::new(),
+        Some(Value::Array(items)) if items.len() <= MAX_MUTED => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .filter(|agent| agent_id(agent))
+                    .map(str::to_string)
+                    .ok_or(PushError::Subscription("muted agents must be agent ids"))
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(PushError::Subscription("muted agents must be a short list")),
+    };
+    Ok(AlertPrefs {
+        attention: flag("attention")?,
+        finished: flag("finished")?,
+        muted,
+    })
 }
 
 #[derive(Default)]
@@ -36,6 +112,7 @@ pub struct Push {
     key: Option<Arc<VapidKey>>,
     client: Option<reqwest::Client>,
     subscriptions: HashMap<String, Subscription>,
+    prefs: HashMap<String, AlertPrefs>,
     recent: HashMap<(u32, bool), u64>,
 }
 
@@ -61,7 +138,18 @@ impl Push {
     /// push service; see `webpush::parse_subscription`.
     pub fn subscribe(&mut self, device: &str, params: &Value) -> Result<(), PushError> {
         let subscription = webpush::parse_subscription(params)?;
+        let prefs = params.get("prefs").map(parse_prefs).transpose()?;
         self.subscriptions.insert(device.to_string(), subscription);
+        if let Some(prefs) = prefs {
+            self.prefs.insert(device.to_string(), prefs);
+        }
+        Ok(())
+    }
+
+    /// Changes which alerts this phone wants, with or without a subscription yet.
+    pub fn set_prefs(&mut self, device: &str, params: &Value) -> Result<(), PushError> {
+        let prefs = parse_prefs(params)?;
+        self.prefs.insert(device.to_string(), prefs);
         Ok(())
     }
 
@@ -86,6 +174,9 @@ impl Push {
         };
         self.subscriptions
             .retain(|device, _| devices.iter().any(|known| known.id == *device));
+        self.prefs
+            .retain(|device, _| devices.iter().any(|known| known.id == *device));
+        let prefs = &self.prefs;
         let targets: Vec<(String, Subscription)> = self
             .subscriptions
             .iter()
@@ -94,6 +185,7 @@ impl Push {
                     known.id == **device && now.saturating_sub(known.last_seen_ms) >= LOOKING_MS
                 })
             })
+            .filter(|(device, _)| prefs.get(*device).is_none_or(|prefs| prefs.allows(alert)))
             .map(|(device, subscription)| (device.clone(), subscription.clone()))
             .collect();
         if targets.is_empty() {
@@ -140,14 +232,16 @@ fn clip(text: &str) -> String {
 }
 
 fn payload(alert: &Alert) -> Vec<u8> {
-    json!({
+    let mut value = json!({
         "kind": alert.kind,
         "title": clip(&alert.title),
         "body": alert.body.as_deref().map(clip).unwrap_or_default(),
         "leaf": alert.leaf,
-    })
-    .to_string()
-    .into_bytes()
+    });
+    if let Some(agent) = alert.agent.as_deref().filter(|agent| agent_id(agent)) {
+        value["agent"] = json!(agent);
+    }
+    value.to_string().into_bytes()
 }
 
 pub async fn deliver(push: Arc<Mutex<Push>>, delivery: Delivery) {
@@ -205,6 +299,7 @@ mod tests {
             title: "Claude needs your input".into(),
             body: Some("terax-ai".into()),
             leaf,
+            agent: Some("claude".into()),
         }
     }
 
@@ -269,6 +364,60 @@ mod tests {
             .plan(&alert("attention", 1), &away, now + REPEAT_MS)
             .is_some());
         assert!(push.plan(&alert("exited", 3), &away, now).is_none());
+    }
+
+    #[test]
+    fn each_phone_gets_only_the_alerts_it_asked_for() {
+        let now = 100_000;
+        let away = [device("phone", 0)];
+        let mut push = subscribed();
+        push.set_prefs("phone", &json!({ "finished": false, "muted": ["codex"] }))
+            .unwrap();
+        assert!(push.plan(&alert("finished", 1), &away, now).is_none());
+        let mut codex = alert("attention", 2);
+        codex.agent = Some("codex".into());
+        assert!(push.plan(&codex, &away, now).is_none());
+        let delivery = push.plan(&alert("attention", 3), &away, now).unwrap();
+        let sent: Value = serde_json::from_slice(&delivery.payload).unwrap();
+        assert_eq!(sent["agent"], "claude");
+        push.set_prefs("phone", &json!({ "attention": false }))
+            .unwrap();
+        assert!(push.plan(&alert("attention", 4), &away, now).is_none());
+        assert!(
+            push.plan(&alert("alarm", u32::MAX), &away, now).is_some(),
+            "the alarm always rings"
+        );
+    }
+
+    #[test]
+    fn preferences_are_validated() {
+        assert_eq!(parse_prefs(&json!({})).unwrap(), AlertPrefs::default());
+        for bad in [
+            json!(null),
+            json!({ "attention": "yes" }),
+            json!({ "muted": "codex" }),
+            json!({ "muted": ["Codex"] }),
+            json!({ "muted": ["../x"] }),
+            json!({ "muted": vec!["a"; MAX_MUTED + 1] }),
+        ] {
+            assert!(parse_prefs(&bad).is_err(), "{bad}");
+        }
+        let mut subscription = subscription_json("https://fcm.googleapis.com/fcm/send/abc");
+        subscription["prefs"] = json!({ "attention": 1 });
+        let mut push = Push::default();
+        assert!(push.subscribe("phone", &subscription).is_err());
+        assert!(
+            push.subscriptions.is_empty(),
+            "nothing is kept from a bad request"
+        );
+    }
+
+    #[test]
+    fn an_odd_agent_name_never_reaches_the_payload() {
+        let mut odd = alert("attention", 1);
+        odd.agent = Some("<b>x</b>".into());
+        let sent: Value = serde_json::from_slice(&payload(&odd)).unwrap();
+        assert!(sent.get("agent").is_none());
     }
 
     #[test]

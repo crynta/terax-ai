@@ -17,6 +17,7 @@ import {
 import { usePresence } from "@/lib/usePresence";
 import { useZoom } from "@/lib/useZoom";
 import { isMarkdownPath } from "@/lib/utils";
+import { AgentStateBridge, stepAgentTarget } from "@/modules/agent-list";
 import {
   type AgentLaunchRequest,
   AgentNotificationsBridge,
@@ -45,7 +46,7 @@ import {
 import {
   revealPane,
   useControlBridge,
-  useMenuToolsPaneFocus,
+  useMenuToolsSeen,
 } from "@/modules/control";
 import { useOrchestraTabs } from "@/modules/orchestra";
 import { useMobileBridge } from "@/modules/mobile";
@@ -111,7 +112,10 @@ import {
   useWorkspaceCwd,
 } from "@/modules/tabs";
 import { resolveNewTabKind } from "@/modules/tabs/lib/newTabMode";
-import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
+import {
+  DEFAULT_SPACE_ID,
+  MAX_PANES_PER_TAB,
+} from "@/modules/tabs/lib/useTabs";
 import {
   clearFocusedTerminal,
   disposeSession,
@@ -119,7 +123,9 @@ import {
   hasLeaf,
   isTerminalSurfaceTarget,
   leafIds,
+  usePaneZoomStore,
   navigateFocusedBlocks,
+  type PaneActions,
   type PaneBounds,
   ptyIdForLeaf,
   type TerminalPaneHandle,
@@ -176,6 +182,7 @@ import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
 
 const SshConnectDialog = lazy(() => import("@/modules/remote/ConnectDialog"));
+const AgentsPanel = lazy(() => import("@/modules/agent-list/AgentsPanel"));
 // Real-application benchmark driver (scripts/app-lab). `__TERAX_BENCH__` is the literal `false`
 // in a normal build, so this is `null` and neither the import nor its chunk is emitted.
 const BenchBridge = __TERAX_BENCH__
@@ -225,6 +232,7 @@ export default function App() {
     focusPane,
     focusNextPaneInTab,
     swapActivePaneInDirection,
+    movePane,
     splitActivePane,
     closeActivePane,
     closePaneByLeaf,
@@ -1048,6 +1056,12 @@ export default function App() {
     [activeId, splitActivePane],
   );
 
+  const toggleActivePaneZoom = useCallback(() => {
+    const t = tabsRef.current.find((x) => x.id === activeId);
+    if (t?.kind !== "terminal" || t.board) return;
+    usePaneZoomStore.getState().toggle(t.id, leafIds(t.paneTree));
+  }, [activeId]);
+
   const livePaneBounds = useCallback((tabId: number): PaneBounds[] => {
     const tab = document.querySelector<HTMLElement>(
       `[data-terminal-tab="${tabId}"]`,
@@ -1095,6 +1109,34 @@ export default function App() {
     [setActiveId, focusPane],
   );
 
+  const paneActions = useMemo<PaneActions>(
+    () => ({
+      maxPanes: MAX_PANES_PER_TAB,
+      split: (tabId, leafId, dir) => {
+        focusPane(tabId, leafId);
+        splitActivePane(tabId, dir);
+      },
+      close: (tabId, leafId) => {
+        const t = tabsRef.current.find((x) => x.id === tabId);
+        if (t?.kind === "terminal" && leafIds(t.paneTree).length > 1) {
+          closePaneByLeaf(leafId);
+          return;
+        }
+        void handleClose(tabId);
+      },
+      move: movePane,
+      goTo: activateAgentTarget,
+    }),
+    [
+      focusPane,
+      splitActivePane,
+      closePaneByLeaf,
+      handleClose,
+      movePane,
+      activateAgentTarget,
+    ],
+  );
+
   const revealControlPane = useCallback(
     (request: Parameters<typeof revealPane>[1]) =>
       revealPane(tabsRef.current, request, activateAgentTarget),
@@ -1129,6 +1171,7 @@ export default function App() {
       "space.overview": () => setSwitcherOpen(true),
       "pane.splitRight": () => splitActivePaneInActiveTab("row"),
       "pane.splitDown": () => splitActivePaneInActiveTab("col"),
+      "pane.zoom": toggleActivePaneZoom,
       "pane.focusNext": () => focusNextPaneInTab(activeId, 1),
       "pane.focusPrev": () => focusNextPaneInTab(activeId, -1),
       "pane.swapLeft": () => swapActivePane("left"),
@@ -1159,6 +1202,14 @@ export default function App() {
       "ai.askSelection": onAskFromSelection,
       "agent.focusAttention": () => {
         const t = nextAttentionTarget();
+        if (t) activateAgentTarget(t.tabId, t.leafId);
+      },
+      "agent.next": () => {
+        const t = stepAgentTarget(tabsRef.current, activeId, 1);
+        if (t) activateAgentTarget(t.tabId, t.leafId);
+      },
+      "agent.prev": () => {
+        const t = stepAgentTarget(tabsRef.current, activeId, -1);
         if (t) activateAgentTarget(t.tabId, t.leafId);
       },
       "settings.open": () => void openSettingsWindow(),
@@ -1193,6 +1244,7 @@ export default function App() {
       activeSpaceId,
       selectByIndex,
       splitActivePaneInActiveTab,
+      toggleActivePaneZoom,
       focusNextPaneInTab,
       swapActivePane,
       toggleSourceControl,
@@ -1538,6 +1590,7 @@ export default function App() {
             closeActiveTabOrPane: handleCloseTabOrPane,
             splitPaneRight: () => splitActivePaneInActiveTab("row"),
             splitPaneDown: () => splitActivePaneInActiveTab("col"),
+            zoomPane: toggleActivePaneZoom,
             focusSearch: () => searchInlineRef.current?.focus(),
             focusExplorerSearch: () => explorerRef.current?.focusSearch(),
             toggleSidebar,
@@ -1573,6 +1626,7 @@ export default function App() {
       toggleSourceControl,
       handleCloseTabOrPane,
       splitActivePaneInActiveTab,
+      toggleActivePaneZoom,
       toggleSidebar,
       toggleHiddenFiles,
       togglePanelAndFocus,
@@ -1660,7 +1714,7 @@ export default function App() {
     onTaskScreen: orchestraTabs.screenTask,
     onPaneReveal: revealControlPane,
   });
-  useMenuToolsPaneFocus(activeLeafId);
+  useMenuToolsSeen();
   useMobileBridge({
     tabs,
     tabsRef,
@@ -1820,6 +1874,16 @@ export default function App() {
                           pathDropTarget={terminalPathDropTarget}
                           visible={!sidebarCollapsed}
                         />
+                      ) : sidebarView === "agents" ? (
+                        <Suspense fallback={null}>
+                          <AgentsPanel
+                            tabs={tabs}
+                            activeId={activeId}
+                            visible={!sidebarCollapsed}
+                            onActivate={onActivateAgent}
+                            onActivateLocal={onActivateLocalAgent}
+                          />
+                        </Suspense>
                       ) : (
                         <SourceControlPanel
                           open
@@ -1857,6 +1921,7 @@ export default function App() {
                         onCwd={handleTerminalCwd}
                         onExit={handleLeafExit}
                         onFocusLeaf={handleFocusLeaf}
+                        paneActions={paneActions}
                         registerEditorHandle={registerEditorHandle}
                         onEditorDirtyChange={handleEditorDirty}
                         onEditorCloseTab={disposeTab}
@@ -1931,6 +1996,7 @@ export default function App() {
             activeId={activeId}
             onActivate={onActivateAgent}
           />
+          <AgentStateBridge tabs={tabs} activeId={activeId} />
           <Toaster position="bottom-right" />
 
           {hasComposer ? (

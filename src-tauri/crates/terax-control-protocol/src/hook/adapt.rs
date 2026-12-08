@@ -310,14 +310,38 @@ const PREVIEW_KEYS: &[&str] = &[
 
 fn preview(input: &Value) -> String {
     let raw = match input {
-        Value::Object(map) => PREVIEW_KEYS
-            .iter()
-            .find_map(|key| map.get(*key).and_then(readable))
+        Value::Object(map) => question(map)
+            .or_else(|| {
+                PREVIEW_KEYS
+                    .iter()
+                    .find_map(|key| map.get(*key).and_then(readable))
+            })
+            .or_else(|| map.get("plan").and_then(Value::as_str).and_then(first_line))
             .unwrap_or_else(|| compact(input)),
         Value::Null => String::new(),
         other => readable(other).unwrap_or_else(|| compact(other)),
     };
     clean_text(&raw, MAX_PREVIEW).unwrap_or_default()
+}
+
+/// Claude's AskUserQuestion: the first question's text, not the JSON of every option.
+fn question(map: &serde_json::Map<String, Value>) -> Option<String> {
+    let questions = map.get("questions")?.as_array()?;
+    let text = questions.first()?.get("question")?.as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(match questions.len() {
+        1 => text.to_string(),
+        n => format!("{text} (+{} more)", n - 1),
+    })
+}
+
+fn first_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(|line| line.trim().trim_start_matches('#').trim())
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
 }
 
 fn readable(value: &Value) -> Option<String> {
@@ -854,6 +878,18 @@ mod tests {
             json!({ "session_id": "a".repeat(MAX_SESSION_ID + 1) }),
         );
         assert_eq!(long_id.session_id, None);
+    }
+
+    #[test]
+    fn previews_read_claude_questions_and_plans() {
+        let ask = json!({ "questions": [
+            { "question": "Which database?", "header": "DB", "multiSelect": false,
+              "options": [{ "label": "Postgres", "description": "x" }] },
+            { "question": "Which cache?", "options": [] }
+        ] });
+        assert_eq!(preview(&ask), "Which database? (+1 more)");
+        let plan = json!({ "plan": "\n# Plan: move the store\n\n1. Split it" });
+        assert_eq!(preview(&plan), "Plan: move the store");
     }
 
     #[test]

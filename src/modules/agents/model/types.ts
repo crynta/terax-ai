@@ -97,6 +97,8 @@ export type AgentModelEvent =
   | { type: "hook"; event: AgentHookEvent }
   | { type: "signal"; signal: AgentSignalEvent; at: number }
   | { type: "acknowledge"; ptyId: number; at: number }
+  /** The user answered at the agent's own prompt and its screen shows it working again. */
+  | { type: "answered"; ptyId: number; at: number }
   | { type: "remove"; ptyId: number };
 
 export type SubagentSummary = {

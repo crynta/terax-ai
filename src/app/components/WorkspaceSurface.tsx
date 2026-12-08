@@ -4,6 +4,7 @@ import { AiDiffStack, EditorStack, GitDiffStack } from "@/modules/editor";
 import { GitHistoryStack } from "@/modules/git-history";
 import { MarkdownStack } from "@/modules/markdown";
 import { PreviewStack } from "@/modules/preview";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { Tab } from "@/modules/tabs";
 import { TerminalStack } from "@/modules/terminal";
 
@@ -22,6 +23,7 @@ type Props = {
   onCwd: TerminalStackProps["onCwd"];
   onExit: TerminalStackProps["onExit"];
   onFocusLeaf: TerminalStackProps["onFocusLeaf"];
+  paneActions: TerminalStackProps["paneActions"];
   registerEditorHandle: EditorStackProps["registerHandle"];
   onEditorDirtyChange: EditorStackProps["onDirtyChange"];
   onEditorCloseTab: EditorStackProps["onCloseTab"];
@@ -57,6 +59,7 @@ export function WorkspaceSurface({
   onCwd,
   onExit,
   onFocusLeaf,
+  paneActions,
   registerEditorHandle,
   onEditorDirtyChange,
   onEditorCloseTab,
@@ -72,6 +75,7 @@ export function WorkspaceSurface({
   untitledActions,
   explorerRoot,
 }: Props) {
+  const paneFrames = usePreferencesStore((s) => s.paneFrames);
   const kind = activeTab?.kind;
   const isTerminalTab = kind === "terminal";
   const isEditorTab = kind === "editor";
@@ -86,7 +90,9 @@ export function WorkspaceSurface({
       <div
         className={cn(
           LAYER,
-          "px-3 pt-2 pb-2",
+          // Framed panes sit on the darker canvas colour with an even margin, like
+          // their gaps. Painting it here, below the terminal canvas, is safe.
+          paneFrames ? "bg-[var(--pane-canvas)] p-2" : "px-3 pt-2 pb-2",
           !isTerminalTab && "invisible pointer-events-none",
         )}
         aria-hidden={!isTerminalTab}
@@ -99,6 +105,7 @@ export function WorkspaceSurface({
           onCwd={onCwd}
           onExit={onExit}
           onFocusLeaf={onFocusLeaf}
+          paneActions={paneActions}
         />
       </div>
       <div

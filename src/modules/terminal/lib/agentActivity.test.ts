@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   isAgentActivePty,
   phaseForSignal,
-  tabAgentStatus,
   useAgentActivityStore,
 } from "./agentActivity";
 
@@ -18,62 +17,6 @@ describe("phaseForSignal", () => {
   it("ignores unknown kinds", () => {
     expect(phaseForSignal("bogus")).toBeNull();
     expect(phaseForSignal("")).toBeNull();
-  });
-});
-
-describe("tabAgentStatus", () => {
-  it("returns null state for no matching ptys", () => {
-    expect(tabAgentStatus({}, {}, [])).toEqual({ state: null, agent: null });
-    expect(tabAgentStatus({ 1: "idle" }, {}, [1])).toEqual({
-      state: null,
-      agent: null,
-    });
-    expect(tabAgentStatus({ 1: "idle" }, { 1: "codex" }, [1])).toEqual({
-      state: "idle",
-      agent: "codex",
-    });
-  });
-
-  it("orders attention > working > finished", () => {
-    const phases = { 1: "working", 2: "finished", 3: "attention" } as const;
-    expect(tabAgentStatus(phases, {}, [1, 2, 3])).toEqual({
-      state: "attention",
-      agent: null,
-    });
-    expect(tabAgentStatus({ 1: "working", 2: "finished" }, {}, [1, 2])).toEqual(
-      {
-        state: "working",
-        agent: null,
-      },
-    );
-    expect(tabAgentStatus({ 1: "finished" }, {}, [1])).toEqual({
-      state: "finished",
-      agent: null,
-    });
-  });
-
-  it("surfaces the working agent name for its icon", () => {
-    const phases = { 7: "working" } as const;
-    expect(tabAgentStatus(phases, { 7: "claude" }, [7])).toEqual({
-      state: "working",
-      agent: "claude",
-    });
-  });
-
-  it("surfaces the acknowledged agent name for its icon", () => {
-    const phases = { 7: "idle" } as const;
-    expect(tabAgentStatus(phases, { 7: "antigravity" }, [7])).toEqual({
-      state: "idle",
-      agent: "antigravity",
-    });
-  });
-
-  it("only considers the given ptyIds", () => {
-    const phases = { 1: "attention", 2: "working" } as const;
-    expect(tabAgentStatus(phases, { 2: "codex" }, [2])).toEqual({
-      state: "working",
-      agent: "codex",
-    });
   });
 });
 
@@ -113,9 +56,6 @@ describe("useAgentActivityStore", () => {
     expect(state.phases).toEqual({ 1: "idle", 2: "working" });
     expect(state.agents).toBe(agents);
     expect(isAgentActivePty(1)).toBe(true);
-    expect(tabAgentStatus(state.phases, state.agents, [1])).toEqual({
-      state: "idle",
-      agent: "antigravity",
-    });
+    expect(state.agents[1]).toBe("antigravity");
   });
 });

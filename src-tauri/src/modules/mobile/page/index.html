@@ -14,6 +14,9 @@
 <link rel="stylesheet" href="/app.css">
 <script src="/crypto.js" defer></script>
 <script src="/screen.js" defer></script>
+<script src="/chat.js" defer></script>
+<script src="/orbit.js" defer></script>
+<script src="/dials.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body data-view="terminals">
@@ -29,24 +32,47 @@
     <button type="button" class="rest bell" id="notify-button" aria-pressed="false" aria-label="Notifications"><span class="icon" data-icon="bellOff"></span></button>
     <nav class="seg" role="tablist" aria-label="View">
       <button type="button" role="tab" data-view="terminals" aria-selected="true" aria-label="Terminals"><span class="icon" data-icon="terminal"></span></button>
-      <button type="button" role="tab" data-view="sessions" aria-selected="false" aria-label="Sessions"><span class="icon" data-icon="sessions"></span><span class="count" id="sessions-count" hidden></span></button>
+      <button type="button" role="tab" data-view="sessions" aria-selected="false" aria-label="Agents"><span class="icon" data-icon="sessions"></span><span class="count" id="sessions-count" hidden></span></button>
       <button type="button" role="tab" data-view="mac" aria-selected="false" aria-label="Mac"><span class="icon" data-icon="mac"></span></button>
     </nav>
   </div>
-</header>
-<main id="screen-wrap" class="terminal-only">
-  <pre id="screen" aria-live="off"></pre>
-  <div id="empty" class="empty" hidden></div>
-  <button type="button" id="to-bottom" class="to-bottom" hidden aria-label="Scroll to bottom">&#8595;</button>
-</main>
-<main id="sessions-view" class="page sessions-only">
-  <div class="fresh">
-    <span class="fresh-label">Waiting for the Mac</span>
-    <button type="button" class="refresh"><span class="icon" data-icon="refresh"></span><span class="refresh-text">Refresh</span></button>
+  <div class="link-banner" id="link-banner" role="status" hidden>
+    <span class="link-title" id="link-title"></span>
+    <span class="link-detail" id="link-detail"></span>
   </div>
-  <div class="filters" id="session-filters" role="tablist" aria-label="Agent"></div>
-  <div id="session-groups"></div>
-  <div class="empty" id="sessions-empty" hidden></div>
+</header>
+<div class="term-area terminal-only">
+  <div class="mode" id="mode" role="group" aria-label="Show" hidden>
+    <button type="button" data-mode="terminal" aria-pressed="true">Terminal</button>
+    <button type="button" data-mode="chat" aria-pressed="false">Chat</button>
+  </div>
+  <main id="screen-wrap">
+    <pre id="screen" aria-live="off"></pre>
+    <div id="chat" class="chat" hidden></div>
+    <div id="empty" class="empty" hidden></div>
+    <button type="button" id="to-bottom" class="to-bottom" hidden aria-label="Scroll to bottom">&#8595;</button>
+  </main>
+</div>
+<main id="sessions-view" class="page sessions-only">
+  <div class="hero-pick" id="hero-pick" role="group" aria-label="Picture">
+    <button type="button" data-hero="none" aria-pressed="false" aria-label="No picture, lanes only">None</button>
+    <button type="button" data-hero="orbit" aria-pressed="false">Orbit</button>
+    <button type="button" data-hero="tiles" aria-pressed="false">Tiles</button>
+    <button type="button" data-hero="discs" aria-pressed="false">Flip discs</button>
+    <button type="button" data-hero="droplets" aria-pressed="false">Droplets</button>
+    <button type="button" data-hero="atom" aria-pressed="false">Atom</button>
+    <button type="button" data-hero="mosaic" aria-pressed="false">Mosaic</button>
+  </div>
+  <div id="orbit" class="orbit-host"></div>
+  <div id="dial" class="dial-host" hidden></div>
+  <div class="lanes-bar">
+    <nav class="lanes" id="lanes" aria-label="Agents">
+      <button type="button" data-lane="needs" aria-pressed="false"><span class="lane-count">0</span><span class="lane-name">Needs you</span></button>
+      <button type="button" data-lane="working" aria-pressed="false"><span class="lane-count">0</span><span class="lane-name">Working</span></button>
+      <button type="button" data-lane="ended" aria-pressed="false"><span class="lane-count">0</span><span class="lane-name">Done</span></button>
+    </nav>
+  </div>
+  <div class="agent-cards" id="agent-cards"></div>
 </main>
 <main id="mac-view" class="page mac-only">
   <div class="fresh">
@@ -91,6 +117,7 @@
   </div>
 </div>
 <footer class="dock terminal-only">
+  <div class="decision" id="decision" role="group" aria-label="Permission request" hidden></div>
   <div class="choices" id="choices" role="group" aria-label="Answer" hidden></div>
   <div class="pad" id="pad" role="toolbar" aria-label="Keys" hidden>
     <div class="pad-keys">
@@ -140,13 +167,25 @@
     </div>
     <p class="setting-hint">Pinch the terminal with two fingers to zoom.</p>
     <label class="setting">
-      <span class="setting-text"><span class="setting-name">Highlighting</span><span class="setting-sub">Tints diffs, errors, warnings and agent steps</span></span>
+      <span class="setting-text"><span class="setting-name">Colours</span><span class="setting-sub">The terminal's own colours, as on the Mac</span></span>
       <input type="checkbox" class="switch" id="color-toggle">
     </label>
     <label class="setting">
       <span class="setting-text"><span class="setting-name">Notifications</span><span class="setting-sub" id="notify-sub">When an agent needs input or finishes, even with this page closed</span></span>
       <input type="checkbox" class="switch" id="notify-toggle">
     </label>
+    <div class="alert-prefs" id="alert-prefs" hidden>
+      <label class="setting sub">
+        <span class="setting-text"><span class="setting-name">When an agent needs you</span><span class="setting-sub">A question or a permission request</span></span>
+        <input type="checkbox" class="switch" id="alert-attention">
+      </label>
+      <label class="setting sub">
+        <span class="setting-text"><span class="setting-name">When an agent finishes</span><span class="setting-sub">Each time it ends its turn</span></span>
+        <input type="checkbox" class="switch" id="alert-finished">
+      </label>
+      <p class="setting-hint">From these agents (tap to mute)</p>
+      <div class="alert-agents" id="alert-agents" role="group" aria-label="Agents"></div>
+    </div>
     <button type="button" class="sheet-cancel" id="settings-close">Done</button>
   </div>
 </div>

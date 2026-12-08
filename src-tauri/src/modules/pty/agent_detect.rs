@@ -242,6 +242,13 @@ impl AgentLink {
         was_armed
     }
 
+    /// An answered permission request puts a waiting agent back to work. It never
+    /// arms: an agent that went away stays gone.
+    pub fn resume(&self) -> Option<Transition> {
+        (self.is_armed() && self.waiting.swap(false, Ordering::AcqRel))
+            .then_some(Transition::Working)
+    }
+
     /// Records a structured hook and returns the legacy transitions it implies.
     pub fn apply_hook(&self, agent: &str, intent: HookIntent) -> Vec<Transition> {
         let mut out = Vec::new();
@@ -950,6 +957,24 @@ mod tests {
         run(&mut d, &osc("133;C;claude"));
         assert!(run(&mut d, &[BEL]).is_empty());
         assert!(run(&mut d, b"thinking...\x07more").is_empty());
+    }
+
+    #[test]
+    fn an_answered_request_resumes_only_a_waiting_armed_agent() {
+        let link = AgentLink::new();
+        assert_eq!(link.resume(), None, "no agent to resume");
+        link.apply_hook("claude", HookIntent::Start);
+        assert_eq!(link.resume(), None, "not waiting");
+        assert_eq!(
+            link.apply_hook("claude", HookIntent::Attention),
+            vec![Transition::Attention]
+        );
+        assert_eq!(link.resume(), Some(Transition::Working));
+        assert_eq!(link.resume(), None, "already working");
+        link.apply_hook("claude", HookIntent::Attention);
+        link.disarm();
+        assert_eq!(link.resume(), None, "the agent exited");
+        assert!(!link.is_armed());
     }
 
     #[test]

@@ -145,6 +145,7 @@ fn ring(auth: &Mutex<Auth>, push: &Arc<Mutex<push::Push>>) {
         title: "All sessions done".into(),
         body: Some("Tap to stop the alarm".into()),
         leaf: ALARM_LEAF,
+        agent: None,
     };
     let delivery = push
         .lock()

@@ -1,4 +1,5 @@
 import type { GhosttyTerminalModelApi } from "../GhosttyTerminalModel";
+import { encodeMouseReport } from "./terminalWheel";
 
 export type MouseHost = {
   readonly model: Pick<
@@ -11,8 +12,6 @@ export type MouseHost = {
   readonly gridShiftY?: () => number;
   readonly send: (report: Uint8Array) => void;
 };
-
-const encoder = new TextEncoder();
 
 /**
  * Mouse reports for programs that track the mouse (DEC 1000 to 1006). Nothing
@@ -187,25 +186,10 @@ export class TerminalMouse {
     const modifiers = this.host.model.mode(9)
       ? 0
       : terminalMouseModifiers(event);
-    const encodedButton = button + modifiers;
-    if (this.host.model.mode(1006))
-      return encoder.encode(
-        `\x1b[<${encodedButton};${col};${row}${release ? "m" : "M"}`,
-      );
-    const legacyButton = release ? 3 + modifiers : encodedButton;
-    const utf8 = this.host.model.mode(1005);
-    const limit = utf8 ? 2047 : 255;
-    const bytes = [
-      27,
-      91,
-      77,
-      legacyButton + 32,
-      Math.min(limit, col + 32),
-      Math.min(limit, row + 32),
-    ];
-    return utf8
-      ? encoder.encode(String.fromCharCode(...bytes))
-      : Uint8Array.from(bytes);
+    return encodeMouseReport(
+      { button: button + modifiers, modifiers, col, row, release },
+      { sgr: this.host.model.mode(1006), utf8: this.host.model.mode(1005) },
+    );
   }
 
   private send(

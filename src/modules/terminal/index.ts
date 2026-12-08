@@ -30,4 +30,6 @@ export {
   useTerminalFileDrop,
 } from "./lib/useTerminalFileDrop";
 export type { TerminalPaneHandle } from "./TerminalPane";
-export { TerminalStack } from "./TerminalStack";
+export { type PaneActions, TerminalStack } from "./TerminalStack";
+export { usePaneZoomStore } from "./lib/paneZoom";
+export { usePeekStore } from "./lib/peek";

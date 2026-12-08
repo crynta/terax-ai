@@ -504,7 +504,7 @@ describe("tool and subagent activity", () => {
     ).toBe("working");
   });
 
-  it("summarizes subagents and resets them each turn", () => {
+  it("summarizes subagents and keeps running ones across turns", () => {
     let registry = run(
       hook("prompt"),
       hook("subagent-start", {
@@ -530,9 +530,34 @@ describe("tool and subagent activity", () => {
     });
     expect(Object.keys(agent.subagents)).toHaveLength(2);
 
+    // A turn's end keeps them: background sub-agents outlive the turn.
+    registry = reduceAgents(registry, hook("stop"));
+    expect(Object.keys(agentOf(registry).subagents)).toEqual(["a1", "a2"]);
+
+    // A new prompt while one still runs keeps the batch whole (Claude reports
+    // a finished background agent to itself as a new message).
     registry = reduceAgents(registry, hook("prompt"));
     agent = agentOf(registry);
-    expect(agent.subagents).toEqual({});
+    expect(Object.keys(agent.subagents)).toEqual(["a1", "a2"]);
+
+    // Once the batch has ended, the next prompt clears it.
+    registry = reduceAgents(
+      registry,
+      hook("subagent-stop", {
+        subagent: { id: "a2", type: "explorer", state: "done" },
+      }),
+    );
+    registry = reduceAgents(registry, hook("prompt"));
+    expect(agentOf(registry).subagents).toEqual({});
+    registry = reduceAgents(
+      registry,
+      hook("subagent-start", {
+        subagent: { id: "a3", type: "explorer", state: "running" },
+      }),
+    );
+
+    registry = reduceAgents(registry, hook("session-end"));
+    expect(agentOf(registry).subagents).toEqual({});
   });
 
   it("tolerates a subagent stop without a start", () => {
@@ -849,5 +874,77 @@ describe("bounds on hook-driven collections", () => {
     expect(Object.keys(agentOf(registry).runningTools)).toEqual(["t-1"]);
     registry = reduceAgents(registry, hook("tool-end", { tool: a }));
     expect(agentOf(registry).runningTools).toEqual({});
+  });
+});
+
+describe("answered at the agent's own prompt", () => {
+  const answered = (): AgentModelEvent => ({
+    type: "answered",
+    ptyId: PTY,
+    at: tick(),
+  });
+
+  it("returns an approval request to work and drops it", () => {
+    const agent = agentOf(
+      run(
+        hook("prompt"),
+        hook("permission-request", { permission: permission() }),
+        answered(),
+      ),
+    );
+    expect(agent.state).toBe("working");
+    expect(agent.pendingPermissions).toEqual([]);
+    expect(agent.attentionSince).toBeNull();
+  });
+
+  it("returns a question to work", () => {
+    expect(
+      stateAfter(
+        hook("prompt"),
+        hook("notification", { notificationType: "elicitation_dialog" }),
+        answered(),
+      ),
+    ).toBe("working");
+  });
+
+  it("leaves an agent idle at its prompt, or already working, alone", () => {
+    const idle = run(
+      hook("prompt"),
+      hook("stop"),
+      hook("notification", { notificationType: "idle_prompt" }),
+    );
+    expect(reduceAgents(idle, answered())).toBe(idle);
+    const working = run(hook("prompt"));
+    expect(reduceAgents(working, answered())).toBe(working);
+  });
+});
+
+describe("background sub-agents", () => {
+  const start = (id: string) =>
+    hook("subagent-start", {
+      subagent: { id, type: "general-purpose", state: "running" },
+    });
+  const stop = (id: string) =>
+    hook("subagent-stop", {
+      subagent: { id, type: "general-purpose", state: "done" },
+    });
+  const seen = (): AgentModelEvent => ({
+    type: "acknowledge",
+    ptyId: PTY,
+    at: tick(),
+  });
+
+  it("makes the agent done again when the last one ends after its turn", () => {
+    let registry = run(hook("prompt"), start("a"), start("b"), hook("stop"));
+    registry = reduceAgents(registry, seen());
+    expect(agentOf(registry).state).toBe("idle");
+    registry = reduceAgents(registry, stop("a"));
+    expect(agentOf(registry).state).toBe("idle");
+    registry = reduceAgents(registry, stop("b"));
+    expect(agentOf(registry).state).toBe("done");
+  });
+
+  it("leaves a working agent working when a sub-agent ends mid-turn", () => {
+    expect(stateAfter(hook("prompt"), start("a"), stop("a"))).toBe("working");
   });
 });

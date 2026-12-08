@@ -4,12 +4,13 @@ import {
   describeTerminals,
   keySequence,
   MAX_SCREEN_LINES,
+  MAX_SCROLL_STEPS,
   MAX_SEND_CHARS,
   closeRefusal,
   MobileRequestError,
   parseOpen,
   parseScreen,
-  phoneStatus,
+  parseScroll,
   parseSend,
   privateLeafIds,
   requireTerminal,
@@ -64,6 +65,7 @@ describe("describeTerminals", () => {
       { 32: { agent: "claude", status: "waiting" } },
       (a) => a.toUpperCase(),
       SPACES,
+      (a) => (a === "claude" ? "claude" : ""),
     );
     expect(list.map((t) => t.leaf)).toEqual([40, 10, 31, 32, 60]);
     expect(list[0]).toMatchObject({ space: "Work", cold: true, tab: 4 });
@@ -72,10 +74,37 @@ describe("describeTerminals", () => {
       title: "t3 2",
       active: true,
       agent: "CLAUDE",
+      agentKey: "claude",
       agentStatus: "waiting",
     });
+    expect(list[0].agentKey).toBeNull();
     expect(list[2].active).toBe(false);
     expect(list[4].space).toBe("Default");
+  });
+
+  it("places the panes of a split tab and leaves lone panes plain", () => {
+    const list = describeTerminals(
+      [terminal(1), split],
+      3,
+      {},
+      (a) => a,
+      SPACES,
+    );
+    expect(list[0]).not.toHaveProperty("pane");
+    expect(list[0]).not.toHaveProperty("tabTitle");
+    expect(list.slice(1)).toMatchObject([
+      { leaf: 31, tab: 3, tabTitle: "t3", pane: [0, 0, 0.5, 1] },
+      { leaf: 32, tab: 3, tabTitle: "t3", pane: [0.5, 0, 0.5, 1] },
+    ]);
+  });
+
+  it("places the panes of a cold tab too", () => {
+    const cold = { ...split, cold: true } as Tab;
+    const list = describeTerminals([cold], 1, {}, (a) => a, SPACES);
+    expect(list.map((t) => [t.cold, t.pane])).toEqual([
+      [true, [0, 0, 0.5, 1]],
+      [true, [0.5, 0, 0.5, 1]],
+    ]);
   });
 });
 
@@ -126,6 +155,14 @@ describe("request parsing", () => {
     expect(() => keySequence({ key: "toString" })).toThrow();
     expect(() => keySequence({ key: "__proto__" })).toThrow();
     expect(() => keySequence({ key: "f13" })).toThrow();
+  });
+
+  it("accepts only bounded nonzero whole scroll steps", () => {
+    expect(parseScroll({ steps: -3 })).toBe(-3);
+    expect(parseScroll({ steps: MAX_SCROLL_STEPS })).toBe(MAX_SCROLL_STEPS);
+    for (const steps of [0, 1.5, "2", null, MAX_SCROLL_STEPS + 1, -1e9])
+      expect(() => parseScroll({ steps })).toThrow(MobileRequestError);
+    expect(() => parseScroll(null)).toThrow(MobileRequestError);
   });
 });
 
@@ -203,13 +240,5 @@ describe("closeRefusal", () => {
     expect(closeRefusal([tab(1, "a", leaf(4))], 42)).toBe(
       "terminal is not available",
     );
-  });
-});
-
-describe("phoneStatus", () => {
-  it("shows a waiting agent as needing you only when it asked something", () => {
-    expect(phoneStatus("working", true)).toBe("working");
-    expect(phoneStatus("waiting", true)).toBe("waiting");
-    expect(phoneStatus("waiting", false)).toBe("done");
   });
 });

@@ -96,8 +96,8 @@ const AGENTS: &[AgentSpec] = &[
             event("Notification"),
             event("Stop"),
             event("StopFailure").off(),
-            event("SubagentStart").off(),
-            event("SubagentStop").off(),
+            event("SubagentStart"),
+            event("SubagentStop"),
             timed("SessionEnd", 5),
         ],
     },
@@ -284,10 +284,25 @@ fn shell_for(style: Style, windows: bool) -> Dialect {
 /// Runs the CLI Terax exposes through `TERAX_CLI`, and prints an empty JSON
 /// object where there is none (outside Terax, or a stale path) because some
 /// agents reject an empty stdout. No user data is interpolated.
+///
+/// The hook files are shared with Terax 0.9 and older, whose CLI has no `hook`
+/// and exits non-zero (ours never does). Inside such a Terax the POSIX form
+/// falls back to the OSC 777 hint those versions read, so their turn
+/// notifications keep working. The marker is printed through `%s` so its text
+/// is not in the command: their installer prunes groups containing it.
 fn hook_command(dialect: Dialect, agent: &str, event: &str) -> String {
     match dialect {
         Dialect::Posix => {
-            format!(r#"[ -n "$TERAX_CLI" ] && "$TERAX_CLI" hook {agent} {event} || printf '{{}}'"#)
+            let cli = format!(r#"[ -n "$TERAX_CLI" ] && "$TERAX_CLI" hook {agent} {event}"#);
+            match (legacy_hint(agent, event), agent) {
+                (None, _) => format!("{cli} || printf '{{}}'"),
+                (Some(hint), "claude") => format!(
+                    r#"{cli} || {{ [ -n "$TERAX_TERMINAL" ] && printf '{{"terminalSequence":"\\u001b]777;notify;%s;{hint}\\u0007"}}' Terax || printf '{{}}'; }}"#
+                ),
+                (Some(hint), _) => format!(
+                    r#"{cli} || {{ [ -n "$TERAX_TERMINAL" ] && printf '\033]777;notify;%s;{agent};{hint}\007' Terax 2>/dev/null >/dev/tty; printf '{{}}'; }}"#
+                ),
+            }
         }
         Dialect::Cmd => {
             format!(r#"if defined TERAX_CLI ("%TERAX_CLI%" hook {agent} {event}) else (echo {{}})"#)
@@ -295,6 +310,16 @@ fn hook_command(dialect: Dialect, agent: &str, event: &str) -> String {
         Dialect::PowerShell => format!(
             r#"if ($env:TERAX_CLI) {{ & $env:TERAX_CLI hook {agent} {event} }} else {{ '{{}}' }}"#
         ),
+    }
+}
+
+/// The hint Terax 0.9 and older installed for this event, if it had one.
+fn legacy_hint(agent: &str, event: &str) -> Option<&'static str> {
+    match (agent, event) {
+        ("claude" | "codex", "UserPromptSubmit") | ("gemini", "BeforeAgent") => Some("working"),
+        ("claude" | "gemini", "Notification") | ("codex", "PermissionRequest") => Some("attention"),
+        ("claude" | "codex", "Stop") | ("gemini", "AfterAgent") => Some("finished"),
+        _ => None,
     }
 }
 
@@ -738,8 +763,12 @@ mod tests {
     #[test]
     fn commands_resolve_the_cli_through_the_environment_for_every_shell() {
         assert_eq!(
+            hook_command(Dialect::Posix, "codex", "SessionStart"),
+            r#"[ -n "$TERAX_CLI" ] && "$TERAX_CLI" hook codex SessionStart || printf '{}'"#
+        );
+        assert_eq!(
             hook_command(Dialect::Posix, "codex", "Stop"),
-            r#"[ -n "$TERAX_CLI" ] && "$TERAX_CLI" hook codex Stop || printf '{}'"#
+            r#"[ -n "$TERAX_CLI" ] && "$TERAX_CLI" hook codex Stop || { [ -n "$TERAX_TERMINAL" ] && printf '\033]777;notify;%s;codex;finished\007' Terax 2>/dev/null >/dev/tty; printf '{}'; }"#
         );
         assert_eq!(
             hook_command(Dialect::Cmd, "gemini", "AfterAgent"),
@@ -760,15 +789,88 @@ mod tests {
                     let command = installed_command(agent, &group);
                     assert!(command.contains("TERAX_CLI"), "{command}");
                     assert!(
-                        command.chars().all(
-                            |c| c.is_ascii_alphanumeric() || " \"$%{}()[]&|'-=_:\\".contains(c)
-                        ),
+                        command
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric()
+                                || " \"$%{}()[]&|'-=_:\\;/>".contains(c)),
                         "{command}"
                     );
                     assert!(entry_is_ours(agent)(&group));
                 }
             }
         }
+    }
+
+    /// Terax 0.9 prunes every group whose command contains one of these, so
+    /// running its installer must not take ours away.
+    #[test]
+    fn no_command_carries_a_marker_older_installers_prune() {
+        for agent in AGENTS {
+            for windows in [false, true] {
+                for event in agent.events {
+                    let group = hook_group(agent, event, windows);
+                    let command = installed_command(agent, &group);
+                    for marker in LEGACY_MARKERS {
+                        assert!(!command.contains(marker), "{marker} in {command}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posix_commands_fall_back_to_the_legacy_hint_when_the_cli_has_no_hook() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let write_cli = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let old = write_cli(
+            "old",
+            "echo 'terax: open accepts exactly one file path' >&2; exit 2",
+        );
+        let current = write_cli("current", r#"printf '{"decision":1}'"#);
+        let run = |command: &str, cli: Option<&Path>, terminal: bool| {
+            let mut shell = std::process::Command::new("/bin/sh");
+            shell
+                .arg("-c")
+                .arg(command)
+                .env_remove("TERAX_CLI")
+                .env_remove("TERAX_TERMINAL")
+                .stdin(std::process::Stdio::null());
+            if let Some(cli) = cli {
+                shell.env("TERAX_CLI", cli);
+            }
+            if terminal {
+                shell.env("TERAX_TERMINAL", "1");
+            }
+            let output = shell.output().unwrap();
+            assert!(output.status.success(), "{command}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+
+        let stop = hook_command(Dialect::Posix, "claude", "Stop");
+        let hint: Value = serde_json::from_str(&run(&stop, Some(&old), true)).unwrap();
+        assert_eq!(
+            hint["terminalSequence"],
+            "\u{1b}]777;notify;Terax;finished\u{7}"
+        );
+        assert_eq!(run(&stop, Some(&old), false), "{}");
+        assert_eq!(run(&stop, None, false), "{}");
+        assert_eq!(run(&stop, Some(&current), true), r#"{"decision":1}"#);
+
+        // No legacy hint for this event: an old CLI just yields the no-op.
+        let subagent = hook_command(Dialect::Posix, "claude", "SubagentStart");
+        assert_eq!(run(&subagent, Some(&old), true), "{}");
+
+        // The OSC form writes to the terminal, never to the agent's stdout.
+        let codex = hook_command(Dialect::Posix, "codex", "Stop");
+        assert_eq!(run(&codex, Some(&old), true), "{}");
+        assert_eq!(run(&codex, Some(&current), true), r#"{"decision":1}"#);
     }
 
     fn installed_command<'a>(spec: &AgentSpec, entry: &'a Value) -> &'a str {
@@ -828,6 +930,7 @@ mod tests {
 
     #[test]
     fn claude_installs_only_the_lifecycle_events_with_platform_shells() {
+        // Subagent start and stop feed the sidebar's sub-agent rows.
         assert_eq!(
             wanted("claude"),
             [
@@ -836,6 +939,8 @@ mod tests {
                 "PermissionRequest",
                 "Notification",
                 "Stop",
+                "SubagentStart",
+                "SubagentStop",
                 "SessionEnd"
             ]
         );
@@ -1032,26 +1137,42 @@ mod tests {
         let cmd = |agent: &str, event: &str| {
             format!(r#"if defined TERAX_CLI ("%TERAX_CLI%" hook {agent} {event}) else (echo {{}})"#)
         };
+        let hinted = |agent: &str, event: &str, hint: &str| {
+            format!(
+                r#"[ -n "$TERAX_CLI" ] && "$TERAX_CLI" hook {agent} {event} || {{ [ -n "$TERAX_TERMINAL" ] && printf '\033]777;notify;%s;{agent};{hint}\007' Terax 2>/dev/null >/dev/tty; printf '{{}}'; }}"#
+            )
+        };
 
         assert_eq!(
             group("codex", "Stop", false),
-            json!({ "hooks": [{ "type": "command", "command": posix("codex", "Stop") }] })
+            json!({ "hooks": [{ "type": "command", "command": hinted("codex", "Stop", "finished") }] })
         );
         assert_eq!(
             group("codex", "PermissionRequest", false),
             json!({ "hooks": [{
                 "type": "command",
-                "command": posix("codex", "PermissionRequest"),
+                "command": hinted("codex", "PermissionRequest", "attention"),
                 "timeout": 960
             }] })
         );
-        for event in ["SessionStart", "UserPromptSubmit"] {
-            assert_eq!(
-                group("codex", event, false),
-                json!({ "hooks": [{ "type": "command", "command": posix("codex", event) }] }),
-                "{event}"
-            );
-        }
+        assert_eq!(
+            group("codex", "SessionStart", false),
+            json!({ "hooks": [{ "type": "command", "command": posix("codex", "SessionStart") }] })
+        );
+        assert_eq!(
+            group("codex", "UserPromptSubmit", false),
+            json!({ "hooks": [{
+                "type": "command",
+                "command": hinted("codex", "UserPromptSubmit", "working")
+            }] })
+        );
+        assert_eq!(
+            group("claude", "Stop", false),
+            json!({ "hooks": [{
+                "type": "command",
+                "command": r#"[ -n "$TERAX_CLI" ] && "$TERAX_CLI" hook claude Stop || { [ -n "$TERAX_TERMINAL" ] && printf '{"terminalSequence":"\\u001b]777;notify;%s;finished\\u0007"}' Terax || printf '{}'; }"#
+            }] })
+        );
         assert_eq!(
             group("codex", "Stop", true),
             json!({ "hooks": [{
@@ -1080,7 +1201,11 @@ mod tests {
             group("gemini", "AfterAgent", false),
             json!({
                 "matcher": "*",
-                "hooks": [{ "type": "command", "name": "terax", "command": posix("gemini", "AfterAgent") }]
+                "hooks": [{
+                    "type": "command",
+                    "name": "terax",
+                    "command": hinted("gemini", "AfterAgent", "finished")
+                }]
             })
         );
     }

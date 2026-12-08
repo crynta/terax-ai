@@ -216,6 +216,27 @@
   --pane-shadow: inset 0 1px 0 oklch(1 0 0 / 0.035);
 }
 
+/* Framed terminal panes (Herdr's look): the gap colour is the background mixed
+ * toward black (warm grey in light mode), the focused pane's border is the
+ * terminal theme's blue. */
+:root {
+  --pane-canvas: color-mix(in oklab, var(--background) 80%, #e8e8e2);
+  --pane-focus: var(--terminal-ansi-blue);
+}
+.dark {
+  --pane-canvas: color-mix(in oklab, var(--background) 84%, black);
+}
+/* Pane gaps off: the panes form one sheet split by a border-coloured line laid
+ * over the terminal background, accented while it is hovered or dragged. */
+.terax-pane-divider {
+  background: linear-gradient(var(--border), var(--border))
+    var(--terminal-background, var(--background));
+}
+.terax-pane-divider[data-separator="hover"],
+.terax-pane-divider[data-separator="active"] {
+  background: var(--pane-focus);
+}
+
 /* No drop shadow: panes meet the header and the status bar flush, so the only
  * gutter is horizontal and anything cast downward would be clipped anyway
  * (react-resizable-panels clips panel content at the panel box). Separation
@@ -376,6 +397,37 @@ html *::-webkit-scrollbar {
   width: 0;
   height: 0;
   display: none;
+}
+
+/* The terminal's scrollback bar, an exception to the rule above: a thin rounded
+ * thumb in the theme's foreground, shown while there is history (the surface
+ * hides the element otherwise), brighter under the pointer and while dragged.
+ * A styled bar is not WebKit's overlay one, so it does not flash on layout. */
+.terax-terminal-scrollbar {
+  /* Back to auto: with scrollbar-width set, WebKit and Chromium ignore the
+   * ::-webkit-scrollbar styles below and macOS falls back to its overlay bar,
+   * which only shows during native scrolling (the terminal scrolls itself). */
+  scrollbar-width: auto !important;
+  scrollbar-color: auto !important;
+}
+.terax-terminal-scrollbar::-webkit-scrollbar {
+  width: 10px !important;
+  height: 0 !important;
+  display: block !important;
+}
+.terax-terminal-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.terax-terminal-scrollbar::-webkit-scrollbar-thumb {
+  min-height: 32px;
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 22%, transparent);
+  background-clip: padding-box;
+}
+.terax-terminal-scrollbar::-webkit-scrollbar-thumb:hover,
+.terax-terminal-scrollbar::-webkit-scrollbar-thumb:active {
+  background-color: color-mix(in srgb, var(--foreground) 40%, transparent);
 }
 
 .terax-code-editor .cm-scroller {
@@ -595,6 +647,27 @@ html *::-webkit-scrollbar {
 .terax-pane-flash[data-placement="edge"] {
   border-width: 1.5px;
   border-radius: 4px;
+  box-shadow: none;
+}
+/* A running sub-agent's connector: a dash that flows from the agent to its
+ * card, in seven steps (about 5 fps), paused with the window like every animation. */
+.terax-rail-flow {
+  stroke-dasharray: 3 4;
+  animation: terax-rail-flow 1.4s steps(7, end) infinite;
+}
+@keyframes terax-rail-flow {
+  to {
+    stroke-dashoffset: -7;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .terax-rail-flow {
+    animation: none;
+  }
+}
+.terax-pane-flash[data-placement="card"] {
+  border-width: 1.5px;
+  border-radius: 10px;
   box-shadow: none;
 }
 .terax-pane-flash[data-tone="input"] {

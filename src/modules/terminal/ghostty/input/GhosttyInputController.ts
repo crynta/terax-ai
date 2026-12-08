@@ -17,6 +17,7 @@ import {
 } from "./keyRouting";
 import { type MacOptionAsAlt, optionActsAsMeta } from "./macOptionAsAlt";
 import { encodeTerminalPaste } from "./terminalInputEncoding";
+import { type FrameScheduler, SmoothScroll } from "./smoothScroll";
 import {
   cursorKeySequence,
   DEFAULT_SCROLL_SPEED,
@@ -54,7 +55,16 @@ export type GhosttyInputControllerOptions = {
   readonly inputPlaceholder?: boolean;
   /** Wheel distance multiplier; read per event so a preference change applies at once. */
   readonly scrollSpeed?: () => number;
+  /** Frames to glide scrollback over; without them a wheel event scrolls at once. */
+  readonly smoothScrollFrames?: FrameScheduler;
 };
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof matchMedia === "function" &&
+    matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
 
 export class GhosttyInputController {
   private readonly encoder = new TextEncoder();
@@ -68,6 +78,8 @@ export class GhosttyInputController {
   /** Ctrl+V presses waiting on the clipboard: the key may be released before the read ends. */
   private readonly pasteKeys = new Map<string, { released: boolean }>();
   private readonly wheel = new WheelAccumulator();
+  /** Scrollback distance glides over a few frames instead of jumping. */
+  private readonly smooth: SmoothScroll | null;
   private composing = false;
   private optionKeys = 0;
   private lastData = "";
@@ -76,6 +88,14 @@ export class GhosttyInputController {
   private disposed = false;
 
   constructor(private readonly options: GhosttyInputControllerOptions) {
+    const frames = options.smoothScrollFrames;
+    this.smooth = frames
+      ? new SmoothScroll((lines) => {
+          const before = options.model.scrollPosition().offset;
+          options.model.scrollBy(lines);
+          return options.model.scrollPosition().offset !== before;
+        }, frames)
+      : null;
     const userAgent =
       typeof navigator === "undefined" ? "" : navigator.userAgent;
     this.isMac = options.isMac ?? /Mac|iPhone|iPad/.test(userAgent);
@@ -169,6 +189,7 @@ export class GhosttyInputController {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.smooth?.reset();
     this.imeAnchor?.end();
     this.mouse?.dispose();
     this.nativeSelection?.dispose();
@@ -419,6 +440,7 @@ export class GhosttyInputController {
     this.composing = false;
     this.imeAnchor?.end();
     this.wheel.reset();
+    this.smooth?.reset();
     if (this.options.model.modes().focusReporting) {
       this.emitText("\x1b[O", "keydown", false, false);
     }
@@ -463,14 +485,20 @@ export class GhosttyInputController {
     if (route === "scrollback") {
       if (model.scrollPosition().history === 0) {
         this.wheel.reset();
+        this.smooth?.reset();
         return;
       }
-      const whole = this.wheel.push(route, wheelUnits(route, lines));
-      if (whole !== 0) model.scrollBy(whole);
       consume(event);
+      if (this.smooth && !prefersReducedMotion()) {
+        this.smooth.push(wheelUnits(route, lines));
+      } else {
+        const whole = this.wheel.push(route, wheelUnits(route, lines));
+        if (whole !== 0) model.scrollBy(whole);
+      }
       return;
     }
 
+    this.smooth?.reset();
     consume(event);
     const count = this.wheel.push(
       route,

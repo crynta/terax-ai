@@ -1,6 +1,6 @@
 "use strict";
-// Pure helpers for the terminal view: light highlighting and the answer choices of an agent's
-// question. No DOM, so they run the same in tests.
+// Pure helpers for the terminal view: light highlighting, the answer choices of an agent's
+// question and the split panes of the terminal list. No DOM, so they run the same in tests.
 (function (root) {
   const BOX_EDGE = /^\s*[│┃|]\s?|\s?[│┃|]\s*$/g;
   // A menu line: an optional pointer, a number, a multi-select checkbox, then the label.
@@ -173,6 +173,38 @@
     };
   }
 
+  const QUESTION_LINES = 4;
+  const QUESTION_MAX = 240;
+
+  /**
+   * The question above a numbered menu: the text lines just over option 1, up to the blank line
+   * before them. Empty when there is no such menu or nothing stands above it.
+   */
+  function question(text) {
+    const lines = String(text).split("\n").map((line) => line.replace(BOX_EDGE, ""));
+    let end = lines.length - 1;
+    while (end >= 0 && !lines[end].trim()) end -= 1;
+    let first = -1;
+    for (let i = end; i >= Math.max(0, end - WINDOW); i -= 1) {
+      const option = OPTION.exec(lines[i]);
+      if (option && Number(option[3]) === 1) {
+        first = i;
+        break;
+      }
+    }
+    if (first < 0) return "";
+    const taken = [];
+    let i = first - 1;
+    while (i >= 0 && !lines[i].trim()) i -= 1;
+    for (; i >= 0 && taken.length < QUESTION_LINES; i -= 1) {
+      const line = lines[i].trim();
+      if (!line || isRule(line)) break;
+      taken.unshift(line);
+    }
+    const joined = taken.join(" ").replace(/\s+/g, " ").trim();
+    return joined.length > QUESTION_MAX ? `${joined.slice(0, QUESTION_MAX - 1)}\u2026` : joined;
+  }
+
   function cleanDetail(raw) {
     const text = raw.replace(/\s+/g, " ").trim();
     return text.length > 140 ? `${text.slice(0, 139)}\u2026` : text;
@@ -185,5 +217,186 @@
     return enter ? [...keys, "enter"] : keys;
   }
 
-  root.TeraxScreen = { lineKinds, choices, keysFor };
+  // Wrapping. The lead of a line (indent, box edge, bullet or number) hangs, so a wrapped line
+  // continues under its own text. Group 1 is the lead.
+  const LEAD = /^(\s*(?:[│┃|]\s+)?(?:(?:[⏺●•◦▪▸‣⎿✻*+\-❯›>]|\d{1,3}[.)])\s+)?)(?=\S)/;
+  const MAX_LEAD = 16;
+  const RULE = /[─━═┄┅┈┉╌╍⎯▔▁_-]/g;
+  const BOX_START = /^\s*[│┃]/;
+  const BOX_END = /\s+[│┃]\s*$/;
+  const NO_JOIN = new Set(["add", "del"]);
+
+  function leadOf(text) {
+    const found = LEAD.exec(text);
+    return found && found[1].length <= MAX_LEAD ? found[1] : "";
+  }
+
+  function isRule(line) {
+    const marks = line.match(RULE);
+    if (!marks || marks.length < 8) return false;
+    return marks.length >= 0.6 * line.replace(/\s/g, "").length;
+  }
+
+  /**
+   * Rows for the wrapped view. `lead + body + tail` is the line; `tail` is a box's padding and
+   * right edge, which a narrow screen drops. A line an agent broke because it reached the
+   * terminal's width is joined with its continuation (same hanging column, no marker of its own),
+   * so the phone wraps the sentence once instead of leaving a short fragment after every line.
+   * `src` says where each part comes from, as `[line, start, end]` (a body joined from several
+   * lines lists each piece, with " " between them), so colours can follow the text.
+   */
+  function wrapRows(lines, kinds, cols) {
+    const rows = [];
+    const reach = cols > 0 ? Math.max(40, cols - 24) : Infinity;
+    let open = null;
+    lines.forEach((line, index) => {
+      const kind = (kinds && kinds[index]) || "";
+      if (isRule(line)) {
+        rows.push({ lead: "", body: line, tail: "", rule: true, kind, src: { lead: null, body: [[index, 0, line.length]], tail: null } });
+        open = null;
+        return;
+      }
+      let text = line;
+      let tail = "";
+      const edge = BOX_START.test(line) ? BOX_END.exec(line) : null;
+      if (edge && edge.index > 0) {
+        tail = edge[0];
+        text = line.slice(0, edge.index);
+      }
+      const lead = leadOf(text);
+      const body = text.slice(lead.length);
+      const width = text.trimEnd().length;
+      if (
+        open &&
+        body &&
+        lead === open.hang &&
+        Boolean(tail) === open.boxed &&
+        open.width >= reach &&
+        !NO_JOIN.has(kind) &&
+        (kind === "" || kind === open.row.kind)
+      ) {
+        const trimmed = open.row.body.trimEnd();
+        const pieces = open.row.src.body;
+        const last = pieces[pieces.length - 1];
+        if (Array.isArray(last)) last[2] -= open.row.body.length - trimmed.length;
+        pieces.push(" ", [index, lead.length, text.length]);
+        open.row.body = `${trimmed} ${body}`;
+        open.width = width;
+        return;
+      }
+      const row = {
+        lead,
+        body,
+        tail,
+        rule: false,
+        kind,
+        src: {
+          lead: lead ? [index, 0, lead.length] : null,
+          body: [[index, lead.length, text.length]],
+          tail: tail ? [index, text.length, line.length] : null,
+        },
+      };
+      rows.push(row);
+      open = body && !NO_JOIN.has(kind) ? { row, hang: lead.replace(/[^\s│┃|]/g, " "), boxed: Boolean(tail), width } : null;
+    });
+    return rows;
+  }
+
+  /**
+   * The styled pieces of `text.slice(start, end)`: `runs` are flat `[length, style]` pairs over the
+   * whole line (style -1 is the terminal's default). Returns `[text, style]` pairs; text past the
+   * runs keeps the default.
+   */
+  function slices(text, runs, start, end) {
+    const out = [];
+    let at = 0;
+    for (let i = 0; runs && i < runs.length && at < end; i += 2) {
+      const next = at + runs[i];
+      const from = Math.max(at, start);
+      const to = Math.min(next, end);
+      if (to > from) out.push([text.slice(from, to), runs[i + 1]]);
+      at = next;
+    }
+    const covered = Math.max(start, Math.min(at, end));
+    if (covered < end) out.push([text.slice(covered, end), -1]);
+    return out;
+  }
+
+  const MAX_PANES = 16;
+  const EDGE = 0.002;
+
+  /** A pane's [x, y, width, height] as fractions of its tab, or null when it is not one. */
+  function paneBox(value) {
+    if (!Array.isArray(value) || value.length !== 4) return null;
+    if (!value.every((n) => typeof n === "number" && Number.isFinite(n))) return null;
+    const [x, y, w, h] = value;
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > 1 + EDGE || y + h > 1 + EDGE) return null;
+    return [x, y, w, h];
+  }
+
+  /** Boxes that tile one tab: no overlaps, and together about the whole of it. */
+  function tiles(boxes) {
+    let area = 0;
+    for (let i = 0; i < boxes.length; i++) {
+      const [x, y, w, h] = boxes[i];
+      area += w * h;
+      for (let j = 0; j < i; j++) {
+        const [ox, oy, ow, oh] = boxes[j];
+        const across = Math.min(x + w, ox + ow) - Math.max(x, ox);
+        const down = Math.min(y + h, oy + oh) - Math.max(y, oy);
+        if (across > EDGE && down > EDGE) return false;
+      }
+    }
+    return Math.abs(area - 1) < 0.02;
+  }
+
+  /**
+   * The terminal list as rows: the panes of one split tab, listed next to each other, become a
+   * group with the tab's title and every pane's box. Anything malformed stays plain rows.
+   */
+  function paneGroups(terminals) {
+    const out = [];
+    const list = Array.isArray(terminals) ? terminals : [];
+    let at = 0;
+    while (at < list.length) {
+      const first = list[at];
+      let end = at + 1;
+      if (first && first.pane !== undefined && Number.isSafeInteger(first.tab)) {
+        while (end < list.length && list[end] && list[end].tab === first.tab) end++;
+      }
+      const run = list.slice(at, end);
+      const boxes = run.map((terminal) => paneBox(terminal && terminal.pane));
+      const grouped =
+        run.length >= 2 &&
+        run.length <= MAX_PANES &&
+        typeof first.tabTitle === "string" &&
+        boxes.every(Boolean) &&
+        tiles(boxes);
+      if (grouped) {
+        out.push({ group: true, tab: first.tab, title: first.tabTitle, terminals: run, boxes });
+      } else {
+        for (const terminal of run) out.push({ group: false, terminal });
+      }
+      at = end;
+    }
+    return out;
+  }
+
+  /**
+   * Pane rectangles for a layout icon `size` units square, `gap` units apart where panes meet and
+   * flush with the icon's edge elsewhere. Every rectangle keeps at least one unit each way.
+   */
+  function paneIcon(boxes, size, gap) {
+    const half = gap / 2;
+    const at = (value) => Math.round(value * 100) / 100;
+    return boxes.map(([x, y, w, h]) => {
+      const left = x * size + (x > EDGE ? half : 0);
+      const top = y * size + (y > EDGE ? half : 0);
+      const right = (x + w) * size - (x + w < 1 - EDGE ? half : 0);
+      const bottom = (y + h) * size - (y + h < 1 - EDGE ? half : 0);
+      return { x: at(left), y: at(top), w: at(Math.max(right - left, 1)), h: at(Math.max(bottom - top, 1)) };
+    });
+  }
+
+  root.TeraxScreen = { lineKinds, choices, question, keysFor, wrapRows, slices, paneGroups, paneIcon };
 })(globalThis);

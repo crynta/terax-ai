@@ -10,6 +10,7 @@ export {
   needsYou,
   notificationEffect,
   reduceAgents,
+  waitsOnUser,
 } from "./reducer";
 export {
   AGENT_STATES,

@@ -46,7 +46,6 @@ async function load() {
   ]);
   return {
     openPty: bridge.openPty,
-    tabAgentStatus: activity.tabAgentStatus,
     useAgentActivityStore: activity.useAgentActivityStore,
     setLeafPresentation: presentation.setLeafPresentation,
   };
@@ -117,7 +116,7 @@ describe("PTY bridge over the multiplexed stream", () => {
   });
 
   it("subscribes before spawning and updates agent icons through exit and close", async () => {
-    const { openPty, tabAgentStatus, useAgentActivityStore } = await load();
+    const { openPty, useAgentActivityStore } = await load();
     let subscribed!: () => void;
     mocks.listen.mockImplementationOnce((_name, callback) => {
       mocks.signal = callback;
@@ -144,7 +143,7 @@ describe("PTY bridge over the multiplexed stream", () => {
     expect(mocks.listen).toHaveBeenCalledTimes(1);
     const status = (id: number) => {
       const { phases, agents } = useAgentActivityStore.getState();
-      return tabAgentStatus(phases, agents, [id]);
+      return { state: phases[id] ?? null, agent: agents[id] ?? null };
     };
     for (const [id, agent] of [
       [first.id, "claude"],

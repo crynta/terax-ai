@@ -3,11 +3,19 @@
 const DEVICE_KEY = "terax-remote-device";
 const PENDING_KEY = "terax-remote-pairing";
 const PREFS_KEY = "terax-remote-prefs";
-const SCREEN_INTERVAL_MS = 700;
-const LIST_INTERVAL_MS = 3000;
+// A watch waits this long on Terax for a change before it is renewed.
+const WATCH_WAIT_MS = 20000;
+// Past the wait, how long a watch may take before the link counts as lost.
+const WATCH_SLACK_MS = 15000;
+const RETRY_MS = [1000, 2000, 4000, 8000, 15000];
 const SCREEN_LINES = 400;
 const MAC_INTERVAL_MS = 2500;
 const MAC_ALERT_INTERVAL_MS = 10000;
+// MenuTools decides a finish a few seconds after the agent stops (its idle hold plus a poll), so an
+// idle it reports sooner than this after Terax saw the finish is from before it, not a check.
+const MAC_SETTLE_MS = 8000;
+// A menu that is still on screen this long after its answer was sent can be answered again.
+const MENU_RETRY_MS = 8000;
 const DURATIONS = [
   [0, "No limit"],
   [15, "15 min"],
@@ -37,8 +45,15 @@ const ICONS = {
   mac: '<path d="M20.4999 16.5V8.5C20.4999 6.14298 20.4999 4.96447 19.7676 4.23223C19.0354 3.5 17.8569 3.5 15.4999 3.5H8.49988C6.14286 3.5 4.96434 3.5 4.23211 4.23223C3.49988 4.96447 3.49988 6.14298 3.49988 8.5V16.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M21.9841 20.5H2.01567C1.63273 20.5 1.38367 20.1088 1.55493 19.7764L3.49988 16.5H20.4999L22.4448 19.7764C22.6161 20.1088 22.367 20.5 21.9841 20.5Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
   claude: '<path d="M13 12L18.5 5M7.63965 3L12.5 12L13.6865 3M4.48381 6.71679L11.9872 12M3 12L11.9872 12.473M12.2244 13.177L7 20M4.84194 16.8682L11.2824 12.9758M11.5 21L12.665 13.177M21 14L13.1846 12.668M21 10.5788L13 12.3223M16.779 19.646L12.8876 13.3772M19.3566 18.207L13.313 12.9893" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
   codex: '<path d="M11.7453 14.85L6.90436 12V7C6.90436 4.79086 8.72949 3 10.9809 3C12.3782 3 13.6113 3.6898 14.3458 4.74128" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M9.59961 19.1791C10.3266 20.2757 11.5866 21.0008 13.0192 21.0008C15.2707 21.0008 17.0958 19.21 17.0958 17.0008V12.0008L12.1612 9.0957" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M9.45166 13.5L9.45123 7.66938L13.8642 5.16938C15.814 4.06481 18.3072 4.72031 19.4329 6.63348C20.1593 7.86806 20.1388 9.32466 19.5089 10.4995" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M4.48963 13.4993C3.8595 14.6742 3.83887 16.131 4.56539 17.3657C5.6911 19.2789 8.18428 19.9344 10.1341 18.8298L14.5471 16.3298L14.643 10.7344" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M17.0959 17.6309C18.4415 17.5734 19.7295 16.8634 20.4529 15.634C21.5786 13.7209 20.9106 11.2745 18.9608 10.1699L14.5478 7.66992L9.48907 10.4255" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M6.90454 6.36938C5.55865 6.42662 4.27032 7.13672 3.54684 8.3663C2.42113 10.2795 3.08917 12.7258 5.03896 13.8304L9.45196 16.3304L14.5 13.5807" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
-  cursor: '<path d="M2.79289 21.2071C3.08579 21.5 3.55719 21.5 4.5 21.5H14.5C15.4428 21.5 15.9142 21.5 16.2071 21.2071M2.79289 21.2071C2.5 20.9142 2.5 20.4428 2.5 19.5V9.5C2.5 8.55719 2.5 8.08579 2.79289 7.79289M2.79289 21.2071L8.79289 15.2071M16.2071 21.2071C16.5 20.9142 16.5 20.4428 16.5 19.5V9.5C16.5 8.55719 16.5 8.08579 16.2071 7.79289M16.2071 21.2071L21.2071 16.2071C21.5 15.9142 21.5 15.4428 21.5 14.5V4.5C21.5 3.55719 21.5 3.08579 21.2071 2.79289M16.2071 7.79289C15.9142 7.5 15.4428 7.5 14.5 7.5H4.5C3.55719 7.5 3.08579 7.5 2.79289 7.79289M16.2071 7.79289L21.2071 2.79289M2.79289 7.79289L7.79289 2.79289C8.08579 2.5 8.55719 2.5 9.5 2.5H19.5C20.4428 2.5 20.9142 2.5 21.2071 2.79289M8.79289 15.2071C9.08579 15.5 9.55719 15.5 10.5 15.5H14M8.79289 15.2071C8.5 14.9142 8.5 14.4428 8.5 13.5V10.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
+  cursor: '<path fill="currentColor" fill-opacity="0.35" d="M12 2.2 20.5 7.1v9.8L12 21.8 3.5 16.9V7.1Z"/><path fill="currentColor" d="M3.5 7.1h17L12 21.8Z"/><path stroke="currentColor" stroke-linejoin="round" stroke-width="1.5" d="M12 2.2 20.5 7.1v9.8L12 21.8 3.5 16.9V7.1Z"/>',
   antigravity: '<path d="M3 12C7.97056 12 12 7.97056 12 3C12 7.97056 16.0294 12 21 12C16.0294 12 12 16.0294 12 21C12 16.0294 7.97056 12 3 12Z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5"/>',
+  gemini: '<path d="M3 12C7.97056 12 12 7.97056 12 3C12 7.97056 16.0294 12 21 12C16.0294 12 12 16.0294 12 21C12 16.0294 7.97056 12 3 12Z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5"/>',
+  opencode: '<path d="M16 6.99998L19.0664 9.64296C20.3554 10.7541 21 11.3096 21 12C21 12.6903 20.3555 13.2459 19.0664 14.357L16 17" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M8 6.99998L4.93365 9.64296C3.64455 10.7541 3 11.3096 3 12C3 12.6903 3.64455 13.2459 4.93365 14.357L8 17" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
+  grok: '<path d="M7 9H3L12 22H16L7 9Z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5"/><path d="M6.14913 17.5016L3.00024 22H7.00024L8.13808 20.3745L6.14913 17.5016Z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5"/><path d="M12.9008 13.5706L21.0002 2H17.0002L10.9119 10.6976L12.9008 13.5706Z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5"/><path d="M18 10.2095V22H21V5.92383L18 10.2095Z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5"/>',
+  qwen: '<path d="M9 2H12.5L14 4.5H19.13L20.5 7M22 14.5L20.3545 17.163H17.8782L15.0001 22H11.7825M5 20L3.5 17.5L4.5 14.5L2 9.5L4 7" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M19.1901 9.66219L20.5001 7.0008H9.99996L11 5.0004L8.99996 2.0004L6.74874 7.0008H4.00006L8.99996 17.0004H5.99996L4.99996 20.0004H10.5L11.7516 22.0004L17.4017 12.0659L18.9401 14.5004H22L19.1901 9.66219Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M12.0001 15.5L9.00006 10H15.0001L12.0001 15.5Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
+  copilot: '<path d="M13.8461 4C14.6683 4 15.3801 4.62364 15.5584 5.50016L15.7715 6.54763C16.0037 7.68837 16.93 8.5 18 8.5H11.3827M11.3827 8.5L10.3116 13.2894C9.98567 14.5945 8.90024 15.5 7.66156 15.5H4.83224C3.62479 15.5 2.74786 14.246 3.06556 12.9738L4.44552 6.94753C4.88008 5.20729 6.32731 4 7.97888 4H13.8461C13.0551 4 12.362 4.57821 12.1539 5.41168L11.3827 8.5Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M10.1539 20C9.33175 20 8.61992 19.3764 8.44158 18.4998L8.22845 17.4524C7.99635 16.3116 7.06995 15.5 6 15.5L12.6173 15.5M12.6173 15.5L13.6884 10.7106C14.0143 9.40546 15.0998 8.5 16.3384 8.5L19.1678 8.5C20.3752 8.5 21.2521 9.75395 20.9344 11.0262L19.5545 17.0525C19.1199 18.7927 17.6727 20 16.0211 20L10.1539 20C10.9449 20 11.638 19.4218 11.8461 18.5883L12.6173 15.5Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
+  kimi: '<path d="M19.5 4.5H20.5M21 4.5C21 5.05228 20.5523 5.5 20 5.5H19V4.5C19 3.94772 19.4477 3.5 20 3.5C20.5523 3.5 21 3.94772 21 4.5Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M5.5 6H3V20.5H5.5V17L7.75574 14.7443L13.8256 19.5669C14.586 20.1711 15.5287 20.5 16.5 20.5V17.5C15.8521 17.5 15.2228 17.283 14.7126 16.8836L9.61064 12.8894L16.5 6H13L5.5 13.5V6Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
+  pi: '<path fill="currentColor" fill-rule="evenodd" transform="scale(0.03)" d="M165.29 165.29H517.36V400H400V517.36H282.65V634.72H165.29ZM282.65 282.65V400H400V282.65Z"/><path fill="currentColor" transform="scale(0.03)" d="M517.36 400H634.72V634.72H517.36Z"/>',
   agent: '<path d="M18.4737 15.5215C18.4795 15.4928 18.5205 15.4928 18.5263 15.5215C18.8302 17.0081 19.9919 18.1698 21.4785 18.4737C21.5072 18.4795 21.5072 18.5205 21.4785 18.5263C19.9919 18.8302 18.8302 19.9919 18.5263 21.4785C18.5205 21.5072 18.4795 21.5072 18.4737 21.4785C18.1698 19.9919 17.0081 18.8302 15.5215 18.5263C15.4928 18.5205 15.4928 18.4795 15.5215 18.4737C17.0081 18.1698 18.1698 17.0081 18.4737 15.5215Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M3 7.5H20" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M12.5 20.5H10.5C6.72876 20.5 4.84315 20.5 3.67157 19.3284C2.5 18.1569 2.5 16.2712 2.5 12.5V10.5C2.5 6.72876 2.5 4.84315 3.67157 3.67157C4.84315 2.5 6.72876 2.5 10.5 2.5H12.5C16.2712 2.5 18.1569 2.5 19.3284 3.67157C20.5 4.84315 20.5 6.72876 20.5 10.5V12.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
   awake: '<path d="M18.2505 10.5H19.6403C21.4918 10.5 22.0421 10.7655 21.9975 12.0838C21.9237 14.2674 20.939 16.8047 17 17.5" stroke="currentColor" stroke-linecap="round" stroke-width="1.5"/><path d="M5.94627 20.6145C2.57185 18.02 2.07468 14.3401 2.00143 10.5001C1.96979 8.8413 2.45126 8.5 4.65919 8.5H15.3408C17.5487 8.5 18.0302 8.8413 17.9986 10.5001C17.9253 14.3401 17.4281 18.02 14.0537 20.6145C13.0934 21.3528 12.2831 21.5 10.9194 21.5H9.08064C7.71686 21.5 6.90658 21.3528 5.94627 20.6145Z" stroke="currentColor" stroke-linecap="round" stroke-width="1.5"/><path d="M11.3089 2.5C10.7622 2.83861 10.0012 4 10.0012 5.5M7.53971 4C7.53971 4 7 4.5 7 5.5M14.0012 4C13.7279 4.1693 13.5 5 13.5 5.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
   lid: '<path d="M1.99609 17.8182C1.99609 17.7549 1.99609 17.7232 1.998 17.6965C2.02461 17.3245 2.32056 17.0285 2.69259 17.0019C2.71931 17 2.75096 17 2.81428 17H21.1779C21.2412 17 21.2729 17 21.2996 17.0019C21.6716 17.0285 21.9676 17.3245 21.9942 17.6965C21.9961 17.7232 21.9961 17.7549 21.9961 17.8182C21.9961 17.987 21.9961 18.0714 21.991 18.1427C21.92 19.1348 21.1309 19.9239 20.1388 19.9949C20.0675 20 19.9831 20 19.8143 20H4.17791C4.00908 20 3.92466 20 3.85342 19.9949C2.86133 19.9239 2.07214 19.1348 2.00119 18.1427C1.99609 18.0714 1.99609 17.987 1.99609 17.8182Z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5"/><path d="M3.49609 17V10C3.49609 7.17157 3.49609 5.75736 4.37477 4.87868C5.25345 4 6.66767 4 9.49609 4H14.4961C17.3245 4 18.7387 4 19.6174 4.87868C20.4961 5.75736 20.4961 7.17157 20.4961 10V17" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
@@ -48,7 +63,7 @@ const ICONS = {
   sleepDone: '<path d="M21.5 14.0784C20.3003 14.7189 18.9301 15.0821 17.4751 15.0821C12.7491 15.0821 8.91792 11.2511 8.91792 6.52506C8.91792 5.07005 9.28105 3.69993 9.92163 2.50024C5.66765 3.44918 2.5 7.24825 2.5 11.7894C2.5 17.0466 6.76204 21.3087 12.0192 21.3087C16.5611 21.3087 20.36 18.1414 21.5 14.0784Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M14 3H18L14 7H18" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
   wakeDone: '<path fill="currentColor" fill-rule="evenodd" transform="scale(0.046875)" d="M312.61 70.10 C316.05 66.62 319.30 62.89 323.52 60.28 C347.12 45.62 376.31 50.04 397.06 67.65 C403.40 73.04 410.27 79.67 413.22 87.64 C418.22 101.15 420.37 115.02 420.16 129.45 C420.10 133.52 419.73 137.51 419.39 141.56 C419.31 142.57 418.99 143.58 418.97 144.59 C418.96 144.96 419.22 145.29 419.24 145.65 C421.38 142.51 423.49 139.09 424.82 135.50 C425.63 133.30 426.20 130.97 427.12 128.84 C427.28 128.99 427.54 129.00 427.72 129.13 C429.43 130.38 432.63 137.58 433.54 139.74 C442.49 160.90 441.79 187.88 443.25 210.62 C443.98 221.93 445.49 233.22 445.73 244.55 C446.09 261.67 443.32 280.23 451.34 296.06 C451.53 293.64 450.92 291.24 450.63 288.77 C450.45 287.17 450.40 285.54 450.23 283.93 C449.58 277.99 450.12 271.49 451.34 265.67 C451.49 265.88 451.77 265.95 451.95 266.13 C452.40 266.59 453.89 271.31 454.37 272.34 C456.38 276.60 458.61 280.77 460.39 285.14 C462.80 291.02 465.60 296.75 467.85 302.71 C478.20 330.15 489.40 371.58 467.26 396.00 C457.34 406.94 442.58 411.93 429.54 418.06 C421.50 421.84 413.88 426.45 405.91 430.29 C402.77 431.80 399.90 433.97 396.82 435.54 C388.50 439.78 380.61 444.95 372.59 449.76 C355.48 460.02 343.40 470.54 321.70 466.65 C316.48 465.71 312.04 463.23 307.16 461.38 C302.51 459.62 297.96 457.39 293.23 455.87 C285.93 453.51 278.76 450.78 271.42 448.55 C268.37 447.62 265.36 446.57 262.33 445.62 C260.52 445.05 258.69 444.57 256.88 443.97 C256.50 443.85 256.35 443.44 256.06 443.26 C256.75 439.01 257.46 434.88 256.84 430.54 C254.47 413.91 240.10 403.82 225.38 398.65 C219.81 396.70 213.24 394.88 207.34 395.40 C210.27 396.31 213.30 397.08 216.29 397.81 C219.58 398.61 222.85 400.12 225.98 401.37 C229.24 402.67 232.06 404.66 235.07 406.40 C237.55 407.83 239.70 409.81 241.73 411.81 C249.81 419.74 251.76 429.97 247.79 440.47 C247.58 440.45 247.40 440.68 247.19 440.69 C245.88 440.80 239.74 438.18 238.10 437.62 C227.55 433.98 216.75 429.69 207.20 423.84 C201.45 420.31 194.89 416.97 192.06 410.42 C187.54 399.97 191.49 387.44 197.56 378.44 C198.07 377.68 199.75 374.83 200.54 374.62 C202.06 374.20 204.93 374.80 206.60 374.92 C210.42 375.21 214.27 375.40 218.11 375.61 C229.77 376.27 241.59 376.70 253.24 375.60 C261.74 374.81 270.10 373.14 278.08 370.19 C281.43 368.96 284.52 367.19 287.77 365.79 C289.11 365.22 290.51 363.56 292.02 363.47 C293.53 363.37 295.40 364.39 296.86 364.73 C300.90 365.69 304.98 366.59 308.98 367.67 C310.74 368.15 312.64 368.30 314.43 368.62 C319.65 369.57 324.91 370.17 330.18 370.73 C354.91 373.38 388.47 370.58 407.12 352.17 C410.70 348.64 413.92 344.38 415.77 339.66 C418.14 333.61 418.70 327.25 419.62 320.88 C421.14 310.24 422.37 299.50 423.17 288.77 C423.65 282.31 424.32 275.86 424.80 269.39 C426.18 250.87 426.39 232.21 426.31 213.65 C426.28 208.40 426.19 203.15 426.09 197.90 C426.05 195.56 426.24 192.94 425.80 190.63 C425.73 190.31 425.38 190.09 425.29 189.77 C422.23 196.49 422.43 205.72 421.89 213.05 C421.75 215.00 421.75 219.42 421.05 221.06 C420.91 221.40 420.60 221.66 420.45 222.00 C417.86 212.76 415.82 203.40 412.81 194.27 C411.40 189.98 409.84 185.52 407.12 181.88 C407.12 182.02 406.84 182.02 406.80 182.15 C406.50 183.04 409.28 192.50 409.59 194.27 C411.00 202.31 412.42 210.36 413.23 218.50 C415.74 243.70 414.82 269.16 411.47 294.23 C410.25 303.38 409.14 312.93 405.47 321.49 C403.44 326.21 399.52 330.53 395.61 333.78 C388.58 339.63 380.72 344.80 371.98 347.69 C367.97 349.02 363.53 349.46 359.70 351.17 C369.35 351.99 378.68 350.22 387.73 346.95 C389.33 346.38 396.78 342.39 397.43 342.35 C397.64 342.34 397.82 342.64 398.03 342.59 C392.01 355.59 377.03 358.80 364.11 360.15 C352.42 361.38 340.53 359.74 328.97 358.16 C324.08 357.49 319.02 356.81 314.43 354.93 C311.96 353.92 309.31 352.08 307.65 349.96 C304.67 346.17 303.11 341.90 302.13 337.24 C300.93 331.55 301.41 325.45 301.39 319.67 C301.36 309.58 301.44 299.47 301.27 289.38 C300.70 256.47 300.11 223.55 299.71 190.63 C299.63 183.77 299.55 176.90 299.41 170.03 C299.33 165.97 299.63 161.63 298.68 157.70 C294.86 185.11 291.53 212.63 289.98 240.31 C289.29 252.79 288.70 265.37 288.83 277.87 C288.89 283.93 288.91 289.99 289.09 296.04 C289.34 304.16 290.82 318.33 287.17 325.56 C279.55 340.67 261.48 349.65 245.65 352.99 C248.81 354.38 243.48 352.62 246.39 353.60 C247.49 353.97 249.06 353.72 250.21 353.72 C258.91 353.72 267.16 351.02 275.05 347.63 C276.98 346.80 281.47 343.58 282.93 343.26 C283.16 343.20 283.41 343.36 283.64 343.30 C276.28 358.80 252.95 367.37 236.89 367.91 C229.05 368.17 221.44 367.28 213.87 365.43 C211.50 364.85 208.75 364.50 206.61 363.29 C205.71 362.78 204.80 361.51 204.17 360.71 C201.53 357.39 199.66 353.57 198.95 349.36 C197.77 342.41 197.88 335.18 197.55 328.15 C197.10 318.45 196.46 308.76 195.85 299.07 C194.22 273.59 191.74 248.18 189.57 222.74 C188.65 212.03 187.57 201.33 186.58 190.63 C186.03 184.58 185.73 178.49 184.79 172.48 C183.97 177.44 184.15 182.58 184.11 187.60 C184.04 195.88 184.12 204.16 184.29 212.44 C184.88 241.53 186.48 270.60 186.88 299.68 C186.98 306.75 187.10 313.81 187.10 320.88 C187.10 325.94 187.22 331.04 186.28 336.03 C185.40 340.75 183.55 344.95 180.63 348.75 C175.15 355.87 162.96 361.78 154.50 364.04 C151.04 364.96 147.12 364.89 143.90 366.32 C155.18 367.73 163.39 366.40 173.88 362.28 C176.38 361.30 178.80 359.96 181.15 358.67 C182.07 358.17 183.16 357.12 184.18 356.89 C184.38 356.85 184.59 357.03 184.79 356.97 C184.05 363.08 180.08 367.42 174.92 370.56 C159.23 380.11 129.32 376.76 116.33 363.57 C115.00 362.23 111.76 358.41 111.40 356.63 C110.83 353.88 111.16 349.84 111.03 346.93 C110.62 337.44 110.33 327.95 109.89 318.46 C108.43 287.17 107.65 255.84 106.01 224.56 C105.53 215.48 105.31 206.38 104.93 197.30 C104.77 193.41 104.84 189.44 104.21 185.61 C103.17 187.70 102.97 190.12 102.64 192.45 C101.98 197.30 101.27 202.11 100.78 206.99 C97.16 243.02 97.90 279.27 98.48 315.43 C98.56 320.51 98.61 325.60 98.76 330.68 C98.94 336.50 99.82 343.19 97.68 348.75 C95.32 354.87 89.34 359.25 84.03 362.68 C84.31 362.68 84.55 362.97 84.83 362.96 C85.84 362.93 86.94 362.24 87.86 361.85 C89.97 360.96 91.97 359.95 93.91 358.71 C95.36 357.79 96.64 356.20 98.15 355.45 C98.34 355.36 98.58 355.48 98.76 355.39 C99.10 362.99 95.35 369.04 87.25 369.47 C84.42 369.62 81.60 369.05 78.77 369.05 C75.52 369.04 72.33 369.70 69.08 369.56 C56.42 369.04 47.59 362.37 41.81 351.44 C38.51 345.19 36.69 338.12 35.45 331.18 C31.43 308.79 32.86 285.99 32.60 263.33 C32.39 244.33 31.73 225.39 32.33 206.38 C32.85 190.25 34.04 173.86 39.31 158.52 C44.65 142.98 60.53 126.75 76.35 121.96 C85.61 119.15 96.29 118.43 104.08 125.20 C105.91 126.80 107.29 129.03 108.69 130.66 C108.79 130.41 109.16 130.31 109.22 130.05 C109.49 128.88 109.47 127.61 109.62 126.42 C109.90 124.19 110.35 121.94 110.84 119.75 C112.29 113.26 114.94 107.44 118.01 101.58 C120.00 97.79 123.04 94.23 126.02 91.20 C141.59 75.35 166.84 69.19 187.21 79.10 C190.05 80.48 193.16 82.74 195.14 85.22 C196.33 86.72 197.43 88.29 198.72 89.65 C200.19 87.26 201.23 84.59 202.71 82.19 C207.54 74.41 212.63 67.33 219.32 61.00 C242.47 39.12 278.48 39.95 302.92 59.02 C306.92 62.14 309.45 66.37 312.61 70.10 Z M385.06 426.90 C385.16 426.88 385.21 427.07 385.31 427.07 C386.36 427.07 392.46 422.69 393.79 421.86 C399.40 418.40 404.92 414.69 410.76 411.62 C416.71 408.50 422.69 405.10 428.93 402.57 C432.90 400.96 437.63 399.28 441.05 397.17 C437.36 397.57 433.74 398.93 430.14 400.03 C419.97 403.15 410.37 407.53 401.67 413.69 C398.98 415.60 396.45 417.73 393.79 419.67 C390.78 421.86 387.68 424.29 385.06 426.90 Z M278.08 61.34 C278.99 62.72 280.52 63.95 281.72 65.27 C283.70 67.47 285.78 69.91 287.24 72.50 C293.86 84.31 295.50 95.99 294.55 109.45 C294.23 113.94 293.21 118.53 293.23 122.94 C298.90 106.41 303.58 81.64 289.78 67.65 C287.94 65.78 281.25 61.10 278.69 61.15 C278.48 61.15 278.29 61.36 278.08 61.34 Z M173.62 85.83 C175.49 88.63 178.27 90.85 180.21 93.70 C186.66 103.19 188.80 114.46 188.38 125.81 C188.20 130.49 187.05 135.32 187.21 139.92 C189.22 136.11 190.11 131.28 190.76 127.02 C192.75 113.96 193.14 97.73 181.15 89.15 C178.86 87.50 176.32 86.13 173.62 85.83 Z M332.68 414.78 C344.41 422.55 349.20 430.54 348.48 445.07 C348.33 448.07 347.31 451.18 347.44 454.16 C347.45 454.48 347.72 454.74 347.75 455.06 C353.29 443.12 352.87 427.74 341.92 419.02 C339.25 416.89 335.99 415.16 332.68 414.78 Z M90.50 132.47 C96.30 138.75 98.62 145.07 98.52 153.68 C98.48 156.36 97.98 159.02 98.15 161.64 C100.75 153.66 102.72 142.24 96.24 135.50 C95.30 134.52 92.32 131.97 90.89 132.22 C90.73 132.24 90.66 132.48 90.50 132.47 Z M330.18 436.82 C327.61 441.06 326.38 446.43 330.03 450.53 C330.24 450.77 331.04 451.92 331.39 451.92 C331.50 451.92 331.57 451.69 331.67 451.74 C329.57 448.20 328.52 445.00 329.46 440.83 C329.67 439.90 330.42 438.75 330.40 437.81 C330.39 437.47 330.15 437.15 330.18 436.82 Z"/>',
   bell: '<path d="M2.52992 14.7696C2.31727 16.1636 3.268 17.1312 4.43205 17.6134C8.89481 19.4622 15.1052 19.4622 19.5679 17.6134C20.732 17.1312 21.6827 16.1636 21.4701 14.7696C21.3394 13.9129 20.6932 13.1995 20.2144 12.5029C19.5873 11.5793 19.525 10.5718 19.5249 9.5C19.5249 5.35786 16.1559 2 12 2C7.84413 2 4.47513 5.35786 4.47513 9.5C4.47503 10.5718 4.41272 11.5793 3.78561 12.5029C3.30684 13.1995 2.66061 13.9129 2.52992 14.7696Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M9 21C9.79613 21.6219 10.8475 22 12 22C13.1525 22 14.2039 21.6219 15 21" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
-  bellOff: '<path d="M2.52992 14.7696C2.31727 16.1636 3.268 17.1312 4.43205 17.6134C8.89481 19.4622 15.1052 19.4622 19.5679 17.6134C20.732 17.1312 21.6827 16.1636 21.4701 14.7696C21.3394 13.9129 20.6932 13.1995 20.2144 12.5029C19.5873 11.5793 19.525 10.5718 19.5249 9.5C19.5249 5.35786 16.1559 2 12 2C7.84413 2 4.47513 5.35786 4.47513 9.5C4.47503 10.5718 4.41272 11.5793 3.78561 12.5029C3.30684 13.1995 2.66061 13.9129 2.52992 14.7696Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M9 21C9.79613 21.6219 10.8475 22 12 22C13.1525 22 14.2039 21.6219 15 21" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M3 3L21 21" stroke="currentColor" stroke-linecap="round" stroke-width="1.5"/>',
+  bellOff: '<path d="M2.52992 14.7696C2.31727 16.1636 3.268 17.1312 4.43205 17.6134C8.89481 19.4622 15.1052 19.4622 19.5679 17.6134C20.732 17.1312 21.6827 16.1636 21.4701 14.7696C21.3394 13.9129 20.6932 13.1995 20.2144 12.5029C19.5873 11.5793 19.525 10.5718 19.5249 9.5C19.5249 5.35786 16.1559 2 12 2C7.84413 2 4.47513 5.35786 4.47513 9.5C4.47503 10.5718 4.41272 11.5793 3.78561 12.5029C3.30684 13.1995 2.66061 13.9129 2.52992 14.7696Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M9 21C9.79613 21.6219 10.8475 22 12 22C13.1525 22 14.2039 21.6219 15 21" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path class="slash" d="M3 3L21 21" stroke="currentColor" stroke-linecap="round" stroke-width="1.5"/>',
   rest: '<path d="M21.5 14.0784C20.3003 14.7189 18.9301 15.0821 17.4751 15.0821C12.7491 15.0821 8.91792 11.2509 8.91792 6.52485C8.91792 5.06986 9.28105 3.69968 9.92163 2.5C5.66765 3.49698 2.5 7.31513 2.5 11.8731C2.5 17.1899 6.8101 21.5 12.1269 21.5C16.6849 21.5 20.503 18.3324 21.5 14.0784Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
   folder: '<path d="M8 7H16.75C18.8567 7 19.91 7 20.6667 7.50559C20.9943 7.72447 21.2755 8.00572 21.4944 8.33329C22 9.08996 22 10.1433 22 12.25C22 15.7612 22 17.5167 21.1573 18.7779C20.7926 19.3238 20.3238 19.7926 19.7779 20.1573C18.5167 21 16.7612 21 13.25 21H12C7.28595 21 4.92893 21 3.46447 19.5355C2 18.0711 2 15.714 2 11V7.94427C2 6.1278 2 5.21956 2.38032 4.53806C2.65142 4.05227 3.05227 3.65142 3.53806 3.38032C4.21956 3 5.1278 3 6.94427 3C8.10802 3 8.6899 3 9.19926 3.19101C10.3622 3.62712 10.8418 4.68358 11.3666 5.73313L12 7" stroke="currentColor" stroke-linecap="round" stroke-width="1.5"/>',
   chevron: '<path d="M9.00005 6C9.00005 6 15 10.4189 15 12C15 13.5812 9 18 9 18" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
@@ -74,14 +89,21 @@ const els = {
   toBottom: $("to-bottom"),
   input: $("input"),
   form: $("send-form"),
+  send: $("send"),
   toast: $("toast"),
   linkDot: $("link-dot"),
+  linkBanner: $("link-banner"),
+  linkTitle: $("link-title"),
+  linkDetail: $("link-detail"),
   wrapToggle: $("wrap"),
   views: document.querySelectorAll("[data-view]"),
   sessionsCount: $("sessions-count"),
-  sessionFilters: $("session-filters"),
-  sessionGroups: $("session-groups"),
-  sessionsEmpty: $("sessions-empty"),
+  sessionsView: $("sessions-view"),
+  lanes: $("lanes"),
+  agentCards: $("agent-cards"),
+  orbit: $("orbit"),
+  dial: $("dial"),
+  heroPick: $("hero-pick"),
   macEmpty: $("mac-empty"),
   macBody: $("mac-body"),
   macCells: $("mac-cells"),
@@ -101,6 +123,9 @@ const els = {
   sheetOptions: $("sheet-options"),
   sheetCancel: $("sheet-cancel"),
   choices: $("choices"),
+  decision: $("decision"),
+  chat: $("chat"),
+  mode: $("mode"),
   copy: $("copy"),
   settings: $("settings"),
   settingsOpen: $("settings-open"),
@@ -110,6 +135,10 @@ const els = {
   notifyToggle: $("notify-toggle"),
   notifyButton: $("notify-button"),
   notifySub: $("notify-sub"),
+  alertPrefs: $("alert-prefs"),
+  alertAttention: $("alert-attention"),
+  alertFinished: $("alert-finished"),
+  alertAgents: $("alert-agents"),
 };
 
 function storageGet(store, key) {
@@ -148,8 +177,25 @@ function loadDevice() {
   } catch {}
   return null;
 }
+// Agents a phone can mute alerts from, by icon key; "agent" stands for every other one.
+const ALERT_AGENTS = ["claude", "codex", "cursor", "antigravity", "gemini", "opencode", "grok", "qwen", "copilot", "kimi", "pi", "agent"];
+
+function loadAlerts(saved) {
+  const value = saved && typeof saved === "object" ? saved : {};
+  return {
+    attention: value.attention !== false,
+    finished: value.finished !== false,
+    muted: Array.isArray(value.muted) ? value.muted.filter((agent) => ALERT_AGENTS.includes(agent)) : [],
+  };
+}
+
+// The picture above the Agents lanes; the dials are kept to compare on a real phone. None shows
+// the lanes alone and runs no animation. A stored choice that is no longer offered falls back to
+// the orbit.
+const HEROES = ["none", "orbit", "tiles", "discs", "droplets", "atom", "mosaic"];
+
 function loadPrefs() {
-  const defaults = { fontSize: 0, wrap: false, view: "terminals", color: true, notify: false, keys: false };
+  const defaults = { fontSize: 0, wrap: false, view: "terminals", color: true, notify: false, keys: false, mode: "terminal", hero: "orbit", alerts: loadAlerts(null) };
   try {
     const saved = JSON.parse(storageGet(localStorage, PREFS_KEY) || "{}");
     return {
@@ -159,6 +205,9 @@ function loadPrefs() {
       color: saved.color !== false,
       notify: saved.notify === true,
       keys: saved.keys === true,
+      mode: saved.mode === "chat" ? "chat" : "terminal",
+      hero: HEROES.includes(saved.hero) ? saved.hero : "orbit",
+      alerts: loadAlerts(saved.alerts),
     };
   } catch {
     return defaults;
@@ -186,15 +235,42 @@ const state = {
   liveCols: 80,
   stopped: false,
   stickToBottom: true,
+  // A full-screen program keeps no scrollback: "report" (wheel notches) or "arrows" (lines) when
+  // the phone scrolls it, null when the phone scrolls the text it has.
+  scroll: null,
   mac: null,
   macBusy: false,
   restPending: null,
   macOff: false,
-  sessionFilter: "all",
+  // The Agents view: the lane on screen (null picks one), the dashboard part of the watch, ended
+  // agents dismissed on this page, and the menu each card last answered (and when).
+  lane: null,
+  dash: null,
+  dismissed: new Set(),
+  sentPrompt: new Map(),
+  // The planet or project picked on the orbit, and finished agents checked on this page.
+  focus: null,
+  project: null,
+  checked: new Set(),
+  idleOpen: false,
+  // Panes whose finished agent was checked here and the Mac has not been told yet.
+  seenLeaves: new Set(),
   refreshing: false,
   refreshedAt: 0,
   // MenuTools' Wake-me-when-done alarm, rung here while the page is open.
   ringer: null,
+  // What this page already has from Terax, by version; a watch asks only for what changed.
+  versions: { screen: null, list: null, chat: null, decisions: null, dash: null },
+  // The visible lines in their real colours: `lines[i]` styles text line `from + i`.
+  styled: null,
+  chat: null,
+  decisions: [],
+  answering: null,
+  // "ok", "reconnecting", "down", "offline", or why Terax said goodbye: "sleep", "closed", "off".
+  // "new" until Terax first answers.
+  link: "new",
+  linkSince: 0,
+  failures: 0,
 };
 
 class ApiError extends Error {
@@ -205,12 +281,13 @@ class ApiError extends Error {
   }
 }
 
-async function post(path, headers, body) {
+async function post(path, headers, body, signal) {
   const response = await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream", ...headers },
     body,
     cache: "no-store",
+    signal,
   });
   if (!response.ok) {
     const text = await response.text().catch(() => "");
@@ -246,24 +323,42 @@ function connect() {
 }
 
 // Every request and reply is sealed with the session key. A session Terax no
-// longer knows is reopened once from the device secret.
-async function api(method, params, retried = false) {
-  const current = connect();
-  const session = await current;
-  const { counter, body } = await session.seal({ m: method, p: params ?? {} });
-  let sealed;
+// longer knows is reopened once from the device secret. Any reply from Terax
+// means the link works; failing to reach it says why when it can.
+async function api(method, params, options = {}, retried = false) {
+  let reply;
   try {
-    sealed = await post("/api/rpc", { "X-Terax-Session": session.id }, body);
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 401) {
-      if (sessionPromise === current) sessionPromise = null;
-      if (!retried) return api(method, params, true);
+    const current = connect();
+    const session = await current;
+    const { counter, body } = await session.seal({ m: method, p: params ?? {} });
+    let sealed;
+    try {
+      sealed = await post("/api/rpc", { "X-Terax-Session": session.id }, body, options.signal);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        if (sessionPromise === current) sessionPromise = null;
+        if (!retried) return api(method, params, options, true);
+      }
+      throw error;
     }
+    reply = await session.open(counter, sealed);
+  } catch (error) {
+    // A request this page gave up on says nothing about the link.
+    if (!aborted(error) && !options.signal?.aborted) linkTrouble(error);
     throw error;
   }
-  const reply = await session.open(counter, sealed);
+  // Terax answered; a window that is gone or busy is still a problem with Terax.
+  if (!reply.ok && (reply.status === 502 || reply.status === 504)) {
+    linkTrouble(new ApiError(reply.status, reply.error || "Terax did not answer"));
+  } else {
+    linkOk();
+  }
   if (!reply.ok) throw new ApiError(reply.status || 400, reply.error || "Request failed");
   return reply.result;
+}
+
+function aborted(error) {
+  return error?.name === "AbortError";
 }
 
 let toastTimer = 0;
@@ -275,6 +370,66 @@ function toast(message, bad) {
   toastTimer = setTimeout(() => {
     els.toast.hidden = true;
   }, 2200);
+}
+
+// The link to Terax, shown by the dot in the pill and, when something is wrong, a banner that says
+// what. Terax says goodbye before the Mac sleeps, Terax quits or phone access is turned off; that
+// reason stays until Terax answers again, since a failed retry says nothing new.
+const GOODBYES = ["sleep", "closed", "off"];
+
+function linkOk() {
+  if (state.link === "ok" && state.failures === 0) return;
+  state.link = "ok";
+  state.failures = 0;
+  renderLink();
+}
+
+function linkTrouble(error) {
+  if (error instanceof ApiError && error.status === 401) return;
+  state.failures += 1;
+  if (state.failures === 1 && !GOODBYES.includes(state.link)) state.linkSince = Date.now();
+  if (!GOODBYES.includes(state.link)) {
+    state.link = navigator.onLine === false ? "offline" : state.failures < 3 ? "reconnecting" : "down";
+  }
+  renderLink();
+}
+
+function sayGoodbye(reason) {
+  state.link = GOODBYES.includes(reason) ? reason : "down";
+  state.linkSince = Date.now();
+  state.failures = 0;
+  renderLink();
+}
+
+function linkText() {
+  const at = new Date(state.linkSince || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  switch (state.link) {
+    case "reconnecting":
+      return ["Reconnecting\u2026", ""];
+    case "offline":
+      return ["This phone is offline", "Terax reconnects when the network is back."];
+    case "sleep":
+      return [`The Mac went to sleep at ${at}`, "Terax reconnects when it wakes."];
+    case "closed":
+      return [`Terax was closed at ${at}`, "It reconnects when Terax and phone access are back."];
+    case "off":
+      return ["Phone access was turned off in Terax", "Turn it on again on the Mac to reconnect."];
+    default:
+      return ["Can\u2019t reach Terax", "The Mac may be asleep or offline, or Terax closed. Retrying\u2026"];
+  }
+}
+
+function renderLink() {
+  const ok = state.link === "ok" || state.link === "new";
+  els.linkDot.className = `dot ${state.link === "new" ? "" : ok ? "ok" : state.link === "reconnecting" ? "waiting" : "bad"}`;
+  els.linkBanner.hidden = ok || state.stopped;
+  // Answers cannot reach Terax while it is away; the card waits until it is back.
+  document.body.classList.toggle("link-down", !ok && state.link !== "reconnecting");
+  if (ok) return;
+  const [title, detail] = linkText();
+  els.linkTitle.textContent = title;
+  els.linkDetail.textContent = detail;
+  els.linkDetail.hidden = !detail;
 }
 
 function setLink(ok) {
@@ -289,6 +444,8 @@ function showEmpty(message) {
 
 function stop(message) {
   state.stopped = true;
+  syncClock();
+  els.linkBanner.hidden = true;
   stopRinger();
   document.body.dataset.view = "terminals";
   for (const button of els.views) button.disabled = true;
@@ -303,9 +460,7 @@ function handleError(error) {
   if (error instanceof ApiError && error.unpaired) {
     storageRemove(localStorage, DEVICE_KEY);
     stop("This phone is no longer paired with Terax. Open Phone access in Terax and scan the QR code again.");
-    return;
   }
-  setLink(false);
 }
 
 function preferredIn(terminals) {
@@ -317,7 +472,7 @@ function preferredIn(terminals) {
   );
 }
 
-const VIEW_TITLES = { sessions: "Sessions", mac: "This Mac" };
+const VIEW_TITLES = { sessions: "Agents", mac: "This Mac" };
 
 /** The pill names what is on screen and counts other terminals whose agent waits. */
 function renderTabs() {
@@ -330,7 +485,7 @@ function renderTabs() {
   if (!els.switcher.hidden) renderSwitcher();
 }
 
-/** Every terminal by space, with close on each and a new one per space. */
+/** Every terminal by space, with close on each and a new one per space; split tabs as groups. */
 function renderSwitcher() {
   const groups = new Map(state.spaces.map((space) => [space.id, { name: space.name, terminals: [] }]));
   for (const terminal of state.terminals) {
@@ -352,31 +507,95 @@ function renderSwitcher() {
       });
       head.append(el("span", "switcher-space-name", group.name), add);
       section.append(head);
-      for (const terminal of group.terminals) {
-        const row = el("div", terminal.leaf === state.leaf ? "switcher-item selected" : "switcher-item");
-        const pick = el("button", "switcher-pick");
-        pick.type = "button";
-        pick.append(el("span", `dot ${terminal.agentStatus || ""}`), el("span", "label", terminalName(terminal)));
-        if (terminal.cold) pick.append(el("span", "switcher-note", "asleep"));
-        pick.addEventListener("click", () => {
-          closeSwitcher();
-          openLeaf(terminal.leaf);
-        });
-        const close = el("button", "switcher-x", "\u00d7");
-        close.type = "button";
-        close.setAttribute("aria-label", `Close ${terminalName(terminal)}`);
-        close.addEventListener("click", () => {
-          closeSwitcher();
-          confirmClose(terminal);
-        });
-        row.append(pick, close);
-        section.append(row);
+      for (const entry of TeraxScreen.paneGroups(group.terminals)) {
+        section.append(entry.group ? switcherTab(entry) : switcherRow(entry.terminal));
       }
       if (group.terminals.length === 0) section.append(el("p", "switcher-empty", "No terminals"));
       return section;
     }),
     legend(),
   );
+}
+
+/** A split tab: its title over one row per pane, each pane marked in a small map of the split. */
+function switcherTab(entry) {
+  const wrap = el("div", "switcher-group");
+  wrap.setAttribute("role", "group");
+  wrap.setAttribute("aria-label", `${entry.title}, ${entry.terminals.length} panes`);
+  const head = el("div", "switcher-tab");
+  head.append(paneMap(entry.boxes, -1), el("span", "label", entry.title));
+  if (entry.terminals.some((terminal) => terminal.cold)) head.append(el("span", "switcher-note", "asleep"));
+  const panes = el("div", "switcher-panes");
+  entry.terminals.forEach((terminal, index) => {
+    const name = terminal.agent || `Pane ${index + 1}`;
+    panes.append(
+      switcherRow(terminal, {
+        name,
+        spoken: `${terminalName(terminal)}, pane ${index + 1} of ${entry.terminals.length}`,
+        map: paneMap(entry.boxes, index),
+      }),
+    );
+  });
+  wrap.append(head, panes);
+  return wrap;
+}
+
+function switcherRow(terminal, pane = null) {
+  const row = el("div", terminal.leaf === state.leaf ? "switcher-item selected" : "switcher-item");
+  const pick = el("button", "switcher-pick");
+  pick.type = "button";
+  if (terminal.agentKey) {
+    const badge = el("span", "s-mark");
+    badge.append(mark(ICONS[terminal.agentKey] ? terminal.agentKey : "agent"), el("span", `s-dot dot ${terminal.agentStatus || ""}`));
+    pick.append(badge);
+  } else {
+    pick.append(el("span", `dot ${terminal.agentStatus || ""}`));
+  }
+  pick.append(el("span", "label", pane ? pane.name : terminalName(terminal)));
+  if (pane) {
+    pick.setAttribute("aria-label", pane.spoken);
+    pick.append(pane.map);
+  } else if (terminal.cold) {
+    pick.append(el("span", "switcher-note", "asleep"));
+  }
+  pick.addEventListener("click", () => {
+    closeSwitcher();
+    openLeaf(terminal.leaf);
+  });
+  const close = el("button", "switcher-x", "\u00d7");
+  close.type = "button";
+  close.setAttribute("aria-label", `Close ${terminalName(terminal)}`);
+  close.addEventListener("click", () => {
+    closeSwitcher();
+    confirmClose(terminal);
+  });
+  row.append(pick, close);
+  return row;
+}
+
+const PANE_MAP_SIZE = 20;
+
+/** The tab's split drawn small, with pane `on` (an index, or -1 for none) in the accent colour. */
+function paneMap(boxes, on) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${PANE_MAP_SIZE} ${PANE_MAP_SIZE}`);
+  svg.setAttribute("class", "pane-map");
+  svg.setAttribute("aria-hidden", "true");
+  TeraxScreen.paneIcon(boxes, PANE_MAP_SIZE, 1).forEach((rect, index) => {
+    const node = document.createElementNS(ns, "rect");
+    // Inset half the 1 unit stroke, so outer strokes stay inside and neighbours keep a 1 unit gap.
+    const w = Math.max(rect.w - 1, 0.5);
+    const h = Math.max(rect.h - 1, 0.5);
+    node.setAttribute("x", String(rect.x + 0.5));
+    node.setAttribute("y", String(rect.y + 0.5));
+    node.setAttribute("width", String(w));
+    node.setAttribute("height", String(h));
+    node.setAttribute("rx", String(Math.min(2, w / 3, h / 3)));
+    if (index === on) node.setAttribute("class", "on");
+    svg.append(node);
+  });
+  return svg;
 }
 
 function legend() {
@@ -399,7 +618,7 @@ function openSwitcher() {
   renderSwitcher();
   els.switcher.hidden = false;
   // Outside the terminal view the list is not kept fresh, so load it now.
-  if (prefs.view !== "terminals") void refreshList(true).then(renderSwitcher);
+  if (state.terminals.length === 0) void refreshList().then(renderSwitcher);
   els.switcherList.querySelector(".selected")?.scrollIntoView({ block: "nearest" });
 }
 
@@ -445,11 +664,19 @@ function selectLeaf(leaf) {
   state.spaceId = terminal ? terminal.spaceId : state.spaceId;
   state.hash = null;
   state.text = "";
+  state.styled = null;
+  state.scroll = null;
+  state.chat = null;
+  state.versions.screen = null;
+  state.versions.chat = null;
   state.stickToBottom = true;
   els.screen.textContent = "";
+  els.chat.replaceChildren();
   renderChoices(null);
   renderTabs();
-  void refreshScreen();
+  renderMode();
+  renderDecision();
+  kick();
 }
 
 /** Shows a terminal by its id, waiting for the list when it is new to the phone. */
@@ -464,45 +691,49 @@ function openLeaf(leaf) {
   // A new tab reaches the list after Terax renders it; give up after a few seconds.
   state.wantLeaf = leaf;
   state.wantUntil = Date.now() + 8000;
-  void refreshList();
-  setTimeout(() => void refreshList(), 600);
+  kick();
 }
 
-async function refreshList(anyView = false) {
-  if (prefs.view !== "terminals" && !anyView) return;
-  try {
-    const result = await api("list");
-    setLink(true);
-    state.terminals = result.terminals || [];
-    state.spaces = Array.isArray(result.spaces) ? result.spaces : [];
-    state.launchers = Array.isArray(result.launchers) ? result.launchers : [];
-    if (state.wantLeaf != null && Date.now() > state.wantUntil) state.wantLeaf = null;
-    const wanted = state.terminals.find((terminal) => terminal.leaf === state.wantLeaf);
-    if (wanted) {
-      state.wantLeaf = null;
-      state.leaf = null;
-      selectLeaf(wanted.leaf);
+/** The terminal list from a watch (or a one-off `list`), and what it means for the one shown. */
+function applyList(result) {
+  state.terminals = Array.isArray(result.terminals) ? result.terminals : [];
+  state.spaces = Array.isArray(result.spaces) ? result.spaces : [];
+  state.launchers = Array.isArray(result.launchers) ? result.launchers : [];
+  if (state.wantLeaf != null && Date.now() > state.wantUntil) state.wantLeaf = null;
+  const wanted = state.terminals.find((terminal) => terminal.leaf === state.wantLeaf);
+  if (wanted) {
+    state.wantLeaf = null;
+    state.leaf = null;
+    selectLeaf(wanted.leaf);
+    return;
+  }
+  const current = state.terminals.find((terminal) => terminal.leaf === state.leaf);
+  if (current) {
+    state.spaceId = current.spaceId;
+  } else {
+    // Through selectLeaf, so the gone terminal's text and answer buttons go with it.
+    const preferred = preferredIn(state.terminals);
+    state.leaf = null;
+    if (preferred) {
+      selectLeaf(preferred.leaf);
       return;
     }
-    const current = state.terminals.find((terminal) => terminal.leaf === state.leaf);
-    if (current) {
-      state.spaceId = current.spaceId;
-    } else {
-      // Through selectLeaf, so the gone terminal's text and answer buttons go with it.
-      const preferred = preferredIn(state.terminals);
-      state.leaf = null;
-      if (preferred) {
-        selectLeaf(preferred.leaf);
-        return;
-      }
-      state.spaceId = null;
-      state.hash = null;
-      state.text = "";
-      els.screen.textContent = "";
-      renderChoices(null);
-    }
-    renderTabs();
-    if (state.leaf === null) showEmpty("No terminals are open in Terax.");
+    state.spaceId = null;
+    state.hash = null;
+    state.text = "";
+    state.styled = null;
+    els.screen.textContent = "";
+    renderChoices(null);
+  }
+  renderTabs();
+  renderMode();
+  renderDecision();
+  if (state.leaf === null) showEmpty("No terminals are open in Terax.");
+}
+
+async function refreshList() {
+  try {
+    applyList(await api("list"));
   } catch (error) {
     handleError(error);
   }
@@ -513,41 +744,239 @@ const MAX_FONT = 22;
 
 function applyFont() {
   const width = els.wrap.clientWidth - 20;
-  const fitted = Math.max(6, Math.min(14, width / (state.cols * 0.61)));
-  const size = prefs.fontSize > 0 ? prefs.fontSize : fitted;
+  const fitted = width / (state.cols * 0.61);
+  // Wrapped text needs no fitting to the Mac's width, only a size that reads well.
+  const automatic = prefs.wrap ? Math.max(12, Math.min(14, fitted)) : Math.max(6, Math.min(14, fitted));
+  const size = prefs.fontSize > 0 ? prefs.fontSize : automatic;
   els.screen.style.fontSize = `${size.toFixed(2)}px`;
   els.screen.classList.toggle("wrap", prefs.wrap);
   els.screen.classList.toggle("color", prefs.color);
   els.wrapToggle.setAttribute("aria-pressed", String(prefs.wrap));
-  els.fontLabel.textContent = prefs.fontSize > 0 ? `${size.toFixed(1)} px` : "Fits the width";
+  els.fontLabel.textContent = prefs.fontSize > 0 ? `${size.toFixed(1)} px` : prefs.wrap ? "Automatic" : "Fits the width";
+  if (state.text) fitScreenAnchor();
 }
 
 function currentFont() {
   return parseFloat(els.screen.style.fontSize) || 11;
 }
 
-/** One element per line, so a line can be tinted and the visible part found for copying. */
-function renderScreenText(text) {
-  const lines = text.split("\n");
-  const kinds = prefs.color ? TeraxScreen.lineKinds(lines) : null;
-  const fragment = document.createDocumentFragment();
-  lines.forEach((line, index) => {
-    const node = document.createElement("span");
-    node.className = kinds?.[index] ? `ln hl-${kinds[index]}` : "ln";
-    node.textContent = index < lines.length - 1 ? `${line}\n` : line;
-    fragment.append(node);
-  });
-  els.screen.replaceChildren(fragment);
+function hex(color) {
+  return `#${(color >>> 0).toString(16).padStart(6, "0").slice(-6)}`;
 }
 
+const STYLE_BOLD = 1;
+const STYLE_ITALIC = 2;
+const STYLE_UNDERLINE = 4;
+const STYLE_STRIKE = 8;
+const STYLE_FAINT = 16;
+
+/** Text in one of the screen's styles; the terminal's default colours need no element. */
+function styled(text, index) {
+  const style = index >= 0 ? state.styled?.styles[index] : null;
+  if (!Array.isArray(style)) return document.createTextNode(text);
+  const [fg, bg, flags] = style;
+  const colors = state.colors;
+  if (colors && fg === colors.fg && bg === colors.bg && flags === 0) return document.createTextNode(text);
+  const node = document.createElement("span");
+  if (!colors || fg !== colors.fg) node.style.color = hex(fg);
+  if (!colors || bg !== colors.bg) node.style.backgroundColor = hex(bg);
+  if (flags & STYLE_BOLD) node.style.fontWeight = "700";
+  if (flags & STYLE_ITALIC) node.style.fontStyle = "italic";
+  const lines = [flags & STYLE_UNDERLINE ? "underline" : "", flags & STYLE_STRIKE ? "line-through" : ""].filter(Boolean);
+  if (lines.length > 0) node.style.textDecoration = lines.join(" ");
+  if (flags & STYLE_FAINT) node.style.opacity = "0.62";
+  node.textContent = text;
+  return node;
+}
+
+/** `lines[index].slice(start, end)` in the terminal's own colours when it has them. */
+function pieces(lines, index, start, end) {
+  const text = lines[index] ?? "";
+  const shaded = prefs.color && state.styled && index >= state.styled.from ? state.styled.lines[index - state.styled.from] : null;
+  if (!shaded) return [document.createTextNode(text.slice(start, end))];
+  return TeraxScreen.slices(text, shaded, start, end).map(([piece, style]) => styled(piece, style));
+}
+
+/** The terminal area takes the Mac theme's own colours, so the program's colours read as there. */
+function applyTerminalColors() {
+  const colors = prefs.color ? state.colors : null;
+  els.wrap.style.backgroundColor = colors ? hex(colors.bg) : "";
+  els.wrap.style.color = colors ? hex(colors.fg) : "";
+}
+
+/** What a line looks like: its text and, on the Mac's visible rows, its colours. */
+function lineKey(lines, index) {
+  const text = lines[index] ?? "";
+  const shaded = prefs.color && state.styled && index >= state.styled.from ? state.styled.lines[index - state.styled.from] : null;
+  if (!Array.isArray(shaded) || shaded.length === 0) return text;
+  const styles = state.styled.styles;
+  let key = `${text}\u0001`;
+  for (let at = 0; at + 1 < shaded.length; at += 2) key += `${shaded[at]}:${styles[shaded[at + 1]] ?? ""};`;
+  return key;
+}
+
+// The screen's elements and what each one shows, so an update rebuilds only lines that changed.
+const screenDom = { scope: "", keys: [], line: [] };
+
+/**
+ * One element per line, so the visible part can be found for copying. A new screen usually
+ * differs from the last in a few lines (a spinner, a prompt) or by output scrolling up, so the
+ * elements still showing the same thing stay and only the rest are built; rebuilding 400 lines
+ * on every update made scrolling stutter while an agent worked.
+ */
+function renderScreenText(text) {
+  const lines = text.split("\n");
+  applyTerminalColors();
+  const colors = state.colors;
+  const scope = `${state.leaf}|${prefs.wrap ? `w${state.liveCols}` : "p"}|${prefs.color}|${colors ? `${colors.fg},${colors.bg}` : ""}`;
+  const items = [];
+  if (prefs.wrap) {
+    const keys = lines.map((_, index) => lineKey(lines, index));
+    for (const row of TeraxScreen.wrapRows(lines, TeraxScreen.lineKinds(lines), state.liveCols)) {
+      const spans = row.lead ? [row.src.lead, ...row.src.body] : row.src.body;
+      const first = spans.find((span) => span !== " ");
+      items.push({
+        key: `${row.rule ? "r" : row.lead ? "h" : ""}|${row.tail}|${spans.map((span) => (span === " " ? " " : `${keys[span[0]]}\u0002${span[1]},${span[2]}`)).join("\u0003")}`,
+        line: first ? first[0] : 0,
+        build: () => wrappedLine(row, lines),
+      });
+    }
+  } else {
+    lines.forEach((line, index) => {
+      const last = index === lines.length - 1;
+      items.push({
+        key: `${lineKey(lines, index)}${last ? "" : "\n"}`,
+        line: index,
+        build: () => {
+          const node = document.createElement("span");
+          node.className = "ln";
+          node.append(...pieces(lines, index, 0, line.length));
+          if (!last) node.append("\n");
+          return node;
+        },
+      });
+    });
+  }
+  const keys = items.map((item) => item.key);
+  if (scope !== screenDom.scope || screenDom.keys.length !== els.screen.children.length) {
+    const fragment = document.createDocumentFragment();
+    for (const item of items) fragment.append(item.build());
+    els.screen.replaceChildren(fragment);
+  } else {
+    patchScreen(items, keys);
+  }
+  screenDom.scope = scope;
+  screenDom.keys = keys;
+  screenDom.line = items.map((item) => item.line);
+  fitScreenAnchor();
+}
+
+/** Where the new lines line up with the old: how many old lines scrolled off the top. */
+function screenShift(old, next) {
+  if (next.length === 0) return 0;
+  const probe = Math.min(4, next.length);
+  for (let shift = 0; shift < old.length; shift += 1) {
+    let same = true;
+    for (let at = 0; at < probe && same; at += 1) same = old[shift + at] === next[at];
+    if (same) return shift;
+  }
+  return 0;
+}
+
+function patchScreen(items, keys) {
+  const screen = els.screen;
+  const old = screenDom.keys;
+  const shift = screenShift(old, keys);
+  // Lines that scrolled off the top: while reading above the bottom, the text stays put.
+  let lift = 0;
+  if (shift > 0) {
+    const nodes = screen.children;
+    if (!state.stickToBottom && nodes[shift]) lift = nodes[shift].offsetTop - nodes[0].offsetTop;
+    for (let n = 0; n < shift; n += 1) screen.firstElementChild?.remove();
+  }
+  const nodes = screen.children;
+  items.forEach((item, index) => {
+    const node = nodes[index];
+    if (!node) screen.append(item.build());
+    else if (old[index + shift] !== item.key) node.replaceWith(item.build());
+  });
+  while (screen.children.length > items.length) screen.lastElementChild?.remove();
+  if (lift > 0) els.wrap.scrollTop = Math.max(0, els.wrap.scrollTop - lift);
+}
+
+/**
+ * The Mac shows its screen from the top. After `clear` its old output sits in scrollback above
+ * the prompt, so the phone keeps room under the screen for it to start at the top of its view
+ * too; the old output is still there above, as it is on the Mac. Only a mostly empty screen
+ * (more empty rows than lines) gets all that room: an empty row or two under a full screen gets
+ * only their own height.
+ */
+function fitScreenAnchor() {
+  const screen = els.screen;
+  screen.style.paddingBottom = "";
+  if (!state.styled?.blank || els.screen.hidden || state.scroll) return;
+  const at = screenDom.line.findIndex((line) => line >= state.styled.from);
+  const anchor = at >= 0 ? screen.children[at] : null;
+  if (!anchor || at === 0) return;
+  const style = getComputedStyle(screen);
+  const base = Number.parseFloat(style.paddingBottom) || 0;
+  const inset = Number.parseFloat(style.paddingTop) || 0;
+  // Measured to the text's own end: the scroll-to-bottom button below it comes and goes.
+  const fill = anchor.offsetTop - inset + els.wrap.clientHeight - (screen.offsetTop + screen.offsetHeight);
+  const cleared = state.styled.blank > state.styled.lines.length;
+  const room = cleared ? fill : Math.min(fill, state.styled.blank * currentFont() * 1.25);
+  if (room > 0) screen.style.paddingBottom = `${Math.round(base + room)}px`;
+}
+
+function part(className, nodes) {
+  const node = document.createElement("span");
+  node.className = className;
+  node.append(...nodes);
+  return node;
+}
+
+function sourced(lines, spans) {
+  return spans.flatMap((span) => (span === " " ? [document.createTextNode(" ")] : pieces(lines, span[0], span[1], span[2])));
+}
+
+/** The hidden tail keeps a box's edge and the line break in the text that copying reads. */
+function wrappedLine(row, lines) {
+  const node = document.createElement("span");
+  node.className = `ln${row.rule ? " rule" : row.lead ? " hang" : ""}`;
+  if (row.lead) node.append(part("lead", sourced(lines, [row.src.lead])), part("body", sourced(lines, row.src.body)));
+  else node.append(...sourced(lines, row.src.body));
+  const tail = document.createElement("span");
+  tail.className = "tail";
+  tail.textContent = `${row.tail}\n`;
+  node.append(tail);
+  return node;
+}
+
+let choicesKey = "";
+
+/**
+ * The agent's menu as a card over the input: its question, then every option with its full
+ * label and description, one under another (the list scrolls when it is long). Rebuilt only when
+ * the menu changes, so a screen update never resets where the list was scrolled to.
+ */
 function renderChoices(found) {
   state.choices = found;
   if (!found) {
+    choicesKey = "";
     els.choices.hidden = true;
     els.choices.replaceChildren();
     return;
   }
-  els.choices.replaceChildren(
+  const asked = state.text ? TeraxScreen.question(state.text) : "";
+  const key = JSON.stringify([asked, found.selected, found.options]);
+  if (key === choicesKey && !els.choices.hidden) return;
+  choicesKey = key;
+  const head = el("div", "choices-head");
+  if (asked) head.append(el("span", "choices-question", asked));
+  const many = found.options.some((option) => option.checked !== null);
+  head.append(el("span", "choices-hint", many ? "Tap to tick, then Submit" : `${found.options.length} options`));
+  const list = el("div", "choices-list");
+  list.append(
     ...found.options.map((option, index) => {
       const button = document.createElement("button");
       button.type = "button";
@@ -555,26 +984,16 @@ function renderChoices(found) {
       if (index === found.selected) button.classList.add("selected");
       if (option.checked) button.classList.add("checked");
       if (option.checked !== null) button.setAttribute("aria-pressed", String(option.checked));
-      const badge = document.createElement("span");
-      badge.className = "choice-number";
-      badge.textContent = option.checked ? "\u2713" : option.number === null ? "\u2192" : String(option.number);
-      const text = document.createElement("span");
-      text.className = "choice-text";
-      const label = document.createElement("span");
-      label.className = "choice-label";
-      label.textContent = option.typed ? "Type an answer" : option.label;
-      text.append(label);
-      if (option.detail) {
-        const detail = document.createElement("span");
-        detail.className = "choice-detail";
-        detail.textContent = option.detail;
-        text.append(detail);
-      }
+      const badge = el("span", "choice-number", option.checked ? "\u2713" : option.number === null ? "\u2192" : String(option.number));
+      const text = el("span", "choice-text");
+      text.append(el("span", "choice-label", option.typed ? "Type an answer" : option.label));
+      if (option.detail) text.append(el("span", "choice-detail", option.detail));
       button.append(badge, text);
       button.addEventListener("click", () => void answer(index));
       return button;
     }),
   );
+  els.choices.replaceChildren(head, list);
   els.choices.hidden = false;
 }
 
@@ -587,14 +1006,242 @@ async function answer(index) {
   const leaf = state.leaf;
   if (!found) return;
   const typed = found.options[index].typed;
-  // Focus inside the tap itself, or iOS will not open the keyboard.
+  // Focus inside the tap itself, or iOS will not open the keyboard. Any other answer needs no
+  // typing, so the keyboard goes away.
   if (typed) {
     els.input.placeholder = "Your answer";
     els.input.focus();
+  } else {
+    els.input.blur();
   }
   renderChoices(null);
   for (const key of TeraxScreen.keysFor(found.selected, index, !typed)) {
     if (!(await send("key", { key }, leaf))) return;
+  }
+}
+
+// Agents whose conversation Terax can read (their hooks report a transcript).
+const CHAT_AGENTS = ["claude", "codex"];
+
+function currentTerminal() {
+  return state.terminals.find((terminal) => terminal.leaf === state.leaf) ?? null;
+}
+
+function chatAvailable() {
+  const terminal = currentTerminal();
+  return Boolean(terminal && CHAT_AGENTS.includes(terminal.agentKey));
+}
+
+/** Terminal or chat: the chat needs an agent that shares its conversation. */
+function renderMode() {
+  const can = chatAvailable() && prefs.view === "terminals";
+  const chat = can && prefs.mode === "chat";
+  els.mode.hidden = !can;
+  document.body.classList.toggle("has-mode", can);
+  for (const button of els.mode.querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.mode === (chat ? "chat" : "terminal")));
+  }
+  document.body.classList.toggle("chat-mode", chat);
+  els.chat.hidden = !chat;
+  if (chat) {
+    els.screen.hidden = true;
+    els.empty.hidden = true;
+    renderChat();
+  } else if (state.leaf !== null && state.text) {
+    els.screen.hidden = false;
+    els.empty.hidden = true;
+  }
+}
+
+function setMode(mode) {
+  if (prefs.mode === mode) return;
+  prefs.mode = mode;
+  storageSet(localStorage, PREFS_KEY, JSON.stringify(prefs));
+  state.stickToBottom = true;
+  renderMode();
+  if (mode === "terminal" && state.text) {
+    renderScreenText(state.text);
+    renderChoices(state.decisions.some((item) => item.leaf === state.leaf) ? null : TeraxScreen.choices(state.text));
+    els.wrap.scrollTop = els.wrap.scrollHeight;
+  }
+  kick();
+}
+
+function link(text, href) {
+  if (!/^https?:\/\//i.test(href)) return document.createTextNode(text);
+  const node = el("a", null, text);
+  node.href = href;
+  node.target = "_blank";
+  node.rel = "noopener noreferrer";
+  return node;
+}
+
+function inlineNodes(pieces) {
+  return pieces.map((piece) => {
+    if (piece.t === "code") return el("code", null, piece.v);
+    if (piece.t === "bold") return el("strong", null, piece.v);
+    if (piece.t === "italic") return el("em", null, piece.v);
+    if (piece.t === "link") return link(piece.v, piece.href);
+    return document.createTextNode(piece.v);
+  });
+}
+
+/** An agent's Markdown as elements; text never becomes markup. */
+function markdown(text) {
+  const fragment = document.createDocumentFragment();
+  for (const block of TeraxChat.blocks(text)) {
+    if (block.type === "code" || block.type === "table") {
+      const pre = el("pre", block.type === "table" ? "md-code md-table" : "md-code");
+      pre.textContent = block.text;
+      fragment.append(pre);
+    } else if (block.type === "heading") {
+      const node = el("p", `md-h md-h${Math.min(block.level, 3)}`);
+      node.append(...inlineNodes(block.inline));
+      fragment.append(node);
+    } else if (block.type === "list") {
+      const list = el(block.ordered ? "ol" : "ul", "md-list");
+      if (block.ordered && block.start !== 1) list.start = block.start;
+      for (const item of block.items) {
+        const li = el("li", item.depth > 0 ? `md-depth${item.depth}` : null);
+        li.append(...inlineNodes(item.inline));
+        list.append(li);
+      }
+      fragment.append(list);
+    } else if (block.type === "quote") {
+      const node = el("blockquote", "md-quote");
+      node.append(...inlineNodes(block.inline));
+      fragment.append(node);
+    } else if (block.type === "rule") {
+      fragment.append(el("hr", "md-rule"));
+    } else {
+      const node = el("p", "md-p");
+      node.append(...inlineNodes(block.inline));
+      fragment.append(node);
+    }
+  }
+  return fragment;
+}
+
+// Tool rows stay open across updates, by position and content.
+const openTools = new Set();
+
+function chatItem(item, index) {
+  if (item.role === "user") {
+    const row = el("div", "msg user");
+    row.append(el("div", "bubble", item.text));
+    return row;
+  }
+  if (item.role === "assistant") {
+    const row = el("div", "msg assistant");
+    row.append(markdown(item.text));
+    return row;
+  }
+  if (item.role === "tool") {
+    const key = `${index}:${item.name}:${item.summary}`;
+    const row = el("div", `tool${item.error ? " error" : ""}${openTools.has(key) ? " open" : ""}`);
+    const head = el("button", "tool-head");
+    head.type = "button";
+    head.append(el("span", "tool-name", item.name), el("span", "tool-summary", item.summary || ""));
+    if (typeof item.result === "string" && item.result) {
+      const result = el("pre", "tool-result");
+      result.textContent = item.result;
+      head.setAttribute("aria-expanded", String(openTools.has(key)));
+      head.addEventListener("click", () => {
+        const open = !row.classList.contains("open");
+        row.classList.toggle("open", open);
+        head.setAttribute("aria-expanded", String(open));
+        if (open) openTools.add(key);
+        else openTools.delete(key);
+      });
+      row.append(head, result);
+    } else {
+      head.disabled = true;
+      row.append(head);
+    }
+    return row;
+  }
+  if (item.role === "command") return el("div", "msg command", item.text);
+  return el("div", "msg notice", item.text);
+}
+
+function renderChat() {
+  if (els.chat.hidden) return;
+  const chat = state.chat;
+  if (!chat) {
+    els.chat.replaceChildren(el("p", "chat-empty", "Loading the conversation…"));
+    return;
+  }
+  if (chat.available !== true) {
+    const note = el("div", "chat-empty");
+    const back = el("button", null, "Show the terminal");
+    back.type = "button";
+    back.addEventListener("click", () => setMode("terminal"));
+    note.append(
+      el("p", null, "No conversation to show yet."),
+      el("p", "chat-sub", "It appears once the agent's Terax hooks report it, after its next message."),
+      back,
+    );
+    els.chat.replaceChildren(note);
+    return;
+  }
+  const items = Array.isArray(chat.items) ? chat.items : [];
+  const nodes = items.map(chatItem);
+  if (chat.truncated) nodes.unshift(el("p", "chat-note", "Earlier messages are not shown."));
+  if (nodes.length === 0) nodes.push(el("p", "chat-empty", "No messages yet."));
+  els.chat.replaceChildren(...nodes);
+  if (state.stickToBottom) els.wrap.scrollTop = els.wrap.scrollHeight;
+}
+
+/** The open permission request of the terminal on screen, answered with real decisions. */
+function renderDecision() {
+  const decision = state.leaf === null ? null : state.decisions.find((item) => item.leaf === state.leaf) ?? null;
+  els.decision.hidden = !decision || prefs.view !== "terminals";
+  if (!decision) {
+    els.decision.replaceChildren();
+    if (state.text) renderChoices(TeraxScreen.choices(state.text));
+    return;
+  }
+  renderChoices(null);
+  const busy = state.answering === decision.id;
+  const head = el("div", "decision-head");
+  head.append(mark(decision.agent), el("span", "decision-title", `${AGENT_NAMES[decision.agent] ?? "The agent"} wants to use ${decision.tool}`));
+  const preview = el("pre", "decision-preview");
+  preview.textContent = decision.preview || decision.tool;
+  const actions = el("div", "decision-actions");
+  const button = (label, className, answer) => {
+    const node = el("button", className, label);
+    node.type = "button";
+    node.disabled = busy;
+    node.addEventListener("click", () => {
+      els.input.blur();
+      void decide(decision, answer);
+    });
+    return node;
+  };
+  actions.append(button("Allow", "allow", { behavior: "allow" }));
+  decision.suggestions.forEach((label, index) => actions.append(button(label, "always", { behavior: "allow", remember: index })));
+  actions.append(button("Deny", "deny", { behavior: "deny" }));
+  els.decision.replaceChildren(head, preview, actions);
+}
+
+async function decide(decision, answer) {
+  if (state.answering) return;
+  state.answering = decision.id;
+  renderDecision();
+  try {
+    await api("decide", { leaf: decision.leaf, request: decision.id, ...answer });
+    state.decisions = state.decisions.filter((item) => item.id !== decision.id);
+    toast(answer.behavior === "deny" ? "Denied" : "Allowed");
+  } catch (error) {
+    handleError(error);
+    // Answered elsewhere: the next watch drops it from the list.
+    toast(error.message || "Could not answer", true);
+    state.decisions = state.decisions.filter((item) => item.id !== decision.id);
+  } finally {
+    state.answering = null;
+    renderDecision();
+    renderAgents();
+    kick();
   }
 }
 
@@ -603,35 +1250,150 @@ function nearBottom() {
   return el.scrollHeight - el.scrollTop - el.clientHeight < 48;
 }
 
-async function refreshScreen() {
-  if (state.stopped || state.leaf === null || document.hidden || prefs.view !== "terminals") return;
-  const leaf = state.leaf;
-  try {
-    const result = await api("screen", { leaf, lines: SCREEN_LINES, since: state.hash });
-    setLink(true);
-    if (leaf !== state.leaf || result.unchanged) return;
-    if (result.starting) {
-      state.hash = null;
-      showEmpty("Starting terminal");
-      return;
+/** A screen from a watch: the text, and the visible lines in their real colours. */
+function applyScreen(result) {
+  if (result.gone) return;
+  if (result.starting) {
+    state.hash = null;
+    showEmpty("Starting terminal");
+    return;
+  }
+  state.hash = result.version;
+  if (result.cols) {
+    state.liveCols = result.cols;
+    if (state.fitLeaf !== state.leaf) {
+      state.fitLeaf = state.leaf;
+      state.cols = result.cols;
+      applyFont();
     }
-    state.hash = result.hash;
-    if (result.cols) {
-      state.liveCols = result.cols;
-      if (state.fitLeaf !== leaf) {
-        state.fitLeaf = leaf;
-        state.cols = result.cols;
-        applyFont();
-      }
-    }
+  }
+  state.text = typeof result.text === "string" ? result.text : "";
+  state.styled =
+    Array.isArray(result.lines) && Array.isArray(result.styles) && Number.isSafeInteger(result.from)
+      ? { from: result.from, lines: result.lines, styles: result.styles, blank: Number.isSafeInteger(result.blank) ? Math.max(0, result.blank) : 0 }
+      : null;
+  state.colors = Number.isSafeInteger(result.fg) && Number.isSafeInteger(result.bg) ? { fg: result.fg, bg: result.bg } : null;
+  state.scroll = result.scroll === "report" || result.scroll === "arrows" ? result.scroll : null;
+  if (prefs.mode === "terminal" || !chatAvailable()) {
     els.empty.hidden = true;
     els.screen.hidden = false;
-    state.text = result.text;
-    renderScreenText(result.text);
-    renderChoices(TeraxScreen.choices(result.text));
-    if (state.stickToBottom) els.wrap.scrollTop = els.wrap.scrollHeight;
-  } catch (error) {
-    handleError(error);
+  }
+  renderScreenText(state.text);
+  renderChoices(state.decisions.some((item) => item.leaf === state.leaf) ? null : TeraxScreen.choices(state.text));
+  // The answer buttons change the terminal's height.
+  fitScreenAnchor();
+  if (state.stickToBottom) els.wrap.scrollTop = els.wrap.scrollHeight;
+}
+
+// Terax answers a watch as soon as anything this page shows changes (the terminal list, open
+// permission requests, the screen or the chat of the terminal on screen), or after WATCH_WAIT_MS
+// with nothing new; the page asks again at once. One watch is open at a time; switching what is
+// shown replaces it, and Terax drops the replaced one.
+const WATCHER = (() => {
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+})();
+let watchAbort = null;
+let wakeWatch = null;
+
+/** Starts the next watch now instead of when the open one is answered. */
+function kick() {
+  state.failures = Math.min(state.failures, 1);
+  watchAbort?.abort();
+  wakeWatch?.();
+}
+
+function pause(ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      if (wakeWatch === done) wakeWatch = null;
+      resolve();
+    }
+    wakeWatch = done;
+  });
+}
+
+function watchParams() {
+  const terminals = prefs.view === "terminals";
+  return {
+    watcher: WATCHER,
+    leaf: terminals ? state.leaf : null,
+    lines: SCREEN_LINES,
+    view: terminals && prefs.mode === "chat" && chatAvailable() ? "chat" : "terminal",
+    dash: prefs.view === "sessions",
+    // Finished agents checked here, so the Mac stops showing them as done too.
+    seen: [...state.seenLeaves],
+    since: { ...state.versions },
+    // A link in trouble checks back at once instead of waiting.
+    wait: state.link === "ok" || state.link === "new" ? WATCH_WAIT_MS : 0,
+  };
+}
+
+async function watchLoop() {
+  while (!state.stopped) {
+    if (document.hidden) {
+      await pause(60000);
+      continue;
+    }
+    const params = watchParams();
+    const controller = new AbortController();
+    watchAbort = controller;
+    const limit = setTimeout(() => controller.abort(new DOMException("timeout", "TimeoutError")), params.wait + WATCH_SLACK_MS);
+    try {
+      const result = await api("watch", params, { signal: controller.signal });
+      clearTimeout(limit);
+      if (result?.farewell) {
+        sayGoodbye(result.farewell);
+        await pause(5000);
+        continue;
+      }
+      for (const leaf of params.seen) state.seenLeaves.delete(leaf);
+      applyWatch(result, params);
+    } catch (error) {
+      clearTimeout(limit);
+      if (state.stopped) return;
+      handleError(error);
+      // A replaced watch (abort without a timeout) starts again at once.
+      const timedOut = controller.signal.reason?.name === "TimeoutError";
+      if (controller.signal.aborted && !timedOut) continue;
+      if (timedOut) linkTrouble(error);
+      const goodbye = GOODBYES.includes(state.link);
+      await pause(goodbye ? 10000 : RETRY_MS[Math.min(state.failures, RETRY_MS.length) - 1] ?? 1000);
+    } finally {
+      if (watchAbort === controller) watchAbort = null;
+    }
+  }
+}
+
+/** One watch answer; parts for a terminal that is no longer shown are dropped. */
+function applyWatch(result, params) {
+  if (!result || result.unchanged) return;
+  if (result.list) {
+    state.versions.list = result.list.version;
+    applyList(result.list);
+  }
+  if (result.decisions) {
+    state.versions.decisions = result.decisions.version;
+    state.decisions = Array.isArray(result.decisions.items) ? result.decisions.items : [];
+    renderTabs();
+    renderDecision();
+  }
+  if (result.dash) {
+    state.versions.dash = result.dash.version;
+    state.dash = { agents: Array.isArray(result.dash.agents) ? result.dash.agents : [], ended: Array.isArray(result.dash.ended) ? result.dash.ended : [] };
+  }
+  if (result.list || result.decisions || result.dash) renderAgents();
+  if (params.leaf === null || params.leaf !== state.leaf) return;
+  if (result.screen) {
+    state.versions.screen = result.screen.version;
+    applyScreen(result.screen);
+  }
+  if (result.chat) {
+    state.versions.chat = result.chat.version;
+    state.chat = result.chat;
+    renderChat();
   }
 }
 
@@ -658,9 +1420,7 @@ async function sendNow(method, params, leaf) {
   if (leaf === null) return false;
   try {
     await api(method, { leaf, ...params });
-    if (leaf !== state.leaf) return true;
-    state.stickToBottom = true;
-    setTimeout(refreshScreen, 120);
+    if (leaf === state.leaf) state.stickToBottom = true;
     return true;
   } catch (error) {
     handleError(error);
@@ -753,35 +1513,122 @@ $("font-fit").addEventListener("click", () => {
   savePrefs();
 });
 
+// A full-screen program (Claude Code's fullscreen view, vim, less) keeps its history itself, so
+// past either end of the text the phone has, a swipe scrolls the program as the Mac's wheel does.
+// It owns one viewport, so the Mac scrolls with it.
+const programScroll = { y: null, t: null, v: 0, glide: 0, pending: 0, busy: false };
+const MAX_SCROLL_STEPS = 10;
+const LINES_PER_NOTCH = 3;
+
+function scrollProgram(event) {
+  const y = event.touches[0].clientY;
+  const now = event.timeStamp;
+  const dy = programScroll.y === null ? 0 : y - programScroll.y;
+  const dt = programScroll.t === null ? 0 : now - programScroll.t;
+  programScroll.y = y;
+  programScroll.t = now;
+  if (!state.scroll || state.leaf === null || dy === 0 || !els.chat.hidden) return;
+  const wrap = els.wrap;
+  const atTop = wrap.scrollTop <= 0;
+  const atBottom = wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight <= 1;
+  if (!(dy > 0 ? atTop : atBottom)) return;
+  const lines = -dy / (currentFont() * 1.25);
+  // Lines a second, smoothed, so a flick keeps going after the finger lifts.
+  if (dt > 0) programScroll.v = programScroll.v * 0.4 + ((lines * 1000) / dt) * 0.6;
+  addProgramLines(lines);
+}
+
+function addProgramLines(lines) {
+  const steps = state.scroll === "report" ? lines / LINES_PER_NOTCH : lines;
+  if (Math.sign(steps) !== Math.sign(programScroll.pending)) programScroll.pending = 0;
+  programScroll.pending = Math.max(-MAX_SCROLL_STEPS, Math.min(MAX_SCROLL_STEPS, programScroll.pending + steps));
+  void flushProgramScroll();
+}
+
+/** A flick on a full-screen program keeps scrolling it, slowing down, as a native list would. */
+function glideProgram() {
+  cancelAnimationFrame(programScroll.glide);
+  let last = performance.now();
+  const step = (now) => {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    programScroll.v *= Math.exp(-dt / 0.35);
+    if (Math.abs(programScroll.v) < 4 || !state.scroll || state.leaf === null) {
+      programScroll.glide = 0;
+      programScroll.v = 0;
+      return;
+    }
+    addProgramLines(programScroll.v * dt);
+    programScroll.glide = requestAnimationFrame(step);
+  };
+  programScroll.glide = requestAnimationFrame(step);
+}
+
+/** One request at a time; steps that arrive meanwhile ride the next one. */
+async function flushProgramScroll() {
+  const steps = Math.trunc(programScroll.pending);
+  if (programScroll.busy || steps === 0) return;
+  programScroll.pending -= steps;
+  programScroll.busy = true;
+  const leaf = state.leaf;
+  try {
+    await api("scroll", { leaf, steps });
+  } catch (error) {
+    handleError(error);
+    programScroll.pending = 0;
+  } finally {
+    programScroll.busy = false;
+  }
+  if (leaf === state.leaf) void flushProgramScroll();
+  else programScroll.pending = 0;
+}
+
 // Two fingers on the terminal zoom its text; the page itself never zooms.
 let pinch = null;
 function fingerDistance(touches) {
   return Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
 }
+// Passive listeners: the browser scrolls the terminal without waiting for this page's script, so
+// scrolling stays smooth while screens arrive. touch-action keeps pinches from zooming the page
+// and overscroll-behavior keeps the edges from bouncing.
 els.wrap.addEventListener(
   "touchstart",
   (event) => {
     if (event.touches.length === 2) pinch = { distance: fingerDistance(event.touches) || 1, size: currentFont() };
+    cancelAnimationFrame(programScroll.glide);
+    programScroll.glide = 0;
+    programScroll.v = 0;
+    programScroll.y = event.touches.length === 1 ? event.touches[0].clientY : null;
+    programScroll.t = event.touches.length === 1 ? event.timeStamp : null;
   },
   { passive: true },
 );
 els.wrap.addEventListener(
   "touchmove",
   (event) => {
+    if (event.touches.length === 1) {
+      scrollProgram(event);
+      return;
+    }
     if (!pinch || event.touches.length !== 2) return;
-    event.preventDefault();
     const size = (pinch.size * fingerDistance(event.touches)) / pinch.distance;
     prefs.fontSize = Math.round(Math.min(MAX_FONT, Math.max(MIN_FONT, size)) * 2) / 2;
     applyFont();
   },
-  { passive: false },
+  { passive: true },
 );
-els.wrap.addEventListener("touchend", (event) => {
-  if (pinch && event.touches.length < 2) {
-    pinch = null;
-    savePrefs();
-  }
-});
+els.wrap.addEventListener(
+  "touchend",
+  (event) => {
+    if (pinch && event.touches.length < 2) {
+      pinch = null;
+      savePrefs();
+    }
+    if (event.touches.length === 0 && Math.abs(programScroll.v) >= 12) glideProgram();
+    else programScroll.v = 0;
+  },
+  { passive: true },
+);
 document.addEventListener("gesturestart", (event) => event.preventDefault());
 
 function visibleText() {
@@ -838,13 +1685,18 @@ function renderKeys() {
 
 els.keysToggle.addEventListener("click", () => {
   prefs.keys = !prefs.keys;
+  // The keys stand in for the keyboard: opening them puts the phone keyboard away.
+  if (prefs.keys) els.input.blur();
   storageSet(localStorage, PREFS_KEY, JSON.stringify(prefs));
   renderKeys();
 });
 
-// Buttons in the dock keep the text box focused, so the phone keyboard stays up between taps.
+// Send and the keys keep the text box focused, so the phone keyboard stays up between taps while
+// typing. Answer buttons, permission buttons and the keys toggle let it go.
 document.querySelector(".dock").addEventListener("pointerdown", (event) => {
-  if (document.activeElement === els.input && event.target.closest("button")) event.preventDefault();
+  if (document.activeElement !== els.input) return;
+  const button = event.target.closest("button");
+  if (button && (button === els.send || els.pad.contains(button))) event.preventDefault();
 });
 
 els.paste.addEventListener("click", async () => {
@@ -873,6 +1725,7 @@ function fitViewport() {
   root.setProperty("--app-height", `${Math.round(viewport ? viewport.height : window.innerHeight)}px`);
   root.setProperty("--app-top", `${Math.round(viewport ? viewport.offsetTop : 0)}px`);
   if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0);
+  if (state.text) fitScreenAnchor();
   if (state.stickToBottom) els.wrap.scrollTop = els.wrap.scrollHeight;
 }
 window.visualViewport?.addEventListener("resize", fitViewport);
@@ -882,6 +1735,7 @@ renderKeys();
 els.wrapToggle.addEventListener("click", () => {
   prefs.wrap = !prefs.wrap;
   savePrefs();
+  if (state.text) renderScreenText(state.text);
 });
 
 function notifyHint() {
@@ -897,7 +1751,57 @@ function renderSettings() {
   els.notifyToggle.checked = prefs.notify;
   els.notifyToggle.disabled = !pushSupported();
   els.notifySub.textContent = notifyHint();
+  renderAlertPrefs();
   renderNotifyButton();
+}
+
+/** Which alerts this phone wants: needs-you and finished, and from which agents. */
+function renderAlertPrefs() {
+  els.alertPrefs.hidden = !prefs.notify;
+  els.alertAttention.checked = prefs.alerts.attention;
+  els.alertFinished.checked = prefs.alerts.finished;
+  els.alertAgents.replaceChildren(
+    ...ALERT_AGENTS.map((agent) => {
+      const muted = prefs.alerts.muted.includes(agent);
+      const chip = el("button", `agent-chip${muted ? " muted" : ""}`);
+      chip.type = "button";
+      chip.setAttribute("aria-pressed", String(!muted));
+      chip.setAttribute("aria-label", `${AGENT_NAMES[agent]}: ${muted ? "muted" : "on"}`);
+      chip.append(mark(agent), el("span", null, AGENT_NAMES[agent]));
+      chip.addEventListener("click", () => {
+        const next = new Set(prefs.alerts.muted);
+        if (next.has(agent)) next.delete(agent);
+        else next.add(agent);
+        prefs.alerts.muted = ALERT_AGENTS.filter((name) => next.has(name));
+        void saveAlertPrefs();
+      });
+      return chip;
+    }),
+  );
+}
+
+async function saveAlertPrefs() {
+  storageSet(localStorage, PREFS_KEY, JSON.stringify(prefs));
+  renderAlertPrefs();
+  if (!prefs.notify) return;
+  try {
+    await api("push.prefs", prefs.alerts);
+  } catch (error) {
+    handleError(error);
+    toast("Could not save this on the Mac; it is kept here and sent next time", true);
+  }
+}
+
+els.alertAttention.addEventListener("change", () => {
+  prefs.alerts.attention = els.alertAttention.checked;
+  void saveAlertPrefs();
+});
+els.alertFinished.addEventListener("change", () => {
+  prefs.alerts.finished = els.alertFinished.checked;
+  void saveAlertPrefs();
+});
+for (const button of els.mode.querySelectorAll("button")) {
+  button.addEventListener("click", () => setMode(button.dataset.mode === "chat" ? "chat" : "terminal"));
 }
 
 // The header bell, beside Rest: one tap turns alerts on or off. A browser without push keeps a
@@ -914,6 +1818,7 @@ function renderNotifyButton() {
     "aria-label",
     on ? "Notifications are on. Tap to turn them off." : supported ? "Notifications. Tap to get alerts with this page closed." : notifyHint(),
   );
+  if (on || notifyPending) button.classList.remove("nudge");
   const slot = button.querySelector(".icon");
   const want = on ? "bell" : "bellOff";
   if (slot.dataset.icon !== want) {
@@ -921,6 +1826,23 @@ function renderNotifyButton() {
     slot.replaceChildren(icon(want));
   }
 }
+
+// With alerts off the bell blinks when the page opens, and again when it comes back after a while,
+// unless the browser cannot do push or the user blocked notifications (a tap could not fix either).
+const NUDGE_GAP_MS = 10 * 60 * 1000;
+let nudgedAt = 0;
+function nudgeNotifyButton() {
+  if (prefs.notify || notifyPending || !pushSupported() || Notification.permission === "denied") return;
+  if (nudgedAt && Date.now() - nudgedAt < NUDGE_GAP_MS) return;
+  nudgedAt = Date.now();
+  const button = els.notifyButton;
+  button.classList.remove("nudge");
+  void button.offsetWidth;
+  button.classList.add("nudge");
+}
+els.notifyButton.addEventListener("animationend", (event) => {
+  if (event.target === els.notifyButton) els.notifyButton.classList.remove("nudge");
+});
 
 els.notifyButton.addEventListener("click", () => {
   if (notifyPending) return;
@@ -982,8 +1904,32 @@ async function subscribePush() {
     await subscription.unsubscribe();
     subscription = null;
   }
-  subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
-  await api("push.subscribe", subscription.toJSON());
+  subscription ??= await subscribeAgain(registration, applicationServerKey);
+  await api("push.subscribe", { ...subscription.toJSON(), prefs: prefs.alerts });
+}
+
+// The browser's push service can refuse a subscription made right after the previous one was
+// dropped (Terax's key changes each run), so a refusal is tried once more after a pause.
+async function subscribeAgain(registration, applicationServerKey) {
+  const options = { userVisibleOnly: true, applicationServerKey };
+  try {
+    return await registration.pushManager.subscribe(options);
+  } catch (error) {
+    if (error?.name !== "AbortError") throw error;
+    await (await registration.pushManager.getSubscription())?.unsubscribe();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    return registration.pushManager.subscribe(options);
+  }
+}
+
+/** What went wrong turning alerts on, in words a person can act on. */
+function notifyError(error) {
+  const message = String(error?.message || "");
+  // Terax's own refusals (an ApiError) say what they mean; the browser's say only "push service error".
+  if (!(error instanceof ApiError) && (error?.name === "AbortError" || /push service/i.test(message))) {
+    return "This browser could not reach its push service. Check the phone's connection and try again; Chrome needs Google's push service, which some networks block.";
+  }
+  return message || "Could not change notifications";
 }
 
 async function setNotifications(on) {
@@ -1006,7 +1952,8 @@ async function setNotifications(on) {
   } catch (error) {
     prefs.notify = false;
     handleError(error);
-    toast(error.message || "Could not change notifications", true);
+    console.warn("[terax] notifications:", error);
+    toast(notifyError(error), true);
   }
   storageSet(localStorage, PREFS_KEY, JSON.stringify(prefs));
   renderSettings();
@@ -1043,21 +1990,16 @@ els.toBottom.addEventListener("click", () => {
 
 window.addEventListener("resize", applyFont);
 document.addEventListener("visibilitychange", () => {
+  syncClock();
   if (!document.hidden) {
-    void refreshList();
-    void refreshScreen();
+    tickClocks();
+    kick();
     void refreshMac();
+    nudgeNotifyButton();
   }
 });
-
-function loop(fn, interval) {
-  const tick = async () => {
-    if (state.stopped) return;
-    if (!document.hidden) await fn();
-    setTimeout(tick, interval);
-  };
-  void tick();
-}
+window.addEventListener("online", kick);
+window.addEventListener("offline", () => linkTrouble(new TypeError("offline")));
 
 // Sessions and Mac views: agent sessions, stats and power controls from MenuTools, asked through
 // Terax. Reading them changes nothing in MenuTools. MenuTools leaves optional fields out, so a
@@ -1119,7 +2061,20 @@ function span(seconds) {
 }
 
 const AGENTS = ["claude", "codex", "cursor", "antigravity"];
-const AGENT_NAMES = { claude: "Claude", codex: "Codex", cursor: "Cursor", antigravity: "Antigravity" };
+const AGENT_NAMES = {
+  claude: "Claude",
+  codex: "Codex",
+  cursor: "Cursor",
+  antigravity: "Antigravity",
+  gemini: "Gemini",
+  opencode: "OpenCode",
+  grok: "Grok",
+  qwen: "Qwen",
+  copilot: "Copilot",
+  kimi: "Kimi",
+  pi: "Pi",
+  agent: "Other agents",
+};
 const STATE_NAMES = { input: "Input needed", running: "Running", idle: "Idle", done: "Done", ended: "Ended" };
 const STATE_ORDER = { input: 0, running: 1, done: 2, idle: 3, ended: 4 };
 
@@ -1133,124 +2088,643 @@ function mark(agent) {
   return node;
 }
 
-function sessionCard(session) {
-  const status = sessionState(session);
-  const card = el("li", `session ${status}`);
-  const top = el("div", "s-top");
-  top.append(el("span", "s-dot"));
-  top.append(el("span", "s-name", session.name || session.project || AGENT_NAMES[session.agent] || "Session"));
-  top.append(el("span", "s-state", STATE_NAMES[status]));
-  card.append(top);
-  const bottom = el("div", "s-bottom");
-  if (session.project) {
-    const chip = el("span", "chip");
-    chip.append(el("span", "icon"), el("span", null, session.project));
-    chip.firstChild.append(icon("folder"));
-    bottom.append(chip);
+// Agents view: every agent on the Mac in three lanes. Agents in Terax's terminals come from the
+// watch (live, with Allow and Deny and the agent's own menu as buttons); sessions MenuTools sees
+// in other apps are added view only.
+const LANES = ["needs", "working", "ended"];
+const LANE_EMPTY = {
+  needs: "Nothing needs you right now.",
+  working: "No agent is working right now.",
+  ended: "No finished work to check.",
+};
+const ENDED_LABELS = { finished: "Finished", exited: "Exited", closed: "Closed", done: "Done", ended: "Ended", idle: "Idle" };
+
+/** A running time: 0:42, 12:05, then 1h 05m. */
+function stopwatch(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (hours > 0) return `${hours}h ${String(minutes).padStart(2, "0")}m`;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function ago(ms) {
+  const seconds = Math.max(0, (Date.now() - ms) / 1000);
+  return seconds < 60 ? "just now" : `${span(seconds)} ago`;
+}
+
+function outsideApp(session) {
+  if (typeof session.app === "string" && session.app) return session.app;
+  return session.agent === "cursor" ? "Cursor" : null;
+}
+
+/** Every agent as a card, by lane: oldest question first, longest run first, newest end first. */
+function agentLanes() {
+  const lanes = { needs: [], working: [], ended: [] };
+  const info = new Map((state.dash?.agents ?? []).map((entry) => [entry.leaf, entry]));
+  const jobs = macJobs();
+  for (const terminal of state.terminals) {
+    if (!terminal.agentStatus) continue;
+    const entry = info.get(terminal.leaf) ?? null;
+    const decision = state.decisions.find((item) => item.leaf === terminal.leaf) ?? null;
+    const card = {
+      key: `t${terminal.leaf}`,
+      leaf: terminal.leaf,
+      agentKey: ICONS[terminal.agentKey] ? terminal.agentKey : "agent",
+      agent: terminal.agent || "Agent",
+      title: terminal.title,
+      space: terminal.space,
+      info: entry,
+      decision,
+      app: null,
+      detail: null,
+    };
+    if (decision || terminal.agentStatus === "waiting") {
+      lanes.needs.push({ ...card, lane: "needs", at: entry?.since ?? 0 });
+    } else if (terminal.agentStatus === "working" || jobs.has(terminal.leaf)) {
+      // Terax counts a turn ended when Claude stops talking; MenuTools sees the background command
+      // Claude left running and is waiting on, so the agent is still at work.
+      lanes.working.push({ ...card, lane: "working", at: entry?.turnStart ?? 0, jobs: jobs.get(terminal.leaf) ?? 0 });
+    } else {
+      const ran = entry ? entry.since - entry.turnStart : null;
+      // "idle" is a finished turn somebody already looked at, on the Mac or on a phone.
+      lanes.ended.push({ ...card, lane: "ended", kind: "finished", at: entry?.since ?? 0, ran, seen: terminal.agentStatus === "idle" });
+    }
   }
-  if (session.badge != null) bottom.append(el("span", "s-badge", session.badge));
-  const since = num(session.since);
-  if (since != null) {
-    const ago = span((Date.now() - since) / 1000);
-    bottom.append(el("span", "s-time", status === "done" || status === "ended" ? `${ago} ago` : ago));
-  }
-  if (bottom.childNodes.length > 0) card.append(bottom);
-  if (status === "input" && session.detail != null) card.append(el("div", "s-detail", session.detail));
-  const leaf = num(session.leaf);
-  if (status !== "ended") card.append(whereTag(session, leaf));
-  if (leaf != null && status !== "ended") {
-    card.classList.add("linked");
-    card.setAttribute("role", "button");
-    card.tabIndex = 0;
-    card.setAttribute("aria-label", `Open the terminal of ${session.name || "this session"}`);
-    card.addEventListener("click", () => openLeaf(leaf));
-    card.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        openLeaf(leaf);
-      }
+  for (const entry of state.dash?.ended ?? []) {
+    const dismiss = `${entry.id}:${entry.endedAt}`;
+    if (state.dismissed.has(dismiss)) continue;
+    lanes.ended.push({
+      key: dismiss,
+      lane: "ended",
+      kind: entry.closed ? "closed" : "exited",
+      leaf: entry.closed ? null : entry.leaf,
+      agentKey: ICONS[entry.agentKey] ? entry.agentKey : "agent",
+      agent: entry.agent,
+      title: entry.title,
+      space: entry.space,
+      info: null,
+      decision: null,
+      app: null,
+      detail: null,
+      at: entry.endedAt,
+      ran: entry.endedAt - entry.startedAt,
+      dismiss,
     });
   }
-  return card;
-}
-
-/**
- * Where a session runs: in one of Terax's terminals, which the phone can open and type into, or
- * in another app, which it can only watch.
- */
-function whereTag(session, leaf) {
-  if (leaf != null) {
-    const tag = el("div", "s-where here");
-    tag.append(icon("terminal"), el("span", null, "In Terax \u00b7 tap to control"), icon("chevron"));
-    return tag;
-  }
-  const app = typeof session.app === "string" && session.app ? session.app : session.agent === "cursor" ? "Cursor" : null;
-  return el("div", "s-where", `${app ? `In ${app}` : "Outside Terax"} \u00b7 view only`);
-}
-
-function sortedSessions() {
   const sessions = Array.isArray(state.mac?.sessions) ? state.mac.sessions : [];
-  return sessions
-    .map((session, index) => ({ session, index }))
-    .sort((a, b) => STATE_ORDER[sessionState(a.session)] - STATE_ORDER[sessionState(b.session)] || a.index - b.index)
-    .map((entry) => entry.session);
-}
-
-function countsNode(node, sessions) {
-  const tally = { input: 0, running: 0, done: 0 };
-  for (const session of sessions) {
+  sessions.forEach((session, index) => {
+    if (num(session.leaf) != null) return;
     const status = sessionState(session);
-    if (status === "input" || status === "running") tally[status] += 1;
-    if (status === "done" || status === "ended") tally.done += 1;
-  }
-  node.replaceChildren(
-    ...Object.entries(tally)
-      .filter(([, count]) => count > 0)
-      .map(([kind, count]) => el("span", kind, String(count))),
-  );
+    const card = {
+      key: `m${index}`,
+      leaf: null,
+      agentKey: ICONS[session.agent] ? session.agent : "agent",
+      agent: AGENT_NAMES[session.agent] ?? "Agent",
+      title: session.name || session.project || AGENT_NAMES[session.agent] || "Session",
+      space: session.project || "",
+      info: null,
+      decision: null,
+      app: outsideApp(session) ?? "another app",
+      detail: typeof session.detail === "string" ? session.detail : null,
+      at: num(session.since) ?? 0,
+    };
+    if (status === "input") lanes.needs.push({ ...card, lane: "needs" });
+    else if (status === "running") lanes.working.push({ ...card, lane: "working" });
+    else lanes.ended.push({ ...card, lane: "ended", kind: status, ran: null });
+  });
+  lanes.needs.sort((a, b) => a.at - b.at);
+  lanes.working.sort((a, b) => a.at - b.at);
+  lanes.ended.sort((a, b) => b.at - a.at);
+  return lanes;
 }
 
-function renderSessionsCount(sessions) {
-  const input = sessions.filter((session) => sessionState(session) === "input").length;
-  const live = sessions.filter((session) => sessionState(session) !== "ended").length;
-  const shown = input || live;
+/** A live time that the clock tick keeps current. */
+function liveTime(className, from, format, prefix = "") {
+  const node = el("span", className);
+  if (from > 0) {
+    node.dataset.from = String(from);
+    node.dataset.format = format;
+    node.dataset.prefix = prefix;
+  }
+  node.textContent = from > 0 ? timeText(from, format, prefix) : "";
+  return node;
+}
+
+function timeText(from, format, prefix) {
+  return prefix + (format === "ago" ? ago(from) : stopwatch(Date.now() - from));
+}
+
+function tickClocks() {
+  for (const node of els.agentCards.querySelectorAll("[data-from]")) {
+    node.textContent = timeText(Number(node.dataset.from), node.dataset.format, node.dataset.prefix);
+  }
+}
+
+let clockTimer = 0;
+function syncClock() {
+  const want = prefs.view === "sessions" && !document.hidden && !state.stopped;
+  orbit?.setActive(want && prefs.hero === "orbit");
+  dial?.setActive(want && prefs.hero !== "orbit" && prefs.hero !== "none");
+  if (want && !clockTimer) clockTimer = setInterval(tickClocks, 1000);
+  if (!want && clockTimer) {
+    clearInterval(clockTimer);
+    clockTimer = 0;
+  }
+}
+
+function cardHead(card) {
+  const head = el("div", "a-head");
+  const badge = mark(card.agentKey);
+  badge.classList.add("big");
+  const text = el("div", "a-text");
+  text.append(el("span", "a-title", card.title));
+  const waiting = card.jobs ? (card.jobs === 1 ? "waiting on a background job" : `waiting on ${card.jobs} background jobs`) : null;
+  const sub = [card.agent, card.space, waiting].filter(Boolean).join(" · ");
+  text.append(el("span", "a-sub", sub));
+  head.append(badge, text);
+  if (card.lane === "working") head.append(liveTime("a-clock", card.at, "clock"));
+  if (card.lane === "ended") {
+    const kind = card.checked ? "idle" : card.kind;
+    head.append(el("span", `a-pill ${kind}`, ENDED_LABELS[kind] ?? "Ended"));
+  }
+  return head;
+}
+
+function cardButton(label, className, onClick) {
+  const button = el("button", className, label);
+  button.type = "button";
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function openFromCard(card, mode) {
+  if (card.kind === "finished") markSeen(card);
+  if (mode) setMode(mode);
+  openLeaf(card.leaf);
+}
+
+/** Where to go from a card: the terminal (and its chat), or a note that it runs elsewhere. */
+function cardActions(card, extra = []) {
+  const row = el("div", "a-actions");
+  if (card.leaf != null) {
+    row.append(cardButton("Open terminal", "a-btn", () => openFromCard(card, "terminal")));
+    if (CHAT_AGENTS.includes(card.agentKey) && card.lane !== "needs") {
+      row.append(cardButton("Chat", "a-btn", () => openFromCard(card, "chat")));
+    }
+  } else if (card.app) {
+    row.append(el("span", "a-where", `In ${card.app} · view only`));
+  }
+  row.append(...extra);
+  return row.childNodes.length > 0 ? row : null;
+}
+
+function quote(text, lines = 3) {
+  const node = el("p", `a-quote clamp-${lines}`, text);
+  return node;
+}
+
+function decisionBody(card) {
+  const decision = card.decision;
+  const busy = state.answering === decision.id;
+  const nodes = [];
+  const what = el("div", "a-ask");
+  what.append("Wants to use ", el("b", null, decision.tool));
+  nodes.push(what);
+  if (decision.preview && decision.preview !== decision.tool) {
+    nodes.push(el("pre", "a-cmd", decision.preview));
+  }
+  const pair = el("div", "a-pair");
+  const deny = cardButton("Deny", "a-big", () => void decide(decision, { behavior: "deny" }));
+  const allow = cardButton("Allow", "a-big primary", () => void decide(decision, { behavior: "allow" }));
+  deny.disabled = busy;
+  allow.disabled = busy;
+  pair.append(deny, allow);
+  nodes.push(pair);
+  decision.suggestions.forEach((label, index) => {
+    const always = cardButton(label, "a-always", () => void decide(decision, { behavior: "allow", remember: index }));
+    always.disabled = busy;
+    nodes.push(always);
+  });
+  return nodes;
+}
+
+/** The agent's own menu, read from its screen, as buttons that press the keys for you. */
+// The pointer moves while an answer's keys arrive, so a menu is known by its question, labels and ticks.
+function menuKey(asked, found) {
+  return [asked || "", ...found.options.map((option) => `${option.checked ? "x" : "-"}${option.label}`)].join("\n");
+}
+
+function menuBody(card, found) {
+  const asked = TeraxScreen.question(card.info.prompt);
+  const answered = state.sentPrompt.get(card.leaf);
+  const sent =
+    answered?.key === menuKey(asked, found) && Date.now() - answered.at < MENU_RETRY_MS;
+  const nodes = [];
+  if (asked) nodes.push(el("div", "a-question", asked));
+  const list = el("div", "a-options");
+  found.options.forEach((option, index) => {
+    const button = el("button", "a-option");
+    button.type = "button";
+    button.disabled = sent;
+    if (index === found.selected) button.classList.add("selected");
+    if (option.checked) button.classList.add("checked");
+    const badge = el("span", "a-key", option.checked ? "✓" : option.number === null ? "→" : String(option.number));
+    const text = el("span", "a-option-text");
+    text.append(el("span", "a-option-label", option.typed ? "Type an answer" : option.label));
+    if (option.detail) text.append(el("span", "a-option-detail", option.detail));
+    button.append(badge, text);
+    button.addEventListener("click", () => void answerFromCard(card, found, index));
+    list.append(button);
+  });
+  nodes.push(list);
+  return nodes;
+}
+
+async function answerFromCard(card, found, index) {
+  const option = found.options[index];
+  if (option.typed) {
+    openFromCard(card, "terminal");
+    els.input.placeholder = "Your answer";
+    els.input.focus();
+    return;
+  }
+  state.sentPrompt.set(card.leaf, {
+    key: menuKey(TeraxScreen.question(card.info.prompt), found),
+    at: Date.now(),
+  });
+  renderAgents();
+  setTimeout(renderAgents, MENU_RETRY_MS + 100);
+  for (const key of TeraxScreen.keysFor(found.selected, index, true)) {
+    if (!(await send("key", { key }, card.leaf))) {
+      state.sentPrompt.delete(card.leaf);
+      renderAgents();
+      return;
+    }
+  }
+}
+
+function needsCard(card) {
+  const node = el("article", "acard needs");
+  const found = card.decision || !card.info?.prompt ? null : TeraxScreen.choices(card.info.prompt);
+  const kicker = el("div", "a-kicker");
+  kicker.append(el("span", "a-kind", card.decision ? "Permission" : found ? "Question" : "Needs you"));
+  kicker.append(liveTime("a-wait", card.at, "clock", "waiting "));
+  node.append(kicker, cardHead(card));
+  if (card.decision) {
+    node.append(...decisionBody(card));
+  } else if (found) {
+    node.append(...menuBody(card, found));
+  } else {
+    state.sentPrompt.delete(card.leaf);
+    const text = card.info?.last || card.detail;
+    if (text) node.append(quote(text, 4));
+    if (card.leaf != null) node.append(el("p", "a-hint", "Answer it in the terminal."));
+  }
+  const subs = subagentLine(card);
+  if (subs) node.append(subs);
+  const actions = cardActions(card);
+  if (actions) node.append(actions);
+  return node;
+}
+
+/** Subagents still running in this turn: the count and the first few by what they were asked. */
+function subagentLine(card) {
+  const count = card.info?.subagents ?? 0;
+  if (count <= 0) return null;
+  const node = el("div", "a-subs");
+  node.append(el("b", null, `${count} ${count === 1 ? "subagent" : "subagents"} running`));
+  const names = card.info.subagentNames ?? [];
+  for (const name of names) node.append(el("span", null, name));
+  if (count > names.length) node.append(el("span", "more", `${count - names.length} more`));
+  return node;
+}
+
+function workingCard(card) {
+  const node = el("article", "acard working");
+  node.append(cardHead(card));
+  if (card.info?.activity) {
+    const chip = el("span", "a-activity");
+    chip.append(el("span", "a-live"), el("span", null, card.info.activity));
+    node.append(chip);
+  }
+  const subs = subagentLine(card);
+  if (subs) node.append(subs);
+  if (card.info?.last) node.append(quote(card.info.last));
+  const actions = cardActions(card);
+  if (actions) node.append(actions);
+  return node;
+}
+
+function stat(label, value) {
+  const node = el("div", "a-stat");
+  node.append(el("span", null, label), el("b", null, value));
+  return node;
+}
+
+function endedCard(card) {
+  const node = el("article", "acard ended");
+  node.append(cardHead(card));
+  if (card.info?.last) node.append(quote(card.info.last));
+  const stats = el("div", "a-stats");
+  if (card.at > 0) stats.append(stat(card.kind === "finished" ? "Finished" : "Ended", ago(card.at)));
+  if (card.ran != null && card.ran > 0) stats.append(stat("Ran", span(card.ran / 1000)));
+  if (card.info?.files != null) stats.append(stat("Files", String(card.info.files)));
+  if (stats.childNodes.length > 0) node.append(stats);
+  const extra = [];
+  if (card.dismiss) {
+    extra.push(
+      cardButton("Dismiss", "a-btn quiet", () => {
+        state.dismissed.add(card.dismiss);
+        if (state.focus === card.key) state.focus = null;
+        renderAgents();
+      }),
+    );
+  }
+  if (isDone(card)) {
+    extra.push(
+      cardButton("Mark checked", "a-btn quiet", () => {
+        markSeen(card);
+        if (card.kind === "finished") kick();
+        renderAgents();
+      }),
+    );
+  }
+  const actions = cardActions(card, extra);
+  if (actions) node.append(actions);
+  return node;
+}
+
+function laneEmpty(lane, lanes) {
+  const node = el("div", "a-empty");
+  if (lane === "needs") {
+    const working = lanes.working.length;
+    node.append(el("b", null, "All clear"));
+    node.append(el("span", null, working > 0 ? `${working} ${working === 1 ? "agent is" : "agents are"} working.` : LANE_EMPTY.needs));
+  } else {
+    node.append(el("span", null, LANE_EMPTY[lane]));
+  }
+  return node;
+}
+
+/** A finished turn nobody has checked yet. Every other ended agent (checked, exited, closed) is idle. */
+function isDone(card) {
+  return !card.checked && (card.kind === "finished" || card.kind === "done");
+}
+
+/** What a lane counts: the Done lane only what is still to check, never its idle agents. */
+function laneSize(lanes, lane) {
+  return lane === "ended" ? lanes.ended.filter(isDone).length : lanes[lane].length;
+}
+
+/** Idle agents under the Done lane, folded until opened. */
+function idleGroup(cards) {
+  const node = el("details", "a-idle");
+  node.open = state.idleOpen;
+  node.append(el("summary", null, `Idle \u00b7 ${cards.length}`));
+  node.addEventListener("toggle", () => {
+    state.idleOpen = node.open;
+  });
+  const list = el("div", "agent-cards");
+  list.append(...cards.map(endedCard));
+  node.append(list);
+  return node;
+}
+
+/** The lane the view opens on: the first one with anything in it, needs first. */
+function defaultLane(lanes) {
+  return LANES.find((lane) => laneSize(lanes, lane) > 0) ?? "needs";
+}
+
+function renderAgentsCount(lanes = agentLanes()) {
+  const needs = lanes.needs.length;
+  const shown = needs || lanes.working.length;
   els.sessionsCount.hidden = shown === 0;
   els.sessionsCount.textContent = String(shown);
-  els.sessionsCount.classList.toggle("alert", input > 0);
+  els.sessionsCount.classList.toggle("alert", needs > 0);
 }
 
-function renderSessionsView(sessions) {
-  const present = AGENTS.filter((agent) => sessions.some((session) => session.agent === agent));
-  if (state.sessionFilter !== "all" && !present.includes(state.sessionFilter)) state.sessionFilter = "all";
-  els.sessionFilters.hidden = present.length < 2;
-  els.sessionFilters.replaceChildren(
-    ...["all", ...present].map((key) => {
-      const button = el("button", null, key === "all" ? "All" : AGENT_NAMES[key]);
-      button.type = "button";
-      button.setAttribute("role", "tab");
-      button.setAttribute("aria-selected", String(state.sessionFilter === key));
-      button.addEventListener("click", () => {
-        state.sessionFilter = key;
-        renderMac();
+// The orbit: one planet per card. A finished agent stays on its ring until it is checked (here,
+// by opening it, or in MenuTools, which reports it idle), then joins the belt with exited ones.
+let orbit = null;
+let dial = null;
+
+/** Checks a finished agent here and, with the next watch, on the Mac. */
+function markSeen(card) {
+  state.checked.add(checkKey(card));
+  if (card.kind === "finished" && typeof card.leaf === "number") state.seenLeaves.add(card.leaf);
+}
+
+function checkKey(card) {
+  return `${card.key}:${card.at}`;
+}
+
+/** MenuTools shows a finished agent idle once somebody checked it there; only a report made after the finish counts. */
+function checkedOnMac(checks, card) {
+  if (checks.get(card.leaf) !== "idle") return false;
+  const updatedAt = num(state.mac?.updatedAt);
+  return updatedAt != null && updatedAt >= (card.at || 0) + MAC_SETTLE_MS;
+}
+
+/** Terax agents MenuTools sees waiting on background commands, by pane: how many. */
+function macJobs() {
+  const jobs = new Map();
+  for (const session of Array.isArray(state.mac?.sessions) ? state.mac.sessions : []) {
+    const leaf = num(session.leaf);
+    const count = num(session.jobs);
+    if (leaf != null && count != null && count > 0 && sessionState(session) === "running") jobs.set(leaf, count);
+  }
+  return jobs;
+}
+
+function macStates() {
+  const states = new Map();
+  for (const session of Array.isArray(state.mac?.sessions) ? state.mac.sessions : []) {
+    const leaf = num(session.leaf);
+    if (leaf != null) states.set(leaf, sessionState(session));
+  }
+  return states;
+}
+
+function workedOf(info) {
+  return info ? Math.max(0, info.since - info.turnStart - (info.waited ?? 0)) : 0;
+}
+
+function orbitBodies(lanes) {
+  const bodies = [];
+  const add = (card, status, extra) => {
+    const words = { needs: "needs you", working: "working", done: "finished", belt: "resting" };
+    bodies.push({
+      key: card.key,
+      project: card.space || card.app || "Other",
+      status,
+      agentKey: card.agentKey,
+      name: card.agent,
+      label: `${card.agent}, ${card.title}, ${words[status]}`,
+      ask: null,
+      files: card.info?.files ?? null,
+      base: null,
+      worked: 0,
+      waitFrom: null,
+      restFrom: null,
+      exited: false,
+      subagents: card.info?.subagents ?? 0,
+      ...extra,
+    });
+  };
+  for (const card of lanes.needs) add(card, "needs", { worked: workedOf(card.info), waitFrom: card.at || null, ask: askOf(card) });
+  for (const card of lanes.working) {
+    const info = card.info;
+    add(card, "working", { base: info ? info.turnStart + (info.waited ?? 0) : card.at || Date.now() });
+  }
+  for (const card of lanes.ended) {
+    if (isDone(card)) {
+      add(card, "done", { worked: card.info ? workedOf(card.info) : card.ran ?? 0, restFrom: card.at || null, subagents: 0 });
+    } else {
+      const exited = card.kind === "exited" || card.kind === "closed" || card.kind === "ended";
+      add(card, "belt", { exited, worked: card.info ? workedOf(card.info) : card.ran ?? 0, restFrom: card.at || null, subagents: 0 });
+    }
+  }
+  return bodies;
+}
+
+/** What an asking agent wants, in one line: the held permission, else the question on its screen. */
+function askOf(card) {
+  const decision = card.decision;
+  if (decision) return decision.preview && decision.preview !== decision.tool ? `${decision.tool}: ${decision.preview}` : decision.tool;
+  const asked = card.info?.prompt ? globalThis.TeraxScreen?.question(card.info.prompt) : null;
+  return asked || null;
+}
+
+function orbitSun(lanes) {
+  const needs = lanes.needs.length;
+  if (needs) return { count: needs, label: needs === 1 ? "needs you" : "need you", kind: "needs" };
+  if (lanes.working.length) return { count: lanes.working.length, label: "working", kind: "working" };
+  const done = laneSize(lanes, "ended");
+  if (done) return { count: done, label: "done", kind: "ended" };
+  return { count: 0, label: lanes.ended.length ? "resting" : "no agents", kind: "" };
+}
+
+function pickHero(hero) {
+  if (!HEROES.includes(hero) || prefs.hero === hero) return;
+  prefs.hero = hero;
+  // Without a picture nothing could clear a project or agent picked in one.
+  if (hero === "none") {
+    state.focus = null;
+    state.project = null;
+  }
+  storageSet(localStorage, PREFS_KEY, JSON.stringify(prefs));
+  renderAgents();
+  syncClock();
+}
+
+let heroShown = "";
+function renderOrbit(lanes) {
+  for (const button of els.heroPick.querySelectorAll("[data-hero]")) {
+    const on = button.dataset.hero === prefs.hero;
+    button.setAttribute("aria-pressed", String(on));
+    // Only the pill row scrolls, so the page never jumps back to it on a refresh.
+    const pick = els.heroPick;
+    if (on && heroShown !== prefs.hero && pick.clientWidth) {
+      pick.scrollTo({ left: button.offsetLeft - (pick.clientWidth - button.offsetWidth) / 2, behavior: heroShown ? "smooth" : "auto" });
+      heroShown = prefs.hero;
+    }
+  }
+  const onOrbit = prefs.hero === "orbit";
+  const none = prefs.hero === "none";
+  els.orbit.hidden = !onOrbit;
+  els.dial.hidden = onOrbit || none;
+  if (none) return;
+  if (!onOrbit) {
+    if (!dial && globalThis.TeraxDials) {
+      dial = new TeraxDials.Dial(els.dial, {
+        pick: pickPlanet,
+        project: pickProject,
+        lane: (lane) => {
+          state.focus = null;
+          showLane(lane);
+        },
       });
-      return button;
-    }),
-  );
-  const groups = (state.sessionFilter === "all" ? present : [state.sessionFilter]).map((agent) => {
-    const own = sessions.filter((session) => session.agent === agent);
-    const section = el("section", "card");
-    const head = el("div", "group-head");
-    const counts = el("span", "counts");
-    countsNode(counts, own);
-    head.append(mark(agent), el("span", null, AGENT_NAMES[agent]), counts);
-    const list = el("ul", "session-list");
-    list.append(...own.map((session) => sessionCard(session)));
-    section.append(head, list);
-    return section;
-  });
-  els.sessionGroups.replaceChildren(...groups);
-  els.sessionsEmpty.hidden = groups.length > 0;
-  els.sessionsEmpty.textContent = "No agents are running on the Mac.";
+      syncClock();
+    }
+    dial?.setKind(prefs.hero);
+    dial?.update(orbitBodies(lanes), { focus: state.focus, project: state.project, sun: orbitSun(lanes) });
+    return;
+  }
+  if (!orbit && globalThis.TeraxOrbit) {
+    orbit = new TeraxOrbit.Orbit(els.orbit, { icon, pick: pickPlanet, project: pickProject });
+    syncClock();
+  }
+  orbit?.update(orbitBodies(lanes), { focus: state.focus, project: state.project, sun: orbitSun(lanes) });
+}
+
+function pickPlanet(key) {
+  state.focus = state.focus === key ? null : key;
+  renderAgents();
+}
+
+function pickProject(name) {
+  state.project = state.project === name ? null : name;
+  state.focus = null;
+  renderAgents();
+}
+
+function inProject(lanes, project) {
+  if (!project) return lanes;
+  const keep = (card) => (card.space || card.app || "Other") === project;
+  return { needs: lanes.needs.filter(keep), working: lanes.working.filter(keep), ended: lanes.ended.filter(keep) };
+}
+
+function renderAgents() {
+  const all = agentLanes();
+  const checks = macStates();
+  for (const card of all.ended) {
+    if (card.kind === "finished") card.checked = card.seen || state.checked.has(checkKey(card)) || checkedOnMac(checks, card);
+    else if (card.kind === "done") card.checked = state.checked.has(checkKey(card));
+  }
+  renderAgentsCount(all);
+  if (prefs.view !== "sessions") return;
+  renderOrbit(all);
+  const lanes = inProject(all, state.project);
+  const focused = state.focus ? LANES.flatMap((lane) => lanes[lane]).find((card) => card.key === state.focus) : null;
+  if (state.focus && !focused) {
+    state.focus = null;
+    renderOrbit(all);
+  }
+  if (focused) state.lane = focused.lane;
+  if (!LANES.includes(state.lane)) state.lane = defaultLane(lanes);
+  for (const button of els.lanes.querySelectorAll("[data-lane]")) {
+    const lane = button.dataset.lane;
+    button.setAttribute("aria-pressed", String(lane === state.lane));
+    button.classList.toggle("hot", lane === "needs" && lanes.needs.length > 0);
+    button.querySelector(".lane-count").textContent = String(laneSize(lanes, lane));
+  }
+  const build = { needs: needsCard, working: workingCard, ended: endedCard }[state.lane];
+  if (focused) {
+    const card = build(focused);
+    card.classList.add("focus");
+    const more = lanes[state.lane].length - 1;
+    const back = cardButton(more > 0 ? `Show all ${more + 1}` : "Show the lane", "a-showall", () => {
+      state.focus = null;
+      renderAgents();
+    });
+    els.agentCards.replaceChildren(card, back);
+    return;
+  }
+  const idle = state.lane === "ended" ? lanes.ended.filter((card) => !isDone(card)) : [];
+  const cards = state.lane === "ended" ? lanes.ended.filter(isDone) : lanes[state.lane];
+  const nodes = cards.length > 0 ? cards.map(build) : [laneEmpty(state.lane, lanes)];
+  if (idle.length > 0) nodes.push(idleGroup(idle));
+  els.agentCards.replaceChildren(...nodes);
+}
+
+function showLane(lane) {
+  if (!LANES.includes(lane) || (state.lane === lane && !state.focus)) return;
+  state.lane = lane;
+  state.focus = null;
+  renderAgents();
+  els.sessionsView.scrollTop = 0;
 }
 
 function cell(label, value, options = {}) {
@@ -1436,14 +2910,12 @@ async function refreshFromMac() {
   try {
     state.mac = await api("mac.status", { refresh: true });
     state.refreshedAt = Date.now();
-    setLink(true);
     renderMac();
     setTimeout(renderFresh, 4100);
   } catch (error) {
     if (macRefused(error)) {
       toast("MenuTools sharing is off in Terax");
     } else if (error instanceof ApiError && error.status === 503) {
-      setLink(true);
       showMacMissing(error.message);
     } else {
       handleError(error);
@@ -1473,9 +2945,7 @@ function renderMac() {
   const status = state.mac;
   if (status == null) return;
   syncRinger(status.power?.afterDone);
-  const sessions = sortedSessions();
-  renderSessionsCount(sessions);
-  if (prefs.view === "sessions") renderSessionsView(sessions);
+  renderAgents();
   if (prefs.view !== "mac") return;
   els.macEmpty.hidden = true;
   els.macBody.hidden = false;
@@ -1488,19 +2958,18 @@ function setMacShared(shared) {
   if (state.macOff === !shared) return;
   state.macOff = !shared;
   for (const button of els.views) {
-    if (button.dataset.view !== "terminals") button.hidden = !shared;
+    if (button.dataset.view === "mac") button.hidden = !shared;
   }
   if (shared) return;
   state.mac = null;
   stopRinger();
   renderRest();
-  els.sessionsCount.hidden = true;
-  if (prefs.view !== "terminals") showView("terminals");
+  renderAgents();
+  if (prefs.view === "mac") showView("terminals");
 }
 
 function macRefused(error) {
   if (!(error instanceof ApiError && error.status === 403)) return false;
-  setLink(true);
   setMacShared(false);
   return true;
 }
@@ -1510,28 +2979,21 @@ function showMacMissing(message) {
   stopRinger();
   renderRest();
   renderFresh();
-  els.sessionsCount.hidden = true;
-  const text = `${message} Open MenuTools on the Mac to see agents, stats and power controls.`;
-  els.macEmpty.textContent = text;
+  renderAgents();
+  els.macEmpty.textContent = `${message} Open MenuTools on the Mac to see stats and power controls.`;
   els.macEmpty.hidden = false;
   els.macBody.hidden = true;
-  els.sessionGroups.replaceChildren();
-  els.sessionFilters.hidden = true;
-  els.sessionsEmpty.textContent = text;
-  els.sessionsEmpty.hidden = false;
 }
 
 async function refreshMac() {
   if (state.stopped || document.hidden) return;
   try {
     state.mac = await api("mac.status");
-    setLink(true);
     setMacShared(true);
     renderMac();
   } catch (error) {
     if (macRefused(error)) return;
     if (error instanceof ApiError && error.status === 503) {
-      setLink(true);
       showMacMissing(error.message);
       return;
     }
@@ -1567,20 +3029,26 @@ function macAction(params) {
 }
 
 function showView(view, refresh = true) {
-  prefs.view = VIEWS.includes(view) ? view : "terminals";
+  const next = VIEWS.includes(view) ? view : "terminals";
+  // Coming back to Agents opens the lane that matters now.
+  if (next === "sessions" && prefs.view !== "sessions") {
+    state.lane = null;
+    state.focus = null;
+  }
+  prefs.view = next;
   storageSet(localStorage, PREFS_KEY, JSON.stringify(prefs));
   document.body.dataset.view = prefs.view;
   for (const button of els.views) button.setAttribute("aria-selected", String(button.dataset.view === prefs.view));
   renderTabs();
+  renderMode();
+  renderDecision();
   if (prefs.view === "terminals") applyFont();
   else renderMac();
+  renderAgents();
+  syncClock();
   if (!refresh) return;
-  if (prefs.view === "terminals") {
-    void refreshList();
-    void refreshScreen();
-  } else {
-    void refreshMac();
-  }
+  kick();
+  if (prefs.view !== "terminals") void refreshMac();
 }
 
 /** A question with one destructive answer; Cancel is the sheet's own button. */
@@ -1632,6 +3100,8 @@ function timedTile(name, title) {
 
 fillIcons(document);
 for (const button of els.views) button.addEventListener("click", () => showView(button.dataset.view));
+for (const button of els.lanes.querySelectorAll("[data-lane]")) button.addEventListener("click", () => showLane(button.dataset.lane));
+for (const button of els.heroPick.querySelectorAll("[data-hero]")) button.addEventListener("click", () => pickHero(button.dataset.hero));
 for (const bar of els.fresh) bar.querySelector(".refresh").addEventListener("click", () => void refreshFromMac());
 els.sheetCancel.addEventListener("click", closeSheet);
 els.sheet.addEventListener("click", (event) => {
@@ -1722,10 +3192,11 @@ async function start() {
   showView(prefs.view, false);
   renderNotifyButton();
   await refreshMac();
-  if (prefs.view === "terminals") await refreshList();
-  void resumeNotifications();
-  loop(refreshScreen, SCREEN_INTERVAL_MS);
-  setTimeout(() => loop(refreshList, LIST_INTERVAL_MS), LIST_INTERVAL_MS);
+  void resumeNotifications().then(() => {
+    renderNotifyButton();
+    nudgeNotifyButton();
+  });
+  void watchLoop();
   setTimeout(macLoop, prefs.view === "terminals" ? 1500 : MAC_INTERVAL_MS);
 }
 

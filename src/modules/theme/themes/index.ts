@@ -1,12 +1,16 @@
 import { DEFAULT_THEME_ID, type Theme } from "../types";
+import { atomOneDark } from "./atom-one-dark";
 import { caffeine } from "./caffeine";
 import { catppuccin } from "./catppuccin";
 import { claude } from "./claude";
 import { dracula } from "./dracula";
 import { everforest } from "./everforest";
+import { graphite } from "./graphite";
 import { gruvbox } from "./gruvbox";
+import { ink } from "./ink";
 import { kanagawa } from "./kanagawa";
 import { kanagawaDragon } from "./kanagawa-dragon";
+import { moss } from "./moss";
 import { nord } from "./nord";
 import { rosePine } from "./rose-pine";
 import { sage } from "./sage";
@@ -18,6 +22,10 @@ import { xcode } from "./xcode";
 
 const BUILTIN: Theme[] = [
   teraxDefault,
+  graphite,
+  ink,
+  moss,
+  atomOneDark,
   xcode,
   claude,
   kanagawa,

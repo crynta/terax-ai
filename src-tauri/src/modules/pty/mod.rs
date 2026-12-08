@@ -311,6 +311,7 @@ pub async fn pty_open(
 #[tauri::command]
 pub async fn pty_write(
     state: tauri::State<'_, PtyState>,
+    control: tauri::State<'_, crate::modules::control::ControlState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
     let id: u32 = request
@@ -332,6 +333,13 @@ pub async fn pty_write(
             log::warn!("pty_write: unknown id={id}");
             "no session".to_string()
         })?;
+    // Typing into an agent's own permission prompt answers it there.
+    if let Some(pane) = session.pane_id {
+        let broker = &control.hooks().broker;
+        if broker.has_held() && crate::modules::agent_events::typed_input(bytes) {
+            broker.release_pane(pane);
+        }
+    }
     // One ordered queue per session feeds a dedicated writer thread: no task
     // spawn or lock per keystroke, and the result is the real pipe write's.
     session.write(bytes.clone()).await.map_err(|e| {

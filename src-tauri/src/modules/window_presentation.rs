@@ -115,6 +115,12 @@ pub mod macos {
             (previous, guard.update(change))
         };
         let Some(next) = next else { return };
+        // Phones waiting on Terax hear about it before the network goes down.
+        if next.sleeping && !previous.sleeping {
+            if let Some(mobile) = app.try_state::<crate::modules::mobile::MobileState>() {
+                mobile.farewell(crate::modules::mobile::Farewell::Sleep);
+            }
+        }
         // Applied natively, with no frontend round trip: hidden terminals
         // switch to the occluded delivery cadence the moment the OS says so.
         if previous.hidden() != next.hidden() {

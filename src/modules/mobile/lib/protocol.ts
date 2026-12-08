@@ -1,13 +1,17 @@
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { leafIds } from "@/modules/terminal/lib/panes";
+import { type PaneBox, paneLayout } from "./paneLayout";
 
 export const MAX_SCREEN_LINES = 1000;
 export const MAX_SEND_CHARS = 16_000;
+/** Wheel steps one `scroll` request may carry, as one desktop wheel event at most. */
+export const MAX_SCROLL_STEPS = 10;
 
 /** working: busy. waiting: asking you something. done: finished its turn, at its prompt. */
 export type MobileAgent = {
   agent: string;
-  status: "working" | "waiting" | "done";
+  /** `done` is a finished turn nobody has looked at yet, `idle` one that was seen. */
+  status: "working" | "waiting" | "done" | "idle";
 };
 
 export type MobileSpace = { id: string; name: string };
@@ -26,23 +30,15 @@ export type MobileTerminal = {
   title: string;
   active: boolean;
   agent: string | null;
+  /** The agent's icon key on the phone (`claude`, `codex`, ...). */
+  agentKey: string | null;
   agentStatus: MobileAgent["status"] | null;
+  /** Only for a pane of a split tab: its place in the tab, so the phone can group and draw it. */
+  pane?: PaneBox;
+  tabTitle?: string;
 };
 
 export class MobileRequestError extends Error {}
-
-/**
- * Terax marks an agent "waiting" both when it asks something and when it only
- * finished its turn. The phone shows the second as done, so only a real
- * question reads as needing you.
- */
-export function phoneStatus(
-  status: "working" | "waiting",
-  askedLast: boolean,
-): MobileAgent["status"] {
-  if (status === "working") return "working";
-  return askedLast ? "waiting" : "done";
-}
 
 const KEYS: Record<string, string> = {
   enter: "\r",
@@ -65,6 +61,7 @@ export function describeTerminals(
   agents: Record<number, MobileAgent>,
   labelAgent: (agent: string) => string,
   spaces: readonly MobileSpace[],
+  keyAgent: (agent: string) => string = () => "agent",
 ): MobileTerminal[] {
   const order = new Map(spaces.map((space, index) => [space.id, index]));
   const names = new Map(spaces.map((space) => [space.id, space.name]));
@@ -79,8 +76,10 @@ export function describeTerminals(
     .flatMap(({ tab }) => {
       if (tab.kind !== "terminal") return [];
       const leaves = leafIds(tab.paneTree);
-      return leaves.map((leaf, index) => {
+      const boxes = leaves.length > 1 ? paneLayout(tab.paneTree) : null;
+      return leaves.map((leaf, index): MobileTerminal => {
         const agent = agents[leaf];
+        const pane = boxes?.get(leaf);
         return {
           leaf,
           tab: tab.id,
@@ -90,7 +89,9 @@ export function describeTerminals(
           title: leaves.length > 1 ? `${tab.title} ${index + 1}` : tab.title,
           active: tab.id === activeTabId && tab.activeLeafId === leaf,
           agent: agent ? labelAgent(agent.agent) : null,
+          agentKey: agent ? keyAgent(agent.agent) || "agent" : null,
           agentStatus: agent?.status ?? null,
+          ...(pane ? { pane, tabTitle: tab.title } : {}),
         };
       });
     });
@@ -157,6 +158,19 @@ export function keySequence(params: unknown): string {
     throw new MobileRequestError("unsupported key");
   }
   return sequence;
+}
+
+/** Wheel steps for a full-screen program: a nonzero integer, positive toward newer output. */
+export function parseScroll(params: unknown): number {
+  const steps = record(params).steps;
+  if (
+    !Number.isSafeInteger(steps) ||
+    steps === 0 ||
+    Math.abs(steps as number) > MAX_SCROLL_STEPS
+  ) {
+    throw new MobileRequestError("unsupported scroll");
+  }
+  return steps as number;
 }
 
 /**

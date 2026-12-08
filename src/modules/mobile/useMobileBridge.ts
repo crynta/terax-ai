@@ -1,18 +1,22 @@
+import { acknowledgeLeaves, noteRemoteInput } from "@/modules/agent-list";
 import {
   AGENT_LAUNCHERS,
   type AgentLauncherId,
   displayAgent,
   findAgentLauncher,
-  useAgentStore,
   validateAgentLaunchCommand,
 } from "@/modules/agents";
+import { agentIconKey } from "@/modules/agents/lib/agentIcon";
+import { resolveAgentDecision } from "@/modules/control/agents";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useSpaces } from "@/modules/spaces";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
+import { leafIds } from "@/modules/terminal/lib/panes";
 import {
   getLeafBlockMode,
   leafScreen,
   pasteIntoSession,
+  scrollLeafProgram,
   submitToLeaf,
   whenSessionReady,
   writeToSession,
@@ -20,6 +24,11 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { type RefObject, useEffect, useMemo } from "react";
+import { currentPhoneSessions } from "./agentSessions";
+import { connectAgentTimeline, currentTimeline } from "./agentTimeline";
+import { phoneStatus } from "./lib/agentSessions";
+import type { PaneLabel } from "./lib/dash";
+import { parseDecide } from "./lib/decisions";
 import {
   closeRefusal,
   describeTerminals,
@@ -27,15 +36,22 @@ import {
   type MobileAgent,
   type MobileLauncher,
   MobileRequestError,
+  type MobileTerminal,
   parseOpen,
   parseScreen,
-  phoneStatus,
+  parseScroll,
   parseSend,
   privateLeafIds,
   requireTerminal,
   screenHash,
 } from "./lib/protocol";
-import { agentAskedLast } from "./lib/push";
+import {
+  MOBILE_OFF,
+  MOBILE_STATUS_EVENT,
+  type MobileStatus,
+} from "./lib/status";
+import { connectPhoneDecisions, currentDecisions } from "./phoneDecisions";
+import { createWatchServer } from "./watchServer";
 
 type MobileRequest = { id: number; method: string; params: unknown };
 
@@ -95,34 +111,71 @@ function sendText(leaf: number, text: string, enter: boolean): boolean {
 
 function phoneAgents(): Record<number, MobileAgent> {
   const agents: Record<number, MobileAgent> = {};
-  for (const [leaf, session] of Object.entries(
-    useAgentStore.getState().sessions,
-  )) {
+  for (const [leaf, session] of Object.entries(currentPhoneSessions())) {
     agents[Number(leaf)] = {
       agent: session.agent,
-      status: phoneStatus(session.status, agentAskedLast(session.leafId)),
+      status: phoneStatus(session.phase),
     };
   }
   return agents;
 }
 
-function handle(
-  request: MobileRequest,
-  options: Omit<Options, "tabs">,
-): unknown {
+/** The tab a pane runs in, as the phone names it. */
+function paneLabel(tabs: readonly Tab[], leaf: number): PaneLabel | null {
+  for (const tab of tabs) {
+    if (tab.kind !== "terminal") continue;
+    const leaves = leafIds(tab.paneTree);
+    const index = leaves.indexOf(leaf);
+    if (index < 0) continue;
+    const space = useSpaces.getState().spaces.find((s) => s.id === tab.spaceId);
+    return {
+      title: leaves.length > 1 ? `${tab.title} ${index + 1}` : tab.title,
+      space: space?.name ?? "Default",
+      open: true,
+      private: tab.private === true,
+    };
+  }
+  return null;
+}
+
+type Handlers = Omit<Options, "tabs"> & {
+  watch: (params: unknown) => Promise<unknown>;
+};
+
+function phoneList(options: Omit<Options, "tabs">) {
   const terminals = describeTerminals(
     options.tabsRef.current ?? [],
     options.activeTabIdRef.current ?? 0,
     phoneAgents(),
     displayAgent,
     useSpaces.getState().spaces,
+    agentIconKey,
   );
   const spaces = useSpaces
     .getState()
     .spaces.map(({ id, name }) => ({ id, name }));
+  return { terminals, spaces, launchers: LAUNCHERS };
+}
+
+async function decide(params: unknown, terminals: readonly MobileTerminal[]) {
+  const leaves = new Set(terminals.map((terminal) => terminal.leaf));
+  const { id, answer } = parseDecide(params, currentDecisions(), leaves);
+  const answered = await resolveAgentDecision(id, answer);
+  if (!answered) {
+    throw new MobileRequestError("This request was already answered.");
+  }
+  return { ok: true };
+}
+
+function handle(request: MobileRequest, options: Handlers): unknown {
+  const { terminals, spaces, launchers } = phoneList(options);
   switch (request.method) {
     case "list":
-      return { terminals, spaces, launchers: LAUNCHERS };
+      return { terminals, spaces, launchers };
+    case "watch":
+      return options.watch(request.params);
+    case "decide":
+      return decide(request.params, terminals);
     case "close": {
       const { leaf } = requireTerminal(request.params, terminals);
       const refusal = closeRefusal(options.tabsRef.current ?? [], leaf);
@@ -161,6 +214,7 @@ function handle(
     case "send": {
       const { leaf } = requireTerminal(request.params, terminals);
       const { text, enter } = parseSend(request.params);
+      noteRemoteInput();
       if (!sendText(leaf, text, enter)) {
         throw new MobileRequestError("terminal is not accepting input");
       }
@@ -168,10 +222,19 @@ function handle(
     }
     case "key": {
       const { leaf } = requireTerminal(request.params, terminals);
+      noteRemoteInput();
       if (!writeToSession(leaf, keySequence(request.params))) {
         throw new MobileRequestError("terminal is not accepting input");
       }
       return { ok: true };
+    }
+    case "scroll": {
+      const terminal = requireTerminal(request.params, terminals);
+      const steps = parseScroll(request.params);
+      noteRemoteInput();
+      return {
+        ok: !terminal.cold && scrollLeafProgram(terminal.leaf, steps),
+      };
     }
     default:
       throw new MobileRequestError("unknown method");
@@ -195,35 +258,80 @@ export function useMobileBridge({
     });
   }, [privateKey]);
 
+  // Agents hold permission requests for the phone, and the dashboard follows their turns, only
+  // while phone access runs.
+  useEffect(() => {
+    let disposed = false;
+    let disconnect: (() => void) | null = null;
+    const apply = (status: MobileStatus) => {
+      if (disposed) return;
+      if (status.running && !disconnect) {
+        const stopDecisions = connectPhoneDecisions();
+        const stopTimeline = connectAgentTimeline((leaf) =>
+          paneLabel(tabsRef.current ?? [], leaf),
+        );
+        disconnect = () => {
+          stopDecisions();
+          stopTimeline();
+        };
+      }
+      if (!status.running && disconnect) {
+        disconnect();
+        disconnect = null;
+      }
+    };
+    let unlisten: (() => void) | undefined;
+    void listen<MobileStatus>(MOBILE_STATUS_EVENT, ({ payload }) =>
+      apply(payload),
+    ).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    });
+    void invoke<MobileStatus>("mobile_status")
+      .then(apply)
+      .catch(() => apply(MOBILE_OFF));
+    return () => {
+      disposed = true;
+      unlisten?.();
+      disconnect?.();
+    };
+  }, [tabsRef]);
+
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
+    const base = { tabsRef, activeTabIdRef, warmTab, openTab, closePane };
+    const watches = createWatchServer({
+      list: () => phoneList(base),
+      decisions: currentDecisions,
+      agentKey: (agent) => agentIconKey(agent) || "agent",
+      warmTab,
+      seen: acknowledgeLeaves,
+      dash: {
+        sessions: currentPhoneSessions,
+        timeline: currentTimeline,
+        labelAgent: displayAgent,
+      },
+    });
+    const options: Handlers = { ...base, watch: watches.watch };
+    const respond = (id: number, reply: MobileReply) =>
+      void invoke("mobile_respond", { requestId: id, reply });
     void listen<MobileRequest>("terax:mobile-request", ({ payload }) => {
-      let reply: { ok: boolean; result?: unknown; error?: string };
+      let result: unknown;
       try {
-        reply = {
-          ok: true,
-          result: handle(payload, {
-            tabsRef,
-            activeTabIdRef,
-            warmTab,
-            openTab,
-            closePane,
-          }),
-        };
+        result = handle(payload, options);
       } catch (error) {
-        reply = {
-          ok: false,
-          error:
-            error instanceof MobileRequestError
-              ? error.message
-              : "request failed",
-        };
-        if (!(error instanceof MobileRequestError)) {
-          console.error("[terax] phone request failed:", error);
-        }
+        respond(payload.id, failure(error));
+        return;
       }
-      void invoke("mobile_respond", { requestId: payload.id, reply });
+      if (!(result instanceof Promise)) {
+        respond(payload.id, { ok: true, result });
+        return;
+      }
+      result.then(
+        (value) => respond(payload.id, { ok: true, result: value }),
+        (error) => respond(payload.id, failure(error)),
+      );
     }).then((stop) => {
       if (disposed) stop();
       else unlisten = stop;
@@ -231,6 +339,20 @@ export function useMobileBridge({
     return () => {
       disposed = true;
       unlisten?.();
+      watches.dispose();
     };
   }, [tabsRef, activeTabIdRef, warmTab, openTab, closePane]);
+}
+
+type MobileReply = { ok: boolean; result?: unknown; error?: string };
+
+function failure(error: unknown): MobileReply {
+  if (!(error instanceof MobileRequestError)) {
+    console.error("[terax] phone request failed:", error);
+  }
+  return {
+    ok: false,
+    error:
+      error instanceof MobileRequestError ? error.message : "request failed",
+  };
 }

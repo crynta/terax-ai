@@ -38,6 +38,7 @@ pane.swapLeft: Alt+Cmd+ArrowLeft
 pane.swapRight: Alt+Cmd+ArrowRight
 pane.swapUp: Alt+Cmd+ArrowUp
 pane.swapDown: Alt+Cmd+ArrowDown
+pane.zoom: Shift+Cmd+Enter
 pane.source: Cmd+g
 terminal.toggleInput: Cmd+u
 blocks.prev: Cmd+ArrowUp
@@ -54,6 +55,8 @@ ai.toggle: Cmd+i
 ai.toggleMini: Shift+Cmd+i
 ai.askSelection: Cmd+j
 agent.focusAttention: Shift+Cmd+a
+agent.next: Ctrl+Cmd+ArrowDown
+agent.prev: Ctrl+Cmd+ArrowUp
 sidebar.toggle: Cmd+b, Shift+Cmd+b
 explorer.focus: Shift+Cmd+e
 explorer.toggleHidden: Shift+Cmd+.

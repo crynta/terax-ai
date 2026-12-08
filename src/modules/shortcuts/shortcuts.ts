@@ -30,6 +30,7 @@ export type ShortcutId =
   | "pane.swapUp"
   | "pane.swapDown"
   | "pane.source"
+  | "pane.zoom"
   | "terminal.clear"
   | "terminal.toggleInput"
   | "blocks.prev"
@@ -46,6 +47,8 @@ export type ShortcutId =
   | "ai.toggleMini"
   | "ai.askSelection"
   | "agent.focusAttention"
+  | "agent.next"
+  | "agent.prev"
   | "settings.open"
   | "sidebar.toggle"
   | "editor.undo"
@@ -181,6 +184,11 @@ const SHORTCUT_META: Omit<Shortcut, "defaultBindings">[] = [
     group: "Panes",
   },
   {
+    id: "pane.zoom",
+    label: "Zoom or restore pane",
+    group: "Panes",
+  },
+  {
     id: "pane.source",
     label: "Toggle source panel",
     group: "Panes",
@@ -262,6 +270,16 @@ const SHORTCUT_META: Omit<Shortcut, "defaultBindings">[] = [
   {
     id: "agent.focusAttention",
     label: "Jump to agent needing attention",
+    group: "AI",
+  },
+  {
+    id: "agent.next",
+    label: "Next agent",
+    group: "AI",
+  },
+  {
+    id: "agent.prev",
+    label: "Previous agent",
     group: "AI",
   },
   {

@@ -1,5 +1,10 @@
 import { cn } from "@/lib/utils";
-import { FolderGitTwoIcon, FolderTreeIcon } from "@hugeicons/core-free-icons";
+import { useAgentAttention } from "@/modules/agent-list";
+import {
+  FolderGitTwoIcon,
+  FolderTreeIcon,
+  RobotIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { SidebarViewId } from "./types";
 
@@ -10,6 +15,8 @@ type RailItem = {
   label: string;
   icon: Parameters<typeof HugeiconsIcon>[0]["icon"];
   badge?: number;
+  /** A status dot on the icon instead of a count. */
+  dot?: "attention" | "done" | null;
 };
 
 type Props = {
@@ -19,6 +26,7 @@ type Props = {
 };
 
 export function SidebarRail({ activeView, onSelectView, changedCount }: Props) {
+  const agents = useAgentAttention();
   const items: RailItem[] = [
     { id: "explorer", label: "Files", icon: FolderTreeIcon },
     {
@@ -26,6 +34,12 @@ export function SidebarRail({ activeView, onSelectView, changedCount }: Props) {
       label: "Git",
       icon: FolderGitTwoIcon,
       badge: changedCount,
+    },
+    {
+      id: "agents",
+      label: "Agents",
+      icon: RobotIcon,
+      dot: agents.needsYou > 0 ? "attention" : agents.done > 0 ? "done" : null,
     },
   ];
 
@@ -41,7 +55,13 @@ export function SidebarRail({ activeView, onSelectView, changedCount }: Props) {
           <button
             key={item.id}
             type="button"
-            aria-label={item.label}
+            aria-label={
+              item.dot === "attention"
+                ? `${item.label}, an agent needs you`
+                : item.dot === "done"
+                  ? `${item.label}, an agent finished`
+                  : item.label
+            }
             aria-pressed={isActive}
             onClick={() => onSelectView(item.id)}
             className={cn(
@@ -52,12 +72,22 @@ export function SidebarRail({ activeView, onSelectView, changedCount }: Props) {
                 : "text-muted-foreground hover:bg-foreground/[0.045] hover:text-foreground",
             )}
           >
-            <HugeiconsIcon
-              icon={item.icon}
-              size={14}
-              strokeWidth={isActive ? 2 : 1.75}
-              className="shrink-0 transition-[stroke-width] duration-[var(--dur-base)]"
-            />
+            <span className="relative flex shrink-0">
+              <HugeiconsIcon
+                icon={item.icon}
+                size={14}
+                strokeWidth={isActive ? 2 : 1.75}
+                className="transition-[stroke-width] duration-[var(--dur-base)]"
+              />
+              {item.dot ? (
+                <span
+                  className={cn(
+                    "absolute -right-1 -top-0.5 size-1.5 rounded-full",
+                    item.dot === "attention" ? "bg-amber-500" : "bg-sky-500",
+                  )}
+                />
+              ) : null}
+            </span>
             <span>{item.label}</span>
             {showBadge ? (
               <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 bg-card px-1 text-[9px] font-semibold leading-none tabular-nums text-muted-foreground/95">

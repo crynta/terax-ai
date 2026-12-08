@@ -1,0 +1,383 @@
+import {
+  leafProgramScroll,
+  leafRevision,
+  leafScreen,
+  leafStyledScreen,
+} from "@/modules/terminal/lib/terminalSessionApi";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  type AgentBrief,
+  buildDash,
+  type Timeline,
+  type TrackedSession,
+} from "./lib/dash";
+import { type PhoneDecision, visibleDecisions } from "./lib/decisions";
+import {
+  type MobileLauncher,
+  MobileRequestError,
+  type MobileSpace,
+  type MobileTerminal,
+  screenHash,
+} from "./lib/protocol";
+import { parseWatch, versionOf, type WatchRequest } from "./lib/watch";
+
+export type WatchContext = {
+  list(): {
+    terminals: MobileTerminal[];
+    spaces: MobileSpace[];
+    launchers: readonly MobileLauncher[];
+  };
+  decisions(): readonly PhoneDecision[];
+  agentKey(agent: string): string;
+  warmTab(tabId: number): void;
+  /** The phone looked at these panes' agents: the shown terminal and cards it checked. */
+  seen?(leaves: number[]): void;
+  /** What the agent dashboard reads; without it a dashboard watch gets no dash part. */
+  dash?: {
+    sessions(): Readonly<Record<number, TrackedSession>>;
+    timeline(): Timeline;
+    labelAgent(agent: string): string;
+  };
+};
+
+const TICK_MS = 100;
+const CHAT_EVERY_MS = 1000;
+// One page holds one watch; a few phones with a spare each.
+const MAX_WAITERS = 8;
+// A transcript changes on every token, so a working agent's brief is read at most this often.
+const BRIEF_WORKING_MS = 3000;
+const BRIEF_IDLE_MS = 15_000;
+// Enough of an asking agent's screen for its question and every option.
+const PROMPT_LINES = 60;
+// Agents whose transcript Terax reads.
+const BRIEF_AGENTS: ReadonlySet<string> = new Set(["claude", "codex"]);
+
+type BriefEntry = {
+  version: string | null;
+  brief: AgentBrief | null;
+  checkedAt: number;
+  busy: boolean;
+};
+
+type ScreenPart = { version: string } & Record<string, unknown>;
+
+/** The text a phone shows, with the visible lines in their real colours. */
+function readScreen(terminal: MobileTerminal, lines: number): ScreenPart {
+  const styled = leafStyledScreen(terminal.leaf, lines);
+  if (!styled) return { version: "starting", starting: true };
+  const colours = { fg: styled.foreground, bg: styled.background };
+  // A full-screen program keeps no scrollback; the phone scrolls it with wheel steps.
+  const scroll = leafProgramScroll(terminal.leaf);
+  const extra = scroll ? { scroll } : {};
+  if (styled.screen) {
+    const screen = styled.screen;
+    const styles = screen.styles.map((style) => [
+      style.fg,
+      style.bg,
+      style.flags,
+    ]);
+    return {
+      version: screenHash(
+        `${screen.text}\u0000${screen.from},${screen.blank}${JSON.stringify(screen.lines)}${JSON.stringify(styles)}${colours.fg},${colours.bg}${scroll}`,
+        styled.cols,
+      ),
+      text: screen.text,
+      cols: styled.cols,
+      from: screen.from,
+      blank: screen.blank,
+      lines: screen.lines,
+      styles,
+      ...colours,
+      ...extra,
+    };
+  }
+  const plain = leafScreen(terminal.leaf, lines);
+  if (!plain) return { version: "starting", starting: true };
+  return {
+    version: screenHash(
+      `${plain.text}\u0000${colours.fg},${colours.bg}${scroll}`,
+      plain.cols,
+    ),
+    text: plain.text,
+    cols: plain.cols,
+    ...colours,
+    ...extra,
+  };
+}
+
+/**
+ * Answers phones' `watch` requests: each waits until something it shows
+ * changed (the terminal list, open permission requests, the watched
+ * terminal's screen or its agent's chat) or until its time is up. Nothing
+ * runs while no phone waits.
+ */
+export function createWatchServer(ctx: WatchContext) {
+  const waiters = new Map<string, () => void>();
+  // When each phone last had its chat read, so a streaming agent costs one read a second.
+  const chatChecked = new Map<string, number>();
+  // Shared by every phone: one transcript read and one screen read per pane.
+  const briefs = new Map<number, BriefEntry>();
+  const prompts = new Map<number, { revision: number | null; text: string }>();
+  let disposed = false;
+
+  function refreshBrief(terminal: MobileTerminal, onChange: () => void) {
+    const now = Date.now();
+    const entry = briefs.get(terminal.leaf) ?? {
+      version: null,
+      brief: null,
+      checkedAt: 0,
+      busy: false,
+    };
+    briefs.set(terminal.leaf, entry);
+    const every =
+      terminal.agentStatus === "working" ? BRIEF_WORKING_MS : BRIEF_IDLE_MS;
+    if (entry.busy || now - entry.checkedAt < every) return;
+    entry.busy = true;
+    entry.checkedAt = now;
+    invoke<Record<string, unknown>>("agent_brief", {
+      pane: terminal.leaf,
+      since: entry.version,
+    })
+      .then((reply) => {
+        if (reply.unchanged === true) return;
+        if (reply.available !== true) {
+          entry.version = null;
+          entry.brief = null;
+        } else {
+          entry.version =
+            typeof reply.version === "string" ? reply.version : null;
+          entry.brief = {
+            files: typeof reply.files === "number" ? reply.files : 0,
+            activity:
+              typeof reply.activity === "string" ? reply.activity : null,
+            last: typeof reply.last === "string" ? reply.last : null,
+            subagents:
+              typeof reply.subagents === "number" ? reply.subagents : 0,
+            subagentNames: Array.isArray(reply.subagentNames)
+              ? reply.subagentNames.filter(
+                  (name): name is string => typeof name === "string",
+                )
+              : [],
+          };
+        }
+        onChange();
+      })
+      .catch(() => {
+        entry.brief = null;
+      })
+      .finally(() => {
+        entry.busy = false;
+      });
+  }
+
+  function readPrompt(terminal: MobileTerminal): string | null {
+    const revision = leafRevision(terminal.leaf);
+    const cached = prompts.get(terminal.leaf);
+    if (cached && revision !== null && cached.revision === revision) {
+      return cached.text;
+    }
+    const screen = leafScreen(terminal.leaf, PROMPT_LINES);
+    if (!screen) return null;
+    prompts.set(terminal.leaf, { revision, text: screen.text });
+    return screen.text;
+  }
+
+  function dashFor(
+    terminals: readonly MobileTerminal[],
+    decided: ReadonlySet<number>,
+    onChange: () => void,
+  ) {
+    const dash = ctx.dash;
+    if (!dash) return null;
+    const live = new Set<number>();
+    const texts = new Map<number, string>();
+    for (const terminal of terminals) {
+      if (!terminal.agentStatus || terminal.cold) continue;
+      live.add(terminal.leaf);
+      if (terminal.agentKey && BRIEF_AGENTS.has(terminal.agentKey)) {
+        refreshBrief(terminal, onChange);
+      }
+      if (terminal.agentStatus === "waiting" && !decided.has(terminal.leaf)) {
+        const text = readPrompt(terminal);
+        if (text !== null) texts.set(terminal.leaf, text);
+      }
+    }
+    for (const leaf of briefs.keys()) if (!live.has(leaf)) briefs.delete(leaf);
+    for (const leaf of prompts.keys()) {
+      if (!texts.has(leaf)) prompts.delete(leaf);
+    }
+    const known = new Map<number, AgentBrief>();
+    for (const [leaf, entry] of briefs) {
+      if (entry.brief) known.set(leaf, entry.brief);
+    }
+    return buildDash(
+      terminals,
+      dash.sessions(),
+      dash.timeline(),
+      known,
+      texts,
+      Date.now(),
+      ctx.agentKey,
+      dash.labelAgent,
+    );
+  }
+
+  function decisionsFor(terminals: readonly MobileTerminal[]) {
+    const leaves = new Set(terminals.map((terminal) => terminal.leaf));
+    return visibleDecisions(ctx.decisions(), leaves).map((decision) => ({
+      id: decision.id,
+      leaf: decision.leaf,
+      agent: ctx.agentKey(decision.agent),
+      tool: decision.tool,
+      preview: decision.preview,
+      suggestions: decision.suggestions,
+    }));
+  }
+
+  function wait(request: WatchRequest): Promise<unknown> {
+    return new Promise((resolve) => {
+      let done = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let screenRevision: number | null | undefined;
+      let screen: ScreenPart | null = null;
+      let chatBusy = false;
+      const deadline = Date.now() + request.wait;
+
+      const finish = (value: unknown) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (waiters.get(request.watcher) === cancel) {
+          waiters.delete(request.watcher);
+        }
+        resolve(value);
+      };
+      const cancel = () => finish({ unchanged: true });
+      waiters.set(request.watcher, cancel);
+
+      const checkChat = (terminal: MobileTerminal) => {
+        const checkedAt = chatChecked.get(request.watcher) ?? 0;
+        if (chatBusy || Date.now() - checkedAt < CHAT_EVERY_MS) return;
+        chatBusy = true;
+        chatChecked.set(request.watcher, Date.now());
+        invoke<Record<string, unknown>>("agent_chat", {
+          pane: terminal.leaf,
+          since: request.since.chat,
+        })
+          .then((chat) => {
+            if (done || chat.unchanged === true) return;
+            const version =
+              chat.available === true && typeof chat.version === "string"
+                ? chat.version
+                : "none";
+            if (version !== request.since.chat) {
+              finish({ chat: { ...chat, version } });
+            }
+          })
+          .catch(() => {
+            if (!done && request.since.chat !== "none") {
+              finish({ chat: { available: false, version: "none" } });
+            }
+          })
+          .finally(() => {
+            chatBusy = false;
+          });
+      };
+
+      const check = () => {
+        if (done) return;
+        const list = ctx.list();
+        const shown =
+          request.leaf === null
+            ? undefined
+            : list.terminals.find((item) => item.leaf === request.leaf);
+        if (request.view === "chat" && shown) checkChat(shown);
+        const reply: Record<string, unknown> = {};
+        const listVersion = versionOf(list);
+        if (listVersion !== request.since.list) {
+          reply.list = { version: listVersion, ...list };
+        }
+        const decisions = decisionsFor(list.terminals);
+        const decisionsVersion = versionOf(decisions);
+        if (decisionsVersion !== request.since.decisions) {
+          reply.decisions = { version: decisionsVersion, items: decisions };
+        }
+        if (request.dash) {
+          const decided = new Set(decisions.map((item) => item.leaf));
+          const dash = dashFor(list.terminals, decided, () => {
+            if (!done) {
+              clearTimeout(timer);
+              check();
+            }
+          });
+          if (dash) {
+            const dashVersion = versionOf(dash);
+            if (dashVersion !== request.since.dash) {
+              reply.dash = { version: dashVersion, ...dash };
+            }
+          }
+        }
+        const terminal = shown;
+        // The chat view keeps the screen too: its questions become answer buttons.
+        if (request.leaf !== null) {
+          let part: ScreenPart;
+          if (!terminal) {
+            part = { version: "gone", gone: true };
+          } else if (terminal.cold) {
+            ctx.warmTab(terminal.tab);
+            part = { version: "starting", starting: true };
+          } else {
+            // The screen is read again only once the terminal changed.
+            const revision = leafRevision(terminal.leaf);
+            if (!screen || revision !== screenRevision || revision === null) {
+              screen = readScreen(terminal, request.lines);
+              screenRevision = revision;
+            }
+            part = screen;
+          }
+          if (part.version !== request.since.screen) reply.screen = part;
+        }
+        if (Object.keys(reply).length > 0) {
+          finish(reply);
+          return;
+        }
+        if (Date.now() >= deadline) {
+          finish({ unchanged: true });
+          return;
+        }
+        timer = setTimeout(check, Math.min(TICK_MS, deadline - Date.now()));
+      };
+      check();
+    });
+  }
+
+  return {
+    watch(params: unknown): Promise<unknown> {
+      if (disposed) throw new MobileRequestError("Terax is reloading");
+      const request = parseWatch(params);
+      if (ctx.seen) {
+        // Only panes the phone may see, so a private tab is never touched.
+        const listed = new Set(
+          ctx.list().terminals.map((terminal) => terminal.leaf),
+        );
+        const seen = [
+          ...request.seen,
+          ...(request.leaf === null ? [] : [request.leaf]),
+        ].filter((leaf) => listed.has(leaf));
+        if (seen.length > 0) ctx.seen(seen);
+      }
+      waiters.get(request.watcher)?.();
+      if (waiters.size >= MAX_WAITERS) {
+        throw new MobileRequestError("too many phones are waiting");
+      }
+      return wait(request);
+    },
+    dispose(): void {
+      disposed = true;
+      chatChecked.clear();
+      briefs.clear();
+      prompts.clear();
+      for (const cancel of [...waiters.values()]) cancel();
+    },
+  };
+}

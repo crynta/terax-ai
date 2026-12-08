@@ -170,6 +170,10 @@ export type Preferences = {
   terminalRenderer: TerminalRendererSetting;
   /** Paired phones may see MenuTools' sessions, stats and power controls. */
   mobileShareMac: boolean;
+  /** Terminal panes are framed cards with a header (program, folder, status, actions). */
+  paneFrames: boolean;
+  /** Space between framed panes: one rounded sheet with 1 px dividers, or separate cards. */
+  paneGap: PaneGap;
   terminalScreenReader: boolean;
   terminalCursorBlink: boolean;
   terminalCursorStyle: TerminalCursorStyle;
@@ -279,6 +283,8 @@ const LEGACY_KEY_SHOW_HIDDEN_DIRS = "showHiddenDirectories";
 const KEY_EXPLORER_GIT_DECORATIONS = "explorerGitDecorations";
 const KEY_TERMINAL_RENDERER = "terminalRenderer";
 const KEY_MOBILE_SHARE_MAC = "mobileShareMac";
+const KEY_PANE_FRAMES = "paneFrames";
+const KEY_PANE_GAP = "paneGap";
 const KEY_TERMINAL_SCREEN_READER = "terminalScreenReader";
 const KEY_TERMINAL_CURSOR_BLINK = "terminalCursorBlink";
 const KEY_TERMINAL_CURSOR_STYLE = "terminalCursorStyle";
@@ -384,6 +390,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   explorerGitDecorations: true,
   terminalRenderer: "auto",
   mobileShareMac: true,
+  paneFrames: true,
+  paneGap: "8",
   terminalScreenReader: false,
   terminalCursorBlink: false,
   terminalCursorStyle: "bar",
@@ -553,6 +561,8 @@ export async function loadPreferences(): Promise<Preferences> {
       get<string>(KEY_TERMINAL_RENDERER),
     ),
     mobileShareMac: get<boolean>(KEY_MOBILE_SHARE_MAC) !== false,
+    paneFrames: get<boolean>(KEY_PANE_FRAMES) !== false,
+    paneGap: coercePaneGap(get<unknown>(KEY_PANE_GAP)),
     terminalScreenReader: get<boolean>(KEY_TERMINAL_SCREEN_READER) === true,
     terminalCursorBlink:
       get<boolean>(KEY_TERMINAL_CURSOR_BLINK) ??
@@ -937,6 +947,14 @@ export async function setMobileShareMac(value: boolean): Promise<void> {
   await writePref(KEY_MOBILE_SHARE_MAC, value);
 }
 
+export async function setPaneFrames(value: boolean): Promise<void> {
+  await writePref(KEY_PANE_FRAMES, value);
+}
+
+export async function setPaneGap(value: PaneGap): Promise<void> {
+  await writePref(KEY_PANE_GAP, coercePaneGap(value));
+}
+
 export async function setTerminalScreenReader(value: boolean): Promise<void> {
   await writePref(KEY_TERMINAL_SCREEN_READER, value);
 }
@@ -963,6 +981,14 @@ const TERMINAL_FONT_WEIGHT_VALUES = new Set(["normal", "500", "600", "bold"]);
 
 /** Renderer for new terminals: WebGPU with WebGL fallback, WebGPU, or WebGL. */
 export type TerminalRendererSetting = "auto" | "webgpu" | "webgl";
+
+export const PANE_GAPS = ["off", "4", "8", "12"] as const;
+export type PaneGap = (typeof PANE_GAPS)[number];
+
+export function coercePaneGap(value: unknown): PaneGap {
+  const v = typeof value === "number" ? String(value) : value;
+  return (PANE_GAPS as readonly unknown[]).includes(v) ? (v as PaneGap) : "8";
+}
 
 export function coerceTerminalRenderer(
   value: unknown,
@@ -1157,6 +1183,8 @@ export async function onPreferencesChange(
     [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
     [KEY_TERMINAL_RENDERER]: "terminalRenderer",
     [KEY_MOBILE_SHARE_MAC]: "mobileShareMac",
+    [KEY_PANE_FRAMES]: "paneFrames",
+    [KEY_PANE_GAP]: "paneGap",
     [KEY_TERMINAL_SCREEN_READER]: "terminalScreenReader",
     [KEY_TERMINAL_CURSOR_BLINK]: "terminalCursorBlink",
     [KEY_TERMINAL_CURSOR_STYLE]: "terminalCursorStyle",

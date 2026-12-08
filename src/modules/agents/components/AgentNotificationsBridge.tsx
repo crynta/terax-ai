@@ -1,8 +1,14 @@
+import { agentIconKey } from "@/modules/agents/lib/agentIcon";
+import {
+  decisionSummary,
+  latestDecision,
+} from "@/modules/mobile/lib/decisions";
 import {
   forgetAgentSignal,
   notifyPhone,
   recordAgentSignal,
 } from "@/modules/mobile/lib/push";
+import { currentDecisions } from "@/modules/mobile/phoneDecisions";
 import { ORCHESTRA_SPACE_ID } from "@/modules/orchestra/lib/space";
 import type { Tab } from "@/modules/tabs";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -72,11 +78,17 @@ function route(
   // Private tabs never leave the machine, so their agents never reach the phone.
   const tab = ctx.tabs.find((t) => t.id === session.tabId);
   if (tab?.kind === "terminal" && !tab.private) {
+    // A permission request says what it wants; other alerts name the tab.
+    const asking =
+      kind === "attention"
+        ? latestDecision(currentDecisions(), session.leafId)
+        : null;
     notifyPhone({
       kind,
       title: heading,
-      body: info?.title,
+      body: asking ? decisionSummary(asking) : info?.title,
       leaf: session.leafId,
+      agent: agentIconKey(session.agent) || "agent",
     });
   }
 }

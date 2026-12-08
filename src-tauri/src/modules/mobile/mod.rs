@@ -35,17 +35,25 @@ use pairing::{Auth, Denied, DeviceInfo};
 const REQUEST_EVENT: &str = "terax:mobile-request";
 const STATUS_EVENT: &str = "terax:mobile-status";
 const MAC_HIDDEN: &str = "Sharing MenuTools data is turned off in Terax.";
-const METHODS: &[&str] = &["list", "screen", "send", "key", "open", "close"];
+const METHODS: &[&str] = &[
+    "list", "screen", "send", "key", "scroll", "open", "close", "watch", "decide",
+];
 const FRONTEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest a phone's `watch` may wait for a change before it is answered as unchanged.
+const MAX_WATCH: Duration = Duration::from_secs(25);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 16;
 const MAX_PENDING: usize = 32;
+const FAREWELL_GRACE: Duration = Duration::from_millis(300);
 
 const INDEX_HTML: &str = include_str!("page/index.html");
 const APP_JS: &str = include_str!("page/app.js");
 const APP_CSS: &str = include_str!("page/app.css");
 const CRYPTO_JS: &str = include_str!("page/crypto.js");
 const SCREEN_JS: &str = include_str!("page/screen.js");
+const CHAT_JS: &str = include_str!("page/chat.js");
+const ORBIT_JS: &str = include_str!("page/orbit.js");
+const DIALS_JS: &str = include_str!("page/dials.js");
 const SERVICE_WORKER_JS: &str = include_str!("page/sw.js");
 const MANIFEST: &str = include_str!("page/manifest.webmanifest");
 /// The app icons a phone shows when the page is installed, and on notifications.
@@ -61,6 +69,28 @@ const IMAGES: &[(&str, &[u8])] = &[
         include_bytes!("page/apple-touch-icon.png"),
     ),
     ("/badge-96.png", include_bytes!("page/badge-96.png")),
+    // Agent marks for notifications; `sw.js` names them in AGENT_ICONS.
+    ("/agent-claude.png", include_bytes!("page/agent-claude.png")),
+    ("/agent-codex.png", include_bytes!("page/agent-codex.png")),
+    (
+        "/agent-antigravity.png",
+        include_bytes!("page/agent-antigravity.png"),
+    ),
+    ("/agent-gemini.png", include_bytes!("page/agent-gemini.png")),
+    (
+        "/agent-opencode.png",
+        include_bytes!("page/agent-opencode.png"),
+    ),
+    ("/agent-grok.png", include_bytes!("page/agent-grok.png")),
+    ("/agent-qwen.png", include_bytes!("page/agent-qwen.png")),
+    (
+        "/agent-copilot.png",
+        include_bytes!("page/agent-copilot.png"),
+    ),
+    ("/agent-kimi.png", include_bytes!("page/agent-kimi.png")),
+    ("/agent-pi.png", include_bytes!("page/agent-pi.png")),
+    ("/agent-cursor.png", include_bytes!("page/agent-cursor.png")),
+    ("/agent-agent.png", include_bytes!("page/agent-agent.png")),
 ];
 /// Every page file, so other methods on them get 405 rather than 404.
 const PAGE_PATHS: &[&str] = &[
@@ -68,6 +98,9 @@ const PAGE_PATHS: &[&str] = &[
     "/app.js",
     "/crypto.js",
     "/screen.js",
+    "/chat.js",
+    "/orbit.js",
+    "/dials.js",
     "/sw.js",
     "/app.css",
     "/manifest.webmanifest",
@@ -171,10 +204,38 @@ impl Server {
     }
 }
 
+/// A request waiting for the window's answer. A `watch` is a phone waiting
+/// for the next change, which a goodbye can answer instead.
+struct PendingReply {
+    sender: SyncSender<FrontendReply>,
+    watch: bool,
+}
+
+/// Why the link to phones is about to go away, told to every waiting `watch`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Farewell {
+    /// The Mac is going to sleep.
+    Sleep,
+    /// Terax is quitting.
+    Closed,
+    /// Phone access was turned off.
+    Off,
+}
+
+impl Farewell {
+    fn as_str(self) -> &'static str {
+        match self {
+            Farewell::Sleep => "sleep",
+            Farewell::Closed => "closed",
+            Farewell::Off => "off",
+        }
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     server: Mutex<Option<Server>>,
-    pending: Mutex<HashMap<u64, SyncSender<FrontendReply>>>,
+    pending: Mutex<HashMap<u64, PendingReply>>,
     next_request: AtomicU64,
     generation: AtomicU64,
     /// The user turned off sharing MenuTools data with phones. Shared with the alarm watcher.
@@ -187,11 +248,49 @@ struct Inner {
 pub struct MobileState(Arc<Inner>);
 
 impl MobileState {
+    /// Terax is quitting: phones waiting for changes learn it before the link closes.
     pub fn shutdown(&self) {
+        self.stop(Farewell::Closed);
+    }
+
+    fn stop(&self, reason: Farewell) {
         let server = self.0.server.lock().expect("mobile server poisoned").take();
         if let Some(server) = server {
+            if self.farewell(reason) > 0 {
+                // Lets the answers leave through the tunnel before it closes.
+                thread::sleep(FAREWELL_GRACE);
+            }
             stop_server(server);
         }
+    }
+
+    /// Answers every waiting `watch` with the reason the link is going away.
+    /// Returns how many were answered.
+    pub fn farewell(&self, reason: Farewell) -> usize {
+        let watches: Vec<SyncSender<FrontendReply>> = {
+            let mut pending = self.0.pending.lock().expect("mobile pending poisoned");
+            let ids: Vec<u64> = pending
+                .iter()
+                .filter(|(_, entry)| entry.watch)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.iter()
+                .filter_map(|id| pending.remove(id))
+                .map(|entry| entry.sender)
+                .collect()
+        };
+        watches
+            .into_iter()
+            .filter(|sender| {
+                sender
+                    .send(FrontendReply {
+                        ok: true,
+                        result: json!({ "farewell": reason.as_str() }),
+                        error: None,
+                    })
+                    .is_ok()
+            })
+            .count()
     }
 
     fn status(&self) -> MobileStatus {
@@ -508,7 +607,7 @@ pub async fn mobile_stop(
 ) -> Result<(), String> {
     let state = state.inner().clone();
     let stopping = state.clone();
-    tauri::async_runtime::spawn_blocking(move || stopping.shutdown())
+    tauri::async_runtime::spawn_blocking(move || stopping.stop(Farewell::Off))
         .await
         .map_err(|error| format!("stop phone access: {error}"))?;
     emit_status(&app, &state);
@@ -637,7 +736,7 @@ pub fn mobile_respond(
         .lock()
         .expect("mobile pending poisoned")
         .remove(&request_id);
-    sender.is_some_and(|sender| sender.send(reply).is_ok())
+    sender.is_some_and(|entry| entry.sender.send(reply).is_ok())
 }
 
 #[derive(Clone)]
@@ -715,6 +814,9 @@ fn route(request: &http::Request, ctx: &ServeContext) -> Reply {
         ("GET", "/app.js") => (200, js, APP_JS.as_bytes().into()),
         ("GET", "/crypto.js") => (200, js, CRYPTO_JS.as_bytes().into()),
         ("GET", "/screen.js") => (200, js, SCREEN_JS.as_bytes().into()),
+        ("GET", "/chat.js") => (200, js, CHAT_JS.as_bytes().into()),
+        ("GET", "/orbit.js") => (200, js, ORBIT_JS.as_bytes().into()),
+        ("GET", "/dials.js") => (200, js, DIALS_JS.as_bytes().into()),
         ("GET", "/sw.js") => (200, js, SERVICE_WORKER_JS.as_bytes().into()),
         ("GET", "/manifest.webmanifest") => {
             (200, "application/manifest+json", MANIFEST.as_bytes().into())
@@ -864,6 +966,10 @@ fn answer_push(
             .map(|()| json!({ "ok": true }))
             .map_err(|error| (400, error.to_string())),
         "push.unsubscribe" => Ok(json!({ "removed": push.unsubscribe(device) })),
+        "push.prefs" => push
+            .set_prefs(device, params)
+            .map(|()| json!({ "ok": true }))
+            .map_err(|error| (400, error.to_string())),
         _ => return None,
     };
     Some(result)
@@ -925,16 +1031,37 @@ fn link_sessions_with(
     status
 }
 
+/// How long the window may take to answer: a `watch` waits for a change up
+/// to its own limit (capped), everything else answers at once.
+fn reply_timeout(method: &str, params: &Value) -> Duration {
+    if method != "watch" {
+        return FRONTEND_TIMEOUT;
+    }
+    let wait = params
+        .get("wait")
+        .and_then(Value::as_u64)
+        .map_or(Duration::ZERO, Duration::from_millis)
+        .min(MAX_WATCH);
+    wait + FRONTEND_TIMEOUT
+}
+
 fn forward(ctx: &ServeContext, method: &str, params: Value) -> Result<Value, (u16, String)> {
     let inner = &ctx.state.0;
     let id = inner.next_request.fetch_add(1, Ordering::AcqRel);
     let (sender, receiver) = mpsc::sync_channel(1);
+    let timeout = reply_timeout(method, &params);
     {
         let mut pending = inner.pending.lock().expect("mobile pending poisoned");
         if pending.len() >= MAX_PENDING {
             return Err((429, "too many pending requests".into()));
         }
-        pending.insert(id, sender);
+        pending.insert(
+            id,
+            PendingReply {
+                sender,
+                watch: method == "watch",
+            },
+        );
     }
     let payload = json!({ "id": id, "method": method, "params": params });
     if ctx.app.emit_to("main", REQUEST_EVENT, payload).is_err() {
@@ -945,7 +1072,7 @@ fn forward(ctx: &ServeContext, method: &str, params: Value) -> Result<Value, (u1
             .remove(&id);
         return Err((502, "Terax window unavailable".into()));
     }
-    match receiver.recv_timeout(FRONTEND_TIMEOUT) {
+    match receiver.recv_timeout(timeout) {
         Ok(reply) if reply.ok => Ok(reply.result),
         Ok(reply) => Err((400, reply.error.unwrap_or_else(|| "request failed".into()))),
         Err(_) => {
@@ -986,6 +1113,78 @@ mod tests {
             );
         }
         assert!(page_image("/../icon-192.png").is_none());
+    }
+
+    #[test]
+    fn every_agent_icon_the_service_worker_names_is_served() {
+        let list = SERVICE_WORKER_JS
+            .split("const AGENT_ICONS = [")
+            .nth(1)
+            .and_then(|rest| rest.split(']').next())
+            .expect("sw.js lists AGENT_ICONS");
+        let names: Vec<&str> = list
+            .split(',')
+            .map(|name| name.trim().trim_matches('"'))
+            .filter(|name| !name.is_empty())
+            .collect();
+        assert!(names.len() >= 10, "{names:?}");
+        for name in names {
+            let bytes = page_image(&format!("/agent-{name}.png"))
+                .unwrap_or_else(|| panic!("agent-{name}.png is not served"));
+            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
+    }
+
+    #[test]
+    fn only_a_watch_waits_longer_and_never_past_its_cap() {
+        assert_eq!(
+            reply_timeout("screen", &json!({ "wait": 20_000 })),
+            FRONTEND_TIMEOUT
+        );
+        assert_eq!(
+            reply_timeout("watch", &json!({ "wait": 20_000 })),
+            Duration::from_secs(20) + FRONTEND_TIMEOUT
+        );
+        assert_eq!(
+            reply_timeout("watch", &json!({ "wait": 999_999_999 })),
+            MAX_WATCH + FRONTEND_TIMEOUT
+        );
+        assert_eq!(
+            reply_timeout("watch", &json!({ "wait": "x" })),
+            FRONTEND_TIMEOUT
+        );
+    }
+
+    #[test]
+    fn a_farewell_answers_only_waiting_watches() {
+        let state = MobileState::default();
+        let (watch, watched) = mpsc::sync_channel(1);
+        let (other, untouched) = mpsc::sync_channel(1);
+        {
+            let mut pending = state.0.pending.lock().unwrap();
+            pending.insert(
+                1,
+                PendingReply {
+                    sender: watch,
+                    watch: true,
+                },
+            );
+            pending.insert(
+                2,
+                PendingReply {
+                    sender: other,
+                    watch: false,
+                },
+            );
+        }
+        assert_eq!(state.farewell(Farewell::Sleep), 1);
+        assert_eq!(
+            watched.try_recv().unwrap().result,
+            json!({ "farewell": "sleep" })
+        );
+        assert!(untouched.try_recv().is_err());
+        assert_eq!(state.0.pending.lock().unwrap().len(), 1);
+        assert_eq!(state.farewell(Farewell::Closed), 0);
     }
 
     #[test]

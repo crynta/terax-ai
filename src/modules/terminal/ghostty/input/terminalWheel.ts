@@ -119,3 +119,107 @@ export function cursorKeySequence(
   const final = direction === "up" ? "A" : "B";
   return applicationCursorKeys ? `\x1bO${final}` : `\x1b[${final}`;
 }
+
+const mouseEncoder = new TextEncoder();
+
+export type MouseEncoding = {
+  /** DEC 1006: SGR reports. */
+  readonly sgr: boolean;
+  /** DEC 1005: UTF-8 coordinates. */
+  readonly utf8: boolean;
+};
+
+/** One xterm mouse report; `button` already carries the modifier bits. */
+export function encodeMouseReport(
+  report: {
+    readonly button: number;
+    readonly modifiers: number;
+    readonly col: number;
+    readonly row: number;
+    readonly release: boolean;
+  },
+  encoding: MouseEncoding,
+): Uint8Array {
+  const { button, modifiers, col, row, release } = report;
+  if (encoding.sgr)
+    return mouseEncoder.encode(
+      `\x1b[<${button};${col};${row}${release ? "m" : "M"}`,
+    );
+  const legacyButton = release ? 3 + modifiers : button;
+  const limit = encoding.utf8 ? 2047 : 255;
+  const bytes = [
+    27,
+    91,
+    77,
+    legacyButton + 32,
+    Math.min(limit, col + 32),
+    Math.min(limit, row + 32),
+  ];
+  return encoding.utf8
+    ? mouseEncoder.encode(String.fromCharCode(...bytes))
+    : Uint8Array.from(bytes);
+}
+
+export type ProgramWheelModel = {
+  readonly cols: number;
+  readonly rows: number;
+  modes(): {
+    readonly mouseTracking: boolean;
+    readonly alternateScreen: boolean;
+  };
+  mode(mode: number): boolean;
+};
+
+/**
+ * How a wheel without a pointer (a phone) reaches the program, or null when
+ * it would move the terminal's own scrollback, which such a viewer scrolls
+ * itself. A full-screen program owns its viewport, so it scrolls for every
+ * viewer at once.
+ */
+export function programWheelRoute(
+  model: ProgramWheelModel,
+): "report" | "arrows" | null {
+  const modes = model.modes();
+  const route = wheelRoute({
+    mouseTracking: modes.mouseTracking,
+    shiftKey: false,
+    alternateScreen: modes.alternateScreen,
+    alternateScroll: modes.alternateScreen && model.mode(1007),
+  });
+  return route === "scrollback" ? null : route;
+}
+
+/**
+ * The bytes for `steps` wheel steps (reports or lines, by route; positive
+ * toward newer output), at most `MAX_WHEEL_REPORTS_PER_EVENT`. Reports point
+ * at the upper middle of the grid, away from a prompt drawn at the bottom.
+ */
+export function programWheelInput(
+  model: ProgramWheelModel,
+  steps: number,
+): Uint8Array | null {
+  const route = programWheelRoute(model);
+  const times = Number.isFinite(steps)
+    ? Math.min(MAX_WHEEL_REPORTS_PER_EVENT, Math.abs(Math.trunc(steps)))
+    : 0;
+  if (route === null || times === 0) return null;
+  const up = steps < 0;
+  if (route === "arrows")
+    return mouseEncoder.encode(
+      cursorKeySequence(up ? "up" : "down", model.mode(1)).repeat(times),
+    );
+  const report = encodeMouseReport(
+    {
+      button: up ? 64 : 65,
+      modifiers: 0,
+      col: Math.max(1, Math.ceil(model.cols / 2)),
+      row: Math.max(1, Math.ceil(model.rows / 3)),
+      release: false,
+    },
+    { sgr: model.mode(1006), utf8: model.mode(1005) },
+  );
+  const bytes = new Uint8Array(report.length * times);
+  for (let index = 0; index < times; index++)
+    bytes.set(report, index * report.length);
+  return bytes;
+}

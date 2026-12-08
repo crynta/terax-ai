@@ -294,3 +294,80 @@ export function swapLeafInDirection(
   const second = findLeaf(tree, targetId);
   return first && second ? swapLeaves(tree, first, second) : tree;
 }
+
+export type PaneEdge = "left" | "right" | "top" | "bottom";
+
+function stripSlots(node: PaneNode): PaneNode {
+  if (isLeaf(node)) {
+    if (node.slotId === undefined) return node;
+    const { slotId: _slot, ...leaf } = node;
+    return leaf;
+  }
+  return { ...node, children: node.children.map(stripSlots) };
+}
+
+function insertBeside(
+  node: PaneNode,
+  targetId: PaneId,
+  leaf: PaneNode,
+  dir: SplitDir,
+  before: boolean,
+  splitId: PaneId,
+): PaneNode {
+  if (isLeaf(node)) {
+    if (node.id !== targetId) return node;
+    return {
+      kind: "split",
+      id: splitId,
+      dir,
+      children: before ? [leaf, node] : [node, leaf],
+    };
+  }
+  if (node.dir === dir) {
+    const idx = node.children.findIndex((c) => isLeaf(c) && c.id === targetId);
+    if (idx >= 0) {
+      const at = before ? idx : idx + 1;
+      return {
+        ...node,
+        children: [
+          ...node.children.slice(0, at),
+          leaf,
+          ...node.children.slice(at),
+        ],
+      };
+    }
+  }
+  return {
+    ...node,
+    children: node.children.map((c) =>
+      insertBeside(c, targetId, leaf, dir, before, splitId),
+    ),
+  };
+}
+
+/**
+ * Move a leaf onto another: beside it at `edge`, or swapped with it when `edge`
+ * is null. Returns the tree unchanged when either leaf is missing or they are
+ * the same. A move re-keys the panes (slot ids are dropped), a swap keeps them.
+ */
+export function moveLeaf(
+  tree: PaneNode,
+  leafId: PaneId,
+  targetId: PaneId,
+  edge: PaneEdge | null,
+  newSplitId: PaneId,
+): PaneNode {
+  if (leafId === targetId) return tree;
+  const leaf = findLeaf(tree, leafId);
+  const target = findLeaf(tree, targetId);
+  if (!leaf || !target) return tree;
+  if (edge === null) return swapLeaves(tree, leaf, target);
+  const rest = removeLeaf(tree, leafId);
+  if (!rest) return tree;
+  const moved: PaneNode = { kind: "leaf", id: leaf.id, cwd: leaf.cwd };
+  const dir: SplitDir = edge === "left" || edge === "right" ? "row" : "col";
+  const before = edge === "left" || edge === "top";
+  return stripSlots(
+    insertBeside(rest, targetId, moved, dir, before, newSplitId),
+  );
+}

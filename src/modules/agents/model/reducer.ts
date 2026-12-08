@@ -151,13 +151,49 @@ function setState(
   };
 }
 
-function quiet(agent: Agent): Agent {
+/** Blocked on an answer from the user (not merely sitting at its prompt). */
+export function waitsOnUser(
+  agent: Pick<Agent, "state" | "waitingReason">,
+): boolean {
+  return (
+    agent.state === "needs-approval" ||
+    (agent.state === "needs-input" && agent.waitingReason !== "idle")
+  );
+}
+
+/**
+ * The agent with its tools and approvals settled. Sub-agents can outlive the
+ * turn that started them (Claude's background agents keep running after it
+ * stops), so a turn's end keeps them all, a new prompt keeps a batch that is
+ * still running, and only the session ending or restarting drops every one.
+ */
+/**
+ * On a new prompt: a batch with one still running stays whole (Claude reports
+ * a finished background agent to itself as a new message, which must not drop
+ * it from its batch); a batch that has ended is cleared.
+ */
+function keepBatch(subagents: Agent["subagents"]): Agent["subagents"] {
+  const running = Object.values(subagents).some(
+    (sub) => sub.state === "running",
+  );
+  return running ? subagents : {};
+}
+
+function quiet(
+  agent: Agent,
+  subagents: "all" | "running" | "none" = "all",
+): Agent {
   return {
     ...agent,
     currentTool: null,
     runningTools: {},
     pendingPermissions: [],
-    subagents: {},
+    subagents:
+      subagents === "all"
+        ? agent.subagents
+        : subagents === "none"
+          ? {}
+          : keepBatch(agent.subagents),
   };
 }
 
@@ -244,6 +280,15 @@ export function reduceAgents(
       }
       return put(registry, setState(agent, "idle", null, event.at));
     }
+    case "answered": {
+      // Only a question or approval the agent waits on; an idle prompt is not one.
+      const agent = registry[event.ptyId];
+      if (!agent || !waitsOnUser(agent)) return registry;
+      return put(registry, {
+        ...setState(agent, "working", null, event.at),
+        pendingPermissions: [],
+      });
+    }
     case "remove": {
       if (!(event.ptyId in registry)) return registry;
       const next = { ...registry };
@@ -281,7 +326,7 @@ function reduceSignal(
     }
     case "exited": {
       if (!current || current.state === "exited") return registry;
-      const exited = setState(quiet(current), "exited", null, at);
+      const exited = setState(quiet(current, "none"), "exited", null, at);
       return put(registry, exited);
     }
     case "working":
@@ -345,7 +390,7 @@ function applyHook(agent: Agent, event: AgentHookEvent): Agent {
   switch (event.kind) {
     case "session-start": {
       if (event.reason === "compact") return agent;
-      const fresh = quiet(agent);
+      const fresh = quiet(agent, "none");
       return setState(
         { ...fresh, turn: 0, lastPrompt: null },
         "idle",
@@ -356,7 +401,7 @@ function applyHook(agent: Agent, event: AgentHookEvent): Agent {
     case "prompt":
       return setState(
         {
-          ...quiet(agent),
+          ...quiet(agent, "running"),
           turn: agent.turn + 1,
           lastPrompt: event.message ?? agent.lastPrompt,
         },
@@ -522,7 +567,7 @@ function applyHook(agent: Agent, event: AgentHookEvent): Agent {
       const subagent = event.subagent;
       if (!subagent) return agent;
       const previous = agent.subagents[subagent.id];
-      return {
+      const next: Agent = {
         ...agent,
         subagents: newest(
           {
@@ -539,8 +584,18 @@ function applyHook(agent: Agent, event: AgentHookEvent): Agent {
           MAX_SUBAGENTS,
         ),
       };
+      // The last background sub-agent finishing after the agent's own turn
+      // ended is the news: the agent is done (unseen) again.
+      const busy = Object.values(next.subagents).some(
+        (sub) => sub.state === "running",
+      );
+      return !busy &&
+        previous?.state === "running" &&
+        (agent.state === "idle" || agent.state === "done")
+        ? setState(next, "done", null, at)
+        : next;
     }
     case "session-end":
-      return setState(quiet(agent), "idle", null, at);
+      return setState(quiet(agent, "none"), "idle", null, at);
   }
 }
