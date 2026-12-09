@@ -1,5 +1,5 @@
 import type { Attachment, WorkspaceEnv } from "@/core/commands";
-import { ChromePopover } from "@/ui/ChromePopover";
+import { checkReadable } from "@/core/pathReadPolicy";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import {
@@ -7,10 +7,19 @@ import {
   ArrowUp01Icon,
   Cancel01Icon,
 } from "@hugeicons/core-free-icons";
-import { checkReadable } from "@/core/pathReadPolicy";
-import type { JSX } from "@solidjs/web";
-import { createSignal, For, Loading, lazy, onCleanup, Show } from "solid-js";
+import { type JSX, Portal } from "@solidjs/web";
+import {
+  createEffect,
+  createSignal,
+  createUniqueId,
+  For,
+  Loading,
+  lazy,
+  onCleanup,
+  Show,
+} from "solid-js";
 import { composerTrigger, createComposerPicker } from "./composerPicker";
+import type { ProviderId } from "./config";
 
 const VoiceInput = lazy(() => import("./VoiceInput"));
 
@@ -24,6 +33,11 @@ export interface Draft {
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_DATA_URL_BYTES = Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 128;
+const MAX_TEXT_BYTES = 200_000;
+const TEXT_EXTENSIONS =
+  /(?:^Dockerfile$|\.(?:txt|md|json|ya?ml|toml|sh|zsh|bash|py|jsx?|tsx?|rs|go|java|c|cpp|h|hpp|html|css|csv|log|config|conf|ini|dockerfile)$)/i;
+const ACCEPTED_FILES =
+  "image/png,image/jpeg,image/gif,image/webp,image/bmp,image/avif,text/*,.txt,.md,.json,.yaml,.yml,.toml,.sh,.zsh,.bash,.py,.js,.jsx,.ts,.tsx,.rs,.go,.java,.c,.cpp,.h,.hpp,.html,.css,.csv,.log,.config,.conf,.ini,.dockerfile";
 const IMAGE_MIME = /^image\/(?:png|jpeg|gif|webp|bmp|avif)$/i;
 
 export function ChatComposer(props: {
@@ -38,7 +52,8 @@ export function ChatComposer(props: {
   models: ModelChoice[];
   favoriteModelIds: readonly string[];
   recentModelIds: readonly string[];
-  activeFile?: string | null;
+  controlsHost?: HTMLElement;
+  providerAvailable?: (provider: ProviderId) => boolean;
   planMode: boolean;
   pendingEdits: number;
   onDraft: (draft: Draft) => void;
@@ -51,29 +66,44 @@ export function ChatComposer(props: {
   onCancel: () => void;
   onError: (error: unknown) => void;
 }) {
+  const id = createUniqueId();
+  const listId = `${id}-suggestions`;
   let fileInput!: HTMLInputElement;
   let textarea!: HTMLTextAreaElement;
   const picker = createComposerPicker(
     () => props.workspaceRoot,
     () => props.workspace,
   );
-  const updatePicker = () =>
-    picker.setTrigger(composerTrigger(textarea.value, textarea.selectionStart));
-  function pick(index: number) {
+  let dismissed: ReturnType<typeof composerTrigger>;
+  const updatePicker = () => {
+    const trigger =
+      textarea.selectionStart === textarea.selectionEnd
+        ? composerTrigger(textarea.value, textarea.selectionStart)
+        : undefined;
+    if (
+      trigger &&
+      dismissed &&
+      trigger.kind === dismissed.kind &&
+      trigger.start === dismissed.start &&
+      trigger.end === dismissed.end &&
+      trigger.query === dismissed.query
+    )
+      return;
+    dismissed = undefined;
+    picker.setTrigger(trigger);
+  };
+  function replaceTrigger(token: string, path?: string) {
     const match = picker.trigger();
-    const item = picker.choices()[index];
-    if (!match || !item) return;
+    if (!match) return;
     const draft = props.draft;
-    const replacement = item.path ? "" : `${item.token} `;
+    const after = draft.text.slice(match.end);
+    const replacement = token && !/^\s/.test(after) ? `${token} ` : token;
     props.onDraft({
       ...draft,
-      text:
-        draft.text.slice(0, match.start) +
-        replacement +
-        draft.text.slice(match.end),
+      text: draft.text.slice(0, match.start) + replacement + after,
       paths:
-        item.path && !draft.paths.includes(item.path)
-          ? [...draft.paths, item.path]
+        path && !draft.paths.includes(path)
+          ? [...draft.paths, path]
           : draft.paths,
     });
     picker.setTrigger(undefined);
@@ -85,16 +115,35 @@ export function ChatComposer(props: {
       }
     });
   }
+  function pick(index: number) {
+    const item = picker.choices()[index];
+    if (item) replaceTrigger(item.path ? "" : item.token, item.path);
+  }
   const [attachmentBusy, setAttachmentBusy] = createSignal(false);
-  const [path, setPath] = createSignal("");
   let disposed = false;
   onCleanup(() => {
     disposed = true;
   });
+  if (!globalThis.CSS?.supports?.("field-sizing", "content")) {
+    createEffect(
+      () => props.draft.text,
+      () => {
+        textarea.style.height = "auto";
+        textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
+      },
+    );
+  }
+  createEffect(
+    () => props.busy,
+    (busy, previous) => {
+      if (!busy && previous && props.sessionId) textarea.focus();
+    },
+  );
   const submit = (event: Event) => {
     event.preventDefault();
     if (!canSubmit()) return;
     picker.setTrigger(undefined);
+    textarea.focus();
     const plan = /^[#/]plan(?:\s+(off|exit))?$/i.exec(props.draft.text.trim());
     if (plan) {
       props.onPlanMode(plan[1] ? false : !props.planMode);
@@ -112,12 +161,6 @@ export function ChatComposer(props: {
         props.draft.paths.length ||
         props.draft.attachments.length,
     );
-  const addPath = (path: string) => {
-    const value = path.trim();
-    if (value && !props.draft.paths.includes(value)) {
-      props.onDraft({ ...props.draft, paths: [...props.draft.paths, value] });
-    }
-  };
   const collectFiles = async (files: FileList | File[]) => {
     if (attachmentBusy()) return;
     const existing = props.draft.attachments.reduce(
@@ -127,7 +170,11 @@ export function ChatComposer(props: {
     );
     const selected = Array.from(files);
     const projected = selected.reduce(
-      (total, file) => total + Math.ceil((file.size * 4) / 3) + 128,
+      (total, file) =>
+        total +
+        (IMAGE_MIME.test(file.type)
+          ? Math.ceil((file.size * 4) / 3) + 128
+          : file.size),
       existing,
     );
     if (projected > MAX_DATA_URL_BYTES) {
@@ -136,7 +183,7 @@ export function ChatComposer(props: {
     }
     setAttachmentBusy(true);
     try {
-      const results = await Promise.allSettled(selected.map(readImage));
+      const results = await Promise.allSettled(selected.map(readAttachment));
       if (disposed) return;
       const accepted = results.flatMap((result) =>
         result.status === "fulfilled" ? [result.value] : [],
@@ -164,6 +211,7 @@ export function ChatComposer(props: {
   };
   return (
     <form
+      id={id}
       onSubmit={submit}
       class="relative m-2 space-y-1.5 rounded-xl border border-border/60 bg-background p-2"
     >
@@ -223,32 +271,71 @@ export function ChatComposer(props: {
           </For>
         </div>
       </Show>
-      <Show when={picker.trigger() && picker.choices().length}>
+      <Show when={picker.trigger()}>
         <div
+          id={listId}
           role="listbox"
           aria-label="Prompt suggestions"
           class="absolute bottom-full left-0 z-20 mb-1 max-h-60 min-w-56 overflow-auto rounded-lg border border-border bg-popover p-1 shadow-lg"
         >
-          <For each={picker.choices()}>
-            {(item, i) => (
-              <button
-                type="button"
-                role="option"
-                aria-selected={i() === picker.index() ? "true" : "false"}
-                class={`block w-full truncate rounded px-2 py-1 text-left text-xs ${i() === picker.index() ? "bg-accent" : ""}`}
-                onPointerDown={(e) => e.preventDefault()}
-                onPointerMove={() => picker.setIndex(i())}
-                onClick={() => pick(i())}
-              >
-                {item.path ? item.label : `${item.token} · ${item.label}`}
-              </button>
-            )}
-          </For>
+          <Show
+            when={picker.choices().length}
+            fallback={
+              <p class="px-2 py-1 text-xs text-muted-foreground" role="status">
+                {picker.trigger()?.kind === "@"
+                  ? picker.searching()
+                    ? "Searching files…"
+                    : "No files found."
+                  : "No matching commands or snippets."}
+              </p>
+            }
+          >
+            <For each={picker.choices()}>
+              {(item, i) => (
+                <button
+                  type="button"
+                  id={`${listId}-${i()}`}
+                  tabindex="-1"
+                  role="option"
+                  aria-selected={i() === picker.index() ? "true" : "false"}
+                  class={`block w-full truncate rounded px-2 py-1 text-left text-xs ${i() === picker.index() ? "bg-accent" : ""}`}
+                  onPointerDown={(e) => e.preventDefault()}
+                  onPointerMove={() => picker.setIndex(i())}
+                  onClick={() => pick(i())}
+                >
+                  {item.path ? item.label : `${item.token} · ${item.label}`}
+                </button>
+              )}
+            </For>
+          </Show>
         </div>
       </Show>
       <textarea
         ref={textarea}
+        aria-controls={picker.trigger() ? listId : undefined}
+        aria-activedescendant={
+          picker.trigger() && picker.choices()[picker.index()]
+            ? `${listId}-${picker.index()}`
+            : undefined
+        }
         onClick={updatePicker}
+        onSelect={updatePicker}
+        onKeyUp={(event) => {
+          if (
+            !event.isComposing &&
+            [
+              "ArrowLeft",
+              "ArrowRight",
+              "ArrowUp",
+              "ArrowDown",
+              "Home",
+              "End",
+              "PageUp",
+              "PageDown",
+            ].includes(event.key)
+          )
+            updatePicker();
+        }}
         onBlur={() => picker.setTrigger(undefined)}
         aria-label="Message"
         placeholder="Ask Terax anything   -   # for snippets and commands, @ for files"
@@ -256,14 +343,19 @@ export function ChatComposer(props: {
         value={props.draft.text}
         onInput={(event) => {
           props.onDraft({ ...props.draft, text: event.currentTarget.value });
+          dismissed = undefined;
           updatePicker();
         }}
         onPaste={paste}
         onKeyDown={(event) => {
           if (event.isComposing) return;
           const count = picker.choices().length;
-          if (picker.trigger() && count) {
-            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          const match = picker.trigger();
+          if (match) {
+            if (
+              count &&
+              (event.key === "ArrowDown" || event.key === "ArrowUp")
+            ) {
               event.preventDefault();
               picker.setIndex(
                 (i) =>
@@ -273,12 +365,15 @@ export function ChatComposer(props: {
             }
             if (event.key === "Escape") {
               event.preventDefault();
-              picker.setTrigger(undefined);
+              dismissed = match;
+              if (match.kind === "@") replaceTrigger("");
+              else picker.setTrigger(undefined);
               return;
             }
             if (
-              event.key === "Tab" ||
-              (event.key === "Enter" && !event.shiftKey)
+              count &&
+              (event.key === "Tab" ||
+                (event.key === "Enter" && !event.shiftKey))
             ) {
               event.preventDefault();
               pick(picker.index());
@@ -289,91 +384,35 @@ export function ChatComposer(props: {
             submit(event);
           }
         }}
-        class="max-h-40 w-full resize-none bg-transparent px-1 text-[13px] leading-relaxed outline-none placeholder:text-muted-foreground/60"
+        class="field-sizing-content max-h-40 min-h-5 w-full resize-none bg-transparent px-1 text-[13px] leading-relaxed outline-none placeholder:text-muted-foreground/60"
       />
+      <Show when={props.controlsHost} fallback={<Controls />}>
+        {(host) => (
+          <Portal mount={host()}>
+            <Controls />
+          </Portal>
+        )}
+      </Show>
+    </form>
+  );
+
+  function Controls() {
+    return (
       <div class="flex items-center gap-1">
-        <ChromePopover
-          label="Attach context"
-          side="top"
-          class="w-64 space-y-1.5 p-2"
-          trigger={({ id, open, toggle }) => (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              title="Attach context"
-              aria-label="Attach context"
-              aria-haspopup="dialog"
-              aria-expanded={open() ? "true" : "false"}
-              aria-controls={id}
-              disabled={props.busy || attachmentBusy()}
-              onClick={toggle}
-            >
-              <Icon icon={Add01Icon} size={13} strokeWidth={1.75} />
-            </Button>
-          )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          title="Attach files"
+          aria-label="Attach files"
+          disabled={props.busy || attachmentBusy()}
+          onClick={() => fileInput.click()}
         >
-          {(close) => (
-            <>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={() => {
-                  close();
-                  fileInput.click();
-                }}
-              >
-                Choose images…
-              </Button>
-              <Show when={props.activeFile}>
-                {(file) => (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => {
-                      addPath(file());
-                      close();
-                    }}
-                  >
-                    Attach active file
-                  </Button>
-                )}
-              </Show>
-              <div class="flex gap-1">
-                <input
-                  value={path()}
-                  onInput={(event) => setPath(event.currentTarget.value)}
-                  aria-label="Workspace file path"
-                  placeholder="Workspace file path"
-                  class="min-w-0 flex-1 rounded border border-border bg-background px-1 text-xs"
-                  onKeyDown={(event) => {
-                    if (event.key !== "Enter") return;
-                    event.preventDefault();
-                    addPath(path());
-                    setPath("");
-                    close();
-                  }}
-                />
-                <Button
-                  type="button"
-                  size="xs"
-                  onClick={() => {
-                    addPath(path());
-                    setPath("");
-                    close();
-                  }}
-                >
-                  Attach
-                </Button>
-              </div>
-            </>
-          )}
-        </ChromePopover>
+          <Icon icon={Add01Icon} size={13} strokeWidth={1.75} />
+        </Button>
         <input
           type="file"
-          accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,image/avif"
+          accept={ACCEPTED_FILES}
           multiple
           ref={fileInput}
           class="hidden"
@@ -400,6 +439,7 @@ export function ChatComposer(props: {
           onSelect={props.onModel}
           onFavorite={props.onFavoriteModel}
           onSettings={props.onSettings}
+          providerAvailable={props.providerAvailable}
         />
         <Loading>
           <VoiceInput
@@ -419,6 +459,7 @@ export function ChatComposer(props: {
           fallback={
             <Button
               type="submit"
+              form={id}
               size="icon-xs"
               aria-label="Send"
               title="Send"
@@ -443,8 +484,8 @@ export function ChatComposer(props: {
           </Button>
         </Show>
       </div>
-    </form>
-  );
+    );
+  }
 }
 
 function Chip(props: { label: string; onRemove: () => void }) {
@@ -465,11 +506,27 @@ function Chip(props: { label: string; onRemove: () => void }) {
   );
 }
 
-async function readImage(file: File): Promise<Attachment> {
+async function readAttachment(file: File): Promise<Attachment> {
   const allowed = checkReadable(file.webkitRelativePath || file.name);
   if (!allowed.ok) throw new Error(allowed.reason);
-  if (!IMAGE_MIME.test(file.type))
-    throw new Error(`Use a workspace path to attach ${file.name}.`);
+  if (!IMAGE_MIME.test(file.type)) {
+    if (
+      (!file.type.startsWith("text/") && !TEXT_EXTENSIONS.test(file.name)) ||
+      file.size > MAX_TEXT_BYTES
+    )
+      throw new Error(
+        `Cannot attach ${file.name}. Choose an image or a text file up to 200 KB.`,
+      );
+    const text = await file.text();
+    if (text.includes("\0"))
+      throw new Error(`Cannot attach binary file ${file.name}.`);
+    return {
+      kind: "text",
+      name: file.name,
+      mediaType: file.type || "text/plain",
+      text,
+    };
+  }
   const url = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));

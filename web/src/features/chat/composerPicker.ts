@@ -5,7 +5,7 @@ import { createEffect, createSignal } from "solid-js";
 interface Trigger {
   start: number;
   end: number;
-  kind: string;
+  kind: "@" | "#" | "/";
   query: string;
 }
 
@@ -14,13 +14,15 @@ export function composerTrigger(
   caret: number,
 ): Trigger | undefined {
   const before = text.slice(0, caret);
-  const match = /(?:^|\s)([@#])([^\s@#]*)$/.exec(before);
+  const match = /(?:^|\s)(?:@([^\s@]*)|([#/])([a-z0-9-]*))$/i.exec(before);
   if (!match) return;
+  const query = match[1] ?? match[3];
+  const kind = match[2] === "/" ? "/" : match[2] === "#" ? "#" : "@";
   return {
-    start: caret - match[2].length - 1,
+    start: caret - query.length - 1,
     end: caret,
-    kind: match[1],
-    query: match[2],
+    kind,
+    query,
   };
 }
 
@@ -43,13 +45,22 @@ export function createComposerPicker(
   const [trigger, setTrigger] = createSignal<Trigger>();
   const [choices, setChoices] = createSignal<Choice[]>([]);
   const [index, setIndex] = createSignal(0);
+  const [searching, setSearching] = createSignal(false);
+  let fileRoot: string | null | undefined;
+  let fileDistro: string | undefined;
   const requestKey = crypto.randomUUID();
   createEffect(
     () => ({ match: trigger(), path: root(), workspace: env() }),
     ({ match, path, workspace }) => {
       let current = true;
       setIndex(0);
-      setChoices([]);
+      const distro = workspace?.kind === "wsl" ? workspace.distro : undefined;
+      const reuseFiles =
+        match?.kind === "@" && path === fileRoot && distro === fileDistro;
+      fileRoot = match?.kind === "@" ? path : undefined;
+      fileDistro = match?.kind === "@" ? distro : undefined;
+      if (!reuseFiles || !match) setChoices([]);
+      setSearching(match?.kind === "@" && Boolean(path));
       if (!match) return;
       const query = match.query.toLowerCase();
       const filter = (values: Choice[]) =>
@@ -60,7 +71,22 @@ export function createComposerPicker(
               v.label.toLowerCase().includes(query),
           )
           .slice(0, 12);
-      if (match.kind === "#") setChoices(filter(builtins));
+      if (match.kind !== "@") {
+        setChoices(
+          filter(
+            match.kind === "/"
+              ? builtins.map((item) => ({
+                  ...item,
+                  token: `/${item.token.slice(1)}`,
+                }))
+              : builtins,
+          ),
+        );
+        if (match.kind === "/") return;
+      } else if (!path) {
+        setChoices([]);
+        return;
+      }
       const timer = setTimeout(async () => {
         try {
           if (match.kind === "@") {
@@ -75,9 +101,9 @@ export function createComposerPicker(
               true,
               false,
             );
-            if (current && !files.cancelled)
+            if (current)
               setChoices(
-                files.hits
+                (files.cancelled ? [] : files.hits)
                   .filter((f) => checkReadable(f.path).ok)
                   .map((f) => ({ label: f.rel, token: f.name, path: f.path })),
               );
@@ -95,7 +121,9 @@ export function createComposerPicker(
             if (current) setChoices(filter([...builtins, ...values]));
           }
         } catch {
-          /* Manual file paths and typed handles remain available. */
+          if (current && match.kind === "@") setChoices([]);
+        } finally {
+          if (current && match.kind === "@") setSearching(false);
         }
       }, 100);
       return () => {
@@ -104,5 +132,19 @@ export function createComposerPicker(
       };
     },
   );
-  return { trigger, setTrigger, choices, index, setIndex };
+  return {
+    trigger,
+    setTrigger: (next?: Trigger) =>
+      setTrigger((previous) =>
+        previous?.kind === next?.kind &&
+        previous?.start === next?.start &&
+        previous?.query === next?.query
+          ? previous
+          : next,
+      ),
+    choices,
+    searching,
+    index,
+    setIndex,
+  };
 }

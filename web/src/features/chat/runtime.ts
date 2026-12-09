@@ -34,6 +34,7 @@ export const chatClient = {
       ...MODELS.map((model) => ({
         id: model.id,
         name: model.label,
+        providerId: model.provider,
         provider: PROVIDERS.find((provider) => provider.id === model.provider)
           ?.label,
         description: model.description,
@@ -47,6 +48,7 @@ export const chatClient = {
         id: compatModelIdForEndpoint(endpoint.id),
         name: endpoint.name || endpoint.modelId,
         provider: "OpenAI Compatible",
+        providerId: "openai-compatible" as const,
         keywords: endpoint.modelId,
       })),
     ];

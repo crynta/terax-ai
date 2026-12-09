@@ -7,18 +7,26 @@ import type {
   Value,
   WorkspaceEnv,
 } from "@/core/commands";
-import { ChromePopover } from "@/ui/ChromePopover";
+import { cn } from "@/core/utils";
+import { getModelContextLimit, type ProviderId } from "@/features/chat/config";
 import { Button } from "@/ui/button";
+import { ChromePopover } from "@/ui/ChromePopover";
 import { Icon } from "@/ui/Icon";
 import {
+  AbsoluteIcon,
   Add01Icon,
   ArrowDown01Icon,
   Cancel01Icon,
+  CodeIcon,
   Delete02Icon,
   Edit02Icon,
+  PaintBrush04Icon,
+  PencilEdit02Icon,
+  Settings01Icon,
+  ShieldUserIcon,
+  SparklesIcon,
+  Tick02Icon,
 } from "@hugeicons/core-free-icons";
-import { cn } from "@/core/utils";
-import { getModelContextLimit } from "@/features/chat/config";
 import { Portal } from "@solidjs/web";
 import {
   createEffect,
@@ -31,6 +39,7 @@ import {
 } from "solid-js";
 import { ChatComposer, type Draft } from "./ChatComposer";
 import { ChatContext } from "./ChatContext";
+import type { InsertCommand } from "./ChatMarkdown";
 import { ChatMessages } from "./ChatMessages";
 import { ReviewPlan } from "./ReviewPlan";
 import { type ChatClient, chatClient } from "./runtime";
@@ -59,15 +68,38 @@ export interface ChatPaneProps {
   attachmentPath?: string;
   onAttachmentConsumed?: () => void;
   composerHost?: HTMLElement;
+  controlsHost?: HTMLElement;
+  providerAvailable?: (provider: ProviderId) => boolean;
+  onAgentStatus?: (
+    state: { label: string; error?: boolean } | undefined,
+  ) => void;
+  onApprovalPending?: () => void;
   onOpenConversation?: () => void;
   onExpand?: () => void;
   onClose: () => void;
-  onOpenSettings: () => void;
-  onRunInTerminal?: (command: string) => void;
+  onOpenSettings: (section?: "models" | "agents") => void;
+  onRunInTerminal?: InsertCommand;
   onReviewEdit?: (
     sessionId: string,
     edit: QueuedEdit_Serialize,
   ) => Promise<void>;
+}
+
+const profileIcons = {
+  coder: CodeIcon,
+  architect: AbsoluteIcon,
+  reviewer: PencilEdit02Icon,
+  security: ShieldUserIcon,
+  designer: PaintBrush04Icon,
+  spark: SparklesIcon,
+};
+
+interface ProfileChoice {
+  id: string;
+  name: string;
+  description?: string;
+  icon: keyof typeof profileIcons;
+  builtIn: boolean;
 }
 
 function sameIds(left?: string[], right?: string[]) {
@@ -96,9 +128,10 @@ export default function ChatPane(props: ChatPaneProps) {
   const contextHost = document.createElement("div");
   const [sessions, setSessions] = createSignal<SessionList_Serialize>();
   const [sessionId, setSessionId] = createSignal<string>();
-  const [profiles, setProfiles] = createSignal<{ id: string; name: string }[]>(
-    [],
-  );
+  const [profiles, setProfiles] = createSignal<ProfileChoice[]>([]);
+  const activeProfile = () =>
+    profiles().find((item) => item.id === profileId());
+  const managedGroups = [true, false];
   const [profileId, setProfileId] = createSignal("");
   const [profilePending, setProfilePending] = createSignal(false);
   const [error, setError] = createSignal<string>();
@@ -109,6 +142,18 @@ export default function ChatPane(props: ChatPaneProps) {
   const [changingSession, setChangingSession] = createSignal(false);
   const [draft, setDraft] = createSignal<Draft>(emptyDraft());
   const [planMode, setPlanMode] = createSignal(false);
+  const [approvalSession, setApprovalSession] = createSignal<string>();
+  const [viewStatus, setViewStatus] = createSignal<{
+    label: string;
+    error?: boolean;
+  }>();
+  const lastApproval = new Map<string, string>();
+  const watchApproval = (id: string, approval: string) => {
+    if (lastApproval.get(id) === approval) return;
+    lastApproval.set(id, approval);
+    setApprovalSession(id);
+    props.onApprovalPending?.();
+  };
   let changing = false;
   let disposed = false;
   let listLoad = 0;
@@ -116,6 +161,7 @@ export default function ChatPane(props: ChatPaneProps) {
   let savingProfile = false;
   onCleanup(() => {
     disposed = true;
+    props.onAgentStatus?.(undefined);
   });
 
   const failed = (error: unknown) => {
@@ -141,12 +187,27 @@ export default function ChatPane(props: ChatPaneProps) {
     const load = ++profileLoad;
     const result = await client().aiProfilesLoad();
     if (disposed || load !== profileLoad) return;
-    const options = [...result.builtin, ...result.custom].flatMap((entry) => {
-      const profile = record(entry);
-      const id = string(profile?.id);
-      const name = string(profile?.name);
-      return id && name ? [{ id, name }] : [];
-    });
+    const options = managedGroups.flatMap((builtIn) =>
+      (builtIn ? result.builtin : result.custom).flatMap((entry) => {
+        const profile = record(entry);
+        const id = string(profile?.id);
+        const name = string(profile?.name);
+        const icon = string(profile?.icon);
+        if (!id || !name) return [];
+        return [
+          {
+            id,
+            name,
+            description: string(profile?.description),
+            icon:
+              icon && Object.hasOwn(profileIcons, icon)
+                ? (icon as ProfileChoice["icon"])
+                : ("spark" as const),
+            builtIn,
+          },
+        ];
+      }),
+    );
     setProfiles(options);
     setProfileId(result.activeId);
   };
@@ -192,6 +253,33 @@ export default function ChatPane(props: ChatPaneProps) {
     }
   };
 
+  createEffect(
+    () => ({
+      id: approvalSession(),
+      active: sessionId(),
+      busy: changingSession(),
+    }),
+    ({ id, active, busy }) => {
+      if (!id || busy) return;
+      setApprovalSession(undefined);
+      if (id !== active) void switchSession(id);
+    },
+  );
+
+  const backgroundSessions = createMemo(() =>
+    props.onApprovalPending
+      ? [...pendingSessions()].filter((id) => id !== sessionId())
+      : [],
+  );
+  createEffect(
+    () =>
+      viewStatus() ??
+      (backgroundSessions().length ? { label: "Working…" } : undefined),
+    (status) => {
+      props.onAgentStatus?.(status);
+    },
+  );
+
   const newSession = async (onlyIfEmpty = false) => {
     if (changing) return;
     changing = true;
@@ -210,7 +298,7 @@ export default function ChatPane(props: ChatPaneProps) {
   };
 
   const deleteSession = async (id: string) => {
-    if (changing) return;
+    if (changing || pendingSessions().has(id)) return;
     changing = true;
     setChangingSession(true);
     try {
@@ -280,21 +368,91 @@ export default function ChatPane(props: ChatPaneProps) {
         )}
       >
         <div class="flex min-w-0 items-center gap-1.5">
-          <select
-            aria-label="Assistant profile"
-            title="Assistant profile"
-            value={profileId()}
-            disabled={profilePending()}
-            onChange={(event) => void profile(event.currentTarget.value)}
-            class="max-w-32 truncate rounded-md border-none bg-transparent text-[11px] font-medium outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          <ChromePopover
+            label="Assistant profile"
+            menu
+            class="min-w-60 p-1"
+            trigger={({ id, open, toggle }) => (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                aria-label="Assistant profile"
+                aria-haspopup="menu"
+                aria-controls={id}
+                aria-expanded={open() ? "true" : "false"}
+                disabled={profilePending()}
+                onClick={toggle}
+              >
+                <Icon
+                  icon={profileIcons[activeProfile()?.icon ?? "spark"]}
+                  size={11}
+                />
+                <span class="max-w-28 truncate">
+                  {activeProfile()?.name ?? "Terax"}
+                </span>
+                <Icon icon={ArrowDown01Icon} size={10} />
+              </Button>
+            )}
           >
-            <Show when={!profiles().length}>
-              <option value="">Terax</option>
-            </Show>
-            <For each={profiles()} keyed={(item) => item.id}>
-              {(item) => <option value={item().id}>{item().name}</option>}
-            </For>
-          </select>
+            {(close) => (
+              <>
+                <For each={managedGroups}>
+                  {(builtIn) => {
+                    const options = () =>
+                      profiles().filter((item) => item.builtIn === builtIn);
+                    return (
+                      <Show when={options().length}>
+                        <div class="px-2 py-1 text-[10px] font-medium uppercase text-muted-foreground">
+                          {builtIn ? "Built-in" : "Custom"}
+                        </div>
+                        <For each={options()} keyed={(item) => item.id}>
+                          {(item) => (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class="flex w-full items-start gap-2 rounded-md p-2 text-left text-xs hover:bg-accent focus-visible:bg-accent"
+                              onClick={() => {
+                                close();
+                                void profile(item().id);
+                              }}
+                            >
+                              <Icon
+                                icon={profileIcons[item().icon]}
+                                size={13}
+                                class="mt-0.5 shrink-0 text-muted-foreground"
+                              />
+                              <span class="flex min-w-0 flex-1 flex-col">
+                                <span class="truncate">{item().name}</span>
+                                <span class="truncate text-[10.5px] text-muted-foreground">
+                                  {item().description}
+                                </span>
+                              </span>
+                              <Show when={item().id === profileId()}>
+                                <Icon icon={Tick02Icon} size={12} />
+                              </Show>
+                            </button>
+                          )}
+                        </For>
+                      </Show>
+                    );
+                  }}
+                </For>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="flex w-full items-center gap-2 rounded-md p-2 text-left text-xs text-muted-foreground hover:bg-accent focus-visible:bg-accent"
+                  onClick={() => {
+                    close();
+                    props.onOpenSettings("agents");
+                  }}
+                >
+                  <Icon icon={Settings01Icon} size={12} />
+                  Manage agents…
+                </button>
+              </>
+            )}
+          </ChromePopover>
           {contextHost}
         </div>
         <div class="flex min-w-0 items-center gap-1">
@@ -349,6 +507,18 @@ export default function ChatPane(props: ChatPaneProps) {
           </button>
         </div>
       </Show>
+      <For each={backgroundSessions()}>
+        {(id) => {
+          const topic = createMemo(() => client().useTurn(id));
+          createEffect(
+            () => string(record(record(topic().value)?.pendingApproval)?.id),
+            (approval) => {
+              if (approval) watchApproval(id, approval);
+            },
+          );
+          return null;
+        }}
+      </For>
       <Show
         when={sessionId()}
         keyed
@@ -379,6 +549,14 @@ export default function ChatPane(props: ChatPaneProps) {
             onExpand={props.onExpand}
             contextHost={contextHost}
             onRunInTerminal={props.onRunInTerminal}
+            providerAvailable={props.providerAvailable}
+            controlsHost={props.controlsHost}
+            onAgentStatus={setViewStatus}
+            onApproval={
+              props.onApprovalPending
+                ? (approval) => watchApproval(id, approval)
+                : undefined
+            }
             client={client()}
             visible={props.visible}
             settings={props.settings}
@@ -409,7 +587,8 @@ export default function ChatPane(props: ChatPaneProps) {
 }
 
 function ChatSession(
-  props: Omit<ChatPaneProps, "onClose" | "client"> & {
+  props: Omit<ChatPaneProps, "onClose" | "client" | "onApprovalPending"> & {
+    onApproval?: (id: string) => void;
     sessionId: string;
     client: ChatClient;
     pending: boolean;
@@ -446,10 +625,6 @@ function ChatSession(
   const [recentsOverride, setRecentsOverride] = createSignal<string[]>();
   let modelWrite: Promise<unknown> | undefined;
   let favoriteWrite: Promise<unknown> | undefined;
-  const [costOrigin, setCostOrigin] = createSignal<{
-    modelId: string;
-    previousAttempt?: string;
-  }>();
   const models = createMemo(() => props.client.models(props.settings));
   const [retryDraft, setRetryDraft] = createSignal<Draft>();
   let launch: { initialAttempt?: string } | undefined;
@@ -461,6 +636,7 @@ function ChatSession(
   let projected: TurnView | undefined;
   onCleanup(() => {
     disposed = true;
+    props.onAgentStatus?.(undefined);
   });
 
   const setError = (error: unknown) => {
@@ -510,8 +686,11 @@ function ChatSession(
     }
   };
 
+  const observeTurn = createMemo(
+    () => props.visible !== false || props.pending || submitting(),
+  );
   const topic = createMemo(() =>
-    props.visible === false ? undefined : props.client.useTurn(props.sessionId),
+    observeTurn() ? props.client.useTurn(props.sessionId) : undefined,
   );
   createEffect(
     () => readTurn(topic()?.value, projected),
@@ -693,6 +872,18 @@ function ChatSession(
     }
   });
 
+  createEffect(
+    () => {
+      const turn = view();
+      const approval =
+        turn?.pendingApproval?.id ??
+        string(record(turn?.approval?.approval)?.id);
+      return busy() && approval !== answered() ? approval : undefined;
+    },
+    (approval) => {
+      if (approval) props.onApproval?.(approval);
+    },
+  );
   const liveMessages = createMemo(() => {
     const turn = view();
     return busy() &&
@@ -735,6 +926,25 @@ function ChatSession(
       return lastFailedUser()?.turnError;
   };
 
+  const statusLabel = createMemo(() => {
+    if (!busy()) return undefined;
+    if (view()?.pendingApproval || view()?.approval) return "Awaiting approval";
+    return view()?.step ?? "Working…";
+  });
+  const statusError = createMemo(() => !busy() && Boolean(visibleError()));
+  createEffect(
+    () => [statusLabel(), statusError()] as const,
+    ([label, error]) => {
+      props.onAgentStatus?.(
+        label
+          ? { label }
+          : error
+            ? { label: "Assistant error", error }
+            : undefined,
+      );
+    },
+  );
+
   const run = async (input: Draft, retryUserId?: string) => {
     if (
       launch ||
@@ -758,14 +968,6 @@ function ChatSession(
     launch = launchState;
     setSubmitting(true);
     const selectedModel = modelId();
-    setCostOrigin(
-      selectedModel
-        ? {
-            modelId: selectedModel,
-            previousAttempt: launchState.initialAttempt,
-          }
-        : undefined,
-    );
     props.onOpenConversation?.();
     setFailure(undefined);
     setRetryDraft(undefined);
@@ -901,7 +1103,8 @@ function ChatSession(
       modelId={modelId()}
       favoriteModelIds={favorites()}
       recentModelIds={recents()}
-      activeFile={props.activeFile}
+      controlsHost={props.controlsHost}
+      providerAvailable={props.providerAvailable}
       planMode={props.planMode}
       pendingEdits={plan().length}
       onDraft={props.onDraft}
@@ -913,7 +1116,7 @@ function ChatSession(
         setReview(true);
         void loadPlan();
       }}
-      onSettings={props.onOpenSettings}
+      onSettings={() => props.onOpenSettings("models")}
       onSubmit={() => void run(props.draft)}
       onCancel={() => void cancel()}
       onError={setError}
@@ -926,12 +1129,7 @@ function ChatSession(
         <ChatContext
           history={durableMessages()}
           projected={liveMessages()}
-          latestTurn={view()?.messages ?? []}
-          lastTurnModelId={
-            view()?.attempt !== costOrigin()?.previousAttempt
-              ? costOrigin()?.modelId
-              : undefined
-          }
+          modelId={modelId()}
           modelName={
             models().find((model) => model.id === modelId())?.name ?? modelId()
           }

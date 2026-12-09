@@ -1,6 +1,6 @@
-import { ChromePopover } from "@/ui/ChromePopover";
-import { Button } from "@/ui/button";
 import { estimateCost } from "@/features/chat/config";
+import { Button } from "@/ui/button";
+import { ChromePopover } from "@/ui/ChromePopover";
 import { createMemo, Show } from "solid-js";
 import type { ChatMessage, TokenUsage } from "./turnView";
 
@@ -45,9 +45,8 @@ function stats(messages: ChatMessage[]) {
 export function ChatContext(props: {
   history: ChatMessage[];
   projected: ChatMessage[];
-  latestTurn: ChatMessage[];
   modelName: string;
-  lastTurnModelId?: string;
+  modelId: string;
   limit: number;
 }) {
   const history = createMemo(() => stats(props.history));
@@ -67,20 +66,12 @@ export function ChatContext(props: {
       : undefined;
   };
   const cost = createMemo(() => {
-    if (!props.lastTurnModelId) return;
-    const { inputTokens, outputTokens, cachedInputTokens } = stats(
-      props.latestTurn,
-    ).total;
-    if (
-      inputTokens === undefined ||
-      outputTokens === undefined ||
-      cachedInputTokens === undefined
-    )
-      return;
-    const value = estimateCost(props.lastTurnModelId, {
+    const { inputTokens, outputTokens, cachedInputTokens } = total();
+    if (inputTokens === undefined || outputTokens === undefined) return;
+    const value = estimateCost(props.modelId, {
       inputTokens,
       outputTokens,
-      cachedInputTokens,
+      cachedInputTokens: cachedInputTokens ?? 0,
     });
     return value === null
       ? undefined
@@ -142,7 +133,7 @@ export function ChatContext(props: {
             <Row label="Session input" value={format(total().inputTokens)} />
             <Row label="Session output" value={format(total().outputTokens)} />
             <Row label="Cache hit" value={cacheRate()} />
-            <Row label="Last turn cost" value={cost()} />
+            <Row label="Session cost" value={cost()} />
             <Row label="Window" value={compact.format(props.limit)} />
           </dl>
           <p class="bg-secondary p-2 text-[10px] text-muted-foreground">

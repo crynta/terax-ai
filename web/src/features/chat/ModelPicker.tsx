@@ -1,18 +1,20 @@
-import { ChromePopover } from "@/ui/ChromePopover";
+import { cn } from "@/core/utils";
 import { Button } from "@/ui/button";
+import { ChromePopover } from "@/ui/ChromePopover";
 import { Icon } from "@/ui/Icon";
 import {
   ArrowDown01Icon,
   FavouriteIcon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
-import { cn } from "@/core/utils";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { type ProviderId, providerNeedsKey } from "./config";
 
 export interface ModelChoice {
   id: string;
   name: string;
   provider?: string;
+  providerId?: ProviderId;
   description?: string;
   keywords?: string;
 }
@@ -27,6 +29,7 @@ export function ModelPicker(props: {
   onSelect: (id: string) => void;
   onFavorite: (id: string) => void;
   onSettings: () => void;
+  providerAvailable?: (provider: ProviderId) => boolean;
 }) {
   const [query, setQuery] = createSignal("");
   const [tab, setTab] = createSignal<(typeof tabs)[number]>("All");
@@ -35,6 +38,14 @@ export function ModelPicker(props: {
   const catalogue = createMemo(
     () => new Map(props.models.map((model) => [model.id, model])),
   );
+  const missingKey = (model: ModelChoice | undefined) => {
+    const id = model?.providerId;
+    return (
+      id !== undefined &&
+      providerNeedsKey(id) &&
+      props.providerAvailable?.(id) === false
+    );
+  };
   const providers = createMemo(() => [
     ...new Set(props.models.flatMap((model) => model.provider ?? [])),
   ]);
@@ -79,7 +90,17 @@ export function ModelPicker(props: {
           type="button"
           size="xs"
           variant="ghost"
-          class="ml-auto min-w-0 max-w-36 gap-1 px-1 text-[11px] text-muted-foreground"
+          class={cn(
+            "ml-auto min-w-0 max-w-36 gap-1 px-1 text-[11px]",
+            missingKey(catalogue().get(props.selected))
+              ? "text-amber-700 dark:text-amber-400"
+              : "text-muted-foreground",
+          )}
+          title={
+            missingKey(catalogue().get(props.selected))
+              ? "No API key"
+              : undefined
+          }
           aria-label="Model"
           aria-haspopup="dialog"
           aria-controls={id}
@@ -90,6 +111,9 @@ export function ModelPicker(props: {
             {catalogue().get(props.selected)?.name ??
               (props.selected || "Default model")}
           </span>
+          <Show when={missingKey(catalogue().get(props.selected))}>
+            <span class="shrink-0">No key</span>
+          </Show>
           <Icon icon={ArrowDown01Icon} size={11} strokeWidth={2} />
         </Button>
       )}
@@ -97,8 +121,9 @@ export function ModelPicker(props: {
       {(close) => {
         let list!: HTMLDivElement;
         const choose = (id: string) => {
-          props.onSelect(id);
           close();
+          if (missingKey(catalogue().get(id))) props.onSettings();
+          else props.onSelect(id);
         };
         return (
           <>
@@ -138,7 +163,9 @@ export function ModelPicker(props: {
                         matches().length) %
                       matches().length;
                     setIndex(next);
-                    list.children[next]?.scrollIntoView?.({ block: "nearest" });
+                    list
+                      .querySelectorAll("[data-model-row]")
+                      [next]?.scrollIntoView?.({ block: "nearest" });
                   }
                 }}
               />
@@ -208,9 +235,24 @@ export function ModelPicker(props: {
                     </p>
                   }
                 >
+                  <Show when={provider() && matches().every(missingKey)}>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      class="mx-1 text-amber-700 dark:text-amber-400"
+                      onClick={() => {
+                        close();
+                        props.onSettings();
+                      }}
+                    >
+                      Configure {provider()}
+                    </Button>
+                  </Show>
                   <For each={matches()} keyed={(model) => model.id}>
                     {(model, row) => (
                       <div
+                        data-model-row=""
                         class={cn(
                           "mx-1 flex items-center rounded-md",
                           row() === Math.min(index(), matches().length - 1) &&
@@ -221,7 +263,11 @@ export function ModelPicker(props: {
                         <button
                           type="button"
                           class="min-w-0 flex-1 rounded-md px-2 py-1.5 text-left text-xs focus-visible:ring-1 focus-visible:ring-ring"
-                          aria-label={model().name}
+                          aria-label={
+                            missingKey(model())
+                              ? `Configure ${model().provider ?? model().name} for ${model().name}`
+                              : model().name
+                          }
                           aria-current={
                             model().id === props.selected ? "true" : undefined
                           }
@@ -230,6 +276,11 @@ export function ModelPicker(props: {
                           <span class="block truncate font-medium">
                             {model().name}
                           </span>
+                          <Show when={missingKey(model())}>
+                            <span class="block text-[10px] text-amber-700 dark:text-amber-400">
+                              No API key
+                            </span>
+                          </Show>
                           <Show when={model().description || model().provider}>
                             <span class="block truncate text-[10px] text-muted-foreground">
                               {model().description || model().provider}

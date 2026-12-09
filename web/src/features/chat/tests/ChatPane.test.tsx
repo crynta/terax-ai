@@ -9,7 +9,7 @@ import {
 } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import ChatPane from "../ChatPane";
+import ChatPane, { type ChatPaneProps } from "../ChatPane";
 import type { ChatClient } from "../runtime";
 
 const TEST_SESSION = "session";
@@ -48,7 +48,8 @@ afterEach(() => {
 
 function fixture(
   overrides: Partial<ChatClient> = {},
-  onRunInTerminal?: (command: string) => void,
+  onRunInTerminal?: ChatPaneProps["onRunInTerminal"],
+  props: Partial<ChatPaneProps> = {},
 ) {
   const [topic, setTopic] = createSignal<StateValue>();
   let history: Value[] = [];
@@ -147,6 +148,7 @@ function fixture(
       onRunInTerminal={onRunInTerminal}
       onClose={() => {}}
       onOpenSettings={() => {}}
+      {...props}
     />
   ));
 
@@ -217,14 +219,18 @@ it("responds to the active approval and renders the returned tool result", async
     event,
     {
       type: "toolResult",
-      value: { ...tool, state: "output-available", output: { written: true } },
+      value: {
+        ...tool,
+        state: "output-available",
+        output: { ok: true, path: "example.txt", bytesWritten: 8 },
+      },
     },
   ]);
   expect(view.queryByRole("button", { name: "Approve" })).toBeNull();
   const result = view.getByText("Completed").closest("summary");
   if (!result) throw new Error("Tool result disclosure is missing");
   fireEvent.click(result);
-  expect(await view.findByText(/"written": true/)).toBeDefined();
+  expect(await view.findByText(/(8B)/)).toBeDefined();
 });
 
 it("recovers from an evicted prefix using the native checkpoint and approval identity", async () => {
@@ -503,7 +509,7 @@ it("retries a saved failed user turn by ID without resending the old message", a
   );
 });
 
-it("shows native usage and a priced last turn", async () => {
+it("shows native usage and a priced session", async () => {
   const view = fixture({ models: () => [{ id: "gpt-5.6", name: "GPT 5.6" }] });
   await view.findByText("Ask Terax anything");
   fireEvent.click(view.getByRole("button", { name: "Model" }));
@@ -513,7 +519,21 @@ it("shows native usage and a priced last turn", async () => {
   });
   flush();
   fireEvent.click(view.getByRole("button", { name: "Send" }));
-  view.setHistory([user]);
+  view.setHistory([
+    {
+      id: "previous",
+      role: "assistant",
+      metadata: {
+        usage: {
+          inputTokens: 10_000,
+          outputTokens: 2_000,
+          cachedInputTokens: 1_000,
+        },
+      },
+      parts: [{ type: "text", text: "Earlier result" }],
+    },
+    user,
+  ]);
   view.publish([
     step,
     delta("Done"),
@@ -531,7 +551,9 @@ it("shows native usage and a priced last turn", async () => {
   await screen.findByRole("dialog", { name: "Model context usage" });
   expect(screen.getByText("Last request")).toBeDefined();
   expect(screen.getByText("10%")).toBeDefined();
-  expect(screen.getByText("$0.01")).toBeDefined();
+  expect(screen.getByText("Session cost")).toBeDefined();
+  expect(screen.getByText("11K")).toBeDefined();
+  expect(screen.getByText("$0.12")).toBeDefined();
 });
 
 it("offers the terminal action for a settled shell fence when a terminal is available", async () => {
@@ -549,7 +571,173 @@ it("offers the terminal action for a settled shell fence when a terminal is avai
   ]);
   view.publish([step], { status: "finished" });
   fireEvent.click(
-    await view.findByRole("button", { name: "Run in active terminal" }),
+    await view.findByRole("button", { name: "Insert into active terminal" }),
   );
   expect(run).toHaveBeenCalledExactlyOnceWith(code);
+  await view.findByRole("button", { name: "Sent" });
+});
+
+it("lets users configure a keyless provider or manage agent profiles", async () => {
+  const onOpenSettings = vi.fn();
+  const view = fixture(
+    {
+      models: () => [
+        {
+          id: "locked",
+          name: "Locked Model",
+          provider: "OpenAI",
+          providerId: "openai",
+        },
+      ],
+    },
+    undefined,
+    { onOpenSettings, providerAvailable: () => false },
+  );
+  await view.findByText("Ask Terax anything");
+  fireEvent.click(view.getByRole("button", { name: "Model" }));
+  fireEvent.keyDown(
+    await screen.findByRole("searchbox", { name: "Search models" }),
+    { key: "Enter" },
+  );
+  expect(onOpenSettings).toHaveBeenCalledWith("models");
+  expect(view.client.settingsUpdate).not.toHaveBeenCalled();
+  fireEvent.click(view.getByRole("button", { name: "Assistant profile" }));
+  expect(await screen.findByText("Built-in")).toBeDefined();
+  fireEvent.click(screen.getByRole("menuitem", { name: /Manage agents/ }));
+  expect(onOpenSettings).toHaveBeenCalledWith("agents");
+});
+
+it("keeps a turn observable when hidden and brings its background approval forward", async () => {
+  const [visible, setVisible] = createSignal(true);
+  const onApprovalPending = vi.fn(() => setVisible(true));
+  const onAgentStatus = vi.fn();
+  const view = fixture({}, undefined, {
+    get visible() {
+      return visible();
+    },
+    onApprovalPending,
+    onAgentStatus,
+  });
+  await view.findByText("Ask Terax anything");
+  fireEvent.input(view.getByRole("textbox", { name: "Message" }), {
+    target: { value: "Start a turn" },
+  });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Send" }));
+  await view.findByRole("button", { name: "Stop" });
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Earlier chat" }));
+  await view.findByText("From migrated history");
+  setVisible(false);
+  flush();
+
+  view.setHistory([user, { id: "native", role: "assistant", parts: [tool] }]);
+  view.publish([], {
+    first: 7,
+    pending: { id: "approval", toolCallId: "call" },
+  });
+  await view.findByRole("button", { name: "Deny" });
+  expect(view.client.aiSessionSetActive).toHaveBeenLastCalledWith(TEST_SESSION);
+  expect(onApprovalPending).toHaveBeenCalledOnce();
+  expect(onAgentStatus).toHaveBeenCalledWith({ label: "Awaiting approval" });
+});
+
+it("submits from the external composer controls and refocuses the message", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    const view = fixture({}, undefined, { controlsHost: host });
+    await view.findByText("Ask Terax anything");
+    const input = view.getByRole("textbox", { name: "Message" });
+    fireEvent.input(input, { target: { value: "Send from the status bar" } });
+    flush();
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(host.contains(send)).toBe(true);
+    fireEvent.click(send);
+    expect(view.client.aiStartTurn).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "Send from the status bar" }),
+    );
+    expect(document.activeElement).toBe(input);
+  } finally {
+    host.remove();
+  }
+});
+
+it("opens the slash and file pickers from the caret and removes an escaped file query", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  const input = view.getByRole("textbox", {
+    name: "Message",
+  }) as HTMLTextAreaElement;
+  fireEvent.input(input, { target: { value: "/pla later" } });
+  input.setSelectionRange(4, 4);
+  fireEvent.keyUp(input, { key: "ArrowLeft" });
+  await view.findByRole("option", { name: "/plan · Plan mode" });
+  input.setSelectionRange(input.value.length, input.value.length);
+  fireEvent.keyUp(input, { key: "End" });
+  flush();
+  expect(view.queryByRole("listbox")).toBeNull();
+
+  fireEvent.input(input, { target: { value: "Show @src now" } });
+  input.setSelectionRange(9, 9);
+  fireEvent.keyUp(input, { key: "ArrowLeft" });
+  await view.findByRole("listbox");
+  fireEvent.keyDown(input, { key: "Escape" });
+  flush();
+  expect(input.value).toBe("Show  now");
+  expect(view.queryByRole("listbox")).toBeNull();
+});
+
+it("opens the file picker directly and sends a selected text file as an attachment", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  const hidden =
+    view.container.querySelector<HTMLInputElement>("input[type=file]");
+  if (!hidden) throw new Error("Missing file input");
+  const click = vi.spyOn(hidden, "click").mockImplementation(() => {});
+  fireEvent.click(view.getByRole("button", { name: "Attach files" }));
+  expect(click).toHaveBeenCalledOnce();
+  expect(hidden.accept).toContain(".ts");
+  const file = new File(["export {};"], "example.ts", { type: "text/plain" });
+  fireEvent.change(hidden, { target: { files: [file] } });
+  await view.findByText("example.ts");
+  fireEvent.click(view.getByRole("button", { name: "Send" }));
+  expect(view.client.aiStartTurn).toHaveBeenCalledWith(
+    expect.objectContaining({
+      attachments: [
+        {
+          kind: "text",
+          name: "example.ts",
+          mediaType: "text/plain",
+          text: "export {};",
+        },
+      ],
+    }),
+  );
+});
+
+it("caps the multiline composer height and refocuses when a turn ends", async () => {
+  vi.stubGlobal("CSS", { supports: () => false });
+  let finish!: () => void;
+  const start = vi.fn(
+    () =>
+      new Promise<Awaited<ReturnType<ChatClient["aiStartTurn"]>>>((resolve) => {
+        finish = () =>
+          resolve({ steps: 1, hitStepCap: false, finishReason: "stop" });
+      }),
+  );
+  const view = fixture({ aiStartTurn: start });
+  await view.findByText("Ask Terax anything");
+  const input = view.getByRole("textbox", { name: "Message" });
+  Object.defineProperty(input, "scrollHeight", { value: 240 });
+  fireEvent.input(input, { target: { value: "First line\nSecond line" } });
+  flush();
+  expect(input.style.height).toBe("160px");
+  fireEvent.click(view.getByRole("button", { name: "Send" }));
+  const stop = await view.findByRole("button", { name: "Stop" });
+  stop.focus();
+  expect(document.activeElement).toBe(stop);
+  finish();
+  await view.findByRole("button", { name: "Send" });
+  expect(document.activeElement).toBe(input);
 });
