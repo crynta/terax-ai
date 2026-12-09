@@ -1,6 +1,8 @@
+import { menuRow } from "@/ui/menuStyles";
+import { cn } from "@/core/utils";
 import type { Settings_Serialize } from "@/core/commands";
 import { useTopic } from "@/core/state";
-import { ChromePopover } from "@/ui/ChromePopover";
+import { Dropdown, DropdownItem } from "@/ui/Dropdown";
 import { shortcutLabel } from "@/features/shortcuts";
 import { Icon } from "@/ui/Icon";
 import { toast } from "@/ui/toast";
@@ -312,31 +314,18 @@ function Toolbar(props: {
           <Icon icon={Refresh01Icon} size={12.5} strokeWidth={1.75} />
         </button>
       </Show>
-      <ChromePopover
+      <Dropdown
         label="Block actions"
         align="end"
-        menu
-        class="min-w-44 p-1"
+        class="min-w-44"
         restoreFocus={props.onRestoreFocus}
-        trigger={(trigger) => (
-          <button
-            type="button"
-            title="Block actions"
-            class="bt-btn"
-            aria-haspopup="menu"
-            aria-expanded={trigger.open() ? "true" : "false"}
-            aria-controls={trigger.open() ? trigger.id : undefined}
-            onClick={trigger.toggle}
-          >
+        trigger={(Trigger) => (
+          <Trigger type="button" title="Block actions" class="bt-btn">
             <Icon icon={MoreHorizontalIcon} size={14} strokeWidth={1.75} />
-          </button>
+          </Trigger>
         )}
       >
         {(close) => {
-          const select = (action: () => void) => {
-            close();
-            action();
-          };
           return (
             <>
               <MenuItem
@@ -344,7 +333,7 @@ function Toolbar(props: {
                 label="Run again"
                 disabled={!canRunAgain() || !props.prompt()}
                 onClick={() =>
-                  select(() => props.onRunAgain(props.block().command))
+                  close(() => props.onRunAgain(props.block().command))
                 }
               />
               <MenuItem
@@ -352,14 +341,14 @@ function Toolbar(props: {
                 label="Copy command"
                 disabled={!props.block().command}
                 onClick={() =>
-                  select(() => copy(props.block().command, "Command copied"))
+                  close(() => copy(props.block().command, "Command copied"))
                 }
               />
               <MenuItem
                 icon={ComputerTerminal02Icon}
                 label="Copy output"
                 onClick={() =>
-                  select(() =>
+                  close(() =>
                     withOutput((output) => {
                       if (output) copy(output, "Output copied");
                     }),
@@ -370,7 +359,7 @@ function Toolbar(props: {
                 icon={Copy01Icon}
                 label="Copy command and output"
                 onClick={() =>
-                  select(() => {
+                  close(() => {
                     const command = props.block().command;
                     withOutput((output) =>
                       copy(`$ ${command}\n${output}`, "Block copied"),
@@ -383,7 +372,7 @@ function Toolbar(props: {
                 label="Attach to AI chat"
                 disabled={!props.onAttachToChat}
                 onClick={() =>
-                  select(() => {
+                  close(() => {
                     const command = props.block().command;
                     withOutput((output) => {
                       const capped = capAttachOutput(output);
@@ -397,12 +386,12 @@ function Toolbar(props: {
               <MenuItem
                 icon={Search01Icon}
                 label="Find in block"
-                onClick={() => select(() => props.onSearch(props.block().id))}
+                onClick={() => close(() => props.onSearch(props.block().id))}
               />
             </>
           );
         }}
-      </ChromePopover>
+      </Dropdown>
     </div>
   );
 }
@@ -414,16 +403,16 @@ function MenuItem(props: {
   onClick: () => void;
 }) {
   return (
-    <button
+    <DropdownItem
+      as="button"
       type="button"
-      role="menuitem"
-      class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs outline-none hover:bg-accent focus:bg-accent disabled:opacity-50"
+      class={cn(menuRow, "gap-2 text-xs")}
       disabled={props.disabled}
-      onClick={props.onClick}
+      onSelect={props.onClick}
     >
       <Icon icon={props.icon} size={13} strokeWidth={1.75} />
       {props.label}
-    </button>
+    </DropdownItem>
   );
 }
 

@@ -57,7 +57,7 @@ function space(id: string, name: string): SpaceMeta_Serialize {
 
 const sample = [space("a", "First"), space("b", "Second")];
 
-it("subscribes while open, dispatches create, rename, switch and close, and displays the topic update", () => {
+it("subscribes while open, dispatches create, rename, switch and close, and displays the topic update", async () => {
   const [open, setOpen] = createSignal(false);
   const [spaces, setSpaces] = createSignal(sample);
   const [active, setActive] = createSignal("a");
@@ -74,8 +74,8 @@ it("subscribes while open, dispatches create, rename, switch and close, and disp
   expect(opened).not.toHaveBeenCalled();
   fireEvent.click(ui.getByTitle("Spaces"));
   flush();
+  const dialog = within(await screen.findByRole("dialog", { name: "Spaces" }));
   expect(opened.mock.calls).toEqual([["space:a"], ["space:b"]]);
-  const dialog = within(screen.getByRole("dialog", { name: "Spaces" }));
   fireEvent.click(dialog.getByRole("button", { name: "New space" }));
   expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
     kind: "createSpace",
@@ -115,7 +115,7 @@ it("subscribes while open, dispatches create, rename, switch and close, and disp
   expect(ui.getByTitle("Spaces").textContent).toBe("Build");
 });
 
-it("reorders spaces by the hovered edge and waits for the authoritative list", () => {
+it("reorders spaces by the hovered edge and waits for the authoritative list", async () => {
   const [spaces, setSpaces] = createSignal(sample);
   render(() => (
     <SpaceSwitcher
@@ -127,7 +127,7 @@ it("reorders spaces by the hovered edge and waits for the authoritative list", (
     />
   ));
   flush();
-  const dialog = within(screen.getByRole("dialog"));
+  const dialog = within(await screen.findByRole("dialog"));
   const source = dialog.getByRole("button", { name: "First" });
   const target = dialog.getByRole("button", { name: "Second" });
   Object.defineProperty(document, "elementFromPoint", {
@@ -167,7 +167,7 @@ it("reorders spaces by the hovered edge and waits for the authoritative list", (
   ).toBe("b");
 });
 
-it("renders inactive topic tabs on expansion and dispatches cross-space drops", () => {
+it("renders inactive topic tabs on expansion and dispatches cross-space drops", async () => {
   const [view, setView] = createSignal<SpaceView_Serialize>();
   topics.set("space:b", view);
   render(() => (
@@ -180,7 +180,7 @@ it("renders inactive topic tabs on expansion and dispatches cross-space drops", 
     />
   ));
   flush();
-  const dialog = within(screen.getByRole("dialog"));
+  const dialog = within(await screen.findByRole("dialog"));
   fireEvent.click(dialog.getByLabelText("Expand"));
   flush();
   setView({

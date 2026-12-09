@@ -1,5 +1,5 @@
 import { commands } from "@/core/commands";
-import { ChromePopover } from "@/ui/ChromePopover";
+import { Dropdown } from "@/ui/Dropdown";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
@@ -41,24 +41,20 @@ export function ModelMenu(props: {
   children: (close: () => void) => Element;
 }) {
   return (
-    <ChromePopover
+    <Dropdown
       label={props.label}
       align={props.align}
-      menu
       class={props.class ?? "min-w-70 p-1"}
-      trigger={(trigger) => (
-        <Button
+      trigger={(Trigger) => (
+        <Trigger
+          as={Button}
           aria-label={props.label}
-          aria-haspopup="menu"
-          aria-controls={trigger.open() ? trigger.id : undefined}
-          aria-expanded={trigger.open() ? "true" : "false"}
           variant="outline"
           disabled={props.disabled}
           class={
             props.triggerClass ??
             "h-8 flex-1 justify-between gap-2 px-2.5 text-[11.5px]"
           }
-          onClick={trigger.toggle}
         >
           {props.summary}
           <Show when={!props.triggerClass}>
@@ -69,11 +65,11 @@ export function ModelMenu(props: {
               class="opacity-70"
             />
           </Show>
-        </Button>
+        </Trigger>
       )}
     >
       {(close) => props.children(close)}
-    </ChromePopover>
+    </Dropdown>
   );
 }
 

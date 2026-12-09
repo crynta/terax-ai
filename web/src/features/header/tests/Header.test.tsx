@@ -103,7 +103,7 @@ it("dispatches toolbar actions and manages compact search focus and navigation",
   expect(disconnect).toHaveBeenCalledOnce();
 });
 
-it("uses the Rust badge, acknowledges history and activates a notification", () => {
+it("uses the Rust badge, acknowledges history and activates a notification", async () => {
   const onActivate = vi.fn();
   const [badge, setBadge] = createSignal(11);
   const view = render(() => (
@@ -143,7 +143,9 @@ it("uses the Rust badge, acknowledges history and activates a notification", () 
   expect(native.agentAcknowledge).toHaveBeenCalledWith({
     kind: "read-history",
   });
-  const row = screen.getByRole("button", { name: /Claude Code finished/ });
+  const row = await screen.findByRole("button", {
+    name: /Claude Code finished/,
+  });
   setBadge(0);
   flush();
   expect(view.queryByText("9+")).toBeNull();

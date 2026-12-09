@@ -1,6 +1,6 @@
 import { cn } from "@/core/utils";
 import { Button } from "@/ui/button";
-import { ChromePopover } from "@/ui/ChromePopover";
+import { Popover } from "@/ui/Popover";
 import { Icon } from "@/ui/Icon";
 import {
   ArrowDown01Icon,
@@ -75,11 +75,11 @@ export function ModelPicker(props: {
   });
 
   return (
-    <ChromePopover
+    <Popover
       label="Choose model"
       side="top"
       align="end"
-      class="w-[28rem] rounded-xl"
+      class="w-[28rem] gap-0 overflow-hidden rounded-xl border border-border/70 p-0 shadow-xl"
       onOpen={() => {
         setQuery("");
         setIndex(0);
@@ -320,6 +320,6 @@ export function ModelPicker(props: {
           </>
         );
       }}
-    </ChromePopover>
+    </Popover>
   );
 }

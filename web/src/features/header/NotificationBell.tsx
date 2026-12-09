@@ -8,7 +8,7 @@ import {
 import { AgentPermission } from "@/features/agents";
 import { AgentAlerts } from "@/features/header/AgentAlerts";
 import { AgentMark } from "@/features/header/AgentMark";
-import { ChromePopover } from "@/ui/ChromePopover";
+import { Popover } from "@/ui/Popover";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import {
@@ -73,10 +73,11 @@ export function NotificationBell(props: {
   };
 
   return (
-    <ChromePopover
+    <Popover
       label={label}
       align="end"
-      class="w-80"
+      offset={8}
+      class="w-80 gap-0.5 overflow-hidden p-0"
       onOpen={() => acknowledge("read-history")}
       trigger={(trigger) => (
         <Button
@@ -235,7 +236,7 @@ export function NotificationBell(props: {
           <AgentAlerts />
         </>
       )}
-    </ChromePopover>
+    </Popover>
   );
 }
 

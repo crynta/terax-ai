@@ -1,4 +1,5 @@
-import { ChromePopover } from "@/ui/ChromePopover";
+import { menuRow } from "@/ui/menuStyles";
+import { Dropdown, DropdownItem } from "@/ui/Dropdown";
 import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import { Icon } from "@/ui/Icon";
@@ -99,36 +100,33 @@ export function PreviewAddressBar(props: {
         >
           <Icon icon={ArrowReloadHorizontalIcon} size={14} strokeWidth={1.75} />
         </Button>
-        <ChromePopover
+        <Dropdown
           label="Common dev-server ports"
-          menu
-          class="max-h-80 min-w-56 p-1"
-          trigger={(trigger) => (
-            <Button
+          class="max-h-[min(20rem,var(--kb-popper-content-available-height))] min-w-56"
+          trigger={(Trigger) => (
+            <Trigger
+              as={Button}
               type="button"
               variant="ghost"
               size="sm"
               title="Common dev-server ports"
               aria-label="Common dev-server ports"
-              aria-haspopup="menu"
-              aria-expanded={trigger.open() ? "true" : "false"}
-              aria-controls={trigger.id}
-              onClick={trigger.toggle}
               class="h-7 shrink-0 gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <Icon icon={Globe02Icon} size={13} strokeWidth={1.75} />
               <span class="hidden sm:inline">Ports</span>
-            </Button>
+            </Trigger>
           )}
         >
           {() => (
             <For each={PORT_PRESETS}>
               {(preset) => (
-                <button
-                  role="menuitem"
+                <DropdownItem
+                  as="button"
                   type="button"
-                  class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus:bg-accent"
-                  onClick={() => void tryPort(preset.port)}
+                  class={menuRow}
+                  closeOnSelect={false}
+                  onSelect={() => void tryPort(preset.port)}
                 >
                   <span class="flex-1">{preset.label}</span>
                   <span class="text-xs text-muted-foreground">
@@ -136,11 +134,11 @@ export function PreviewAddressBar(props: {
                       ? "checking…"
                       : `:${preset.port}`}
                   </span>
-                </button>
+                </DropdownItem>
               )}
             </For>
           )}
-        </ChromePopover>
+        </Dropdown>
         <div class="flex min-w-0 flex-1 items-center">
           <Input
             ref={input}

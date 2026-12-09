@@ -1,5 +1,5 @@
 import { commands } from "@/core/commands";
-import { ChromePopover } from "@/ui/ChromePopover";
+import { Popover } from "@/ui/Popover";
 import { Icon } from "@/ui/Icon";
 import { toast } from "@/ui/toast";
 import {
@@ -102,7 +102,7 @@ function InstallPill(props: {
   }
 
   return (
-    <ChromePopover
+    <Popover
       label={`${props.preset.name} language server`}
       side="top"
       class="w-80 p-3 text-xs [&_button]:cursor-pointer"
@@ -181,7 +181,7 @@ function InstallPill(props: {
           </div>
         </>
       )}
-    </ChromePopover>
+    </Popover>
   );
 }
 
@@ -198,7 +198,7 @@ function ServerPill(props: {
         ? "Language server starting"
         : "Language server active";
   return (
-    <ChromePopover
+    <Popover
       label={`${props.preset.name} language server`}
       side="top"
       class={`${props.failure ? "w-72" : "w-64"} p-3 text-xs [&_button]:cursor-pointer`}
@@ -274,7 +274,7 @@ function ServerPill(props: {
           </div>
         </>
       )}
-    </ChromePopover>
+    </Popover>
   );
 }
 

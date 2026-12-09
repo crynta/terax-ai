@@ -2,7 +2,7 @@ import { commands } from "@/core/commands";
 import { commands as settingsCommands } from "@/core/settingsBindings";
 import { KEYRING_SERVICE } from "@/features/chat";
 import { notifyProviderKeysChanged } from "@/core/providerKeys";
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createSignal, untrack } from "solid-js";
 import { useSettings } from "../form";
 
 export function endpointAccount(id: string) {
@@ -24,7 +24,7 @@ export function useCredentials(accounts: () => string) {
 
   createEffect(accounts, (signature) => {
     const requested: string[] = JSON.parse(signature);
-    const current = masks();
+    const current = untrack(masks);
     const names = requested.filter((name) => !Object.hasOwn(current, name));
     if (names.length === 0) return;
     const versions = names.map((name) => revisions.get(name));

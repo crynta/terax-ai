@@ -10,8 +10,16 @@ import type {
 import { cn } from "@/core/utils";
 import { getModelContextLimit, type ProviderId } from "@/features/chat/config";
 import { Button } from "@/ui/button";
-import { ChromePopover } from "@/ui/ChromePopover";
+import { Popover } from "@/ui/Popover";
+import {
+  Dropdown,
+  DropdownGroup,
+  DropdownGroupLabel,
+  DropdownItem,
+  DropdownSeparator,
+} from "@/ui/Dropdown";
 import { Icon } from "@/ui/Icon";
+import { menuRow, menuSeparator } from "@/ui/menuStyles";
 import {
   AbsoluteIcon,
   Add01Icon,
@@ -368,21 +376,17 @@ export default function ChatPane(props: ChatPaneProps) {
         )}
       >
         <div class="flex min-w-0 items-center gap-1.5">
-          <ChromePopover
+          <Dropdown
             label="Assistant profile"
-            menu
-            class="min-w-60 p-1"
-            trigger={({ id, open, toggle }) => (
-              <Button
+            class="min-w-60"
+            trigger={(Trigger) => (
+              <Trigger
+                as={Button}
                 type="button"
                 size="xs"
                 variant="ghost"
                 aria-label="Assistant profile"
-                aria-haspopup="menu"
-                aria-controls={id}
-                aria-expanded={open() ? "true" : "false"}
                 disabled={profilePending()}
-                onClick={toggle}
               >
                 <Icon
                   icon={profileIcons[activeProfile()?.icon ?? "spark"]}
@@ -392,7 +396,7 @@ export default function ChatPane(props: ChatPaneProps) {
                   {activeProfile()?.name ?? "Terax"}
                 </span>
                 <Icon icon={ArrowDown01Icon} size={10} />
-              </Button>
+              </Trigger>
             )}
           >
             {(close) => (
@@ -403,56 +407,89 @@ export default function ChatPane(props: ChatPaneProps) {
                       profiles().filter((item) => item.builtIn === builtIn);
                     return (
                       <Show when={options().length}>
-                        <div class="px-2 py-1 text-[10px] font-medium uppercase text-muted-foreground">
-                          {builtIn ? "Built-in" : "Custom"}
-                        </div>
-                        <For each={options()} keyed={(item) => item.id}>
-                          {(item) => (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              class="flex w-full items-start gap-2 rounded-md p-2 text-left text-xs hover:bg-accent focus-visible:bg-accent"
-                              onClick={() => {
-                                close();
-                                void profile(item().id);
-                              }}
-                            >
-                              <Icon
-                                icon={profileIcons[item().icon]}
-                                size={13}
-                                class="mt-0.5 shrink-0 text-muted-foreground"
-                              />
-                              <span class="flex min-w-0 flex-1 flex-col">
-                                <span class="truncate">{item().name}</span>
-                                <span class="truncate text-[10.5px] text-muted-foreground">
-                                  {item().description}
+                        <Show
+                          when={
+                            !builtIn && profiles().some((item) => item.builtIn)
+                          }
+                        >
+                          <DropdownSeparator class={menuSeparator} />
+                        </Show>
+                        <DropdownGroup>
+                          <DropdownGroupLabel
+                            class={cn(
+                              "px-2 pb-1 text-[10px] font-medium tracking-wide text-muted-foreground uppercase",
+                              builtIn ? "pt-1.5" : "pt-1",
+                            )}
+                          >
+                            {builtIn ? "Built-in" : "Custom"}
+                          </DropdownGroupLabel>
+                          <For each={options()} keyed={(item) => item.id}>
+                            {(item) => (
+                              <DropdownItem
+                                as="button"
+                                type="button"
+                                class={cn(
+                                  menuRow,
+                                  "items-start gap-2 text-[12px]",
+                                  builtIn && "pr-2",
+                                  item().id === profileId() && "bg-accent/40",
+                                )}
+                                onSelect={() => {
+                                  close();
+                                  void profile(item().id);
+                                }}
+                              >
+                                <Icon
+                                  icon={profileIcons[item().icon]}
+                                  size={13}
+                                  strokeWidth={1.75}
+                                  class={cn(
+                                    "mt-0.5",
+                                    builtIn && item().id === profileId()
+                                      ? "text-foreground"
+                                      : "text-muted-foreground",
+                                  )}
+                                />
+                                <span class="flex min-w-0 flex-1 flex-col">
+                                  <span class="truncate">{item().name}</span>
+                                  <span class="truncate text-[10.5px] text-muted-foreground">
+                                    {item().description}
+                                  </span>
                                 </span>
-                              </span>
-                              <Show when={item().id === profileId()}>
-                                <Icon icon={Tick02Icon} size={12} />
-                              </Show>
-                            </button>
-                          )}
-                        </For>
+                                <Show when={item().id === profileId()}>
+                                  <Icon
+                                    icon={Tick02Icon}
+                                    size={12}
+                                    strokeWidth={2}
+                                    class="mt-0.5 text-foreground"
+                                  />
+                                </Show>
+                              </DropdownItem>
+                            )}
+                          </For>
+                        </DropdownGroup>
                       </Show>
                     );
                   }}
                 </For>
-                <button
+                <Show when={profiles().length}>
+                  <DropdownSeparator class={menuSeparator} />
+                </Show>
+                <DropdownItem
+                  as="button"
                   type="button"
-                  role="menuitem"
-                  class="flex w-full items-center gap-2 rounded-md p-2 text-left text-xs text-muted-foreground hover:bg-accent focus-visible:bg-accent"
-                  onClick={() => {
+                  class={cn(menuRow, "gap-2 text-[12px] text-muted-foreground")}
+                  onSelect={() => {
                     close();
                     props.onOpenSettings("agents");
                   }}
                 >
                   <Icon icon={Settings01Icon} size={12} />
                   Manage agents…
-                </button>
+                </DropdownItem>
               </>
             )}
-          </ChromePopover>
+          </Dropdown>
           {contextHost}
         </div>
         <div class="flex min-w-0 items-center gap-1">
@@ -1239,7 +1276,7 @@ function SessionPicker(props: {
     [...props.sessions].sort((a, b) => b.updatedAt - a.updatedAt),
   );
   return (
-    <ChromePopover
+    <Popover
       label="Chat sessions"
       align="end"
       class="w-60 p-1"
@@ -1359,6 +1396,6 @@ function SessionPicker(props: {
           </For>
         </>
       )}
-    </ChromePopover>
+    </Popover>
   );
 }

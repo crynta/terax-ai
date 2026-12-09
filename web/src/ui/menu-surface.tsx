@@ -1,6 +1,12 @@
 import { cn } from "@/core/utils";
 import { FileIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
+import {
+  dropdownMenuSurface,
+  menuRow,
+  menuSeparator,
+  menuSurface,
+} from "@/ui/menuStyles";
 import { Tick02Icon } from "@hugeicons/core-free-icons";
 import * as Context from "@kobalte/core/context-menu";
 import * as Dropdown from "@kobalte/core/dropdown-menu";
@@ -39,11 +45,6 @@ export type MenuAction =
       trailingIcon?: ComponentProps<typeof Icon>["icon"];
       select(): void;
     };
-
-const surface =
-  "z-50 max-h-(--kb-popper-content-available-height) min-w-48 origin-(--kb-popper-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-3xl bg-popover p-1.5 text-popover-foreground shadow-lg ring-1 ring-foreground/5 duration-100 dark:ring-foreground/10 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-expanded:animate-in data-expanded:fade-in-0 data-expanded:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95";
-const row =
-  "group relative flex cursor-default items-center gap-2.5 rounded-2xl px-3 py-2 text-sm font-medium outline-hidden select-none focus:bg-accent focus:text-accent-foreground focus:*:[svg]:text-accent-foreground data-[variant=destructive]:*:[svg]:text-destructive data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
 
 function itemKey(item: MenuAction) {
   return item.kind === "separator"
@@ -118,9 +119,7 @@ function Rows(props: {
         return (
           <Show
             when={action().kind !== "separator"}
-            fallback={
-              <Dropdown.Separator class="-mx-1.5 my-1.5 h-px bg-border/50" />
-            }
+            fallback={<Dropdown.Separator class={menuSeparator} />}
           >
             <Show
               when={action().kind !== "group"}
@@ -147,7 +146,7 @@ function Rows(props: {
                 when={item().checked !== undefined}
                 fallback={
                   <Dropdown.Item
-                    class={cn(row, props.itemClass, item().class)}
+                    class={cn(menuRow, props.itemClass, item().class)}
                     data-variant={
                       item().destructive ? "destructive" : undefined
                     }
@@ -162,7 +161,7 @@ function Rows(props: {
               >
                 <Dropdown.RadioItem
                   value={itemKey(item())}
-                  class={cn(row, props.itemClass, item().class)}
+                  class={cn(menuRow, props.itemClass, item().class)}
                   textValue={item().label}
                   disabled={item().disabled}
                   closeOnSelect={false}
@@ -199,7 +198,7 @@ function PlacedContent(props: {
       aria-orientation="vertical"
       class={props.class}
       onCloseAutoFocus={props.onCloseAutoFocus}
-      data-side={popper.currentPlacement().split("-")[0]}
+      data-placement={popper.currentPlacement()}
     >
       {props.children}
     </Content>
@@ -260,9 +259,8 @@ export function MenuSurface(props: {
           contextual={contextual}
           label={props.label}
           class={cn(
-            surface,
-            !contextual &&
-              "w-(--kb-popper-anchor-width) data-closed:overflow-hidden",
+            menuSurface,
+            !contextual && dropdownMenuSurface,
             props.class,
           )}
           onCloseAutoFocus={(event) => {

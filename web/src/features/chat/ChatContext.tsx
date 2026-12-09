@@ -1,6 +1,6 @@
 import { estimateCost } from "@/features/chat/config";
 import { Button } from "@/ui/button";
-import { ChromePopover } from "@/ui/ChromePopover";
+import { HoverAnchor, HoverPopover } from "@/ui/HoverPopover";
 import { createMemo, Show } from "solid-js";
 import type { ChatMessage, TokenUsage } from "./turnView";
 
@@ -79,20 +79,25 @@ export function ChatContext(props: {
   });
 
   return (
-    <ChromePopover
+    <HoverPopover
       label="Model context usage"
       class="w-64 divide-y divide-border"
-      trigger={({ id, open, toggle }) => (
-        <Button
+      trigger={(anchor) => (
+        <HoverAnchor
+          as={Button}
+          aria-haspopup="dialog"
+          aria-controls={anchor.open ? anchor.id : undefined}
+          aria-expanded={anchor.open ? "true" : "false"}
+          onClick={anchor.show}
+          onFocus={anchor.show}
+          onBlur={anchor.leave}
+          onPointerEnter={anchor.enter}
+          onPointerLeave={anchor.leave}
           type="button"
           size="xs"
           variant="ghost"
           aria-label="Model context usage"
-          aria-haspopup="dialog"
-          aria-controls={id}
-          aria-expanded={open() ? "true" : "false"}
           class="h-6 gap-1 px-1 text-[10.5px] text-muted-foreground"
-          onClick={toggle}
         >
           {percent.format(ratio())}
           <span
@@ -104,46 +109,42 @@ export function ChatContext(props: {
           >
             <span class="size-3 rounded-full bg-card" />
           </span>
-        </Button>
+        </HoverAnchor>
       )}
     >
-      {() => (
-        <>
-          <div class="space-y-1.5 p-3">
-            <div class="flex justify-between text-xs">
-              <span>{percent.format(ratio())}</span>
-              <span class="font-mono text-muted-foreground">
-                {compact.format(used())} / {compact.format(props.limit)}
-              </span>
-            </div>
-            <progress
-              class="block h-1.5 w-full accent-current"
-              aria-label="Context usage"
-              value={Math.min(used(), props.limit)}
-              max={props.limit}
-            />
-          </div>
-          <dl class="space-y-1 p-3 text-[11px]">
-            <Row label="Model" value={props.modelName || undefined} />
-            <Row
-              label={native() ? "Last request" : "Estimated context"}
-              value={compact.format(used())}
-            />
-            <Row label="Of which cached" value={format(lastCached())} />
-            <Row label="Session input" value={format(total().inputTokens)} />
-            <Row label="Session output" value={format(total().outputTokens)} />
-            <Row label="Cache hit" value={cacheRate()} />
-            <Row label="Session cost" value={cost()} />
-            <Row label="Window" value={compact.format(props.limit)} />
-          </dl>
-          <p class="bg-secondary p-2 text-[10px] text-muted-foreground">
-            {native()
-              ? "Last request reflects the current context. Session totals cover reported usage."
-              : "Context size is estimated from conversation text."}
-          </p>
-        </>
-      )}
-    </ChromePopover>
+      <div class="space-y-1.5 p-3">
+        <div class="flex justify-between text-xs">
+          <span>{percent.format(ratio())}</span>
+          <span class="font-mono text-muted-foreground">
+            {compact.format(used())} / {compact.format(props.limit)}
+          </span>
+        </div>
+        <progress
+          class="block h-1.5 w-full accent-current"
+          aria-label="Context usage"
+          value={Math.min(used(), props.limit)}
+          max={props.limit}
+        />
+      </div>
+      <dl class="space-y-1 p-3 text-[11px]">
+        <Row label="Model" value={props.modelName || undefined} />
+        <Row
+          label={native() ? "Last request" : "Estimated context"}
+          value={compact.format(used())}
+        />
+        <Row label="Of which cached" value={format(lastCached())} />
+        <Row label="Session input" value={format(total().inputTokens)} />
+        <Row label="Session output" value={format(total().outputTokens)} />
+        <Row label="Cache hit" value={cacheRate()} />
+        <Row label="Session cost" value={cost()} />
+        <Row label="Window" value={compact.format(props.limit)} />
+      </dl>
+      <p class="bg-secondary p-2 text-[10px] text-muted-foreground">
+        {native()
+          ? "Last request reflects the current context. Session totals cover reported usage."
+          : "Context size is estimated from conversation text."}
+      </p>
+    </HoverPopover>
   );
 }
 

@@ -62,7 +62,7 @@ function agent(
   };
 }
 
-function openBell(
+async function openBell(
   state: AgentState = "needs-approval",
   requests = [permission],
 ) {
@@ -79,11 +79,12 @@ function openBell(
   ));
   screen.getByRole("button", { name: "Agent notifications" }).click();
   flush();
+  await screen.findByRole("dialog");
   return { setEntities, onActivate, onActivateLocal };
 }
 
-it("renders session updates and activates the owning terminal", () => {
-  const { setEntities, onActivate } = openBell();
+it("renders session updates and activates the owning terminal", async () => {
+  const { setEntities, onActivate } = await openBell();
   expect(screen.getByRole("button", { name: "Codex waiting" })).toBeDefined();
   setEntities([agent("done")]);
   flush();
@@ -94,8 +95,8 @@ it("renders session updates and activates the owning terminal", () => {
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("opens the local assistant from its status row", () => {
-  const { onActivateLocal } = openBell("working", []);
+it("opens the local assistant from its status row", async () => {
+  const { onActivateLocal } = await openBell("working", []);
   screen.getByRole("button", { name: "Terax waiting" }).click();
   flush();
   expect(onActivateLocal).toHaveBeenCalledOnce();
@@ -111,7 +112,7 @@ it.each([
   "submits %s once and waits for Rust to remove the request",
   async (label, decision) => {
     native.agentDecisionRespond.mockResolvedValue(true);
-    const { setEntities } = openBell();
+    const { setEntities } = await openBell();
     expect(screen.getByText("notes.txt")).toBeDefined();
     const action = screen.getByRole<HTMLButtonElement>("button", {
       name: label,
@@ -139,8 +140,8 @@ it.each([
   },
 );
 
-it("directs a request without a broker ID to the terminal", () => {
-  openBell("needs-approval", [{ ...permission, requestId: null }]);
+it("directs a request without a broker ID to the terminal", async () => {
+  await openBell("needs-approval", [{ ...permission, requestId: null }]);
   expect(screen.getByText("Respond in the terminal.")).toBeDefined();
   expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
   expect(native.agentDecisionRespond).not.toHaveBeenCalled();
@@ -149,7 +150,7 @@ it("directs a request without a broker ID to the terminal", () => {
 it("handles a command failure and a request that already ended", async () => {
   native.agentDecisionRespond.mockRejectedValueOnce(new Error("IPC"));
   native.agentDecisionRespond.mockResolvedValueOnce(false);
-  openBell();
+  await openBell();
   const deny = screen.getByRole<HTMLButtonElement>("button", { name: "Deny" });
   deny.click();
   expect((await screen.findByRole("alert")).textContent).toContain(

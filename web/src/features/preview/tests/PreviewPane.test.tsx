@@ -109,15 +109,18 @@ it("probes only the selected preset and leaves the URL alone if the port is unav
   const probe = vi.fn().mockRejectedValue(new Error("offline"));
   vi.stubGlobal("fetch", probe);
   const ui = pane();
-  fireEvent.click(ui.getByTitle("Common dev-server ports"));
+  fireEvent.pointerDown(ui.getByTitle("Common dev-server ports"), {
+    button: 0,
+    pointerType: "mouse",
+  });
   flush();
   expect(probe).not.toHaveBeenCalled();
   const button = screen.getByRole("menuitem", { name: /Astro/ });
-  fireEvent.click(button);
+  fireEvent.pointerUp(button, { button: 0, pointerType: "mouse" });
   await ui.findByText("No server listening on :4321.");
   expect(ui.url()).toBe("");
   probe.mockResolvedValue({});
-  fireEvent.click(button);
+  fireEvent.keyDown(button, { key: "Enter" });
   await vi.waitFor(() =>
     expect(ui.frame()?.src).toBe("http://localhost:4321/"),
   );

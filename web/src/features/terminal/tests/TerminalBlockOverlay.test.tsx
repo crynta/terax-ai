@@ -66,9 +66,14 @@ afterEach(() => {
 });
 
 function chooseAction(label: string) {
-  fireEvent.click(screen.getByRole("button", { name: "Block actions" }));
+  fireEvent.pointerDown(screen.getByRole("button", { name: "Block actions" }), {
+    button: 0,
+    pointerType: "mouse",
+  });
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: label }));
+  fireEvent.keyDown(screen.getByRole("menuitem", { name: label }), {
+    key: "Enter",
+  });
   flush();
 }
 
@@ -83,24 +88,28 @@ it("copies command and native output, restores prompt focus, and forwards attach
   await waitFor(() =>
     expect(mocks.copy).toHaveBeenCalledWith("$ ls\nfoo\nbar"),
   );
-  expect(mocks.state.focus).toHaveBeenCalledOnce();
+  await waitFor(() => expect(mocks.state.focus).toHaveBeenCalledOnce());
 
   chooseAction("Attach to AI chat");
   await waitFor(() =>
     expect(onAttachToChat).toHaveBeenCalledWith("$ ls\nfoo\nbar"),
   );
 
-  fireEvent.click(screen.getByRole("button", { name: "Block actions" }));
+  await waitFor(() => expect(mocks.state.focus).toHaveBeenCalledTimes(2));
+  fireEvent.pointerDown(screen.getByRole("button", { name: "Block actions" }), {
+    button: 0,
+    pointerType: "mouse",
+  });
   flush();
   fireEvent.keyDown(screen.getByRole("menuitem", { name: "Run again" }), {
     key: "Escape",
   });
   flush();
-  expect(screen.queryByRole("menu")).toBeNull();
-  expect(mocks.state.focus).toHaveBeenCalledTimes(3);
+  await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await waitFor(() => expect(mocks.state.focus).toHaveBeenCalledTimes(3));
 
   chooseAction("Run again");
-  expect(mocks.submit).toHaveBeenCalledWith(7, "ls");
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledWith(7, "ls"));
 });
 
 it("cancels replaced block searches, wraps match navigation, and clears on Escape", async () => {
@@ -120,7 +129,7 @@ it("cancels replaced block searches, wraps match navigation, and clears on Escap
   render(() => <TerminalBlockOverlay leafId={8} visible />);
   flush();
   chooseAction("Find in block");
-  const input = screen.getByRole("textbox", { name: "Find in block" });
+  const input = await screen.findByRole("textbox", { name: "Find in block" });
   expect(document.activeElement).toBe(input);
   fireEvent.input(input, { target: { value: "old" } });
   fireEvent.input(input, { target: { value: "new" } });
