@@ -1,5 +1,5 @@
-import { Button } from "@/ui/button";
 import type { HighlightedNode } from "@/core/codeHighlight";
+import { Button } from "@/ui/button";
 import { dynamic } from "@solidjs/web";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { lexer, type MarkedToken, type Token } from "marked";
@@ -9,11 +9,16 @@ import {
   createMemo,
   createSignal,
   For,
+  onCleanup,
   Show,
   useContext,
 } from "solid-js";
 
-const RunShell = createContext<() => ((command: string) => void) | undefined>();
+export type InsertCommand = (
+  command: string,
+) => boolean | void | Promise<boolean> | Promise<void>;
+
+const RunShell = createContext<() => InsertCommand | undefined>();
 const SHELL_LANGUAGE =
   /^(?:sh|shell|shellscript|console|bash|zsh|fish|posix|ps|ps1|powershell|pwsh|cmd|bat|batch)$/i;
 
@@ -53,7 +58,7 @@ function tokenize(text: string, previous?: MarkdownBlocks): MarkdownBlocks {
 export function ChatMarkdown(props: {
   text: string;
   streaming?: boolean;
-  onRunInTerminal?: (command: string) => void;
+  onRunInTerminal?: InsertCommand;
   onError?: (error: unknown) => void;
 }) {
   const blocks = createMemo<MarkdownBlocks>((previous) =>
@@ -177,43 +182,18 @@ function TokenView(props: {
       case "code":
         return (
           <div class="overflow-hidden rounded-md border border-border/50 bg-muted/30">
-            <div class="flex justify-between border-b border-border/50 px-2 py-0.5 text-[10.5px] text-muted-foreground">
-              <span>{part.lang || "Code"}</span>
-              <div class="flex items-center gap-1">
-                <Show
-                  when={
-                    props.highlight &&
-                    runInTerminal?.() &&
-                    SHELL_LANGUAGE.test(
-                      part.lang?.trim().split(/\s+/)[0] ?? "",
-                    ) &&
-                    part.text.trim()
-                  }
-                >
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    aria-label="Run in active terminal"
-                    onClick={() => runInTerminal?.()?.(part.text)}
-                  >
-                    Run
-                  </Button>
-                </Show>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() =>
-                    void navigator.clipboard
-                      ?.writeText(part.text)
-                      .catch((error: unknown) => props.onError?.(error))
-                  }
-                >
-                  Copy code
-                </Button>
-              </div>
-            </div>
+            <CodeActions
+              text={part.text}
+              language={part.lang}
+              insert={
+                props.highlight &&
+                SHELL_LANGUAGE.test(part.lang?.trim().split(/\s+/)[0] ?? "") &&
+                part.text.trim()
+                  ? runInTerminal?.()
+                  : undefined
+              }
+              onError={props.onError}
+            />
             <FencedCode
               text={part.text}
               lang={part.lang}
@@ -357,5 +337,71 @@ function FencedCode(props: {
         </Show>
       </code>
     </pre>
+  );
+}
+
+function CodeActions(props: {
+  text: string;
+  language?: string;
+  insert?: InsertCommand;
+  onError?: (error: unknown) => void;
+}) {
+  const [copied, setCopied] = createSignal(false);
+  const [sent, setSent] = createSignal(false);
+  let copyTimer: ReturnType<typeof setTimeout>;
+  let sendTimer: ReturnType<typeof setTimeout>;
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+    clearTimeout(copyTimer);
+    clearTimeout(sendTimer);
+  });
+  return (
+    <div class="flex justify-between border-b border-border/50 px-2 py-0.5 text-[10.5px] text-muted-foreground">
+      <span>{props.language || "Code"}</span>
+      <div class="flex items-center gap-1">
+        <Show when={props.insert}>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            aria-label={sent() ? "Sent" : "Insert into active terminal"}
+            onClick={async () => {
+              try {
+                const insert = props.insert;
+                if (!insert || (await insert(props.text)) === false || disposed)
+                  return;
+                setSent(true);
+                clearTimeout(sendTimer);
+                sendTimer = setTimeout(() => setSent(false), 1500);
+              } catch (error) {
+                if (!disposed) props.onError?.(error);
+              }
+            }}
+          >
+            {sent() ? "Sent" : "Run"}
+          </Button>
+        </Show>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          onClick={async () => {
+            try {
+              if (!navigator.clipboard) return;
+              await navigator.clipboard.writeText(props.text);
+              if (disposed) return;
+              setCopied(true);
+              clearTimeout(copyTimer);
+              copyTimer = setTimeout(() => setCopied(false), 1500);
+            } catch (error) {
+              if (!disposed) props.onError?.(error);
+            }
+          }}
+        >
+          {copied() ? "Copied" : "Copy code"}
+        </Button>
+      </div>
+    </div>
   );
 }

@@ -1,3 +1,5 @@
+import { cn } from "@/core/utils";
+import { estimateMessageHeight } from "@/features/chat/components/messageHeightEstimate";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import { Spinner } from "@/ui/spinner";
@@ -14,10 +16,9 @@ import {
   Tick02Icon,
   ToolsIcon,
 } from "@hugeicons/core-free-icons";
-import { cn } from "@/core/utils";
-import { estimateMessageHeight } from "@/features/chat/components/messageHeightEstimate";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { ChatMarkdown } from "./ChatMarkdown";
+import { ChatMarkdown, type InsertCommand } from "./ChatMarkdown";
+import { ToolOutput, toolOutputError } from "./ToolOutput";
 import {
   basename,
   type ChatMessage,
@@ -34,8 +35,21 @@ const TOOL_META = {
   edit: { label: "Edit file", icon: FileEditIcon },
   multi_edit: { label: "Edit file (batch)", icon: FileEditIcon },
   create_directory: { label: "Create directory", icon: FolderAddIcon },
+  grep: { label: "Search files", icon: FilterIcon },
+  glob: { label: "Find files", icon: FilterIcon },
+  suggest_command: { label: "Suggest command", icon: TerminalIcon },
   bash_run: { label: "Run shell command", icon: TerminalIcon },
   bash_background: { label: "Spawn background process", icon: TerminalIcon },
+  bash_logs: { label: "Read background logs", icon: TerminalIcon },
+  bash_list: { label: "List background processes", icon: TerminalIcon },
+  bash_kill: { label: "Stop background process", icon: TerminalIcon },
+  get_terminal_output: { label: "Read terminal output", icon: TerminalIcon },
+  open_preview: { label: "Open preview", icon: ToolsIcon },
+  spawn_coding_agent: { label: "Start coding agent", icon: ToolsIcon },
+  send_to_agent: { label: "Send to coding agent", icon: ToolsIcon },
+  read_agent_output: { label: "Read agent output", icon: ToolsIcon },
+  run_subagent: { label: "Run subagent", icon: ToolsIcon },
+  todo_write: { label: "Update task list", icon: ToolsIcon },
   read_file: { label: "Read file", icon: FileEditIcon },
   list_directory: { label: "List directory", icon: ToolsIcon },
 } as const;
@@ -47,7 +61,7 @@ function toolMeta(name: string) {
 }
 
 export function ChatMessages(props: {
-  onRunInTerminal?: (command: string) => void;
+  onRunInTerminal?: InsertCommand;
   messages: ChatMessage[];
   busy: boolean;
   streamingId?: string;
@@ -272,7 +286,7 @@ function ScrollButton() {
 }
 
 function RenderedMessage(props: {
-  onRunInTerminal?: (command: string) => void;
+  onRunInTerminal?: InsertCommand;
   message: ChatMessage;
   deferred: boolean;
   streaming: boolean;
@@ -442,7 +456,7 @@ function ReadGroup(props: { parts: ChatPart[] }) {
 }
 
 function AssistantPart(props: {
-  onRunInTerminal?: (command: string) => void;
+  onRunInTerminal?: InsertCommand;
   part: ChatPart;
   streaming: boolean;
   pendingCallId?: string;
@@ -469,7 +483,12 @@ function AssistantPart(props: {
             props.part.toolCallId !== props.pendingCallId)
         }
       >
-        <ToolRow name={name() ?? ""} part={props.part} />
+        <ToolRow
+          name={name() ?? ""}
+          part={props.part}
+          insert={props.onRunInTerminal}
+          onError={props.onError}
+        />
       </Show>
     </>
   );
@@ -492,13 +511,33 @@ function Reasoning(props: { text: string }) {
   );
 }
 
-function ToolRow(props: { part: ChatPart; name: string }) {
+function ToolRow(props: {
+  part: ChatPart;
+  name: string;
+  insert?: InsertCommand;
+  onError?: (error: unknown) => void;
+}) {
   const [expanded, setExpanded] = createSignal<boolean>();
-  const open = () => expanded() ?? props.name === "list_directory";
   const input = () => record(props.part.input);
   const output = () => record(props.part.output);
-  const error = () => string(props.part.errorText) ?? string(output()?.error);
+  const error = () =>
+    string(props.part.errorText) ?? toolOutputError(props.part.output);
+  const open = () =>
+    expanded() ??
+    (Boolean(error()) ||
+      props.name === "list_directory" ||
+      props.name === "suggest_command");
   const path = () => string(input()?.path);
+  const summary = () => {
+    const file = path();
+    const args = input();
+    return file
+      ? basename(file)
+      : (string(args?.command) ??
+          string(args?.pattern) ??
+          string(args?.url) ??
+          string(args?.description));
+  };
   const state = () => {
     switch (props.part.state) {
       case "input-streaming":
@@ -530,13 +569,13 @@ function ToolRow(props: { part: ChatPart; name: string }) {
           class="shrink-0 text-muted-foreground"
         />
         <span class="shrink-0">{toolMeta(props.name).label}</span>
-        <Show when={path()}>
+        <Show when={summary()}>
           {(value) => (
             <span
               class="truncate font-mono text-muted-foreground"
-              title={value()}
+              title={path() ?? value()}
             >
-              {basename(value())}
+              {value()}
             </span>
           )}
         </Show>
@@ -556,7 +595,13 @@ function ToolRow(props: { part: ChatPart; name: string }) {
               <div class="border-t border-border/50 px-2 py-1 text-muted-foreground">
                 Output
               </div>
-              <Payload value={props.part.output} />
+              <ToolOutput
+                name={props.name}
+                output={props.part.output}
+                input={input()}
+                insert={props.insert}
+                onError={props.onError}
+              />
             </Show>
           }
         >
