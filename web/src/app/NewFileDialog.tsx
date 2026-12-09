@@ -33,9 +33,9 @@ export function NewFileDialog(props: {
       );
       return;
     }
-    const path = name.startsWith("/")
+    const path = /^(?:[\\/]|[a-z]:[\\/])/i.test(name)
       ? name
-      : `${props.root.replace(/\/$/, "")}/${name}`;
+      : `${props.root.replace(/[\\/]+$/, "")}/${name}`;
     const { spaceId, root, env } = props;
     submitting = true;
     try {

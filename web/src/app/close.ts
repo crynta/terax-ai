@@ -46,7 +46,8 @@ export function createCloseController(
   disposeLeaves?: (ids: number[]) => void,
 ) {
   const [pending, setPending] = createSignal<ClosePlan | null>(null);
-  let busy = false;
+  let busy: CloseTarget["kind"] | undefined;
+  let windowQueued = false;
   let disposed = false;
   let warned = false;
   let closing = false;
@@ -108,7 +109,7 @@ export function createCloseController(
     plan: ClosePlan | null,
     optOut = false,
   ) {
-    busy = true;
+    busy = target.kind;
     try {
       if (optOut && plan && canOptOutOfClosePrompt(plan)) {
         try {
@@ -138,8 +139,12 @@ export function createCloseController(
       )
         reportError(error);
     } finally {
-      busy = false;
-      queueMicrotask(drainExits);
+      busy = undefined;
+      if (windowQueued && !disposed && !closing) {
+        windowQueued = false;
+        setPending(null);
+        await run({ kind: "window" }, null);
+      } else queueMicrotask(drainExits);
     }
   }
 
@@ -152,16 +157,21 @@ export function createCloseController(
   }
 
   async function request(target: CloseTarget) {
-    if (
-      enabled &&
-      !disposed &&
-      target.kind === "exitedLeaf" &&
-      (busy || pending())
-    ) {
-      exited.add(target.leafId);
-      return;
+    if (!enabled || disposed || closing) return;
+    if (busy || pending()) {
+      if (target.kind === "exitedLeaf") exited.add(target.leafId);
+      if (
+        target.kind !== "window" ||
+        busy === "window" ||
+        pending()?.target.kind === "window"
+      )
+        return;
+      if (busy) {
+        windowQueued = true;
+        return;
+      }
+      setPending(null);
     }
-    if (!enabled || disposed || closing || busy || pending()) return;
     await run(target, null);
   }
 

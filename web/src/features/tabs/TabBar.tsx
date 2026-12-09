@@ -56,10 +56,12 @@ export function TabBar(props: {
   agents?: TabAgents;
   compact?: boolean;
   onClose: (target: CloseTarget) => void;
+  terminalCwd?: string | null;
   onNewEditor?: () => void;
   onNewGitGraph?: () => void;
-  onLaunchAgents?: () => void;
+  onLaunchAgents?: (back: () => void) => void;
 }) {
+  let newTabButton!: HTMLButtonElement;
   let scroll!: HTMLDivElement;
   let list!: HTMLDivElement;
   let drag: (TabPointerGesture & { target: HTMLElement }) | null = null;
@@ -156,13 +158,7 @@ export function TabBar(props: {
   }
   function openTab(tab: OpenTab_Deserialize) {
     if (props.spaceId === null) return;
-    const active = props.tabs.find((entry) => entry.id === props.activeId);
-    const terminal =
-      active?.kind === "terminal"
-        ? active
-        : props.tabs.find((entry) => entry.kind === "terminal");
-    const space = props.spaces.find((entry) => entry.id === props.spaceId);
-    if (tab.kind === "terminal") tab.cwd = terminal?.cwd ?? space?.root;
+    if (tab.kind === "terminal") tab.cwd = props.terminalCwd ?? null;
     void workspaceAction({
       kind: "openTab",
       spaceId: props.spaceId,
@@ -356,7 +352,10 @@ export function TabBar(props: {
       label: "Agents",
       icon: AiBrowserIcon,
       disabled: !props.onLaunchAgents,
-      select: () => props.onLaunchAgents?.(),
+      select: () =>
+        props.onLaunchAgents?.(() => {
+          if (newTabButton.isConnected) triggerMenu(newTabButton, newActions);
+        }),
     },
     {
       label: "Privacy",
@@ -605,6 +604,7 @@ export function TabBar(props: {
         </div>
         <button
           type="button"
+          ref={newTabButton}
           title="New tab"
           aria-label="New tab"
           aria-haspopup="menu"

@@ -171,7 +171,7 @@ export function createWindowLifecycle(options: Options) {
   });
 
   onSettled(() => {
-    if (!native) return;
+    if (!native) return close.dispose;
     const listeners: Array<() => void> = [];
     const trackListener = (
       subscription: Promise<() => void>,

@@ -291,3 +291,38 @@ it("matches the context close menu for terminals and editors", () => {
   fireEvent.click(screen.getByRole("menuitem", { name: "Close other tabs" }));
   expect(onClose).toHaveBeenLastCalledWith({ kind: "otherTabs", anchorId: 2 });
 });
+
+it("returns from the agent launcher and inherits the same terminal cwd as the keyboard shortcut", () => {
+  let back!: () => void;
+  const ui = render(() => (
+    <TabBar
+      tabs={[]}
+      activeId={null}
+      spaces={[]}
+      spaceId="a"
+      terminalCwd="/most/recent"
+      onClose={vi.fn()}
+      onLaunchAgents={(restore) => {
+        back = restore;
+      }}
+    />
+  ));
+  fireEvent.click(ui.getByRole("button", { name: "New tab" }));
+  flush();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Agents" }));
+  flush();
+  back();
+  flush();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Terminal" }));
+  expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+    kind: "openTab",
+    spaceId: "a",
+    activate: true,
+    tab: {
+      kind: "terminal",
+      blocks: false,
+      private: false,
+      cwd: "/most/recent",
+    },
+  });
+});

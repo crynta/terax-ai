@@ -1,7 +1,7 @@
 import { NewFileDialog } from "@/app/NewFileDialog";
 import { commands } from "@/core/commands";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("@/core/commands", () => ({
   commands: {
@@ -14,13 +14,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("retries opening a newly created file without creating it again", async () => {
+beforeEach(() => {
   HTMLDialogElement.prototype.showModal = function () {
     this.open = true;
   };
   HTMLDialogElement.prototype.close = function () {
     this.open = false;
   };
+});
+
+it("retries opening a newly created file without creating it again", async () => {
   vi.mocked(commands.workspaceCommand).mockRejectedValueOnce(
     "Workspace changed",
   );
@@ -49,4 +52,26 @@ it("retries opening a newly created file without creating it again", async () =>
     activate: true,
     tab: { kind: "editor", path: "/work/untitled.txt", pin: true },
   });
+});
+
+it.each([
+  ["C:\\", "notes.txt", "C:/notes.txt"],
+  ["C:\\src", "D:\\notes.txt", "D:\\notes.txt"],
+  ["C:\\src", "\\\\host\\share\\notes.txt", "\\\\host\\share\\notes.txt"],
+])("creates the requested Windows path under %s", async (root, name, path) => {
+  const ui = render(() => (
+    <NewFileDialog
+      root={root}
+      spaceId="a"
+      env={{ kind: "local" }}
+      dismiss={vi.fn()}
+    />
+  ));
+  fireEvent.input(ui.getByRole("textbox"), { target: { value: name } });
+  fireEvent.click(ui.getByRole("button", { name: "Create" }));
+  await vi.waitFor(() =>
+    expect(commands.fsCreateFile).toHaveBeenLastCalledWith(path, {
+      kind: "local",
+    }),
+  );
 });

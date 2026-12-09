@@ -138,7 +138,7 @@ function Prompt(props: Omit<Props, "plan"> & { plan: ClosePlan }) {
         </div>
       </Show>
       <div class="flex justify-end gap-2">
-        <Button variant="ghost" onClick={() => props.onCancel()}>
+        <Button autofocus variant="ghost" onClick={() => props.onCancel()}>
           Cancel
         </Button>
         <Button

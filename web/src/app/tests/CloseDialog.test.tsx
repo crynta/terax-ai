@@ -229,3 +229,26 @@ it("queues shell exits behind an open confirmation and releases only the leaves 
     controller.dispose();
   }
 });
+
+it.each([true, false])(
+  "prioritizes quit when the tab plan is still loading: %s",
+  async (loading) => {
+    const tab = { kind: "tab", tabId: 9 } as const;
+    const controller = createCloseController(vi.fn());
+    let resolve!: (plan: ClosePlan) => void;
+    vi.mocked(commands.workspaceClosePlan).mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const request = controller.request(tab);
+    if (loading) await controller.request({ kind: "window" });
+    resolve({ ...busyPlan, target: tab });
+    await request;
+    flush();
+    if (!loading) await controller.request({ kind: "window" });
+    flush();
+    expect(controller.pending()?.target).toEqual({ kind: "window" });
+    expect(commands.workspaceClose).not.toHaveBeenCalled();
+  },
+);
