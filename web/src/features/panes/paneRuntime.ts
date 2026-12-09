@@ -25,6 +25,7 @@ export type PaneCapabilities = {
   editor: {
     search?: PaneSearch<"editor">;
     openSearch?(): void;
+    selection?(): string | null;
     undo?(): void;
     redo?(): void;
     save?(): MaybePromise;

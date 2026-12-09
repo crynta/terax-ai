@@ -2,7 +2,9 @@ import { commands, type Tab } from "@/core/commands";
 import { commands as editorCommands } from "@/core/editorBindings";
 import { FilePane } from "@/features/editor/FilePane";
 import type { PaneCapabilities } from "@/features/panes/paneRuntime";
-import type { EditorView } from "@codemirror/view";
+import { search } from "@codemirror/search";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush, onSettled } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
@@ -12,6 +14,8 @@ const native = vi.hoisted(() => ({
   events: new Map<string, (event: { payload: unknown }) => void>(),
   unlisten: vi.fn(),
   version: { hash: "initial", size: 8 },
+  settings: {} as { value?: unknown },
+  windows: false,
 }));
 
 vi.mock("@/core/editorBindings", () => ({
@@ -34,11 +38,20 @@ vi.mock("@/core/commands", () => ({
     assetGrant: vi.fn().mockResolvedValue("grant"),
     assetRevoke: vi.fn().mockResolvedValue(null),
     fsCanonicalize: vi.fn((path: string) => Promise.resolve(path)),
+    shellRunCommand: vi
+      .fn()
+      .mockResolvedValue({ timed_out: false, exit_code: 0 }),
     fsWatchAdd: vi.fn().mockResolvedValue(null),
     fsWatchRemove: vi.fn().mockResolvedValue(null),
   },
 }));
-vi.mock("@/core/state", () => ({ useTopic: () => ({}) }));
+vi.mock("@/core/state", () => ({ useTopic: () => native.settings }));
+vi.mock("@/core/platform", async (original) => ({
+  ...(await original<typeof import("@/core/platform")>()),
+  get IS_WINDOWS() {
+    return native.windows;
+  },
+}));
 vi.mock("@/features/editor/editorPreferences", () => ({
   useEditorPreferences: () => () => ({}),
 }));
@@ -85,6 +98,8 @@ afterEach(() => {
   vi.clearAllMocks();
   native.events.clear();
   native.view = undefined;
+  native.settings.value = undefined;
+  native.windows = false;
 });
 
 const tab: Extract<Tab, { kind: "editor" }> = {
@@ -439,3 +454,89 @@ it("dispatches a queued line jump once a watched asset becomes a text editor", a
   expect(editorCommands.fsReadEditorFile).toHaveBeenCalledTimes(3);
   expect(commands.fsWatchAdd).toHaveBeenCalledOnce();
 });
+
+it("finds editor matches while typing and reads the full CodeMirror selection", async () => {
+  const doc = "first hit\nsecond hit\nlast";
+  const editor = new EditorView({
+    state: EditorState.create({ doc, extensions: [search()] }),
+  });
+  native.view = editor;
+  let capabilities: PaneCapabilities["editor"] | undefined;
+  try {
+    const view = render(() => (
+      <FilePane
+        kind="editor"
+        tab={tab}
+        visible
+        registerCapabilities={(next) => {
+          capabilities = next;
+          return () => {};
+        }}
+      />
+    ));
+    await view.findByRole("textbox", { name: "File editor" });
+    expect(capabilities?.selection?.()).toBeNull();
+    capabilities?.search?.setQuery("hit");
+    expect(editor.state.selection.main.from).toBe(doc.indexOf("hit"));
+    capabilities?.search?.findNext?.("hit");
+    expect(editor.state.selection.main.from).toBe(doc.lastIndexOf("hit"));
+    editor.dispatch({ selection: { anchor: doc.length, head: 0 } });
+    expect(capabilities?.selection?.()).toBe(doc);
+  } finally {
+    editor.destroy();
+  }
+});
+
+it.each([
+  {
+    windows: false,
+    workspace: { kind: "local" } as const,
+    path: "/root/my\\file.txt",
+    cwd: "/root",
+  },
+  {
+    windows: true,
+    workspace: { kind: "wsl", distro: "Debian" } as const,
+    path: "/root/my\\file.txt",
+    cwd: "/root",
+  },
+  {
+    windows: true,
+    workspace: { kind: "local" } as const,
+    path: "C:\\root\\file.txt",
+    cwd: "C:\\root",
+  },
+])(
+  "uses the formatter cwd separators for $workspace.kind ($path)",
+  async ({ windows, workspace, path, cwd }) => {
+    native.windows = windows;
+    native.settings.value = {
+      editorFormatOnSave: true,
+      editorFormatter: "custom",
+      editorFormatterByLang: {},
+      editorCustomFormatCommand: "fmt {file}",
+    };
+    let capabilities: PaneCapabilities["editor"] | undefined;
+    const view = render(() => (
+      <FilePane
+        kind="editor"
+        tab={{ ...tab, path }}
+        workspace={workspace}
+        visible
+        registerCapabilities={(next) => {
+          capabilities = next;
+          return () => {};
+        }}
+      />
+    ));
+    const input = await view.findByRole("textbox", { name: "File editor" });
+    fireEvent.input(input, { target: { value: "draft" } });
+    await capabilities?.save?.();
+    expect(commands.shellRunCommand).toHaveBeenCalledWith(
+      expect.stringMatching(/^fmt /),
+      cwd,
+      20,
+      workspace,
+    );
+  },
+);
