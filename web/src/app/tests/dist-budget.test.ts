@@ -106,6 +106,16 @@ describe("dist graph analyzer", () => {
     expect(findDuplicatePackages([])).toEqual([]);
   });
 
+  it("keeps one @lezer/highlight version in the dependency graph", () => {
+    const lock = readFileSync(join(root, "pnpm-lock.yaml"), "utf8");
+    const versions = new Set(
+      [...lock.matchAll(/^ {2}'@lezer\/highlight@([^']+)'/gm)].map(
+        (match) => match[1],
+      ),
+    );
+    expect([...versions]).toHaveLength(1);
+  });
+
   it("follows transitive static imports and flags forbidden chunks with their importer", () => {
     // The shape of the original regression: react -> ai-sdk-shared -> ai-*.
     const files: Record<string, string> = {
