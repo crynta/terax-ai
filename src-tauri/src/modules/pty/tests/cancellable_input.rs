@@ -50,3 +50,41 @@ fn stop_preserves_the_actual_outcome_of_a_started_write() {
     );
     assert_eq!(result.try_recv().unwrap(), Ok(()));
 }
+
+#[test]
+fn large_input_is_written_in_order_in_bounded_chunks() {
+    struct RecordingWriter(Vec<Vec<u8>>);
+
+    impl Write for RecordingWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let (done, mut result) = oneshot::channel();
+    let mut bytes = vec![b'a'; MAX_WRITE_BYTES];
+    bytes.extend(std::iter::repeat_n(b'b', MAX_WRITE_BYTES));
+    bytes.push(b'\r');
+    let mut writer = RecordingWriter(Vec::new());
+    InputMessage {
+        payload: InputPayload::Bytes(bytes.clone()),
+        cancel: None,
+        done: Some(done),
+    }
+    .deliver(
+        &mut writer,
+        #[cfg(feature = "native-vt")]
+        None,
+    );
+
+    assert_eq!(result.try_recv().unwrap(), Ok(()));
+    assert_eq!(
+        writer.0.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+        bytes.chunks(MAX_WRITE_BYTES).collect::<Vec<_>>(),
+    );
+}

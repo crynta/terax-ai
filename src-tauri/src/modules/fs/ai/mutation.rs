@@ -486,7 +486,7 @@ mod windows {
             let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
             // The aligned buffer contains the fixed header and the variable-length UTF-16 name.
             unsafe {
-                (*info).Anonymous.ReplaceIfExists = !new_file;
+                (*info).Anonymous.ReplaceIfExists = u8::from(!new_file);
                 (*info).FileNameLength = name_bytes as u32;
                 ptr::copy_nonoverlapping(
                     filename.as_ptr(),
@@ -515,7 +515,7 @@ mod windows {
     impl Drop for Direct {
         fn drop(&mut self) {
             if !self.published {
-                let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+                let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
                 unsafe {
                     SetFileInformationByHandle(
                         self.file.as_raw_handle(),

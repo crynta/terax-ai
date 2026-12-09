@@ -200,6 +200,29 @@ describe("terminal selection pointer ownership", () => {
     fixture.controller.dispose();
   });
 
+  it("keeps an in-progress selection attached to its original pointer", () => {
+    const fixture = dragFixture();
+    try {
+      fixture.pointer("pointerdown", 15);
+      fixture.pointer("pointermove", 45);
+      expect(fixture.pointer("pointerdown", 65, 10, false, 2)).toBe(false);
+      fixture.pointer("pointermove", 75, 10, false, 2);
+      fixture.pointer("pointerup", 75, 10, false, 2);
+      expect(fixture.target.hasPointerCapture(1)).toBe(true);
+      expect(fixture.controller.value?.focus.column).toBe(4);
+
+      fixture.pointer("pointerup", 55);
+      expect(fixture.controller.value).toEqual({
+        anchor: { line: 0, column: 1 },
+        focus: { line: 0, column: 5 },
+        rectangular: false,
+      });
+      expect(fixture.hasCapture()).toBe(false);
+    } finally {
+      fixture.controller.dispose();
+    }
+  });
+
   it.each([false, true])(
     "treats a one-pixel move across a cell edge as a click (pointermove: %s)",
     (moved) => {
@@ -513,10 +536,16 @@ function dragFixture(
     setBottom: (value: number) => {
       bottom = value;
     },
-    pointer: (type: string, clientX: number, clientY = 10, ctrlKey = false) =>
+    pointer: (
+      type: string,
+      clientX: number,
+      clientY = 10,
+      ctrlKey = false,
+      pointerId = 1,
+    ) =>
       target.dispatchEvent(
         Object.assign(new Event(type, { cancelable: true }), {
-          pointerId: 1,
+          pointerId,
           button: 0,
           buttons: type === "pointerup" ? 0 : buttons,
           pointerType: "mouse",
