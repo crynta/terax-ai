@@ -1,8 +1,9 @@
 import type { GitDiffContentResult, Tab } from "@/core/commands";
+import { notifyRepositoryChanged } from "@/core/gitChanges";
 import { ThemeProvider } from "@/features/theme/ThemeProvider";
 import { EditorView } from "@codemirror/view";
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
-import { createSignal, flush } from "solid-js";
+import { createSignal, flush, Show } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GitDiffPane } from "../GitDiffPane";
 
@@ -167,4 +168,38 @@ it("discards stale working results and renders native errors and binary fallback
   expect(
     view.getByText("Diff preview is not available for this file."),
   ).toBeTruthy();
+});
+
+it("refreshes visible working diffs for matching repository changes and on reactivation", async () => {
+  commands.gitDiffContent.mockResolvedValue({ ...textDiff, isBinary: true });
+  const [active, setActive] = createSignal(true);
+  const view = render(() => (
+    <Show when={active()}>
+      <GitDiffPane tab={working} env={null} editorTheme="auto" />
+    </Show>
+  ));
+  expect(await view.findByText("Binary / patch fallback")).toBeTruthy();
+  notifyRepositoryChanged("/other", null);
+  notifyRepositoryChanged("/repo", { kind: "wsl", distro: "Debian" });
+  flush();
+  expect(commands.gitDiffContent).toHaveBeenCalledOnce();
+
+  commands.gitDiffContent.mockResolvedValueOnce({
+    ...textDiff,
+    isBinary: true,
+    fallbackPatch: "After mutation",
+  });
+  notifyRepositoryChanged("/repo", { kind: "local" });
+  flush();
+  expect(await view.findByText("After mutation")).toBeTruthy();
+
+  setActive(false);
+  flush();
+  notifyRepositoryChanged("/repo", null);
+  flush();
+  expect(commands.gitDiffContent).toHaveBeenCalledTimes(2);
+  setActive(true);
+  flush();
+  expect(await view.findByText("Binary / patch fallback")).toBeTruthy();
+  expect(commands.gitDiffContent).toHaveBeenCalledTimes(3);
 });

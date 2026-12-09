@@ -5,6 +5,7 @@ import {
   type ScmSummary_Serialize,
   type WorkspaceEnv,
 } from "@/core/commands";
+import { onRepositoryChanged } from "@/core/gitChanges";
 import { SourceControlPanel } from "@/features/source-control/SourceControlPanel";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -197,11 +198,21 @@ it("generates a staged commit message in the repository workspace", async () => 
     name: "Generate commit message",
   });
   expect(button.disabled).toBe(true);
+  expect(button.parentElement?.title).toBe(
+    "Stage changes to generate a commit message (Ctrl+G)",
+  );
+  expect(ui.getByRole("button", { name: "Commit" }).title).toBe(
+    "Stage changes to enable commit.",
+  );
   ui.setModel((draft) => {
     draft.summary.value.stagedCount = 1;
   });
   flush();
-  fireEvent.click(button);
+  expect(button.disabled).toBe(false);
+  fireEvent.keyDown(ui.getByRole("textbox", { name: "Commit message" }), {
+    key: "G",
+    ctrlKey: true,
+  });
   await settle();
   expect(generate).toHaveBeenCalledExactlyOnceWith("/repo", env);
   expect(
@@ -277,6 +288,12 @@ it("reports remote progress and failures and checks out a selected branch", asyn
     .spyOn(commands, "gitCheckoutBranch")
     .mockResolvedValue(null);
   const ui = panel({ behind: 1 });
+  expect(ui.getByRole("button", { name: "Pull (fast-forward)" }).title).toBe(
+    "Pull 1 commit (fast-forward)",
+  );
+  expect(ui.getByRole("button", { name: "Push" }).title).toBe(
+    "Pull remote changes before pushing local commits.",
+  );
   fireEvent.click(ui.getByRole("button", { name: "Fetch from remote" }));
   flush();
   expect(fetch).toHaveBeenCalledWith("/repo", null);
@@ -509,4 +526,89 @@ it("passes a host UNC path to the native opener for WSL reveal", () => {
   expect(revealItemInDir).toHaveBeenCalledWith(
     `//wsl.localhost/Ubuntu/repo/${file.path}`,
   );
+});
+
+it("keeps running actions and timed feedback scoped to their repository", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish!: (value: null) => void;
+    const fetch = vi.spyOn(commands, "gitFetch").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const ui = panel();
+    fireEvent.click(ui.getByRole("button", { name: "Fetch from remote" }));
+    flush();
+    expect(ui.getByText("Fetching…")).toBeTruthy();
+    ui.setRepo({ ...topics, repoId: "2", repoRoot: "/other" });
+    flush();
+    expect(ui.queryByText("Fetching…")).toBeNull();
+    expect(
+      ui.getByRole<HTMLButtonElement>("button", { name: "Fetch from remote" })
+        .disabled,
+    ).toBe(false);
+
+    ui.setRepo({ ...topics });
+    flush();
+    expect(ui.getByText("Fetching…")).toBeTruthy();
+    fireEvent.click(ui.getByRole("button", { name: "Fetch from remote" }));
+    expect(fetch).toHaveBeenCalledOnce();
+    ui.setRepo({ ...topics, repoId: "2", repoRoot: "/other" });
+    flush();
+    finish(null);
+    await settle();
+    expect(ui.queryByText("Fetch completed")).toBeNull();
+    ui.setRepo({ ...topics });
+    flush();
+    expect(ui.getByText("Fetch completed")).toBeTruthy();
+    vi.advanceTimersByTime(3900);
+    flush();
+    expect(ui.queryByText("Fetch completed")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("replaces repository controls with a retry and restores the clean tree", () => {
+  const ui = panel({ localError: "Unable to read status" });
+  expect(ui.getByText("Unable to read status")).toBeTruthy();
+  expect(ui.queryByRole("textbox", { name: "Commit message" })).toBeNull();
+  expect(ui.queryByRole("option")).toBeNull();
+  const refresh = vi.spyOn(commands, "scmRefresh").mockResolvedValue(null);
+  fireEvent.click(ui.getByRole("button", { name: "Retry" }));
+  expect(refresh).toHaveBeenCalledWith(topics.repoId, "auto", "session");
+  ui.setModel((draft) => {
+    draft.summary.value.localError = null;
+    delete draft.files.value[file.path];
+  });
+  flush();
+  expect(ui.getByText("Working tree clean")).toBeTruthy();
+  expect(ui.getByRole("textbox", { name: "Commit message" })).toBeTruthy();
+});
+
+it("invalidates working diffs after stage completes in the captured workspace", async () => {
+  let finish!: (value: null) => void;
+  vi.spyOn(commands, "gitStage").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const env = { kind: "wsl", distro: "Debian" } as const;
+  const ui = panel({}, file, env);
+  const listener = vi.fn();
+  const unsubscribe = onRepositoryChanged(listener);
+  try {
+    fireEvent.click(ui.getByRole("checkbox", { name: "Stage src/file.ts" }));
+    expect(listener).not.toHaveBeenCalled();
+    ui.setRepo({ ...topics, repoId: "2", repoRoot: "/other" });
+    flush();
+    finish(null);
+    await settle();
+    expect(listener).toHaveBeenCalledExactlyOnceWith("/repo", env);
+  } finally {
+    unsubscribe();
+  }
 });

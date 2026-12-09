@@ -6,6 +6,7 @@ import {
   type GitFileDiff_Serialize,
   type WorkspaceEnv,
 } from "@/core/commands";
+import { notifyRepositoryChanged } from "@/core/gitChanges";
 import { Button } from "@/ui/button";
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 
@@ -65,9 +66,10 @@ export function HunkDialog(props: {
     setError(undefined);
     setMessage(undefined);
     const { path, originalPath } = props.target.file;
+    const { repoRoot, workspace } = props;
     try {
       const result = await commands.gitApplyHunks(
-        props.repoRoot,
+        repoRoot,
         {
           scope: scope(),
           path,
@@ -75,8 +77,9 @@ export function HunkDialog(props: {
           mode,
           selection: { kind: "hunks", items: [{ id }] },
         },
-        props.workspace,
+        workspace,
       );
+      if (result.applied) notifyRepositoryChanged(repoRoot, workspace);
       if (!active) return;
       if (result.applied)
         setMessage(

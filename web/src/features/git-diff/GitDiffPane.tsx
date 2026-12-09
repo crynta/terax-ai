@@ -5,6 +5,7 @@ import {
   type Tab,
   type WorkspaceEnv,
 } from "@/core/commands";
+import { onRepositoryChanged } from "@/core/gitChanges";
 import { Badge } from "@/ui/badge";
 import { ScrollArea } from "@/ui/scroll-area";
 import { Spinner } from "@/ui/spinner";
@@ -15,8 +16,10 @@ import {
   createMemo,
   createSignal,
   Match,
+  onCleanup,
   Show,
   Switch,
+  untrack,
 } from "solid-js";
 import { MergeEditor } from "./MergeEditor";
 
@@ -63,6 +66,21 @@ export function GitDiffPane(props: {
   editorTheme: EditorTheme;
   editorFontSize?: number;
 }) {
+  const [repoRevision, setRepoRevision] = createSignal(0);
+  onCleanup(
+    onRepositoryChanged((repoRoot, env) => {
+      untrack(() => {
+        const workspace = props.env;
+        if (
+          props.tab.kind === "git-diff" &&
+          props.tab.repoRoot === repoRoot &&
+          (workspace?.kind === "wsl" ? workspace.distro : undefined) ===
+            (env?.kind === "wsl" ? env.distro : undefined)
+        )
+          setRepoRevision((revision) => revision + 1);
+      });
+    }),
+  );
   const [state, setState] = createSignal<State>({ kind: "loading" });
   const result = () => {
     const value = state();
@@ -83,6 +101,7 @@ export function GitDiffPane(props: {
   createEffect(
     () => {
       const { kind, path, originalPath, repoRoot } = props.tab;
+      if (kind === "git-diff") repoRevision();
       const revision =
         props.tab.kind === "git-diff" ? props.tab.mode : props.tab.sha;
       return { kind, path, originalPath, repoRoot, revision, env: props.env };

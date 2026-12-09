@@ -8,6 +8,7 @@ import {
   type ScmTopics,
   type WorkspaceEnv,
 } from "@/core/commands";
+import { notifyRepositoryChanged } from "@/core/gitChanges";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import { Menu, type MenuAction } from "@/ui/Menu";
 import { Button } from "@/ui/button";
@@ -20,6 +21,7 @@ import {
   ArrowDown01Icon,
   ArrowRight01Icon,
   ArrowUp01Icon,
+  CheckmarkCircle01Icon,
   Download01Icon,
   FolderCloudIcon,
   FolderGitTwoIcon,
@@ -31,8 +33,10 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  Match,
   onCleanup,
   Show,
+  Switch,
   untrack,
 } from "solid-js";
 import { ChangedFiles, fileName } from "./ChangedFiles";
@@ -98,16 +102,54 @@ const emptyDraft = (repoId: string): Draft => ({
 
 export function SourceControlPanel(props: Props) {
   const [draft, setDraft] = createSignal<Draft>();
-  const [busy, setBusy] = createSignal("");
-  let running = false;
-  function begin(label: string) {
-    if (running) return;
-    running = true;
-    setBusy(label);
-    return () => {
-      running = false;
-      setBusy("");
-    };
+  const [actions, setActions] = createSignal<ReadonlyMap<string, RepoAction>>(
+    new Map(),
+  );
+  const running = new Set<string>();
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  let mounted = true;
+  onCleanup(() => {
+    mounted = false;
+    for (const timer of timers.values()) clearTimeout(timer);
+  });
+
+  function updateAction(repoId: string, action?: RepoAction) {
+    if (!mounted) return;
+    clearTimeout(timers.get(repoId));
+    timers.delete(repoId);
+    setActions((current) => {
+      const next = new Map(current);
+      if (action) next.set(repoId, action);
+      else next.delete(repoId);
+      return next;
+    });
+    if (action?.feedback)
+      timers.set(
+        repoId,
+        setTimeout(() => updateAction(repoId), 3900),
+      );
+  }
+
+  async function run(
+    repoId: string,
+    label: string,
+    perform: () => Promise<string> | Promise<void>,
+    onComplete?: () => void,
+  ) {
+    if (running.has(repoId)) return;
+    running.add(repoId);
+    updateAction(repoId, { busy: label });
+    let feedback: Feedback | undefined;
+    try {
+      const result = await perform();
+      if (result) feedback = { kind: "success", text: result };
+    } catch (error) {
+      feedback = { kind: "error", text: String(error) };
+    } finally {
+      running.delete(repoId);
+      updateAction(repoId, feedback && { feedback });
+      onComplete?.();
+    }
   }
   return (
     <Show when={props.visible !== false}>
@@ -142,8 +184,14 @@ export function SourceControlPanel(props: Props) {
               panel={props}
               topics={topics}
               draft={draft()}
-              busy={busy()}
-              begin={begin}
+              action={actions().get(topics.repoId)}
+              run={(label, perform, onComplete) =>
+                run(topics.repoId, label, perform, onComplete)
+              }
+              reportFeedback={(feedback) => {
+                if (!running.has(topics.repoId))
+                  updateAction(topics.repoId, { feedback });
+              }}
               updateDraft={(update) => setDraft(update)}
             />
           )}
@@ -154,13 +202,19 @@ export function SourceControlPanel(props: Props) {
 }
 
 type Feedback = { kind: "success" | "error"; text: string };
+type RepoAction = { busy?: string; feedback?: Feedback };
 
 function RepositoryPanel(props: {
   panel: Props;
   topics: ScmTopics;
   draft?: Draft;
-  busy: string;
-  begin(label: string): (() => void) | undefined;
+  action?: RepoAction;
+  run(
+    label: string,
+    perform: () => Promise<string> | Promise<void>,
+    onComplete?: () => void,
+  ): Promise<void>;
+  reportFeedback(feedback: Feedback): void;
   updateDraft(update: (current: Draft | undefined) => Draft | undefined): void;
 }) {
   const panel = () => props.panel;
@@ -196,8 +250,10 @@ function RepositoryPanel(props: {
             : previous.edit,
       };
     });
-  const busy = () => props.busy;
-  const [feedback, setFeedback] = createSignal<Feedback>();
+  const busy = () => props.action?.busy;
+  const feedback = () => props.action?.feedback;
+  const repoLabel = () =>
+    fileName(repo(), IS_WINDOWS && workspace()?.kind !== "wsl");
   const [discard, setDiscard] =
     createSignal<readonly GitChangedFile_Serialize[]>();
   const [hunkTarget, setHunkTarget] = createSignal<HunkTarget>();
@@ -211,50 +267,71 @@ function RepositoryPanel(props: {
     active = false;
   });
 
-  async function run(
+  function runMutation(
     label: string,
-    perform: () => Promise<string> | Promise<void>,
+    perform: (
+      root: string,
+      env: WorkspaceEnv | null,
+    ) => Promise<string> | Promise<void>,
   ) {
-    const finish = props.begin(label);
-    if (!finish) return;
-    setFeedback(undefined);
-    try {
-      const result = await perform();
-      if (active && result) setFeedback({ kind: "success", text: result });
-    } catch (error) {
-      if (active) setFeedback({ kind: "error", text: String(error) });
-    } finally {
-      finish();
-    }
+    const root = repo();
+    const env = workspace();
+    return props.run(
+      label,
+      () => perform(root, env),
+      () => notifyRepositoryChanged(root, env),
+    );
   }
 
   function stage(paths: string[], unstage: boolean) {
     if (!paths.length) return;
-    void run(unstage ? "Unstaging…" : "Staging…", async () => {
+    void runMutation(unstage ? "Unstaging…" : "Staging…", async (root, env) => {
       const operation = unstage ? commands.gitUnstage : commands.gitStage;
-      await operation(repo(), paths, workspace());
+      await operation(root, paths, env);
     });
   }
 
   function confirmDiscard(files: readonly GitChangedFile_Serialize[]) {
     setDiscard(undefined);
-    void run("Discarding…", async () => {
+    void runMutation("Discarding…", async (root, env) => {
       await commands.gitDiscard(
-        repo(),
+        root,
         files.map(({ path, untracked }) => ({ path, untracked })),
-        workspace(),
+        env,
       );
     });
   }
 
   const canCommit = () =>
     !busy() && (amend() || (!!summary()?.stagedCount && !!message().trim()));
+  const canGenerate = () =>
+    !busy() && !!summary()?.stagedCount && !!panel().generateCommitMessage;
+  const commitHint = () => {
+    if (busy()) return "Wait for the current Git action to finish.";
+    if (!amend() && !summary()?.stagedCount)
+      return "Stage changes to enable commit.";
+    if (!amend() && !message().trim())
+      return "Enter a commit message to enable commit.";
+    return `Commit with ${IS_MAC ? "⌘↩" : "Ctrl+Enter"}.`;
+  };
+  const generateHint = () => {
+    const reason = !panel().generateCommitMessage
+      ? "Connect an AI provider to generate a commit message"
+      : busy() === "Generating commit message…"
+        ? busy()
+        : busy()
+          ? "Wait for the current Git action to finish"
+          : !summary()?.stagedCount
+            ? "Stage changes to generate a commit message"
+            : "Generate commit message";
+    return `${reason} (${IS_MAC ? "⌘G" : "Ctrl+G"})`;
+  };
   function generateCommitMessage() {
     const generate = panel().generateCommitMessage;
-    if (!generate || busy() || !summary()?.stagedCount) return;
+    if (!generate || !canGenerate()) return;
     const env = workspace();
     const original = draft()?.edit;
-    void run("Generating commit message…", async () => {
+    void props.run("Generating commit message…", async () => {
       const message = await generate(repo(), env);
       if (!active || workspace() !== env) return;
       props.updateDraft((current) => {
@@ -273,38 +350,61 @@ function RepositoryPanel(props: {
     const isAmend = amend();
     const text = message().trim();
     const submitted = draft();
-    void run(isAmend ? "Amending…" : "Committing…", async () => {
-      const result = await commands.gitCommit(
-        repo(),
-        isAmend ? { amend: text } : text,
-        workspace(),
-      );
-      props.updateDraft((current) =>
-        current?.repoId === topics.repoId && current.edit === submitted?.edit
-          ? { ...current, message: "", amend: false, edit: Symbol() }
-          : current,
-      );
-      return `${isAmend ? "Amended" : "Committed"} ${result.commitSha.slice(0, 7)} ${result.summary}`;
-    });
+    void runMutation(
+      isAmend ? "Amending…" : "Committing…",
+      async (root, env) => {
+        const result = await commands.gitCommit(
+          root,
+          isAmend ? { amend: text } : text,
+          env,
+        );
+        props.updateDraft((current) =>
+          current?.repoId === topics.repoId && current.edit === submitted?.edit
+            ? { ...current, message: "", amend: false, edit: Symbol() }
+            : current,
+        );
+        return `${isAmend ? "Amended" : "Committed"} ${result.commitSha.slice(0, 7)} ${result.summary}`;
+      },
+    );
   }
 
   const hasUpstream = () => !!summary()?.upstream;
   const diverged = () => !!summary()?.ahead && !!summary()?.behind;
+  const pullHint = () => {
+    if (busy() === "Pulling…") return busy();
+    if (diverged()) return "Branch diverged — resolve in terminal";
+    if (!hasUpstream()) return "No upstream configured";
+    const behind = summary()?.behind ?? 0;
+    if (!behind) return "Already up to date";
+    return `Pull ${behind} ${behind === 1 ? "commit" : "commits"} (fast-forward)`;
+  };
+  const pushHint = () => {
+    const status = summary();
+    if (busy()) return "Wait for the current Git action to finish.";
+    if (status?.isDetached) return "Switch to a branch to push.";
+    if (!status?.upstream)
+      return "Configure or publish this branch in the terminal to enable push.";
+    if (status.behind > 0)
+      return "Pull remote changes before pushing local commits.";
+    if (status.ahead === 0)
+      return `No local commits to push to ${status.upstream}.`;
+    return `Pushes to ${status.upstream}.`;
+  };
   function fetchRemote() {
-    void run("Fetching…", async () => {
+    void props.run("Fetching…", async () => {
       await commands.gitFetch(repo(), workspace());
       return "Fetch completed";
     });
   }
   function pull() {
-    void run("Pulling…", async () => {
-      await commands.gitPullFfOnly(repo(), workspace());
+    void runMutation("Pulling…", async (root, env) => {
+      await commands.gitPullFfOnly(root, env);
       return "Pull completed";
     });
   }
   function push() {
     const upstream = summary()?.upstream;
-    void run("Pushing…", async () => {
+    void props.run("Pushing…", async () => {
       const result = await commands.gitPush(repo(), null, workspace());
       return result.pushed
         ? upstream
@@ -316,13 +416,13 @@ function RepositoryPanel(props: {
   function refresh() {
     const session = token();
     if (!session) return;
-    void run("Refreshing…", async () => {
+    void props.run("Refreshing…", async () => {
       await commands.scmRefresh(topics.repoId, "auto", session);
     });
   }
 
   function reportOpenError(error: unknown) {
-    if (active) setFeedback({ kind: "error", text: String(error) });
+    if (active) props.reportFeedback({ kind: "error", text: String(error) });
   }
 
   function openDiff(file: GitChangedFile_Serialize, staged: boolean) {
@@ -390,8 +490,8 @@ function RepositoryPanel(props: {
         checked: entry.isHead,
         disabled: entry.isHead || !!busy(),
         select: () =>
-          void run("Checking out…", async () => {
-            await commands.gitCheckoutBranch(repo(), entry.name, workspace());
+          void runMutation("Checking out…", async (root, env) => {
+            await commands.gitCheckoutBranch(root, entry.name, env);
             return `Checked out ${entry.name}`;
           }),
       });
@@ -439,9 +539,7 @@ function RepositoryPanel(props: {
               size={12}
               class="shrink-0 text-muted-foreground"
             />
-            <span class="max-w-22 truncate">
-              {fileName(repo(), IS_WINDOWS && workspace()?.kind !== "wsl")}
-            </span>
+            <span class="max-w-22 truncate">{repoLabel()}</span>
             <span class="text-muted-foreground/60">/</span>
             <span class="max-w-24 truncate">
               {summary()?.branch || "Loading"}
@@ -495,11 +593,7 @@ function RepositoryPanel(props: {
             size="icon-xs"
             variant="ghost"
             aria-label="Pull (fast-forward)"
-            title={
-              diverged()
-                ? "Branch diverged — resolve in terminal"
-                : "Pull (fast-forward)"
-            }
+            title={pullHint()}
             disabled={
               !!busy() || !hasUpstream() || !summary()?.behind || diverged()
             }
@@ -559,11 +653,8 @@ function RepositoryPanel(props: {
         )}
       </Show>
 
-      <Show
-        when={summary() && !summary()?.isLoading}
-        fallback={<PanelCenter title="Loading repository" />}
-      >
-        <Show when={summary()?.localError}>
+      <Switch fallback={<PanelCenter title="Loading repository" />}>
+        <Match when={summary()?.localError}>
           {(error) => (
             <PanelCenter
               title="Source control error"
@@ -571,177 +662,204 @@ function RepositoryPanel(props: {
               onRetry={refresh}
             />
           )}
-        </Show>
-        <div class="relative shrink-0 space-y-2 border-b border-border/40 bg-gradient-to-b from-card/65 to-card/30 p-2.5">
-          <div class="relative rounded-lg border border-border/70 bg-background/95 shadow-sm">
-            <Textarea
-              aria-label="Commit message"
-              placeholder="Commit message"
-              value={message()}
-              disabled={!!busy()}
-              class="min-h-[72px] resize-none rounded-lg border-0 bg-transparent px-3 pb-7 pr-8 pt-2.5 text-[12.5px] leading-snug shadow-none focus-visible:ring-0"
-              onInput={(event) =>
-                editDraft({ message: event.currentTarget.value })
-              }
-              onKeyDown={(event) => {
-                if (
-                  event.key !== "Enter" ||
-                  !(event.metaKey || event.ctrlKey) ||
-                  event.isComposing
-                )
-                  return;
-                event.preventDefault();
-                commit();
-              }}
-            />
-            <span
-              class="absolute right-1 top-1"
-              title="Generate commit message from staged changes"
+        </Match>
+        <Match when={summary() && !summary()?.isLoading}>
+          <div class="relative shrink-0 space-y-2 border-b border-border/40 bg-gradient-to-b from-card/65 to-card/30 p-2.5">
+            <div class="relative rounded-lg border border-border/70 bg-background/95 shadow-sm">
+              <Textarea
+                aria-label="Commit message"
+                placeholder="Commit message"
+                value={message()}
+                disabled={!!busy()}
+                class="min-h-[72px] resize-none rounded-lg border-0 bg-transparent px-3 pb-7 pr-8 pt-2.5 text-[12.5px] leading-snug shadow-none focus-visible:ring-0"
+                onInput={(event) =>
+                  editDraft({ message: event.currentTarget.value })
+                }
+                onKeyDown={(event) => {
+                  if (!(event.metaKey || event.ctrlKey) || event.isComposing)
+                    return;
+                  if (event.key === "Enter" && canCommit()) {
+                    event.preventDefault();
+                    commit();
+                  } else if (event.key.toLowerCase() === "g" && canGenerate()) {
+                    event.preventDefault();
+                    generateCommitMessage();
+                  }
+                }}
+              />
+              <span class="absolute right-1 top-1" title={generateHint()}>
+                <button
+                  type="button"
+                  aria-label="Generate commit message"
+                  disabled={!canGenerate()}
+                  onClick={generateCommitMessage}
+                  class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+                >
+                  <Show
+                    when={busy() === "Generating commit message…"}
+                    fallback={
+                      <Icon
+                        icon={AiContentGenerator02Icon}
+                        size={14}
+                        strokeWidth={1.75}
+                      />
+                    }
+                  >
+                    <Spinner class="size-3" />
+                  </Show>
+                </button>
+              </span>
+              <span class="pointer-events-none absolute bottom-2.5 left-3 text-[10px] text-muted-foreground">
+                {message().length
+                  ? `Ch: ${message().length}`
+                  : `${IS_MAC ? "⌘↩" : "Ctrl+Enter"} to commit`}
+              </span>
+            </div>
+            <label
+              for={amendId}
+              class="flex w-fit cursor-pointer items-center gap-2 pl-1 text-[11px] text-muted-foreground"
             >
-              <button
+              <Checkbox
+                id={amendId}
+                checked={amend()}
+                disabled={!!busy()}
+                onCheckedChange={(amend) => editDraft({ amend })}
+              />
+              Amend last commit
+            </label>
+            <div class="flex min-w-0 items-center gap-1.5 text-[10.5px] text-muted-foreground">
+              <span
+                aria-hidden="true"
+                class={[
+                  "size-1.5 shrink-0 rounded-full",
+                  canCommit()
+                    ? "bg-foreground/80"
+                    : summary()?.stagedCount
+                      ? "bg-muted-foreground/60"
+                      : "bg-muted-foreground/30",
+                ]}
+              />
+              <span class="truncate font-medium text-foreground/85">
+                {summary()?.stagedCount
+                  ? `${summary()?.stagedCount} ${summary()?.stagedCount === 1 ? "file" : "files"} staged`
+                  : "Nothing staged"}
+              </span>
+              <span class="ml-auto shrink-0 truncate text-muted-foreground/65">
+                {summary()?.upstream ?? "No upstream"}
+              </span>
+            </div>
+            <div class="grid grid-cols-2 gap-1.5">
+              <Button
                 type="button"
-                aria-label="Generate commit message"
+                size="xs"
+                class="h-7 text-[11.5px] font-semibold shadow-sm"
+                title={commitHint()}
+                disabled={!canCommit()}
+                onClick={commit}
+              >
+                {busy() === "Committing…" || busy() === "Amending…"
+                  ? busy()
+                  : amend()
+                    ? "Amend"
+                    : "Commit"}
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                class="h-7 text-[11.5px]"
                 disabled={
                   !!busy() ||
-                  !summary()?.stagedCount ||
-                  !panel().generateCommitMessage
+                  !hasUpstream() ||
+                  !!summary()?.behind ||
+                  summary()?.isDetached
                 }
-                onClick={generateCommitMessage}
-                class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+                title={pushHint()}
+                onClick={push}
               >
-                <Icon
-                  icon={AiContentGenerator02Icon}
-                  size={14}
-                  strokeWidth={1.75}
-                />
-              </button>
-            </span>
-            <span class="pointer-events-none absolute bottom-2.5 left-3 text-[10px] text-muted-foreground">
-              {message().length
-                ? `Ch: ${message().length}`
-                : `${IS_MAC ? "⌘↩" : "Ctrl+Enter"} to commit`}
-            </span>
+                {busy() === "Pushing…" ? busy() : "Push"}
+              </Button>
+            </div>
+            <Show when={busy()}>
+              {(activity) => (
+                <div
+                  role="status"
+                  class="flex items-center gap-1.5 text-[11px] text-muted-foreground"
+                >
+                  <Spinner class="size-3" />
+                  {activity()}
+                </div>
+              )}
+            </Show>
+            <Show when={status()}>
+              {(item) => (
+                <div
+                  role={item().kind === "error" ? "alert" : "status"}
+                  class={[
+                    "break-words text-[11px]",
+                    item().kind === "error"
+                      ? "text-destructive"
+                      : "text-muted-foreground",
+                    item() === feedback() &&
+                      "motion-safe:animate-out motion-safe:fade-out-0 motion-safe:fill-mode-forwards motion-safe:delay-[3600ms] motion-safe:duration-300",
+                  ]}
+                >
+                  {item().text}
+                </div>
+              )}
+            </Show>
           </div>
-          <label
-            for={amendId}
-            class="flex w-fit cursor-pointer items-center gap-2 pl-1 text-[11px] text-muted-foreground"
+          <Show when={summary()?.truncated}>
+            <p class="px-3 py-1 text-[11px] text-muted-foreground">
+              Showing a limited set of changed files.
+            </p>
+          </Show>
+          <Show when={diverged()}>
+            <p class="mx-2 mt-1 rounded-md border border-border/60 bg-foreground/[0.04] px-2 py-1.5 text-[10.5px] text-muted-foreground">
+              Diverged from upstream — resolve in terminal
+            </p>
+          </Show>
+          <Show
+            when={files().length}
+            fallback={
+              <div class="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-4 text-center">
+                <div class="flex size-8 items-center justify-center rounded-full border border-border/55 text-muted-foreground">
+                  <Icon
+                    icon={CheckmarkCircle01Icon}
+                    size={16}
+                    strokeWidth={1.6}
+                  />
+                </div>
+                <div class="text-[12px] font-medium text-foreground">
+                  Working tree clean
+                </div>
+                <div class="text-[10.5px] leading-snug text-muted-foreground">
+                  on{" "}
+                  <span class="font-mono text-foreground/80">
+                    {repoLabel()}
+                  </span>
+                </div>
+              </div>
+            }
           >
-            <Checkbox
-              id={amendId}
-              checked={amend()}
-              disabled={!!busy()}
-              onCheckedChange={(amend) => editDraft({ amend })}
+            <ChangedFiles
+              repoRoot={repo()}
+              workspace={workspace()}
+              files={files()}
+              selected={selected()}
+              busy={!!busy()}
+              truncated={!!summary()?.truncated}
+              onStage={stage}
+              onRefresh={refresh}
+              onDiscard={(files) => setDiscard(files)}
+              onOpen={openDiff}
+              onHunks={setHunkTarget}
+              onOpenFile={panel().onOpenFile}
+              onError={reportOpenError}
             />
-            Amend last commit
-          </label>
-          <div class="flex min-w-0 items-center gap-1.5 text-[10.5px] text-muted-foreground">
-            <span
-              aria-hidden="true"
-              class={[
-                "size-1.5 shrink-0 rounded-full",
-                canCommit()
-                  ? "bg-foreground/80"
-                  : summary()?.stagedCount
-                    ? "bg-muted-foreground/60"
-                    : "bg-muted-foreground/30",
-              ]}
-            />
-            <span class="truncate font-medium text-foreground/85">
-              {summary()?.stagedCount
-                ? `${summary()?.stagedCount} ${summary()?.stagedCount === 1 ? "file" : "files"} staged`
-                : "Nothing staged"}
-            </span>
-            <span class="ml-auto shrink-0 truncate text-muted-foreground/65">
-              {summary()?.upstream ?? "No upstream"}
-            </span>
-          </div>
-          <div class="grid grid-cols-2 gap-1.5">
-            <Button
-              type="button"
-              size="xs"
-              class="h-7 text-[11.5px] font-semibold shadow-sm"
-              disabled={!canCommit()}
-              onClick={commit}
-            >
-              {busy() === "Committing…" || busy() === "Amending…"
-                ? busy()
-                : amend()
-                  ? "Amend"
-                  : "Commit"}
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              variant="secondary"
-              class="h-7 text-[11.5px]"
-              disabled={
-                !!busy() ||
-                !hasUpstream() ||
-                !!summary()?.behind ||
-                summary()?.isDetached
-              }
-              onClick={push}
-            >
-              {busy() === "Pushing…" ? busy() : "Push"}
-            </Button>
-          </div>
-          <Show when={busy()}>
-            {(activity) => (
-              <div
-                role="status"
-                class="flex items-center gap-1.5 text-[11px] text-muted-foreground"
-              >
-                <Spinner class="size-3" />
-                {activity()}
-              </div>
-            )}
           </Show>
-          <Show when={status()}>
-            {(item) => (
-              <div
-                role={item().kind === "error" ? "alert" : "status"}
-                class={
-                  item().kind === "error"
-                    ? "break-words text-[11px] text-destructive"
-                    : "break-words text-[11px] text-muted-foreground"
-                }
-              >
-                {item().text}
-              </div>
-            )}
-          </Show>
-        </div>
-        <Show when={summary()?.truncated}>
-          <p class="px-3 py-1 text-[11px] text-muted-foreground">
-            Showing a limited set of changed files.
-          </p>
-        </Show>
-        <Show when={diverged()}>
-          <p class="mx-2 mt-1 rounded-md border border-border/60 bg-foreground/[0.04] px-2 py-1.5 text-[10.5px] text-muted-foreground">
-            Diverged from upstream — resolve in terminal
-          </p>
-        </Show>
-        <Show
-          when={files().length}
-          fallback={<PanelCenter title="Working tree clean" />}
-        >
-          <ChangedFiles
-            repoRoot={repo()}
-            workspace={workspace()}
-            files={files()}
-            selected={selected()}
-            busy={!!busy()}
-            truncated={!!summary()?.truncated}
-            onStage={stage}
-            onRefresh={refresh}
-            onDiscard={(files) => setDiscard(files)}
-            onOpen={openDiff}
-            onHunks={setHunkTarget}
-            onOpenFile={panel().onOpenFile}
-            onError={reportOpenError}
-          />
-        </Show>
-      </Show>
+        </Match>
+      </Switch>
 
       <Show when={discard()} keyed>
         {(files) => (
