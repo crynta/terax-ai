@@ -7,7 +7,7 @@ import { Icon } from "@/ui/Icon";
 import { ArrowUpRight01Icon, ChevronDown } from "@hugeicons/core-free-icons";
 import type { ProviderInfo } from "@/features/chat";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { createSignal, Show } from "solid-js";
+import { createSignal, Show, untrack } from "solid-js";
 import { useSettings } from "../form";
 import {
   Connected,
@@ -92,7 +92,7 @@ export function ProviderCard(props: {
         <button
           type="button"
           onClick={() =>
-            void settings.run(() => openUrl(props.provider.consoleUrl))
+            settings.submit(() => openUrl(props.provider.consoleUrl))
           }
           class="ml-auto inline-flex items-center gap-0.5 text-[10.5px] text-muted-foreground transition-colors hover:text-foreground"
         >
@@ -178,7 +178,7 @@ export function EndpointCard(props: {
   busy: boolean;
 }) {
   const [expanded, setExpanded] = createSignal(
-    () => !props.endpoint.baseURL.trim(),
+    untrack(() => !props.endpoint.baseURL.trim()),
   );
   const test = useEndpointTest();
   return (
@@ -254,10 +254,11 @@ export function EndpointCard(props: {
                 placeholder="128000"
                 save={(value) => {
                   const limit = Number(value);
-                  return props.save({
-                    kind: "contextLimit",
-                    value: Number.isFinite(limit) ? limit : 0,
-                  });
+                  if (!Number.isInteger(limit) || limit < 1000)
+                    return Promise.reject(
+                      new Error("Enter a whole number of at least 1000."),
+                    );
+                  return props.save({ kind: "contextLimit", value: limit });
                 }}
                 numeric
                 class="h-8 w-28 font-mono text-[11.5px]"

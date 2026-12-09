@@ -32,7 +32,14 @@ import {
   PencilEdit02Icon,
   ShieldUserIcon,
 } from "@hugeicons/core-free-icons";
-import { createSignal, type Element, For, onSettled, Show } from "solid-js";
+import {
+  createSignal,
+  type Element,
+  For,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 import { describeError, SectionHeader, useSettings } from "./form";
 const AGENT_ICONS = {
   coder: CodeIcon,
@@ -63,14 +70,14 @@ export function AgentsSection() {
   onSettled(() => {
     let active = true;
     const refresh = () => {
-      if (active) void form.run(() => commands.settingsAssistantLibrary(null));
+      if (active) form.submit(() => commands.settingsAssistantLibrary(null));
     };
     // Refresh when another window changes the assistant library.
     const listeners = [
       "terax://ai-agents-changed",
       "terax://ai-snippets-changed",
     ].map((event) => listen(event, refresh));
-    void form.run(async () => {
+    form.submit(async () => {
       await Promise.all(listeners);
       if (active) await commands.settingsAssistantLibrary(null);
     });
@@ -122,7 +129,7 @@ export function AgentsSection() {
                 agent={a}
                 active={a.id === topic.value?.activeId}
                 onActivate={() =>
-                  void form.run(() =>
+                  form.submit(() =>
                     change({ kind: "selectProfile", value: a.id }),
                   )
                 }
@@ -131,7 +138,7 @@ export function AgentsSection() {
                   a.builtIn
                     ? null
                     : () =>
-                        void form.run(() =>
+                        form.submit(() =>
                           change({ kind: "deleteProfile", value: a.id }),
                         )
                 }
@@ -206,7 +213,7 @@ export function AgentsSection() {
                     variant="ghost"
                     class="size-7 text-muted-foreground hover:text-destructive"
                     onClick={() =>
-                      void form.run(() =>
+                      form.submit(() =>
                         change({ kind: "deleteSnippet", value: s.id }),
                       )
                     }
@@ -337,7 +344,9 @@ function AgentEditorDialog(props: {
   onClose: () => void;
   onSave: (a: Agent) => Promise<unknown>;
 }) {
-  const [draft, setDraft] = createSignal<Agent>(() => ({ ...props.agent }));
+  const [draft, setDraft] = createSignal<Agent>(
+    untrack(() => ({ ...props.agent })),
+  );
 
   const isNew = () => !props.existing.some((a) => a.id === draft().id);
   const canSave = () =>
@@ -429,7 +438,9 @@ function SnippetEditorDialog(props: {
   onClose: () => void;
   onSave: (s: Snippet) => Promise<unknown>;
 }) {
-  const [draft, setDraft] = createSignal<Snippet>(() => ({ ...props.snippet }));
+  const [draft, setDraft] = createSignal<Snippet>(
+    untrack(() => ({ ...props.snippet })),
+  );
 
   const handleErr = () =>
     !draft().handle
@@ -584,8 +595,12 @@ function CustomInstructionsBlock(props: { value: string }) {
             size="xs"
             onClick={() => {
               const value = text();
-              void form.run(async () => {
-                await form.update({ customInstructions: value });
+              form.submit(async () => {
+                await form.update(
+                  { customInstructions: value },
+                  undefined,
+                  null,
+                );
                 if (draft() === value) setDraft(undefined);
               });
             }}

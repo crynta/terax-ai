@@ -1,6 +1,7 @@
 import { commands } from "@/core/commands";
 import { commands as settingsCommands } from "@/core/settingsBindings";
 import { KEYRING_SERVICE } from "@/features/chat";
+import { notifyProviderKeysChanged } from "@/core/providerKeys";
 import { createEffect, createSignal } from "solid-js";
 import { useSettings } from "../form";
 
@@ -28,7 +29,7 @@ export function useCredentials(accounts: () => string) {
     if (names.length === 0) return;
     const versions = names.map((name) => revisions.get(name));
     let active = true;
-    void settings.run(async () => {
+    settings.submit(async () => {
       try {
         const credentials = await settingsCommands.settingsKeyMasks(
           KEYRING_SERVICE,
@@ -55,6 +56,7 @@ export function useCredentials(accounts: () => string) {
   const change = async (account: string, value: string | null) => {
     if (value === null) await commands.secretsDelete(KEYRING_SERVICE, account);
     else await commands.secretsSet(KEYRING_SERVICE, account, value);
+    notifyProviderKeysChanged();
     revisions.set(account, (revisions.get(account) ?? 0) + 1);
     const masked = mask(value);
     setMasks((prev) => ({ ...prev, [account]: masked }));

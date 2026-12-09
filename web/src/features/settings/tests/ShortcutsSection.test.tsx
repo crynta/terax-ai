@@ -1,9 +1,12 @@
+import { toast } from "@/ui/toast";
 import type { Settings_Serialize } from "@/core/commands";
 import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SettingsProvider } from "../form";
 import { ShortcutsSection } from "../ShortcutsSection";
+
+vi.mock("@/ui/toast", () => ({ toast: { error: vi.fn() } }));
 
 const ipc = vi.hoisted(() => ({ useTopic: vi.fn(), settingsUpdate: vi.fn() }));
 vi.mock("@/core/state", () => ({ useTopic: ipc.useTopic }));
@@ -106,8 +109,10 @@ it("reports conflicts from Rust and retains the snapshot binding", async () => {
   fireEvent.click(record);
   flush();
   fireEvent.keyDown(record, { key: "s", ctrlKey: true });
-  expect((await view.findByRole("alert")).textContent).toContain(
-    "tab.new[0] conflicts with editor.save",
+  await vi.waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(
+      "shortcuts: tab.new[0] conflicts with editor.save",
+    ),
   );
   expect(record.getAttribute("aria-label")).toContain("F5");
 });

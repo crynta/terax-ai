@@ -1,13 +1,11 @@
 import { Button } from "@/ui/button";
-import {
-  deleteBgImage,
-  importBgImageFromFile,
-} from "@/features/theme";
+import { deleteBgImage, importBgImageFromFile } from "@/features/theme";
 import { createSignal, Show } from "solid-js";
-import { useSettings } from "../form";
+import { SettingsError, useSettings } from "../form";
 
 export function BackgroundSettings() {
   const settings = useSettings();
+  const [imageError, setImageError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const hasImage = () =>
     settings.prefs.backgroundKind === "image" &&
@@ -17,8 +15,9 @@ export function BackgroundSettings() {
 
   const changeImage = (file?: File) => {
     if (busy()) return;
+    setImageError("");
     setBusy(true);
-    void settings.run(async () => {
+    settings.submit(async () => {
       try {
         const previous = settings.prefs.backgroundImageId;
         const next = file ? (await importBgImageFromFile(file)).id : null;
@@ -27,13 +26,14 @@ export function BackgroundSettings() {
         await settings.update(
           { backgroundKind: next ? "image" : "none", backgroundImageId: next },
           true,
+          null,
         );
         if (previous && previous !== next)
           await deleteBgImage(previous).catch(() => undefined);
       } finally {
         setBusy(false);
       }
-    });
+    }, setImageError);
   };
 
   return (
@@ -88,6 +88,7 @@ export function BackgroundSettings() {
           />
         </div>
       </div>
+      <SettingsError message={imageError()} />
       <Show
         when={hasImage()}
         fallback={

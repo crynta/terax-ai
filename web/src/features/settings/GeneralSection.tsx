@@ -62,8 +62,7 @@ const notificationTestInfo: Record<NotificationTestState, [string, string]> = {
 export function GeneralSection() {
   const settings = useSettings();
   const prefs = () => settings.prefs;
-  const update = (patch: SettingsPatch_Deserialize) =>
-    void settings.run(() => settings.update(patch));
+  const update = (patch: SettingsPatch_Deserialize) => settings.update(patch);
   const [shells, setShells] = createSignal<ShellInfo[]>([]);
   const [wslDistros, setWslDistros] = createSignal<WslDistro[]>([]);
   const [notificationTest, setNotificationTest] =
@@ -79,7 +78,7 @@ export function GeneralSection() {
     void isEnabled()
       .then((enabled) => {
         if (active && !autostartChanged && enabled !== prefs().autostart) {
-          update({ autostart: enabled });
+          void update({ autostart: enabled }).catch(() => {});
         }
       })
       .catch(() => {});
@@ -139,7 +138,7 @@ export function GeneralSection() {
               <button
                 type="button"
                 aria-pressed={prefs().theme === mode ? "true" : "false"}
-                onClick={() => update({ theme: mode })}
+                onClick={() => void update({ theme: mode }).catch(() => {})}
                 class={cn(
                   "group flex h-20 flex-col items-center justify-center gap-1.5 rounded-lg border bg-card transition-all",
                   prefs().theme === mode
@@ -427,7 +426,7 @@ export function GeneralSection() {
               disabled={notificationPending()}
               onCheckedChange={(agentNotifications) => {
                 setNotificationTest("idle");
-                update({ agentNotifications });
+                void update({ agentNotifications }).catch(() => {});
               }}
             />
           </div>
@@ -452,10 +451,10 @@ export function GeneralSection() {
             onCheckedChange={(autostart) => {
               autostartChanged = true;
               setAutostartBusy(true);
-              void settings.run(async () => {
+              settings.submit(async () => {
                 try {
                   await (autostart ? enable() : disable());
-                  await settings.update({ autostart });
+                  await settings.update({ autostart }, undefined, null);
                 } finally {
                   setAutostartBusy(false);
                 }

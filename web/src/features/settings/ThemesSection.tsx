@@ -22,7 +22,7 @@ import {
   editorThemes,
 } from "./appearance/editorThemes";
 import { handOffThemeEdit, removeThemeFile } from "./appearance/themeFiles";
-import { SectionHeader, SettingRow, useSettings } from "./form";
+import { SectionHeader, SettingsError, SettingRow, useSettings } from "./form";
 
 const builtins = listBuiltinThemes();
 const swatch = (theme: Theme, mode: "light" | "dark") =>
@@ -32,6 +32,7 @@ export function ThemesSection() {
   const settings = useSettings();
   const theme = useTheme();
   const [backdrop, setBackdrop] = createSignal<Backdrop>("none");
+  const [importError, setImportError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [pointer, setPointer] = createSignal<string>();
   const [focus, setFocus] = createSignal<string>();
@@ -67,15 +68,20 @@ export function ThemesSection() {
   const preview = (id?: string) => theme?.previewThemeId(id ?? null);
   const importFiles = (files: File[]) => {
     if (!files.length || busy()) return;
+    setImportError("");
     setBusy(true);
-    void settings.run(async () => {
+    settings.submit(async () => {
       try {
         for (const file of files) {
           try {
             const result = validateTheme(JSON.parse(await file.text()));
             if (!result.ok) throw new Error(result.error);
             await commands.themesCustomSave(result.theme, true);
-            await settings.update({ themeId: result.theme.id });
+            await settings.update(
+              { themeId: result.theme.id },
+              undefined,
+              null,
+            );
           } catch (error) {
             throw new Error(
               `${file.name}: ${error instanceof Error ? error.message : String(error)}`,
@@ -85,13 +91,13 @@ export function ThemesSection() {
       } finally {
         setBusy(false);
       }
-    });
+    }, setImportError);
   };
 
   const edit = (request: Parameters<typeof handOffThemeEdit>[0]) => {
     if (busy()) return;
     setBusy(true);
-    void settings.run(async () => {
+    settings.submit(async () => {
       try {
         await handOffThemeEdit(request);
       } finally {
@@ -103,10 +109,10 @@ export function ThemesSection() {
   const remove = (id: string) => {
     if (busy()) return;
     setBusy(true);
-    void settings.run(async () => {
+    settings.submit(async () => {
       try {
         if (settings.prefs.themeId === id)
-          await settings.update({ themeId: DEFAULT_THEME_ID });
+          await settings.update({ themeId: DEFAULT_THEME_ID }, undefined, null);
         preview();
         await commands.themesCustomDelete(id);
         await removeThemeFile(id);
@@ -198,6 +204,7 @@ export function ThemesSection() {
             }}
           />
         </div>
+        <SettingsError message={importError()} />
         <div class="grid grid-cols-2 gap-2">
           <For each={themes()}>
             {(entry) => {

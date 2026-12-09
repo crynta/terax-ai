@@ -47,9 +47,7 @@ export function EditorSection() {
             label="Font size"
             value={prefs().editorFontSize}
             choices={FONT_SIZES}
-            onChange={(editorFontSize) =>
-              void settings.run(() => settings.update({ editorFontSize }))
-            }
+            onChange={(editorFontSize) => settings.update({ editorFontSize })}
           />
         </SettingRow>
       </SettingGroup>
@@ -115,7 +113,7 @@ export function EditorSection() {
               choices={FORMATTERS}
               class="h-9 w-40"
               onChange={(editorFormatter) =>
-                void settings.run(() => settings.update({ editorFormatter }))
+                settings.update({ editorFormatter })
               }
             />
           </SettingRow>
@@ -149,7 +147,7 @@ function FormatterOverrides() {
   const unused = () =>
     EXPOSED_LANGUAGES.filter((language) => !(language.ext in byLang()));
   const update = (editorFormatterByLang: Record<string, EditorFormatter>) =>
-    void settings.run(() => settings.update({ editorFormatterByLang }));
+    settings.update({ editorFormatterByLang });
 
   return (
     <>
@@ -163,7 +161,8 @@ function FormatterOverrides() {
           class="h-8 rounded-md border border-border px-3 text-[12px] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
           onClick={() => {
             const first = unused()[0];
-            if (first) update({ ...byLang(), [first.ext]: "lsp" });
+            if (first)
+              void update({ ...byLang(), [first.ext]: "lsp" }).catch(() => {});
           }}
         >
           Add override
@@ -184,7 +183,7 @@ function FormatterOverrides() {
                 const next = { ...byLang() };
                 next[nextLang] = next[lang];
                 delete next[lang];
-                update(next);
+                return update(next);
               }}
             />
             <PreferenceSelect
@@ -204,7 +203,7 @@ function FormatterOverrides() {
               onClick={() => {
                 const next = { ...byLang() };
                 delete next[lang];
-                update(next);
+                void update(next).catch(() => {});
               }}
             >
               <Icon icon={Cancel01Icon} size={12} strokeWidth={2} />

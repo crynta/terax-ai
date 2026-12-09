@@ -9,10 +9,7 @@ import {
   Delete02Icon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
-import {
-  SHORTCUT_GROUPS,
-  SHORTCUTS,
-} from "@/features/shortcuts";
+import { SHORTCUT_GROUPS, SHORTCUTS } from "@/features/shortcuts";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { SectionHeader, useSettings } from "./form";
 
@@ -64,7 +61,7 @@ export function ShortcutsSection() {
     try {
       await settings.update({ shortcuts });
     } catch {
-      // The shared settings form displays Rust validation errors.
+      // The settings toast reports Rust validation errors.
     } finally {
       setSaving(false);
     }

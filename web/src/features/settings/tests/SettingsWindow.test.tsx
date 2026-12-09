@@ -1,3 +1,4 @@
+import { SettingsError } from "@/features/settings/form";
 import { SettingsWindow } from "@/features/settings/SettingsWindow";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
@@ -7,6 +8,7 @@ const bridge = vi.hoisted(() => ({
   read: (): unknown => undefined,
   listener: undefined as undefined | ((event: { payload: string }) => void),
   stop: vi.fn(),
+  unlockModels: undefined as undefined | (() => void),
 }));
 vi.mock("@/core/state", () => ({
   useTopic: () => ({
@@ -29,7 +31,25 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
   }),
 }));
 vi.mock("@/app/WindowControls", () => ({ WindowControls: () => null }));
-vi.mock("../ModelsSection", () => ({ ModelsSection: () => <h1>Models</h1> }));
+vi.mock("../ModelsSection", async () => {
+  await new Promise<void>((resolve) => {
+    bridge.unlockModels = resolve;
+  });
+  return {
+    ModelsSection: () => {
+      const [error, setError] = createSignal("");
+      return (
+        <>
+          <h1>Models</h1>
+          <button type="button" onClick={() => setError("Connection failed")}>
+            Connect
+          </button>
+          <SettingsError message={error()} />
+        </>
+      );
+    },
+  };
+});
 vi.mock("../AboutSection", () => ({ AboutSection: () => <h1>About</h1> }));
 vi.mock("../GeneralSection", () => ({
   GeneralSection: () => <h1>General</h1>,
@@ -51,10 +71,17 @@ it("waits for the settings snapshot and handles legacy links, native navigation 
   ).toBe("true");
   setReady(true);
   flush();
+  expect(await view.findByText("Loading…")).toBeTruthy();
+  await vi.waitFor(() => expect(bridge.unlockModels).toBeTypeOf("function"));
+  bridge.unlockModels?.();
   expect(await view.findByRole("heading", { name: "Models" })).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Connect" }));
+  flush();
+  expect(view.getByRole("alert").textContent).toBe("Connection failed");
   bridge.listener?.({ payload: "about" });
   flush();
   expect(await view.findByRole("heading", { name: "About" })).toBeTruthy();
+  expect(view.queryByRole("alert")).toBeNull();
   bridge.listener?.({ payload: "unknown" });
   flush();
   const about = view.getByRole("tab", { name: "About" });

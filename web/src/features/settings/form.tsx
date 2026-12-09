@@ -3,19 +3,19 @@ import {
   type Settings_Serialize,
   type SettingsPatch_Deserialize,
 } from "@/core/commands";
+import { toast } from "@/ui/toast";
 import { useTopic } from "@/core/state";
-import {
-  createContext,
-  createSignal,
-  type Element,
-  Show,
-  useContext,
-} from "solid-js";
+import { createContext, type Element, Show, useContext } from "solid-js";
 
 type SettingsForm = {
   readonly prefs: Settings_Serialize;
-  update(patch: SettingsPatch_Deserialize, durable?: boolean): Promise<void>;
-  run(action: () => Promise<unknown>): Promise<void>;
+  update(
+    patch: SettingsPatch_Deserialize,
+    durable?: boolean,
+    report?: ErrorReporter,
+  ): Promise<void>;
+  run(action: () => Promise<unknown>, report?: ErrorReporter): Promise<void>;
+  submit(action: () => Promise<unknown>, report?: ErrorReporter): void;
 };
 
 const SettingsContext = createContext<SettingsForm>();
@@ -36,42 +36,34 @@ export function describeError(error: unknown): string {
   return String(error);
 }
 
+type ErrorReporter = ((message: string) => void) | null;
+
+async function run(
+  action: () => Promise<unknown>,
+  report: ErrorReporter = (message) => toast.error(message),
+) {
+  try {
+    await action();
+  } catch (error) {
+    report?.(describeError(error));
+    throw error;
+  }
+}
+
 export function SettingsProvider(props: { children: Element }) {
   const topic = useTopic("settings") as { readonly value?: Settings_Serialize };
-  const [error, setError] = createSignal("");
   const value: SettingsForm = {
     get prefs() {
       if (!topic.value) throw new Error("Settings have not loaded");
       return topic.value;
     },
-    async update(patch, durable) {
-      setError("");
-      try {
-        await commands.settingsUpdate(patch, durable ?? null);
-      } catch (err) {
-        setError(describeError(err));
-        throw err;
-      }
-    },
-    async run(action) {
-      setError("");
-      try {
-        await action();
-      } catch (err) {
-        setError(describeError(err));
-      }
-    },
+    update: (patch, durable, report) =>
+      run(() => commands.settingsUpdate(patch, durable ?? null), report),
+    run,
+    submit: (action, report) => void run(action, report).catch(() => {}),
   };
   return (
     <SettingsContext value={value}>
-      <Show when={error()}>
-        <p
-          role="alert"
-          class="mb-3 whitespace-pre-line rounded-lg border border-destructive/30 px-3 py-2 text-[12px] text-destructive"
-        >
-          {error()}
-        </p>
-      </Show>
       <Show
         when={topic.value}
         fallback={
@@ -83,6 +75,16 @@ export function SettingsProvider(props: { children: Element }) {
         {props.children}
       </Show>
     </SettingsContext>
+  );
+}
+
+export function SettingsError(props: { message: string }) {
+  return (
+    <Show when={props.message}>
+      <p role="alert" class="whitespace-pre-line text-[11px] text-destructive">
+        {props.message}
+      </p>
+    </Show>
   );
 }
 

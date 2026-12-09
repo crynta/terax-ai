@@ -1,3 +1,4 @@
+import { toast } from "@/ui/toast";
 import type { Settings_Serialize } from "@/core/commands";
 import { SettingsProvider } from "@/features/settings/form";
 import { ModelsSection } from "@/features/settings/ModelsSection";
@@ -23,6 +24,7 @@ const ipc = vi.hoisted(() => ({
 
 vi.mock("@/core/commands", () => ({ commands: ipc }));
 vi.mock("@/core/settingsBindings", () => ({ commands: ipc }));
+vi.mock("@/ui/toast", () => ({ toast: { error: vi.fn() } }));
 vi.mock("@/core/state", () => ({ useTopic: ipc.useTopic }));
 
 const base = {
@@ -140,9 +142,9 @@ it("saves API key drafts exclusively to the keyring and keeps only a mask in the
   expect(ipc.settingsEditEndpoint).not.toHaveBeenCalled();
 });
 
-it("reports native context validation and preserves the endpoint if keyring deletion fails", async () => {
+it("rejects invalid context locally, reverts a rejected draft, and preserves the endpoint if deletion fails", async () => {
   ipc.settingsEditEndpoint.mockRejectedValueOnce({
-    customEndpoints: "Endpoint requires at least 1000 tokens",
+    customEndpoints: "Context update failed",
   });
   ipc.secretsDelete.mockRejectedValueOnce(new Error("Keyring denied deletion"));
   const ui = setup({
@@ -160,22 +162,27 @@ it("reports native context validation and preserves the endpoint if keyring dele
   const context = await ui.findByRole<HTMLInputElement>("textbox", {
     name: "Context",
   });
-  expect(context.value).toBe("128000");
-  commit(context, "500");
-  expect((await ui.findByRole("alert")).textContent).toContain(
-    "Endpoint requires at least 1000 tokens",
+  for (const invalid of ["500", "1000.5", "invalid"]) {
+    commit(context, invalid);
+    await waitFor(() => expect(context.value).toBe("128000"));
+    expect(ipc.settingsEditEndpoint).not.toHaveBeenCalled();
+  }
+  commit(context, "160000");
+  await waitFor(() => expect(context.value).toBe("128000"));
+  expect(toast.error).toHaveBeenCalledWith(
+    "customEndpoints: Context update failed",
   );
   expect(ipc.settingsEditEndpoint).toHaveBeenCalledWith(
     "custom",
-    { kind: "contextLimit", value: 500 },
+    { kind: "contextLimit", value: 160000 },
     false,
   );
 
   fireEvent.click(ui.getByRole("button", { name: "Remove endpoint" }));
   await waitFor(() =>
-    expect(ui.getByRole("alert").textContent).toContain(
-      "Keyring denied deletion",
-    ),
+    expect(toast.error).toHaveBeenCalledWith("Could not remove credential", {
+      description: "Error: Keyring denied deletion",
+    }),
   );
   expect(ipc.secretsDelete).toHaveBeenCalledWith(
     "terax-ai",
@@ -183,6 +190,34 @@ it("reports native context validation and preserves the endpoint if keyring dele
   );
   expect(ipc.settingsEditEndpoint).toHaveBeenCalledTimes(1);
   expect(ui.getByRole("button", { name: /Custom/ })).toBeTruthy();
+});
+
+it("keeps a custom endpoint expanded after saving its URL and preserves an in-progress model ID", async () => {
+  const endpoint = {
+    id: "custom",
+    name: "Custom",
+    baseURL: "",
+    modelId: "",
+    contextLimit: 128000,
+  };
+  const ui = setup({ customEndpoints: [endpoint] });
+  const url = await ui.findByRole("textbox", { name: "Base URL" });
+  commit(url, "https://example.test/v1");
+  const model = ui.getByRole<HTMLInputElement>("textbox", { name: "Model ID" });
+  fireEvent.input(model, { target: { value: "my-draft" } });
+  ui.patch({
+    customEndpoints: [
+      { ...endpoint, baseURL: "https://example.test/v1", modelId: "external" },
+    ],
+  });
+  expect(ui.getByRole("textbox", { name: "Model ID" })).toBe(model);
+  expect(model.value).toBe("my-draft");
+  fireEvent.blur(model);
+  expect(ipc.settingsEditEndpoint).toHaveBeenLastCalledWith(
+    "custom",
+    { kind: "modelId", value: "my-draft" },
+    false,
+  );
 });
 
 it("tests the current local URL draft and connects the local provider after a topic update", async () => {

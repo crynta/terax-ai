@@ -1,3 +1,4 @@
+import { toast } from "@/ui/toast";
 import { commands, type Settings_Serialize } from "@/core/commands";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
@@ -5,6 +6,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import defaults from "../../../../../src-tauri/crates/terax-state/src/settings/tests/fixtures/defaults.json";
 import { SettingsProvider } from "../form";
 import { GeneralSection } from "../GeneralSection";
+
+vi.mock("@/ui/toast", () => ({ toast: { error: vi.fn() } }));
 
 const topic = vi.hoisted(() => ({
   read: () => ({}) as unknown as Settings_Serialize,
@@ -126,8 +129,35 @@ it("commits a trimmed terminal font on blur and displays a rejected Rust patch",
     { terminalFontFamily: "Example Mono" },
     null,
   );
-  expect((await view.findByRole("alert")).textContent).toContain(
-    "Invalid font family",
+  await vi.waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(
+      "terminalFontFamily: Invalid font family",
+    ),
   );
   expect(font.value).toBe("");
+});
+
+it("keeps the native selection while saving and restores it if Rust rejects the change", async () => {
+  topic.read = () => ({ ...defaults, schemaVersion: 1 }) as Settings_Serialize;
+  let reject!: (error: Error) => void;
+  vi.mocked(commands.settingsUpdate).mockImplementationOnce(
+    () =>
+      new Promise((_resolve, fail) => {
+        reject = fail;
+      }),
+  );
+  const view = render(() => (
+    <SettingsProvider>
+      <GeneralSection />
+    </SettingsProvider>
+  ));
+  const select = view.getByRole<HTMLSelectElement>("combobox", {
+    name: "Terminal renderer",
+  });
+  expect(select.value).toBe("auto");
+  fireEvent.change(select, { target: { value: "webgl" } });
+  flush();
+  expect(select.value).toBe("webgl");
+  reject(new Error("Could not save renderer"));
+  await vi.waitFor(() => expect(select.value).toBe("auto"));
 });

@@ -3,6 +3,7 @@ import {
   commands as settingsCommands,
 } from "@/core/settingsBindings";
 import { Icon } from "@/ui/Icon";
+import { toast } from "@/ui/toast";
 import { Add01Icon } from "@hugeicons/core-free-icons";
 import {
   PROVIDERS,
@@ -173,7 +174,10 @@ export function ModelsSection() {
     try {
       await credentials.clear(account);
     } catch (error) {
-      throw new Error(`Could not remove credential. ${String(error)}`);
+      toast.error("Could not remove credential", {
+        description: String(error),
+      });
+      return;
     }
     try {
       await cleanup?.();
@@ -182,9 +186,9 @@ export function ModelsSection() {
         error && typeof error === "object" && "store" in error
           ? String(error.store)
           : String(error);
-      throw new Error(
-        `Credential removed; settings may be incomplete. ${detail}`,
-      );
+      toast.error("Credential removed; settings may be incomplete", {
+        description: detail,
+      });
     }
   }
 
@@ -196,14 +200,14 @@ export function ModelsSection() {
       save: (value: string) =>
         mutate(id, () => credentials.save(account, value)),
       clear: () =>
-        void settings.run(() => mutate(id, () => clearCredential(account))),
+        settings.submit(() => mutate(id, () => clearCredential(account))),
     };
   }
 
   function removeProvider(provider: ProviderInfo) {
     const cleanup = async () => {
       const meta = localMeta(provider.id);
-      if (meta) await settings.update({ [meta.model]: "" }, true);
+      if (meta) await settings.update({ [meta.model]: "" }, true, null);
       setAdding((current) => {
         const next = new Set(current);
         next.delete(provider.id);
@@ -285,7 +289,7 @@ export function ModelsSection() {
                       provider.id,
                       provider.keyringAccount,
                     )}
-                    remove={() => void removeProvider(provider)}
+                    remove={() => void removeProvider(provider).catch(() => {})}
                     busy={busy().has(provider.id)}
                   />
                 )}
@@ -302,7 +306,9 @@ export function ModelsSection() {
                       endpointAccount(endpoint().id),
                     )}
                     save={(edit) => editEndpoint(endpoint().id, edit)}
-                    remove={() => void removeEndpoint(endpoint().id)}
+                    remove={() =>
+                      void removeEndpoint(endpoint().id).catch(() => {})
+                    }
                     busy={busy().has(endpoint().id)}
                   />
                 )}

@@ -58,7 +58,7 @@ export function AboutSection() {
       return `${Math.min(100, Math.round(((update.downloaded ?? 0) / update.contentLength) * 100))}%`;
   };
   const onUpdateClick = () =>
-    void form.run(() => {
+    form.submit(() => {
       const update = status();
       if (update?.kind === "available")
         return commands.updaterDownloadAndInstall();
@@ -67,12 +67,16 @@ export function AboutSection() {
       return commands.updaterCheckNow();
     });
   onSettled(() => {
-    void form.run(async () => {
+    form.submit(async () => {
       const [version, name] = await Promise.all([getVersion(), getName()]);
       setVersion(version);
       setName(name);
-      const os = platform();
-      setBuild(`${PLATFORM_LABEL[os] ?? os} · ${arch()}`);
+      try {
+        const os = platform();
+        setBuild(`${PLATFORM_LABEL[os] ?? os} · ${arch()}`);
+      } catch {
+        setBuild("");
+      }
     });
   });
   return (
@@ -108,7 +112,7 @@ export function AboutSection() {
         <dd>
           <button
             type="button"
-            onClick={() => void form.run(() => openUrl(REPO_URL))}
+            onClick={() => form.submit(() => openUrl(REPO_URL))}
             class="inline-flex items-center gap-1.5 rounded-md text-[12px] underline-offset-2 hover:text-foreground hover:underline"
           >
             <Icon icon={GithubIcon} size={12} strokeWidth={1.75} />
@@ -119,7 +123,7 @@ export function AboutSection() {
         <dd>
           <button
             type="button"
-            onClick={() => void form.run(() => openUrl(WEBSITE))}
+            onClick={() => form.submit(() => openUrl(WEBSITE))}
             class="inline-flex items-center gap-1.5 rounded-md text-[12px] underline-offset-2 hover:text-foreground hover:underline"
           >
             <Icon icon={Globe02Icon} size={12} strokeWidth={1.75} />
@@ -145,7 +149,7 @@ export function AboutSection() {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => void form.run(() => openUrl(REPO_URL))}
+            onClick={() => form.submit(() => openUrl(REPO_URL))}
             class="gap-1.5"
           >
             <Icon icon={GithubIcon} size={12} strokeWidth={1.75} />
@@ -154,9 +158,7 @@ export function AboutSection() {
           <Button
             variant="ghost"
             size="sm"
-            onClick={() =>
-              void form.run(() => openUrl(`${REPO_URL}/issues/new`))
-            }
+            onClick={() => form.submit(() => openUrl(`${REPO_URL}/issues/new`))}
           >
             Report an issue
           </Button>

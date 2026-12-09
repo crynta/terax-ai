@@ -9,7 +9,13 @@ import {
   Cancel01Icon,
   CheckmarkCircle02Icon,
 } from "@hugeicons/core-free-icons";
-import { createSignal, type Element, Show } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  type Element,
+  Show,
+  untrack,
+} from "solid-js";
 
 export const cardClass =
   "flex flex-col gap-2 rounded-lg border border-border/60 bg-card/60 px-3 py-2.5";
@@ -113,21 +119,37 @@ export function ModelInput(props: {
   onDraft?: (value: string) => void;
   numeric?: boolean;
 }) {
-  const [draft, setDraft] = createSignal(() => props.value);
+  const [draft, setDraft] = createSignal(untrack(() => props.value));
+  let revision = 0;
+  let editing = false;
   const change = (value: string) => {
     setDraft(value);
     props.onDraft?.(value);
   };
+  createEffect(
+    () => props.value,
+    (value) => {
+      if (!editing) change(value);
+    },
+  );
   return (
     <Input
       aria-label={props.label}
       value={draft()}
-      onInput={(event) => change(event.currentTarget.value)}
-      onBlur={() => {
-        const value = draft().trim();
+      onInput={(event) => {
+        editing = true;
+        revision++;
+        change(event.currentTarget.value);
+      }}
+      onBlur={(event) => {
+        const changed = ++revision;
+        const value = event.currentTarget.value.trim();
+        editing = false;
         change(value);
         if (value === props.value) return;
-        void props.save(value).catch(() => {});
+        void props.save(value).catch(() => {
+          if (changed === revision) change(props.value);
+        });
       }}
       placeholder={props.placeholder}
       spellcheck={false}
@@ -183,7 +205,7 @@ export function EndpointUrl(props: {
   save: (value: string) => Promise<void>;
   test: ReturnType<typeof useEndpointTest>;
 }) {
-  const [draft, setDraft] = createSignal(() => props.value);
+  const [draft, setDraft] = createSignal(untrack(() => props.value));
   return (
     <FieldRow label="Base URL">
       <div class="flex flex-1 gap-1.5">

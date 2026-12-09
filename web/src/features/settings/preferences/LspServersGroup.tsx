@@ -26,9 +26,40 @@ import {
   For,
   onCleanup,
   Show,
-  untrack,
 } from "solid-js";
 import { describeError, SettingRow, useSettings } from "../form";
+
+const [detected, setDetected] = createSignal<
+  ReadonlyMap<string, string | null>
+>(new Map());
+const pending = new Map<string, Promise<string | null>>();
+
+function detect(command: string, again = false): Promise<string | null> {
+  if (!again) {
+    const request = pending.get(command);
+    if (request) return request;
+    const current = detected().get(command);
+    if (current !== undefined) return Promise.resolve(current);
+  } else {
+    setDetected((previous) => {
+      const values = new Map(previous);
+      values.delete(command);
+      return values;
+    });
+  }
+  const next = commands
+    .lspDetect(command)
+    .catch(() => null)
+    .then((path) => {
+      if (pending.get(command) === next) {
+        pending.delete(command);
+        setDetected((previous) => new Map(previous).set(command, path));
+      }
+      return path;
+    });
+  pending.set(command, next);
+  return next;
+}
 
 const ACTION_CLASS =
   "rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground";
@@ -39,34 +70,6 @@ export function LspServersGroup() {
   const servers = createMemo(() => allServers(custom()));
   const [installTarget, setInstallTarget] = createSignal<LspPreset>();
   const [adding, setAdding] = createSignal(false);
-  const [detected, setDetected] = createSignal<
-    ReadonlyMap<string, string | null>
-  >(new Map());
-  const pending = new Map<string, Promise<string | null>>();
-
-  const detect = (command: string, again = false): Promise<string | null> => {
-    const request = pending.get(command);
-    if (request) return request;
-    const current = untrack(detected).get(command);
-    if (!again && current !== undefined) return Promise.resolve(current);
-    if (again)
-      setDetected((previous) => {
-        const values = new Map(previous);
-        values.delete(command);
-        return values;
-      });
-    const next = commands
-      .lspDetect(command)
-      .catch(() => null)
-      .then((path) => {
-        pending.delete(command);
-        setDetected((previous) => new Map(previous).set(command, path));
-        return path;
-      });
-    pending.set(command, next);
-    return next;
-  };
-
   createEffect(servers, (list) => {
     for (const server of list) void detect(server.command);
   });
@@ -76,10 +79,14 @@ export function LspServersGroup() {
   const remove = async (id: string) => {
     const lspActivation = { ...settings.prefs.lspActivation };
     delete lspActivation[id];
-    await settings.update({
-      lspActivation,
-      lspCustomServers: custom().filter((server) => server.id !== id),
-    });
+    await settings.update(
+      {
+        lspActivation,
+        lspCustomServers: custom().filter((server) => server.id !== id),
+      },
+      undefined,
+      null,
+    );
   };
 
   return (
@@ -137,7 +144,7 @@ export function LspServersGroup() {
                     class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-destructive"
                     aria-label={`Remove ${server.name} server`}
                     title="Remove server"
-                    onClick={() => void settings.run(() => remove(id))}
+                    onClick={() => settings.submit(() => remove(id))}
                   >
                     <Icon icon={Delete02Icon} size={12} strokeWidth={1.75} />
                   </button>
@@ -148,9 +155,9 @@ export function LspServersGroup() {
                   aria-label={`${state().checked ? "Disable" : "Enable"} ${server.name} language server`}
                   onCheckedChange={(checked) => {
                     if (!checked)
-                      void settings.run(() => activate(id, "dismissed"));
+                      settings.submit(() => activate(id, "dismissed"));
                     else if (state().enableAction === "enable") {
-                      void settings.run(() => activate(id, "enabled"));
+                      settings.submit(() => activate(id, "enabled"));
                     } else if (state().enableAction === "install") {
                       setInstallTarget(server);
                     }
@@ -228,13 +235,17 @@ function AddCustomServerDialog(props: { open: boolean; onClose: () => void }) {
     setError("");
     setSaving(true);
     try {
-      await settings.update({
-        lspCustomServers: [
-          ...settings.prefs.lspCustomServers.filter((item) => item.id !== id),
-          server,
-        ],
-        lspActivation: { ...settings.prefs.lspActivation, [id]: "enabled" },
-      });
+      await settings.update(
+        {
+          lspCustomServers: [
+            ...settings.prefs.lspCustomServers.filter((item) => item.id !== id),
+            server,
+          ],
+          lspActivation: { ...settings.prefs.lspActivation, [id]: "enabled" },
+        },
+        undefined,
+        null,
+      );
       setDraft(emptyDraft);
       props.onClose();
     } catch (error) {

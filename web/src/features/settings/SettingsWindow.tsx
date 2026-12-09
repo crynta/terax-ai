@@ -174,7 +174,13 @@ export function SettingsWindow() {
           class="mx-auto w-full max-w-160"
         >
           <SettingsProvider>
-            <Loading>
+            <Loading
+              fallback={
+                <p role="status" class="text-[12px] text-muted-foreground">
+                  Loading…
+                </p>
+              }
+            >
               <Section />
             </Loading>
           </SettingsProvider>

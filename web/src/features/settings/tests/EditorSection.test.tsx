@@ -177,3 +177,36 @@ it("offers installation for an undetected preset and enables it when rediscovere
   );
   expect(view.queryByRole("dialog")).toBeNull();
 });
+
+it("reuses detection across visits and ignores an older detection after a fresh check", async () => {
+  const { view } = mount();
+  await view.findByText("rust-analyzer (rs) - /opt/bin/rust-analyzer");
+  view.unmount();
+  vi.mocked(commands.lspDetect).mockClear();
+
+  const next = mount().view;
+  expect(
+    next.getByText("rust-analyzer (rs) - /opt/bin/rust-analyzer"),
+  ).toBeTruthy();
+  expect(commands.lspDetect).not.toHaveBeenCalledWith("rust-analyzer");
+  let finishOld!: (result: string) => void;
+  vi.mocked(commands.lspDetect)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishOld = resolve;
+        }),
+    )
+    .mockResolvedValueOnce("/new/rust-analyzer");
+  const check = next.getByRole("button", { name: "Detect Rust again" });
+  check.click();
+  check.click();
+  expect(commands.lspDetect).toHaveBeenCalledTimes(2);
+  await next.findByText("rust-analyzer (rs) - /new/rust-analyzer");
+  finishOld("/old/rust-analyzer");
+  await Promise.resolve();
+  flush();
+  expect(
+    next.getByText("rust-analyzer (rs) - /new/rust-analyzer"),
+  ).toBeTruthy();
+});

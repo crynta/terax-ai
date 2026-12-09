@@ -28,7 +28,7 @@ export function ToggleRow(props: {
         checked={settings.prefs[props.field]}
         disabled={props.disabled}
         onCheckedChange={(value) =>
-          void settings.run(() => settings.update({ [props.field]: value }))
+          void settings.update({ [props.field]: value }).catch(() => {})
         }
       />
     </SettingRow>
@@ -41,10 +41,11 @@ export function PreferenceSelect<T extends string | number>(props: {
   label: string;
   value: T;
   choices: readonly Choice<T>[];
-  onChange: (value: T) => void;
+  onChange: (value: T) => void | Promise<void>;
   class?: string;
 }) {
   let select!: HTMLSelectElement;
+  let revision = 0;
   const hasValue = () => props.choices.some(([value]) => value === props.value);
 
   // A select's value must be restored after its option list is reconciled.
@@ -67,8 +68,11 @@ export function PreferenceSelect<T extends string | number>(props: {
           const match = props.choices.find(
             ([value]) => String(value) === event.currentTarget.value,
           );
-          if (match) props.onChange(match[0]);
-          event.currentTarget.value = String(props.value);
+          if (!match) return;
+          const changed = ++revision;
+          void props.onChange(match[0])?.catch(() => {
+            if (changed === revision) select.value = String(props.value);
+          });
         }}
       >
         <For
