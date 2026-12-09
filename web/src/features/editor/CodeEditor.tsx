@@ -105,20 +105,14 @@ export function CodeEditor(props: CodeEditorProps) {
 
   createEffect(
     () => props.path,
-    (path) => {
-      const { prefs, isReadOnly, content, language, extension } = untrack(
-        () => ({
-          prefs: preferences(),
-          isReadOnly: props.readOnly ?? false,
-          content: props.content,
-          language:
-            props.syntax !== false && props.size <= SYNTAX_MAX_BYTES
-              ? resolveLanguageSync(languagePath(path, props.overrideLanguage))
-              : null,
-          extension: props.extension,
-        }),
-        "initial CodeMirror state",
-      );
+    () => {
+      // Seed the view once per path. The effects below update the live view.
+      const { prefs, isReadOnly, content, extension } = untrack(() => ({
+        prefs: preferences(),
+        isReadOnly: props.readOnly ?? false,
+        content: props.content,
+        extension: props.extension,
+      }));
       lastLocalContent = undefined;
       const editor = new EditorView({
         parent: host,
@@ -142,7 +136,7 @@ export function CodeEditor(props: CodeEditorProps) {
                 ? noExtension
                 : indentExtension(detectIndentUnit(content)),
             ),
-            languageCompartment.of(language?.ext ?? noExtension),
+            languageCompartment.of(noExtension),
             Prec.highest(keymap.of([{ key: "Tab", run: acceptCompletion }])),
             supplemental.of(extension ?? noExtension),
             keymap.of([

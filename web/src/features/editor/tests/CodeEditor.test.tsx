@@ -2,13 +2,27 @@ import { EditorView } from "@codemirror/view";
 import { getCM, Vim } from "@replit/codemirror-vim";
 import { cleanup, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CodeEditor, SYNTAX_MAX_BYTES } from "../CodeEditor";
 import { defaultEditorPreferences } from "../editorPreferences";
 
 vi.mock("@/core/fonts", () => ({ detectMonoFontFamily: () => "monospace" }));
 
-afterEach(cleanup);
+beforeEach(() => {
+  // jsdom omits the Range geometry used by CodeMirror's cursor layer.
+  const createRange = document.createRange.bind(document);
+  vi.spyOn(document, "createRange").mockImplementation(() =>
+    Object.assign(createRange(), {
+      getClientRects: () => [],
+      getBoundingClientRect: () => new DOMRect(),
+    }),
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 test("toggles Vim on a live buffer and binds :w to this view", () => {
   const [enabled, setEnabled] = createSignal(false);
@@ -124,4 +138,34 @@ test("applies a lazy grammar and disables syntax for large files", async () => {
   flush();
   expect(onLanguageChange).toHaveBeenLastCalledWith(null);
   expect(view.state.languageDataAt("commentTokens", 0)).toEqual([]);
+  setSize(SYNTAX_MAX_BYTES);
+  flush();
+  expect(current).toBe(view);
+  expect(onLanguageChange).toHaveBeenLastCalledWith("ts");
+  expect(view.state.languageDataAt("commentTokens", 0)).toContainEqual({
+    line: "//",
+    block: { open: "/*", close: "*/" },
+  });
+});
+
+test("updates font size without rebuilding the editor", () => {
+  const [fontSize, setFontSize] = createSignal(13);
+  const onViewChange = vi.fn();
+  const { container } = render(() => (
+    <CodeEditor
+      path="/tmp/message.txt"
+      content="one"
+      size={3}
+      preferences={{ ...defaultEditorPreferences, fontSize: fontSize() }}
+      onViewChange={onViewChange}
+    />
+  ));
+  flush();
+  const host = container.querySelector<HTMLElement>(".terax-code-editor");
+  expect(host?.style.getPropertyValue("--editor-font-size")).toBe("13px");
+
+  setFontSize(19);
+  flush();
+  expect(host?.style.getPropertyValue("--editor-font-size")).toBe("19px");
+  expect(onViewChange).toHaveBeenCalledOnce();
 });
