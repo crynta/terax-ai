@@ -4,6 +4,7 @@ import solid from "@solidjs/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vitest/config";
 import { editorLanguageCatalogPlugin } from "./editorLanguageCatalogPlugin.ts";
+import { fileIconAssetsPlugin } from "./fileIconAssetsPlugin.ts";
 
 const root = import.meta.dirname;
 const host = process.env.TAURI_DEV_HOST;
@@ -24,6 +25,7 @@ export default defineConfig(async () => ({
   root,
   plugins: [
     editorLanguageCatalogPlugin(),
+    fileIconAssetsPlugin(),
     solid(),
     tailwindcss(),
     ...(process.env.INSPECT === "true"

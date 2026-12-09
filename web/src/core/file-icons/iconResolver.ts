@@ -1,15 +1,11 @@
-// Startup-safe face of the file-icon system. The ~360 kB icon set lives in
-// `iconEngine.ts` and is fetched on first demand, so a window that never draws
-// a file icon (terminal-only, explorer closed) pays nothing for it. Until the
-// engine arrives every lookup returns "" and callers render a same-size blank
-// slot; once it has loaded, lookups are synchronous and subscribers re-render.
+// Load the name maps on demand. Each <img> then fetches only its resolved SVG.
 import type { IconEngine } from "./iconEngine";
 
 let engine: IconEngine | null = null;
 let loading: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 
-/** Starts (once) loading the icon set. Resolves when icons are synchronous. */
+/** Starts (once) loading the icon name maps. Resolves when icons are synchronous. */
 export function preloadFileIcons(): Promise<void> {
   if (engine) return Promise.resolve();
   loading ??= import("./iconEngine").then(
@@ -28,9 +24,8 @@ export function preloadFileIcons(): Promise<void> {
 }
 
 /**
- * `useSyncExternalStore` subscription. Subscribing is what asks for the icon
- * set (in the commit phase, never during render); once it is loaded there is
- * nothing left to notify about, so late subscribers cost no listener slot.
+ * Resolve icons after mounting. Once the name maps load, lookups are
+ * synchronous and late subscribers no longer need a listener slot.
  */
 export function subscribeFileIcons(listener: () => void): () => void {
   if (engine) return noop;
@@ -43,7 +38,7 @@ export function subscribeFileIcons(listener: () => void): () => void {
 
 function noop(): void {}
 
-/** Pure read of the current icon URL: "" until the icon set has loaded. */
+/** Pure read of the current icon URL: "" until the name maps have loaded. */
 export function peekFileIconUrl(name: string): string {
   return engine ? engine.fileIconUrl(name) : "";
 }

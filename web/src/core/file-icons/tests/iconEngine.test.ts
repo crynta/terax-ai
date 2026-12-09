@@ -9,8 +9,10 @@ const { fileIconUrl, folderIconUrl } = iconEngine;
 const DEFAULT = fileIconUrl("file-with-no-known-extension");
 
 describe("fileIconUrl resolution chain", () => {
-  it("returns an inline svg data url", () => {
-    expect(fileIconUrl("a.ts")).toContain("data:image/svg");
+  it("returns a demand-loaded SVG asset URL", () => {
+    expect(fileIconUrl("a.ts")).toMatch(
+      /^\/assets\/file-icons-[a-f0-9]+\/[a-z0-9-]+\.svg$/,
+    );
   });
 
   it("is deterministic for the same extension", () => {
@@ -32,28 +34,44 @@ describe("fileIconUrl resolution chain", () => {
     expect(fileIconUrl("Dockerfile")).not.toBe(DEFAULT);
   });
 
+  it("uses the canonical image when the matched icon is an alias", () => {
+    expect(fileIconUrl("POM.XML")).toMatch(/\/apache\.svg$/);
+  });
+
+  it("falls back for a name inherited by the association map", () => {
+    expect(fileIconUrl("constructor")).toBe(DEFAULT);
+  });
+
   it("falls back to the default for an unknown extension", () => {
     expect(fileIconUrl("mystery.qzxwv")).toBe(DEFAULT);
   });
 });
 
 describe("folderIconUrl", () => {
-  it("returns an inline svg data url", () => {
-    expect(folderIconUrl("src", false)).toContain("data:image/svg");
+  it("returns a demand-loaded SVG asset URL", () => {
+    expect(folderIconUrl("src", false)).toMatch(
+      /^\/assets\/file-icons-[a-f0-9]+\/[a-z0-9-]+\.svg$/,
+    );
   });
 
   it("uses distinct open and closed icons for a mapped folder", () => {
     const closed = folderIconUrl("src", false);
     const expanded = folderIconUrl("src", true);
-    expect(expanded).toContain("data:image/svg");
+    expect(expanded).toMatch(
+      /^\/assets\/file-icons-[a-f0-9]+\/[a-z0-9-]+\.svg$/,
+    );
     expect(expanded).not.toBe(closed);
   });
 
   it("differs from the confirmed unknown-folder fallback when mapped", () => {
     const fallback = folderIconUrl("qzxwv-dir", false);
     const fallbackExpanded = folderIconUrl("qzxwv-dir", true);
-    expect(fallback).toContain("data:image/svg");
-    expect(fallbackExpanded).toContain("data:image/svg");
+    expect(fallback).toMatch(
+      /^\/assets\/file-icons-[a-f0-9]+\/[a-z0-9-]+\.svg$/,
+    );
+    expect(fallbackExpanded).toMatch(
+      /^\/assets\/file-icons-[a-f0-9]+\/[a-z0-9-]+\.svg$/,
+    );
     expect(fallbackExpanded).not.toBe(fallback);
     expect(folderIconUrl("src", false)).not.toBe(fallback);
   });

@@ -17,8 +17,7 @@ const HEAVY = [
   "motion",
   "@xterm",
   "xterm",
-  // The Catppuccin icon set (~300 kB). Only `core/file-icons/iconEngine.ts` may
-  // import it, and only behind the dynamic import in `iconResolver.ts`.
+  // Catppuccin SVG bodies are emitted by Vite, outside the JS module graph.
   "@iconify-json",
 ];
 

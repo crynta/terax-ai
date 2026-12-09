@@ -272,7 +272,7 @@ it("reuses the lazy Catppuccin resolver for file name and expanded folder icons"
     expect(container.querySelectorAll("img")).toHaveLength(2),
   );
   const [file, folder] = Array.from(container.querySelectorAll("img"));
-  expect(file.src).toContain("data:image/svg+xml");
+  expect(file.src).toMatch(/\/assets\/file-icons-[a-f0-9]+\/.+\.svg$/);
   const closed = folder.src;
   setExpanded(true);
   flush();

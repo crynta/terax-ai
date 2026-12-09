@@ -10,8 +10,5 @@ export {
   findAgentLauncher,
   validateAgentLaunchCommand,
 } from "./lib/launcher";
-export {
-  type OsNotificationResult,
-  testAgentOsNotification,
-} from "./lib/notify";
+export type { OsNotificationResult } from "./lib/notify";
 export { listenForAgentNotificationEffects } from "./notificationEffects";

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { execFileSync } from "node:child_process";
+import iconSet from "@iconify-json/catppuccin/icons.json";
 import {
   existsSync,
   mkdtempSync,
@@ -221,6 +222,29 @@ describe("built startup graph", () => {
     });
   }
 
+  it("emits Catppuccin SVG images separately without their bodies in JavaScript", () => {
+    const assets = join(outDir, "assets");
+    const directory = readdirSync(assets).find((file) =>
+      /^file-icons-[a-f0-9]+$/.test(file),
+    );
+    expect(directory).toBeDefined();
+    const images = join(assets, directory ?? "");
+    const expected = Object.entries(iconSet.icons);
+    expect(readdirSync(images)).toHaveLength(expected.length);
+    for (const [name, { body }] of expected) {
+      expect(readFileSync(join(images, `${name}.svg`), "utf8")).toBe(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">${body}</svg>`,
+      );
+    }
+    const engine = readdirSync(assets).find((file) =>
+      /^iconEngine-.+\.js$/.test(file),
+    );
+    expect(engine).toBeDefined();
+    expect(readFileSync(join(assets, engine ?? ""), "utf8")).not.toContain(
+      "<path",
+    );
+  });
+
   it("keeps the heavy stacks lazily loadable: they exist and are reached by dynamic import", () => {
     const assets = join(outDir, "assets");
     const chunks = readdirSync(assets).filter((f) => f.endsWith(".js"));
@@ -425,7 +449,13 @@ describe("built startup graph", () => {
     expect(
       emitted
         .map((file) => file.slice(outDir.length))
-        .filter((file) => /bench/i.test(file)),
+        .filter(
+          (file) =>
+            /bench/i.test(file) &&
+            !/^[/\\]assets[/\\]file-icons-[a-f0-9]+[/\\](?:benchmark|folder-benchmark(?:-open)?)\.svg$/.test(
+              file,
+            ),
+        ),
     ).toEqual([]);
     const offenders = emitted
       .filter((file) => /\.(js|html|css)$/.test(file))
