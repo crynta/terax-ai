@@ -140,12 +140,78 @@ it("commits the insertion gap only for a completed tab drag", () => {
   expect(commands.workspaceCommand).not.toHaveBeenCalled();
   fireEvent.pointerDown(tab, { button: 0, pointerId: 2, clientX: 10 });
   fireEvent.pointerMove(tab, { pointerId: 2, clientX: 185 });
-  fireEvent.pointerUp(tab, { pointerId: 2 });
+  fireEvent.pointerMove(tab, { pointerId: 2, clientX: 125 });
+  fireEvent.pointerUp(tab, { button: 0, pointerId: 2, clientX: 185 });
   expect(commands.workspaceCommand).toHaveBeenCalledExactlyOnceWith({
     kind: "reorderTabByGap",
     tabId: 1,
     gap: 2,
   });
+});
+
+it("keeps a short press on its original tab through unrelated pointer events", () => {
+  const ui = render(() => (
+    <TabBar
+      tabs={[terminal(1, "One"), terminal(2, "Two")]}
+      activeId={1}
+      spaces={[]}
+      spaceId="a"
+      onClose={vi.fn()}
+    />
+  ));
+  flush();
+  const first = ui.getByRole("tab", { name: "One" });
+  const original = ui.getByRole("tab", { name: "Two" });
+  fireEvent.pointerDown(original, { button: 0, pointerId: 1, clientX: 100 });
+  fireEvent.pointerMove(original, { pointerId: 1, clientX: 93 });
+  fireEvent.pointerDown(first, { button: 0, pointerId: 2, clientX: 20 });
+  fireEvent.pointerUp(first, { button: 0, pointerId: 2, clientX: 20 });
+  fireEvent.pointerUp(original, { button: 2, pointerId: 1, clientX: 93 });
+  expect(commands.workspaceCommand).not.toHaveBeenCalled();
+  fireEvent.pointerUp(first, { button: 0, pointerId: 1, clientX: 93 });
+  expect(commands.workspaceCommand).toHaveBeenCalledExactlyOnceWith({
+    kind: "focusTab",
+    tabId: 2,
+  });
+});
+
+it("cleans up an active drag when its tab disappears", () => {
+  const [tabs, setTabs] = createSignal([
+    terminal(1, "One"),
+    terminal(2, "Two"),
+  ]);
+  const ui = render(() => (
+    <TabBar
+      tabs={tabs()}
+      activeId={1}
+      spaces={[]}
+      spaceId="a"
+      onClose={vi.fn()}
+    />
+  ));
+  flush();
+  const tab = ui.getByRole("tab", { name: "One" });
+  const { style } = document.body;
+  const previous = style.userSelect;
+  style.userSelect = "text";
+  try {
+    fireEvent.pointerDown(tab, { button: 0, pointerId: 1, clientX: 10 });
+    fireEvent.pointerMove(tab, { pointerId: 1, clientX: 18 });
+    expect(style.userSelect).toBe("none");
+    setTabs((current) => current.slice(1));
+    flush();
+    expect(style.userSelect).toBe("text");
+    const remaining = ui.getByRole("tab", { name: "Two" });
+    fireEvent.pointerDown(remaining, { button: 0, pointerId: 2, clientX: 10 });
+    fireEvent.pointerUp(remaining, { button: 0, pointerId: 2, clientX: 10 });
+    expect(commands.workspaceCommand).toHaveBeenCalledExactlyOnceWith({
+      kind: "focusTab",
+      tabId: 2,
+    });
+  } finally {
+    ui.unmount();
+    style.userSelect = previous;
+  }
 });
 
 it("displays attention and completion projected by the agent topic", () => {

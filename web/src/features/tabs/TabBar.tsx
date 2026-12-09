@@ -4,6 +4,11 @@ import type {
   SpaceMeta_Serialize,
   Tab_Serialize,
 } from "@/core/commands";
+import {
+  finishTabPointerGesture,
+  type TabPointerGesture,
+  tabDragStarted,
+} from "@/features/tabs/tabPointerGesture";
 import { Icon } from "@/ui/Icon";
 import {
   AiBrowserIcon,
@@ -26,12 +31,12 @@ import {
   Show,
 } from "solid-js";
 import { InlineRename } from "../../ui/InlineRename";
+import { Menu, type MenuAction } from "../../ui/Menu";
 import {
   ALL_LANGUAGES,
   EXPOSED_LANGUAGES,
   resolveDisplayName,
 } from "./languageCatalog";
-import { Menu, type MenuAction } from "../../ui/Menu";
 import { type TabAgents, TabIcon, tabLabel } from "./tabPresentation";
 import { tabWheelPixels } from "./tabWheel";
 import { workspaceAction } from "./workspaceAction";
@@ -57,9 +62,8 @@ export function TabBar(props: {
 }) {
   let scroll!: HTMLDivElement;
   let list!: HTMLDivElement;
-  let drag:
-    | { id: number; pointer: number; start: number; gap: number | null }
-    | undefined;
+  let drag: (TabPointerGesture & { target: HTMLElement }) | null = null;
+  let previousUserSelect: string | undefined;
   let observed: HTMLElement | undefined;
   const [drop, setDrop] = createSignal<{ id: number; gap: number }>();
   const [allLanguages, setAllLanguages] = createSignal(false);
@@ -127,8 +131,20 @@ export function TabBar(props: {
       cancelAnimationFrame(frame);
     };
   });
+  createEffect(
+    () => ({ tabs: props.tabs, editingId: editing() }),
+    ({ tabs, editingId }) => {
+      const current = drag;
+      if (
+        current &&
+        (editingId === current.fromId ||
+          !tabs.some((tab) => tab.id === current.fromId))
+      )
+        endDrag(current.pointerId);
+    },
+  );
   onCleanup(() => {
-    drag = undefined;
+    if (drag) endDrag(drag.pointerId);
   });
 
   function activate(tabId: number) {
@@ -156,34 +172,63 @@ export function TabBar(props: {
   }
   function startDrag(event: PointerEvent, id: number) {
     if (event.button !== 0 || drag) return;
-    drag = { id, pointer: event.pointerId, start: event.clientX, gap: null };
-    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+    const target = event.currentTarget as HTMLElement;
+    drag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      fromId: id,
+      active: false,
+      target,
+    };
+    target.setPointerCapture?.(event.pointerId);
   }
-  function move(event: PointerEvent) {
-    if (!drag || drag.pointer !== event.pointerId) return;
-    if (drag.gap === null && Math.abs(event.clientX - drag.start) < 4) return;
-    event.preventDefault();
+  function gapAtX(clientX: number) {
     const cells = Array.from(list.querySelectorAll("[data-tab-id]"));
     const found = cells.findIndex((element) => {
       const rect = element.getBoundingClientRect();
-      return event.clientX < rect.left + rect.width / 2;
+      return clientX < rect.left + rect.width / 2;
     });
-    drag.gap = found < 0 ? cells.length : found;
-    setDrop({ id: drag.id, gap: drag.gap });
+    return found < 0 ? cells.length : found;
   }
-  function endDrag(event: PointerEvent) {
-    if (!drag || drag.pointer !== event.pointerId) return;
-    const { id, gap } = drag;
-    drag = undefined;
+  function move(event: PointerEvent) {
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (!drag.active) {
+      if (!tabDragStarted(drag, event.clientX)) return;
+      drag.active = true;
+      previousUserSelect = document.body.style.userSelect;
+      document.body.style.userSelect = "none";
+    }
+    event.preventDefault();
+    setDrop({ id: drag.fromId, gap: gapAtX(event.clientX) });
+  }
+  function endDrag(pointerId: number) {
+    if (!drag || drag.pointerId !== pointerId) return;
+    const { target } = drag;
+    drag = null;
+    if (target.hasPointerCapture?.(pointerId))
+      target.releasePointerCapture(pointerId);
+    if (previousUserSelect !== undefined) {
+      document.body.style.userSelect = previousUserSelect;
+      previousUserSelect = undefined;
+    }
     setDrop(undefined);
-    if (event.type !== "pointerup") return;
+  }
+  function finishDrag(event: PointerEvent) {
+    const commit = finishTabPointerGesture(drag, event.pointerId, event.button);
+    if (!commit) return;
+    const gap = commit.reorder ? gapAtX(event.clientX) : null;
+    endDrag(event.pointerId);
     if (gap === null) {
-      activate(id);
+      activate(commit.tabId);
       return;
     }
-    const index = props.tabs.findIndex((tab) => tab.id === id);
+    const index = props.tabs.findIndex((tab) => tab.id === commit.tabId);
     if (index >= 0 && gap !== index && gap !== index + 1)
-      void workspaceAction({ kind: "reorderTabByGap", tabId: id, gap });
+      void workspaceAction({
+        kind: "reorderTabByGap",
+        tabId: commit.tabId,
+        gap,
+      });
   }
   function focusRelative(event: KeyboardEvent, id: number) {
     const index = props.tabs.findIndex((tab) => tab.id === id);
@@ -441,9 +486,13 @@ export function TabBar(props: {
                               startDrag(event, tab().id)
                             }
                             onPointerMove={move}
-                            onPointerUp={endDrag}
-                            onPointerCancel={endDrag}
-                            onLostPointerCapture={endDrag}
+                            onPointerUp={finishDrag}
+                            onPointerCancel={(event) =>
+                              endDrag(event.pointerId)
+                            }
+                            onLostPointerCapture={(event) =>
+                              endDrag(event.pointerId)
+                            }
                             onMouseDown={(event) => {
                               if (event.button <= 1) event.preventDefault();
                             }}
