@@ -175,6 +175,7 @@ describe("PTY output delivery", () => {
   });
 
   it("merges the hub's transport health into the one visible status", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const status = vi.fn();
     const receiver = new PtyOutputReceiver(vi.fn(), vi.fn(), status);
     receiver.setTransportStatus("retrying");
@@ -182,11 +183,16 @@ describe("PTY output delivery", () => {
     receiver.setTransportStatus("stalled");
     receiver.setTransportStatus("ok");
     expect(status.mock.calls).toEqual([["retrying"], ["stalled"], ["running"]]);
-    receiver.fail(new Error("native failure"));
+    const error = new Error("native failure");
+    receiver.fail(error);
     receiver.setTransportStatus("stalled");
     receiver.setTransportStatus("ok");
     expect(status).toHaveBeenLastCalledWith("failed");
     expect(receiver.hasFailed).toBe(true);
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      "[terax] PTY output delivery paused:",
+      error,
+    );
   });
 
   it.each([false, true])(

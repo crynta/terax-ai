@@ -10,6 +10,10 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
   isTauri: () => true,
 }));
+vi.mock("@tauri-apps/api/event", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/event")>()),
+  listen: vi.fn(async () => vi.fn()),
+}));
 vi.mock("@/features/theme/ThemeProvider", () => ({
   useTheme: () => ({ themeId: "terax-default", customThemes: [] }),
 }));
@@ -30,6 +34,7 @@ vi.mock("@/app/windowLifecycle", () => ({
 }));
 vi.mock("@/core/commands", () => ({
   commands: {
+    controlFrontendReady: vi.fn(async () => {}),
     workspaceCommand: vi.fn(async () => null),
     scmGetTarget: vi.fn(async () => null),
     scmPlanContext: vi.fn(async () => ({
@@ -344,7 +349,7 @@ it("attaches a terminal renderer to the Rust-provisioned managed agent tab", asy
             ],
           },
         };
-      if (name === "settings") return { value: {} };
+      if (name === "settings") return { value: { lspActivation: {} } };
       if (name === "space:a")
         return {
           get value() {

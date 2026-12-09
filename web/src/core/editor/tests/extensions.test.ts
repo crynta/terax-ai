@@ -1,7 +1,9 @@
 import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { wordWrapExtension } from "@/core/editor/extensions";
+
+vi.mock("@/core/fonts", () => ({ detectMonoFontFamily: () => "monospace" }));
 
 describe("wordWrapExtension", () => {
   it("enables native line wrapping at the configured width", () => {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const opener = vi.hoisted(() => ({
   openUrl: vi.fn(async () => undefined),
@@ -29,6 +29,7 @@ describe("openExternalUrl", () => {
   beforeEach(() => {
     opener.openUrl.mockClear();
   });
+  afterEach(() => vi.restoreAllMocks());
 
   it("opens external URLs through the opener plugin", async () => {
     const settled = vi.fn();
@@ -49,7 +50,9 @@ describe("openExternalUrl", () => {
   });
 
   it("still settles when the opener fails", async () => {
-    opener.openUrl.mockRejectedValueOnce(new Error("no handler"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const error = new Error("no handler");
+    opener.openUrl.mockRejectedValueOnce(error);
     const settled = vi.fn();
 
     await expect(
@@ -57,5 +60,9 @@ describe("openExternalUrl", () => {
     ).resolves.toBeUndefined();
 
     expect(settled).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      "[terax] failed to open external link:",
+      error,
+    );
   });
 });

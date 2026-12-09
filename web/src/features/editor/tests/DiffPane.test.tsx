@@ -2,6 +2,7 @@ import { AiDiffPane } from "@/features/editor/DiffPane";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, expect, it, vi } from "vitest";
 
+vi.mock("@/core/fonts", () => ({ detectMonoFontFamily: () => "monospace" }));
 vi.mock("@/core/state", () => ({
   useTopic: () => ({
     value: { originalContent: "before\n", proposedContent: "after\n" },
