@@ -13,7 +13,75 @@ import {
   Root,
   Title,
 } from "@kobalte/core/dialog";
-import { Show } from "solid-js";
+import { onCleanup, Show } from "solid-js";
+
+type ScrollPositions = Map<Element, { top: number; left: number }>;
+
+function matchingClone(
+  source: Element,
+  content: Element,
+  clone: Element,
+): Element | undefined {
+  if (source === content) return clone;
+  const parent = source.parentElement;
+  if (!parent) return;
+  const index = Array.prototype.indexOf.call(parent.children, source);
+  return matchingClone(parent, content, clone)?.children[index];
+}
+
+function playExit(
+  content: HTMLElement,
+  overlay: HTMLElement,
+  scrollPositions: ScrollPositions,
+) {
+  const { ownerDocument } = content;
+  const win = ownerDocument.defaultView;
+  if (!win || win.matchMedia?.("(prefers-reduced-motion: reduce)").matches)
+    return;
+
+  // Release the dismissable layer and focus trap immediately. Only its
+  // pixels stay on screen for the exit animation.
+  const exit = ownerDocument.createElement("div");
+  exit.setAttribute("inert", "");
+  exit.setAttribute("aria-hidden", "true");
+  exit.style.pointerEvents = "none";
+
+  const surface = content.cloneNode(true) as HTMLElement;
+  const backdrop = overlay.cloneNode(false) as HTMLElement;
+  for (const clone of [backdrop, surface]) {
+    clone.removeAttribute("id");
+    clone.removeAttribute("role");
+    clone.removeAttribute("aria-modal");
+    clone.removeAttribute("data-expanded");
+    clone.removeAttribute("data-shortcut-scope");
+    clone.setAttribute("data-closed", "");
+    clone.style.pointerEvents = "none";
+    exit.append(clone);
+  }
+  for (const element of surface.querySelectorAll("[id], [autofocus]")) {
+    element.removeAttribute("id");
+    element.removeAttribute("autofocus");
+  }
+
+  if (overlay.isConnected) overlay.before(exit);
+  else ownerDocument.body.append(exit);
+
+  for (const [source, { top, left }] of scrollPositions) {
+    if (!content.contains(source)) continue;
+    const target = matchingClone(source, content, surface);
+    if (!target) continue;
+    target.scrollTop = top;
+    target.scrollLeft = left;
+  }
+
+  // The animation can be paused in an inactive window.
+  const timer = win.setTimeout(() => exit.remove(), 150);
+  surface.addEventListener("animationend", (event) => {
+    if (event.target !== surface) return;
+    win.clearTimeout(timer);
+    exit.remove();
+  });
+}
 
 export function DialogSurface(
   props: DialogProps & { alert?: boolean; restoreFocus: Element | null },
@@ -21,26 +89,44 @@ export function DialogSurface(
   const Surface = props.alert ? AlertContent : Content;
   const slot = props.alert ? "alert-dialog" : "dialog";
   let content: HTMLElement | undefined;
+  let overlay: HTMLElement | undefined;
+  const scrollPositions: ScrollPositions = new Map();
+  const rememberScroll = (event: Event) => {
+    const source = event.target;
+    if (!(source instanceof Element)) return;
+    const { scrollTop: top, scrollLeft: left } = source;
+    if (top || left) scrollPositions.set(source, { top, left });
+    else scrollPositions.delete(source);
+  };
+  onCleanup(() => {
+    content?.removeEventListener("scroll", rememberScroll, true);
+    if (content && overlay) playExit(content, overlay, scrollPositions);
+    scrollPositions.clear();
+  });
   return (
     <Root open onOpenChange={(open) => !open && props.onDismiss()}>
       <Portal>
         <Overlay
+          ref={(element) => {
+            overlay = element;
+          }}
           data-slot={`${slot}-overlay`}
           class={cn(
-            "fixed inset-0 z-50 bg-black/30 duration-100 supports-backdrop-filter:backdrop-blur-sm data-expanded:animate-in data-expanded:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+            "fixed inset-0 z-50 bg-black/30 duration-100 supports-backdrop-filter:backdrop-blur-sm motion-safe:data-expanded:animate-in motion-safe:data-expanded:fade-in-0 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0",
             !props.alert && "isolate",
           )}
         />
         <Surface
           ref={(element) => {
             content = element;
+            content.addEventListener("scroll", rememberScroll, true);
           }}
           data-slot={`${slot}-content`}
           aria-modal="true"
           data-shortcut-scope={props.shortcutScope}
           data-size={props.alert ? "default" : undefined}
           class={cn(
-            "fixed top-1/2 left-1/2 z-50 grid w-full -translate-x-1/2 -translate-y-1/2 gap-6 rounded-4xl bg-popover p-6 text-sm text-popover-foreground shadow-xl ring-1 ring-foreground/5 duration-100 outline-none dark:ring-foreground/10 data-expanded:animate-in data-expanded:fade-in-0 data-expanded:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+            "fixed top-1/2 left-1/2 z-50 grid w-full -translate-x-1/2 -translate-y-1/2 gap-6 rounded-4xl bg-popover p-6 text-sm text-popover-foreground shadow-xl ring-1 ring-foreground/5 duration-100 outline-none dark:ring-foreground/10 motion-safe:data-expanded:animate-in motion-safe:data-expanded:fade-in-0 motion-safe:data-expanded:zoom-in-95 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0 motion-safe:data-closed:zoom-out-95",
             props.alert
               ? "group/alert-dialog-content max-w-xs sm:max-w-md"
               : "max-w-[calc(100%-2rem)] sm:max-w-md",
