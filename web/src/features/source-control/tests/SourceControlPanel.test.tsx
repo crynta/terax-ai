@@ -7,7 +7,13 @@ import {
 } from "@/core/commands";
 import { onRepositoryChanged } from "@/core/gitChanges";
 import { SourceControlPanel } from "@/features/source-control/SourceControlPanel";
-import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@solidjs/testing-library";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { createSignal, createStore, flush, untrack } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -193,12 +199,34 @@ it("generates a staged commit message in the repository workspace", async () => 
     name: "Generate commit message",
   });
   expect(button.disabled).toBe(true);
-  expect(button.parentElement?.title).toBe(
+  const generateTip = ui.getByRole("group", {
+    name: "Generate commit message",
+  });
+  expect(generateTip.tabIndex).toBe(0);
+  generateTip.focus();
+  expect((await screen.findByRole("tooltip")).textContent).toBe(
     "Stage changes to generate a commit message (Ctrl+G)",
   );
-  expect(ui.getByRole("button", { name: "Commit" }).title).toBe(
+  expect(generateTip.getAttribute("aria-describedby")).toBe(
+    screen.getByRole("tooltip").id,
+  );
+  fireEvent.keyDown(generateTip, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+
+  const commitButton = ui.getByRole<HTMLButtonElement>("button", {
+    name: "Commit",
+  });
+  expect(commitButton.disabled).toBe(true);
+  const commitTip = ui.getByRole("group", {
+    name: "Stage changes to enable commit.",
+  });
+  fireEvent.pointerEnter(commitTip, { pointerType: "mouse" });
+  expect((await screen.findByRole("tooltip")).textContent).toBe(
     "Stage changes to enable commit.",
   );
+  fireEvent.pointerLeave(commitTip, { pointerType: "mouse" });
+  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+
   ui.setModel((draft) => {
     draft.summary.value.stagedCount = 1;
   });
@@ -283,12 +311,28 @@ it("reports remote progress and failures and checks out a selected branch", asyn
     .spyOn(commands, "gitCheckoutBranch")
     .mockResolvedValue(null);
   const ui = panel({ behind: 1 });
-  expect(ui.getByRole("button", { name: "Pull (fast-forward)" }).title).toBe(
+  const pullButton = ui.getByRole<HTMLButtonElement>("button", {
+    name: "Pull (fast-forward)",
+  });
+  pullButton.focus();
+  expect((await screen.findByRole("tooltip")).textContent).toBe(
     "Pull 1 commit (fast-forward)",
   );
-  expect(ui.getByRole("button", { name: "Push" }).title).toBe(
-    "Pull remote changes before pushing local commits.",
+  const pushButton = ui.getByRole<HTMLButtonElement>("button", {
+    name: "Push",
+  });
+  expect(pushButton.disabled).toBe(true);
+  const pushTip = ui.getByRole("group", {
+    name: "Pull remote changes before pushing local commits.",
+  });
+  pushTip.focus();
+  await waitFor(() =>
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "Pull remote changes before pushing local commits.",
+    ),
   );
+  fireEvent.keyDown(pushTip, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
   fireEvent.click(ui.getByRole("button", { name: "Fetch from remote" }));
   flush();
   expect(fetch).toHaveBeenCalledWith("/repo", null);
@@ -311,14 +355,16 @@ it("reports remote progress and failures and checks out a selected branch", asyn
   await settle();
   expect(push).toHaveBeenCalledWith("/repo", null, null);
   expect(ui.getByText("Pushed to origin/main")).toBeTruthy();
-  });
 
   fireEvent.click(ui.getByRole("button", { name: "Switch branch" }));
   await settle();
-  fireEvent.pointerUp(await screen.findByRole("menuitemradio", { name: "feature" }));
+  fireEvent.pointerUp(
+    await screen.findByRole("menuitemradio", { name: "feature" }),
+  );
   await waitFor(() => {
-  expect(checkout).toHaveBeenCalledWith("/repo", "feature", null);
-  expect(ui.getByText("Checked out feature")).toBeTruthy();
+    expect(checkout).toHaveBeenCalledWith("/repo", "feature", null);
+  });
+  expect(await ui.findByText("Checked out feature")).toBeTruthy();
 });
 
 it("sends Rust hunk IDs and scopes, shows refusal, and confirms hunk discard", async () => {
@@ -337,9 +383,11 @@ it("sends Rust hunk IDs and scopes, shows refusal, and confirms hunk discard", a
   const ui = panel();
   fireEvent.click(ui.getByRole("button", { name: "Actions for src/file.ts" }));
   flush();
-  fireEvent.pointerUp(await screen.findByRole("menuitem", { name: "Manage Unstaged Hunks…" }));
+  fireEvent.pointerUp(
+    await screen.findByRole("menuitem", { name: "Manage Unstaged Hunks…" }),
+  );
   await waitFor(() => {
-  expect(load).toHaveBeenCalledWith(
+    expect(load).toHaveBeenCalledWith(
       "/repo",
       { kind: "unstaged" },
       file.path,
@@ -392,9 +440,11 @@ it("unstages a single hunk from the index without exposing a worktree discard ac
   );
   fireEvent.click(ui.getByRole("button", { name: "Actions for src/file.ts" }));
   flush();
-  fireEvent.pointerUp(await screen.findByRole("menuitem", { name: "Manage Staged Hunks…" }));
+  fireEvent.pointerUp(
+    await screen.findByRole("menuitem", { name: "Manage Staged Hunks…" }),
+  );
   await waitFor(() => {
-  expect(load).toHaveBeenCalledWith(
+    expect(load).toHaveBeenCalledWith(
       "/repo",
       { kind: "staged" },
       file.path,
@@ -508,22 +558,26 @@ it("discards all worktree changes in one confirmed command and preserves staged-
 
 it("preserves literal POSIX backslashes when opening a file from its context menu", async () => {
   const path = "src/literal\\name.ts";
-  });
   const ui = panel({}, { ...file, path });
   fireEvent.click(ui.getByRole("button", { name: `Actions for ${path}` }));
   flush();
-  fireEvent.pointerUp(await screen.findByRole("menuitem", { name: "Open File" }));
+  fireEvent.pointerUp(
+    await screen.findByRole("menuitem", { name: "Open File" }),
+  );
   await waitFor(() => {
-  expect(ui.openFile).toHaveBeenCalledWith(`/repo/${path}`);
+    expect(ui.openFile).toHaveBeenCalledWith(`/repo/${path}`);
+  });
 });
 
 it("passes a host UNC path to the native opener for WSL reveal", async () => {
   const ui = panel({}, file, { kind: "wsl", distro: "Ubuntu" });
   fireEvent.click(ui.getByRole("button", { name: `Actions for ${file.path}` }));
   flush();
-  fireEvent.pointerUp(await screen.findByRole("menuitem", { name: /^Reveal in / }));
+  fireEvent.pointerUp(
+    await screen.findByRole("menuitem", { name: /^Reveal in / }),
+  );
   await waitFor(() => {
-  expect(revealItemInDir).toHaveBeenCalledWith(
+    expect(revealItemInDir).toHaveBeenCalledWith(
       `//wsl.localhost/Ubuntu/repo/${file.path}`,
     );
   });

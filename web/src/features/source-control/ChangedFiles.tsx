@@ -1,10 +1,12 @@
 import type { GitChangedFile_Serialize, WorkspaceEnv } from "@/core/commands";
 import { hostRevealPath, revealLabel } from "@/core/desktopPaths";
-import { MenuSurface, type MenuAction } from "@/ui/lazy-menu";
+import { IS_WINDOWS } from "@/core/platform";
+import { ScmTooltip } from "@/features/source-control/ScmTooltip";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
 import { FileIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
+import { type MenuAction, MenuSurface } from "@/ui/lazy-menu";
 import {
   VirtualList,
   type VirtualListHandle,
@@ -13,7 +15,6 @@ import {
   MoreHorizontalIcon,
   RemoveSquareIcon,
 } from "@hugeicons/core-free-icons";
-import { IS_WINDOWS } from "@/core/platform";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { createMemo, createSignal, createUniqueId, Show } from "solid-js";
@@ -133,9 +134,9 @@ export function ChangedFiles(props: Props) {
         label: "Open File",
         select: () => props.onOpenFile?.(absolute),
       });
-    if (available)
     if (available || file.staged)
       items.push({ kind: "separator", id: "before-staging" });
+    if (available)
       items.push({
         label: "Stage",
         disabled: props.busy,
@@ -150,8 +151,8 @@ export function ChangedFiles(props: Props) {
     if (available)
       items.push({
         label: "Discard Changes",
-        disabled: props.busy,
         destructive: true,
+        disabled: props.busy,
         select: () => props.onDiscard([file]),
       });
     if (available && !file.untracked)
@@ -167,8 +168,8 @@ export function ChangedFiles(props: Props) {
         select: () => props.onHunks({ file, staged: true }),
       });
     items.push(
-      {
       { kind: "separator", id: "before-paths" },
+      {
         label: "Copy Relative Path",
         select: () => void writeText(relative).catch(props.onError),
       },
@@ -441,18 +442,19 @@ function FileRow(props: {
           <Icon icon={MoreHorizontalIcon} size={12} />
         </Button>
         <Show when={hasWorktreeChanges(file())}>
-          <Button
+          <ScmTooltip
+            label={`Discard ${file().path}`}
+            side="top"
             type="button"
             size="icon-xs"
             variant="ghost"
             class="size-5"
             aria-label={`Discard ${file().path}`}
-            title={`Discard ${file().path}`}
             disabled={props.busy}
             onClick={props.onDiscard}
           >
             <Icon icon={RemoveSquareIcon} size={11} />
-          </Button>
+          </ScmTooltip>
         </Show>
       </div>
       <Checkbox

@@ -8,12 +8,14 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { notifyRepositoryChanged } from "@/core/gitChanges";
+import { IS_MAC, IS_WINDOWS } from "@/core/platform";
 import { useStateStreamToken, useTopic } from "@/core/state";
-import { MenuSurface, type MenuAction } from "@/ui/lazy-menu";
+import { ScmTooltip } from "@/features/source-control/ScmTooltip";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
 import { AlertDialog } from "@/ui/dialog";
 import { Icon } from "@/ui/Icon";
+import { type MenuAction, MenuSurface } from "@/ui/lazy-menu";
 import { Spinner } from "@/ui/spinner";
 import { Textarea } from "@/ui/textarea";
 import {
@@ -23,13 +25,12 @@ import {
   ArrowUp01Icon,
   CheckmarkCircle01Icon,
   Download01Icon,
-  FolderCloudIcon,
   Folder01Icon,
+  FolderCloudIcon,
   FolderGitTwoIcon,
   GitBranchIcon,
   Refresh01Icon,
 } from "@hugeicons/core-free-icons";
-import { IS_MAC, IS_WINDOWS } from "@/core/platform";
 import {
   createMemo,
   createSignal,
@@ -372,7 +373,7 @@ function RepositoryPanel(props: {
   const hasUpstream = () => !!summary()?.upstream;
   const diverged = () => !!summary()?.ahead && !!summary()?.behind;
   const pullHint = () => {
-    if (busy() === "Pulling…") return busy();
+    if (busy() === "Pulling…") return "Pulling…";
     if (diverged()) return "Branch diverged — resolve in terminal";
     if (!hasUpstream()) return "No upstream configured";
     const behind = summary()?.behind ?? 0;
@@ -469,8 +470,8 @@ function RepositoryPanel(props: {
         label: "Pin Repository",
         select: () => panel().onPinRepository?.(repo()),
       });
-    const entries = branches();
     list.push({ kind: "separator", id: "after-repository" });
+    const entries = branches();
     if (!entries?.length) {
       list.push({
         label:
@@ -501,7 +502,8 @@ function RepositoryPanel(props: {
       });
     }
     if (worktrees.length) {
-      if (local.length) list.push({ kind: "separator", id: "before-worktrees" });
+      if (local.length)
+        list.push({ kind: "separator", id: "before-worktrees" });
       list.push({
         kind: "group",
         label: "Worktrees",
@@ -582,11 +584,12 @@ function RepositoryPanel(props: {
           </Show>
         </div>
         <div class="flex shrink-0 items-center gap-0.5">
-          <Button
+          <ScmTooltip
+            label="Fetch from remote"
+            side="bottom"
             size="icon-xs"
             variant="ghost"
             aria-label="Fetch from remote"
-            title="Fetch from remote"
             disabled={!!busy() || !hasUpstream()}
             onClick={fetchRemote}
           >
@@ -596,12 +599,13 @@ function RepositoryPanel(props: {
             >
               <Spinner class="size-3" />
             </Show>
-          </Button>
-          <Button
+          </ScmTooltip>
+          <ScmTooltip
+            label={pullHint()}
+            side="bottom"
             size="icon-xs"
             variant="ghost"
             aria-label="Pull (fast-forward)"
-            title={pullHint()}
             disabled={
               !!busy() || !hasUpstream() || !summary()?.behind || diverged()
             }
@@ -613,12 +617,13 @@ function RepositoryPanel(props: {
             >
               <Spinner class="size-3" />
             </Show>
-          </Button>
-          <Button
+          </ScmTooltip>
+          <ScmTooltip
+            label="Refresh source control"
+            side="bottom"
             size="icon-xs"
             variant="ghost"
             aria-label="Refresh source control"
-            title="Refresh source control"
             disabled={!!busy() || !token()}
             onClick={refresh}
           >
@@ -628,7 +633,7 @@ function RepositoryPanel(props: {
             >
               <Spinner class="size-3" />
             </Show>
-          </Button>
+          </ScmTooltip>
         </div>
       </header>
       <Show when={branchAnchor()}>
@@ -697,8 +702,12 @@ function RepositoryPanel(props: {
                   }
                 }}
               />
-              <span class="absolute right-1 top-1" title={generateHint()}>
-                <button
+              <span class="absolute right-1 top-1">
+                <ScmTooltip
+                  label={generateHint()}
+                  side="left"
+                  size="icon-xs"
+                  variant="ghost"
                   type="button"
                   aria-label="Generate commit message"
                   disabled={!canGenerate()}
@@ -717,7 +726,7 @@ function RepositoryPanel(props: {
                   >
                     <Spinner class="size-3" />
                   </Show>
-                </button>
+                </ScmTooltip>
               </span>
               <span class="pointer-events-none absolute bottom-2.5 left-3 text-[10px] text-muted-foreground">
                 {message().length
@@ -759,11 +768,13 @@ function RepositoryPanel(props: {
               </span>
             </div>
             <div class="grid grid-cols-2 gap-1.5">
-              <Button
+              <ScmTooltip
+                label={commitHint()}
+                side="bottom"
+                wide
                 type="button"
                 size="xs"
                 class="h-7 text-[11.5px] font-semibold shadow-sm"
-                title={commitHint()}
                 disabled={!canCommit()}
                 onClick={commit}
               >
@@ -772,8 +783,12 @@ function RepositoryPanel(props: {
                   : amend()
                     ? "Amend"
                     : "Commit"}
-              </Button>
-              <Button
+              </ScmTooltip>
+              <ScmTooltip
+                label={pushHint()}
+                side="bottom"
+                wide
+                wrap
                 type="button"
                 size="xs"
                 variant="secondary"
@@ -784,11 +799,10 @@ function RepositoryPanel(props: {
                   !!summary()?.behind ||
                   summary()?.isDetached
                 }
-                title={pushHint()}
                 onClick={push}
               >
                 {busy() === "Pushing…" ? busy() : "Push"}
-              </Button>
+              </ScmTooltip>
             </div>
             <Show when={busy()}>
               {(activity) => (

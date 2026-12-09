@@ -3,13 +3,11 @@ import { CwdBreadcrumb } from "@/features/statusbar/CwdBreadcrumb";
 import { WorkspaceEnvSelector } from "@/features/statusbar/WorkspaceEnvSelector";
 import { Icon } from "@/ui/Icon";
 import { Kbd } from "@/ui/kbd";
-import {
-  Alert02Icon,
-  CancelCircleIcon,
-  IncognitoIcon,
-} from "@hugeicons/core-free-icons";
+import { Alert02Icon, CancelCircleIcon } from "@hugeicons/core-free-icons";
 import { IS_WINDOWS } from "@/core/platform";
-import { type Element, Show } from "solid-js";
+import { type Element, lazy, Loading, Show } from "solid-js";
+
+const PrivateBadge = lazy(() => import("./PrivateBadge"));
 
 type Diagnostics = { errors: number; warnings: number };
 
@@ -55,13 +53,9 @@ export function StatusBar(props: {
           {(counts) => <DiagnosticsBadge counts={counts()} />}
         </Show>
         <Show when={props.privateActive}>
-          <span
-            title="AI can't see this terminal's output. Use it for secrets, SSH, or anything you don't want sent to the model."
-            class="flex shrink-0 cursor-default items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-400"
-          >
-            <Icon icon={IncognitoIcon} size={11} strokeWidth={2} />
-            <span>Private: hidden from AI</span>
-          </span>
+          <Loading>
+            <PrivateBadge />
+          </Loading>
         </Show>
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
