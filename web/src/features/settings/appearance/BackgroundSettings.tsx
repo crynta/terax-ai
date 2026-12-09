@@ -1,5 +1,6 @@
-import { Button } from "@/ui/button";
 import { deleteBgImage, importBgImageFromFile } from "@/features/theme";
+import { Button } from "@/ui/button";
+import { Slider } from "@/ui/Slider";
 import { createSignal, Show } from "solid-js";
 import { SettingsError, useSettings } from "../form";
 
@@ -99,56 +100,28 @@ export function BackgroundSettings() {
         }
       >
         <div class="flex flex-col gap-3 rounded-lg border border-border/60 p-3">
-          <label class="flex flex-col gap-1">
-            <span class="flex items-center justify-between gap-3 text-[11.5px] text-muted-foreground">
-              Opacity{" "}
-              <span aria-hidden="true" class="tabular-nums">
-                {Math.round(opacity() * 100)}%
-              </span>
-            </span>
-            <input
-              type="range"
-              aria-label="Opacity"
-              class="w-full accent-primary"
-              min={0}
-              max={1}
-              step={0.01}
-              value={opacity()}
-              onInput={(event) => {
-                const control = event.currentTarget;
-                void settings
-                  .update({ backgroundOpacity: control.valueAsNumber })
-                  .catch(() => {
-                    control.value = String(opacity());
-                  });
-              }}
-            />
-          </label>
-          <label class="flex flex-col gap-1 pt-1">
-            <span class="flex items-center justify-between gap-3 text-[11.5px] text-muted-foreground">
-              Blur{" "}
-              <span aria-hidden="true" class="tabular-nums">
-                {settings.prefs.backgroundBlur}px
-              </span>
-            </span>
-            <input
-              type="range"
-              aria-label="Blur"
-              class="w-full accent-primary"
-              min={0}
-              max={64}
-              step={1}
-              value={settings.prefs.backgroundBlur}
-              onInput={(event) => {
-                const control = event.currentTarget;
-                void settings
-                  .update({ backgroundBlur: control.valueAsNumber })
-                  .catch(() => {
-                    control.value = String(settings.prefs.backgroundBlur);
-                  });
-              }}
-            />
-          </label>
+          <Slider
+            label="Opacity"
+            min={0}
+            max={1}
+            step={0.01}
+            value={opacity()}
+            formatValue={(value) => `${Math.round(value * 100)}%`}
+            onValueChange={(backgroundOpacity) =>
+              settings.update({ backgroundOpacity })
+            }
+          />
+          <Slider
+            label="Blur"
+            min={0}
+            max={64}
+            step={1}
+            value={settings.prefs.backgroundBlur}
+            formatValue={(value) => `${value}px`}
+            onValueChange={(backgroundBlur) =>
+              settings.update({ backgroundBlur })
+            }
+          />
         </div>
       </Show>
     </div>

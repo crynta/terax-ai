@@ -5,17 +5,18 @@ import {
   type ThemePref,
   type WslDistro,
 } from "@/core/commands";
+import { IS_MAC } from "@/core/platform";
+import { cn } from "@/core/utils";
+import type { OsNotificationResult } from "@/features/agents";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
+import { Slider } from "@/ui/Slider";
 import { Switch } from "@/ui/switch";
 import {
   ComputerIcon,
   Moon02Icon,
   Sun03Icon,
 } from "@hugeicons/core-free-icons";
-import { IS_MAC } from "@/core/platform";
-import { cn } from "@/core/utils";
-import type { OsNotificationResult } from "@/features/agents";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { createSignal, For, onSettled, Show } from "solid-js";
 import { SectionHeader, SettingGroup, SettingRow, useSettings } from "./form";
@@ -164,32 +165,14 @@ export function GeneralSection() {
 
       <SettingGroup title="Zoom">
         <div class="flex flex-col gap-3 rounded-lg border border-border/60 p-3">
-          <div class="flex justify-between gap-3 text-[11.5px] text-muted-foreground">
-            <span>UI zoom level</span>
-            <span class="tabular-nums text-[11px]">
-              {Math.round(zoomValue() * 100)}%
-            </span>
-          </div>
-          <input
-            type="range"
-            aria-label="UI zoom level"
-            class="h-2 w-full cursor-pointer appearance-none rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/30 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-6 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow-md [&::-webkit-slider-thumb]:ring-1 [&::-webkit-slider-thumb]:ring-black/10"
-            style={{
-              background: `linear-gradient(to right, var(--primary) var(--zoom-fill), color-mix(in oklab, var(--input) 90%, transparent) var(--zoom-fill))`,
-              "--zoom-fill": `calc(12px + (100% - 24px) * ${(zoomValue() - 0.5) / 1.5})`,
-            }}
+          <Slider
+            label="UI zoom level"
             min={0.5}
             max={2}
             step={0.05}
             value={zoomValue()}
-            onInput={(event) => {
-              const input = event.currentTarget;
-              const value = input.valueAsNumber;
-              void settings.update({ zoomLevel: value }).catch(() => {
-                if (input.valueAsNumber === value)
-                  input.valueAsNumber = zoomValue();
-              });
-            }}
+            formatValue={(value) => `${Math.round(value * 100)}%`}
+            onValueChange={(zoomLevel) => update({ zoomLevel })}
           />
         </div>
       </SettingGroup>
