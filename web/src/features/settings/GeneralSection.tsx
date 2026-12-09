@@ -15,10 +15,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { IS_MAC } from "@/core/platform";
 import { cn } from "@/core/utils";
-import {
-  type OsNotificationResult,
-  testAgentOsNotification,
-} from "@/features/agents";
+import type { OsNotificationResult } from "@/features/agents";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { createSignal, For, onSettled, Show } from "solid-js";
 import { SectionHeader, SettingGroup, SettingRow, useSettings } from "./form";
@@ -122,7 +119,14 @@ export function GeneralSection() {
     setNotificationTest("waiting");
     await new Promise((resolve) => setTimeout(resolve, 2000));
     setNotificationTest("sending");
-    setNotificationTest(await testAgentOsNotification(sound));
+    try {
+      const { testAgentOsNotification } = await import(
+        "@/features/agents/lib/notify"
+      );
+      setNotificationTest(await testAgentOsNotification(sound));
+    } catch {
+      setNotificationTest("failed");
+    }
   };
 
   return (

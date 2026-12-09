@@ -15,6 +15,7 @@ import {
 } from "@/features/chat";
 import { createMemo, For, Show } from "solid-js";
 import { useSettings } from "../form";
+import { PreferenceSelect } from "../preferences/controls";
 import { cardClass, FieldRow, ModelMenu } from "./controls";
 import { ProviderIcon } from "./ProviderIcon";
 
@@ -204,25 +205,22 @@ export function Defaults(props: { configured: ReadonlySet<ProviderId> }) {
         </FieldRow>
         <Show when={prefs().autocompleteEnabled}>
           <FieldRow label="Trigger">
-            <select
-              aria-label="Trigger"
+            <PreferenceSelect
+              label="Trigger"
               value={prefs().autocompleteTrigger}
-              class="h-8 w-full rounded-lg border border-border bg-background px-2.5 text-[11.5px]"
-              onChange={(event) =>
-                put({
-                  autocompleteTrigger:
-                    event.currentTarget.value === "manual" ? "manual" : "auto",
-                })
+              class="w-full text-[11.5px]"
+              itemClass="text-sm"
+              choices={[
+                ["auto", "Automatic (as you type)"],
+                [
+                  "manual",
+                  `Manual (${shortcutLabel("editor.aiComplete", prefs().shortcuts) || "shortcut"})`,
+                ],
+              ]}
+              onChange={(autocompleteTrigger) =>
+                settings.update({ autocompleteTrigger })
               }
-            >
-              <option value="auto">Automatic (as you type)</option>
-              <option value="manual">
-                Manual (
-                {shortcutLabel("editor.aiComplete", prefs().shortcuts) ||
-                  "shortcut"}
-                )
-              </option>
-            </select>
+            />
           </FieldRow>
           <Show
             when={

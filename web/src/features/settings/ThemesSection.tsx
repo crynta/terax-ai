@@ -23,6 +23,7 @@ import {
 } from "./appearance/editorThemes";
 import { handOffThemeEdit, removeThemeFile } from "./appearance/themeFiles";
 import { SectionHeader, SettingsError, SettingRow, useSettings } from "./form";
+import { PreferenceSelect } from "./preferences/controls";
 
 const builtins = listBuiltinThemes();
 const swatch = (theme: Theme, mode: "light" | "dark") =>
@@ -339,28 +340,21 @@ export function ThemesSection() {
         label="Editor theme"
         description="Syntax colors for the code editor. Auto follows the app theme."
       >
-        <select
-          aria-label="Editor theme"
-          class="h-8 w-44 rounded-lg border border-border bg-background px-2 text-xs focus-visible:outline-2 focus-visible:outline-ring"
+        <PreferenceSelect<EditorTheme>
+          label="Editor theme"
+          class="w-44"
           value={settings.prefs.editorTheme}
-          onChange={(event) => {
-            const control = event.currentTarget;
-            void settings
-              .update({ editorTheme: control.value as EditorTheme })
-              .catch(() => {
-                control.value = settings.prefs.editorTheme;
-              });
-          }}
-        >
-          <option value="auto">Auto (match app theme)</option>
-          <For each={sortedEditorThemes()}>
-            {(id) => (
-              <option value={id} disabled={EDITOR_THEME_MODE[id] !== mode()}>
-                {EDITOR_THEME_LABELS[id]}
-              </option>
-            )}
-          </For>
-        </select>
+          choices={[
+            { value: "auto", label: "Auto (match app theme)" },
+            ...sortedEditorThemes().map((id, index) => ({
+              value: id,
+              label: EDITOR_THEME_LABELS[id],
+              disabled: EDITOR_THEME_MODE[id] !== mode(),
+              separatorBefore: index === 0,
+            })),
+          ]}
+          onChange={(editorTheme) => settings.update({ editorTheme })}
+        />
       </SettingRow>
       <BackgroundSettings />
     </div>

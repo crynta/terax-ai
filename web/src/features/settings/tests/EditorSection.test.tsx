@@ -55,7 +55,7 @@ function mount(overrides: Partial<Settings_Serialize> = {}) {
   return { view, setPrefs };
 }
 
-it("renders conditional editor controls and patches their settings", () => {
+it("renders conditional editor controls and patches their settings", async () => {
   const { view, setPrefs } = mount();
   expect(view.queryByRole("spinbutton", { name: "Wrap column" })).toBeNull();
   view.getByRole("switch", { name: "Word wrap" }).click();
@@ -84,9 +84,10 @@ it("renders conditional editor controls and patches their settings", () => {
     null,
   );
 
-  fireEvent.change(view.getByRole("combobox", { name: "Formatter for py" }), {
-    target: { value: "ruff" },
+  fireEvent.keyDown(view.getByRole("button", { name: /Formatter for py/ }), {
+    key: "Enter",
   });
+  fireEvent.click(await screen.findByRole("option", { name: "Ruff" }));
   expect(commands.settingsUpdate).toHaveBeenLastCalledWith(
     { editorFormatterByLang: { py: "ruff" } },
     null,

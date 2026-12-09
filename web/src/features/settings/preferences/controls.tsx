@@ -1,10 +1,10 @@
 import type { SettingsPatch_Deserialize } from "@/core/commands";
-import { Icon } from "@/ui/Icon";
+import { Select, type SelectOption } from "@/ui/select";
 import { Switch } from "@/ui/switch";
-import { UnfoldMoreIcon } from "@hugeicons/core-free-icons";
 import { cn } from "@/core/utils";
-import { createEffect, For } from "solid-js";
+import { createEffect } from "solid-js";
 import { SettingRow, useSettings } from "../form";
+import { optimisticPreference } from "./optimistic";
 
 type ToggleField = {
   [K in keyof SettingsPatch_Deserialize]-?: NonNullable<
@@ -40,58 +40,23 @@ type Choice<T extends string | number> = readonly [T, string];
 export function PreferenceSelect<T extends string | number>(props: {
   label: string;
   value: T;
-  choices: readonly Choice<T>[];
+  choices: readonly Choice<T>[] | readonly SelectOption<T>[];
   onChange: (value: T) => void | Promise<void>;
   class?: string;
+  itemClass?: string;
 }) {
-  let select!: HTMLSelectElement;
-  let revision = 0;
-  const hasValue = () => props.choices.some(([value]) => value === props.value);
-
-  // A select's value must be restored after its option list is reconciled.
-  createEffect(
-    () => [props.value, props.choices] as const,
-    ([value]) => {
-      select.value = String(value);
-    },
-  );
+  const preference = optimisticPreference(() => props.value, props.onChange);
   return (
-    <span class="relative inline-flex shrink-0">
-      <select
-        ref={select}
-        aria-label={props.label}
-        class={cn(
-          "h-8 w-28 appearance-none rounded-3xl border border-transparent bg-input/50 py-1 pl-3 pr-8 text-[12px] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30",
-          props.class,
-        )}
-        onChange={(event) => {
-          const match = props.choices.find(
-            ([value]) => String(value) === event.currentTarget.value,
-          );
-          if (!match) return;
-          const changed = ++revision;
-          void props.onChange(match[0])?.catch(() => {
-            if (changed === revision) select.value = String(props.value);
-          });
-        }}
-      >
-        <For
-          each={
-            hasValue()
-              ? props.choices
-              : [[props.value, String(props.value)] as const, ...props.choices]
-          }
-        >
-          {([value, label]) => <option value={String(value)}>{label}</option>}
-        </For>
-      </select>
-      <Icon
-        icon={UnfoldMoreIcon}
-        size={16}
-        strokeWidth={2}
-        class="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-muted-foreground"
-      />
-    </span>
+    <Select<T>
+      label={props.label}
+      value={preference.value()}
+      options={props.choices.map((choice) =>
+        "value" in choice ? choice : { value: choice[0], label: choice[1] },
+      )}
+      class={cn("w-28 text-[12px]", props.class)}
+      itemClass={props.itemClass ?? "text-[12px]"}
+      onChange={preference.change}
+    />
   );
 }
 

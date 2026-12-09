@@ -1,6 +1,6 @@
 import type { Settings_Serialize } from "@/core/commands";
 import { ThemeProvider, useTheme } from "@/features/theme/ThemeProvider";
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SettingsProvider } from "../form";
@@ -210,11 +210,15 @@ it("renders appearance preferences and updates image settings atomically", async
     { windowVibrancy: true },
     null,
   );
-  const editor = view.getByRole("combobox", { name: "Editor theme" });
+  const editor = view.getByRole("button", { name: /Editor theme/ });
+  fireEvent.keyDown(editor, { key: "Enter" });
   expect(
-    view.getByRole("option", { name: "GitHub Light" }).hasAttribute("disabled"),
-  ).toBe(true);
-  fireEvent.change(editor, { target: { value: "nord" } });
+    (await screen.findByRole("option", { name: "GitHub Light" })).getAttribute(
+      "aria-disabled",
+    ),
+  ).toBe("true");
+  fireEvent.click(screen.getByRole("option", { name: "Nord" }));
+  await vi.waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   expect(ipc.settingsUpdate).toHaveBeenLastCalledWith(
     { editorTheme: "nord" },
     null,

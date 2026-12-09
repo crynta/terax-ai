@@ -1,6 +1,6 @@
 import { toast } from "@/ui/toast";
 import { commands, type Settings_Serialize } from "@/core/commands";
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import defaults from "../../../../../src-tauri/crates/terax-state/src/settings/tests/fixtures/defaults.json";
@@ -56,30 +56,28 @@ it("renders settings from the topic and sends typed patches for terminal and app
       <GeneralSection />
     </SettingsProvider>
   ));
-  const fish = await view.findByRole("option", {
-    name: "Fish",
-    selected: true,
+  const shell = view.getByRole("button", { name: /Integrated terminal shell/ });
+  const environment = view.getByRole("button", {
+    name: /Workspace environment/,
   });
-  expect(fish).toBeDefined();
-  expect(
-    view.getByRole("option", { name: "Ubuntu (unavailable)", selected: true }),
-  ).toBeDefined();
-  expect(
-    view.getByRole("option", { name: "1.2x", selected: true }),
-  ).toBeDefined();
-
-  fireEvent.change(
-    view.getByRole("combobox", { name: "Integrated terminal shell" }),
-    { target: { value: "" } },
+  await vi.waitFor(() => {
+    expect(shell.textContent).toBe("Fish");
+    expect(environment.textContent).toBe("Ubuntu (unavailable)");
+  });
+  expect(view.getByRole("button", { name: /Scroll speed/ }).textContent).toBe(
+    "1.2x",
   );
+
+  fireEvent.keyDown(shell, { key: "Enter" });
+  fireEvent.click(await screen.findByRole("option", { name: "Auto" }));
+  await vi.waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   expect(commands.settingsUpdate).toHaveBeenLastCalledWith(
     { terminalShell: "" },
     null,
   );
-  fireEvent.change(
-    view.getByRole("combobox", { name: "Workspace environment" }),
-    { target: { value: "wsl:Debian" } },
-  );
+  fireEvent.keyDown(environment, { key: "Enter" });
+  fireEvent.click(await screen.findByRole("option", { name: "WSL: Debian" }));
+  await vi.waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   expect(commands.settingsUpdate).toHaveBeenLastCalledWith(
     { defaultWorkspaceEnv: "wsl:Debian" },
     null,
@@ -137,7 +135,7 @@ it("commits a trimmed terminal font on blur and displays a rejected Rust patch",
   expect(font.value).toBe("");
 });
 
-it("keeps the native selection while saving and restores it if Rust rejects the change", async () => {
+it("keeps the selection while saving and restores it if Rust rejects the change", async () => {
   topic.read = () => ({ ...defaults, schemaVersion: 1 }) as Settings_Serialize;
   let reject!: (error: Error) => void;
   vi.mocked(commands.settingsUpdate).mockImplementationOnce(
@@ -151,13 +149,13 @@ it("keeps the native selection while saving and restores it if Rust rejects the 
       <GeneralSection />
     </SettingsProvider>
   ));
-  const select = view.getByRole<HTMLSelectElement>("combobox", {
-    name: "Terminal renderer",
-  });
-  expect(select.value).toBe("auto");
-  fireEvent.change(select, { target: { value: "webgl" } });
+  const select = view.getByRole("button", { name: /Terminal renderer/ });
+  expect(select.textContent).toBe("Automatic");
+  fireEvent.keyDown(select, { key: "Enter" });
+  fireEvent.click(await screen.findByRole("option", { name: "WebGL" }));
+  await vi.waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   flush();
-  expect(select.value).toBe("webgl");
+  expect(select.textContent).toBe("WebGL");
   reject(new Error("Could not save renderer"));
-  await vi.waitFor(() => expect(select.value).toBe("auto"));
+  await vi.waitFor(() => expect(select.textContent).toBe("Automatic"));
 });
