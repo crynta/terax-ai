@@ -29,19 +29,13 @@ beforeEach(() => {
   vi.stubGlobal("navigator", {
     clipboard: { writeText: vi.fn().mockResolvedValue(undefined) },
   });
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false;
-  };
 });
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
 
-it("only installs on confirmation and follows native download and restart states", () => {
+it("only installs on confirmation and follows native download and restart states", async () => {
   render(() => <UpdaterNotice />);
   expect(screen.queryByRole("dialog")).toBeNull();
   setStatus({
@@ -49,8 +43,10 @@ it("only installs on confirmation and follows native download and restart states
     update: { version: "0.10.1", body: "Release notes" },
   });
   flush();
+  await vi.dynamicImportSettled();
+  flush();
   expect(
-    screen.getByRole("dialog", { name: "Terax v0.10.1 is available" }),
+    await screen.findByRole("dialog", { name: "Terax v0.10.1 is available" }),
   ).toBeDefined();
   expect(screen.getByText("Release notes")).toBeDefined();
   expect(commands.updaterDownloadAndInstall).not.toHaveBeenCalled();
@@ -69,7 +65,7 @@ it("only installs on confirmation and follows native download and restart states
   expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe(
     "50",
   );
-  fireEvent(dialog, new Event("cancel", { cancelable: true }));
+  fireEvent.keyDown(dialog, { key: "Escape" });
   expect(commands.updaterDismiss).not.toHaveBeenCalled();
   setStatus({ kind: "ready" });
   flush();
@@ -93,7 +89,7 @@ it("changes Linux distribution instructions and opens the release only on click"
   });
   flush();
   render(() => <UpdaterNotice />);
-  expect(screen.getByText("$ yay -S terax-bin")).toBeDefined();
+  expect(await screen.findByText("$ yay -S terax-bin")).toBeDefined();
   screen.getByRole("button", { name: "Debian / Ubuntu" }).click();
   flush();
   expect(

@@ -1,8 +1,8 @@
 import { canOptOutOfClosePrompt } from "@/app/close";
-import { ShellDialog } from "@/app/ShellDialog";
 import type { ClosePlan } from "@/core/commands";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
+import { AlertDialog } from "@/ui/dialog";
 import { Label } from "@/ui/label";
 import { createSignal, createUniqueId, Show } from "solid-js";
 
@@ -127,8 +127,11 @@ function Prompt(props: Omit<Props, "plan"> & { plan: ClosePlan }) {
   const description = () => describe(props.plan, props.tabs);
   const eligible = () => canOptOutOfClosePrompt(props.plan);
   return (
-    <ShellDialog title={description().title} onDismiss={props.onCancel}>
-      <p class="text-sm text-muted-foreground">{description().message}</p>
+    <AlertDialog
+      title={description().title}
+      description={description().message}
+      onDismiss={props.onCancel}
+    >
       <Show when={eligible()}>
         <div class="-mt-3 flex items-center justify-center gap-2 sm:justify-start">
           <Checkbox id={id} checked={optOut()} onCheckedChange={setOptOut} />
@@ -138,7 +141,11 @@ function Prompt(props: Omit<Props, "plan"> & { plan: ClosePlan }) {
         </div>
       </Show>
       <div class="flex justify-end gap-2">
-        <Button autofocus variant="ghost" onClick={() => props.onCancel()}>
+        <Button
+          data-dialog-initial-focus
+          variant="ghost"
+          onClick={() => props.onCancel()}
+        >
           Cancel
         </Button>
         <Button
@@ -148,7 +155,7 @@ function Prompt(props: Omit<Props, "plan"> & { plan: ClosePlan }) {
           {description().action}
         </Button>
       </div>
-    </ShellDialog>
+    </AlertDialog>
   );
 }
 

@@ -1,4 +1,3 @@
-import { ShellDialog } from "@/app/ShellDialog";
 import {
   commands,
   type ManualUpdateInfo,
@@ -6,6 +5,7 @@ import {
 } from "@/core/commands";
 import { useTopic } from "@/core/state";
 import { Button } from "@/ui/button";
+import { Dialog } from "@/ui/dialog";
 import { Progress } from "@/ui/progress";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -102,7 +102,12 @@ export function UpdaterNotice() {
 
   return (
     <Show when={status()}>
-      <ShellDialog wide title={title()} onDismiss={dismiss}>
+      <Dialog
+        wide
+        title={title()}
+        onDismiss={dismiss}
+        showCloseButton={status()?.kind !== "downloading"}
+      >
         <Switch>
           <Match when={available()}>
             {(update) => (
@@ -149,7 +154,7 @@ export function UpdaterNotice() {
             </p>
           </Match>
         </Switch>
-      </ShellDialog>
+      </Dialog>
     </Show>
   );
 }

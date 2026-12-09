@@ -17,7 +17,7 @@ import {
   GitHistoryPane,
   SourceControlPanel,
 } from "@/app/repositoryViews";
-import { ShellDialog } from "@/app/ShellDialog";
+import { Dialog } from "@/ui/dialog";
 import { createTabSwitcher, TabSwitcherHud } from "@/app/TabSwitcher";
 import { installThemeEditing } from "@/app/theme-editing/themeEditBridge";
 import { createWindowLifecycle } from "@/app/windowLifecycle";
@@ -1108,7 +1108,7 @@ export function App(props: {
         )}
       </Show>
       <Show when={dialog()?.kind === "agents"}>
-        <ShellDialog title="Launch agents" onDismiss={() => setDialog(null)}>
+        <Dialog title="Launch agents" onDismiss={() => setDialog(null)}>
           <Show when={meta()}>
             {(s) => (
               <Loading
@@ -1133,7 +1133,7 @@ export function App(props: {
               </Loading>
             )}
           </Show>
-        </ShellDialog>
+        </Dialog>
       </Show>
       {__TERAX_BENCH__ && BenchBridge && (
         <Loading>

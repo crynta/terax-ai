@@ -1,7 +1,8 @@
 import { NewFileDialog } from "@/app/NewFileDialog";
 import { commands } from "@/core/commands";
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, expect, it, vi } from "vitest";
 
 vi.mock("@/core/commands", () => ({
   commands: {
@@ -14,21 +15,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-beforeEach(() => {
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false;
-  };
-});
-
 it("retries opening a newly created file without creating it again", async () => {
   vi.mocked(commands.workspaceCommand).mockRejectedValueOnce(
     "Workspace changed",
   );
   const dismiss = vi.fn();
-  const ui = render(() => (
+  render(() => (
     <NewFileDialog
       root="/work"
       spaceId="a"
@@ -36,10 +28,12 @@ it("retries opening a newly created file without creating it again", async () =>
       dismiss={dismiss}
     />
   ));
-  const form = ui.container.querySelector("form");
+  await vi.dynamicImportSettled();
+  flush();
+  const form = (await screen.findByRole("textbox")).closest("form");
   if (!form) throw new Error("New file form was not rendered");
   fireEvent.submit(form);
-  await ui.findByText("Workspace changed");
+  await screen.findByText("Workspace changed");
   fireEvent.submit(form);
   await vi.waitFor(() => expect(dismiss).toHaveBeenCalledOnce());
   expect(commands.fsCreateFile).toHaveBeenCalledExactlyOnceWith(
@@ -59,7 +53,7 @@ it.each([
   ["C:\\src", "D:\\notes.txt", "D:\\notes.txt"],
   ["C:\\src", "\\\\host\\share\\notes.txt", "\\\\host\\share\\notes.txt"],
 ])("creates the requested Windows path under %s", async (root, name, path) => {
-  const ui = render(() => (
+  render(() => (
     <NewFileDialog
       root={root}
       spaceId="a"
@@ -67,8 +61,10 @@ it.each([
       dismiss={vi.fn()}
     />
   ));
-  fireEvent.input(ui.getByRole("textbox"), { target: { value: name } });
-  fireEvent.click(ui.getByRole("button", { name: "Create" }));
+  fireEvent.input(await screen.findByRole("textbox"), {
+    target: { value: name },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
   await vi.waitFor(() =>
     expect(commands.fsCreateFile).toHaveBeenLastCalledWith(path, {
       kind: "local",

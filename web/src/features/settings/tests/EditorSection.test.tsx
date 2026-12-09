@@ -1,7 +1,13 @@
 import { commands, type Settings_Serialize } from "@/core/commands";
-import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import defaults from "../../../../../src-tauri/crates/terax-state/src/settings/tests/fixtures/defaults.json";
 import { EditorSection } from "../EditorSection";
 import { SettingsProvider } from "../form";
@@ -28,15 +34,6 @@ vi.mock("@/core/commands", () => ({
     ),
   },
 }));
-
-beforeEach(() => {
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false;
-  };
-});
 
 afterEach(() => {
   cleanup();
@@ -108,7 +105,7 @@ it("activates detected servers and saves custom servers and activation together"
   view.getByRole("button", { name: "Add custom server" }).click();
   flush();
   const dialog = within(
-    view.getByRole("dialog", { name: "Custom language server" }),
+    await screen.findByRole("dialog", { name: "Custom language server" }),
   );
   fireEvent.input(dialog.getByRole("textbox", { name: "Name" }), {
     target: { value: "Example" },
@@ -155,7 +152,7 @@ it("offers installation for an undetected preset and enables it when rediscovere
     .getByRole("switch", { name: "Enable TypeScript language server" })
     .click();
   const dialog = within(
-    await view.findByRole("dialog", {
+    await screen.findByRole("dialog", {
       name: "Install TypeScript language server",
     }),
   );
@@ -175,7 +172,7 @@ it("offers installation for an undetected preset and enables it when rediscovere
       "enabled",
     ),
   );
-  expect(view.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("reuses detection across visits and ignores an older detection after a fresh check", async () => {

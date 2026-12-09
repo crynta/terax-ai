@@ -1,22 +1,21 @@
-import { ShellDialog } from "@/app/ShellDialog";
 import {
   commands,
   type LspActivation,
   type LspCustomServer,
 } from "@/core/commands";
+import { allServers, type LspPreset } from "@/core/lspPresets";
+import { resolveLspSwitchState } from "@/features/settings/components/lspSwitchState";
 import { Button } from "@/ui/button";
+import { Dialog } from "@/ui/dialog";
 import { Icon } from "@/ui/Icon";
 import { Input } from "@/ui/input";
 import { Switch } from "@/ui/switch";
 import {
-  Cancel01Icon,
   Copy01Icon,
   Delete02Icon,
   Refresh01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
-import { allServers, type LspPreset } from "@/core/lspPresets";
-import { resolveLspSwitchState } from "@/features/settings/components/lspSwitchState";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   createEffect,
@@ -257,7 +256,7 @@ function AddCustomServerDialog(props: { open: boolean; onClose: () => void }) {
 
   return (
     <Show when={props.open}>
-      <ShellDialog title="Custom language server" onDismiss={props.onClose}>
+      <Dialog title="Custom language server" onDismiss={props.onClose}>
         <form
           class="flex flex-col gap-4"
           onSubmit={(event) => {
@@ -302,8 +301,7 @@ function AddCustomServerDialog(props: { open: boolean; onClose: () => void }) {
             </Button>
           </div>
         </form>
-        <DialogClose onClose={props.onClose} />
-      </ShellDialog>
+      </Dialog>
     </Show>
   );
 }
@@ -358,16 +356,18 @@ function InstallDialog(props: {
   };
 
   return (
-    <ShellDialog
+    <Dialog
       title={`Install ${props.server.name} language server`}
       onDismiss={props.onClose}
-      wide
+      description={
+        <>
+          Terax could not find{" "}
+          <code class="font-mono text-foreground">{props.server.command}</code>{" "}
+          on your PATH. Install it, then check again to enable this language
+          server.
+        </>
+      }
     >
-      <p class="text-sm text-muted-foreground">
-        Terax could not find{" "}
-        <code class="font-mono text-foreground">{props.server.command}</code> on
-        your PATH. Install it, then check again to enable this language server.
-      </p>
       <Show
         when={props.server.install}
         keyed
@@ -439,22 +439,6 @@ function InstallDialog(props: {
           {checking() ? "Checking..." : "Check again"}
         </Button>
       </div>
-      <DialogClose onClose={props.onClose} />
-    </ShellDialog>
-  );
-}
-
-function DialogClose(props: { onClose: () => void }) {
-  return (
-    <Button
-      type="button"
-      aria-label="Close"
-      variant="ghost"
-      size="icon-sm"
-      class="absolute top-3 right-3 bg-secondary"
-      onClick={props.onClose}
-    >
-      <Icon icon={Cancel01Icon} size={16} strokeWidth={2} />
-    </Button>
+    </Dialog>
   );
 }

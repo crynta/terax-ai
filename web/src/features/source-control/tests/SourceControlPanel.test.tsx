@@ -101,12 +101,6 @@ beforeEach(() => {
     },
   );
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(160);
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false;
-  };
 });
 
 afterEach(() => {
@@ -232,7 +226,7 @@ it("confirms file discard and preserves the draft on a failed commit", async () 
   fireEvent.click(ui.getByRole("button", { name: `Discard ${file.path}` }));
   flush();
   expect(discard).not.toHaveBeenCalled();
-  fireEvent.click(ui.getByRole("button", { name: "Discard" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
   expect(discard).toHaveBeenCalledWith(
     "/repo",
     [{ path: file.path, untracked: true }],
@@ -361,30 +355,30 @@ it("sends Rust hunk IDs and scopes, shows refusal, and confirms hunk discard", a
     oldPath: null,
     selection: { kind: "hunks", items: [{ id: "hunk-id" }] },
   };
-  fireEvent.click(ui.getByRole("button", { name: "Stage Hunk" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Stage Hunk" }));
   await settle();
   expect(apply).toHaveBeenLastCalledWith(
     "/repo",
     { ...base, mode: "stage" },
     null,
   );
-  expect(ui.getByRole("alert").textContent).toBe("Hunk changed");
+  expect(screen.getByRole("alert").textContent).toBe("Hunk changed");
 
-  const discardHunk = ui.getByRole<HTMLButtonElement>("button", {
+  const discardHunk = screen.getByRole<HTMLButtonElement>("button", {
     name: "Discard Hunk",
   });
   await vi.waitFor(() => expect(discardHunk.disabled).toBe(false));
   fireEvent.click(discardHunk);
   flush();
   expect(apply).toHaveBeenCalledTimes(1);
-  fireEvent.click(ui.getByRole("button", { name: "Discard" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
   await settle();
   expect(apply).toHaveBeenLastCalledWith(
     "/repo",
     { ...base, mode: "revert" },
     null,
   );
-  expect(ui.getByText("Hunk discarded.")).toBeTruthy();
+  expect(screen.getByText("Hunk discarded.")).toBeTruthy();
 });
 
 it("unstages a single hunk from the index without exposing a worktree discard action", async () => {
@@ -424,7 +418,7 @@ it("unstages a single hunk from the index without exposing a worktree discard ac
     },
     null,
   );
-  expect(ui.getByText("Hunk unstaged.")).toBeTruthy();
+  expect(screen.getByText("Hunk unstaged.")).toBeTruthy();
 });
 
 it("retains the current repository draft and selection through opening a diff and hiding the panel", async () => {
@@ -496,9 +490,11 @@ it("discards all worktree changes in one confirmed command and preserves staged-
   flush();
   expect(discard).not.toHaveBeenCalled();
   expect(
-    ui.getByText("Discard unstaged changes in 2 files? This cannot be undone."),
+    await screen.findByText(
+      "Discard unstaged changes in 2 files? This cannot be undone.",
+    ),
   ).toBeTruthy();
-  fireEvent.click(ui.getByRole("button", { name: "Discard" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
   await settle();
   expect(discard).toHaveBeenCalledWith(
     "/repo",

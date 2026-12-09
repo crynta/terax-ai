@@ -1,4 +1,3 @@
-import { ShellDialog } from "@/app/ShellDialog";
 import {
   commands,
   type GitBranchEntry_Serialize,
@@ -13,6 +12,7 @@ import { useStateStreamToken, useTopic } from "@/core/state";
 import { MenuSurface, type MenuAction } from "@/ui/lazy-menu";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
+import { AlertDialog } from "@/ui/dialog";
 import { Icon } from "@/ui/Icon";
 import { Spinner } from "@/ui/spinner";
 import { Textarea } from "@/ui/textarea";
@@ -873,19 +873,20 @@ function RepositoryPanel(props: {
 
       <Show when={discard()} keyed>
         {(files) => (
-          <ShellDialog
+          <AlertDialog
             title="Discard changes?"
+            description={
+              files.length === 1
+                ? `Discard changes in “${files[0].path}”? This cannot be undone.`
+                : `Discard unstaged changes in ${files.length} files? This cannot be undone.`
+            }
             onDismiss={() => setDiscard(undefined)}
           >
-            <p class="text-xs text-muted-foreground">
-              {files.length === 1
-                ? `Discard changes in “${files[0].path}”? This cannot be undone.`
-                : `Discard unstaged changes in ${files.length} files? This cannot be undone.`}
-            </p>
             <div class="flex justify-end gap-2">
               <Button
                 size="sm"
-                variant="secondary"
+                variant="outline"
+                data-dialog-initial-focus
                 onClick={() => setDiscard(undefined)}
               >
                 Cancel
@@ -898,7 +899,7 @@ function RepositoryPanel(props: {
                 Discard
               </Button>
             </div>
-          </ShellDialog>
+          </AlertDialog>
         )}
       </Show>
       <Show when={hunkTarget()} keyed>

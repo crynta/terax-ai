@@ -1,9 +1,9 @@
-import { ShellDialog } from "@/app/ShellDialog";
 import { commands, type WorkspaceEnv } from "@/core/commands";
 import { openPinnedEditor } from "@/features/panes";
 import { Button } from "@/ui/button";
+import { Dialog } from "@/ui/dialog";
 import { Input } from "@/ui/input";
-import { createSignal, onSettled } from "solid-js";
+import { createSignal } from "solid-js";
 
 export function NewFileDialog(props: {
   root: string | null;
@@ -15,10 +15,6 @@ export function NewFileDialog(props: {
   let submitting = false;
   let created: { path: string; spaceId: string } | undefined;
   const [error, setError] = createSignal("");
-  onSettled(() => {
-    input.focus();
-    input.setSelectionRange(0, 8);
-  });
   async function create(event: SubmitEvent) {
     event.preventDefault();
     if (submitting) return;
@@ -52,7 +48,14 @@ export function NewFileDialog(props: {
     }
   }
   return (
-    <ShellDialog title="New file" onDismiss={props.dismiss}>
+    <Dialog
+      title="New file"
+      onDismiss={props.dismiss}
+      initialFocus={() => {
+        input.setSelectionRange(0, 8);
+        return input;
+      }}
+    >
       <form onSubmit={create} class="flex flex-col gap-3">
         <label for="shell-filename" class="text-xs text-muted-foreground">
           Filename (relative to workspace root). The extension determines the
@@ -74,6 +77,6 @@ export function NewFileDialog(props: {
           <Button type="submit">Create</Button>
         </div>
       </form>
-    </ShellDialog>
+    </Dialog>
   );
 }

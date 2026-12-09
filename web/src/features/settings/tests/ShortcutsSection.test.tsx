@@ -1,6 +1,12 @@
-import { toast } from "@/ui/toast";
 import type { Settings_Serialize } from "@/core/commands";
-import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
+import { toast } from "@/ui/toast";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SettingsProvider } from "../form";
@@ -15,27 +21,11 @@ vi.mock("@/core/commands", () => ({
 }));
 
 beforeEach(() => {
-  Object.defineProperties(HTMLDialogElement.prototype, {
-    showModal: {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.setAttribute("open", "");
-      },
-    },
-    close: {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.removeAttribute("open");
-      },
-    },
-  });
   vi.resetAllMocks();
   ipc.settingsUpdate.mockResolvedValue(undefined);
 });
 afterEach(() => {
   cleanup();
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
 });
 
 function mount(shortcuts: Settings_Serialize["shortcuts"] = {}) {
@@ -150,11 +140,24 @@ it("clears an override, restores one default, and resets all after confirmation"
   const reset = view.getByRole("button", { name: "Reset All" });
   await vi.waitFor(() => expect(reset.hasAttribute("disabled")).toBe(false));
   fireEvent.click(reset);
-  const dialog = view.getByRole("dialog", { name: "Reset all shortcuts?" });
-  fireEvent.click(view.getByRole("button", { name: "Cancel" }));
-  expect(dialog.hasAttribute("open")).toBe(false);
+  const dialog = await screen.findByRole("alertdialog", {
+    name: "Reset all shortcuts?",
+  });
+  const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+  await vi.waitFor(() => expect(document.activeElement).toBe(cancel));
+  const overlay = document.querySelector('[data-slot="alert-dialog-overlay"]');
+  if (!overlay) throw new Error("Reset confirmation overlay was not rendered");
+  fireEvent.pointerDown(overlay, { button: 0, pointerType: "mouse" });
+  flush();
+  expect(dialog.isConnected).toBe(true);
+  fireEvent.keyDown(cancel, { key: "Escape" });
+  await vi.waitFor(() => expect(dialog.isConnected).toBe(false));
+  await vi.waitFor(() => expect(document.activeElement).toBe(reset));
   expect(ipc.settingsUpdate).toHaveBeenCalledTimes(2);
   fireEvent.click(reset);
-  fireEvent.click(within(dialog).getByRole("button", { name: "Reset All" }));
+  const reopened = await screen.findByRole("alertdialog", {
+    name: "Reset all shortcuts?",
+  });
+  fireEvent.click(within(reopened).getByRole("button", { name: "Reset All" }));
   expect(ipc.settingsUpdate).toHaveBeenLastCalledWith({ shortcuts: {} }, null);
 });

@@ -1,5 +1,11 @@
 import { ShellPalette } from "@/features/palette/ShellPalette";
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -17,27 +23,11 @@ vi.mock("@/core/commands", () => ({
 }));
 
 beforeEach(() => {
-  Object.defineProperties(HTMLDialogElement.prototype, {
-    showModal: {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.setAttribute("open", "");
-      },
-    },
-    close: {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.removeAttribute("open");
-      },
-    },
-  });
   recordUse.mockResolvedValue(null);
   warm.mockResolvedValue(null);
 });
 afterEach(() => {
   cleanup();
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
   vi.resetAllMocks();
 });
 
@@ -63,16 +53,17 @@ it("shows ranked commands, selects by keyboard, records use, and does not cancel
     />
   ));
   await waitFor(() =>
-    expect(ui.getAllByRole("option").map((row) => row.textContent)).toEqual([
-      "Build",
-      "Inspect",
-    ]),
+    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(
+      ["Build", "Inspect"],
+    ),
   );
-  const input = ui.getByRole("combobox");
+  const input = await screen.findByRole("combobox");
   fireEvent.keyDown(input, { key: "ArrowUp" });
   flush();
   expect(
-    ui.getByRole("option", { name: /Inspect/ }).getAttribute("aria-selected"),
+    screen
+      .getByRole("option", { name: /Inspect/ })
+      .getAttribute("aria-selected"),
   ).toBe("true");
   fireEvent.keyDown(input, { key: "Enter" });
   await waitFor(() => expect(run).toHaveBeenCalledOnce());
@@ -114,7 +105,7 @@ it("uses the native file and content modes and forwards the resolved line and co
           },
   }));
   const file = vi.fn();
-  const ui = render(() => (
+  render(() => (
     <ShellPalette
       initialMode="files"
       root="/work"
@@ -135,18 +126,23 @@ it("uses the native file and content modes and forwards the resolved line and co
     expect.any(Number),
   );
   await waitFor(() =>
-    expect(ui.getByRole("option", { name: /a.*rs/ })).toBeDefined(),
+    expect(screen.getByRole("option", { name: /a.*rs/ })).toBeDefined(),
   );
-  expect(ui.getByRole("group", { name: "Recent files" })).toBeDefined();
-  fireEvent.keyDown(ui.getByRole("combobox"), { key: "Enter", metaKey: true });
+  expect(screen.getByRole("group", { name: "Recent files" })).toBeDefined();
+  fireEvent.keyDown(screen.getByRole("combobox"), {
+    key: "Enter",
+    metaKey: true,
+  });
   await waitFor(() =>
     expect(file).toHaveBeenLastCalledWith("/work/a.rs", 3, 5, true),
   );
 
-  const input = ui.getByRole("combobox");
+  const input = await screen.findByRole("combobox");
   fireEvent.input(input, { target: { value: "#Workspace" } });
   await waitFor(() =>
-    expect(ui.getByRole("option", { name: /struct Workspace/ })).toBeDefined(),
+    expect(
+      screen.getByRole("option", { name: /struct Workspace/ }),
+    ).toBeDefined(),
   );
   fireEvent.keyDown(input, { key: "Enter" });
   await waitFor(() =>
@@ -179,7 +175,7 @@ it("switches through help to history and inserts the selected command", async ()
   }));
   const insert = vi.fn();
   const dismiss = vi.fn();
-  const ui = render(() => (
+  render(() => (
     <ShellPalette
       initialMode="commands"
       root={null}
@@ -191,11 +187,11 @@ it("switches through help to history and inserts the selected command", async ()
       onDismiss={dismiss}
     />
   ));
-  const input = ui.getByRole("combobox") as HTMLInputElement;
+  const input = (await screen.findByRole("combobox")) as HTMLInputElement;
   fireEvent.input(input, { target: { value: "?" } });
   await waitFor(() =>
     expect(
-      ui.getByRole("option", { name: /Search command history/ }),
+      screen.getByRole("option", { name: /Search command history/ }),
     ).toBeDefined(),
   );
   fireEvent.keyDown(input, { key: "Enter" });
@@ -203,7 +199,7 @@ it("switches through help to history and inserts the selected command", async ()
   expect(input.value).toBe(">");
   expect(input.placeholder).toBe("Search command history...");
   await waitFor(() =>
-    expect(ui.getByRole("option", { name: "git status" })).toBeDefined(),
+    expect(screen.getByRole("option", { name: "git status" })).toBeDefined(),
   );
   fireEvent.keyDown(input, { key: "Enter" });
   expect(dismiss).toHaveBeenCalledOnce();
@@ -223,7 +219,7 @@ it("skips disabled actions, previews ranked themes, and clears the preview when 
   const commit = vi.fn();
   const dismiss = vi.fn();
   const run = vi.fn();
-  const ui = render(() => (
+  render(() => (
     <ShellPalette
       initialMode="commands"
       root={null}
@@ -248,20 +244,20 @@ it("skips disabled actions, previews ranked themes, and clears the preview when 
   ));
   await waitFor(() =>
     expect(
-      ui
+      screen
         .getByRole("option", { name: /Unavailable.*No terminal/ })
         .hasAttribute("disabled"),
     ).toBe(true),
   );
-  const input = ui.getByRole("combobox");
+  const input = await screen.findByRole("combobox");
   expect(
-    ui
+    screen
       .getByRole("option", { name: "Color Theme" })
       .getAttribute("aria-selected"),
   ).toBe("true");
   fireEvent.keyDown(input, { key: "Enter" });
   await waitFor(() =>
-    expect(ui.getByRole("option", { name: "Glacier" })).toBeDefined(),
+    expect(screen.getByRole("option", { name: "Glacier" })).toBeDefined(),
   );
   expect(search).toHaveBeenLastCalledWith(
     expect.objectContaining({
@@ -271,20 +267,20 @@ it("skips disabled actions, previews ranked themes, and clears the preview when 
     expect.anything(),
     expect.any(Number),
   );
-  fireEvent.pointerMove(ui.getByRole("option", { name: "Glacier" }));
+  fireEvent.pointerMove(screen.getByRole("option", { name: "Glacier" }));
   await waitFor(() => expect(preview).toHaveBeenLastCalledWith("glacier"));
   fireEvent.keyDown(input, { key: "Escape" });
   flush();
   expect(preview).toHaveBeenLastCalledWith(null);
   expect(dismiss).not.toHaveBeenCalled();
   await waitFor(() =>
-    expect(ui.getByRole("option", { name: "Color Theme" })).toBeDefined(),
+    expect(screen.getByRole("option", { name: "Color Theme" })).toBeDefined(),
   );
   fireEvent.keyDown(input, { key: "Enter" });
   await waitFor(() =>
-    expect(ui.getByRole("option", { name: "Glacier" })).toBeDefined(),
+    expect(screen.getByRole("option", { name: "Glacier" })).toBeDefined(),
   );
-  fireEvent.click(ui.getByRole("option", { name: "Glacier" }));
+  fireEvent.click(screen.getByRole("option", { name: "Glacier" }));
   expect(commit).toHaveBeenCalledWith("glacier");
   expect(dismiss).toHaveBeenCalledOnce();
   expect(run).not.toHaveBeenCalled();
@@ -319,7 +315,7 @@ it("ignores a superseded response and marks native scalar indices in file names"
     };
   });
   const open = vi.fn();
-  const ui = render(() => (
+  render(() => (
     <ShellPalette
       initialMode="files"
       root="/work"
@@ -330,9 +326,9 @@ it("ignores a superseded response and marks native scalar indices in file names"
       onDismiss={vi.fn()}
     />
   ));
-  const input = ui.getByRole("combobox");
+  const input = await screen.findByRole("combobox");
   fireEvent.input(input, { target: { value: "x" } });
-  const match = await ui.findByText("x👩‍💻");
+  const match = await screen.findByText("x👩‍💻");
   expect(match.classList.contains("font-semibold")).toBe(true);
   resolveOld({
     generation: originalGeneration,
@@ -346,7 +342,7 @@ it("ignores a superseded response and marks native scalar indices in file names"
   });
   await Promise.resolve();
   flush();
-  expect(ui.queryByText("old.txt")).toBeNull();
+  expect(screen.queryByText("old.txt")).toBeNull();
   fireEvent.keyDown(input, { key: "Enter" });
   await waitFor(() =>
     expect(open).toHaveBeenCalledWith(
@@ -378,7 +374,7 @@ it("keeps file results and option nodes while the next query is pending", async 
     });
   });
   const [mode, setMode] = createSignal<"files" | "content">("files");
-  const view = render(() => (
+  render(() => (
     <ShellPalette
       initialMode={mode()}
       root="/work"
@@ -389,25 +385,25 @@ it("keeps file results and option nodes while the next query is pending", async 
       onDismiss={vi.fn()}
     />
   ));
-  const option = await view.findByRole("option", { name: /file.rs.*:1/ });
-  const input = view.getByRole<HTMLInputElement>("combobox");
+  const option = await screen.findByRole("option", { name: /file.rs.*:1/ });
+  const input = screen.getByRole<HTMLInputElement>("combobox");
   fireEvent.input(input, { target: { value: "file:12" } });
   flush();
-  expect(view.getByRole("option")).toBe(option);
-  expect(view.queryByText("Searching...")).toBeNull();
+  expect(screen.getByRole("option")).toBe(option);
+  expect(screen.queryByText("Searching...")).toBeNull();
   finish();
-  expect(await view.findByRole("option", { name: /file.rs.*:12/ })).toBe(
+  expect(await screen.findByRole("option", { name: /file.rs.*:12/ })).toBe(
     option,
   );
   setMode("content");
   flush();
-  expect(view.getByRole("combobox")).toBe(input);
+  expect(screen.getByRole("combobox")).toBe(input);
   expect(input.value).toBe("#");
-  expect(view.queryByRole("option")).toBeNull();
+  expect(screen.queryByRole("option")).toBeNull();
   setMode("files");
   flush();
   expect(input.value).toBe("");
-  expect(view.getByRole("option")).toBeTruthy();
+  expect(screen.getByRole("option")).toBeTruthy();
 });
 
 it("cancels a request still running when dismissed", () => {

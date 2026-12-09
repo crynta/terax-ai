@@ -32,9 +32,9 @@ const ALLOWED: Record<string, { allows: string[]; why: string }> = {
     allows: ["backdrop filter"],
     why: "scroll-to-bottom button exists only while scrolled up",
   },
-  "features/palette/ShellPalette.tsx": {
+  "ui/dialog-surface.tsx": {
     allows: ["backdrop filter"],
-    why: "palette scrim, mounted only while open",
+    why: "modal scrim, mounted only while open",
   },
   "core/editor/chromeTheme.ts": {
     allows: ["backdrop filter"],

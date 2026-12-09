@@ -1,37 +1,38 @@
-import { ShellDialog } from "@/app/ShellDialog";
 import {
-  commands,
   type AgentProfile as Agent,
   type AgentProfileIcon as AgentIconId,
-  type PromptSnippet as Snippet,
   type AssistantLibraryEdit,
   type AssistantLibrarySnapshot,
+  commands,
+  type PromptSnippet as Snippet,
 } from "@/core/settingsBindings";
 import { useTopic } from "@/core/state";
-import { Button } from "@/ui/button";
-import { Input } from "@/ui/input";
-import { Textarea } from "@/ui/textarea";
-import { Icon } from "@/ui/Icon";
 import { cn } from "@/core/utils";
-import { BUILTIN_AGENTS, newAgentId } from "@/features/chat";
 import {
+  BUILTIN_AGENTS,
+  isValidHandle,
+  newAgentId,
   newSnippetId,
   normalizeHandle,
-  isValidHandle,
 } from "@/features/chat";
-import { listen } from "@tauri-apps/api/event";
+import { Button } from "@/ui/button";
+import { Dialog } from "@/ui/dialog";
+import { Icon } from "@/ui/Icon";
+import { Input } from "@/ui/input";
+import { Textarea } from "@/ui/textarea";
 import {
+  AbsoluteIcon,
   Add01Icon,
   CheckmarkCircle02Icon,
+  CodeIcon,
   Delete02Icon,
   Edit02Icon,
-  SparklesIcon,
-  AbsoluteIcon,
-  CodeIcon,
   PaintBrush04Icon,
   PencilEdit02Icon,
   ShieldUserIcon,
+  SparklesIcon,
 } from "@hugeicons/core-free-icons";
+import { listen } from "@tauri-apps/api/event";
 import {
   createSignal,
   type Element,
@@ -41,6 +42,7 @@ import {
   untrack,
 } from "solid-js";
 import { describeError, SectionHeader, useSettings } from "./form";
+
 const AGENT_ICONS = {
   coder: CodeIcon,
   architect: AbsoluteIcon,
@@ -353,8 +355,8 @@ function AgentEditorDialog(props: {
     draft().name.trim().length > 0 && draft().instructions.trim().length > 0;
 
   return (
-    <ShellDialog
-      wide
+    <Dialog
+      class="sm:max-w-lg"
       onDismiss={props.onClose}
       title={isNew() ? "New agent" : "Edit agent"}
     >
@@ -428,7 +430,7 @@ function AgentEditorDialog(props: {
         onSave={() => props.onSave(draft())}
         onClose={props.onClose}
       />
-    </ShellDialog>
+    </Dialog>
   );
 }
 
@@ -458,8 +460,8 @@ function SnippetEditorDialog(props: {
     draft().content.trim().length > 0;
 
   return (
-    <ShellDialog
-      wide
+    <Dialog
+      class="sm:max-w-lg"
       onDismiss={props.onClose}
       title={
         props.existing.some((s) => s.id === draft().id)
@@ -535,7 +537,7 @@ function SnippetEditorDialog(props: {
         onSave={() => props.onSave(draft())}
         onClose={props.onClose}
       />
-    </ShellDialog>
+    </Dialog>
   );
 }
 

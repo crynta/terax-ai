@@ -6,6 +6,7 @@ import {
   type PaletteTheme,
   type WorkspaceEnv,
 } from "@/core/commands";
+import { Dialog } from "@/ui/dialog";
 import { FileIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
 import "@/ui/scroll-area.css";
@@ -25,7 +26,6 @@ import {
   createUniqueId,
   For,
   onCleanup,
-  onSettled,
   Show,
   untrack,
 } from "solid-js";
@@ -111,7 +111,6 @@ function searchMode(query: string, base: PaletteBase, page: PalettePage) {
 
 export function ShellPalette(props: Props) {
   const listId = createUniqueId();
-  const descriptionId = createUniqueId();
   const initialQuery = (mode: Props["initialMode"]) =>
     mode === "content" ? "#" : "";
   const [query, setQuery] = createSignal(
@@ -142,9 +141,7 @@ export function ShellPalette(props: Props) {
   const actions = createMemo(
     () => new Map(props.actions.map((action) => [action.id, action])),
   );
-  let dialog!: HTMLDialogElement;
   let input!: HTMLInputElement;
-  let pointerDownOutside = false;
 
   function closeThen(fn: () => void) {
     props.onDismiss();
@@ -585,27 +582,12 @@ export function ShellPalette(props: Props) {
   onCleanup(() => {
     if (inFlight) void cancelPaletteQuery().catch(() => {});
   });
-  onSettled(() => {
-    const previous = document.activeElement;
-    dialog.showModal();
-    input.focus();
-    return () => {
-      dialog.close();
-      if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus();
-    };
-  });
-
   function keyDown(event: KeyboardEvent) {
     if (event.isComposing || event.keyCode === 229) return;
-    if (
-      event.key === "Escape" ||
-      (event.key === "Backspace" && page() === "themes" && !query())
-    ) {
+    if (event.key === "Backspace" && page() === "themes" && !query()) {
       event.preventDefault();
       event.stopPropagation();
-      if (page() === "themes") changePage("root");
-      else props.onDismiss();
+      changePage("root");
       return;
     }
     if (event.key === "Enter") {
@@ -653,29 +635,26 @@ export function ShellPalette(props: Props) {
   }
 
   return (
-    <dialog
-      ref={dialog}
-      aria-label="Command Palette"
-      aria-describedby={descriptionId}
-      data-shortcut-scope="command-palette"
-      onCancel={(event) => {
-        event.preventDefault();
-        if (page() === "themes") changePage("root");
-        else props.onDismiss();
-      }}
-      onPointerDown={(event) => {
-        pointerDownOutside = event.target === dialog;
-      }}
-      onClick={(event) => {
-        if (pointerDownOutside && event.target === dialog) props.onDismiss();
+    <Dialog
+      title="Command Palette"
+      hideHeader
+      showCloseButton={false}
+      description="Run a command, switch theme, or search your workspace."
+      shortcutScope="command-palette"
+      initialFocus={() => input}
+      onDismiss={props.onDismiss}
+      onEscapeKeyDown={(event) => {
+        if (event.isComposing || event.keyCode === 229) {
+          event.preventDefault();
+        } else if (page() === "themes") {
+          event.preventDefault();
+          changePage("root");
+        }
       }}
       onKeyDown={keyDown}
-      class="m-auto w-[min(680px,calc(100vw-32px))] max-w-none overflow-hidden rounded-4xl bg-popover p-0 text-popover-foreground shadow-xl ring-1 ring-foreground/5 outline-none backdrop:bg-black/30 supports-backdrop-filter:backdrop:backdrop-blur-sm dark:ring-foreground/10"
+      class="w-[min(680px,calc(100vw-32px))] max-w-none overflow-hidden p-0 sm:max-w-none"
     >
       <div class="flex flex-col overflow-hidden rounded-4xl p-1">
-        <p id={descriptionId} class="sr-only">
-          Run a command, switch theme, or search your workspace.
-        </p>
         <div class="p-1 pb-0">
           <div class="relative flex h-9 w-full items-center gap-2 rounded-4xl border border-transparent bg-input/50 px-3">
             <Icon
@@ -805,7 +784,7 @@ export function ShellPalette(props: Props) {
           </div>
         </Show>
       </div>
-    </dialog>
+    </Dialog>
   );
 }
 

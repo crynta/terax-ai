@@ -5,7 +5,7 @@ import type { PaneCapabilities } from "@/features/panes/paneRuntime";
 import { search } from "@codemirror/search";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush, onSettled } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -239,16 +239,10 @@ it("moves a dirty buffer and filesystem observers with a retargeted tab", async 
 });
 
 it("saves a draft copy under the workspace root and can retry opening it", async () => {
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false;
-  };
   let capabilities: PaneCapabilities["editor"] | undefined;
   const open = vi.fn(async () => {}).mockRejectedValueOnce("Open failed");
   const env = { kind: "local" } as const;
-  const { findByRole, findByText, getByRole } = render(() => (
+  const { findByRole } = render(() => (
     <FilePane
       kind="editor"
       tab={tab}
@@ -264,21 +258,24 @@ it("saves a draft copy under the workspace root and can retry opening it", async
   ));
   const editor = await findByRole("textbox", { name: "File editor" });
   fireEvent.input(editor, { target: { value: "my draft\n" } });
+  await vi.waitFor(() => expect(capabilities?.saveAs).toBeDefined());
   capabilities?.saveAs?.();
   flush();
-  const input = getByRole("textbox", {
+  await vi.dynamicImportSettled();
+  flush();
+  const input = await screen.findByRole("textbox", {
     name: "Filename relative to the workspace root",
   });
   const form = input.closest("form");
   if (!form) throw new Error("Save As form was not rendered");
   fireEvent.input(input, { target: { value: "../copy.txt" } });
   fireEvent.submit(form);
-  await findByText("Enter a file path relative to the workspace root.");
+  await screen.findByText("Enter a file path relative to the workspace root.");
   expect(editorCommands.fsSaveFileAs).not.toHaveBeenCalled();
 
   fireEvent.input(input, { target: { value: "copy.txt" } });
   fireEvent.submit(form);
-  await findByText("Open failed");
+  await screen.findByText("Open failed");
   fireEvent.submit(form);
   await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2));
   expect(open).toHaveBeenLastCalledWith("/root/copy.txt");

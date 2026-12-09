@@ -1,4 +1,3 @@
-import { ShellDialog } from "@/app/ShellDialog";
 import { commands, type Settings_Serialize } from "@/core/commands";
 import { parentDir } from "@/core/pathParent";
 import { IS_WINDOWS } from "@/core/platform";
@@ -17,6 +16,7 @@ import {
 } from "@/features/editor/formatterConfig";
 import { createEditorLsp } from "@/features/lsp";
 import { Button } from "@/ui/button";
+import { Dialog } from "@/ui/dialog";
 import { Input } from "@/ui/input";
 import { MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
 import { toast } from "@/ui/toast";
@@ -431,7 +431,7 @@ export function TextFilePane(props: TextFileProps) {
         onViewChange={viewChanged}
       />
       <Show when={savingAs()}>
-        <ShellDialog title="Save as" onDismiss={() => setSavingAs(false)}>
+        <Dialog title="Save as" onDismiss={() => setSavingAs(false)}>
           <form onSubmit={saveCopy} class="flex flex-col gap-3">
             <label for="save-copy-name" class="text-xs text-muted-foreground">
               Filename relative to the workspace root
@@ -456,7 +456,7 @@ export function TextFilePane(props: TextFileProps) {
               <Button type="submit">Save</Button>
             </div>
           </form>
-        </ShellDialog>
+        </Dialog>
       </Show>
     </div>
   );

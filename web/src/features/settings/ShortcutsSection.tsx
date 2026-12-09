@@ -1,6 +1,11 @@
 import type { KeyBinding, ShortcutId } from "@/core/commands";
-import { shortcutLabel } from "@/features/shortcuts";
+import {
+  SHORTCUT_GROUPS,
+  SHORTCUTS,
+  shortcutLabel,
+} from "@/features/shortcuts";
 import { Button } from "@/ui/button";
+import { AlertDialog } from "@/ui/dialog";
 import { Icon } from "@/ui/Icon";
 import { Input } from "@/ui/input";
 import { Kbd, KbdGroup } from "@/ui/kbd";
@@ -9,7 +14,6 @@ import {
   Delete02Icon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
-import { SHORTCUT_GROUPS, SHORTCUTS } from "@/features/shortcuts";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { SectionHeader, useSettings } from "./form";
 
@@ -44,7 +48,8 @@ export function ShortcutsSection() {
   const [search, setSearch] = createSignal("");
   const [recording, setRecording] = createSignal<ShortcutId>();
   const [saving, setSaving] = createSignal(false);
-  let resetDialog!: HTMLDialogElement;
+  const [resetOpen, setResetOpen] = createSignal(false);
+  let resetTrigger!: HTMLButtonElement;
   const filtered = createMemo(() => {
     const query = search().trim().toLowerCase();
     return SHORTCUTS.filter(
@@ -102,7 +107,8 @@ export function ShortcutsSection() {
           size="sm"
           class="h-8 gap-1.5 px-2.5 text-[11px]"
           disabled={saving()}
-          onClick={() => resetDialog.showModal()}
+          ref={resetTrigger}
+          onClick={() => setResetOpen(true)}
         >
           <Icon
             icon={ArrowTurnBackwardIcon}
@@ -270,44 +276,35 @@ export function ShortcutsSection() {
           }}
         </For>
       </div>
-      <dialog
-        ref={resetDialog}
-        aria-labelledby="reset-shortcuts-heading"
-        aria-describedby="reset-shortcuts-description"
-        class="fixed inset-0 m-auto w-[min(26rem,calc(100%-2rem))] rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-lg backdrop:bg-black/50"
-      >
-        <h3 id="reset-shortcuts-heading" class="text-sm font-semibold">
-          Reset all shortcuts?
-        </h3>
-        <p
-          id="reset-shortcuts-description"
-          class="mt-2 text-xs text-muted-foreground"
+      <Show when={resetOpen()}>
+        <AlertDialog
+          title="Reset all shortcuts?"
+          returnFocus={resetTrigger}
+          description="This will revert all your custom keyboard shortcuts to their factory defaults. This action cannot be undone."
+          onDismiss={() => setResetOpen(false)}
         >
-          This will revert all your custom keyboard shortcuts to their factory
-          defaults. This action cannot be undone.
-        </p>
-        <div class="mt-4 flex justify-end gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => resetDialog.close()}
-          >
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            size="sm"
-            onClick={() => {
-              resetDialog.close();
-              void save({});
-            }}
-          >
-            Reset All
-          </Button>
-        </div>
-      </dialog>
+          <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              data-dialog-initial-focus
+              onClick={() => setResetOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                setResetOpen(false);
+                void save({});
+              }}
+            >
+              Reset All
+            </Button>
+          </div>
+        </AlertDialog>
+      </Show>
     </div>
   );
 }

@@ -1,4 +1,3 @@
-import { ShellDialog } from "@/app/ShellDialog";
 import {
   type ApplyMode,
   commands,
@@ -8,6 +7,7 @@ import {
 } from "@/core/commands";
 import { notifyRepositoryChanged } from "@/core/gitChanges";
 import { Button } from "@/ui/button";
+import { Dialog } from "@/ui/dialog";
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 
 export type HunkTarget = { file: GitChangedFile_Serialize; staged: boolean };
@@ -100,7 +100,7 @@ export function HunkDialog(props: {
   }
 
   return (
-    <ShellDialog
+    <Dialog
       title={props.target.staged ? "Staged hunks" : "Unstaged hunks"}
       wide
       onDismiss={() => {
@@ -271,6 +271,6 @@ export function HunkDialog(props: {
           </div>
         )}
       </Show>
-    </ShellDialog>
+    </Dialog>
   );
 }

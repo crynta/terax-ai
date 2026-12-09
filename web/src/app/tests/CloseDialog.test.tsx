@@ -1,8 +1,8 @@
 import { CloseDialog } from "@/app/CloseDialog";
-import { toast } from "@/ui/toast";
 import { createCloseController, reportError } from "@/app/close";
 import { type ClosePlan, commands } from "@/core/commands";
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { toast } from "@/ui/toast";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -28,21 +28,6 @@ const busyPlan: ClosePlan = {
 const optOutLabel = "Don't ask again about running processes";
 
 beforeEach(() => {
-  Object.defineProperties(HTMLDialogElement.prototype, {
-    showModal: {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.setAttribute("open", "");
-        this.querySelector<HTMLElement>("[autofocus]")?.focus();
-      },
-    },
-    close: {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.removeAttribute("open");
-      },
-    },
-  });
   vi.resetAllMocks();
   vi.mocked(commands.workspaceClosePlan).mockResolvedValue(busyPlan);
   vi.mocked(commands.workspaceClose).mockResolvedValue({
@@ -55,14 +40,12 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
 });
 
 it("discards the opt-out on cancel and saves it durably before confirmed quit", async () => {
   const destroy = vi.fn().mockResolvedValue(undefined);
   let controller!: ReturnType<typeof createCloseController>;
-  const { getByRole, queryByRole } = render(() => {
+  render(() => {
     controller = createCloseController(destroy);
     return (
       <CloseDialog
@@ -75,22 +58,24 @@ it("discards the opt-out on cancel and saves it durably before confirmed quit", 
   });
   await controller.request({ kind: "window" });
   flush();
-  expect(document.activeElement).toBe(getByRole("button", { name: "Cancel" }));
-  const checkbox = () => getByRole("checkbox", { name: optOutLabel });
+  const cancel = await screen.findByRole("button", { name: "Cancel" });
+  await vi.waitFor(() => expect(document.activeElement).toBe(cancel));
+  const checkbox = () => screen.getByRole("checkbox", { name: optOutLabel });
   fireEvent.click(checkbox());
-  fireEvent.click(getByRole("button", { name: "Cancel" }));
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   flush();
-  expect(queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(commands.settingsUpdate).not.toHaveBeenCalled();
   expect(commands.workspaceClose).not.toHaveBeenCalled();
   expect(destroy).not.toHaveBeenCalled();
 
   await controller.request({ kind: "window" });
   flush();
+  await screen.findByRole("alertdialog");
   expect((checkbox() as HTMLInputElement).checked).toBe(false);
   fireEvent.click(checkbox());
   flush();
-  fireEvent.click(getByRole("button", { name: "Quit Anyway" }));
+  fireEvent.click(screen.getByRole("button", { name: "Quit Anyway" }));
   await vi.waitFor(() => expect(destroy).toHaveBeenCalledOnce());
   expect(commands.settingsUpdate).toHaveBeenCalledExactlyOnceWith(
     { confirmCloseRunningTerminal: false },
@@ -159,8 +144,8 @@ it.each([
   },
 ] as const)(
   "describes and scopes opt-out for $target.kind",
-  ({ target, title, dirty, busy, message }) => {
-    const { getByRole, queryByRole, getByText } = render(() => (
+  async ({ target, title, dirty, busy, message }) => {
+    render(() => (
       <CloseDialog
         plan={{
           ...busyPlan,
@@ -176,9 +161,11 @@ it.each([
         onCancel={vi.fn()}
       />
     ));
-    expect(getByRole("dialog", { name: title })).toBeTruthy();
-    expect(getByText(message, { exact: false })).toBeTruthy();
-    expect(!!queryByRole("checkbox", { name: optOutLabel })).toBe(
+    expect(
+      await screen.findByRole("alertdialog", { name: title }),
+    ).toBeTruthy();
+    expect(screen.getByText(message, { exact: false })).toBeTruthy();
+    expect(!!screen.queryByRole("checkbox", { name: optOutLabel })).toBe(
       target.kind === "leaf",
     );
   },
