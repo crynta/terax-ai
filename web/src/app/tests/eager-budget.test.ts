@@ -96,6 +96,7 @@ describe("startup bundle budget", () => {
       "ghostty/search/GhosttySearchEngine.ts",
       "ghostty/sessionDiagnostics.ts",
       "ghostty/GhosttyBlocks.ts",
+      "ghostty/ghosttyBlockSessions.ts",
     ]) {
       expect(
         eager.filter((file) => file.endsWith(lazy)),

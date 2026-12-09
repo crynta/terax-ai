@@ -7,9 +7,8 @@ import {
 } from "@/features/terminal/backend/selection";
 import {
   disposeGhosttyBlocks,
-  ensureGhosttyBlocks,
   ghosttyBlocks,
-} from "@/features/terminal/ghostty/ghosttyBlockSessions";
+} from "@/features/terminal/ghostty/blockSessionRegistry";
 import { loadSessionRenderer } from "@/features/terminal/ghostty/loadSessionRenderer";
 import { initializeSessionGeneration as startSessionInitialization } from "@/features/terminal/ghostty/sessionInitialization";
 import { BoundedPtyWriter } from "@/features/terminal/lib/BoundedPtyWriter";
@@ -78,6 +77,7 @@ export type GhosttySession = {
   services: GhosttySessionServices;
   tabId: number | undefined;
   nativeInitFailed: boolean;
+  readonly blocksEnabled: boolean;
   initialCwd: string | undefined;
   lastCwd: string | null;
   model: GhosttyTerminalModelApi | null;
@@ -172,10 +172,16 @@ export function mountGhosttySession(options: Attachment) {
     container,
     callbacks,
   } = options;
-  const session = ensureSession(leafId, backend, services, initialCwd, font);
+  const session = ensureSession(
+    leafId,
+    backend,
+    services,
+    initialCwd,
+    font,
+    blocks,
+  );
   session.services = services;
   session.tabId = options.tabId;
-  if (blocks) ensureGhosttyBlocks(leafId);
   session.container = container;
   session.callbacks = callbacks;
   callbacks.onModel?.(session.model);
@@ -501,6 +507,7 @@ function ensureSession(
   services: GhosttySessionServices,
   initialCwd: string | undefined,
   font: TerminalFontSpec,
+  blocksEnabled: boolean,
 ): GhosttySession {
   const existing = sessions.get(leafId);
   if (existing) {
@@ -523,6 +530,7 @@ function ensureSession(
     services,
     tabId: undefined,
     nativeInitFailed: false,
+    blocksEnabled,
     initialCwd,
     lastCwd: null,
     model: null,
@@ -634,12 +642,14 @@ async function initializeSessionGeneration(
     }
     mark("gpuReadyMs");
   })();
-  const [metrics, createCore] = await Promise.all([
+  const [metrics, createCore, blockModule] = await Promise.all([
     metricsPromise,
     coreReady,
+    session.blocksEnabled ? import("./ghosttyBlockSessions") : undefined,
     rendererPromise,
   ]);
   if (!alive()) return;
+  blockModule?.ensureGhosttyBlocks(session.leafId).setVisible(session.visible);
 
   const semanticEvents = new GhosttySemanticEventRouter({
     onCwd: (cwd) => {

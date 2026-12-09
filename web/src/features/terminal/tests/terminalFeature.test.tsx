@@ -36,7 +36,7 @@ vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
   clearGhosttySession: vi.fn(),
   disposeGhosttySession: vi.fn(),
 }));
-vi.mock("@/features/terminal/ghostty/ghosttyBlockSessions", () => ({
+vi.mock("@/features/terminal/ghostty/blockSessionRegistry", () => ({
   ghosttyBlocks: blocks,
 }));
 vi.mock("../TerminalPane", () => ({

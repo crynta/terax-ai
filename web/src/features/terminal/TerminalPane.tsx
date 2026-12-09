@@ -1,5 +1,5 @@
 import type { BeginEditorNavigation } from "@/features/panes";
-import { ghosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
+import { ghosttyBlocks } from "@/features/terminal/ghostty/blockSessionRegistry";
 import { ghosttyBlockGeometry } from "@/features/terminal/ghostty/ghosttySession";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import {

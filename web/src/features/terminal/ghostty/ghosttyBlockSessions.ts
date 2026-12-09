@@ -1,3 +1,4 @@
+import { blockSessions } from "./blockSessionRegistry";
 import { subscribeWindowPresentation } from "@/core/windowPresentation";
 import type { GhosttyTerminalModelApi } from "@/features/terminal/ghostty/GhosttyTerminalModel";
 import type { GhosttyBlocks } from "@/features/terminal/ghostty/GhosttyBlocks";
@@ -182,25 +183,11 @@ export class GhosttyBlockSession {
   }
 }
 
-const states = new Map<number, GhosttyBlockSession>();
 export function ensureGhosttyBlocks(leafId: number): GhosttyBlockSession {
-  let state = states.get(leafId);
+  let state = blockSessions.get(leafId);
   if (!state) {
     state = new GhosttyBlockSession();
-    states.set(leafId, state);
+    blockSessions.set(leafId, state);
   }
   return state;
 }
-export function ghosttyBlocks(leafId: number): GhosttyBlockSession | undefined {
-  return states.get(leafId);
-}
-export function disposeGhosttyBlocks(leafId: number): void {
-  states.get(leafId)?.dispose();
-  states.delete(leafId);
-}
-
-if (import.meta.hot)
-  import.meta.hot.dispose(() => {
-    for (const state of states.values()) state.dispose();
-    states.clear();
-  });

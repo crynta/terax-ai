@@ -9,7 +9,7 @@ import type { PaneContentRegistry } from "@/features/panes";
 import type { BeginEditorNavigation } from "@/features/panes";
 import { toast } from "@/ui/toast";
 import { quotePathArg, shellDialect } from "@/core/shellQuote";
-import { ghosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
+import { ghosttyBlocks } from "@/features/terminal/ghostty/blockSessionRegistry";
 import {
   clearGhosttySession,
   disposeGhosttySession,

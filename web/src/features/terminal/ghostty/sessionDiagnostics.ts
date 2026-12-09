@@ -1,4 +1,4 @@
-import { ghosttyBlocks } from "./ghosttyBlockSessions";
+import { ghosttyBlocks } from "./blockSessionRegistry";
 import { ghosttySessionsForDiagnostics } from "./ghosttySession";
 import { webGpuTerminalRuntimeDiagnostics } from "./gpu/WebGpuTerminalRuntime";
 

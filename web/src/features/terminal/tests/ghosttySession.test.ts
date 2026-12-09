@@ -1,3 +1,5 @@
+import { ghosttyBlocks } from "@/features/terminal/ghostty/blockSessionRegistry";
+import { GhosttyBlockSession } from "@/features/terminal/ghostty/ghosttyBlockSessions";
 import {
   disposeGhosttySession,
   ghosttyBackendForLeaf,
@@ -122,13 +124,14 @@ const font = {
 function mount(
   container: HTMLDivElement,
   callbacks: Parameters<typeof mountGhosttySession>[0]["callbacks"] = {},
+  blocks = false,
 ) {
   return mountGhosttySession({
     leafId,
     tabId,
     backend: "ghostty-webgpu",
     container,
-    blocks: false,
+    blocks,
     font,
     callbacks,
     services: {
@@ -161,6 +164,32 @@ afterEach(() => {
 });
 
 describe("shared terminal session", () => {
+  it("prepares the block model before opening a block PTY", async () => {
+    const attach = vi
+      .spyOn(GhosttyBlockSession.prototype, "attach")
+      .mockResolvedValue();
+    try {
+      mount(document.createElement("div"), {}, true);
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      expect(attach).toHaveBeenCalledWith(core.model, expect.any(Function));
+      expect(openPty.mock.calls[0][4]).toBe(true);
+      expect(ghosttyBlocks(leafId)).toBeDefined();
+      disposeGhosttySession(leafId);
+      expect(ghosttyBlocks(leafId)).toBeUndefined();
+    } finally {
+      attach.mockRestore();
+    }
+  });
+
+  it("does not register block state when a loading block pane closes", async () => {
+    mount(document.createElement("div"), {}, true);
+    const ready = whenGhosttySessionReady(leafId);
+    disposeGhosttySession(leafId);
+    await ready;
+    expect(ghosttyBlocks(leafId)).toBeUndefined();
+    expect(openPty).not.toHaveBeenCalled();
+  });
+
   it("reattaches the native PTY and renderer across an unmount and remount", async () => {
     const firstHost = document.createElement("div");
     const first = mount(firstHost);

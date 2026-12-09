@@ -39,7 +39,7 @@ vi.mock("../TerminalBlockOverlay", () => ({
 vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
   ghosttyBlockGeometry: () => ({ top: 10, height: 20 }),
 }));
-vi.mock("@/features/terminal/ghostty/ghosttyBlockSessions", () => ({
+vi.mock("@/features/terminal/ghostty/blockSessionRegistry", () => ({
   ghosttyBlocks: () => mocks.blocks,
 }));
 

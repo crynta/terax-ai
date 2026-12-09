@@ -1,5 +1,5 @@
 import type { GhosttyTerminalModelOptions } from "@/features/terminal/ghostty/GhosttyTerminalModel";
-import { ghosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
+import { ghosttyBlocks } from "@/features/terminal/ghostty/blockSessionRegistry";
 import type { TerminalCoreSession } from "../terminalCoreSession";
 import type { PtySession } from "../../lib/ptyBridge";
 import type { NativeInput } from "@/features/terminal/ghostty/input/nativeInput";
