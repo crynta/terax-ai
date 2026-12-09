@@ -1,8 +1,8 @@
 import { Select } from "@/ui/select";
+import { quietSolid } from "@/ui/tests/quietSolid";
 import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { expect, it, vi } from "vitest";
-import { quietSolid } from "@/ui/tests/quietSolid";
 
 it("opens, navigates, commits and dismisses a modal select", async () => {
   await quietSolid(async () => {
@@ -33,14 +33,12 @@ it("opens, navigates, commits and dismisses a modal select", async () => {
     const outside = screen.getByRole("button", { name: "Outside" });
     trigger.focus();
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
-    await vi.waitFor(() =>
-      expect(document.activeElement).toBe(
-        screen.getByRole("option", { name: "Alpha" }),
-      ),
-    );
-    fireEvent.keyDown(screen.getByRole("option", { name: "Alpha" }), {
-      key: "ArrowDown",
-    });
+    flush();
+    await vi.dynamicImportSettled();
+    flush();
+    const alpha = screen.getByRole("option", { name: "Alpha" });
+    await vi.waitFor(() => expect(document.activeElement).toBe(alpha));
+    fireEvent.keyDown(alpha, { key: "ArrowDown" });
     await vi.waitFor(() =>
       expect(document.activeElement).toBe(
         screen.getByRole("option", { name: "Bravo" }),
