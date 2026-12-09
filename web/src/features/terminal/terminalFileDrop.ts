@@ -9,7 +9,7 @@ import {
 } from "@/features/terminal/ghostty/ghosttySession";
 import { formatDroppedPaths } from "@/features/terminal/lib/quoteShellPath";
 import { isTauri } from "@tauri-apps/api/core";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { listenWindowFileDrop } from "@/core/windowFileDrop";
 import { createSignal, onSettled } from "solid-js";
 
 function leafAt(x: number, y: number) {
@@ -63,9 +63,8 @@ export function createTerminalFileDrop() {
 
   onSettled(() => {
     if (!isTauri()) return;
-    let unlisten: (() => void) | undefined;
-    void getCurrentWebview()
-      .onDragDropEvent(({ payload }) => {
+    const unlisten = listenWindowFileDrop(
+      (payload) => {
         if (!active) return;
         if (payload.type === "leave") {
           clearTarget();
@@ -78,17 +77,13 @@ export function createTerminalFileDrop() {
         );
         if (payload.type === "drop") dropPath(payload.paths, x, y);
         else updateTarget(x, y);
-      })
-      .then((cleanup) => {
-        if (active) unlisten = cleanup;
-        else cleanup();
-      })
-      .catch((error: unknown) =>
-        console.error("[terax] drag-drop listen failed:", error),
-      );
+      },
+      (error) =>
+        console.error("Could not listen for terminal file drops", error),
+    );
     return () => {
       active = false;
-      unlisten?.();
+      unlisten();
     };
   });
 

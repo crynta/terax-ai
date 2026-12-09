@@ -1,7 +1,7 @@
 import { nativeDropClientPoint } from "@/core/nativeDropPoint";
 import { IS_WINDOWS } from "@/core/platform";
 import { isTauri } from "@tauri-apps/api/core";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { listenWindowFileDrop } from "@/core/windowFileDrop";
 import { createEffect, createSignal, onCleanup } from "solid-js";
 
 type Hit = { inside: boolean; path: string | null };
@@ -57,40 +57,27 @@ export function createExplorerDrag(options: Options) {
 
   createEffect(options.enabled, (enabled) => {
     if (!enabled || !isTauri()) return;
-    let live = true;
-    let unlisten: (() => void) | undefined;
-    void getCurrentWebview()
-      .onDragDropEvent(({ payload }) => {
-        if (!live || !options.enabled()) return;
-        if (payload.type === "leave") {
-          setDestination(null);
-          return;
-        }
-        const { x, y } = nativeDropClientPoint(
-          payload.position,
-          IS_WINDOWS,
-          window.devicePixelRatio,
-        );
-        const hit = hitAt(x, y);
-        const target = hit.inside ? options.target(hit) : null;
-        if (payload.type === "drop") {
-          setDestination(null);
-          if (target && payload.paths.length)
-            options.onExternalDrop(payload.paths, target);
-        } else setDestination(target);
-      })
-      .then(
-        (remove) => {
-          if (live) unlisten = remove;
-          else remove();
-        },
-        (error) => {
-          if (live) options.onError(error);
-        },
+    const unlisten = listenWindowFileDrop((payload) => {
+      if (!options.enabled()) return;
+      if (payload.type === "leave") {
+        setDestination(null);
+        return;
+      }
+      const { x, y } = nativeDropClientPoint(
+        payload.position,
+        IS_WINDOWS,
+        window.devicePixelRatio,
       );
+      const hit = hitAt(x, y);
+      const target = hit.inside ? options.target(hit) : null;
+      if (payload.type === "drop") {
+        setDestination(null);
+        if (target && payload.paths.length)
+          options.onExternalDrop(payload.paths, target);
+      } else setDestination(target);
+    }, options.onError);
     return () => {
-      live = false;
-      unlisten?.();
+      unlisten();
       setDestination(null);
     };
   });
