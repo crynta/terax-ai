@@ -1,9 +1,11 @@
-import { menuRow, menuSeparator } from "@/ui/menuStyles";
 import { commands, type WorkspaceEnv, type WslDistro } from "@/core/commands";
-import { LazyDropdown } from "@/ui/lazy-dropdown";
+import { ChromePopover } from "@/ui/ChromePopover";
 import { Icon } from "@/ui/Icon";
 import { Refresh01Icon, ServerStack03Icon } from "@hugeicons/core-free-icons";
 import { createSignal, For, onCleanup, Show } from "solid-js";
+
+const itemClass =
+  "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent";
 
 export function WorkspaceEnvSelector(props: {
   environment?: WorkspaceEnv | null;
@@ -38,86 +40,87 @@ export function WorkspaceEnvSelector(props: {
   };
 
   return (
-    <LazyDropdown
+    <ChromePopover
       label="Workspace environment"
-      class="min-w-48"
+      side="top"
+      menu
+      class="min-w-48 p-1"
       onOpen={() => {
         if (!distros().length) void refresh();
       }}
-      trigger={(bindings) => (
+      trigger={(trigger) => (
         <button
-          {...bindings}
           type="button"
           title="Workspace environment"
           aria-label="Workspace environment"
+          aria-haspopup="menu"
+          aria-expanded={trigger.open() ? "true" : "false"}
+          aria-controls={trigger.open() ? trigger.id : undefined}
           class="flex h-6 shrink-0 items-center gap-1 rounded-sm px-1.5 text-[11px] text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:bg-accent aria-expanded:bg-accent aria-expanded:text-foreground"
+          onClick={trigger.toggle}
         >
           <Icon icon={ServerStack03Icon} size={13} strokeWidth={1.75} />
           <span class="max-w-28 truncate">{label()}</span>
         </button>
       )}
     >
-      {(close, DropdownItem) => {
+      {(close) => {
         const select = (environment: WorkspaceEnv) => {
           close();
           props.onSelect(environment);
         };
         return (
           <>
-            <DropdownItem
-              as="button"
+            <button
               type="button"
-              class={menuRow}
-              onSelect={() => select({ kind: "local" })}
+              role="menuitem"
+              class={itemClass}
+              onClick={() => select({ kind: "local" })}
             >
               Windows Local
-            </DropdownItem>
-            <div role="separator" class={menuSeparator} />
+            </button>
+            <hr class="-mx-1 my-1 border-border" />
             <Show
               when={distros().length}
               fallback={
-                <DropdownItem
-                  as="button"
-                  type="button"
-                  disabled
-                  class={menuRow}
+                <div
+                  role="status"
+                  class="px-2 py-1.5 text-sm text-muted-foreground"
                 >
                   {loading()
                     ? "Loading WSL distros..."
                     : error()
                       ? "WSL unavailable"
                       : "No WSL distros found"}
-                </DropdownItem>
+                </div>
               }
             >
               <For each={distros()}>
                 {(distro) => (
-                  <DropdownItem
-                    as="button"
+                  <button
                     type="button"
-                    class={menuRow}
-                    onSelect={() =>
-                      select({ kind: "wsl", distro: distro.name })
-                    }
+                    role="menuitem"
+                    class={itemClass}
+                    onClick={() => select({ kind: "wsl", distro: distro.name })}
                   >
                     WSL: {distro.name}
-                  </DropdownItem>
+                  </button>
                 )}
               </For>
             </Show>
-            <div role="separator" class={menuSeparator} />
-            <DropdownItem
-              as="button"
+            <hr class="-mx-1 my-1 border-border" />
+            <button
               type="button"
-              class={menuRow}
-              onSelect={() => void refresh()}
+              role="menuitem"
+              class={itemClass}
+              onClick={() => void refresh()}
               disabled={loading()}
             >
               <Icon icon={Refresh01Icon} size={13} strokeWidth={1.75} /> Refresh
-            </DropdownItem>
+            </button>
           </>
         );
       }}
-    </LazyDropdown>
+    </ChromePopover>
   );
 }

@@ -1,18 +1,15 @@
 import type {
   CloseTarget,
   OpenTab_Deserialize,
-  ShortcutId,
   SpaceMeta_Serialize,
   Tab_Serialize,
 } from "@/core/commands";
-import { shortcutLabel } from "@/features/shortcuts";
 import {
   finishTabPointerGesture,
   type TabPointerGesture,
   tabDragStarted,
 } from "@/features/tabs/tabPointerGesture";
 import { Icon } from "@/ui/Icon";
-import { type MenuAction, MenuSurface } from "@/ui/lazy-menu";
 import {
   AiBrowserIcon,
   ArrowRight01Icon,
@@ -34,6 +31,7 @@ import {
   Show,
 } from "solid-js";
 import { InlineRename } from "../../ui/InlineRename";
+import { Menu, type MenuAction } from "../../ui/Menu";
 import {
   ALL_LANGUAGES,
   EXPOSED_LANGUAGES,
@@ -44,9 +42,9 @@ import { tabWheelPixels } from "./tabWheel";
 import { workspaceAction } from "./workspaceAction";
 
 type Popup = {
-  position: { x: number; y: number } | { anchor: HTMLElement; offset?: number };
+  x: number;
+  y: number;
   trigger: HTMLElement;
-  contextual: boolean;
   actions: () => readonly MenuAction[];
 };
 
@@ -61,8 +59,8 @@ export function TabBar(props: {
   terminalCwd?: string | null;
   onNewEditor?: () => void;
   onNewGitGraph?: () => void;
-  onLaunchAgents?: (back: () => void) => void;
-  shortcutLabel?: (id: ShortcutId) => string | undefined;
+  onLaunchAgents?: (back: () => void, anchor: HTMLButtonElement) => void;
+  onOpenNewTabMenu?: () => void;
 }) {
   let newTabButton!: HTMLButtonElement;
   let scroll!: HTMLDivElement;
@@ -259,16 +257,13 @@ export function TabBar(props: {
     actions: Popup["actions"],
     x?: number,
     y?: number,
-    contextual = false,
   ) {
+    const bounds = element.getBoundingClientRect();
     setPopup({
       trigger: element,
-      contextual,
       actions,
-      position:
-        x === undefined || y === undefined
-          ? { anchor: element, offset: 6 }
-          : { x, y },
+      x: x ?? bounds.left,
+      y: y ?? bounds.bottom + 6,
     });
   }
   function closeMenu() {
@@ -285,14 +280,11 @@ export function TabBar(props: {
         select: () => setEditing(tab.id),
       });
       if (props.tabs.length > 1)
-        actions.push(
-          { kind: "separator", id: "after-rename" },
-          {
-            label: "Close",
-            icon: Cancel01Icon,
-            select: () => closeTab(tab.id),
-          },
-        );
+        actions.push({
+          label: "Close",
+          icon: Cancel01Icon,
+          select: () => closeTab(tab.id),
+        });
     }
     actions.push(
       {
@@ -332,10 +324,8 @@ export function TabBar(props: {
         id: "language-toggle",
         label: allLanguages() ? "↑ Fewer languages" : "↓ All languages",
         keepOpen: true,
-        class: "text-primary/60 hover:text-primary transition-colors",
         select: () => setAllLanguages((previous) => !previous),
       },
-      { kind: "separator", id: "before-languages" },
       ...(allLanguages() ? ALL_LANGUAGES : EXPOSED_LANGUAGES).map(
         ({ ext, name }) => ({
           id: ext,
@@ -347,47 +337,40 @@ export function TabBar(props: {
       ),
     ];
   }
-  const hint = (id: ShortcutId) => (props.shortcutLabel ?? shortcutLabel)(id);
   const newActions = () => [
     {
       label: "Terminal",
-      shortcut: hint("tab.new"),
       icon: ComputerTerminal02Icon,
       select: () =>
         openTab({ kind: "terminal", blocks: false, private: false }),
     },
     {
       label: "Blocks",
-      shortcut: hint("tab.newBlock"),
       icon: ComputerTerminal02Icon,
       select: () => openTab({ kind: "terminal", blocks: true, private: false }),
     },
     {
       label: "Agents",
       icon: AiBrowserIcon,
-      trailingIcon: ArrowRight01Icon,
       disabled: !props.onLaunchAgents,
       select: () =>
         props.onLaunchAgents?.(() => {
           if (newTabButton.isConnected) triggerMenu(newTabButton, newActions);
-        }),
+        }, newTabButton),
     },
     {
       label: "Privacy",
-      shortcut: hint("tab.newPrivate"),
       icon: IncognitoIcon,
       select: () => openTab({ kind: "terminal", blocks: false, private: true }),
     },
     {
       label: "Editor",
-      shortcut: hint("tab.newEditor"),
       icon: PencilEdit02Icon,
       disabled: !props.onNewEditor,
       select: () => props.onNewEditor?.(),
     },
     {
       label: "Preview",
-      shortcut: hint("tab.newPreview"),
       icon: Globe02Icon,
       select: () => openTab({ kind: "preview", url: "" }),
     },
@@ -538,7 +521,6 @@ export function TabBar(props: {
                                 () => actionsFor(tab()),
                                 usePointer ? event.clientX : undefined,
                                 usePointer ? event.clientY : undefined,
-                                true,
                               );
                             }}
                             onKeyDown={(event) => {
@@ -547,12 +529,8 @@ export function TabBar(props: {
                                 (event.key === "F10" && event.shiftKey)
                               ) {
                                 event.preventDefault();
-                                triggerMenu(
-                                  event.currentTarget,
-                                  () => actionsFor(tab()),
-                                  undefined,
-                                  undefined,
-                                  true,
+                                triggerMenu(event.currentTarget, () =>
+                                  actionsFor(tab()),
                                 );
                               } else focusRelative(event, tab().id);
                             }}
@@ -631,47 +609,25 @@ export function TabBar(props: {
           title="New tab"
           aria-label="New tab"
           aria-haspopup="menu"
-          aria-expanded={popup()?.trigger === newTabButton ? "true" : "false"}
           disabled={props.spaceId === null}
           class="ml-1 flex size-6 shrink-0 items-center justify-center rounded-full bg-foreground/[0.06] text-muted-foreground ring-1 ring-inset ring-foreground/[0.04] hover:bg-foreground/[0.12] hover:text-foreground"
-          onClick={(event) => triggerMenu(event.currentTarget, newActions)}
+          onClick={(event) => {
+            props.onOpenNewTabMenu?.();
+            triggerMenu(event.currentTarget, newActions);
+          }}
         >
           <Icon icon={PlusSignIcon} size={14} strokeWidth={2} />
         </button>
       </div>
       <Show when={popup()} keyed>
-        {(menu) => {
-          const newTab = menu.trigger === newTabButton;
-          return (
-            <MenuSurface
-              position={menu.position}
-              label={
-                menu.contextual
-                  ? "Tab actions"
-                  : newTab
-                    ? "New tab"
-                    : "Editor language"
-              }
-              contextual={menu.contextual}
-              class={
-                menu.contextual
-                  ? "min-w-32 p-1"
-                  : newTab
-                    ? "min-w-44"
-                    : "max-h-75 w-48 rounded-xl border border-border/40 p-1"
-              }
-              itemClass={
-                menu.contextual
-                  ? "gap-2 rounded-xl px-2.5 py-1.5 text-[13px]"
-                  : newTab
-                    ? undefined
-                    : "gap-2 rounded-lg px-2.5 py-1.5 text-xs"
-              }
-              actions={menu.actions}
-              onClose={closeMenu}
-            />
-          );
-        }}
+        {(menu) => (
+          <Menu
+            x={menu.x}
+            y={menu.y}
+            actions={menu.actions}
+            onClose={closeMenu}
+          />
+        )}
       </Show>
     </div>
   );

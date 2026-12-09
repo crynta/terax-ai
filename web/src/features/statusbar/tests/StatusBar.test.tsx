@@ -39,28 +39,20 @@ it("loads native subfolders for the active workspace and keeps the path topic au
   const project = view.getByRole("button", { name: "project" });
   project.click();
   flush();
-  await vi.waitFor(() =>
-    expect(native.listSubdirs).toHaveBeenCalledWith("/home/dev/project", true, {
-      kind: "wsl",
-      distro: "Debian",
-    }),
-  );
+  expect(native.listSubdirs).toHaveBeenCalledWith("/home/dev/project", true, {
+    kind: "wsl",
+    distro: "Debian",
+  });
   const src = await screen.findByRole("menuitem", { name: "src" });
-  const menu = screen.getByRole("menu");
-  await vi.waitFor(() => expect(document.activeElement).toBe(menu));
-  fireEvent.keyDown(menu, { key: "ArrowDown" });
-  flush();
-  await vi.waitFor(() => expect(document.activeElement).toBe(src));
-  fireEvent.keyUp(src, { key: "ArrowDown" });
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "ArrowDown" });
+  expect(document.activeElement).toBe(src);
   fireEvent.keyDown(src, { key: "Escape" });
   flush();
-  await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  await vi.waitFor(() => expect(document.activeElement).toBe(project));
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(project);
   project.click();
   flush();
-  fireEvent.keyDown(await screen.findByRole("menuitem", { name: "src" }), {
-    key: "Enter",
-  });
+  (await screen.findByRole("menuitem", { name: "src" })).click();
   flush();
   expect(onCd).toHaveBeenCalledWith("/home/dev/project/src");
   expect(view.getByRole("button", { name: "project" })).toBeDefined();
@@ -89,9 +81,7 @@ it("queries WSL distros on demand and routes workspace selection through the sup
   expect(native.wslListDistros).not.toHaveBeenCalled();
   view.getByRole("button", { name: "Workspace environment" }).click();
   flush();
-  const distro = await screen.findByRole("menuitem", { name: "WSL: Debian" });
-  expect(screen.getAllByRole("separator")).toHaveLength(2);
-  fireEvent.pointerUp(distro, { button: 0, pointerType: "mouse" });
+  (await screen.findByRole("menuitem", { name: "WSL: Debian" })).click();
   expect(onWorkspaceChange).toHaveBeenCalledWith({
     kind: "wsl",
     distro: "Debian",

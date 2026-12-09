@@ -15,7 +15,7 @@ import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
 import { AlertDialog } from "@/ui/dialog";
 import { Icon } from "@/ui/Icon";
-import { type MenuAction, MenuSurface } from "@/ui/lazy-menu";
+import { Menu, type MenuAction } from "@/ui/Menu";
 import { Spinner } from "@/ui/spinner";
 import { Textarea } from "@/ui/textarea";
 import {
@@ -25,7 +25,6 @@ import {
   ArrowUp01Icon,
   CheckmarkCircle01Icon,
   Download01Icon,
-  Folder01Icon,
   FolderCloudIcon,
   FolderGitTwoIcon,
   GitBranchIcon,
@@ -458,7 +457,7 @@ function RepositoryPanel(props: {
 
   const branchActions = createMemo<MenuAction[]>(() => {
     const list: MenuAction[] = [
-      { kind: "group", label: "Repository", detail: repo() },
+      { label: "Repository", detail: repo(), disabled: true, select() {} },
     ];
     if (panel().fixed && panel().onFollowRepositoryContext)
       list.push({
@@ -470,7 +469,6 @@ function RepositoryPanel(props: {
         label: "Pin Repository",
         select: () => panel().onPinRepository?.(repo()),
       });
-    list.push({ kind: "separator", id: "after-repository" });
     const entries = branches();
     if (!entries?.length) {
       list.push({
@@ -484,40 +482,33 @@ function RepositoryPanel(props: {
     }
     const local = entries.filter((entry) => entry.kind === "local");
     const worktrees = entries.filter((entry) => entry.kind === "worktree");
-    if (local.length) {
+    if (local.length)
+      list.push({ label: "Local Branches", disabled: true, select() {} });
+    for (const entry of local) {
       list.push({
-        kind: "group",
-        label: "Local Branches",
-        items: local.map((entry) => ({
-          id: `branch:${entry.name}`,
-          label: entry.name,
-          checked: entry.isHead,
-          disabled: entry.isHead || !!busy(),
-          select: () =>
-            void runMutation("Checking out…", async (root, env) => {
-              await commands.gitCheckoutBranch(root, entry.name, env);
-              return `Checked out ${entry.name}`;
-            }),
-        })),
+        id: `branch:${entry.name}`,
+        label: entry.name,
+        checked: entry.isHead,
+        disabled: entry.isHead || !!busy(),
+        select: () =>
+          void runMutation("Checking out…", async (root, env) => {
+            await commands.gitCheckoutBranch(root, entry.name, env);
+            return `Checked out ${entry.name}`;
+          }),
       });
     }
-    if (worktrees.length) {
-      if (local.length)
-        list.push({ kind: "separator", id: "before-worktrees" });
+    if (worktrees.length)
+      list.push({ label: "Worktrees", disabled: true, select() {} });
+    for (const entry of worktrees) {
       list.push({
-        kind: "group",
-        label: "Worktrees",
-        items: worktrees.map((entry) => ({
-          id: `worktree:${entry.worktreePath ?? entry.name}`,
-          label: entry.name,
-          detail: entry.worktreePath ?? undefined,
-          icon: Folder01Icon,
-          disabled: !panel().onNavigateToPath || !entry.worktreePath,
-          select: () => {
-            if (entry.worktreePath)
-              panel().onNavigateToPath?.(entry.worktreePath);
-          },
-        })),
+        id: `worktree:${entry.worktreePath ?? entry.name}`,
+        label: entry.name,
+        detail: entry.worktreePath ?? undefined,
+        disabled: !panel().onNavigateToPath || !entry.worktreePath,
+        select: () => {
+          if (entry.worktreePath)
+            panel().onNavigateToPath?.(entry.worktreePath);
+        },
       });
     }
     return list;
@@ -638,11 +629,9 @@ function RepositoryPanel(props: {
       </header>
       <Show when={branchAnchor()}>
         {(anchor) => (
-          <MenuSurface
-            position={{ anchor: anchor() }}
-            label="Switch branch"
-            class="w-56"
-            itemClass="cursor-pointer gap-2 text-[12px]"
+          <Menu
+            x={anchor().getBoundingClientRect().left}
+            y={anchor().getBoundingClientRect().bottom + 4}
             actions={branchActions}
             onClose={() => {
               const button = anchor();

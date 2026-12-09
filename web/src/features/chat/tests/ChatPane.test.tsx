@@ -601,15 +601,9 @@ it("lets users configure a keyless provider or manage agent profiles", async () 
   );
   expect(onOpenSettings).toHaveBeenCalledWith("models");
   expect(view.client.settingsUpdate).not.toHaveBeenCalled();
-  fireEvent.pointerDown(
-    view.getByRole("button", { name: "Assistant profile" }),
-    { button: 0, pointerType: "mouse" },
-  );
-  expect(await screen.findByRole("group", { name: "Built-in" })).toBeDefined();
-  expect(screen.getAllByRole("separator")).not.toHaveLength(0);
-  fireEvent.keyDown(screen.getByRole("menuitem", { name: /Manage agents/ }), {
-    key: "Enter",
-  });
+  fireEvent.click(view.getByRole("button", { name: "Assistant profile" }));
+  expect(await screen.findByText("Built-in")).toBeDefined();
+  fireEvent.click(screen.getByRole("menuitem", { name: /Manage agents/ }));
   expect(onOpenSettings).toHaveBeenCalledWith("agents");
 });
 

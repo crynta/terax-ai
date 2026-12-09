@@ -1,6 +1,3 @@
-import { menuRow } from "@/ui/menuStyles";
-import { cn } from "@/core/utils";
-import { DropdownItem } from "@/ui/Dropdown";
 import type { SttProvider } from "@/core/commands";
 import { Icon } from "@/ui/Icon";
 import { Mic01Icon } from "@hugeicons/core-free-icons";
@@ -39,22 +36,17 @@ export function VoiceInput() {
           {(close) => (
             <For each={Object.keys(STT_PROVIDER_LABELS) as SttProvider[]}>
               {(sttProvider) => (
-                <DropdownItem
-                  as="button"
+                <button
                   type="button"
-                  class={cn(
-                    menuRow,
-                    "gap-2 text-[12px]",
-                    sttProvider === settings.prefs.sttProvider &&
-                      "bg-accent/50",
-                  )}
-                  onSelect={() => {
+                  role="menuitem"
+                  class={`block w-full rounded-sm px-2 py-1.5 text-left text-[12px] outline-none hover:bg-accent/50 focus-visible:bg-accent/50 ${sttProvider === settings.prefs.sttProvider ? "bg-accent/50" : ""}`}
+                  onClick={() => {
                     void settings.update({ sttProvider }).catch(() => {});
                     close();
                   }}
                 >
                   {STT_PROVIDER_LABELS[sttProvider]}
-                </DropdownItem>
+                </button>
               )}
             </For>
           )}

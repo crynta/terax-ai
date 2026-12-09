@@ -2,13 +2,6 @@ import { CloseDialog } from "@/app/CloseDialog";
 import { reportError } from "@/app/close";
 import { NewFileDialog } from "@/app/NewFileDialog";
 import { providerAvailability } from "@/app/providerAvailability";
-import { Button } from "@/ui/button";
-import { Icon } from "@/ui/Icon";
-import {
-  Message01Icon,
-  Loading03Icon,
-  AlertCircleIcon,
-} from "@hugeicons/core-free-icons";
 import { repositorySummary } from "@/app/repositorySummary";
 import {
   AfterFirstShow,
@@ -17,7 +10,6 @@ import {
   GitHistoryPane,
   SourceControlPanel,
 } from "@/app/repositoryViews";
-import { Dialog } from "@/ui/dialog";
 import { createTabSwitcher, TabSwitcherHud } from "@/app/TabSwitcher";
 import { installThemeEditing } from "@/app/theme-editing/themeEditBridge";
 import { createWindowLifecycle } from "@/app/windowLifecycle";
@@ -78,6 +70,14 @@ import {
   terminalDiagnosticsEnabled,
 } from "@/features/terminal";
 import { UpdaterNotice } from "@/features/updater";
+import { Button } from "@/ui/button";
+import { Dialog } from "@/ui/dialog";
+import { Icon } from "@/ui/Icon";
+import {
+  AlertCircleIcon,
+  Loading03Icon,
+  Message01Icon,
+} from "@hugeicons/core-free-icons";
 import { isTauri } from "@tauri-apps/api/core";
 import { homeDir } from "@tauri-apps/api/path";
 import {
@@ -95,6 +95,7 @@ const LspStatusPill = lazy(loadLspStatusPill, {
 });
 
 const AgentLauncher = lazy(loadAgentLauncher, { export: "AgentLauncher" });
+const AgentLauncherPopover = lazy(() => import("@/ui/AnchoredPopover"));
 const ChatSurface = lazy(loadChatSurface);
 const WorkspacePalette = lazy(loadWorkspacePalette);
 const BenchBridge = __TERAX_BENCH__ ? lazy(loadBenchBridge) : null;
@@ -184,10 +185,16 @@ export function App(props: {
     "commands" | "files" | "content" | null
   >(null);
   const [dialog, setDialog] = createSignal<
-    { kind: "editor" } | { kind: "agents"; back?: () => void } | null
+    | { kind: "editor" }
+    | { kind: "agents"; back?: () => void; anchor?: HTMLButtonElement }
+    | null
   >(null);
-  function launchAgents(back?: () => void) {
-    setDialog({ kind: "agents", back });
+  const agentLaunchDialog = () => {
+    const current = dialog();
+    return current?.kind === "agents" ? current : null;
+  };
+  function launchAgents(back?: () => void, anchor?: HTMLButtonElement) {
+    setDialog({ kind: "agents", back, anchor });
   }
   const [assistantVisible, setAssistantVisible] = createSignal(false);
   const [mini, setMini] = createSignal(false);
@@ -859,7 +866,9 @@ export function App(props: {
               terminalCwd={root()}
               onNewEditor={() => setDialog({ kind: "editor" })}
               onLaunchAgents={launchAgents}
-              shortcutLabel={shortcut}
+              onOpenNewTabMenu={() => {
+                if (agentLaunchDialog()?.anchor) setDialog(null);
+              }}
               onNewGitGraph={() => void openGitHistory().catch(reportError)}
             />
           )}
@@ -1107,33 +1116,52 @@ export function App(props: {
           />
         )}
       </Show>
-      <Show when={dialog()?.kind === "agents"}>
-        <Dialog title="Launch agents" onDismiss={() => setDialog(null)}>
-          <Show when={meta()}>
-            {(s) => (
-              <Loading
-                fallback={
-                  <p class="text-sm text-muted-foreground">Loading agents…</p>
-                }
+      <Show when={agentLaunchDialog()} keyed>
+        {(launch) => {
+          const closeLauncher = () => setDialog(null);
+          const content = () => (
+            <Show when={meta()}>
+              {(s) => (
+                <Loading
+                  fallback={
+                    <p class="text-sm text-muted-foreground">Loading agents…</p>
+                  }
+                >
+                  <AgentLauncher
+                    spaceId={s().id}
+                    cwd={root()}
+                    commands={prefs?.value?.agentLaunchCommands}
+                    onBack={() => {
+                      closeLauncher();
+                      launch.back?.();
+                    }}
+                    onLaunched={(tabId, request, ownerId) => {
+                      terminalFeature?.launch(tabId, ownerId, request);
+                      closeLauncher();
+                    }}
+                  />
+                </Loading>
+              )}
+            </Show>
+          );
+          return launch.anchor ? (
+            <Loading>
+              <AgentLauncherPopover
+                anchor={launch.anchor}
+                label="Launch agents"
+                offset={6}
+                class="w-[340px] max-w-[calc(100vw-16px)] gap-0 overflow-hidden rounded-2xl p-1.5"
+                onClose={closeLauncher}
               >
-                <AgentLauncher
-                  spaceId={s().id}
-                  cwd={root()}
-                  commands={prefs?.value?.agentLaunchCommands}
-                  onBack={() => {
-                    const current = dialog();
-                    setDialog(null);
-                    if (current?.kind === "agents") current.back?.();
-                  }}
-                  onLaunched={(tabId, request, ownerId) => {
-                    terminalFeature?.launch(tabId, ownerId, request);
-                    setDialog(null);
-                  }}
-                />
-              </Loading>
-            )}
-          </Show>
-        </Dialog>
+                {content()}
+              </AgentLauncherPopover>
+            </Loading>
+          ) : (
+            <Dialog title="Launch agents" onDismiss={closeLauncher}>
+              {content()}
+            </Dialog>
+          );
+        }}
       </Show>
       {__TERAX_BENCH__ && BenchBridge && (
         <Loading>

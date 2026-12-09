@@ -1,8 +1,8 @@
 import { App } from "@/app/App";
-import { commands as keys } from "@/core/settingsBindings";
 import { type ClosePlan, commands } from "@/core/commands";
+import { commands as keys } from "@/core/settingsBindings";
 import { useTopic } from "@/core/state";
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { homeDir } from "@tauri-apps/api/path";
 import { createSignal, flush, onSettled } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -31,9 +31,10 @@ vi.mock("@/features/settings/appearance/themeEditBridge", () => ({
 const pendingClose = vi.hoisted(() =>
   vi.fn<() => ClosePlan | null>(() => null),
 );
+const cancelClose = vi.hoisted(() => vi.fn());
 vi.mock("@/app/windowLifecycle", () => ({
   createWindowLifecycle: () => ({
-    close: { pending: pendingClose, request: vi.fn() },
+    close: { pending: pendingClose, request: vi.fn(), cancel: cancelClose },
   }),
 }));
 vi.mock("@/core/commands", () => ({
@@ -213,20 +214,6 @@ it("keeps the same editor and undo history when its owning space becomes inactiv
 });
 
 it("routes real palette selections to the focused terminal and registered explorer", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false;
-  };
   const leaf = (id: number) => ({
     kind: "leaf",
     id,
@@ -286,53 +273,148 @@ it("routes real palette selections to the focused terminal and registered explor
   );
   const insert = vi.fn();
   const focusSearch = vi.fn();
-  try {
-    const view = render(() => (
-      <App
-        registry={{
-          terminal(props) {
-            onSettled(() =>
-              props.registerCapabilities({
-                insertCommand: (text) => insert(props.leaf.id, text),
-              }),
-            );
-            return <span>{props.leaf.id}</span>;
-          },
-          explorer(props) {
-            onSettled(() => props.registerSearch?.(focusSearch));
-            return <input aria-label="Explorer filter" />;
-          },
-        }}
-      />
-    ));
-    const trigger = view.getByRole("button", { name: "Command palette" });
-    fireEvent.click(trigger);
-    const input = await view.findByRole("combobox");
-    fireEvent.keyDown(input, { key: "o", ctrlKey: true, shiftKey: true });
+  const view = render(() => (
+    <App
+      registry={{
+        terminal(props) {
+          onSettled(() =>
+            props.registerCapabilities({
+              insertCommand: (text) => insert(props.leaf.id, text),
+            }),
+          );
+          return <span>{props.leaf.id}</span>;
+        },
+        explorer(props) {
+          onSettled(() => props.registerSearch?.(focusSearch));
+          return <input aria-label="Explorer filter" />;
+        },
+      }}
+    />
+  ));
+  const trigger = view.getByRole("button", { name: "Command palette" });
+  trigger.focus();
+  fireEvent.click(trigger);
+  await vi.dynamicImportSettled();
+  flush();
+  const input = await screen.findByRole("combobox");
+  await vi.waitFor(() => expect(document.activeElement).toBe(input));
+  fireEvent.keyDown(input, { key: "o", ctrlKey: true, shiftKey: true });
+  flush();
+  expect(screen.getByRole("combobox")).toBe(input);
+  expect(input.getAttribute("placeholder")).toMatch(/Go to file/);
+  fireEvent.keyDown(input, { key: "p", ctrlKey: true, shiftKey: true });
+  flush();
+  fireEvent.input(input, { target: { value: ">git" } });
+  await screen.findByRole("option", { name: "git status" });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await vi.waitFor(() =>
+    expect(insert).toHaveBeenCalledExactlyOnceWith(3, "git status"),
+  );
+  await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+  fireEvent.click(trigger);
+  const reopened = await screen.findByRole("combobox");
+  await vi.waitFor(() => expect(document.activeElement).toBe(reopened));
+  const search = await screen.findByRole("option", {
+    name: /Search files by name/,
+  });
+  const resultRows = screen.getAllByRole("option");
+  const index = resultRows.indexOf(search);
+  expect(index).toBeGreaterThanOrEqual(0);
+  fireEvent.keyDown(reopened, { key: "Home" });
+  flush();
+  for (let step = 0; step < index; step += 1) {
+    fireEvent.keyDown(reopened, { key: "ArrowDown" });
     flush();
-    expect(view.getByRole("combobox")).toBe(input);
-    expect(input.getAttribute("placeholder")).toMatch(/Go to file/);
-    fireEvent.keyDown(input, { key: "p", ctrlKey: true, shiftKey: true });
-    flush();
-    fireEvent.input(input, { target: { value: ">git" } });
-    await view.findByRole("option", { name: "git status" });
-    fireEvent.keyDown(input, { key: "Enter" });
-    await vi.waitFor(() =>
-      expect(insert).toHaveBeenCalledExactlyOnceWith(3, "git status"),
-    );
-    fireEvent.click(trigger);
-    const search = await view.findByRole("option", {
-      name: /Search files by name/,
-    });
-    fireEvent.click(search);
-    await vi.waitFor(() => expect(focusSearch).toHaveBeenCalledOnce());
-    expect(commands.paletteRecordUse).toHaveBeenCalledExactlyOnceWith(
-      "explorer.search",
-    );
-  } finally {
-    Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
-    Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
   }
+  expect(reopened.getAttribute("aria-activedescendant")).toBe(search.id);
+  fireEvent.keyDown(reopened, { key: "Enter" });
+  await vi.waitFor(() => expect(focusSearch).toHaveBeenCalledOnce());
+  expect(commands.paletteRecordUse).toHaveBeenCalledExactlyOnceWith(
+    "explorer.search",
+  );
+});
+
+it("anchors the agent launcher to the plus menu and restores its keyboard flow", async () => {
+  vi.mocked(useTopic).mockImplementation((topic) =>
+    topic === "workspace"
+      ? {
+          value: {
+            activeId: "a",
+            spaces: [
+              {
+                id: "a",
+                name: "Project",
+                root: "/work",
+                env: { kind: "local" },
+              },
+            ],
+          },
+        }
+      : {},
+  );
+
+  render(() => <App registry={{ explorer: () => null }} />);
+  const trigger = screen.getByRole("button", { name: "New tab" });
+  const bounds = vi.spyOn(trigger, "getBoundingClientRect");
+  const selectAgents = async () => {
+    const menu = await screen.findByRole("menu");
+    const item = screen.getByRole("menuitem", { name: "Agents" });
+    const first = screen.getByRole("menuitem", { name: "Terminal" });
+    await vi.waitFor(() => expect(document.activeElement).toBe(first));
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(item);
+    // jsdom does not synthesize the native button click on Enter.
+    fireEvent.click(item);
+    await vi.dynamicImportSettled();
+    flush();
+    return screen.findByRole("dialog", { name: "Launch agents" });
+  };
+
+  trigger.focus();
+  fireEvent.click(trigger);
+  const launcher = await selectAgents();
+  expect(launcher.classList.contains("w-[340px]")).toBe(true);
+  await vi.waitFor(() => {
+    expect(launcher.getAttribute("data-placement")).toBe("bottom-start");
+    expect(bounds).toHaveBeenCalled();
+  });
+  const back = await screen.findByRole("button", {
+    name: "Back to new tab menu",
+  });
+  back.focus();
+  fireEvent.click(back);
+  expect(await screen.findByRole("menu")).toBeTruthy();
+  expect(launcher.isConnected).toBe(false);
+
+  const reopened = await selectAgents();
+  await screen.findByRole("button", { name: "Back to new tab menu" });
+  await vi.waitFor(() =>
+    expect(reopened.contains(document.activeElement)).toBe(true),
+  );
+  const focused = document.activeElement;
+  if (!focused) throw new Error("The agent launcher did not receive focus");
+  fireEvent.keyDown(focused, { key: "Escape" });
+  fireEvent.keyUp(focused, { key: "Escape" });
+  await vi.waitFor(() => {
+    expect(screen.queryByRole("dialog", { name: "Launch agents" })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+  expect(screen.queryByRole("menu")).toBeNull();
+
+  vi.mocked(commands.paletteQuery).mockImplementation(
+    async (query, _scope, generation) => ({
+      generation,
+      rows: query ? { mode: "commands", rows: ["agent.launch"] } : null,
+    }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Command palette" }));
+  const search = await screen.findByRole("combobox");
+  fireEvent.input(search, { target: { value: "Launch agents" } });
+  await screen.findByRole("option", { name: "Launch agents" });
+  fireEvent.keyDown(search, { key: "Enter" });
+  const modal = await screen.findByRole("dialog", { name: "Launch agents" });
+  expect(modal.getAttribute("aria-modal")).toBe("true");
 });
 
 it("attaches a terminal renderer to the Rust-provisioned managed agent tab", async () => {
@@ -437,13 +519,7 @@ it("opens Models and shows Connect provider until a cloud key or a local model i
   expect(chat).toHaveBeenCalledOnce();
 });
 
-it("names an unsaved editor in an inactive space and blocks global shortcuts during the close prompt", () => {
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false;
-  };
+it("names an unsaved editor in an inactive space and blocks global shortcuts during the close prompt", async () => {
   const editor = {
     id: 8,
     kind: "editor",
@@ -468,7 +544,7 @@ it("names an unsaved editor in an inactive space and blocks global shortcuts dur
         }
       : {},
   );
-  pendingClose.mockReturnValue({
+  const [plan, setPlan] = createSignal<ClosePlan | null>({
     target: {
       kind: "deletedPaths",
       env: { kind: "local" },
@@ -482,22 +558,31 @@ it("names an unsaved editor in an inactive space and blocks global shortcuts dur
     affectedSpaceIds: ["b"],
     closeWindow: false,
   });
-  try {
-    const ui = render(() => (
-      <App registry={{ editor: () => null, explorer: () => null }} />
-    ));
-    expect(ui.getByRole("dialog").textContent).toContain(
-      '"other.txt" has unsaved changes',
-    );
-    fireEvent.keyDown(ui.getByRole("dialog"), {
-      key: "t",
-      ctrlKey: true,
-      shiftKey: true,
-    });
-    expect(commands.workspaceCommand).not.toHaveBeenCalled();
-    ui.unmount();
-  } finally {
-    Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
-    Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
-  }
+  pendingClose.mockImplementation(plan);
+  cancelClose.mockImplementationOnce(() => setPlan(null));
+  render(() => <App registry={{ editor: () => null, explorer: () => null }} />);
+  await vi.dynamicImportSettled();
+  flush();
+
+  const dialog = await screen.findByRole("alertdialog", {
+    name: "Unsaved Changes",
+  });
+  expect(dialog.textContent).toContain('"other.txt" has unsaved changes');
+  const cancel = screen.getByRole("button", { name: "Cancel" });
+  await vi.waitFor(() => expect(document.activeElement).toBe(cancel));
+  const newTab = { key: "t", ctrlKey: true, shiftKey: true };
+  fireEvent.keyDown(cancel, newTab);
+  fireEvent.keyUp(cancel, newTab);
+  fireEvent.keyUp(cancel, { key: "Shift", ctrlKey: true });
+  fireEvent.keyUp(cancel, { key: "Control" });
+  expect(commands.workspaceCommand).not.toHaveBeenCalled();
+
+  fireEvent.keyDown(cancel, { key: "Escape" });
+  flush();
+  expect(cancelClose).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  fireEvent.keyDown(document.body, newTab);
+  expect(commands.workspaceCommand).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "openTab", spaceId: "a" }),
+  );
 });

@@ -6,7 +6,7 @@ import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
 import { FileIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
-import { type MenuAction, MenuSurface } from "@/ui/lazy-menu";
+import { Menu, type MenuAction } from "@/ui/Menu";
 import {
   VirtualList,
   type VirtualListHandle,
@@ -134,8 +134,6 @@ export function ChangedFiles(props: Props) {
         label: "Open File",
         select: () => props.onOpenFile?.(absolute),
       });
-    if (available || file.staged)
-      items.push({ kind: "separator", id: "before-staging" });
     if (available)
       items.push({
         label: "Stage",
@@ -151,7 +149,6 @@ export function ChangedFiles(props: Props) {
     if (available)
       items.push({
         label: "Discard Changes",
-        destructive: true,
         disabled: props.busy,
         select: () => props.onDiscard([file]),
       });
@@ -168,7 +165,6 @@ export function ChangedFiles(props: Props) {
         select: () => props.onHunks({ file, staged: true }),
       });
     items.push(
-      { kind: "separator", id: "before-paths" },
       {
         label: "Copy Relative Path",
         select: () => void writeText(relative).catch(props.onError),
@@ -179,13 +175,10 @@ export function ChangedFiles(props: Props) {
       },
     );
     if (exists && reveal)
-      items.push(
-        { kind: "separator", id: "before-reveal" },
-        {
-          label: revealLabel,
-          select: () => void revealItemInDir(reveal).catch(props.onError),
-        },
-      );
+      items.push({
+        label: revealLabel,
+        select: () => void revealItemInDir(reveal).catch(props.onError),
+      });
     return items;
   });
 
@@ -314,11 +307,9 @@ export function ChangedFiles(props: Props) {
           </label>
           <Show when={menu()} keyed>
             {(position) => (
-              <MenuSurface
-                position={position}
-                label="Changed file actions"
-                class="min-w-44 rounded-2xl p-1"
-                itemClass="gap-2 rounded-xl px-2.5 py-1.5 text-xs"
+              <Menu
+                x={position.x}
+                y={position.y}
                 actions={actions}
                 onClose={() => {
                   setMenu(undefined);

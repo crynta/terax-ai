@@ -100,14 +100,10 @@ it("loads speech from the snapshot and writes edits through typed settings comma
     null,
   );
 
-  fireEvent.pointerDown(ui.getByRole("button", { name: "Voice provider" }), {
-    button: 0,
-    pointerType: "mouse",
-  });
+  fireEvent.click(ui.getByRole("button", { name: "Voice provider" }));
   flush();
-  fireEvent.keyDown(
+  fireEvent.click(
     screen.getByRole("menuitem", { name: "Whisper.cpp (local)" }),
-    { key: "Enter" },
   );
   expect(ipc.settingsUpdate).toHaveBeenLastCalledWith(
     { sttProvider: "whispercpp" },
@@ -123,16 +119,9 @@ it("loads speech from the snapshot and writes edits through typed settings comma
 
 it("saves API key drafts exclusively to the keyring and keeps only a mask in the card", async () => {
   const ui = setup();
-  fireEvent.pointerDown(
-    await ui.findByRole("button", { name: "Add provider" }),
-    { button: 0, pointerType: "mouse" },
-  );
+  fireEvent.click(await ui.findByRole("button", { name: "Add provider" }));
   flush();
-  expect(screen.getByRole("group", { name: "Cloud" })).toBeDefined();
-  expect(screen.getByRole("group", { name: "Local & custom" })).toBeDefined();
-  fireEvent.keyDown(screen.getByRole("menuitem", { name: "OpenAI" }), {
-    key: "Enter",
-  });
+  fireEvent.click(screen.getByRole("menuitem", { name: "OpenAI" }));
   flush();
   const input = ui.getByLabelText("API key");
   fireEvent.input(input, { target: { value: "sk-test-secret-example" } });
@@ -234,14 +223,9 @@ it("keeps a custom endpoint expanded after saving its URL and preserves an in-pr
 it("tests the current local URL draft and connects the local provider after a topic update", async () => {
   ipc.lmPing.mockResolvedValue(200);
   const ui = setup({ ollamaBaseURL: "http://localhost:11434/v1" });
-  fireEvent.pointerDown(
-    await ui.findByRole("button", { name: "Add provider" }),
-    { button: 0, pointerType: "mouse" },
-  );
+  fireEvent.click(await ui.findByRole("button", { name: "Add provider" }));
   flush();
-  fireEvent.keyDown(screen.getByRole("menuitem", { name: "Ollama" }), {
-    key: "Enter",
-  });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Ollama" }));
   flush();
 
   const url = ui.getByRole<HTMLInputElement>("textbox", { name: "Base URL" });
@@ -276,27 +260,17 @@ it("uses returned masks for connected models and applies chat and autocomplete s
     expect.arrayContaining(["openai-api-key"]),
   );
 
-  fireEvent.pointerDown(ui.getByRole("button", { name: "Chat model" }), {
-    button: 0,
-    pointerType: "mouse",
-  });
+  fireEvent.click(ui.getByRole("button", { name: "Chat model" }));
   flush();
-  fireEvent.keyDown(screen.getByRole("menuitem", { name: /^GPT-5\.4 nano/ }), {
-    key: "Enter",
-  });
+  fireEvent.click(screen.getByRole("menuitem", { name: /^GPT-5\.4 nano/ }));
   expect(ipc.settingsUpdate).toHaveBeenCalledWith(
     { defaultModelId: "gpt-5.4-nano" },
     null,
   );
 
-  fireEvent.pointerDown(
-    await ui.findByRole("button", { name: "Autocomplete model" }),
-    { button: 0, pointerType: "mouse" },
-  );
+  fireEvent.click(ui.getByRole("button", { name: "Autocomplete model" }));
   flush();
-  fireEvent.keyDown(screen.getByRole("menuitem", { name: /^GPT-5\.4 nano/ }), {
-    key: "Enter",
-  });
+  fireEvent.click(screen.getByRole("menuitem", { name: /^GPT-5\.4 nano/ }));
   expect(ipc.settingsUpdate).toHaveBeenCalledWith(
     { autocompleteProvider: "openai", autocompleteModelId: "gpt-5.4-nano" },
     null,
@@ -315,14 +289,9 @@ it("selects a configured custom endpoint as the chat model", async () => {
       },
     ],
   });
-  fireEvent.pointerDown(await ui.findByRole("button", { name: "Chat model" }), {
-    button: 0,
-    pointerType: "mouse",
-  });
+  fireEvent.click(await ui.findByRole("button", { name: "Chat model" }));
   flush();
-  fireEvent.keyDown(screen.getByRole("menuitem", { name: /Local chat/ }), {
-    key: "Enter",
-  });
+  fireEvent.click(screen.getByRole("menuitem", { name: /Local chat/ }));
   expect(ipc.settingsUpdate).toHaveBeenCalledWith(
     { defaultModelId: "compat-local" },
     null,

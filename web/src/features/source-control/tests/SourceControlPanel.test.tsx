@@ -358,13 +358,10 @@ it("reports remote progress and failures and checks out a selected branch", asyn
 
   fireEvent.click(ui.getByRole("button", { name: "Switch branch" }));
   await settle();
-  fireEvent.pointerUp(
-    await screen.findByRole("menuitemradio", { name: "feature" }),
-  );
-  await waitFor(() => {
-    expect(checkout).toHaveBeenCalledWith("/repo", "feature", null);
-  });
-  expect(await ui.findByText("Checked out feature")).toBeTruthy();
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "feature" }));
+  await settle();
+  expect(checkout).toHaveBeenCalledWith("/repo", "feature", null);
+  expect(ui.getByText("Checked out feature")).toBeTruthy();
 });
 
 it("sends Rust hunk IDs and scopes, shows refusal, and confirms hunk discard", async () => {
@@ -383,19 +380,18 @@ it("sends Rust hunk IDs and scopes, shows refusal, and confirms hunk discard", a
   const ui = panel();
   fireEvent.click(ui.getByRole("button", { name: "Actions for src/file.ts" }));
   flush();
-  fireEvent.pointerUp(
-    await screen.findByRole("menuitem", { name: "Manage Unstaged Hunks…" }),
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: "Manage Unstaged Hunks…" }),
   );
-  await waitFor(() => {
-    expect(load).toHaveBeenCalledWith(
-      "/repo",
-      { kind: "unstaged" },
-      file.path,
-      null,
-      false,
-      null,
-    );
-  });
+  await settle();
+  expect(load).toHaveBeenCalledWith(
+    "/repo",
+    { kind: "unstaged" },
+    file.path,
+    null,
+    false,
+    null,
+  );
 
   const base = {
     scope: { kind: "unstaged" },
@@ -440,19 +436,18 @@ it("unstages a single hunk from the index without exposing a worktree discard ac
   );
   fireEvent.click(ui.getByRole("button", { name: "Actions for src/file.ts" }));
   flush();
-  fireEvent.pointerUp(
-    await screen.findByRole("menuitem", { name: "Manage Staged Hunks…" }),
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: "Manage Staged Hunks…" }),
   );
-  await waitFor(() => {
-    expect(load).toHaveBeenCalledWith(
-      "/repo",
-      { kind: "staged" },
-      file.path,
-      null,
-      false,
-      null,
-    );
-  });
+  await settle();
+  expect(load).toHaveBeenCalledWith(
+    "/repo",
+    { kind: "staged" },
+    file.path,
+    null,
+    false,
+    null,
+  );
   const unstage = await screen.findByRole("button", { name: "Unstage Hunk" });
   expect(screen.queryByRole("button", { name: "Discard Hunk" })).toBeNull();
   fireEvent.click(unstage);
@@ -556,31 +551,23 @@ it("discards all worktree changes in one confirmed command and preserves staged-
   );
 });
 
-it("preserves literal POSIX backslashes when opening a file from its context menu", async () => {
+it("preserves literal POSIX backslashes when opening a file from its context menu", () => {
   const path = "src/literal\\name.ts";
   const ui = panel({}, { ...file, path });
   fireEvent.click(ui.getByRole("button", { name: `Actions for ${path}` }));
   flush();
-  fireEvent.pointerUp(
-    await screen.findByRole("menuitem", { name: "Open File" }),
-  );
-  await waitFor(() => {
-    expect(ui.openFile).toHaveBeenCalledWith(`/repo/${path}`);
-  });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Open File" }));
+  expect(ui.openFile).toHaveBeenCalledWith(`/repo/${path}`);
 });
 
-it("passes a host UNC path to the native opener for WSL reveal", async () => {
+it("passes a host UNC path to the native opener for WSL reveal", () => {
   const ui = panel({}, file, { kind: "wsl", distro: "Ubuntu" });
   fireEvent.click(ui.getByRole("button", { name: `Actions for ${file.path}` }));
   flush();
-  fireEvent.pointerUp(
-    await screen.findByRole("menuitem", { name: /^Reveal in / }),
+  fireEvent.click(screen.getByRole("menuitem", { name: /^Reveal in / }));
+  expect(revealItemInDir).toHaveBeenCalledWith(
+    `//wsl.localhost/Ubuntu/repo/${file.path}`,
   );
-  await waitFor(() => {
-    expect(revealItemInDir).toHaveBeenCalledWith(
-      `//wsl.localhost/Ubuntu/repo/${file.path}`,
-    );
-  });
 });
 
 it("keeps running actions and timed feedback scoped to their repository", async () => {

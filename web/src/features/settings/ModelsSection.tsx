@@ -1,6 +1,3 @@
-import { menuRow } from "@/ui/menuStyles";
-import { cn } from "@/core/utils";
-import { DropdownGroup, DropdownGroupLabel, DropdownItem } from "@/ui/Dropdown";
 import {
   type EndpointEdit,
   commands as settingsCommands,
@@ -37,15 +34,15 @@ function ProviderOption(props: {
   select: () => void;
 }) {
   return (
-    <DropdownItem
-      as="button"
+    <button
       type="button"
-      class={cn(menuRow, "gap-2 text-[12px]")}
-      onSelect={props.select}
+      role="menuitem"
+      class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-[12px] outline-none hover:bg-accent/50 focus-visible:bg-accent/50"
+      onClick={props.select}
     >
       <ProviderIcon provider={props.id} size={13} />
       {props.label}
-    </DropdownItem>
+    </button>
   );
 }
 
@@ -75,29 +72,10 @@ function AddProvider(props: {
       {(close) => (
         <>
           <Show when={cloud().length}>
-            <DropdownGroup>
-              <DropdownGroupLabel class="px-2 py-2 text-[10px] tracking-wide text-muted-foreground uppercase">
-                Cloud
-              </DropdownGroupLabel>
-              <For each={cloud()}>
-                {(provider) => (
-                  <ProviderOption
-                    id={provider.id}
-                    label={provider.label}
-                    select={() => {
-                      props.add(provider.id);
-                      close();
-                    }}
-                  />
-                )}
-              </For>
-            </DropdownGroup>
-          </Show>
-          <DropdownGroup>
-            <DropdownGroupLabel class="px-2 py-2 text-[10px] tracking-wide text-muted-foreground uppercase">
-              Local &amp; custom
-            </DropdownGroupLabel>
-            <For each={local()}>
+            <div class="px-2 text-[10px] tracking-wide text-muted-foreground uppercase">
+              Cloud
+            </div>
+            <For each={cloud()}>
               {(provider) => (
                 <ProviderOption
                   id={provider.id}
@@ -109,15 +87,30 @@ function AddProvider(props: {
                 />
               )}
             </For>
-            <ProviderOption
-              id="openai-compatible"
-              label="OpenAI Compatible"
-              select={() => {
-                props.addEndpoint();
-                close();
-              }}
-            />
-          </DropdownGroup>
+          </Show>
+          <div class="px-2 text-[10px] tracking-wide text-muted-foreground uppercase">
+            Local &amp; custom
+          </div>
+          <For each={local()}>
+            {(provider) => (
+              <ProviderOption
+                id={provider.id}
+                label={provider.label}
+                select={() => {
+                  props.add(provider.id);
+                  close();
+                }}
+              />
+            )}
+          </For>
+          <ProviderOption
+            id="openai-compatible"
+            label="OpenAI Compatible"
+            select={() => {
+              props.addEndpoint();
+              close();
+            }}
+          />
         </>
       )}
     </ModelMenu>

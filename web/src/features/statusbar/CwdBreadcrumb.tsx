@@ -1,7 +1,5 @@
-import { menuRow } from "@/ui/menuStyles";
-import type { Item } from "@kobalte/core/dropdown-menu";
 import { commands, type WorkspaceEnv } from "@/core/commands";
-import { LazyDropdown } from "@/ui/lazy-dropdown";
+import { ChromePopover } from "@/ui/ChromePopover";
 import { type Segment, segmentsFromCwd } from "@/features/statusbar/pathUtils";
 import { Badge } from "@/ui/badge";
 import {
@@ -19,6 +17,9 @@ import {
   MoreHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+
+const itemClass =
+  "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent";
 
 export function CwdBreadcrumb(props: {
   cwd: string | null;
@@ -62,15 +63,20 @@ export function CwdBreadcrumb(props: {
           </Show>
           <Show when={middle().length}>
             <BreadcrumbItem class="md:hidden">
-              <LazyDropdown
+              <ChromePopover
                 label="Hidden folders"
-                class="min-w-44"
-                trigger={(bindings) => (
+                side="top"
+                menu
+                class="min-w-44 p-1"
+                trigger={(trigger) => (
                   <button
-                    {...bindings}
                     type="button"
                     title="Show hidden folders"
                     aria-label="Show hidden folders"
+                    aria-haspopup="menu"
+                    aria-expanded={trigger.open() ? "true" : "false"}
+                    aria-controls={trigger.open() ? trigger.id : undefined}
+                    onClick={trigger.toggle}
                     class="flex items-center rounded-sm px-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                   >
                     <Icon
@@ -81,14 +87,14 @@ export function CwdBreadcrumb(props: {
                   </button>
                 )}
               >
-                {(close, DropdownItem) => (
+                {(close) => (
                   <For each={middle()}>
                     {(segment) => (
-                      <DropdownItem
-                        as="button"
+                      <button
                         type="button"
-                        class={menuRow}
-                        onSelect={() => {
+                        role="menuitem"
+                        class={itemClass}
+                        onClick={() => {
                           close();
                           props.onCd(segment.fullPath);
                         }}
@@ -101,11 +107,11 @@ export function CwdBreadcrumb(props: {
                         <span class="truncate">
                           {segment.isHome ? "Home" : segment.label}
                         </span>
-                      </DropdownItem>
+                      </button>
                     )}
                   </For>
                 )}
-              </LazyDropdown>
+              </ChromePopover>
             </BreadcrumbItem>
             <BreadcrumbSeparator class="md:hidden [&>svg]:size-3" />
           </Show>
@@ -187,13 +193,18 @@ function CurrentDirectory(props: {
   environment?: WorkspaceEnv | null;
 }) {
   return (
-    <LazyDropdown
+    <ChromePopover
       label="Subfolders"
-      class="max-h-[min(18rem,var(--kb-popper-content-available-height))]"
-      trigger={(bindings) => (
+      side="top"
+      menu
+      class="max-h-[min(18rem,var(--chrome-popover-height))] min-w-32 p-1"
+      trigger={(trigger) => (
         <button
-          {...bindings}
           type="button"
+          aria-haspopup="menu"
+          aria-expanded={trigger.open() ? "true" : "false"}
+          aria-controls={trigger.open() ? trigger.id : undefined}
+          onClick={trigger.toggle}
           class="flex cursor-pointer items-center gap-1 rounded-sm px-1 py-0.5 text-foreground hover:bg-accent"
         >
           <SegmentLabel segment={props.segment} />
@@ -205,9 +216,8 @@ function CurrentDirectory(props: {
         </button>
       )}
     >
-      {(close, DropdownItem) => (
+      {(close) => (
         <DirectoryEntries
-          Item={DropdownItem}
           path={props.segment.fullPath}
           showHidden={props.showHidden ?? false}
           environment={props.environment ?? null}
@@ -217,12 +227,11 @@ function CurrentDirectory(props: {
           }}
         />
       )}
-    </LazyDropdown>
+    </ChromePopover>
   );
 }
 
 function DirectoryEntries(props: {
-  Item: typeof Item;
   path: string;
   showHidden: boolean;
   environment: WorkspaceEnv | null;
@@ -274,11 +283,11 @@ function DirectoryEntries(props: {
     >
       <For each={names()}>
         {(name) => (
-          <props.Item
-            as="button"
+          <button
             type="button"
-            class={menuRow}
-            onSelect={() => {
+            role="menuitem"
+            class={itemClass}
+            onClick={() => {
               const path = props.path;
               props.onSelect(
                 path.endsWith("/") ? path + name : `${path}/${name}`,
@@ -291,7 +300,7 @@ function DirectoryEntries(props: {
               strokeWidth={1.75}
             />
             {name}
-          </props.Item>
+          </button>
         )}
       </For>
     </Show>

@@ -1,6 +1,3 @@
-import { menuRow } from "@/ui/menuStyles";
-import { cn } from "@/core/utils";
-import { DropdownGroup, DropdownGroupLabel, DropdownItem } from "@/ui/Dropdown";
 import { shortcutLabel } from "@/features/shortcuts";
 import { Switch } from "@/ui/switch";
 import {
@@ -55,8 +52,8 @@ function ModelOptions(props: {
           const connected = () => props.configured.has(provider.id);
           return (
             <Show when={models().length > 0}>
-              <DropdownGroup class="px-1 pt-1.5 first:pt-1">
-                <DropdownGroupLabel class="mb-0.5 flex items-center gap-1.5 px-2 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+              <div class="px-1 pt-1.5 first:pt-1">
+                <div class="mb-0.5 flex items-center gap-1.5 px-2 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
                   <ProviderIcon provider={provider.id} size={11} />
                   <span>{provider.label}</span>
                   <Show when={!connected()}>
@@ -64,30 +61,24 @@ function ModelOptions(props: {
                       not connected
                     </span>
                   </Show>
-                </DropdownGroupLabel>
+                </div>
                 <For each={models()}>
                   {(model) => (
-                    <DropdownItem
-                      as="button"
+                    <button
                       type="button"
+                      role="menuitem"
                       disabled={!connected()}
-                      class={cn(
-                        menuRow,
-                        "items-start gap-2 text-[12px]",
-                        model.id === props.selected && "bg-accent/50",
-                      )}
-                      onSelect={() => props.onSelect(model)}
+                      class={`flex w-full flex-col rounded-sm px-2 py-1.5 text-left text-[11.5px] outline-none hover:bg-accent/50 focus-visible:bg-accent/50 disabled:opacity-50 ${model.id === props.selected ? "bg-accent/50" : ""}`}
+                      onClick={() => props.onSelect(model)}
                     >
-                      <span class="flex flex-1 flex-col">
-                        <span>{model.label}</span>
-                        <span class="text-[10px] text-muted-foreground">
-                          {model.description}
-                        </span>
+                      <span>{model.label}</span>
+                      <span class="text-[10px] text-muted-foreground">
+                        {model.description}
                       </span>
-                    </DropdownItem>
+                    </button>
                   )}
                 </For>
-              </DropdownGroup>
+              </div>
             </Show>
           );
         }}
