@@ -60,6 +60,45 @@ it("applies controlled layout replacements without reporting a user edit", async
   );
 });
 
+it("uses the current panel ID when a mounted panel is retargeted", async () => {
+  const [id, setId] = createSignal("left");
+  const commit = vi.fn();
+  const { getByRole, getByText } = render(() => (
+    <ResizablePanelGroup
+      layout={{
+        [id()]: id() === "left" ? 60 : 42,
+        right: id() === "left" ? 40 : 58,
+      }}
+      onLayoutChanged={commit}
+    >
+      <ResizablePanel id={id()}>Left panel</ResizablePanel>
+      <ResizableHandle />
+      <ResizablePanel id="right" />
+    </ResizablePanelGroup>
+  ));
+  await Promise.resolve();
+  flush();
+  const divider = getByRole("separator");
+  const panel = getByText("Left panel").closest("[data-panel]");
+  expect(divider.getAttribute("aria-controls")).toBe("left");
+  expect(divider.getAttribute("aria-valuenow")).toBe("60");
+
+  setId("replacement");
+  flush();
+  await Promise.resolve();
+  flush();
+  expect(getByText("Left panel").closest("[data-panel]")).toBe(panel);
+  expect(panel?.id).toBe("replacement");
+  expect(divider.getAttribute("aria-controls")).toBe("replacement");
+  expect(divider.getAttribute("aria-valuenow")).toBe("42");
+
+  fireEvent.keyDown(divider, { key: "ArrowRight" });
+  expect(commit).toHaveBeenLastCalledWith(
+    { replacement: 47, right: 53 },
+    { isUserInteraction: true },
+  );
+});
+
 it("applies pixel limits, collapses, restores and marks keyboard layout commits", async () => {
   let panel!: ResizablePanelHandle;
   const commit = vi.fn();
