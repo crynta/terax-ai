@@ -348,10 +348,16 @@ function TerminalTree(props: {
   const activeLeaf = createMemo(() =>
     props.visible ? props.tab.activeLeafId : undefined,
   );
-  createEffect(activeLeaf, (id, previous) => {
+  createEffect(
+    () => props.tab.activeLeafId,
+    (_id, previous) => {
+      setMaximizedLeaf((maximized) =>
+        maximized === previous ? undefined : maximized,
+      );
+    },
+  );
+  createEffect(activeLeaf, (id) => {
     if (id === undefined) return;
-    if (previous !== id && previous === maximizedLeaf())
-      setMaximizedLeaf(undefined);
     const current = element.ownerDocument.activeElement;
     if (current !== element.ownerDocument.body && !element.contains(current))
       return;

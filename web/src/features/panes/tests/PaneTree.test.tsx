@@ -143,6 +143,29 @@ it("renders nonterminal tabs through the same typed registry", () => {
   expect(queryByRole("separator")).toBeNull();
 });
 
+it("clears maximization when the active leaf changes in a hidden tab", () => {
+  const [visible, setVisible] = createSignal(true);
+  const [activeLeafId, setActiveLeafId] = createSignal(terminal.activeLeafId);
+  const { getAllByRole, getByRole, queryByRole } = render(() => (
+    <PaneTree
+      tab={{ ...terminal, activeLeafId: activeLeafId() }}
+      visible={visible()}
+    />
+  ));
+  fireEvent.click(getAllByRole("button", { name: "Maximize pane" })[0]);
+  flush();
+  expect(getByRole("button", { name: "Restore panes" })).toBeTruthy();
+
+  setVisible(false);
+  flush();
+  setActiveLeafId(2);
+  flush();
+  setActiveLeafId(1);
+  setVisible(true);
+  flush();
+  expect(queryByRole("button", { name: "Restore panes" })).toBeNull();
+});
+
 it("allows a double-click on placeholder content to maximize the pane", () => {
   const { getAllByText, getByRole } = render(() => <PaneTree tab={terminal} />);
   fireEvent.dblClick(getAllByText("Terminal")[0]);
