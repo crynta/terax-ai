@@ -359,10 +359,10 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         agent::agent_hooks_plan,
         agent::agent_hooks_apply,
         agent::agent_hooks_status,
-        secrets::secrets_get,
-        secrets::secrets_set,
-        secrets::secrets_delete,
-        secrets::secrets_get_all,
+        secrets::secrets_get::<tauri::Wry>,
+        secrets::secrets_set::<tauri::Wry>,
+        secrets::secrets_delete::<tauri::Wry>,
+        secrets::secrets_get_all::<tauri::Wry>,
         net::lm_ping,
         net::ai_http_cancel,
         net::ai_http_ack,
@@ -439,7 +439,7 @@ fn settings_window_bindings() -> tauri_specta::Builder<tauri::Wry> {
         .commands(tauri_specta::collect_commands![
             modules::settings::library::settings_assistant_library,
             modules::settings::settings_edit_endpoint,
-            modules::secrets::settings_key_masks,
+            modules::secrets::settings_key_masks::<tauri::Wry>,
         ])
 }
 
@@ -505,6 +505,8 @@ pub fn run() {
         modules::ai_sessions::ai_session_save,
     ];
 
+    let context = tauri::generate_context!();
+    let secrets_state = secrets::SecretsState::new(&context.config().identifier);
     let builder = tauri::Builder::default();
     #[cfg(feature = "native-vt")]
     let builder = builder.plugin(
@@ -624,7 +626,7 @@ pub fn run() {
         .manage(modules::window_presentation::WindowPresentationState::default())
         .manage(control_state)
         .manage(shell::ShellState::default())
-        .manage(secrets::SecretsState::default())
+        .manage(secrets_state)
         .manage(fs::watch::FsWatchState::default())
         .manage(fs::assets::AssetGrants::default())
         .manage(git::watch::GitWatchState::default())
@@ -671,7 +673,7 @@ pub fn run() {
                 _ => invoke_handler(invoke),
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
             match event {

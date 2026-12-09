@@ -14,12 +14,13 @@
 //! The frontend talks to `secrets_get`, `secrets_set`, `secrets_delete`,
 //! and `secrets_get_all` — no platform branching in JS.
 //!
-//! All commands take `&AppHandle` so we can resolve the data directory
-//! once via Tauri's path API.
+//! Native keyring service names are scoped to the configured app identifier.
+//! The release identifier retains the original service names.
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 
 #[cfg(any(target_os = "linux", all(test, unix)))]
 use std::collections::HashMap;
@@ -28,12 +29,40 @@ use std::fs;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
-#[derive(Default)]
 pub struct SecretsState {
     #[cfg(any(target_os = "linux", all(test, unix)))]
     cache: Mutex<Option<HashMap<String, String>>>,
     #[cfg(not(target_os = "linux"))]
-    _phantom: Mutex<()>,
+    service_suffix: String,
+    #[cfg(all(test, not(target_os = "linux")))]
+    keychain: std::sync::Arc<keychain_tests::MockKeychain>,
+}
+
+impl SecretsState {
+    pub fn new(_identifier: &str) -> Self {
+        Self {
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            cache: Mutex::new(None),
+            #[cfg(not(target_os = "linux"))]
+            service_suffix: match _identifier {
+                "app.crynta.terax" => String::new(),
+                identifier => format!("@{identifier}"),
+            },
+            #[cfg(all(test, not(target_os = "linux")))]
+            keychain: Default::default(),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn service_name(&self, mut service: String) -> String {
+        service.push_str(&self.service_suffix);
+        service
+    }
+
+    #[cfg(all(not(test), not(target_os = "linux")))]
+    fn entry(&self, service: &str, account: &str) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(service, account).map_err(|err| err.to_string())
+    }
 }
 
 #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -42,14 +71,14 @@ pub(crate) fn key(service: &str, account: &str) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn store_path(app: &AppHandle) -> Result<PathBuf, String> {
+fn store_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
     let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("secrets.json"))
 }
 
 #[cfg(target_os = "linux")]
-fn read_store(app: &AppHandle) -> Result<HashMap<String, String>, String> {
+fn read_store<R: Runtime>(app: &AppHandle<R>) -> Result<HashMap<String, String>, String> {
     read_store_at(&store_path(app)?)
 }
 
@@ -106,9 +135,9 @@ fn mutate_store_at(
 }
 
 #[cfg(target_os = "linux")]
-fn with_store<F, R>(app: &AppHandle, state: &SecretsState, f: F) -> Result<R, String>
+fn with_store<R: Runtime, F, T>(app: &AppHandle<R>, state: &SecretsState, f: F) -> Result<T, String>
 where
-    F: FnOnce(&mut HashMap<String, String>) -> R,
+    F: FnOnce(&mut HashMap<String, String>) -> T,
 {
     let mut guard = state.cache.lock().map_err(|e| e.to_string())?;
     if guard.is_none() {
@@ -118,38 +147,36 @@ where
     Ok(f(map))
 }
 
-#[cfg(not(target_os = "linux"))]
-fn entry(service: &str, account: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(service, account).map_err(|e| e.to_string())
-}
-
 // The keychain and the Linux file store both block (a locked keychain can wait
 // on the user), so every command runs on the blocking pool.
-fn blocking_secret<T: Send + 'static>(
-    app: AppHandle,
-    work: impl FnOnce(&AppHandle, &SecretsState) -> Result<T, String> + Send + 'static,
+fn blocking_secret<R: Runtime, T: Send + 'static>(
+    app: AppHandle<R>,
+    service: String,
+    work: impl FnOnce(&AppHandle<R>, &SecretsState, &str) -> Result<T, String> + Send + 'static,
 ) -> impl std::future::Future<Output = Result<T, String>> {
     crate::modules::fs::blocking(move || {
         let state = app.state::<SecretsState>();
-        work(&app, &state)
+        #[cfg(not(target_os = "linux"))]
+        let service = state.service_name(service);
+        work(&app, &state, &service)
     })
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn secrets_get(
-    app: AppHandle,
+pub async fn secrets_get<R: Runtime>(
+    app: AppHandle<R>,
     service: String,
     account: String,
 ) -> Result<Option<String>, String> {
-    blocking_secret(app, move |app, state| {
-        get_secret(app, state, &service, &account)
+    blocking_secret(app, service, move |app, state, service| {
+        get_secret(app, state, service, &account)
     })
     .await
 }
 
-fn get_secret(
-    app: &AppHandle,
+fn get_secret<R: Runtime>(
+    app: &AppHandle<R>,
     state: &SecretsState,
     service: &str,
     account: &str,
@@ -161,10 +188,9 @@ fn get_secret(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (app, state);
-        let e = entry(service, account)?;
-        match e.get_password() {
-            Ok(v) => Ok(Some(v)),
+        let _ = app;
+        match state.entry(service, account)?.get_password() {
+            Ok(value) => Ok(Some(value)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(err) => Err(err.to_string()),
         }
@@ -173,20 +199,20 @@ fn get_secret(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn secrets_set(
-    app: AppHandle,
+pub async fn secrets_set<R: Runtime>(
+    app: AppHandle<R>,
     service: String,
     account: String,
     password: String,
 ) -> Result<(), String> {
-    blocking_secret(app, move |app, state| {
-        set_secret(app, state, &service, &account, password)
+    blocking_secret(app, service, move |app, state, service| {
+        set_secret(app, state, service, &account, password)
     })
     .await
 }
 
-fn set_secret(
-    app: &AppHandle,
+fn set_secret<R: Runtime>(
+    app: &AppHandle<R>,
     state: &SecretsState,
     service: &str,
     account: &str,
@@ -206,27 +232,29 @@ fn set_secret(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (app, state);
-        let e = entry(service, account)?;
-        e.set_password(&password).map_err(|e| e.to_string())
+        let _ = app;
+        state
+            .entry(service, account)?
+            .set_password(&password)
+            .map_err(|err| err.to_string())
     }
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn secrets_delete(
-    app: AppHandle,
+pub async fn secrets_delete<R: Runtime>(
+    app: AppHandle<R>,
     service: String,
     account: String,
 ) -> Result<(), String> {
-    blocking_secret(app, move |app, state| {
-        delete_secret(app, state, &service, &account)
+    blocking_secret(app, service, move |app, state, service| {
+        delete_secret(app, state, service, &account)
     })
     .await
 }
 
-fn delete_secret(
-    app: &AppHandle,
+fn delete_secret<R: Runtime>(
+    app: &AppHandle<R>,
     state: &SecretsState,
     service: &str,
     account: &str,
@@ -245,9 +273,8 @@ fn delete_secret(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (app, state);
-        let e = entry(service, account)?;
-        match e.delete_credential() {
+        let _ = app;
+        match state.entry(service, account)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(err) => Err(err.to_string()),
         }
@@ -261,19 +288,19 @@ mod tests;
 /// Batch read — single IPC roundtrip for the cold-boot fan-out.
 #[tauri::command]
 #[specta::specta]
-pub async fn secrets_get_all(
-    app: AppHandle,
+pub async fn secrets_get_all<R: Runtime>(
+    app: AppHandle<R>,
     service: String,
     accounts: Vec<String>,
 ) -> Result<Vec<Option<String>>, String> {
-    blocking_secret(app, move |app, state| {
-        get_all_secrets(app, state, &service, accounts)
+    blocking_secret(app, service, move |app, state, service| {
+        get_all_secrets(app, state, service, accounts)
     })
     .await
 }
 
-fn get_all_secrets(
-    app: &AppHandle,
+fn get_all_secrets<R: Runtime>(
+    app: &AppHandle<R>,
     state: &SecretsState,
     service: &str,
     accounts: Vec<String>,
@@ -289,13 +316,14 @@ fn get_all_secrets(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (app, state);
+        let _ = app;
         Ok(accounts
             .into_iter()
-            .map(|a| {
-                keyring::Entry::new(service, &a)
+            .map(|account| {
+                state
+                    .entry(service, &account)
                     .ok()
-                    .and_then(|e| e.get_password().ok())
+                    .and_then(|entry| entry.get_password().ok())
             })
             .collect())
     }
@@ -303,8 +331,8 @@ fn get_all_secrets(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn settings_key_masks(
-    app: AppHandle,
+pub async fn settings_key_masks<R: Runtime>(
+    app: AppHandle<R>,
     service: String,
     accounts: Vec<String>,
 ) -> Result<Vec<Option<String>>, String> {
@@ -328,3 +356,7 @@ fn mask_key(key: &str) -> String {
 #[cfg(test)]
 #[path = "secrets/tests/masking.rs"]
 mod masking_tests;
+
+#[cfg(all(test, not(target_os = "linux")))]
+#[path = "secrets/tests/keychain.rs"]
+mod keychain_tests;

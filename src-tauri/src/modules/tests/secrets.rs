@@ -8,7 +8,7 @@ fn failed_commit_keeps_the_last_committed_cache() {
     let path = tmp.path().join("secrets.json");
     let committed = HashMap::from([("saved".into(), "old".into())]);
     write_store_at(&path, &committed).unwrap();
-    let state = SecretsState::default();
+    let state = SecretsState::new("app.crynta.terax");
     let result = mutate_store_at(
         &state,
         &path,
@@ -29,7 +29,7 @@ fn failure_after_rename_cannot_restore_a_stale_snapshot() {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("secrets.json");
         write_store_at(&path, &HashMap::from([("saved".into(), "old".into())])).unwrap();
-        let state = SecretsState::default();
+        let state = SecretsState::new("app.crynta.terax");
         let result = mutate_store_at(
             &state,
             &path,
@@ -71,7 +71,7 @@ fn concurrent_mutations_commit_in_order_and_survive_reload() {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("secrets.json");
         write_store_at(&path, &HashMap::from([("b".into(), "old".into())])).unwrap();
-        let state = SecretsState::default();
+        let state = SecretsState::new("app.crynta.terax");
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let (second_tx, second_rx) = std::sync::mpsc::channel();

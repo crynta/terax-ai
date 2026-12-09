@@ -108,7 +108,7 @@ Three distinct surfaces:
 
 ### Secrets (`src-tauri/src/modules/secrets.rs`)
 
-- `secrets_get` / `secrets_set` / `secrets_delete` / `secrets_get_all` - OS keychain access, service `terax-ai`
+- `secrets_get` / `secrets_set` / `secrets_delete` / `secrets_get_all` access the current app identity's [secret storage](security-model.md#secret-storage). `settings_key_masks` returns masked values for the same accounts.
 
 ### Agent hooks (`src-tauri/src/modules/agent.rs`)
 
