@@ -864,6 +864,7 @@ export function App(props: {
               compact={compact()}
               onClose={close.request}
               terminalCwd={root()}
+              shortcut={(id) => shortcut(id).split(" ").join(KEY_SEP)}
               onNewEditor={() => setDialog({ kind: "editor" })}
               onLaunchAgents={launchAgents}
               onOpenNewTabMenu={() => {

@@ -419,23 +419,27 @@ it("requires a second delete action and uses the native file clipboard", async (
   const row = await view.findByRole("treeitem", { name: "index.ts" });
   fireEvent.contextMenu(row);
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Copy File" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Copy File" }));
   flush();
   expect(ipc.explorerClipboardSet).toHaveBeenCalledWith("root-id", [file]);
 
   fireEvent.contextMenu(row);
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: /^Paste/ }));
+  const paste = await screen.findByRole("menuitem", { name: "Paste" });
+  expect(paste.textContent).toMatch(/(?:Ctrl\+|⌘)V/);
+  fireEvent.click(paste);
   flush();
   expect(ipc.explorerPaste).toHaveBeenCalledWith("root-id", file);
 
   fireEvent.contextMenu(row);
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+  const remove = await screen.findByRole("menuitem", { name: "Delete" });
+  expect(remove.dataset.variant).toBe("destructive");
+  fireEvent.click(remove);
   flush();
   expect(ipc.explorerDelete).not.toHaveBeenCalled();
   fireEvent.click(
-    screen.getByRole("menuitem", { name: "Click again to confirm" }),
+    await screen.findByRole("menuitem", { name: "Click again to confirm" }),
   );
   flush();
   expect(ipc.explorerDelete).toHaveBeenCalledWith("root-id", [file]);
@@ -461,7 +465,7 @@ it("does not apply a paste completion from a different workspace", async () => {
   const row = await view.findByRole("treeitem", { name: "index.ts" });
   fireEvent.contextMenu(row);
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: /^Paste/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /^Paste/ }));
   expect(ipc.explorerPaste).toHaveBeenCalledWith("Ubuntu", file);
 
   setDistro("Debian");
@@ -579,14 +583,16 @@ it("reveals WSL paths through the host and writes relative paths through the nat
   const row = await view.findByRole("treeitem", { name: "index.ts" });
   fireEvent.contextMenu(row);
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: /^Reveal in / }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /^Reveal in / }));
   expect(native.reveal).toHaveBeenCalledWith(
     "//wsl.localhost/Ubuntu/workspace/index.ts",
   );
 
   fireEvent.contextMenu(row);
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Copy Relative Path" }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Copy Relative Path" }),
+  );
   expect(ipc.explorerRelativePath).toHaveBeenCalledWith("root-id", file);
   await waitFor(() =>
     expect(native.writeText).toHaveBeenCalledWith("index.ts"),

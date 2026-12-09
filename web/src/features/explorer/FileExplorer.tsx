@@ -7,10 +7,14 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { hostRevealPath, revealLabel } from "@/core/desktopPaths";
-import { Menu, type MenuAction } from "@/ui/Menu";
+import { parentDir } from "@/core/pathParent";
+import { IS_MAC, IS_WINDOWS, isPrimaryModifierPressed } from "@/core/platform";
+import { excludeNestedSources } from "@/features/explorer/lib/batchMove";
 import { Button } from "@/ui/button";
 import { FileIcon, FolderIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
+import { type MenuAction, MenuActions } from "@/ui/menu-items";
+import { type MenuAnchor, MenuPopup } from "@/ui/menu-popup";
 import { type ToastId, toast } from "@/ui/toast";
 import {
   VirtualList,
@@ -24,13 +28,6 @@ import {
   Refresh01Icon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
-import {
-  IS_MAC,
-  IS_WINDOWS,
-  isPrimaryModifierPressed,
-} from "@/core/platform";
-import { excludeNestedSources } from "@/features/explorer/lib/batchMove";
-import { parentDir } from "@/core/pathParent";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
@@ -92,8 +89,7 @@ type Props = {
 
 type Target = { path: string; directory: boolean };
 type Context = {
-  x: number;
-  y: number;
+  anchor: MenuAnchor;
   target: Target | null;
   paths: string[];
   search: boolean;
@@ -183,7 +179,8 @@ function Explorer(props: Props & { scope: Scope }) {
   const [selectWhenListed, setSelectWhenListed] = createSignal<string[]>([]);
   const [search, setSearch] = createSignal(false);
   const [query, setQuery] = createSignal("");
-  const [context, setContext] = createSignal<Context | null>(null);
+  const [context, setContext] = createSignal<Context>();
+  const [contextOpen, setContextOpen] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal(false);
   const [reveal, setReveal] = createSignal<string | null>(null);
   let viewport: HTMLElement | undefined;
@@ -499,7 +496,7 @@ function Explorer(props: Props & { scope: Scope }) {
       if (active) return;
       cancelConflict?.();
       revealExpansion = undefined;
-      setContext(null);
+      setContextOpen(false);
       setEdit(null);
     },
   );
@@ -638,14 +635,22 @@ function Explorer(props: Props & { scope: Scope }) {
   ) {
     event.preventDefault();
     if (!enabled()) return;
-    const x =
-      "clientX" in event
-        ? event.clientX
-        : (viewport?.getBoundingClientRect().left ?? 0);
-    const y =
-      "clientY" in event
-        ? event.clientY
-        : (viewport?.getBoundingClientRect().top ?? 0);
+    const trigger =
+      searchResult && event.currentTarget instanceof HTMLElement
+        ? event.currentTarget
+        : viewport;
+    const row =
+      !searchResult && target
+        ? document.getElementById(rowId(target.path))
+        : undefined;
+    const rect = (row ?? trigger)?.getBoundingClientRect();
+    const point =
+      "clientX" in event && (event.clientX !== 0 || event.clientY !== 0)
+        ? { x: event.clientX, y: event.clientY }
+        : {
+            x: rect?.left ?? 0,
+            y: (row || searchResult ? rect?.bottom : rect?.top) ?? 0,
+          };
     const next =
       target && !searchResult && selected().has(target.path)
         ? [...selected()]
@@ -654,13 +659,13 @@ function Explorer(props: Props & { scope: Scope }) {
           : [];
     if (target && !searchResult && next.length === 1) select(target.path);
     setConfirmDelete(false);
-    setContext({ x, y, target, paths: next, search: searchResult });
-  }
-
-  function closeMenu() {
-    setContext(null);
-    setConfirmDelete(false);
-    focusTree();
+    setContext({
+      anchor: { ...point, trigger },
+      target,
+      paths: next,
+      search: searchResult,
+    });
+    setContextOpen(true);
   }
 
   function clipboard(text: string) {
@@ -671,8 +676,11 @@ function Explorer(props: Props & { scope: Scope }) {
     const target = menu.target ?? { path: root(), directory: true };
     const { path, directory } = target;
     const actions: MenuAction[] = [];
-    const item = (label: string, select: () => void, detail?: string) =>
-      actions.push({ label, select, detail });
+    const item = (label: string, select: () => void, shortcut?: string) =>
+      actions.push({ label, select, shortcut });
+    const separator = (label: string) => {
+      if (actions.length) actions.push({ label, kind: "separator" });
+    };
     if (menu.paths.length <= 1) {
       if (!directory) item("Open", () => props.onOpenFile(path, !menu.search));
       if (directory && props.onRevealInTerminal)
@@ -689,6 +697,7 @@ function Explorer(props: Props & { scope: Scope }) {
           perform(() => revealItemInDir(revealPath), "Could not reveal path"),
         );
       if (!menu.search) {
+        separator("File operations");
         const destination = directory ? path : parentDir(path, windows, root());
         item("New File", () => beginCreate(destination, false));
         item("New Folder", () => beginCreate(destination, true));
@@ -700,6 +709,7 @@ function Explorer(props: Props & { scope: Scope }) {
           IS_MAC ? "⌘V" : "Ctrl+V",
         );
       }
+      separator("Copy paths");
       item("Copy Path", () => clipboard(path));
       if (menu.target && !menu.search)
         item("Copy Relative Path", () =>
@@ -708,9 +718,6 @@ function Explorer(props: Props & { scope: Scope }) {
             if (explorer.isCurrent(id)) await writeText(relative);
           }, "Could not copy relative path"),
         );
-      if (menu.target && props.onAttachToAgent)
-        item("Attach to Agent", () => props.onAttachToAgent?.(path));
-      if (!menu.target) item("Refresh", refresh);
     }
     if (!menu.search && menu.paths.length)
       item(menu.paths.length > 1 ? "Copy Files" : "Copy File", () => {
@@ -719,10 +726,17 @@ function Explorer(props: Props & { scope: Scope }) {
           "Could not copy files",
         );
       });
+    if (menu.target && menu.paths.length <= 1 && props.onAttachToAgent) {
+      separator("Agent");
+      item("Attach to Agent", () => props.onAttachToAgent?.(path));
+    }
+    if (!menu.target) item("Refresh", refresh);
     if (!menu.search && menu.paths.length) {
+      separator("Delete actions");
       const confirming = confirmDelete();
       actions.push({
         id: "delete",
+        destructive: true,
         label: confirming
           ? "Click again to confirm"
           : menu.paths.length > 1
@@ -763,7 +777,7 @@ function Explorer(props: Props & { scope: Scope }) {
       event.defaultPrevented ||
       event.isComposing ||
       edit() ||
-      context() ||
+      contextOpen() ||
       (event.target instanceof Element &&
         event.target.closest("input, textarea, [contenteditable=true]"))
     )
@@ -1089,16 +1103,22 @@ function Explorer(props: Props & { scope: Scope }) {
       >
         {renderRow}
       </VirtualList>
-      <Show when={context()} keyed>
-        {(menu) => (
-          <Menu
-            x={menu.x}
-            y={menu.y}
-            actions={() => menuActions(menu)}
-            onClose={closeMenu}
+      <MenuPopup
+        anchor={contextOpen() ? context()?.anchor : undefined}
+        class="[--menu-content-min-width:11rem] rounded-2xl p-1"
+        onClose={() => setContextOpen(false)}
+        onExit={() => setContext(undefined)}
+      >
+        {() => (
+          <MenuActions
+            actions={() => {
+              const menu = context();
+              return menu ? menuActions(menu) : [];
+            }}
+            itemClass="rounded-xl px-2.5 py-1.5 text-xs gap-2"
           />
         )}
-      </Show>
+      </MenuPopup>
       <Show when={drag.label()}>
         <div
           ref={drag.ghostRef}

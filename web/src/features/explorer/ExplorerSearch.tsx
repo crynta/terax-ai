@@ -19,7 +19,7 @@ export function ExplorerSearch(props: {
   setQuery(query: string): void;
   onClose(): void;
   onOpenFile(path: string): void;
-  onMenu(event: MouseEvent, hit: SearchHit): void;
+  onMenu(event: MouseEvent | KeyboardEvent, hit: SearchHit): void;
 }) {
   let input!: HTMLInputElement;
   let resultsElement: HTMLDivElement | undefined;
@@ -170,6 +170,13 @@ export function ExplorerSearch(props: {
                     data-index={index()}
                     onClick={() => open(hit())}
                     onContextMenu={(event) => props.onMenu(event, hit())}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "ContextMenu" ||
+                        (event.key === "F10" && event.shiftKey)
+                      )
+                        props.onMenu(event, hit());
+                    }}
                     onMouseEnter={() => {
                       if (Date.now() - lastKeyboard > 250) setSelected(index());
                     }}

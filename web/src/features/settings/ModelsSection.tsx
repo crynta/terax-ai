@@ -1,3 +1,4 @@
+import { MenuItem, MenuLabel } from "@/ui/menu-items";
 import {
   type EndpointEdit,
   commands as settingsCommands,
@@ -34,15 +35,10 @@ function ProviderOption(props: {
   select: () => void;
 }) {
   return (
-    <button
-      type="button"
-      role="menuitem"
-      class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-[12px] outline-none hover:bg-accent/50 focus-visible:bg-accent/50"
-      onClick={props.select}
-    >
+    <MenuItem class="gap-2 text-[12px]" onSelect={props.select}>
       <ProviderIcon provider={props.id} size={13} />
       {props.label}
-    </button>
+    </MenuItem>
   );
 }
 
@@ -69,47 +65,38 @@ function AddProvider(props: {
         </>
       }
     >
-      {(close) => (
+      {() => (
         <>
           <Show when={cloud().length}>
-            <div class="px-2 text-[10px] tracking-wide text-muted-foreground uppercase">
+            <MenuLabel class="px-2 text-[10px] tracking-wide text-muted-foreground uppercase">
               Cloud
-            </div>
+            </MenuLabel>
             <For each={cloud()}>
               {(provider) => (
                 <ProviderOption
                   id={provider.id}
                   label={provider.label}
-                  select={() => {
-                    props.add(provider.id);
-                    close();
-                  }}
+                  select={() => props.add(provider.id)}
                 />
               )}
             </For>
           </Show>
-          <div class="px-2 text-[10px] tracking-wide text-muted-foreground uppercase">
+          <MenuLabel class="px-2 text-[10px] tracking-wide text-muted-foreground uppercase">
             Local &amp; custom
-          </div>
+          </MenuLabel>
           <For each={local()}>
             {(provider) => (
               <ProviderOption
                 id={provider.id}
                 label={provider.label}
-                select={() => {
-                  props.add(provider.id);
-                  close();
-                }}
+                select={() => props.add(provider.id)}
               />
             )}
           </For>
           <ProviderOption
             id="openai-compatible"
             label="OpenAI Compatible"
-            select={() => {
-              props.addEndpoint();
-              close();
-            }}
+            select={props.addEndpoint}
           />
         </>
       )}

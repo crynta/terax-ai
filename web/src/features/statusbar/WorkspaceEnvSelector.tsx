@@ -1,11 +1,9 @@
+import { MenuItem, MenuSeparator } from "@/ui/menu-items";
 import { commands, type WorkspaceEnv, type WslDistro } from "@/core/commands";
-import { ChromePopover } from "@/ui/ChromePopover";
+import { DropdownMenu } from "@/ui/menu-popup";
 import { Icon } from "@/ui/Icon";
 import { Refresh01Icon, ServerStack03Icon } from "@hugeicons/core-free-icons";
 import { createSignal, For, onCleanup, Show } from "solid-js";
-
-const itemClass =
-  "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent";
 
 export function WorkspaceEnvSelector(props: {
   environment?: WorkspaceEnv | null;
@@ -40,11 +38,10 @@ export function WorkspaceEnvSelector(props: {
   };
 
   return (
-    <ChromePopover
+    <DropdownMenu
       label="Workspace environment"
       side="top"
-      menu
-      class="min-w-48 p-1"
+      class="[--menu-content-min-width:12rem]"
       onOpen={() => {
         if (!distros().length) void refresh();
       }}
@@ -57,6 +54,8 @@ export function WorkspaceEnvSelector(props: {
           aria-expanded={trigger.open() ? "true" : "false"}
           aria-controls={trigger.open() ? trigger.id : undefined}
           class="flex h-6 shrink-0 items-center gap-1 rounded-sm px-1.5 text-[11px] text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:bg-accent aria-expanded:bg-accent aria-expanded:text-foreground"
+          id={trigger.triggerId}
+          onKeyDown={trigger.onKeyDown}
           onClick={trigger.toggle}
         >
           <Icon icon={ServerStack03Icon} size={13} strokeWidth={1.75} />
@@ -64,63 +63,42 @@ export function WorkspaceEnvSelector(props: {
         </button>
       )}
     >
-      {(close) => {
-        const select = (environment: WorkspaceEnv) => {
-          close();
-          props.onSelect(environment);
-        };
-        return (
-          <>
-            <button
-              type="button"
-              role="menuitem"
-              class={itemClass}
-              onClick={() => select({ kind: "local" })}
-            >
-              Windows Local
-            </button>
-            <hr class="-mx-1 my-1 border-border" />
-            <Show
-              when={distros().length}
-              fallback={
-                <div
-                  role="status"
-                  class="px-2 py-1.5 text-sm text-muted-foreground"
+      {() => (
+        <>
+          <MenuItem onSelect={() => props.onSelect({ kind: "local" })}>
+            Windows Local
+          </MenuItem>
+          <MenuSeparator />
+          <Show
+            when={distros().length}
+            fallback={
+              <MenuItem disabled>
+                {loading()
+                  ? "Loading WSL distros..."
+                  : error()
+                    ? "WSL unavailable"
+                    : "No WSL distros found"}
+              </MenuItem>
+            }
+          >
+            <For each={distros()}>
+              {(distro) => (
+                <MenuItem
+                  onSelect={() =>
+                    props.onSelect({ kind: "wsl", distro: distro.name })
+                  }
                 >
-                  {loading()
-                    ? "Loading WSL distros..."
-                    : error()
-                      ? "WSL unavailable"
-                      : "No WSL distros found"}
-                </div>
-              }
-            >
-              <For each={distros()}>
-                {(distro) => (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    class={itemClass}
-                    onClick={() => select({ kind: "wsl", distro: distro.name })}
-                  >
-                    WSL: {distro.name}
-                  </button>
-                )}
-              </For>
-            </Show>
-            <hr class="-mx-1 my-1 border-border" />
-            <button
-              type="button"
-              role="menuitem"
-              class={itemClass}
-              onClick={() => void refresh()}
-              disabled={loading()}
-            >
-              <Icon icon={Refresh01Icon} size={13} strokeWidth={1.75} /> Refresh
-            </button>
-          </>
-        );
-      }}
-    </ChromePopover>
+                  WSL: {distro.name}
+                </MenuItem>
+              )}
+            </For>
+          </Show>
+          <MenuSeparator />
+          <MenuItem onSelect={() => void refresh()} disabled={loading()}>
+            <Icon icon={Refresh01Icon} size={13} strokeWidth={1.75} /> Refresh
+          </MenuItem>
+        </>
+      )}
+    </DropdownMenu>
   );
 }

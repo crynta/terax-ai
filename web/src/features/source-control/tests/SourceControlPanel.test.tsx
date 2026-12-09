@@ -358,7 +358,9 @@ it("reports remote progress and failures and checks out a selected branch", asyn
 
   fireEvent.click(ui.getByRole("button", { name: "Switch branch" }));
   await settle();
-  fireEvent.click(screen.getByRole("menuitemradio", { name: "feature" }));
+  fireEvent.click(
+    await screen.findByRole("menuitemradio", { name: "feature" }),
+  );
   await settle();
   expect(checkout).toHaveBeenCalledWith("/repo", "feature", null);
   expect(ui.getByText("Checked out feature")).toBeTruthy();
@@ -381,7 +383,7 @@ it("sends Rust hunk IDs and scopes, shows refusal, and confirms hunk discard", a
   fireEvent.click(ui.getByRole("button", { name: "Actions for src/file.ts" }));
   flush();
   fireEvent.click(
-    screen.getByRole("menuitem", { name: "Manage Unstaged Hunks…" }),
+    await screen.findByRole("menuitem", { name: "Manage Unstaged Hunks…" }),
   );
   await settle();
   expect(load).toHaveBeenCalledWith(
@@ -437,7 +439,7 @@ it("unstages a single hunk from the index without exposing a worktree discard ac
   fireEvent.click(ui.getByRole("button", { name: "Actions for src/file.ts" }));
   flush();
   fireEvent.click(
-    screen.getByRole("menuitem", { name: "Manage Staged Hunks…" }),
+    await screen.findByRole("menuitem", { name: "Manage Staged Hunks…" }),
   );
   await settle();
   expect(load).toHaveBeenCalledWith(
@@ -551,20 +553,29 @@ it("discards all worktree changes in one confirmed command and preserves staged-
   );
 });
 
-it("preserves literal POSIX backslashes when opening a file from its context menu", () => {
+it("preserves literal POSIX backslashes when opening a file from its context menu", async () => {
   const path = "src/literal\\name.ts";
   const ui = panel({}, { ...file, path });
-  fireEvent.click(ui.getByRole("button", { name: `Actions for ${path}` }));
-  flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Open File" }));
+  const trigger = ui.getByRole("button", { name: `Actions for ${path}` });
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: "ArrowUp" });
+  const destructive = await screen.findByRole("menuitem", {
+    name: "Discard Changes",
+  });
+  expect(destructive.dataset.variant).toBe("destructive");
+  expect(screen.getAllByRole("separator").length).toBeGreaterThan(1);
+  fireEvent.keyDown(document.activeElement ?? destructive, { key: "Escape" });
+  expect(document.activeElement).toBe(trigger);
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Open File" }));
   expect(ui.openFile).toHaveBeenCalledWith(`/repo/${path}`);
 });
 
-it("passes a host UNC path to the native opener for WSL reveal", () => {
+it("passes a host UNC path to the native opener for WSL reveal", async () => {
   const ui = panel({}, file, { kind: "wsl", distro: "Ubuntu" });
   fireEvent.click(ui.getByRole("button", { name: `Actions for ${file.path}` }));
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: /^Reveal in / }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /^Reveal in / }));
   expect(revealItemInDir).toHaveBeenCalledWith(
     `//wsl.localhost/Ubuntu/repo/${file.path}`,
   );

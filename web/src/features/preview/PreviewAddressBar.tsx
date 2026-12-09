@@ -1,4 +1,5 @@
-import { ChromePopover } from "@/ui/ChromePopover";
+import { MenuItem } from "@/ui/menu-items";
+import { DropdownMenu } from "@/ui/menu-popup";
 import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import { Icon } from "@/ui/Icon";
@@ -99,10 +100,9 @@ export function PreviewAddressBar(props: {
         >
           <Icon icon={ArrowReloadHorizontalIcon} size={14} strokeWidth={1.75} />
         </Button>
-        <ChromePopover
+        <DropdownMenu
           label="Common dev-server ports"
-          menu
-          class="max-h-80 min-w-56 p-1"
+          class="[--menu-content-min-width:14rem] [--menu-content-max-height:20rem]"
           trigger={(trigger) => (
             <Button
               type="button"
@@ -113,6 +113,8 @@ export function PreviewAddressBar(props: {
               aria-haspopup="menu"
               aria-expanded={trigger.open() ? "true" : "false"}
               aria-controls={trigger.id}
+              id={trigger.triggerId}
+              onKeyDown={trigger.onKeyDown}
               onClick={trigger.toggle}
               class="h-7 shrink-0 gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
             >
@@ -124,23 +126,18 @@ export function PreviewAddressBar(props: {
           {() => (
             <For each={PORT_PRESETS}>
               {(preset) => (
-                <button
-                  role="menuitem"
-                  type="button"
-                  class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus:bg-accent"
-                  onClick={() => void tryPort(preset.port)}
-                >
+                <MenuItem keepOpen onSelect={() => void tryPort(preset.port)}>
                   <span class="flex-1">{preset.label}</span>
                   <span class="text-xs text-muted-foreground">
                     {checkingPort() === preset.port
                       ? "checking…"
                       : `:${preset.port}`}
                   </span>
-                </button>
+                </MenuItem>
               )}
             </For>
           )}
-        </ChromePopover>
+        </DropdownMenu>
         <div class="flex min-w-0 flex-1 items-center">
           <Input
             ref={input}

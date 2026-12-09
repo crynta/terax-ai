@@ -1,5 +1,6 @@
+import { MenuItem } from "@/ui/menu-items";
 import { commands, type WorkspaceEnv } from "@/core/commands";
-import { ChromePopover } from "@/ui/ChromePopover";
+import { DropdownMenu } from "@/ui/menu-popup";
 import { type Segment, segmentsFromCwd } from "@/features/statusbar/pathUtils";
 import { Badge } from "@/ui/badge";
 import {
@@ -17,9 +18,6 @@ import {
   MoreHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-
-const itemClass =
-  "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent";
 
 export function CwdBreadcrumb(props: {
   cwd: string | null;
@@ -63,11 +61,10 @@ export function CwdBreadcrumb(props: {
           </Show>
           <Show when={middle().length}>
             <BreadcrumbItem class="md:hidden">
-              <ChromePopover
+              <DropdownMenu
                 label="Hidden folders"
                 side="top"
-                menu
-                class="min-w-44 p-1"
+                class="[--menu-content-min-width:11rem]"
                 trigger={(trigger) => (
                   <button
                     type="button"
@@ -76,6 +73,8 @@ export function CwdBreadcrumb(props: {
                     aria-haspopup="menu"
                     aria-expanded={trigger.open() ? "true" : "false"}
                     aria-controls={trigger.open() ? trigger.id : undefined}
+                    id={trigger.triggerId}
+                    onKeyDown={trigger.onKeyDown}
                     onClick={trigger.toggle}
                     class="flex items-center rounded-sm px-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                   >
@@ -87,18 +86,10 @@ export function CwdBreadcrumb(props: {
                   </button>
                 )}
               >
-                {(close) => (
+                {() => (
                   <For each={middle()}>
                     {(segment) => (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class={itemClass}
-                        onClick={() => {
-                          close();
-                          props.onCd(segment.fullPath);
-                        }}
-                      >
+                      <MenuItem onSelect={() => props.onCd(segment.fullPath)}>
                         <Icon
                           icon={segment.isHome ? Home03Icon : Folder01Icon}
                           class="size-3.5 text-muted-foreground"
@@ -107,11 +98,11 @@ export function CwdBreadcrumb(props: {
                         <span class="truncate">
                           {segment.isHome ? "Home" : segment.label}
                         </span>
-                      </button>
+                      </MenuItem>
                     )}
                   </For>
                 )}
-              </ChromePopover>
+              </DropdownMenu>
             </BreadcrumbItem>
             <BreadcrumbSeparator class="md:hidden [&>svg]:size-3" />
           </Show>
@@ -193,17 +184,18 @@ function CurrentDirectory(props: {
   environment?: WorkspaceEnv | null;
 }) {
   return (
-    <ChromePopover
+    <DropdownMenu
       label="Subfolders"
       side="top"
-      menu
-      class="max-h-[min(18rem,var(--chrome-popover-height))] min-w-32 p-1"
+      class="[--menu-content-max-height:18rem]"
       trigger={(trigger) => (
         <button
           type="button"
           aria-haspopup="menu"
           aria-expanded={trigger.open() ? "true" : "false"}
           aria-controls={trigger.open() ? trigger.id : undefined}
+          id={trigger.triggerId}
+          onKeyDown={trigger.onKeyDown}
           onClick={trigger.toggle}
           class="flex cursor-pointer items-center gap-1 rounded-sm px-1 py-0.5 text-foreground hover:bg-accent"
         >
@@ -216,18 +208,15 @@ function CurrentDirectory(props: {
         </button>
       )}
     >
-      {(close) => (
+      {() => (
         <DirectoryEntries
           path={props.segment.fullPath}
           showHidden={props.showHidden ?? false}
           environment={props.environment ?? null}
-          onSelect={(path) => {
-            close();
-            props.onCd(path);
-          }}
+          onSelect={props.onCd}
         />
       )}
-    </ChromePopover>
+    </DropdownMenu>
   );
 }
 
@@ -283,11 +272,8 @@ function DirectoryEntries(props: {
     >
       <For each={names()}>
         {(name) => (
-          <button
-            type="button"
-            role="menuitem"
-            class={itemClass}
-            onClick={() => {
+          <MenuItem
+            onSelect={() => {
               const path = props.path;
               props.onSelect(
                 path.endsWith("/") ? path + name : `${path}/${name}`,
@@ -300,7 +286,7 @@ function DirectoryEntries(props: {
               strokeWidth={1.75}
             />
             {name}
-          </button>
+          </MenuItem>
         )}
       </For>
     </Show>

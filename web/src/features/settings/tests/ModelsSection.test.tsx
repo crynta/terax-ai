@@ -103,7 +103,7 @@ it("loads speech from the snapshot and writes edits through typed settings comma
   fireEvent.click(ui.getByRole("button", { name: "Voice provider" }));
   flush();
   fireEvent.click(
-    screen.getByRole("menuitem", { name: "Whisper.cpp (local)" }),
+    await screen.findByRole("menuitem", { name: "Whisper.cpp (local)" }),
   );
   expect(ipc.settingsUpdate).toHaveBeenLastCalledWith(
     { sttProvider: "whispercpp" },
@@ -121,7 +121,7 @@ it("saves API key drafts exclusively to the keyring and keeps only a mask in the
   const ui = setup();
   fireEvent.click(await ui.findByRole("button", { name: "Add provider" }));
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: "OpenAI" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "OpenAI" }));
   flush();
   const input = ui.getByLabelText("API key");
   fireEvent.input(input, { target: { value: "sk-test-secret-example" } });
@@ -225,7 +225,7 @@ it("tests the current local URL draft and connects the local provider after a to
   const ui = setup({ ollamaBaseURL: "http://localhost:11434/v1" });
   fireEvent.click(await ui.findByRole("button", { name: "Add provider" }));
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Ollama" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Ollama" }));
   flush();
 
   const url = ui.getByRole<HTMLInputElement>("textbox", { name: "Base URL" });
@@ -262,7 +262,7 @@ it("uses returned masks for connected models and applies chat and autocomplete s
 
   fireEvent.click(ui.getByRole("button", { name: "Chat model" }));
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: /^GPT-5\.4 nano/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /^GPT-5\.4 nano/ }));
   expect(ipc.settingsUpdate).toHaveBeenCalledWith(
     { defaultModelId: "gpt-5.4-nano" },
     null,
@@ -270,7 +270,7 @@ it("uses returned masks for connected models and applies chat and autocomplete s
 
   fireEvent.click(ui.getByRole("button", { name: "Autocomplete model" }));
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: /^GPT-5\.4 nano/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /^GPT-5\.4 nano/ }));
   expect(ipc.settingsUpdate).toHaveBeenCalledWith(
     { autocompleteProvider: "openai", autocompleteModelId: "gpt-5.4-nano" },
     null,
@@ -291,7 +291,7 @@ it("selects a configured custom endpoint as the chat model", async () => {
   });
   fireEvent.click(await ui.findByRole("button", { name: "Chat model" }));
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: /Local chat/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /Local chat/ }));
   expect(ipc.settingsUpdate).toHaveBeenCalledWith(
     { defaultModelId: "compat-local" },
     null,

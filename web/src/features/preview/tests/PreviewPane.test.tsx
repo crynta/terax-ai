@@ -112,7 +112,7 @@ it("probes only the selected preset and leaves the URL alone if the port is unav
   fireEvent.click(ui.getByTitle("Common dev-server ports"));
   flush();
   expect(probe).not.toHaveBeenCalled();
-  const button = screen.getByRole("menuitem", { name: /Astro/ });
+  const button = await screen.findByRole("menuitem", { name: /Astro/ });
   fireEvent.click(button);
   await ui.findByText("No server listening on :4321.");
   expect(ui.url()).toBe("");

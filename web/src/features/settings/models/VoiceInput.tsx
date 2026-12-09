@@ -1,3 +1,4 @@
+import { MenuItem } from "@/ui/menu-items";
 import type { SttProvider } from "@/core/commands";
 import { Icon } from "@/ui/Icon";
 import { Mic01Icon } from "@hugeicons/core-free-icons";
@@ -31,22 +32,19 @@ export function VoiceInput() {
           summary={
             <span>{STT_PROVIDER_LABELS[settings.prefs.sttProvider]}</span>
           }
-          class="min-w-44 p-1"
+          class="[--menu-content-min-width:11rem] p-1"
         >
-          {(close) => (
+          {() => (
             <For each={Object.keys(STT_PROVIDER_LABELS) as SttProvider[]}>
               {(sttProvider) => (
-                <button
-                  type="button"
-                  role="menuitem"
-                  class={`block w-full rounded-sm px-2 py-1.5 text-left text-[12px] outline-none hover:bg-accent/50 focus-visible:bg-accent/50 ${sttProvider === settings.prefs.sttProvider ? "bg-accent/50" : ""}`}
-                  onClick={() => {
+                <MenuItem
+                  class={`text-[12px] ${sttProvider === settings.prefs.sttProvider ? "bg-accent/50" : ""}`}
+                  onSelect={() => {
                     void settings.update({ sttProvider }).catch(() => {});
-                    close();
                   }}
                 >
                   {STT_PROVIDER_LABELS[sttProvider]}
-                </button>
+                </MenuItem>
               )}
             </For>
           )}

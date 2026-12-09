@@ -6,7 +6,8 @@ import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
 import { FileIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
-import { Menu, type MenuAction } from "@/ui/Menu";
+import { type MenuAction, MenuActions } from "@/ui/menu-items";
+import { type MenuAnchor, MenuPopup } from "@/ui/menu-popup";
 import {
   VirtualList,
   type VirtualListHandle,
@@ -65,12 +66,21 @@ function hasWorktreeChanges(file: ChangedFile) {
   return file.unstaged || file.untracked;
 }
 
-type FileMenu = { path: string; x: number; y: number };
+type FileMenu = { path: string; anchor: MenuAnchor };
 
 export function ChangedFiles(props: Props) {
   const [focused, setFocused] = createSignal<string>();
   const [menu, setMenu] = createSignal<FileMenu>();
+  const [menuOpen, setMenuOpen] = createSignal(false);
+  function openMenu(file: ChangedFile, anchor: MenuAnchor) {
+    setFocused(file.path);
+    setMenu({ path: file.path, anchor });
+    setMenuOpen(true);
+  }
   const stageAllId = createUniqueId();
+  const menuId = createUniqueId();
+  const dropdownPath = () =>
+    menuOpen() && menu()?.anchor.x === undefined ? menu()?.path : undefined;
   const rowId = (path: string) => `${stageAllId}-${encodeURIComponent(path)}`;
   let view: HTMLDivElement | undefined;
   let list: VirtualListHandle | undefined;
@@ -134,6 +144,7 @@ export function ChangedFiles(props: Props) {
         label: "Open File",
         select: () => props.onOpenFile?.(absolute),
       });
+    items.push({ label: "Change actions", kind: "separator" });
     if (available)
       items.push({
         label: "Stage",
@@ -149,9 +160,12 @@ export function ChangedFiles(props: Props) {
     if (available)
       items.push({
         label: "Discard Changes",
+        destructive: true,
         disabled: props.busy,
         select: () => props.onDiscard([file]),
       });
+    if ((available && !file.untracked) || file.staged)
+      items.push({ label: "Hunk actions", kind: "separator" });
     if (available && !file.untracked)
       items.push({
         label: "Manage Unstaged Hunks…",
@@ -165,6 +179,7 @@ export function ChangedFiles(props: Props) {
         select: () => props.onHunks({ file, staged: true }),
       });
     items.push(
+      { label: "Copy paths", kind: "separator" },
       {
         label: "Copy Relative Path",
         select: () => void writeText(relative).catch(props.onError),
@@ -175,10 +190,13 @@ export function ChangedFiles(props: Props) {
       },
     );
     if (exists && reveal)
-      items.push({
-        label: revealLabel,
-        select: () => void revealItemInDir(reveal).catch(props.onError),
-      });
+      items.push(
+        { label: "Reveal path", kind: "separator" },
+        {
+          label: revealLabel,
+          select: () => void revealItemInDir(reveal).catch(props.onError),
+        },
+      );
     return items;
   });
 
@@ -254,8 +272,8 @@ export function ChangedFiles(props: Props) {
               const rect =
                 row?.getBoundingClientRect() ?? view?.getBoundingClientRect();
               if (rect)
-                setMenu({
-                  path: props.files[current].path,
+                openMenu(props.files[current], {
+                  trigger: view,
                   x: rect.left + 8,
                   y: rect.bottom,
                 });
@@ -305,19 +323,20 @@ export function ChangedFiles(props: Props) {
               onCheckedChange={toggleAll}
             />
           </label>
-          <Show when={menu()} keyed>
-            {(position) => (
-              <Menu
-                x={position.x}
-                y={position.y}
+          <MenuPopup
+            id={menuId}
+            anchor={menuOpen() ? menu()?.anchor : undefined}
+            class="[--menu-content-min-width:11rem] rounded-2xl p-1"
+            onClose={() => setMenuOpen(false)}
+            onExit={() => setMenu(undefined)}
+          >
+            {() => (
+              <MenuActions
                 actions={actions}
-                onClose={() => {
-                  setMenu(undefined);
-                  view?.focus();
-                }}
+                itemClass="rounded-xl px-2.5 py-1.5 text-xs gap-2"
               />
             )}
-          </Show>
+          </MenuPopup>
         </div>
       }
     >
@@ -325,6 +344,7 @@ export function ChangedFiles(props: Props) {
         <FileRow
           id={rowId(file.path)}
           file={file}
+          openMenuId={dropdownPath() === file.path ? menuId : undefined}
           windows={windows()}
           focused={focused() === file.path}
           selected={props.selected === file.path}
@@ -332,10 +352,7 @@ export function ChangedFiles(props: Props) {
           onOpen={() => activate(file)}
           onStage={() => toggleFile(file)}
           onDiscard={() => props.onDiscard([file])}
-          onMenu={(x, y) => {
-            setFocused(file.path);
-            setMenu({ path: file.path, x, y });
-          }}
+          onMenu={(anchor) => openMenu(file, anchor)}
         />
       )}
     </VirtualList>
@@ -345,6 +362,7 @@ export function ChangedFiles(props: Props) {
 function FileRow(props: {
   id: string;
   file: ChangedFile;
+  openMenuId?: string;
   windows: boolean;
   focused: boolean;
   selected: boolean;
@@ -352,7 +370,7 @@ function FileRow(props: {
   onOpen(): void;
   onStage(): void;
   onDiscard(): void;
-  onMenu(x: number, y: number): void;
+  onMenu(anchor: MenuAnchor): void;
 }) {
   const file = () => props.file;
   const name = () => fileName(file().path, props.windows);
@@ -389,7 +407,13 @@ function FileRow(props: {
       ]}
       onContextMenu={(event) => {
         event.preventDefault();
-        props.onMenu(event.clientX, event.clientY);
+        const bounds = event.currentTarget.getBoundingClientRect();
+        const usePointer = event.clientX !== 0 || event.clientY !== 0;
+        props.onMenu({
+          trigger: event.currentTarget,
+          x: usePointer ? event.clientX : bounds.left,
+          y: usePointer ? event.clientY : bounds.bottom,
+        });
       }}
     >
       <span
@@ -424,10 +448,17 @@ function FileRow(props: {
           variant="ghost"
           aria-label={`Actions for ${file().path}`}
           aria-haspopup="menu"
+          aria-expanded={props.openMenuId ? "true" : "false"}
+          aria-controls={props.openMenuId}
           class="size-5"
-          onClick={(event) => {
-            const rect = event.currentTarget.getBoundingClientRect();
-            props.onMenu(rect.left, rect.bottom);
+          onClick={(event) => props.onMenu({ trigger: event.currentTarget })}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+            event.preventDefault();
+            props.onMenu({
+              trigger: event.currentTarget,
+              initialFocus: event.key === "ArrowUp" ? "last" : "first",
+            });
           }}
         >
           <Icon icon={MoreHorizontalIcon} size={12} />

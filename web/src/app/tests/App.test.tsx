@@ -364,8 +364,7 @@ it("anchors the agent launcher to the plus menu and restores its keyboard flow",
     fireEvent.keyDown(menu, { key: "ArrowDown" });
     fireEvent.keyDown(menu, { key: "ArrowDown" });
     expect(document.activeElement).toBe(item);
-    // jsdom does not synthesize the native button click on Enter.
-    fireEvent.click(item);
+    fireEvent.keyDown(item, { key: "Enter" });
     await vi.dynamicImportSettled();
     flush();
     return screen.findByRole("dialog", { name: "Launch agents" });

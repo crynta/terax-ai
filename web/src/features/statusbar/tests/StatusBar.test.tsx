@@ -39,11 +39,11 @@ it("loads native subfolders for the active workspace and keeps the path topic au
   const project = view.getByRole("button", { name: "project" });
   project.click();
   flush();
+  const src = await screen.findByRole("menuitem", { name: "src" });
   expect(native.listSubdirs).toHaveBeenCalledWith("/home/dev/project", true, {
     kind: "wsl",
     distro: "Debian",
   });
-  const src = await screen.findByRole("menuitem", { name: "src" });
   fireEvent.keyDown(screen.getByRole("menu"), { key: "ArrowDown" });
   expect(document.activeElement).toBe(src);
   fireEvent.keyDown(src, { key: "Escape" });

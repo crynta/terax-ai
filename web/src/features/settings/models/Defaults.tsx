@@ -1,3 +1,4 @@
+import { MenuItem } from "@/ui/menu-items";
 import { shortcutLabel } from "@/features/shortcuts";
 import { Switch } from "@/ui/switch";
 import {
@@ -64,18 +65,16 @@ function ModelOptions(props: {
                 </div>
                 <For each={models()}>
                   {(model) => (
-                    <button
-                      type="button"
-                      role="menuitem"
+                    <MenuItem
                       disabled={!connected()}
-                      class={`flex w-full flex-col rounded-sm px-2 py-1.5 text-left text-[11.5px] outline-none hover:bg-accent/50 focus-visible:bg-accent/50 disabled:opacity-50 ${model.id === props.selected ? "bg-accent/50" : ""}`}
-                      onClick={() => props.onSelect(model)}
+                      class={`flex-col items-start gap-0 text-[11.5px] ${model.id === props.selected ? "bg-accent/50" : ""}`}
+                      onSelect={() => props.onSelect(model)}
                     >
                       <span>{model.label}</span>
                       <span class="text-[10px] text-muted-foreground">
                         {model.description}
                       </span>
-                    </button>
+                    </MenuItem>
                   )}
                 </For>
               </div>
@@ -156,15 +155,12 @@ export function Defaults(props: { configured: ReadonlySet<ProviderId> }) {
               />
             }
           >
-            {(close) => (
+            {() => (
               <ModelOptions
                 models={defaults()}
                 configured={configuredWithEndpoints()}
                 selected={prefs().defaultModelId}
-                onSelect={(model) => {
-                  put({ defaultModelId: model.id });
-                  close();
-                }}
+                onSelect={(model) => put({ defaultModelId: model.id })}
               />
             )}
           </ModelMenu>
@@ -183,7 +179,7 @@ export function Defaults(props: { configured: ReadonlySet<ProviderId> }) {
               disabled={!prefs().autocompleteEnabled}
               summary={<Summary model={currentAuto()} />}
             >
-              {(close) => (
+              {() => (
                 <ModelOptions
                   models={autoModels()}
                   configured={configuredWithEndpoints()}
@@ -196,7 +192,6 @@ export function Defaults(props: { configured: ReadonlySet<ProviderId> }) {
                       autocompleteProvider: model.provider,
                       autocompleteModelId: keep ? model.id : "",
                     });
-                    close();
                   }}
                 />
               )}

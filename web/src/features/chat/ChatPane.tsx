@@ -1,3 +1,4 @@
+import { MenuItem, MenuLabel, MenuSeparator } from "@/ui/menu-items";
 import type {
   Attachment,
   QueuedEdit_Serialize,
@@ -11,7 +12,7 @@ import { cn } from "@/core/utils";
 import { getModelContextLimit, type ProviderId } from "@/features/chat/config";
 import { Button } from "@/ui/button";
 import { Popover } from "@/ui/Popover";
-import { ChromePopover } from "@/ui/ChromePopover";
+import { DropdownMenu } from "@/ui/menu-popup";
 import { Icon } from "@/ui/Icon";
 import {
   AbsoluteIcon,
@@ -369,11 +370,10 @@ export default function ChatPane(props: ChatPaneProps) {
         )}
       >
         <div class="flex min-w-0 items-center gap-1.5">
-          <ChromePopover
+          <DropdownMenu
             label="Assistant profile"
-            menu
-            class="min-w-60 p-1"
-            trigger={({ id, open, toggle }) => (
+            class="[--menu-content-min-width:15rem]"
+            trigger={({ id, triggerId, open, toggle, onKeyDown }) => (
               <Button
                 type="button"
                 size="xs"
@@ -383,6 +383,8 @@ export default function ChatPane(props: ChatPaneProps) {
                 aria-controls={id}
                 aria-expanded={open() ? "true" : "false"}
                 disabled={profilePending()}
+                id={triggerId}
+                onKeyDown={onKeyDown}
                 onClick={toggle}
               >
                 <Icon
@@ -396,7 +398,7 @@ export default function ChatPane(props: ChatPaneProps) {
               </Button>
             )}
           >
-            {(close) => (
+            {() => (
               <>
                 <For each={managedGroups}>
                   {(builtIn) => {
@@ -404,19 +406,20 @@ export default function ChatPane(props: ChatPaneProps) {
                       profiles().filter((item) => item.builtIn === builtIn);
                     return (
                       <Show when={options().length}>
-                        <div class="px-2 py-1 text-[10px] font-medium uppercase text-muted-foreground">
+                        <Show when={!builtIn}>
+                          <MenuSeparator />
+                        </Show>
+                        <MenuLabel class="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
                           {builtIn ? "Built-in" : "Custom"}
-                        </div>
+                        </MenuLabel>
                         <For each={options()} keyed={(item) => item.id}>
                           {(item) => (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              class="flex w-full items-start gap-2 rounded-md p-2 text-left text-xs hover:bg-accent focus-visible:bg-accent"
-                              onClick={() => {
-                                close();
-                                void profile(item().id);
-                              }}
+                            <MenuItem
+                              class={cn(
+                                "items-start gap-2 text-xs",
+                                item().id === profileId() && "bg-accent/40",
+                              )}
+                              onSelect={() => void profile(item().id)}
                             >
                               <Icon
                                 icon={profileIcons[item().icon]}
@@ -432,28 +435,24 @@ export default function ChatPane(props: ChatPaneProps) {
                               <Show when={item().id === profileId()}>
                                 <Icon icon={Tick02Icon} size={12} />
                               </Show>
-                            </button>
+                            </MenuItem>
                           )}
                         </For>
                       </Show>
                     );
                   }}
                 </For>
-                <button
-                  type="button"
-                  role="menuitem"
-                  class="flex w-full items-center gap-2 rounded-md p-2 text-left text-xs text-muted-foreground hover:bg-accent focus-visible:bg-accent"
-                  onClick={() => {
-                    close();
-                    props.onOpenSettings("agents");
-                  }}
+                <MenuSeparator />
+                <MenuItem
+                  class="gap-2 text-xs text-muted-foreground"
+                  onSelect={() => props.onOpenSettings("agents")}
                 >
                   <Icon icon={Settings01Icon} size={12} />
                   Manage agents…
-                </button>
+                </MenuItem>
               </>
             )}
-          </ChromePopover>
+          </DropdownMenu>
           {contextHost}
         </div>
         <div class="flex min-w-0 items-center gap-1">

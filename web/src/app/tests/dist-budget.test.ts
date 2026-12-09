@@ -218,6 +218,11 @@ describe("built startup graph", () => {
       const result = analyzeDist(outDir, [html])[html];
       expect(result.trace.missing).toEqual([]);
       expect(result.trace.files.size).toBeGreaterThan(5);
+      const menuChunks = readdirSync(join(outDir, "assets")).filter((name) =>
+        /^menu-surface-.*\.js$/.test(name),
+      );
+      expect(menuChunks).toHaveLength(1);
+      expect(result.trace.files.has(`assets/${menuChunks[0]}`)).toBe(false);
       expect(
         result.violations.map(
           (v) => `${v.file}: ${v.reason}${v.via ? ` (via ${v.via})` : ""}`,

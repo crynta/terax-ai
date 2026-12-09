@@ -15,7 +15,8 @@ import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
 import { AlertDialog } from "@/ui/dialog";
 import { Icon } from "@/ui/Icon";
-import { Menu, type MenuAction } from "@/ui/Menu";
+import { MenuItem, MenuLabel, MenuSeparator } from "@/ui/menu-items";
+import { DropdownMenu } from "@/ui/menu-popup";
 import { Spinner } from "@/ui/spinner";
 import { Textarea } from "@/ui/textarea";
 import {
@@ -25,6 +26,7 @@ import {
   ArrowUp01Icon,
   CheckmarkCircle01Icon,
   Download01Icon,
+  Folder01Icon,
   FolderCloudIcon,
   FolderGitTwoIcon,
   GitBranchIcon,
@@ -34,6 +36,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  For,
   Match,
   onCleanup,
   Show,
@@ -260,7 +263,6 @@ function RepositoryPanel(props: {
   const [hunkTarget, setHunkTarget] = createSignal<HunkTarget>();
   const [branches, setBranches] = createSignal<GitBranchEntry_Serialize[]>();
   const [branchError, setBranchError] = createSignal<string>();
-  const [branchAnchor, setBranchAnchor] = createSignal<HTMLButtonElement>();
   const amendId = createUniqueId();
   let active = true;
   let branchRequest = 0;
@@ -440,9 +442,8 @@ function RepositoryPanel(props: {
     ).catch(reportOpenError);
   }
 
-  function openBranches(anchor: HTMLButtonElement) {
+  function openBranches() {
     const id = ++branchRequest;
-    setBranchAnchor(anchor);
     setBranches(undefined);
     setBranchError(undefined);
     void commands.gitListBranches(repo(), workspace()).then(
@@ -455,64 +456,15 @@ function RepositoryPanel(props: {
     );
   }
 
-  const branchActions = createMemo<MenuAction[]>(() => {
-    const list: MenuAction[] = [
-      { label: "Repository", detail: repo(), disabled: true, select() {} },
-    ];
-    if (panel().fixed && panel().onFollowRepositoryContext)
-      list.push({
-        label: "Follow Active Context",
-        select: () => panel().onFollowRepositoryContext?.(),
-      });
-    if (!panel().fixed && panel().onPinRepository)
-      list.push({
-        label: "Pin Repository",
-        select: () => panel().onPinRepository?.(repo()),
-      });
-    const entries = branches();
-    if (!entries?.length) {
-      list.push({
-        label:
-          branchError() ??
-          (entries ? "No branches found." : "Loading branches…"),
-        disabled: true,
-        select() {},
-      });
-      return list;
-    }
-    const local = entries.filter((entry) => entry.kind === "local");
-    const worktrees = entries.filter((entry) => entry.kind === "worktree");
-    if (local.length)
-      list.push({ label: "Local Branches", disabled: true, select() {} });
-    for (const entry of local) {
-      list.push({
-        id: `branch:${entry.name}`,
-        label: entry.name,
-        checked: entry.isHead,
-        disabled: entry.isHead || !!busy(),
-        select: () =>
-          void runMutation("Checking out…", async (root, env) => {
-            await commands.gitCheckoutBranch(root, entry.name, env);
-            return `Checked out ${entry.name}`;
-          }),
-      });
-    }
-    if (worktrees.length)
-      list.push({ label: "Worktrees", disabled: true, select() {} });
-    for (const entry of worktrees) {
-      list.push({
-        id: `worktree:${entry.worktreePath ?? entry.name}`,
-        label: entry.name,
-        detail: entry.worktreePath ?? undefined,
-        disabled: !panel().onNavigateToPath || !entry.worktreePath,
-        select: () => {
-          if (entry.worktreePath)
-            panel().onNavigateToPath?.(entry.worktreePath);
-        },
-      });
-    }
-    return list;
-  });
+  const localBranches = createMemo(
+    () => branches()?.filter((entry) => entry.kind === "local") ?? [],
+  );
+  const worktrees = createMemo(
+    () => branches()?.filter((entry) => entry.kind === "worktree") ?? [],
+  );
+  const branchLabel =
+    "text-[10.5px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/85";
+  const branchItem = "cursor-pointer gap-2 text-[12px]";
 
   const status = createMemo<Feedback | undefined>(() => {
     const local = feedback();
@@ -525,27 +477,164 @@ function RepositoryPanel(props: {
     <>
       <header class="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 pb-2.5 pt-3">
         <div class="flex min-w-0 items-center gap-1.5">
-          <button
-            type="button"
-            aria-haspopup="menu"
-            aria-expanded={branchAnchor() ? "true" : "false"}
-            aria-label="Switch branch"
-            title={repo()}
-            disabled={!!busy()}
-            class="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md bg-foreground/5 px-2 py-1 text-[11.5px] font-medium leading-none hover:bg-foreground/10"
-            onClick={(event) => openBranches(event.currentTarget)}
+          <DropdownMenu
+            class="w-56"
+            align="start"
+            onOpen={openBranches}
+            trigger={({ id, triggerId, open, toggle, onKeyDown }) => (
+              <button
+                id={triggerId}
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={open() ? "true" : "false"}
+                aria-controls={open() ? id : undefined}
+                aria-label="Switch branch"
+                title={repo()}
+                disabled={!!busy()}
+                class="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md bg-foreground/5 px-2 py-1 text-[11.5px] font-medium leading-none hover:bg-foreground/10"
+                onClick={toggle}
+                onKeyDown={onKeyDown}
+              >
+                <Icon
+                  icon={FolderGitTwoIcon}
+                  size={12}
+                  class="shrink-0 text-muted-foreground"
+                />
+                <span class="max-w-22 truncate">{repoLabel()}</span>
+                <span class="text-muted-foreground/60">/</span>
+                <span class="max-w-24 truncate">
+                  {summary()?.branch || "Loading"}
+                </span>
+              </button>
+            )}
           >
-            <Icon
-              icon={FolderGitTwoIcon}
-              size={12}
-              class="shrink-0 text-muted-foreground"
-            />
-            <span class="max-w-22 truncate">{repoLabel()}</span>
-            <span class="text-muted-foreground/60">/</span>
-            <span class="max-w-24 truncate">
-              {summary()?.branch || "Loading"}
-            </span>
-          </button>
+            {() => (
+              <>
+                <MenuLabel class={branchLabel}>Repository</MenuLabel>
+                <div
+                  class="truncate px-2 pb-1.5 text-[11px] text-muted-foreground"
+                  title={repo()}
+                >
+                  {repo()}
+                </div>
+                <Show when={panel().fixed && panel().onFollowRepositoryContext}>
+                  <MenuItem
+                    class={branchItem}
+                    onSelect={() => panel().onFollowRepositoryContext?.()}
+                  >
+                    Follow Active Context
+                  </MenuItem>
+                </Show>
+                <Show when={!panel().fixed && panel().onPinRepository}>
+                  <MenuItem
+                    class={branchItem}
+                    onSelect={() => panel().onPinRepository?.(repo())}
+                  >
+                    Pin Repository
+                  </MenuItem>
+                </Show>
+                <MenuSeparator />
+                <Switch>
+                  <Match when={branchError()}>
+                    <div class="px-3 py-3 text-[11px] leading-snug text-destructive">
+                      {branchError()}
+                    </div>
+                  </Match>
+                  <Match when={!branches()}>
+                    <div class="flex items-center gap-2 px-3 py-3 text-[11px] text-muted-foreground">
+                      <Spinner class="size-3" />
+                      Loading branches…
+                    </div>
+                  </Match>
+                  <Match when={!branches()?.length}>
+                    <div class="px-3 py-3 text-[11px] text-muted-foreground">
+                      No branches found.
+                    </div>
+                  </Match>
+                  <Match when={branches()}>
+                    <Show when={localBranches().length}>
+                      <MenuLabel class={branchLabel}>Local Branches</MenuLabel>
+                      <fieldset class="min-w-0" aria-label="Local Branches">
+                        <For
+                          each={localBranches()}
+                          keyed={(entry) => entry.name}
+                        >
+                          {(entry) => (
+                            <MenuItem
+                              class={branchItem}
+                              kind="radio"
+                              checked={entry().isHead}
+                              disabled={entry().isHead || !!busy()}
+                              onSelect={() => {
+                                const name = entry().name;
+                                void runMutation(
+                                  "Checking out…",
+                                  async (root, env) => {
+                                    await commands.gitCheckoutBranch(
+                                      root,
+                                      name,
+                                      env,
+                                    );
+                                    return `Checked out ${name}`;
+                                  },
+                                );
+                              }}
+                            >
+                              <span class="min-w-0 flex-1 truncate">
+                                {entry().name}
+                              </span>
+                            </MenuItem>
+                          )}
+                        </For>
+                      </fieldset>
+                    </Show>
+                    <Show when={worktrees().length}>
+                      <Show when={localBranches().length}>
+                        <MenuSeparator />
+                      </Show>
+                      <MenuLabel class={branchLabel}>Worktrees</MenuLabel>
+                      <fieldset class="min-w-0" aria-label="Worktrees">
+                        <For
+                          each={worktrees()}
+                          keyed={(entry) => entry.worktreePath ?? entry.name}
+                        >
+                          {(entry) => (
+                            <MenuItem
+                              class={branchItem}
+                              label={entry().name}
+                              disabled={
+                                !panel().onNavigateToPath ||
+                                !entry().worktreePath
+                              }
+                              onSelect={() => {
+                                const path = entry().worktreePath;
+                                if (path) panel().onNavigateToPath?.(path);
+                              }}
+                            >
+                              <Icon
+                                icon={Folder01Icon}
+                                size={14}
+                                strokeWidth={1.5}
+                                class="shrink-0 text-muted-foreground"
+                              />
+                              <span class="flex min-w-0 flex-col">
+                                <span class="truncate">{entry().name}</span>
+                                <Show when={entry().worktreePath}>
+                                  <span class="truncate text-[10px] text-muted-foreground">
+                                    {entry().worktreePath}
+                                  </span>
+                                </Show>
+                              </span>
+                            </MenuItem>
+                          )}
+                        </For>
+                      </fieldset>
+                    </Show>
+                  </Match>
+                </Switch>
+              </>
+            )}
+          </DropdownMenu>
           <Show when={summary()?.ahead}>
             {(count) => (
               <span
@@ -627,20 +716,6 @@ function RepositoryPanel(props: {
           </ScmTooltip>
         </div>
       </header>
-      <Show when={branchAnchor()}>
-        {(anchor) => (
-          <Menu
-            x={anchor().getBoundingClientRect().left}
-            y={anchor().getBoundingClientRect().bottom + 4}
-            actions={branchActions}
-            onClose={() => {
-              const button = anchor();
-              setBranchAnchor(undefined);
-              button.focus();
-            }}
-          />
-        )}
-      </Show>
       <Show when={panel().onOpenHistory}>
         {(open) => (
           <button

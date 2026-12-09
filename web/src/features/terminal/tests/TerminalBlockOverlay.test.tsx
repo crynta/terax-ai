@@ -65,10 +65,10 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function chooseAction(label: string) {
+async function chooseAction(label: string) {
   fireEvent.click(screen.getByRole("button", { name: "Block actions" }));
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: label }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: label }));
   flush();
 }
 
@@ -79,27 +79,27 @@ it("copies command and native output, restores prompt focus, and forwards attach
   ));
   flush();
 
-  chooseAction("Copy command and output");
+  await chooseAction("Copy command and output");
   await waitFor(() =>
     expect(mocks.copy).toHaveBeenCalledWith("$ ls\nfoo\nbar"),
   );
   expect(mocks.state.focus).toHaveBeenCalledOnce();
 
-  chooseAction("Attach to AI chat");
+  await chooseAction("Attach to AI chat");
   await waitFor(() =>
     expect(onAttachToChat).toHaveBeenCalledWith("$ ls\nfoo\nbar"),
   );
 
   fireEvent.click(screen.getByRole("button", { name: "Block actions" }));
   flush();
-  fireEvent.keyDown(screen.getByRole("menuitem", { name: "Run again" }), {
+  fireEvent.keyDown(await screen.findByRole("menuitem", { name: "Run again" }), {
     key: "Escape",
   });
   flush();
   expect(screen.queryByRole("menu")).toBeNull();
   expect(mocks.state.focus).toHaveBeenCalledTimes(3);
 
-  chooseAction("Run again");
+  await chooseAction("Run again");
   expect(mocks.submit).toHaveBeenCalledWith(7, "ls");
 });
 
@@ -119,7 +119,7 @@ it("cancels replaced block searches, wraps match navigation, and clears on Escap
     .mockResolvedValueOnce([first, last]);
   render(() => <TerminalBlockOverlay leafId={8} visible />);
   flush();
-  chooseAction("Find in block");
+  await chooseAction("Find in block");
   const input = screen.getByRole("textbox", { name: "Find in block" });
   expect(document.activeElement).toBe(input);
   fireEvent.input(input, { target: { value: "old" } });

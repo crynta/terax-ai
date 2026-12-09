@@ -1,6 +1,7 @@
+import { MenuItem } from "@/ui/menu-items";
 import type { Settings_Serialize } from "@/core/commands";
 import { useTopic } from "@/core/state";
-import { ChromePopover } from "@/ui/ChromePopover";
+import { DropdownMenu } from "@/ui/menu-popup";
 import { shortcutLabel } from "@/features/shortcuts";
 import { Icon } from "@/ui/Icon";
 import { toast } from "@/ui/toast";
@@ -312,11 +313,10 @@ function Toolbar(props: {
           <Icon icon={Refresh01Icon} size={12.5} strokeWidth={1.75} />
         </button>
       </Show>
-      <ChromePopover
+      <DropdownMenu
         label="Block actions"
         align="end"
-        menu
-        class="min-w-44 p-1"
+        class="[--menu-content-min-width:11rem]"
         restoreFocus={props.onRestoreFocus}
         trigger={(trigger) => (
           <button
@@ -326,104 +326,88 @@ function Toolbar(props: {
             aria-haspopup="menu"
             aria-expanded={trigger.open() ? "true" : "false"}
             aria-controls={trigger.open() ? trigger.id : undefined}
+            id={trigger.triggerId}
+            onKeyDown={trigger.onKeyDown}
             onClick={trigger.toggle}
           >
             <Icon icon={MoreHorizontalIcon} size={14} strokeWidth={1.75} />
           </button>
         )}
       >
-        {(close) => {
-          const select = (action: () => void) => {
-            close();
-            action();
-          };
-          return (
-            <>
-              <MenuItem
-                icon={Refresh01Icon}
-                label="Run again"
-                disabled={!canRunAgain() || !props.prompt()}
-                onClick={() =>
-                  select(() => props.onRunAgain(props.block().command))
-                }
-              />
-              <MenuItem
-                icon={Copy01Icon}
-                label="Copy command"
-                disabled={!props.block().command}
-                onClick={() =>
-                  select(() => copy(props.block().command, "Command copied"))
-                }
-              />
-              <MenuItem
-                icon={ComputerTerminal02Icon}
-                label="Copy output"
-                onClick={() =>
-                  select(() =>
-                    withOutput((output) => {
-                      if (output) copy(output, "Output copied");
-                    }),
-                  )
-                }
-              />
-              <MenuItem
-                icon={Copy01Icon}
-                label="Copy command and output"
-                onClick={() =>
-                  select(() => {
-                    const command = props.block().command;
-                    withOutput((output) =>
-                      copy(`$ ${command}\n${output}`, "Block copied"),
-                    );
-                  })
-                }
-              />
-              <MenuItem
-                icon={SparklesIcon}
-                label="Attach to AI chat"
-                disabled={!props.onAttachToChat}
-                onClick={() =>
-                  select(() => {
-                    const command = props.block().command;
-                    withOutput((output) => {
-                      const capped = capAttachOutput(output);
-                      props.onAttachToChat?.(
-                        capped ? `$ ${command}\n${capped}` : `$ ${command}`,
-                      );
-                    });
-                  })
-                }
-              />
-              <MenuItem
-                icon={Search01Icon}
-                label="Find in block"
-                onClick={() => select(() => props.onSearch(props.block().id))}
-              />
-            </>
-          );
-        }}
-      </ChromePopover>
+        {() => (
+          <>
+            <BlockAction
+              icon={Refresh01Icon}
+              label="Run again"
+              disabled={!canRunAgain() || !props.prompt()}
+              onClick={() => props.onRunAgain(props.block().command)}
+            />
+            <BlockAction
+              icon={Copy01Icon}
+              label="Copy command"
+              disabled={!props.block().command}
+              onClick={() => copy(props.block().command, "Command copied")}
+            />
+            <BlockAction
+              icon={ComputerTerminal02Icon}
+              label="Copy output"
+              onClick={() =>
+                withOutput((output) => {
+                  if (output) copy(output, "Output copied");
+                })
+              }
+            />
+            <BlockAction
+              icon={Copy01Icon}
+              label="Copy command and output"
+              onClick={() => {
+                const command = props.block().command;
+                withOutput((output) =>
+                  copy(`$ ${command}\n${output}`, "Block copied"),
+                );
+              }}
+            />
+            <BlockAction
+              icon={SparklesIcon}
+              label="Attach to AI chat"
+              disabled={!props.onAttachToChat}
+              onClick={() => {
+                const command = props.block().command;
+                withOutput((output) => {
+                  const capped = capAttachOutput(output);
+                  props.onAttachToChat?.(
+                    capped ? `$ ${command}\n${capped}` : `$ ${command}`,
+                  );
+                });
+              }}
+            />
+            <BlockAction
+              icon={Search01Icon}
+              label="Find in block"
+              onClick={() => props.onSearch(props.block().id)}
+            />
+          </>
+        )}
+      </DropdownMenu>
     </div>
   );
 }
 
-function MenuItem(props: {
+function BlockAction(props: {
   icon: typeof Copy01Icon;
   label: string;
   disabled?: boolean;
   onClick: () => void;
 }) {
   return (
-    <button
-      type="button"
-      role="menuitem"
-      class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs outline-none hover:bg-accent focus:bg-accent disabled:opacity-50"
+    <MenuItem
+      class="gap-2 text-xs"
       disabled={props.disabled}
-      onClick={props.onClick}
+      onSelect={props.onClick}
     >
       <Icon icon={props.icon} size={13} strokeWidth={1.75} />
       {props.label}
-    </button>
+    </MenuItem>
   );
 }
 
