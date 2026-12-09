@@ -53,6 +53,7 @@ export const FORBIDDEN_PACKAGES = [
   /^@ai-sdk\//,
   /^@codemirror\//,
   /^@lezer\//,
+  /^@kobalte\/core$/,
   /^@uiw\//,
   /^@replit\//,
   /^codemirror/,

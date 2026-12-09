@@ -13,6 +13,7 @@ const HEAVY = [
   "ai",
   "streamdown",
   "@codemirror",
+  "@kobalte/core",
   "@uiw",
   "motion",
   "@xterm",

@@ -214,7 +214,7 @@ describe("built startup graph", () => {
   });
 
   for (const html of ["index.html", "settings.html"]) {
-    it(`${html}: no AI SDK, zod, Streamdown, CodeMirror or icon-set code is preloaded`, () => {
+    it(`${html}: no AI SDK, zod, Streamdown, CodeMirror, Kobalte or icon-set code is preloaded`, () => {
       const result = analyzeDist(outDir, [html])[html];
       expect(result.trace.missing).toEqual([]);
       expect(result.trace.files.size).toBeGreaterThan(5);
