@@ -264,8 +264,11 @@ function Explorer(props: Props & { scope: Scope }) {
     } else select(path);
   }
 
-  function perform<T>(run: (id: string) => Promise<T>, message?: string) {
-    const id = explorer.id();
+  function perform<T>(
+    run: (id: string) => Promise<T>,
+    message?: string,
+    id = explorer.id(),
+  ) {
     if (!id || !explorer.isCurrent(id)) return;
     void run(id).catch((error) => {
       if (explorer.isCurrent(id))
@@ -278,8 +281,12 @@ function Explorer(props: Props & { scope: Scope }) {
     else perform((id) => commands.explorerRefresh(id, root()));
   }
 
-  function expand(path: string, value: boolean) {
-    perform((id) => commands.explorerSetExpanded(id, path, value));
+  function expand(path: string, value: boolean, rootId?: string) {
+    perform(
+      (id) => commands.explorerSetExpanded(id, path, value),
+      undefined,
+      rootId,
+    );
   }
 
   function beginCreate(path: string, directory: boolean) {
@@ -491,6 +498,7 @@ function Explorer(props: Props & { scope: Scope }) {
     (active) => {
       if (active) return;
       cancelConflict?.();
+      revealExpansion = undefined;
       setContext(null);
       setEdit(null);
     },
@@ -537,8 +545,9 @@ function Explorer(props: Props & { scope: Scope }) {
   const revealStep = createMemo(() => {
     const path = reveal();
     const meta = explorer.meta();
-    if (!path || !meta || !enabled()) return;
-    if (tree().rowIndices.has(path)) return { path, select: true };
+    const rootId = explorer.id();
+    if (!path || !meta || !rootId || props.visible === false) return;
+    if (tree().rowIndices.has(path)) return { path, select: true } as const;
     const parents: string[] = [];
     let parent = parentDir(path, windows);
     while (parent !== meta.root && parent !== path) {
@@ -551,7 +560,8 @@ function Explorer(props: Props & { scope: Scope }) {
     for (const directory of parents) {
       const entry = node(directory);
       if (entry?.entry?.kind !== "dir") return;
-      if (!expanded().has(directory)) return { path: directory, select: false };
+      if (!expanded().has(directory))
+        return { path: directory, select: false, rootId } as const;
     }
   });
   createEffect(revealStep, (step) => {
@@ -562,7 +572,7 @@ function Explorer(props: Props & { scope: Scope }) {
       select(step.path, true);
     } else if (step.path !== revealExpansion) {
       revealExpansion = step.path;
-      expand(step.path, true);
+      expand(step.path, true, step.rootId);
     }
   });
   createEffect(

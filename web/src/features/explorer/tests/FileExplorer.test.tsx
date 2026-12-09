@@ -256,6 +256,36 @@ it("expands from the topic, reveals a descendant, and uses typed create and rena
   );
 });
 
+it("retries a pending reveal when the native explorer root reopens", async () => {
+  const [visible, setVisible] = createSignal(true);
+  const view = mount({
+    get visible() {
+      return visible();
+    },
+  });
+  await view.findByRole("treeitem", { name: "src" });
+  view.handle()?.reveal(`${folder}/readme.md`);
+  flush();
+  expect(ipc.explorerSetExpanded).toHaveBeenCalledExactlyOnceWith(
+    "root-id",
+    folder,
+    true,
+  );
+
+  setVisible(false);
+  flush();
+  ipc.explorerOpen.mockResolvedValueOnce("replacement-root");
+  setVisible(true);
+  flush();
+  await waitFor(() =>
+    expect(ipc.explorerSetExpanded).toHaveBeenLastCalledWith(
+      "replacement-root",
+      folder,
+      true,
+    ),
+  );
+});
+
 it("reacts to Git decoration frames and releases native work while collapsed", async () => {
   const [visible, setVisible] = createSignal(true);
   const [showHidden, setShowHidden] = createSignal(false);

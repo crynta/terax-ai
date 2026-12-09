@@ -121,6 +121,6 @@ export function useExplorer(
     nodes,
     openingError,
     retry: () => retry((value) => value + 1),
-    isCurrent: (rootId: string) => current === rootId && isVisible(),
+    isCurrent: (rootId: string) => current === rootId && untrack(isVisible),
   };
 }
