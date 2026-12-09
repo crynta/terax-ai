@@ -1,8 +1,6 @@
 import { commands, type PaneNode, type Tab } from "@/core/commands";
-import {
-  PaneContent,
-  type PaneContentRegistry,
-} from "@/features/panes";
+import { PaneContent, type PaneContentRegistry } from "@/features/panes";
+import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import {
   AiContentGenerator02Icon,
@@ -138,12 +136,17 @@ export function WorkspaceInputBar(props: {
   home: string | null;
   branch?: string | null;
   assistantVisible: boolean;
+  providerConfigured?: boolean;
+  providersLoading?: boolean;
+  onConnect?(): void;
   conversationVisible?: boolean;
   onMode: (value: InputMode) => void;
   registry?: PaneContentRegistry;
 }) {
   const open = () => props.block || props.assistantVisible;
-  const mode = () => (props.assistantVisible ? "ai" : "shell");
+  const assistant = () =>
+    props.assistantVisible && props.providerConfigured !== false;
+  const mode = () => (assistant() ? "ai" : "shell");
   const shellPrompt = () =>
     props.block && props.prompt && props.leafId !== undefined
       ? { Shell: props.prompt, leaf: props.leafId }
@@ -161,7 +164,9 @@ export function WorkspaceInputBar(props: {
     () => ({
       open: open(),
       terminal: props.terminal,
-      assistant: props.assistantVisible || !!props.conversationVisible,
+      assistant:
+        props.providerConfigured !== false &&
+        (props.assistantVisible || !!props.conversationVisible),
     }),
     ({ open, terminal, assistant }) => {
       if (open || assistant) setMounted(true);
@@ -179,7 +184,7 @@ export function WorkspaceInputBar(props: {
   );
 
   createEffect(
-    () => props.assistantVisible && chatLoaded(),
+    () => assistant() && chatLoaded(),
     (visible) => {
       if (!visible) return;
       const frame = requestAnimationFrame(() => {
@@ -203,7 +208,26 @@ export function WorkspaceInputBar(props: {
         inert={!open()}
       >
         <div>
-          <div class="shrink-0 border-t border-border/60 bg-foreground/[0.02] px-3 py-2">
+          <Show
+            when={
+              props.providerConfigured === false &&
+              !props.block &&
+              !props.providersLoading
+            }
+          >
+            <div class="flex min-h-10 items-center justify-between gap-3 border-t border-border/60 px-3 py-2 text-xs">
+              <span class="text-muted-foreground">
+                Connect an AI provider or configure a local model.
+              </span>
+              <Button size="xs" onClick={props.onConnect}>
+                Connect provider
+              </Button>
+            </div>
+          </Show>
+          <div
+            hidden={props.providerConfigured === false && !props.block}
+            class="shrink-0 border-t border-border/60 bg-foreground/[0.02] px-3 py-2"
+          >
             <div class="flex flex-col gap-2 rounded-lg px-1 py-1">
               <Show when={props.terminal}>
                 <div class="flex flex-wrap items-center gap-1.5">
@@ -241,13 +265,10 @@ export function WorkspaceInputBar(props: {
                     {(prompt) => {
                       const Shell = prompt().Shell;
                       return (
-                        <div
-                          hidden={props.assistantVisible}
-                          inert={props.assistantVisible}
-                        >
+                        <div hidden={assistant()} inert={assistant()}>
                           <Shell
                             leafId={prompt().leaf}
-                            focused={!props.assistantVisible}
+                            focused={!assistant()}
                             shortcut={props.shortcut ?? ""}
                           />
                         </div>
@@ -257,14 +278,14 @@ export function WorkspaceInputBar(props: {
                   <Show
                     when={
                       chatLoaded() ||
-                      props.assistantVisible ||
-                      props.conversationVisible
+                      (props.providerConfigured !== false &&
+                        (props.assistantVisible || props.conversationVisible))
                     }
                   >
                     <div
                       ref={composer}
-                      hidden={!props.assistantVisible}
-                      inert={!props.assistantVisible}
+                      hidden={!assistant()}
+                      inert={!assistant()}
                     >
                       <PaneContent
                         content={{
@@ -286,7 +307,11 @@ export function WorkspaceInputBar(props: {
                   </Show>
                 </div>
                 <Show
-                  when={props.block && (props.prompt || props.registry?.chat)}
+                  when={
+                    props.providerConfigured !== false &&
+                    props.block &&
+                    (props.prompt || props.registry?.chat)
+                  }
                 >
                   <div class="shrink-0 pb-px">
                     <ModeToggle mode={mode()} onMode={props.onMode} />

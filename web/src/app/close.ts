@@ -18,9 +18,11 @@ export function canOptOutOfClosePrompt(plan: ClosePlan) {
 export function reportError(error: unknown) {
   toast.error("Could not complete the action", {
     description:
-      typeof error === "object" && !(error instanceof Error)
-        ? JSON.stringify(error)
-        : String(error),
+      error === "DirtyEditors"
+        ? "Save or close unsaved editor tabs before switching workspace."
+        : typeof error === "object" && !(error instanceof Error)
+          ? JSON.stringify(error)
+          : String(error),
   });
 }
 

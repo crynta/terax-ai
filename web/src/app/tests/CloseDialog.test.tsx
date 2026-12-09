@@ -1,5 +1,6 @@
 import { CloseDialog } from "@/app/CloseDialog";
-import { createCloseController } from "@/app/close";
+import { toast } from "@/ui/toast";
+import { createCloseController, reportError } from "@/app/close";
 import { type ClosePlan, commands } from "@/core/commands";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
@@ -32,6 +33,7 @@ beforeEach(() => {
       configurable: true,
       value(this: HTMLDialogElement) {
         this.setAttribute("open", "");
+        this.querySelector<HTMLElement>("[autofocus]")?.focus();
       },
     },
     close: {
@@ -73,6 +75,7 @@ it("discards the opt-out on cancel and saves it durably before confirmed quit", 
   });
   await controller.request({ kind: "window" });
   flush();
+  expect(document.activeElement).toBe(getByRole("button", { name: "Cancel" }));
   const checkbox = () => getByRole("checkbox", { name: optOutLabel });
   fireEvent.click(checkbox());
   fireEvent.click(getByRole("button", { name: "Cancel" }));
@@ -252,3 +255,16 @@ it.each([true, false])(
     expect(commands.workspaceClose).not.toHaveBeenCalled();
   },
 );
+
+it("explains how to switch workspaces after a dirty editor rejection", () => {
+  const notify = vi.spyOn(toast, "error");
+  try {
+    reportError("DirtyEditors");
+    expect(notify).toHaveBeenCalledWith("Could not complete the action", {
+      description:
+        "Save or close unsaved editor tabs before switching workspace.",
+    });
+  } finally {
+    notify.mockRestore();
+  }
+});

@@ -3,6 +3,13 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 
+vi.mock("@/app/providerAvailability", () => ({
+  providerAvailability: () => ({
+    configured: () => true,
+    ready: () => true,
+    available: () => true,
+  }),
+}));
 vi.mock("@/core/state", () => ({ useTopic: () => ({}) }));
 vi.mock("@/core/workspace", () => ({
   workspaceTopics: () => ({

@@ -1,6 +1,14 @@
 import { CloseDialog } from "@/app/CloseDialog";
 import { reportError } from "@/app/close";
 import { NewFileDialog } from "@/app/NewFileDialog";
+import { providerAvailability } from "@/app/providerAvailability";
+import { Button } from "@/ui/button";
+import { Icon } from "@/ui/Icon";
+import {
+  Message01Icon,
+  Loading03Icon,
+  AlertCircleIcon,
+} from "@hugeicons/core-free-icons";
 import { repositorySummary } from "@/app/repositorySummary";
 import {
   AfterFirstShow,
@@ -63,7 +71,7 @@ import {
 import { createSidebar, Sidebar } from "@/features/sidebar";
 import { SpaceSwitcher } from "@/features/spaces";
 import { StatusBar } from "@/features/statusbar";
-import { AgentLauncher, TabBar } from "@/features/tabs";
+import { loadAgentLauncher, TabBar } from "@/features/tabs";
 import type { createTerminalFeature } from "@/features/terminal";
 import {
   loadTerminalDiagnostics,
@@ -86,6 +94,7 @@ const LspStatusPill = lazy(loadLspStatusPill, {
   export: "LspStatusPill",
 });
 
+const AgentLauncher = lazy(loadAgentLauncher, { export: "AgentLauncher" });
 const ChatSurface = lazy(loadChatSurface);
 const WorkspacePalette = lazy(loadWorkspacePalette);
 const BenchBridge = __TERAX_BENCH__ ? lazy(loadBenchBridge) : null;
@@ -119,11 +128,13 @@ export function App(props: {
     ? (useTopic("settings") as { value?: Settings_Serialize })
     : undefined;
   if (native && terminalDiagnosticsEnabled()) {
-    void loadTerminalDiagnostics().then(({ installTerminalDiagnostics }) =>
-      installTerminalDiagnostics(
-        () => prefs?.value?.terminalRenderer ?? "auto",
-      ),
-    );
+    void loadTerminalDiagnostics()
+      .then(({ installTerminalDiagnostics }) =>
+        installTerminalDiagnostics(
+          () => prefs?.value?.terminalRenderer ?? "auto",
+        ),
+      )
+      .catch(reportError);
   }
   const entities = native
     ? (useTopic("agents") as { value?: Record<string, AgentEntity_Serialize> })
@@ -172,14 +183,62 @@ export function App(props: {
   const [palette, setPalette] = createSignal<
     "commands" | "files" | "content" | null
   >(null);
-  const [dialog, setDialog] = createSignal<"editor" | "agents" | null>(null);
+  const [dialog, setDialog] = createSignal<
+    { kind: "editor" } | { kind: "agents"; back?: () => void } | null
+  >(null);
+  function launchAgents(back?: () => void) {
+    setDialog({ kind: "agents", back });
+  }
   const [assistantVisible, setAssistantVisible] = createSignal(false);
   const [mini, setMini] = createSignal(false);
   const [selection, setSelection] =
     createSignal<Extract<Attachment, { kind: "selection" }>>();
-  const openAssistant = () => {
-    setMini(false);
+  const providers = providerAvailability(
+    native,
+    () => prefs?.value,
+    reportError,
+  );
+  const [agentStatus, setAgentStatus] = createSignal<{
+    label: string;
+    error?: boolean;
+  }>();
+  const controlsHost = document.createElement("div");
+  controlsHost.className = "flex items-center gap-1";
+  const [awaitingProvider, setAwaitingProvider] = createSignal(false);
+  createEffect(
+    () =>
+      awaitingProvider() && providers.ready()
+        ? providers.configured()
+        : undefined,
+    (configured) => {
+      if (configured === undefined) return;
+      setAwaitingProvider(false);
+      if (!configured) {
+        setAssistantVisible(true);
+        setMini(false);
+        setSelection(undefined);
+        setAttachment(undefined);
+        settings("models");
+      }
+    },
+  );
+  function canOpenAssistant() {
+    if (providers.configured()) return true;
+    if (!providers.ready()) {
+      setAwaitingProvider(true);
+      return true;
+    }
     setAssistantVisible(true);
+    settings("models");
+    return false;
+  }
+  const openAssistant = () => {
+    if (canOpenAssistant()) setAssistantVisible(true);
+  };
+  const openConversation = () => setMini(true);
+  const toggleMini = () => {
+    if (mini()) setMini(false);
+    else if (canOpenAssistant()) openConversation();
   };
   function privateTerminal() {
     const tab = active();
@@ -187,12 +246,13 @@ export function App(props: {
   }
 
   const toggleAssistant = () => {
-    setMini(false);
-    setAssistantVisible((open) => !open);
+    if (assistantVisible() && providers.configured())
+      setAssistantVisible(false);
+    else openAssistant();
   };
   const setInputMode = (mode: InputMode) => {
-    setMini(false);
-    setAssistantVisible(mode === "ai");
+    if (mode === "ai") openAssistant();
+    else setAssistantVisible(false);
   };
   const [visible, setVisible] = createSignal<{
     tab: number;
@@ -200,9 +260,9 @@ export function App(props: {
   }>();
   const [attachment, setAttachment] = createSignal<string>();
   function attachFile(path: string) {
-    if (privateTerminal()) return;
+    if (privateTerminal() || !canOpenAssistant()) return;
     setAttachment(path);
-    openAssistant();
+    setAssistantVisible(true);
   }
   let explorer: FileExplorerHandle | undefined;
   let pendingSearch = false;
@@ -302,11 +362,11 @@ export function App(props: {
     activeTab: active,
     root,
     agents: () => entities?.value,
-    assistantVisible,
+    assistantVisible: () => assistantVisible() || mini(),
     visiblePaneIds: () =>
       visible()?.tab === active()?.id ? visible()?.leaves : undefined,
     activateAgent: (notification) => {
-      if (notification.source === "local") openAssistant();
+      if (notification.source === "local") openConversation();
       else if (notification.tabId != null)
         activateAgent(notification.tabId, notification.leafId);
     },
@@ -362,9 +422,9 @@ export function App(props: {
     beginEditorNavigation: paneRuntime.beginEditorNavigation,
     toggleAssistant,
     attach: (text) => {
-      if (privateTerminal()) return;
+      if (privateTerminal() || !canOpenAssistant()) return;
       setSelection({ kind: "selection", source: "terminal", text });
-      openAssistant();
+      setAssistantVisible(true);
     },
   });
   const review = async () => {
@@ -433,7 +493,7 @@ export function App(props: {
     "tab.newBlock": () => terminal(true),
     "tab.newPrivate": () => terminal(false, true),
     "tab.newPreview": () => open({ kind: "preview", url: "" }),
-    "tab.newEditor": () => setDialog("editor"),
+    "tab.newEditor": () => setDialog({ kind: "editor" }),
     "tab.close": () => {
       const tab = active();
       if (tab)
@@ -494,20 +554,17 @@ export function App(props: {
     "commandPalette.files": () => setPalette("files"),
     "commandPalette.content": () => setPalette("content"),
     "ai.toggle": toggleAssistant,
-    "ai.toggleMini": () => {
-      setMini((open) => !open);
-    },
+    "ai.toggleMini": toggleMini,
     "ai.askSelection": () => {
-      if (privateTerminal()) return;
-      const terminal = paneRuntime.terminal();
-      const text = terminal?.selection?.() ?? window.getSelection()?.toString();
+      if (privateTerminal() || !canOpenAssistant()) return;
+      const text = activeSelection();
       if (!text?.trim()) return;
       setSelection({
         kind: "selection",
         source: active()?.kind === "terminal" ? "terminal" : "editor",
         text,
       });
-      openAssistant();
+      setAssistantVisible(true);
     },
     "agent.focusAttention": () => {
       const id = summary?.value?.nextWaiting;
@@ -543,14 +600,13 @@ export function App(props: {
     ...shellHandlers,
     ...runtimeHandlers(),
   }));
-  const hasSelection = () => {
-    const terminal = paneRuntime.terminal();
-    return !!(
-      terminal?.selection
-        ? terminal.selection()
-        : window.getSelection()?.toString()
-    )?.trim();
-  };
+  function activeSelection() {
+    return (
+      paneRuntime.terminal()?.selection?.() ??
+      paneRuntime.editor()?.selection?.()
+    );
+  }
+  const hasSelection = () => !!activeSelection()?.trim();
   const overrides = () => prefs?.value?.shortcuts;
   const shortcut = (id: keyof ShortcutHandlers) =>
     shortcutLabel(id, overrides());
@@ -558,7 +614,7 @@ export function App(props: {
     handlers,
     user: overrides,
     isDisabled: (id, e) =>
-      !!(palette() || dialog() || close.pending()) ||
+      !!close.pending() ||
       (Object.hasOwn(runtimeHandlers(), id) && !runtimeHandlers()[id]) ||
       shellShortcutDisabled(id, e, { activeTab: active(), hasSelection }),
   });
@@ -739,14 +795,14 @@ export function App(props: {
           selection={selection()}
           onSelectionConsumed={() => setSelection(undefined)}
           onRunInTerminal={
-            paneRuntime.terminal()?.submit && !privateTerminal()
-              ? (command) => {
-                  void runPaneAction(() =>
-                    paneRuntime.terminal()?.submit?.(command),
-                  );
-                }
+            !privateTerminal()
+              ? paneRuntime.terminal()?.insertCommand
               : undefined
           }
+          controlsHost={assistantVisible() && !zen() ? controlsHost : undefined}
+          providerAvailable={providers.available}
+          onApprovalPending={openConversation}
+          onAgentStatus={setAgentStatus}
           attachmentPath={pane.attachment}
           onAttachmentConsumed={pane.consumeAttachment}
           onReviewEdit={async (sessionId, edit) => {
@@ -756,7 +812,7 @@ export function App(props: {
             setMini(false);
           }}
           onClose={() => setMini(false)}
-          onOpenSettings={() => settings("models")}
+          onOpenSettings={(section = "models") => settings(section)}
         />
       </Loading>
     ),
@@ -770,7 +826,7 @@ export function App(props: {
           onOpenCommandPalette={() => setPalette("commands")}
           onOpenSettings={() => settings()}
           onActivateAgent={activateAgent}
-          onActivateLocalAgent={openAssistant}
+          onActivateLocalAgent={openConversation}
           agents={summary?.value}
           agentEntities={Object.values(entities?.value ?? {})}
           searchTarget={paneRuntime.search()}
@@ -800,8 +856,9 @@ export function App(props: {
               agents={entities?.value}
               compact={compact()}
               onClose={close.request}
-              onNewEditor={() => setDialog("editor")}
-              onLaunchAgents={() => setDialog("agents")}
+              terminalCwd={root()}
+              onNewEditor={() => setDialog({ kind: "editor" })}
+              onLaunchAgents={launchAgents}
               onNewGitGraph={() => void openGitHistory().catch(reportError)}
             />
           )}
@@ -886,6 +943,9 @@ export function App(props: {
                 consumeAttachment={() => setAttachment(undefined)}
                 conversationVisible={mini()}
                 assistantVisible={assistantVisible()}
+                providerConfigured={providers.configured()}
+                providersLoading={!providers.ready()}
+                onConnect={() => settings("models")}
                 onMode={setInputMode}
                 registry={registry}
               />
@@ -932,17 +992,70 @@ export function App(props: {
             (active() as Extract<Tab_Serialize, { kind: "terminal" }>).private
           }
           showHidden={prefs?.value?.showHidden}
-          onOpenAi={toggleAssistant}
+          agentControls={
+            <Show when={agentStatus()}>
+              {(status) => (
+                <button
+                  type="button"
+                  title="Open AI log"
+                  onClick={openConversation}
+                  class={[
+                    "flex h-6 items-center gap-1.5 rounded-md border px-1.5 text-[11px]",
+                    status().error
+                      ? "border-destructive/40 text-destructive"
+                      : "border-border/60 text-muted-foreground",
+                  ]}
+                >
+                  <Icon
+                    icon={status().error ? AlertCircleIcon : Loading03Icon}
+                    size={12}
+                    class={status().error ? "" : "animate-spin"}
+                  />
+                  <span class="max-w-[180px] truncate">{status().label}</span>
+                </button>
+              )}
+            </Show>
+          }
+          composerControls={
+            assistantVisible() && providers.configured() ? (
+              <div class="flex items-center gap-1">
+                {controlsHost}
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  title="Close AI panel"
+                  aria-label="Close AI panel"
+                  onClick={() => setAssistantVisible(false)}
+                >
+                  {shortcut("ai.toggle")}
+                </Button>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  title={
+                    mini() ? "Close AI chat window" : "Open AI chat window"
+                  }
+                  aria-label={
+                    mini() ? "Close AI chat window" : "Open AI chat window"
+                  }
+                  onClick={toggleMini}
+                >
+                  <Icon icon={Message01Icon} size={13} />
+                </Button>
+              </div>
+            ) : undefined
+          }
+          onOpenAi={openAssistant}
           aiShortcut={shortcut("ai.toggle")}
         />
       </Show>
       {native && <UpdaterNotice />}
       <TabSwitcherHud view={space()} controller={switcher} />
-      <Show when={palette()} keyed>
+      <Show when={palette()}>
         {(mode) => (
           <Loading>
             <WorkspacePalette
-              initialMode={mode}
+              initialMode={mode()}
               handlers={handlers()}
               shortcut={shortcut}
               openShortcuts={() => settings("shortcuts")}
@@ -976,14 +1089,14 @@ export function App(props: {
                       void runPaneAction(() => paneRuntime.editor()?.saveAs?.())
                   : undefined
               }
-              launchAgents={() => setDialog("agents")}
+              launchAgents={() => launchAgents()}
               insertCommand={paneRuntime.terminal()?.insertCommand}
               onDismiss={() => setPalette(null)}
             />
           </Loading>
         )}
       </Show>
-      <Show when={dialog() === "editor" && meta()}>
+      <Show when={dialog()?.kind === "editor" && meta()}>
         {(s) => (
           <NewFileDialog
             root={root()}
@@ -993,20 +1106,30 @@ export function App(props: {
           />
         )}
       </Show>
-      <Show when={dialog() === "agents"}>
+      <Show when={dialog()?.kind === "agents"}>
         <ShellDialog title="Launch agents" onDismiss={() => setDialog(null)}>
           <Show when={meta()}>
             {(s) => (
-              <AgentLauncher
-                spaceId={s().id}
-                cwd={root()}
-                commands={prefs?.value?.agentLaunchCommands}
-                onBack={() => setDialog(null)}
-                onLaunched={(tabId, request, ownerId) => {
-                  terminalFeature?.launch(tabId, ownerId, request);
-                  setDialog(null);
-                }}
-              />
+              <Loading
+                fallback={
+                  <p class="text-sm text-muted-foreground">Loading agents…</p>
+                }
+              >
+                <AgentLauncher
+                  spaceId={s().id}
+                  cwd={root()}
+                  commands={prefs?.value?.agentLaunchCommands}
+                  onBack={() => {
+                    const current = dialog();
+                    setDialog(null);
+                    if (current?.kind === "agents") current.back?.();
+                  }}
+                  onLaunched={(tabId, request, ownerId) => {
+                    terminalFeature?.launch(tabId, ownerId, request);
+                    setDialog(null);
+                  }}
+                />
+              </Loading>
             )}
           </Show>
         </ShellDialog>
@@ -1022,7 +1145,7 @@ export function App(props: {
       )}
       <CloseDialog
         plan={close.pending()}
-        tabs={space()?.tabs ?? []}
+        tabs={panels()}
         onCancel={close.cancel}
         onConfirm={close.confirm}
       />

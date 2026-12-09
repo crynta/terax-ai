@@ -148,3 +148,25 @@ it("resolves cwd from a focused nested leaf and falls back to tab cwd", () => {
   expect(activeTerminalCwd({ ...terminal, activeLeafId: 6 })).toBe("/repo");
   expect(activeTerminalCwd(undefined)).toBeNull();
 });
+
+it("keeps the block shell prompt active when an AI action opens provider settings", () => {
+  const ui = render(() => (
+    <WorkspaceInputBar
+      native={false}
+      block
+      terminal
+      leafId={2}
+      prompt={(p) => <input aria-label="Shell prompt" disabled={!p.focused} />}
+      cwd={null}
+      home={null}
+      assistantVisible
+      providerConfigured={false}
+      onMode={vi.fn()}
+    />
+  ));
+  expect(
+    (ui.getByRole("textbox", { name: "Shell prompt" }) as HTMLInputElement)
+      .disabled,
+  ).toBe(false);
+  expect(ui.queryByRole("button", { name: "AI" })).toBeNull();
+});

@@ -1,5 +1,6 @@
 import { App } from "@/app/App";
-import { commands } from "@/core/commands";
+import { commands as keys } from "@/core/settingsBindings";
+import { type ClosePlan, commands } from "@/core/commands";
 import { useTopic } from "@/core/state";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { homeDir } from "@tauri-apps/api/path";
@@ -27,13 +28,17 @@ vi.mock("@/core/state", () => ({
 vi.mock("@/features/settings/appearance/themeEditBridge", () => ({
   installThemeEditing: vi.fn(),
 }));
+const pendingClose = vi.hoisted(() =>
+  vi.fn<() => ClosePlan | null>(() => null),
+);
 vi.mock("@/app/windowLifecycle", () => ({
   createWindowLifecycle: () => ({
-    close: { pending: () => null, request: vi.fn() },
+    close: { pending: pendingClose, request: vi.fn() },
   }),
 }));
 vi.mock("@/core/commands", () => ({
   commands: {
+    openSettingsWindow: vi.fn(async () => null),
     controlFrontendReady: vi.fn(async () => {}),
     workspaceCommand: vi.fn(async () => null),
     scmGetTarget: vi.fn(async () => null),
@@ -42,11 +47,16 @@ vi.mock("@/core/commands", () => ({
       summaryPath: "/work",
       graphPath: "/work",
     })),
+    fsWarmIndex: vi.fn(async () => null),
     paletteQuery: vi.fn(),
     paletteRecordUse: vi.fn(async () => null),
     scmOpen: vi.fn(async () => ({ summaryTopic: "git:1", repoRoot: "/work" })),
     ptyShellName: vi.fn(async () => "sh"),
   },
+}));
+
+vi.mock("@/core/settingsBindings", () => ({
+  commands: { settingsKeyMasks: vi.fn(async () => []) },
 }));
 
 beforeEach(() => {
@@ -63,6 +73,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  pendingClose.mockReturnValue(null);
   vi.unstubAllGlobals();
 });
 
@@ -297,6 +308,12 @@ it("routes real palette selections to the focused terminal and registered explor
     const trigger = view.getByRole("button", { name: "Command palette" });
     fireEvent.click(trigger);
     const input = await view.findByRole("combobox");
+    fireEvent.keyDown(input, { key: "o", ctrlKey: true, shiftKey: true });
+    flush();
+    expect(view.getByRole("combobox")).toBe(input);
+    expect(input.getAttribute("placeholder")).toMatch(/Go to file/);
+    fireEvent.keyDown(input, { key: "p", ctrlKey: true, shiftKey: true });
+    flush();
     fireEvent.input(input, { target: { value: ">git" } });
     await view.findByRole("option", { name: "git status" });
     fireEvent.keyDown(input, { key: "Enter" });
@@ -382,4 +399,105 @@ it("attaches a terminal renderer to the Rust-provisioned managed agent tab", asy
   setManaged(true);
   flush();
   expect(await view.findByText("PTY leaf 91")).toBeTruthy();
+});
+
+it("opens Models and shows Connect provider until a cloud key or a local model is configured", async () => {
+  const [local, setLocal] = createSignal(false);
+  vi.mocked(useTopic).mockImplementation((name) => {
+    if (name === "settings")
+      return {
+        get value() {
+          return {
+            ollamaBaseURL: "http://localhost:11434",
+            ollamaModelId: local() ? "local-chat" : "",
+            lspActivation: {},
+          };
+        },
+      };
+    return {};
+  });
+  const chat = vi.fn(() => <textarea aria-label="Local composer" />);
+  const ui = render(() => <App registry={{ chat, explorer: () => null }} />);
+  await vi.waitFor(() => expect(keys.settingsKeyMasks).toHaveBeenCalledOnce());
+  fireEvent.click(ui.getByTitle("Open AI agent"));
+  await ui.findByText("Connect provider");
+  expect(commands.openSettingsWindow).toHaveBeenCalledWith("models");
+  expect(chat).not.toHaveBeenCalled();
+  setLocal(true);
+  flush();
+  await ui.findByLabelText("Local composer");
+  expect(ui.queryByTitle("Open AI agent")).toBeNull();
+  fireEvent.click(ui.getByLabelText("Open AI chat window"));
+  flush();
+  fireEvent.click(ui.getByLabelText("Close AI panel"));
+  flush();
+  fireEvent.click(ui.getByTitle("Open AI agent"));
+  flush();
+  expect(ui.getByLabelText("Close AI chat window")).toBeTruthy();
+  expect(chat).toHaveBeenCalledOnce();
+});
+
+it("names an unsaved editor in an inactive space and blocks global shortcuts during the close prompt", () => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+  const editor = {
+    id: 8,
+    kind: "editor",
+    title: "other.txt",
+    path: "/other.txt",
+    dirty: true,
+    cold: false,
+    preview: false,
+    overrideLanguage: null,
+  };
+  vi.mocked(useTopic).mockImplementation((topic) =>
+    topic === "workspace"
+      ? {
+          value: {
+            activeId: "a",
+            spaces: [
+              { id: "a", name: "A", root: "/a", env: { kind: "local" } },
+              { id: "b", name: "B", root: "/b", env: { kind: "local" } },
+            ],
+            openEditors: [{ spaceId: "b", tab: editor }],
+          },
+        }
+      : {},
+  );
+  pendingClose.mockReturnValue({
+    target: {
+      kind: "deletedPaths",
+      env: { kind: "local" },
+      paths: ["/other.txt"],
+      dirty: true,
+    },
+    closeTabIds: [8],
+    leafIds: [],
+    busyLeafIds: [],
+    dirtyTabIds: [8],
+    affectedSpaceIds: ["b"],
+    closeWindow: false,
+  });
+  try {
+    const ui = render(() => (
+      <App registry={{ editor: () => null, explorer: () => null }} />
+    ));
+    expect(ui.getByRole("dialog").textContent).toContain(
+      '"other.txt" has unsaved changes',
+    );
+    fireEvent.keyDown(ui.getByRole("dialog"), {
+      key: "t",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    expect(commands.workspaceCommand).not.toHaveBeenCalled();
+    ui.unmount();
+  } finally {
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+  }
 });
