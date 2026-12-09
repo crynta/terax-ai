@@ -40,6 +40,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   document.documentElement.className = "";
+  document.documentElement.style.colorScheme = "";
   vi.unstubAllGlobals();
 });
 
@@ -85,6 +86,7 @@ it("hydrates both topic snapshots and keeps hover previews out of persistent set
   flush();
   const root = document.documentElement;
   expect(root.classList.contains("light")).toBe(true);
+  expect(root.style.colorScheme).toBe("light");
   expect(root.style.getPropertyValue("--primary")).toBe("#fab123");
   theme.previewThemeId("nord");
   flush();
@@ -113,6 +115,7 @@ it("hydrates both topic snapshots and keeps hover previews out of persistent set
   media.dispatchEvent(Object.assign(new Event("change"), { matches: true }));
   flush();
   expect(view.container.textContent).toBe("dark terax-default");
+  expect(root.style.colorScheme).toBe("dark");
   expect(root.style.getPropertyValue("--primary")).toBe("");
   expect(root.style.getPropertyValue("--terminal-background")).toBe("");
   expect(ipc.applyVibrancy).not.toHaveBeenCalled();
@@ -249,5 +252,32 @@ it("renders the same pre-paint script in both windows", () => {
     ).match(/<script>[\s\S]*?<\/script>/)?.[0];
   const main = prepaint("index.html");
   expect(main).toContain("terax-ui-theme-shadow");
+  expect(main).toContain("style.colorScheme = resolved");
   expect(prepaint("settings.html")).toBe(main);
+});
+
+it("keeps the committed theme visible until the settings stream catches up and reverts a failed save", async () => {
+  const { theme, setPrefs } = mount();
+  setPrefs({ themeId: "terax-default" });
+  flush();
+  theme.previewThemeId("nord");
+  flush();
+  const saving = theme.setThemeId("nord");
+  flush();
+  expect(theme.activeTheme.id).toBe("nord");
+  await saving;
+  flush();
+  expect(theme.activeTheme.id).toBe("nord");
+  setPrefs({ themeId: "nord" });
+  flush();
+  setPrefs({ themeId: "kanagawa" });
+  flush();
+  expect(theme.activeTheme.id).toBe("kanagawa");
+  ipc.invoke.mockRejectedValueOnce(new Error("Write failed"));
+  const failed = theme.setThemeId("nord");
+  flush();
+  expect(theme.activeTheme.id).toBe("nord");
+  await expect(failed).rejects.toThrow("Write failed");
+  flush();
+  expect(theme.activeTheme.id).toBe("kanagawa");
 });

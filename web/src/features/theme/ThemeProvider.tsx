@@ -97,6 +97,11 @@ export function ThemeProvider(props: {
   const [localId, setLocalId] = createSignal(
     readShadow(THEME_KEY) ?? DEFAULT_THEME_ID,
   );
+  const [pendingId, setPendingId] = createSignal<{
+    id: string;
+    saved: boolean;
+  }>();
+  let themeWrite = 0;
   const [preview, setPreview] = createSignal<string | null>(null);
   const media = window.matchMedia("(prefers-color-scheme: dark)");
   const [systemDark, setSystemDark] = createSignal(media.matches);
@@ -108,10 +113,20 @@ export function ThemeProvider(props: {
     const pref = preferences()?.theme;
     return isMode(pref) ? pref : localMode();
   });
-  const themeId = createMemo(() => {
+  const storedId = () => {
     const id = preferences()?.themeId;
     return typeof id === "string" ? id : localId();
-  });
+  };
+  const themeId = createMemo(() => pendingId()?.id ?? storedId());
+  createEffect(
+    () => {
+      const pending = pendingId();
+      return pending?.saved && preferences()?.themeId === pending.id;
+    },
+    (acknowledged) => {
+      if (acknowledged) setPendingId(undefined);
+    },
+  );
   const resolved = createMemo(() => {
     const pref = mode();
     return pref === "system" ? (systemDark() ? "dark" : "light") : pref;
@@ -144,6 +159,7 @@ export function ThemeProvider(props: {
     () => [resolved(), active()] as const,
     ([appearance, theme]) => {
       const root = document.documentElement;
+      root.style.colorScheme = appearance;
       root.classList.toggle("dark", appearance === "dark");
       root.classList.toggle("light", appearance === "light");
       if (theme.id === DEFAULT_THEME_ID) clearTheme();
@@ -226,8 +242,19 @@ export function ThemeProvider(props: {
     },
     async setThemeId(id) {
       setPreview(null);
-      if (native) await commands.settingsUpdate({ themeId: id }, null);
-      else setLocalId(id);
+      if (!native) {
+        setLocalId(id);
+        return;
+      }
+      const write = ++themeWrite;
+      setPendingId({ id, saved: false });
+      try {
+        await commands.settingsUpdate({ themeId: id }, null);
+        if (write === themeWrite) setPendingId({ id, saved: true });
+      } catch (error) {
+        if (write === themeWrite) setPendingId(undefined);
+        throw error;
+      }
     },
   };
   return (
