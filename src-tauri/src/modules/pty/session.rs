@@ -33,6 +33,7 @@ const EXIT_ACK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Writes queued ahead of the writer thread; a full queue applies async
 /// backpressure to `pty_write` instead of growing without bound.
 const INPUT_QUEUE: usize = 64;
+const MAX_WRITE_BYTES: usize = 64 * 1024;
 // Three small threads per PTY: keep their stacks small. The reader calls
 // Tauri's event emit, so it keeps a little more than the others.
 const READER_STACK: usize = 256 * 1024;
@@ -78,10 +79,13 @@ impl InputMessage {
                     }),
             };
             bytes.and_then(|bytes| {
-                writer.write_all(&bytes).map_err(|e| {
-                    log::debug!("pty write failed: {e}");
-                    e.to_string()
-                })
+                for chunk in bytes.chunks(MAX_WRITE_BYTES) {
+                    writer.write_all(chunk).map_err(|e| {
+                        log::debug!("pty write failed: {e}");
+                        e.to_string()
+                    })?;
+                }
+                Ok(())
             })
         };
         if let Some(done) = self.done {

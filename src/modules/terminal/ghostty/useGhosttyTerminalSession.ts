@@ -33,6 +33,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { isAgentActivePty } from "../lib/agentActivity";
+import { BoundedPtyWriter } from "../lib/BoundedPtyWriter";
 import { openPty, type PtyHandlers, type PtySession } from "../lib/pty-bridge";
 import { writeTerminalClipboard } from "../lib/terminalClipboard";
 import { LatestClipboardWrite } from "@/modules/terminal/lib/LatestClipboardWrite";
@@ -75,8 +76,6 @@ type GhosttySessionFailure = {
 
 const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
-const MAX_PENDING_INPUT_BYTES = 256 * 1024;
-const MAX_WRITE_BATCH_BYTES = 64 * 1024;
 
 type Callbacks = {
   onModel?: (model: GhosttyTerminalModelApi | null) => void;
@@ -100,7 +99,7 @@ export type GhosttySession = {
   cancelFocusRetry: (() => void) | null;
   pty: PtySession | null;
   ptyResize: PtyResizeDelivery;
-  writer: BoundedPtyWriter;
+  writer: BoundedPtyWriter<PtySession>;
   container: HTMLDivElement | null;
   callbacks: Callbacks;
   visible: boolean;
@@ -1286,119 +1285,6 @@ async function updateSessionFont(
   ghosttyBlocks(session.leafId)?.changed();
   if (session.surfaceOptions)
     session.surfaceOptions = { ...session.surfaceOptions, metrics };
-}
-
-type PtyWrite =
-  | Uint8Array
-  | {
-      run(id: number): Promise<unknown>;
-      readonly byteLength: number;
-      cancel?(): void;
-    };
-
-class BoundedPtyWriter {
-  private readonly queue: PtyWrite[] = [];
-  private pty: PtySession | null = null;
-  private flushing = false;
-  private disposed = false;
-  pendingBytes = 0;
-
-  constructor(private readonly onError: (error: unknown) => void) {}
-
-  attach(pty: PtySession): void {
-    if (this.disposed) return;
-    this.pty = pty;
-    void this.flush();
-  }
-
-  detach(): void {
-    this.pty = null;
-  }
-
-  clear(): void {
-    for (const entry of this.queue) {
-      if (!(entry instanceof Uint8Array)) entry.cancel?.();
-    }
-    this.queue.length = 0;
-    this.pendingBytes = 0;
-  }
-
-  enqueue(write: PtyWrite): boolean {
-    if (
-      this.disposed ||
-      this.pendingBytes + write.byteLength > MAX_PENDING_INPUT_BYTES ||
-      (write.byteLength === 0 && write instanceof Uint8Array)
-    )
-      return false;
-    this.queue.push(write);
-    this.pendingBytes += write.byteLength;
-    void this.flush();
-    return true;
-  }
-
-  dispose(): void {
-    this.disposed = true;
-    this.pty = null;
-    this.clear();
-  }
-
-  private async flush(): Promise<void> {
-    if (this.flushing || this.disposed || !this.pty) return;
-    this.flushing = true;
-    try {
-      while (!this.disposed && this.pty && this.queue.length > 0) {
-        const pty = this.pty;
-        const first = this.queue[0];
-        try {
-          if (first instanceof Uint8Array) {
-            await pty.write(this.takeBatch(first));
-          } else {
-            this.queue.shift();
-            this.pendingBytes -= first.byteLength;
-            await first.run(pty.id);
-          }
-        } catch (error) {
-          this.onError(error);
-          return;
-        }
-      }
-    } finally {
-      this.flushing = false;
-      if (!this.disposed && this.pty && this.queue.length > 0) {
-        queueMicrotask(() => void this.flush());
-      }
-    }
-  }
-
-  private takeBatch(first: Uint8Array): Uint8Array {
-    let length = first.byteLength;
-    let count = 1;
-    while (length < MAX_WRITE_BATCH_BYTES && count < this.queue.length) {
-      const next = this.queue[count];
-      if (!(next instanceof Uint8Array)) break;
-      const nextLength = next.byteLength;
-      if (length + nextLength > MAX_WRITE_BATCH_BYTES) break;
-      length += nextLength;
-      count += 1;
-    }
-
-    if (count === 1) {
-      this.queue.shift();
-      this.pendingBytes -= length;
-      return first;
-    }
-    const batch = new Uint8Array(length);
-    let offset = 0;
-    // Only the contiguous byte entries counted above belong to this batch.
-    for (let index = 0; index < count; index += 1) {
-      const chunk = this.queue[index] as Uint8Array;
-      batch.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    this.queue.splice(0, count);
-    this.pendingBytes -= length;
-    return batch;
-  }
 }
 
 if (import.meta.hot) {

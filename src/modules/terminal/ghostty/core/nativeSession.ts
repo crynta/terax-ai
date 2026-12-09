@@ -27,7 +27,7 @@ export function createNativeSession(
     pendingControls++;
     const accepted = writer.enqueue({
       byteLength: 0,
-      run(id) {
+      run({ id }) {
         pendingControls--;
         return run(id);
       },
@@ -146,7 +146,7 @@ function enqueueNativeTerminalInput(
   if (
     !session.writer.enqueue({
       byteLength: textEncoder.encode(JSON.stringify(input)).byteLength,
-      run: (id) => invoke("pty_native_input", { id, input }),
+      run: ({ id }) => invoke("pty_native_input", { id, input }),
     })
   )
     return false;
