@@ -60,10 +60,9 @@ export function ExplorerSearch(props: {
             (result) => {
               if (!live) return;
               setSearching(false);
-              if (result.cancelled) return;
-              setHits(result.hits);
+              setHits(result.cancelled ? [] : result.hits);
               setSelected(0);
-              setTruncated(result.truncated);
+              setTruncated(!result.cancelled && result.truncated);
             },
             (failure) => {
               if (!live) return;

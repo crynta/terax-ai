@@ -517,6 +517,16 @@ it("uses native search after a debounce and opens its focused file", async () =>
   );
   fireEvent.keyDown(input, { key: "Enter" });
   expect(view.open).toHaveBeenCalledWith(file);
+  ipc.fsSearch.mockResolvedValueOnce({
+    hits: [],
+    cancelled: true,
+    truncated: false,
+  });
+  fireEvent.input(input, { target: { value: "different" } });
+  flush();
+  expect(await view.findByText("No matches")).toBeTruthy();
+  expect(view.queryByTitle(file)).toBeNull();
+
   fireEvent.keyDown(input, { key: "Escape" });
   flush();
   expect(view.queryByRole("textbox", { name: "Search files" })).toBeNull();
