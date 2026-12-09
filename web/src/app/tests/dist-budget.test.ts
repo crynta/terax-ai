@@ -1,5 +1,9 @@
 // @vitest-environment node
 import { execFileSync } from "node:child_process";
+import { EXT_TO_LANGUAGE_ID } from "@/core/file-icons/constants";
+import { fileExtensions, fileNames } from "@/core/file-icons/fileIcons";
+import { folderNames } from "@/core/file-icons/folderIcons";
+import { iconEngine } from "@/core/file-icons/iconEngine";
 import iconSet from "@iconify-json/catppuccin/icons.json";
 import {
   existsSync,
@@ -229,11 +233,25 @@ describe("built startup graph", () => {
     );
     expect(directory).toBeDefined();
     const images = join(assets, directory ?? "");
-    const expected = Object.entries(iconSet.icons);
-    expect(readdirSync(images)).toHaveLength(expected.length);
-    for (const [name, { body }] of expected) {
-      expect(readFileSync(join(images, `${name}.svg`), "utf8")).toBe(
-        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">${body}</svg>`,
+    const resolved = [
+      ...Object.keys(fileNames).map(iconEngine.fileIconUrl),
+      ...Object.keys({ ...fileExtensions, ...EXT_TO_LANGUAGE_ID }).map((ext) =>
+        iconEngine.fileIconUrl(`test-icon-probe.${ext}`),
+      ),
+      ...Object.keys(folderNames).flatMap((name) => [
+        iconEngine.folderIconUrl(name, false),
+        iconEngine.folderIconUrl(name, true),
+      ]),
+      iconEngine.fileIconUrl("test-icon-fallback"),
+      iconEngine.folderIconUrl("test-icon-fallback", false),
+      iconEngine.folderIconUrl("test-icon-fallback", true),
+    ];
+    const expected = new Set(resolved.map((url) => url.split("/").at(-1)));
+    expect(new Set(readdirSync(images))).toEqual(expected);
+    for (const file of readdirSync(images)) {
+      const name = file.slice(0, -4) as keyof typeof iconSet.icons;
+      expect(readFileSync(join(images, file), "utf8")).toBe(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">${iconSet.icons[name].body}</svg>`,
       );
     }
     const engine = readdirSync(assets).find((file) =>

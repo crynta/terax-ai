@@ -563,19 +563,10 @@ const folderIcons: FolderIcons = {
   },
 };
 
-const { folderNames } = Object.entries(folderIcons).reduce(
-  ({ folderNames }, [name, icon]) => ({
-    folderNames: {
-      ...folderNames,
-      ...icon.folderNames?.reduce(
-        (a, c) => ({ ...a, [c]: `folder_${name}` }),
-        {},
-      ),
-    },
-  }),
-  {
-    folderNames: {},
-  },
-);
+export const folderNames: Record<string, string> = Object.create(null);
 
-export { folderNames };
+for (const [name, associations] of Object.entries(folderIcons)) {
+  for (const folder of associations.folderNames ?? []) {
+    folderNames[folder] = `folder_${name}`;
+  }
+}

@@ -2654,28 +2654,14 @@ const fileIcons: FileIcons = {
   },
 };
 
-const { languageIds, fileExtensions, fileNames } = Object.entries(
-  fileIcons,
-).reduce(
-  ({ languageIds, fileExtensions, fileNames }, [name, icon]) => ({
-    languageIds: {
-      ...languageIds,
-      ...icon.languageIds?.reduce((a, c) => ({ ...a, [c]: name }), {}),
-    },
-    fileExtensions: {
-      ...fileExtensions,
-      ...icon.fileExtensions?.reduce((a, c) => ({ ...a, [c]: name }), {}),
-    },
-    fileNames: {
-      ...fileNames,
-      ...icon.fileNames?.reduce((a, c) => ({ ...a, [c]: name }), {}),
-    },
-  }),
-  {
-    languageIds: {},
-    fileExtensions: {},
-    fileNames: {},
-  },
-);
+export const languageIds: Record<string, string> = Object.create(null);
+export const fileExtensions: Record<string, string> = Object.create(null);
+export const fileNames: Record<string, string> = Object.create(null);
 
-export { fileExtensions, fileNames, languageIds };
+for (const [name, associations] of Object.entries(fileIcons)) {
+  for (const id of associations.languageIds ?? []) languageIds[id] = name;
+  for (const extension of associations.fileExtensions ?? []) {
+    fileExtensions[extension] = name;
+  }
+  for (const filename of associations.fileNames ?? []) fileNames[filename] = name;
+}

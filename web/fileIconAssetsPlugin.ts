@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import type { Plugin } from "vite";
+import { EXT_TO_LANGUAGE_ID } from "./src/core/file-icons/constants.ts";
 import {
   fileExtensions,
   fileNames,
@@ -35,12 +36,6 @@ export function fileIconAssetsPlugin(): Plugin {
     .digest("hex")
     .slice(0, 10);
   const directory = `assets/file-icons-${revision}/`;
-  const assets = new Map(
-    Object.entries(icons).map(([name, { body }]) => [
-      `${directory}${name}.svg`,
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}">${body}</svg>`,
-    ]),
-  );
   function resolve(name: string) {
     const slug = name.replaceAll("_", "-");
     if (Object.hasOwn(icons, slug)) return slug;
@@ -49,16 +44,30 @@ export function fileIconAssetsPlugin(): Plugin {
   }
 
   // Group associations by canonical image so each slug is written once.
-  const files = new Map<string, [string[], string[], string[]]>();
-  [fileNames, fileExtensions, languageIds].forEach((associations, index) => {
-    for (const [key, name] of Object.entries(associations)) {
-      const slug = resolve(name);
-      if (!slug) continue;
-      const group = files.get(slug) ?? [[], [], []];
-      group[index].push(key);
-      files.set(slug, group);
-    }
-  });
+  const files = new Map<string, [string[], string[]]>();
+  const extensions = new Map<string, string>();
+  for (const [ext, name] of Object.entries(fileExtensions)) {
+    const slug = resolve(name);
+    if (slug) extensions.set(ext, slug);
+  }
+  for (const [ext, id] of Object.entries(EXT_TO_LANGUAGE_ID)) {
+    if (extensions.has(ext)) continue;
+    const name = languageIds[id];
+    const slug = name && resolve(name);
+    if (slug) extensions.set(ext, slug);
+  }
+  for (const [name, icon] of Object.entries(fileNames)) {
+    const slug = resolve(icon);
+    if (!slug) continue;
+    const group = files.get(slug) ?? [[], []];
+    group[0].push(name);
+    files.set(slug, group);
+  }
+  for (const [ext, slug] of extensions) {
+    const group = files.get(slug) ?? [[], []];
+    group[1].push(ext);
+    files.set(slug, group);
+  }
   const folders = new Map<string, [string | null, string | null, string[]]>();
   for (const [key, name] of Object.entries(folderNames)) {
     const group = folders.get(name) ?? [
@@ -69,6 +78,20 @@ export function fileIconAssetsPlugin(): Plugin {
     group[2].push(key);
     folders.set(name, group);
   }
+  const reachable = new Set(["file", "folder", "folder-open", ...files.keys()]);
+  for (const [closed, open] of folders.values()) {
+    if (closed) reachable.add(closed);
+    if (open) reachable.add(open);
+  }
+  const assets = new Map(
+    Array.from(reachable, (name) => {
+      const { body } = icons[name];
+      return [
+        `${directory}${name}.svg`,
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}">${body}</svg>`,
+      ];
+    }),
+  );
   const metadata = `
     export const directory = import.meta.env.BASE_URL + ${JSON.stringify(directory)};
     export const files = ${JSON.stringify([...files].map(([slug, group]) => [slug, ...group]))};

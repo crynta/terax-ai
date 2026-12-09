@@ -1,15 +1,12 @@
 import { directory, files, folders } from "virtual:terax-file-icon-assets";
-import { EXT_TO_LANGUAGE_ID } from "./constants";
 
 const fileNames = new Map<string, string>();
 const fileExtensions = new Map<string, string>();
-const languageIds = new Map<string, string>();
 const folderNames = new Map<string, [string | null, string | null]>();
 
-for (const [slug, names, extensions, languages] of files) {
+for (const [slug, names, extensions] of files) {
   for (const name of names) fileNames.set(name, slug);
   for (const ext of extensions) fileExtensions.set(ext, slug);
-  for (const id of languages) languageIds.set(id, slug);
 }
 for (const [closed, open, names] of folders) {
   for (const name of names) folderNames.set(name, [closed, open]);
@@ -28,8 +25,7 @@ export const iconEngine = {
     let dot = lower.indexOf(".");
     while (dot !== -1 && dot < lower.length - 1) {
       const ext = lower.slice(dot + 1);
-      const slug =
-        fileExtensions.get(ext) || languageIds.get(EXT_TO_LANGUAGE_ID[ext]);
+      const slug = fileExtensions.get(ext);
       if (slug) return iconUrl(slug);
       dot = lower.indexOf(".", dot + 1);
     }
