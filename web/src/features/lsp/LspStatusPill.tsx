@@ -93,7 +93,12 @@ function InstallPill(props: {
 
   function recheck() {
     setChecking(true);
-    void props.recheck().finally(() => setChecking(false));
+    void props
+      .recheck()
+      .catch((error: unknown) =>
+        report("Could not check language server", error),
+      )
+      .finally(() => setChecking(false));
   }
 
   return (

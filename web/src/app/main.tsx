@@ -1,3 +1,4 @@
+import { installWindowErrorLogging } from "@/core/windowErrors";
 import { loadTerminalFeature } from "@/features/terminal";
 import "@/app/styles/globals.css";
 import { App } from "@/app/App";
@@ -36,6 +37,7 @@ async function start(root: HTMLElement) {
   );
 }
 
+installWindowErrorLogging();
 const root = document.getElementById("root");
 if (root) {
   void start(root)

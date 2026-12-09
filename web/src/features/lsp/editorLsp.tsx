@@ -52,19 +52,22 @@ function createLspRuntime(
 
   const detect = (command: string, force = false) => {
     const current = pending.get(command);
-    if (current) return current;
+    if (current) return force ? current : current.catch(() => null);
     if (!force && Object.hasOwn(status.detected, command))
       return Promise.resolve(status.detected[command]);
     const handle = editorCommands
       .lspProbe(command, force)
-      .catch(() => null)
+      .catch((error: unknown) => {
+        if (force) throw error;
+        return null;
+      })
       .then((path) => {
-        pending.delete(command);
         setStatus((draft) => {
           draft.detected[command] = path;
         });
         return path;
-      });
+      })
+      .finally(() => pending.delete(command));
     pending.set(command, handle);
     return handle;
   };

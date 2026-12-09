@@ -4,7 +4,8 @@ import type {
   PaneRuntime,
 } from "@/features/panes/paneRuntime";
 import { dynamic } from "@solidjs/web";
-import type { Component } from "solid-js";
+import { Button } from "@/ui/button";
+import { type Component, Errored } from "solid-js";
 
 export type TerminalTab = Extract<Tab, { kind: "terminal" }>;
 export type PaneLeaf = Extract<PaneNode, { kind: "leaf" }>;
@@ -117,6 +118,25 @@ export function PaneContent(props: {
     >[0]);
   }
   return (
-    <Content {...props.content} registerCapabilities={registerCapabilities} />
+    <Errored
+      fallback={(reason, retry) => (
+        <div
+          role="alert"
+          class="flex h-full flex-col items-center justify-center gap-2 p-4 text-sm"
+        >
+          <p class="font-medium text-destructive">
+            {LABELS[props.content.kind]} could not be displayed
+          </p>
+          <p class="max-w-full break-words text-xs text-muted-foreground">
+            {String(reason())}
+          </p>
+          <Button size="xs" variant="outline" onClick={retry}>
+            Retry
+          </Button>
+        </div>
+      )}
+    >
+      <Content {...props.content} registerCapabilities={registerCapabilities} />
+    </Errored>
   );
 }

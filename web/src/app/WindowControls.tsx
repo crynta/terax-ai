@@ -1,3 +1,4 @@
+import { reportError } from "@/app/close";
 import { Icon } from "@/ui/Icon";
 import {
   Cancel01Icon,
@@ -53,12 +54,15 @@ export function WindowControls(props: { closeOnly?: boolean }) {
   return (
     <div class="flex h-full shrink-0 items-center gap-0.5 pr-1">
       <Show when={!props.closeOnly}>
-        <Control ariaLabel="Minimize" onClick={() => void window.minimize()}>
+        <Control
+          ariaLabel="Minimize"
+          onClick={() => void window.minimize().catch(reportError)}
+        >
           <Icon icon={MinusSignIcon} size={12} strokeWidth={2} />
         </Control>
         <Control
           ariaLabel={maximized() ? "Restore" : "Maximize"}
-          onClick={() => void window.toggleMaximize()}
+          onClick={() => void window.toggleMaximize().catch(reportError)}
         >
           <Icon
             icon={maximized() ? Copy01Icon : SquareIcon}
@@ -67,7 +71,11 @@ export function WindowControls(props: { closeOnly?: boolean }) {
           />
         </Control>
       </Show>
-      <Control ariaLabel="Close" onClick={() => void window.close()} danger>
+      <Control
+        ariaLabel="Close"
+        onClick={() => void window.close().catch(reportError)}
+        danger
+      >
         <Icon icon={Cancel01Icon} size={14} strokeWidth={2} />
       </Control>
     </div>

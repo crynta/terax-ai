@@ -1,3 +1,4 @@
+import { installWindowErrorLogging } from "@/core/windowErrors";
 import "@/app/styles/globals.css";
 import { ThemeProvider } from "@/features/theme";
 import { SettingsWindow } from "@/features/settings";
@@ -6,6 +7,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Toaster } from "@/ui/sonner";
 import { render } from "@solidjs/web";
 
+installWindowErrorLogging();
 const root = document.getElementById("settings-root");
 if (root) {
   render(
