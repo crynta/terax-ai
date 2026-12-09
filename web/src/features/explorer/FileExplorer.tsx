@@ -7,10 +7,13 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { hostRevealPath, revealLabel } from "@/core/desktopPaths";
-import { Menu, type MenuAction } from "@/ui/Menu";
+import { parentDir } from "@/core/pathParent";
+import { IS_MAC, IS_WINDOWS, isPrimaryModifierPressed } from "@/core/platform";
+import { excludeNestedSources } from "@/features/explorer/lib/batchMove";
 import { Button } from "@/ui/button";
 import { FileIcon, FolderIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
+import { type MenuAction, MenuSurface } from "@/ui/lazy-menu";
 import { type ToastId, toast } from "@/ui/toast";
 import {
   VirtualList,
@@ -24,13 +27,6 @@ import {
   Refresh01Icon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
-import {
-  IS_MAC,
-  IS_WINDOWS,
-  isPrimaryModifierPressed,
-} from "@/core/platform";
-import { excludeNestedSources } from "@/features/explorer/lib/batchMove";
-import { parentDir } from "@/core/pathParent";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
@@ -671,8 +667,9 @@ function Explorer(props: Props & { scope: Scope }) {
     const target = menu.target ?? { path: root(), directory: true };
     const { path, directory } = target;
     const actions: MenuAction[] = [];
-    const item = (label: string, select: () => void, detail?: string) =>
-      actions.push({ label, select, detail });
+    const item = (label: string, select: () => void, shortcut?: string) =>
+      actions.push({ label, select, shortcut });
+    const separator = (id: string) => actions.push({ kind: "separator", id });
     if (menu.paths.length <= 1) {
       if (!directory) item("Open", () => props.onOpenFile(path, !menu.search));
       if (directory && props.onRevealInTerminal)
@@ -689,6 +686,7 @@ function Explorer(props: Props & { scope: Scope }) {
           perform(() => revealItemInDir(revealPath), "Could not reveal path"),
         );
       if (!menu.search) {
+        if (actions.length) separator("after-open");
         const destination = directory ? path : parentDir(path, windows, root());
         item("New File", () => beginCreate(destination, false));
         item("New Folder", () => beginCreate(destination, true));
@@ -700,6 +698,7 @@ function Explorer(props: Props & { scope: Scope }) {
           IS_MAC ? "⌘V" : "Ctrl+V",
         );
       }
+      if (actions.length) separator("before-copy");
       item("Copy Path", () => clipboard(path));
       if (menu.target && !menu.search)
         item("Copy Relative Path", () =>
@@ -708,8 +707,10 @@ function Explorer(props: Props & { scope: Scope }) {
             if (explorer.isCurrent(id)) await writeText(relative);
           }, "Could not copy relative path"),
         );
-      if (menu.target && props.onAttachToAgent)
+      if (menu.target && props.onAttachToAgent) {
+        separator("before-attach");
         item("Attach to Agent", () => props.onAttachToAgent?.(path));
+      }
       if (!menu.target) item("Refresh", refresh);
     }
     if (!menu.search && menu.paths.length)
@@ -720,9 +721,11 @@ function Explorer(props: Props & { scope: Scope }) {
         );
       });
     if (!menu.search && menu.paths.length) {
+      if (actions.length) separator("before-delete");
       const confirming = confirmDelete();
       actions.push({
         id: "delete",
+        destructive: true,
         label: confirming
           ? "Click again to confirm"
           : menu.paths.length > 1
@@ -1091,9 +1094,11 @@ function Explorer(props: Props & { scope: Scope }) {
       </VirtualList>
       <Show when={context()} keyed>
         {(menu) => (
-          <Menu
-            x={menu.x}
-            y={menu.y}
+          <MenuSurface
+            position={menu}
+            label="Explorer actions"
+            class="min-w-44 rounded-2xl p-1"
+            itemClass="gap-2 rounded-xl px-2.5 py-1.5 text-xs"
             actions={() => menuActions(menu)}
             onClose={closeMenu}
           />

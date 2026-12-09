@@ -1,6 +1,6 @@
 import type { GitChangedFile_Serialize, WorkspaceEnv } from "@/core/commands";
 import { hostRevealPath, revealLabel } from "@/core/desktopPaths";
-import { Menu, type MenuAction } from "@/ui/Menu";
+import { MenuSurface, type MenuAction } from "@/ui/lazy-menu";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
 import { FileIcon } from "@/ui/FileIcon";
@@ -134,6 +134,8 @@ export function ChangedFiles(props: Props) {
         select: () => props.onOpenFile?.(absolute),
       });
     if (available)
+    if (available || file.staged)
+      items.push({ kind: "separator", id: "before-staging" });
       items.push({
         label: "Stage",
         disabled: props.busy,
@@ -149,6 +151,7 @@ export function ChangedFiles(props: Props) {
       items.push({
         label: "Discard Changes",
         disabled: props.busy,
+        destructive: true,
         select: () => props.onDiscard([file]),
       });
     if (available && !file.untracked)
@@ -165,6 +168,7 @@ export function ChangedFiles(props: Props) {
       });
     items.push(
       {
+      { kind: "separator", id: "before-paths" },
         label: "Copy Relative Path",
         select: () => void writeText(relative).catch(props.onError),
       },
@@ -174,10 +178,13 @@ export function ChangedFiles(props: Props) {
       },
     );
     if (exists && reveal)
-      items.push({
-        label: revealLabel,
-        select: () => void revealItemInDir(reveal).catch(props.onError),
-      });
+      items.push(
+        { kind: "separator", id: "before-reveal" },
+        {
+          label: revealLabel,
+          select: () => void revealItemInDir(reveal).catch(props.onError),
+        },
+      );
     return items;
   });
 
@@ -306,9 +313,11 @@ export function ChangedFiles(props: Props) {
           </label>
           <Show when={menu()} keyed>
             {(position) => (
-              <Menu
-                x={position.x}
-                y={position.y}
+              <MenuSurface
+                position={position}
+                label="Changed file actions"
+                class="min-w-44 rounded-2xl p-1"
+                itemClass="gap-2 rounded-xl px-2.5 py-1.5 text-xs"
                 actions={actions}
                 onClose={() => {
                   setMenu(undefined);

@@ -859,6 +859,7 @@ export function App(props: {
               terminalCwd={root()}
               onNewEditor={() => setDialog({ kind: "editor" })}
               onLaunchAgents={launchAgents}
+              shortcutLabel={shortcut}
               onNewGitGraph={() => void openGitHistory().catch(reportError)}
             />
           )}

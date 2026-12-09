@@ -7,7 +7,7 @@ import {
 } from "@/core/commands";
 import { onRepositoryChanged } from "@/core/gitChanges";
 import { SourceControlPanel } from "@/features/source-control/SourceControlPanel";
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { createSignal, createStore, flush, untrack } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -92,6 +92,7 @@ const diff: GitFileDiff_Serialize = {
 };
 
 beforeEach(() => {
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -316,11 +317,12 @@ it("reports remote progress and failures and checks out a selected branch", asyn
   await settle();
   expect(push).toHaveBeenCalledWith("/repo", null, null);
   expect(ui.getByText("Pushed to origin/main")).toBeTruthy();
+  });
 
   fireEvent.click(ui.getByRole("button", { name: "Switch branch" }));
   await settle();
-  fireEvent.click(screen.getByRole("menuitemradio", { name: "feature" }));
-  await settle();
+  fireEvent.pointerUp(await screen.findByRole("menuitemradio", { name: "feature" }));
+  await waitFor(() => {
   expect(checkout).toHaveBeenCalledWith("/repo", "feature", null);
   expect(ui.getByText("Checked out feature")).toBeTruthy();
 });
@@ -341,18 +343,17 @@ it("sends Rust hunk IDs and scopes, shows refusal, and confirms hunk discard", a
   const ui = panel();
   fireEvent.click(ui.getByRole("button", { name: "Actions for src/file.ts" }));
   flush();
-  fireEvent.click(
-    screen.getByRole("menuitem", { name: "Manage Unstaged Hunks…" }),
-  );
-  await settle();
+  fireEvent.pointerUp(await screen.findByRole("menuitem", { name: "Manage Unstaged Hunks…" }));
+  await waitFor(() => {
   expect(load).toHaveBeenCalledWith(
-    "/repo",
-    { kind: "unstaged" },
-    file.path,
-    null,
-    false,
-    null,
-  );
+      "/repo",
+      { kind: "unstaged" },
+      file.path,
+      null,
+      false,
+      null,
+    );
+  });
 
   const base = {
     scope: { kind: "unstaged" },
@@ -397,20 +398,20 @@ it("unstages a single hunk from the index without exposing a worktree discard ac
   );
   fireEvent.click(ui.getByRole("button", { name: "Actions for src/file.ts" }));
   flush();
-  fireEvent.click(
-    screen.getByRole("menuitem", { name: "Manage Staged Hunks…" }),
-  );
-  await settle();
+  fireEvent.pointerUp(await screen.findByRole("menuitem", { name: "Manage Staged Hunks…" }));
+  await waitFor(() => {
   expect(load).toHaveBeenCalledWith(
-    "/repo",
-    { kind: "staged" },
-    file.path,
-    null,
-    false,
-    null,
-  );
-  expect(ui.queryByRole("button", { name: "Discard Hunk" })).toBeNull();
-  fireEvent.click(ui.getByRole("button", { name: "Unstage Hunk" }));
+      "/repo",
+      { kind: "staged" },
+      file.path,
+      null,
+      false,
+      null,
+    );
+  });
+  const unstage = await screen.findByRole("button", { name: "Unstage Hunk" });
+  expect(screen.queryByRole("button", { name: "Discard Hunk" })).toBeNull();
+  fireEvent.click(unstage);
   await settle();
   expect(apply).toHaveBeenCalledWith(
     "/repo",
@@ -509,23 +510,27 @@ it("discards all worktree changes in one confirmed command and preserves staged-
   );
 });
 
-it("preserves literal POSIX backslashes when opening a file from its context menu", () => {
+it("preserves literal POSIX backslashes when opening a file from its context menu", async () => {
   const path = "src/literal\\name.ts";
+  });
   const ui = panel({}, { ...file, path });
   fireEvent.click(ui.getByRole("button", { name: `Actions for ${path}` }));
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Open File" }));
+  fireEvent.pointerUp(await screen.findByRole("menuitem", { name: "Open File" }));
+  await waitFor(() => {
   expect(ui.openFile).toHaveBeenCalledWith(`/repo/${path}`);
 });
 
-it("passes a host UNC path to the native opener for WSL reveal", () => {
+it("passes a host UNC path to the native opener for WSL reveal", async () => {
   const ui = panel({}, file, { kind: "wsl", distro: "Ubuntu" });
   fireEvent.click(ui.getByRole("button", { name: `Actions for ${file.path}` }));
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: /^Reveal in / }));
+  fireEvent.pointerUp(await screen.findByRole("menuitem", { name: /^Reveal in / }));
+  await waitFor(() => {
   expect(revealItemInDir).toHaveBeenCalledWith(
-    `//wsl.localhost/Ubuntu/repo/${file.path}`,
-  );
+      `//wsl.localhost/Ubuntu/repo/${file.path}`,
+    );
+  });
 });
 
 it("keeps running actions and timed feedback scoped to their repository", async () => {

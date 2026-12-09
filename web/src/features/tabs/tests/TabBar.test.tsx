@@ -1,12 +1,22 @@
 import { commands, type Tab_Serialize } from "@/core/commands";
 import { TabBar } from "@/features/tabs/TabBar";
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("@/core/commands", () => ({
   commands: { workspaceCommand: vi.fn().mockResolvedValue(null) },
 }));
+
+beforeEach(() => {
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+});
 
 afterEach(() => {
   cleanup();
@@ -28,7 +38,7 @@ function terminal(id: number, title: string): Tab_Serialize {
   };
 }
 
-it("dispatches selection, rename, pin and close while rendering authoritative updates", () => {
+it("dispatches selection, rename, pin and close while rendering authoritative updates", async () => {
   const [tabs, setTabs] = createSignal<Tab_Serialize[]>([
     terminal(1, "Shell"),
     {
@@ -66,24 +76,32 @@ it("dispatches selection, rename, pin and close while rendering authoritative up
   expect(editor.getAttribute("aria-selected")).toBe("true");
   fireEvent.click(ui.getByRole("button", { name: "Editor language" }));
   flush();
-  fireEvent.click(screen.getByRole("menuitemradio", { name: /Auto Detect/ }));
-  flush();
-  expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
-    kind: "setOverrideLanguage",
-    tabId: 2,
-    language: null,
+  fireEvent.pointerUp(
+    await screen.findByRole("menuitemradio", { name: /Auto Detect/ }),
+  );
+  await waitFor(() => {
+    expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+      kind: "setOverrideLanguage",
+      tabId: 2,
+      language: null,
+    });
   });
   fireEvent.click(ui.getByRole("button", { name: "Editor language" }));
   flush();
   expect(screen.queryByRole("menuitemradio", { name: "Luau" })).toBeNull();
-  fireEvent.click(screen.getByRole("menuitem", { name: /All languages/ }));
+  fireEvent.pointerUp(
+    await screen.findByRole("menuitem", { name: /All languages/ }),
+  );
   flush();
-  fireEvent.click(screen.getByRole("menuitemradio", { name: "Luau" }));
-  flush();
-  expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
-    kind: "setOverrideLanguage",
-    tabId: 2,
-    language: "luau",
+  fireEvent.pointerUp(
+    await screen.findByRole("menuitemradio", { name: "Luau" }),
+  );
+  await waitFor(() => {
+    expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+      kind: "setOverrideLanguage",
+      tabId: 2,
+      language: "luau",
+    });
   });
   fireEvent.dblClick(editor);
   expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
@@ -93,11 +111,10 @@ it("dispatches selection, rename, pin and close while rendering authoritative up
 
   fireEvent.contextMenu(ui.getByRole("tab", { name: "Shell" }));
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
-  flush();
-  const input = ui.getByRole("textbox", {
+  fireEvent.pointerUp(await screen.findByRole("menuitem", { name: "Rename" }));
+  const input = (await ui.findByRole("textbox", {
     name: "Rename tab",
-  }) as HTMLInputElement;
+  })) as HTMLInputElement;
   input.value = "Build";
   fireEvent.keyDown(input, { key: "Enter" });
   flush();
@@ -241,7 +258,7 @@ it("displays attention and completion projected by the agent topic", () => {
   expect(ui.getByLabelText("Agent finished")).toBeDefined();
 });
 
-it("matches the context close menu for terminals and editors", () => {
+it("matches the context close menu for terminals and editors", async () => {
   const onClose = vi.fn();
   const ui = render(() => (
     <TabBar
@@ -268,31 +285,39 @@ it("matches the context close menu for terminals and editors", () => {
   fireEvent.keyDown(shell, { key: "F10", shiftKey: true });
   flush();
   expect(
-    screen.getAllByRole("menuitem").map((item) => item.textContent),
+    (await screen.findAllByRole("menuitem")).map((item) => item.textContent),
   ).toEqual(["Rename", "Close", "Close tabs to the right", "Close other tabs"]);
-  fireEvent.click(
-    screen.getByRole("menuitem", { name: "Close tabs to the right" }),
+  fireEvent.pointerUp(
+    await screen.findByRole("menuitem", { name: "Close tabs to the right" }),
   );
-  flush();
-  expect(onClose).toHaveBeenLastCalledWith({
-    kind: "tabsToRight",
-    anchorId: 1,
+  await waitFor(() => {
+    expect(onClose).toHaveBeenLastCalledWith({
+      kind: "tabsToRight",
+      anchorId: 1,
+    });
   });
   fireEvent.contextMenu(ui.getByRole("tab", { name: "file.ts" }));
   flush();
   expect(
     (
-      screen.getByRole("menuitem", {
+      await screen.findByRole("menuitem", {
         name: "Close tabs to the right",
-      }) as HTMLButtonElement
-    ).disabled,
-  ).toBe(true);
+      })
+    ).getAttribute("aria-disabled"),
+  ).toBe("true");
   expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Close other tabs" }));
-  expect(onClose).toHaveBeenLastCalledWith({ kind: "otherTabs", anchorId: 2 });
+  fireEvent.pointerUp(
+    await screen.findByRole("menuitem", { name: "Close other tabs" }),
+  );
+  await waitFor(() => {
+    expect(onClose).toHaveBeenLastCalledWith({
+      kind: "otherTabs",
+      anchorId: 2,
+    });
+  });
 });
 
-it("returns from the agent launcher and inherits the same terminal cwd as the keyboard shortcut", () => {
+it("returns from the agent launcher and inherits the same terminal cwd as the keyboard shortcut", async () => {
   let back!: () => void;
   const ui = render(() => (
     <TabBar
@@ -309,20 +334,24 @@ it("returns from the agent launcher and inherits the same terminal cwd as the ke
   ));
   fireEvent.click(ui.getByRole("button", { name: "New tab" }));
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Agents" }));
-  flush();
+  fireEvent.pointerUp(await screen.findByRole("menuitem", { name: "Agents" }));
+  await waitFor(() => expect(back).toBeTypeOf("function"));
   back();
   flush();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Terminal" }));
-  expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
-    kind: "openTab",
-    spaceId: "a",
-    activate: true,
-    tab: {
-      kind: "terminal",
-      blocks: false,
-      private: false,
-      cwd: "/most/recent",
-    },
+  fireEvent.pointerUp(
+    await screen.findByRole("menuitem", { name: "Terminal" }),
+  );
+  await waitFor(() => {
+    expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+      kind: "openTab",
+      spaceId: "a",
+      activate: true,
+      tab: {
+        kind: "terminal",
+        blocks: false,
+        private: false,
+        cwd: "/most/recent",
+      },
+    });
   });
 });
