@@ -277,16 +277,15 @@ function updatePresentation(
 }
 
 export function ghosttySessionActions(leafId: number) {
-  async function sendAtPrompt(
+  async function writeAtPrompt(
     data: string,
-    stillFocused: (() => boolean) | undefined,
-    submit: boolean,
+    stillFocused?: () => boolean,
   ) {
     const session = sessions.get(leafId);
     const pty = session?.pty;
     if (!session || !pty) return false;
 
-    const { canWriteAtShellPrompt, writeAtShellPrompt } = await import(
+    const { writeAtShellPrompt } = await import(
       "../lib/promptInjection"
     );
     if (
@@ -297,17 +296,11 @@ export function ghosttySessionActions(leafId: number) {
       return false;
 
     const agentActive = () => session.services.isAgentActive(pty.id);
-    return submit
-      ? canWriteAtShellPrompt(session, agentActive) &&
-          submitToGhosttySession(leafId, data)
-      : writeAtShellPrompt(session, data, agentActive);
+    return writeAtShellPrompt(session, data, agentActive);
   }
 
   return {
-    submitAtPrompt: (data: string, stillFocused: () => boolean) =>
-      sendAtPrompt(data, stillFocused, true),
-    writeAtPrompt: (data: string, stillFocused?: () => boolean) =>
-      sendAtPrompt(data, stillFocused, false),
+    writeAtPrompt,
     focus: () => focusGhosttySession(leafId),
     getSelection: () => ghosttySelectionForLeaf(leafId),
     applyTheme() {

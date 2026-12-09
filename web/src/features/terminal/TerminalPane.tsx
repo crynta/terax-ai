@@ -17,7 +17,6 @@ const BlockOverlay = lazy(() => import("./TerminalBlockOverlay"));
 
 export type TerminalPaneHandle = {
   writeAtPrompt(data: string, stillFocused?: () => boolean): Promise<boolean>;
-  submitAtPrompt(data: string, stillFocused: () => boolean): Promise<boolean>;
   focus(): void;
   getSelection(): string | null;
 };

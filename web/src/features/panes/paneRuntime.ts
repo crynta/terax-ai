@@ -14,12 +14,11 @@ type PaneSearch<K extends SearchTarget["kind"]> = SearchTarget & { kind: K };
 export type PaneCapabilities = {
   terminal: {
     search?: PaneSearch<"terminal">;
-    insertCommand?(text: string): void;
+    insertCommand?(text: string): boolean | Promise<boolean>;
     clear?(): void;
     toggleInput?(): void;
     navigateBlocks?(direction: -1 | 1): void;
     cd?(path: string): MaybePromise;
-    submit?(command: string): MaybePromise;
     selection?(): string | null;
   };
   editor: {

@@ -12,7 +12,6 @@ const { handle, search, drop, shell, blocks } = vi.hoisted(() => ({
   handle: {
     focus: vi.fn(),
     writeAtPrompt: vi.fn(),
-    submitAtPrompt: vi.fn(),
     getSelection: vi.fn(),
   },
   search: {
@@ -173,7 +172,6 @@ function renderTerminal() {
     view,
     setFocused,
     insert: (text: string) => capabilities.insertCommand?.(text),
-    submit: (text: string) => capabilities.submit?.(text),
   };
 }
 
@@ -236,17 +234,15 @@ it("rechecks focus after a slow prompt guard and ignores an unmounted handle", a
   expect(handle.writeAtPrompt).toHaveBeenCalledOnce();
 });
 
-it("submits a chat command only through the focused prompt guard", async () => {
-  const { submit, setFocused } = renderTerminal();
-  handle.submitAtPrompt.mockResolvedValue(true);
-  await submit("git status");
-  expect(handle.submitAtPrompt).toHaveBeenCalledExactlyOnceWith(
+it("reports success only for a command inserted into the prompt", async () => {
+  const { insert } = renderTerminal();
+  handle.writeAtPrompt.mockResolvedValue(false);
+  await expect(insert("git status")).resolves.toBe(false);
+  handle.writeAtPrompt.mockResolvedValue(true);
+  await expect(insert("git status")).resolves.toBe(true);
+  expect(handle.writeAtPrompt).toHaveBeenLastCalledWith(
     "git status",
     expect.any(Function),
   );
-  await expect(submit("git status\x1b")).rejects.toThrow("control characters");
-  setFocused(false);
-  flush();
-  await submit("git status");
-  expect(handle.submitAtPrompt).toHaveBeenCalledOnce();
+  await expect(insert("git status\r")).resolves.toBe(false);
 });

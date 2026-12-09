@@ -52,7 +52,7 @@ export function writeAtShellPrompt(
   return enqueueTerminalInput(session, new TextEncoder().encode(data));
 }
 
-export function canWriteAtShellPrompt(
+function canWriteAtShellPrompt(
   session: InjectionTarget,
   agentActive: () => boolean,
 ): boolean {

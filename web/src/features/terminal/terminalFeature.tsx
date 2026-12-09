@@ -72,24 +72,10 @@ export function createTerminalFeature(options: {
         get search() {
           return search() && searchTarget;
         },
-        async submit(text) {
-          const terminal = handle;
-          const stillFocused = () =>
-            handle === terminal && props.focused && !props.tab.private;
-          if (!terminal || !stillFocused() || !text.trim()) return;
-          if (/\p{Cc}/u.test(text.replace(/[\n\r\t]/g, "")))
-            throw new Error(
-              "The command contains terminal control characters.",
-            );
-          if (await terminal.submitAtPrompt(text, stillFocused))
-            terminal.focus();
-          else if (stillFocused())
-            throw new Error("Return to the shell prompt to run this command.");
-        },
-        insertCommand(text) {
+        async insertCommand(text) {
           const terminal = handle;
           const stillFocused = () => handle === terminal && !!props.focused;
-          if (!terminal || !stillFocused() || !text) return;
+          if (!terminal || !stillFocused() || !text) return false;
           const blocks = ghosttyBlocks(leafId);
           const blockPrompt = blocks?.getMode() === "prompt";
           // Plain PTY input must not submit the recalled entry or send control keys.
@@ -97,29 +83,31 @@ export function createTerminalFeature(options: {
             ? text.replace(/[\n\r\t]/g, "")
             : text;
           if (/\p{Cc}/u.test(checkedText)) {
-            toast("Cannot insert this history entry", {
+            toast("Cannot insert command", {
               description: blockPrompt
-                ? "The entry contains terminal control characters."
-                : "The shell prompt accepts single-line history without control characters.",
+                ? "The command contains terminal control characters."
+                : "The shell prompt accepts a single line without control characters.",
             });
-            return;
+            return false;
           }
           if (blockPrompt) {
-            blocks.paste?.(text);
-            return;
+            if (!blocks.paste) return false;
+            blocks.paste(text);
+            return true;
           }
-          void terminal
-            .writeAtPrompt(text, stillFocused)
-            .then((inserted) => {
-              if (!stillFocused()) return;
-              if (inserted) terminal.focus();
-              else
-                toast("Terminal is busy", {
-                  description:
-                    "Return to the shell prompt to recall a command.",
-                });
-            })
-            .catch(reportError);
+          try {
+            const inserted = await terminal.writeAtPrompt(text, stillFocused);
+            if (!stillFocused()) return false;
+            if (inserted) terminal.focus();
+            else
+              toast("Terminal is busy", {
+                description: "Return to the shell prompt to insert a command.",
+              });
+            return inserted;
+          } catch (error) {
+            reportError(error);
+            return false;
+          }
         },
         clear: () => {
           clearGhosttySession(leafId);
