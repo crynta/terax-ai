@@ -29,6 +29,7 @@ it("dispatches toolbar actions and manages compact search focus and navigation",
   const onToggleSidebar = vi.fn();
   const onOpenCommandPalette = vi.fn();
   const onOpenSettings = vi.fn();
+  const registerSearchFocus = vi.fn();
   const searchTarget = {
     kind: "terminal" as const,
     setQuery: vi.fn(),
@@ -61,6 +62,7 @@ it("dispatches toolbar actions and manages compact search focus and navigation",
         <span>{compact() ? "Compact tabs" : "Tabs"}</span>
       )}
       searchTarget={searchTarget}
+      registerSearchFocus={registerSearchFocus}
     />
   ));
   view.getByRole("button", { name: "Toggle sidebar" }).click();
@@ -95,7 +97,9 @@ it("dispatches toolbar actions and manages compact search focus and navigation",
   expect(searchTarget.clearQuery).toHaveBeenCalledOnce();
   expect(searchTarget.focus).toHaveBeenCalledOnce();
   expect(view.queryByRole("textbox")).toBeNull();
+  expect(registerSearchFocus).toHaveBeenCalledWith(expect.any(Function));
   view.unmount();
+  expect(registerSearchFocus).toHaveBeenLastCalledWith(undefined);
   expect(disconnect).toHaveBeenCalledOnce();
 });
 
@@ -139,9 +143,13 @@ it("uses the Rust badge, acknowledges history and activates a notification", () 
   expect(native.agentAcknowledge).toHaveBeenCalledWith({
     kind: "read-history",
   });
+  const row = screen.getByRole("button", { name: /Claude Code finished/ });
   setBadge(0);
   flush();
   expect(view.queryByText("9+")).toBeNull();
+  expect(screen.getByRole("button", { name: /Claude Code finished/ })).toBe(
+    row,
+  );
   screen.getByRole("button", { name: "Clear" }).click();
   expect(native.agentAcknowledge).toHaveBeenCalledWith({
     kind: "clear-history",

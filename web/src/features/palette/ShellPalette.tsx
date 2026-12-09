@@ -27,6 +27,7 @@ import {
   onCleanup,
   onSettled,
   Show,
+  untrack,
 } from "solid-js";
 import { FilePath } from "./FilePath";
 import { cancelPaletteQuery, queryPalette } from "./query";
@@ -71,12 +72,14 @@ type Row = {
   theme?: string;
   file?: boolean;
 };
-type Group = { heading?: string; rows: readonly Row[]; status?: string };
-type Reply = {
-  request?: object;
-  result?: PaletteRows_Serialize;
-  failed?: boolean;
+type Group = {
+  key?: string;
+  heading?: string;
+  rows: readonly Row[];
+  status?: string;
 };
+type SearchMode = PaletteRows_Serialize["mode"];
+type CachedResult = { scope: string; result: PaletteRows_Serialize };
 
 const COMMAND_GROUPS = [
   "General",
@@ -109,11 +112,28 @@ function searchMode(query: string, base: PaletteBase, page: PalettePage) {
 export function ShellPalette(props: Props) {
   const listId = createUniqueId();
   const descriptionId = createUniqueId();
-  const [query, setQuery] = createSignal<string>(() =>
-    props.initialMode === "content" ? "#" : "",
+  const initialQuery = (mode: Props["initialMode"]) =>
+    mode === "content" ? "#" : "";
+  const [query, setQuery] = createSignal(
+    initialQuery(untrack(() => props.initialMode)),
   );
   const [page, setPage] = createSignal<PalettePage>("root");
-  const [reply, setReply] = createSignal<Reply>({});
+  const [results, setResults] = createSignal<
+    Partial<Record<SearchMode, CachedResult>>
+  >({});
+  const [failedRequest, setFailedRequest] = createSignal<object>();
+  let previousMode = untrack(() => props.initialMode);
+  createEffect(
+    () => props.initialMode,
+    (next) => {
+      if (next === previousMode) return;
+      previousMode = next;
+      setQuery(initialQuery(next));
+      setPage("root");
+      setSelected(undefined);
+      input.focus();
+    },
+  );
   const [selected, setSelected] = createSignal<string>();
   const [retry, setRetry] = createSignal(0);
   const base = (): PaletteBase =>
@@ -184,6 +204,15 @@ export function ShellPalette(props: Props) {
     },
   );
 
+  const scopeKey = () => {
+    const env = props.env;
+    return JSON.stringify([
+      props.root,
+      env.kind,
+      env.kind === "wsl" ? env.distro : "",
+      props.showHidden,
+    ]);
+  };
   const request = createMemo(() => {
     retry();
     const currentMode = mode();
@@ -195,6 +224,7 @@ export function ShellPalette(props: Props) {
     )
       return;
     return {
+      scopeKey: scopeKey(),
       native: {
         query: query(),
         base: base(),
@@ -212,9 +242,9 @@ export function ShellPalette(props: Props) {
     };
   });
 
-  const currentReply = () => {
-    const value = reply();
-    return value.request === request() ? value : {};
+  const failed = () => {
+    const current = request();
+    return current !== undefined && failedRequest() === current;
   };
 
   let inFlight: object | undefined;
@@ -231,9 +261,13 @@ export function ShellPalette(props: Props) {
       inFlight = requested;
       try {
         const result = await queryPalette(native, scope);
-        if (active && result) setReply({ request: requested, result });
+        if (active && result)
+          setResults((previous) => ({
+            ...previous,
+            [result.mode]: { scope: requested.scopeKey, result },
+          }));
       } catch {
-        if (active) setReply({ request: requested, failed: true });
+        if (active) setFailedRequest(requested);
       } finally {
         if (inFlight === requested) inFlight = undefined;
       }
@@ -251,10 +285,11 @@ export function ShellPalette(props: Props) {
   });
 
   const groups = createMemo<readonly Group[]>(() => {
-    const { result, failed } = currentReply();
     const currentMode = mode();
-    const rows = result?.mode === currentMode ? result : undefined;
+    const cached = results()[currentMode];
+    const rows = cached?.scope === scopeKey() ? cached.result : undefined;
     const error: Group = {
+      key: "error",
       status: "Search failed",
       rows: [
         {
@@ -266,7 +301,7 @@ export function ShellPalette(props: Props) {
     };
     switch (currentMode) {
       case "commands": {
-        if (failed) return [error];
+        if (failed()) return [error];
         if (rows?.mode !== "commands") return [];
         const grouped = new Map<string, Row[]>();
         const candidates = rows.rows.flatMap((id) => {
@@ -318,7 +353,7 @@ export function ShellPalette(props: Props) {
           ),
           select: () => changePage("root"),
         };
-        if (failed) return [{ heading: "Themes", rows: [back] }, error];
+        if (failed()) return [{ heading: "Themes", rows: [back] }, error];
         const items: Row[] = [back];
         if (rows?.mode === "themes") {
           for (const id of rows.rows) {
@@ -359,7 +394,7 @@ export function ShellPalette(props: Props) {
           return [
             { heading, rows: [], status: "Open a folder to search its files" },
           ];
-        if (failed) return [{ ...error, heading }];
+        if (failed()) return [{ ...error, heading }];
         if (rows?.mode !== "files") {
           return [
             {
@@ -394,6 +429,7 @@ export function ShellPalette(props: Props) {
         );
         return [
           {
+            key: "files",
             heading:
               !rows.target.query && items.length ? "Recent files" : heading,
             rows: items,
@@ -411,7 +447,7 @@ export function ShellPalette(props: Props) {
           return [{ heading, rows: [], status: "No workspace root" }];
         if (query().slice(1).trim().length < 2)
           return [{ heading, rows: [], status: "Type at least 2 characters" }];
-        if (failed) return [{ ...error, heading }];
+        if (failed()) return [{ ...error, heading }];
         const items =
           rows?.mode === "content"
             ? rows.rows.map(
@@ -455,7 +491,7 @@ export function ShellPalette(props: Props) {
           return [
             { heading, rows: [], status: "Open a terminal to run history" },
           ];
-        if (failed) return [{ ...error, heading }];
+        if (failed()) return [{ ...error, heading }];
         const items =
           rows?.mode === "history"
             ? rows.rows.map(
@@ -486,7 +522,7 @@ export function ShellPalette(props: Props) {
         ];
       }
       case "help":
-        if (failed) return [{ ...error, heading: "Search modes" }];
+        if (failed()) return [{ ...error, heading: "Search modes" }];
         return [
           {
             heading: "Search modes",
@@ -547,7 +583,7 @@ export function ShellPalette(props: Props) {
   );
 
   onCleanup(() => {
-    void cancelPaletteQuery().catch(() => {});
+    if (inFlight) void cancelPaletteQuery().catch(() => {});
   });
   onSettled(() => {
     const previous = document.activeElement;
@@ -675,64 +711,64 @@ export function ShellPalette(props: Props) {
             mode() === "files" ? "h-[372px]" : "max-h-[420px]",
           ]}
         >
-          <For each={groups()}>
+          <For each={groups()} keyed={(group) => group.key ?? group.heading}>
             {(group) => (
               // biome-ignore lint/a11y/useSemanticElements: A listbox group organizes options without introducing form controls.
               <div
                 role="group"
-                aria-label={group.heading}
+                aria-label={group().heading}
                 class="overflow-hidden p-1.5 text-foreground"
               >
-                <Show when={group.heading}>
+                <Show when={group().heading}>
                   <div
                     aria-hidden="true"
                     class="px-3 py-2 text-xs font-medium text-muted-foreground"
                   >
-                    {group.heading}
+                    {group().heading}
                   </div>
                 </Show>
-                <Show when={group.status}>
+                <Show when={group().status}>
                   <div
                     role="status"
                     class={[
                       "flex items-center gap-2 px-3 py-2 text-[12.5px]",
-                      currentReply().failed
-                        ? "text-destructive"
-                        : "text-muted-foreground",
+                      failed() ? "text-destructive" : "text-muted-foreground",
                     ]}
                   >
-                    <Show when={currentReply().failed}>
+                    <Show when={failed()}>
                       <PaletteIcon
                         icon={AlertCircleIcon}
                         class="text-destructive"
                       />
                     </Show>
-                    {group.status}
+                    {group().status}
                   </div>
                 </Show>
-                <For each={group.rows}>
+                <For each={group().rows} keyed={(row) => row.id}>
                   {(row) => (
                     <button
                       type="button"
                       tabindex={-1}
-                      id={optionId(row)}
+                      id={optionId(row())}
                       role="option"
-                      aria-selected={active()?.id === row.id ? "true" : "false"}
-                      aria-disabled={row.select ? undefined : "true"}
-                      disabled={!row.select}
+                      aria-selected={
+                        active()?.id === row().id ? "true" : "false"
+                      }
+                      aria-disabled={row().select ? undefined : "true"}
+                      disabled={!row().select}
                       onMouseDown={(event) => event.preventDefault()}
                       onPointerMove={() => {
-                        if (row.select) setSelected(row.id);
+                        if (row().select) setSelected(row().id);
                       }}
                       onClick={(event) =>
-                        row.select?.(event.metaKey || event.ctrlKey)
+                        row().select?.(event.metaKey || event.ctrlKey)
                       }
                       class={[
                         "group/command-item relative flex w-full cursor-default items-center rounded-3xl px-3 text-left text-[12.5px] font-medium outline-hidden select-none aria-selected:bg-muted aria-selected:text-foreground disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
-                        row.file ? "h-9 gap-2.5" : "gap-2 py-2",
+                        row().file ? "h-9 gap-2.5" : "gap-2 py-2",
                       ]}
                     >
-                      {row.content()}
+                      {row().content()}
                     </button>
                   )}
                 </For>
@@ -742,7 +778,7 @@ export function ShellPalette(props: Props) {
           <Show
             when={
               mode() === "commands" &&
-              currentReply().result &&
+              results().commands?.scope === scopeKey() &&
               groups().length === 0
             }
           >

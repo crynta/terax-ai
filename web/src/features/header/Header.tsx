@@ -27,7 +27,7 @@ type Props = {
   renderTabs: (compact: Accessor<boolean>) => Element;
   searchTarget?: SearchTarget | null;
   searchShortcut?: string;
-  registerSearchFocus?: (focus: () => void) => void;
+  registerSearchFocus?: (focus: (() => void) | undefined) => void;
 };
 
 const COMPACT_WIDTH = 720;

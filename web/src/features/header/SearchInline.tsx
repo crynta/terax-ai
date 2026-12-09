@@ -9,7 +9,7 @@ export function SearchInline(props: {
   target?: SearchTarget | null;
   compact: boolean;
   shortcut?: string;
-  registerFocus?: (focus: () => void) => void;
+  registerFocus?: (focus: (() => void) | undefined) => void;
 }) {
   const [query, setQuery] = createSignal("");
   const [open, setOpen] = createSignal(false);
@@ -30,8 +30,10 @@ export function SearchInline(props: {
   };
 
   onSettled(() => {
-    props.registerFocus?.(focus);
+    const register = props.registerFocus;
+    register?.(focus);
     return () => {
+      register?.(undefined);
       input = undefined;
     };
   });

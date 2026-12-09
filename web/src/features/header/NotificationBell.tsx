@@ -191,20 +191,22 @@ export function NotificationBell(props: {
               >
                 <div class="mx-2 my-1 h-px bg-border/50" />
               </Show>
-              <For each={history()}>
+              <For each={history()} keyed={(item) => item.id}>
                 {(item) => (
                   <button
                     type="button"
                     class={rowClass}
-                    disabled={item.source === "terminal" && item.tabId == null}
-                    onClick={() => activate(item, close)}
+                    disabled={
+                      item().source === "terminal" && item().tabId == null
+                    }
+                    onClick={() => activate(item(), close)}
                   >
                     <span class="flex w-4 shrink-0 items-center justify-center">
                       <Show
-                        when={item.kind === "finished"}
+                        when={item().kind === "finished"}
                         fallback={
                           <span
-                            class={`size-1.5 rounded-full ${item.kind === "error" ? "bg-destructive" : "bg-primary"}`}
+                            class={`size-1.5 rounded-full ${item().kind === "error" ? "bg-destructive" : "bg-primary"}`}
                           />
                         }
                       >
@@ -217,13 +219,13 @@ export function NotificationBell(props: {
                       </Show>
                     </span>
                     <span class="min-w-0 flex-1 truncate text-sm text-foreground">
-                      {displayAgent(item.agent)}{" "}
+                      {displayAgent(item().agent)}{" "}
                       <span class="text-muted-foreground">
-                        {notificationLabels[item.kind]}
+                        {notificationLabels[item().kind]}
                       </span>
                     </span>
                     <span class="shrink-0 text-[10px] tabular-nums text-muted-foreground">
-                      {relativeTime(item.at)}
+                      {relativeTime(item().at)}
                     </span>
                   </button>
                 )}

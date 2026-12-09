@@ -1,6 +1,6 @@
 import { ShellPalette } from "@/features/palette/ShellPalette";
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const { search, recordUse, warm } = vi.hoisted(() => ({
@@ -41,7 +41,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-it("shows ranked commands, selects by keyboard, records use, and cancels on dismissal", async () => {
+it("shows ranked commands, selects by keyboard, records use, and does not cancel a finished request", async () => {
   search.mockImplementation(async (query, _scope, generation) => ({
     generation,
     rows: query && { mode: "commands", rows: ["build", "inspect"] },
@@ -79,7 +79,7 @@ it("shows ranked commands, selects by keyboard, records use, and cancels on dism
   expect(recordUse).toHaveBeenCalledWith("inspect");
   expect(onDismiss).toHaveBeenCalledOnce();
   ui.unmount();
-  expect(search).toHaveBeenLastCalledWith(null, {}, expect.any(Number));
+  expect(search).not.toHaveBeenCalledWith(null, {}, expect.any(Number));
 });
 
 it("uses the native file and content modes and forwards the resolved line and column", async () => {
@@ -356,4 +356,76 @@ it("ignores a superseded response and marks native scalar indices in file names"
       false,
     ),
   );
+});
+
+it("keeps file results and option nodes while the next query is pending", async () => {
+  const reply = (generation: number, query: string, line: number) => ({
+    generation,
+    rows: {
+      mode: "files",
+      target: { query, line, column: null },
+      rows: [
+        { path: "/work/file.rs", rel: "file.rs", name: "file.rs", indices: [] },
+      ],
+    },
+  });
+  let finish = () => {};
+  search.mockImplementation(async (query, _scope, generation) => {
+    if (!query) return { generation, rows: null };
+    if (!query.query) return reply(generation, "", 1);
+    return new Promise((resolve) => {
+      finish = () => resolve(reply(generation, "file", 12));
+    });
+  });
+  const [mode, setMode] = createSignal<"files" | "content">("files");
+  const view = render(() => (
+    <ShellPalette
+      initialMode={mode()}
+      root="/work"
+      env={{ kind: "local" }}
+      showHidden={false}
+      actions={[]}
+      onOpenFile={vi.fn()}
+      onDismiss={vi.fn()}
+    />
+  ));
+  const option = await view.findByRole("option", { name: /file.rs.*:1/ });
+  const input = view.getByRole<HTMLInputElement>("combobox");
+  fireEvent.input(input, { target: { value: "file:12" } });
+  flush();
+  expect(view.getByRole("option")).toBe(option);
+  expect(view.queryByText("Searching...")).toBeNull();
+  finish();
+  expect(await view.findByRole("option", { name: /file.rs.*:12/ })).toBe(
+    option,
+  );
+  setMode("content");
+  flush();
+  expect(view.getByRole("combobox")).toBe(input);
+  expect(input.value).toBe("#");
+  expect(view.queryByRole("option")).toBeNull();
+  setMode("files");
+  flush();
+  expect(input.value).toBe("");
+  expect(view.getByRole("option")).toBeTruthy();
+});
+
+it("cancels a request still running when dismissed", () => {
+  search.mockImplementation((query) =>
+    query ? new Promise(() => {}) : Promise.resolve({}),
+  );
+  const view = render(() => (
+    <ShellPalette
+      initialMode="files"
+      root="/work"
+      env={{ kind: "local" }}
+      showHidden={false}
+      actions={[]}
+      onOpenFile={vi.fn()}
+      onDismiss={vi.fn()}
+    />
+  ));
+  expect(search).toHaveBeenCalledOnce();
+  view.unmount();
+  expect(search).toHaveBeenLastCalledWith(null, {}, expect.any(Number));
 });
