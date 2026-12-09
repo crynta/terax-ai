@@ -69,9 +69,26 @@ async fn local_file_links_reject_leaf_and_parent_reparse_points() {
     std::fs::create_dir(&target).unwrap();
     std::fs::write(target.join("file"), "safe").unwrap();
     let local = dir.path().join("local-link");
-    std::os::windows::fs::symlink_dir(&target, &local).unwrap();
     let remote = dir.path().join("remote-link");
-    std::os::windows::fs::symlink_dir(r"\\terax-unreachable.invalid\share", &remote).unwrap();
+    // An unelevated Windows user can only create symlinks with Developer
+    // Mode on. Without it there is no link to test, so skip like the task
+    // worktree tests do. Any other failure still fails the test.
+    for (original, link) in [
+        (target.as_path(), local.as_path()),
+        (
+            Path::new(r"\\terax-unreachable.invalid\share"),
+            remote.as_path(),
+        ),
+    ] {
+        if let Err(error) = std::os::windows::fs::symlink_dir(original, link) {
+            assert!(
+                crate::modules::git::task_worktree::link_privilege_missing(&error, true),
+                "symlink: {error}"
+            );
+            eprintln!("skipped: creating a symlink needs Developer Mode or an elevated shell");
+            return;
+        }
+    }
     for path in [&local, &local.join("file"), &remote, &remote.join("file")] {
         let path = super::super::to_canon(path);
         assert!(fs_stat(path.clone(), None, Some(true))
