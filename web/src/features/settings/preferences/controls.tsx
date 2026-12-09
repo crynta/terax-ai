@@ -2,9 +2,8 @@ import type { SettingsPatch_Deserialize } from "@/core/commands";
 import { Select, type SelectOption } from "@/ui/select";
 import { Switch } from "@/ui/switch";
 import { cn } from "@/core/utils";
-import { createEffect } from "solid-js";
+import { createEffect, createSignal } from "solid-js";
 import { SettingRow, useSettings } from "../form";
-import { optimisticPreference } from "./optimistic";
 
 type ToggleField = {
   [K in keyof SettingsPatch_Deserialize]-?: NonNullable<
@@ -45,17 +44,41 @@ export function PreferenceSelect<T extends string | number>(props: {
   class?: string;
   itemClass?: string;
 }) {
-  const preference = optimisticPreference(() => props.value, props.onChange);
+  const [pending, setPending] = createSignal<{ value: T }>();
+  let revision = 0;
+  let acknowledged = 0;
+  createEffect(
+    () => props.value,
+    (saved) => {
+      if (acknowledged === revision)
+        setPending((current) =>
+          current?.value === saved ? undefined : current,
+        );
+    },
+  );
+
+  async function change(value: T) {
+    const request = ++revision;
+    setPending({ value });
+    try {
+      await props.onChange(value);
+      if (request !== revision) return;
+      acknowledged = request;
+      if (props.value === value) setPending(undefined);
+    } catch {
+      if (request === revision) setPending(undefined);
+    }
+  }
   return (
     <Select<T>
       label={props.label}
-      value={preference.value()}
+      value={pending()?.value ?? props.value}
       options={props.choices.map((choice) =>
         "value" in choice ? choice : { value: choice[0], label: choice[1] },
       )}
       class={cn("w-28 text-[12px]", props.class)}
       itemClass={props.itemClass ?? "text-[12px]"}
-      onChange={preference.change}
+      onChange={change}
     />
   );
 }
