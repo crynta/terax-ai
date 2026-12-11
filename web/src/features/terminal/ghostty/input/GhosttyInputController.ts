@@ -70,6 +70,7 @@ export class GhosttyInputController {
   private imeAnchor: ImeAnchor | null = null;
   private mouse: TerminalMouse | null = null;
   private readonly nativeSelection: TerminalNativeSelection | null;
+  readonly copyNativeSelection?: () => boolean;
   private readonly keyContext: KeyContext;
   private readonly pressedKeys = new Map<string, KeyEvent>();
   /** Ctrl+V presses waiting on the clipboard: the key may be released before the read ends. */
@@ -104,18 +105,19 @@ export class GhosttyInputController {
     this.proxy = new TerminalInputProxy(options.input, {
       placeholder: options.inputPlaceholder ?? this.isMac,
     });
+    // Only the native model needs an asynchronous read beyond the viewport.
+    this.copyNativeSelection =
+      options.model.selectionTextAsync && options.onCopy;
     this.nativeSelection = options.getSelection
       ? new TerminalNativeSelection({
           proxy: this.proxy,
           input: options.input,
           target: options.pointerTarget,
           getSelection: options.getSelection,
-          hasNativeSelection: () =>
-            !!(
-              options.model.selectionTextAsync &&
-              options.model.trackedSelection?.()
-            ),
-          copyNativeSelection: () => this.copyNativeSelection(),
+          hasNativeSelection:
+            this.copyNativeSelection &&
+            (() => !!options.model.trackedSelection?.()),
+          copyNativeSelection: this.copyNativeSelection,
           mouseTracking: () => options.model.modes().mouseTracking,
           isMac: this.isMac,
         })
@@ -170,11 +172,6 @@ export class GhosttyInputController {
         else console.warn(`Terax: ${name} failed to load`, error);
       },
     );
-  }
-
-  // The synchronous native snapshot only contains the visible rows.
-  copyNativeSelection(): boolean {
-    return !!this.options.model.selectionTextAsync && this.options.onCopy();
   }
 
   paste(text: string): void {
