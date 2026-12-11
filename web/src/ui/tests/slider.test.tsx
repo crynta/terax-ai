@@ -5,7 +5,7 @@ import { createSignal, flush } from "solid-js";
 import { expect, it, vi } from "vitest";
 
 it("keeps the native range, keyboard steps and read-out in sync without warnings", async () => {
-  await quietSolid(() => {
+  await quietSolid(async () => {
     const [saved, setSaved] = createSignal(0.5);
     const change = vi.fn(async () => {});
     const view = render(() => (
@@ -52,6 +52,9 @@ it("keeps the native range, keyboard steps and read-out in sync without warnings
       expect(change).toHaveBeenLastCalledWith(0.31);
       expect(screen.getByText("31%")).toBeTruthy();
 
+      setSaved(0.31);
+      flush();
+      await Promise.resolve();
       setSaved(0.8);
       flush();
       expect(input.valueAsNumber).toBe(0.8);
@@ -105,4 +108,54 @@ it("restores the saved slider value after its latest update fails", async () => 
       view.unmount();
     }
   });
+});
+it("preserves newer slider input after the prior settings revision arrives", async () => {
+  const [saved, setSaved] = createSignal(20);
+  const acknowledge: (() => void)[] = [];
+  const change = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        acknowledge.push(resolve);
+      }),
+  );
+  render(() => (
+    <Slider
+      label="Amount"
+      min={0}
+      max={100}
+      step={1}
+      value={saved()}
+      formatValue={String}
+      onValueChange={change}
+    />
+  ));
+  const input = screen.getByRole<HTMLInputElement>("slider");
+  fireEvent.keyDown(input, { key: "ArrowRight" });
+  flush();
+  fireEvent.keyDown(input, { key: "ArrowRight" });
+  flush();
+  expect(input.valueAsNumber).toBe(22);
+  acknowledge[0]();
+  await Promise.resolve();
+  setSaved(21);
+  flush();
+  const afterAck = input.valueAsNumber;
+  fireEvent.keyDown(input, { key: "ArrowRight" });
+  flush();
+  expect({ afterAck, edits: change.mock.calls.flat() }).toEqual({
+    afterAck: 22,
+    edits: [21, 22, 23],
+  });
+  acknowledge[2]();
+  acknowledge[1]();
+  await Promise.resolve();
+  setSaved(22);
+  flush();
+  expect(input.valueAsNumber).toBe(23);
+
+  setSaved(23);
+  flush();
+  setSaved(30);
+  flush();
+  expect(input.valueAsNumber).toBe(30);
 });

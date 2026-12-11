@@ -1,4 +1,4 @@
-import { createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, onCleanup } from "solid-js";
 import styles from "./slider.module.css";
 
 type SliderProps = {
@@ -12,22 +12,36 @@ type SliderProps = {
 };
 
 export function Slider(props: SliderProps) {
-  const [value, setValue] = createSignal(() => props.value);
+  const [pending, setPending] = createSignal<number>();
+  const value = () => pending() ?? props.value;
   const fraction = () => (value() - props.min) / (props.max - props.min || 1);
   let request = 0;
+  let acknowledged = 0;
   onCleanup(() => request++);
+  createEffect(
+    () => props.value === pending(),
+    (matches) => {
+      if (matches && request === acknowledged) setPending(undefined);
+    },
+  );
 
   const update = (input: HTMLInputElement) => {
     const next = input.valueAsNumber;
     if (next === value()) return;
-    const pending = ++request;
-    setValue(next);
-    void props.onValueChange(next).catch(() => {
-      if (request === pending) {
-        setValue(props.value);
+    const write = ++request;
+    setPending(next);
+    void props.onValueChange(next).then(
+      () => {
+        if (request !== write) return;
+        acknowledged = write;
+        if (props.value === next) setPending(undefined);
+      },
+      () => {
+        if (request !== write) return;
+        setPending(undefined);
         input.valueAsNumber = props.value;
-      }
-    });
+      },
+    );
   };
 
   return (
