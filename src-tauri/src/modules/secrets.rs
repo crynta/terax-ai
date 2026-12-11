@@ -14,12 +14,13 @@
 //! The frontend talks to `secrets_get`, `secrets_set`, `secrets_delete`,
 //! and `secrets_get_all` — no platform branching in JS.
 //!
-//! All commands take `&AppHandle` so we can resolve the data directory
-//! once via Tauri's path API.
+//! Native keyring service names are scoped to the configured app identifier.
+//! The release identifier retains the original service names.
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 
 #[cfg(any(target_os = "linux", all(test, unix)))]
 use std::collections::HashMap;
@@ -28,12 +29,40 @@ use std::fs;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
-#[derive(Default)]
 pub struct SecretsState {
     #[cfg(any(target_os = "linux", all(test, unix)))]
     cache: Mutex<Option<HashMap<String, String>>>,
     #[cfg(not(target_os = "linux"))]
-    _phantom: Mutex<()>,
+    service_suffix: String,
+    #[cfg(all(test, not(target_os = "linux")))]
+    keychain: std::sync::Arc<keychain_tests::MockKeychain>,
+}
+
+impl SecretsState {
+    pub fn new(_identifier: &str) -> Self {
+        Self {
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            cache: Mutex::new(None),
+            #[cfg(not(target_os = "linux"))]
+            service_suffix: match _identifier {
+                "app.crynta.terax" => String::new(),
+                identifier => format!("@{identifier}"),
+            },
+            #[cfg(all(test, not(target_os = "linux")))]
+            keychain: Default::default(),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn service_name(&self, mut service: String) -> String {
+        service.push_str(&self.service_suffix);
+        service
+    }
+
+    #[cfg(all(not(test), not(target_os = "linux")))]
+    fn entry(&self, service: &str, account: &str) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(service, account).map_err(|err| err.to_string())
+    }
 }
 
 #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -42,14 +71,14 @@ pub(crate) fn key(service: &str, account: &str) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn store_path(app: &AppHandle) -> Result<PathBuf, String> {
+fn store_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
     let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("secrets.json"))
 }
 
 #[cfg(target_os = "linux")]
-fn read_store(app: &AppHandle) -> Result<HashMap<String, String>, String> {
+fn read_store<R: Runtime>(app: &AppHandle<R>) -> Result<HashMap<String, String>, String> {
     read_store_at(&store_path(app)?)
 }
 
@@ -106,9 +135,9 @@ fn mutate_store_at(
 }
 
 #[cfg(target_os = "linux")]
-fn with_store<F, R>(app: &AppHandle, state: &SecretsState, f: F) -> Result<R, String>
+fn with_store<R: Runtime, F, T>(app: &AppHandle<R>, state: &SecretsState, f: F) -> Result<T, String>
 where
-    F: FnOnce(&mut HashMap<String, String>) -> R,
+    F: FnOnce(&mut HashMap<String, String>) -> T,
 {
     let mut guard = state.cache.lock().map_err(|e| e.to_string())?;
     if guard.is_none() {
@@ -118,37 +147,48 @@ where
     Ok(f(map))
 }
 
-#[cfg(not(target_os = "linux"))]
-fn entry(service: &str, account: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(service, account).map_err(|e| e.to_string())
-}
-
 // The keychain and the Linux file store both block (a locked keychain can wait
 // on the user), so every command runs on the blocking pool.
-fn blocking_secret<T: Send + 'static>(
-    app: AppHandle,
-    work: impl FnOnce(&AppHandle, &SecretsState) -> Result<T, String> + Send + 'static,
-) -> impl std::future::Future<Output = Result<T, String>> {
+async fn blocking_secret<R: Runtime, T: Send + 'static, A: AsRef<[String]> + Send + 'static>(
+    app: AppHandle<R>,
+    service: String,
+    accounts: A,
+    work: impl FnOnce(&AppHandle<R>, &SecretsState, &str, A) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    if service.contains('\0') {
+        return Err("Service name must not contain NUL".into());
+    }
+    if accounts
+        .as_ref()
+        .iter()
+        .any(|account| account.contains('\0'))
+    {
+        return Err("Account name must not contain NUL".into());
+    }
     crate::modules::fs::blocking(move || {
         let state = app.state::<SecretsState>();
-        work(&app, &state)
-    })
-}
-
-#[tauri::command]
-pub async fn secrets_get(
-    app: AppHandle,
-    service: String,
-    account: String,
-) -> Result<Option<String>, String> {
-    blocking_secret(app, move |app, state| {
-        get_secret(app, state, &service, &account)
+        #[cfg(not(target_os = "linux"))]
+        let service = state.service_name(service);
+        work(&app, &state, &service, accounts)
     })
     .await
 }
 
-fn get_secret(
-    app: &AppHandle,
+#[tauri::command]
+#[specta::specta]
+pub async fn secrets_get<R: Runtime>(
+    app: AppHandle<R>,
+    service: String,
+    account: String,
+) -> Result<Option<String>, String> {
+    blocking_secret(app, service, [account], |app, state, service, [account]| {
+        get_secret(app, state, service, &account)
+    })
+    .await
+}
+
+fn get_secret<R: Runtime>(
+    app: &AppHandle<R>,
     state: &SecretsState,
     service: &str,
     account: &str,
@@ -160,10 +200,9 @@ fn get_secret(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (app, state);
-        let e = entry(service, account)?;
-        match e.get_password() {
-            Ok(v) => Ok(Some(v)),
+        let _ = app;
+        match state.entry(service, account)?.get_password() {
+            Ok(value) => Ok(Some(value)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(err) => Err(err.to_string()),
         }
@@ -171,20 +210,24 @@ fn get_secret(
 }
 
 #[tauri::command]
-pub async fn secrets_set(
-    app: AppHandle,
+#[specta::specta]
+pub async fn secrets_set<R: Runtime>(
+    app: AppHandle<R>,
     service: String,
     account: String,
     password: String,
 ) -> Result<(), String> {
-    blocking_secret(app, move |app, state| {
-        set_secret(app, state, &service, &account, password)
-    })
+    blocking_secret(
+        app,
+        service,
+        [account],
+        move |app, state, service, [account]| set_secret(app, state, service, &account, password),
+    )
     .await
 }
 
-fn set_secret(
-    app: &AppHandle,
+fn set_secret<R: Runtime>(
+    app: &AppHandle<R>,
     state: &SecretsState,
     service: &str,
     account: &str,
@@ -204,26 +247,29 @@ fn set_secret(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (app, state);
-        let e = entry(service, account)?;
-        e.set_password(&password).map_err(|e| e.to_string())
+        let _ = app;
+        state
+            .entry(service, account)?
+            .set_password(&password)
+            .map_err(|err| err.to_string())
     }
 }
 
 #[tauri::command]
-pub async fn secrets_delete(
-    app: AppHandle,
+#[specta::specta]
+pub async fn secrets_delete<R: Runtime>(
+    app: AppHandle<R>,
     service: String,
     account: String,
 ) -> Result<(), String> {
-    blocking_secret(app, move |app, state| {
-        delete_secret(app, state, &service, &account)
+    blocking_secret(app, service, [account], |app, state, service, [account]| {
+        delete_secret(app, state, service, &account)
     })
     .await
 }
 
-fn delete_secret(
-    app: &AppHandle,
+fn delete_secret<R: Runtime>(
+    app: &AppHandle<R>,
     state: &SecretsState,
     service: &str,
     account: &str,
@@ -242,9 +288,8 @@ fn delete_secret(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (app, state);
-        let e = entry(service, account)?;
-        match e.delete_credential() {
+        let _ = app;
+        match state.entry(service, account)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(err) => Err(err.to_string()),
         }
@@ -252,237 +297,22 @@ fn delete_secret(
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::MetadataExt;
-    use tempfile::TempDir;
-
-    #[test]
-    fn failed_commit_keeps_the_last_committed_cache() {
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("secrets.json");
-        let committed = HashMap::from([("saved".into(), "old".into())]);
-        write_store_at(&path, &committed).unwrap();
-        let state = SecretsState::default();
-        let result = mutate_store_at(
-            &state,
-            &path,
-            |map| {
-                map.insert("new".into(), "value".into());
-                map.remove("saved");
-            },
-            |_, _| Err("injected persistence failure".into()),
-        );
-        assert!(result.is_err());
-        assert_eq!(state.cache.lock().unwrap().as_ref(), Some(&committed));
-        assert_eq!(read_store_at(&path).unwrap(), committed);
-    }
-
-    #[test]
-    fn failure_after_rename_cannot_restore_a_stale_snapshot() {
-        for delete in [false, true] {
-            let tmp = TempDir::new().unwrap();
-            let path = tmp.path().join("secrets.json");
-            write_store_at(&path, &HashMap::from([("saved".into(), "old".into())])).unwrap();
-            let state = SecretsState::default();
-            let result = mutate_store_at(
-                &state,
-                &path,
-                |map| {
-                    if delete {
-                        map.remove("saved");
-                    } else {
-                        map.insert("saved".into(), "new".into());
-                    }
-                },
-                |path, candidate| {
-                    write_store_at(path, candidate)?;
-                    Err("injected directory sync failure after rename".into())
-                },
-            );
-            assert!(result.is_err());
-            mutate_store_at(
-                &state,
-                &path,
-                |map| {
-                    map.insert("other".into(), "value".into());
-                },
-                write_store_at,
-            )
-            .unwrap();
-            let disk = read_store_at(&path).unwrap();
-            assert_eq!(
-                disk.get("saved").map(String::as_str),
-                if delete { None } else { Some("new") }
-            );
-            assert_eq!(disk.get("other").map(String::as_str), Some("value"));
-            assert_eq!(state.cache.lock().unwrap().as_ref(), Some(&disk));
-        }
-    }
-
-    #[test]
-    fn concurrent_mutations_commit_in_order_and_survive_reload() {
-        for delete in [false, true] {
-            let tmp = TempDir::new().unwrap();
-            let path = tmp.path().join("secrets.json");
-            write_store_at(&path, &HashMap::from([("b".into(), "old".into())])).unwrap();
-            let state = SecretsState::default();
-            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-            let (release_tx, release_rx) = std::sync::mpsc::channel();
-            let (second_tx, second_rx) = std::sync::mpsc::channel();
-            std::thread::scope(|scope| {
-                let state = &state;
-                let path = &path;
-                let first = scope.spawn(move || {
-                    mutate_store_at(
-                        state,
-                        path,
-                        |map| {
-                            map.insert("a".into(), "first".into());
-                        },
-                        |path, map| {
-                            assert!(
-                                state.cache.try_lock().is_err(),
-                                "commit must own the transaction lock"
-                            );
-                            entered_tx.send(()).unwrap();
-                            release_rx.recv().unwrap();
-                            write_store_at(path, map)
-                        },
-                    )
-                });
-                entered_rx.recv().unwrap();
-                let second = scope.spawn(move || {
-                    second_tx.send(()).unwrap();
-                    mutate_store_at(
-                        state,
-                        path,
-                        |map| {
-                            if delete {
-                                map.remove("b");
-                            } else {
-                                map.insert("b".into(), "second".into());
-                            }
-                        },
-                        write_store_at,
-                    )
-                });
-                second_rx.recv().unwrap();
-                release_tx.send(()).unwrap();
-                first.join().unwrap().unwrap();
-                second.join().unwrap().unwrap();
-            });
-            let disk = read_store_at(&path).unwrap();
-            assert_eq!(disk.get("a").map(String::as_str), Some("first"));
-            assert_eq!(
-                disk.get("b").map(String::as_str),
-                if delete { None } else { Some("second") }
-            );
-            assert_eq!(state.cache.lock().unwrap().as_ref(), Some(&disk));
-        }
-    }
-
-    #[test]
-    fn failed_rename_leaves_no_staging_file() {
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("secrets.json");
-        fs::create_dir(&path).unwrap();
-        assert!(write_store_at(&path, &HashMap::new()).is_err());
-        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn key_format_is_service_double_colon_account() {
-        assert_eq!(key("openai", "alice"), "openai::alice");
-        assert_eq!(key("", ""), "::");
-    }
-
-    #[test]
-    fn read_store_at_missing_path_is_empty() {
-        let tmp = TempDir::new().unwrap();
-        let p = tmp.path().join("nope.json");
-        let map = read_store_at(&p).unwrap();
-        assert!(map.is_empty());
-    }
-
-    #[test]
-    fn write_then_read_roundtrip() {
-        let tmp = TempDir::new().unwrap();
-        let p = tmp.path().join("secrets.json");
-        let mut m = HashMap::new();
-        m.insert(key("svc", "alice"), "p1".into());
-        m.insert(key("svc", "bob"), "p2".into());
-
-        write_store_at(&p, &m).unwrap();
-        let loaded = read_store_at(&p).unwrap();
-        assert_eq!(loaded, m);
-    }
-
-    #[test]
-    fn write_uses_mode_0600() {
-        let tmp = TempDir::new().unwrap();
-        let p = tmp.path().join("secrets.json");
-        write_store_at(&p, &HashMap::new()).unwrap();
-
-        let mode = fs::metadata(&p).unwrap().mode() & 0o777;
-        assert_eq!(mode, 0o600, "secrets file must be user-only readable");
-    }
-
-    #[test]
-    fn write_does_not_leave_tmp_file_on_success() {
-        let tmp = TempDir::new().unwrap();
-        let p = tmp.path().join("secrets.json");
-        write_store_at(&p, &HashMap::new()).unwrap();
-
-        let tmp_path = p.with_extension("json.tmp");
-        assert!(
-            !tmp_path.exists(),
-            "tmp file must be renamed away on success"
-        );
-    }
-
-    #[test]
-    fn write_overwrites_existing_atomically() {
-        let tmp = TempDir::new().unwrap();
-        let p = tmp.path().join("secrets.json");
-
-        let mut first = HashMap::new();
-        first.insert("a".into(), "1".into());
-        write_store_at(&p, &first).unwrap();
-
-        let mut second = HashMap::new();
-        second.insert("b".into(), "2".into());
-        write_store_at(&p, &second).unwrap();
-
-        let loaded = read_store_at(&p).unwrap();
-        assert_eq!(loaded, second);
-        assert!(!loaded.contains_key("a"));
-    }
-
-    #[test]
-    fn read_store_at_garbage_file_errors() {
-        let tmp = TempDir::new().unwrap();
-        let p = tmp.path().join("secrets.json");
-        fs::write(&p, b"not json").unwrap();
-        assert!(read_store_at(&p).is_err());
-    }
-}
+#[path = "tests/secrets.rs"]
+mod tests;
 
 /// Batch read — single IPC roundtrip for the cold-boot fan-out.
 #[tauri::command]
-pub async fn secrets_get_all(
-    app: AppHandle,
+#[specta::specta]
+pub async fn secrets_get_all<R: Runtime>(
+    app: AppHandle<R>,
     service: String,
     accounts: Vec<String>,
 ) -> Result<Vec<Option<String>>, String> {
-    blocking_secret(app, move |app, state| {
-        get_all_secrets(app, state, &service, accounts)
-    })
-    .await
+    blocking_secret(app, service, accounts, get_all_secrets).await
 }
 
-fn get_all_secrets(
-    app: &AppHandle,
+fn get_all_secrets<R: Runtime>(
+    app: &AppHandle<R>,
     state: &SecretsState,
     service: &str,
     accounts: Vec<String>,
@@ -498,14 +328,51 @@ fn get_all_secrets(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (app, state);
+        let _ = app;
         Ok(accounts
             .into_iter()
-            .map(|a| {
-                keyring::Entry::new(service, &a)
+            .map(|account| {
+                state
+                    .entry(service, &account)
                     .ok()
-                    .and_then(|e| e.get_password().ok())
+                    .and_then(|entry| entry.get_password().ok())
             })
             .collect())
     }
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_key_masks<R: Runtime>(
+    app: AppHandle<R>,
+    service: String,
+    accounts: Vec<String>,
+) -> Result<Vec<Option<String>>, String> {
+    let keys = secrets_get_all(app, service, accounts).await?;
+    Ok(keys
+        .into_iter()
+        .map(|key| key.map(|key| mask_key(&key)))
+        .collect())
+}
+
+fn mask_key(key: &str) -> String {
+    let length = key.chars().count();
+    if length <= 8 {
+        return "•".repeat(length);
+    }
+    let prefix: String = key.chars().take(4).collect();
+    let suffix: String = key.chars().skip(length - 4).collect();
+    format!("{prefix}••••••••{suffix}")
+}
+
+#[cfg(test)]
+#[path = "secrets/tests/masking.rs"]
+mod masking_tests;
+
+#[cfg(all(test, not(target_os = "linux")))]
+#[path = "secrets/tests/keychain.rs"]
+mod keychain_tests;
+
+#[cfg(test)]
+#[path = "secrets/tests/names.rs"]
+mod name_tests;

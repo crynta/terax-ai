@@ -7,11 +7,11 @@
   },
   "files": {
     "includes": [
-      "src/**/*.ts",
-      "src/**/*.tsx",
+      "web/**/*.ts",
+      "web/**/*.tsx",
       "packages/ghostty-core/lib/official/**/*.ts",
-      "!src/components/ui/**",
-      "!src/components/ai-elements/**"
+      "!web/src/core/bindings.ts",
+      "!web/src/core/*Bindings.ts"
     ]
   },
   "formatter": {
@@ -29,7 +29,9 @@
           "options": {
             "groups": [
               ":NODE:",
-              ["@/**"],
+              [
+                "@/**"
+              ],
               ":PACKAGE:",
               ":ALIAS:",
               ":PATH:"
@@ -88,5 +90,19 @@
         "noAccumulatingSpread": "warn"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "web/src/**"
+      ],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "useHookAtTopLevel": "off"
+          }
+        }
+      }
+    }
+  ]
 }

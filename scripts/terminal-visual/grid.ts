@@ -9,7 +9,7 @@
  * exact=1 (size every pane to a whole number of cells so no slack separates glyph overhang
  * from the scissor edge), cols rows (pane size in cells with exact=1), dpr, fs, capture=name.
  */
-import "@/styles/fonts.css";
+import "@/app/styles/fonts.css";
 
 const params = new URLSearchParams(location.search);
 let fakeRatio = Number(params.get("dpr"));
@@ -68,12 +68,12 @@ const readback: Readback = { device: null, texture: null, pending: [] };
 
 const [{ getGhosttyCoreRuntime }, { WebGpuTerminalSurface }, terminalVisuals, fonts, runtimeModule, terminalFit] =
   await Promise.all([
-    import("@/modules/terminal/ghostty/GhosttyCoreRuntime"),
-    import("@/modules/terminal/ghostty/gpu/WebGpuTerminalSurface"),
-    import("@/modules/terminal/ghostty/gpu/terminalVisuals"),
-    import("@/lib/fonts"),
-    import("@/modules/terminal/ghostty/gpu/WebGpuTerminalRuntime"),
-    import("@/modules/terminal/ghostty/gpu/TerminalFit"),
+    import("@/features/terminal/ghostty/GhosttyCoreRuntime"),
+    import("@/features/terminal/ghostty/gpu/WebGpuTerminalSurface"),
+    import("@/features/terminal/ghostty/gpu/terminalVisuals"),
+    import("@/core/fonts"),
+    import("@/features/terminal/ghostty/gpu/WebGpuTerminalRuntime"),
+    import("@/features/terminal/ghostty/gpu/TerminalFit"),
   ]);
 
 const number = (key: string, fallback: number) => {

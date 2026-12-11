@@ -14,9 +14,13 @@ the per-cell JavaScript ran every tick. Cell geometry was CSS pixels × ratio, s
 at fractional ratios (Windows 125%/150%) glyphs landed between device pixels and
 were linearly filtered: the Windows text blur.
 
-## Bridge (Zig → GPU)
+## Cell stream
 
-Zig: `packages/ghostty-core/adapted/wasm/src/terax.zig`; TS:
+The default Rust bridge in `src-tauri/crates/terax-vt` sends changed rows
+through the PTY stream. `NativeTerminalModel` applies them to the webview’s
+resident viewport. The adapted fallback produces the same record format in WASM.
+
+Adapted Zig bridge: `packages/ghostty-core/adapted/wasm/src/terax.zig`; TS:
 `packages/ghostty-core/lib/adapted/` (`gpuCells.ts`) and
 `GhosttyTerminalModelApi.consumeGpuFrame()`. Tests: `AdaptedGhosttyGpu.test.ts`,
 `AdaptedGhosttyGpuModel.test.ts` (incl. a randomized cell-by-cell equivalence
@@ -66,7 +70,7 @@ for (const { start, end } of frame.dirtyRanges) {
 }
 ```
 
-`frame.cells` is borrowed from WASM memory: upload before any other model call.
+The adapted backend borrows `frame.cells` from WASM memory. Upload before any other model call.
 
 ## GPU side
 

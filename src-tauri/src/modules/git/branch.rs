@@ -12,7 +12,7 @@ use crate::modules::git::refs;
 use crate::modules::git::utils::ResolvedGitDirectory;
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchCreated {
     pub name: String,
@@ -154,7 +154,7 @@ pub fn pick_remote(remotes: &[String]) -> Option<String> {
     }
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpstreamInfo {
     pub branch: Option<String>,

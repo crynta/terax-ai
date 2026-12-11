@@ -186,8 +186,8 @@ fn stage_then_commit_produces_log_entry() {
     assert!(entry.staged);
     assert!(!entry.untracked);
 
-    let commit =
-        operations::commit(&fx.registry, &fx.repo_str(), "add a", &fx.workspace).expect("commit");
+    let commit = operations::commit(&fx.registry, &fx.repo_str(), "add a", false, &fx.workspace)
+        .expect("commit");
     assert_eq!(commit.summary, "add a");
     assert_eq!(commit.commit_sha.len(), 40);
 
@@ -196,6 +196,27 @@ fn stage_then_commit_produces_log_entry() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].sha, commit.commit_sha);
     assert_eq!(entries[0].subject, "add a");
+}
+
+#[test]
+fn amend_preserves_or_replaces_the_message_without_adding_a_commit() {
+    if skip_if_no_git() {
+        return;
+    }
+    let fx = GitRepoFixture::new();
+    fx.write_file("a.txt", "original");
+    fx.run_git(&["add", "a.txt"]);
+    fx.run_git(&["commit", "-qm", "original message"]);
+    fx.write_file("a.txt", "updated");
+    fx.run_git(&["add", "a.txt"]);
+    let amend = |message| {
+        operations::commit(&fx.registry, &fx.repo_str(), message, true, &fx.workspace).unwrap()
+    };
+    assert_eq!(amend("").summary, "original message");
+    assert_eq!(amend("new subject").summary, "new subject");
+    let entries = operations::log(&fx.registry, &fx.repo_str(), 10, None, &fx.workspace).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].subject, "new subject");
 }
 
 #[test]
@@ -243,7 +264,7 @@ fn commit_with_empty_message_is_rejected() {
     fx.write_file("a.txt", "alpha\n");
     fx.run_git(&["add", "a.txt"]);
 
-    match operations::commit(&fx.registry, &fx.repo_str(), "   ", &fx.workspace) {
+    match operations::commit(&fx.registry, &fx.repo_str(), "   ", false, &fx.workspace) {
         Err(GitError::EmptyCommitMessage) => {}
         Err(other) => panic!("expected EmptyCommitMessage, got {other}"),
         Ok(_) => panic!("expected error for empty message"),

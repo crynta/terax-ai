@@ -26,6 +26,11 @@ pub(super) struct OutputCredit {
 }
 
 impl OutputCredit {
+    pub fn discard_in_flight(&mut self) {
+        self.acknowledged = self.sent;
+        self.boundaries.clear();
+    }
+
     pub fn sent_bytes(&self) -> u64 {
         self.sent
     }

@@ -17,7 +17,8 @@ use terax_control_protocol::hook::{
 };
 use terax_control_protocol::{ControlRequest, ControlResponse};
 
-use crate::modules::pty::agent_detect::{AgentSignal, HookIntent};
+use crate::modules::agent_state;
+use crate::modules::pty::agent_detect::{AgentLink, AgentSignal, HookIntent};
 use crate::modules::pty::PaneTarget;
 
 pub const AGENT_EVENT: &str = "terax:agent-event";
@@ -32,21 +33,22 @@ const BUCKET_IDLE: Duration = Duration::from_secs(60);
 
 /// Everything the hook handler needs from the running app.
 pub trait AgentHost: Send + Sync {
-    fn pane(&self, pane_id: u32) -> Option<PaneTarget>;
-    fn emit_event(&self, owner: &str, event: &AgentEvent);
+    fn pane(&self, pane_id: u32, expected_pty: Option<u32>) -> Option<PaneTarget>;
+    fn emit_event(&self, owner: &str, event: &AgentEvent, link: &AgentLink, run: Option<u64>);
     fn emit_signal(&self, signal: AgentSignal);
 }
 
 pub struct TauriAgentHost<'a>(pub &'a tauri::AppHandle);
 
 impl AgentHost for TauriAgentHost<'_> {
-    fn pane(&self, pane_id: u32) -> Option<PaneTarget> {
+    fn pane(&self, pane_id: u32, expected_pty: Option<u32>) -> Option<PaneTarget> {
         self.0
             .try_state::<crate::modules::pty::PtyState>()?
-            .pane_target(pane_id)
+            .pane_target(pane_id, expected_pty)
     }
 
-    fn emit_event(&self, owner: &str, event: &AgentEvent) {
+    fn emit_event(&self, owner: &str, event: &AgentEvent, link: &AgentLink, run: Option<u64>) {
+        agent_state::hook(self.0, event, link, run);
         let _ = self.0.emit_to(owner, AGENT_EVENT, event);
     }
 
@@ -82,12 +84,13 @@ pub enum Verdict {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Busy {
+    UiUnavailable,
     Global,
     Pane,
 }
 
 struct Pending {
-    pane_id: u32,
+    pty_id: u32,
     window: String,
     sender: SyncSender<HookDecision>,
 }
@@ -133,10 +136,11 @@ impl DecisionBroker {
     }
 
     pub fn reset_all(&self) {
-        self.ready_windows
+        let mut windows = self
+            .ready_windows
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clear();
+            .unwrap_or_else(|poison| poison.into_inner());
+        windows.clear();
         self.pending
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -145,9 +149,16 @@ impl DecisionBroker {
 
     pub fn register(
         &self,
-        pane_id: u32,
+        pty_id: u32,
         window: &str,
     ) -> Result<(String, Receiver<HookDecision>), Busy> {
+        let windows = self
+            .ready_windows
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if !windows.contains(window) {
+            return Err(Busy::UiUnavailable);
+        }
         let mut pending = self
             .pending
             .lock()
@@ -157,7 +168,7 @@ impl DecisionBroker {
         }
         if pending
             .values()
-            .filter(|entry| entry.pane_id == pane_id)
+            .filter(|entry| entry.pty_id == pty_id)
             .count()
             >= MAX_PENDING_PER_PANE
         {
@@ -168,7 +179,7 @@ impl DecisionBroker {
         pending.insert(
             id.clone(),
             Pending {
-                pane_id,
+                pty_id,
                 window: window.to_string(),
                 sender,
             },
@@ -176,13 +187,17 @@ impl DecisionBroker {
         Ok((id, receiver))
     }
 
-    /// Delivers the user's answer; false when the request is gone.
-    pub fn resolve(&self, id: &str, decision: HookDecision) -> bool {
-        let entry = self
+    /// Delivers the owning window's answer while the request is pending.
+    pub fn resolve(&self, window: &str, id: &str, decision: HookDecision) -> bool {
+        let mut pending = self
             .pending
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .remove(id);
+            .unwrap_or_else(|poison| poison.into_inner());
+        if pending.get(id).is_none_or(|entry| entry.window != window) {
+            return false;
+        }
+        let entry = pending.remove(id);
+        drop(pending);
         entry.is_some_and(|entry| entry.sender.send(decision).is_ok())
     }
 
@@ -425,16 +440,17 @@ fn handle_impl(
     let Some(pane_id) = request.caller.pane_id else {
         return reject(request, "unknown_pane", "hook requires a Terax pane");
     };
-    let Some(target) = host.pane(pane_id) else {
-        return reject(request, "unknown_pane", "pane has no live terminal");
+    let Some(target) = host.pane(pane_id, expected_pty) else {
+        return if expected_pty.is_some() {
+            reject(
+                request,
+                "unauthorized",
+                "pane credential generation expired",
+            )
+        } else {
+            reject(request, "unknown_pane", "pane has no live terminal")
+        };
     };
-    if expected_pty.is_some_and(|id| id != target.pty_id) {
-        return reject(
-            request,
-            "unauthorized",
-            "pane credential generation expired",
-        );
-    }
     let mut facts = match normalize(agent, &params.event, &params.payload) {
         Ok(facts) => facts,
         Err(NormalizeError::UnsupportedEvent) => {
@@ -452,7 +468,7 @@ fn handle_impl(
             .limiter
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .allow(pane_id, Instant::now());
+            .allow(target.pty_id, Instant::now());
         if !allowed {
             return ControlResponse::success(
                 request.id.clone(),
@@ -465,16 +481,18 @@ fn handle_impl(
     }
 
     let intent = intent_for(&facts);
-    let transitions = target.link.apply_hook(agent.as_str(), intent);
+    let (transitions, run) = target.link.apply_hook(agent.as_str(), intent);
 
     let wait = params
         .wait_secs
-        .filter(|_| facts.decision_capable && state.broker.ui_ready(&target.owner))
+        .filter(|_| facts.decision_capable)
         .map(|secs| Duration::from_secs(u64::from(secs.min(MAX_DECISION_SECS))));
-    let pending = wait.and_then(|wait| match state.broker.register(pane_id, &target.owner) {
-        Ok((id, receiver)) => Some((wait, id, receiver)),
-        Err(_) => None,
-    });
+    let pending = wait.and_then(
+        |wait| match state.broker.register(target.pty_id, &target.owner) {
+            Ok((id, receiver)) => Some((wait, id, receiver)),
+            Err(_) => None,
+        },
+    );
     if let Some((_, id, _)) = &pending {
         if let Some(permission) = facts.permission.as_mut() {
             permission.request_id = Some(id.clone());
@@ -488,7 +506,7 @@ fn handle_impl(
         at: now_ms(),
     };
     let preview = facts.permission.clone();
-    host.emit_event(&target.owner, &event(facts));
+    host.emit_event(&target.owner, &event(facts), &target.link, run);
     for transition in transitions {
         host.emit_signal(transition.into_signal(target.pty_id));
     }
@@ -502,10 +520,7 @@ fn handle_impl(
         await_decision(&receiver, wait, DECISION_POLL, || {
             if !state.broker.ui_ready(&target.owner) {
                 Some(Cancel::UiGone)
-            } else if host
-                .pane(pane_id)
-                .is_none_or(|live| live.pty_id != target.pty_id)
-            {
+            } else if host.pane(pane_id, Some(target.pty_id)).is_none() {
                 Some(Cancel::PaneClosed)
             } else if peer_closed(stream) {
                 Some(Cancel::AgentGone)
@@ -535,11 +550,12 @@ fn handle_impl(
         permission.outcome = Some(outcome.to_string());
         permission
     });
-    host.emit_event(&target.owner, &event(resolved));
+    host.emit_event(&target.owner, &event(resolved), &target.link, run);
     accepted(request, Some(decision))
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn agent_decisions_ready(
     webview: tauri::Webview,
     state: tauri::State<'_, crate::modules::control::ControlState>,
@@ -551,14 +567,19 @@ pub fn agent_decisions_ready(
         .set_window_ready(webview.label(), ready);
 }
 
-/// Answers a pending permission request. False when it already ended.
+/// Answers a pending permission request owned by the caller.
 #[tauri::command]
+#[specta::specta]
 pub fn agent_decision_respond(
+    webview: tauri::Webview,
     state: tauri::State<'_, crate::modules::control::ControlState>,
     request_id: String,
     decision: HookDecision,
 ) -> bool {
-    state.hooks().broker.resolve(&request_id, decision)
+    state
+        .hooks()
+        .broker
+        .resolve(webview.label(), &request_id, decision)
 }
 
 #[cfg(test)]
@@ -597,13 +618,14 @@ pub(crate) mod test_host {
     }
 
     impl AgentHost for FakeHost {
-        fn pane(&self, pane_id: u32) -> Option<PaneTarget> {
+        fn pane(&self, pane_id: u32, expected_pty: Option<u32>) -> Option<PaneTarget> {
             (pane_id == 3)
                 .then(|| self.live.lock().unwrap().clone())
                 .flatten()
+                .filter(|target| expected_pty.is_none_or(|id| id == target.pty_id))
         }
 
-        fn emit_event(&self, _: &str, event: &AgentEvent) {
+        fn emit_event(&self, _: &str, event: &AgentEvent, _: &AgentLink, _: Option<u64>) {
             self.events.lock().unwrap().push(event.clone());
         }
 
@@ -618,771 +640,5 @@ pub(crate) mod test_host {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::Value;
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::TcpListener;
-    use std::sync::Arc;
-    use std::thread;
-    use terax_control_protocol::{CallerContext, PROTOCOL_VERSION};
-
-    use super::test_host::FakeHost;
-
-    fn request(
-        agent: &str,
-        event: &str,
-        payload: Value,
-        wait: Option<u32>,
-        pane: Option<u32>,
-    ) -> ControlRequest {
-        ControlRequest {
-            protocol: PROTOCOL_VERSION,
-            id: "req-1".into(),
-            token: String::new(),
-            method: "hook".into(),
-            params: json!(HookParams {
-                agent: agent.into(),
-                event: event.into(),
-                payload,
-                wait_secs: wait,
-            }),
-            caller: CallerContext { pane_id: pane },
-        }
-    }
-
-    fn socket_pair() -> (TcpStream, TcpStream) {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (server, _) = listener.accept().unwrap();
-        (server, client)
-    }
-
-    fn result(response: &ControlResponse) -> HookResult {
-        assert!(response.ok, "{:?}", response.error);
-        serde_json::from_value(response.result.clone().unwrap()).unwrap()
-    }
-
-    #[test]
-    fn observed_hooks_emit_one_event_and_the_matching_legacy_signals() {
-        let host = FakeHost::new(true);
-        let state = HookState::default();
-        let (server, _client) = socket_pair();
-        let prompt = request(
-            "claude",
-            "UserPromptSubmit",
-            json!({ "session_id": "s", "prompt": "go" }),
-            None,
-            Some(3),
-        );
-        assert_eq!(
-            result(&handle(&server, &prompt, &state, host.as_ref())),
-            HookResult {
-                accepted: true,
-                decision: None,
-                held: false
-            }
-        );
-        let stop = request(
-            "claude",
-            "Stop",
-            json!({ "last_assistant_message": "done" }),
-            None,
-            Some(3),
-        );
-        handle(&server, &stop, &state, host.as_ref());
-
-        assert_eq!(host.kinds(), vec![HookKind::Prompt, HookKind::Stop]);
-        let events = host.events.lock().unwrap();
-        assert_eq!((events[0].pane_id, events[0].pty_id), (3, 9));
-        assert_eq!(events[0].facts.session_id.as_deref(), Some("s"));
-        assert_eq!(events[1].facts.message.as_deref(), Some("done"));
-        assert_eq!(
-            *host.signals.lock().unwrap(),
-            vec!["started:claude", "finished:"]
-        );
-    }
-
-    #[test]
-    fn requests_are_rejected_before_any_side_effect() {
-        let host = FakeHost::new(true);
-        let state = HookState::default();
-        let (server, _client) = socket_pair();
-        let code = |request: ControlRequest| {
-            handle(&server, &request, &state, host.as_ref())
-                .error
-                .unwrap()
-                .code
-        };
-        assert_eq!(
-            code(request("claude", "Stop", json!({}), None, None)),
-            "unknown_pane"
-        );
-        assert_eq!(
-            code(request("claude", "Stop", json!({}), None, Some(77))),
-            "unknown_pane"
-        );
-        assert_eq!(
-            code(request("nobody", "Stop", json!({}), None, Some(3))),
-            "invalid_params"
-        );
-        let mut malformed = request("claude", "Stop", json!({}), None, Some(3));
-        malformed.params = json!({ "agent": 5 });
-        assert_eq!(code(malformed), "invalid_params");
-        assert!(host.events.lock().unwrap().is_empty());
-        assert!(host.signals.lock().unwrap().is_empty());
-
-        *host.live.lock().unwrap() = None;
-        assert_eq!(
-            code(request("claude", "Stop", json!({}), None, Some(3))),
-            "unknown_pane"
-        );
-    }
-
-    #[test]
-    fn unsupported_events_are_accepted_without_effect() {
-        let host = FakeHost::new(true);
-        let state = HookState::default();
-        let (server, _client) = socket_pair();
-        let response = handle(
-            &server,
-            &request("claude", "PreCompact", json!({}), None, Some(3)),
-            &state,
-            host.as_ref(),
-        );
-        assert!(!result(&response).accepted);
-        assert!(host.events.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn late_tool_and_session_end_hooks_never_revive_an_exited_agent() {
-        let host = FakeHost::new(true);
-        let state = HookState::default();
-        let (server, _client) = socket_pair();
-        for event in ["PostToolUse", "PreToolUse", "SessionEnd"] {
-            handle(
-                &server,
-                &request(
-                    "claude",
-                    event,
-                    json!({ "tool_name": "Bash" }),
-                    None,
-                    Some(3),
-                ),
-                &state,
-                host.as_ref(),
-            );
-        }
-        assert!(host.signals.lock().unwrap().is_empty());
-        assert_eq!(host.events.lock().unwrap().len(), 3);
-    }
-
-    #[test]
-    fn permission_without_a_ui_falls_through_immediately() {
-        let host = FakeHost::new(true);
-        let state = HookState::default();
-        let (server, _client) = socket_pair();
-        let started = Instant::now();
-        let response = handle(
-            &server,
-            &request(
-                "claude",
-                "PermissionRequest",
-                json!({ "tool_name": "Bash" }),
-                Some(600),
-                Some(3),
-            ),
-            &state,
-            host.as_ref(),
-        );
-        assert_eq!(result(&response).decision, None);
-        assert!(started.elapsed() < Duration::from_secs(1));
-        let events = host.events.lock().unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(
-            events[0].facts.permission.as_ref().unwrap().request_id,
-            None
-        );
-        assert_eq!(
-            *host.signals.lock().unwrap(),
-            vec!["started:claude", "attention:"]
-        );
-    }
-
-    #[test]
-    fn the_ui_can_answer_a_pending_permission() {
-        let host = FakeHost::new(true);
-        let state = Arc::new(HookState::default());
-        state.broker.set_window_ready("main", true);
-        let (server, _client) = socket_pair();
-
-        let answering = {
-            let host = host.clone();
-            let state = state.clone();
-            thread::spawn(move || {
-                let id = loop {
-                    let id = host
-                        .events
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .find_map(|e| e.facts.permission.as_ref()?.request_id.clone());
-                    if let Some(id) = id {
-                        break id;
-                    }
-                    thread::sleep(Duration::from_millis(5));
-                };
-                assert!(state.broker.resolve(
-                    &id,
-                    HookDecision::Deny {
-                        message: Some("no".into()),
-                        interrupt: false
-                    }
-                ));
-                assert!(!state.broker.resolve(&id, HookDecision::Ask));
-            })
-        };
-        let response = handle(
-            &server,
-            &request(
-                "claude",
-                "PermissionRequest",
-                json!({ "tool_name": "Bash", "tool_input": { "command": "ls" } }),
-                Some(30),
-                Some(3),
-            ),
-            &state,
-            host.as_ref(),
-        );
-        answering.join().unwrap();
-        assert_eq!(
-            result(&response).decision,
-            Some(HookDecision::Deny {
-                message: Some("no".into()),
-                interrupt: false
-            })
-        );
-        assert_eq!(
-            host.kinds(),
-            vec![HookKind::PermissionRequest, HookKind::PermissionResolved]
-        );
-        let events = host.events.lock().unwrap();
-        let resolved = events[1].facts.permission.as_ref().unwrap();
-        assert_eq!(resolved.outcome.as_deref(), Some("deny"));
-        assert_eq!(resolved.input_preview, "ls");
-        assert_eq!(state.broker.len(), 0);
-    }
-
-    #[test]
-    fn an_agent_that_goes_away_cancels_its_pending_permission() {
-        let host = FakeHost::new(true);
-        let state = HookState::default();
-        state.broker.set_window_ready("main", true);
-        let (server, client) = socket_pair();
-        let closer = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(300));
-            drop(client);
-        });
-        let response = handle(
-            &server,
-            &request(
-                "codex",
-                "PermissionRequest",
-                json!({ "tool_name": "Bash" }),
-                Some(30),
-                Some(3),
-            ),
-            &state,
-            host.as_ref(),
-        );
-        closer.join().unwrap();
-        assert_eq!(result(&response).decision, Some(HookDecision::Ask));
-        let events = host.events.lock().unwrap();
-        assert_eq!(
-            events[1]
-                .facts
-                .permission
-                .as_ref()
-                .unwrap()
-                .outcome
-                .as_deref(),
-            Some("agent-gone")
-        );
-        assert_eq!(state.broker.len(), 0);
-    }
-
-    #[test]
-    fn a_closed_pane_cancels_its_pending_permission() {
-        let host = FakeHost::new(true);
-        let state = HookState::default();
-        state.broker.set_window_ready("main", true);
-        let (server, _client) = socket_pair();
-        let closer = {
-            let host = host.clone();
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(300));
-                *host.live.lock().unwrap() = None;
-            })
-        };
-        let response = handle(
-            &server,
-            &request(
-                "claude",
-                "PermissionRequest",
-                json!({ "tool_name": "Bash" }),
-                Some(30),
-                Some(3),
-            ),
-            &state,
-            host.as_ref(),
-        );
-        closer.join().unwrap();
-        assert_eq!(result(&response).decision, Some(HookDecision::Ask));
-        let events = host.events.lock().unwrap();
-        assert_eq!(
-            events[1]
-                .facts
-                .permission
-                .as_ref()
-                .unwrap()
-                .outcome
-                .as_deref(),
-            Some("pane-closed")
-        );
-    }
-
-    #[test]
-    fn the_ui_going_away_releases_waiting_agents() {
-        let host = FakeHost::new(true);
-        let state = Arc::new(HookState::default());
-        state.broker.set_window_ready("main", true);
-        let (server, _client) = socket_pair();
-        let withdrawn = {
-            let state = state.clone();
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(300));
-                state.broker.set_window_ready("main", false);
-            })
-        };
-        let response = handle(
-            &server,
-            &request(
-                "claude",
-                "PermissionRequest",
-                json!({ "tool_name": "Bash" }),
-                Some(30),
-                Some(3),
-            ),
-            &state,
-            host.as_ref(),
-        );
-        withdrawn.join().unwrap();
-        assert_eq!(result(&response).decision, Some(HookDecision::Ask));
-    }
-
-    #[test]
-    fn only_decision_capable_events_wait() {
-        let host = FakeHost::new(true);
-        let state = HookState::default();
-        state.broker.set_window_ready("main", true);
-        let (server, _client) = socket_pair();
-        let started = Instant::now();
-        for (agent, event) in [
-            ("gemini", "Notification"),
-            ("claude", "PreToolUse"),
-            ("pi", "PermissionRequest"),
-        ] {
-            let payload = json!({ "tool_name": "Bash", "notification_type": "ToolPermission" });
-            let response = handle(
-                &server,
-                &request(agent, event, payload, Some(30), Some(3)),
-                &state,
-                host.as_ref(),
-            );
-            assert_eq!(result(&response).decision, None, "{agent} {event}");
-        }
-        assert!(started.elapsed() < Duration::from_secs(1));
-    }
-
-    #[test]
-    fn the_broker_caps_pending_requests_globally_and_per_pane() {
-        let broker = DecisionBroker::default();
-        let mut held = Vec::new();
-        for _ in 0..MAX_PENDING_PER_PANE {
-            held.push(broker.register(1, "main").unwrap());
-        }
-        assert_eq!(broker.register(1, "main").unwrap_err(), Busy::Pane);
-        for pane in 2..2 + (MAX_PENDING_DECISIONS - MAX_PENDING_PER_PANE) as u32 {
-            held.push(broker.register(pane, "main").unwrap());
-        }
-        assert_eq!(broker.register(99, "main").unwrap_err(), Busy::Global);
-        let (id, _) = held.pop().unwrap();
-        broker.discard(&id);
-        assert!(broker.register(99, "main").is_ok());
-    }
-
-    #[test]
-    fn request_ids_are_unguessable_and_unique() {
-        let broker = DecisionBroker::default();
-        let (first, _a) = broker.register(1, "main").unwrap();
-        let (second, _b) = broker.register(1, "main").unwrap();
-        assert_ne!(first, second);
-        assert_eq!(first.len(), 34);
-        assert!(first.starts_with("d-"));
-        assert!(first[2..].bytes().all(|b| b.is_ascii_hexdigit()));
-    }
-
-    #[test]
-    fn waiting_ends_on_answer_cancel_or_timeout() {
-        let (sender, receiver) = mpsc::sync_channel(1);
-        sender.send(HookDecision::Ask).unwrap();
-        assert_eq!(
-            await_decision(
-                &receiver,
-                Duration::from_secs(5),
-                Duration::from_millis(5),
-                || None
-            ),
-            Verdict::Decided(HookDecision::Ask)
-        );
-        let (_sender, receiver) = mpsc::sync_channel::<HookDecision>(1);
-        assert_eq!(
-            await_decision(
-                &receiver,
-                Duration::from_millis(30),
-                Duration::from_millis(5),
-                || None
-            ),
-            Verdict::Cancelled(Cancel::Timeout)
-        );
-        let mut ticks = 0;
-        assert_eq!(
-            await_decision(
-                &receiver,
-                Duration::from_secs(5),
-                Duration::from_millis(5),
-                || {
-                    ticks += 1;
-                    (ticks == 3).then_some(Cancel::PaneClosed)
-                }
-            ),
-            Verdict::Cancelled(Cancel::PaneClosed)
-        );
-        drop(_sender);
-        assert_eq!(
-            await_decision(
-                &receiver,
-                Duration::from_secs(5),
-                Duration::from_millis(5),
-                || None
-            ),
-            Verdict::Cancelled(Cancel::UiGone)
-        );
-    }
-
-    #[test]
-    fn the_limiter_throttles_floods_and_recovers() {
-        let mut limiter = HookLimiter::default();
-        let start = Instant::now();
-        let allowed = (0..500).filter(|_| limiter.allow(1, start)).count();
-        assert_eq!(allowed, BUCKET_CAPACITY as usize);
-        assert!(limiter.allow(2, start));
-        assert!(!limiter.allow(1, start));
-        assert!(limiter.allow(1, start + Duration::from_secs(1)));
-    }
-
-    #[test]
-    fn a_flood_of_tool_events_is_dropped_but_turn_boundaries_are_not() {
-        let host = FakeHost::new(true);
-        let state = HookState::default();
-        let (server, _client) = socket_pair();
-        let mut dropped = 0;
-        for _ in 0..300 {
-            let response = handle(
-                &server,
-                &request(
-                    "claude",
-                    "PostToolUse",
-                    json!({ "tool_name": "Bash" }),
-                    None,
-                    Some(3),
-                ),
-                &state,
-                host.as_ref(),
-            );
-            if !result(&response).accepted {
-                dropped += 1;
-            }
-        }
-        assert!(dropped >= 150);
-        let stop = handle(
-            &server,
-            &request("claude", "Stop", json!({}), None, Some(3)),
-            &state,
-            host.as_ref(),
-        );
-        assert!(result(&stop).accepted);
-    }
-
-    #[test]
-    fn hook_kinds_map_to_legacy_intents() {
-        let facts = |kind: HookKind, notification: Option<&str>| {
-            let mut facts = HookFacts::new(kind);
-            facts.notification_type = notification.map(str::to_string);
-            facts
-        };
-        let table = [
-            (HookKind::SessionStart, None, HookIntent::Start),
-            (HookKind::Prompt, None, HookIntent::Working),
-            (HookKind::ToolStart, None, HookIntent::Activity),
-            (HookKind::ToolEnd, None, HookIntent::Activity),
-            (HookKind::SubagentStart, None, HookIntent::Activity),
-            (HookKind::SubagentStop, None, HookIntent::Activity),
-            (HookKind::PermissionRequest, None, HookIntent::Attention),
-            (HookKind::StopFailure, None, HookIntent::Attention),
-            (HookKind::Notification, None, HookIntent::Attention),
-            (
-                HookKind::Notification,
-                Some("permission_prompt"),
-                HookIntent::Attention,
-            ),
-            (
-                HookKind::Notification,
-                Some("idle_prompt"),
-                HookIntent::Attention,
-            ),
-            (
-                HookKind::Notification,
-                Some("auth_success"),
-                HookIntent::Quiet,
-            ),
-            (
-                HookKind::Notification,
-                Some("agent_completed"),
-                HookIntent::Quiet,
-            ),
-            (HookKind::Stop, None, HookIntent::Finished),
-            (HookKind::Interrupt, None, HookIntent::Finished),
-            (HookKind::SessionEnd, None, HookIntent::Quiet),
-        ];
-        for (kind, notification, expected) in table {
-            assert_eq!(
-                intent_for(&facts(kind, notification)),
-                expected,
-                "{kind:?} {notification:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn peer_close_is_detected_without_consuming_data() {
-        let (mut server, mut client) = socket_pair();
-        assert!(!peer_closed(&server));
-        client.write_all(b"x").unwrap();
-        thread::sleep(Duration::from_millis(50));
-        assert!(!peer_closed(&server));
-        let mut byte = [0u8; 1];
-        server.read_exact(&mut byte).unwrap();
-        assert_eq!(&byte, b"x");
-        drop(client);
-        thread::sleep(Duration::from_millis(50));
-        assert!(peer_closed(&server));
-    }
-
-    #[test]
-    fn a_held_notice_precedes_the_final_decision() {
-        let host = FakeHost::new(true);
-        let state = Arc::new(HookState::default());
-        state.broker.set_window_ready("main", true);
-        let (server, client) = socket_pair();
-        let serving = {
-            let (host, state) = (host.clone(), state.clone());
-            thread::spawn(move || {
-                handle(
-                    &server,
-                    &request(
-                        "claude",
-                        "PermissionRequest",
-                        json!({ "tool_name": "Bash" }),
-                        Some(30),
-                        Some(3),
-                    ),
-                    &state,
-                    host.as_ref(),
-                )
-            })
-        };
-
-        let mut line = String::new();
-        BufReader::new(client).read_line(&mut line).unwrap();
-        let interim: ControlResponse = serde_json::from_str(&line).unwrap();
-        assert_eq!(interim.id, "req-1");
-        assert_eq!(
-            result(&interim),
-            HookResult {
-                accepted: true,
-                held: true,
-                decision: None
-            }
-        );
-
-        let id = loop {
-            let id = host
-                .events
-                .lock()
-                .unwrap()
-                .iter()
-                .find_map(|e| e.facts.permission.as_ref()?.request_id.clone());
-            if let Some(id) = id {
-                break id;
-            }
-            thread::sleep(Duration::from_millis(5));
-        };
-        assert!(state
-            .broker
-            .resolve(&id, HookDecision::Allow { remember: None }));
-        let last = serving.join().unwrap();
-        assert_eq!(
-            result(&last),
-            HookResult {
-                accepted: true,
-                held: false,
-                decision: Some(HookDecision::Allow { remember: None })
-            }
-        );
-    }
-
-    #[test]
-    fn requests_that_do_not_wait_send_a_single_final_answer() {
-        let host = FakeHost::new(true);
-        let state = HookState::default();
-        let (server, mut client) = socket_pair();
-        let response = handle(
-            &server,
-            &request("claude", "Stop", json!({}), None, Some(3)),
-            &state,
-            host.as_ref(),
-        );
-        assert!(!result(&response).held);
-        drop(server);
-        let mut written = Vec::new();
-        client.read_to_end(&mut written).unwrap();
-        assert!(written.is_empty());
-    }
-
-    #[test]
-    fn a_late_tool_hook_never_hides_a_pending_permission() {
-        let host = FakeHost::new(true);
-        let state = HookState::default();
-        let (server, _client) = socket_pair();
-        for (event, payload) in [
-            ("UserPromptSubmit", json!({ "prompt": "go" })),
-            (
-                "PermissionRequest",
-                json!({ "tool_name": "Bash", "tool_input": { "command": "ls" } }),
-            ),
-            // Background hooks lose the race against the synchronous one.
-            (
-                "PreToolUse",
-                json!({ "tool_name": "Bash", "tool_input": { "command": "ls" } }),
-            ),
-            (
-                "PostToolUse",
-                json!({ "tool_name": "Read", "tool_input": { "file_path": "/a" } }),
-            ),
-        ] {
-            handle(
-                &server,
-                &request("claude", event, payload, None, Some(3)),
-                &state,
-                host.as_ref(),
-            );
-        }
-        assert_eq!(
-            *host.signals.lock().unwrap(),
-            vec!["started:claude", "attention:"]
-        );
-        assert_eq!(host.events.lock().unwrap().len(), 4);
-    }
-
-    #[test]
-    fn readiness_is_tracked_per_window() {
-        let broker = DecisionBroker::default();
-        assert!(!broker.ui_ready("main"));
-        broker.set_window_ready("main", true);
-        assert!(broker.ui_ready("main"));
-        assert!(!broker.ui_ready("settings"));
-
-        let (_main_id, main_receiver) = broker.register(1, "main").unwrap();
-        let (_other_id, other_receiver) = broker.register(2, "settings").unwrap();
-        // A reload of one window releases only the agents waiting on it.
-        broker.set_window_ready("settings", false);
-        assert!(matches!(
-            other_receiver.try_recv(),
-            Err(mpsc::TryRecvError::Disconnected)
-        ));
-        assert!(matches!(
-            main_receiver.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ));
-        assert!(broker.ui_ready("main"));
-        assert_eq!(broker.len(), 1);
-
-        broker.reset_all();
-        assert!(!broker.ui_ready("main"));
-        assert_eq!(broker.len(), 0);
-    }
-
-    #[test]
-    fn a_window_that_is_not_ready_does_not_hold_agents_of_other_windows() {
-        let host = FakeHost::new(true);
-        let state = HookState::default();
-        // Another window announced decisions; the pane's own window did not.
-        state.broker.set_window_ready("settings", true);
-        let (server, _client) = socket_pair();
-        let started = Instant::now();
-        let response = handle(
-            &server,
-            &request(
-                "claude",
-                "PermissionRequest",
-                json!({ "tool_name": "Bash" }),
-                Some(30),
-                Some(3),
-            ),
-            &state,
-            host.as_ref(),
-        );
-        assert_eq!(result(&response).decision, None);
-        assert!(started.elapsed() < Duration::from_secs(1));
-    }
-
-    #[test]
-    fn a_page_reload_releases_a_waiting_agent() {
-        let host = FakeHost::new(true);
-        let state = Arc::new(HookState::default());
-        state.broker.set_window_ready("main", true);
-        let (server, _client) = socket_pair();
-        let reload = {
-            let state = state.clone();
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(300));
-                state.broker.set_window_ready("main", false);
-            })
-        };
-        let response = handle(
-            &server,
-            &request(
-                "claude",
-                "PermissionRequest",
-                json!({ "tool_name": "Bash" }),
-                Some(30),
-                Some(3),
-            ),
-            &state,
-            host.as_ref(),
-        );
-        reload.join().unwrap();
-        assert_eq!(result(&response).decision, Some(HookDecision::Ask));
-    }
-}
+#[path = "tests/agent_events.rs"]
+mod tests;

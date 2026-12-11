@@ -38,6 +38,7 @@ pub struct ControlRequest {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ControlError {
     pub code: String,
     pub message: String,
@@ -107,6 +108,7 @@ pub struct FrontendRequest {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct FrontendResponse {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

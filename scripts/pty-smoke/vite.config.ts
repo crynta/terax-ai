@@ -6,9 +6,10 @@ export default defineConfig({
   root,
   resolve: {
     alias: {
-      "@": path.resolve(root, "../../src"),
+      "@": path.resolve(root, process.env.TERAX_SMOKE_DRIVER === "driver-old.ts" ? "../../src" : "../../web/src"),
       // driver-new.ts targets the multiplexed stream, driver-old.ts the
       // per-terminal channels of the previous transport.
+      "virtual:historical-pty-bridge": path.resolve(root, "../../src/modules/terminal/lib/pty-bridge"),
       "@smoke-driver": path.resolve(root, process.env.TERAX_SMOKE_DRIVER ?? "driver-new.ts"),
     },
   },

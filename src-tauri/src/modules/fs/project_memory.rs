@@ -8,6 +8,7 @@ use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
 const MAX_BYTES: u64 = 32 * 1024;
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_read_project_memory(
     root: String,
     checked_path: String,
