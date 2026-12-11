@@ -195,6 +195,7 @@ pub struct HookParams {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "behavior", rename_all = "lowercase")]
 pub enum HookDecision {
     Allow {

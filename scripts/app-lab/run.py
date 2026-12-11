@@ -1,9 +1,9 @@
 """App lab: ground-truth resource benchmark of the REAL Terax application (macOS).
 
 Unlike scripts/renderer-profile (a synthetic renderer in a bare WKWebView) this builds the real
-app, with the full React shell, real PTYs, real tabs/splits and the real window, from a source
+app, with the full application shell, real PTYs, real tabs/splits and the real window, from a source
 tree compiled with the `bench` cargo feature and `TERAX_BENCH=1`. A scenario driver compiled into
-that build (src/bench) runs inside the UI using the app's own tab actions and reports phase events
+that build (web/src/features/bench) runs inside the UI using the app's own tab actions and reports phase events
 to this orchestrator over a local HTTP server (the scripts/pty-smoke pattern). For every event the
 orchestrator samples exactly the app's own processes (host, WebContent, GPU, Networking: the pids
 come from the webview itself, see src-tauri/src/modules/bench.rs), with per-category `footprint`,
@@ -23,7 +23,8 @@ The app runs from an isolated bundle (identifier app.crynta.terax.app-lab, its o
 the user's profile; the bench build refuses to start under the product identifier. Build once
 (`--build-only`, release with the feature, a separate cargo target dir) and reuse with
 `--reuse-build`. To measure a pristine revision rather than the working tree use
-`scripts/app-lab/export-tree.sh DEST [REV]` and pass `--source DEST`.
+`scripts/app-lab/export-tree.sh DEST [REV]` and pass `--source DEST`. The revision must include the
+React-era or Solid app-lab instrumentation, and its matching frontend dependencies must be available.
 
 Every run writes one JSON report (raw samples, a 1 Hz counter timeline, derived metrics and a
 human summary); `--compare A.json [B.json ...]` prints deltas (medians when repeated).
@@ -60,7 +61,7 @@ PRODUCT_NAME = "Terax App Lab"
 MAX_ATTEMPTS = 3
 LOCK_PATH = Path(tempfile.gettempdir()) / "terax-app-lab.lock"
 SCOPE = (
-    "The real Terax application (bench build: full React shell, real PTYs and tabs, real window) "
+    "The real Terax application (bench build: full application shell, real PTYs and tabs, real window) "
     "in an isolated profile, driven by an in-app scenario driver; process pids come from the "
     "webview itself. A synthetic coding-agent program runs in the PTYs. Single machine, "
     "single display; not packaged-app signing, other users' fonts/shell config or cross-platform."
@@ -191,9 +192,17 @@ def build(args, source: Path, output: Path, target_dir: Path) -> Path:
     env = {**os.environ, "TERAX_BENCH": "1", "TERAX_BENCH_IDENTIFIER": IDENTIFIER, "CARGO_TARGET_DIR": str(target_dir)}
     started = time.monotonic()
     with (output / "build.log").open("w") as log:
+        print("Building the CLI sidecar...", flush=True)
+        cli = ["node", str(source / "scripts/build-cli.mjs")]
+        if args.profile == "release":
+            cli.append("--release")
+        subprocess.run(cli, cwd=source, env=env, stdout=log, stderr=log, check=True)
+        frontend_started = time.monotonic()
         print("Building the frontend (TERAX_BENCH=1)...", flush=True)
-        subprocess.run([str(source / "node_modules/.bin/vite"), "build", "--outDir", str(dist), "--emptyOutDir"], cwd=source, env=env, stdout=log, stderr=log, check=True)
-        frontend_s = time.monotonic() - started
+        # Historical exported revisions used a root Vite project.
+        frontend = ["web"] if (source / "web/src/features/bench/driver.ts").exists() else []
+        subprocess.run([str(source / "node_modules/.bin/vite"), "build", *frontend, "--outDir", str(dist), "--emptyOutDir"], cwd=source, env=env, stdout=log, stderr=log, check=True)
+        frontend_s = time.monotonic() - frontend_started
         print("Building the app (cargo %s, feature bench)..." % args.profile, flush=True)
         command = [str(source / "node_modules/.bin/tauri"), "build", "--bundles", "app", "--features", "bench", "--config", str(config)]
         if args.profile == "debug":
@@ -470,6 +479,8 @@ def run(args, app: Path, source: Path, output: Path) -> int:
             args.cwd_shell = output / "workspace"
             subprocess.run([shutil.which("node"), str(HERE / "fs-churn.mjs"), "prepare", str(args.cwd_shell), str(REPO)], check=True)
         scenario["cwds"] = {"shell": str(args.cwd_shell.resolve())}
+        if not (args.cwd_shell / "web/src/features/explorer").is_dir():
+            scenario["fsSourceDirs"] = ["src", "src/modules", "src/modules/explorer"]
         env["TERAX_BENCH_SCENARIO"] = json.dumps(scenario)
     launch_args = [str(args.cwd_shell.resolve())] if args.cwd_shell else []
     process = subprocess.Popen([str(executable), *launch_args], cwd=home, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)

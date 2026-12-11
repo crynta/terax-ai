@@ -7,7 +7,7 @@ below do.
 ## Verified on macOS (M4, macOS 26)
 
 - Frontend: lint (no new warnings), types, all vitest suites, production build,
-  size budgets, startup-graph check (`pnpm check:dist`), React Compiler health.
+  size budgets, startup-graph check (`pnpm check:dist`).
 - Rust: clippy `-D warnings`, nextest (incl. live FSEvents and PTY tests),
   Windows cross-check (`--target x86_64-pc-windows-gnu`).
 - Real-app benchmarks (`pnpm profile:app`): tab switching, window and divider

@@ -1,6 +1,5 @@
 use std::io::{Read, Write};
 use std::process::{ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -62,7 +61,6 @@ pub struct LspSession {
     job: Mutex<Option<crate::modules::proc::job::ProcessJob>>,
     child: Arc<SharedChild>,
     stdin: Mutex<Option<ChildStdin>>,
-    pub(super) exited: Arc<AtomicBool>,
 }
 
 impl LspSession {
@@ -83,7 +81,6 @@ impl LspSession {
     }
 
     fn signal_kill(&self) -> std::io::Result<()> {
-        *self.stdin.lock().unwrap() = None;
         #[cfg(windows)]
         drop(self.job.lock().unwrap().take());
         #[cfg(unix)]
@@ -93,7 +90,11 @@ impl LspSession {
                 return Err(error);
             }
         }
-        self.child.kill()
+        let killed = self.child.kill();
+        if killed.is_ok() {
+            *self.stdin.lock().unwrap() = None;
+        }
+        killed
     }
 
     pub fn kill_and_wait(&self) -> Result<(), String> {
@@ -147,7 +148,9 @@ pub fn spawn(
             .map_err(|e| format!("lsp spawn failed for {}: {e}", binary.display()))?,
     );
     let kill_on_fail = || {
-        let _ = child.kill();
+        if child.kill().is_ok() {
+            let _ = child.wait();
+        }
     };
     let stdin = child.take_stdin().ok_or_else(|| {
         kill_on_fail();
@@ -171,13 +174,11 @@ pub fn spawn(
         }
     };
 
-    let exited = Arc::new(AtomicBool::new(false));
     let session = Arc::new(LspSession {
         #[cfg(windows)]
         job: Mutex::new(job),
         child: child.clone(),
         stdin: Mutex::new(Some(stdin)),
-        exited: exited.clone(),
     });
 
     let session_reader = session.clone();
@@ -209,6 +210,9 @@ pub fn spawn(
                 }
             }
         }
+    })
+    .inspect_err(|_| {
+        let _ = session.kill_and_wait();
     })?;
 
     let stderr_tail: Arc<Mutex<std::collections::VecDeque<String>>> =
@@ -243,6 +247,9 @@ pub fn spawn(
             }
         }
         push_line(&mut line);
+    })
+    .inspect_err(|_| {
+        let _ = session.kill_and_wait();
     })?;
 
     let kill_reason: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -250,7 +257,6 @@ pub fn spawn(
     let pid = child.id();
     let session_w = session.clone();
     let child_waiter = child;
-    let exited_w = exited;
     // One thread both reaps the server and polices its memory: the wait is a
     // timed condvar sleep, so an idle server costs two wakeups per minute and
     // no dedicated polling thread.
@@ -275,11 +281,11 @@ pub fn spawn(
                 }
                 Err(e) => {
                     log::warn!("lsp id={id} wait failed: {e}");
+                    session_w.kill();
                     break None;
                 }
             }
         };
-        exited_w.store(true, Ordering::Release);
         // Bounded, not join: a grandchild inheriting stdout keeps the
         // pipe open past child exit and would hang us.
         let deadline = Instant::now() + Duration::from_millis(500);
@@ -299,10 +305,17 @@ pub fn spawn(
         if on_exit.send(exit).is_err() {
             log::debug!("lsp id={id} exit send failed (channel closed)");
         }
+    })
+    .inspect_err(|_| {
+        let _ = session.kill_and_wait();
     })?;
 
     Ok(session)
 }
+
+#[cfg(all(test, unix))]
+#[path = "tests/late_publication.rs"]
+mod late_publication_tests;
 
 #[cfg(all(test, unix))]
 mod tests {
@@ -312,7 +325,6 @@ mod tests {
         LspSession {
             child,
             stdin: Mutex::new(stdin),
-            exited: Arc::new(AtomicBool::new(false)),
         }
     }
 

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { defineConfig } from "vite";
@@ -9,7 +10,16 @@ export default defineConfig({
   root,
   resolve: {
     alias: [
-      { find: "@", replacement: path.join(source, "src") },
+      ...(fs.existsSync(path.join(source, "web/src/features/terminal/ghostty"))
+        ? [{ find: "@", replacement: path.join(source, "web/src") }]
+        : [
+            { find: "@/features/terminal", replacement: path.join(source, "src/modules/terminal") },
+            { find: "@/core/terminalResizeGesture", replacement: path.join(source, "src/modules/terminal/lib/terminalResizeGesture") },
+            { find: "@/core/windowPresentation", replacement: path.join(source, "src/modules/terminal/ghostty/windowPresentation") },
+            { find: "@/core", replacement: path.join(source, "src/lib") },
+            { find: "@/app/styles", replacement: path.join(source, "src/styles") },
+            { find: "@", replacement: path.join(source, "src") },
+          ]),
       {
         find: "@terax/ghostty-core/adapted",
         replacement: path.join(
@@ -23,6 +33,7 @@ export default defineConfig({
       },
     ],
   },
+  define: { __TERAX_BENCH__: "false" },
   build: {
     target: "es2022",
     outDir: process.env.TERAX_RENDERER_DIST ?? path.join(root, "dist"),
