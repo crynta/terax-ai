@@ -6,9 +6,9 @@
 // the eager graph and the first local file that pulls each.
 //
 // CLI:  node scripts/eager-graph.mjs [entry] [comma,separated,watchlist]
-// Used as a library by src/app/eager-budget.test.ts to lock the startup budget.
-import { readFileSync, existsSync, statSync } from "node:fs";
-import { dirname, resolve, join } from "node:path";
+// Used by web/src/app/tests/eager-budget.test.ts to lock the startup budget.
+import { readFileSync, statSync } from "node:fs";
+import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -25,19 +25,22 @@ export const DEFAULT_WATCH = [
   "xterm",
 ];
 
-const exts = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs"];
+const exts = [".ts", ".tsx", ".js", ".jsx", ".mjs"];
+function isFile(path) {
+  return statSync(path, { throwIfNoEntry: false })?.isFile();
+}
+
 function resolveLocal(spec, fromFile) {
   let base;
   if (spec.startsWith("@/")) base = join(srcAlias, spec.slice(2));
   else if (spec.startsWith(".")) base = resolve(dirname(fromFile), spec);
   else return null; // bare package
-  for (const e of exts) {
-    const p = base + e;
-    if (e && existsSync(p) && statSync(p).isFile()) return p;
-  }
-  for (const e of exts.slice(1)) {
-    const p = join(base, "index" + e);
-    if (existsSync(p) && statSync(p).isFile()) return p;
+  if (exts.includes(extname(base)) && isFile(base)) return base;
+  for (const prefix of [base, join(base, "index")]) {
+    for (const ext of exts) {
+      const file = prefix + ext;
+      if (isFile(file)) return file;
+    }
   }
   return null;
 }
@@ -85,7 +88,7 @@ export function traceEager(entry, watch = DEFAULT_WATCH) {
       }
       const pkg = pkgOf(spec, watch);
       if (pkg && !hits.has(pkg)) {
-        hits.set(pkg, { spec, file: file.replace(root + "/", "") });
+        hits.set(pkg, { spec, file: relative(root, file).split(sep).join("/") });
       }
     }
   }
