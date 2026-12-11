@@ -2,6 +2,10 @@ import { isTauri } from "@tauri-apps/api/core";
 
 let pendingNativeWrite: Promise<void> | null = null;
 
+export function hasPendingTerminalCopy(): boolean {
+  return pendingNativeWrite !== null;
+}
+
 export async function readTerminalClipboard(): Promise<string | null> {
   if (pendingNativeWrite) {
     try {

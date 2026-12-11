@@ -2,7 +2,10 @@ import type { ImeAnchor } from "@/features/terminal/ghostty/input/ImeAnchor";
 import type { TerminalMouse } from "@/features/terminal/ghostty/input/TerminalMouse";
 import { TerminalInputProxy } from "@/features/terminal/ghostty/input/TerminalInputProxy";
 import { TerminalNativeSelection } from "@/features/terminal/ghostty/input/TerminalNativeSelection";
-import { readTerminalClipboard } from "@/features/terminal/lib/terminalClipboard";
+import {
+  hasPendingTerminalCopy,
+  readTerminalClipboard,
+} from "@/features/terminal/lib/terminalClipboard";
 import { Key, KeyAction, type KeyEvent } from "@terax/ghostty-core/protocol";
 import type { GhosttyTerminalModelApi } from "../GhosttyTerminalModel";
 import {
@@ -337,7 +340,7 @@ export class GhosttyInputController {
       released: false,
     };
     if (data) this.pasteKeys.set(code, waiting);
-    const deliver = (text: string | null) => {
+    this.readPaste((text) => {
       if (this.pasteKeys.get(code) === waiting) this.pasteKeys.delete(code);
       if (this.disposed || text === null) return;
       if (text) {
@@ -374,8 +377,26 @@ export class GhosttyInputController {
         mods: waiting.mods ?? data.mods,
       });
       if (release.byteLength > 0) this.options.onData(release);
-    };
+    });
+  }
 
+  private pasteSnapshot(event: Event, text?: string | null): void {
+    // The menu can carry stale or empty text while a native copy is in flight.
+    const pending = hasPendingTerminalCopy();
+    if (!pending && !text && event.type === "paste") return;
+    consume(event);
+    if (!pending) {
+      if (text) this.paste(text);
+      return;
+    }
+    this.lastData = "";
+    this.nativeSelection?.reset();
+    this.readPaste((fresh) => {
+      if (fresh) this.deliverPaste(fresh);
+    });
+  }
+
+  private readPaste(deliver: (text: string | null) => void): void {
     let expire = () => {};
     const deadline = new Promise<null>((resolve) => {
       expire = () => resolve(null);
@@ -506,8 +527,7 @@ export class GhosttyInputController {
     if (this.composing || event.isComposing) return;
     const { inputType } = event;
     if (inputType === "insertFromPaste") {
-      if (event.data) this.paste(event.data);
-      consume(event);
+      this.pasteSnapshot(event, event.data);
       return;
     }
     const text =
@@ -534,10 +554,7 @@ export class GhosttyInputController {
   };
 
   private readonly handlePaste = (event: ClipboardEvent): void => {
-    const text = event.clipboardData?.getData("text/plain") ?? "";
-    if (!text) return;
-    consume(event);
-    this.paste(text);
+    this.pasteSnapshot(event, event.clipboardData?.getData("text/plain"));
   };
 
   private readonly handleFocus = (): void => {

@@ -5,11 +5,13 @@ import { FakeElement, FakeTextArea } from "../../../ghostty/input/fakeTextArea";
 import { GhosttyInputController } from "../../../ghostty/input/GhosttyInputController";
 
 const clipboard = vi.hoisted(() => ({
+  pendingCopy: vi.fn(() => false),
   resolve: (_text: string | null) => {},
   reject: (_error: Error) => {},
 }));
 
 vi.mock("@/features/terminal/lib/terminalClipboard", () => ({
+  hasPendingTerminalCopy: clipboard.pendingCopy,
   readTerminalClipboard: () =>
     new Promise<string | null>((resolve, reject) => {
       clipboard.resolve = resolve;
@@ -341,6 +343,56 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
       }
     },
   );
+
+  it.each(["paste", "beforeinput"])(
+    "discards a stale %s snapshot while a terminal copy is pending",
+    async (type) => {
+      const { controller, input, sent } = harness(0);
+      const paste = (snapshot: string) => {
+        clipboard.pendingCopy.mockReturnValueOnce(true);
+        const event = Object.assign(new Event(type, { cancelable: true }), {
+          clipboardData: { getData: () => snapshot },
+          inputType: "insertFromPaste",
+          data: snapshot || null,
+        });
+        input.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
+      };
+      try {
+        paste("old");
+        expect(sent()).toEqual([]);
+        clipboard.resolve("copied");
+        await settle();
+        expect(sent()).toEqual(["copied"]);
+
+        paste("old");
+        clipboard.resolve(null);
+        await settle();
+        expect(sent()).toEqual(["copied"]);
+
+        paste("");
+        clipboard.resolve("new text");
+        await settle();
+        expect(sent()).toEqual(["copied", "new text"]);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it("leaves non-text clipboard events alone without a pending terminal copy", () => {
+    const { controller, input, sent } = harness(0);
+    try {
+      const event = Object.assign(new Event("paste", { cancelable: true }), {
+        clipboardData: { getData: () => "" },
+      });
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(sent()).toEqual([]);
+    } finally {
+      controller.dispose();
+    }
+  });
 
   it("releases the menu selection immediately while native input waits its turn", async () => {
     const target = new FakeElement();

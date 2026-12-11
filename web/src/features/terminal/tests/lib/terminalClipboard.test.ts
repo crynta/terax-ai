@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  hasPendingTerminalCopy,
   readTerminalClipboard,
   writeTerminalClipboard,
 } from "../../lib/terminalClipboard";
@@ -38,12 +39,14 @@ describe("terminal clipboard", () => {
     const first = writeTerminalClipboard("first");
     await vi.waitFor(() => expect(native.writeText).toHaveBeenCalledOnce());
     const second = writeTerminalClipboard("second");
+    expect(hasPendingTerminalCopy()).toBe(true);
     const paste = readTerminalClipboard();
     await new Promise((resolve) => setTimeout(resolve, 0));
     const writesBeforeFirstFinished = native.writeText.mock.calls.length;
     const readsBeforeFirstFinished = native.readText.mock.calls.length;
     finishFirst();
     await Promise.all([first, second]);
+    expect(hasPendingTerminalCopy()).toBe(false);
     await expect(paste).resolves.toBe("second");
     expect(writesBeforeFirstFinished).toBe(1);
     expect(readsBeforeFirstFinished).toBe(0);
@@ -55,6 +58,7 @@ describe("terminal clipboard", () => {
     const copy = writeTerminalClipboard("failed");
     const paste = readTerminalClipboard();
     await expect(copy).rejects.toThrow("clipboard busy");
+    expect(hasPendingTerminalCopy()).toBe(false);
     await expect(paste).resolves.toBeNull();
     expect(native.readText).not.toHaveBeenCalled();
     native.writeText.mockResolvedValueOnce(undefined);
