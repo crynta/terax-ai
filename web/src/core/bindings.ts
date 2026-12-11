@@ -18,7 +18,7 @@ export const commands = {
 	 *  supersedes the previous stream and detaches its terminals.
 	 */
 	ptyStreamOpen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("pty_stream_open", undefined, options),
-	settingsUpdate: (patch: SettingsPatch_Deserialize, durable: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_update", { patch, durable }, options),
+	settingsUpdate: (patch: SettingsPatch_Deserialize, durable: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("settings_update", { patch, durable }, options),
 	settingsReset: (keys: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_reset", { keys }, options),
 	settingsSetLspActivation: (id: string, value: LspActivation | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_lsp_activation", { id, value }, options),
 	themesCustomSave: (theme: Theme_Deserialize, durable: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("themes_custom_save", { theme, durable }, options),
@@ -2452,6 +2452,16 @@ export type SettingsPatch_Deserialize = SettingsPatchFields_Deserialize;
  *  errors in other fields, and explicit nulls remain distinct from omissions.
  */
 export type SettingsPatch_Serialize = SettingsPatchFields_Serialize;
+
+export type SettingsSnapshot = SettingsSnapshot_Serialize | SettingsSnapshot_Deserialize;
+
+export type SettingsSnapshot_Deserialize = {
+	revision: number,
+} & Settings_Deserialize;
+
+export type SettingsSnapshot_Serialize = {
+	revision: number,
+} & Settings_Serialize;
 
 export type Settings_Deserialize = {
 	schemaVersion: number,

@@ -171,8 +171,11 @@ export function GeneralSection() {
             max={2}
             step={0.05}
             value={zoomValue()}
+            revision={prefs().revision}
             formatValue={(value) => `${Math.round(value * 100)}%`}
-            onValueChange={(zoomLevel) => update({ zoomLevel })}
+            onValueChange={(zoomLevel) =>
+              settings.updateWithRevision({ zoomLevel })
+            }
           />
         </div>
       </SettingGroup>

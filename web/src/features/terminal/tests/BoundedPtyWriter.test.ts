@@ -27,6 +27,36 @@ describe("BoundedPtyWriter", () => {
     }
   });
 
+  it("reserves bounded space for native keys and adapted bytes behind a blocked paste", async () => {
+    let finish = () => {};
+    const blocked = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const write = vi.fn((_bytes: Uint8Array) => blocked);
+    const onError = vi.fn();
+    const writer = new BoundedPtyWriter(onError);
+    const key = vi.fn(async (_id: number) => {});
+    try {
+      writer.attach({ id: 1, write });
+      expect(writer.enqueue(new Uint8Array(256 * 1024))).toBe(true);
+      expect(writer.enqueue({ byteLength: 128, run: key }, true)).toBe(true);
+      expect(writer.enqueue(Uint8Array.of(3), true)).toBe(true);
+      expect(writer.enqueue(new Uint8Array(8 * 1024), true)).toBe(false);
+      expect(onError).toHaveBeenCalledOnce();
+
+      finish();
+      await vi.waitFor(() => expect(writer.pendingBytes).toBe(0));
+      expect(key).toHaveBeenCalledWith(1);
+      expect(write).toHaveBeenLastCalledWith(Uint8Array.of(3));
+      expect(key.mock.invocationCallOrder[0]).toBeLessThan(
+        write.mock.invocationCallOrder.at(-1) ?? 0,
+      );
+    } finally {
+      writer.dispose();
+      finish();
+    }
+  });
+
   it("splits a large paste into bounded writes without reordering bytes", async () => {
     const maxBatch = 64 * 1024;
     const paste = Uint8Array.from(

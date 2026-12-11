@@ -195,7 +195,8 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
 }
 
 fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
-    let builder = tauri_specta::Builder::new().typ::<terax_state::settings::Settings>();
+    let builder = tauri_specta::Builder::new()
+        .typ::<terax_state::settings_store::SettingsSnapshot<'static>>();
     let tauri_specta::Commands(handle, collect) = tauri_specta::collect_commands![
         pty::pty_open,
         pty::pty_native_tick,

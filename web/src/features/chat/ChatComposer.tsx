@@ -376,7 +376,7 @@ export function ChatComposer(props: {
                 (event.key === "Enter" && !event.shiftKey))
             ) {
               event.preventDefault();
-              pick(picker.index());
+              if (picker.canAccept()) pick(picker.index());
               return;
             }
           }

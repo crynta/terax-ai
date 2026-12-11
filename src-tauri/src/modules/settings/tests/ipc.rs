@@ -26,7 +26,13 @@ fn theme_patches_publish_and_persist_through_native_ipc() {
         .build()
         .unwrap();
 
-    for patch in [json!({"theme": "dark"}), json!({"themeId": "custom-night"})] {
+    hub.open_window("main");
+    hub.set_subscribed("main", SETTINGS_TOPIC.into(), true)
+        .unwrap();
+    let before = hub.begin_poll("main", 0).unwrap().timeout().unwrap();
+
+    let patches = [json!({"theme": "dark"}), json!({"themeId": "custom-night"})];
+    for (index, patch) in patches.into_iter().enumerate() {
         let request = InvokeRequest {
             cmd: "settings_update".into(),
             callback: CallbackFn(0),
@@ -42,15 +48,26 @@ fn theme_patches_publish_and_persist_through_native_ipc() {
             headers: Default::default(),
             invoke_key: INVOKE_KEY.into(),
         };
-        get_ipc_response(&window, request).unwrap();
+        let revision = get_ipc_response(&window, request)
+            .unwrap()
+            .deserialize::<u64>()
+            .unwrap();
+        assert_eq!(revision, index as u64 + 1);
     }
-    hub.open_window("main");
-    hub.set_subscribed("main", SETTINGS_TOPIC.into(), true)
+    let Change::Replace(previous) = &before.frames[0].change else {
+        panic!("expected initial settings snapshot")
+    };
+    assert_eq!(previous["revision"], 0);
+    let response = hub
+        .begin_poll("main", before.rev)
+        .unwrap()
+        .timeout()
         .unwrap();
-    let response = hub.begin_poll("main", 0).unwrap().timeout().unwrap();
+    assert_eq!(response.frames.len(), 1);
     let Change::Replace(snapshot) = &response.frames[0].change else {
         panic!("expected settings snapshot")
     };
+    assert_eq!(snapshot["revision"], 2);
     assert_eq!(snapshot["theme"], "dark");
     assert_eq!(snapshot["themeId"], "custom-night");
 
@@ -61,4 +78,5 @@ fn theme_patches_publish_and_persist_through_native_ipc() {
     .unwrap();
     assert_eq!(saved["theme"], "dark");
     assert_eq!(saved["themeId"], "custom-night");
+    assert!(saved.get("revision").is_none());
 }

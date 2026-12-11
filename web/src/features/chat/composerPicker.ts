@@ -46,6 +46,11 @@ export function createComposerPicker(
   const [choices, setChoices] = createSignal<Choice[]>([]);
   const [index, setIndex] = createSignal(0);
   const [searching, setSearching] = createSignal(false);
+  const [fileResult, setFileResult] = createSignal<{
+    match: Trigger;
+    path: string;
+    distro: string | undefined;
+  }>();
   let fileRoot: string | null | undefined;
   let fileDistro: string | undefined;
   const requestKey = crypto.randomUUID();
@@ -101,12 +106,14 @@ export function createComposerPicker(
               true,
               false,
             );
-            if (current)
+            if (current) {
+              setFileResult({ match, path, distro });
               setChoices(
                 (files.cancelled ? [] : files.hits)
                   .filter((f) => checkReadable(f.path).ok)
                   .map((f) => ({ label: f.rel, token: f.name, path: f.path })),
               );
+            }
           } else {
             const snippets = await commands.aiSnippetsLoad();
             const values = snippets.flatMap((s) =>
@@ -143,6 +150,18 @@ export function createComposerPicker(
           : next,
       ),
     choices,
+    canAccept: () => {
+      const match = trigger();
+      if (match?.kind !== "@") return true;
+      const result = fileResult();
+      const workspace = env();
+      const distro = workspace?.kind === "wsl" ? workspace.distro : undefined;
+      return (
+        result?.match === match &&
+        result.path === root() &&
+        result.distro === distro
+      );
+    },
     searching,
     index,
     setIndex,

@@ -47,7 +47,7 @@ export type GhosttyInputControllerOptions = {
   readonly cellSize: () => { width: number; height: number };
   /** CSS pixels the drawn grid is moved up inside the pointer target; zero when absent. */
   readonly gridShiftY?: () => number;
-  readonly onData: (bytes: Uint8Array) => void;
+  readonly onData: (bytes: Uint8Array, paste?: boolean) => void;
   readonly onCopy: () => boolean;
   readonly getSelection?: () => string | null;
   readonly onPaste?: (text: string) => boolean;
@@ -651,7 +651,10 @@ export class GhosttyInputController {
       : this.encoder.encode(data);
     // Typed text is never dropped because the encoder had no form for the key.
     if (keyed && bytes.byteLength === 0) bytes = this.encoder.encode(data);
-    if (bytes.byteLength > 0) this.options.onData(bytes);
+    if (bytes.byteLength > 0) {
+      if (source === "paste") this.options.onData(bytes, true);
+      else this.options.onData(bytes);
+    }
   }
 }
 

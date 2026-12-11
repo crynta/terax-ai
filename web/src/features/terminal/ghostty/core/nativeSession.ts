@@ -2,6 +2,7 @@ import type { GhosttyTerminalModelOptions } from "@/features/terminal/ghostty/Gh
 import { ghosttyBlocks } from "@/features/terminal/ghostty/blockSessionRegistry";
 import type { TerminalCoreSession } from "../terminalCoreSession";
 import type { PtySession } from "../../lib/ptyBridge";
+import type { BoundedPtyWriter } from "@/features/terminal/lib/BoundedPtyWriter";
 import type { NativeInput } from "@/features/terminal/ghostty/input/nativeInput";
 import { invoke } from "@tauri-apps/api/core";
 import { Key, KeyAction, Mods } from "@terax/ghostty-core/protocol";
@@ -20,17 +21,7 @@ type NativeTerminalState = {
   readonly disposed: boolean;
   readonly shellExited: boolean;
   commandTracked: boolean;
-  readonly writer: {
-    enqueue(
-      write:
-        | Uint8Array
-        | {
-            readonly byteLength: number;
-            run(id: number): Promise<unknown>;
-            cancel?(): void;
-          },
-    ): boolean;
-  };
+  readonly writer: Pick<BoundedPtyWriter, "enqueue">;
 };
 
 export function createNativeSession(
@@ -160,15 +151,18 @@ function enqueueNativeTerminalInput(
       input.action !== KeyAction.RELEASE &&
       input.mods & Mods.CTRL
     ) {
-      return session.writer.enqueue(Uint8Array.of(3));
+      return session.writer.enqueue(Uint8Array.of(3), true);
     }
     return false;
   }
   if (
-    !session.writer.enqueue({
-      byteLength: textEncoder.encode(JSON.stringify(input)).byteLength,
-      run: (id) => invoke("pty_native_input", { id, input }),
-    })
+    !session.writer.enqueue(
+      {
+        byteLength: textEncoder.encode(JSON.stringify(input)).byteLength,
+        run: (id) => invoke("pty_native_input", { id, input }),
+      },
+      input.kind !== "paste" && input.kind !== "submit",
+    )
   )
     return false;
   if (

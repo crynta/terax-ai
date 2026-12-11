@@ -1,5 +1,5 @@
 import { cn } from "@/core/utils";
-import type { MenuAnchor } from "@/ui/menu-popup";
+import { consumeMenuEvent, type MenuAnchor } from "@/ui/menu-popup";
 import { menuPresence } from "@/ui/menu-presence";
 import { MenuScope, type Submenu } from "@/ui/menu-scope";
 import { Portal } from "@solidjs/web";
@@ -8,7 +8,6 @@ import {
   createSignal,
   createUniqueId,
   type Element,
-  onCleanup,
   Show,
 } from "solid-js";
 
@@ -18,15 +17,14 @@ type MenuSurfaceProps = {
   id?: string;
   label?: string;
   class?: string;
-  onClose(): void;
+  close(): void;
+  layerRef(element: HTMLDivElement): void;
   onExit(): void;
-  restoreFocus?: () => void;
   children: (close: () => void, anchor: () => MenuAnchor) => Element;
 };
 
 const itemRoles =
   '[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"]';
-const panelSelector = "[data-menu-panel]";
 
 function enabledItems(panel: HTMLElement) {
   return Array.from(
@@ -116,113 +114,11 @@ function place(
   panel.dataset.side = side;
 }
 
-function consume(event: Event) {
-  event.preventDefault();
-  event.stopImmediatePropagation();
-}
-
-function preventDismissalClick() {
-  const options = { capture: true } as const;
-  const stop = (event: Event) => {
-    consume(event);
-    clear();
-  };
-  const clear = () => {
-    document.removeEventListener("click", stop, options);
-    document.removeEventListener("auxclick", stop, options);
-    document.removeEventListener("contextmenu", stop, options);
-    document.removeEventListener("pointerdown", clear, options);
-    document.removeEventListener("pointercancel", clear, options);
-    clearTimeout(timeout);
-  };
-  const timeout = setTimeout(clear, 1000);
-  document.addEventListener("click", stop, options);
-  document.addEventListener("auxclick", stop, options);
-  document.addEventListener("contextmenu", stop, options);
-  document.addEventListener("pointerdown", clear, options);
-  document.addEventListener("pointercancel", clear, options);
-}
-
 export function MenuSurface(props: MenuSurfaceProps) {
   const generatedId = createUniqueId();
-  let layer!: HTMLDivElement;
-  let enabled = false;
-  let returnTo: HTMLElement | undefined;
-  let restore: (() => void) | undefined;
-
-  const restoreFocus = () => {
-    if (restore) restore();
-    else if (returnTo?.isConnected) returnTo.focus({ preventScroll: true });
-  };
-  const close = (focus = true) => {
-    if (!enabled) return;
-    enabled = false;
-    if (focus) restoreFocus();
-    props.onClose();
-  };
-
-  createEffect(
-    () => ({
-      anchor: props.anchor,
-      open: props.open,
-      restoreFocus: props.restoreFocus,
-    }),
-    ({ anchor, open, restoreFocus }) => {
-      if (!open) return;
-      const active = document.activeElement;
-      returnTo =
-        anchor.trigger ?? (active instanceof HTMLElement ? active : undefined);
-      restore = restoreFocus;
-      enabled = true;
-
-      const inside = (event: Event) =>
-        event.target instanceof window.Element &&
-        layer.contains(event.target) &&
-        !!event.target.closest(panelSelector);
-      const pointerDown = (event: PointerEvent) => {
-        if (!enabled || inside(event)) return;
-        consume(event);
-        preventDismissalClick();
-        close();
-      };
-      const scroll = (event: Event) => {
-        if (enabled && !inside(event)) {
-          if (event.cancelable) event.preventDefault();
-          close();
-        }
-      };
-      const focus = (event: FocusEvent) => {
-        // A newly opened dialog can take focus while the menu is active.
-        if (enabled && !inside(event)) close(false);
-      };
-      const blur = () => close(false);
-
-      document.addEventListener("pointerdown", pointerDown, true);
-      document.addEventListener("focusin", focus, true);
-      document.addEventListener("scroll", scroll, true);
-      window.addEventListener("wheel", scroll, {
-        capture: true,
-        passive: false,
-      });
-      window.addEventListener("blur", blur);
-      return () => {
-        enabled = false;
-        document.removeEventListener("pointerdown", pointerDown, true);
-        document.removeEventListener("focusin", focus, true);
-        document.removeEventListener("scroll", scroll, true);
-        window.removeEventListener("wheel", scroll, true);
-        window.removeEventListener("blur", blur);
-      };
-    },
-  );
-
-  onCleanup(() => {
-    if (layer?.contains(document.activeElement)) restoreFocus();
-  });
-
   return (
     <Portal>
-      <div ref={layer} class="pointer-events-none fixed inset-0 z-50">
+      <div ref={props.layerRef} class="pointer-events-none fixed inset-0 z-50">
         <Show when={props.open}>
           <div class="pointer-events-auto absolute inset-0" />
         </Show>
@@ -232,10 +128,10 @@ export function MenuSurface(props: MenuSurfaceProps) {
           open={props.open}
           label={props.label}
           class={props.class}
-          close={close}
+          close={props.close}
           onExit={props.onExit}
         >
-          {() => props.children(close, () => props.anchor)}
+          {() => props.children(props.close, () => props.anchor)}
         </MenuPanel>
       </div>
     </Portal>
@@ -375,18 +271,22 @@ function MenuPanel(props: {
         )
           return;
         const key = event.key;
+        if (event.repeat && (key === "Enter" || key === " ")) {
+          consumeMenuEvent(event);
+          return;
+        }
         if (key === "Tab") {
           close();
           event.stopPropagation();
           return;
         }
         if (key === "Escape") {
-          consume(event);
+          consumeMenuEvent(event);
           close();
           return;
         }
         if (key === "ArrowLeft" && closeSubmenu) {
-          consume(event);
+          consumeMenuEvent(event);
           closeSubmenu();
           return;
         }
@@ -400,7 +300,7 @@ function MenuPanel(props: {
           key === " " ||
           (key === "ArrowRight" && current?.hasAttribute("aria-haspopup"))
         ) {
-          consume(event);
+          consumeMenuEvent(event);
           current?.click();
           return;
         }
@@ -411,7 +311,7 @@ function MenuPanel(props: {
           key === "Home" ||
           key === "End"
         ) {
-          consume(event);
+          consumeMenuEvent(event);
           if (key === "Home" || (key === "ArrowDown" && index < 0))
             focusItem(choices[0]);
           else if (key === "End" || index < 0) focusItem(choices.at(-1));
@@ -424,7 +324,7 @@ function MenuPanel(props: {
           return;
         }
         if (key.length !== 1) return;
-        consume(event);
+        consumeMenuEvent(event);
         const now = performance.now();
         const letter = key.toLocaleLowerCase();
         search = now - searchAt > 700 ? letter : search + letter;

@@ -106,9 +106,10 @@ export function BackgroundSettings() {
             max={1}
             step={0.01}
             value={opacity()}
+            revision={settings.prefs.revision}
             formatValue={(value) => `${Math.round(value * 100)}%`}
             onValueChange={(backgroundOpacity) =>
-              settings.update({ backgroundOpacity })
+              settings.updateWithRevision({ backgroundOpacity })
             }
           />
           <Slider
@@ -117,9 +118,10 @@ export function BackgroundSettings() {
             max={64}
             step={1}
             value={settings.prefs.backgroundBlur}
+            revision={settings.prefs.revision}
             formatValue={(value) => `${value}px`}
             onValueChange={(backgroundBlur) =>
-              settings.update({ backgroundBlur })
+              settings.updateWithRevision({ backgroundBlur })
             }
           />
         </div>

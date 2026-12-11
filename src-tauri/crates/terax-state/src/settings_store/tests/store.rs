@@ -136,7 +136,9 @@ fn concurrent_mutations_are_reflected_in_the_hub_and_on_disk() {
                 .unwrap();
         });
     });
-    let value = snapshot(&hub, SETTINGS_TOPIC);
+    let mut value = snapshot(&hub, SETTINGS_TOPIC);
+    let revision = value.as_object_mut().unwrap().remove("revision");
+    assert_eq!(revision, Some(json!(4)));
     assert_eq!(value["showHidden"], true);
     assert_eq!(value["editorFontSize"], 16.0);
     assert_eq!(

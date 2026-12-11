@@ -404,7 +404,12 @@ it("anchors the agent launcher to the plus menu and restores its keyboard flow",
   vi.mocked(commands.paletteQuery).mockImplementation(
     async (query, _scope, generation) => ({
       generation,
-      rows: query ? { mode: "commands", rows: ["agent.launch"] } : null,
+      rows: query
+        ? {
+            mode: "commands",
+            rows: query.query === "Launch agents" ? ["agent.launch"] : [],
+          }
+        : null,
     }),
   );
   fireEvent.click(screen.getByRole("button", { name: "Command palette" }));

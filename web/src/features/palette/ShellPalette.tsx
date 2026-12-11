@@ -79,7 +79,11 @@ type Group = {
   status?: string;
 };
 type SearchMode = PaletteRows_Serialize["mode"];
-type CachedResult = { scope: string; result: PaletteRows_Serialize };
+type CachedResult = {
+  scope: string;
+  request: object;
+  result: PaletteRows_Serialize;
+};
 
 const COMMAND_GROUPS = [
   "General",
@@ -121,6 +125,7 @@ export function ShellPalette(props: Props) {
     Partial<Record<SearchMode, CachedResult>>
   >({});
   const [failedRequest, setFailedRequest] = createSignal<object>();
+  let input: HTMLInputElement | undefined;
   let previousMode = untrack(() => props.initialMode);
   createEffect(
     () => props.initialMode,
@@ -130,7 +135,7 @@ export function ShellPalette(props: Props) {
       setQuery(initialQuery(next));
       setPage("root");
       setSelected(undefined);
-      input.focus();
+      input?.focus();
     },
   );
   const [selected, setSelected] = createSignal<string>();
@@ -141,7 +146,6 @@ export function ShellPalette(props: Props) {
   const actions = createMemo(
     () => new Map(props.actions.map((action) => [action.id, action])),
   );
-  let input!: HTMLInputElement;
 
   function closeThen(fn: () => void) {
     props.onDismiss();
@@ -152,7 +156,7 @@ export function ShellPalette(props: Props) {
     setPage(next);
     setQuery("");
     setSelected(undefined);
-    input.focus();
+    input?.focus();
   }
 
   function runAction(action: PaletteAction) {
@@ -261,7 +265,11 @@ export function ShellPalette(props: Props) {
         if (active && result)
           setResults((previous) => ({
             ...previous,
-            [result.mode]: { scope: requested.scopeKey, result },
+            [result.mode]: {
+              scope: requested.scopeKey,
+              request: requested,
+              result,
+            },
           }));
       } catch {
         if (active) setFailedRequest(requested);
@@ -536,7 +544,7 @@ export function ShellPalette(props: Props) {
                       ),
                       select: () => {
                         setQuery(hint.sigil);
-                        input.focus();
+                        input?.focus();
                       },
                     }),
                   )
@@ -593,7 +601,9 @@ export function ShellPalette(props: Props) {
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
-      active()?.select?.(event.metaKey || event.ctrlKey);
+      if (failed() || results()[mode()]?.request === request()) {
+        active()?.select?.(event.metaKey || event.ctrlKey);
+      }
       return;
     }
     const previous =

@@ -149,17 +149,29 @@ where
 
 // The keychain and the Linux file store both block (a locked keychain can wait
 // on the user), so every command runs on the blocking pool.
-fn blocking_secret<R: Runtime, T: Send + 'static>(
+async fn blocking_secret<R: Runtime, T: Send + 'static, A: AsRef<[String]> + Send + 'static>(
     app: AppHandle<R>,
     service: String,
-    work: impl FnOnce(&AppHandle<R>, &SecretsState, &str) -> Result<T, String> + Send + 'static,
-) -> impl std::future::Future<Output = Result<T, String>> {
+    accounts: A,
+    work: impl FnOnce(&AppHandle<R>, &SecretsState, &str, A) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    if service.contains('\0') {
+        return Err("Service name must not contain NUL".into());
+    }
+    if accounts
+        .as_ref()
+        .iter()
+        .any(|account| account.contains('\0'))
+    {
+        return Err("Account name must not contain NUL".into());
+    }
     crate::modules::fs::blocking(move || {
         let state = app.state::<SecretsState>();
         #[cfg(not(target_os = "linux"))]
         let service = state.service_name(service);
-        work(&app, &state, &service)
+        work(&app, &state, &service, accounts)
     })
+    .await
 }
 
 #[tauri::command]
@@ -169,7 +181,7 @@ pub async fn secrets_get<R: Runtime>(
     service: String,
     account: String,
 ) -> Result<Option<String>, String> {
-    blocking_secret(app, service, move |app, state, service| {
+    blocking_secret(app, service, [account], |app, state, service, [account]| {
         get_secret(app, state, service, &account)
     })
     .await
@@ -205,9 +217,12 @@ pub async fn secrets_set<R: Runtime>(
     account: String,
     password: String,
 ) -> Result<(), String> {
-    blocking_secret(app, service, move |app, state, service| {
-        set_secret(app, state, service, &account, password)
-    })
+    blocking_secret(
+        app,
+        service,
+        [account],
+        move |app, state, service, [account]| set_secret(app, state, service, &account, password),
+    )
     .await
 }
 
@@ -247,7 +262,7 @@ pub async fn secrets_delete<R: Runtime>(
     service: String,
     account: String,
 ) -> Result<(), String> {
-    blocking_secret(app, service, move |app, state, service| {
+    blocking_secret(app, service, [account], |app, state, service, [account]| {
         delete_secret(app, state, service, &account)
     })
     .await
@@ -293,10 +308,7 @@ pub async fn secrets_get_all<R: Runtime>(
     service: String,
     accounts: Vec<String>,
 ) -> Result<Vec<Option<String>>, String> {
-    blocking_secret(app, service, move |app, state, service| {
-        get_all_secrets(app, state, service, accounts)
-    })
-    .await
+    blocking_secret(app, service, accounts, get_all_secrets).await
 }
 
 fn get_all_secrets<R: Runtime>(
@@ -360,3 +372,7 @@ mod masking_tests;
 #[cfg(all(test, not(target_os = "linux")))]
 #[path = "secrets/tests/keychain.rs"]
 mod keychain_tests;
+
+#[cfg(test)]
+#[path = "secrets/tests/names.rs"]
+mod name_tests;

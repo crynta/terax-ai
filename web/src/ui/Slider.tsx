@@ -1,33 +1,51 @@
-import { createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, onCleanup } from "solid-js";
 import styles from "./slider.module.css";
 
 type SliderProps = {
   label: string;
   value: number;
+  revision: number;
   min: number;
   max: number;
   step: number;
   formatValue: (value: number) => string;
-  onValueChange: (value: number) => Promise<void>;
+  onValueChange: (value: number) => Promise<number>;
 };
 
 export function Slider(props: SliderProps) {
-  const [value, setValue] = createSignal(() => props.value);
+  const [pending, setPending] = createSignal<{
+    value: number;
+    revision?: number;
+  }>();
+  const value = () => pending()?.value ?? props.value;
   const fraction = () => (value() - props.min) / (props.max - props.min || 1);
   let request = 0;
   onCleanup(() => request++);
+  createEffect(
+    () => {
+      const revision = pending()?.revision;
+      return revision !== undefined && props.revision >= revision;
+    },
+    (caughtUp) => {
+      if (caughtUp) setPending(undefined);
+    },
+  );
 
   const update = (input: HTMLInputElement) => {
     const next = input.valueAsNumber;
     if (next === value()) return;
-    const pending = ++request;
-    setValue(next);
-    void props.onValueChange(next).catch(() => {
-      if (request === pending) {
-        setValue(props.value);
+    const write = ++request;
+    setPending({ value: next });
+    void props.onValueChange(next).then(
+      (revision) => {
+        if (request === write) setPending({ value: next, revision });
+      },
+      () => {
+        if (request !== write) return;
+        setPending(undefined);
         input.valueAsNumber = props.value;
-      }
-    });
+      },
+    );
   };
 
   return (

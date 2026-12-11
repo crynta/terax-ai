@@ -11,7 +11,7 @@ pub async fn settings_update<R: tauri::Runtime>(
     app: AppHandle<R>,
     patch: SettingsPatch,
     durable: Option<bool>,
-) -> Result<(), FieldErrors> {
+) -> Result<u64, FieldErrors> {
     if durable == Some(true) {
         tauri::async_runtime::spawn_blocking(move || {
             app.state::<SettingsStore>().update_durable(patch.0)
