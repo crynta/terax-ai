@@ -578,15 +578,12 @@ export function TabBar(props: {
                             }
                             onMouseDown={(event) => {
                               if (event.button <= 1) event.preventDefault();
+                              // Some webviews never send auxclick for a middle press.
+                              if (event.button === 1 && canClose())
+                                closeTab(tab().id);
                             }}
                             onClick={(event) => {
                               if (event.detail === 0) activate(tab().id);
-                            }}
-                            onAuxClick={(event) => {
-                              if (event.button === 1 && canClose()) {
-                                event.preventDefault();
-                                closeTab(tab().id);
-                              }
                             }}
                             onDblClick={() => {
                               if (preview())

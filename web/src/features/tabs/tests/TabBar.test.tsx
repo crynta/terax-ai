@@ -118,6 +118,59 @@ it("dispatches selection, rename, pin and close while rendering authoritative up
   expect(onClose).toHaveBeenCalledExactlyOnceWith({ kind: "tab", tabId: 1 });
 });
 
+it("closes a background tab on middle press without activating it or closing twice", () => {
+  const onClose = vi.fn();
+  const ui = render(() => (
+    <TabBar
+      tabs={[terminal(1, "One"), terminal(2, "Two")]}
+      activeId={1}
+      spaces={[]}
+      spaceId="a"
+      onClose={onClose}
+    />
+  ));
+  const tab = ui.getByRole("tab", { name: "Two" });
+  fireEvent.mouseDown(tab, { button: 0 });
+  fireEvent.mouseDown(tab, { button: 2 });
+  expect(onClose).not.toHaveBeenCalled();
+
+  fireEvent.pointerDown(tab, { button: 1, pointerId: 1 });
+  expect(fireEvent.mouseDown(tab, { button: 1 })).toBe(false);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith({ kind: "tab", tabId: 2 });
+  fireEvent.pointerUp(tab, { button: 1, pointerId: 1 });
+  fireEvent(tab, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(commands.workspaceCommand).not.toHaveBeenCalled();
+});
+
+it("uses the same last-tab rule for middle press and the close button", () => {
+  const [tabs, setTabs] = createSignal<Tab_Serialize[]>([terminal(1, "One")]);
+  const onClose = vi.fn();
+  const ui = render(() => (
+    <TabBar
+      tabs={tabs()}
+      activeId={1}
+      spaces={[]}
+      spaceId="a"
+      onClose={onClose}
+    />
+  ));
+  expect(fireEvent.mouseDown(ui.getByRole("tab"), { button: 1 })).toBe(false);
+  expect(onClose).not.toHaveBeenCalled();
+  setTabs([
+    {
+      id: 1,
+      kind: "git-history",
+      title: "History",
+      repoRoot: "/work",
+      cold: false,
+    },
+  ]);
+  flush();
+  fireEvent.mouseDown(ui.getByRole("tab"), { button: 1 });
+  expect(onClose).toHaveBeenCalledExactlyOnceWith({ kind: "tab", tabId: 1 });
+});
+
 it("commits the insertion gap only for a completed tab drag", () => {
   const ui = render(() => (
     <TabBar
