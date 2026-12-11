@@ -1,11 +1,11 @@
 # Ghostty WebGL renderer
 
-This document defines Terax's production candidate terminal path:
+A WebGL pane uses the same terminal model as a WebGPU pane.
 
 ```text
 portable-pty bytes
-  -> libghostty-vt WASM model
-  -> borrowed typed render views and row damage
+  -> native libghostty-vt model (adapted WASM on fallback)
+  -> typed render views and row damage
   -> Terax renderer lease
   -> Terax-owned, xterm-inspired WebGL renderer
 ```
@@ -35,7 +35,7 @@ internals. The fork keeps the proven parts of the xterm.js renderer design:
 Terax replaces xterm.js buffer and service dependencies with direct reads from
 `GhosttyTerminalModelApi`, implemented by `AdaptedGhosttyTerminalModel`. Upstream provenance, commit, package version, and the
 MIT license are retained beside the adapted source in
-`src/modules/terminal/ghostty/webgl`.
+`web/src/features/terminal/ghostty/webgl`.
 
 ## Renderer pool ownership
 
@@ -109,9 +109,9 @@ Graphics failure stays visible and retryable without changing terminal models.
 Terax ships no xterm model, addon, CSS, snapshot, or legacy renderer-pool code.
 The WebGL source retains its MIT license and upstream provenance.
 
-## Maintained libghostty adaptation
+## Adapted WASM fallback
 
-The active model is built from Ghostty commit
+The fallback model is built from Ghostty commit
 `349f026087d948f8f898dca3231ff91438f83ab8` in `ReleaseFast` mode. The bridge
 started from the useful low-level Restty work at commit
 `7700b14a7643ba9240818209ef1e0aa90d83ad77`, but the Restty application,
@@ -124,7 +124,7 @@ one variant. Exact sizes, checksums, source pins, and rebuild commands live in
 
 The maintained bridge provides:
 
-- one shared WASM instance with independent, explicitly disposed terminals;
+- one WASM instance per adapted terminal, with a shared compiled module;
 - Ghostty's `TinyIo`, avoiding the threaded IO implementation in a browser;
 - raw `Uint8Array` PTY input, replies, and parser-owned semantic events;
 - lossless parser-completion acknowledgements that bound native and IPC output

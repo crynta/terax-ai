@@ -119,6 +119,10 @@ fn is_executable(entry: &std::fs::DirEntry) -> bool {
 }
 
 impl HistoryState {
+    pub(crate) fn list(&self, query: &str, limit: usize) -> Vec<String> {
+        self.with_index(|i| i.list(query, limit))
+    }
+
     fn with_index<T>(&self, f: impl FnOnce(&mut HistoryIndex) -> T) -> T {
         let mut guard = self.0.index.lock().unwrap_or_else(|e| e.into_inner());
         let index = guard.get_or_insert_with(|| HistoryIndex::build(read_histories()));
@@ -153,6 +157,7 @@ where
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn history_suggest(
     state: tauri::State<'_, HistoryState>,
     line: String,
@@ -165,6 +170,7 @@ pub async fn history_suggest(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn history_commands(
     state: tauri::State<'_, HistoryState>,
     prefix: String,
@@ -181,13 +187,14 @@ pub async fn history_commands(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn history_list(
     state: tauri::State<'_, HistoryState>,
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<String>, String> {
     Ok(run(state.inner(), false, move |s| {
-        s.with_index(|i| i.list(&query, limit.unwrap_or(200)))
+        s.list(&query, limit.unwrap_or(200))
     })
     .await
     .unwrap_or_default())
@@ -197,6 +204,7 @@ pub async fn history_list(
 // re-read. Only ever fed prompt-mode commands, never raw running-mode input,
 // so passwords typed into a running command never enter history.
 #[tauri::command]
+#[specta::specta]
 pub async fn history_record(
     state: tauri::State<'_, HistoryState>,
     command: String,

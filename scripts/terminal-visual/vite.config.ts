@@ -46,7 +46,16 @@ export default defineConfig({
   },
   resolve: {
     alias: [
-      { find: "@", replacement: path.join(source, "src") },
+      ...(fs.existsSync(path.join(source, "web/src/features/terminal/ghostty"))
+        ? [{ find: "@", replacement: path.join(source, "web/src") }]
+        : [
+            { find: "@/features/terminal", replacement: path.join(source, "src/modules/terminal") },
+            { find: "@/core/terminalResizeGesture", replacement: path.join(source, "src/modules/terminal/lib/terminalResizeGesture") },
+            { find: "@/core/windowPresentation", replacement: path.join(source, "src/modules/terminal/ghostty/windowPresentation") },
+            { find: "@/core", replacement: path.join(source, "src/lib") },
+            { find: "@/app/styles", replacement: path.join(source, "src/styles") },
+            { find: "@", replacement: path.join(source, "src") },
+          ]),
       {
         find: "@terax/ghostty-core/adapted",
         replacement: path.join(source, "packages/ghostty-core/lib/adapted/index.ts"),

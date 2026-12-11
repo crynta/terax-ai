@@ -58,6 +58,9 @@ terminal, and hidden tabs pay the same as the visible one. Ten agent tabs at
   - `sync` (4): empty; native is idle only because it waits on this PTY's
     acknowledgement (credit exhausted, or the shell exited and the exit frame waits
     for the final acknowledgement).
+  - `native` (5) carries offset-tagged native frame bytes. `native-reset` (6)
+    establishes the recovery offset. `native-dirty` (7) requests a presentation
+    tick. Hidden native panes keep parsing in Rust without sending render frames.
   A response carries many PTYs and many chunks and is capped at 1 MiB (control
   frames use a reserved tail). Anything left over goes in the next poll. An empty
   `200` is a keepalive, sent after 30 s so a webview that dropped the request
