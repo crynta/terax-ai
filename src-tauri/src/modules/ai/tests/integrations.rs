@@ -1,0 +1,47 @@
+use super::*;
+
+#[test]
+fn staged_paths_include_rename_sources_in_the_secret_policy() {
+    assert!(check_paths("/repo", "src/index.ts", None).is_ok());
+    assert!(check_paths("/repo", "src/index.ts", Some(".env")).is_err());
+    assert!(check_paths("/repo", "keys/id_rsa", None).is_err());
+}
+
+#[test]
+fn commit_subject_repairs_format_without_accepting_incomplete_lines() {
+    assert_eq!(
+        commit_subject("\n```text\n'fix(editor): preserve selection'\n```\n"),
+        "fix(editor): preserve selection"
+    );
+    assert!(valid_subject("docs: update instructions"));
+    assert!(!valid_subject("fix(editor):"));
+    assert!(!valid_subject("update selection"));
+    assert_eq!(without_fences("```ts\n  value\n```"), "  value");
+}
+
+#[test]
+fn completion_uses_its_own_provider_and_model() {
+    let (provider, model) = completion_model(AutocompleteProvider::Groq, "");
+    let target =
+        wire::resolve_completion_model(provider, model, &wire::ModelSettings::default()).unwrap();
+    assert_eq!(target.provider, "groq");
+    assert_eq!(target.model_id, "openai/gpt-oss-20b");
+    assert_ne!(
+        inline_key("one", "id").unwrap(),
+        inline_key("two", "id").unwrap()
+    );
+    assert!(inline_key("one", "bad:id").is_err());
+}
+
+#[test]
+fn cancellation_applies_before_or_after_inline_admission() {
+    let runtime = RuntimeState::default();
+    let key = inline_key("first", "request").unwrap();
+    runtime.cancel_inline("first", &key);
+    assert!(runtime.reserve_inline("first", &key).unwrap().is_none());
+    let other = inline_key("second", "request").unwrap();
+    let lease = runtime.reserve_inline("second", &other).unwrap().unwrap();
+    assert!(!*lease.control.cancellation().borrow());
+    runtime.cancel_inline("second", &other);
+    assert!(*lease.control.cancellation().borrow());
+}

@@ -1,0 +1,13 @@
+.{
+    .name = .restty_wasm,
+    .version = "0.0.0",
+    .fingerprint = 0x1d960b595966b365,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{""},
+    .dependencies = .{
+        .ghostty = .{
+            .url = "https://release.files.ghostty.org/libghostty-vt/1.1.0/libghostty-vt-1.1.0.tar.gz",
+            .hash = "ghostty-1.4.1-dev-5UdBC6pyWwE3CxH7xzVwS5nlqRIJPdlJDMjbbByB7orq",
+        },
+    },
+}
