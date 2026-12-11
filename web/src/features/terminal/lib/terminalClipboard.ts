@@ -1,5 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 
+const SELECTION_TIMEOUT_MS = 3000;
 let pendingNativeWrite: Promise<void> | null = null;
 
 export async function readTerminalClipboard(): Promise<string | null> {
@@ -21,15 +22,39 @@ export async function readTerminalClipboard(): Promise<string | null> {
   }
 }
 
-export async function writeTerminalClipboard(text: string): Promise<void> {
+// A stalled PTY must not block clipboard operations in every other pane.
+async function readSelection(selection: Promise<string>): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error("Terminal selection timed out")),
+      SELECTION_TIMEOUT_MS,
+    );
+  });
+  try {
+    const text = await Promise.race([selection, deadline]);
+    if (!text) throw new Error("Terminal selection is empty");
+    return text;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function writeTerminalClipboard(
+  source: string | Promise<string>,
+): Promise<void> {
+  const text = typeof source === "string" ? source : readSelection(source);
   if (isTauri()) {
-    const write = async () => {
-      const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
-      await writeText(text);
+    const write = async (previous: Promise<void> | null) => {
+      // Observe a failed selection immediately, but never overtake an older copy.
+      const [, result] = await Promise.allSettled([previous, text]);
+      if (result.status === "rejected") throw result.reason;
+      const { writeText } = await import(
+        "@tauri-apps/plugin-clipboard-manager"
+      );
+      await writeText(result.value);
     };
-    const pending = pendingNativeWrite
-      ? pendingNativeWrite.catch(() => {}).then(write)
-      : write();
+    const pending = write(pendingNativeWrite);
     pendingNativeWrite = pending;
     try {
       await pending;
@@ -38,6 +63,7 @@ export async function writeTerminalClipboard(text: string): Promise<void> {
     }
     return;
   }
+  const value = typeof text === "string" ? text : await text;
   if (!navigator.clipboard) throw new Error("Clipboard is unavailable");
-  await navigator.clipboard.writeText(text);
+  await navigator.clipboard.writeText(value);
 }

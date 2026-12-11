@@ -948,17 +948,9 @@ function createGhosttyInput(
     onPaste: insertPromptText,
     getSelection: () => surface.getSelection(),
     onCopy: () => {
-      const nativeText =
-        model.selectionTextAsync && surface.getSelectionAsync();
-      if (nativeText) {
-        void nativeText
-          .then((text) => {
-            if (text) return writeTerminalClipboard(text);
-          })
-          .catch(() => {});
-        return true;
-      }
-      const text = surface.getSelection();
+      const text =
+        (model.selectionTextAsync && surface.getSelectionAsync()) ??
+        surface.getSelection();
       if (!text) return false;
       void writeTerminalClipboard(text).catch(() => {});
       return true;
