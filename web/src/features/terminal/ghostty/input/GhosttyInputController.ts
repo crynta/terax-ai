@@ -110,6 +110,11 @@ export class GhosttyInputController {
           input: options.input,
           target: options.pointerTarget,
           getSelection: options.getSelection,
+          hasNativeSelection: () =>
+            !!(
+              options.model.selectionTextAsync &&
+              options.model.trackedSelection?.()
+            ),
           copyNativeSelection: () => this.copyNativeSelection(),
           mouseTracking: () => options.model.modes().mouseTracking,
           isMac: this.isMac,

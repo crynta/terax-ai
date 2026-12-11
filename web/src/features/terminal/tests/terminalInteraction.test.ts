@@ -36,6 +36,7 @@ function makeInput(nativeInput?: GhosttyTerminalModelApi["nativeInput"]) {
   } as unknown as GhosttyTerminalModelApi;
   const output: string[] = [];
   const copy = vi.fn(() => true);
+  const getSelection = vi.fn<() => string | null>(() => "visible rows");
   const controller = new GhosttyInputController({
     model,
     input,
@@ -44,11 +45,11 @@ function makeInput(nativeInput?: GhosttyTerminalModelApi["nativeInput"]) {
     gridShiftY: () => 40,
     onData: (bytes) => output.push(new TextDecoder().decode(bytes)),
     onCopy: copy,
-    getSelection: () => "visible rows",
+    getSelection,
     isMac: false,
     isWindows: false,
   });
-  return { input, target, output, copy, controller };
+  return { input, target, output, copy, controller, model, getSelection };
 }
 
 function key(input: HTMLTextAreaElement, value: string) {
@@ -85,6 +86,41 @@ describe("terminal input boundary", () => {
       }
     },
   );
+
+  it("keeps menu copy enabled when a native selection scrolls entirely out of view", () => {
+    const { input, target, copy, controller, model, getSelection } = makeInput(
+      () => true,
+    );
+    getSelection.mockReturnValue(null);
+    model.trackedSelection = () => ({
+      anchor: { line: 1, column: 0 },
+      focus: { line: 2, column: 7 },
+      rectangular: false,
+    });
+    const menu = () =>
+      target.dispatchEvent(new MouseEvent("contextmenu", { shiftKey: true }));
+    try {
+      menu();
+      expect(input.selectionEnd).toBeGreaterThan(input.selectionStart);
+      expect(copy).not.toHaveBeenCalled();
+      const setData = vi.fn();
+      input.dispatchEvent(
+        Object.assign(new Event("copy", { cancelable: true }), {
+          clipboardData: { setData },
+        }),
+      );
+      expect(copy).toHaveBeenCalledOnce();
+      expect(setData).not.toHaveBeenCalled();
+
+      input.dispatchEvent(new Event("blur"));
+      expect(input.value).toBe("");
+      model.trackedSelection = () => null;
+      menu();
+      expect(input.selectionEnd).toBe(input.selectionStart);
+    } finally {
+      controller.dispose();
+    }
+  });
 
   it("uses the clipboard event directly with a synchronous selection", () => {
     const { input, copy, controller } = makeInput();
