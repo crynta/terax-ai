@@ -204,9 +204,9 @@ Clipboard shortcuts match the letter the layout types (the physical key only for
 text (a held Ctrl, Alt or Super, or report-all-keys); Shift-only and plain text stay text, Ctrl+Shift+letter is the control byte outside the protocol, Windows/Linux Ctrl+Backspace is Ctrl+W outside it,
 lock modifiers are reported only at the report-all-keys level, and key releases follow
 the presses that were escape-coded. The wheel accumulates whole lines scaled by the
-`terminalScrollSpeed` preference (history and cursor keys move a line at a time, a mouse
-report stands for three lines, at most ten per event) and becomes cursor keys on the
-alternate screen under DEC 1007; the input element is moved onto the cursor cell only for the length of an IME
+`terminalScrollSpeed` preference. A mouse report stands for three lines, capped at one
+report per wheel event. History scrolls by line. DEC 1007 on the alternate screen
+sends up to ten cursor keys per event. The input element moves onto the cursor cell only for the length of an IME
 composition (`ImeAnchor`).
 Terminal text uses the configured font, an installed Nerd Font when detected,
 or bundled JetBrains Mono. Per codepoint the chain is that font, JetBrains Mono, an

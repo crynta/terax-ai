@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeElement, FakeTextArea } from "../../../ghostty/input/fakeTextArea";
 import { GhosttyInputController } from "../../../ghostty/input/GhosttyInputController";
 import { terminalMouseModifiers } from "../../../ghostty/input/TerminalMouse";
-import { MAX_WHEEL_REPORTS_PER_EVENT } from "../../../ghostty/input/terminalWheel";
 
 describe("terminalMouseModifiers", () => {
   it("encodes xterm Shift, Alt, and Control bits", () => {
@@ -55,39 +54,61 @@ describe("GhosttyInputController", () => {
     });
 
     it.each([
-      [0, 60, 1],
-      [0, 120, 2],
-      [0, 170, 2],
-      [1, 3, 1],
-      [1, 6, 2],
-      [2, 0.25, 2],
+      [0, 60],
+      [0, 120],
+      [0, 170],
+      [1, 3],
+      [1, 6],
+      [2, 0.25],
     ])(
-      "reports one notch per three lines, in one write (mode %s, delta %s -> %s)",
-      (mode, delta, reports) => {
+      "reports one notch in either direction (mode %s, delta %s)",
+      (mode, delta) => {
         h.wheel(delta, mode);
-        expect(h.reports()).toEqual([DOWN.repeat(reports)]);
         h.wheel(-delta, mode);
-        expect(h.reports()).toEqual([DOWN.repeat(reports), UP.repeat(reports)]);
+        expect(h.reports()).toEqual([DOWN, UP]);
       },
     );
 
     it.each([
-      [0, 2000],
+      [0, 6000],
       [0, Number.MAX_VALUE],
-      [1, 1000],
+      [1, 1200],
       [2, 40],
     ])(
-      "caps a runaway event (mode %s, delta %s) and queues no excess",
+      "sends one notch per fast wheel event (mode %s, delta %s) and queues no excess",
       (mode, delta) => {
         h.wheel(delta, mode);
-        expect(h.reports()).toEqual([DOWN.repeat(MAX_WHEEL_REPORTS_PER_EVENT)]);
+        h.wheel(delta, mode);
+        expect(h.reports()).toEqual([DOWN, DOWN]);
         h.onData.mockClear();
-        h.wheel(-30);
+        h.wheel(30);
         expect(h.onData).not.toHaveBeenCalled();
+        h.wheel(30);
         h.wheel(-30);
-        expect(h.reports()).toEqual([UP]);
+        h.wheel(-30);
+        expect(h.reports()).toEqual([DOWN, UP]);
       },
     );
+
+    it("limits native mouse reports without clipping alternate scroll keys", () => {
+      const nativeInput = vi.fn(() => true);
+      h.model.nativeInput = nativeInput;
+      h.state.alternateScreen = true;
+      h.wheel(-1200, 0, { ctrlKey: true });
+      h.wheel(1200, 0, { shiftKey: true });
+      expect(nativeInput.mock.calls).toEqual([
+        [
+          expect.objectContaining({
+            kind: "mouse",
+            button: 64,
+            modifiers: 16,
+            times: 1,
+          }),
+        ],
+        [{ kind: "arrows", up: false, times: 10 }],
+      ]);
+      expect(h.onData).not.toHaveBeenCalled();
+    });
 
     it("keeps the fraction between events and drops it on reversal", () => {
       h.wheel(45);
@@ -115,12 +136,14 @@ describe("GhosttyInputController", () => {
 
     it("scales the distance by the scroll speed preference at once", () => {
       h.speed.value = 0.5;
-      h.wheel(120);
+      h.wheel(60);
+      expect(h.onData).not.toHaveBeenCalled();
+      h.wheel(60);
       expect(h.reports()).toEqual([DOWN]);
       h.speed.value = 3;
       h.onData.mockClear();
-      h.wheel(40);
-      expect(h.reports()).toEqual([DOWN.repeat(2)]);
+      h.wheel(20);
+      expect(h.reports()).toEqual([DOWN]);
     });
 
     it.each([true, false])(
@@ -217,11 +240,9 @@ describe("GhosttyInputController", () => {
         expect(h.reports()).toEqual(["\x1b[B"]);
       });
 
-      it("caps the burst like mouse reports", () => {
+      it("allows up to ten cursor keys for a large scroll", () => {
         h.wheel(5000);
-        expect(h.reports()).toEqual([
-          "\x1b[B".repeat(MAX_WHEEL_REPORTS_PER_EVENT),
-        ]);
+        expect(h.reports()).toEqual(["\x1b[B".repeat(10)]);
       });
     });
 
@@ -1042,17 +1063,18 @@ function wheelHarness() {
     if (mode === 1) return state.applicationCursor;
     return false;
   });
+  const model: GhosttyTerminalModelApi = {
+    ...base,
+    modes: () => ({
+      ...base.modes(),
+      mouseTracking: state.mouseTracking,
+      alternateScreen: state.alternateScreen,
+    }),
+    scrollPosition: () => ({ offset: 0, history: state.history }),
+    scrollBy,
+  };
   const controller = new GhosttyInputController({
-    model: {
-      ...base,
-      modes: () => ({
-        ...base.modes(),
-        mouseTracking: state.mouseTracking,
-        alternateScreen: state.alternateScreen,
-      }),
-      scrollPosition: () => ({ offset: 0, history: state.history }),
-      scrollBy,
-    },
+    model,
     input: new FakeTextArea() as unknown as HTMLTextAreaElement,
     pointerTarget: pointer as unknown as HTMLElement,
     cellSize: () => ({ width: 10, height: 20 }),
@@ -1064,6 +1086,7 @@ function wheelHarness() {
   return {
     state,
     speed,
+    model,
     controller,
     onData,
     scrollBy,

@@ -20,7 +20,7 @@ import { encodeTerminalPaste } from "./terminalInputEncoding";
 import {
   cursorKeySequence,
   DEFAULT_SCROLL_SPEED,
-  MAX_WHEEL_REPORTS_PER_EVENT,
+  MAX_ALTERNATE_SCROLL_KEYS_PER_EVENT,
   WheelAccumulator,
   wheelLines,
   wheelRoute,
@@ -597,11 +597,12 @@ export class GhosttyInputController {
     const count = this.wheel.push(
       route,
       wheelUnits(route, lines),
-      MAX_WHEEL_REPORTS_PER_EVENT,
+      // A TUI can scroll several rows for a single mouse notch.
+      route === "report" ? 1 : MAX_ALTERNATE_SCROLL_KEYS_PER_EVENT,
     );
     if (count === 0) return;
-    const times = Math.abs(count);
     if (route === "arrows") {
+      const times = Math.abs(count);
       if (model.nativeInput) {
         model.nativeInput({ kind: "arrows", up: count < 0, times });
         return;
@@ -613,7 +614,7 @@ export class GhosttyInputController {
       this.emitText(sequence.repeat(times), "keydown", false);
       return;
     }
-    this.mouse?.wheel(event, count < 0, times);
+    this.mouse?.wheel(event, count < 0);
   };
 
   private emitText(

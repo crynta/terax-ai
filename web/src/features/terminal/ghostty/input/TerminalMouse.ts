@@ -142,16 +142,9 @@ export class TerminalMouse {
     this.send(button, position, false, event);
   }
 
-  /** `times` wheel notches up or down at the pointer. */
-  wheel(event: MouseEvent, up: boolean, times: number): void {
+  wheel(event: MouseEvent, up: boolean): void {
     const position = this.position(event);
-    if (!position || times <= 0) return;
-    if (this.nativeReport(up ? 64 : 65, position, false, event, times)) return;
-    const report = this.report(up ? 64 : 65, position, false, event);
-    const reports = new Uint8Array(report.length * times);
-    for (let index = 0; index < times; index++)
-      reports.set(report, index * report.length);
-    this.host.send(reports);
+    if (position) this.send(up ? 64 : 65, position, false, event);
   }
 
   private position(event: MouseEvent): { col: number; row: number } | null {
@@ -214,7 +207,6 @@ export class TerminalMouse {
     position: { col: number; row: number },
     release: boolean,
     event: MouseEvent,
-    times: number,
   ): boolean {
     if (!this.host.model.nativeInput) return false;
     this.host.model.nativeInput({
@@ -223,7 +215,7 @@ export class TerminalMouse {
       ...position,
       release,
       modifiers: terminalMouseModifiers(event),
-      times,
+      times: 1,
     });
     return true;
   }
@@ -234,7 +226,7 @@ export class TerminalMouse {
     release: boolean,
     event: MouseEvent,
   ): void {
-    if (this.nativeReport(button, position, release, event, 1)) return;
+    if (this.nativeReport(button, position, release, event)) return;
     if (release && this.host.model.mode(9)) return;
     this.host.send(this.report(button, position, release, event));
   }
