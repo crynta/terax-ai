@@ -9,6 +9,7 @@ import {
 } from "@/features/terminal/block/lib/shellEditorCore";
 import { ensureGhosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
 import {
+  copyNativeSelectionForLeaf,
   focusGhosttySession,
   ghosttyCwdForLeaf,
   ghosttySelectionForLeaf,
@@ -105,8 +106,12 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       handle.focus();
     };
     const copy = (event: ClipboardEvent) => {
-      if (!handle.view.state.selection.main.empty || !event.clipboardData)
+      if (!handle.view.state.selection.main.empty) return;
+      if (copyNativeSelectionForLeaf(leaf)) {
+        event.preventDefault();
         return;
+      }
+      if (!event.clipboardData) return;
       const selection = ghosttySelectionForLeaf(leaf);
       if (selection) {
         event.preventDefault();

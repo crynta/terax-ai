@@ -17,6 +17,7 @@ function makeInput(nativeInput?: GhosttyTerminalModelApi["nativeInput"]) {
   const target = document.createElement("div");
   const model = {
     nativeInput,
+    selectionTextAsync: nativeInput ? vi.fn() : undefined,
     cols: 80,
     rows: 24,
     modes: () => ({
@@ -43,6 +44,7 @@ function makeInput(nativeInput?: GhosttyTerminalModelApi["nativeInput"]) {
     gridShiftY: () => 40,
     onData: (bytes) => output.push(new TextDecoder().decode(bytes)),
     onCopy: copy,
+    getSelection: () => "visible rows",
     isMac: false,
     isWindows: false,
   });
@@ -62,6 +64,47 @@ function key(input: HTMLTextAreaElement, value: string) {
 }
 
 describe("terminal input boundary", () => {
+  it.each(["copy", "cut"])(
+    "uses the full native selection for menu %s instead of the visible rows",
+    (type) => {
+      const { input, target, copy, controller } = makeInput(() => true);
+      try {
+        target.dispatchEvent(new MouseEvent("contextmenu", { shiftKey: true }));
+        expect(input.value).toBe("visible rows");
+        expect(copy).not.toHaveBeenCalled();
+        const setData = vi.fn();
+        const event = Object.assign(new Event(type, { cancelable: true }), {
+          clipboardData: { setData },
+        });
+        input.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
+        expect(copy).toHaveBeenCalledOnce();
+        expect(setData).not.toHaveBeenCalled();
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it("uses the clipboard event directly with a synchronous selection", () => {
+    const { input, copy, controller } = makeInput();
+    try {
+      const setData = vi.fn();
+      input.dispatchEvent(
+        Object.assign(new Event("copy", { cancelable: true }), {
+          clipboardData: { setData },
+        }),
+      );
+      expect(setData).toHaveBeenCalledExactlyOnceWith(
+        "text/plain",
+        "visible rows",
+      );
+      expect(copy).not.toHaveBeenCalled();
+    } finally {
+      controller.dispose();
+    }
+  });
+
   it("reports focus to the native model and emits composition bytes once", async () => {
     const nativeInput = vi.fn(() => true);
     const { input, output, controller } = makeInput(nativeInput);

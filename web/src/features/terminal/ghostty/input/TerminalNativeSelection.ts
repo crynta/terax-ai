@@ -5,6 +5,7 @@ type Options = {
   readonly input: HTMLTextAreaElement;
   readonly target: HTMLElement;
   readonly getSelection: () => string | null;
+  readonly copyNativeSelection?: () => boolean;
   readonly mouseTracking: () => boolean;
   readonly isMac: boolean;
 };
@@ -85,6 +86,7 @@ export class TerminalNativeSelection {
     // The proxy's placeholder is selected whenever there is no terminal text:
     // native Copy/Cut must not put it on the clipboard.
     event.preventDefault();
+    if (this.options.copyNativeSelection?.()) return;
     const text = this.options.getSelection();
     if (!text || !event.clipboardData) return;
     event.clipboardData.setData("text/plain", text);

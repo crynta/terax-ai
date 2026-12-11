@@ -407,6 +407,10 @@ export function ghosttySelectionForLeaf(leafId: number): string | null {
   return sessions.get(leafId)?.surface?.getSelection() ?? null;
 }
 
+export function copyNativeSelectionForLeaf(leafId: number): boolean {
+  return sessions.get(leafId)?.input?.copyNativeSelection() ?? false;
+}
+
 export function ghosttyCwdForLeaf(leafId: number): string | null {
   return sessions.get(leafId)?.lastCwd ?? null;
 }

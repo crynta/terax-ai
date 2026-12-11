@@ -61,6 +61,7 @@ const mocks = vi.hoisted(() => {
     visualSettings: vi.fn(),
     runScopeHandlers: vi.fn().mockReturnValue(true),
     focusTerminal: vi.fn(),
+    copyNativeSelection: vi.fn(),
     selectedText: vi.fn(),
     submit: vi.fn(),
     interrupt: vi.fn(),
@@ -85,6 +86,7 @@ vi.mock("@/features/terminal/ghostty/ghosttyBlockSessions", () => ({
   ensureGhosttyBlocks: (id: number) => mocks.states.get(id),
 }));
 vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
+  copyNativeSelectionForLeaf: mocks.copyNativeSelection,
   focusGhosttySession: mocks.focusTerminal,
   ghosttyCwdForLeaf: (id: number) => `/fixture/${id}`,
   ghosttySelectionForLeaf: mocks.selectedText,
@@ -223,8 +225,13 @@ it("routes command history, paste, shortcuts, interrupt and live presentation se
   };
   expect(copy().defaultPrevented).toBe(true);
   expect(setData).toHaveBeenCalledWith("text/plain", "terminal selection");
+  mocks.copyNativeSelection.mockReturnValueOnce(true);
+  expect(copy().defaultPrevented).toBe(true);
+  expect(mocks.copyNativeSelection).toHaveBeenLastCalledWith(3);
+  expect(mocks.selectedText).toHaveBeenCalledOnce();
   handle.view.state.selection.main.empty = false;
   expect(copy().defaultPrevented).toBe(false);
+  expect(mocks.copyNativeSelection).toHaveBeenCalledTimes(2);
   expect(setData).toHaveBeenCalledOnce();
 
   setFont({ family: "Menlo", size: 17, weight: "500" });

@@ -110,6 +110,7 @@ export class GhosttyInputController {
           input: options.input,
           target: options.pointerTarget,
           getSelection: options.getSelection,
+          copyNativeSelection: () => this.copyNativeSelection(),
           mouseTracking: () => options.model.modes().mouseTracking,
           isMac: this.isMac,
         })
@@ -164,6 +165,11 @@ export class GhosttyInputController {
         else console.warn(`Terax: ${name} failed to load`, error);
       },
     );
+  }
+
+  // The synchronous native snapshot only contains the visible rows.
+  copyNativeSelection(): boolean {
+    return !!this.options.model.selectionTextAsync && this.options.onCopy();
   }
 
   paste(text: string): void {
