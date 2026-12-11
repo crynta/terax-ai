@@ -79,7 +79,11 @@ type Group = {
   status?: string;
 };
 type SearchMode = PaletteRows_Serialize["mode"];
-type CachedResult = { scope: string; result: PaletteRows_Serialize };
+type CachedResult = {
+  scope: string;
+  request: object;
+  result: PaletteRows_Serialize;
+};
 
 const COMMAND_GROUPS = [
   "General",
@@ -261,7 +265,11 @@ export function ShellPalette(props: Props) {
         if (active && result)
           setResults((previous) => ({
             ...previous,
-            [result.mode]: { scope: requested.scopeKey, result },
+            [result.mode]: {
+              scope: requested.scopeKey,
+              request: requested,
+              result,
+            },
           }));
       } catch {
         if (active) setFailedRequest(requested);
@@ -593,7 +601,9 @@ export function ShellPalette(props: Props) {
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
-      active()?.select?.(event.metaKey || event.ctrlKey);
+      if (failed() || results()[mode()]?.request === request()) {
+        active()?.select?.(event.metaKey || event.ctrlKey);
+      }
       return;
     }
     const previous =

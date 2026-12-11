@@ -273,10 +273,7 @@ it("skips disabled actions, previews ranked themes, and clears the preview when 
   flush();
   expect(preview).toHaveBeenLastCalledWith(null);
   expect(dismiss).not.toHaveBeenCalled();
-  await waitFor(() =>
-    expect(screen.getByRole("option", { name: "Color Theme" })).toBeDefined(),
-  );
-  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.click(await screen.findByRole("option", { name: "Color Theme" }));
   await waitFor(() =>
     expect(screen.getByRole("option", { name: "Glacier" })).toBeDefined(),
   );
@@ -424,4 +421,66 @@ it("cancels a request still running when dismissed", () => {
   expect(search).toHaveBeenCalledOnce();
   view.unmount();
   expect(search).toHaveBeenLastCalledWith(null, {}, expect.any(Number));
+});
+it("waits for the current file line before activating with Enter", async () => {
+  const file = vi.fn();
+  const dismiss = vi.fn();
+  const reply = (generation: number, line: number) => ({
+    generation,
+    rows: {
+      mode: "files",
+      target: { query: "alpha", line, column: null },
+      rows: [
+        {
+          path: "/work/alpha.txt",
+          rel: "alpha.txt",
+          name: "alpha.txt",
+          indices: [0],
+        },
+      ],
+    },
+  });
+  let finish = (_reply: ReturnType<typeof reply>) => {};
+  const next = new Promise<ReturnType<typeof reply>>((resolve) => {
+    finish = resolve;
+  });
+  let nextGeneration = 0;
+  search.mockImplementation((query, _scope, generation) => {
+    if (query?.query === "alpha:21") {
+      nextGeneration = generation;
+      return next;
+    }
+    return Promise.resolve(reply(generation, 12));
+  });
+  render(() => (
+    <ShellPalette
+      initialMode="files"
+      actions={[]}
+      root="/work"
+      env={{ kind: "local" }}
+      showHidden
+      onOpenFile={file}
+      onDismiss={dismiss}
+    />
+  ));
+  const option = await screen.findByRole("option", { name: /:12/ });
+  const input = screen.getByRole("combobox");
+  fireEvent.input(input, { target: { value: "alpha:21" } });
+  flush();
+  expect(screen.getByRole("option", { name: /:12/ })).toBe(option);
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(dismiss).not.toHaveBeenCalled();
+
+  finish(reply(nextGeneration, 21));
+  await screen.findByRole("option", { name: /:21/ });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(dismiss).toHaveBeenCalledOnce();
+  await waitFor(() =>
+    expect(file).toHaveBeenCalledExactlyOnceWith(
+      "/work/alpha.txt",
+      21,
+      undefined,
+      false,
+    ),
+  );
 });
