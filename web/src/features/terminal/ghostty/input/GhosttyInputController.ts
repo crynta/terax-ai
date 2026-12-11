@@ -3,8 +3,9 @@ import type { TerminalMouse } from "@/features/terminal/ghostty/input/TerminalMo
 import { TerminalInputProxy } from "@/features/terminal/ghostty/input/TerminalInputProxy";
 import { TerminalNativeSelection } from "@/features/terminal/ghostty/input/TerminalNativeSelection";
 import {
-  hasPendingTerminalCopy,
+  type PasteSnapshot,
   readTerminalClipboard,
+  terminalPasteSnapshot,
 } from "@/features/terminal/lib/terminalClipboard";
 import { Key, KeyAction, type KeyEvent } from "@terax/ghostty-core/protocol";
 import type { GhosttyTerminalModelApi } from "../GhosttyTerminalModel";
@@ -169,21 +170,28 @@ export class GhosttyInputController {
     );
   }
 
-  paste(text: string): void {
+  paste(text: PasteSnapshot): void {
     if (this.disposed || !text) return;
     this.nativeSelection?.reset();
-    if (this.pasteQueue.size > 0) {
-      this.enqueuePaste({
-        deliver: () => this.deliverPaste(text),
-        cancel: () => {},
-      });
-      this.drainPastes();
-      return;
-    }
-    this.deliverPaste(text);
+    if (!this.deferPaste(text, this.deliverPaste) && typeof text === "string")
+      this.deliverPaste(text);
   }
 
-  private deliverPaste(text: string): void {
+  // Leave synchronous pastes to the caller, including CodeMirror in block mode.
+  deferPaste(text: PasteSnapshot, insert: (value: string) => void): boolean {
+    if (typeof text !== "string") {
+      this.readPaste((fresh) => {
+        if (fresh) insert(fresh);
+      }, text);
+      return true;
+    }
+    if (this.pasteQueue.size === 0) return false;
+    this.enqueuePaste({ deliver: () => insert(text), cancel: () => {} });
+    this.drainPastes();
+    return true;
+  }
+
+  private readonly deliverPaste = (text: string): void => {
     if (this.options.onPaste?.(text)) return;
     if (this.options.model.nativeInput) {
       this.options.model.scrollToBottom();
@@ -195,7 +203,7 @@ export class GhosttyInputController {
       "paste",
       false,
     );
-  }
+  };
 
   dispose(): void {
     if (this.disposed) return;
@@ -380,23 +388,10 @@ export class GhosttyInputController {
     });
   }
 
-  private pasteSnapshot(event: Event, text?: string | null): void {
-    // The menu can carry stale or empty text while a native copy is in flight.
-    const pending = hasPendingTerminalCopy();
-    if (!pending && !text && event.type === "paste") return;
-    consume(event);
-    if (!pending) {
-      if (text) this.paste(text);
-      return;
-    }
-    this.lastData = "";
-    this.nativeSelection?.reset();
-    this.readPaste((fresh) => {
-      if (fresh) this.deliverPaste(fresh);
-    });
-  }
-
-  private readPaste(deliver: (text: string | null) => void): void {
+  private readPaste(
+    deliver: (text: string | null) => void,
+    read = readTerminalClipboard(),
+  ): void {
     let expire = () => {};
     const deadline = new Promise<null>((resolve) => {
       expire = () => resolve(null);
@@ -415,7 +410,7 @@ export class GhosttyInputController {
       if (this.pasteQueue.has(entry)) entry.deliver = () => deliver(text);
       this.drainPastes();
     };
-    void Promise.race([readTerminalClipboard(), deadline])
+    void Promise.race([read, deadline])
       .catch(() => "")
       .then(finish);
   }
@@ -527,7 +522,8 @@ export class GhosttyInputController {
     if (this.composing || event.isComposing) return;
     const { inputType } = event;
     if (inputType === "insertFromPaste") {
-      this.pasteSnapshot(event, event.data);
+      this.paste(terminalPasteSnapshot(event.data));
+      consume(event);
       return;
     }
     const text =
@@ -554,7 +550,12 @@ export class GhosttyInputController {
   };
 
   private readonly handlePaste = (event: ClipboardEvent): void => {
-    this.pasteSnapshot(event, event.clipboardData?.getData("text/plain"));
+    const text = terminalPasteSnapshot(
+      event.clipboardData?.getData("text/plain"),
+    );
+    if (!text) return;
+    consume(event);
+    this.paste(text);
   };
 
   private readonly handleFocus = (): void => {

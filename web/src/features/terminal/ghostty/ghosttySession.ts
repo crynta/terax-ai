@@ -20,7 +20,10 @@ import {
 import { PtyResizeDelivery } from "@/features/terminal/lib/ptyResizeDelivery";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import type { createPtyBridge, PtySession } from "../lib/ptyBridge";
-import { writeTerminalClipboard } from "../lib/terminalClipboard";
+import {
+  type PasteSnapshot,
+  writeTerminalClipboard,
+} from "../lib/terminalClipboard";
 import { loadAdaptedCore } from "./adaptedCore";
 import { GhosttySemanticEventRouter } from "./core/GhosttySemanticEventRouter";
 import type { TerminalLinkHit } from "./core/terminalLinks";
@@ -388,6 +391,14 @@ export function clearGhosttySession(leafId: number): boolean {
   session.model.clear();
   focusGhosttySession(leafId);
   return true;
+}
+
+export function queuePromptPaste(
+  leafId: number,
+  text: PasteSnapshot,
+  insert: (text: string) => void,
+): boolean {
+  return sessions.get(leafId)?.input?.deferPaste(text, insert) ?? false;
 }
 
 export function pasteIntoGhosttySession(leafId: number, text: string): boolean {

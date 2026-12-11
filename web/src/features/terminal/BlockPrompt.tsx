@@ -13,6 +13,7 @@ import {
   ghosttyCwdForLeaf,
   ghosttySelectionForLeaf,
   interruptGhosttySession,
+  queuePromptPaste,
   submitToGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
 import {
@@ -22,6 +23,7 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import { terminalPasteSnapshot } from "./lib/terminalClipboard";
 import { createTerminalVisualSettings } from "./terminalSettings";
 
 type PromptProps = {
@@ -43,6 +45,7 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
     const leaf = props.leafId;
     const state = ensureGhosttyBlocks(leaf);
     let available = true;
+    let pasteRevision = 0;
     let names: string[] = [];
     void commands
       .historyCommands("", 2000)
@@ -83,6 +86,7 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
         commands.historyList(query, limit).catch(() => []),
       onChange: activity,
       onSubmit(text) {
+        pasteRevision++;
         void commands.historyRecord(text).catch(() => {});
         const first = text.trim().split(/\s+/)[0];
         if (first && !names.includes(first))
@@ -90,6 +94,7 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
         submitToGhosttySession(leaf, text);
       },
       onInterrupt: () => {
+        pasteRevision++;
         interruptGhosttySession(leaf);
       },
       onEscape: () => state.controller?.clearSelection() ?? false,
@@ -113,11 +118,41 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
         event.clipboardData.setData("text/plain", selection);
       }
     };
+    // CodeMirror receives its own paste events when the prompt owns focus.
+    const { view } = handle;
+    const paste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented || !prompt()) return;
+      const snapshot = terminalPasteSnapshot(
+        event.clipboardData?.getData("text/plain"),
+      );
+      if (!snapshot) return;
+      const revision = pasteRevision;
+      const deferred = queuePromptPaste(leaf, snapshot, (text) => {
+        if (
+          available &&
+          prompt() &&
+          view.hasFocus &&
+          revision === pasteRevision
+        )
+          view.dispatch(view.state.replaceSelection(text), {
+            userEvent: "input.paste",
+            scrollIntoView: true,
+          });
+      });
+      if (deferred) event.preventDefault();
+    };
+    const blur = () => {
+      pasteRevision++;
+    };
+    view.contentDOM.addEventListener("paste", paste, true);
+    view.contentDOM.addEventListener("blur", blur);
     root.addEventListener("copy", copy, true);
     setEditor(handle);
     return () => {
       available = false;
       root.removeEventListener("copy", copy, true);
+      view.contentDOM.removeEventListener("paste", paste, true);
+      view.contentDOM.removeEventListener("blur", blur);
       state.draft = handle.getValue();
       activity(state.draft);
       state.focus = null;

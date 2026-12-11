@@ -5,13 +5,15 @@ import { FakeElement, FakeTextArea } from "../../../ghostty/input/fakeTextArea";
 import { GhosttyInputController } from "../../../ghostty/input/GhosttyInputController";
 
 const clipboard = vi.hoisted(() => ({
-  pendingCopy: vi.fn(() => false),
+  snapshot: vi.fn(
+    (text?: string | null): string | Promise<string | null> => text ?? "",
+  ),
   resolve: (_text: string | null) => {},
   reject: (_error: Error) => {},
 }));
 
 vi.mock("@/features/terminal/lib/terminalClipboard", () => ({
-  hasPendingTerminalCopy: clipboard.pendingCopy,
+  terminalPasteSnapshot: clipboard.snapshot,
   readTerminalClipboard: () =>
     new Promise<string | null>((resolve, reject) => {
       clipboard.resolve = resolve;
@@ -349,7 +351,11 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
     async (type) => {
       const { controller, input, sent } = harness(0);
       const paste = (snapshot: string) => {
-        clipboard.pendingCopy.mockReturnValueOnce(true);
+        clipboard.snapshot.mockReturnValueOnce(
+          new Promise<string | null>((resolve) => {
+            clipboard.resolve = resolve;
+          }),
+        );
         const event = Object.assign(new Event(type, { cancelable: true }), {
           clipboardData: { getData: () => snapshot },
           inputType: "insertFromPaste",
@@ -389,6 +395,27 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
       input.dispatchEvent(event);
       expect(event.defaultPrevented).toBe(false);
       expect(sent()).toEqual([]);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("orders prompt and terminal pastes without sending prompt text to the PTY", async () => {
+    const { controller, pressPaste, sent } = harness(0);
+    const insert = vi.fn();
+    try {
+      expect(controller.deferPaste("ordinary", insert)).toBe(false);
+      const read = pressPaste();
+      expect(controller.deferPaste(Promise.resolve("first"), insert)).toBe(
+        true,
+      );
+      expect(controller.deferPaste("second", insert)).toBe(true);
+      await settle();
+      expect(insert).not.toHaveBeenCalled();
+      read.resolve("terminal");
+      await settle();
+      expect(sent()).toEqual(["terminal"]);
+      expect(insert.mock.calls).toEqual([["first"], ["second"]]);
     } finally {
       controller.dispose();
     }
