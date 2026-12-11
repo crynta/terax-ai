@@ -598,3 +598,22 @@ it("reveals WSL paths through the host and writes relative paths through the nat
     expect(native.writeText).toHaveBeenCalledWith("index.ts"),
   );
 });
+it("requires a fresh Space press to confirm trash", async () => {
+  const view = mount();
+  const row = await view.findByRole("treeitem", { name: "index.ts" });
+  fireEvent.contextMenu(row);
+  flush();
+  const remove = await screen.findByRole("menuitem", { name: "Delete" });
+  remove.focus();
+  fireEvent.keyDown(remove, { key: " ", code: "Space", repeat: false });
+  flush();
+  const confirm = screen.getByRole("menuitem", {
+    name: "Click again to confirm",
+  });
+  expect(confirm).toBe(remove);
+  fireEvent.keyDown(confirm, { key: " ", code: "Space", repeat: true });
+  flush();
+  expect(ipc.explorerDelete).not.toHaveBeenCalled();
+  fireEvent.keyDown(confirm, { key: " ", code: "Space" });
+  expect(ipc.explorerDelete).toHaveBeenCalledWith("root-id", [file]);
+});

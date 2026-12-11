@@ -102,6 +102,10 @@ export function DropdownMenu(
         },
         onKeyDown: (event) => {
           const key = event.key;
+          if (event.repeat && (key === "Enter" || key === " ")) {
+            event.preventDefault();
+            return;
+          }
           if (open() && (key === "Escape" || key === "Tab")) {
             if (key === "Escape") event.preventDefault();
             setAnchor(undefined);

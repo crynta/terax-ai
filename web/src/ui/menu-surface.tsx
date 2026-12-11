@@ -375,6 +375,10 @@ function MenuPanel(props: {
         )
           return;
         const key = event.key;
+        if (event.repeat && (key === "Enter" || key === " ")) {
+          consume(event);
+          return;
+        }
         if (key === "Tab") {
           close();
           event.stopPropagation();
