@@ -121,6 +121,7 @@ export function ShellPalette(props: Props) {
     Partial<Record<SearchMode, CachedResult>>
   >({});
   const [failedRequest, setFailedRequest] = createSignal<object>();
+  let input: HTMLInputElement | undefined;
   let previousMode = untrack(() => props.initialMode);
   createEffect(
     () => props.initialMode,
@@ -130,7 +131,7 @@ export function ShellPalette(props: Props) {
       setQuery(initialQuery(next));
       setPage("root");
       setSelected(undefined);
-      input.focus();
+      input?.focus();
     },
   );
   const [selected, setSelected] = createSignal<string>();
@@ -141,7 +142,6 @@ export function ShellPalette(props: Props) {
   const actions = createMemo(
     () => new Map(props.actions.map((action) => [action.id, action])),
   );
-  let input!: HTMLInputElement;
 
   function closeThen(fn: () => void) {
     props.onDismiss();
@@ -152,7 +152,7 @@ export function ShellPalette(props: Props) {
     setPage(next);
     setQuery("");
     setSelected(undefined);
-    input.focus();
+    input?.focus();
   }
 
   function runAction(action: PaletteAction) {
@@ -536,7 +536,7 @@ export function ShellPalette(props: Props) {
                       ),
                       select: () => {
                         setQuery(hint.sigil);
-                        input.focus();
+                        input?.focus();
                       },
                     }),
                   )
