@@ -13,12 +13,16 @@ import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-GHOSTTY_VERSION = "1.0.2"
+GHOSTTY_VERSION = "1.1.0"
 GHOSTTY_BASE = f"https://release.files.ghostty.org/libghostty-vt/{GHOSTTY_VERSION}/"
 GHOSTTY_KEY = "RWQlAjJC23149WL2sEpT/l0QKy7hMIFhYdQOFy0Z7z7PbneUgvlsnYcV"
 GHOSTTY = {
-    f"libghostty-vt-{GHOSTTY_VERSION}.tar.gz": "1dcafa8a3357f3a6bbf4f2696e61de611400c5469518716793dfffd35f008b3e",
-    f"libghostty-vt-{GHOSTTY_VERSION}-deps.tar.gz": "c56156dbea82fdf71f13bf0d704cdf4393b6a04208d7f9691e0d7f60c7f9ca4d",
+    f"libghostty-vt-{GHOSTTY_VERSION}.tar.gz": "e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570",
+    f"libghostty-vt-{GHOSTTY_VERSION}-deps.tar.gz": "a4165a3ad16193a0740eb77d1b1379d43cfd90f42d42a89bf74ce21794eb5ac8",
+}
+GHOSTTY_WASM = {
+    f"ghostty-vt-{GHOSTTY_VERSION}.wasm": "9f8d64ca39a1a74391dcf3bfff0eb4f6899c51a613b499581b5566ba64120acf",
+    f"ghostty-vt-{GHOSTTY_VERSION}-small.wasm": "88a0576be140e0e2202b8308973f72dc4a218a0802f3223593fadcb816a2101b",
 }
 ZIG_VERSION = "0.17.1"
 ZIG_BASE = f"https://ziglang.org/download/{ZIG_VERSION}/"
@@ -92,6 +96,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tools", type=Path, default=ROOT / ".tools")
     parser.add_argument("--offline", action="store_true", help="Verify and unpack local archives only")
+    parser.add_argument("--wasm", action="store_true", help="Also verify upstream WASM reference artifacts")
     parser.add_argument("--zig-sha256", help="Confirm the CI runner checksum pin")
     args = parser.parse_args()
     machine = platform.machine().lower()
@@ -107,8 +112,11 @@ def main():
     downloads.mkdir(parents=True, exist_ok=True)
     for name, digest in GHOSTTY.items():
         archive = get_verified(downloads, name, GHOSTTY_BASE, digest, GHOSTTY_KEY, args.offline)
-        if not name.endswith("-deps.tar.gz"):
+        if name == f"libghostty-vt-{GHOSTTY_VERSION}.tar.gz":
             unpack(archive, args.tools / "src", name.removesuffix(".tar.gz"), digest)
+    if args.wasm:
+        for name, digest in GHOSTTY_WASM.items():
+            get_verified(downloads, name, GHOSTTY_BASE, digest, GHOSTTY_KEY, args.offline)
 
     zig_name = f"zig-{host}-{ZIG_VERSION}"
     suffix = "zip" if os_name == "windows" else "tar.xz"

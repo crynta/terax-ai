@@ -532,10 +532,14 @@ describe("GhosttyCoreRuntime", () => {
       onReply: (bytes) => replies.push(bytes),
     });
 
-    model.write(new TextEncoder().encode("\x1b[c\x1b[5n\x1b[>c\x1b[6n"));
+    model.write(
+      new TextEncoder().encode(
+        "\x1b[c\x1b[5n\x1b[>c\x1b[6n\x1b[?15n\x1b[?26n\x1b[>4;2m\x1b[?4m",
+      ),
+    );
 
     expect(new TextDecoder().decode(concat(replies))).toBe(
-      "\x1b[?62;22;52c\x1b[0n\x1b[>1;10;0c\x1b[1;1R",
+      "\x1b[?62;22;52c\x1b[0n\x1b[>1;10;0c\x1b[1;1R\x1b[?13n\x1b[?27;0n\x1b[>4;2m",
     );
     expect(runtime.diagnostics().nativeDeviceAttributes).toBe(true);
     model.dispose();

@@ -1,7 +1,7 @@
 pub const GHOSTTY_VT_VERSION_MAJOR: u32 = 1;
-pub const GHOSTTY_VT_VERSION_MINOR: u32 = 0;
-pub const GHOSTTY_VT_VERSION_PATCH: u32 = 2;
-pub const GHOSTTY_VT_VERSION: &[u8; 6] = b"1.0.2\0";
+pub const GHOSTTY_VT_VERSION_MINOR: u32 = 1;
+pub const GHOSTTY_VT_VERSION_PATCH: u32 = 0;
+pub const GHOSTTY_VT_VERSION: &[u8; 6] = b"1.1.0\0";
 pub const GHOSTTY_ENUM_MAX_VALUE: u32 = 2147483647;
 pub const GHOSTTY_COLOR_NAMED_BLACK: u32 = 0;
 pub const GHOSTTY_COLOR_NAMED_RED: u32 = 1;
@@ -1791,6 +1791,8 @@ pub const GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT: GhosttyTerminalData = 39;
 pub const GHOSTTY_TERMINAL_DATA_CLIPBOARD_WRITE_MAX_BYTES: GhosttyTerminalData = 40;
 pub const GHOSTTY_TERMINAL_DATA_MOUSE_SHAPE: GhosttyTerminalData = 41;
 pub const GHOSTTY_TERMINAL_DATA_MEMORY_USAGE: GhosttyTerminalData = 42;
+pub const GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE: GhosttyTerminalData = 43;
+pub const GHOSTTY_TERMINAL_DATA_MODIFY_OTHER_KEYS_STATE_2: GhosttyTerminalData = 44;
 pub const GHOSTTY_TERMINAL_DATA_MAX_VALUE: GhosttyTerminalData = 2147483647;
 pub type GhosttyTerminalData = ::std::os::raw::c_uint;
 unsafe extern "C" {
@@ -2466,6 +2468,15 @@ pub const GHOSTTY_KEY_ACTION_PRESS: GhosttyKeyAction = 1;
 pub const GHOSTTY_KEY_ACTION_REPEAT: GhosttyKeyAction = 2;
 pub const GHOSTTY_KEY_ACTION_MAX_VALUE: GhosttyKeyAction = 2147483647;
 pub type GhosttyKeyAction = ::std::os::raw::c_uint;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyKeyEventWin32 {
+    pub virtual_key: u16,
+    pub scan_code: u16,
+    pub extended: bool,
+    pub has_unicode_char: bool,
+    pub unicode_char: u16,
+}
 pub type GhosttyMods = u16;
 pub const GHOSTTY_KEY_UNIDENTIFIED: GhosttyKey = 0;
 pub const GHOSTTY_KEY_BACKQUOTE: GhosttyKey = 1;
@@ -2709,6 +2720,15 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn ghostty_key_event_get_unshifted_codepoint(event: GhosttyKeyEvent) -> u32;
 }
+unsafe extern "C" {
+    pub fn ghostty_key_event_set_win32(
+        event: GhosttyKeyEvent,
+        win32: GhosttyKeyEventWin32,
+    ) -> GhosttyResult;
+}
+unsafe extern "C" {
+    pub fn ghostty_key_event_get_win32(event: GhosttyKeyEvent) -> GhosttyKeyEventWin32;
+}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct GhosttyKeyEncoderImpl {
@@ -2731,6 +2751,7 @@ pub const GHOSTTY_KEY_ENCODER_OPT_MODIFY_OTHER_KEYS_STATE_2: GhosttyKeyEncoderOp
 pub const GHOSTTY_KEY_ENCODER_OPT_KITTY_FLAGS: GhosttyKeyEncoderOption = 6;
 pub const GHOSTTY_KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT: GhosttyKeyEncoderOption = 7;
 pub const GHOSTTY_KEY_ENCODER_OPT_BACKARROW_KEY_MODE: GhosttyKeyEncoderOption = 8;
+pub const GHOSTTY_KEY_ENCODER_OPT_WIN32_INPUT: GhosttyKeyEncoderOption = 9;
 pub const GHOSTTY_KEY_ENCODER_OPT_MAX_VALUE: GhosttyKeyEncoderOption = 2147483647;
 pub type GhosttyKeyEncoderOption = ::std::os::raw::c_uint;
 unsafe extern "C" {

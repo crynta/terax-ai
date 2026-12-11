@@ -57,3 +57,23 @@ fn kitty_press_and_release_follow_the_original_encoder_decision() {
         b"\x1b[1;1:3A"
     );
 }
+
+#[test]
+fn conpty_mode_does_not_override_vt_input() {
+    let mut terminal = Terminal::new(40, 4, 0).unwrap();
+    terminal.write(b"\x1b[?9001h\x1b[?9001$p");
+    assert!(terminal.mode(9001, false).unwrap());
+    assert_eq!(terminal.take_replies(), b"\x1b[?9001;1$y");
+
+    let enter = |mods| NativeInput::Key {
+        key: 58,
+        action: 1,
+        mods,
+        utf8: None,
+        unshifted_codepoint: None,
+        fallback: None,
+    };
+    assert_eq!(encode(enter(0), &mut terminal).unwrap(), b"\r");
+    terminal.write(b"\x1b[>4;2m");
+    assert_eq!(encode(enter(2), &mut terminal).unwrap(), b"\x1b[27;5;13~");
+}
