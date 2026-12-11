@@ -33,7 +33,14 @@ const MAX_QUEUED_PASTES = 32;
 const MODE_CURSOR_KEYS = 1;
 const MODE_ALTERNATE_SCROLL = 1007;
 
-type InputSource = "keydown" | "beforeinput" | "composition" | "paste";
+const INPUT_SOURCE = {
+  keydown: 1,
+  beforeinput: 2,
+  input: 4,
+  composition: 8,
+  paste: 16,
+};
+type InputSource = keyof typeof INPUT_SOURCE;
 
 type QueuedPaste = {
   readonly cancel: () => void;
@@ -82,7 +89,7 @@ export class GhosttyInputController {
   private composing = false;
   private optionKeys = 0;
   private lastData = "";
-  private lastSource: InputSource | null = null;
+  private lastSources = 0;
   private lastDataAt = 0;
   private disposed = false;
 
@@ -207,7 +214,8 @@ export class GhosttyInputController {
     return [
       [input, "keydown", this.handleKeyDown as EventListener],
       [input, "keyup", this.handleKeyUp as EventListener],
-      [input, "beforeinput", this.handleBeforeInput as EventListener],
+      [input, "beforeinput", this.handleTextInput as EventListener],
+      [input, "input", this.handleTextInput as EventListener],
       [input, "compositionstart", this.handleCompositionStart],
       [input, "compositionend", this.handleCompositionEnd as EventListener],
       [input, "paste", this.handlePaste as EventListener],
@@ -431,6 +439,7 @@ export class GhosttyInputController {
 
   private readonly handleKeyUp = (event: KeyboardEvent): void => {
     this.trackOptionKeys(event, false);
+    if (this.isMac && event.key === this.lastData) this.lastData = "";
     const waiting = this.pasteKeys.get(event.code);
     if (waiting && !waiting.released) {
       waiting.released = true;
@@ -486,9 +495,16 @@ export class GhosttyInputController {
     }
   }
 
-  private readonly handleBeforeInput = (event: InputEvent): void => {
+  private readonly handleTextInput = (event: InputEvent): void => {
     if (this.composing || event.isComposing) return;
     const { inputType } = event;
+    if (event.type === "input") {
+      // Some macOS input methods commit text without beforeinput, then
+      // send a keyCode 229 keydown that belongs to the IME.
+      if (this.isMac && inputType === "insertText" && event.data)
+        this.emitText(event.data, "input", true, true, true);
+      return;
+    }
     if (inputType === "insertFromPaste") {
       if (event.data) this.paste(event.data);
       consume(event);
@@ -626,18 +642,20 @@ export class GhosttyInputController {
   ): void {
     if (this.disposed) return;
     const now = performance.now();
+    // A single commit may surface as keydown or compositionend followed by
+    // both beforeinput and input. Seeing the same source again starts a repeat.
+    const bit = INPUT_SOURCE[source];
     if (
       deduplicate &&
-      source !== this.lastSource &&
+      !(bit & this.lastSources) &&
       data === this.lastData &&
       now - this.lastDataAt < DUPLICATE_INPUT_WINDOW_MS
     ) {
-      this.lastData = "";
-      this.lastSource = null;
+      this.lastSources |= bit;
       return;
     }
     this.lastData = data;
-    this.lastSource = source;
+    this.lastSources = bit;
     this.lastDataAt = now;
     if (editableText && this.options.onText?.(data)) return;
     if (
