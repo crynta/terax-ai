@@ -43,6 +43,7 @@ export function useAssetGrant(path: string | null) {
   );
   return {
     urlFor,
+    token,
     error: grant?.key === key ? grant.error : undefined,
     retry,
   };

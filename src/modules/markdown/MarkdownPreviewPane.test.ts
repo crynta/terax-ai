@@ -138,3 +138,9 @@ describe("MarkdownPreviewPane Streamdown configuration", () => {
     expect(headings).toContain('data-markdown-heading="quick_start"');
   });
 });
+
+describe("MarkdownPreviewPane grant refresh", () => {
+  it("remounts Streamdown when the asset grant token changes", () => {
+    expect(src).toMatch(/\$\{assetToken \?\? ""\}/);
+  });
+});

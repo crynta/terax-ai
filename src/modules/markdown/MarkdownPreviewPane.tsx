@@ -172,6 +172,7 @@ const MarkdownBody = memo(function MarkdownBody({
 }) {
   const {
     urlFor: assetUrlFor,
+    token: assetToken,
     error: assetError,
     retry,
   } = useAssetGrant(boundary);
@@ -204,7 +205,9 @@ const MarkdownBody = memo(function MarkdownBody({
         </div>
       )}
       <Streamdown
-        key={`${path}\0${boundary}`}
+        // The grant arrives after the first render. Streamdown ignores changed
+        // rehypePlugins, so a new token must remount it to re-resolve images.
+        key={`${path}\0${boundary}\0${assetToken ?? ""}`}
         className="select-text [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
         components={components}
         rehypePlugins={rehypePlugins}
