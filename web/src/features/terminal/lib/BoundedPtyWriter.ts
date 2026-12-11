@@ -1,4 +1,5 @@
 const MAX_PENDING_INPUT_BYTES = 256 * 1024;
+const INTERACTIVE_HEADROOM_BYTES = 8 * 1024;
 const MAX_WRITE_BATCH_BYTES = 64 * 1024;
 
 type PtyWriter = {
@@ -46,13 +47,18 @@ export class BoundedPtyWriter {
     this.queuedBytes = 0;
   }
 
-  enqueue(write: PtyWrite): boolean {
+  enqueue(write: PtyWrite, interactive = false): boolean {
     if (
       this.disposed ||
-      this.pendingBytes + write.byteLength > MAX_PENDING_INPUT_BYTES ||
       (write.byteLength === 0 && write instanceof Uint8Array)
     )
       return false;
+    const limit =
+      MAX_PENDING_INPUT_BYTES + (interactive ? INTERACTIVE_HEADROOM_BYTES : 0);
+    if (write.byteLength > 0 && this.pendingBytes + write.byteLength > limit) {
+      this.onError(new Error("Terminal input queue is full"));
+      return false;
+    }
     if (
       write instanceof Uint8Array &&
       write.byteLength > MAX_WRITE_BATCH_BYTES

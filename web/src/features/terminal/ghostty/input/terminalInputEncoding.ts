@@ -26,11 +26,12 @@ export function encodeTerminalSubmission(
 export function enqueueTerminalInput(
   session: {
     commandTracked: boolean;
-    writer: { enqueue(bytes: Uint8Array): boolean };
+    writer: { enqueue(bytes: Uint8Array, interactive?: boolean): boolean };
   },
   bytes: Uint8Array,
+  interactive = false,
 ): boolean {
-  const accepted = session.writer.enqueue(bytes);
+  const accepted = session.writer.enqueue(bytes, interactive);
   if (!accepted) return false;
   let submitted = bytes.includes(13) || bytes.includes(10);
   if (!submitted && bytes[0] === 27) {
