@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join, matchesGlob, resolve } from "node:path";
+import { join, matchesGlob, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeDist, traceStartup } from "./dist-graph.mjs";
 
@@ -33,5 +33,6 @@ export default budgets.map(({ window, incremental, path, ...check }) => {
       files = [...trace.files.keys()].filter((file) => !windows["index.html"].trace.files.has(file));
     }
   }
-  return { ...check, path: files.map((file) => join(dist, file)) };
+  // Size Limit reads these as glob patterns, where Windows backslashes escape characters.
+  return { ...check, path: files.map((file) => join(dist, file).replaceAll(sep, "/")) };
 });
