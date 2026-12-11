@@ -48,7 +48,6 @@ function harness(flags: number) {
       const encoder = new TextEncoder();
       if (event.utf8 === "c")
         return encoder.encode(flags === 0 ? "\x03" : "\x1b[99;5u");
-      if (event.utf8 === "x") return encoder.encode("\x1b[120;5u");
       if (flags === 0) return encoder.encode("\x16");
       if (event.action !== KeyAction.RELEASE) return encoder.encode(PRESS);
       return encoder.encode(
@@ -166,18 +165,33 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
     },
   );
 
-  it("keeps a pending paste when the physical C key sends Ctrl+X", async () => {
-    const { controller, key, pressPaste, sent } = harness(3);
-    try {
-      const read = pressPaste();
-      key("keydown", false, true, "x", "KeyC");
-      read.resolve("paste");
-      await settle();
-      expect(sent()).toEqual(["\x1b[120;5u", "paste"]);
-    } finally {
-      controller.dispose();
-    }
-  });
+  it.each([
+    [0, "\u0441", true],
+    [3, "\u0441", false],
+    [0, "x", false],
+    [3, "x", false],
+  ] as const)(
+    "matches native Ctrl on the physical C key to the layout (flags %s, %s)",
+    async (flags, letter, cancels) => {
+      const { controller, model, key, pressPaste } = harness(flags);
+      const nativeInput = vi.fn(() => true);
+      model.nativeInput = nativeInput;
+      try {
+        const read = pressPaste();
+        key("keydown", false, true, letter, "KeyC");
+        read.resolve("paste");
+        await settle();
+        expect(nativeInput).toHaveBeenCalledTimes(cancels ? 1 : 2);
+        if (!cancels)
+          expect(nativeInput).toHaveBeenLastCalledWith({
+            kind: "paste",
+            text: "paste",
+          });
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
 
   it("keeps a pending paste when Ctrl+Shift+C copies a selection", async () => {
     const { controller, input, pressPaste, sent } = harness(3);

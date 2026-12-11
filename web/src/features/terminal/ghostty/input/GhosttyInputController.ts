@@ -9,6 +9,7 @@ import {
   buildKeyEvent,
   canonicalKittyPress,
   ignoredForIme,
+  isLayoutKey,
   KITTY_REPORT_EVENT_TYPES,
   type KeyContext,
   type KeyRoute,
@@ -283,7 +284,7 @@ export class GhosttyInputController {
         const encoded = this.encodeKeyDown(event, route.key, route.utf8);
         if (encoded.byteLength > 0) {
           consume(event);
-          this.cancelOnInterrupt(event);
+          this.cancelOnInterrupt(event, encoded);
           this.options.model.scrollToBottom();
           this.options.onData(encoded);
         }
@@ -384,13 +385,22 @@ export class GhosttyInputController {
       .then(finish);
   }
 
-  private cancelOnInterrupt(event: KeyboardEvent): void {
+  private cancelOnInterrupt(event: KeyboardEvent, encoded?: Uint8Array): void {
+    if (this.pasteQueue.size === 0) return;
+    if (encoded?.byteLength === 1) {
+      if (encoded[0] === 3) this.cancelPendingPastes();
+      return;
+    }
+    // Native input is encoded in the PTY. Legacy Ctrl falls back to the
+    // physical key on non-Latin layouts, while Kitty reports the character.
     if (
       event.ctrlKey &&
       !event.shiftKey &&
       !event.altKey &&
       !event.metaKey &&
-      (event.key === "c" || event.key === "C")
+      (this.kittyFlags() === 0
+        ? isLayoutKey(event, "c")
+        : event.key.toLowerCase() === "c")
     )
       this.cancelPendingPastes();
   }

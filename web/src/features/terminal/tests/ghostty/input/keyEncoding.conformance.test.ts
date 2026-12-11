@@ -976,6 +976,30 @@ describe.each(ARTIFACTS)(
       }
     });
 
+    it.each([
+      [0, "\u0441", "KeyC", "\x03", true],
+      [0, "x", "KeyC", "\x18", false],
+      [0, "c", "KeyX", "\x03", true],
+      [3, "\u0441", "KeyC", "\x1b[1089;5u", false],
+      [3, "x", "KeyC", "\x1b[120;5u", false],
+      [3, "c", "KeyX", "\x1b[99;5u", true],
+    ] as const)(
+      "cancels a pending paste only on interrupt (flags %s, %s, %s)",
+      async (flags, key, code, bytes, cancel) => {
+        clipboard.text = "late";
+        const h = await setup(flags, { isWindows: true });
+        try {
+          h.press({ key: "v", code: "KeyV", ctrlKey: true });
+          h.press({ key, code, ctrlKey: true });
+          expect(h.sent).toEqual([bytes]);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          expect(h.sent).toEqual(cancel ? [bytes] : [bytes, "late"]);
+        } finally {
+          h.dispose();
+        }
+      },
+    );
+
     it("falls back to the Kitty spelling of Ctrl+V when there is nothing to paste", async () => {
       clipboard.text = "";
       const h = await setup(1, { isWindows: true });
