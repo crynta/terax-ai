@@ -13,7 +13,7 @@ use std::{
 //   --no-layout-tests --no-doc-comments --disable-header-comment \
 //   --output src-tauri/crates/terax-vt-sys/src/bindings.rs -- \
 //   -I"$TERAX_GHOSTTY_SRC/include" -DGHOSTTY_STATIC
-const VERSION: &str = "1.0.2";
+const VERSION: &str = "1.1.0";
 const ZIG_VERSION: &str = "0.17.1";
 
 fn main() {
@@ -62,6 +62,7 @@ fn main() {
     // and the Rust target. Local builds use Cargo's own output directory.
     let archive_dir = env_path("TERAX_VT_ARCHIVE_DIR")
         .map(|dir| path::absolute(dir).expect("resolve native VT archive cache"))
+        .map(|dir| dir.join(format!("libghostty-vt-{VERSION}")))
         .map(|dir| dir.join(env::var("TARGET").unwrap()));
     if let Some(dir) = &archive_dir {
         let archive = dir.join(archive_name);

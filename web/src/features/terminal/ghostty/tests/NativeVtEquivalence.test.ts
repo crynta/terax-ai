@@ -38,7 +38,10 @@ const editors = ["vim", "nvim"].map(
 );
 const fixtures = [
   ...editors,
-  ["tmux DCS passthrough", ["shell$ ", "\x1bPtmux;\x1b\x1b]11;?\x07\x1b\\", "after"]],
+  [
+    "tmux DCS passthrough",
+    ["shell$ ", "\x1bPtmux;\x1b\x1b]11;?\x07\x1b\\", "after"],
+  ],
   [
     "glyph epoch rollover",
     Array.from({ length: 10 }, (_, batch) => {
@@ -85,12 +88,17 @@ const fixtures = [
   ],
 ] as const;
 
-describe.skipIf(!native)("native VT and shipped adapted WASM", () => {
+describe.skipIf(!native).each(["ghostty-vt.wasm", "ghostty-vt-scalar.wasm"])(
+  "native VT and %s",
+  compareWith,
+);
+
+function compareWith(artifact: string) {
   let ghostty: TeraxGhostty;
   beforeAll(async () => {
     const bytes = await readFile(
       new FileURL(
-        "../../../../../../packages/ghostty-core/adapted/ghostty-vt.wasm",
+        `../../../../../../packages/ghostty-core/adapted/${artifact}`,
         import.meta.url,
       ),
     );
@@ -188,4 +196,4 @@ describe.skipIf(!native)("native VT and shipped adapted WASM", () => {
       model.dispose();
     }
   });
-});
+}

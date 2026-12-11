@@ -219,6 +219,8 @@ impl Terminal {
             check(sys::ghostty_key_encoder_new(ptr::null(), &mut encoder))?;
             let result = (|| {
                 check(sys::ghostty_key_event_new(ptr::null(), &mut event))?;
+                // ConPTY sets mode 9001 even for apps that request raw VT input.
+                // The PTY's pipes cannot report the console input mode.
                 check(sys::ghostty_key_encoder_set_from_terminal(
                     encoder, self.raw,
                 ))?;

@@ -65,7 +65,7 @@ pub(super) fn encode(
             {
                 return Err(NativeFailure::request("invalid key event"));
             }
-            // vt-1.0.2 inserted Fn between F25 and FnLock in its C key enum.
+            // The web key numbering predates Fn in Ghostty's enum.
             let key = u32::from(key) + u32::from(key >= 146);
             let bytes = terminal
                 .encode_input_key(
