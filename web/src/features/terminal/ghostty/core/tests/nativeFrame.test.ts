@@ -36,6 +36,33 @@ function wireFrame(row: number, full: boolean, text: string, rows = 1) {
 }
 
 describe("native terminal model", () => {
+  it("only falls back to cached selection text if the whole range is visible", async () => {
+    const read = vi.fn(async (): Promise<string | null> => null);
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 1, rows: 1 },
+      vi.fn(),
+      read,
+      vi.fn(),
+      vi.fn(),
+    );
+    model.apply({
+      ...decodeNativeFrame(wireFrame(0, true, "A")),
+      metadata: { modes: [], history: 2, offset: 1, origin: 1, kittyFlags: 0 },
+    });
+    const range = (start: number, end: number) => ({
+      anchor: { line: start, column: 0 },
+      focus: { line: end, column: 0 },
+      rectangular: false,
+    });
+    read.mockResolvedValueOnce("B\nA");
+    expect(await model.selectionTextAsync(range(0, 1))).toBe("B\nA");
+    // After shell exit the menu can still preview the visible row.
+    expect(model.selectionText(range(0, 1))).toBe("A");
+    expect(await model.selectionTextAsync(range(1, 1))).toBe("A");
+    expect(await model.selectionTextAsync(range(0, 1))).toBe("");
+    expect(await model.selectionTextAsync(range(2, 1))).toBe("");
+  });
+
   it("applies a frame only after every chunk and translates the fallback cell fields", () => {
     const model = new NativeTerminalModel(
       { backend: "ghostty-webgpu", cols: 1, rows: 1 },

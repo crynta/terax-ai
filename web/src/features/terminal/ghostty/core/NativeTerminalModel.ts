@@ -632,7 +632,10 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
       rectangular: false,
     });
   }
-  selectionText(selection: TerminalBufferSelection): string {
+  selectionText(
+    selection: TerminalBufferSelection,
+    requireFullRange = false,
+  ): string {
     let { anchor, focus } = selection;
     if (
       anchor.line > focus.line ||
@@ -643,6 +646,9 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     const origin = this.viewportOriginLine();
     const start = Math.max(anchor.line, origin);
     const end = Math.min(focus.line, origin + (this.frame?.rows ?? 0) - 1);
+    // After shell exit only the viewport survives. Copy only complete selections.
+    if (requireFullRange && (start !== anchor.line || end !== focus.line))
+      return "";
     for (let line = start; line <= end; line++) {
       const first = selection.rectangular
         ? Math.min(anchor.column, focus.column)
@@ -668,7 +674,7 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
   ): Promise<string> {
     return (
       (await this.read({ kind: "text", ...selection })) ??
-      this.selectionText(selection)
+      this.selectionText(selection, true)
     );
   }
   async readCellLinesAsync(
