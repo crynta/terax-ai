@@ -33,14 +33,12 @@ const MAX_QUEUED_PASTES = 32;
 const MODE_CURSOR_KEYS = 1;
 const MODE_ALTERNATE_SCROLL = 1007;
 
-const INPUT_SOURCE = {
-  keydown: 1,
-  beforeinput: 2,
-  input: 4,
-  composition: 8,
-  paste: 16,
-};
-type InputSource = keyof typeof INPUT_SOURCE;
+type InputSource =
+  | "keydown"
+  | "beforeinput"
+  | "input"
+  | "composition"
+  | "paste";
 
 type QueuedPaste = {
   readonly cancel: () => void;
@@ -89,7 +87,7 @@ export class GhosttyInputController {
   private composing = false;
   private optionKeys = 0;
   private lastData = "";
-  private lastSources = 0;
+  private lastSource: InputSource | null = null;
   private lastDataAt = 0;
   private disposed = false;
 
@@ -441,7 +439,7 @@ export class GhosttyInputController {
 
   private readonly handleKeyUp = (event: KeyboardEvent): void => {
     this.trackOptionKeys(event, false);
-    if (this.isMac && event.key === this.lastData) this.lastData = "";
+    if (event.key === this.lastData) this.lastData = "";
     const waiting = this.pasteKeys.get(event.code);
     if (waiting && !waiting.released) {
       waiting.released = true;
@@ -646,21 +644,22 @@ export class GhosttyInputController {
   ): void {
     if (this.disposed) return;
     const now = performance.now();
-    // A single commit may surface as keydown or compositionend followed by
-    // both beforeinput and input. Seeing the same source again starts a repeat.
-    const bit = INPUT_SOURCE[source];
+    // A key or composition may echo through beforeinput and then input.
+    // A fresh keydown always starts a new edit, even for the same character.
     if (
       deduplicate &&
-      !(bit & this.lastSources) &&
+      (source === "beforeinput" || source === "input") &&
+      this.lastSource !== "input" &&
+      this.lastSource !== source &&
       data === this.lastData &&
       now - this.lastDataAt < DUPLICATE_INPUT_WINDOW_MS
     ) {
-      this.lastSources |= bit;
+      this.lastSource = source;
       return;
     }
     // A paste is an independent edit. Never retain it as a possible key echo.
     this.lastData = deduplicate ? data : "";
-    this.lastSources = bit;
+    this.lastSource = source;
     this.lastDataAt = now;
     if (editableText && this.options.onText?.(data)) return;
     if (

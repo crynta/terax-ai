@@ -233,15 +233,31 @@ describe("text input traces", () => {
     expect(h.text()).toBe("qq你");
   });
 
-  it("keeps an identical input-only commit after the preceding key was released", () => {
-    h = harness({ isMac: true });
+  it.each(["input", "beforeinput"] as const)(
+    "keeps an identical %s commit after the preceding key was released",
+    (type) => {
+      h = harness({ isMac: type === "input" });
+      h.play([
+        ["keydown", { key: "q", code: "KeyQ", keyCode: 81 }],
+        ["keyup", { key: "q", code: "KeyQ", keyCode: 81 }],
+        [type, "q"],
+        ["keydown", { key: "q", code: "", keyCode: 229 }],
+      ]);
+      expect(h.text()).toBe("qq");
+    },
+  );
+
+  it("keeps a direct accent key after the same character was composed on GTK", () => {
+    h = harness();
     h.play([
-      ["keydown", { key: "q", code: "KeyQ", keyCode: 81 }],
-      ["keyup", { key: "q", code: "KeyQ", keyCode: 81 }],
-      ["input", "q"],
-      ["keydown", { key: "q", code: "", keyCode: 229 }],
+      ["compositionstart"],
+      ["compositionend", "é"],
+      ["beforeinput", "é"],
+      ["keyup", { key: "e", code: "KeyE", keyCode: 69 }],
+      ["keydown", { key: "é", code: "Digit2", keyCode: 50 }],
     ]);
-    expect(h.text()).toBe("qq");
+    // The handled keydown prevents the browser from sending another beforeinput.
+    expect(h.text()).toBe("éé");
   });
 
   it("keeps a keystroke identical to the preceding paste", () => {
