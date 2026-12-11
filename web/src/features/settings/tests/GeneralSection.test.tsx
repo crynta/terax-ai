@@ -1,5 +1,5 @@
 import { toast } from "@/ui/toast";
-import { commands, type Settings_Serialize } from "@/core/commands";
+import { commands, type SettingsSnapshot_Serialize } from "@/core/commands";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
@@ -10,7 +10,7 @@ import { GeneralSection } from "../GeneralSection";
 vi.mock("@/ui/toast", () => ({ toast: { error: vi.fn() } }));
 
 const topic = vi.hoisted(() => ({
-  read: () => ({}) as unknown as Settings_Serialize,
+  read: () => ({}) as unknown as SettingsSnapshot_Serialize,
 }));
 vi.mock("@/core/state", () => ({
   useTopic: (name: string) => {
@@ -24,7 +24,7 @@ vi.mock("@/core/state", () => ({
 }));
 vi.mock("@/core/commands", () => ({
   commands: {
-    settingsUpdate: vi.fn(async () => null),
+    settingsUpdate: vi.fn(async () => 1),
     ptyListShells: vi.fn(async () => [
       { name: "Fish", path: "/opt/bin/fish", integrated: true },
     ]),
@@ -45,11 +45,12 @@ afterEach(() => {
 it("renders settings from the topic and sends typed patches for terminal and appearance changes", async () => {
   const [prefs, setPrefs] = createSignal({
     ...defaults,
+    revision: 0,
     schemaVersion: 1,
     terminalShell: "/opt/bin/fish",
     defaultWorkspaceEnv: "wsl:Ubuntu",
     terminalScrollSpeed: 1.2,
-  } as Settings_Serialize);
+  } as SettingsSnapshot_Serialize);
   topic.read = prefs;
   const view = render(() => (
     <SettingsProvider>
@@ -90,9 +91,10 @@ it("renders settings from the topic and sends typed patches for terminal and app
     { zoomLevel: 1.25 },
     null,
   );
-  setPrefs((previous) => ({ ...previous, zoomLevel: 1.25 }));
   flush();
-  expect(view.getByText("125%")).toBeDefined();
+  expect(view.getByText("125%")).toBeTruthy();
+  setPrefs((previous) => ({ ...previous, zoomLevel: 1.3, revision: 2 }));
+  await vi.waitFor(() => expect(view.getByText("130%")).toBeTruthy());
 
   const dark = view.getByRole("button", { name: "Dark" });
   dark.click();
@@ -107,7 +109,8 @@ it("renders settings from the topic and sends typed patches for terminal and app
 });
 
 it("commits a trimmed terminal font on blur and displays a rejected Rust patch", async () => {
-  topic.read = () => ({ ...defaults, schemaVersion: 1 }) as Settings_Serialize;
+  topic.read = () =>
+    ({ ...defaults, revision: 0, schemaVersion: 1 }) as SettingsSnapshot_Serialize;
   vi.mocked(commands.settingsUpdate).mockRejectedValueOnce({
     terminalFontFamily: "Invalid font family",
   });
@@ -136,7 +139,8 @@ it("commits a trimmed terminal font on blur and displays a rejected Rust patch",
 });
 
 it("keeps the selection while saving and restores it if Rust rejects the change", async () => {
-  topic.read = () => ({ ...defaults, schemaVersion: 1 }) as Settings_Serialize;
+  topic.read = () =>
+    ({ ...defaults, revision: 0, schemaVersion: 1 }) as SettingsSnapshot_Serialize;
   let reject!: (error: Error) => void;
   vi.mocked(commands.settingsUpdate).mockImplementationOnce(
     () =>

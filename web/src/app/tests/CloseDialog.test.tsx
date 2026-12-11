@@ -36,7 +36,7 @@ beforeEach(() => {
     disposeLeafIds: [],
   });
   vi.mocked(commands.workspaceFlush).mockResolvedValue(null);
-  vi.mocked(commands.settingsUpdate).mockResolvedValue(null);
+  vi.mocked(commands.settingsUpdate).mockResolvedValue(1);
 });
 afterEach(() => {
   cleanup();

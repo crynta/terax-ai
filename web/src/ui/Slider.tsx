@@ -4,24 +4,30 @@ import styles from "./slider.module.css";
 type SliderProps = {
   label: string;
   value: number;
+  revision: number;
   min: number;
   max: number;
   step: number;
   formatValue: (value: number) => string;
-  onValueChange: (value: number) => Promise<void>;
+  onValueChange: (value: number) => Promise<number>;
 };
 
 export function Slider(props: SliderProps) {
-  const [pending, setPending] = createSignal<number>();
-  const value = () => pending() ?? props.value;
+  const [pending, setPending] = createSignal<{
+    value: number;
+    revision?: number;
+  }>();
+  const value = () => pending()?.value ?? props.value;
   const fraction = () => (value() - props.min) / (props.max - props.min || 1);
   let request = 0;
-  let acknowledged = 0;
   onCleanup(() => request++);
   createEffect(
-    () => props.value === pending(),
-    (matches) => {
-      if (matches && request === acknowledged) setPending(undefined);
+    () => {
+      const revision = pending()?.revision;
+      return revision !== undefined && props.revision >= revision;
+    },
+    (caughtUp) => {
+      if (caughtUp) setPending(undefined);
     },
   );
 
@@ -29,12 +35,10 @@ export function Slider(props: SliderProps) {
     const next = input.valueAsNumber;
     if (next === value()) return;
     const write = ++request;
-    setPending(next);
+    setPending({ value: next });
     void props.onValueChange(next).then(
-      () => {
-        if (request !== write) return;
-        acknowledged = write;
-        if (props.value === next) setPending(undefined);
+      (revision) => {
+        if (request === write) setPending({ value: next, revision });
       },
       () => {
         if (request !== write) return;

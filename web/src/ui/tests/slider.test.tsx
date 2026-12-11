@@ -1,20 +1,23 @@
 import { Slider } from "@/ui/Slider";
 import { quietSolid } from "@/ui/tests/quietSolid";
-import { fireEvent, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+
+afterEach(cleanup);
 
 it("keeps the native range, keyboard steps and read-out in sync without warnings", async () => {
   await quietSolid(async () => {
-    const [saved, setSaved] = createSignal(0.5);
-    const change = vi.fn(async () => {});
+    const [saved, setSaved] = createSignal({ value: 0.5, revision: 0 });
+    const change = vi.fn(async () => 1);
     const view = render(() => (
       <Slider
         label="Amount"
         min={0.2}
         max={1}
         step={0.01}
-        value={saved()}
+        value={saved().value}
+        revision={saved().revision}
         formatValue={(value) => `${Math.round(value * 100)}%`}
         onValueChange={change}
       />
@@ -52,10 +55,10 @@ it("keeps the native range, keyboard steps and read-out in sync without warnings
       expect(change).toHaveBeenLastCalledWith(0.31);
       expect(screen.getByText("31%")).toBeTruthy();
 
-      setSaved(0.31);
+      setSaved({ value: 0.31, revision: 1 });
       flush();
       await Promise.resolve();
-      setSaved(0.8);
+      setSaved({ value: 0.8, revision: 2 });
       flush();
       expect(input.valueAsNumber).toBe(0.8);
       expect(screen.getByText("80%")).toBeTruthy();
@@ -67,7 +70,7 @@ it("keeps the native range, keyboard steps and read-out in sync without warnings
 
 it("restores the saved slider value after its latest update fails", async () => {
   await quietSolid(async () => {
-    const change = vi.fn<() => Promise<void>>();
+    const change = vi.fn<() => Promise<number>>();
     const view = render(() => (
       <Slider
         label="Amount"
@@ -75,6 +78,7 @@ it("restores the saved slider value after its latest update fails", async () => 
         max={100}
         step={1}
         value={20}
+        revision={0}
         formatValue={String}
         onValueChange={change}
       />
@@ -91,7 +95,7 @@ it("restores the saved slider value after its latest update fails", async () => 
       );
       fireEvent.keyDown(input, { key: "ArrowRight" });
       flush();
-      change.mockResolvedValueOnce(undefined);
+      change.mockResolvedValueOnce(1);
       fireEvent.keyDown(input, { key: "ArrowRight" });
       flush();
       rejectPrevious(new Error("Earlier update failed"));
@@ -109,12 +113,12 @@ it("restores the saved slider value after its latest update fails", async () => 
     }
   });
 });
-it("preserves newer slider input after the prior settings revision arrives", async () => {
-  const [saved, setSaved] = createSignal(20);
-  const acknowledge: (() => void)[] = [];
+it("preserves newer slider input when older revisions arrive even after acknowledgement", async () => {
+  const [saved, setSaved] = createSignal({ value: 20, revision: 0 });
+  const acknowledge: ((revision: number) => void)[] = [];
   const change = vi.fn(
     () =>
-      new Promise<void>((resolve) => {
+      new Promise<number>((resolve) => {
         acknowledge.push(resolve);
       }),
   );
@@ -124,7 +128,8 @@ it("preserves newer slider input after the prior settings revision arrives", asy
       min={0}
       max={100}
       step={1}
-      value={saved()}
+      value={saved().value}
+      revision={saved().revision}
       formatValue={String}
       onValueChange={change}
     />
@@ -135,9 +140,9 @@ it("preserves newer slider input after the prior settings revision arrives", asy
   fireEvent.keyDown(input, { key: "ArrowRight" });
   flush();
   expect(input.valueAsNumber).toBe(22);
-  acknowledge[0]();
+  acknowledge[0](1);
   await Promise.resolve();
-  setSaved(21);
+  setSaved({ value: 21, revision: 1 });
   flush();
   const afterAck = input.valueAsNumber;
   fireEvent.keyDown(input, { key: "ArrowRight" });
@@ -146,16 +151,67 @@ it("preserves newer slider input after the prior settings revision arrives", asy
     afterAck: 22,
     edits: [21, 22, 23],
   });
-  acknowledge[2]();
-  acknowledge[1]();
+  acknowledge[2](3);
+  acknowledge[1](2);
   await Promise.resolve();
-  setSaved(22);
+  setSaved({ value: 22, revision: 2 });
   flush();
   expect(input.valueAsNumber).toBe(23);
 
-  setSaved(23);
+  setSaved({ value: 23, revision: 3 });
   flush();
-  setSaved(30);
+  setSaved({ value: 30, revision: 4 });
   flush();
   expect(input.valueAsNumber).toBe(30);
 });
+
+it.each([
+  { arrivesBeforeAck: true, supersedingValue: 30 },
+  { arrivesBeforeAck: false, supersedingValue: 20 },
+])(
+  "releases the slider to superseding value $supersedingValue (arrived before acknowledgement: $arrivesBeforeAck)",
+  async ({ arrivesBeforeAck, supersedingValue }) => {
+    const [saved, setSaved] = createSignal({ value: 20, revision: 0 });
+    let acknowledge!: (revision: number) => void;
+    const promise = new Promise<number>((resolve) => {
+      acknowledge = resolve;
+    });
+    const change = vi.fn(() => promise);
+    render(() => (
+      <Slider
+        label="Amount"
+        min={0}
+        max={100}
+        step={1}
+        value={saved().value}
+        revision={saved().revision}
+        formatValue={String}
+        onValueChange={change}
+      />
+    ));
+    const input = screen.getByRole<HTMLInputElement>("slider");
+    fireEvent.keyDown(input, { key: "ArrowRight" });
+    flush();
+    expect(change).toHaveBeenCalledExactlyOnceWith(21);
+
+    const supersede = () => {
+      setSaved({ value: supersedingValue, revision: 2 });
+      flush();
+    };
+    if (arrivesBeforeAck) supersede();
+    expect(input.valueAsNumber).toBe(21);
+    acknowledge(1);
+    await promise;
+    flush();
+    if (!arrivesBeforeAck) {
+      expect(input.valueAsNumber).toBe(21);
+      supersede();
+    }
+
+    expect(input.valueAsNumber).toBe(supersedingValue);
+    expect(input.getAttribute("aria-valuetext")).toBe(String(supersedingValue));
+    setSaved({ value: 40, revision: 3 });
+    flush();
+    expect(input.valueAsNumber).toBe(40);
+  },
+);

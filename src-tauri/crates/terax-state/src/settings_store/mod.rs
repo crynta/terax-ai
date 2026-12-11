@@ -5,7 +5,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use serde_json::{Map, Value};
+use specta::Type;
 use tempfile::NamedTempFile;
 
 use crate::settings::{
@@ -22,6 +24,13 @@ pub const CUSTOM_THEMES_TOPIC: &str = "themes:custom";
 const SETTINGS_FILE: &str = "terax-settings.json";
 const THEMES_FILE: &str = "terax-custom-themes.json";
 
+#[derive(Serialize, Type)]
+pub struct SettingsSnapshot<'a> {
+    #[serde(flatten)]
+    settings: &'a Settings,
+    revision: u64,
+}
+
 pub struct SettingsStore {
     publish: Box<dyn Fn(&'static str, Change) + Send + Sync>,
     shared: Arc<Shared>,
@@ -37,6 +46,7 @@ struct Shared {
 
 struct State {
     settings: Settings,
+    settings_revision: u64,
     themes: Map<String, Value>,
     settings_unavailable: bool,
     themes_unavailable: bool,
@@ -91,12 +101,13 @@ impl SettingsStore {
         let settings = Settings::from_store(raw_settings.unwrap_or_default());
         let (themes, themes_unavailable) = load_document(directory, Document::Themes);
         let themes = themes.unwrap_or_default();
-        let settings_snapshot = settings_value(&settings);
+        let settings_snapshot = settings_snapshot(&settings, 0);
         let themes_snapshot = themes_value(&themes);
         let shared = Arc::new(Shared {
             directory: directory.to_owned(),
             state: Mutex::new(State {
                 settings,
+                settings_revision: 0,
                 themes,
                 settings_unavailable,
                 themes_unavailable,
@@ -126,16 +137,17 @@ impl SettingsStore {
         read(&self.shared.lock().settings)
     }
 
-    pub fn update(&self, patch: Map<String, Value>) -> Result<(), FieldErrors> {
+    pub fn update(&self, patch: Map<String, Value>) -> Result<u64, FieldErrors> {
         self.change_settings(false, |settings| settings.apply_patch(patch))
     }
 
-    pub fn update_durable(&self, patch: Map<String, Value>) -> Result<(), FieldErrors> {
+    pub fn update_durable(&self, patch: Map<String, Value>) -> Result<u64, FieldErrors> {
         self.change_settings(true, |settings| settings.apply_patch(patch))
     }
 
     pub fn reset(&self, keys: &[String]) -> Result<(), FieldErrors> {
         self.change_settings(false, |settings| settings.reset(keys))
+            .map(|_| ())
     }
 
     pub fn edit_endpoint(
@@ -202,6 +214,7 @@ impl SettingsStore {
             patch.insert("customEndpoints".into(), value);
             settings.apply_patch(patch)
         })
+        .map(|_| ())
     }
 
     pub fn set_lsp_activation(
@@ -219,13 +232,14 @@ impl SettingsStore {
             let activation = serde_json::to_value(activation).expect("serializable LSP activation");
             settings.apply_patch(Map::from_iter([("lspActivation".to_owned(), activation)]))
         })
+        .map(|_| ())
     }
 
     fn change_settings(
         &self,
         durable: bool,
         change: impl FnOnce(&mut Settings) -> Result<(), FieldErrors>,
-    ) -> Result<(), FieldErrors> {
+    ) -> Result<u64, FieldErrors> {
         let _writer = durable.then(|| self.shared.lock_writer());
         let mut state = self.shared.lock();
         if state.stopping {
@@ -235,11 +249,13 @@ impl SettingsStore {
             return Err(store_field_error("The settings file could not be read"));
         }
         change(&mut state.settings)?;
+        state.settings_revision += 1;
+        let revision = state.settings_revision;
         state.settings_due = Some(Instant::now() + DEBOUNCE);
         // Publish while holding the reducer lock so windows see commit order.
         (self.publish)(
             SETTINGS_TOPIC,
-            Change::Replace(settings_value(&state.settings)),
+            Change::Replace(settings_snapshot(&state.settings, revision)),
         );
         self.shared.changed.notify_one();
         if durable {
@@ -247,7 +263,7 @@ impl SettingsStore {
                 .write_document(state, Document::Settings)
                 .map_err(store_field_error)?;
         }
-        Ok(())
+        Ok(revision)
     }
 
     pub fn save_theme(&self, theme: Theme) -> Result<(), String> {
@@ -435,6 +451,11 @@ fn store_field_error(error: impl ToString) -> FieldErrors {
 
 fn settings_value(settings: &Settings) -> Value {
     serde_json::to_value(settings).expect("serializable settings")
+}
+
+fn settings_snapshot(settings: &Settings, revision: u64) -> Value {
+    serde_json::to_value(SettingsSnapshot { settings, revision })
+        .expect("serializable settings snapshot")
 }
 
 fn themes_value(themes: &Map<String, Value>) -> Value {

@@ -1,19 +1,20 @@
 import {
   commands,
-  type Settings_Serialize,
   type SettingsPatch_Deserialize,
+  type SettingsSnapshot_Serialize,
 } from "@/core/commands";
-import { toast } from "@/ui/toast";
 import { useTopic } from "@/core/state";
+import { toast } from "@/ui/toast";
 import { createContext, type Element, Show, useContext } from "solid-js";
 
 type SettingsForm = {
-  readonly prefs: Settings_Serialize;
+  readonly prefs: SettingsSnapshot_Serialize;
   update(
     patch: SettingsPatch_Deserialize,
     durable?: boolean,
     report?: ErrorReporter,
   ): Promise<void>;
+  updateWithRevision(patch: SettingsPatch_Deserialize): Promise<number>;
   run(action: () => Promise<unknown>, report?: ErrorReporter): Promise<void>;
   submit(action: () => Promise<unknown>, report?: ErrorReporter): void;
 };
@@ -38,12 +39,12 @@ export function describeError(error: unknown): string {
 
 type ErrorReporter = ((message: string) => void) | null;
 
-async function run(
-  action: () => Promise<unknown>,
+async function run<T>(
+  action: () => Promise<T>,
   report: ErrorReporter = (message) => toast.error(message),
 ) {
   try {
-    await action();
+    return await action();
   } catch (error) {
     report?.(describeError(error));
     throw error;
@@ -51,15 +52,26 @@ async function run(
 }
 
 export function SettingsProvider(props: { children: Element }) {
-  const topic = useTopic("settings") as { readonly value?: Settings_Serialize };
+  const topic = useTopic("settings") as {
+    readonly value?: SettingsSnapshot_Serialize;
+  };
+  const updateWithRevision = (
+    patch: SettingsPatch_Deserialize,
+    durable?: boolean,
+    report?: ErrorReporter,
+  ) => run(() => commands.settingsUpdate(patch, durable ?? null), report);
   const value: SettingsForm = {
     get prefs() {
       if (!topic.value) throw new Error("Settings have not loaded");
       return topic.value;
     },
-    update: (patch, durable, report) =>
-      run(() => commands.settingsUpdate(patch, durable ?? null), report),
-    run,
+    async update(patch, durable, report) {
+      await updateWithRevision(patch, durable, report);
+    },
+    updateWithRevision,
+    run: async (action, report) => {
+      await run(action, report);
+    },
     submit: (action, report) => void run(action, report).catch(() => {}),
   };
   return (
