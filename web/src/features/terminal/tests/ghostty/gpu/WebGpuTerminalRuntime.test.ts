@@ -155,13 +155,7 @@ describe("WebGpuTerminalRuntime", () => {
   it("bounds outstanding GPU frames and coalesces output while the GPU is stalled", async () => {
     vi.useFakeTimers();
     const harness = createHarness();
-    const completions: (() => void)[] = [];
-    harness.onSubmittedWorkDone.mockImplementation(
-      () =>
-        new Promise<undefined>((resolve) =>
-          completions.push(() => resolve(undefined)),
-        ),
-    );
+    const completions = harness.deferCompletions();
     const runtime = await createRuntime();
     const surface = createSurface();
     join(runtime, surface);
@@ -205,13 +199,7 @@ describe("WebGpuTerminalRuntime", () => {
     // next unrelated one).
     vi.useFakeTimers();
     const harness = createHarness();
-    const completions: (() => void)[] = [];
-    harness.onSubmittedWorkDone.mockImplementation(
-      () =>
-        new Promise<undefined>((resolve) =>
-          completions.push(() => resolve(undefined)),
-        ),
-    );
+    const completions = harness.deferCompletions();
     const runtime = await createRuntime();
     const surface = createSurface();
     join(runtime, surface);
@@ -767,6 +755,52 @@ describe("WebGpuTerminalRuntime", () => {
     expect(surface.handleCanvasRevealed).toHaveBeenCalledOnce();
   });
 
+  it("ignores the old first frame when the same pane leaves and rejoins", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    const completions = h.deferCompletions();
+    const runtime = await createRuntime();
+    const surface = createSurface();
+    join(runtime, surface);
+    runtime.schedule(surface);
+    h.flushFrame();
+    runtime.unregister(surface);
+
+    join(runtime, surface);
+    runtime.schedule(surface);
+    vi.advanceTimersByTime(40);
+    h.flushFrame();
+    expect(completions).toHaveLength(2);
+    completions[0]();
+    await Promise.resolve();
+    expect(surface.handleCanvasRevealed).not.toHaveBeenCalled();
+    completions[1]();
+    await Promise.resolve();
+    expect(surface.handleCanvasRevealed).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the pane covered until a replacement device presents its first frame", async () => {
+    const h = createHarness();
+    h.onSubmittedWorkDone.mockRejectedValueOnce(new Error("Device lost"));
+    const runtime = await createRuntime();
+    const surface = createSurface();
+    join(runtime, surface);
+    runtime.schedule(surface);
+    h.flushFrame();
+
+    await vi.waitFor(() =>
+      expect(runtime.diagnostics().deviceRecoveries).toBe(1),
+    );
+    expect(surface.handleDeviceLoss).toHaveBeenCalledOnce();
+    expect(surface.handleCanvasRevealed).not.toHaveBeenCalled();
+
+    h.flushFrame();
+    await vi.waitFor(() =>
+      expect(surface.handleCanvasRevealed).toHaveBeenCalledOnce(),
+    );
+    expect(h.onSubmittedWorkDone).toHaveBeenCalledTimes(2);
+  });
+
   it("mirrors the native cost of every submitted frame to the garbage collector", async () => {
     vi.useFakeTimers();
     const h = createHarness();
@@ -1140,6 +1174,16 @@ function createHarness() {
     windowListeners,
     submit,
     onSubmittedWorkDone,
+    deferCompletions() {
+      const completions: (() => void)[] = [];
+      onSubmittedWorkDone.mockImplementation(
+        () =>
+          new Promise<undefined>((resolve) =>
+            completions.push(() => resolve(undefined)),
+          ),
+      );
+      return completions;
+    },
     destroyDevice,
     gpuContext,
     device,

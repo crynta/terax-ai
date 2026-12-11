@@ -213,6 +213,8 @@ export class WebGpuTerminalRuntime {
   /** Frames the GPU is not yet known to have finished: submitted minus confirmed. */
   private inFlightFrames = 0;
   private confirmedFrames = 0;
+  /** First submission for each pane since it joined the window canvas. */
+  private readonly pendingReveals = new Map<WebGpuRuntimeSurface, number>();
   private peakInFlightFrames = 0;
   private animationFrames = 0;
   private idleAnimationFrames = 0;
@@ -280,6 +282,7 @@ export class WebGpuTerminalRuntime {
 
   unregister(surface: WebGpuRuntimeSurface): void {
     this.surfaces.delete(surface);
+    this.pendingReveals.delete(surface);
     this.dirtySurfaces.delete(surface);
     this.renderSurfaces.delete(surface);
     const target = this.paneWindows.get(surface);
@@ -771,11 +774,12 @@ export class WebGpuTerminalRuntime {
           this.peakInFlightFrames,
           this.inFlightFrames,
         );
-        // One wait at a time: frames submitted while it is pending are covered by the next one,
-        // which starts as soon as this one resolves. A burst therefore costs a wait per GPU round
-        // trip instead of one per frame, and a frame is held back only while two are unconfirmed.
-        if (this.pendingWaits === 0) this.confirmFrames();
-        if (revealed.length > 0) this.revealAfterPresent(revealed);
+        for (const pane of revealed)
+          this.pendingReveals.set(pane, this.submittedFrames);
+        // Batch ordinary updates behind one wait. A new pane needs confirmation
+        // of this submission before its DOM background can step aside.
+        if (this.pendingWaits === 0 || revealed.length > 0)
+          this.confirmFrames();
       }
       // Anything an atlas replaced this frame may still be named by commands
       // just submitted; without a submission nothing can reference it.
@@ -794,20 +798,6 @@ export class WebGpuTerminalRuntime {
       this.scheduleAtlasReap();
     }
     this.requestFrame();
-  }
-
-  /**
-   * A pane's DOM background hides the canvas until its first frame is on screen; the runtime
-   * lifts it once the GPU finished that frame, so tab switches never flash the card behind.
-   */
-  private revealAfterPresent(panes: readonly WebGpuRuntimeSurface[]): void {
-    const generation = this.generation;
-    void this.confirmFrames().then(() => {
-      if (this.disposed || generation !== this.generation) return;
-      for (const pane of panes) {
-        if (this.surfaces.has(pane)) pane.handleCanvasRevealed?.();
-      }
-    });
   }
 
   /**
@@ -837,6 +827,12 @@ export class WebGpuTerminalRuntime {
         if (this.inFlightFrames > 0 && this.pendingWaits === 0)
           this.confirmFrames();
         this.requestFrame();
+        if (this.pendingReveals.size === 0) return;
+        for (const [pane, firstFrame] of this.pendingReveals) {
+          if (firstFrame > through) continue;
+          this.pendingReveals.delete(pane);
+          pane.handleCanvasRevealed?.();
+        }
       },
       (error: unknown) => {
         if (this.disposed || generation !== this.generation || this.fatalError)
@@ -1165,6 +1161,7 @@ export class WebGpuTerminalRuntime {
    */
   private releaseDevice(): void {
     this.generation += 1;
+    this.pendingReveals.clear();
     this.inFlightFrames = 0;
     this.pendingWaits = 0;
     this.confirmedFrames = this.submittedFrames;
