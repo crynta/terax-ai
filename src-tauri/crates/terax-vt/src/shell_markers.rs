@@ -1,0 +1,87 @@
+// The C semantic-prompt callback omits Terax's Bash capability option,
+// and ED does not trigger the RIS callback. Observe these shell sequences
+// only in block sessions and let Ghostty determine whether an introducer is
+// in ground state (including across split writes and inside OSC/DCS strings).
+use crate::{Terminal, TerminalEvent};
+use std::ptr;
+use terax_vt_sys as sys;
+
+const CLEAR_SCREEN: &[u8] = b"\x1b[2J";
+const CLEAR_HISTORY: &[u8] = b"\x1b[3J";
+const DIRECT_BEL: &[u8] = b"\x1b]133;B;terax_blocks=0\x07";
+const DIRECT_ST: &[u8] = b"\x1b]133;B;terax_blocks=0\x1b\\";
+const SEQUENCES: [&[u8]; 4] = [CLEAR_SCREEN, CLEAR_HISTORY, DIRECT_BEL, DIRECT_ST];
+
+impl Terminal {
+    pub(super) fn write_block_bytes(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            if self.shell_prefix.is_empty() {
+                let mut candidates = memchr::memchr_iter(27, bytes);
+                let at = candidates.find(|&at| {
+                    let tail = &bytes[at..];
+                    SEQUENCES
+                        .iter()
+                        .any(|seq| seq.starts_with(tail) || tail.starts_with(seq))
+                });
+                let Some(at) = at else {
+                    self.write_raw(bytes);
+                    return;
+                };
+                self.write_raw(&bytes[..at]);
+                bytes = &bytes[at..];
+                let mut ground = false;
+                unsafe {
+                    sys::ghostty_terminal_get(
+                        self.raw,
+                        sys::GHOSTTY_TERMINAL_DATA_VT_GROUND,
+                        ptr::from_mut(&mut ground).cast(),
+                    );
+                }
+                if ground {
+                    self.shell_prefix.push(27);
+                }
+                self.write_raw(&bytes[..1]);
+                bytes = &bytes[1..];
+            } else {
+                let matches = SEQUENCES.iter().find_map(|seq| {
+                    let tail = seq.strip_prefix(self.shell_prefix.as_slice())?;
+                    (tail.starts_with(bytes) || bytes.starts_with(tail))
+                        .then_some((*seq, tail.len().min(bytes.len())))
+                });
+                let Some((seq, count)) = matches else {
+                    // Feed the common prefix before checking the first differing
+                    // byte; it may itself introduce the next candidate.
+                    let common = SEQUENCES
+                        .iter()
+                        .filter_map(|s| s.strip_prefix(self.shell_prefix.as_slice()))
+                        .map(|tail| tail.iter().zip(bytes).take_while(|(a, b)| a == b).count())
+                        .max()
+                        .unwrap_or(0);
+                    self.shell_prefix.clear();
+                    self.write_raw(&bytes[..common]);
+                    bytes = &bytes[common..];
+                    continue;
+                };
+                let complete = self.shell_prefix.len() + count == seq.len();
+                self.effects.get_mut().direct_input = (complete && seq == DIRECT_BEL)
+                    || (seq == DIRECT_ST && self.shell_prefix.len() + count >= DIRECT_ST.len() - 1);
+                if complete
+                    && (seq == CLEAR_SCREEN || seq == CLEAR_HISTORY)
+                    && self.alternate_screen() == Ok(false)
+                {
+                    let effects = self.effects.get_mut();
+                    effects.clear_markers();
+                    effects.enqueue(0, || TerminalEvent::ScreenCleared);
+                }
+                self.write_raw(&bytes[..count]);
+                self.effects.get_mut().direct_input = false;
+                if complete {
+                    self.shell_prefix.clear();
+                } else {
+                    self.shell_prefix.extend_from_slice(&bytes[..count]);
+                }
+                bytes = &bytes[count..];
+            }
+        }
+    }
+}
