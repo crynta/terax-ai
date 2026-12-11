@@ -2,7 +2,7 @@ import { cn } from "@/core/utils";
 import { buttonVariants } from "@/ui/button";
 import type { DialogProps } from "@/ui/dialog";
 import { Icon } from "@/ui/Icon";
-import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
 import { Content as AlertContent } from "@kobalte/core/alert-dialog";
 import {
   CloseButton,
