@@ -14,7 +14,9 @@ type Step =
   | ["compositionstart" | "compositionupdate" | "compositionend", string?]
   | ["beforeinput" | "input", string, string?];
 
-function harness(over: { isMac?: boolean } = {}) {
+function harness(
+  over: { isMac?: boolean; onPaste?: (text: string) => boolean } = {},
+) {
   const input = new FakeTextArea();
   const sent: string[] = [];
   const cursor = { x: 4, y: 2 };
@@ -49,6 +51,7 @@ function harness(over: { isMac?: boolean } = {}) {
     cellSize: () => ({ width: 10, height: 20 }),
     gridShiftY: () => 0,
     isMac: over.isMac ?? false,
+    onPaste: over.onPaste,
     onCopy: () => false,
     onData: (bytes) => sent.push(new TextDecoder().decode(bytes)),
   });
@@ -239,6 +242,41 @@ describe("text input traces", () => {
       ["keydown", { key: "q", code: "", keyCode: 229 }],
     ]);
     expect(h.text()).toBe("qq");
+  });
+
+  it("keeps a keystroke identical to the preceding paste", () => {
+    h = harness({ isMac: true });
+    h.controller.paste("q");
+    h.play([
+      ["keydown", { key: "q", code: "KeyQ", keyCode: 81 }],
+      ["beforeinput", "q"],
+      ["input", "q"],
+    ]);
+    expect(h.text()).toBe("qq");
+  });
+
+  it("ends the previous key's echo window even when a prompt handles paste", () => {
+    h = harness({ isMac: true, onPaste: () => true });
+    h.play([["keydown", { key: "q", code: "KeyQ", keyCode: 81 }]]);
+    h.controller.paste("prompt");
+    h.play([["input", "q"]]);
+    expect(h.text()).toBe("qq");
+  });
+
+  it("starts a separate commit after focus returns or a new composition starts", () => {
+    h = harness({ isMac: true });
+    h.play([["keydown", { key: "q", code: "KeyQ", keyCode: 81 }]]);
+    h.input.dispatchEvent(new Event("blur"));
+    h.input.dispatchEvent(new Event("focus"));
+    h.play([["input", "q"]]);
+    expect(h.text()).toBe("qq");
+    h.play([["compositionstart"], ["compositionend", "q"]]);
+    expect(h.text()).toBe("qqq");
+    h.play([
+      ["beforeinput", "q"],
+      ["input", "q"],
+    ]);
+    expect(h.text()).toBe("qqq");
   });
 
   it("ignores input notifications for paste, deletion and preedit", () => {

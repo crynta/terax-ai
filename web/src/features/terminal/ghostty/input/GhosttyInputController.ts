@@ -175,6 +175,7 @@ export class GhosttyInputController {
 
   paste(text: string): void {
     if (this.disposed || !text) return;
+    this.lastData = "";
     this.nativeSelection?.reset();
     if (this.options.onPaste?.(text)) return;
     if (this.options.model.nativeInput) {
@@ -250,6 +251,7 @@ export class GhosttyInputController {
 
     let route = routeKeyDown(event, this.keyContext);
     if (route.kind === "paste") {
+      this.lastData = "";
       consume(event);
       this.pasteFromClipboard(event, route);
       return;
@@ -522,6 +524,7 @@ export class GhosttyInputController {
   };
 
   private readonly handleCompositionStart = (): void => {
+    this.lastData = "";
     this.composing = true;
     this.imeAnchor?.begin();
   };
@@ -549,6 +552,7 @@ export class GhosttyInputController {
   };
 
   private readonly handleBlur = (): void => {
+    this.lastData = "";
     this.releasePressedKeys();
     this.mouse?.releaseButtons();
     this.optionKeys = 0;
@@ -654,7 +658,8 @@ export class GhosttyInputController {
       this.lastSources |= bit;
       return;
     }
-    this.lastData = data;
+    // A paste is an independent edit. Never retain it as a possible key echo.
+    this.lastData = deduplicate ? data : "";
     this.lastSources = bit;
     this.lastDataAt = now;
     if (editableText && this.options.onText?.(data)) return;
