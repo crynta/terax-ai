@@ -6,7 +6,8 @@ mod stream;
 
 pub use catalogue::{
     CustomEndpoint, DEFAULT_MODEL_ID, KEYRING_SERVICE, MODELS, ModelCapabilities, ModelInfo,
-    ModelPricing, ModelSettings, ModelTarget, PROVIDERS, ProviderInfo, resolve_model,
+    ModelPricing, ModelSettings, ModelTarget, PROVIDERS, ProviderInfo, resolve_completion_model,
+    resolve_model,
 };
 pub use request::{HttpRequest, StepRequest, encode};
 pub use stream::Decoder;

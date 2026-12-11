@@ -71,6 +71,7 @@ regex = "1"
 grep-searcher = "0.1"
 globset = "0.4"
 nucleo-matcher = "0.3"
+unicode-segmentation = "1"
 shared_child = "1"
 tauri-plugin-log = "2"
 tauri-plugin-os = "2"
@@ -87,6 +88,8 @@ reqwest = { version = "0.13", default-features = false, features = [
 ] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 bytes = "1"
+base64 = "0.22"
+sha2 = "0.10"
 futures-util = "0.3"
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tempfile = "3"

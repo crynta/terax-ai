@@ -374,3 +374,35 @@ fn edits_shortcuts_without_rejecting_untouched_legacy_conflicts() {
         .unwrap_err()
         .contains_key("shortcuts"));
 }
+
+#[test]
+fn chat_model_selection_follows_custom_endpoint_lifetime() {
+    let endpoint = |id: &str| {
+        json!({
+            "id": id, "name": id, "baseURL": "http://localhost:8080",
+            "modelId": "local", "contextLimit": 32000,
+        })
+    };
+    let mut settings = Settings::default();
+    settings
+        .apply_patch(object(json!({
+            "defaultModelId": "compat-one", "customEndpoints": [endpoint("one"), endpoint("two")]
+        })))
+        .unwrap();
+    let mut restored = Settings::from_store(object(serde_json::to_value(settings).unwrap()));
+    assert_eq!(restored.default_model_id, "compat-one");
+    restored
+        .apply_patch(object(json!({"customEndpoints": [endpoint("two")]})))
+        .unwrap();
+    assert_eq!(restored.default_model_id, "compat-two");
+    assert!(restored
+        .apply_patch(object(json!({"defaultModelId": "compat-one"})))
+        .is_err());
+    restored
+        .apply_patch(object(json!({"customEndpoints": []})))
+        .unwrap();
+    assert_eq!(
+        restored.default_model_id,
+        Settings::default().default_model_id
+    );
+}

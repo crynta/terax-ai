@@ -1,0 +1,88 @@
+import { createSignal, onCleanup } from "solid-js";
+import styles from "./slider.module.css";
+
+type SliderProps = {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  formatValue: (value: number) => string;
+  onValueChange: (value: number) => Promise<void>;
+};
+
+export function Slider(props: SliderProps) {
+  const [value, setValue] = createSignal(() => props.value);
+  const fraction = () => (value() - props.min) / (props.max - props.min || 1);
+  let request = 0;
+  onCleanup(() => request++);
+
+  const update = (input: HTMLInputElement) => {
+    const next = input.valueAsNumber;
+    if (next === value()) return;
+    const pending = ++request;
+    setValue(next);
+    void props.onValueChange(next).catch(() => {
+      if (request === pending) {
+        setValue(props.value);
+        input.valueAsNumber = props.value;
+      }
+    });
+  };
+
+  return (
+    <>
+      <div class="flex items-center justify-between gap-3 text-muted-foreground">
+        <span class="text-[11.5px]">{props.label}</span>
+        <span class="tabular-nums text-[11px]">
+          {props.formatValue(value())}
+        </span>
+      </div>
+      <input
+        type="range"
+        data-slot="slider"
+        class={styles.slider}
+        style={{
+          "--slider-fill": `calc(12px + (100% - 24px) * ${fraction()})`,
+        }}
+        aria-label={props.label}
+        aria-valuetext={props.formatValue(value())}
+        min={props.min}
+        max={props.max}
+        step={props.step}
+        value={value()}
+        onInput={(event) => update(event.currentTarget)}
+        onKeyDown={(event) => {
+          const input = event.currentTarget;
+          const steps = event.shiftKey ? 10 : 1;
+          switch (event.key) {
+            case "ArrowRight":
+            case "ArrowUp":
+              input.stepUp(steps);
+              break;
+            case "ArrowLeft":
+            case "ArrowDown":
+              input.stepDown(steps);
+              break;
+            case "PageUp":
+              input.stepUp(10);
+              break;
+            case "PageDown":
+              input.stepDown(10);
+              break;
+            case "Home":
+              input.valueAsNumber = props.min;
+              break;
+            case "End":
+              input.valueAsNumber = props.max;
+              break;
+            default:
+              return;
+          }
+          event.preventDefault();
+          update(input);
+        }}
+      />
+    </>
+  );
+}

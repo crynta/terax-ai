@@ -7,9 +7,9 @@ import {
 } from "solid-js";
 import {
   createTopicStream,
+  type EntityPatch,
   isRecord,
   nativeStateTransport,
-  type EntityPatch,
   type StateTransport,
   type StateValue,
 } from "./stream";
@@ -50,8 +50,6 @@ export function createStateClient(transport: StateTransport) {
     setSessionToken,
   );
   return {
-    // Scoped native commands register their root or repository before the
-    // client knows its topic names. Reopen them when this generation changes.
     useStateStreamToken() {
       if (!getOwner())
         throw new Error("useStateStreamToken requires a Solid owner");

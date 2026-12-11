@@ -35,7 +35,7 @@ internals. The fork keeps the proven parts of the xterm.js renderer design:
 Terax replaces xterm.js buffer and service dependencies with direct reads from
 `GhosttyTerminalModelApi`, implemented by `AdaptedGhosttyTerminalModel`. Upstream provenance, commit, package version, and the
 MIT license are retained beside the adapted source in
-`src/modules/terminal/ghostty/webgl`.
+`web/src/features/terminal/ghostty/webgl`.
 
 ## Renderer pool ownership
 

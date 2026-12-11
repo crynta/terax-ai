@@ -1,3 +1,4 @@
+import { toast } from "@/ui/toast";
 import { WindowControls } from "@/app/WindowControls";
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
@@ -12,7 +13,7 @@ const nativeWindow = vi.hoisted(() => ({
   onResized: vi.fn(),
 }));
 
-vi.mock("@shared/lib/platform", () => ({
+vi.mock("@/core/platform", () => ({
   get USE_CUSTOM_WINDOW_CONTROLS() {
     return platform.custom;
   },
@@ -26,6 +27,12 @@ afterEach(cleanup);
 beforeEach(() => {
   vi.resetAllMocks();
   platform.custom = true;
+  for (const action of [
+    nativeWindow.minimize,
+    nativeWindow.toggleMaximize,
+    nativeWindow.close,
+  ])
+    action.mockResolvedValue(undefined);
 });
 
 it("uses native controls only on platforms with custom caption buttons", () => {
@@ -73,4 +80,30 @@ it("wires the caption actions, refreshes after resize and disposes late subscrip
   finishListening();
   await Promise.resolve();
   expect(dispose).toHaveBeenCalledOnce();
+});
+
+it("reports rejected window actions without leaking an unhandled promise", async () => {
+  const report = vi.spyOn(toast, "error").mockImplementation(() => "");
+  try {
+    nativeWindow.onResized.mockResolvedValue(() => {});
+    nativeWindow.isMaximized.mockResolvedValue(false);
+    nativeWindow.minimize.mockRejectedValue(new Error("Minimize denied"));
+    nativeWindow.toggleMaximize.mockRejectedValue(new Error("Maximize denied"));
+    nativeWindow.close.mockRejectedValue(new Error("Close denied"));
+    const ui = render(() => <WindowControls />);
+    for (const action of ["Minimize", "Maximize", "Close"]) {
+      ui.getByRole("button", { name: action }).click();
+    }
+    await waitFor(() => {
+      expect(
+        report.mock.calls.map(([, options]) => options?.description),
+      ).toEqual([
+        "Error: Minimize denied",
+        "Error: Maximize denied",
+        "Error: Close denied",
+      ]);
+    });
+  } finally {
+    report.mockRestore();
+  }
 });

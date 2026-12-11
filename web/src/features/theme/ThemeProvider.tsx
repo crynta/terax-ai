@@ -1,22 +1,23 @@
+import { commands } from "@/core/commands";
 import { useTopic } from "@/core/state";
-import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@shared/lib/platform";
-import { bindTerminalWindowFocus } from "@shared/modules/terminal/ghostty/renderScheduling";
-import { subscribeWindowPresentation } from "@shared/modules/terminal/ghostty/windowPresentation";
-import { applyTheme, clearTheme } from "@shared/modules/theme/applyTheme";
-import { installLivePageResizeInBrowser } from "@shared/modules/theme/livePageResize";
-import { getBuiltinTheme, getDefaultTheme } from "@shared/modules/theme/themes";
+import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/core/platform";
+import { bindTerminalWindowFocus } from "@/core/renderScheduling";
+import { subscribeWindowPresentation } from "@/core/windowPresentation";
+import { applyTheme, clearTheme } from "@/features/theme/applyTheme";
+import { installLivePageResizeInBrowser } from "@/features/theme/livePageResize";
+import { getBuiltinTheme, getDefaultTheme } from "@/features/theme/themes";
 import {
   DEFAULT_THEME_ID,
   type Theme,
   type ThemeMode,
-} from "@shared/modules/theme/types";
-import { validateTheme } from "@shared/modules/theme/validateTheme";
-import { applyVibrancy } from "@shared/modules/theme/vibrancy";
+} from "@/features/theme/types";
+import { validateTheme } from "@/features/theme/validateTheme";
+import { applyVibrancy } from "@/features/theme/vibrancy";
 import {
   bindDomWindowFocus,
   installWindowActivity,
-} from "@shared/modules/theme/windowActivity";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+} from "@/features/theme/windowActivity";
+import { isTauri } from "@tauri-apps/api/core";
 import {
   createContext,
   createEffect,
@@ -96,6 +97,11 @@ export function ThemeProvider(props: {
   const [localId, setLocalId] = createSignal(
     readShadow(THEME_KEY) ?? DEFAULT_THEME_ID,
   );
+  const [pendingId, setPendingId] = createSignal<{
+    id: string;
+    saved: boolean;
+  }>();
+  let themeWrite = 0;
   const [preview, setPreview] = createSignal<string | null>(null);
   const media = window.matchMedia("(prefers-color-scheme: dark)");
   const [systemDark, setSystemDark] = createSignal(media.matches);
@@ -107,10 +113,20 @@ export function ThemeProvider(props: {
     const pref = preferences()?.theme;
     return isMode(pref) ? pref : localMode();
   });
-  const themeId = createMemo(() => {
+  const storedId = () => {
     const id = preferences()?.themeId;
     return typeof id === "string" ? id : localId();
-  });
+  };
+  const themeId = createMemo(() => pendingId()?.id ?? storedId());
+  createEffect(
+    () => {
+      const pending = pendingId();
+      return pending?.saved && preferences()?.themeId === pending.id;
+    },
+    (acknowledged) => {
+      if (acknowledged) setPendingId(undefined);
+    },
+  );
   const resolved = createMemo(() => {
     const pref = mode();
     return pref === "system" ? (systemDark() ? "dark" : "light") : pref;
@@ -143,6 +159,7 @@ export function ThemeProvider(props: {
     () => [resolved(), active()] as const,
     ([appearance, theme]) => {
       const root = document.documentElement;
+      root.style.colorScheme = appearance;
       root.classList.toggle("dark", appearance === "dark");
       root.classList.toggle("light", appearance === "light");
       if (theme.id === DEFAULT_THEME_ID) clearTheme();
@@ -220,13 +237,24 @@ export function ThemeProvider(props: {
     },
     previewThemeId: setPreview,
     async setMode(next) {
-      if (native) await invoke("settings_update", { patch: { theme: next } });
+      if (native) await commands.settingsUpdate({ theme: next }, null);
       else setLocalMode(next);
     },
     async setThemeId(id) {
       setPreview(null);
-      if (native) await invoke("settings_update", { patch: { themeId: id } });
-      else setLocalId(id);
+      if (!native) {
+        setLocalId(id);
+        return;
+      }
+      const write = ++themeWrite;
+      setPendingId({ id, saved: false });
+      try {
+        await commands.settingsUpdate({ themeId: id }, null);
+        if (write === themeWrite) setPendingId({ id, saved: true });
+      } catch (error) {
+        if (write === themeWrite) setPendingId(undefined);
+        throw error;
+      }
     },
   };
   return (

@@ -1,11 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "ignore": [
-    "src/components/ui/**",
-    "src/components/ai-elements/**"
-  ],
   "ignoreDependencies": [
-    "@tauri-apps/plugin-log",
     "@tauri-apps/plugin-window-state",
     "@fontsource-variable/inter",
     "@fontsource/jetbrains-mono",
@@ -16,9 +11,6 @@
     "swiftc"
   ],
   "ignoreIssues": {
-    "src/bench/flags.ts": [
-      "exports"
-    ],
     "packages/ghostty-core/lib/official/types.ts": [
       "enumMembers"
     ]
@@ -26,32 +18,24 @@
   "workspaces": {
     ".": {
       "entry": [
-        "src/settings/main.tsx",
-        "src/modules/agents/model/index.ts",
-        "src/modules/control/agents.ts",
-        "src/**/*.test.{ts,tsx}",
-        "src/**/*.bench.ts",
+        "web/src/{app,settings}/main.tsx",
+        "web/src/**/*.test.{ts,tsx}",
+        "web/src/**/*.bench.ts",
+        "web/vite.config.ts",
         "scripts/**/*.html",
+        "scripts/**/*.{ts,mjs}",
+        "web/src/core/{bindings,*Bindings}.ts"
+      ],
+      "project": [
+        "web/src/**/*.{ts,tsx,css}",
+        "web/*.ts",
         "scripts/**/*.{ts,mjs}"
       ],
-      "project": [
-        "src/**/*.{ts,tsx,css}"
-      ]
-    },
-    "web": {
-      "entry": [
-        "src/{app,settings}/main.tsx",
-        "src/**/*.test.{ts,tsx}",
-        "src/core/{commands,state}.ts",
-        "src/ui/*.tsx",
-        "src/ui/resizable/Resizable.tsx",
-        "src/ui/virtual-list/VirtualList.tsx",
-        "src/ui/toast.ts",
-        "src/app/WindowControls.tsx"
-      ],
-      "project": [
-        "src/**/*.{ts,tsx,css}"
-      ]
+      "paths": {
+        "@/*": [
+          "web/src/*"
+        ]
+      }
     }
   }
 }

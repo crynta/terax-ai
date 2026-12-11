@@ -86,6 +86,18 @@ pub struct CustomEndpoint {
     pub context_limit: f64,
 }
 
+#[derive(Debug, Deserialize, Type)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum EndpointEdit {
+    Add,
+    Name(String),
+    #[serde(rename = "baseURL")]
+    BaseUrl(String),
+    ModelId(String),
+    ContextLimit(f64),
+    Remove,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LspCustomServer {

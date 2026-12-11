@@ -1,9 +1,8 @@
 import { Icon } from "@/ui/Icon";
 import {
   ArrowRight01Icon,
-  MoreHorizontalCircle01Icon,
 } from "@hugeicons/core-free-icons";
-import { cn } from "@shared/lib/utils";
+import { cn } from "@/core/utils";
 import { dynamic, type JSX } from "@solidjs/web";
 import { omit } from "solid-js";
 
@@ -93,31 +92,4 @@ function BreadcrumbSeparator(props: JSX.IntrinsicElements["li"]) {
   );
 }
 
-function BreadcrumbEllipsis(props: JSX.IntrinsicElements["span"]) {
-  const rest = omit(props, "class");
-  return (
-    <span
-      data-slot="breadcrumb-ellipsis"
-      role="presentation"
-      aria-hidden="true"
-      class={cn(
-        "flex size-5 items-center justify-center [&>svg]:size-4",
-        props.class,
-      )}
-      {...rest}
-    >
-      <Icon icon={MoreHorizontalCircle01Icon} strokeWidth={2} />
-      <span class="sr-only">More</span>
-    </span>
-  );
-}
-
-export {
-  Breadcrumb,
-  BreadcrumbEllipsis,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator,
-};
+export { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator };

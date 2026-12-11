@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { URL as FileURL } from "node:url";
 import { cleanup, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -17,15 +18,15 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
   isTauri: () => true,
   invoke: ipc.invoke,
 }));
-vi.mock("@shared/modules/theme/vibrancy", () => ({
+vi.mock("@/features/theme/vibrancy", () => ({
   applyVibrancy: ipc.applyVibrancy,
 }));
-vi.mock("@shared/modules/theme/bgImageStore", () => ({
+vi.mock("@/features/theme/bgImageStore", () => ({
   getBgImage: ipc.getBgImage,
 }));
 
-vi.mock("@shared/modules/theme/surfaceFrame", async (original) => ({
-  ...(await original<typeof import("@shared/modules/theme/surfaceFrame")>()),
+vi.mock("@/features/theme/surfaceFrame", async (original) => ({
+  ...(await original<typeof import("@/features/theme/surfaceFrame")>()),
   renderStillFrame: ipc.renderStillFrame,
 }));
 
@@ -39,6 +40,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   document.documentElement.className = "";
+  document.documentElement.style.colorScheme = "";
   vi.unstubAllGlobals();
 });
 
@@ -84,6 +86,7 @@ it("hydrates both topic snapshots and keeps hover previews out of persistent set
   flush();
   const root = document.documentElement;
   expect(root.classList.contains("light")).toBe(true);
+  expect(root.style.colorScheme).toBe("light");
   expect(root.style.getPropertyValue("--primary")).toBe("#fab123");
   theme.previewThemeId("nord");
   flush();
@@ -96,14 +99,23 @@ it("hydrates both topic snapshots and keeps hover previews out of persistent set
   await theme.setMode("system");
   await theme.setThemeId("terax-default");
   expect(ipc.invoke.mock.calls).toEqual([
-    ["settings_update", { patch: { theme: "system" } }],
-    ["settings_update", { patch: { themeId: "terax-default" } }],
+    [
+      "settings_update",
+      { patch: { theme: "system" }, durable: null },
+      undefined,
+    ],
+    [
+      "settings_update",
+      { patch: { themeId: "terax-default" }, durable: null },
+      undefined,
+    ],
   ]);
   setPrefs({ theme: "system", themeId: "terax-default", windowVibrancy: true });
   flush();
   media.dispatchEvent(Object.assign(new Event("change"), { matches: true }));
   flush();
   expect(view.container.textContent).toBe("dark terax-default");
+  expect(root.style.colorScheme).toBe("dark");
   expect(root.style.getPropertyValue("--primary")).toBe("");
   expect(root.style.getPropertyValue("--terminal-background")).toBe("");
   expect(ipc.applyVibrancy).not.toHaveBeenCalled();
@@ -232,15 +244,40 @@ it("reuses a frozen frame while inactive and releases both image URLs on removal
   expect(revoke.mock.calls).toEqual([["blob:animated"], ["blob:still"]]);
 });
 
-it.each(["index.html", "settings.html"])(
-  "keeps the %s pre-paint script identical across entries",
-  (name) => {
-    const script = (path: string) =>
-      readFileSync(new URL(path, import.meta.url), "utf8").match(
-        /<script>[\s\S]*?<\/script>/,
-      )?.[0];
-    const source = script(`../../../../../${name}`);
-    expect(source).toContain("terax-ui-theme-shadow");
-    expect(script(`../../../../${name}`)).toBe(source);
-  },
-);
+it("renders the same pre-paint script in both windows", () => {
+  const prepaint = (name: string) =>
+    readFileSync(
+      new FileURL(`../../../../${name}`, import.meta.url),
+      "utf8",
+    ).match(/<script>[\s\S]*?<\/script>/)?.[0];
+  const main = prepaint("index.html");
+  expect(main).toContain("terax-ui-theme-shadow");
+  expect(main).toContain("style.colorScheme = resolved");
+  expect(prepaint("settings.html")).toBe(main);
+});
+
+it("keeps the committed theme visible until the settings stream catches up and reverts a failed save", async () => {
+  const { theme, setPrefs } = mount();
+  setPrefs({ themeId: "terax-default" });
+  flush();
+  theme.previewThemeId("nord");
+  flush();
+  const saving = theme.setThemeId("nord");
+  flush();
+  expect(theme.activeTheme.id).toBe("nord");
+  await saving;
+  flush();
+  expect(theme.activeTheme.id).toBe("nord");
+  setPrefs({ themeId: "nord" });
+  flush();
+  setPrefs({ themeId: "kanagawa" });
+  flush();
+  expect(theme.activeTheme.id).toBe("kanagawa");
+  ipc.invoke.mockRejectedValueOnce(new Error("Write failed"));
+  const failed = theme.setThemeId("nord");
+  flush();
+  expect(theme.activeTheme.id).toBe("nord");
+  await expect(failed).rejects.toThrow("Write failed");
+  flush();
+  expect(theme.activeTheme.id).toBe("kanagawa");
+});

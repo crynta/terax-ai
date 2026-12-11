@@ -53,6 +53,7 @@ export const FORBIDDEN_PACKAGES = [
   /^@ai-sdk\//,
   /^@codemirror\//,
   /^@lezer\//,
+  /^@kobalte\/core$/,
   /^@uiw\//,
   /^@replit\//,
   /^codemirror/,
@@ -306,7 +307,10 @@ if (isCli) {
         console.log(`  ${String(i.bytes).padStart(8)}  ${f}`);
       }
     }
-    for (const miss of r.trace.missing) console.log(`  ! missing ${miss}`);
+    for (const miss of r.trace.missing) {
+      failed = true;
+      console.log(`  ! missing ${miss}`);
+    }
     for (const v of r.violations) {
       failed = true;
       console.log(`  x ${v.file}: ${v.reason}${v.via ? ` (via ${v.via})` : ""}`);

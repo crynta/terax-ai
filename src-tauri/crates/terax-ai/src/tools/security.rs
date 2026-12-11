@@ -67,10 +67,9 @@ pub fn check_readable(path: &str) -> Result<(), String> {
     }
     static POLICY: OnceLock<(RegexSet, Vec<String>)> = OnceLock::new();
     let (patterns, directories) = POLICY.get_or_init(|| {
-        let policy: PathPolicy = serde_json::from_str(include_str!(
-            "../../../../../src/modules/ai/lib/pathPolicy.json"
-        ))
-        .expect("valid path policy");
+        let policy: PathPolicy =
+            serde_json::from_str(include_str!("../../../../../web/src/core/pathPolicy.json"))
+                .expect("valid path policy");
         let patterns = RegexSetBuilder::new(policy.secret_basenames)
             .case_insensitive(true)
             .build()

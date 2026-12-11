@@ -4,10 +4,19 @@ use specta_typescript::Typescript;
 
 #[test]
 fn typescript_bindings_match() {
-    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../web/src/core/bindings.ts");
+    check_export(super::command_bindings(), "bindings.ts");
+    check_export(super::settings_window_bindings(), "settingsBindings.ts");
+    check_export(super::chat_bindings(), "chatBindings.ts");
+    check_export(super::editor_bindings(), "editorBindings.ts");
+}
+
+fn check_export(builder: tauri_specta::Builder<tauri::Wry>, filename: &str) {
+    let committed = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../web/src/core")
+        .join(filename);
     let check_dir = tempfile::tempdir().expect("create binding export directory");
     let generated = check_dir.path().join("bindings.ts");
-    super::command_bindings()
+    builder
         // The existing IPC serializes Rust integers as JSON numbers.
         .dangerously_cast_bigints_to_number()
         .export(

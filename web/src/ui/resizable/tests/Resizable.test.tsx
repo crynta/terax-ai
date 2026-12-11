@@ -6,7 +6,7 @@ import {
   type ResizablePanelHandle,
 } from "@/ui/resizable/Resizable";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 let remeasure: () => void;
@@ -30,6 +30,73 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("applies controlled layout replacements without reporting a user edit", async () => {
+  const [layout, setLayout] = createSignal({ left: 60, right: 40 });
+  const commit = vi.fn();
+  const { getByRole } = render(() => (
+    <ResizablePanelGroup layout={layout()} onLayoutChanged={commit}>
+      <ResizablePanel id="left" />
+      <ResizableHandle />
+      <ResizablePanel id="right" />
+    </ResizablePanelGroup>
+  ));
+  await Promise.resolve();
+  flush();
+  const divider = getByRole("separator");
+  expect(divider.getAttribute("aria-valuenow")).toBe("60");
+  fireEvent.keyDown(divider, { key: "ArrowRight" });
+  expect(commit).toHaveBeenLastCalledWith(
+    { left: 65, right: 35 },
+    { isUserInteraction: true },
+  );
+  setLayout({ left: 42, right: 58 });
+  flush();
+  expect(divider.getAttribute("aria-valuenow")).toBe("42");
+  expect(commit).toHaveBeenLastCalledWith(
+    { left: 42, right: 58 },
+    { isUserInteraction: false },
+  );
+});
+
+it("uses the current panel ID when a mounted panel is retargeted", async () => {
+  const [id, setId] = createSignal("left");
+  const commit = vi.fn();
+  const { getByRole, getByText } = render(() => (
+    <ResizablePanelGroup
+      layout={{
+        [id()]: id() === "left" ? 60 : 42,
+        right: id() === "left" ? 40 : 58,
+      }}
+      onLayoutChanged={commit}
+    >
+      <ResizablePanel id={id()}>Left panel</ResizablePanel>
+      <ResizableHandle />
+      <ResizablePanel id="right" />
+    </ResizablePanelGroup>
+  ));
+  await Promise.resolve();
+  flush();
+  const divider = getByRole("separator");
+  const panel = getByText("Left panel").closest("[data-panel]");
+  expect(divider.getAttribute("aria-controls")).toBe("left");
+  expect(divider.getAttribute("aria-valuenow")).toBe("60");
+
+  setId("replacement");
+  flush();
+  await Promise.resolve();
+  flush();
+  expect(getByText("Left panel").closest("[data-panel]")).toBe(panel);
+  expect(panel?.id).toBe("replacement");
+  expect(divider.getAttribute("aria-controls")).toBe("replacement");
+  expect(divider.getAttribute("aria-valuenow")).toBe("42");
+
+  fireEvent.keyDown(divider, { key: "ArrowRight" });
+  expect(commit).toHaveBeenLastCalledWith(
+    { replacement: 47, right: 53 },
+    { isUserInteraction: true },
+  );
 });
 
 it("applies pixel limits, collapses, restores and marks keyboard layout commits", async () => {

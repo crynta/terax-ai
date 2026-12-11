@@ -328,3 +328,37 @@ fn a_hook_admitted_before_handoff_queues_review_on_the_replacement() {
     );
     assert_eq!(model.take_reviews("chat").1.len(), 1);
 }
+
+#[test]
+fn native_registration_binds_the_session_to_the_current_tab_and_pty() {
+    let mut model = WindowAgents::default();
+    model.open(4, Some(10), Some(1));
+    model.open(5, Some(10), Some(2));
+    let registration = |tab_id| ManagedRegistration {
+        leaf_id: 10,
+        tab_id,
+        session_id: "supervisor".into(),
+        task: "write a test".into(),
+        cwd: None,
+        max_rounds: None,
+    };
+
+    assert!(model.register_running_managed(4, registration(1)).is_none());
+    assert!(model.register_running_managed(5, registration(1)).is_none());
+    signal(&mut model, 5, Started, 1);
+    signal(&mut model, 5, Finished, 2);
+    let update = model.register_running_managed(5, registration(2)).unwrap();
+    assert!(update.review_queued);
+    assert_eq!(
+        model.managed_status(5, 10, "supervisor").unwrap().phase,
+        ManagedPhase::Reviewing
+    );
+    assert!(model.managed_status(5, 10, "other").is_none());
+    model.bump_round(10);
+    assert_eq!(
+        model.managed_status(5, 10, "supervisor").unwrap().phase,
+        ManagedPhase::Working
+    );
+    model.close(5);
+    assert!(model.managed_status(5, 10, "supervisor").is_none());
+}

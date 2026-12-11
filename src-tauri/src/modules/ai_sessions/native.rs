@@ -248,7 +248,8 @@ pub async fn delete_conversation(app: &tauri::AppHandle, id: &str) -> Result<(),
         // A queued save that entered the registry before this delete can
         // still be waiting on the file gate. It must not recreate the file.
         lease.mark_deleted();
-        app.state::<StateStream>().forget_ai_turn(&turn_events::topic(&id));
+        app.state::<StateStream>()
+            .forget_ai_turn(&turn_events::topic(&id));
         let legacy_key = format!("{LEGACY_KEY_PREFIX}{id}");
         store.delete(legacy_key);
         store.save().map_err(|e| e.to_string())?;
@@ -297,6 +298,39 @@ pub async fn ai_session_load_conversation(
     id: String,
 ) -> Result<Option<Conversation>, String> {
     load_conversation(&app, &id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn ai_session_create(
+    app: tauri::AppHandle,
+    only_if_empty: Option<bool>,
+) -> Result<String, String> {
+    with_files(&app, move |app, root| {
+        let store = app.store(LEGACY_STORE).map_err(|e| e.to_string())?;
+        let mut sessions = metadata(&store)?;
+        if only_if_empty == Some(true) {
+            if let Some(first) = sessions.first() {
+                let active = store.get("activeId");
+                let active = active
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .and_then(|id| sessions.iter().find(|s| s.id == id));
+                return Ok(active.unwrap_or(first).id.clone());
+            }
+        }
+        let id = terax_ai::runtime::new_id()?;
+        let path = message_path(root, &id)?;
+        if path.try_exists().map_err(|e| e.to_string())? || sessions.iter().any(|s| s.id == id) {
+            return Err("Conversation already exists".into());
+        }
+        sessions.insert(0, session_meta(&id, "New chat".into()));
+        set_metadata(&store, &sessions)?;
+        store.set("activeId", Value::String(id.clone()));
+        store.save().map_err(|e| e.to_string())?;
+        Ok(id)
+    })
+    .await
 }
 
 #[tauri::command]

@@ -1,10 +1,4 @@
-import { createProxyFetch } from "@/modules/ai/lib/proxyFetch";
-import {
-  saveMessages,
-  loadMessages,
-  deleteSessionData,
-  flushSessionWrites,
-} from "@/modules/ai/lib/sessions";
+import { createProxyFetch } from "./proxyFetch";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -15,6 +9,17 @@ declare const __TERAX_IPC_TREE__: string;
 const base = __TERAX_IPC_BASE_URL__;
 const tree = __TERAX_IPC_TREE__;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+type Message = { id: string; role: string; parts: { type: string; text: string }[] };
+function saveMessages(id: string, messages: Message[], options = { durable: false }) {
+  return invoke("ai_session_save", new TextEncoder().encode(JSON.stringify(messages)), {
+    headers: { "x-terax-session": JSON.stringify({ id, ...options }) },
+  });
+}
+async function loadMessages(id: string): Promise<Message[] | null> {
+  const bytes = await invoke<ArrayBuffer>("ai_session_load", { id });
+  return bytes.byteLength ? JSON.parse(new TextDecoder().decode(bytes)) : null;
+}
 
 type Json = Record<string, unknown>;
 
@@ -188,10 +193,9 @@ async function run() {
   const back = await loadMessages("ipc-big");
   output.bigSession =
     (back?.[0].parts[0] as { text: string }).text.length === 2_000_000;
-  await deleteSessionData("ipc-big");
-  await deleteSessionData("ipc-smoke");
-  const flush = await flushSessionWrites();
-  output.deleted = (await loadMessages("ipc-smoke")) === null && flush.ok;
+  await invoke("ai_session_delete", { id: "ipc-big" });
+  await invoke("ai_session_delete", { id: "ipc-smoke" });
+  output.deleted = (await loadMessages("ipc-smoke")) === null;
   await checkMainThread(output);
   await checkSearch(output);
   await checkWatch(output);

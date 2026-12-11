@@ -104,11 +104,15 @@ function listDirs(dir, out = []) {
   return out;
 }
 
-const sources = listFiles(path.join(root, "src")).filter((file) => /\.(ts|tsx)$/.test(file));
-const sourceDirs = [path.join(root, "src"), ...listDirs(path.join(root, "src"))];
-// Directories the explorer shows expanded in the lab (scenario driver): only changes directly inside
-// a watched directory reach it (target, node_modules and dist are excluded from the native watch).
-const hotDirs = ["src", "src/modules", "src/modules/explorer", "src-tauri", "src-tauri/src"].map((dir) => path.join(root, dir));
+const solid = fs.existsSync(path.join(root, "web/src/features/explorer"));
+const sourceRoot = path.join(root, solid ? "web/src" : "src");
+const sources = listFiles(sourceRoot).filter((file) => /\.(ts|tsx)$/.test(file));
+const sourceDirs = [sourceRoot, ...listDirs(sourceRoot)];
+// Match the directories expanded by the scenario driver.
+const frontendDirs = solid
+  ? ["web", "web/src", "web/src/features", "web/src/features/explorer"]
+  : ["src", "src/modules", "src/modules/explorer"];
+const hotDirs = [...frontendDirs, "src-tauri", "src-tauri/src"].map((dir) => path.join(root, dir));
 const hotFiles = hotDirs.flatMap((dir) =>
   fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.join(dir, entry.name)),
 );

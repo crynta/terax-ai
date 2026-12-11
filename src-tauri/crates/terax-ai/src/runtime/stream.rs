@@ -124,10 +124,11 @@ pub(super) async fn stream_step(
                     biased;
                     _ = async { let _ = cancel.wait_for(|value| *value).await; } => return Err("turn cancelled".into()),
                     _ = async { time::sleep_until(due.expect("checkpoint deadline")).await }, if due.is_some() => {
-                        if let Some(checkpoint) = checkpoint.as_mut()
-                            && let Err(error) = checkpoint.save(&decoder, usage.as_ref()).await
-                        {
-                            sink.publish(Event::CheckpointFailed(&error));
+                        if let Some(checkpoint) = checkpoint.as_mut() {
+                            match checkpoint.save(&decoder, usage.as_ref()).await {
+                                Ok(()) => sink.publish(Event::CheckpointSaved),
+                                Err(error) => sink.publish(Event::CheckpointFailed(&error)),
+                            }
                         }
                         continue;
                     }

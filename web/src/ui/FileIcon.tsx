@@ -1,9 +1,9 @@
-import { cn } from "@shared/lib/utils";
 import {
   peekFileIconUrl,
   peekFolderIconUrl,
   subscribeFileIcons,
-} from "@shared/modules/explorer/lib/iconResolver";
+} from "@/core/file-icons/iconResolver";
+import { cn } from "@/core/utils";
 import type { JSX } from "@solidjs/web";
 import { createSignal, omit, onSettled, Show, untrack } from "solid-js";
 

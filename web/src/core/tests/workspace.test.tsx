@@ -1,5 +1,5 @@
 import { useTopic } from "@/core/state";
-import { WorkspaceSubscriptions } from "@/core/workspace";
+import { workspaceTopics } from "@/core/workspace";
 import { render } from "@solidjs/testing-library";
 import { createSignal, flush, onCleanup } from "solid-js";
 import { expect, it, vi } from "vitest";
@@ -25,7 +25,10 @@ it("keeps a single space subscription across focus changes and disposes it on un
         }
       : {};
   });
-  const { unmount } = render(() => <WorkspaceSubscriptions />);
+  const { unmount } = render(() => {
+    const topics = workspaceTopics(true);
+    return <output>{topics.space()?.activeTabId}</output>;
+  });
   flush();
   expect([...subscribed]).toEqual(["workspace", "space:first"]);
   setActive("second");
@@ -57,7 +60,10 @@ it("subscribes to diff content only while the diff tab is active", () => {
     }
     return {};
   });
-  const { unmount } = render(() => <WorkspaceSubscriptions />);
+  const { unmount } = render(() => {
+    const model = workspaceTopics(true);
+    return <output>{model.space()?.activeTabId}</output>;
+  });
   flush();
   expect([...subscribed]).toEqual(["workspace", "space:first"]);
   setActiveTabId(2);

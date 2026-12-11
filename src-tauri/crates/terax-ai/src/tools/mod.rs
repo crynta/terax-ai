@@ -5,6 +5,7 @@ pub mod security;
 
 pub use files::{QueuedEdit, apply_plan};
 use futures_util::future::BoxFuture;
+pub use redact::sensitive as redact_sensitive;
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{Mutex, watch};

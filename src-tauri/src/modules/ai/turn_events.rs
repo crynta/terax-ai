@@ -19,6 +19,7 @@ pub(super) struct SessionSink<'a> {
     document: &'a Document,
     topic: String,
     turn: &'a str,
+    attempt: &'a str,
     history: Mutex<History>,
 }
 
@@ -35,18 +36,20 @@ impl<'a> SessionSink<'a> {
         document: &'a Document,
         session: &str,
         turn: &'a str,
+        attempt: &'a str,
     ) -> Result<Self, &'static str> {
         let topic = topic(session);
         stream.begin_ai_turn(
             document,
             &topic,
-            Change::Replace(json!({"cursor": cursor(turn, 0, 0)})),
+            Change::Replace(json!({"cursor": cursor(turn, attempt, 0, 0, "running")})),
         )?;
         Ok(SessionSink {
             stream,
             document,
             topic,
             turn,
+            attempt,
             history: Mutex::default(),
         })
     }
@@ -54,14 +57,35 @@ impl<'a> SessionSink<'a> {
 
 impl EventSink for SessionSink<'_> {
     fn publish(&self, event: Event<'_>) {
-        let payload = serde_json::to_value(event).ok().and_then(|value| {
+        let status = match &event {
+            Event::Finished(_) => "finished",
+            Event::Failed(_) => "failed",
+            _ => "running",
+        };
+        let payload = serde_json::to_value(&event).ok().and_then(|value| {
             let bytes = retained_value_bytes(&value);
             (bytes <= MAX_BYTES).then_some((value, bytes))
         });
         let mut history = self.history.lock().unwrap();
-        let change = history.record(payload, self.turn);
+        let mut edits = history.record(payload, self.turn, self.attempt, status);
+        match event {
+            Event::CheckpointSaved => {
+                edits
+                    .upsert
+                    .insert("checkpointSequence".into(), history.next.into());
+            }
+            Event::Approval { id, call } => {
+                // The full call, including large input, was saved before the approval was published.
+                let pending = json!({"id": id, "toolCallId": call["toolCallId"]});
+                edits.upsert.insert("pendingApproval".into(), pending);
+            }
+            Event::Finished(_) | Event::Failed(_) | Event::ToolResult(_) => {
+                edits.remove.insert("pendingApproval".into());
+            }
+            _ => {}
+        }
         self.stream
-            .publish_ai_turn(self.document, &self.topic, change);
+            .publish_ai_turn(self.document, &self.topic, Change::Entities(edits));
     }
 }
 
@@ -72,7 +96,13 @@ impl Drop for SessionSink<'_> {
 }
 
 impl History {
-    fn record(&mut self, payload: Option<(Value, usize)>, turn: &str) -> Change {
+    fn record(
+        &mut self,
+        payload: Option<(Value, usize)>,
+        turn: &str,
+        attempt: &str,
+        status: &str,
+    ) -> Entities {
         let sequence = self.next;
         self.next += 1;
         let mut edits = Entities::default();
@@ -95,10 +125,11 @@ impl History {
             .events
             .front()
             .map_or(self.next, |(sequence, _)| *sequence);
+        edits.upsert.insert(
+            "cursor".into(),
+            cursor(turn, attempt, first, self.next, status),
+        );
         edits
-            .upsert
-            .insert("cursor".into(), cursor(turn, first, self.next));
-        Change::Entities(edits)
     }
 }
 
@@ -107,8 +138,8 @@ fn sequence_key(sequence: u64) -> String {
     format!("{sequence:020}")
 }
 
-fn cursor(turn: &str, first: u64, next: u64) -> Value {
-    json!({"turnId": turn, "firstSequence": first, "nextSequence": next})
+fn cursor(turn: &str, attempt: &str, first: u64, next: u64, status: &str) -> Value {
+    json!({"turnId": turn, "attemptId": attempt, "status": status, "firstSequence": first, "nextSequence": next})
 }
 
 #[cfg(test)]

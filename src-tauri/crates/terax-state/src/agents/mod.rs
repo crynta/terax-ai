@@ -431,6 +431,68 @@ impl WindowAgents {
         self.project_leaf(leaf)
     }
 
+    pub fn register_running_managed(
+        &mut self,
+        pty: u32,
+        registration: ManagedRegistration,
+    ) -> Option<Update> {
+        let leaf = registration.leaf_id;
+        let terminal = self.terminals.get(&pty)?;
+        if self.pty_for_leaf(leaf) != Some(pty) || terminal.tab_id != Some(registration.tab_id) {
+            return None;
+        }
+        let finished = terminal
+            .live()
+            .is_some_and(|agent| agent.state == AgentState::Done);
+        let mut agent = ManagedAgent::new(registration);
+        agent.phase = ManagedPhase::Working;
+        if finished {
+            agent.on_finished(None);
+        }
+        self.managed.insert(leaf, agent);
+        let mut update = self.project_leaf(leaf);
+        update.review_queued = finished;
+        Some(update)
+    }
+
+    pub fn owns_pane(&self, pty: u32, leaf: u32, tab: u32) -> bool {
+        self.pty_for_leaf(leaf) == Some(pty)
+            && self
+                .terminals
+                .get(&pty)
+                .is_some_and(|terminal| terminal.tab_id == Some(tab))
+    }
+
+    pub fn accepts_claude_prompt(&self, pty: u32, leaf: u32, tab: u32) -> bool {
+        self.owns_pane(pty, leaf, tab)
+            && self.terminals[&pty].live().is_some_and(|agent| {
+                agent.agent == "claude"
+                    && !matches!(
+                        agent.state,
+                        AgentState::NeedsApproval | AgentState::NeedsInput | AgentState::Error
+                    )
+            })
+    }
+
+    pub fn managed_status(&self, pty: u32, leaf: u32, session: &str) -> Option<ManagedAgent> {
+        let mut agent = self.managed.get(&leaf)?.clone();
+        if agent.session_id != session || self.pty_for_leaf(leaf) != Some(pty) {
+            return None;
+        }
+        let terminal = self.terminals.get(&pty)?;
+        if terminal.tab_id != Some(agent.tab_id) {
+            return None;
+        }
+        if agent.pending_review
+            && terminal
+                .live()
+                .is_some_and(|agent| agent.state == AgentState::Done)
+        {
+            agent.phase = ManagedPhase::Reviewing;
+        }
+        Some(agent)
+    }
+
     pub fn set_managed_phase(&mut self, leaf: u32, phase: ManagedPhase) -> Update {
         let Some(agent) = self.managed.get_mut(&leaf) else {
             return Update::default();

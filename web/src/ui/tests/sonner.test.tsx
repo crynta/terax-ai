@@ -31,6 +31,47 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("keeps the announcement region mounted and loads the stack only for the first toast", async () => {
+  const view = render(() => (
+    <>
+      <button type="button">Return focus</button>
+      <Toaster position="top-left" class="custom-toaster" duration={500} />
+    </>
+  ));
+  const region = view.getByRole("region", { name: "Notifications alt+T" });
+  expect(region.getAttribute("aria-live")).toBe("polite");
+  await vi.dynamicImportSettled();
+  expect(view.queryByRole("list")).toBeNull();
+
+  const previous = view.getByRole("button", { name: "Return focus" });
+  previous.focus();
+  const id = toast.info("First announcement");
+  flush();
+  expect(view.queryByRole("list")).toBeNull();
+  await vi.dynamicImportSettled();
+  flush();
+
+  expect(view.getByRole("region", { name: "Notifications alt+T" })).toBe(
+    region,
+  );
+  const stack = view.getByRole("list");
+  expect(region.contains(view.getByText("First announcement"))).toBe(true);
+  expect(stack.classList.contains("custom-toaster")).toBe(true);
+  expect(stack.getAttribute("data-y")).toBe("top");
+  fireEvent.keyDown(document, { altKey: true, code: "KeyT" });
+  expect(document.activeElement).toBe(stack);
+  fireEvent.keyDown(document, { code: "Escape" });
+  expect(document.activeElement).toBe(previous);
+  flush();
+
+  advance(499);
+  expect(view.getByText("First announcement")).toBeTruthy();
+  advance(201);
+  expect(view.queryByText("First announcement")).toBeNull();
+  expect(view.getByRole("list")).toBe(stack);
+  toast.dismiss(id);
+});
+
 it("skips numeric IDs occupied by active and closing notices", () => {
   toast("First", { id: 1, duration: Infinity });
   toast("Closing", { id: 2, duration: Infinity });

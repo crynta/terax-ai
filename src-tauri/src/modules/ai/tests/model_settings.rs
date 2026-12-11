@@ -48,3 +48,27 @@ fn model_preparation_uses_live_preferences_and_explicit_selection() {
         "https://models.example.test/v1"
     );
 }
+
+#[test]
+fn retry_preserves_completed_tools_and_never_replays_an_unknown_result() {
+    use super::prepare_retry;
+    use terax_ai::history::Conversation;
+    let user = json!({"id":"user", "role":"user", "parts":[{"type":"text","text":"inspect"}], "teraxTurnError":"connection lost"});
+    let tool = json!({"role":"assistant", "id":"call", "parts":[{"type":"tool-edit_file","state":"output-available","output":{"ok":true}}]});
+    let partial = json!({"role":"assistant","parts":[{"type":"text","text":"part"}],"metadata":{"error":"connection lost"}});
+    let mut conversation = Conversation::new(vec![user.clone(), tool.clone(), partial]);
+    assert!(prepare_retry(&mut conversation, "older-user").is_err());
+    prepare_retry(&mut conversation, "user").unwrap();
+    assert_eq!(conversation.messages.len(), 2);
+    assert_eq!(conversation.messages[1], tool);
+    assert!(conversation.messages[0].get("teraxTurnError").is_none());
+    assert!(prepare_retry(&mut conversation, "user").is_err());
+
+    let mut pending = Conversation::new(vec![
+        user,
+        json!({"role":"assistant","parts":[{"type":"tool-edit_file","state":"output-error"}]}),
+    ]);
+    let original = pending.clone();
+    assert!(prepare_retry(&mut pending, "user").is_err());
+    assert_eq!(pending, original);
+}

@@ -1,9 +1,10 @@
 use std::path::Path;
 
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher, Utf32Str};
+use nucleo_matcher::{chars, Config, Matcher, Utf32Str};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::index::{FileIndexState, IndexKey, Packed};
 use super::supersede::Supersede;
@@ -233,6 +234,18 @@ struct IndexFinder {
     pattern: Pattern,
 }
 
+// Nucleo's constructor can classify decomposed Unicode as ASCII based on
+// the first scalar of each grapheme. Keep offsets consistent with the path.
+fn match_path<'a>(rel: &'a str, buf: &'a mut Vec<char>) -> Utf32Str<'a> {
+    if rel.is_ascii() {
+        Utf32Str::Ascii(rel.as_bytes())
+    } else {
+        buf.clear();
+        buf.extend(chars::graphemes(rel));
+        Utf32Str::Unicode(buf)
+    }
+}
+
 impl IndexFinder {
     fn new(query: &str) -> Self {
         Self {
@@ -245,10 +258,27 @@ impl IndexFinder {
         let mut buf = Vec::new();
         let mut out = Vec::new();
         self.pattern
-            .indices(Utf32Str::new(rel, &mut buf), &mut matcher, &mut out);
+            .indices(match_path(rel, &mut buf), &mut matcher, &mut out);
         out.sort_unstable();
         out.dedup();
-        out
+        if rel.is_ascii() || out.is_empty() {
+            return out;
+        }
+        let mut matched = out.into_iter().peekable();
+        let mut positions = Vec::new();
+        let mut start = 0;
+        for (index, grapheme) in rel.graphemes(true).enumerate() {
+            let end = start + grapheme.chars().count() as u32;
+            if matched.peek() == Some(&(index as u32)) {
+                positions.extend(start..end);
+                matched.next();
+                if matched.peek().is_none() {
+                    break;
+                }
+            }
+            start = end;
+        }
+        positions
     }
 }
 
@@ -274,7 +304,7 @@ fn rank_fuzzy(
         if files_only && is_dir {
             continue;
         }
-        if let Some(score) = pattern.score(Utf32Str::new(rel, &mut buf), &mut matcher) {
+        if let Some(score) = pattern.score(match_path(rel, &mut buf), &mut matcher) {
             scored.push((score, i));
         }
     }
@@ -348,189 +378,5 @@ pub fn run_list_files(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn packed(paths: &[&str]) -> Packed {
-        let mut out = Packed::default();
-        for path in paths {
-            assert!(out.push(path, false));
-        }
-        out
-    }
-
-    fn ranked(paths: &[&str], query: &str, cap: usize) -> Vec<String> {
-        let entries = packed(paths);
-        rank_fuzzy(&entries, query, cap, false, &|| false)
-            .unwrap()
-            .into_iter()
-            .map(|(_, i)| entries.get(i).0.to_string())
-            .collect()
-    }
-
-    #[test]
-    fn rank_fuzzy_prefers_name_and_shorter_path() {
-        let out = ranked(
-            &["src/deeply/nested/config.rs", "config.rs", "src/main.rs"],
-            "config",
-            10,
-        );
-        assert_eq!(out[0], "config.rs");
-        assert!(!out.iter().any(|h| h == "src/main.rs"));
-    }
-
-    #[test]
-    fn rank_fuzzy_matches_subsequence() {
-        let out = ranked(&["CommandPalette.tsx", "readme.md"], "cmdp", 10);
-        assert_eq!(out, vec!["CommandPalette.tsx".to_string()]);
-    }
-
-    #[test]
-    fn rank_fuzzy_stops_when_superseded() {
-        let entries = packed(&["a.rs", "b.rs"]);
-        assert!(rank_fuzzy(&entries, "rs", 10, false, &|| true).is_none());
-    }
-
-    #[test]
-    fn a_superseded_search_returns_a_cancelled_marker_without_walking() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.rs"), "").unwrap();
-        let state = FileIndexState::default();
-        let out = run_search(
-            &state,
-            dir.path().to_string_lossy().into_owned(),
-            "a".into(),
-            None,
-            None,
-            None,
-            SearchOptions::default(),
-            &|| true,
-        )
-        .unwrap();
-        assert!(out.cancelled);
-        assert!(out.hits.is_empty());
-    }
-
-    #[test]
-    fn repeated_queries_reuse_one_walk_and_see_new_files_after_a_change_event() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("alpha.rs"), "").unwrap();
-        let root = dir.path().to_string_lossy().into_owned();
-        let state = FileIndexState::default();
-        let search = |q: &str| {
-            run_search(
-                &state,
-                root.clone(),
-                q.into(),
-                None,
-                None,
-                None,
-                SearchOptions::default(),
-                &|| false,
-            )
-            .unwrap()
-            .hits
-            .len()
-        };
-        assert_eq!(search("alpha"), 1);
-
-        std::fs::write(dir.path().join("alphabet.rs"), "").unwrap();
-        assert_eq!(
-            search("alpha"),
-            1,
-            "cached list does not see the new file yet"
-        );
-
-        let canonical = std::fs::canonicalize(dir.path()).unwrap();
-        state.note_change(&crate::modules::fs::to_canon(canonical));
-        assert_eq!(search("alpha"), 2);
-    }
-
-    #[test]
-    fn rank_fuzzy_can_leave_directories_out() {
-        let mut entries = Packed::default();
-        assert!(entries.push("src", true));
-        assert!(entries.push("src/lib.rs", false));
-        let all = rank_fuzzy(&entries, "src", 10, false, &|| false).unwrap();
-        let files = rank_fuzzy(&entries, "src", 10, true, &|| false).unwrap();
-        assert_eq!(all.len(), 2);
-        assert_eq!(files.len(), 1);
-        assert_eq!(entries.get(files[0].1).0, "src/lib.rs");
-    }
-
-    #[test]
-    fn hits_carry_scores_and_sorted_match_indices_only_when_asked() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("config.rs"), "").unwrap();
-        let root = dir.path().to_string_lossy().into_owned();
-        let state = FileIndexState::default();
-        let search = |with_indices| {
-            run_search(
-                &state,
-                root.clone(),
-                "cfg".into(),
-                None,
-                None,
-                None,
-                SearchOptions {
-                    files_only: true,
-                    with_indices,
-                },
-                &|| false,
-            )
-            .unwrap()
-            .hits
-        };
-        let plain = search(false);
-        assert_eq!(plain.len(), 1);
-        assert!(plain[0].score > 0);
-        assert!(plain[0].indices.is_empty());
-
-        let marked = search(true);
-        assert_eq!(marked[0].indices, vec![0, 3, 5]);
-    }
-
-    #[test]
-    fn warming_builds_the_index_once_so_the_first_search_reuses_it() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("alpha.rs"), "").unwrap();
-        let root = dir.path().to_string_lossy().into_owned();
-        let state = FileIndexState::default();
-        run_warm_index(&state, root.clone(), None, None, &|| false).unwrap();
-
-        // A file added after the warm-up is invisible: the search reused the cache.
-        std::fs::write(dir.path().join("alphabet.rs"), "").unwrap();
-        let hits = run_search(
-            &state,
-            root,
-            "alpha".into(),
-            None,
-            None,
-            None,
-            SearchOptions::default(),
-            &|| false,
-        )
-        .unwrap()
-        .hits;
-        assert_eq!(hits.len(), 1);
-    }
-
-    #[test]
-    fn warming_rejects_roots_that_are_not_directories() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("f.txt");
-        std::fs::write(&file, "").unwrap();
-        let state = FileIndexState::default();
-        let err = run_warm_index(
-            &state,
-            file.to_string_lossy().into_owned(),
-            None,
-            None,
-            &|| false,
-        );
-        assert!(err.unwrap_err().starts_with("not a directory"));
-        assert!(
-            run_warm_index(&state, "/definitely/not/here".into(), None, None, &|| false).is_err()
-        );
-    }
-}
+#[path = "tests/search.rs"]
+mod tests;

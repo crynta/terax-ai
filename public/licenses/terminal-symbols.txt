@@ -225,7 +225,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 # Bundled icon sets
 
 The Terax Terminal Symbols faces carry glyphs from the icon sets below (Nerd Fonts patcher
-sources, see src/assets/fonts/README.md). The outlines were subset, rescaled to 500 units per
+sources, see web/src/assets/fonts/README.md). The outlines were subset, rescaled to 500 units per
 em and renamed; they were not otherwise redrawn.
 
 ## Material Design Icons

@@ -194,11 +194,18 @@ pub async fn git_discard(
     .await
 }
 
+#[derive(serde::Deserialize, specta::Type)]
+#[serde(untagged)]
+pub enum CommitMessage {
+    New(String),
+    Amend { amend: String },
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn git_commit(
     repo_root: String,
-    message: String,
+    message: CommitMessage,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<GitCommitResult, String> {
@@ -208,7 +215,11 @@ pub async fn git_commit(
         workspace,
         None,
         move |r, repo_root, workspace| {
-            operations::commit(r, repo_root, &message, workspace).map_err(Into::into)
+            let (text, amend) = match message {
+                CommitMessage::New(text) => (text, false),
+                CommitMessage::Amend { amend: text } => (text, true),
+            };
+            operations::commit(r, repo_root, &text, amend, workspace).map_err(Into::into)
         },
     )
     .await

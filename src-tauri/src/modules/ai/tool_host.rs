@@ -1,7 +1,9 @@
 use crate::modules::{
-    fs,
+    agent_state, fs,
     shell::{self, background::BackgroundProc, session::ShellSession},
+    state_stream::{Document, StateStream},
     workspace::{authorize_spawn_cwd, WorkspaceEnv, WorkspaceRegistry},
+    workspace_state::assistant,
 };
 use futures_util::future::BoxFuture;
 use serde::Serialize;
@@ -15,6 +17,10 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 use terax_ai::tools::{security, Cancellation, HostRequest, ToolContext, ToolHost};
+use terax_state::{
+    agents::managed::{ManagedPhase, ManagedRegistration},
+    workspace::{OpenTab, TabId},
+};
 
 type ResourceKey = (String, String, String);
 type AgentShell = Arc<Mutex<ShellSession>>;
@@ -29,7 +35,17 @@ pub(crate) struct NativeToolResources {
 }
 
 impl NativeToolResources {
-    pub(crate) fn close_session(&self, _app: &AppHandle, session_id: &str) {
+    pub(crate) fn close_session(&self, app: &AppHandle, session_id: &str) {
+        let agents: Vec<_> = self
+            .agents
+            .lock()
+            .unwrap()
+            .extract_if(|(id, _, _), _| id == session_id)
+            .map(|((_, owner, _), agent)| (owner, agent))
+            .collect();
+        for (owner, agent) in agents {
+            agent_state::update_window(app, &owner, |model| (model.remove_managed(agent.leaf), ()));
+        }
         Self::stop_jobs(self.detach(|(id, _, _)| id == session_id));
     }
 
@@ -60,86 +76,51 @@ impl NativeToolResources {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct ManagedAgent {
+    tab: TabId,
     leaf: u32,
     pty: u32,
-    rounds: u32,
 }
 
-pub(crate) enum LiveRequest {
-    TerminalOutput,
-    Preview { url: String },
-    CreateAgentTab { cwd: Option<String> },
-    AgentBuffer { leaf: u32 },
+struct ProvisionalTab<F: FnOnce()> {
+    close: Option<F>,
 }
 
-pub(crate) trait LiveTools: Send + Sync + 'static {
-    /// Enqueue closure of this specific tab on its owning surface.
-    fn close_agent_tab(&self, owner: &str, session: &str, tab: u64);
-
-    fn call<'a>(
-        &'a self,
-        owner: &'a str,
-        session: &'a str,
-        request: LiveRequest,
-        cancel: Cancellation,
-    ) -> BoxFuture<'a, Result<Value, String>>;
-}
-
-struct ProvisionalTab<'a> {
-    live: &'a dyn LiveTools,
-    owner: &'a str,
-    session: &'a str,
-    tab: Option<u64>,
-}
-
-impl ProvisionalTab<'_> {
-    fn register(
-        mut self,
-        resources: &NativeToolResources,
-        key: ResourceKey,
-        agent: ManagedAgent,
-        cancel: &Cancellation,
-    ) -> Result<(), String> {
-        let mut agents = resources.agents.lock().unwrap();
-        if *cancel.borrow() {
-            return Err("prompt was delivered; the turn stopped before agent registration".into());
-        }
-        agents.insert(key, agent);
-        self.tab = None;
-        Ok(())
-    }
-}
-
-impl Drop for ProvisionalTab<'_> {
+impl<F: FnOnce()> Drop for ProvisionalTab<F> {
     fn drop(&mut self) {
-        if let Some(tab) = self.tab {
-            self.live.close_agent_tab(self.owner, self.session, tab);
+        if let Some(close) = self.close.take() {
+            close();
         }
     }
 }
-
-pub(crate) struct LiveToolSurface(pub(crate) Arc<dyn LiveTools>);
 
 #[derive(Clone)]
 pub(crate) struct NativeToolHost {
     app: AppHandle,
     workspace: WorkspaceEnv,
     owner: String,
-    live: Option<Arc<dyn LiveTools>>,
+    document: Option<Document>,
+    space: Option<String>,
 }
 
 impl NativeToolHost {
-    pub(crate) fn new(app: AppHandle, workspace: Option<WorkspaceEnv>, owner: String) -> Self {
-        let live = app
-            .try_state::<LiveToolSurface>()
-            .map(|handle| Arc::clone(&handle.0));
+    pub(crate) fn new(
+        app: AppHandle,
+        workspace: Option<WorkspaceEnv>,
+        owner: String,
+        document: Option<Document>,
+    ) -> Self {
+        let workspace = WorkspaceEnv::from_option(workspace);
+        let space = (owner == "main" && document.is_some())
+            .then(|| assistant::active_space(&app, &workspace))
+            .flatten();
         Self {
             app,
-            workspace: WorkspaceEnv::from_option(workspace),
+            workspace,
             owner,
-            live,
+            document,
+            space,
         }
     }
 
@@ -151,30 +132,42 @@ impl NativeToolHost {
         )
     }
 
-    async fn live(
+    async fn open_tab(
         &self,
-        ctx: &ToolContext,
-        request: LiveRequest,
+        tab: OpenTab,
         cancel: Cancellation,
-    ) -> Result<Value, String> {
-        if let Some(live) = &self.live {
-            return live
-                .call(&self.owner, &ctx.session_id, request, cancel)
-                .await;
-        }
-        match request {
-            LiveRequest::TerminalOutput => Ok(json!({"output":"","note":"no active terminal"})),
-            LiveRequest::AgentBuffer { leaf } => {
-                Err(format!("agent terminal {leaf} is unavailable"))
+    ) -> Result<(TabId, Option<u32>), String> {
+        let host = self.clone();
+        fs::blocking(move || {
+            let (document, space) = host.surface()?;
+            if *cancel.borrow() {
+                return Err("turn cancelled".into());
             }
-            LiveRequest::Preview { url } => {
-                Ok(json!({"error":"preview surface unavailable","url":url}))
-            }
-            LiveRequest::CreateAgentTab { cwd } => Err(match cwd {
-                Some(cwd) => format!("could not spawn the agent in {cwd}"),
-                None => "could not spawn the agent".into(),
-            }),
-        }
+            assistant::open_tab(&host.app, document, space, &host.workspace, tab)
+        })
+        .await
+    }
+
+    fn surface(&self) -> Result<(&Document, &str), String> {
+        self.document
+            .as_ref()
+            .zip(self.space.as_deref())
+            .ok_or_else(|| "the assistant workspace is unavailable".into())
+    }
+
+    async fn terminal_tail(&self, managed: Option<ManagedAgent>) -> Result<Value, String> {
+        let host = self.clone();
+        fs::blocking(move || {
+            let (document, space) = host.surface()?;
+            assistant::terminal_tail(
+                &host.app,
+                document,
+                space,
+                &host.workspace,
+                managed.map(|agent| (agent.tab, agent.leaf, agent.pty)),
+            )
+        })
+        .await
     }
 
     fn workspace_key(&self) -> String {
@@ -184,12 +177,21 @@ impl NativeToolHost {
         }
     }
 
+    fn managed_key(&self, ctx: &ToolContext) -> ResourceKey {
+        let (id, owner, environment) = self.key(ctx);
+        let space = self.space.as_deref().unwrap_or_default();
+        (id, owner, format!("{environment}\x00{space}"))
+    }
+
     fn agent(&self, ctx: &ToolContext) -> Option<ManagedAgent> {
         let resources = self.app.state::<NativeToolResources>();
-        let key = self.key(ctx);
+        let key = self.managed_key(ctx);
         let agent = *resources.agents.lock().unwrap().get(&key)?;
-        if self.pty_id(agent.leaf) != Some(agent.pty) {
-            resources.agents.lock().unwrap().remove(&key);
+        if self.pty_id(agent.leaf) != Some(agent.pty) || self.agent_status(ctx, agent).is_err() {
+            let mut agents = resources.agents.lock().unwrap();
+            if agents.get(&key) == Some(&agent) {
+                agents.remove(&key);
+            }
             return None;
         }
         Some(agent)
@@ -203,13 +205,38 @@ impl NativeToolHost {
 
     async fn send_pty(
         &self,
-        leaf: u32,
-        pty: u32,
+        agent: ManagedAgent,
         bytes: Vec<u8>,
+        requires_agent: bool,
         cancel: Cancellation,
     ) -> Result<(), String> {
+        let (document, space) = self.surface()?;
+        self.app
+            .state::<StateStream>()
+            .with_document(document, || {
+                assistant::check_agent_leaf(
+                    &self.app,
+                    space,
+                    &self.workspace,
+                    agent.tab,
+                    agent.leaf,
+                )?;
+                let matches = agent_state::update_window(&self.app, &self.owner, |model| {
+                    let owns = if requires_agent {
+                        model.accepts_claude_prompt(agent.pty, agent.leaf, agent.tab)
+                    } else {
+                        model.owns_pane(agent.pty, agent.leaf, agent.tab)
+                    };
+                    (Default::default(), owns)
+                });
+                matches
+                    .then_some(())
+                    .ok_or_else(|| "agent terminal is no longer available".to_owned())
+            })??;
         let state = self.app.state::<crate::modules::pty::PtyState>();
-        state.write_owned(&self.owner, leaf, pty, bytes, cancel).await
+        state
+            .write_owned(&self.owner, agent.leaf, agent.pty, bytes, cancel)
+            .await
     }
 
     async fn spawn_agent(
@@ -242,33 +269,48 @@ impl NativeToolHost {
         } else {
             None
         };
-        let live = self
-            .live
-            .as_deref()
-            .ok_or("managed agent tab surface unavailable")?;
-        let created = live
-            .call(
-                &self.owner,
-                &ctx.session_id,
-                LiveRequest::CreateAgentTab { cwd },
-                cancel.clone(),
-            )
-            .await?;
-        let tab = created["tab_id"]
-            .as_u64()
-            .ok_or("agent tab missing tab ID")?;
-        let provisional = ProvisionalTab {
-            live,
-            owner: &self.owner,
-            session: &ctx.session_id,
-            tab: Some(tab),
-        };
-        let leaf = u32::try_from(
-            created["leaf_id"]
-                .as_u64()
-                .ok_or("agent tab missing leaf ID")?,
-        )
-        .map_err(|e| e.to_string())?;
+        let task = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut short = task.chars();
+        let mut title = format!("claude · {}", short.by_ref().take(32).collect::<String>());
+        if short.next().is_some() {
+            title.push('…');
+        }
+        let host = self.clone();
+        let create_cancel = cancel.clone();
+        let start_cwd = cwd.clone();
+        // Return the guard from the blocking worker. If the turn is dropped
+        // before it receives the result, dropping that result still closes the tab.
+        let (tab, leaf, mut provisional) = fs::blocking(move || {
+            let (document, space) = host.surface()?;
+            if *create_cancel.borrow() {
+                return Err("turn cancelled".into());
+            }
+            let (tab, leaf) = assistant::open_tab(
+                &host.app,
+                document,
+                space,
+                &host.workspace,
+                OpenTab::AgentGroup {
+                    cwd: start_cwd,
+                    title,
+                    instances: 1,
+                },
+            )?;
+            let leaf = leaf.ok_or("agent tab missing leaf ID")?;
+            let app = host.app;
+            Ok((
+                tab,
+                leaf,
+                ProvisionalTab {
+                    close: Some(move || {
+                        tauri::async_runtime::spawn_blocking(move || {
+                            assistant::close_provisional_leaf(&app, tab, leaf);
+                        });
+                    }),
+                },
+            ))
+        })
+        .await?;
         let mut token = cancel.clone();
         let pty = tokio::select! {
             biased;
@@ -280,13 +322,18 @@ impl NativeToolHost {
                 }
             }) => result.map_err(|_| "agent terminal did not start")?,
         };
+        let agent = ManagedAgent { tab, leaf, pty };
+        let snapshot = self.terminal_tail(Some(agent)).await?;
+        if snapshot["private"].as_bool() == Some(true) {
+            return Err("agent terminal is in Privacy mode".into());
+        }
         if *cancel.borrow() {
             return Err("turn cancelled".into());
         }
         if let Err(error) = crate::modules::agent::agent_enable_hooks("claude".into()).await {
             log::debug!("managed agent hooks unavailable: {error}");
         }
-        self.send_pty(leaf, pty, b"claude\r".to_vec(), cancel.clone())
+        self.send_pty(agent, b"claude\r".to_vec(), false, cancel.clone())
             .await?;
         let mut token = cancel.clone();
         tokio::select! {
@@ -295,7 +342,7 @@ impl NativeToolHost {
             result = tokio::time::timeout(std::time::Duration::from_secs(8), async {
                 loop {
                     if self.pty_id(leaf) != Some(pty) { return Err("agent terminal is no longer available".to_string()); }
-                    let snapshot = self.live(ctx, LiveRequest::AgentBuffer { leaf }, cancel.clone()).await?;
+                    let snapshot = self.terminal_tail(Some(agent)).await?;
                     if snapshot["private"].as_bool() == Some(true) {
                         return Err("agent terminal is in Privacy mode".into());
                     }
@@ -307,22 +354,44 @@ impl NativeToolHost {
             }) => result.map_err(|_| "agent prompt did not become ready")??,
         }
         let paste = format!("\x1b[200~{prompt}\x1b[201~");
-        self.send_pty(leaf, pty, paste.into_bytes(), cancel.clone())
+        self.send_pty(agent, paste.into_bytes(), true, cancel.clone())
             .await?;
         tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-        self.send_pty(leaf, pty, vec![b'\r'], cancel.clone())
+        self.send_pty(agent, vec![b'\r'], true, cancel.clone())
             .await?;
-        let resources = self.app.state::<NativeToolResources>();
-        provisional.register(
-            &resources,
-            self.key(ctx),
-            ManagedAgent {
-                leaf,
-                pty,
-                rounds: 0,
-            },
-            &cancel,
-        )?;
+        let (document, _) = self.surface()?;
+        self.app
+            .state::<StateStream>()
+            .with_document(document, || {
+                let resources = self.app.state::<NativeToolResources>();
+                let mut agents = resources.agents.lock().unwrap();
+                if *cancel.borrow() || self.pty_id(leaf) != Some(pty) {
+                    return Err(
+                        "prompt was delivered; the turn stopped before agent registration"
+                            .to_owned(),
+                    );
+                }
+                agent_state::update_window(&self.app, &self.owner, |model| {
+                    let update = model.register_running_managed(
+                        pty,
+                        ManagedRegistration {
+                            leaf_id: leaf,
+                            tab_id: tab,
+                            session_id: ctx.session_id.clone(),
+                            task,
+                            cwd,
+                            max_rounds: None,
+                        },
+                    );
+                    let registered = update.is_some();
+                    (update.unwrap_or_default(), registered)
+                })
+                .then_some(())
+                .ok_or("agent terminal disappeared before registration")?;
+                agents.insert(self.managed_key(ctx), agent);
+                provisional.close = None;
+                Ok::<_, String>(())
+            })??;
         Ok(
             json!({"ok":true,"tab_id":tab,"message":"Claude Code agent spawned. It will start working shortly."}),
         )
@@ -334,59 +403,75 @@ impl NativeToolHost {
         instruction: String,
         cancel: Cancellation,
     ) -> Result<Value, String> {
-        const MAX_ROUNDS: u32 = 3;
         let Some(agent) = self.agent(ctx) else {
             return Err(
                 "no Claude Code agent is active in this session; spawn one with spawn_coding_agent"
                     .into(),
             );
         };
-        if agent.rounds >= MAX_ROUNDS {
+        let status = self.agent_status(ctx, agent)?;
+        if status.rounds >= status.max_rounds {
             return Err("agent round limit reached".into());
         }
-        let snapshot = self
-            .live(
-                ctx,
-                LiveRequest::AgentBuffer { leaf: agent.leaf },
-                cancel.clone(),
-            )
-            .await?;
-        if snapshot["private"].as_bool() == Some(true)
-            || snapshot["phase"].as_str() != Some("reviewing")
-        {
+        if status.phase != ManagedPhase::Reviewing {
             return Err("agent terminal is not ready for follow-up instructions".into());
         }
         self.send_pty(
-            agent.leaf,
-            agent.pty,
+            agent,
             instruction.clone().into_bytes(),
+            true,
             cancel.clone(),
         )
         .await?;
         tokio::time::sleep(std::time::Duration::from_millis(90)).await;
-        self.send_pty(agent.leaf, agent.pty, vec![b'\r'], cancel)
-            .await?;
-        let resources = self.app.state::<NativeToolResources>();
-        let mut agents = resources.agents.lock().unwrap();
-        let round = agent.rounds + 1;
-        if let Some(active) = agents
-            .get_mut(&self.key(ctx))
-            .filter(|active| active.pty == agent.pty)
-        {
-            active.rounds = round;
-        }
-        Ok(json!({"ok":true,"sent":instruction,"round":round}))
+        self.agent_status(ctx, agent)?;
+        self.send_pty(agent, vec![b'\r'], true, cancel).await?;
+        let (document, _) = self.surface()?;
+        self.app
+            .state::<StateStream>()
+            .with_document(document, || {
+                agent_state::update_window(&self.app, &self.owner, |model| {
+                    let update = if model
+                        .managed_status(agent.pty, agent.leaf, &ctx.session_id)
+                        .is_some()
+                    {
+                        model.bump_round(agent.leaf)
+                    } else {
+                        Default::default()
+                    };
+                    (update, ())
+                });
+            })?;
+        Ok(json!({"ok":true,"sent":instruction,"round":status.rounds + 1}))
     }
 
-    async fn agent_output(&self, ctx: &ToolContext, cancel: Cancellation) -> Result<Value, String> {
+    fn agent_status(
+        &self,
+        ctx: &ToolContext,
+        agent: ManagedAgent,
+    ) -> Result<terax_state::agents::managed::ManagedAgent, String> {
+        let (document, _) = self.surface()?;
+        self.app
+            .state::<StateStream>()
+            .with_document(document, || {
+                agent_state::update_window(&self.app, &self.owner, |model| {
+                    (
+                        Default::default(),
+                        model.managed_status(agent.pty, agent.leaf, &ctx.session_id),
+                    )
+                })
+                .ok_or_else(|| "agent terminal is no longer available".into())
+            })?
+    }
+
+    async fn agent_output(&self, ctx: &ToolContext) -> Result<Value, String> {
         let Some(agent) = self.agent(ctx) else {
             return Ok(json!({"active":false}));
         };
-        let snapshot = self
-            .live(ctx, LiveRequest::AgentBuffer { leaf: agent.leaf }, cancel)
-            .await?;
+        let status = self.agent_status(ctx, agent)?;
+        let snapshot = self.terminal_tail(Some(agent)).await?;
         Ok(json!({
-            "active":true, "phase":snapshot["phase"], "rounds":agent.rounds, "max_rounds":3,
+            "active":true, "phase":status.phase, "rounds":status.rounds, "max_rounds":status.max_rounds,
             "output":snapshot["output"], "private":snapshot["private"]
         }))
     }
@@ -612,17 +697,21 @@ impl ToolHost for NativeToolHost {
                 | HostRequest::BackgroundLogs { .. }
                 | HostRequest::BackgroundList
                 | HostRequest::BackgroundKill { .. }) => self.shell(ctx, request, cancel).await,
-                HostRequest::TerminalOutput => {
-                    self.live(ctx, LiveRequest::TerminalOutput, cancel).await
-                }
+                HostRequest::TerminalOutput => self.terminal_tail(None).await,
                 HostRequest::Preview { url } => {
-                    self.live(ctx, LiveRequest::Preview { url }, cancel).await
+                    match self
+                        .open_tab(OpenTab::Preview { url: url.clone() }, cancel)
+                        .await
+                    {
+                        Ok(_) => Ok(json!({"ok":true,"url":url})),
+                        Err(error) => Ok(json!({"error":error,"url":url})),
+                    }
                 }
                 HostRequest::AgentSpawn { prompt } => self.spawn_agent(ctx, prompt, cancel).await,
                 HostRequest::AgentSend { instruction } => {
                     self.send_agent(ctx, instruction, cancel).await
                 }
-                HostRequest::AgentOutput => self.agent_output(ctx, cancel).await,
+                HostRequest::AgentOutput => self.agent_output(ctx).await,
                 HostRequest::Subagent { .. } => {
                     Err("subagent execution belongs to the runtime".into())
                 }

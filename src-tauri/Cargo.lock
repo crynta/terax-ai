@@ -4949,6 +4949,7 @@ dependencies = [
 name = "terax"
 version = "0.9.0"
 dependencies = [
+ "base64 0.22.1",
  "block2",
  "bytes",
  "dirs 7.0.0",
@@ -4978,6 +4979,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "shared_child",
  "specta",
  "specta-typescript",
@@ -5003,6 +5005,7 @@ dependencies = [
  "tokio",
  "toml 1.1.6+spec-1.1.0",
  "trash",
+ "unicode-segmentation",
  "wasmparser",
  "which",
  "window-vibrancy",

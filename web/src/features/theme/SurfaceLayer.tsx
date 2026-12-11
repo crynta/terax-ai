@@ -2,11 +2,11 @@ import {
   renderStillFrame,
   surfaceFrame,
   surfaceOwnsLayer,
-} from "@shared/modules/theme/surfaceFrame";
+} from "@/features/theme/surfaceFrame";
 import {
   getWindowInactive,
   subscribeWindowInactive,
-} from "@shared/modules/theme/windowActivity";
+} from "@/features/theme/windowActivity";
 import { Portal } from "@solidjs/web";
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 
@@ -44,7 +44,7 @@ export function SurfaceLayer(props: {
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("resize", onResize, { passive: true });
     const id = props.imageId;
-    void import("@shared/modules/theme/bgImageStore")
+    void import("@/features/theme/bgImageStore")
       .then((m) => m.getBgImage(id))
       .then((blob) => {
         if (disposed || !blob) return;

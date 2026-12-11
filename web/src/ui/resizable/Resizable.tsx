@@ -1,13 +1,15 @@
-import { cn } from "@shared/lib/utils";
+import { cn } from "@/core/utils";
 import type { JSX } from "@solidjs/web";
 import {
   createContext,
+  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
   omit,
   onCleanup,
   onSettled,
+  untrack,
   useContext,
 } from "solid-js";
 import {
@@ -31,6 +33,7 @@ type DivProps = Omit<JSX.HTMLAttributes<HTMLDivElement>, "ref" | "style"> & {
 type GroupProps = DivProps & {
   orientation?: Orientation;
   defaultLayout?: Layout;
+  layout?: Layout;
   onLayoutChange?: (layout: Layout) => void;
   onLayoutChanged?: (
     layout: Layout,
@@ -70,6 +73,7 @@ const Group = createContext<{
   layout: () => Layout;
   panels: () => readonly Panel[];
   limits(panel: Panel): Limits;
+  scheduleMeasure(): void;
   register(panel: Panel): () => void;
   panelHandle(panel: Panel): ResizablePanelHandle;
   split(handle: HTMLDivElement): number;
@@ -97,6 +101,7 @@ export function ResizablePanelGroup(props: GroupProps) {
     props,
     "orientation",
     "defaultLayout",
+    "layout",
     "onLayoutChange",
     "onLayoutChanged",
     "elementRef",
@@ -113,11 +118,14 @@ export function ResizablePanelGroup(props: GroupProps) {
   let measuredOrientation: Orientation;
   let topologyKey = "";
   let ordered: Panel[] = [];
+  let orderedIds: string[] = [];
   let current: readonly number[] = [];
   let originalDrag: readonly number[] | undefined;
+  let appliedLayout: Layout | undefined;
   let finishActiveDrag: (() => void) | undefined;
   const notifications: (() => void)[] = [];
   let notifying = false;
+  let measureScheduled = false;
 
   function notify(batch: () => void) {
     notifications.push(batch);
@@ -153,7 +161,7 @@ export function ResizablePanelGroup(props: GroupProps) {
 
   function snapshot() {
     return Object.fromEntries(
-      ordered.map((panel, index) => [panel.id, current[index]]),
+      orderedIds.map((id, index) => [id, current[index]]),
     );
   }
 
@@ -196,9 +204,10 @@ export function ResizablePanelGroup(props: GroupProps) {
     });
   }
 
-  function defaults() {
+  function defaults(declaredLayout: Layout | undefined) {
     const declared = ordered.map(
       ({ id, props: panel }) =>
+        declaredLayout?.[id] ??
         props.defaultLayout?.[id] ??
         (panel.defaultSize === undefined
           ? undefined
@@ -216,8 +225,10 @@ export function ResizablePanelGroup(props: GroupProps) {
     return normalize(sizes, ordered.map(limits));
   }
 
-  function measure() {
-    const nextOrientation = orientation();
+  function measure(
+    declaredLayout: Layout | undefined,
+    nextOrientation: Orientation,
+  ) {
     const vertical = nextOrientation === "vertical";
     const axis = vertical ? "offsetHeight" : "offsetWidth";
     const available =
@@ -238,14 +249,20 @@ export function ResizablePanelGroup(props: GroupProps) {
     });
     const topologyChanged =
       next.length !== ordered.length ||
-      next.some((panel, index) => panel !== ordered[index]);
+      next.some(
+        (panel, index) =>
+          panel !== ordered[index] || panel.id !== orderedIds[index],
+      );
+    const layoutChanged = declaredLayout !== appliedLayout;
     if (
       !topologyChanged &&
+      !layoutChanged &&
       available === pixels &&
       nextOrientation === measuredOrientation
     )
       return;
     finishActiveDrag?.();
+    appliedLayout = declaredLayout;
     if (topologyChanged) {
       if (ordered.length) {
         recentLayouts.delete(topologyKey);
@@ -255,27 +272,47 @@ export function ResizablePanelGroup(props: GroupProps) {
           if (oldest !== undefined) recentLayouts.delete(oldest);
         }
       }
-      for (const panel of ordered) {
-        if (!next.includes(panel)) {
-          expanded.delete(panel.id);
-          previousSizes.delete(panel.id);
-        }
-      }
+      orderedIds = next.map((panel) => panel.id);
+      for (const id of expanded.keys())
+        if (!orderedIds.includes(id)) expanded.delete(id);
+      for (const id of previousSizes.keys())
+        if (!orderedIds.includes(id)) previousSizes.delete(id);
       ordered = next;
-      topologyKey = JSON.stringify(next.map((panel) => panel.id));
+      topologyKey = JSON.stringify(orderedIds);
       setPanels(next);
     }
     const previousLimits = ordered.map(limits);
     measuredOrientation = nextOrientation;
     pixels = available;
-    const measured = topologyChanged
-      ? (recentLayouts.get(topologyKey) ?? defaults())
-      : current.map((size, index) =>
-          size === previousLimits[index].collapsed
-            ? (limits(ordered[index]).collapsed ?? size)
-            : size,
-        );
+    const measured =
+      (layoutChanged || topologyChanged) && declaredLayout
+        ? defaults(declaredLayout)
+        : topologyChanged
+          ? (recentLayouts.get(topologyKey) ?? defaults(declaredLayout))
+          : current.map((size, index) =>
+              size === previousLimits[index].collapsed
+                ? (limits(ordered[index]).collapsed ?? size)
+                : size,
+            );
     report(normalizeLayout(measured), false, true);
+  }
+
+  createEffect(
+    () => [props.layout, orientation()] as const,
+    ([declaredLayout, direction]) => {
+      if (element?.isConnected) measure(declaredLayout, direction);
+    },
+    { defer: true },
+  );
+
+  const measureFromDom = () => measure(props.layout, orientation());
+  function scheduleMeasure() {
+    if (measureScheduled) return;
+    measureScheduled = true;
+    queueMicrotask(() => {
+      measureScheduled = false;
+      if (element.isConnected) measureFromDom();
+    });
   }
 
   function panelHandle(panel: Panel): ResizablePanelHandle {
@@ -325,6 +362,7 @@ export function ResizablePanelGroup(props: GroupProps) {
     panels,
     layout,
     limits,
+    scheduleMeasure,
     panelHandle,
     register(panel: Panel) {
       registered.set(panel.element, panel);
@@ -415,12 +453,10 @@ export function ResizablePanelGroup(props: GroupProps) {
 
   onSettled(() => {
     // Child panels register in their own settled callbacks.
-    queueMicrotask(() => {
-      if (element.isConnected) measure();
-    });
-    const resize = new ResizeObserver(measure);
+    scheduleMeasure();
+    const resize = new ResizeObserver(measureFromDom);
     resize.observe(element);
-    const children = new MutationObserver(measure);
+    const children = new MutationObserver(measureFromDom);
     children.observe(element, { childList: true });
     return () => {
       resize.disconnect();
@@ -473,14 +509,22 @@ export function ResizablePanel(props: PanelProps) {
     "elementRef",
   );
   const group = useGroup();
-  const id = props.id || createUniqueId();
+  const defaultId = createUniqueId();
+  const id = () => props.id || defaultId;
   let element!: HTMLDivElement;
   onSettled(() => {
-    const panel = { id, element, props };
+    const panel = {
+      get id() {
+        return untrack(id);
+      },
+      element,
+      props,
+    };
     const unregister = group.register(panel);
     props.panelRef?.(group.panelHandle(panel));
     return unregister;
   });
+  createEffect(id, group.scheduleMeasure, { defer: true });
 
   return (
     <div
@@ -489,7 +533,7 @@ export function ResizablePanel(props: PanelProps) {
         element = node;
         props.elementRef?.(node);
       }}
-      id={id}
+      id={id()}
       data-panel=""
       data-slot="resizable-panel"
       style={{
@@ -497,13 +541,13 @@ export function ResizablePanel(props: PanelProps) {
         "min-width": "0",
         "min-height": "0",
         "flex-basis":
-          group.layout()[id] === undefined && props.defaultSize !== undefined
+          group.layout()[id()] === undefined && props.defaultSize !== undefined
             ? typeof props.defaultSize === "number"
               ? `${props.defaultSize}px`
               : props.defaultSize
             : "0",
         "flex-grow":
-          group.layout()[id] ?? (props.defaultSize === undefined ? 1 : 0),
+          group.layout()[id()] ?? (props.defaultSize === undefined ? 1 : 0),
         "flex-shrink": 1,
       }}
     >

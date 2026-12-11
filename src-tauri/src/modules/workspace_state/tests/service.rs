@@ -247,3 +247,55 @@ fn workspace_write_creates_its_store_directory_and_replaces_existing_content() {
     write_workspace(&path, b"second").unwrap();
     assert_eq!(std::fs::read(path).unwrap(), b"second");
 }
+
+#[test]
+fn control_caller_stays_in_its_inactive_space() {
+    let mut session = session("unused".into());
+    let original = &session.model.spaces()[0];
+    let caller_space = original.meta.id.clone();
+    let caller_tab = &original.tabs[0];
+    let caller_tab_id = caller_tab.id;
+    let TabKind::Terminal(caller) = &caller_tab.kind else {
+        panic!("startup should create a terminal");
+    };
+    let pane = caller.active_leaf_id;
+
+    session
+        .model
+        .apply(
+            WorkspaceCommand::CreateSpace {
+                name: "Other".into(),
+                root: None,
+                env: WorkspaceEnv::Local,
+            },
+            2.0,
+        )
+        .unwrap();
+    let other = session
+        .model
+        .spaces()
+        .iter()
+        .find(|space| space.meta.id != caller_space)
+        .unwrap()
+        .meta
+        .id
+        .clone();
+    session
+        .model
+        .apply(
+            WorkspaceCommand::SwitchSpace {
+                space_id: other.clone(),
+            },
+            3.0,
+        )
+        .unwrap();
+
+    let matched = resolve_control_context(&session.model, Some(pane)).unwrap();
+    assert_eq!(matched.space_id, caller_space);
+    assert_eq!(matched.tab_id, Some(caller_tab_id));
+    assert_eq!(matched.pane_id, Some(pane));
+    assert_eq!(matched.source, "caller");
+    let fallback = resolve_control_context(&session.model, None).unwrap();
+    assert_eq!(fallback.space_id, other);
+    assert_eq!(fallback.source, "active");
+}
