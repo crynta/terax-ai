@@ -12,7 +12,7 @@ import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const srcAlias = join(root, "src");
+const srcAlias = join(root, "web/src");
 
 export const DEFAULT_WATCH = [
   "@ai-sdk",
@@ -94,7 +94,7 @@ export function traceEager(entry, watch = DEFAULT_WATCH) {
 
 const isCli = process.argv[1] === fileURLToPath(import.meta.url);
 if (isCli) {
-  const entry = process.argv[2] || "src/main.tsx";
+  const entry = process.argv[2] || "web/src/app/main.tsx";
   const watch = process.argv[3] ? process.argv[3].split(",") : DEFAULT_WATCH;
   const { moduleCount, hits } = traceEager(entry, watch);
   console.log(`\nEager graph from ${entry}: ${moduleCount} local modules\n`);

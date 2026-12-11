@@ -23,14 +23,14 @@ import { createViewCacheEntry, getCachedView } from "./viewCache";
 import type { GhosttyTerminalEvent } from "../types";
 
 export const ADAPTED_GHOSTTY_COMMIT =
-  "ad97d331459a0762f7aea5f56fe86748e03b860f";
+  "58deb5fb92503433c9da25047f9e7932b0ef1a2c";
 export const ADAPTED_RESTTY_COMMIT =
   "7700b14a7643ba9240818209ef1e0aa90d83ad77";
 export const ADAPTED_GHOSTTY_WASM_SHA256 =
-  "32b630675916b3122c2c187c640191e90ae848ee9f196ec5fe091681560c1f11";
+  "97c8f427e5b63e5ba1b4980e124a488be9ee29ccf8ccf2ca1475369ac317698a";
 
 export const ADAPTED_GHOSTTY_SCALAR_WASM_SHA256 =
-  "3749923e6d7c9ad8f1919f0072073843d9792dcd41d6628b42f208b1f733aa13";
+  "2baedf2001145f4fd952a21702a42cf8b364247d8bce0ff34c3b2af9b03d01cc";
 
 let wasmSimdAvailable: boolean | undefined;
 

@@ -27,7 +27,7 @@ jobs:
             {"platform":"macos-latest","args":"--target x86_64-apple-darwin","rust-target":"x86_64-apple-darwin"},
             {"platform":"ubuntu-22.04","args":"","rust-target":"x86_64-unknown-linux-gnu","appimage-arch":"x86_64","deb-arch":"amd64"},
             {"platform":"ubuntu-24.04-arm","args":"","rust-target":"aarch64-unknown-linux-gnu","appimage-arch":"aarch64","deb-arch":"arm64"},
-            {"platform":"windows-latest","args":"","rust-target":""}
+            {"platform":"windows-latest","args":"","rust-target":"x86_64-pc-windows-msvc"}
           ]') }}
 
     runs-on: ${{ matrix.platform }}
@@ -45,6 +45,11 @@ jobs:
             libssl-dev \
             patchelf \
             rpm
+
+      - uses: ./.github/actions/native-vt
+        with:
+          platform: ${{ matrix.platform }}
+          target: ${{ matrix.rust-target }}
 
       - uses: pnpm/action-setup@v6
 

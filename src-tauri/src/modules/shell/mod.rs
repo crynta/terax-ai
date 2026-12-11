@@ -3,6 +3,7 @@ pub mod ringbuffer;
 pub mod session;
 
 use std::collections::HashMap;
+use std::io;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -24,7 +25,7 @@ const DEFAULT_TIMEOUT_SECS: u64 = 30;
 const MAX_TIMEOUT_SECS: u64 = 300;
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 pub struct CommandOutput {
     pub stdout: String,
     pub stderr: String,
@@ -38,6 +39,7 @@ pub struct CommandOutput {
 /// the user's interactive PTY — that would fight their input. AI tool calls
 /// are presented in chat as their own structured result.
 #[tauri::command]
+#[specta::specta]
 pub async fn shell_run_command(
     app: tauri::AppHandle,
     command: String,
@@ -65,13 +67,13 @@ pub async fn shell_run_command(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        run_blocking(trimmed, cwd_path, workspace, dur)
+        run_blocking_inner(trimmed, cwd_path, workspace, dur, None)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-fn clamp_timeout(timeout_secs: Option<u64>) -> Duration {
+pub(crate) fn clamp_timeout(timeout_secs: Option<u64>) -> Duration {
     Duration::from_secs(
         timeout_secs
             .unwrap_or(DEFAULT_TIMEOUT_SECS)
@@ -84,15 +86,7 @@ pub(crate) fn run_blocking_inner(
     cwd: Option<String>,
     workspace: WorkspaceEnv,
     dur: Duration,
-) -> Result<CommandOutput, String> {
-    run_blocking(command, cwd, workspace, dur)
-}
-
-fn run_blocking(
-    command: String,
-    cwd: Option<String>,
-    workspace: WorkspaceEnv,
-    dur: Duration,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<CommandOutput, String> {
     let mut cmd = build_oneshot_command(&command, &workspace, cwd.as_deref())?;
     if let (WorkspaceEnv::Local, Some(dir)) = (&workspace, cwd) {
@@ -103,19 +97,40 @@ fn run_blocking(
         .stderr(Stdio::piped());
     crate::modules::proc::hide_console(&mut cmd);
 
-    let captured = capture::run(
-        &mut cmd,
-        dur,
-        Limits {
-            stdout: MAX_OUTPUT_BYTES,
-            stderr: MAX_OUTPUT_BYTES,
-            stop_on_stdout_cap: false,
-        },
-    )
-    .map_err(|e| {
-        log::warn!("shell_run_command failed: {e}");
-        e.to_string()
+    let limits = Limits {
+        stdout: MAX_OUTPUT_BYTES,
+        stderr: MAX_OUTPUT_BYTES,
+        stop_on_stdout_cap: false,
+    };
+    let wsl_stop_unconfirmed = cancelled.is_some() && workspace.is_wsl();
+    if cancelled.is_some_and(|check| check()) {
+        return Err("turn cancelled".into());
+    }
+    let captured = if cancelled.is_some() {
+        capture::run_with_cancellation(&mut cmd, dur, limits, None, cancelled)
+    } else {
+        capture::run(&mut cmd, dur, limits)
+    };
+    shell_output(captured, wsl_stop_unconfirmed)
+}
+
+fn shell_output(
+    captured: io::Result<capture::Captured>,
+    wsl_stop_unconfirmed: bool,
+) -> Result<CommandOutput, String> {
+    let mut captured = captured.map_err(|e| {
+        if wsl_stop_unconfirmed && e.kind() == io::ErrorKind::Interrupted {
+            "turn cancelled; the WSL workload may still be running".to_string()
+        } else {
+            log::warn!("shell_run_command failed: {e}");
+            e.to_string()
+        }
     })?;
+    if wsl_stop_unconfirmed && captured.timed_out {
+        captured
+            .stderr
+            .extend_from_slice(b"\nCommand timed out; the WSL workload may still be running.");
+    }
 
     Ok(CommandOutput {
         stdout: String::from_utf8_lossy(&captured.stdout).into_owned(),
@@ -149,6 +164,7 @@ impl Default for ShellState {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn shell_session_open(
     app: tauri::AppHandle,
     cwd: Option<String>,
@@ -191,6 +207,7 @@ fn register_session(app: &tauri::AppHandle, initial: String, workspace: Workspac
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn shell_session_run(
     app: tauri::AppHandle,
     id: u32,
@@ -224,12 +241,14 @@ pub async fn shell_session_run(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn shell_session_close(state: tauri::State<ShellState>, id: u32) -> Result<(), String> {
     state.sessions.write().unwrap().remove(&id);
     Ok(())
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn shell_bg_spawn(
     app: tauri::AppHandle,
     command: String,
@@ -254,6 +273,7 @@ pub async fn shell_bg_spawn(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn shell_bg_logs(
     state: tauri::State<ShellState>,
     handle: u32,
@@ -270,6 +290,7 @@ pub fn shell_bg_logs(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn shell_bg_kill(state: tauri::State<ShellState>, handle: u32) -> Result<(), String> {
     if let Some(proc) = state.bg.read().unwrap().get(&handle).cloned() {
         proc.kill();
@@ -278,6 +299,7 @@ pub fn shell_bg_kill(state: tauri::State<ShellState>, handle: u32) -> Result<(),
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn shell_bg_list(state: tauri::State<ShellState>) -> Result<Vec<BackgroundProcInfo>, String> {
     let map = state.bg.read().unwrap();
     let mut out = Vec::with_capacity(map.len());
@@ -338,6 +360,10 @@ pub(crate) fn build_oneshot_command(
     }
 }
 
+#[cfg(test)]
+#[path = "tests/stop_status.rs"]
+mod stop_status_tests;
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -348,6 +374,7 @@ mod tests {
             None,
             WorkspaceEnv::Local,
             Duration::from_secs(timeout_secs),
+            None,
         )
         .expect("run")
     }

@@ -5,7 +5,7 @@
  * (TERAX_VISUAL_SOURCE_ROOT), which is how two renderer versions are compared.
  * See README.md for the query parameters and workflow.
  */
-import "@/styles/fonts.css";
+import "@/app/styles/fonts.css";
 
 const params = new URLSearchParams(location.search);
 let fakeRatio = Number(params.get("dpr"));
@@ -109,10 +109,10 @@ const [
   terminalVisuals,
   fonts,
 ] = await Promise.all([
-  import("@/modules/terminal/ghostty/GhosttyCoreRuntime"),
-  import("@/modules/terminal/ghostty/gpu/WebGpuTerminalSurface"),
-  import("@/modules/terminal/ghostty/gpu/terminalVisuals"),
-  import("@/lib/fonts"),
+  import("@/features/terminal/ghostty/GhosttyCoreRuntime"),
+  import("@/features/terminal/ghostty/gpu/WebGpuTerminalSurface"),
+  import("@/features/terminal/ghostty/gpu/terminalVisuals"),
+  import("@/core/fonts"),
 ]);
 
 // Progress marker for debugging a page that never becomes ready.
@@ -195,7 +195,7 @@ const surfaceOptions = {
 async function createSurface(kind: string) {
   if (kind === "webgl") {
     const { WebGlTerminalSurface } = await import(
-      "@/modules/terminal/ghostty/webgl/WebGlTerminalSurface"
+      "@/features/terminal/ghostty/webgl/WebGlTerminalSurface"
     );
     return new WebGlTerminalSurface(surfaceOptions) as unknown as Awaited<
       ReturnType<typeof WebGpuTerminalSurface.create>
@@ -348,7 +348,7 @@ const searchTerm = params.get("search");
 stage("settle");
 // A glob, because a revision without lazily loaded glyph code must still load.
 const lazyGlyphs = Object.values(
-  import.meta.glob("@/modules/terminal/ghostty/gpu/builtin/lazyGlyphs.ts"),
+  import.meta.glob("@/features/terminal/ghostty/gpu/builtin/lazyGlyphs.ts"),
 )[0] as undefined | (() => Promise<{ loadLazyBuiltin(): Promise<void> }>);
 
 async function settle(): Promise<void> {
@@ -567,7 +567,7 @@ const api = {
   },
   /** What the native live-resize notification does on macOS. */
   async gesture(active: boolean) {
-    const module = await import("@/modules/terminal/lib/terminalResizeGesture");
+    const module = await import("@/core/terminalResizeGesture");
     module.setNativeLiveResize(active);
     await frames(2);
   },
@@ -597,7 +597,7 @@ const api = {
     };
     // A glob, because a revision without the generator must still load.
     const loadBuiltin = Object.values(
-      import.meta.glob("@/modules/terminal/ghostty/gpu/BuiltinGlyphs.ts"),
+      import.meta.glob("@/features/terminal/ghostty/gpu/BuiltinGlyphs.ts"),
     )[0] as undefined | (() => Promise<Record<string, any>>);
     if (loadBuiltin) {
       const builtin = await loadBuiltin();
@@ -615,7 +615,7 @@ const api = {
     return report;
   },
   async runtime() {
-    const module = await import("@/modules/terminal/ghostty/gpu/WebGpuTerminalRuntime");
+    const module = await import("@/features/terminal/ghostty/gpu/WebGpuTerminalRuntime");
     return module.webGpuTerminalRuntimeDiagnostics();
   },
 };
@@ -641,7 +641,7 @@ if (autoCapture) {
 // by driving prepareFrame and encode directly (no scheduler), after a warm-up.
 const benchKind = params.get("bench");
 if (benchKind) {
-  const runtimeModule = await import("@/modules/terminal/ghostty/gpu/WebGpuTerminalRuntime");
+  const runtimeModule = await import("@/features/terminal/ghostty/gpu/WebGpuTerminalRuntime");
   const runtime = await runtimeModule.getWebGpuTerminalRuntime();
   const resources = runtime.resources();
   // The scheduler must not render concurrently with the measured calls.

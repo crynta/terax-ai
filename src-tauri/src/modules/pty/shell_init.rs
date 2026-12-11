@@ -144,7 +144,7 @@ pub fn detect_shell_name() -> String {
     }
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, specta::Type)]
 pub struct ShellInfo {
     pub name: String,
     pub path: String,

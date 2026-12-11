@@ -1,0 +1,52 @@
+{
+  "spaces": [
+    {
+      "id": "default",
+      "name": "Default",
+      "root": "C:/Users/example",
+      "env": { "kind": "local" },
+      "createdAt": 1785493600000,
+      "updatedAt": 1785493600000
+    },
+    {
+      "id": "sp-example",
+      "name": "Development",
+      "root": "/home/example/src",
+      "env": { "kind": "wsl", "distro": "Ubuntu" },
+      "color": 2,
+      "createdAt": 1785493602000,
+      "updatedAt": 1785493603000
+    }
+  ],
+  "activeId": "sp-example",
+  "state:default": {
+    "activeTabIndex": 1,
+    "tabs": [
+      { "kind": "terminal", "tree": { "kind": "leaf", "cwd": "C:/Users/example", "active": true } },
+      { "kind": "editor", "path": "D:/work/package.json" }
+    ]
+  },
+  "state:sp-example": {
+    "activeTabIndex": 0,
+    "tabs": [
+      {
+        "kind": "terminal",
+        "tree": {
+          "kind": "split",
+          "dir": "row",
+          "children": [
+            { "kind": "leaf", "cwd": "/home/example/src", "active": true },
+            {
+              "kind": "split",
+              "dir": "col",
+              "children": [
+                { "kind": "leaf", "cwd": "/home/example/src/project" },
+                { "kind": "leaf" }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

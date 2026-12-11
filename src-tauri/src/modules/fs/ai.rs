@@ -1,3 +1,5 @@
+mod mutation;
+
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -5,7 +7,7 @@ use std::path::{Path, PathBuf};
 use globset::{Glob, GlobSetBuilder};
 use ignore::WalkBuilder;
 use regex::RegexBuilder;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use super::file::ReadResult;
 use super::grep::{GlobHit, GlobResponse, GrepHit, GrepResponse};
@@ -149,6 +151,7 @@ pub fn read_file(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_read_file(
     app: tauri::AppHandle,
     path: String,
@@ -165,6 +168,7 @@ pub async fn ai_read_file(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_read_dir(
     app: tauri::AppHandle,
     path: String,
@@ -202,7 +206,26 @@ fn walk(registry: &WorkspaceRegistry, root: &Path) -> Result<ignore::Walk, Strin
         .build())
 }
 
+pub(crate) struct SearchScope {
+    pub workspace: Option<WorkspaceEnv>,
+    pub cancel: Option<terax_ai::tools::Cancellation>,
+}
+
+impl SearchScope {
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|cancel| *cancel.borrow())
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.cancelled() {
+            return Err("turn cancelled".into());
+        }
+        Ok(())
+    }
+}
+
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_glob(
     app: tauri::AppHandle,
     pattern: String,
@@ -210,9 +233,30 @@ pub async fn ai_glob(
     max_results: Option<usize>,
     workspace: Option<WorkspaceEnv>,
 ) -> Result<GlobResponse, String> {
+    glob_scoped(
+        app,
+        pattern,
+        root,
+        max_results,
+        SearchScope {
+            workspace,
+            cancel: None,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn glob_scoped(
+    app: tauri::AppHandle,
+    pattern: String,
+    root: String,
+    max_results: Option<usize>,
+    scope: SearchScope,
+) -> Result<GlobResponse, String> {
     super::blocking(move || {
+        scope.check()?;
         let registry = app.state::<WorkspaceRegistry>();
-        let workspace = WorkspaceEnv::from_option(workspace);
+        let workspace = WorkspaceEnv::from_option(scope.workspace.clone());
         let root_path = authorized(&registry, &resolve_path(&root, &workspace))?;
         let matcher = Glob::new(&pattern)
             .map_err(|e| e.to_string())?
@@ -220,7 +264,11 @@ pub async fn ai_glob(
         let cap = max_results.unwrap_or(500).clamp(1, 2000);
         let mut hits = Vec::new();
         let mut truncated = false;
-        for entry in walk(&registry, &root_path)?.flatten() {
+        for entry in walk(&registry, &root_path)? {
+            scope.check()?;
+            let Ok(entry) = entry else {
+                continue;
+            };
             if !entry.file_type().is_some_and(|kind| kind.is_file()) {
                 continue;
             }
@@ -239,6 +287,7 @@ pub async fn ai_glob(
                 rel: super::to_canon(rel),
             });
         }
+        scope.check()?;
         Ok(GlobResponse { hits, truncated })
     })
     .await
@@ -247,10 +296,12 @@ pub async fn ai_glob(
 fn matching_lines<'a>(
     content: &'a str,
     matcher: &'a regex::Regex,
+    mut cancelled: impl FnMut() -> bool + 'a,
 ) -> impl Iterator<Item = (usize, &'a str)> + 'a {
     content
         .split_terminator('\n')
         .enumerate()
+        .take_while(move |(line, _)| line % 256 != 0 || !cancelled())
         .filter(|(_, text)| matcher.is_match(text))
 }
 
@@ -266,6 +317,7 @@ fn clip_line(text: &str) -> String {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn ai_grep(
     app: tauri::AppHandle,
     pattern: String,
@@ -275,9 +327,34 @@ pub async fn ai_grep(
     max_results: Option<usize>,
     workspace: Option<WorkspaceEnv>,
 ) -> Result<GrepResponse, String> {
+    grep_scoped(
+        app,
+        pattern,
+        root,
+        glob,
+        case_insensitive,
+        max_results,
+        SearchScope {
+            workspace,
+            cancel: None,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn grep_scoped(
+    app: tauri::AppHandle,
+    pattern: String,
+    root: String,
+    glob: Option<Vec<String>>,
+    case_insensitive: Option<bool>,
+    max_results: Option<usize>,
+    scope: SearchScope,
+) -> Result<GrepResponse, String> {
     super::blocking(move || {
+        scope.check()?;
         let registry = app.state::<WorkspaceRegistry>();
-        let workspace = WorkspaceEnv::from_option(workspace);
+        let workspace = WorkspaceEnv::from_option(scope.workspace.clone());
         let root_path = authorized(&registry, &resolve_path(&root, &workspace))?;
         let matcher = RegexBuilder::new(&pattern)
             .case_insensitive(case_insensitive.unwrap_or(false))
@@ -292,7 +369,11 @@ pub async fn ai_grep(
         let mut hits = Vec::new();
         let mut files_scanned = 0;
         let mut truncated = false;
-        'files: for entry in walk(&registry, &root_path)?.flatten() {
+        'files: for entry in walk(&registry, &root_path)? {
+            scope.check()?;
+            let Ok(entry) = entry else {
+                continue;
+            };
             if !entry.file_type().is_some_and(|kind| kind.is_file()) {
                 continue;
             }
@@ -308,7 +389,7 @@ pub async fn ai_grep(
                 continue;
             };
             files_scanned += 1;
-            for (line, text) in matching_lines(&content, &matcher) {
+            for (line, text) in matching_lines(&content, &matcher, || scope.cancelled()) {
                 if hits.len() == cap {
                     truncated = true;
                     break 'files;
@@ -321,6 +402,7 @@ pub async fn ai_grep(
                 });
             }
         }
+        scope.check()?;
         Ok(GrepResponse {
             hits,
             truncated,
@@ -329,6 +411,183 @@ pub async fn ai_grep(
         })
     })
     .await
+}
+
+pub(crate) async fn runtime_canonicalize(
+    app: tauri::AppHandle,
+    path: String,
+    workspace: WorkspaceEnv,
+) -> Result<String, String> {
+    super::blocking(move || {
+        let path = authorized(
+            &app.state::<WorkspaceRegistry>(),
+            &resolve_path(&path, &workspace),
+        )?;
+        runtime_display_path(&path, &workspace)
+    })
+    .await
+}
+
+fn runtime_display_path(
+    path: &Path,
+    #[cfg_attr(not(windows), allow(unused_variables))] workspace: &WorkspaceEnv,
+) -> Result<String, String> {
+    let canonical = super::to_canon(path);
+    #[cfg(windows)]
+    if let WorkspaceEnv::Wsl { distro } = workspace {
+        return super::file::canonical_wsl_path(&canonical, distro);
+    }
+    Ok(canonical)
+}
+
+pub(crate) enum RuntimeMutation {
+    Directory,
+    File {
+        content: String,
+        expected: Option<String>,
+        new_file: bool,
+    },
+}
+
+fn ensure_runtime_writable(path: &Path, app: &tauri::AppHandle) -> Result<(), String> {
+    readable(path)?;
+    let display = super::to_canon(path);
+    terax_ai::tools::security::check_writable(&display)?;
+    for directory in [
+        app.path().app_data_dir(),
+        app.path().app_config_dir(),
+        app.path().app_cache_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let canonical = std::fs::canonicalize(&directory).unwrap_or(directory);
+        if path.starts_with(canonical) {
+            return Err("refused application state directory".into());
+        }
+    }
+    Ok(())
+}
+
+fn mutation_path(app: &tauri::AppHandle, path: &Path) -> Result<PathBuf, String> {
+    ensure_runtime_writable(path, app)?;
+    let registry = app.state::<WorkspaceRegistry>();
+    let mut ancestor = path;
+    let mut suffix = Vec::new();
+    loop {
+        match std::fs::canonicalize(ancestor) {
+            Ok(mut result) => {
+                if !registry.is_authorized(&result) {
+                    return Err("AI path is outside the authorized workspace".into());
+                }
+                for name in suffix.into_iter().rev() {
+                    result.push(name);
+                }
+                ensure_runtime_writable(&result, app)?;
+                return Ok(result);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if std::fs::symlink_metadata(ancestor).is_ok() {
+                    return Err("AI mutation refused a dangling link".into());
+                }
+                let name = ancestor.file_name().ok_or("missing AI path ancestor")?;
+                suffix.push(name);
+                ancestor = ancestor.parent().ok_or("missing AI path ancestor")?;
+            }
+            Err(error) => return Err(path_error(error)),
+        }
+    }
+}
+
+pub(crate) async fn runtime_mutate(
+    app: tauri::AppHandle,
+    path: String,
+    workspace: WorkspaceEnv,
+    mutation: RuntimeMutation,
+    cancel: terax_ai::tools::Cancellation,
+) -> Result<(), String> {
+    let work_app = app.clone();
+    let (path, file_written) = super::blocking(move || {
+        let _serialized = super::FILE_MUTATIONS
+            .lock()
+            .map_err(|_| "AI file mutation lock poisoned")?;
+        if *cancel.borrow() {
+            return Err("turn cancelled".into());
+        }
+        terax_ai::tools::security::check_writable(&path)?;
+        let requested = resolve_path(&path, &workspace);
+        let target = mutation_path(&work_app, &requested)?;
+        let display = runtime_display_path(&target, &workspace)?;
+        #[cfg(windows)]
+        let path = path.replace('\\', "/");
+        if display.trim_end_matches('/') != path.trim_end_matches('/') {
+            return Err("AI destination changed since it was resolved".into());
+        }
+        let metadata = match std::fs::symlink_metadata(&target) {
+            Ok(meta) => Some(meta),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(path_error(error)),
+        };
+        let file_written = match mutation {
+            RuntimeMutation::Directory => {
+                if metadata.is_some() {
+                    return Err(format!("already exists: {}", target.display()));
+                }
+                mutation::create_tree(&target, || {
+                    if *cancel.borrow() {
+                        return Err("turn cancelled".into());
+                    }
+                    Ok(())
+                })?;
+                false
+            }
+            RuntimeMutation::File {
+                content,
+                expected,
+                new_file,
+            } => {
+                if metadata.as_ref().is_some_and(|meta| !meta.is_file()) {
+                    return Err("AI writes require a regular file".into());
+                }
+                mutation::write(
+                    &target,
+                    content.as_bytes(),
+                    metadata.as_ref(),
+                    new_file,
+                    expected.as_deref().map(str::as_bytes),
+                    || {
+                        if *cancel.borrow() {
+                            return Err("turn cancelled".into());
+                        }
+                        if mutation_path(&work_app, &requested)? != target {
+                            return Err("AI destination changed during write".into());
+                        }
+                        if let Some(expected) = expected.as_deref() {
+                            let registry = work_app.state::<WorkspaceRegistry>();
+                            match read_file(&registry, &target, 10 * 1024 * 1024)? {
+                                ReadResult::Text { content, .. } if content == expected => {}
+                                _ => return Err("file changed since it was read".into()),
+                            }
+                        }
+                        Ok(())
+                    },
+                )?;
+                true
+            }
+        };
+        if metadata.is_none() {
+            super::mutate::note_changed(&work_app.state::<super::index::FileIndexState>(), &target);
+        }
+        Ok((path, file_written))
+    })
+    .await?;
+    if file_written {
+        let _ = app.emit(
+            "fs:file-written",
+            super::file::FileWrittenEvent { path, source: None },
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -423,15 +682,28 @@ mod tests {
     #[test]
     fn grep_has_no_phantom_lines_and_bounds_native_hit_text() {
         let empty = regex::Regex::new("^$").unwrap();
-        assert_eq!(matching_lines("hello\n", &empty).count(), 0);
-        assert_eq!(matching_lines("", &empty).count(), 0);
+        assert_eq!(matching_lines("hello\n", &empty, || false).count(), 0);
+        assert_eq!(matching_lines("", &empty, || false).count(), 0);
         assert_eq!(
-            matching_lines("\n", &empty).collect::<Vec<_>>(),
+            matching_lines("\n", &empty, || false).collect::<Vec<_>>(),
             vec![(0, "")]
         );
         assert_eq!(clip_line("short"), "short");
         let text = "界".repeat(1_000_000);
         assert_eq!(clip_line(&text), format!("{}…[+999840]", "界".repeat(160)));
+    }
+
+    #[test]
+    fn grep_line_iteration_observes_cancellation_between_batches() {
+        let content = "match\n".repeat(512);
+        let pattern = regex::Regex::new("match").unwrap();
+        let mut checks = 0;
+        let found = matching_lines(&content, &pattern, || {
+            checks += 1;
+            checks == 2
+        })
+        .count();
+        assert_eq!(found, 256);
     }
 
     #[test]
