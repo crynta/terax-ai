@@ -1,0 +1,44 @@
+name: Set up native VT
+description: Verify native VT build inputs and cache the target archive
+inputs:
+  platform:
+    description: Runner image label
+    required: true
+  target:
+    description: Rust target triple
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install minisign (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/../../../scripts/install-minisign-linux.sh"
+
+    - name: Install minisign (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: brew install minisign
+
+    - name: Install minisign (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: choco install minisign --yes --no-progress
+
+    - uses: ilammy/msvc-dev-cmd@v1
+      if: runner.os == 'Windows'
+
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
+    - name: Provision verified Ghostty VT and Zig inputs
+      shell: bash
+      run: |
+        python scripts/provision-native-vt.py
+        printf 'TERAX_VT_ARCHIVE_DIR=%s/.tools/vt-archives\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+
+    - uses: actions/cache@v6
+      with:
+        path: .tools/vt-archives/libghostty-vt-1.1.0/${{ inputs.target }}
+        key: ghostty-vt-1.1.0-${{ inputs.platform }}-${{ runner.arch }}-${{ inputs.target }}-${{ hashFiles('scripts/provision-native-vt.py', 'src-tauri/crates/terax-vt-sys/build.rs') }}

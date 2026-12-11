@@ -2,7 +2,7 @@ use serde::Serialize;
 use std::sync::Mutex;
 use tauri::State;
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PresentationSnapshot {
     revision: u64,
@@ -49,6 +49,7 @@ struct Change {
 pub struct WindowPresentationState(Mutex<PresentationSnapshot>);
 
 #[tauri::command]
+#[specta::specta]
 pub fn window_presentation_state(
     state: State<'_, WindowPresentationState>,
 ) -> PresentationSnapshot {

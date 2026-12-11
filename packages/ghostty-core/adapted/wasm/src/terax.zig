@@ -648,10 +648,30 @@ const StreamHandler = struct {
 
     fn deviceStatusReport(
         self: *StreamHandler,
-        req: ghostty.device_status.Request,
+        value: StreamAction.Value(.device_status),
     ) !void {
-        switch (req) {
+        switch (value.request) {
             .operating_status => try self.appendOutput("\x1b[0n"),
+            .printer_status,
+            .udk_status,
+            .locator_status,
+            .locator_type,
+            .macro_space,
+            .data_integrity,
+            .multiple_sessions,
+            => try self.appendOutput(ghostty.device_status.fixedReport(value.request).?),
+            .keyboard_status => {
+                var buf: [ghostty.device_status.max_keyboard_report_encode_size]u8 = undefined;
+                var writer: std.Io.Writer = .fixed(&buf);
+                try ghostty.device_status.encodeKeyboardReport(&writer, .level_2);
+                try self.appendOutput(writer.buffered());
+            },
+            .memory_checksum => {
+                var buf: [ghostty.device_status.max_memory_checksum_report_encode_size]u8 = undefined;
+                var writer: std.Io.Writer = .fixed(&buf);
+                try ghostty.device_status.encodeMemoryChecksumReport(&writer, value.id);
+                try self.appendOutput(writer.buffered());
+            },
             .cursor_position => {
                 const pos = self.cursorReportPos();
 
@@ -732,10 +752,6 @@ const StreamHandler = struct {
             .csi_21_t => unreachable,
         }
         try self.appendOutput(writer.buffered());
-    }
-
-    fn reportXtversion(self: *StreamHandler) !void {
-        try self.appendOutput("\x1bP>|ghostty 1.3.2-dev\x1b\\");
     }
 
     fn colorOperation(
@@ -859,9 +875,15 @@ const StreamHandler = struct {
             .request_mode => try self.requestMode(value.mode),
             .request_mode_unknown => try self.requestModeUnknown(value.mode, value.ansi),
             .size_report => try self.sizeReport(value),
-            .xtversion => try self.reportXtversion(),
+            .xtversion => try self.appendOutput("\x1bP>|libghostty\x1b\\"),
             .device_attributes => try self.deviceAttributes(value),
-            .device_status => try self.deviceStatusReport(value.request),
+            .device_status => try self.deviceStatusReport(value),
+            .modify_key_query => {
+                var buf: [16]u8 = undefined;
+                const report = try self.term.modifyOtherKeysReport(&buf);
+                try self.appendOutput("\x1b[");
+                try self.appendOutput(report);
+            },
             .kitty_keyboard_query => try self.queryKittyKeyboard(),
             .color_operation => try self.colorOperation(value),
             .dcs_hook => try self.dcsHook(value),
@@ -1179,7 +1201,7 @@ const SequenceView = struct {
 const GlyphTable = struct {
     stream: std.ArrayListUnmanaged(u32) = .empty,
     offsets: std.ArrayListUnmanaged(u32) = .empty,
-    ascii: [ascii_glyph_slots]u32 = [_]u32{0} ** ascii_glyph_slots,
+    ascii: [ascii_glyph_slots]u32 = @splat(0),
     singles: std.AutoHashMapUnmanaged(u32, u32) = .empty,
     sequences: std.HashMapUnmanaged(
         u32,
@@ -1942,7 +1964,9 @@ pub export fn restty_encode_key(
     h.key_output_len = 0;
     const action = std.enums.fromInt(ghostty.input.KeyAction, action_value) orelse
         return @intFromEnum(ErrorCode.invalid_arg);
-    const key = std.enums.fromInt(ghostty.input.Key, key_value) orelse
+    // The web key numbering predates Fn in Ghostty's enum.
+    if (key_value >= @intFromEnum(ghostty.input.Key.paste)) return @intFromEnum(ErrorCode.invalid_arg);
+    const key = std.enums.fromInt(ghostty.input.Key, key_value + @as(i32, @intFromBool(key_value >= @intFromEnum(ghostty.input.Key.@"fn")))) orelse
         return @intFromEnum(ErrorCode.invalid_arg);
     if (unshifted_codepoint > 0x10FFFF) return @intFromEnum(ErrorCode.invalid_arg);
 

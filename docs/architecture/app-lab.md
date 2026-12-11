@@ -1,6 +1,6 @@
 # App lab: resource benchmark of the real application
 
-`scripts/app-lab` measures the **real** Terax app (full React shell, real PTYs, real
+`scripts/app-lab` measures the **real** Terax app (Solid shell, real PTYs, real
 tabs and splits, real window, the release profile users run) instead of the synthetic
 renderer in `scripts/renderer-profile`. It exists because the renderer lab did not reproduce
 what the user sees every day: memory that jumps on every tab switch and does not come back.
@@ -8,7 +8,7 @@ Reports are written to the output directory you pass; they are never committed.
 
 Nothing of it ships. The Rust side is behind the cargo feature `bench`, the frontend behind
 `TERAX_BENCH=1` (a Vite `define` that is the literal `false` otherwise, so the driver, its
-lazy chunk and every bench-only string are removed before bundling). `src/app/dist-budget.test.ts`
+lazy chunk and every bench-only string are removed before bundling). `web/src/app/tests/dist-budget.test.ts`
 builds the normal frontend and fails if any `bench` chunk or marker string is emitted.
 
 ## Running
@@ -17,9 +17,11 @@ builds the normal frontend and fails if any `bench` chunk or marker string is em
 # one scenario against this checkout (builds the bench app first; release, private target dir)
 python3 scripts/app-lab/run.py --scenario tabs --target-dir /tmp/app-lab-target --report tabs.json
 
-# measure a pristine revision instead of the working tree (HEAD or any rev, plus the overlay)
+# measure a pristine revision that contains the app-lab driver
 scripts/app-lab/export-tree.sh /tmp/app-lab-src HEAD
 python3 scripts/app-lab/run.py --scenario tabs --source /tmp/app-lab-src --target-dir /tmp/app-lab-target
+
+# export-tree reports when to install the exported revision's dependencies before running.
 
 python3 scripts/app-lab/run.py --compare base.json [base2.json ...] --candidate cand.json
 python3 scripts/app-lab/app_report.py report1.json report2.json    # one comparable line per report
@@ -46,6 +48,8 @@ not.
 | `occlusion` | window ordered out and back 20 times (3 s hidden, 2 s visible) |
 | `agents-steady` | 1 visible plus 6 hidden agent tabs for 60 s |
 | `idle` | one idle shell for 30 s |
+| `split-drag` | synthetic native pointer drags across a divider between two live terminal panes |
+| `fs-churn` | a terminal workload and recurring source edits and builds with explorer directories expanded |
 | `input` | real key events and input-method calls into a raw-mode PTY reader; pass/fail lines in `page.log` (no measurements) |
 
 Options that matter: `--window WxH` (default 1280x820 points), `--cwd-shell` / `--cwd-agent`
@@ -59,15 +63,14 @@ region from `vmmap -v`), `--valve EVERY_S:CHUNKS:MB` (allocation-pressure GC pro
 
 ### Experiment toggles
 
-`--toggle NAME=VALUE` sets `localStorage["terax:bench:NAME"]` before the app starts; product code
-may read it through `benchFlag` / `benchFlagOn` (`src/bench/flags.ts`, a constant `null` when
-`__TERAX_BENCH__` is false). The hooks used for the tab-switch investigation touch files that
-change often (`WebGpuTerminalSurface.ts`, `CanvasBackingStore.ts`, `useGhosttyTerminalSession.ts`,
-`TerminalStack.tsx`), so they are kept as a patch against `ee836e1`:
+`--toggle NAME=VALUE` seeds `localStorage["terax:bench:NAME"]` before application startup.
+The tab-switch experiment patch targets the original renderer. It applies to `cedc32c9`,
+the first revision with the legacy app-lab driver and its `benchFlag` helpers.
 
 ```sh
-scripts/app-lab/export-tree.sh /tmp/app-lab-exp HEAD
-(cd /tmp/app-lab-exp && patch -p1 < scripts/app-lab/experiments/tab-switch-toggles.patch)
+scripts/app-lab/export-tree.sh /tmp/app-lab-exp cedc32c9
+git -C /tmp/app-lab-exp apply "$PWD/scripts/app-lab/experiments/tab-switch-toggles.patch"
+(cd /tmp/app-lab-exp && pnpm install --frozen-lockfile)
 python3 scripts/app-lab/run.py --scenario tabs --variant saps --source /tmp/app-lab-exp \
     --target-dir /tmp/app-lab-target-exp --toggle fixed-backing=2560x1700
 ```
@@ -91,7 +94,7 @@ bordered tool block every 7 s, 300 lines of history).
 
 ## What is measured
 
-The scenario driver (`src/bench`, mounted by `App.tsx` only when `__TERAX_BENCH__`) uses the app's
+The scenario driver (`web/src/features/bench/`, mounted by `App.tsx` only when `__TERAX_BENCH__`) uses the app's
 own tab actions (`setActiveId`, `newTab`, `newAgentGroupTab`, `splitActivePane`) and
 `whenSessionReady` / `writeToSession`. Each phase posts an event to the orchestrator's local HTTP
 server (the `scripts/pty-smoke` pattern); the page waits until the orchestrator has sampled.

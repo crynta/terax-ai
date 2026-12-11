@@ -24,11 +24,11 @@ The app must already be running. A command launched inside a Terax pane targets 
 - `src-tauri/crates/terax-control-protocol` contains dependency-light request, response, error, descriptor, and method types shared by the app and CLI.
 - `src-tauri/crates/terax-cli` contains the standalone console client. It intentionally avoids Clap, Tokio, reqwest, and Tauri.
 - `src-tauri/src/modules/control.rs` owns endpoint discovery, authentication, message limits, concurrency limits, timeouts, path canonicalization, and request routing.
-- `src/modules/control/` maps a caller pane to its tab and space, then performs the small set of UI-only actions.
-- `terax-control-protocol::hook` holds the hook method types, the per-agent payload adapters, payload trimming and decision rendering. `src-tauri/src/modules/agent_events.rs` serves the method, and `src/modules/control/agents.ts` is the frontend API.
+- `src-tauri/src/modules/workspace_state/mod.rs` resolves the caller pane or active UI context against all spaces. `web/src/features/control/bridge.ts` opens the authorized file and replies from the main window.
+- `terax-control-protocol::hook` holds the hook method types, the per-agent payload adapters, payload trimming and decision rendering. `src-tauri/src/modules/agent_events.rs` serves the method, and `web/src/features/agents/decisionReadiness.ts` announces whether the main window can handle decisions.
 - `scripts/build-cli.mjs` builds the target-specific helper expected by Tauri's `externalBin` bundler.
 
-Rust handles `ping`, `capabilities`, authentication, and file validation directly. Actions that must mutate React state are emitted to the main webview and completed through `control_respond`. This keeps OS validation in Rust without duplicating the tab model outside React.
+Rust handles `ping`, `capabilities`, authentication, file authorization, and workspace context directly. It forwards `identify` and `open` to the main webview and bounds the wait for `control_respond`. The Solid bridge opens the editor with the typed workspace command and queues line navigation against the returned tab ID.
 
 ## Transport and authentication
 
@@ -79,7 +79,7 @@ These limits are explicit so unsupported paths fail as unavailable instead of si
 
 1. Add the method constant and typed parameters to `terax-control-protocol`.
 2. Validate authentication, protocol version, bounds, and OS-facing inputs in Rust.
-3. Handle the method in Rust when it does not require React state. Route only UI-bound work to the frontend.
+3. Handle the method in Rust when it does not require view state. Route only UI-bound work to the frontend.
 4. Resolve the explicit caller pane before falling back to active UI state.
 5. Return structured errors and keep `--json` output stable.
 6. Add protocol, parser, routing, platform, and size checks.

@@ -8,7 +8,7 @@ import {
   peakStackBytes,
   readWasmLayout,
   runStackWorkloads,
-} from "../src/modules/terminal/ghostty/wasmStackProbe";
+} from "../web/src/features/terminal/ghostty/wasmStackProbe";
 
 const reports: unknown[] = [];
 const stackReports: unknown[] = [];
