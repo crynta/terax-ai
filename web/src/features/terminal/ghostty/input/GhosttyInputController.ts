@@ -324,7 +324,11 @@ export class GhosttyInputController {
         return;
       }
       if (data && this.options.model.nativeInput) {
-        this.options.model.nativeInput({ kind: "key", ...data });
+        const accepted = this.options.model.nativeInput({
+          kind: "key",
+          ...data,
+        });
+        if (!accepted || !(flags & KITTY_REPORT_EVENT_TYPES)) return;
         if (waiting.released)
           this.options.model.nativeInput({
             kind: "key",

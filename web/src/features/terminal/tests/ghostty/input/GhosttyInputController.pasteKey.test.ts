@@ -244,6 +244,41 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
     },
   );
 
+  it.each([
+    [3, true, true],
+    [3, true, false],
+    [3, false, true],
+    [3, false, false],
+    [0, true, true],
+    [0, true, false],
+  ] as const)(
+    "pairs native Ctrl+V releases with accepted event-reporting presses (flags %i, accepted %s, late %s)",
+    async (flags, accepted, late) => {
+      const { controller, model, key } = harness(flags);
+      const nativeInput = vi.fn(() => accepted);
+      model.nativeInput = nativeInput;
+      try {
+        key("keydown");
+        if (late) key("keyup", false, false);
+        clipboard.resolve("");
+        await settle();
+        if (!late) key("keyup", false, false);
+        expect(nativeInput).toHaveBeenNthCalledWith(
+          1,
+          expect.objectContaining({ action: KeyAction.PRESS, mods: Mods.CTRL }),
+        );
+        if (accepted && flags === 3) {
+          expect(nativeInput).toHaveBeenCalledTimes(2);
+          expect(nativeInput).toHaveBeenLastCalledWith(
+            expect.objectContaining({ action: KeyAction.RELEASE, mods: 0 }),
+          );
+        } else expect(nativeInput).toHaveBeenCalledOnce();
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
   it("does not replace a pending press when the held paste key repeats", async () => {
     const { controller, key, sent } = harness(3);
     try {
