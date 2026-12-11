@@ -198,6 +198,52 @@ it("hands theme editing off before closing and removes an active custom theme", 
   );
 });
 
+it("keeps settings open for a retry if the editor misses the theme request", async () => {
+  const view = mount();
+  const edit = view.getByRole("button", { name: "Edit My custom theme" });
+  ipc.emit.mockRejectedValueOnce(new Error("window unavailable"));
+  fireEvent.click(edit);
+  flush();
+  await vi.waitFor(() => expect(edit.hasAttribute("disabled")).toBe(false));
+  expect(ipc.close).not.toHaveBeenCalled();
+  fireEvent.click(edit);
+  await vi.waitFor(() => expect(ipc.close).toHaveBeenCalledOnce());
+  expect(ipc.emit).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the local theme file when the native delete fails", async () => {
+  const view = mount({ themeId: "terax-default" });
+  const remove = view.getByRole("button", { name: "Remove My custom theme" });
+  ipc.themesCustomDelete.mockRejectedValueOnce(new Error("save failed"));
+  fireEvent.click(remove);
+  flush();
+  await vi.waitFor(() => expect(remove.hasAttribute("disabled")).toBe(false));
+  expect(ipc.themesCustomDelete).toHaveBeenCalledWith(customTheme.id);
+  expect(ipc.fsDelete).not.toHaveBeenCalled();
+});
+
+it.each(["missing", "a directory"])(
+  "removes an imported theme without deleting a path that is %s",
+  async (kind) => {
+    const view = mount({ themeId: "terax-default" });
+    const remove = view.getByRole("button", { name: "Remove My custom theme" });
+    ipc.fsStat.mockResolvedValueOnce({ kind: "dir" });
+    if (kind === "missing")
+      ipc.fsStat.mockRejectedValueOnce(new Error("missing"));
+    else ipc.fsStat.mockResolvedValueOnce({ kind: "dir" });
+    fireEvent.click(remove);
+    flush();
+    await vi.waitFor(() => expect(remove.hasAttribute("disabled")).toBe(false));
+    expect(ipc.themesCustomDelete).toHaveBeenCalledWith(customTheme.id);
+    expect(ipc.fsStat).toHaveBeenLastCalledWith(
+      "/terax/config/themes/my-custom.terax-theme",
+      null,
+      null,
+    );
+    expect(ipc.fsDelete).not.toHaveBeenCalled();
+  },
+);
+
 it("renders appearance preferences and updates image settings atomically", async () => {
   const view = mount({
     backgroundKind: "image",
