@@ -1,0 +1,34 @@
+{
+  "spaces": [
+    {
+      "id": "default",
+      "name": "Default",
+      "root": "/Users/example",
+      "env": { "kind": "local" },
+      "createdAt": 1773565200000,
+      "updatedAt": 1773565201000
+    }
+  ],
+  "activeId": "default",
+  "state:default": {
+    "activeTabIndex": 1,
+    "tabs": [
+      {
+        "kind": "terminal",
+        "customTitle": "Build",
+        "blocks": true,
+        "tree": {
+          "kind": "split",
+          "dir": "col",
+          "children": [
+            { "kind": "leaf", "cwd": "/Users/example/work" },
+            { "kind": "leaf", "cwd": "/Users/example/work/scripts", "active": true }
+          ]
+        }
+      },
+      { "kind": "editor", "path": "/Users/example/work/config.json" },
+      { "kind": "markdown", "path": "/Users/example/work/README.md" },
+      { "kind": "preview", "url": "http://localhost:5173/docs" }
+    ]
+  }
+}

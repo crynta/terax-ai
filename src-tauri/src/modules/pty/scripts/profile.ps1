@@ -3,8 +3,7 @@
 # boundaries. C comes from a PSConsoleHostReadLine wrapper (PowerShell has no
 # preexec hook).
 
-# StrictMode treats a missing $global: as an error (#930). Probe the
-# variable drive instead of reading an unset value.
+# Under StrictMode, check that the global marker exists before reading it.
 if ((Test-Path Variable:global:__TERAX_HOOKS_LOADED) -and
     $global:__TERAX_HOOKS_LOADED) { return }
 $global:__TERAX_HOOKS_LOADED = $true
