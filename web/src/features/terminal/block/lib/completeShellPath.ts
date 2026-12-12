@@ -18,7 +18,11 @@ export type PathResult = {
 function pathParts(token: string, windows: boolean): PathParts | null {
   let path = unescapeForShell(token, windows);
   if (path === null) return null;
-  if (windows) path = path.replace(/\\/g, "/");
+  if (windows) {
+    path = path.replace(/\\/g, "/");
+    // D:foo is relative to that drive's own working directory.
+    if (/^[a-z]:(?!\/)/i.test(path)) return null;
+  }
   const slash = path.lastIndexOf("/");
   return { directory: path.slice(0, slash + 1), prefix: path.slice(slash + 1) };
 }
@@ -28,11 +32,16 @@ function resolveDir(
   cwd: string,
   windows: boolean,
 ): string | null {
-  if (windows && /^[a-z]:/i.test(directory)) {
-    return /^[a-z]:\//i.test(directory) ? directory : null;
-  }
-  if (directory.startsWith("/")) return directory;
-  return directory ? `${cwd.replace(/\/$/, "")}/${directory}` : cwd;
+  if (!directory) return cwd;
+  if (windows && /^[a-z]:\//i.test(directory)) return directory;
+  const base = windows ? cwd.replace(/\\/g, "/") : cwd;
+  if (!directory.startsWith("/"))
+    return `${base.replace(/\/$/, "")}/${directory}`;
+  if (!windows || directory.startsWith("//")) return directory;
+
+  // A rooted path uses the shell's current drive or share.
+  const root = /^(?:[a-z]:|\/\/[^/]+\/[^/]+)(?=\/|$)/i.exec(base);
+  return root ? root[0] + directory : null;
 }
 
 export async function completeShellPath(
