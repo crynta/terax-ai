@@ -8,6 +8,7 @@ function mouseEvent(
 ): MouseEvent {
   return Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
     button: 0,
+    buttons: 0,
     clientX: 15,
     clientY: 25,
     altKey: false,
@@ -87,7 +88,7 @@ describe("TerminalMouse press ownership", () => {
     const h = harness(1003);
     h.target.dispatchEvent(mouseEvent("mousemove"));
     h.target.dispatchEvent(mouseEvent("mousedown"));
-    h.target.dispatchEvent(mouseEvent("mousemove"));
+    h.target.dispatchEvent(mouseEvent("mousemove", { buttons: 1 }));
     h.target.dispatchEvent(mouseEvent("mouseup"));
     h.target.dispatchEvent(mouseEvent("mousemove"));
     expect(h.reports()).toEqual([
@@ -95,6 +96,51 @@ describe("TerminalMouse press ownership", () => {
       "\x1b[<0;2;2M",
       "\x1b[<32;2;2M",
       "\x1b[<0;2;2m",
+      "\x1b[<35;2;2M",
+    ]);
+    h.mouse.dispose();
+  });
+
+  it.each([
+    [0, 1],
+    [1, 4],
+    [2, 2],
+  ])(
+    "ends a missed release for button %i at the last drag cell",
+    (button, buttons) => {
+      const h = harness();
+      h.target.dispatchEvent(mouseEvent("mousedown", { button, buttons }));
+      h.target.dispatchEvent(mouseEvent("mousemove", { buttons, clientX: 45 }));
+      const move = mouseEvent("mousemove", { clientX: 95 });
+      h.target.dispatchEvent(move);
+      expect(move.defaultPrevented).toBe(false);
+      h.target.ownerDocument.dispatchEvent(mouseEvent("mouseup", { button }));
+      h.target.dispatchEvent(mouseEvent("mousemove"));
+      expect(h.reports()).toEqual([
+        `\x1b[<${button};2;2M`,
+        `\x1b[<${32 + button};5;2M`,
+        `\x1b[<${button};5;2m`,
+      ]);
+      h.mouse.dispose();
+    },
+  );
+
+  it("keeps the held button when the other release was missed", () => {
+    const h = harness(1003);
+    h.target.dispatchEvent(mouseEvent("mousedown", { button: 1, buttons: 4 }));
+    h.target.dispatchEvent(mouseEvent("mousedown", { button: 2, buttons: 6 }));
+    h.target.dispatchEvent(
+      mouseEvent("mousemove", { buttons: 2, clientX: 35 }),
+    );
+    h.target.dispatchEvent(mouseEvent("mousemove", { shiftKey: true }));
+    h.target.dispatchEvent(mouseEvent("mousemove"));
+    h.target.ownerDocument.defaultView.dispatchEvent(new Event("blur"));
+    expect(h.reports()).toEqual([
+      "\x1b[<1;2;2M",
+      "\x1b[<2;2;2M",
+      "\x1b[<1;2;2m",
+      "\x1b[<34;4;2M",
+      "\x1b[<2;4;2m",
       "\x1b[<35;2;2M",
     ]);
     h.mouse.dispose();
