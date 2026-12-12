@@ -767,6 +767,7 @@ mod tests {
         assert!(is_safe_distro_name("Ubuntu"));
         assert!(is_safe_distro_name("Ubuntu-22.04"));
         assert!(is_safe_distro_name("Debian"));
+        assert!(is_safe_distro_name("Debian GNU"));
         assert!(is_safe_distro_name("Alpine_3.18"));
         assert!(is_safe_distro_name("openSUSE-Tumbleweed"));
     }
@@ -818,14 +819,36 @@ mod tests {
     }
 
     #[test]
-    fn resolve_path_maps_wsl_paths_to_host() {
+    fn resolve_path_uses_the_selected_wsl_share_for_linux_paths() {
+        let workspace = WorkspaceEnv::Wsl {
+            distro: "Debian GNU".into(),
+        };
+        let path = resolve_path("/home/dev/mon dépôt", &workspace);
+        // The preferred share is available only on some Windows hosts.
+        assert!(
+            path == Path::new(r"\\wsl.localhost\Debian GNU\home\dev\mon dépôt")
+                || path == Path::new(r"\\wsl$\Debian GNU\home\dev\mon dépôt"),
+            "got: {path:?}"
+        );
+    }
+
+    #[test]
+    fn resolve_path_uses_native_drives_for_wsl_mounts() {
         let workspace = WorkspaceEnv::Wsl {
             distro: "Ubuntu".into(),
         };
-        assert_eq!(
-            resolve_path("/home/vinicios/repo", &workspace),
-            wsl_path_to_host("Ubuntu", "/home/vinicios/repo")
-        );
+        for (path, expected) in [
+            ("/mnt/c", r"C:\"),
+            ("/mnt/z/", r"Z:\"),
+            (r"\mnt\d\Work\Notes 2026", r"D:\Work\Notes 2026"),
+            ("/mnt/C/projets/文書", r"C:\projets\文書"),
+        ] {
+            assert_eq!(
+                resolve_path(path, &workspace),
+                Path::new(expected),
+                "{path}"
+            );
+        }
     }
 
     #[test]
@@ -843,8 +866,21 @@ mod tests {
 
     #[test]
     fn wsl_drvfs_rejects_non_drive_mounts() {
-        assert_eq!(wsl_drvfs_to_windows("/mnt/wsl"), None);
-        assert_eq!(wsl_drvfs_to_windows("/home/vinicios"), None);
+        for path in [
+            "/mnt/wsl",
+            "/home/vinicios",
+            "/mnt/ab/Users/x",
+            "/mnt/1/Users/x",
+            "/mnt//Users/x",
+        ] {
+            assert_eq!(wsl_drvfs_to_windows(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn distro_validator_limits_names_to_255_bytes() {
+        assert!(is_safe_distro_name(&"a".repeat(255)));
+        assert!(!is_safe_distro_name(&"a".repeat(256)));
     }
 
     #[test]
