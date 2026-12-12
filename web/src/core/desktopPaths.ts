@@ -9,6 +9,17 @@ export function drivePathKey(path: string): string | null {
     : null;
 }
 
+/** A reused editor keeps its original path. The workspace still decides its tab ID. */
+export function sameEditorPath(
+  active: string | undefined,
+  target: string,
+): boolean {
+  if (active === undefined) return false;
+  if (active === target) return true;
+  const key = drivePathKey(target);
+  return key !== null && drivePathKey(active) === key;
+}
+
 export const revealLabel = IS_MAC
   ? "Reveal in Finder"
   : IS_WINDOWS

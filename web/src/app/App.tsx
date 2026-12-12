@@ -398,7 +398,6 @@ export function App(props: {
   });
   const openEditor = createEditorOpener({
     spaceId: () => meta()?.id,
-    tabs: () => space()?.tabs ?? [],
     root,
     env: environment,
     active,

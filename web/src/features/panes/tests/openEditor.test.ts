@@ -9,10 +9,7 @@ vi.mock("@/core/commands", () => ({
     paletteRecordRecentFile: vi.fn(async () => null),
   },
 }));
-const editor = (
-  id: number,
-  path: string,
-): Extract<Tab_Serialize, { kind: "editor" }> => ({
+const editor = (id: number, path: string): Tab_Serialize => ({
   id,
   kind: "editor",
   path,
@@ -31,7 +28,6 @@ it("records opens after success and delivers a location once its matching editor
     (dispose) =>
       [
         createEditorOpener({
-          tabs: () => [tab()],
           active: tab,
           editor: () => (mounted() ? { jumpTo } : undefined),
           spaceId: () => "a",
@@ -82,17 +78,13 @@ it("records opens after success and delivers a location once its matching editor
   }
 });
 
-it("reuses the exact Windows tab path and delivers the location after activation", async () => {
-  const source = editor(1, "D:\\project\\source.ts");
-  const target = editor(2, "D:\\project\\Other.ts");
-  const exact = editor(3, "D:/project/Other.ts");
-  const [active, setActive] = createSignal(source);
+it("delivers a Windows jump only to the matching path and committed tab ID", async () => {
+  const [active, setActive] = createSignal(editor(1, "D:\\project\\source.ts"));
   const jumpTo = vi.fn();
   const [open, dispose] = createRoot(
     (dispose) =>
       [
         createEditorOpener({
-          tabs: () => [source, target, exact],
           active,
           editor: () => ({ jumpTo }),
           spaceId: () => "a",
@@ -105,32 +97,22 @@ it("reuses the exact Windows tab path and delivers the location after activation
   try {
     vi.mocked(commands.workspaceCommand).mockResolvedValue(2);
     await open("d:/project/Other.ts", 17, 7);
-    expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
-      kind: "openTab",
-      activate: true,
-      spaceId: "a",
-      tab: { kind: "editor", path: "D:\\project\\Other.ts", pin: true },
-    });
-    setActive(target);
+    setActive(editor(3, "D:\\project\\Other.ts"));
+    flush();
+    expect(jumpTo).not.toHaveBeenCalled();
+    setActive(editor(2, "D:\\project\\Other.ts"));
+    flush();
+    expect(jumpTo).not.toHaveBeenCalled();
+    setActive(editor(1, "D:\\project\\source.ts"));
+    flush();
+    await open("d:/project/Other.ts", 17, 7);
+    setActive(editor(2, "D:\\project\\Other.ts"));
     flush();
     expect(jumpTo).toHaveBeenCalledExactlyOnceWith(17, 7);
+
     await open("d:/project/other.ts", 3, 5);
-    expect(commands.workspaceCommand).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        tab: expect.objectContaining({ path: "d:/project/other.ts" }),
-      }),
-    );
-    expect(jumpTo).toHaveBeenCalledOnce();
-    vi.mocked(commands.workspaceCommand).mockResolvedValue(3);
-    await open(exact.path, 9, 2);
-    expect(commands.workspaceCommand).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        tab: expect.objectContaining({ path: exact.path }),
-      }),
-    );
-    setActive(exact);
     flush();
-    expect(jumpTo).toHaveBeenLastCalledWith(9, 2);
+    expect(jumpTo).toHaveBeenCalledOnce();
   } finally {
     dispose();
   }

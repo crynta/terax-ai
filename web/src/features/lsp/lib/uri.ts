@@ -1,9 +1,7 @@
 import { drivePathKey } from "@/core/desktopPaths";
 
 export function pathToFileUri(path: string): string {
-  let p = path.startsWith("/")
-    ? path
-    : (drivePathKey(path) ?? path.replaceAll("\\", "/"));
+  let p = path.startsWith("/") ? path : path.replaceAll("\\", "/");
   if (!p.startsWith("/")) p = `/${p}`;
   return `file://${p
     .split("/")

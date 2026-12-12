@@ -16,7 +16,7 @@ describe("pathToFileUri", () => {
       "file:///C:/Users/me/app.ts",
     );
     expect(pathToFileUri("c:/Users/me/app.ts")).toBe(
-      "file:///C:/Users/me/app.ts",
+      "file:///c:/Users/me/app.ts",
     );
   });
 

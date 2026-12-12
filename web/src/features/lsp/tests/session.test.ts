@@ -102,6 +102,7 @@ function fakeServer(
 function controller(
   server: ReturnType<typeof fakeServer>,
   resolveRoot: (path: string) => Promise<string> = async () => "/project",
+  transport = async () => server.transport,
 ) {
   return createLspSessionController({
     isLocal: () => true,
@@ -112,7 +113,7 @@ function controller(
     detectBinary: async () => "/bin/fake",
     resolveRoot,
     hostPid: async () => 123,
-    transport: async () => server.transport,
+    transport,
     reportError: vi.fn(),
     runtime: {
       upsertSession: vi.fn(),
@@ -250,18 +251,85 @@ describe("editor language server", () => {
     expect(server.kill).toHaveBeenCalledWith(42);
   });
 
-  it("shares a language server across spellings of the same drive root", async () => {
+  it.each(["d:/project/draft.ts", "D:/project/draft.ts"])(
+    "isolates a second draft restored as %s",
+    async (alias) => {
+      const servers = [fakeServer(), fakeServer()];
+      let count = 0;
+      const service = controller(
+        servers[0],
+        async (path) =>
+          path.slice(
+            0,
+            Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")),
+          ),
+        async () => servers[count++].transport,
+      );
+      const paths = ["D:\\project\\draft.ts", alias];
+      const docs = ["const first = 1", "const second = 2"];
+      const handles = [];
+      const views = [];
+      try {
+        for (const [i, path] of paths.entries()) {
+          const handle = await service.acquireDocExtension(path, "ts");
+          if (!handle) throw new Error("expected session handle");
+          handles.push(handle);
+          views.push(
+            new EditorView({ doc: docs[i], extensions: handle.extension }),
+          );
+        }
+        expect(count).toBe(2);
+        for (const [i, server] of servers.entries()) {
+          await vi.waitFor(() =>
+            expect(
+              server.messages.filter(
+                ({ method }) => method === "textDocument/didOpen",
+              ),
+            ).toMatchObject([{ params: { textDocument: { text: docs[i] } } }]),
+          );
+        }
+        service.notifyDocumentSaved(paths[0]);
+        await vi.waitFor(() =>
+          expect(
+            servers[0].messages.some(
+              ({ method }) => method === "textDocument/didSave",
+            ),
+          ).toBe(true),
+        );
+        expect(
+          servers[1].messages.some(
+            ({ method }) => method === "textDocument/didSave",
+          ),
+        ).toBe(false);
+      } finally {
+        for (const editor of views) editor.destroy();
+        for (const handle of handles) handle.release();
+        await service.restartPresetSessions("typescript");
+      }
+    },
+  );
+
+  it("closes a document once after the last handle using its URI is released", async () => {
     const server = fakeServer();
-    const service = controller(server, async (path) =>
-      path.startsWith("d:") ? "d:/project" : "D:\\project",
+    const service = controller(server);
+    const handles = await Promise.all(
+      ["D:/a.ts", "D:/a.ts", "D:\\a.ts"].map((path) =>
+        service.acquireDocExtension(path, "ts"),
+      ),
     );
-    const handles = await Promise.all([
-      service.acquireDocExtension("D:\\project\\first.ts", "ts"),
-      service.acquireDocExtension("d:/project/second.ts", "ts"),
-    ]);
     try {
       expect(handles.every(Boolean)).toBe(true);
-      expect(server.spawn).toHaveBeenCalledTimes(1);
+      const closes = () =>
+        server.messages.filter(
+          ({ method }) => method === "textDocument/didClose",
+        );
+      handles[0]?.release();
+      handles[0]?.release();
+      handles[1]?.release();
+      await Promise.resolve();
+      expect(closes()).toHaveLength(0);
+      handles[2]?.release();
+      await vi.waitFor(() => expect(closes()).toHaveLength(1));
     } finally {
       for (const handle of handles) handle?.release();
       await service.restartPresetSessions("typescript");

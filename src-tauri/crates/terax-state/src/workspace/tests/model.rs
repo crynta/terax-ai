@@ -93,6 +93,47 @@ fn editor_open_returns_id_and_reuses_only_within_requested_space() {
 }
 
 #[test]
+fn editor_opens_share_a_drive_path_across_preview_and_pinned_requests() {
+    let mut ws = Workspace::new();
+    let a = create(&mut ws, "A");
+    let b = create(&mut ws, "B");
+    let original = r"D:\project\src\Other.ts";
+    let alias = "d:/project/src/Other.ts";
+    let preview = open(&mut ws, &a, editor(original, false), true);
+    assert_eq!(preview, open(&mut ws, &a, editor(alias, true), true));
+    assert!(!tab(&ws, preview).is_preview());
+    assert!(matches!(&tab(&ws, preview).kind, TabKind::Editor { path, .. } if path == original));
+    let pinned = open(&mut ws, &b, editor(alias, true), true);
+    assert_ne!(preview, pinned);
+    assert_eq!(pinned, open(&mut ws, &b, editor(original, false), true));
+    for path in [
+        "d:/project/src/other.ts",
+        "d:project/src/Other.ts",
+        "E:/project/src/Other.ts",
+    ] {
+        assert_ne!(pinned, open(&mut ws, &b, editor(path, true), false));
+    }
+}
+
+#[test]
+fn editor_opens_prefer_an_exact_restored_buffer_and_leave_wsl_paths_alone() {
+    let mut ws = Workspace::new();
+    let a = create(&mut ws, "A");
+    let index = ws.space_index(&a).unwrap();
+    ws.spaces[index].meta.env = WorkspaceEnv::Wsl {
+        distro: "Debian".into(),
+    };
+    let first = open(&mut ws, &a, editor(r"D:\src\a.rs", true), false);
+    let second = open(&mut ws, &a, editor("d:/src/a.rs", true), false);
+    assert_ne!(first, second);
+    ws.spaces[index].meta.env = WorkspaceEnv::Local;
+    assert_eq!(second, open(&mut ws, &a, editor("d:/src/a.rs", true), true));
+    assert_eq!(first, open(&mut ws, &a, editor("D:/src/a.rs", false), true));
+    let unix = open(&mut ws, &a, editor(r"/src/a\b.rs", true), false);
+    assert_ne!(unix, open(&mut ws, &a, editor("/src/a/b.rs", true), true));
+}
+
+#[test]
 fn preview_slot_is_replaced_in_place_and_promoted_only_in_its_space() {
     let mut ws = Workspace::new();
     let a = create(&mut ws, "A");
