@@ -1,0 +1,358 @@
+import { ghosttyBlocks } from "@/features/terminal/ghostty/blockSessionRegistry";
+import { GhosttyBlockSession } from "@/features/terminal/ghostty/ghosttyBlockSessions";
+import {
+  disposeGhosttySession,
+  ghosttyBackendForLeaf,
+  ghosttyPtyIdForLeaf,
+  ghosttySessionActions,
+  ghosttySessionsForDiagnostics,
+  mountGhosttySession,
+  whenGhosttySessionReady,
+  writeToGhosttySession,
+} from "@/features/terminal/ghostty/ghosttySession";
+import * as promptInjection from "@/features/terminal/lib/promptInjection";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const search = vi.hoisted(() => ({
+  snapshot: vi.fn(() => ({ query: "retained" })),
+  suspend: vi.fn(),
+  restore: vi.fn(),
+  resume: vi.fn(),
+}));
+const renderer = vi.hoisted(() => ({
+  backend: "ghostty-webgpu",
+  attach: vi.fn(),
+  focus: vi.fn(),
+  detach: vi.fn(),
+  setVisible: vi.fn(),
+  setFocused: vi.fn(),
+  setCursorOptions: vi.fn(),
+  cellSize: () => ({ width: 9, height: 16 }),
+  inputElement: () => document.createElement("textarea"),
+  eventTarget: () => document.createElement("div"),
+  searchController: () => search,
+  dispose: vi.fn(),
+}));
+
+const createRenderer = vi.hoisted(() =>
+  vi.fn(
+    async (_options: {
+      onError(error: Error): void;
+      onResize(cols: number, rows: number): void;
+    }) => renderer,
+  ),
+);
+const failedFallback = vi.hoisted(() => ({
+  backend: "ghostty-webgl",
+  attach: vi.fn(() => {
+    throw new Error("WebGL attachment failed");
+  }),
+  dispose: vi.fn(),
+}));
+const core = vi.hoisted(() => ({
+  model: { cols: 80, rows: 24, dispose: vi.fn() },
+  setPaneVisible: vi.fn(() => true),
+}));
+const native = vi.hoisted(() => vi.fn(async () => core));
+const adapted = vi.hoisted(() => vi.fn(async () => core));
+const refresh = vi.hoisted(() => vi.fn());
+const close = vi.hoisted(() => vi.fn(async () => {}));
+const openPty = vi.fn<
+  Parameters<typeof mountGhosttySession>[0]["services"]["openPty"]
+>(async () => ({
+  id: 7,
+  write: async () => {},
+  resize: async () => {},
+  setColors: async () => {},
+  close,
+  requestNativeRefresh: refresh,
+}));
+
+vi.mock("@/core/fonts", () => ({ ensureMonoFontsLoaded: async () => {} }));
+vi.mock("@/features/terminal/lib/ptyPresentation", () => ({
+  setLeafPresentation: vi.fn(),
+  forgetLeafPresentation: vi.fn(),
+}));
+vi.mock("@/features/terminal/ghostty/core/nativeSession", () => ({
+  createNativeSession: native,
+}));
+vi.mock("@/features/terminal/ghostty/adaptedCore", () => ({
+  loadAdaptedCore: async () => adapted,
+}));
+vi.mock("@/features/terminal/ghostty/gpu/WebGpuTerminalRuntime", () => ({
+  getWebGpuTerminalRuntime: async () => ({}),
+}));
+vi.mock("@/features/terminal/ghostty/gpu/WebGpuTerminalSurface", () => ({
+  WebGpuTerminalSurface: { create: createRenderer },
+}));
+vi.mock("@/features/terminal/ghostty/webgl/WebGlTerminalSurface", () => ({
+  WebGlTerminalSurface: class {
+    readonly backend = failedFallback.backend;
+    readonly attach = failedFallback.attach;
+    readonly dispose = failedFallback.dispose;
+    readonly inputElement = renderer.inputElement;
+    readonly eventTarget = renderer.eventTarget;
+  },
+}));
+vi.mock("@/features/terminal/ghostty/input/GhosttyInputController", () => ({
+  GhosttyInputController: class {
+    dispose() {}
+  },
+}));
+vi.mock("@/features/terminal/ghostty/gpu/terminalVisuals", () => ({
+  fontSpecKey: JSON.stringify,
+  measureTerminalFont: async (font: unknown) => ({ font }),
+  readTerminalGpuTheme: () => ({
+    foreground: [255, 255, 255],
+    background: [0, 0, 0],
+    cursor: [255, 255, 255],
+    palette: [],
+  }),
+  rgbToInt: () => 0,
+}));
+
+const leafId = 51;
+const tabId = 52;
+const font = {
+  family: "monospace",
+  size: 14,
+  lineHeight: 1.2,
+  letterSpacing: 0,
+  weight: "400",
+};
+
+function mount(
+  container: HTMLDivElement,
+  callbacks: Parameters<typeof mountGhosttySession>[0]["callbacks"] = {},
+  blocks = false,
+) {
+  return mountGhosttySession({
+    leafId,
+    tabId,
+    backend: "ghostty-webgpu",
+    container,
+    blocks,
+    font,
+    callbacks,
+    services: {
+      getPreferences: () => ({
+        terminalCursorBlink: true,
+        terminalCursorStyle: "bar",
+        terminalScrollback: 2000,
+        terminalShell: "",
+        terminalScrollSpeed: 1,
+        terminalMacOptionAsAlt: "off",
+      }),
+      openPty,
+      isAgentActive: () => false,
+      activateLink: () => {},
+    },
+  });
+}
+
+beforeEach(() => {
+  Object.defineProperty(document, "fonts", {
+    configurable: true,
+    value: { ready: Promise.resolve() },
+  });
+});
+
+afterEach(() => {
+  Reflect.deleteProperty(document, "fonts");
+  disposeGhosttySession(leafId);
+  vi.clearAllMocks();
+});
+
+describe("shared terminal session", () => {
+  it("prepares the block model before opening a block PTY", async () => {
+    const attach = vi
+      .spyOn(GhosttyBlockSession.prototype, "attach")
+      .mockResolvedValue();
+    try {
+      mount(document.createElement("div"), {}, true);
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      expect(attach).toHaveBeenCalledWith(core.model, expect.any(Function));
+      expect(openPty.mock.calls[0][4]).toBe(true);
+      expect(ghosttyBlocks(leafId)).toBeDefined();
+      disposeGhosttySession(leafId);
+      expect(ghosttyBlocks(leafId)).toBeUndefined();
+    } finally {
+      attach.mockRestore();
+    }
+  });
+
+  it("does not register block state when a loading block pane closes", async () => {
+    mount(document.createElement("div"), {}, true);
+    const ready = whenGhosttySessionReady(leafId);
+    disposeGhosttySession(leafId);
+    await ready;
+    expect(ghosttyBlocks(leafId)).toBeUndefined();
+    expect(openPty).not.toHaveBeenCalled();
+  });
+
+  it("reattaches the native PTY and renderer across an unmount and remount", async () => {
+    const firstHost = document.createElement("div");
+    const first = mount(firstHost);
+    first.setPresentation(true, false);
+
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    expect(native).toHaveBeenCalledTimes(1);
+    expect(openPty).toHaveBeenCalledOnce();
+    expect(openPty.mock.calls[0][6]).toEqual({ leafId, tabId });
+    expect(renderer.attach).toHaveBeenLastCalledWith(firstHost);
+
+    first.setPresentation(false, false);
+    expect(renderer.setVisible).toHaveBeenLastCalledWith(false);
+    expect(core.setPaneVisible).toHaveBeenLastCalledWith(false);
+    expect(renderer.detach).toHaveBeenCalledOnce();
+    expect(renderer.dispose).not.toHaveBeenCalled();
+    first.setPresentation(true, false);
+    expect(renderer.attach).toHaveBeenLastCalledWith(firstHost);
+    expect(renderer.setVisible).toHaveBeenLastCalledWith(true);
+
+    first.dispose();
+    expect(renderer.setVisible).toHaveBeenLastCalledWith(false);
+    expect(renderer.detach).toHaveBeenCalledTimes(2);
+    expect(ghosttyPtyIdForLeaf(leafId)).toBe(7);
+    expect(close).not.toHaveBeenCalled();
+
+    const nextHost = document.createElement("div");
+    mount(nextHost).setPresentation(true, false);
+    expect(renderer.attach).toHaveBeenLastCalledWith(nextHost);
+    expect(core.setPaneVisible).toHaveBeenLastCalledWith(true);
+    expect(refresh).toHaveBeenCalled();
+    expect(openPty).toHaveBeenCalledOnce();
+    expect(disposeGhosttySession(leafId)).toBe(true);
+    expect(renderer.dispose).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("uses the adapted core when native model initialization fails", async () => {
+    native.mockRejectedValueOnce(new Error("unavailable"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const attached = mount(document.createElement("div"));
+      attached.setPresentation(true, false);
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      expect(native).toHaveBeenCalledOnce();
+      expect(adapted).toHaveBeenCalledOnce();
+      expect(openPty).toHaveBeenCalledOnce();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+it("releases a late PTY and ignores callbacks after the leaf has closed", async () => {
+  let resolvePty!: (pty: Awaited<ReturnType<typeof openPty>>) => void;
+  openPty.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolvePty = resolve;
+      }),
+  );
+  const onExit = vi.fn();
+  const onError = vi.fn();
+  const attached = mount(document.createElement("div"), { onExit, onError });
+  attached.setPresentation(true, false);
+  const ready = whenGhosttySessionReady(leafId);
+  await vi.waitFor(() => expect(openPty).toHaveBeenCalledOnce());
+  const handlers = openPty.mock.calls[0][2];
+
+  expect(disposeGhosttySession(leafId)).toBe(true);
+  expect(writeToGhosttySession(leafId, "closed")).toBe(false);
+  expect(ghosttyPtyIdForLeaf(leafId)).toBeNull();
+  handlers.onExit?.(0);
+  await handlers.onData(Uint8Array.of(65));
+  attached.setPresentation(true, true);
+  attached.dispose();
+
+  resolvePty({
+    id: 8,
+    write: async () => {},
+    resize: async () => {},
+    setColors: async () => {},
+    close,
+  });
+  expect(await ready).toBe(false);
+  expect(close).toHaveBeenCalledOnce();
+  expect(renderer.dispose).toHaveBeenCalledOnce();
+  expect(core.model.dispose).toHaveBeenCalledOnce();
+  expect(onExit).not.toHaveBeenCalled();
+  expect(onError.mock.calls).toEqual([[null]]);
+  expect(renderer.attach).toHaveBeenCalledOnce();
+});
+
+it("disposes a renderer returned after leaf closure without disposing its model twice", async () => {
+  let resolveRenderer!: (surface: typeof renderer) => void;
+  createRenderer.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveRenderer = resolve;
+      }),
+  );
+  mount(document.createElement("div")).setPresentation(true, false);
+  const ready = whenGhosttySessionReady(leafId);
+  await vi.waitFor(() => expect(createRenderer).toHaveBeenCalledOnce());
+
+  expect(disposeGhosttySession(leafId)).toBe(true);
+  resolveRenderer(renderer);
+  expect(await ready).toBe(false);
+  expect(renderer.dispose).toHaveBeenCalledOnce();
+  expect(core.model.dispose).toHaveBeenCalledOnce();
+  expect(openPty).not.toHaveBeenCalled();
+  expect(renderer.attach).not.toHaveBeenCalled();
+});
+
+it("keeps the original renderer, search and PTY when live WebGL replacement fails", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const onError = vi.fn();
+    mount(document.createElement("div"), { onError }).setPresentation(
+      true,
+      false,
+    );
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+
+    createRenderer.mock.calls[0][0].onError(
+      new Error("WebGPU device unavailable"),
+    );
+    await vi.waitFor(() =>
+      expect(onError).toHaveBeenLastCalledWith({
+        kind: "renderer",
+        message: expect.stringContaining("WebGL attachment failed"),
+      }),
+    );
+
+    expect(failedFallback.dispose).toHaveBeenCalledOnce();
+    expect(renderer.dispose).not.toHaveBeenCalled();
+    expect(ghosttyBackendForLeaf(leafId)).toBe("ghostty-webgpu");
+    expect([...ghosttySessionsForDiagnostics()][0]?.surface).toBe(renderer);
+    expect(core.model.dispose).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(ghosttyPtyIdForLeaf(leafId)).toBe(7);
+    expect(search.snapshot).toHaveBeenCalledOnce();
+    expect(search.suspend).toHaveBeenCalledOnce();
+    expect(search.resume).toHaveBeenCalledOnce();
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it("drops a history write when its leaf loses focus before the prompt guard runs", async () => {
+  const guard = vi.spyOn(promptInjection, "writeAtShellPrompt");
+  try {
+    mount(document.createElement("div")).setPresentation(true, true);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    let focused = true;
+    const recall = ghosttySessionActions(leafId).writeAtPrompt(
+      "git status",
+      () => focused,
+    );
+    focused = false;
+    expect(await recall).toBe(false);
+    expect(guard).not.toHaveBeenCalled();
+  } finally {
+    guard.mockRestore();
+  }
+});

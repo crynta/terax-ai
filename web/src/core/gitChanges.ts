@@ -1,0 +1,54 @@
+import type { WorkspaceEnv } from "@/core/commands";
+import { IS_WINDOWS } from "@/core/platform";
+
+type RepositoryChange = (repoRoot: string, env: WorkspaceEnv | null) => void;
+
+const listeners = new Set<RepositoryChange>();
+
+export function notifyRepositoryChanged(
+  repoRoot: string,
+  env: WorkspaceEnv | null,
+) {
+  for (const listener of listeners) listener(repoRoot, env);
+}
+
+export function onRepositoryChanged(listener: RepositoryChange) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+// Repository invalidation also runs after index-only operations and failures.
+// File watchers need the exact paths of completed worktree discards.
+type DiscardListener = (
+  env: WorkspaceEnv | null,
+  paths: ReadonlySet<string>,
+) => void;
+const discardListeners = new Set<DiscardListener>();
+
+export function worktreePathKey(path: string, env: WorkspaceEnv | null) {
+  return IS_WINDOWS && env?.kind !== "wsl"
+    ? path.replaceAll("\\", "/").toLowerCase()
+    : path;
+}
+
+export function notifyFilesDiscarded(
+  repoRoot: string,
+  env: WorkspaceEnv | null,
+  paths: readonly string[],
+) {
+  if (!discardListeners.size) return;
+  const root = worktreePathKey(repoRoot, env).replace(/\/$/, "");
+  const files = new Set(
+    paths.map((path) => `${root}/${worktreePathKey(path, env)}`),
+  );
+  for (const listener of discardListeners) listener(env, files);
+}
+
+export function onFilesDiscarded(listener: DiscardListener) {
+  discardListeners.add(listener);
+  return () => {
+    discardListeners.delete(listener);
+  };
+}
