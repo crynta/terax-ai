@@ -55,9 +55,10 @@ export class CanvasBackingStore {
     pixelHeight: number,
     scale: number,
     gesture?: GestureGrowth,
+    limit = Number.POSITIVE_INFINITY,
   ): boolean {
-    const requiredWidth = positivePixelSize(pixelWidth);
-    const requiredHeight = positivePixelSize(pixelHeight);
+    const requiredWidth = Math.min(positivePixelSize(pixelWidth), limit);
+    const requiredHeight = Math.min(positivePixelSize(pixelHeight), limit);
     const ratio = Number.isFinite(scale) && scale > 0 ? scale : 1;
     let nextTargetWidth = requiredWidth;
     let nextTargetHeight = requiredHeight;
@@ -79,6 +80,10 @@ export class CanvasBackingStore {
       nextTargetWidth = reusableDimension(this.targetWidth, requiredWidth);
       nextTargetHeight = reusableDimension(this.targetHeight, requiredHeight);
     }
+    // Rounding up or reusing storage from a previous device can exceed
+    // the current device limit even when the requested size fits.
+    nextTargetWidth = Math.min(nextTargetWidth, limit);
+    nextTargetHeight = Math.min(nextTargetHeight, limit);
     const targetCssWidth = `${nextTargetWidth / ratio}px`;
     const targetCssHeight = `${nextTargetHeight / ratio}px`;
     const changed =

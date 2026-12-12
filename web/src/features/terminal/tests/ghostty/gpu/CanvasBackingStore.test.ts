@@ -143,6 +143,21 @@ describe("CanvasBackingStore", () => {
       expect(growth).not.toHaveBeenCalled();
     });
 
+    it("stops measuring growth when the device limit is reached", () => {
+      const { canvas, backing } = presented(1000, 800);
+      const growth = vi.fn(() => ({ width: 3000, height: 2800 }));
+      for (const width of [1800, 2000, 2400]) {
+        backing.stage(width, 1200, 2, growth, 1800);
+        backing.commit();
+      }
+      expect(growth).toHaveBeenCalledTimes(1);
+      expect(canvas).toMatchObject({
+        width: 1800,
+        height: 1800,
+        style: { width: "900px", height: "900px" },
+      });
+    });
+
     it("allocates once, to the bound, when the window outgrows the backing", () => {
       const { canvas, backing } = presented(1000, 700);
       const growth = vi.fn(() => ({ width: 3456, height: 2234 }));

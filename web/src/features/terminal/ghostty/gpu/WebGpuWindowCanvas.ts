@@ -316,6 +316,7 @@ export class WebGpuWindowCanvas {
     this.generation = configuration.generation;
     this.device = configuration.device;
     this.reconfigurations += 1;
+    this.restage();
     this.dirty = true;
     // Reconfiguring cleared the canvas, and the panes cover it again (`handleDeviceLoss`):
     // each one is revealed anew by the first frame the replacement device draws for it.
@@ -555,10 +556,11 @@ export class WebGpuWindowCanvas {
     // A texture cannot exceed the device limit; an area that does is drawn up to it.
     const limit = this.device.limits?.maxTextureDimension2D ?? 8192;
     this.backing.stage(
-      Math.min(device.width, limit),
-      Math.min(device.height, limit),
+      device.width,
+      device.height,
       this.scale,
       this.gestureGrowth(area),
+      limit,
     );
     this.layoutStale = true;
   }
