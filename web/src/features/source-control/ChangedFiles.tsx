@@ -1,6 +1,7 @@
 import type { GitChangedFile_Serialize, WorkspaceEnv } from "@/core/commands";
 import { hostRevealPath, revealLabel } from "@/core/desktopPaths";
 import { IS_WINDOWS } from "@/core/platform";
+import { writeNativeClipboardText } from "@/core/textClipboard";
 import { ScmTooltip } from "@/features/source-control/ScmTooltip";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
@@ -16,7 +17,6 @@ import {
   MoreHorizontalIcon,
   RemoveSquareIcon,
 } from "@hugeicons/core-free-icons";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { createMemo, createSignal, createUniqueId, Show } from "solid-js";
 import type { HunkTarget } from "./HunkDialog";
@@ -182,11 +182,13 @@ export function ChangedFiles(props: Props) {
       { label: "Copy paths", kind: "separator" },
       {
         label: "Copy Relative Path",
-        select: () => void writeText(relative).catch(props.onError),
+        select: () =>
+          void writeNativeClipboardText(relative).catch(props.onError),
       },
       {
         label: "Copy Absolute Path",
-        select: () => void writeText(absolute).catch(props.onError),
+        select: () =>
+          void writeNativeClipboardText(absolute).catch(props.onError),
       },
     );
     if (exists && reveal)

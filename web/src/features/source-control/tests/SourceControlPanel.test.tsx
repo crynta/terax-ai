@@ -7,6 +7,7 @@ import {
 } from "@/core/commands";
 import { onRepositoryChanged } from "@/core/gitChanges";
 import { SourceControlPanel } from "@/features/source-control/SourceControlPanel";
+import { readTerminalClipboard } from "@/features/terminal/lib/terminalClipboard";
 import {
   cleanup,
   fireEvent,
@@ -19,6 +20,8 @@ import { createSignal, createStore, flush, untrack } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const { topic } = vi.hoisted(() => ({ topic: vi.fn() }));
+const writeText = vi.hoisted(() => vi.fn(async (_text: string) => {}));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText }));
 vi.mock("@tauri-apps/plugin-opener", () => ({
   revealItemInDir: vi.fn(async () => undefined),
 }));
@@ -570,6 +573,22 @@ it("preserves literal POSIX backslashes when opening a file from its context men
   fireEvent.click(await screen.findByRole("menuitem", { name: "Open File" }));
   expect(ui.openFile).toHaveBeenCalledWith(`/repo/${path}`);
 });
+
+it.each([
+  ["Copy Relative Path", "src/a b.ts"],
+  ["Copy Absolute Path", "/repo/src/a b.ts"],
+])(
+  "waits for %s before an immediate terminal paste",
+  async (name, expected) => {
+    const path = "src/a b.ts";
+    const ui = panel({}, { ...file, path }, { kind: "wsl", distro: "Ubuntu" });
+    fireEvent.click(ui.getByRole("button", { name: `Actions for ${path}` }));
+    flush();
+    fireEvent.click(await screen.findByRole("menuitem", { name }));
+    await expect(readTerminalClipboard()).resolves.toBe(expected);
+    expect(writeText).toHaveBeenLastCalledWith(expected);
+  },
+);
 
 it("passes a host UNC path to the native opener for WSL reveal", async () => {
   const ui = panel({}, file, { kind: "wsl", distro: "Ubuntu" });
