@@ -26,6 +26,10 @@ const NO_GLYPHS: readonly GhosttyGpuGlyph[] = [];
 const OVERLAY_DAMAGE: TerminalDamage = { kind: "rows", ranges: NO_RANGES };
 const EMPTY_INPUT = new Uint8Array(0);
 const NATIVE_LITTLE_ENDIAN = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1;
+// Bit 2 comes from the wire. Share the existing per-row damage byte so a
+// spacer survives presentation without adding storage to every native grid.
+const ROW_SPACER_HEAD = 1 << 2;
+const ROW_DIRTY = 1 << 7;
 const EMPTY_CURSOR: TerminalCursor = {
   x: 0,
   y: 0,
@@ -48,7 +52,7 @@ class NativeGrid {
   readonly cellWords: Uint32Array<ArrayBuffer>;
   readonly linkIds: Uint32Array<ArrayBuffer>;
   readonly wrapped: Uint8Array<ArrayBuffer>;
-  readonly dirty: Uint8Array<ArrayBuffer>;
+  readonly rowState: Uint8Array<ArrayBuffer>;
 
   constructor(
     readonly size: number,
@@ -60,7 +64,7 @@ class NativeGrid {
     this.cellWords = new Uint32Array(data, 0, size * 4);
     this.linkIds = new Uint32Array(data, size * 16, size);
     this.wrapped = new Uint8Array(data, size * 20, rows);
-    this.dirty = new Uint8Array(data, size * 20 + rows, rows);
+    this.rowState = new Uint8Array(data, size * 20 + rows, rows);
   }
 }
 
@@ -75,7 +79,7 @@ function takeGrid(size: number, rows: number): NativeGrid {
     if (!grid) spareGrids.splice(index, 1);
     else if (grid.size === size && grid.rows === rows) {
       spareGrids.splice(index, 1);
-      grid.dirty.fill(0);
+      grid.rowState.fill(0);
       return grid;
     }
   }
@@ -194,11 +198,13 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     // A few bulk copies are faster for small deltas. Many-row frames copy
     // words directly to keep the number of transient row views bounded.
     const bulk = rowCount <= 4;
-    const { cells, cellWords, linkIds, wrapped, dirty } = this.grid;
+    const { cells, cellWords, linkIds, wrapped, rowState } = this.grid;
     for (let row = 0; row < rowCount; row++) {
       const index = data.getUint16(offset, true);
       const start = index * frame.cols;
-      wrapped[index] = data.getUint16(offset + 2, true) & 1;
+      const flags = data.getUint16(offset + 2, true);
+      wrapped[index] = flags & 1;
+      rowState[index] = ROW_DIRTY | (flags & ROW_SPACER_HEAD);
       offset += 8;
       const end = offset + rowBytes;
       if (bulk) {
@@ -230,7 +236,6 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
         linkIds[start + column] = data.getUint32(offset + 2, true);
         offset += 6;
       }
-      dirty[index] = 1;
       this.firstDirty = Math.min(this.firstDirty, index);
       this.lastDirty = Math.max(this.lastDirty, index);
       this.soa?.update(this.grid, this.glyphs, start, frame.cols);
@@ -333,7 +338,7 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     if (this.firstDirty > this.lastDirty) return NO_RANGES;
     const ranges: { start: number; end: number }[] = [];
     for (let row = this.firstDirty; row <= this.lastDirty; row++) {
-      if (!this.grid.dirty[row]) continue;
+      if (!(this.grid.rowState[row] & ROW_DIRTY)) continue;
       const previous = ranges[ranges.length - 1];
       if (previous && previous.end + 1 === row) previous.end = row;
       else ranges.push({ start: row, end: row });
@@ -346,7 +351,8 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     ranges: readonly TerminalRowRange[],
   ): TerminalDamage {
     this.full = false;
-    this.grid.dirty.fill(0, this.firstDirty, this.lastDirty + 1);
+    for (let row = this.firstDirty; row <= this.lastDirty; row++)
+      this.grid.rowState[row] &= ~ROW_DIRTY;
     this.firstDirty = Infinity;
     this.lastDirty = -1;
     const damage = full
@@ -548,6 +554,8 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
       column < 0 ||
       column >= cols
     )
+      return "";
+    if (column === cols - 1 && this.grid.rowState[row] & ROW_SPACER_HEAD)
       return "";
     const index = row * cols + column;
     const data = this.grid.cellData;

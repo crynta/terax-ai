@@ -30,6 +30,8 @@ pub struct Cursor {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RowMetadata {
     pub wrapped: bool,
+    /// The last cell is padding before a wide glyph on the next row.
+    pub spacer_head: bool,
     /// Inclusive columns.
     pub selection: Option<(u16, u16)>,
 }
@@ -429,7 +431,15 @@ impl RenderBridge {
                     GHOSTTY_NO_VALUE => None,
                     error => return Err(RenderError(error)),
                 };
-                let metadata = RowMetadata { wrapped, selection };
+                // A spacer head and a typed space have identical GPU words.
+                // Track the distinction even when no pixels changed.
+                let metadata = RowMetadata {
+                    wrapped,
+                    spacer_head: raw_cells.last().is_some_and(|&raw| {
+                        self.cell_layout.decode(raw).wide == GHOSTTY_CELL_WIDE_SPACER_HEAD
+                    }),
+                    selection,
+                };
                 let mut damaged = invalidate_all || self.row_metadata[row] != metadata;
                 self.row_metadata[row] = metadata;
 

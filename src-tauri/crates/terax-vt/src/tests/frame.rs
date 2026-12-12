@@ -43,6 +43,23 @@ fn encodes_row_bytes_and_only_new_table_entries() {
 }
 
 #[test]
+fn distinguishes_wide_wrap_padding_from_a_typed_space() {
+    for (text, spacer) in [("abc界", true), ("abc 界", false)] {
+        let mut terminal = Terminal::new(4, 2, 100).unwrap();
+        terminal.write(text.as_bytes());
+        let mut bridge = RenderBridge::new().unwrap();
+        let frame = bridge.capture(&mut terminal).unwrap();
+        assert_eq!(frame.row_metadata[0].spacer_head, spacer);
+        assert!(frame.row_metadata[1].wrapped);
+        let mut encoded = Vec::new();
+        frame.encode(&mut encoded).unwrap();
+        // Two four-column rows without hyperlinks end this packet.
+        let first = encoded.len() - 2 * (10 + 4 * 16);
+        assert_eq!(encoded[first + 2] & 4 != 0, spacer);
+    }
+}
+
+#[test]
 fn splits_large_logical_frame_without_losing_bytes_or_epoch() {
     let mut terminal = Terminal::new(160, 80, 100).unwrap();
     let mut bridge = RenderBridge::new().unwrap();

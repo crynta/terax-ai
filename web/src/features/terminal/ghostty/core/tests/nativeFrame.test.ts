@@ -3,13 +3,22 @@ import { NativeTerminalModel } from "../NativeTerminalModel";
 import { decodeNativeFrame, NativeFrameReceiver } from "../nativeFrame";
 import { createNativePtyOutput } from "../nativePtyOutput";
 
-function wireFrame(row: number, full: boolean, text: string, rows = 1) {
-  const bytes = new Uint8Array(42 + (full ? 16 : 0) + 26 * (full ? rows : 1));
+function wireFrame(
+  row: number,
+  full: boolean,
+  text: string,
+  rows = 1,
+  cols = 1,
+) {
+  const stride = 10 + 16 * cols;
+  const bytes = new Uint8Array(
+    42 + (full ? 16 : 0) + stride * (full ? rows : 1),
+  );
   const view = new DataView(bytes.buffer);
   view.setUint32(0, bytes.length, true);
   bytes.set([0x54, 0x56, 0x54, 1], 4);
   view.setUint16(8, full ? 3 : 0, true);
-  view.setUint16(10, 1, true);
+  view.setUint16(10, cols, true);
   view.setUint16(12, rows, true);
   view.setUint32(14, 7, true);
   view.setUint16(18, row, true);
@@ -30,7 +39,7 @@ function wireFrame(row: number, full: boolean, text: string, rows = 1) {
     // Glyph id 1, curly underline, blink, RGB 42/66/70.
     view.setUint32(at + 8, text ? 0x2300_0001 : 0, true);
     view.setUint32(at + 12, 0xff46_422a, true);
-    at += 26;
+    at += stride;
   }
   return bytes;
 }
@@ -95,6 +104,50 @@ describe("native terminal model", () => {
     expect(
       await model.selectionTextAsync({ ...range, rectangular: true }),
     ).toBe("A\nA");
+  });
+
+  it("omits a wide wrap spacer but preserves a real space at the same column", async () => {
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 4, rows: 2 },
+      vi.fn(),
+      async () => null,
+      vi.fn(),
+      vi.fn(),
+    );
+    const frame = decodeNativeFrame(wireFrame(0, true, "a", 2, 4));
+    const { data, rowOffset } = frame;
+    const next = rowOffset + 10 + 4 * 16;
+    data.setUint16(rowOffset + 2, 4, true); // Ends with a wide spacer head.
+    data.setUint32(rowOffset + 8 + 16, 2, true);
+    data.setUint32(rowOffset + 8 + 32, 3, true);
+    data.setUint16(next + 2, 1, true); // Continues the previous row.
+    data.setUint32(next + 8, 0x4000_0004, true);
+    const glyphs = Array.from("abc界", (text, i) => ({
+      id: i + 1,
+      text,
+      style: 0,
+    }));
+    model.apply({ ...frame, glyphs });
+    const gpu = model.consumeGpuFrame().cells.slice();
+    const range = {
+      anchor: { line: 0, column: 0 },
+      focus: { line: 1, column: 1 },
+      rectangular: false,
+    };
+    expect(await model.selectionTextAsync(range)).toBe("abc界");
+    expect(model.readCellLine(0)).toEqual(["a", "b", "c", ""]);
+    expect(model.linkSource().rowWrapped).toEqual(new Uint8Array([0, 1]));
+
+    // Replacing padding with a typed space changes only the row metadata.
+    const delta = decodeNativeFrame(wireFrame(0, false, "a", 2, 4));
+    delta.bytes.set(
+      frame.bytes.subarray(rowOffset + 8, next - 2),
+      delta.rowOffset + 8,
+    );
+    model.apply(delta);
+    expect(model.consumeGpuFrame().cells).toEqual(gpu);
+    expect(await model.selectionTextAsync(range)).toBe("abc 界");
+    expect(model.readCellLine(0)).toEqual(["a", "b", "c", " "]);
   });
 
   it("applies a frame only after every chunk and translates the fallback cell fields", () => {

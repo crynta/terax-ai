@@ -52,7 +52,7 @@ impl RenderFrame<'_> {
     ///
     /// Bit 0 in the frame flags invalidates all rows, bit 1 resets links.
     /// Cursor flags from bit 0 are visible, blinking, then wide-tail.
-    /// Row flags from bit 0 are wrapped and selected.
+    /// Row flags from bit 0 are wrapped, selected, then a trailing spacer head.
     pub fn encode(&self, dst: &mut Vec<u8>) -> Result<(), FrameSizeError> {
         let cols = usize::from(self.cols);
         let mut size = 42u64;
@@ -117,7 +117,9 @@ impl RenderFrame<'_> {
             put_u16(dst, row);
             put_u16(
                 dst,
-                u16::from(metadata.wrapped) | (u16::from(metadata.selection.is_some()) << 1),
+                u16::from(metadata.wrapped)
+                    | (u16::from(metadata.selection.is_some()) << 1)
+                    | (u16::from(metadata.spacer_head) << 2),
             );
             put_u16(dst, selection_start);
             put_u16(dst, selection_end);
