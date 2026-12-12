@@ -9,14 +9,14 @@ Terax runs shells, reads and writes files, and sends data to AI providers. The s
 The main trust boundaries are:
 
 1. **IPC boundary** - commands registered in `src-tauri/src/lib.rs`, gated by `src-tauri/capabilities/default.json`.
-2. **File-system boundary** - AI tools go through `src/modules/ai/lib/security.ts`; PTY spawn goes through the workspace authorization registry.
+2. **File-system boundary** - AI tools go through `src-tauri/crates/terax-ai/src/tools/security.rs`; PTY spawn goes through the workspace authorization registry.
 3. **Network boundary** - AI HTTP proxy in `src-tauri/src/modules/net.rs` with SSRF and DNS-rebinding defenses.
 4. **Secret-storage boundary** - keys live in the OS keychain, never on disk or in `localStorage`.
 5. **Terminal escape-sequence boundary** - OSC sequences are parsed and acted on, but never blindly trusted to mutate state.
 
 ## Secret-path deny-list
 
-`src/modules/ai/lib/security.ts` refuses reads and writes of obvious secret paths. This applies **on both read and write** and must never be bypassed.
+`src-tauri/crates/terax-ai/src/tools/security.rs` refuses reads and writes of obvious secret paths. This applies **on both read and write** and must never be bypassed.
 
 Blocked categories include:
 
@@ -36,18 +36,13 @@ The comparison surface normalizes paths: backslashes to forward slashes, strips 
 - `authorize_spawn_cwd` rejects a spawn cwd outside an authorized root.
 - `authorize_user_spawn_cwd` registers the user's chosen cwd as a new root instead of rejecting it.
 - The registry is bootstrapped with the launch directory and the user's home directory (`workspace.rs:135`).
+- `authorize_derived(child, parent)` grants a linked git worktree on the strength of its parent repository: it only succeeds while the parent is authorized, stops counting if the parent is revoked, and `revoke_derived` removes it when the worktree is removed or pruned. A worktree git lists is re-granted only if its `.git` file points back into the repository's `worktrees/` directory.
 
 This is the allow side of the file-system boundary. Any new feature that spawns a shell or mutates files outside the current workspace must interact with this registry.
 
 ## AI tool approval flow
 
-In `src/modules/ai/tools/tools.ts`:
-
-- Read-only tools (`read_file`, `list_directory`, `grep`, `glob`) auto-execute after passing the deny-list.
-- Mutating tools (`write_file`, `edit`, `multi_edit`, `create_directory`, `run_command`, `shell_session_run`, `shell_bg_spawn`) set `needsApproval: true`. The AI SDK pauses and surfaces a `tool-approval-request` part rendered as a confirmation card.
-- `edit` / `multi_edit` enforce a read-before-edit invariant: the model must have read the file earlier in the session.
-
-Auto-send after approval uses `lastAssistantMessageIsCompleteWithApprovalResponses`.
+The Rust turn loop requests approval before executing tools that mutate files or launch commands. The chat UI submits the user's decision to the native runtime. The native tool host enforces workspace authorization and secret-path restrictions when it executes an approved operation.
 
 ## SSRF and DNS rebinding defense
 
@@ -68,7 +63,7 @@ API keys are stored via `secrets_*` commands (`src-tauri/src/modules/secrets.rs`
 - Windows: Credential Manager via `keyring`
 - Linux: a JSON file in the app's local data dir with mode `0600` (atomic write to `.tmp` then rename)
 
-Service constant: `terax-ai`. Keys never touch disk outside the keychain/Linux secrets file, never go in `localStorage`, and never appear in logs.
+Provider and voice keys use the service `terax-ai`. On macOS and Windows, `app.crynta.terax` keeps each service's original name. Other app identities append `@<configured identifier>` to each service name. Keys never touch disk outside the keychain/Linux secrets file, never go in `localStorage`, and never appear in logs.
 
 ## OSC trust gating
 

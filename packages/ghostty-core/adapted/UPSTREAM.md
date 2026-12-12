@@ -6,15 +6,15 @@ without importing Restty's application runtime, PTY transport, perpetual
 per-terminal frame loop, or per-pane GPU lifecycle.
 
 - Ghostty source: `https://github.com/ghostty-org/ghostty`
-- Ghostty commit: `ad97d331459a0762f7aea5f56fe86748e03b860f`
+- Ghostty release: `vt-1.1.0` (`58deb5fb92503433c9da25047f9e7932b0ef1a2c`)
 - Restty source: `https://github.com/wiedymi/restty`
 - Restty commit: `7700b14a7643ba9240818209ef1e0aa90d83ad77`
-- Zig: `0.16.0`
-- Optimization: `ReleaseFast`, WebAssembly SIMD and scalar variants
-- SIMD artifact size: `755388` bytes
-- Scalar artifact size: `753322` bytes
-- SIMD SHA-256: `302b7952e0f84d1701b64a4348f597bbe5ab2bc1f2b58c12d6cf775251a895f7`
-- Scalar SHA-256: `c9cffe386b771bd1a76b493bf064b30abb30fd5ef3d36d700226b318309c1cad`
+- Zig: `0.17.1`
+- Optimization: `ReleaseFast` (SIMD), `ReleaseSmall` (scalar)
+- SIMD artifact size: `830761` bytes
+- Scalar artifact size: `602607` bytes
+- SIMD SHA-256: `97c8f427e5b63e5ba1b4980e124a488be9ee29ccf8ccf2ca1475369ac317698a`
+- Scalar SHA-256: `2baedf2001145f4fd952a21702a42cf8b364247d8bce0ff34c3b2af9b03d01cc`
 
 Terax-specific changes include:
 
@@ -137,7 +137,7 @@ about 0.4 microseconds to a write plus render-state update.
 
 ## October 14 upstream update
 
-Both artifacts use the exact `main` revision above (141 commits after the
+Both artifacts used `ad97d331459a0762f7aea5f56fe86748e03b860f` (141 commits after the
 previous `7ec9e26a` pin). Terax continues to use its adapted bulk bridge; it does
 not consume the mutable official nightly binary as a drop-in ABI. Upstream
 changes that matter to Terax:
@@ -188,13 +188,21 @@ process RSS and GPU allocations are separate release gates.
 
 ## Rebuild
 
-From `packages/ghostty-core/adapted/wasm` (add `-Dwasm-stack-kib=N` to change the
-96 KiB shadow stack; `pnpm soak:ghostty` reports the deepest stack use):
+Run `python3 scripts/provision-native-vt.py --tools "$TERAX_VT_TOOLS"` from the
+repo root to verify the source, dependencies and compiler. Build with Zig 0.17.1
+from `packages/ghostty-core/adapted/wasm`. The default shadow stack is 96 KiB.
+
+For an offline build, create a fresh `ZIG_GLOBAL_CACHE_DIR/p`. Extract the
+verified dependency tarball, then archive each directory inside it as
+`p/<package-hash>.tar.gz` with that directory at the root of the archive.
+Archive the verified Ghostty source the same way, using the Ghostty package
+hash in `build.zig.zon` as the directory name and omitting
+`.terax-archive-sha256`.
 
 ```sh
 zig build -Dtarget=wasm32-freestanding -Doptimize=ReleaseFast
 cp zig-out/bin/terax-ghostty-vt.wasm ../ghostty-vt.wasm
-zig build -Dtarget=wasm32-freestanding -Doptimize=ReleaseFast -Dwasm-simd=false
+zig build -Dtarget=wasm32-freestanding -Doptimize=ReleaseSmall -Dwasm-simd=false
 cp zig-out/bin/terax-ghostty-vt.wasm ../ghostty-vt-scalar.wasm
 shasum -a 256 ../ghostty-vt.wasm ../ghostty-vt-scalar.wasm
 ```

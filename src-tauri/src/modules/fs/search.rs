@@ -1,16 +1,17 @@
 use std::path::Path;
 
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher, Utf32Str};
+use nucleo_matcher::{chars, Config, Matcher, Utf32Str};
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::index::{FileIndexState, IndexKey, Packed};
 use super::supersede::Supersede;
 use super::{blocking, display_path};
 use crate::modules::workspace::{resolve_path, WorkspaceEnv};
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, specta::Type)]
 pub struct SearchHit {
     /// Absolute path of the matched file.
     pub path: String,
@@ -19,9 +20,22 @@ pub struct SearchHit {
     /// File name only.
     pub name: String,
     pub is_dir: bool,
+    /// Matcher score; only comparable within one result set.
+    pub score: u32,
+    /// Matched character positions in `rel` (char offsets), when requested.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub indices: Vec<u32>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Default)]
+pub struct SearchOptions {
+    /// Leave directories out so they do not take result slots.
+    pub files_only: bool,
+    /// Report which characters of `rel` matched, for highlighting.
+    pub with_indices: bool,
+}
+
+#[derive(Serialize, specta::Type)]
 pub struct SearchResult {
     pub hits: Vec<SearchHit>,
     /// True if the scan stopped early (entry budget or hit cap reached).
@@ -55,17 +69,29 @@ const MAX_SEARCH_LIMIT: usize = 1000;
 
 /// Fuzzy file search over the cached file list of `root`.
 #[tauri::command]
+#[specta::specta]
 #[allow(clippy::too_many_arguments)]
 pub async fn fs_search(
-    index: State<'_, FileIndexState>,
-    supersede: State<'_, Supersede>,
+    app: AppHandle,
     root: String,
     query: String,
     limit: Option<usize>,
     workspace: Option<WorkspaceEnv>,
     show_hidden: Option<bool>,
     request_key: Option<String>,
+    files_only: Option<bool>,
+    with_indices: Option<bool>,
 ) -> Result<SearchResult, String> {
+    let index = app
+        .try_state::<FileIndexState>()
+        .ok_or("file index state is unavailable")?;
+    let supersede = app
+        .try_state::<Supersede>()
+        .ok_or("search state is unavailable")?;
+    let options = SearchOptions {
+        files_only: files_only.unwrap_or(false),
+        with_indices: with_indices.unwrap_or(false),
+    };
     let ticket = request_key.as_deref().map(|key| supersede.begin(key));
     let index = index.inner().clone();
     blocking(move || {
@@ -77,12 +103,14 @@ pub async fn fs_search(
             limit,
             workspace,
             show_hidden,
+            options,
             &cancelled,
         )
     })
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_search(
     index: &FileIndexState,
     root: String,
@@ -90,6 +118,7 @@ pub fn run_search(
     limit: Option<usize>,
     workspace: Option<WorkspaceEnv>,
     show_hidden: Option<bool>,
+    options: SearchOptions,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<SearchResult, String> {
     let q = query.trim();
@@ -98,33 +127,36 @@ pub fn run_search(
     }
     let cap = limit.unwrap_or(DEFAULT_SEARCH_LIMIT).min(MAX_SEARCH_LIMIT);
     let workspace = WorkspaceEnv::from_option(workspace);
-    let root_path = resolve_path(&root, &workspace);
-    if !root_path.is_dir() {
-        return Err(format!("not a directory: {root}"));
-    }
+    let root_path = search_root(&root, &workspace)?;
     if cancelled() {
         return Ok(SearchResult::cancelled());
     }
 
-    let key = IndexKey {
-        root: root_path.clone(),
-        show_hidden: show_hidden.unwrap_or(false),
-        max_depth: None,
+    let Some(file_index) =
+        index.get_or_build_cancelled(&search_key(&root_path, show_hidden), cancelled)
+    else {
+        return Ok(SearchResult::cancelled());
     };
-    let file_index = index.get_or_build(&key);
-    let Some(ranked) = rank_fuzzy(&file_index.entries, q, cap, cancelled) else {
+    let Some(ranked) = rank_fuzzy(&file_index.entries, q, cap, options.files_only, cancelled)
+    else {
         return Ok(SearchResult::cancelled());
     };
 
+    let indices = options.with_indices.then(|| IndexFinder::new(q));
     let hits = ranked
         .into_iter()
-        .map(|i| {
+        .map(|(score, i)| {
             let (rel, is_dir) = file_index.entries.get(i);
             SearchHit {
                 path: abs_path(rel, &root_path, &root, &workspace),
                 rel: rel.to_string(),
                 name: rel.rsplit('/').next().unwrap_or(rel).to_string(),
                 is_dir,
+                score,
+                indices: indices
+                    .as_ref()
+                    .map(|finder| finder.indices(rel))
+                    .unwrap_or_default(),
             }
         })
         .collect();
@@ -135,29 +167,144 @@ pub fn run_search(
     })
 }
 
+/// Resolves and validates the root a search runs over; shared by every entry
+/// point that reads the index so none of them can reach a different root.
+fn search_root(root: &str, workspace: &WorkspaceEnv) -> Result<std::path::PathBuf, String> {
+    let root_path = resolve_path(root, workspace);
+    if !root_path.is_dir() {
+        return Err(format!("not a directory: {root}"));
+    }
+    Ok(root_path)
+}
+
+fn search_key(root_path: &Path, show_hidden: Option<bool>) -> IndexKey {
+    IndexKey {
+        root: root_path.to_path_buf(),
+        show_hidden: show_hidden.unwrap_or(false),
+        max_depth: None,
+    }
+}
+
+/// Builds (or reuses) the file index of `root` without ranking anything, so
+/// the first real query does not pay for the walk.
+#[tauri::command]
+#[specta::specta]
+pub async fn fs_warm_index(
+    index: State<'_, FileIndexState>,
+    supersede: State<'_, Supersede>,
+    root: String,
+    workspace: Option<WorkspaceEnv>,
+    show_hidden: Option<bool>,
+    request_key: Option<String>,
+    cancel: Option<bool>,
+) -> Result<(), String> {
+    let ticket = request_key.as_deref().map(|key| supersede.begin(key));
+    if cancel.unwrap_or(false) {
+        return Ok(());
+    }
+    let index = index.inner().clone();
+    blocking(move || {
+        run_warm_index(&index, root, workspace, show_hidden, &|| {
+            ticket.as_ref().is_some_and(|t| t.is_superseded())
+        })
+    })
+    .await
+}
+
+pub fn run_warm_index(
+    index: &FileIndexState,
+    root: String,
+    workspace: Option<WorkspaceEnv>,
+    show_hidden: Option<bool>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let workspace = WorkspaceEnv::from_option(workspace);
+    let root_path = search_root(&root, &workspace)?;
+    index.get_or_build_cancelled(&search_key(&root_path, show_hidden), cancelled);
+    Ok(())
+}
+
 fn abs_path(rel: &str, root_path: &Path, root_display: &str, workspace: &WorkspaceEnv) -> String {
     display_path(&root_path.join(rel), root_path, root_display, workspace)
 }
 
+/// Recovers match positions for the few hits that are returned, with the same
+/// matcher configuration the ranking used.
+struct IndexFinder {
+    pattern: Pattern,
+}
+
+// Nucleo's constructor can classify decomposed Unicode as ASCII based on
+// the first scalar of each grapheme. Keep offsets consistent with the path.
+fn match_path<'a>(rel: &'a str, buf: &'a mut Vec<char>) -> Utf32Str<'a> {
+    if rel.is_ascii() {
+        Utf32Str::Ascii(rel.as_bytes())
+    } else {
+        buf.clear();
+        buf.extend(chars::graphemes(rel));
+        Utf32Str::Unicode(buf)
+    }
+}
+
+impl IndexFinder {
+    fn new(query: &str) -> Self {
+        Self {
+            pattern: Pattern::parse(query, CaseMatching::Smart, Normalization::Smart),
+        }
+    }
+
+    fn indices(&self, rel: &str) -> Vec<u32> {
+        let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+        let mut buf = Vec::new();
+        let mut out = Vec::new();
+        self.pattern
+            .indices(match_path(rel, &mut buf), &mut matcher, &mut out);
+        out.sort_unstable();
+        out.dedup();
+        if rel.is_ascii() || out.is_empty() {
+            return out;
+        }
+        let mut matched = out.into_iter().peekable();
+        let mut positions = Vec::new();
+        let mut start = 0;
+        for (index, grapheme) in rel.graphemes(true).enumerate() {
+            let end = start + grapheme.chars().count() as u32;
+            if matched.peek() == Some(&(index as u32)) {
+                positions.extend(start..end);
+                matched.next();
+                if matched.peek().is_none() {
+                    break;
+                }
+            }
+            start = end;
+        }
+        positions
+    }
+}
+
 /// Fuzzy-rank candidates against the query (path-aware, smart-case), returning
-/// the indices of the top `cap`. Ties break toward shorter relative paths, then
-/// walk order. `None` means the query was superseded while ranking.
+/// `(score, index)` of the top `cap`. Ties break toward shorter relative paths,
+/// then walk order. `None` means the query was superseded while ranking.
 fn rank_fuzzy(
     entries: &Packed,
     query: &str,
     cap: usize,
+    files_only: bool,
     cancelled: &dyn Fn() -> bool,
-) -> Option<Vec<usize>> {
+) -> Option<Vec<(u32, usize)>> {
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
     let mut buf = Vec::new();
 
     let mut scored: Vec<(u32, usize)> = Vec::new();
-    for (i, (rel, _)) in entries.iter().enumerate() {
+    for (i, (rel, is_dir)) in entries.iter().enumerate() {
         if i % CANCEL_CHECK_EVERY == 0 && cancelled() {
             return None;
         }
-        if let Some(score) = pattern.score(Utf32Str::new(rel, &mut buf), &mut matcher) {
+        if files_only && is_dir {
+            continue;
+        }
+        if let Some(score) = pattern.score(match_path(rel, &mut buf), &mut matcher) {
             scored.push((score, i));
         }
     }
@@ -165,16 +312,18 @@ fn rank_fuzzy(
         b.0.cmp(&a.0)
             .then_with(|| entries.get(a.1).0.len().cmp(&entries.get(b.1).0.len()))
     });
-    Some(scored.into_iter().take(cap).map(|(_, i)| i).collect())
+    scored.truncate(cap);
+    Some(scored)
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 pub struct ListFilesResult {
     pub files: Vec<String>,
     pub truncated: bool,
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn fs_list_files(
     index: State<'_, FileIndexState>,
     root: String,
@@ -229,91 +378,5 @@ pub fn run_list_files(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn packed(paths: &[&str]) -> Packed {
-        let mut out = Packed::default();
-        for path in paths {
-            assert!(out.push(path, false));
-        }
-        out
-    }
-
-    fn ranked(paths: &[&str], query: &str, cap: usize) -> Vec<String> {
-        let entries = packed(paths);
-        rank_fuzzy(&entries, query, cap, &|| false)
-            .unwrap()
-            .into_iter()
-            .map(|i| entries.get(i).0.to_string())
-            .collect()
-    }
-
-    #[test]
-    fn rank_fuzzy_prefers_name_and_shorter_path() {
-        let out = ranked(
-            &["src/deeply/nested/config.rs", "config.rs", "src/main.rs"],
-            "config",
-            10,
-        );
-        assert_eq!(out[0], "config.rs");
-        assert!(!out.iter().any(|h| h == "src/main.rs"));
-    }
-
-    #[test]
-    fn rank_fuzzy_matches_subsequence() {
-        let out = ranked(&["CommandPalette.tsx", "readme.md"], "cmdp", 10);
-        assert_eq!(out, vec!["CommandPalette.tsx".to_string()]);
-    }
-
-    #[test]
-    fn rank_fuzzy_stops_when_superseded() {
-        let entries = packed(&["a.rs", "b.rs"]);
-        assert!(rank_fuzzy(&entries, "rs", 10, &|| true).is_none());
-    }
-
-    #[test]
-    fn a_superseded_search_returns_a_cancelled_marker_without_walking() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.rs"), "").unwrap();
-        let state = FileIndexState::default();
-        let out = run_search(
-            &state,
-            dir.path().to_string_lossy().into_owned(),
-            "a".into(),
-            None,
-            None,
-            None,
-            &|| true,
-        )
-        .unwrap();
-        assert!(out.cancelled);
-        assert!(out.hits.is_empty());
-    }
-
-    #[test]
-    fn repeated_queries_reuse_one_walk_and_see_new_files_after_a_change_event() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("alpha.rs"), "").unwrap();
-        let root = dir.path().to_string_lossy().into_owned();
-        let state = FileIndexState::default();
-        let search = |q: &str| {
-            run_search(&state, root.clone(), q.into(), None, None, None, &|| false)
-                .unwrap()
-                .hits
-                .len()
-        };
-        assert_eq!(search("alpha"), 1);
-
-        std::fs::write(dir.path().join("alphabet.rs"), "").unwrap();
-        assert_eq!(
-            search("alpha"),
-            1,
-            "cached list does not see the new file yet"
-        );
-
-        let canonical = std::fs::canonicalize(dir.path()).unwrap();
-        state.note_change(&crate::modules::fs::to_canon(canonical));
-        assert_eq!(search("alpha"), 2);
-    }
-}
+#[path = "tests/search.rs"]
+mod tests;

@@ -24,16 +24,7 @@ import {
 } from './types';
 
 // Re-export types for convenience
-export {
-  CellFlags,
-  DirtyState,
-  type GhosttyCell,
-  type GhosttyTerminalConfig,
-  type GhosttyTerminalEvent,
-  KeyEncoderOption,
-  type RenderStateColors,
-  type RenderStateCursor,
-};
+export { CellFlags, DirtyState, KeyEncoderOption };
 
 /**
  * Main Ghostty WASM wrapper class

@@ -5,7 +5,7 @@ import v8 from "node:v8";
 import vm from "node:vm";
 import { TeraxGhostty } from "@terax/ghostty-core/adapted";
 import { it } from "vitest";
-import { readWasmLayout } from "../src/modules/terminal/ghostty/wasmStackProbe";
+import { readWasmLayout } from "../web/src/features/terminal/ghostty/wasmStackProbe";
 
 v8.setFlagsFromString("--expose-gc");
 const collectGarbage = vm.runInNewContext("gc") as () => void;

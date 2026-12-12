@@ -23,14 +23,14 @@ import { createViewCacheEntry, getCachedView } from "./viewCache";
 import type { GhosttyTerminalEvent } from "../types";
 
 export const ADAPTED_GHOSTTY_COMMIT =
-  "ad97d331459a0762f7aea5f56fe86748e03b860f";
+  "58deb5fb92503433c9da25047f9e7932b0ef1a2c";
 export const ADAPTED_RESTTY_COMMIT =
   "7700b14a7643ba9240818209ef1e0aa90d83ad77";
 export const ADAPTED_GHOSTTY_WASM_SHA256 =
-  "302b7952e0f84d1701b64a4348f597bbe5ab2bc1f2b58c12d6cf775251a895f7";
+  "97c8f427e5b63e5ba1b4980e124a488be9ee29ccf8ccf2ca1475369ac317698a";
 
 export const ADAPTED_GHOSTTY_SCALAR_WASM_SHA256 =
-  "c9cffe386b771bd1a76b493bf064b30abb30fd5ef3d36d700226b318309c1cad";
+  "2baedf2001145f4fd952a21702a42cf8b364247d8bce0ff34c3b2af9b03d01cc";
 
 let wasmSimdAvailable: boolean | undefined;
 
@@ -94,6 +94,7 @@ const requiredExports = [
   "restty_scrollbar_total",
   "restty_scrollbar_offset",
   "restty_scrollbar_len",
+  "restty_active_cursor_x",
   "restty_active_cursor_y",
   "restty_selection_set",
   "restty_semantic_markers_enable",
@@ -116,6 +117,7 @@ const requiredExports = [
   "restty_reset_palette",
   "restty_mode",
   "restty_mode_bits",
+  "restty_kitty_keyboard_flags",
   "restty_set_cursor_options",
   "restty_encode_key",
   "restty_key_output_ptr",
@@ -828,6 +830,11 @@ export class TeraxGhosttyTerminal {
     return bar.total - bar.length + this.exports.restty_active_cursor_y(this.handle);
   }
 
+  bufferCursorColumn(): number {
+    this.assertLive();
+    return this.exports.restty_active_cursor_x(this.handle);
+  }
+
   semanticMarkerColumn(id: number): number | null {
     this.assertLive();
     if (!Number.isInteger(id) || id <= 0 || id > 0xffff_ffff) return null;
@@ -900,6 +907,12 @@ export class TeraxGhosttyTerminal {
   modeBits(): number {
     this.assertLive();
     return this.exports.restty_mode_bits(this.handle);
+  }
+
+  /** Active Kitty keyboard protocol flags on the active screen. */
+  kittyKeyboardFlags(): number {
+    this.assertLive();
+    return this.exports.restty_kitty_keyboard_flags(this.handle);
   }
 
   setCursorOptions(
@@ -1805,8 +1818,11 @@ function decodeTerminalEvent(
         body: textDecoder.decode(payload.subarray(4 + titleLength)),
       };
     }
-    case 6:
-      return { type: "prompt-start" };
+    case 6: {
+      if (payload.byteLength < 4) return { type: "prompt-start" };
+      const marker = new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0, true);
+      return marker ? { type: "prompt-start", marker } : { type: "prompt-start" };
+    }
     case 7:
       return { type: "prompt-continuation" };
     case 8:
@@ -1830,6 +1846,8 @@ function decodeTerminalEvent(
     }
     case 11:
       return { type: "screen-cleared" };
+    case 12:
+      return { type: "synchronized-output-reset" };
     default:
       return null;
   }

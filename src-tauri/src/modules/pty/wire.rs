@@ -25,6 +25,9 @@ pub(super) const KIND_DATA: u8 = 1;
 pub(super) const KIND_EXIT: u8 = 2;
 pub(super) const KIND_FAILED: u8 = 3;
 pub(super) const KIND_SYNC: u8 = 4;
+const KIND_NATIVE: u8 = 5;
+const KIND_NATIVE_RESET: u8 = 6;
+const KIND_NATIVE_DIRTY: u8 = 7;
 
 pub(super) const FRAME_HEADER_LEN: usize = 9;
 pub(super) const DATA_PREFIX_LEN: usize = 8;
@@ -170,6 +173,20 @@ impl ResponseBuilder {
     where
         F: FnOnce(&mut Vec<u8>, usize) -> Option<(u64, usize)>,
     {
+        self.push_bytes_with(id, KIND_DATA, max, take)
+    }
+
+    pub fn push_native_with<F>(&mut self, id: u32, max: usize, take: F) -> Option<usize>
+    where
+        F: FnOnce(&mut Vec<u8>, usize) -> Option<(u64, usize)>,
+    {
+        self.push_bytes_with(id, KIND_NATIVE, max, take)
+    }
+
+    fn push_bytes_with<F>(&mut self, id: u32, kind: u8, max: usize, take: F) -> Option<usize>
+    where
+        F: FnOnce(&mut Vec<u8>, usize) -> Option<(u64, usize)>,
+    {
         let max = max.min(self.data_room());
         if max == 0 {
             return None;
@@ -187,7 +204,7 @@ impl ResponseBuilder {
             start + FRAME_HEADER_LEN + DATA_PREFIX_LEN + len
         );
         self.buf[start..start + 4].copy_from_slice(&id.to_le_bytes());
-        self.buf[start + 4] = KIND_DATA;
+        self.buf[start + 4] = kind;
         self.buf[start + 5..start + FRAME_HEADER_LEN]
             .copy_from_slice(&((DATA_PREFIX_LEN + len) as u32).to_le_bytes());
         self.buf[start + FRAME_HEADER_LEN..start + FRAME_HEADER_LEN + DATA_PREFIX_LEN]
@@ -209,6 +226,14 @@ impl ResponseBuilder {
 
     pub fn push_sync(&mut self, id: u32) -> bool {
         self.push_control(id, KIND_SYNC, &[])
+    }
+
+    pub fn push_native_reset(&mut self, id: u32, offset: u64) -> bool {
+        self.push_control(id, KIND_NATIVE_RESET, &offset.to_le_bytes())
+    }
+
+    pub fn push_native_dirty(&mut self, id: u32) -> bool {
+        self.push_control(id, KIND_NATIVE_DIRTY, &[])
     }
 
     fn push_control(&mut self, id: u32, kind: u8, payload: &[u8]) -> bool {
@@ -235,6 +260,18 @@ pub(super) enum Frame<'a> {
         id: u32,
         offset: u64,
         payload: &'a [u8],
+    },
+    Native {
+        id: u32,
+        offset: u64,
+        payload: &'a [u8],
+    },
+    NativeReset {
+        id: u32,
+        offset: u64,
+    },
+    NativeDirty {
+        id: u32,
     },
     Exit {
         id: u32,
@@ -264,16 +301,30 @@ pub(super) fn decode_frames(mut body: &[u8]) -> Result<Vec<Frame<'_>>, WireError
         };
         body = rest;
         frames.push(match kind {
-            KIND_DATA => {
+            KIND_DATA | KIND_NATIVE => {
                 let Some((offset, bytes)) = payload.split_at_checked(DATA_PREFIX_LEN) else {
                     return Err(WireError::Truncated);
                 };
-                Frame::Data {
-                    id,
-                    offset: u64::from_le_bytes(offset.try_into().unwrap()),
-                    payload: bytes,
+                let offset = u64::from_le_bytes(offset.try_into().unwrap());
+                if kind == KIND_DATA {
+                    Frame::Data {
+                        id,
+                        offset,
+                        payload: bytes,
+                    }
+                } else {
+                    Frame::Native {
+                        id,
+                        offset,
+                        payload: bytes,
+                    }
                 }
             }
+            KIND_NATIVE_RESET => Frame::NativeReset {
+                id,
+                offset: u64::from_le_bytes(payload.try_into().map_err(|_| WireError::Truncated)?),
+            },
+            KIND_NATIVE_DIRTY if payload.is_empty() => Frame::NativeDirty { id },
             KIND_EXIT => Frame::Exit {
                 id,
                 code: i32::from_le_bytes(payload.try_into().map_err(|_| WireError::Truncated)?),
