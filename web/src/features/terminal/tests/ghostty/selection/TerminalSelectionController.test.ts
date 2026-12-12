@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { TeraxGhostty } from "@terax/ghostty-core/adapted";
 import { AdaptedGhosttyTerminalModel } from "@/features/terminal/ghostty/AdaptedGhosttyTerminalModel";
 import { describe, expect, it, vi } from "vitest";
+import { NativeTerminalModel } from "../../../ghostty/core/NativeTerminalModel";
 import { TerminalLinkInteraction } from "../../../ghostty/core/TerminalLinkInteraction";
 import type {
   GhosttyTerminalModelApi,
@@ -381,6 +382,64 @@ describe("terminal selection pointer ownership", () => {
     }
   });
 
+  it.each([
+    { y: -20, edge: 10, step: -1, line: 0 },
+    { y: 500, edge: 0, step: 1, line: 33 },
+  ])(
+    "stops a native drag when a later frame reaches offset $edge",
+    ({ y, edge, step, line }) => {
+      const raf = vi.fn<(callback: FrameRequestCallback) => number>();
+      raf.mockImplementation(() => raf.mock.calls.length);
+      vi.stubGlobal("requestAnimationFrame", raf);
+      vi.stubGlobal("cancelAnimationFrame", vi.fn());
+      const send = vi.fn(() => true);
+      const model = new NativeTerminalModel(
+        { backend: "ghostty-webgpu", cols: 80, rows: 24 },
+        send,
+        vi.fn(),
+        vi.fn(),
+        vi.fn(),
+      );
+      let offset = edge + step;
+      vi.spyOn(model, "scrollPosition").mockImplementation(() => ({
+        offset,
+        history: 10,
+      }));
+      vi.spyOn(model, "viewportOriginLine").mockImplementation(
+        () => 10 - offset,
+      );
+      const fixture = dragFixture(model);
+      try {
+        fixture.pointer("pointerdown", 15);
+        fixture.pointer("pointermove", 45, y);
+        raf.mock.calls[0][0](16);
+        expect(send).toHaveBeenCalledWith({ kind: "scrollBy", lines: step });
+        send.mockClear();
+        offset = edge;
+        raf.mock.calls[1][0](66);
+        expect(send).not.toHaveBeenCalledWith(
+          expect.objectContaining({ kind: "scrollBy" }),
+        );
+        expect(raf).toHaveBeenCalledTimes(2);
+        expect(fixture.controller.value?.focus.line).toBe(line);
+
+        fixture.pointer("pointermove", 45, 480 - y);
+        raf.mock.calls[2][0](82);
+        expect(send).toHaveBeenCalledWith({ kind: "scrollBy", lines: -step });
+        // Wheel and keyboard reversals still reach the host before its next frame.
+        model.scrollBy(step);
+        expect(send).toHaveBeenLastCalledWith({
+          kind: "scrollBy",
+          lines: step,
+        });
+      } finally {
+        fixture.controller.dispose();
+        model.dispose();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it("moves the same number of rows on 60 Hz and 144 Hz displays", () => {
     let frame: FrameRequestCallback | undefined;
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -501,6 +560,7 @@ function dragFixture(
       bufferLineAtViewportRow: (row: number) => row,
       wordRangeAt: () => ({ start: 2, end: 6 }),
       lineEndColumn: () => 12,
+      scrollPosition: () => ({ offset: 1, history: 2 }),
       scrollBy: vi.fn(() => false),
     } as unknown as GhosttyTerminalModelApi);
   const onChange = vi.fn();

@@ -364,6 +364,18 @@ export class TerminalSelectionController {
           : this.lastClientY - currentRect.bottom;
       const cellHeight = Math.max(1, this.options.cellSize().height);
       const direction = Math.sign(overflow);
+      // Native scroll requests are asynchronous. Finish the drag focus on
+      // the last visible row once the viewport reports the requested edge.
+      const { offset, history } = this.options.model.scrollPosition();
+      if (direction < 0 ? offset >= history : offset <= 0) {
+        this.autoScrollFrame = null;
+        this.updateFocus({
+          clientX: this.lastClientX,
+          clientY: this.lastClientY,
+          altKey: this.selection?.rectangular ?? false,
+        });
+        return;
+      }
       if (pendingRows !== 0 && Math.sign(pendingRows) !== direction)
         pendingRows = 0;
       if (lastFrame === null) {
