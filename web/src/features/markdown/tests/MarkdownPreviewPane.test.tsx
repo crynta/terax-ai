@@ -101,11 +101,13 @@ it("routes scoped document links and explicit external links, and updates local 
       "[blocked](javascript:bad())",
     ].join("\n"),
   );
-  const [token, setToken] = createSignal("first");
-  mock.urlFor.mockImplementation(
-    (path: string) =>
-      `asset://localhost/${encodeURIComponent(path)}?token=${token()}`,
-  );
+  const [token, setToken] = createSignal<string | null>("first");
+  mock.urlFor.mockImplementation((path: string) => {
+    const current = token();
+    return current
+      ? `asset://localhost/${encodeURIComponent(path)}?token=${current}`
+      : null;
+  });
   const openFile = vi.fn();
   const view = render(() => (
     <MarkdownPreviewPane
@@ -140,6 +142,9 @@ it("routes scoped document links and explicit external links, and updates local 
   expect(view.getByAltText("Inline").getAttribute("src")).toBe(
     "data:image/png;base64,aGVsbG8=",
   );
+  setToken(null);
+  flush();
+  expect(local.hasAttribute("src")).toBe(false);
   setToken("second");
   flush();
   expect(view.getByAltText("Granted")).toBe(local);

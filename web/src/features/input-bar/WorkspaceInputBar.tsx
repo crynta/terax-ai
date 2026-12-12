@@ -11,7 +11,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { homeRelativePath } from "@/core/homeRelativePath";
 import { IS_LINUX, IS_MAC, IS_WINDOWS } from "@/core/platform";
-import type { JSX } from "@solidjs/web";
+import { dynamic, type JSX } from "@solidjs/web";
 import {
   type Component,
   createEffect,
@@ -263,7 +263,7 @@ export function WorkspaceInputBar(props: {
                 <div class="relative min-w-0 flex-1">
                   <Show when={shellPrompt()}>
                     {(prompt) => {
-                      const Shell = prompt().Shell;
+                      const Shell = dynamic(() => prompt().Shell);
                       return (
                         <div hidden={assistant()} inert={assistant()}>
                           <Shell
