@@ -663,6 +663,78 @@ it("submits from the external composer controls and refocuses the message", asyn
   }
 });
 
+it.each(["/", "#"])(
+  "completes %s commands without duplicating text after the caret",
+  async (prefix) => {
+    const view = fixture();
+    await view.findByText("Ask Terax anything");
+    const input = view.getByRole("textbox", {
+      name: "Message",
+    }) as HTMLTextAreaElement;
+    input.focus();
+    fireEvent.input(input, { target: { value: `${prefix}plan later 🧪` } });
+    input.setSelectionRange(3, 3);
+    fireEvent.keyUp(input, { key: "ArrowLeft" });
+    await view.findByRole("option", { name: `${prefix}plan · Plan mode` });
+    fireEvent.keyDown(input, { key: "Tab" });
+    flush();
+    expect(input.value).toBe(`${prefix}plan later 🧪`);
+    expect(input.selectionStart).toBe(5);
+    expect(input.selectionEnd).toBe(5);
+    fireEvent.select(input);
+    flush();
+    expect(view.queryByRole("listbox")).toBeNull();
+    expect(view.client.aiStartTurn).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps a later focus change after accepting a command", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  const input = view.getByRole("textbox", {
+    name: "Message",
+  }) as HTMLTextAreaElement;
+  input.focus();
+  fireEvent.input(input, { target: { value: "/pl" } });
+  fireEvent.click(
+    await view.findByRole("option", { name: "/plan · Plan mode" }),
+  );
+  flush();
+  const next = view.getByRole("button", { name: "Attach files" });
+  next.focus();
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+  expect(document.activeElement).toBe(next);
+  expect(input.value).toBe("/plan ");
+});
+
+it("handles plan commands locally and forwards ordinary text once", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  const input = view.getByRole("textbox", {
+    name: "Message",
+  }) as HTMLTextAreaElement;
+  for (const [command, enabled] of [
+    ["/plan ", true],
+    ["#PLAN off", false],
+    ["#plan ", true],
+    ["/plan exit", false],
+  ] as const) {
+    fireEvent.input(input, { target: { value: command } });
+    flush();
+    fireEvent.keyDown(input, { key: "Enter" });
+    flush();
+    expect(input.value).toBe("");
+    expect(!!view.queryByText("Plan mode")).toBe(enabled);
+    expect(view.client.aiStartTurn).not.toHaveBeenCalled();
+  }
+  fireEvent.input(input, { target: { value: "explain /plan please" } });
+  flush();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(view.client.aiStartTurn).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ text: "explain /plan please", planMode: false }),
+  );
+});
+
 it("opens the slash and file pickers from the caret and removes an escaped file query", async () => {
   const view = fixture();
   await view.findByText("Ask Terax anything");

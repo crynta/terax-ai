@@ -98,22 +98,17 @@ export function ChatComposer(props: {
     const draft = props.draft;
     const after = draft.text.slice(match.end);
     const replacement = token && !/^\s/.test(after) ? `${token} ` : token;
+    textarea.setRangeText(replacement, match.start, match.end, "end");
+    dismissed = composerTrigger(textarea.value, textarea.selectionStart);
     props.onDraft({
       ...draft,
-      text: draft.text.slice(0, match.start) + replacement + after,
+      text: textarea.value,
       paths:
         path && !draft.paths.includes(path)
           ? [...draft.paths, path]
           : draft.paths,
     });
     picker.setTrigger(undefined);
-    const caret = match.start + replacement.length;
-    requestAnimationFrame(() => {
-      if (!disposed) {
-        textarea.focus();
-        textarea.setSelectionRange(caret, caret);
-      }
-    });
   }
   function pick(index: number) {
     const item = picker.choices()[index];
