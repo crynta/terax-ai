@@ -83,6 +83,110 @@ describe("native terminal model", () => {
     expect(await pending).toBe("");
   });
 
+  it("keeps Unicode spaces while trimming ASCII padding after a soft wrap", async () => {
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 4, rows: 2 },
+      vi.fn(),
+      async () => null,
+      vi.fn(),
+      vi.fn(),
+    );
+    const frame = decodeNativeFrame(wireFrame(0, true, "A", 2, 4));
+    const at = frame.rowOffset;
+    const next = at + 10 + 16 * 4;
+    frame.data.setUint32(at + 8 + 16, 0x4000_0002, true);
+    frame.data.setUint32(at + 8 + 48, 0x8000_0000, true);
+    frame.data.setUint16(next + 2, 1, true);
+    frame.data.setUint32(next + 8, 3, true);
+    model.apply({
+      ...frame,
+      glyphs: [
+        ...frame.glyphs,
+        { id: 2, style: 0, text: "\u3000" },
+        { id: 3, style: 0, text: "\u00a0" },
+      ],
+    });
+    model.consumeGpuFrame();
+    const range = {
+      anchor: { line: 1, column: 3 },
+      focus: { line: 0, column: 0 },
+      rectangular: false,
+    };
+    expect(await model.selectionTextAsync(range)).toBe("A\u3000 \u00a0");
+    expect(
+      await model.selectionTextAsync({ ...range, rectangular: true }),
+    ).toBe("A\u3000\n\u00a0");
+
+    // A continuation that contains only ASCII padding does not end the
+    // preceding line with spaces.
+    const delta = decodeNativeFrame(wireFrame(1, false, "A", 2, 4));
+    delta.data.setUint16(delta.rowOffset + 2, 1, true);
+    delta.data.setUint32(delta.rowOffset + 8, 0x8000_0000, true);
+    model.apply(delta);
+    expect(await model.selectionTextAsync(range)).toBe("A\u3000");
+    model.dispose();
+  });
+
+  it("distinguishes a selected blank row from a row of typed spaces", async () => {
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 2, rows: 3 },
+      vi.fn(),
+      async () => null,
+      vi.fn(),
+      vi.fn(),
+    );
+    const frame = decodeNativeFrame(wireFrame(0, true, "A", 3, 2));
+    const stride = 10 + 2 * 16;
+    frame.data.setUint32(frame.rowOffset + stride + 8, 0, true);
+    frame.data.setUint32(frame.rowOffset + stride * 2 + 8, 0, true);
+    frame.data.setUint32(frame.rowOffset + stride * 2 + 24, 0x8000_0000, true);
+    model.apply(frame);
+    const anchor = { line: 0, column: 0 };
+    const focus = { line: 2, column: 0 };
+    const range = { anchor, focus, rectangular: false };
+    expect(await model.selectionTextAsync(range)).toBe("A");
+    expect(
+      await model.selectionTextAsync({ ...range, rectangular: true }),
+    ).toBe("A\n\n");
+    expect(
+      await model.selectionTextAsync({
+        ...range,
+        focus: { line: 2, column: 1 },
+      }),
+    ).toBe("A\n\n");
+    const delta = decodeNativeFrame(wireFrame(2, false, "A", 3, 2));
+    model.apply(delta);
+    expect(await model.selectionTextAsync(range)).toBe("A\n\nA");
+    model.dispose();
+  });
+
+  it("treats a wrap spacer after a cursor gap as part of the next row", async () => {
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 3, rows: 2 },
+      vi.fn(),
+      async () => null,
+      vi.fn(),
+      vi.fn(),
+    );
+    const frame = decodeNativeFrame(wireFrame(0, true, "界", 2, 3));
+    const next = frame.rowOffset + 10 + 16 * 3;
+    frame.data.setUint16(frame.rowOffset + 2, 4, true);
+    frame.data.setUint32(frame.rowOffset + 8, 0, true);
+    frame.data.setUint16(next + 2, 1, true);
+    frame.data.setUint32(next + 8, 0x4000_0001, true);
+    model.apply(frame);
+    const focus = { line: 0, column: 2 };
+    const range = { anchor: { line: 0, column: 0 }, focus, rectangular: false };
+    expect(await model.selectionTextAsync(range)).toBe("\n界");
+    expect(await model.selectionTextAsync({ ...range, anchor: focus })).toBe(
+      "界",
+    );
+    expect(
+      await model.selectionTextAsync({ ...range, rectangular: true }),
+    ).toBe("");
+    model.dispose();
+  });
+
   it("unwraps cached text without joining rectangular selections", async () => {
     const model = new NativeTerminalModel(
       { backend: "ghostty-webgpu", cols: 1, rows: 2 },
@@ -157,7 +261,7 @@ describe("native terminal model", () => {
     expect(model.readCellLine(1, true).slice(0, 2)).toEqual(["界", ""]);
     expect(model.linkSource().rowWrapped).toEqual(new Uint8Array([0, 1]));
 
-    // Replacing padding with a typed space changes only the row metadata.
+    // Clearing just the row flag restores an ordinary blank before the glyph.
     const delta = decodeNativeFrame(wireFrame(0, false, "a", 2, 4));
     delta.bytes.set(
       frame.bytes.subarray(rowOffset + 8, next - 2),

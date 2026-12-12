@@ -53,6 +53,8 @@ impl RenderFrame<'_> {
     /// Bit 0 in the frame flags invalidates all rows, bit 1 resets links.
     /// Cursor flags from bit 0 are visible, blinking, then wide-tail.
     /// Row flags from bit 0 are wrapped, selected, then a trailing spacer head.
+    /// Bit 31 of the first packed cell word marks an explicit ASCII space
+    /// for cached text reads. It changes neither glyph ids nor drawing flags.
     pub fn encode(&self, dst: &mut Vec<u8>) -> Result<(), FrameSizeError> {
         let cols = usize::from(self.cols);
         let mut size = 42u64;

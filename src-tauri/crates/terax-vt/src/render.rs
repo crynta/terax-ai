@@ -14,6 +14,8 @@ const MAX_GLYPH_WORDS: usize = 256 * 1024;
 const MAX_CLUSTER: usize = 1024;
 const KITTY_PLACEHOLDER: u32 = 0x10eeee;
 const ATTR_SHIFT: u32 = 24;
+// Copy metadata. A typed ASCII space has no atlas entry, just like an empty cell.
+const TYPED_SPACE: u32 = 1 << (ATTR_SHIFT + 7);
 const DECORATIONS: u32 = 0x1f;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -431,8 +433,8 @@ impl RenderBridge {
                     GHOSTTY_NO_VALUE => None,
                     error => return Err(RenderError(error)),
                 };
-                // A spacer head and a typed space have identical GPU words.
-                // Track the distinction even when no pixels changed.
+                // A spacer head paints like an empty cell but extends a linear
+                // selection to the wide character on the following row.
                 let metadata = RowMetadata {
                     wrapped,
                     spacer_head: raw_cells.last().is_some_and(|&raw| {
@@ -482,7 +484,9 @@ impl RenderBridge {
                             if info.wide == GHOSTTY_CELL_WIDE_WIDE {
                                 words[0] |= 1 << (ATTR_SHIFT + 6);
                             }
-                            if info.codepoint > 32
+                            if info.codepoint == 32 && !style.invisible {
+                                words[0] |= TYPED_SPACE;
+                            } else if info.codepoint > 32
                                 && info.codepoint != KITTY_PLACEHOLDER
                                 && !style.invisible
                             {

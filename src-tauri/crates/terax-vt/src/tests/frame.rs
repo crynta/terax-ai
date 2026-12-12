@@ -56,7 +56,24 @@ fn distinguishes_wide_wrap_padding_from_a_typed_space() {
         // Two four-column rows without hyperlinks end this packet.
         let first = encoded.len() - 2 * (10 + 4 * 16);
         assert_eq!(encoded[first + 2] & 4 != 0, spacer);
+        assert_eq!(encoded[first + 8 + 3 * 16 + 3] & 0x80 == 0, spacer);
     }
+}
+
+#[test]
+fn erasing_a_typed_space_updates_the_cached_text_without_interning_a_glyph() {
+    let mut terminal = Terminal::new(4, 2, 100).unwrap();
+    let mut bridge = RenderBridge::new().unwrap();
+    terminal.write(b" ");
+    let frame = bridge.capture(&mut terminal).unwrap();
+    assert_eq!(frame.records[0][0], 0x8000_0000);
+    assert_eq!(frame.records[1][0], 0);
+    assert!(frame.glyphs.is_empty());
+
+    terminal.write(b"\r\x1b[2K");
+    let frame = bridge.capture(&mut terminal).unwrap();
+    assert_eq!(frame.damaged_rows, [0]);
+    assert_eq!(frame.records[0][0], 0);
 }
 
 #[test]
