@@ -775,6 +775,28 @@ describe("WebGPU surface resource lifecycle", () => {
     expect(h.schedule).not.toHaveBeenCalled();
   });
 
+  it("ignores a rounded thumb position while more output arrives", async () => {
+    const h = await harness();
+    h.position.history = 500;
+    h.position.offset = 0;
+    h.render();
+    const scrollbar = h.elements.find(
+      (element) => element.getAttribute("role") === "scrollbar",
+    );
+    if (!scrollbar) throw new Error("Missing terminal scrollbar");
+    const line = h.surface.cellSize().height;
+    expect(scrollbar.scrollTop).toBe(500 * line);
+    // Fractional scaling can round a programmatic write by part of a CSS pixel.
+    h.position.history += 1;
+    scrollbar.scrollTop -= 0.25;
+    scrollbar.dispatchEvent(new Event("scroll"));
+    expect(h.model.scrollTo).not.toHaveBeenCalled();
+
+    scrollbar.scrollTop = 499 * line + 0.25;
+    scrollbar.dispatchEvent(new Event("scroll"));
+    expect(h.model.scrollTo).toHaveBeenCalledExactlyOnceWith(2);
+  });
+
   it("does not take the browser clamping its own scroll write for the user scrolling up", async () => {
     // Ghostty prunes whole pages of scrollback, so the history can shrink by hundreds of lines
     // under a bottom-pinned view. The browser clamps the thumb to the shorter content and

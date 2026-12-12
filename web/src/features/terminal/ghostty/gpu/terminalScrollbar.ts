@@ -99,6 +99,41 @@ export class TerminalScrollbarSync {
     this.position = scrollTop;
   }
 
+  /** Read the thumb only on scroll events. A browser echo must not move the model. */
+  readScrollOffset(): number | null {
+    if (!this.binding || !this.available) return null;
+    const { scrollbar, model, cellHeight } = this.binding;
+    const scrollTop = scrollbar.scrollTop;
+    const written = this.writtenScrollTop;
+    if (scrollTop === written) return null;
+    this.invalidate();
+    this.observe(scrollTop);
+
+    // The browser can round a write to a device pixel. Compare rows before
+    // using newer history, or the next output line will look like a drag up.
+    const line = Math.round(scrollTop / cellHeight);
+    if (written !== null && Math.round(written / cellHeight) === line)
+      return null;
+    if (
+      isClampedScrollEcho(
+        written,
+        scrollTop,
+        scrollbar.scrollHeight,
+        scrollbar.clientHeight,
+      )
+    ) {
+      this.refresh();
+      return null;
+    }
+    const { history, offset } = model.scrollPosition();
+    const next = Math.max(0, Math.min(history, history - line));
+    if (next === offset) return null;
+    // A previous bottom-pinned write must not undo the drag while the
+    // native terminal is still processing the new offset.
+    this.cancelTrailing();
+    return next;
+  }
+
   sync(
     viewportHeight: number,
     scrollbar: HTMLElement,
@@ -175,16 +210,22 @@ export class TerminalScrollbarSync {
       return;
     }
 
-    const pinned = offset === 0 && this.appliedOffset === 0 && !geometryChanged;
+    // Let growth trail, but record a shorter track now. The browser can
+    // deliver the clamp after the track has already grown past it again.
+    const target = line * cellHeight;
+    const pinnedGrowth =
+      offset === 0 &&
+      this.appliedOffset === 0 &&
+      !geometryChanged &&
+      target > this.appliedScrollTop;
     const now = this.clock.now();
-    if (pinned && now - this.lastWriteAt < PINNED_WRITE_INTERVAL_MS) {
+    if (pinnedGrowth && now - this.lastWriteAt < PINNED_WRITE_INTERVAL_MS) {
       this.scheduleTrailing(
         PINNED_WRITE_INTERVAL_MS - (now - this.lastWriteAt),
       );
       return;
     }
     this.cancelTrailing();
-    const target = line * cellHeight;
     scrollbar.scrollTop = target;
     this.appliedScrollTop = target;
     this.appliedOffset = offset;
@@ -197,23 +238,19 @@ export class TerminalScrollbarSync {
     this.trailingTimer = this.clock.setTimeout(
       () => {
         this.trailingTimer = null;
-        const binding = this.binding;
-        if (!binding) return;
-        // Read the model again. The values this class holds can be gone: the scroll handler
-        // invalidates them, and a write derived from that placeholder (history -1) put
-        // `scrollTop` at a negative line, which the browser clamped to the top and the handler
-        // then took for the user dragging the view there.
-        this.history = -1;
-        this.sync(
-          binding.viewportHeight,
-          binding.scrollbar,
-          binding.content,
-          binding.model,
-          binding.cellHeight,
-        );
+        this.refresh();
       },
       Math.max(1, delay),
     );
+  }
+
+  // A delayed write or clamped thumb can outlive the history it came from.
+  private refresh(): void {
+    if (!this.binding) return;
+    const { viewportHeight, scrollbar, content, model, cellHeight } =
+      this.binding;
+    this.invalidate();
+    this.sync(viewportHeight, scrollbar, content, model, cellHeight);
   }
 
   private cancelTrailing(): void {

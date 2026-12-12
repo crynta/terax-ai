@@ -263,6 +263,40 @@ describe("TerminalScrollbarSync", () => {
     expect(h.writes).toHaveBeenLastCalledWith(h.scroll.history * 20);
   });
 
+  it("recognizes a clamp even if the track grows before the event arrives", () => {
+    const h = harness();
+    h.scroll.offset = 0;
+    h.scroll.history = 1028;
+    h.run();
+    h.scroll.history = 494;
+    h.run();
+    h.scrollbar.scrollTop = 494 * 20;
+    h.scroll.history = 495;
+    h.run();
+    Object.assign(h.scrollbar, {
+      scrollHeight: 100 + 495 * 20,
+      clientHeight: 100,
+    });
+    expect(h.sync.readScrollOffset()).toBeNull();
+
+    h.scrollbar.scrollTop -= 20;
+    expect(h.sync.readScrollOffset()).toBe(2);
+    // A native model can still be waiting for its scroll response.
+    h.clock.advance(100);
+    expect(h.sync.writtenScrollTop).toBe(493 * 20);
+  });
+
+  it("keeps a genuine drag even when tiny steps cross a row boundary", () => {
+    const h = harness();
+    h.run();
+    for (const top of [59.8, 58, 52, 50.1]) {
+      h.scrollbar.scrollTop = top;
+      expect(h.sync.readScrollOffset()).toBeNull();
+    }
+    h.scrollbar.scrollTop = 49.9;
+    expect(h.sync.readScrollOffset()).toBe(8);
+  });
+
   it("follows the model after history shrinks under a pending write", () => {
     const h = harness();
     h.scroll.offset = 0;
