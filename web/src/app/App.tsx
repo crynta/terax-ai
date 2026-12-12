@@ -265,7 +265,11 @@ export function App(props: {
     if (mode === "ai") openAssistant();
     else {
       setAssistantVisible(false);
-      if (!blockTab()) paneRuntime.search()?.focus?.();
+      if (!blockTab()) {
+        // Git history's search target opens the header field.
+        const pane = paneRuntime.terminal() ?? paneRuntime.editor();
+        pane?.search?.focus?.();
+      }
     }
   };
   const [visible, setVisible] = createSignal<{

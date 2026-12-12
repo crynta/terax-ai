@@ -532,6 +532,65 @@ it("closes provider setup with the assistant shortcut and ignores a late availab
   expect(state()).toBe("closed");
 });
 
+it("does not activate Git history search when provider setup closes", async () => {
+  const tab = {
+    kind: "git-history",
+    id: 8,
+    title: "History",
+    repoRoot: "/work",
+    cold: false,
+  };
+  vi.mocked(useTopic).mockImplementation(
+    (name): ReturnType<typeof useTopic> => {
+      if (name === "workspace") {
+        return {
+          value: {
+            activeId: "a",
+            spaces: [
+              {
+                id: "a",
+                name: "Project",
+                root: "/work",
+                env: { kind: "local" },
+              },
+            ],
+          },
+        };
+      }
+      if (name === "space:a")
+        return { value: { tabs: [tab], tabMru: [8], activeTabId: 8 } };
+      if (name === "settings") return { value: { lspActivation: {} } };
+      return {};
+    },
+  );
+  const focus = vi.fn();
+  const ui = render(() => (
+    <App
+      registry={{
+        explorer: () => null,
+        "git-history": (props) => {
+          onSettled(() =>
+            props.registerCapabilities({
+              search: {
+                kind: "git-history",
+                setQuery: vi.fn(),
+                clearQuery: vi.fn(),
+                focus,
+              },
+            }),
+          );
+          return <span>Commit list</span>;
+        },
+      }}
+    />
+  ));
+  await ui.findByText("Commit list");
+  fireEvent.click(ui.getByTitle("Open AI agent"));
+  fireEvent.click(await ui.findByRole("button", { name: "Close AI panel" }));
+  flush();
+  expect(focus).not.toHaveBeenCalled();
+});
+
 it("opens Models and shows Connect provider until a cloud key or a local model is configured", async () => {
   const [local, setLocal] = createSignal(false);
   vi.mocked(useTopic).mockImplementation((name) => {
