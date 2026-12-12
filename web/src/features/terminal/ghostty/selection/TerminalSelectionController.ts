@@ -225,8 +225,10 @@ export class TerminalSelectionController {
     if (!this.passedMouseDragThreshold(event)) return;
     this.lastClientX = event.clientX;
     this.lastClientY = event.clientY;
-    this.updateFocus(event);
-    if (this.selection && this.pointerId !== null) this.updateAutoScroll();
+    // Measure once, before notifying the view of a changed selection.
+    const rect = this.options.target.getBoundingClientRect();
+    this.updateFocus(event, rect);
+    if (this.selection && this.pointerId !== null) this.updateAutoScroll(rect);
   };
 
   private readonly handlePointerUp = (event: PointerEvent): void => {
@@ -249,9 +251,10 @@ export class TerminalSelectionController {
 
   private updateFocus(
     event: Pick<PointerEvent, "clientX" | "clientY" | "altKey">,
+    rect = this.options.target.getBoundingClientRect(),
   ): void {
     this.reconcile();
-    const point = this.pointFromEvent(event, true);
+    const point = this.pointFromEvent(event, rect);
     if (!point || !this.selection || !this.anchorRange) return;
     const focusRange = this.rangeForPoint(point, this.mode);
     const selection = selectionForRanges(
@@ -285,13 +288,13 @@ export class TerminalSelectionController {
 
   private pointFromEvent(
     { clientX, clientY }: Pick<MouseEvent, "clientX" | "clientY">,
-    clamp = false,
+    dragBounds?: DOMRect,
   ): TerminalBufferPoint | null {
-    const rect = this.options.target.getBoundingClientRect();
+    const rect = dragBounds ?? this.options.target.getBoundingClientRect();
     const cell = this.options.cellSize();
     if (cell.width <= 0 || cell.height <= 0) return null;
     if (
-      !clamp &&
+      !dragBounds &&
       (clientX < rect.left ||
         clientX >= rect.right ||
         clientY < rect.top ||
@@ -317,9 +320,12 @@ export class TerminalSelectionController {
     };
   }
 
-  private updateAutoScroll(): void {
-    const rect = this.options.target.getBoundingClientRect();
-    if (this.lastClientY >= rect.top && this.lastClientY <= rect.bottom) {
+  private scrollOverflow({ top, bottom }: DOMRect): number {
+    return this.lastClientY - Math.max(top, Math.min(this.lastClientY, bottom));
+  }
+
+  private updateAutoScroll(rect: DOMRect): void {
+    if (!this.scrollOverflow(rect)) {
       this.stopAutoScroll();
       return;
     }
@@ -331,16 +337,8 @@ export class TerminalSelectionController {
       if (this.pointerId === null) return;
       const currentRect = this.options.target.getBoundingClientRect();
       // Layout can move the pane back under a stationary pointer between frames.
-      if (
-        this.lastClientY >= currentRect.top &&
-        this.lastClientY <= currentRect.bottom
-      ) {
-        return;
-      }
-      const overflow =
-        this.lastClientY < currentRect.top
-          ? this.lastClientY - currentRect.top
-          : this.lastClientY - currentRect.bottom;
+      const overflow = this.scrollOverflow(currentRect);
+      if (!overflow) return;
       const cellHeight = Math.max(1, this.options.cellSize().height);
       const direction = Math.sign(overflow);
       if (pendingRows !== 0 && Math.sign(pendingRows) !== direction)
@@ -361,11 +359,14 @@ export class TerminalSelectionController {
       pendingRows -= rows;
       if (rows !== 0) {
         if (!this.options.model.scrollBy(rows)) return;
-        this.updateFocus({
-          clientX: this.lastClientX,
-          clientY: this.lastClientY,
-          altKey: this.selection?.rectangular ?? false,
-        });
+        this.updateFocus(
+          {
+            clientX: this.lastClientX,
+            clientY: this.lastClientY,
+            altKey: this.selection?.rectangular ?? false,
+          },
+          currentRect,
+        );
       }
       // Scrolling can invalidate the selection when focus reconciles with the model.
       if (this.selection && this.pointerId !== null)

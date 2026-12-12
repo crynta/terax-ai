@@ -474,6 +474,39 @@ describe("terminal selection pointer ownership", () => {
     }
   });
 
+  it("measures the pane once per drag move and again on each scroll frame", () => {
+    let frame: FrameRequestCallback | undefined;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frame = callback;
+      return 1;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const fixture = dragFixture();
+    const measure = vi.spyOn(fixture.target, "getBoundingClientRect");
+    vi.mocked(fixture.model.scrollBy).mockReturnValue(true);
+    try {
+      fixture.pointer("pointerdown", 15);
+      measure.mockClear();
+      fixture.pointer("pointermove", 45);
+      expect(measure).toHaveBeenCalledOnce();
+      expect(frame).toBeUndefined();
+
+      fixture.pointer("pointermove", 45, 490);
+      expect(measure).toHaveBeenCalledTimes(2);
+      frame?.(0);
+      expect(measure).toHaveBeenCalledTimes(3);
+      expect(fixture.model.scrollBy).toHaveBeenCalledExactlyOnceWith(1);
+
+      fixture.setBottom(520);
+      frame?.(16);
+      expect(measure).toHaveBeenCalledTimes(4);
+      expect(fixture.model.scrollBy).toHaveBeenCalledOnce();
+    } finally {
+      fixture.controller.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("stops autoscrolling when the pane grows under a stationary pointer", () => {
     let frame: FrameRequestCallback | undefined;
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
