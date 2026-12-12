@@ -47,7 +47,7 @@ const mocks = vi.hoisted(() => {
       view: {
         state: {
           replaceSelection: vi.fn((text: string) => ({ text })),
-          selection: { main: { empty: true } },
+          selection: { main: { empty: true }, ranges: [{ empty: true }] },
         },
         dispatch: vi.fn(),
       },
@@ -217,8 +217,9 @@ it("routes command history, paste, shortcuts, interrupt and live presentation se
 
   const setData = vi.fn();
   mocks.selectedText.mockReturnValue("terminal selection");
-  const copy = () => {
+  const copy = (handled = false) => {
     const event = new Event("copy", { bubbles: true, cancelable: true });
+    if (handled) event.preventDefault();
     Object.defineProperty(event, "clipboardData", { value: { setData } });
     handle.options.parent.dispatchEvent(event);
     return event;
@@ -229,7 +230,12 @@ it("routes command history, paste, shortcuts, interrupt and live presentation se
   expect(copy().defaultPrevented).toBe(true);
   expect(mocks.copyNativeSelection).toHaveBeenLastCalledWith(3);
   expect(mocks.selectedText).toHaveBeenCalledOnce();
-  handle.view.state.selection.main.empty = false;
+  expect(copy(true).defaultPrevented).toBe(true);
+  const selection = handle.view.state.selection;
+  selection.ranges = [selection.main, { empty: false }];
+  expect(copy().defaultPrevented).toBe(false);
+  selection.main.empty = false;
+  selection.ranges = [selection.main];
   expect(copy().defaultPrevented).toBe(false);
   expect(mocks.copyNativeSelection).toHaveBeenCalledTimes(2);
   expect(setData).toHaveBeenCalledOnce();

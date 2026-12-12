@@ -106,7 +106,11 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       handle.focus();
     };
     const copy = (event: ClipboardEvent) => {
-      if (!handle.view.state.selection.main.empty) return;
+      if (
+        event.defaultPrevented ||
+        handle.view.state.selection.ranges.some((range) => !range.empty)
+      )
+        return;
       if (copyNativeSelectionForLeaf(leaf)) {
         event.preventDefault();
         return;
