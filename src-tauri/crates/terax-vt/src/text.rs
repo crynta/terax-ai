@@ -209,6 +209,8 @@ impl Terminal {
             rectangle,
             ..self.selection(start, end)?
         };
+        // A rectangle captures physical rows even across soft wraps.
+        let unwrap = !rectangle;
         let mut formatter = ptr::null_mut();
         unsafe {
             check(sys::ghostty_formatter_terminal_new(
@@ -225,7 +227,7 @@ impl Terminal {
                 check(sys::ghostty_formatter_set(
                     formatter,
                     sys::GHOSTTY_FORMATTER_OPT_UNWRAP,
-                    ptr::from_ref(&true).cast(),
+                    ptr::from_ref(&unwrap).cast(),
                 ))?;
                 read_buffer(|buf, cap, written| {
                     sys::ghostty_formatter_format_buf(formatter, buf, cap, written)

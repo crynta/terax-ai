@@ -296,9 +296,10 @@ impl NativeModel {
                 let rectangular = selection
                     .as_ref()
                     .is_some_and(|selection| selection.rectangular);
-                let range = selection.map(|selection| {
-                    ordered(selection.anchor.into(), selection.focus.into(), rectangular)
-                });
+                // The frontend continues dragging from the first pin after a frame.
+                // Only order the endpoints when extracting text.
+                let range =
+                    selection.map(|selection| (selection.anchor.into(), selection.focus.into()));
                 if self.terminal.select_rectangle(range, rectangular).is_err() {
                     // The frontend may still have the previous viewport after a
                     // prune or resize. Clear an obsolete selection.
