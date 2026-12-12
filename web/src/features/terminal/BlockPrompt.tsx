@@ -1,6 +1,6 @@
 import { commands, type WorkspaceEnv } from "@/core/commands";
 import { runScopeHandlers } from "@codemirror/view";
-import { IS_WINDOWS } from "@/core/platform";
+import { IS_MAC, IS_WINDOWS } from "@/core/platform";
 import { completeShellPath } from "@/features/terminal/block/lib/completeShellPath";
 import type { BlockMode } from "@/features/terminal/block/lib/modeMachine";
 import {
@@ -8,6 +8,9 @@ import {
   shellPlaceholder,
 } from "@/features/terminal/block/lib/shellEditorCore";
 import { ensureGhosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
+import { clipboardShortcut } from "@/features/terminal/ghostty/input/keyRouting";
+import { writeTerminalClipboard } from "@/features/terminal/lib/terminalClipboard";
+import { toast } from "@/ui/toast";
 import {
   copyNativeSelectionForLeaf,
   focusGhosttySession,
@@ -97,7 +100,38 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
     });
     handle.setValue(state.draft);
     state.focus = () => handle.focus();
+    // CodeMirror can match Ctrl+Shift+C as Ctrl+C when the layout reports
+    // a lowercase key. Handle the terminal copy chord before either keymap.
+    const copyShortcut = (event: KeyboardEvent) => {
+      if (
+        !event.ctrlKey ||
+        !event.shiftKey ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        clipboardShortcut(event, { isMac: IS_MAC, isWindows: IS_WINDOWS }) !==
+          "copy"
+      )
+        return false;
+      event.preventDefault();
+      const editor = handle.view.state;
+      const ranges = editor.selection.ranges.filter((range) => !range.empty);
+      if (!ranges.length && copyNativeSelectionForLeaf(leaf)) return true;
+      const text = ranges.length
+        ? ranges
+            .map(({ from, to }) => editor.sliceDoc(from, to))
+            .join(editor.lineBreak)
+        : ghosttySelectionForLeaf(leaf);
+      if (text) {
+        void writeTerminalClipboard(text).catch(() =>
+          toast.error("Could not copy terminal selection", {
+            id: "terminal-copy",
+          }),
+        );
+      }
+      return true;
+    };
     state.keyDown = (event) => {
+      if (copyShortcut(event)) return true;
       handle.focus();
       return runScopeHandlers(handle.view, event, "editor");
     };
@@ -125,11 +159,13 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
     root.addEventListener("copy", copy, true);
     // Otherwise CodeMirror cuts the entire draft line for an empty selection.
     root.addEventListener("cut", copy, true);
+    root.addEventListener("keydown", copyShortcut, true);
     setEditor(handle);
     return () => {
       available = false;
-      root.removeEventListener("copy", copy, true);
+      root.removeEventListener("keydown", copyShortcut, true);
       root.removeEventListener("cut", copy, true);
+      root.removeEventListener("copy", copy, true);
       state.draft = handle.getValue();
       activity(state.draft);
       state.focus = null;

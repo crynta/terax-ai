@@ -46,6 +46,8 @@ const mocks = vi.hoisted(() => {
       destroy: vi.fn(),
       view: {
         state: {
+          lineBreak: "\n",
+          sliceDoc: vi.fn(),
           replaceSelection: vi.fn((text: string) => ({ text })),
           selection: { main: { empty: true }, ranges: [{ empty: true }] },
         },
@@ -61,6 +63,7 @@ const mocks = vi.hoisted(() => {
     visualSettings: vi.fn(),
     runScopeHandlers: vi.fn().mockReturnValue(true),
     focusTerminal: vi.fn(),
+    writeText: vi.fn().mockResolvedValue(undefined),
     copyNativeSelection: vi.fn(),
     selectedText: vi.fn(),
     submit: vi.fn(),
@@ -75,6 +78,10 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock("@/core/commands", () => ({ commands: mocks.commands }));
+vi.mock(import("../lib/terminalClipboard"), async (original) => ({
+  ...(await original()),
+  writeTerminalClipboard: mocks.writeText,
+}));
 vi.mock("@codemirror/view", () => ({
   runScopeHandlers: mocks.runScopeHandlers,
 }));
@@ -266,3 +273,42 @@ it.each(["copy", "cut"])(
     expect(mocks.copyNativeSelection).toHaveBeenCalledTimes(3);
   },
 );
+
+it("handles Ctrl+Shift+C before the editor can treat it as Ctrl+C", () => {
+  const leaf = mocks.leaf("prompt", "git status");
+  mocks.states.set(3, leaf);
+  settings();
+  render(() => <BlockPrompt leafId={3} focused shortcut="Ctrl U" />);
+  flush();
+  const { options, view } = lastEditor();
+  const chord = (key = "c", shiftKey = true) =>
+    new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      shiftKey,
+      key,
+      code: "KeyC",
+    });
+  const send = (event: KeyboardEvent) => {
+    options.parent.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  mocks.copyNativeSelection.mockReturnValueOnce(true);
+  expect(send(chord())).toBe(true);
+  expect(mocks.copyNativeSelection).toHaveBeenCalledExactlyOnceWith(3);
+  expect(mocks.writeText).not.toHaveBeenCalled();
+  mocks.selectedText.mockReturnValueOnce("terminal selection");
+  expect(send(chord("С"))).toBe(true);
+  expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith("terminal selection");
+  expect(send(chord("c", false))).toBe(false);
+  expect(send(chord("j"))).toBe(false);
+
+  const { selection, sliceDoc } = view.state;
+  selection.ranges = [{ empty: false }, selection.main, { empty: false }];
+  sliceDoc.mockReturnValueOnce("git").mockReturnValueOnce("status");
+  expect(leaf.keyDown?.(chord("C"))).toBe(true);
+  expect(mocks.runScopeHandlers).not.toHaveBeenCalled();
+  expect(mocks.writeText).toHaveBeenLastCalledWith("git\nstatus");
+  expect(mocks.copyNativeSelection).toHaveBeenCalledTimes(2);
+});
