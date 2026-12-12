@@ -240,18 +240,7 @@ export class TerminalSelectionController {
     if (event.pointerId !== this.pointerId) return;
     event.preventDefault();
     if (this.passedMouseDragThreshold(event)) this.updateFocus(event);
-    if (!this.meaningful) {
-      this.selection = null;
-      this.anchorRange = null;
-      this.options.model.setSelection?.(null);
-      this.options.onChange();
-    }
-    if (this.options.target.hasPointerCapture(event.pointerId)) {
-      this.options.target.releasePointerCapture(event.pointerId);
-    }
-    this.pointerId = null;
-    this.mousePress = null;
-    this.stopAutoScroll();
+    this.suspend();
   };
 
   private passedMouseDragThreshold(event: PointerEvent): boolean {

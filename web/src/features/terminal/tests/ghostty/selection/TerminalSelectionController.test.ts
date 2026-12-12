@@ -354,6 +354,29 @@ describe("terminal selection pointer ownership", () => {
     }
   });
 
+  it.each([false, true])(
+    "does not clear a selection already pruned at pointerup (dragged %s)",
+    (dragged) => {
+      const fixture = dragFixture();
+      try {
+        fixture.pointer("pointerdown", 15);
+        if (dragged) fixture.pointer("pointermove", 45);
+        fixture.model.setSelection?.(null);
+        const commit = vi.spyOn(fixture.model, "setSelection");
+        fixture.onChange.mockClear();
+
+        fixture.pointer("pointerup", 55);
+
+        expect(fixture.hasCapture()).toBe(false);
+        expect(fixture.controller.value).toBeNull();
+        expect(fixture.onChange).toHaveBeenCalledOnce();
+        expect(commit).not.toHaveBeenCalled();
+      } finally {
+        fixture.controller.dispose();
+      }
+    },
+  );
+
   it("does not start autoscroll if the anchor was pruned before a move", () => {
     const requestFrame = vi.fn();
     vi.stubGlobal("requestAnimationFrame", requestFrame);
