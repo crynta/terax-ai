@@ -1,4 +1,5 @@
 import { SurfaceFramePacer } from "@/features/terminal/ghostty/SurfaceFramePacer";
+import { requestTerminalFrame } from "@/features/terminal/ghostty/terminalAnimationFrame";
 import {
   subscribeWindowPresentation,
   terminalWindowPresentation,
@@ -35,8 +36,7 @@ export type WebGlRuntimeDependencies = {
   readonly now: () => number;
   readonly isVisible: () => boolean;
   readonly isWindowFocused: () => boolean;
-  readonly requestFrame: (callback: (frameAt?: number) => void) => number;
-  readonly cancelFrame: (handle: number) => void;
+  readonly requestFrame: typeof requestTerminalFrame;
   readonly setTimer: (callback: () => void, delayMs: number) => number;
   readonly clearTimer: (handle: number) => void;
   readonly bindVisibility: (callback: () => void) => () => void;
@@ -75,7 +75,7 @@ export class WebGlTerminalRuntime {
   private readonly leases = new Map<WebGlRuntimeSurface, RendererSlot>();
   private dirtySurfaces = new Set<WebGlRuntimeSurface>();
   private renderSurfaces = new Set<WebGlRuntimeSurface>();
-  private animationFrame: number | null = null;
+  private cancelAnimation: (() => void) | null = null;
   private frameTimer: number | null = null;
   private frameTimerDueAt = 0;
   private idleSweepTimer: number | null = null;
@@ -199,10 +199,6 @@ export class WebGlTerminalRuntime {
   interact(surface: WebGlRuntimeSurface): void {
     if (this.disposed || !this.leases.has(surface)) return;
     this.pacer.interact(surface, this.dependencies.now());
-    if (this.frameTimer !== null) {
-      this.dependencies.clearTimer(this.frameTimer);
-      this.frameTimer = null;
-    }
     this.requestFrame();
   }
 
@@ -234,7 +230,7 @@ export class WebGlTerminalRuntime {
         this.windowFocused,
         this.hasFocusedSurface(),
       ),
-      frameScheduled: this.animationFrame !== null || this.frameTimer !== null,
+      frameScheduled: this.cancelAnimation !== null || this.frameTimer !== null,
     };
   }
 
@@ -268,21 +264,19 @@ export class WebGlTerminalRuntime {
     this.requestFrame();
   };
 
-  private requestFrame(): void {
-    if (
-      this.animationFrame !== null ||
-      this.dirtySurfaces.size === 0 ||
-      !this.dependencies.isVisible()
-    ) {
-      return;
-    }
-    const plan = this.pacer.plan(
-      this.dirtySurfaces,
-      this.windowFocused,
-      this.dependencies.now(),
+  private canDraw(): boolean {
+    return (
+      this.dirtySurfaces.size > 0 &&
+      !this.disposed &&
+      this.dependencies.isVisible()
     );
-    if (plan.kind === "idle") return;
+  }
+
+  private requestFrame(): void {
+    if (this.cancelAnimation !== null || !this.canDraw()) return;
     const now = this.dependencies.now();
+    const plan = this.pacer.plan(this.dirtySurfaces, this.windowFocused, now);
+    if (plan.kind === "idle") return;
     if (this.frameTimer !== null) {
       // A pane that turns dirty while the page sleeps for a later deadline must not wait for it.
       if (
@@ -290,8 +284,7 @@ export class WebGlTerminalRuntime {
         now + plan.delayMs >= this.frameTimerDueAt - 0.5
       )
         return;
-      this.dependencies.clearTimer(this.frameTimer);
-      this.frameTimer = null;
+      this.cancelScheduledFrame();
     }
     if (plan.kind === "wait") {
       this.frameTimerDueAt = now + plan.delayMs;
@@ -301,16 +294,15 @@ export class WebGlTerminalRuntime {
       }, plan.delayMs);
       return;
     }
-    this.animationFrame = this.dependencies.requestFrame((frameAt) =>
+    this.cancelAnimation = this.dependencies.requestFrame((frameAt) =>
       this.flushFrame(frameAt),
     );
   }
 
   private flushFrame(frameAt = this.dependencies.now()): void {
-    this.animationFrame = null;
+    this.cancelAnimation = null;
     this.pacer.frameStarted(frameAt);
-    if (this.disposed || this.dirtySurfaces.size === 0) return;
-    if (!this.dependencies.isVisible()) return;
+    if (!this.canDraw()) return;
     const batch = this.dirtySurfaces;
     this.dirtySurfaces = this.renderSurfaces;
     this.renderSurfaces = batch;
@@ -343,10 +335,8 @@ export class WebGlTerminalRuntime {
   }
 
   private cancelScheduledFrame(): void {
-    if (this.animationFrame !== null) {
-      this.dependencies.cancelFrame(this.animationFrame);
-    }
-    this.animationFrame = null;
+    this.cancelAnimation?.();
+    this.cancelAnimation = null;
     if (this.frameTimer !== null) {
       this.dependencies.clearTimer(this.frameTimer);
     }
@@ -426,8 +416,7 @@ function browserDependencies(): WebGlRuntimeDependencies {
     now: () => performance.now(),
     isVisible: () => terminalWindowPresentation().visible,
     isWindowFocused: terminalWindowFocused,
-    requestFrame: (callback) => requestAnimationFrame(callback),
-    cancelFrame: (handle) => cancelAnimationFrame(handle),
+    requestFrame: requestTerminalFrame,
     setTimer: (callback, delayMs) => window.setTimeout(callback, delayMs),
     clearTimer: (handle) => window.clearTimeout(handle),
     bindVisibility: (callback) => subscribeWindowPresentation(callback),

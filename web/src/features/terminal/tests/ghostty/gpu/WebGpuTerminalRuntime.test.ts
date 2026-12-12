@@ -28,6 +28,55 @@ describe("WebGpuTerminalRuntime", () => {
     vi.restoreAllMocks();
   });
 
+  it("draws pending output if the visible webview stops sending frames", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    const runtime = await createRuntime();
+    const surface = createSurface();
+    join(runtime, surface);
+    runtime.schedule(surface);
+    const delayed = [...h.frames.values()][0];
+    for (let n = 0; n < 24; n++) {
+      vi.advanceTimersByTime(10);
+      runtime.schedule(surface);
+    }
+    expect(h.submit).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(h.submit).toHaveBeenCalledOnce();
+    expect(h.frames.size).toBe(0);
+    expect(runtime.diagnostics().frameScheduled).toBe(false);
+
+    runtime.schedule(surface);
+    vi.advanceTimersByTime(17);
+    delayed?.(performance.now());
+    expect(h.submit).toHaveBeenCalledOnce();
+    h.flushFrame(performance.now());
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.submit).toHaveBeenCalledTimes(2);
+    expect(runtime.diagnostics().frameScheduled).toBe(false);
+  });
+
+  it("cancels the frame deadline when hidden or disposed", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    const runtime = await createRuntime();
+    const surface = createSurface();
+    join(runtime, surface);
+    runtime.schedule(surface);
+    vi.advanceTimersByTime(200);
+    h.setVisible(false);
+    h.notifyVisibility();
+    h.setVisible(true);
+    h.notifyVisibility();
+    vi.advanceTimersByTime(50);
+    expect(h.submit).not.toHaveBeenCalled();
+    expect(h.frames.size).toBe(1);
+    runtime.dispose();
+    vi.advanceTimersByTime(1000);
+    expect(h.submit).not.toHaveBeenCalled();
+    expect(h.frames.size).toBe(0);
+  });
+
   it("creates no encoder when dirty notifications resolve to unchanged pixels", async () => {
     vi.useFakeTimers();
     const h = createHarness();
@@ -659,8 +708,9 @@ describe("WebGpuTerminalRuntime", () => {
 
     // The gesture ends: the canvas compacts to the area once.
     endTerminalResizeInteraction(GESTURE);
-    await vi.advanceTimersByTimeAsync(300);
+    await vi.advanceTimersByTimeAsync(17);
     h.flushFrame(performance.now());
+    await vi.advanceTimersByTimeAsync(300);
     expect(resizes()).toBe(3);
     expect(runtime.diagnostics().canvases.windows[0].width).toBeLessThan(1400);
     expect(h.gpuContext.unconfigure).not.toHaveBeenCalled();

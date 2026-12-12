@@ -5,6 +5,7 @@ import { NativeFrameReceiver } from "@/features/terminal/ghostty/core/nativeFram
 import { createNativePtyOutput } from "@/features/terminal/ghostty/core/nativePtyOutput";
 import { registerNativeTick } from "@/features/terminal/ghostty/core/nativeTick";
 import { GhosttyCoreRuntime } from "@/features/terminal/ghostty/GhosttyCoreRuntime";
+import { requestTerminalFrame } from "@/features/terminal/ghostty/terminalAnimationFrame";
 import type {
   WebGlCellRenderer,
   WebGlRendererProfile,
@@ -142,8 +143,7 @@ it.each(["native", "adapted"] as const)(
       now: () => performance.now(),
       isVisible: () => true,
       isWindowFocused: () => true,
-      requestFrame: raf,
-      cancelFrame: clearTimeout,
+      requestFrame: requestTerminalFrame,
       setTimer: setTimeout,
       clearTimer: clearTimeout,
       bindVisibility: bind,

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { requestTerminalFrame } from "../../../ghostty/terminalAnimationFrame";
 import type {
   TerminalFontMetrics,
   TerminalGpuTheme,
@@ -17,6 +18,48 @@ import type {
 } from "../../../ghostty/webgl/WebGlCellRenderer";
 
 describe("WebGlTerminalRuntime", () => {
+  it("uses one deadline for all panes and clears it when frames resume", () => {
+    vi.useFakeTimers();
+    const callbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (draw: FrameRequestCallback) =>
+      callbacks.push(draw),
+    );
+    const cancel = vi.fn();
+    vi.stubGlobal("cancelAnimationFrame", cancel);
+    const h = createHarness();
+    const runtime = new WebGlTerminalRuntime({
+      ...h.dependencies,
+      requestFrame: requestTerminalFrame,
+      now: () => performance.now(),
+    });
+    try {
+      const first = createSurface();
+      const second = createSurface();
+      for (const surface of [first, second]) {
+        runtime.acquire(surface, {} as HTMLElement, PROFILE);
+        runtime.schedule(surface);
+      }
+      expect(callbacks).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(250);
+      expect(cancel).toHaveBeenCalledExactlyOnceWith(1);
+      expect(first.renderFrame).toHaveBeenCalledOnce();
+      expect(second.renderFrame).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+
+      vi.advanceTimersByTime(25);
+      runtime.schedule(first);
+      callbacks[1](performance.now());
+      expect(vi.getTimerCount()).toBe(0);
+      expect(first.renderFrame).toHaveBeenCalledTimes(2);
+      expect(second.renderFrame).toHaveBeenCalledOnce();
+    } finally {
+      runtime.dispose();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([true, false])(
     "retires a failed reconfiguration (idle: %s)",
     (idle) => {
@@ -265,7 +308,7 @@ function createHarness(options: { failFirstConfigure?: boolean } = {}) {
   let failedConfigure = false;
   let visibilityListener: (() => void) | null = null;
   let focusListener: ((focused: boolean) => void) | null = null;
-  const frameCallbacks = new Map<number, () => void>();
+  const frameCallbacks = new Map<number, FrameRequestCallback>();
   const timerCallbacks = new Map<number, () => void>();
   const renderers: RendererDouble[] = [];
   const cancelledFrames: number[] = [];
@@ -303,11 +346,10 @@ function createHarness(options: { failFirstConfigure?: boolean } = {}) {
       const handle = nextFrame;
       nextFrame += 1;
       frameCallbacks.set(handle, callback);
-      return handle;
-    },
-    cancelFrame: (handle) => {
-      cancelledFrames.push(handle);
-      frameCallbacks.delete(handle);
+      return () => {
+        cancelledFrames.push(handle);
+        frameCallbacks.delete(handle);
+      };
     },
     setTimer: (callback) => {
       const handle = nextTimer;
@@ -350,7 +392,7 @@ function createHarness(options: { failFirstConfigure?: boolean } = {}) {
       if (!entry) throw new Error("No frame is pending");
       const [handle, callback] = entry;
       frameCallbacks.delete(handle);
-      callback();
+      callback(now);
     },
     flushTimer(): void {
       const entry = timerCallbacks.entries().next().value;
