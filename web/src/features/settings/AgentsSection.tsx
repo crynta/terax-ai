@@ -36,7 +36,9 @@ import { listen } from "@tauri-apps/api/event";
 import {
   createSignal,
   type Element,
+  flush,
   For,
+  onCleanup,
   onSettled,
   Show,
   untrack,
@@ -350,6 +352,9 @@ function AgentEditorDialog(props: {
     untrack(() => ({ ...props.agent })),
   );
 
+  const edit = <K extends keyof Agent>(field: K, value: Agent[K]) =>
+    setDraft((current) => ({ ...current, [field]: value }));
+
   const isNew = () => !props.existing.some((a) => a.id === draft().id);
   const canSave = () =>
     draft().name.trim().length > 0 && draft().instructions.trim().length > 0;
@@ -373,7 +378,7 @@ function AgentEditorDialog(props: {
                     type="button"
                     aria-label={id}
                     aria-pressed={active() ? "true" : "false"}
-                    onClick={() => setDraft({ ...draft(), icon: id })}
+                    onClick={() => edit("icon", id)}
                     class={cn(
                       "flex size-7 items-center justify-center rounded-md border transition-colors",
                       active()
@@ -392,9 +397,7 @@ function AgentEditorDialog(props: {
             <Input
               aria-label="Name"
               value={draft().name}
-              onInput={(e) =>
-                setDraft({ ...draft(), name: e.currentTarget.value })
-              }
+              onInput={(e) => edit("name", e.currentTarget.value)}
               class="h-8 text-[12px]"
               placeholder="e.g. Test Engineer"
             />
@@ -405,9 +408,7 @@ function AgentEditorDialog(props: {
           <Input
             aria-label="Description"
             value={draft().description}
-            onInput={(e) =>
-              setDraft({ ...draft(), description: e.currentTarget.value })
-            }
+            onInput={(e) => edit("description", e.currentTarget.value)}
             placeholder="One line — shown in the agent picker"
             class="h-8 text-[12px]"
           />
@@ -417,9 +418,7 @@ function AgentEditorDialog(props: {
           <Textarea
             aria-label="Instructions"
             value={draft().instructions}
-            onInput={(e) =>
-              setDraft({ ...draft(), instructions: e.currentTarget.value })
-            }
+            onInput={(e) => edit("instructions", e.currentTarget.value)}
             placeholder="Persona & rules. Appended to Terax's core system prompt."
             class="min-h-40 resize-y text-[12px] leading-relaxed"
           />
@@ -427,7 +426,8 @@ function AgentEditorDialog(props: {
       </div>
       <EditorActions
         canSave={canSave()}
-        onSave={() => props.onSave(draft())}
+        draft={draft()}
+        onSave={props.onSave}
         onClose={props.onClose}
       />
     </Dialog>
@@ -534,27 +534,38 @@ function SnippetEditorDialog(props: {
       </div>
       <EditorActions
         canSave={canSave()}
-        onSave={() => props.onSave(draft())}
+        draft={draft()}
+        onSave={props.onSave}
         onClose={props.onClose}
       />
     </Dialog>
   );
 }
 
-function EditorActions(props: {
+function EditorActions<T>(props: {
   canSave: boolean;
-  onSave: () => Promise<unknown>;
+  draft: T;
+  onSave: (draft: T) => Promise<unknown>;
   onClose: () => void;
 }) {
+  let active = true;
+  onCleanup(() => {
+    active = false;
+  });
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal("");
   async function save() {
-    if (!props.canSave || saving()) return;
+    // Commit any edits and a previous Save click from the same event batch.
+    flush();
+    if (!active || !props.canSave || saving()) return;
+    const submitted = props.draft;
     setSaving(true);
     setError("");
     try {
-      await props.onSave();
-      props.onClose();
+      await props.onSave(submitted);
+      // A newer edit can still be queued when the save resolves.
+      flush();
+      if (active && props.draft === submitted) props.onClose();
     } catch (err) {
       setError(describeError(err));
     } finally {
