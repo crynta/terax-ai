@@ -13,8 +13,18 @@ function openDb(): Promise<IDBDatabase> {
     };
     req.onsuccess = () => {
       const db = req.result;
-      db.onclose = () => {
+      // A blocked request can still succeed after we have rejected it.
+      if (dbPromise !== p) {
+        db.close();
+        return;
+      }
+      const forget = () => {
         if (dbPromise === p) dbPromise = null;
+      };
+      db.onclose = forget;
+      db.onversionchange = () => {
+        forget();
+        db.close();
       };
       resolve(db);
     };
@@ -28,16 +38,31 @@ function openDb(): Promise<IDBDatabase> {
   return p;
 }
 
+// An individual request can succeed before the commit fails. The transaction
+// error is available at abort, which can also happen without a request error.
+function waitForWrite(
+  tx: IDBTransaction,
+  action: "save" | "remove",
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onabort = () =>
+      reject(
+        tx.error ??
+          new DOMException(
+            `Could not ${action} the background image. Try again.`,
+            "AbortError",
+          ),
+      );
+  });
+}
+
 async function putBgImage(id: string, blob: Blob): Promise<void> {
   const db = await openDb();
   try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE, "readwrite");
-      tx.objectStore(STORE).put(blob, id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-    });
+    const tx = db.transaction(STORE, "readwrite");
+    tx.objectStore(STORE).put(blob, id);
+    await waitForWrite(tx, "save");
   } catch (e) {
     if (e instanceof DOMException && e.name === "QuotaExceededError") {
       throw new Error(
@@ -60,14 +85,9 @@ export async function getBgImage(id: string): Promise<Blob | null> {
 
 export async function deleteBgImage(id: string): Promise<void> {
   const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE, "readwrite");
-    tx.objectStore(STORE).delete(id);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () =>
-      reject(tx.error ?? new DOMException("Background cleanup aborted", "AbortError"));
-  });
+  const tx = db.transaction(STORE, "readwrite");
+  tx.objectStore(STORE).delete(id);
+  await waitForWrite(tx, "remove");
 }
 
 const MAX_DIM = 2560;
