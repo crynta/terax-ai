@@ -34,3 +34,7 @@ export async function writeTerminalClipboard(
   if (!navigator.clipboard) throw new Error("Clipboard is unavailable");
   await navigator.clipboard.writeText(text);
 }
+
+export function hasPendingTerminalCopy(): boolean {
+  return pendingNativeWrite !== null;
+}
