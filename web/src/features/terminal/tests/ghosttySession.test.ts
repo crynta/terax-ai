@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const clipboard = vi.hoisted(() => ({
   onCopy: (): boolean => false,
+  failed: vi.fn(),
   readText: vi.fn<() => Promise<string>>(),
   writeText: vi.fn<(text: string) => Promise<void>>(),
 }));
@@ -156,6 +157,7 @@ function mount(
         terminalMacOptionAsAlt: "off",
       }),
       openPty,
+      showCopyFailure: clipboard.failed,
       isAgentActive: () => false,
       activateLink: () => {},
     },
@@ -280,10 +282,32 @@ it("waits for the native selection when pasting immediately after copy", async (
     expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith(
       "full selection",
     );
+    expect(clipboard.failed).not.toHaveBeenCalled();
   } finally {
     vi.unstubAllGlobals();
   }
 });
+
+it.each(["rejected", "incomplete"])(
+  "reports a %s selection without pasting stale text",
+  async (failure) => {
+    mount(document.createElement("div")).setPresentation(true, true);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    vi.stubGlobal("isTauri", true);
+    try {
+      if (failure === "rejected")
+        renderer.getSelectionAsync.mockRejectedValueOnce(new Error("closed"));
+      else renderer.getSelectionAsync.mockResolvedValueOnce("");
+      expect(clipboard.onCopy()).toBe(true);
+      await expect(readTerminalClipboard()).resolves.toBeNull();
+      expect(clipboard.writeText).not.toHaveBeenCalled();
+      expect(clipboard.readText).not.toHaveBeenCalled();
+      expect(clipboard.failed).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 it("releases a late PTY and ignores callbacks after the leaf has closed", async () => {
   let resolvePty!: (pty: Awaited<ReturnType<typeof openPty>>) => void;

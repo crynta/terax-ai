@@ -136,6 +136,7 @@ export type GhosttySessionPreferences = {
 
 type GhosttySessionServices = {
   getPreferences(): GhosttySessionPreferences;
+  showCopyFailure(): void;
   openPty: ReturnType<typeof createPtyBridge>;
   isAgentActive(ptyId: number): boolean;
   activateLink(
@@ -952,7 +953,7 @@ function createGhosttyInput(
         (model.selectionTextAsync && surface.getSelectionAsync()) ??
         surface.getSelection();
       if (!text) return false;
-      void writeTerminalClipboard(text).catch(() => {});
+      void writeTerminalClipboard(text).catch(session.services.showCopyFailure);
       return true;
     },
   });

@@ -642,12 +642,19 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
       (anchor.line === focus.line && anchor.column > focus.column)
     )
       [anchor, focus] = [focus, anchor];
-    const lines: string[] = [];
+    const parts: string[] = [];
     const origin = this.viewportOriginLine();
+    const cols = this.frame?.cols ?? 0;
     const start = Math.max(anchor.line, origin);
     const end = Math.min(focus.line, origin + (this.frame?.rows ?? 0) - 1);
     // After shell exit only the viewport survives. Copy only complete selections.
-    if (requireFullRange && (start !== anchor.line || end !== focus.line))
+    if (
+      requireFullRange &&
+      (start !== anchor.line ||
+        end !== focus.line ||
+        Math.min(anchor.column, focus.column) < 0 ||
+        Math.max(anchor.column, focus.column) >= cols)
+    )
       return "";
     for (let line = start; line <= end; line++) {
       const first = selection.rectangular
@@ -659,23 +666,35 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
         ? Math.max(anchor.column, focus.column)
         : line === focus.line
           ? focus.column
-          : this.cols - 1;
-      lines.push(
-        this.readCellLine(line)
-          .slice(first, last + 1)
-          .join("")
-          .trimEnd(),
-      );
+          : cols - 1;
+      const text = this.readCellLine(line)
+        .slice(first, last + 1)
+        .join("");
+      const wraps =
+        !selection.rectangular &&
+        line < end &&
+        this.grid.wrapped[line - origin + 1];
+      parts.push(wraps ? text : text.trimEnd());
+      if (!wraps && line < end) parts.push("\n");
     }
-    return lines.join("\n");
+    return parts.join("");
   }
   async selectionTextAsync(
     selection: TerminalBufferSelection,
   ): Promise<string> {
-    return (
-      (await this.read({ kind: "text", ...selection })) ??
-      this.selectionText(selection, true)
+    const revision = this.contentRevision;
+    const origin = this.viewportOriginLine();
+    // Exiting the shell cancels queued reads. Never substitute newer output.
+    const text = await this.read({ kind: "text", ...selection }).catch(
+      () => null,
     );
+    if (text !== null) return text;
+    if (
+      revision !== this.contentRevision ||
+      origin !== this.viewportOriginLine()
+    )
+      return "";
+    return this.selectionText(selection, true);
   }
   async readCellLinesAsync(
     first: number,

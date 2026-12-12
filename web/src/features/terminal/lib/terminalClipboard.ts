@@ -25,15 +25,12 @@ export async function readTerminalClipboard(): Promise<string | null> {
 // A stalled PTY must not block clipboard operations in every other pane.
 async function readSelection(selection: Promise<string>): Promise<string> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error("Terminal selection timed out")),
-      SELECTION_TIMEOUT_MS,
-    );
+  const deadline = new Promise<null>((resolve) => {
+    timer = setTimeout(resolve, SELECTION_TIMEOUT_MS, null);
   });
   try {
     const text = await Promise.race([selection, deadline]);
-    if (!text) throw new Error("Terminal selection is empty");
+    if (!text) throw new Error("Terminal selection is unavailable");
     return text;
   } finally {
     clearTimeout(timer);

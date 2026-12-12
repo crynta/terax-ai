@@ -61,6 +61,40 @@ describe("native terminal model", () => {
     expect(await model.selectionTextAsync(range(1, 1))).toBe("A");
     expect(await model.selectionTextAsync(range(0, 1))).toBe("");
     expect(await model.selectionTextAsync(range(2, 1))).toBe("");
+    read.mockRejectedValueOnce(new Error("cancelled"));
+    expect(await model.selectionTextAsync(range(1, 1))).toBe("A");
+    read.mockRejectedValueOnce(new Error("cancelled"));
+    expect(await model.selectionTextAsync(range(0, 1))).toBe("");
+    const wider = range(1, 1);
+    wider.focus.column = 1;
+    expect(await model.selectionTextAsync(wider)).toBe("");
+    read.mockRejectedValueOnce(new Error("cancelled"));
+    const pending = model.selectionTextAsync(range(1, 1));
+    model.apply(decodeNativeFrame(wireFrame(0, true, "B")));
+    expect(await pending).toBe("");
+  });
+
+  it("unwraps cached text without joining rectangular selections", async () => {
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 1, rows: 2 },
+      vi.fn(),
+      async () => null,
+      vi.fn(),
+      vi.fn(),
+    );
+    const frame = decodeNativeFrame(wireFrame(0, true, "A", 2));
+    // A one-cell row takes 26 bytes. The next row continues the first.
+    frame.data.setUint16(frame.rowOffset + 26 + 2, 1, true);
+    model.apply(frame);
+    const range = {
+      anchor: { line: 1, column: 0 },
+      focus: { line: 0, column: 0 },
+      rectangular: false,
+    };
+    expect(await model.selectionTextAsync(range)).toBe("AA");
+    expect(
+      await model.selectionTextAsync({ ...range, rectangular: true }),
+    ).toBe("A\nA");
   });
 
   it("applies a frame only after every chunk and translates the fallback cell fields", () => {
