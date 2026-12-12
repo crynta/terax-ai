@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 // Short TTL keeps the auth-check TOCTOU window tight while still coalescing the
 // burst of canonicalize calls within a single panel refresh (~100ms).
@@ -16,10 +16,79 @@ struct CanonicalEntry {
     inserted_at: Instant,
 }
 
+/// How far a chain of derived roots may nest (a worktree of a worktree's repo).
+const MAX_DERIVED_DEPTH: usize = 4;
+
 #[derive(Default)]
 pub struct WorkspaceRegistry {
     roots: Mutex<HashSet<PathBuf>>,
+    /// Roots that exist only because another authorized root vouches for them
+    /// (a linked worktree and its parent repository): child -> parent. They
+    /// stop counting the moment they are revoked or the parent is no longer
+    /// authorized.
+    derived: Mutex<HashMap<PathBuf, PathBuf>>,
     canonical_cache: Mutex<HashMap<PathBuf, CanonicalEntry>>,
+}
+
+/// `path` canonicalized when it exists, otherwise its deepest existing ancestor
+/// canonicalized with the missing tail re-attached: the form a grant on it was
+/// stored under, even though the directory itself is gone.
+fn canonical_or_resolved(path: &Path) -> PathBuf {
+    let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut cursor = path;
+    loop {
+        if let Ok(mut found) = std::fs::canonicalize(cursor) {
+            for name in tail.iter().rev() {
+                found.push(name);
+            }
+            return found;
+        }
+        match (cursor.file_name(), cursor.parent()) {
+            (Some(name), Some(parent)) => {
+                tail.push(name);
+                cursor = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+/// A comparison key for a location: on Windows the verbatim prefix is dropped,
+/// both separators are one, and case does not matter (all three are properties
+/// of the file system there); elsewhere only a trailing separator is ignored.
+/// Pure, with `windows` a parameter, so it is tested on every host.
+fn normalize_location(path: &str, windows: bool) -> String {
+    if !windows {
+        return path.trim_end_matches('/').to_string();
+    }
+    let stripped = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    };
+    stripped
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+fn covered(
+    target: &Path,
+    roots: &HashSet<PathBuf>,
+    derived: &HashMap<PathBuf, PathBuf>,
+    depth: usize,
+) -> bool {
+    if roots.iter().any(|root| target.starts_with(root)) {
+        return true;
+    }
+    if depth >= MAX_DERIVED_DEPTH {
+        return false;
+    }
+    derived.iter().any(|(child, parent)| {
+        target.starts_with(child) && covered(parent, roots, derived, depth + 1)
+    })
 }
 
 impl WorkspaceRegistry {
@@ -32,7 +101,49 @@ impl WorkspaceRegistry {
 
     pub fn is_authorized(&self, target: &Path) -> bool {
         let set = self.roots.lock().expect("workspace registry poisoned");
-        set.iter().any(|root| target.starts_with(root))
+        let derived = self.derived.lock().expect("workspace registry poisoned");
+        covered(target, &set, &derived, 0)
+    }
+
+    /// Authorizes `child` on the strength of `parent`, which must itself be
+    /// authorized. Revoking the child (or losing the parent) removes the grant.
+    ///
+    /// A child that is already authorized, by a root or by a live grant, keeps
+    /// what it has: replacing `task -> main` by `task -> task`, as listing the
+    /// worktrees from inside the task itself would, leaves a grant whose parent
+    /// covers nothing. The checks and the insertion share one critical section.
+    pub fn authorize_derived(&self, child: &Path, parent: &Path) -> std::io::Result<PathBuf> {
+        let child = std::fs::canonicalize(child)?;
+        let parent = std::fs::canonicalize(parent)?;
+        let roots = self.roots.lock().expect("workspace registry poisoned");
+        let mut derived = self.derived.lock().expect("workspace registry poisoned");
+        if !covered(&parent, &roots, &derived, 0) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "parent is not an authorized root",
+            ));
+        }
+        if !covered(&child, &roots, &derived, 0) {
+            derived.insert(child.clone(), parent);
+        }
+        Ok(child)
+    }
+
+    /// Drops a derived grant. The path need not exist any more, and may be
+    /// spelled differently from the canonical form the grant was stored under
+    /// (git prints `C:/Users/x/wt`; the registry holds `\\?\C:\Users\x\wt`).
+    pub fn revoke_derived(&self, child: &Path) -> bool {
+        let windows = cfg!(windows);
+        let wanted: Vec<String> = [child.to_path_buf(), canonical_or_resolved(child)]
+            .iter()
+            .map(|p| normalize_location(&p.to_string_lossy(), windows))
+            .collect();
+        let mut derived = self.derived.lock().expect("workspace registry poisoned");
+        let before = derived.len();
+        derived.retain(|key, _| {
+            !wanted.contains(&normalize_location(&key.to_string_lossy(), windows))
+        });
+        derived.len() != before
     }
 
     pub fn canonicalize_cached<P: AsRef<Path>>(&self, path: P) -> std::io::Result<PathBuf> {
@@ -140,24 +251,35 @@ pub fn bootstrap_registry(registry: &WorkspaceRegistry) {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn workspace_authorize(
+    app: tauri::AppHandle,
     path: String,
     workspace: Option<WorkspaceEnv>,
-    registry: tauri::State<'_, WorkspaceRegistry>,
 ) -> Result<String, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    let resolved = resolve_path(&path, &workspace);
-    let canonical = registry.authorize(&resolved).map_err(|e| e.to_string())?;
-    Ok(crate::modules::fs::to_canon(&canonical))
+    // Canonicalizing touches the disk (possibly a network volume).
+    crate::modules::fs::blocking(move || {
+        let workspace = WorkspaceEnv::from_option(workspace);
+        let resolved = resolve_path(&path, &workspace);
+        let canonical = tauri::Manager::state::<WorkspaceRegistry>(&app)
+            .authorize(&resolved)
+            .map_err(|e| e.to_string())?;
+        Ok(crate::modules::fs::to_canon(&canonical))
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn workspace_current_dir(
-    registry: tauri::State<'_, WorkspaceRegistry>,
-) -> Result<String, String> {
-    let launch = resolve_launch_dir();
-    let canonical = registry.authorize(&launch).map_err(|e| e.to_string())?;
-    Ok(crate::modules::fs::to_canon(&canonical))
+#[specta::specta]
+pub async fn workspace_current_dir(app: tauri::AppHandle) -> Result<String, String> {
+    crate::modules::fs::blocking(move || {
+        let launch = resolve_launch_dir();
+        let canonical = tauri::Manager::state::<WorkspaceRegistry>(&app)
+            .authorize(&launch)
+            .map_err(|e| e.to_string())?;
+        Ok(crate::modules::fs::to_canon(&canonical))
+    })
+    .await
 }
 
 // Snapshotted once at app startup so the live `current_dir()` drifting later
@@ -182,7 +304,7 @@ pub fn launch_cwd_snapshot() -> Option<PathBuf> {
     LAUNCH_CWD.get().and_then(|o| o.clone())
 }
 
-fn resolve_launch_dir() -> PathBuf {
+pub(super) fn resolve_launch_dir() -> PathBuf {
     if let Some(cwd) = launch_cwd_snapshot() {
         return cwd;
     }
@@ -308,27 +430,9 @@ fn compute_appimage_env_overrides(
     out
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum WorkspaceEnv {
-    #[default]
-    Local,
-    Wsl {
-        distro: String,
-    },
-}
+pub use terax_state::workspace::WorkspaceEnv;
 
-impl WorkspaceEnv {
-    pub fn from_option(workspace: Option<Self>) -> Self {
-        workspace.unwrap_or_default()
-    }
-
-    pub fn is_wsl(&self) -> bool {
-        matches!(self, Self::Wsl { .. })
-    }
-}
-
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, specta::Type)]
 pub struct WslDistro {
     pub name: String,
     pub default: bool,
@@ -375,7 +479,7 @@ pub(crate) fn validate_wsl_distro_name(distro: &str) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn wsl_drvfs_to_windows(path: &str) -> Option<PathBuf> {
+pub(crate) fn wsl_drvfs_to_windows(path: &str) -> Option<PathBuf> {
     let normalized = path.replace('\\', "/");
     let rest = normalized.strip_prefix("/mnt/")?;
     let mut parts = rest.splitn(2, '/');
@@ -435,10 +539,8 @@ pub fn decode_command_output(bytes: &[u8]) -> String {
         } else {
             0
         };
-        let units: Vec<u16> = bytes[start..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
+        let (pairs, _) = bytes[start..].as_chunks::<2>();
+        let units: Vec<u16> = pairs.iter().copied().map(u16::from_le_bytes).collect();
         String::from_utf16_lossy(&units)
     } else {
         String::from_utf8_lossy(bytes).into_owned()
@@ -539,6 +641,7 @@ fn list_distros_blocking() -> Result<Vec<WslDistro>, String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn wsl_list_distros() -> Result<Vec<WslDistro>, String> {
     #[cfg(not(windows))]
     {
@@ -553,6 +656,7 @@ pub async fn wsl_list_distros() -> Result<Vec<WslDistro>, String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn wsl_default_distro() -> Result<Option<String>, String> {
     #[cfg(not(windows))]
     {
@@ -573,7 +677,8 @@ pub async fn wsl_default_distro() -> Result<Option<String>, String> {
     }
 }
 
-#[tauri::command]
+/// Spawns `wsl.exe` on Windows, so the command wrapper keeps it off the main
+/// thread; internal callers are already on the blocking pool.
 pub fn wsl_home(distro: String) -> Result<String, String> {
     #[cfg(not(windows))]
     {
@@ -589,6 +694,16 @@ pub fn wsl_home(distro: String) -> Result<String, String> {
         } else {
             Ok(home)
         }
+    }
+}
+
+/// IPC entry points whose names are fixed by the frontend but whose blocking
+/// counterparts are also called synchronously from the PTY spawn path.
+pub mod ipc {
+    #[tauri::command]
+    #[specta::specta]
+    pub async fn wsl_home(distro: String) -> Result<String, String> {
+        crate::modules::fs::blocking(move || super::wsl_home(distro)).await
     }
 }
 
@@ -652,6 +767,7 @@ mod tests {
         assert!(is_safe_distro_name("Ubuntu"));
         assert!(is_safe_distro_name("Ubuntu-22.04"));
         assert!(is_safe_distro_name("Debian"));
+        assert!(is_safe_distro_name("Debian GNU"));
         assert!(is_safe_distro_name("Alpine_3.18"));
         assert!(is_safe_distro_name("openSUSE-Tumbleweed"));
     }
@@ -703,14 +819,36 @@ mod tests {
     }
 
     #[test]
-    fn resolve_path_maps_wsl_paths_to_host() {
+    fn resolve_path_uses_the_selected_wsl_share_for_linux_paths() {
+        let workspace = WorkspaceEnv::Wsl {
+            distro: "Debian GNU".into(),
+        };
+        let path = resolve_path("/home/dev/mon dépôt", &workspace);
+        // The preferred share is available only on some Windows hosts.
+        assert!(
+            path == Path::new(r"\\wsl.localhost\Debian GNU\home\dev\mon dépôt")
+                || path == Path::new(r"\\wsl$\Debian GNU\home\dev\mon dépôt"),
+            "got: {path:?}"
+        );
+    }
+
+    #[test]
+    fn resolve_path_uses_native_drives_for_wsl_mounts() {
         let workspace = WorkspaceEnv::Wsl {
             distro: "Ubuntu".into(),
         };
-        assert_eq!(
-            resolve_path("/home/vinicios/repo", &workspace),
-            wsl_path_to_host("Ubuntu", "/home/vinicios/repo")
-        );
+        for (path, expected) in [
+            ("/mnt/c", r"C:\"),
+            ("/mnt/z/", r"Z:\"),
+            (r"\mnt\d\Work\Notes 2026", r"D:\Work\Notes 2026"),
+            ("/mnt/C/projets/文書", r"C:\projets\文書"),
+        ] {
+            assert_eq!(
+                resolve_path(path, &workspace),
+                Path::new(expected),
+                "{path}"
+            );
+        }
     }
 
     #[test]
@@ -728,43 +866,21 @@ mod tests {
 
     #[test]
     fn wsl_drvfs_rejects_non_drive_mounts() {
-        assert_eq!(wsl_drvfs_to_windows("/mnt/wsl"), None);
-        assert_eq!(wsl_drvfs_to_windows("/home/vinicios"), None);
+        for path in [
+            "/mnt/wsl",
+            "/home/vinicios",
+            "/mnt/ab/Users/x",
+            "/mnt/1/Users/x",
+            "/mnt//Users/x",
+        ] {
+            assert_eq!(wsl_drvfs_to_windows(path), None, "{path}");
+        }
     }
 
     #[test]
-    fn wsl_drvfs_rejects_multi_character_and_non_alpha_drives() {
-        assert_eq!(wsl_drvfs_to_windows("/mnt/ab/Users/x"), None);
-        assert_eq!(wsl_drvfs_to_windows("/mnt/1/Users/x"), None);
-        assert_eq!(wsl_drvfs_to_windows("/mnt//Users/x"), None);
-    }
-
-    #[test]
-    fn wsl_drvfs_normalizes_backslash_input_and_lowercased_drives() {
-        assert_eq!(
-            wsl_drvfs_to_windows("\\mnt\\c\\Users\\vinicios"),
-            Some(PathBuf::from(r"C:\Users\vinicios"))
-        );
-        assert_eq!(
-            wsl_drvfs_to_windows("/mnt/z/"),
-            Some(PathBuf::from(r"Z:\"))
-        );
-    }
-
-    #[test]
-    fn safe_distro_names_accept_common_shapes() {
-        assert!(is_safe_distro_name("Ubuntu"));
-        assert!(is_safe_distro_name("Ubuntu-22.04"));
-        assert!(is_safe_distro_name("Debian GNU"));
-        assert!(is_safe_distro_name("openSUSE_Leap"));
-    }
-
-    #[test]
-    fn safe_distro_names_reject_traversal_and_overlong_names() {
-        assert!(!is_safe_distro_name(".."));
-        assert!(!is_safe_distro_name("ub..untu"));
-        assert!(!is_safe_distro_name(&"a".repeat(256)));
+    fn distro_validator_limits_names_to_255_bytes() {
         assert!(is_safe_distro_name(&"a".repeat(255)));
+        assert!(!is_safe_distro_name(&"a".repeat(256)));
     }
 
     #[test]
@@ -782,195 +898,8 @@ mod tests {
 }
 
 #[cfg(test)]
-mod auth_tests {
-    use super::*;
-    use std::env;
-    use std::fs;
-
-    fn tempdir(label: &str) -> PathBuf {
-        let mut p = env::temp_dir();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        p.push(format!("terax-auth-{label}-{nanos}-{}", std::process::id()));
-        fs::create_dir_all(&p).expect("create tempdir");
-        fs::canonicalize(&p).expect("canonicalize tempdir")
-    }
-
-    #[test]
-    fn authorize_spawn_cwd_accepts_none() {
-        let reg = WorkspaceRegistry::default();
-        assert!(authorize_spawn_cwd(&reg, None, &WorkspaceEnv::Local)
-            .unwrap()
-            .is_none());
-    }
-
-    #[test]
-    fn authorize_spawn_cwd_accepts_empty_string() {
-        let reg = WorkspaceRegistry::default();
-        assert!(authorize_spawn_cwd(&reg, Some("   "), &WorkspaceEnv::Local)
-            .unwrap()
-            .is_none());
-    }
-
-    #[test]
-    fn authorize_spawn_cwd_accepts_authorized_path() {
-        let dir = tempdir("ok");
-        let reg = WorkspaceRegistry::default();
-        reg.authorize(&dir).expect("authorize root");
-        let s = dir.to_string_lossy().into_owned();
-        let resolved = authorize_spawn_cwd(&reg, Some(&s), &WorkspaceEnv::Local)
-            .expect("authorized")
-            .expect("returned canonical");
-        assert_eq!(resolved, dir);
-    }
-
-    #[test]
-    fn authorize_spawn_cwd_accepts_subdir_of_authorized_root() {
-        let root = tempdir("subroot");
-        let sub = root.join("inside");
-        fs::create_dir_all(&sub).expect("subdir");
-        let canonical_sub = fs::canonicalize(&sub).expect("canon sub");
-        let reg = WorkspaceRegistry::default();
-        reg.authorize(&root).expect("authorize root");
-        let s = canonical_sub.to_string_lossy().into_owned();
-        let resolved = authorize_spawn_cwd(&reg, Some(&s), &WorkspaceEnv::Local)
-            .expect("subdir authorized")
-            .expect("returned canonical");
-        assert_eq!(resolved, canonical_sub);
-    }
-
-    #[test]
-    fn authorize_spawn_cwd_rejects_unauthorized_path() {
-        let allowed = tempdir("allowed");
-        let foreign = tempdir("foreign");
-        let reg = WorkspaceRegistry::default();
-        reg.authorize(&allowed).expect("authorize root");
-        let s = foreign.to_string_lossy().into_owned();
-        let err = authorize_spawn_cwd(&reg, Some(&s), &WorkspaceEnv::Local)
-            .expect_err("should reject unauthorized cwd");
-        assert!(err.contains("outside"), "got: {err}");
-    }
-
-    #[test]
-    fn authorize_spawn_cwd_rejects_missing_path() {
-        let mut missing = env::temp_dir();
-        missing.push(format!(
-            "terax-missing-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let reg = WorkspaceRegistry::default();
-        let s = missing.to_string_lossy().into_owned();
-        let err = authorize_spawn_cwd(&reg, Some(&s), &WorkspaceEnv::Local)
-            .expect_err("should reject missing path");
-        assert!(err.contains("cwd not accessible"), "got: {err}");
-    }
-
-    #[test]
-    fn authorize_user_spawn_cwd_registers_unauthorized_path() {
-        let dir = tempdir("userspawn");
-        let reg = WorkspaceRegistry::default();
-        let s = dir.to_string_lossy().into_owned();
-        assert!(!reg.is_authorized(&dir));
-        let resolved = authorize_user_spawn_cwd(&reg, Some(&s), &WorkspaceEnv::Local)
-            .expect("user spawn allowed anywhere")
-            .expect("returned canonical");
-        assert_eq!(resolved, dir);
-        assert!(reg.is_authorized(&dir));
-    }
-
-    #[test]
-    fn authorize_user_spawn_cwd_rejects_missing_path() {
-        let mut missing = env::temp_dir();
-        missing.push(format!("terax-user-missing-{}", std::process::id()));
-        let reg = WorkspaceRegistry::default();
-        let s = missing.to_string_lossy().into_owned();
-        let err = authorize_user_spawn_cwd(&reg, Some(&s), &WorkspaceEnv::Local)
-            .expect_err("missing path must fail");
-        assert!(err.contains("cwd not accessible"), "got: {err}");
-    }
-
-    #[test]
-    fn user_spawn_cwd_or_home_keeps_accessible_dir() {
-        let dir = tempdir("orhome-ok");
-        let reg = WorkspaceRegistry::default();
-        let s = dir.to_string_lossy().into_owned();
-        assert_eq!(
-            user_spawn_cwd_or_home(&reg, Some(&s), &WorkspaceEnv::Local),
-            Some(s)
-        );
-        assert!(reg.is_authorized(&dir));
-    }
-
-    #[test]
-    fn user_spawn_cwd_or_home_falls_back_when_inaccessible() {
-        let mut missing = env::temp_dir();
-        missing.push(format!("terax-orhome-missing-{}", std::process::id()));
-        let reg = WorkspaceRegistry::default();
-        let s = missing.to_string_lossy().into_owned();
-        assert_eq!(
-            user_spawn_cwd_or_home(&reg, Some(&s), &WorkspaceEnv::Local),
-            None
-        );
-    }
-
-    #[test]
-    fn user_spawn_cwd_or_home_passes_through_empty() {
-        let reg = WorkspaceRegistry::default();
-        assert_eq!(
-            user_spawn_cwd_or_home(&reg, None, &WorkspaceEnv::Local),
-            None
-        );
-        assert_eq!(
-            user_spawn_cwd_or_home(&reg, Some("  "), &WorkspaceEnv::Local),
-            None
-        );
-    }
-
-    #[test]
-    fn authorize_spawn_cwd_blocks_symlink_escape() {
-        let allowed = tempdir("symroot");
-        let outside = tempdir("symtarget");
-        let link = allowed.join("escape");
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside, &link).expect("symlink");
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(&outside, &link).expect("symlink");
-        let reg = WorkspaceRegistry::default();
-        reg.authorize(&allowed).expect("authorize root");
-        let s = link.to_string_lossy().into_owned();
-        let err = authorize_spawn_cwd(&reg, Some(&s), &WorkspaceEnv::Local)
-            .expect_err("symlink-escape must be rejected");
-        assert!(err.contains("outside"), "got: {err}");
-    }
-
-    #[test]
-    fn resolve_launch_cwd_prefers_cli_dir_over_env() {
-        let cli = tempdir("cli");
-        let env = tempdir("env");
-        let s = cli.to_string_lossy().into_owned();
-        let resolved = resolve_launch_cwd(Some(&s), Some(env.clone()));
-        assert_eq!(resolved.as_deref(), Some(cli.as_path()));
-    }
-
-    #[test]
-    fn resolve_launch_cwd_falls_back_to_env_when_cli_missing() {
-        let env = tempdir("envonly");
-        assert_eq!(resolve_launch_cwd(None, Some(env.clone())), Some(env));
-    }
-
-    #[test]
-    fn resolve_launch_cwd_ignores_nonexistent_cli_dir() {
-        let env = tempdir("envfb");
-        let resolved = resolve_launch_cwd(Some("/no/such/terax/dir"), Some(env.clone()));
-        assert_eq!(resolved, Some(env));
-    }
-}
+#[path = "tests/workspace_auth.rs"]
+mod auth_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod appimage_tests {
@@ -998,13 +927,22 @@ mod appimage_tests {
         let env = reader(&[
             ("LD_LIBRARY_PATH", "/tmp/.mount_Terax_X/usr/lib:/usr/lib"),
             ("PATH", "/tmp/.mount_Terax_X/usr/bin:/usr/bin:/bin"),
-            ("GST_PLUGIN_SYSTEM_PATH", "/tmp/.mount_Terax_X/usr/lib/gstreamer-1.0"),
+            (
+                "GST_PLUGIN_SYSTEM_PATH",
+                "/tmp/.mount_Terax_X/usr/lib/gstreamer-1.0",
+            ),
             ("APPDIR", "/tmp/.mount_Terax_X"),
         ]);
         let out = compute_appimage_env_overrides(appdir, env);
 
-        assert_eq!(find(&out, "LD_LIBRARY_PATH"), Some(&Some(OsString::from("/usr/lib"))));
-        assert_eq!(find(&out, "PATH"), Some(&Some(OsString::from("/usr/bin:/bin"))));
+        assert_eq!(
+            find(&out, "LD_LIBRARY_PATH"),
+            Some(&Some(OsString::from("/usr/lib")))
+        );
+        assert_eq!(
+            find(&out, "PATH"),
+            Some(&Some(OsString::from("/usr/bin:/bin")))
+        );
         // Only an APPDIR entry, so the var is removed entirely.
         assert_eq!(find(&out, "GST_PLUGIN_SYSTEM_PATH"), Some(&None));
         assert_eq!(find(&out, "APPDIR"), Some(&None));
@@ -1028,9 +966,16 @@ mod appimage_tests {
     fn unsets_value_vars_only_when_pointing_into_appdir() {
         let appdir = Path::new("/tmp/.mount_Terax_X");
         let into = reader(&[("LD_PRELOAD", "/tmp/.mount_Terax_X/usr/lib/x.so")]);
-        assert_eq!(find(&compute_appimage_env_overrides(appdir, into), "LD_PRELOAD"), Some(&None));
+        assert_eq!(
+            find(&compute_appimage_env_overrides(appdir, into), "LD_PRELOAD"),
+            Some(&None)
+        );
 
         let outside = reader(&[("FONTCONFIG_FILE", "/etc/fonts/fonts.conf")]);
-        assert!(find(&compute_appimage_env_overrides(appdir, outside), "FONTCONFIG_FILE").is_none());
+        assert!(find(
+            &compute_appimage_env_overrides(appdir, outside),
+            "FONTCONFIG_FILE"
+        )
+        .is_none());
     }
 }
