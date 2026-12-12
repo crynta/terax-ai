@@ -1,7 +1,10 @@
 import type { GhosttyTerminalModelApi } from "@/features/terminal/ghostty/GhosttyTerminalModel";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeElement, FakeTextArea } from "../../../ghostty/input/fakeTextArea";
-import { GhosttyInputController } from "../../../ghostty/input/GhosttyInputController";
+import {
+  GhosttyInputController,
+  type GhosttyInputControllerOptions,
+} from "../../../ghostty/input/GhosttyInputController";
 
 /**
  * Replays the DOM event sequences real keyboards and input methods produce and
@@ -15,7 +18,7 @@ type Step =
   | ["beforeinput" | "input", string, string?];
 
 function harness(
-  over: { isMac?: boolean; onPaste?: (text: string) => boolean } = {},
+  over: Pick<GhosttyInputControllerOptions, "isMac" | "onPaste"> = {},
 ) {
   const input = new FakeTextArea();
   const sent: string[] = [];
@@ -271,13 +274,19 @@ describe("text input traces", () => {
     expect(h.text()).toBe("qq");
   });
 
-  it("ends the previous key's echo window even when a prompt handles paste", () => {
-    h = harness({ isMac: true, onPaste: () => true });
-    h.play([["keydown", { key: "q", code: "KeyQ", keyCode: 81 }]]);
-    h.controller.paste("prompt");
-    h.play([["input", "q"]]);
-    expect(h.text()).toBe("qq");
-  });
+  it.each(["direct", "beforeinput"] as const)(
+    "keeps the next input after a prompt handles a %s paste",
+    (source) => {
+      const onPaste = vi.fn(() => true);
+      h = harness({ isMac: true, onPaste });
+      h.play([["keydown", { key: "q", code: "KeyQ", keyCode: 81 }]]);
+      if (source === "direct") h.controller.paste("prompt");
+      else h.play([["beforeinput", "prompt", "insertFromPaste"]]);
+      h.play([["input", "q"]]);
+      expect(onPaste).toHaveBeenCalledExactlyOnceWith("prompt");
+      expect(h.text()).toBe("qq");
+    },
+  );
 
   it("starts a separate commit after focus returns or a new composition starts", () => {
     h = harness({ isMac: true });
