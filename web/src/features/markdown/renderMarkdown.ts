@@ -252,14 +252,21 @@ function configureLink(
 ) {
   anchor.setAttribute("href", link.href);
   anchor.rel = "noreferrer";
-  anchor.target = "_blank";
-  anchor.addEventListener("auxclick", (event) => event.preventDefault());
-  anchor.addEventListener("click", (event) => {
+  const activate = (event: MouseEvent) => {
     if (event.defaultPrevented) return;
     event.preventDefault();
+    // Middle-click may open external links, but must never navigate the webview.
+    if (
+      event.type === "auxclick" &&
+      (event.button !== 1 || link.kind !== "external")
+    )
+      return;
+    event.stopPropagation();
     if (link.kind === "external") void openExternalUrl(link.href);
     else options.openFile?.(link.path, true, link.fragment);
-  });
+  };
+  anchor.addEventListener("click", activate);
+  anchor.addEventListener("auxclick", activate);
 }
 
 export function renderMarkdown(tree: HastNode, options: RenderOptions) {

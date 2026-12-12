@@ -43,6 +43,49 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("routes external links through the native opener exactly once without webview navigation", () => {
+  showDocument("[**site**](https://example.com/guide) and [local](./notes.md)");
+  const openFile = vi.fn();
+  const view = render(() => (
+    <MarkdownPreviewPane
+      path="/w/readme.md"
+      workspaceRoot="/w"
+      visible
+      onOpenFile={openFile}
+      onSetView={vi.fn()}
+    />
+  ));
+  const site = view.getByRole("link", { name: "site" });
+  const local = view.getByRole("link", { name: "local" });
+  expect(site.hasAttribute("target")).toBe(false);
+  expect(local.hasAttribute("target")).toBe(false);
+  const bubble = vi.fn();
+  view.container.addEventListener("click", bubble);
+  view.container.addEventListener("auxclick", bubble);
+  const click = (element: Element, button: number) => {
+    const event = new MouseEvent(button ? "auxclick" : "click", {
+      button,
+      bubbles: true,
+      cancelable: true,
+    });
+    element.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  };
+  click(view.getByText("site"), 0);
+  click(site, 1);
+  click(local, 0);
+  expect(bubble).not.toHaveBeenCalled();
+  click(local, 1);
+  click(site, 2);
+  site.addEventListener("click", (event) => event.preventDefault(), true);
+  click(site, 0);
+  expect(mock.openUrl.mock.calls).toEqual([
+    ["https://example.com/guide"],
+    ["https://example.com/guide"],
+  ]);
+  expect(openFile.mock.calls).toEqual([["/w/notes.md", true, undefined]]);
+});
+
 it("renders GFM, sanitized HTML and lazily highlighted fences", async () => {
   showDocument(
     [
