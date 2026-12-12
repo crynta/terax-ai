@@ -115,6 +115,7 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
     const { view } = handle;
     const deferPaste = (snapshot: PasteSnapshot) => {
       const revision = pasteRevision;
+      const { copiedLines } = handle;
       return queuePromptPaste(leaf, snapshot, (text) => {
         if (
           available &&
@@ -123,7 +124,7 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
           view.hasFocus &&
           revision === pasteRevision
         )
-          view.dispatch(shellPasteChange(view.state, text), {
+          view.dispatch(shellPasteChange(view.state, text, copiedLines), {
             userEvent: "input.paste",
             scrollIntoView: true,
           });
@@ -135,9 +136,14 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       handle.focus();
       if (source !== "type" && deferPaste(text)) return;
       if (typeof text === "string")
-        view.dispatch(shellPasteChange(view.state, text), {
-          userEvent: source === "type" ? "input.type" : "input.paste",
-        });
+        view.dispatch(
+          source === "type"
+            ? view.state.replaceSelection(text)
+            : shellPasteChange(view.state, text, handle.copiedLines),
+          {
+            userEvent: source === "type" ? "input.type" : "input.paste",
+          },
+        );
     };
     const copy = (event: ClipboardEvent) => {
       if (!handle.view.state.selection.main.empty || !event.clipboardData)

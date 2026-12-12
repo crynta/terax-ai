@@ -81,6 +81,7 @@ export const shellPlaceholder = (hint: string) =>
 
 export type ShellEditorHandle = {
   readonly view: EditorView;
+  readonly copiedLines: string | null;
   focus(): void;
   getValue(): string;
   setValue(text: string): void;
@@ -377,6 +378,7 @@ export function createShellEditor(opts: ShellEditorOptions): ShellEditorHandle {
   const highlightComp = new Compartment();
   const editableComp = new Compartment();
   const placeholderComp = new Compartment();
+  let copiedLines: string | null = null;
 
   const clear = (view: EditorView) =>
     view.dispatch({
@@ -425,6 +427,13 @@ export function createShellEditor(opts: ShellEditorOptions): ShellEditorHandle {
       rectangularSelection(),
       crosshairCursor(),
       EditorState.allowMultipleSelections.of(true),
+      // CodeMirror keeps this distinction private to its DOM paste handler.
+      EditorView.clipboardOutputFilter.of((text, state) => {
+        copiedLines = state.selection.ranges.every((range) => range.empty)
+          ? text
+          : null;
+        return text;
+      }),
       EditorView.lineWrapping,
       tooltips({ parent: document.body }),
       shellLanguage,
@@ -477,6 +486,9 @@ export function createShellEditor(opts: ShellEditorOptions): ShellEditorHandle {
 
   return {
     view,
+    get copiedLines() {
+      return copiedLines;
+    },
     focus: () => view.focus(),
     getValue: () => view.state.doc.toString(),
     setValue: (text) =>

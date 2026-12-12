@@ -39,9 +39,46 @@ it("keeps all lines for a single selection", () => {
   expect(next.selection.main.head).toBe(next.doc.length);
 });
 
-it("invalidates delayed pastes on edits and selection moves but keeps a paste sequence", () => {
-  const changed = vi.fn();
-  const editor = createShellEditor({
+it.each([
+  ["abc", [1], "pick", "pick\nabc", [6], [-1]],
+  ["abc", [0, 2], "pick", "pick\nabc", [5, 7], [-1, 0]],
+  ["abc\ndef", [1, 5], "X\r\nY", "X\nabc\nY\ndef", [3, 9], [-1, -1]],
+  ["a\nb", [0, 2], "ok", "ok\na\nok\nb", [3, 8], [-1, -1]],
+] as const)(
+  "pastes copied lines once per destination line in %j at %j",
+  (doc, cursors, text, result, heads, associations) => {
+    const state = EditorState.create({
+      doc,
+      selection: EditorSelection.create(
+        cursors.map((head) => EditorSelection.cursor(head)),
+        cursors.length - 1,
+      ),
+      extensions: EditorState.allowMultipleSelections.of(true),
+    });
+    const copied = text.replaceAll("\r\n", "\n");
+    const next = state.update(shellPasteChange(state, text, copied)).state;
+    expect(next.doc.toString()).toBe(result);
+    expect(next.selection.ranges.map((range) => range.head)).toEqual(heads);
+    expect(next.selection.ranges.map((range) => range.assoc)).toEqual(
+      associations,
+    );
+    expect(next.selection.mainIndex).toBe(cursors.length - 1);
+  },
+);
+
+it("inserts different clipboard text inline and replaces a selection even for a line copy", () => {
+  const state = EditorState.create({ doc: "abc", selection: { anchor: 1 } });
+  expect(
+    state.update(shellPasteChange(state, "X", "Y")).newDoc.toString(),
+  ).toBe("aXbc");
+  const selected = state.update({ selection: { anchor: 1, head: 2 } }).state;
+  expect(
+    selected.update(shellPasteChange(selected, "X", "X")).newDoc.toString(),
+  ).toBe("aXc");
+});
+
+function mountEditor(onPasteTargetChange = vi.fn()) {
+  return createShellEditor({
     parent: document.body,
     fontFamily: "monospace",
     fontSize: 14,
@@ -49,8 +86,40 @@ it("invalidates delayed pastes on edits and selection moves but keeps a paste se
     environment: { windows: () => false, paths: async () => null },
     onSubmit: vi.fn(),
     onInterrupt: vi.fn(),
-    onPasteTargetChange: changed,
+    onPasteTargetChange,
   });
+}
+
+it("remembers a whole-line copy until the editor copies a selection", () => {
+  const editor = mountEditor();
+  try {
+    editor.setValue("git\nstatus");
+    editor.focus();
+    const { view } = editor;
+    const copy = () => {
+      const setData = vi.fn();
+      const event = Object.assign(
+        new Event("copy", { bubbles: true, cancelable: true }),
+        {
+          clipboardData: { setData, clearData: vi.fn() },
+        },
+      );
+      view.contentDOM.dispatchEvent(event);
+      expect(setData).toHaveBeenCalledWith("text/plain", "status");
+    };
+    copy();
+    expect(editor.copiedLines).toBe("status");
+    view.dispatch({ selection: EditorSelection.single(4, 10) });
+    copy();
+    expect(editor.copiedLines).toBeNull();
+  } finally {
+    editor.destroy();
+  }
+});
+
+it("invalidates delayed pastes on edits and selection moves but keeps a paste sequence", () => {
+  const changed = vi.fn();
+  const editor = mountEditor(changed);
   try {
     const { view } = editor;
     for (const text of ["git ", "status"]) {

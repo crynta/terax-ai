@@ -15,18 +15,32 @@ export function changesPasteTarget(tx: Transaction): boolean {
 }
 
 /** Match CodeMirror's line distribution when a paste bypasses its DOM handler. */
-export function shellPasteChange(state: EditorState, text: string) {
+export function shellPasteChange(
+  state: EditorState,
+  text: string,
+  copiedLines?: string | null,
+) {
   const count = state.selection.ranges.length;
-  if (count === 1) return state.replaceSelection(text);
+  if (count === 1 && !copiedLines) return state.replaceSelection(text);
   const value = state.toText(text);
-  if (value.lines !== count) return state.replaceSelection(value);
+  const wholeLines =
+    copiedLines &&
+    state.selection.ranges.every((range) => range.empty) &&
+    value.toString() === copiedLines;
+  const distribute = value.lines === count;
+  if (!wholeLines && !distribute) return state.replaceSelection(value);
 
   let line = 1;
-  return state.changeByRange(({ from, to }) => {
-    const insert = value.line(line++).text;
+  let previous = -1;
+  return state.changeByRange((range) => {
+    const from = wholeLines ? state.doc.lineAt(range.from).from : range.from;
+    if (wholeLines && from === previous) return { range };
+    previous = from;
+    const part = distribute ? value.line(line++).text : text;
+    const insert = wholeLines ? state.toText(part + state.lineBreak) : part;
     return {
-      changes: { from, to, insert },
-      range: EditorSelection.cursor(from + insert.length, -1),
+      changes: { from, to: wholeLines ? from : range.to, insert },
+      range: EditorSelection.cursor(range.from + insert.length, -1),
     };
   });
 }
