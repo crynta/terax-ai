@@ -384,6 +384,58 @@ describe("terminal selection pointer ownership", () => {
     }
   });
 
+  it.each([80, 12])(
+    "keeps the original word when older rows are pruned mid-drag at %i columns",
+    (cols) => {
+      const { controller, model, target, pointer } = dragFixture();
+      const lines = [
+        "history",
+        "     cat xyz",
+        "abcdefghijklmn",
+        "     dog end",
+      ];
+      vi.spyOn(model, "readCellLine").mockImplementation((line) =>
+        Array.from(lines[line]?.padEnd(model.cols).slice(0, model.cols) ?? ""),
+      );
+      try {
+        const start = { clientX: 65, clientY: 30, altKey: true };
+        target.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            ...start,
+            pointerId: 1,
+            pointerType: "mouse",
+          }),
+        );
+        target.dispatchEvent(
+          new MouseEvent("mousedown", { ...start, detail: 2 }),
+        );
+        pointer("pointermove", 15, 50);
+        expect(controller.normalizedBounds()).toMatchObject({
+          left: 0,
+          right: 13,
+        });
+
+        // Both pinned rows survive. The corner beyond "cat" may also be clipped.
+        lines.shift();
+        Object.assign(model, { cols });
+        model.setSelection?.({
+          anchor: { line: 0, column: Math.min(cols - 1, 13) },
+          focus: { line: 1, column: 0 },
+          rectangular: true,
+        });
+        pointer("pointerup", 65, 50);
+        expect(controller.normalizedBounds()).toMatchObject({
+          startLine: 0,
+          endLine: 2,
+          left: 5,
+          right: 7,
+        });
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
   it("extends the current anchor after reflow and drops a pruned anchor before Shift-click", () => {
     const fixture = dragFixture();
     try {

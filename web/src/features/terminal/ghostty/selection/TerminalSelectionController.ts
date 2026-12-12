@@ -94,10 +94,17 @@ export class TerminalSelectionController {
     if (tracked === undefined || selectionsEqual(this.selection, tracked)) {
       return false;
     }
+    // A wider word on the other row can push a rectangle's corner past
+    // the original word. Keep its range when the pin moves with scrollback.
+    const expanded =
+      this.anchorRange &&
+      this.selection &&
+      this.selection.anchor.column > this.anchorRange.end &&
+      this.anchorRange.end < this.options.model.cols;
     this.selection = tracked;
     this.meaningful =
       tracked !== null && (this.meaningful || this.pointerId === null);
-    if (tracked && this.pointerId !== null) {
+    if (tracked && this.pointerId !== null && !expanded) {
       this.anchorRange = this.rangeForPoint(tracked.anchor, this.mode);
     }
     if (!tracked) {
