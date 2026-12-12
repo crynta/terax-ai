@@ -34,6 +34,10 @@ export class CanvasBackingStore {
   #targetHeight: number;
   #targetCssWidth: string;
   #targetCssHeight: string;
+  // This store owns the inline size. Compare the values we wrote, because
+  // browsers round fractional pixel lengths when reading them back.
+  #appliedCssWidth: string;
+  #appliedCssHeight: string;
 
   constructor(canvas: CanvasTarget) {
     this.#canvas = canvas;
@@ -41,14 +45,16 @@ export class CanvasBackingStore {
     this.#targetHeight = canvas.height;
     this.#targetCssWidth = canvas.style.width;
     this.#targetCssHeight = canvas.style.height;
+    this.#appliedCssWidth = this.#targetCssWidth;
+    this.#appliedCssHeight = this.#targetCssHeight;
   }
 
   get pending(): boolean {
     return (
       this.#canvas.width !== this.#targetWidth ||
       this.#canvas.height !== this.#targetHeight ||
-      this.#canvas.style.width !== this.#targetCssWidth ||
-      this.#canvas.style.height !== this.#targetCssHeight
+      this.#appliedCssWidth !== this.#targetCssWidth ||
+      this.#appliedCssHeight !== this.#targetCssHeight
     );
   }
 
@@ -104,11 +110,13 @@ export class CanvasBackingStore {
   commit(): boolean {
     if (!this.pending) return false;
     this.#presented = true;
-    if (this.#canvas.style.width !== this.#targetCssWidth) {
+    if (this.#appliedCssWidth !== this.#targetCssWidth) {
       this.#canvas.style.width = this.#targetCssWidth;
+      this.#appliedCssWidth = this.#targetCssWidth;
     }
-    if (this.#canvas.style.height !== this.#targetCssHeight) {
+    if (this.#appliedCssHeight !== this.#targetCssHeight) {
       this.#canvas.style.height = this.#targetCssHeight;
+      this.#appliedCssHeight = this.#targetCssHeight;
     }
     if (this.#canvas.width !== this.#targetWidth) {
       this.#canvas.width = this.#targetWidth;
