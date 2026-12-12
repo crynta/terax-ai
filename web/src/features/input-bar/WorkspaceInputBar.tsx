@@ -4,6 +4,7 @@ import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import {
   AiContentGenerator02Icon,
+  Cancel01Icon,
   CommandLineIcon,
   Folder01Icon,
   GitBranchIcon,
@@ -215,14 +216,41 @@ export function WorkspaceInputBar(props: {
               !props.providersLoading
             }
           >
-            <div class="flex min-h-10 items-center justify-between gap-3 border-t border-border/60 px-3 py-2 text-xs">
-              <span class="text-muted-foreground">
+            <fieldset
+              aria-label="AI provider setup"
+              class="flex min-h-10 min-w-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-border/60 px-3 py-2 text-xs"
+              onKeyDown={(event) => {
+                if (
+                  event.key !== "Escape" ||
+                  event.isComposing ||
+                  event.keyCode === 229 ||
+                  event.defaultPrevented
+                )
+                  return;
+                event.preventDefault();
+                event.stopPropagation();
+                props.onMode("shell");
+              }}
+            >
+              <span class="min-w-0 flex-1 basis-36 text-muted-foreground">
                 Connect an AI provider or configure a local model.
               </span>
-              <Button size="xs" onClick={props.onConnect}>
-                Connect provider
-              </Button>
-            </div>
+              <div class="flex shrink-0 items-center gap-1">
+                <Button size="xs" onClick={props.onConnect}>
+                  Connect provider
+                </Button>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Close AI panel"
+                  title="Close AI panel (Esc)"
+                  onClick={() => props.onMode("shell")}
+                >
+                  <Icon icon={Cancel01Icon} size={12} />
+                </Button>
+              </div>
+            </fieldset>
           </Show>
           <div
             hidden={props.providerConfigured === false && !props.block}

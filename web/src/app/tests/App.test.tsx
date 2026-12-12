@@ -487,6 +487,110 @@ it("attaches a terminal renderer to the Rust-provisioned managed agent tab", asy
   expect(await view.findByText("PTY leaf 91")).toBeTruthy();
 });
 
+it("closes provider setup with the assistant shortcut and ignores a late availability check", async () => {
+  vi.mocked(useTopic).mockImplementation((name) =>
+    name === "settings" ? { value: { lspActivation: {} } } : {},
+  );
+  let finish = () => {};
+  vi.mocked(keys.settingsKeyMasks).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve([]);
+      }),
+  );
+  const ui = render(() => <App registry={{ explorer: () => null }} />);
+  const toggle = () => {
+    fireEvent.keyDown(document.body, {
+      key: "i",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    flush();
+  };
+  const state = () =>
+    ui.container
+      .querySelector("[data-ai-input-bar]")
+      ?.getAttribute("data-state");
+  fireEvent.click(await ui.findByTitle("Open AI agent"));
+  flush();
+  expect(state()).toBe("open");
+  toggle();
+  expect(state()).toBe("closed");
+  finish();
+  await Promise.resolve();
+  flush();
+  expect(commands.openSettingsWindow).not.toHaveBeenCalled();
+  toggle();
+  await ui.findByRole("button", { name: "Connect provider" });
+  expect(commands.openSettingsWindow).toHaveBeenCalledTimes(1);
+  toggle();
+  expect(state()).toBe("closed");
+  expect(commands.openSettingsWindow).toHaveBeenCalledTimes(1);
+  toggle();
+  fireEvent.click(await ui.findByRole("button", { name: "Close AI panel" }));
+  flush();
+  expect(state()).toBe("closed");
+});
+
+it("does not activate Git history search when provider setup closes", async () => {
+  const tab = {
+    kind: "git-history",
+    id: 8,
+    title: "History",
+    repoRoot: "/work",
+    cold: false,
+  };
+  vi.mocked(useTopic).mockImplementation(
+    (name): ReturnType<typeof useTopic> => {
+      if (name === "workspace") {
+        return {
+          value: {
+            activeId: "a",
+            spaces: [
+              {
+                id: "a",
+                name: "Project",
+                root: "/work",
+                env: { kind: "local" },
+              },
+            ],
+          },
+        };
+      }
+      if (name === "space:a")
+        return { value: { tabs: [tab], tabMru: [8], activeTabId: 8 } };
+      if (name === "settings") return { value: { lspActivation: {} } };
+      return {};
+    },
+  );
+  const focus = vi.fn();
+  const ui = render(() => (
+    <App
+      registry={{
+        explorer: () => null,
+        "git-history": (props) => {
+          onSettled(() =>
+            props.registerCapabilities({
+              search: {
+                kind: "git-history",
+                setQuery: vi.fn(),
+                clearQuery: vi.fn(),
+                focus,
+              },
+            }),
+          );
+          return <span>Commit list</span>;
+        },
+      }}
+    />
+  ));
+  await ui.findByText("Commit list");
+  fireEvent.click(ui.getByTitle("Open AI agent"));
+  fireEvent.click(await ui.findByRole("button", { name: "Close AI panel" }));
+  flush();
+  expect(focus).not.toHaveBeenCalled();
+});
+
 it("opens Models and shows Connect provider until a cloud key or a local model is configured", async () => {
   const [local, setLocal] = createSignal(false);
   vi.mocked(useTopic).mockImplementation((name) => {
