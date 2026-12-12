@@ -41,3 +41,7 @@ export async function writeTerminalClipboard(text: string): Promise<void> {
   if (!navigator.clipboard) throw new Error("Clipboard is unavailable");
   await navigator.clipboard.writeText(text);
 }
+
+export function hasPendingTerminalCopy(): boolean {
+  return pendingNativeWrite !== null;
+}

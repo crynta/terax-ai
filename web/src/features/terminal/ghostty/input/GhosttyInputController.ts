@@ -117,7 +117,7 @@ export class GhosttyInputController {
           hasNativeSelection:
             this.copyNativeSelection &&
             (() => !!options.model.trackedSelection?.()),
-          copyNativeSelection: this.copyNativeSelection,
+          copySelection: options.onCopy,
           mouseTracking: () => options.model.modes().mouseTracking,
           isMac: this.isMac,
         })

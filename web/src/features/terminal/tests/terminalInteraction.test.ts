@@ -5,7 +5,9 @@ import { GhosttyInputController } from "@/features/terminal/ghostty/input/Ghostt
 import { describe, expect, it, vi } from "vitest";
 
 const reads = vi.hoisted(() => [] as ((text: string) => void)[]);
+const pendingCopy = vi.hoisted(() => vi.fn(() => false));
 vi.mock("@/features/terminal/lib/terminalClipboard", () => ({
+  hasPendingTerminalCopy: pendingCopy,
   readTerminalClipboard: () =>
     new Promise<string>((resolve) => {
       reads.push(resolve);
@@ -140,6 +142,26 @@ describe("terminal input boundary", () => {
       controller.dispose();
     }
   });
+
+  it.each(["copy", "cut"])(
+    "queues synchronous %s behind a pending clipboard write",
+    (type) => {
+      const { input, controller, copy } = makeInput();
+      try {
+        pendingCopy.mockReturnValueOnce(true);
+        const setData = vi.fn();
+        input.dispatchEvent(
+          Object.assign(new Event(type, { cancelable: true }), {
+            clipboardData: { setData },
+          }),
+        );
+        expect(copy).toHaveBeenCalledOnce();
+        expect(setData).not.toHaveBeenCalled();
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
 
   it("reports focus to the native model and emits composition bytes once", async () => {
     const nativeInput = vi.fn(() => true);
