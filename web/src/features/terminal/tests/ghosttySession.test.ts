@@ -11,7 +11,11 @@ import {
   writeToGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
 import * as promptInjection from "@/features/terminal/lib/promptInjection";
-import { readTerminalClipboard } from "@/features/terminal/lib/terminalClipboard";
+import {
+  hasPendingTerminalCopy,
+  readTerminalClipboard,
+  writeTerminalClipboard,
+} from "@/features/terminal/lib/terminalClipboard";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const clipboard = vi.hoisted(() => ({
@@ -258,7 +262,7 @@ describe("shared terminal session", () => {
   });
 });
 
-it("waits for the native selection when pasting immediately after copy", async () => {
+it("keeps a native selection and a later prompt copy in request order", async () => {
   mount(document.createElement("div")).setPresentation(true, true);
   expect(await whenGhosttySessionReady(leafId)).toBe(true);
   let contents = "old";
@@ -275,13 +279,20 @@ it("waits for the native selection when pasting immediately after copy", async (
   vi.stubGlobal("isTauri", true);
   try {
     expect(clipboard.onCopy()).toBe(true);
+    expect(hasPendingTerminalCopy()).toBe(true);
     const paste = readTerminalClipboard();
-    await vi.dynamicImportSettled();
+    const prompt = writeTerminalClipboard("prompt");
+    const nextPaste = readTerminalClipboard();
     finish("full selection");
     await expect(paste).resolves.toBe("full selection");
-    expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith(
-      "full selection",
-    );
+    await prompt;
+    await expect(nextPaste).resolves.toBe("prompt");
+    expect(clipboard.writeText.mock.calls).toEqual([
+      ["full selection"],
+      ["prompt"],
+    ]);
+    expect(contents).toBe("prompt");
+    expect(hasPendingTerminalCopy()).toBe(false);
     expect(clipboard.failed).not.toHaveBeenCalled();
   } finally {
     vi.unstubAllGlobals();
