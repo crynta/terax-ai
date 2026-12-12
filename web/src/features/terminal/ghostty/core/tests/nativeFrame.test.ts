@@ -153,6 +153,8 @@ describe("native terminal model", () => {
       }),
     ).toBe("b\n界");
     expect(model.readCellLine(0)).toEqual(["a", "b", "c", ""]);
+    expect(model.readCellLine(0, true)).toEqual(["a", "b", "c"]);
+    expect(model.readCellLine(1, true).slice(0, 2)).toEqual(["界", ""]);
     expect(model.linkSource().rowWrapped).toEqual(new Uint8Array([0, 1]));
 
     // Replacing padding with a typed space changes only the row metadata.
@@ -165,6 +167,7 @@ describe("native terminal model", () => {
     expect(model.consumeGpuFrame().cells).toEqual(gpu);
     expect(await model.selectionTextAsync(range)).toBe("abc 界");
     expect(model.readCellLine(0)).toEqual(["a", "b", "c", " "]);
+    expect(model.readCellLine(0, true)).toEqual(["a", "b", "c", " "]);
     expect(await model.selectionTextAsync({ ...range, focus: padding })).toBe(
       "abc",
     );

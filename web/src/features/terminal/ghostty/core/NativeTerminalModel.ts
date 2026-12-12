@@ -566,12 +566,14 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
   private wideGlyphAt(index: number): boolean {
     return (this.grid.cellData.getUint32(index * 16, true) & 0x4000_0000) !== 0;
   }
-  readCellLine(line: number): readonly string[] {
+  readCellLine(line: number, omitWrapPadding = false): readonly string[] {
     const row = line - this.viewportOriginLine();
     if (row < 0 || row >= (this.frame?.rows ?? 0)) return [];
-    return Array.from({ length: this.frame?.cols ?? 0 }, (_, col) =>
-      this.grapheme(row, col),
-    );
+    // The spacer before a wrapped glyph is not part of the preceding word.
+    // Link lookup still needs all columns at their original coordinates.
+    let length = this.frame?.cols ?? 0;
+    if (omitWrapPadding && this.grid.rowState[row] & ROW_SPACER_HEAD) length--;
+    return Array.from({ length }, (_, col) => this.grapheme(row, col));
   }
   readText(maxLines: number): string {
     const rows = this.frame?.rows ?? 0;
@@ -681,7 +683,7 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
         first > 0 && first < cols && this.wideGlyphAt(row * cols + first - 1)
           ? first - 1
           : first;
-      let text = this.readCellLine(line)
+      let text = this.readCellLine(line, true)
         .slice(from, last + 1)
         .join("");
       // A linear selection ending on wrap padding includes the displaced
