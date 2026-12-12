@@ -5,11 +5,15 @@ import { FakeElement, FakeTextArea } from "../../../ghostty/input/fakeTextArea";
 import { GhosttyInputController } from "../../../ghostty/input/GhosttyInputController";
 
 const clipboard = vi.hoisted(() => ({
+  snapshot: vi.fn(
+    (text?: string | null): string | Promise<string | null> => text ?? "",
+  ),
   resolve: (_text: string | null) => {},
   reject: (_error: Error) => {},
 }));
 
 vi.mock("@/features/terminal/lib/terminalClipboard", () => ({
+  terminalPasteSnapshot: clipboard.snapshot,
   readTerminalClipboard: () =>
     new Promise<string | null>((resolve, reject) => {
       clipboard.resolve = resolve;
@@ -20,7 +24,11 @@ vi.mock("@/features/terminal/lib/terminalClipboard", () => ({
 const PRESS = "\x1b[118;5u";
 const RELEASE = "\x1b[118;5:3u";
 
-function harness(flags: number) {
+function harness(
+  flags: number,
+  target = new FakeElement(),
+  onPaste?: () => boolean,
+) {
   const input = new FakeTextArea();
   const onData = vi.fn<(bytes: Uint8Array) => void>();
   const model = {
@@ -59,7 +67,9 @@ function harness(flags: number) {
   const controller = new GhosttyInputController({
     model,
     input: input as unknown as HTMLTextAreaElement,
-    pointerTarget: new FakeElement() as unknown as HTMLElement,
+    pointerTarget: target as unknown as HTMLElement,
+    getSelection: () => "selected text",
+    onPaste,
     cellSize: () => ({ width: 10, height: 20 }),
     onData,
     onCopy: () => false,
@@ -88,7 +98,7 @@ function harness(flags: number) {
   };
   const sent = () =>
     onData.mock.calls.map(([bytes]) => new TextDecoder().decode(bytes));
-  return { controller, input, key, pressPaste, sent, onData };
+  return { controller, model, input, key, pressPaste, sent, onData };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -312,6 +322,219 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
     await settle();
     expect(sent()).toEqual(["pasted"]);
     controller.dispose();
+  });
+
+  it.each(["paste", "beforeinput"])(
+    "keeps native %s behind a keyboard paste already waiting for data",
+    async (type) => {
+      const { controller, input, pressPaste, sent } = harness(0);
+      try {
+        const first = pressPaste();
+        const nativePaste = Object.assign(
+          new Event(type, { cancelable: true }),
+          {
+            clipboardData: { getData: () => "second" },
+            inputType: "insertFromPaste",
+            data: "second",
+          },
+        );
+        input.dispatchEvent(nativePaste);
+        expect(nativePaste.defaultPrevented).toBe(true);
+        expect(sent()).toEqual([]);
+
+        first.resolve("first");
+        await settle();
+        expect(sent()).toEqual(["first", "second"]);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it.each(["paste", "beforeinput"])(
+    "discards a stale %s snapshot while a terminal copy is pending",
+    async (type) => {
+      const { controller, input, sent } = harness(0);
+      const paste = (snapshot: string) => {
+        clipboard.snapshot.mockReturnValueOnce(
+          new Promise<string | null>((resolve) => {
+            clipboard.resolve = resolve;
+          }),
+        );
+        const event = Object.assign(new Event(type, { cancelable: true }), {
+          clipboardData: { getData: () => snapshot },
+          inputType: "insertFromPaste",
+          data: snapshot || null,
+        });
+        input.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
+      };
+      try {
+        paste("old");
+        expect(sent()).toEqual([]);
+        clipboard.resolve("copied");
+        await settle();
+        expect(sent()).toEqual(["copied"]);
+
+        paste("old");
+        clipboard.resolve(null);
+        await settle();
+        expect(sent()).toEqual(["copied"]);
+
+        paste("");
+        clipboard.resolve("new text");
+        await settle();
+        expect(sent()).toEqual(["copied", "new text"]);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it.each(["paste", "beforeinput"])(
+    "skips %s already handled in capture, including its clipboard read",
+    (type) => {
+      const { controller, input, sent } = harness(0);
+      const getData = vi.fn(() => "duplicate");
+      try {
+        const event = Object.assign(new Event(type, { cancelable: true }), {
+          clipboardData: { getData },
+          inputType: "insertFromPaste",
+          data: "duplicate",
+        });
+        event.preventDefault();
+        clipboard.snapshot.mockClear();
+        input.dispatchEvent(event);
+        expect(sent()).toEqual([]);
+        expect(getData).not.toHaveBeenCalled();
+        expect(clipboard.snapshot).not.toHaveBeenCalled();
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it("uses the beforeinput transfer when the browser omits paste data", () => {
+    const { controller, input, sent } = harness(0);
+    try {
+      const getData = vi.fn(() => "transfer");
+      const paste = (data: string | null) => {
+        const event = Object.assign(
+          new Event("beforeinput", { cancelable: true }),
+          {
+            inputType: "insertFromPaste",
+            dataTransfer: { getData },
+            data,
+          },
+        );
+        input.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
+      };
+      paste(null);
+      paste("direct");
+      expect(sent()).toEqual(["transfer", "direct"]);
+      expect(getData).toHaveBeenCalledExactlyOnceWith("text/plain");
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("leaves non-text clipboard events alone without a pending terminal copy", () => {
+    const { controller, input, sent } = harness(0);
+    try {
+      const event = Object.assign(new Event("paste", { cancelable: true }), {
+        clipboardData: { getData: () => "" },
+      });
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(sent()).toEqual([]);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("offers the prompt both clipboard requests before either read finishes", async () => {
+    const onPaste = vi.fn(() => true);
+    const { controller, pressPaste, sent } = harness(0, undefined, onPaste);
+    try {
+      const read = pressPaste();
+      expect(onPaste).toHaveBeenCalledWith(expect.any(Promise));
+      const menu = Promise.resolve("menu");
+      controller.paste(menu);
+      expect(onPaste).toHaveBeenLastCalledWith(menu);
+      onPaste.mockReturnValue(false);
+      read.resolve("key");
+      await settle();
+      expect(onPaste).toHaveBeenCalledTimes(2);
+      expect(sent()).toEqual([]);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("orders prompt and terminal pastes without sending prompt text to the PTY", async () => {
+    const { controller, pressPaste, sent } = harness(0);
+    const insert = vi.fn();
+    try {
+      expect(controller.deferPaste("ordinary", insert)).toBe(false);
+      const read = pressPaste();
+      expect(controller.deferPaste(Promise.resolve("first"), insert)).toBe(
+        true,
+      );
+      expect(controller.deferPaste("second", insert)).toBe(true);
+      await settle();
+      expect(insert).not.toHaveBeenCalled();
+      read.resolve("terminal");
+      await settle();
+      expect(sent()).toEqual(["terminal"]);
+      expect(insert.mock.calls).toEqual([["first"], ["second"]]);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("releases the menu selection immediately while native input waits its turn", async () => {
+    const target = new FakeElement();
+    const { controller, model, input, pressPaste } = harness(0, target);
+    const nativeInput = vi.fn(() => true);
+    model.nativeInput = nativeInput;
+    try {
+      const first = pressPaste();
+      target.dispatchEvent(
+        Object.assign(new Event("contextmenu"), { clientX: 5, clientY: 10 }),
+      );
+      expect(input.value).toBe("selected text");
+      controller.paste("second");
+      expect(input.value).toBe("");
+      pressPaste().resolve("third");
+      await settle();
+      expect(nativeInput).not.toHaveBeenCalled();
+
+      first.resolve("first");
+      await settle();
+      expect(nativeInput.mock.calls).toEqual([
+        [{ kind: "paste", text: "first" }],
+        [{ kind: "paste", text: "second" }],
+        [{ kind: "paste", text: "third" }],
+      ]);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("drains menu pastes when they evict a stalled clipboard read", async () => {
+    const { controller, pressPaste, sent } = harness(0);
+    try {
+      const stalled = pressPaste();
+      const texts = Array.from({ length: 32 }, (_, i) => String(i));
+      for (const text of texts) controller.paste(text);
+      expect(sent()).toEqual(texts);
+      stalled.resolve("late");
+      await settle();
+      expect(sent()).toEqual(texts);
+    } finally {
+      controller.dispose();
+    }
   });
 
   it("has no release to report outside the key event protocol", async () => {

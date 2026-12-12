@@ -2,6 +2,13 @@ import { isTauri } from "@tauri-apps/api/core";
 
 let pendingNativeWrite: Promise<void> | null = null;
 
+export type PasteSnapshot = string | Promise<string | null>;
+
+// Menu events can carry stale or empty text until a native copy finishes.
+export function terminalPasteSnapshot(text?: string | null): PasteSnapshot {
+  return pendingNativeWrite ? readTerminalClipboard() : (text ?? "");
+}
+
 export async function readTerminalClipboard(): Promise<string | null> {
   if (pendingNativeWrite) {
     try {
