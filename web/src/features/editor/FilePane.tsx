@@ -53,17 +53,20 @@ export function FilePane(props: FilePaneProps) {
   const [dirty, setDirty] = createSignal(false);
   const [textRuntime, setTextRuntime] = createSignal<TextPaneRuntime>();
   const path = createMemo(() => props.tab.path);
-  const identity = createMemo(() => {
-    const env = props.workspace;
-    return JSON.stringify([
-      props.tab.id,
-      env?.kind ?? "local",
-      env?.kind === "wsl" ? env.distro : null,
-    ]);
-  });
+  const identity = createMemo(
+    () => {
+      const workspace = props.workspace ?? null;
+      return {
+        id: props.tab.id,
+        workspace,
+        distro: workspace?.kind === "wsl" ? workspace.distro : null,
+      };
+    },
+    { equals: (a, b) => a.id === b.id && a.distro === b.distro },
+  );
   let retained:
     | {
-        identity: string;
+        identity: ReturnType<typeof identity>;
         draft: NonNullable<ReturnType<NonNullable<typeof doc>["draft"]>>;
       }
     | undefined;
@@ -109,8 +112,7 @@ export function FilePane(props: FilePaneProps) {
   createEffect(
     () => [path(), identity()] as const,
     ([source, documentIdentity]) => {
-      const id = props.tab.id;
-      const workspace = props.workspace ?? null;
+      const { id, workspace } = documentIdentity;
       const draft =
         retained?.identity === documentIdentity ? retained.draft : undefined;
       retained = undefined;
