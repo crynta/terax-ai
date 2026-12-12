@@ -177,6 +177,7 @@ export class WebGpuTerminalSurface
   #runtimeRegistered = false;
   #resizeInteractionActive = terminalResizeInteractionActive();
   #compactAfterResize = false;
+  #compactCells = false;
   #nativeCursorVisible = false;
   #windowFocused = terminalWindowFocused();
   #cursorVisible = true;
@@ -1015,10 +1016,8 @@ export class WebGpuTerminalSurface
     if (bounds) {
       this.#resizeToHost(bounds, false, true);
     }
-    // Compaction replaces the cell buffer, and while presentation is held (the prompt redraw
-    // after the gesture's resize) the pane keeps drawing the old buffer; replacing it would
-    // leave the pane without a bind group until the hold ends. The flag stays set, and the
-    // frame that ends the hold compacts.
+    // Compact the model before borrowing its cell view. Keep the GPU buffer
+    // drawable until both the prompt and the new glyphs are ready to upload.
     if (
       this.#compactAfterResize &&
       !this.#resizeInteractionActive &&
@@ -1026,7 +1025,7 @@ export class WebGpuTerminalSurface
     ) {
       this.#compactAfterResize = false;
       this.options.model.compactPresentationResources();
-      this.#compactCellCapacity();
+      this.#compactCells = true;
       this.#forceFullRedraw = true;
     }
   }
@@ -1122,23 +1121,21 @@ export class WebGpuTerminalSurface
     );
   }
 
-  /** Grows the cell buffer; true if it was replaced (every row must upload). */
+  /** A replacement needs every row uploaded in the same frame. */
   #ensureCellCapacity(cellCount: number, device: GPUDevice): boolean {
-    if (cellCount <= this.#cellCapacity && this.#cellsBuffer) return false;
-    const capacity = nextWebGpuCellCapacity(this.#cellCapacity, cellCount);
-    this.#replaceCellBuffer(capacity, device);
+    const compact = this.#compactCells;
+    this.#compactCells = false;
+    if (cellCount <= this.#cellCapacity && this.#cellsBuffer) {
+      if (!compact || this.#resizeInteractionActive) return false;
+      const capacity = compactWebGpuCellCapacity(this.#cellCapacity, cellCount);
+      if (capacity === null) return false;
+      this.#replaceCellBuffer(capacity, device);
+      this.#cellCompactionCount += 1;
+    } else {
+      const capacity = nextWebGpuCellCapacity(this.#cellCapacity, cellCount);
+      this.#replaceCellBuffer(capacity, device);
+    }
     return true;
-  }
-
-  #compactCellCapacity(): void {
-    if (!this.#cellsBuffer || !this.#host || this.#documentSuspended) return;
-    const required = this.options.model.cols * this.options.model.rows;
-    const capacity = compactWebGpuCellCapacity(this.#cellCapacity, required);
-    if (capacity === null) return;
-    this.#replaceCellBuffer(capacity, this.runtime.resources().device);
-    this.#cellCompactionCount += 1;
-    this.#forceFullRedraw = true;
-    this.#needsResync = true;
   }
 
   #replaceCellBuffer(capacity: number, device: GPUDevice): void {

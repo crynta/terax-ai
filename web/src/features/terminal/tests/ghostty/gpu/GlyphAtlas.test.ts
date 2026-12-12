@@ -8,7 +8,7 @@ import {
   GLYPH_ENTRY_WORDS,
   GlyphAtlas,
 } from "../../../ghostty/gpu/GlyphAtlas";
-import { TerminalGlyphMap } from "../../../ghostty/gpu/GlyphMap";
+import { TerminalGlyphMap } from "@/features/terminal/ghostty/gpu/GlyphMap";
 import { deriveFontMetrics } from "../../../ghostty/gpu/terminalVisuals";
 
 const METRICS = deriveFontMetrics(

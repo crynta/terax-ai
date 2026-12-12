@@ -1126,10 +1126,29 @@ describe("a resize gesture ending in a prompt redraw hold", () => {
     expect(h.createBuffer).toHaveBeenCalledTimes(buffers);
     expect(h.surface.drawable()).toBe(true);
     expect(h.model.compactPresentationResources).not.toHaveBeenCalled();
-    // The redraw ended: the frame that shows it compacts, and the pane is drawable again at
-    // the end of that very frame.
+    // The prompt returns with uncached glyphs. A neighbour can still redraw the old pane.
     holdPresentation(h, false);
+    const previous = h.lastCellsBuffer();
+    h.gpu.announce([
+      { id: 1, style: 0, text: "a" },
+      { id: 2, style: 0, text: "b" },
+    ]);
+    h.render({ exhausted: () => true });
+    expect(h.surface.diagnostics().pendingGlyphs).toBeGreaterThan(0);
+    expect(h.surface.drawable()).toBe(true);
+    expect(h.lastCellsBuffer()).toBe(previous);
+    h.encode();
+    expect(h.pass.draw).toHaveBeenCalledTimes(2);
+    h.writeBuffer.mockClear();
     h.render();
+    expect(h.lastCellsBuffer()).not.toBe(previous);
+    expect(h.writeBuffer).toHaveBeenCalledWith(
+      h.lastCellsBuffer(),
+      0,
+      h.gpu.cells,
+      0,
+      h.gpu.cells.byteLength,
+    );
     expect(h.surface.diagnostics().cellCompactions).toBe(1);
     expect(h.model.compactPresentationResources).toHaveBeenCalledOnce();
     expect(h.surface.drawable()).toBe(true);
