@@ -1,7 +1,10 @@
 import type { GhosttyTerminalModelApi } from "@/features/terminal/ghostty/GhosttyTerminalModel";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeElement, FakeTextArea } from "../../../ghostty/input/fakeTextArea";
-import { GhosttyInputController } from "../../../ghostty/input/GhosttyInputController";
+import {
+  GhosttyInputController,
+  type GhosttyInputControllerOptions,
+} from "../../../ghostty/input/GhosttyInputController";
 
 /**
  * Replays the DOM event sequences real keyboards and input methods produce and
@@ -12,9 +15,11 @@ import { GhosttyInputController } from "../../../ghostty/input/GhosttyInputContr
 type Step =
   | ["keydown" | "keyup", Partial<KeyboardEvent>]
   | ["compositionstart" | "compositionupdate" | "compositionend", string?]
-  | ["beforeinput", string, string?];
+  | ["beforeinput" | "input", string, string?];
 
-function harness(over: { isMac?: boolean } = {}) {
+function harness(
+  over: Pick<GhosttyInputControllerOptions, "isMac" | "onPaste"> = {},
+) {
   const input = new FakeTextArea();
   const sent: string[] = [];
   const cursor = { x: 4, y: 2 };
@@ -49,6 +54,7 @@ function harness(over: { isMac?: boolean } = {}) {
     cellSize: () => ({ width: 10, height: 20 }),
     gridShiftY: () => 0,
     isMac: over.isMac ?? false,
+    onPaste: over.onPaste,
     onCopy: () => false,
     onData: (bytes) => sent.push(new TextDecoder().decode(bytes)),
   });
@@ -70,13 +76,16 @@ function harness(over: { isMac?: boolean } = {}) {
             ...(a as Partial<KeyboardEvent>),
           }),
         );
-      } else if (type === "beforeinput") {
+      } else if (type === "beforeinput" || type === "input") {
         input.dispatchEvent(
-          Object.assign(new Event(type, { cancelable: true }), {
-            inputType: b ?? "insertText",
-            data: a,
-            isComposing: false,
-          }),
+          Object.assign(
+            new Event(type, { cancelable: type === "beforeinput" }),
+            {
+              inputType: b ?? "insertText",
+              data: a,
+              isComposing: false,
+            },
+          ),
         );
       } else {
         input.dispatchEvent(Object.assign(new Event(type), { data: a ?? "" }));
@@ -192,17 +201,133 @@ describe("text input traces", () => {
     expect(h.text()).toBe("你好");
   });
 
-  it("keeps every character of an IME that commits before the key event (Doubao, English mode)", () => {
+  it.each(["beforeinput", "input"] as const)(
+    "keeps overlapping Doubao commits delivered by %s before keydown",
+    (type) => {
+      h = harness({ isMac: true });
+      const typed = "qwer1234qqqq";
+      for (const character of typed)
+        h.play([
+          [type, character],
+          ["keydown", { key: character, code: "", keyCode: 229 }],
+        ]);
+      for (const character of typed)
+        h.play([["keyup", { key: character, code: "", keyCode: 229 }]]);
+      expect(h.text()).toBe(typed);
+    },
+  );
+
+  it("emits one character per macOS key or composition even with both input events", () => {
     h = harness({ isMac: true });
-    const typed = "qwer1234qqqq";
-    for (const character of typed)
+    for (let i = 0; i < 2; i++)
       h.play([
-        ["beforeinput", character],
-        ["keydown", { key: character, code: "", keyCode: 229 }],
+        ["keydown", { key: "q", code: "KeyQ", keyCode: 81 }],
+        ["beforeinput", "q"],
+        ["input", "q"],
+        ["keyup", { key: "q", code: "KeyQ", keyCode: 81 }],
       ]);
-    for (const character of typed)
-      h.play([["keyup", { key: character, code: "", keyCode: 229 }]]);
-    expect(h.text()).toBe(typed);
+    h.play([
+      ["compositionstart"],
+      ["input", "n"],
+      ["compositionend", "你"],
+      ["beforeinput", "你"],
+      ["input", "你"],
+    ]);
+    expect(h.text()).toBe("qq你");
+  });
+
+  it.each(["input", "beforeinput"] as const)(
+    "keeps an identical %s commit after the preceding key was released",
+    (type) => {
+      h = harness({ isMac: type === "input" });
+      h.play([
+        ["keydown", { key: "q", code: "KeyQ", keyCode: 81 }],
+        ["keyup", { key: "q", code: "KeyQ", keyCode: 81 }],
+        [type, "q"],
+        ["keydown", { key: "q", code: "", keyCode: 229 }],
+      ]);
+      expect(h.text()).toBe("qq");
+    },
+  );
+
+  it("keeps a direct accent key after the same character was composed on GTK", () => {
+    h = harness();
+    h.play([
+      ["compositionstart"],
+      ["compositionend", "é"],
+      ["beforeinput", "é"],
+      ["keyup", { key: "e", code: "KeyE", keyCode: 69 }],
+      ["keydown", { key: "é", code: "Digit2", keyCode: 50 }],
+    ]);
+    // The handled keydown prevents the browser from sending another beforeinput.
+    expect(h.text()).toBe("éé");
+  });
+
+  it("keeps a keystroke identical to the preceding paste", () => {
+    h = harness({ isMac: true });
+    h.controller.paste("q");
+    h.play([
+      ["keydown", { key: "q", code: "KeyQ", keyCode: 81 }],
+      ["beforeinput", "q"],
+      ["input", "q"],
+    ]);
+    expect(h.text()).toBe("qq");
+  });
+
+  it.each(["direct", "beforeinput"] as const)(
+    "keeps the next input after a prompt handles a %s paste",
+    (source) => {
+      const onPaste = vi.fn(() => true);
+      h = harness({ isMac: true, onPaste });
+      h.play([["keydown", { key: "q", code: "KeyQ", keyCode: 81 }]]);
+      if (source === "direct") h.controller.paste("prompt");
+      else h.play([["beforeinput", "prompt", "insertFromPaste"]]);
+      h.play([["input", "q"]]);
+      expect(onPaste).toHaveBeenCalledExactlyOnceWith("prompt");
+      expect(h.text()).toBe("qq");
+    },
+  );
+
+  it("starts a separate commit after focus returns or a new composition starts", () => {
+    h = harness({ isMac: true });
+    h.play([["keydown", { key: "q", code: "KeyQ", keyCode: 81 }]]);
+    h.input.dispatchEvent(new Event("blur"));
+    h.input.dispatchEvent(new Event("focus"));
+    h.play([["input", "q"]]);
+    expect(h.text()).toBe("qq");
+    h.play([["compositionstart"], ["compositionend", "q"]]);
+    expect(h.text()).toBe("qqq");
+    h.play([
+      ["beforeinput", "q"],
+      ["input", "q"],
+    ]);
+    expect(h.text()).toBe("qqq");
+  });
+
+  it("ignores input notifications for paste, deletion and preedit", () => {
+    h = harness({ isMac: true });
+    h.input.dispatchEvent(
+      Object.assign(new Event("input"), {
+        inputType: "insertText",
+        data: "preedit",
+        isComposing: true,
+      }),
+    );
+    h.play([
+      ["input", "pasted", "insertFromPaste"],
+      ["input", "removed", "deleteContentBackward"],
+      ["input", "transient", "insertCompositionText"],
+    ]);
+    expect(h.text()).toBe("");
+  });
+
+  it("keeps the input-only fallback scoped to macOS", () => {
+    h = harness({ isMac: false });
+    h.play([
+      ["input", "ignored"],
+      ["beforeinput", "committed"],
+    ]);
+    expect(h.text()).toBe("committed");
   });
 
   it("keeps fast typing on a plain keyboard intact", () => {
