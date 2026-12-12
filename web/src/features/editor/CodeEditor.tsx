@@ -30,7 +30,7 @@ import {
   vimHandlersExtension,
 } from "@/features/editor/lib/vim";
 import { basicSetup } from "@uiw/codemirror-extensions-basic-setup";
-import { createEffect, createSignal, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import {
   defaultEditorPreferences,
   type EditorPreferences,
@@ -96,7 +96,8 @@ function fallbackLanguage(path: string) {
 export function CodeEditor(props: CodeEditorProps) {
   let host!: HTMLDivElement;
   let current: EditorView | null = null;
-  let lastLocalContent: string | undefined;
+  let viewContent: string | undefined;
+  const path = createMemo(() => props.path);
   const [view, setView] = createSignal<EditorView | null>(null);
   const preferences = () => props.preferences ?? defaultEditorPreferences;
   const save = () => {
@@ -104,7 +105,7 @@ export function CodeEditor(props: CodeEditorProps) {
   };
 
   createEffect(
-    () => props.path,
+    () => path(),
     () => {
       // Seed the view once per path. The effects below update the live view.
       const { prefs, isReadOnly, content, extension } = untrack(() => ({
@@ -113,7 +114,7 @@ export function CodeEditor(props: CodeEditorProps) {
         content: props.content,
         extension: props.extension,
       }));
-      lastLocalContent = undefined;
+      viewContent = content;
       const editor = new EditorView({
         parent: host,
         state: EditorState.create({
@@ -158,11 +159,10 @@ export function CodeEditor(props: CodeEditorProps) {
                 )
               ) {
                 const onChange = props.onChange;
-                lastLocalContent = onChange
+                viewContent = onChange
                   ? update.state.doc.toString()
                   : undefined;
-                if (lastLocalContent !== undefined)
-                  onChange?.(lastLocalContent);
+                if (viewContent !== undefined) onChange?.(viewContent);
               }
             }),
           ],
@@ -170,10 +170,10 @@ export function CodeEditor(props: CodeEditorProps) {
       });
       current = editor;
       setView(editor);
-      props.onViewChange?.(editor);
+      untrack(() => props.onViewChange?.(editor));
       return () => {
         current = null;
-        props.onViewChange?.(null);
+        untrack(() => props.onViewChange?.(null));
         editor.destroy();
       };
     },
@@ -181,12 +181,12 @@ export function CodeEditor(props: CodeEditorProps) {
 
   createEffect(
     () => [view(), props.content] as const,
-    ([editor, content], previous) => {
-      if (!editor || editor !== current || previous?.[0] !== editor) return;
-      if (content === lastLocalContent) return;
+    ([editor, content]) => {
+      // A renamed file can receive its retained draft as the new view mounts.
+      if (!editor || editor !== current || content === viewContent) return;
       const doc = editor.state.toText(content);
+      viewContent = content;
       if (editor.state.doc.eq(doc)) return;
-      lastLocalContent = undefined;
       editor.dispatch({
         changes: { from: 0, to: editor.state.doc.length, insert: doc },
         annotations: [
@@ -255,7 +255,7 @@ export function CodeEditor(props: CodeEditorProps) {
     () =>
       [
         view(),
-        languagePath(props.path, props.overrideLanguage),
+        languagePath(path(), props.overrideLanguage),
         props.syntax !== false && props.size <= SYNTAX_MAX_BYTES,
       ] as const,
     ([editor, path, enabled]) => {
