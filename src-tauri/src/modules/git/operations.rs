@@ -5,17 +5,17 @@ use crate::modules::git::errors::{GitError, Result};
 use crate::modules::git::parser::parse_porcelain_v2;
 use crate::modules::git::process::{
     ensure_git_available, ensure_success, git_show_text, git_stdout_line_opt, git_stdout_lines,
-    read_text_file, run_git,
+    read_text_file, run_git, run_git_capped,
 };
 use crate::modules::git::types::{
     DiscardEntry, GitBranchEntry, GitBranchListResult, GitCommitFileChange, GitCommitResult,
-    GitDiffContentResult, GitDiffResult, GitLogEntry, GitOutput, GitPanelSnapshot,
-    GitPushResult, GitRepoInfo, GitStatusSnapshot, TextSource, DEFAULT_TIMEOUT_SECS,
-    NETWORK_TIMEOUT_SECS,
+    GitDiffContentResult, GitDiffResult, GitHistoryCursor, GitHistoryPage, GitLogEntry, GitOutput,
+    GitPanelSnapshot, GitPushResult, GitRepoInfo, GitStatusSnapshot, TextSource,
+    DEFAULT_TIMEOUT_SECS, NETWORK_TIMEOUT_SECS,
 };
+use crate::modules::git::untracked;
 use crate::modules::git::utils::{
-    authorized_repo_root, canonical_dir, resolve_within_repo, split_upstream,
-    ResolvedGitDirectory,
+    authorized_repo_root, canonical_dir, resolve_within_repo, split_upstream, ResolvedGitDirectory,
 };
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
@@ -45,7 +45,9 @@ fn resolve_repo_in_authorized(
         return Ok(None);
     };
     let canonical_root = canonical_dir(registry, &root_line, &cwd.workspace)?;
-    let _ = registry.authorize(&canonical_root.local_path);
+    if !registry.is_authorized(&canonical_root.local_path) {
+        return Err(GitError::PathOutsideWorkspace(canonical_root.local_path));
+    }
 
     let head = match git_stdout_lines(
         &canonical_root.workspace,
@@ -103,7 +105,9 @@ pub fn panel_snapshot(
         });
     };
     let canonical_root = canonical_dir(registry, &root_line, &cwd.workspace)?;
-    let _ = registry.authorize(&canonical_root.local_path);
+    if !registry.is_authorized(&canonical_root.local_path) {
+        return Err(GitError::PathOutsideWorkspace(canonical_root.local_path));
+    }
 
     let status = status_inner(&canonical_root)?;
     let repo = GitRepoInfo {
@@ -137,7 +141,7 @@ fn status_inner(repo_root: &ResolvedGitDirectory) -> Result<GitStatusSnapshot> {
             "--porcelain=v2",
             "--branch",
             "-z",
-            "--untracked-files=all",
+            "--untracked-files=normal",
         ],
         DEFAULT_TIMEOUT_SECS,
     )?;
@@ -145,6 +149,9 @@ fn status_inner(repo_root: &ResolvedGitDirectory) -> Result<GitStatusSnapshot> {
 
     let stdout = std::str::from_utf8(&output.stdout).unwrap_or("");
     let parsed = parse_porcelain_v2(stdout);
+    let files = untracked::expand_untracked_dirs(parsed.files, |dir, budget| {
+        list_untracked_in(repo_root, dir, budget)
+    });
 
     Ok(GitStatusSnapshot {
         repo_root: repo_root.git_path.clone(),
@@ -154,8 +161,42 @@ fn status_inner(repo_root: &ResolvedGitDirectory) -> Result<GitStatusSnapshot> {
         behind: parsed.behind,
         is_detached: parsed.is_detached,
         truncated: output.truncated,
-        changed_files: parsed.files,
+        changed_files: files,
     })
+}
+
+/// Files git reports as untracked (and not ignored) under `dir`, or `None` when
+/// there are more than `budget` or the listing fails. The walk is abandoned as
+/// soon as the output exceeds what `budget` entries could need.
+fn list_untracked_in(
+    repo_root: &ResolvedGitDirectory,
+    dir: &str,
+    budget: usize,
+) -> Option<Vec<String>> {
+    let output = run_git_capped(
+        &repo_root.workspace,
+        Some(&repo_root.git_path),
+        [
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--full-name",
+            "--",
+            dir,
+        ],
+        DEFAULT_TIMEOUT_SECS,
+        untracked::LISTING_CAP_BYTES,
+    )
+    .ok()?;
+    if output.truncated || output.timed_out {
+        return None;
+    }
+    // A listing that was cut short by the cap above reports exit failure.
+    if output.exit_code != Some(0) {
+        return None;
+    }
+    untracked::parse_listing(&output.stdout, budget)
 }
 
 pub fn diff(
@@ -315,12 +356,7 @@ pub fn unstage(
     if !looks_like_no_head(&output) {
         return ensure_success(&output, "git reset failed");
     }
-    let mut rm_args: Vec<OsString> = vec![
-        "rm".into(),
-        "--cached".into(),
-        "-r".into(),
-        "--".into(),
-    ];
+    let mut rm_args: Vec<OsString> = vec!["rm".into(), "--cached".into(), "-r".into(), "--".into()];
     for p in &resolved {
         rm_args.push(p.clone().into());
     }
@@ -399,19 +435,28 @@ pub fn commit(
     registry: &WorkspaceRegistry,
     repo_root: &str,
     message: &str,
+    amend: bool,
     workspace: &WorkspaceEnv,
 ) -> Result<GitCommitResult> {
     let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
     ensure_git_available(&repo_root.workspace)?;
     let trimmed = message.trim();
-    if trimmed.is_empty() {
+    let mut args = vec!["commit"];
+    if amend {
+        args.push("--amend");
+    }
+    if !trimmed.is_empty() {
+        args.extend(["-m", trimmed]);
+    } else if amend {
+        args.push("--no-edit");
+    } else {
         return Err(GitError::EmptyCommitMessage);
     }
 
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
-        [OsStr::new("commit"), OsStr::new("-m"), OsStr::new(trimmed)],
+        args,
         DEFAULT_TIMEOUT_SECS,
     )?;
     if output.exit_code != Some(0) && nothing_to_commit(&output) {
@@ -439,6 +484,7 @@ pub fn commit(
 pub fn push(
     registry: &WorkspaceRegistry,
     repo_root: &str,
+    set_upstream: bool,
     workspace: &WorkspaceEnv,
 ) -> Result<GitPushResult> {
     let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
@@ -450,7 +496,10 @@ pub fn push(
         ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
     )?;
     if upstream.is_none() {
-        return Err(GitError::NoUpstream);
+        if !set_upstream {
+            return Err(GitError::NoUpstream);
+        }
+        return push_set_upstream(&repo_root);
     }
 
     let output = run_git(
@@ -470,6 +519,51 @@ pub fn push(
     })
 }
 
+/// First push of a branch that has no upstream: `git push -u <remote> <branch>`
+/// to the remote git is configured to push the branch to (`pushRemote`, then
+/// `remote.pushDefault`), else `origin`, else the only remote.
+fn push_set_upstream(repo_root: &ResolvedGitDirectory) -> Result<GitPushResult> {
+    let branch = crate::modules::git::branch::current_branch(repo_root)?.ok_or_else(|| {
+        GitError::command("git push", "HEAD is detached; check out a branch first")
+    })?;
+    let remotes = crate::modules::git::branch::list_remotes(repo_root)?;
+    let remote = crate::modules::git::branch::push_remote_for(repo_root, &branch, &remotes)?
+        .ok_or_else(|| {
+            GitError::command(
+                "git push",
+                if remotes.is_empty() {
+                    "no remote is configured"
+                } else {
+                    "no usable push remote: check branch.<name>.pushRemote and remote.pushDefault, or push once from the terminal"
+                },
+            )
+        })?;
+    crate::modules::git::plumbing::check_branch_name(repo_root, &branch)?;
+    let output = run_git(
+        &repo_root.workspace,
+        Some(&repo_root.git_path),
+        set_upstream_args(&remote, &branch),
+        NETWORK_TIMEOUT_SECS,
+    )?;
+    ensure_success(&output, "git push failed")?;
+    Ok(GitPushResult {
+        remote: Some(remote),
+        branch: Some(branch),
+        pushed: true,
+    })
+}
+
+/// `--` ends option parsing, so neither name can ever be read as a flag, and the
+/// branch is a fully qualified refspec: a tag of the same name would otherwise
+/// make a short `<branch>` ambiguous and the push fail.
+fn set_upstream_args(remote: &str, branch: &str) -> Vec<String> {
+    let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+    ["push", "--set-upstream", "--", remote, refspec.as_str()]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
 const LOG_FORMAT: &str = "%H%x1f%an%x1f%ae%x1f%at%x1f%P%x1f%s";
 const MAX_LOG_LIMIT: u32 = 200;
 
@@ -482,9 +576,6 @@ pub fn log(
 ) -> Result<Vec<GitLogEntry>> {
     let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
     ensure_git_available(&repo_root.workspace)?;
-    let bounded = limit.clamp(1, MAX_LOG_LIMIT);
-    let count_arg = format!("--max-count={bounded}");
-    let format_arg = format!("--format={LOG_FORMAT}");
     let cursor = match before_sha {
         Some(sha) if !sha.is_empty() => {
             if !sha_is_safe(sha) {
@@ -494,6 +585,94 @@ pub fn log(
         }
         _ => None,
     };
+    read_log(
+        &repo_root,
+        limit.clamp(1, MAX_LOG_LIMIT),
+        cursor.as_deref(),
+        0,
+        false,
+    )
+}
+
+pub fn history_page(
+    registry: &WorkspaceRegistry,
+    repo_root: &str,
+    limit: u32,
+    cursor: Option<GitHistoryCursor>,
+    workspace: &WorkspaceEnv,
+) -> Result<GitHistoryPage> {
+    let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
+    ensure_git_available(&repo_root.workspace)?;
+    let full_sha = |sha: &str| matches!(sha.len(), 40 | 64) && sha_is_safe(sha);
+    let (head, offset, mut graph) = match cursor {
+        Some(cursor) => {
+            if cursor.offset == 0 || !full_sha(&cursor.head) || !cursor.graph.is_valid(full_sha) {
+                return Err(GitError::command(
+                    "git log",
+                    "invalid history cursor or oversized graph",
+                ));
+            }
+            (Some(cursor.head), cursor.offset, cursor.graph)
+        }
+        None => (None, 0, Default::default()),
+    };
+
+    // Keep the revision walk rooted at the original head. Walking from the
+    // last commit's first parent loses other branches still pending at the cut.
+    let limit = limit.clamp(1, MAX_LOG_LIMIT);
+    let mut commits = read_log(&repo_root, limit + 1, head.as_deref(), offset, true)?;
+    let rows = terax_state::history::layout_graph(
+        commits
+            .iter()
+            .take(limit as usize)
+            .map(|commit| (commit.sha.as_str(), commit.parents.as_slice())),
+        &mut graph,
+    )
+    .map_err(|error| GitError::command("git log", error.to_string()))?;
+    let page_len = rows.len();
+    let has_more = commits.len() > page_len;
+    commits.truncate(page_len);
+    let rail_width = graph.rail_width();
+    let next_cursor = if has_more {
+        let head = head
+            .or_else(|| commits.first().map(|commit| commit.sha.clone()))
+            .filter(|head| full_sha(head))
+            .ok_or_else(|| GitError::command("git log", "cannot continue history page"))?;
+        if page_len == 0 || !graph.is_valid(full_sha) {
+            return Err(GitError::command(
+                "git log",
+                "cannot continue history graph",
+            ));
+        }
+        let offset = offset
+            .checked_add(page_len as u32)
+            .ok_or_else(|| GitError::command("git log", "history cursor overflow"))?;
+        Some(GitHistoryCursor {
+            head,
+            offset,
+            graph,
+        })
+    } else {
+        None
+    };
+    Ok(GitHistoryPage {
+        commits,
+        rows,
+        rail_width,
+        next_cursor,
+    })
+}
+
+fn read_log(
+    repo_root: &ResolvedGitDirectory,
+    count: u32,
+    revision: Option<&str>,
+    offset: u32,
+    graph_order: bool,
+) -> Result<Vec<GitLogEntry>> {
+    let count_arg = format!("--max-count={count}");
+    let format_arg = format!("--format={LOG_FORMAT}");
+    let skip_arg = format!("--skip={offset}");
     let mut args: Vec<&OsStr> = vec![
         OsStr::new("log"),
         OsStr::new("--no-color"),
@@ -501,9 +680,16 @@ pub fn log(
         OsStr::new(&count_arg),
         OsStr::new(&format_arg),
     ];
-    if let Some(spec) = cursor.as_deref() {
+    if graph_order {
+        args.push(OsStr::new("--date-order"));
+    }
+    if offset > 0 {
+        args.push(OsStr::new(&skip_arg));
+    }
+    if let Some(spec) = revision {
         args.push(OsStr::new(spec));
     }
+    args.push(OsStr::new("--"));
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
@@ -525,7 +711,7 @@ pub fn log(
         return ensure_success(&output, "git log failed").map(|_| Vec::new());
     }
     let stdout = std::str::from_utf8(&output.stdout).unwrap_or("");
-    let mut entries: Vec<GitLogEntry> = Vec::with_capacity(bounded as usize);
+    let mut entries: Vec<GitLogEntry> = Vec::with_capacity(count as usize);
     // Lines we get back interleave:
     //   <sha>\x1f<author>\x1f<email>\x1f<ts>\x1f<parents>\x1f<subject>
     //   <blank>
@@ -925,8 +1111,20 @@ pub fn fetch(
     repo_root: &str,
     workspace: &WorkspaceEnv,
 ) -> Result<()> {
+    fetch_if(registry, repo_root, workspace, || true)
+}
+
+pub(crate) fn fetch_if(
+    registry: &WorkspaceRegistry,
+    repo_root: &str,
+    workspace: &WorkspaceEnv,
+    should_start: impl FnOnce() -> bool,
+) -> Result<()> {
     let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
     ensure_git_available(&repo_root.workspace)?;
+    if !should_start() {
+        return Ok(());
+    }
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
@@ -1078,10 +1276,7 @@ pub fn list_branches(
                 && !existing.is_head;
             if should_replace {
                 let is_head = existing.is_head || b.is_head;
-                deduped[existing_idx] = GitBranchEntry {
-                    is_head,
-                    ..b
-                };
+                deduped[existing_idx] = GitBranchEntry { is_head, ..b };
             } else if b.is_head && !existing.is_head {
                 let mut updated = deduped[existing_idx].clone();
                 updated.is_head = true;
@@ -1113,7 +1308,11 @@ fn push_worktree(
         b.clone()
     } else if let Some(ref sha) = head_sha {
         // if detached HEAD with no branch — show shortened SHA as name
-        let short = if sha.len() >= 7 { &sha[..7] } else { sha.as_str() };
+        let short = if sha.len() >= 7 {
+            &sha[..7]
+        } else {
+            sha.as_str()
+        };
         format!("(detached @ {})", short)
     } else {
         return;
@@ -1148,8 +1347,32 @@ pub fn checkout_branch(
 }
 
 #[cfg(test)]
+#[path = "tests/history.rs"]
+mod history_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_upstream_push_ends_option_parsing_before_the_names() {
+        let args = set_upstream_args("origin", "feature/x");
+        assert_eq!(
+            args,
+            [
+                "push",
+                "--set-upstream",
+                "--",
+                "origin",
+                "refs/heads/feature/x:refs/heads/feature/x"
+            ]
+        );
+        let dashes = args.iter().position(|a| a == "--").unwrap();
+        assert!(args[..dashes]
+            .iter()
+            .all(|a| a == "push" || a.starts_with("--")));
+        assert!(args[dashes + 1..].iter().all(|a| !a.starts_with("--")));
+    }
 
     #[test]
     fn sha_is_safe_accepts_hex() {

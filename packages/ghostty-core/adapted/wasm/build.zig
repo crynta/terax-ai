@@ -22,7 +22,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/terax.zig"),
         .target = target,
         .optimize = optimize,
-        .strip = optimize != .Debug,
+        .strip = optimize != .debug,
     });
 
     const exe = b.addExecutable(.{
@@ -32,6 +32,13 @@ pub fn build(b: *std.Build) void {
 
     exe.entry = .disabled;
     exe.rdynamic = true;
+    if (target.result.cpu.arch.isWasm()) {
+        // Each terminal owns an instance, so the shadow stack is paid once per
+        // terminal. The stack is placed first in linear memory: an overflow
+        // traps on an out-of-bounds access instead of corrupting data.
+        const stack_kib = b.option(u32, "wasm-stack-kib", "WebAssembly shadow stack size in KiB") orelse 96;
+        exe.stack_size = @as(u64, stack_kib) * 1024;
+    }
 
     const ghostty_dep = b.dependency("ghostty", .{
         .target = target,
@@ -41,14 +48,14 @@ pub fn build(b: *std.Build) void {
     const terminfo_mod = b.createModule(.{
         .root_source_file = ghostty_dep.path("src/terminfo/main.zig"),
         .target = b.graph.host,
-        .optimize = .ReleaseFast,
+        .optimize = .fast,
     });
     const terminfo_gen = b.addExecutable(.{
         .name = "terax-ghostty-terminfo-gen",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/terminfo_gen.zig"),
             .target = b.graph.host,
-            .optimize = .ReleaseFast,
+            .optimize = .fast,
             .strip = true,
         }),
     });

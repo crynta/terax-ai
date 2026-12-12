@@ -4,7 +4,7 @@ This guide elaborates on `TERAX.md`. If anything here conflicts with `TERAX.md`,
 
 ## The split
 
-Terax is two processes: the Rust backend (`src-tauri/`) and the webview frontend (`src/`).
+Terax is two processes: the Rust backend (`src-tauri/`) and the Solid frontend (`web/src/`).
 
 - **Rust owns all OS access**: PTY, file system, git, shell spawn, network, secrets, workspace authorization.
 - **The webview never touches the FS, processes, or shells directly**. Every host operation goes through an `invoke()` call to a command registered in `src-tauri/src/lib.rs`.
@@ -14,10 +14,10 @@ This boundary is the root of the security model. Untrusted input (terminal escap
 ## Adding a new IPC command
 
 1. Write the `#[tauri::command]` async function in the appropriate `src-tauri/src/modules/<area>/` module.
-2. Register it in `src-tauri/src/lib.rs` inside the `tauri::generate_handler![...]` block (`src-tauri/src/lib.rs:191`).
+2. Register it in the appropriate Specta command builder in `src-tauri/src/lib.rs` and regenerate the TypeScript bindings. Binary IPC handlers retain their raw body or channel signatures.
 3. If the command uses a Tauri plugin API (window, clipboard, dialog, etc.), add the plugin permission to `src-tauri/capabilities/default.json`.
-4. Add a typed frontend wrapper in the matching `src/modules/<area>/lib/` directory and call it through Tauri's `invoke()` API.
-5. If the command touches the file system, network, or shell, it must go through the existing guards (`security.ts` deny-list, workspace authorization registry, SSRF guard, AI tool approval).
+4. Add a typed frontend wrapper using the generated bindings in `web/src/core/`.
+5. If the command touches the file system, network, or shell, it must go through the existing guards (native secret-path policy, workspace authorization registry, SSRF guard, AI tool approval).
 
 Custom commands do not need to be listed one-by-one in `default.json`; the capability covers the window. Plugin permissions do.
 
@@ -30,13 +30,15 @@ The commands registered in `src-tauri/src/lib.rs` are grouped below by module. N
 Long-lived interactive terminal sessions.
 
 - `pty_open` - create a new PTY session
+- `pty_stream_open` - open the window's multiplexed output stream and receive its token
+- `pty_set_presentation` - report which terminals are focused, visible, hidden or occluded (numbered, so a late report cannot undo a newer one)
 - `pty_write` - send input bytes (text or control sequences)
 - `pty_resize` - resize the PTY
 - `pty_close` / `pty_close_all` - destroy one or all sessions
 - `pty_has_foreground_process` / `pty_has_foreground_job` - detect whether a command is running
 - `pty_shell_name` / `pty_list_shells` - shell detection and enumeration
 
-Output streams from `pty_open` via a Tauri `Channel<PtyEvent>`.
+Output streams over the `terax-pty` custom URI scheme (one held `poll` request per window), not through `pty_open`; see `pty-transport-v2.md`.
 
 ### File system (`src-tauri/src/modules/fs/`)
 
@@ -59,7 +61,7 @@ Output streams from `pty_open` via a Tauri `Channel<PtyEvent>`.
 
 #### Watch
 
-- `fs_watch_add` / `fs_watch_remove` - filesystem change notifications
+- `fs_watch_add` / `fs_watch_remove` - directory change notifications (`fs:changed`): directories to watch plus the files whose own size or mtime should be reported. macOS uses one FSEvents stream over the covering roots with directory-level events and 0.1 s coalescing; Linux and Windows use non-recursive notify watches. Events are debounced 150 ms, at most 1 s.
 
 #### Search
 
@@ -101,12 +103,12 @@ Three distinct surfaces:
 
 ### Network (`src-tauri/src/modules/net.rs`)
 
-- `ai_http_request` / `ai_http_stream` - AI HTTP proxy with SSRF guard
+- `ai_http_stream` / `ai_http_cancel` / `ai_http_ack` - AI HTTP proxy with SSRF guard
 - `lm_ping` - local-model ping
 
 ### Secrets (`src-tauri/src/modules/secrets.rs`)
 
-- `secrets_get` / `secrets_set` / `secrets_delete` / `secrets_get_all` - OS keychain access, service `terax-ai`
+- `secrets_get` / `secrets_set` / `secrets_delete` / `secrets_get_all` access the current app identity's [secret storage](security-model.md#secret-storage). `settings_key_masks` returns masked values for the same accounts.
 
 ### Agent hooks (`src-tauri/src/modules/agent.rs`)
 

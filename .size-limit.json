@@ -1,48 +1,68 @@
 [
   {
     "name": "main window startup JS (eager modulepreload)",
-    "path": [
-      "dist/assets/main-*.js",
-      "dist/assets/react-*.js",
-      "dist/assets/radix-*.js",
-      "dist/assets/alert-dialog-*.js"
-    ],
-    "limit": "540 KB",
+    "limit": "156 KB",
+    "gzip": true,
+    "window": "index.html"
+  },
+  {
+    "name": "settings window startup JS",
+    "window": "settings.html",
+    "limit": "92 KB",
     "gzip": true
   },
   {
     "name": "total client JS",
     "path": [
-      "dist/assets/*.js"
+      "assets/*.js"
     ],
-    "limit": "1505 KB",
+    "limit": "1090 KB",
     "gzip": true
   },
   {
-    "name": "Ghostty primary terminal JS (lazy entry and shared presentation)",
+    "name": "Native terminal JS (shared session and native model static imports)",
     "path": [
-      "dist/assets/useGhosttyTerminalSession-*.js",
-      "dist/assets/TerminalFitQueue-*.js",
-      "dist/assets/ghostty-vt-*.js"
+      "assets/ghosttySession-*.js",
+      "assets/nativeSession-*.js"
     ],
-    "limit": "56 KB",
-    "gzip": true
+    "limit": "68 KB",
+    "gzip": true,
+    "incremental": true
+  },
+  {
+    "name": "Adapted terminal JS (shared session and adapted model static imports)",
+    "path": [
+      "assets/ghosttySession-*.js",
+      "assets/GhosttyCoreRuntime-*.js"
+    ],
+    "limit": "71.99 KB",
+    "gzip": true,
+    "incremental": true
   },
   {
     "name": "Ghostty WebGL fallback JS (loaded on demand)",
     "path": [
-      "dist/assets/WebGlTerminalSurface-*.js",
-      "dist/assets/WebGlTerminalRuntime-*.js"
+      "assets/WebGlTerminalSurface-*.js",
+      "assets/WebGlTerminalRuntime-*.js"
     ],
-    "limit": "15 KB",
+    "limit": "15.9 KB",
     "gzip": true
   },
   {
-    "name": "Ghostty terminal WASM variants (one loaded per webview)",
+    "name": "Adapted fallback WASM variants (one loads for the first adapted pane)",
     "path": [
-      "dist/assets/ghostty-vt-*.wasm"
+      "assets/ghostty-vt-*.wasm"
     ],
-    "limit": "450 KB",
+    "limit": "445 KB",
     "gzip": true
+  },
+  {
+    "name": "terminal private-use symbol faces (the second loads only on use)",
+    "path": [
+      "assets/terax-terminal-symbols-*.woff2"
+    ],
+    "limit": "721 KB",
+    "gzip": false,
+    "brotli": false
   }
 ]
