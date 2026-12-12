@@ -473,6 +473,51 @@ describe("WebGpuWindowCanvas", () => {
       expect(t.canvas.isDirty).toBe(true);
     });
 
+    it.each([
+      { width: 1024, height: 768, scale: 1 },
+      { width: 800, height: 600, scale: 1.5 },
+    ])(
+      "recovers a missed area or display change ($width x $height at $scale) in the current frame",
+      ({ width, height, scale }) => {
+        const t = setup();
+        const p = t.pane();
+        const host = t.host(t.area.rect);
+        const binding = t.canvas.addPane(p, host as never);
+        binding.setBounds(host.rect);
+        t.canvas.beginFrame();
+        t.canvas.consumeDirty();
+        t.requestFrame.mockClear();
+
+        // No resize, observer or display notification reaches the canvas.
+        t.area.rect = { ...t.area.rect, width, height };
+        host.rect = t.area.rect;
+        t.setScale(scale);
+        t.canvas.verifyGeometry(0);
+        expect(t.canvases[0]).toMatchObject({ width: 800, height: 600 });
+        expect(t.canvas.beginFrame()).toEqual({
+          reallocated: true,
+          moved: [p],
+        });
+        expect(binding.rect()).toEqual({
+          x: 0,
+          y: 0,
+          width: width * scale,
+          height: height * scale,
+        });
+        expect(
+          Number.parseFloat(t.canvases[0].style.width) * scale,
+        ).toBeCloseTo(t.canvases[0].width);
+        t.canvas.consumeDirty();
+        t.canvas.verifyGeometry(GEOMETRY_CHECK_INTERVAL_MS);
+        expect(t.canvas.beginFrame()).toEqual({
+          reallocated: false,
+          moved: [],
+        });
+        expect(t.canvas.isDirty).toBe(false);
+        expect(t.requestFrame).not.toHaveBeenCalled();
+      },
+    );
+
     it("does nothing when the layout is as the observers left it", () => {
       const t = setup();
       const p = t.pane();

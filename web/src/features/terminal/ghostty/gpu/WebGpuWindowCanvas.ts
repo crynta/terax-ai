@@ -437,9 +437,8 @@ export class WebGpuWindowCanvas {
   }
 
   /**
-   * Safety net for layout changes that fire no observer: a pane or the area that moved
-   * without changing size. Re-reads the rectangles at most once a second, and only while
-   * frames are being produced, so an idle window never does it.
+   * Recover missed size, position or scale changes at most once a second,
+   * and only while producing frames. Idle windows do no work.
    */
   verifyGeometry(now: number): void {
     if (!this.area || now - this.lastGeometryCheck < GEOMETRY_CHECK_INTERVAL_MS)
@@ -456,8 +455,7 @@ export class WebGpuWindowCanvas {
         height: rect.height,
       };
       if (cssRectsEqual(state.css, next)) continue;
-      // Size changes reach `setBounds` through the pane's observer first; a difference found
-      // here is a move the observers cannot see.
+      // Count corrections only after the pane has its first measurement.
       if (state.css) this.geometryCorrections += 1;
       state.css = next;
       this.layoutStale = true;
@@ -504,33 +502,17 @@ export class WebGpuWindowCanvas {
     this.measureArea();
   };
 
-  /**
-   * Reads the area (layout is clean in an observer callback), stages the backing store for it
-   * and moves the canvas onto the device pixel grid. Staging only records the target; the
-   * swapchain is reallocated by the next `beginFrame`.
-   */
   private measureArea(): void {
-    const area = this.area;
-    if (!area) return;
-    this.scale = devicePixelScale();
+    if (!this.area) return;
     this.readAreaRect();
-    const box = this.areaCss;
-    if (!box) return;
-    // The snap offset depends on the ratio as well as the rectangle: a move to a display with
-    // another ratio leaves the rectangle alone (`readAreaRect` reports no change) but needs a
-    // different position. Idempotent when nothing differs.
-    this.applyPosition(box);
-    // Rounded up, so the canvas always covers the area: pane rectangles are clamped to it and
-    // anything beyond the area is clipped by the area itself.
-    this.areaDevice = {
-      width: Math.ceil(box.width * this.scale - 1e-6),
-      height: Math.ceil(box.height * this.scale - 1e-6),
-    };
-    this.restage();
     this.requestFrame();
   }
 
-  /** Re-reads the area's rectangle; true when it differs from the one in use. */
+  /**
+   * Observers and the periodic check stage the same layout. A display change
+   * can affect both the backing and the snap offset without changing the CSS box.
+   * Only beginFrame commits the backing, including when a check repairs it.
+   */
   private readAreaRect(): boolean {
     const area = this.area;
     if (!area) return false;
@@ -541,10 +523,18 @@ export class WebGpuWindowCanvas {
       width: rect.width,
       height: rect.height,
     };
-    if (cssRectsEqual(this.areaCss, next)) return false;
+    const scale = devicePixelScale();
+    if (scale === this.scale && cssRectsEqual(this.areaCss, next)) return false;
     this.areaCss = next;
+    this.scale = scale;
     this.applyPosition(next);
+    // Round up to cover the area. The host clips the surplus.
+    this.areaDevice = {
+      width: Math.ceil(next.width * scale - 1e-6),
+      height: Math.ceil(next.height * scale - 1e-6),
+    };
     this.layoutStale = true;
+    this.restage();
     return true;
   }
 
