@@ -36,6 +36,7 @@ const MAX_ATLAS_COUNT = 8;
 const MAX_WARM_UNUSED_ATLASES = 1;
 const ATLAS_IDLE_TTL_MS = 30_000;
 const MAX_IN_FLIGHT_FRAMES = 2;
+export const GPU_COMPLETION_TIMEOUT_MS = 5_000;
 /** Glyph rasterization allowed per frame across all surfaces. */
 export const RASTER_BUDGET_MS = 2;
 /** Larger allowance for a surface's first frame, so text appears whole. */
@@ -210,9 +211,8 @@ export class WebGpuTerminalRuntime {
   private pendingRecoveryReason: string | null = null;
   private generation = 0;
   private submittedFrames = 0;
-  /** Frames the GPU is not yet known to have finished: submitted minus confirmed. */
-  private inFlightFrames = 0;
   private confirmedFrames = 0;
+  private completionTimer: ReturnType<typeof setTimeout> | null = null;
   /** First submission for each pane since it joined the window canvas. */
   private readonly pendingReveals = new Map<WebGpuRuntimeSurface, number>();
   private peakInFlightFrames = 0;
@@ -220,7 +220,6 @@ export class WebGpuTerminalRuntime {
   private idleAnimationFrames = 0;
   private timerWakeups = 0;
   private workDoneWaits = 0;
-  private pendingWaits = 0;
   private stalledFrameRequests = 0;
   private readonly workDoneLatency = new LatencyTracker();
   private readonly focusedLatency = new LatencyTracker();
@@ -272,6 +271,7 @@ export class WebGpuTerminalRuntime {
     let binding: PaneBinding | null = null;
     if (host) binding = this.joinWindow(surface, host);
     this.surfaces.add(surface);
+    this.updateCompletionTimer();
     surface.handleWindowFocus?.(this.windowFocused);
     const state = terminalWindowPresentation();
     surface.handleVisibilityChange(
@@ -282,6 +282,7 @@ export class WebGpuTerminalRuntime {
 
   unregister(surface: WebGpuRuntimeSurface): void {
     this.surfaces.delete(surface);
+    this.updateCompletionTimer();
     this.pendingReveals.delete(surface);
     this.dirtySurfaces.delete(surface);
     this.renderSurfaces.delete(surface);
@@ -588,6 +589,7 @@ export class WebGpuTerminalRuntime {
       return;
     }
     if (!visible) this.cancelScheduledFrame();
+    this.updateCompletionTimer();
     for (const surface of this.surfaces) {
       surface.handleVisibilityChange(visible);
     }
@@ -767,7 +769,6 @@ export class WebGpuTerminalRuntime {
           const now = performance.now();
           smoothHooks()?.frame(now, now - benchStart);
         }
-        this.inFlightFrames += 1;
         submitted = true;
         this.gcMirror.noteFrame();
         this.peakInFlightFrames = Math.max(
@@ -778,8 +779,8 @@ export class WebGpuTerminalRuntime {
           this.pendingReveals.set(pane, this.submittedFrames);
         // Batch ordinary updates behind one wait. A new pane needs confirmation
         // of this submission before its DOM background can step aside.
-        if (this.pendingWaits === 0 || revealed.length > 0)
-          this.confirmFrames();
+        if (!this.latestWait || revealed.length > 0) this.confirmFrames();
+        this.updateCompletionTimer();
       }
       // Anything an atlas replaced this frame may still be named by commands
       // just submitted; without a submission nothing can reference it.
@@ -800,32 +801,47 @@ export class WebGpuTerminalRuntime {
     this.requestFrame();
   }
 
-  /**
-   * Waits for everything submitted so far. Frames submitted afterwards are not covered, so the
-   * bookkeeping is by count: a wait confirms the frames that existed when it was issued.
-   */
+  private get inFlightFrames(): number {
+    return this.submittedFrames - this.confirmedFrames;
+  }
+
+  // A queue can stop completing without reporting device loss. Only real
+  // progress renews the deadline, never additional output or pointer input.
+  private updateCompletionTimer(progress = false): void {
+    const waiting =
+      this.inFlightFrames > 0 &&
+      this.surfaces.size > 0 &&
+      terminalWindowPresentation().visible;
+    if (this.completionTimer !== null && (progress || !waiting)) {
+      clearTimeout(this.completionTimer);
+      this.completionTimer = null;
+    }
+    if (waiting && this.completionTimer === null) {
+      this.completionTimer = setTimeout(() => {
+        this.completionTimer = null;
+        if (terminalWindowPresentation().visible)
+          this.disable(new Error("WebGPU frame completion timed out"));
+      }, GPU_COMPLETION_TIMEOUT_MS);
+    }
+  }
+
+  /** A queue completion covers every submission through this frame, including older waits. */
   private confirmFrames(): Promise<unknown> {
     const through = this.submittedFrames;
     if (this.latestWait?.through === through) return this.latestWait.completion;
-    const generation = this.generation;
     const completion = this.device?.queue.onSubmittedWorkDone();
     if (!completion) return Promise.resolve();
     this.workDoneWaits += 1;
-    this.pendingWaits += 1;
     this.latestWait = { through, completion };
     const issuedAt = performance.now();
     void completion.then(
       () => {
-        if (this.disposed || generation !== this.generation) return;
-        this.pendingWaits = Math.max(0, this.pendingWaits - 1);
+        if (through <= this.confirmedFrames) return;
         this.workDoneLatency.record(performance.now() - issuedAt);
-        this.confirmedFrames = Math.max(this.confirmedFrames, through);
-        this.inFlightFrames = Math.max(
-          0,
-          this.submittedFrames - this.confirmedFrames,
-        );
-        if (this.inFlightFrames > 0 && this.pendingWaits === 0)
-          this.confirmFrames();
+        this.confirmedFrames = through;
+        if (this.latestWait?.through === through) this.latestWait = null;
+        this.updateCompletionTimer(true);
+        if (this.inFlightFrames > 0 && !this.latestWait) this.confirmFrames();
         this.requestFrame();
         if (this.pendingReveals.size === 0) return;
         for (const [pane, firstFrame] of this.pendingReveals) {
@@ -835,8 +851,7 @@ export class WebGpuTerminalRuntime {
         }
       },
       (error: unknown) => {
-        if (this.disposed || generation !== this.generation || this.fatalError)
-          return;
+        if (through <= this.confirmedFrames) return;
         void this.recoverDevice(toError(error).message);
       },
     );
@@ -919,9 +934,6 @@ export class WebGpuTerminalRuntime {
     });
 
     this.device = device;
-    this.inFlightFrames = 0;
-    this.pendingWaits = 0;
-    this.confirmedFrames = this.submittedFrames;
     this.generation += 1;
     this.format = navigator.gpu.getPreferredCanvasFormat();
     let initialized = false;
@@ -1162,9 +1174,11 @@ export class WebGpuTerminalRuntime {
   private releaseDevice(): void {
     this.generation += 1;
     this.pendingReveals.clear();
-    this.inFlightFrames = 0;
-    this.pendingWaits = 0;
+    // Frame numbers never restart. Late successes and failures from this
+    // device are now at or below the confirmed frame and have no effect.
+    this.latestWait = null;
     this.confirmedFrames = this.submittedFrames;
+    this.updateCompletionTimer();
     this.device?.destroy();
     this.device = null;
     this.backgroundPipeline = null;

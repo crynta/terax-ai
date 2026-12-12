@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WebGpuRuntimeSurface } from "../../../ghostty/gpu/WebGpuTerminalRuntime";
-import { WebGpuTerminalRuntime } from "../../../ghostty/gpu/WebGpuTerminalRuntime";
+import {
+  GPU_COMPLETION_TIMEOUT_MS,
+  WebGpuTerminalRuntime,
+} from "../../../ghostty/gpu/WebGpuTerminalRuntime";
 import type { CssRect } from "../../../ghostty/gpu/PaneRects";
 
 import {
@@ -165,7 +168,7 @@ describe("WebGpuTerminalRuntime", () => {
       harness.flushFrame();
     }
     for (let update = 0; update < 10_000; update++) runtime.schedule(surface);
-    vi.advanceTimersByTime(60_000);
+    vi.advanceTimersByTime(GPU_COMPLETION_TIMEOUT_MS - 100);
     expect(harness.submit).toHaveBeenCalledTimes(2);
     expect(harness.frames.size).toBe(0);
     // One wait at a time: the second frame is covered by the next wait, not a second one.
@@ -190,6 +193,124 @@ describe("WebGpuTerminalRuntime", () => {
     for (const complete of completions) complete();
     await Promise.resolve();
     expect(harness.frames.size).toBe(0);
+  });
+
+  async function pendingFrame() {
+    vi.useFakeTimers();
+    const h = createHarness();
+    const completions = h.deferCompletions();
+    const runtime = await createRuntime();
+    const surface = createSurface();
+    join(runtime, surface);
+    runtime.schedule(surface);
+    h.flushFrame();
+    return { h, runtime, surface, completions };
+  }
+
+  it.each([false, true])(
+    "reports a hung first frame once without input and ignores a late completion (reject=%s)",
+    async (reject) => {
+      const { h, runtime, surface, completions } = await pendingFrame();
+      await vi.advanceTimersByTimeAsync(GPU_COMPLETION_TIMEOUT_MS - 1);
+      expect(surface.handleRuntimeError).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(surface.handleRuntimeError).toHaveBeenCalledExactlyOnceWith(
+        new Error("WebGPU frame completion timed out"),
+      );
+      expect(runtime.diagnostics()).toMatchObject({
+        healthy: false,
+        frameScheduled: false,
+        inFlightFrames: 0,
+      });
+      expect(h.destroyDevice).toHaveBeenCalledOnce();
+      completions[0](reject ? new Error("device destroyed") : undefined);
+      await Promise.resolve();
+      expect(surface.handleRuntimeError).toHaveBeenCalledOnce();
+      expect(surface.handleCanvasRevealed).not.toHaveBeenCalled();
+      expect(h.frames.size).toBe(0);
+    },
+  );
+
+  it("only confirmed progress renews the deadline for outstanding work", async () => {
+    const { h, runtime, surface, completions } = await pendingFrame();
+    await vi.advanceTimersByTimeAsync(GPU_COMPLETION_TIMEOUT_MS - 1);
+    runtime.schedule(surface);
+    h.flushFrame();
+    completions[0]();
+    await Promise.resolve();
+    expect(completions).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(GPU_COMPLETION_TIMEOUT_MS - 1);
+    expect(surface.handleRuntimeError).not.toHaveBeenCalled();
+    for (let update = 0; update < 10_000; update++) runtime.schedule(surface);
+    h.flushFrame();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(surface.handleRuntimeError).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    "continues after a newer wait confirms an older one (late rejection=%s)",
+    async (reject) => {
+      const { h, runtime, surface, completions } = await pendingFrame();
+      const next = createSurface();
+      join(runtime, next);
+      runtime.schedule(next);
+      await vi.advanceTimersByTimeAsync(40);
+      h.flushFrame();
+      expect(completions).toHaveLength(2);
+      completions[1]();
+      await Promise.resolve();
+      expect(surface.handleCanvasRevealed).toHaveBeenCalledOnce();
+      expect(next.handleCanvasRevealed).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(40);
+      runtime.schedule(next);
+      h.flushFrame();
+      expect(completions).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(GPU_COMPLETION_TIMEOUT_MS - 1);
+      completions[0](reject ? new Error("obsolete") : undefined);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(next.handleDeviceLoss).not.toHaveBeenCalled();
+      expect(next.handleRuntimeError).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("suspends the timeout while hidden and restarts it on return", async () => {
+    const { h, surface } = await pendingFrame();
+    await vi.advanceTimersByTimeAsync(GPU_COMPLETION_TIMEOUT_MS - 1);
+    h.setVisible(false);
+    h.notifyVisibility();
+    await vi.advanceTimersByTimeAsync(GPU_COMPLETION_TIMEOUT_MS * 10);
+    expect(surface.handleRuntimeError).not.toHaveBeenCalled();
+    h.setVisible(true);
+    h.notifyVisibility();
+    await vi.advanceTimersByTimeAsync(GPU_COMPLETION_TIMEOUT_MS - 1);
+    expect(surface.handleRuntimeError).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(surface.handleRuntimeError).toHaveBeenCalledOnce();
+  });
+
+  it("does not disable an unused device until a pane returns and still sees no progress", async () => {
+    const { runtime, surface } = await pendingFrame();
+    runtime.unregister(surface);
+    await vi.advanceTimersByTimeAsync(GPU_COMPLETION_TIMEOUT_MS * 2);
+    expect(runtime.diagnostics().healthy).toBe(true);
+    const current = createSurface();
+    join(runtime, current);
+    await vi.advanceTimersByTimeAsync(GPU_COMPLETION_TIMEOUT_MS);
+    expect(current.handleRuntimeError).toHaveBeenCalledOnce();
+    expect(surface.handleRuntimeError).not.toHaveBeenCalled();
+  });
+
+  it("leaves no deadline after completion or disposal", async () => {
+    const { runtime, surface, completions, h } = await pendingFrame();
+    completions[0]();
+    await vi.advanceTimersByTimeAsync(GPU_COMPLETION_TIMEOUT_MS * 2);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(surface.handleRuntimeError).not.toHaveBeenCalled();
+    runtime.schedule(surface);
+    h.flushFrame();
+    expect(completions).toHaveLength(2);
+    runtime.dispose();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("draws every prepared change in the frame that prepared it, whatever the GPU's pace", async () => {
@@ -1175,11 +1296,13 @@ function createHarness() {
     submit,
     onSubmittedWorkDone,
     deferCompletions() {
-      const completions: (() => void)[] = [];
+      const completions: ((error?: Error) => void)[] = [];
       onSubmittedWorkDone.mockImplementation(
         () =>
-          new Promise<undefined>((resolve) =>
-            completions.push(() => resolve(undefined)),
+          new Promise<undefined>((resolve, reject) =>
+            completions.push((error) =>
+              error ? reject(error) : resolve(undefined),
+            ),
           ),
       );
       return completions;
