@@ -546,13 +546,16 @@ pub async fn explorer_paste(
     };
     fs::blocking(move || {
         check_current(&app, &root, &owner)?;
-        let windows = cfg!(windows) && !root.workspace.is_wsl();
         let dest_dir = {
             let session = lock(&root.session);
+            // The caller already resolved a selected file to its parent. A
+            // missing folder must never turn into a paste beside that folder.
             let selected = selected
                 .as_deref()
                 .map(|path| (path, session.tree.is_directory(path)));
-            model::paste_target_dir(selected, &root.display, windows).to_owned()
+            model::paste_target_dir(selected, &root.display)
+                .ok_or("the destination folder is no longer available")?
+                .to_owned()
         };
         let (sources, failed) = if let Some(clipboard) = internal {
             if !app

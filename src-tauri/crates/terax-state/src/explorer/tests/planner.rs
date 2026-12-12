@@ -30,37 +30,26 @@ fn copying_relative_paths_does_not_shell_escape() {
 
 #[test]
 fn paste_without_selection_targets_root() {
-    assert_eq!(paste_target_dir(None, "/r", false), "/r");
+    assert_eq!(paste_target_dir(None, "/r"), Some("/r"));
 }
 
 #[test]
 fn paste_inside_selected_folder() {
     assert_eq!(
-        paste_target_dir(Some(("/r/src/lib", true)), "/r", false),
-        "/r/src/lib"
+        paste_target_dir(Some(("/r/src/lib", true)), "/r"),
+        Some("/r/src/lib")
     );
 }
 
 #[test]
-fn paste_beside_selected_file() {
-    assert_eq!(
-        paste_target_dir(Some(("/r/src/a.ts", false)), "/r", false),
-        "/r/src"
-    );
+fn paste_rejects_a_folder_removed_or_replaced_after_selection() {
+    assert_eq!(paste_target_dir(Some(("/r/src", false)), "/r"), None);
 }
 
 #[test]
 fn paste_preserves_absolute_roots() {
-    for (path, parent, windows) in [
-        ("C:/a.txt", "C:/", true),
-        ("C:/repo/a.txt", "C:/repo", true),
-        ("/a.txt", "/", false),
-        ("//server/share/a.txt", "//server/share", true),
-    ] {
-        assert_eq!(
-            paste_target_dir(Some((path, false)), parent, windows),
-            parent
-        );
+    for root in ["C:/", "C:/repo", "/", "//server/share"] {
+        assert_eq!(paste_target_dir(Some((root, true)), root), Some(root));
     }
 }
 

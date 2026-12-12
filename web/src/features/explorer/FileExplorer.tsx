@@ -109,6 +109,11 @@ const gitText: Record<GitCode, string> = {
   D: "text-rose-200/80",
 };
 
+// Rust keeps one file clipboard per webview, shared across workspace changes.
+// Only pastes queued behind a failed copy should skip the old contents.
+type CopyFailure = { reason: unknown; reported: boolean };
+let pendingFileClipboard: Promise<CopyFailure | undefined> | undefined;
+
 export function FileExplorer(props: Props) {
   const scope = createMemo(
     (previous: Scope | null | undefined): Scope | null => {
@@ -204,6 +209,8 @@ function Explorer(props: Props & { scope: Scope }) {
   const node = (path: string) => explorer.nodes()[path];
   const isDirectory = (path: string) =>
     path === root() || node(path)?.entry?.kind === "dir";
+  const destinationDir = (path: string) =>
+    isDirectory(path) ? path : parentDir(path, windows, root());
   const names = (path: string) =>
     node(path)?.entry?.name ?? rootName(path, windows);
   const keyPath = (path: string) =>
@@ -335,20 +342,58 @@ function Explorer(props: Props & { scope: Scope }) {
     if (result.created.length) setSelectWhenListed(result.created.map(keyPath));
   }
 
-  function paste(path: string | null) {
-    if (pasteBusy) return;
-    perform(async (id) => {
-      pasteBusy = true;
+  function queueFileClipboard(
+    action: "copy" | "paste",
+    run: (id: string) => Promise<unknown>,
+  ) {
+    const id = explorer.id();
+    const pasting = action === "paste";
+    if (!id || !explorer.isCurrent(id) || (pasting && pasteBusy)) return;
+    if (pasting) pasteBusy = true;
+    const previous = pendingFileClipboard;
+    const execute = async (): Promise<CopyFailure | undefined> => {
+      const failure = previous && (await previous);
+      if (pasting && failure) return failure;
+      if (!explorer.isCurrent(id))
+        return pasting
+          ? undefined
+          : { reason: "Source workspace changed", reported: false };
       try {
-        const result = await commands.explorerPaste(id, path);
-        if (!explorer.isCurrent(id)) return;
-        if (!result.created.length && !result.failed.length)
-          toast.message("No files on the clipboard");
-        else chooseCopies(result, id);
-      } finally {
-        pasteBusy = false;
+        await run(id);
+      } catch (reason) {
+        if (!pasting) return { reason, reported: false };
+        if (explorer.isCurrent(id))
+          reportError(`Paste failed: ${String(reason)}`);
       }
-    }, "Paste failed");
+    };
+    const pending = execute();
+    pendingFileClipboard = pending;
+    void pending.then((failure) => {
+      if (pendingFileClipboard === pending) pendingFileClipboard = undefined;
+      if (pasting) pasteBusy = false;
+      if (failure && !failure.reported && explorer.isCurrent(id)) {
+        failure.reported = true;
+        reportError(`Could not copy files: ${String(failure.reason)}`);
+      }
+    });
+  }
+
+  function copyFiles(paths: string[]) {
+    queueFileClipboard("copy", (id) =>
+      commands.explorerClipboardSet(id, paths),
+    );
+  }
+
+  function paste(directory: string | null) {
+    queueFileClipboard("paste", async (id) => {
+      if (directory && !isDirectory(directory))
+        throw new Error("The destination folder is no longer available");
+      const result = await commands.explorerPaste(id, directory);
+      if (!explorer.isCurrent(id)) return;
+      if (!result.created.length && !result.failed.length)
+        toast.message("No files on the clipboard");
+      else chooseCopies(result, id);
+    });
   }
 
   function copy(
@@ -453,12 +498,7 @@ function Explorer(props: Props & { scope: Scope }) {
   const drag = createExplorerDrag({
     enabled: () => enabled() && !query().trim() && !edit(),
     viewport: () => viewport,
-    target: ({ path }) =>
-      path
-        ? isDirectory(path)
-          ? path
-          : parentDir(path, windows, root())
-        : root(),
+    target: ({ path }) => (path ? destinationDir(path) : root()),
     parent: (path) => parentDir(path, windows, root()),
     selected(path) {
       if (selected().has(path))
@@ -705,7 +745,7 @@ function Explorer(props: Props & { scope: Scope }) {
           item("Rename", () => setEdit({ path, kind: "rename" }));
         item(
           "Paste",
-          () => paste(menu.target?.path ?? null),
+          () => paste(menu.target ? destination : null),
           IS_MAC ? "⌘V" : "Ctrl+V",
         );
       }
@@ -720,12 +760,9 @@ function Explorer(props: Props & { scope: Scope }) {
         );
     }
     if (!menu.search && menu.paths.length)
-      item(menu.paths.length > 1 ? "Copy Files" : "Copy File", () => {
-        perform(
-          (id) => commands.explorerClipboardSet(id, menu.paths),
-          "Could not copy files",
-        );
-      });
+      item(menu.paths.length > 1 ? "Copy Files" : "Copy File", () =>
+        copyFiles(menu.paths),
+      );
     if (menu.target && menu.paths.length <= 1 && props.onAttachToAgent) {
       separator("Agent");
       item("Attach to Agent", () => props.onAttachToAgent?.(path));
@@ -795,13 +832,10 @@ function Explorer(props: Props & { scope: Scope }) {
     ) {
       if (key === "v") {
         event.preventDefault();
-        paste(path);
+        paste(path ? destinationDir(path) : null);
       } else if (key === "c" && selected().size) {
         event.preventDefault();
-        perform(
-          (id) => commands.explorerClipboardSet(id, [...selected()]),
-          "Could not copy files",
-        );
+        copyFiles([...selected()]);
       }
       return;
     }
