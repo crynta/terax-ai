@@ -11,7 +11,20 @@ import {
   writeToGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
 import * as promptInjection from "@/features/terminal/lib/promptInjection";
+import {
+  hasPendingTerminalCopy,
+  readTerminalClipboard,
+  writeTerminalClipboard,
+} from "@/features/terminal/lib/terminalClipboard";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const clipboard = vi.hoisted(() => ({
+  onCopy: (): boolean => false,
+  failed: vi.fn(),
+  readText: vi.fn<() => Promise<string>>(),
+  writeText: vi.fn<(text: string) => Promise<void>>(),
+}));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => clipboard);
 
 const search = vi.hoisted(() => ({
   snapshot: vi.fn(() => ({ query: "retained" })),
@@ -28,6 +41,7 @@ const renderer = vi.hoisted(() => ({
   setFocused: vi.fn(),
   setCursorOptions: vi.fn(),
   cellSize: () => ({ width: 9, height: 16 }),
+  getSelectionAsync: vi.fn<() => Promise<string> | null>(),
   inputElement: () => document.createElement("textarea"),
   eventTarget: () => document.createElement("div"),
   searchController: () => search,
@@ -50,7 +64,7 @@ const failedFallback = vi.hoisted(() => ({
   dispose: vi.fn(),
 }));
 const core = vi.hoisted(() => ({
-  model: { cols: 80, rows: 24, dispose: vi.fn() },
+  model: { cols: 80, rows: 24, dispose: vi.fn(), selectionTextAsync: vi.fn() },
   setPaneVisible: vi.fn(() => true),
 }));
 const native = vi.hoisted(() => vi.fn(async () => core));
@@ -97,6 +111,9 @@ vi.mock("@/features/terminal/ghostty/webgl/WebGlTerminalSurface", () => ({
 vi.mock("@/features/terminal/ghostty/input/GhosttyInputController", () => ({
   GhosttyInputController: class {
     dispose() {}
+    constructor(options: { onCopy: () => boolean }) {
+      clipboard.onCopy = options.onCopy;
+    }
   },
 }));
 vi.mock("@/features/terminal/ghostty/gpu/terminalVisuals", () => ({
@@ -144,6 +161,7 @@ function mount(
         terminalMacOptionAsAlt: "off",
       }),
       openPty,
+      showCopyFailure: clipboard.failed,
       isAgentActive: () => false,
       activateLink: () => {},
     },
@@ -158,6 +176,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  clipboard.onCopy = () => false;
   Reflect.deleteProperty(document, "fonts");
   disposeGhosttySession(leafId);
   vi.clearAllMocks();
@@ -242,6 +261,64 @@ describe("shared terminal session", () => {
     }
   });
 });
+
+it("keeps a native selection and a later prompt copy in request order", async () => {
+  mount(document.createElement("div")).setPresentation(true, true);
+  expect(await whenGhosttySessionReady(leafId)).toBe(true);
+  let contents = "old";
+  clipboard.readText.mockImplementation(async () => contents);
+  clipboard.writeText.mockImplementation(async (text) => {
+    contents = text;
+  });
+  let finish!: (value: string) => void;
+  renderer.getSelectionAsync.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  vi.stubGlobal("isTauri", true);
+  try {
+    expect(clipboard.onCopy()).toBe(true);
+    expect(hasPendingTerminalCopy()).toBe(true);
+    const paste = readTerminalClipboard();
+    const prompt = writeTerminalClipboard("prompt");
+    const nextPaste = readTerminalClipboard();
+    finish("full selection");
+    await expect(paste).resolves.toBe("full selection");
+    await prompt;
+    await expect(nextPaste).resolves.toBe("prompt");
+    expect(clipboard.writeText.mock.calls).toEqual([
+      ["full selection"],
+      ["prompt"],
+    ]);
+    expect(contents).toBe("prompt");
+    expect(hasPendingTerminalCopy()).toBe(false);
+    expect(clipboard.failed).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(["rejected", "incomplete"])(
+  "reports a %s selection without pasting stale text",
+  async (failure) => {
+    mount(document.createElement("div")).setPresentation(true, true);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    vi.stubGlobal("isTauri", true);
+    try {
+      if (failure === "rejected")
+        renderer.getSelectionAsync.mockRejectedValueOnce(new Error("closed"));
+      else renderer.getSelectionAsync.mockResolvedValueOnce("");
+      expect(clipboard.onCopy()).toBe(true);
+      await expect(readTerminalClipboard()).resolves.toBeNull();
+      expect(clipboard.writeText).not.toHaveBeenCalled();
+      expect(clipboard.readText).not.toHaveBeenCalled();
+      expect(clipboard.failed).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 it("releases a late PTY and ignores callbacks after the leaf has closed", async () => {
   let resolvePty!: (pty: Awaited<ReturnType<typeof openPty>>) => void;

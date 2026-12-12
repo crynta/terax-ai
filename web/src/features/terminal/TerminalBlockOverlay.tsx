@@ -104,10 +104,10 @@ function sameViewport(a: VisibleBlocks, b: VisibleBlocks) {
   );
 }
 
-function copy(text: string, message: string) {
+function copy(text: string | Promise<string>, message: string) {
   void writeTerminalClipboard(text).then(
     () => toast.success(message),
-    () => {},
+    () => toast.error("Could not copy this block", { id: "terminal-copy" }),
   );
 }
 
@@ -274,18 +274,12 @@ function Toolbar(props: {
       : formatDuration(block.finishedAt - block.startedAt);
   };
   const canRunAgain = () => !props.block().running && props.block().canRerun;
-  const withOutput = (action: (output: string) => void) => {
-    const output = props.state.controller?.readOutputById(props.block().id);
-    if (output instanceof Promise) {
-      void output.then(
-        (value) => {
-          if (value !== null) action(value);
-        },
-        () => toast.error("Could not read this block"),
-      );
-    } else {
-      action(output ?? "");
-    }
+  const readOutput = async () => {
+    const output = await props.state.controller?.readOutputById(
+      props.block().id,
+    );
+    if (output == null) throw new Error("Block is no longer available");
+    return output;
   };
 
   return (
@@ -351,19 +345,16 @@ function Toolbar(props: {
             <BlockAction
               icon={ComputerTerminal02Icon}
               label="Copy output"
-              onClick={() =>
-                withOutput((output) => {
-                  if (output) copy(output, "Output copied");
-                })
-              }
+              onClick={() => copy(readOutput(), "Output copied")}
             />
             <BlockAction
               icon={Copy01Icon}
               label="Copy command and output"
               onClick={() => {
                 const command = props.block().command;
-                withOutput((output) =>
-                  copy(`$ ${command}\n${output}`, "Block copied"),
+                copy(
+                  readOutput().then((output) => `$ ${command}\n${output}`),
+                  "Block copied",
                 );
               }}
             />
@@ -373,12 +364,15 @@ function Toolbar(props: {
               disabled={!props.onAttachToChat}
               onClick={() => {
                 const command = props.block().command;
-                withOutput((output) => {
-                  const capped = capAttachOutput(output);
-                  props.onAttachToChat?.(
-                    capped ? `$ ${command}\n${capped}` : `$ ${command}`,
-                  );
-                });
+                void readOutput().then(
+                  (output) => {
+                    const capped = capAttachOutput(output);
+                    props.onAttachToChat?.(
+                      capped ? `$ ${command}\n${capped}` : `$ ${command}`,
+                    );
+                  },
+                  () => toast.error("Could not read this block"),
+                );
               }}
             />
             <BlockAction

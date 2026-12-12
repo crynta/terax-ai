@@ -3,13 +3,22 @@ import { NativeTerminalModel } from "../NativeTerminalModel";
 import { decodeNativeFrame, NativeFrameReceiver } from "../nativeFrame";
 import { createNativePtyOutput } from "../nativePtyOutput";
 
-function wireFrame(row: number, full: boolean, text: string, rows = 1) {
-  const bytes = new Uint8Array(42 + (full ? 16 : 0) + 26 * (full ? rows : 1));
+function wireFrame(
+  row: number,
+  full: boolean,
+  text: string,
+  rows = 1,
+  cols = 1,
+) {
+  const stride = 10 + 16 * cols;
+  const bytes = new Uint8Array(
+    42 + (full ? 16 : 0) + stride * (full ? rows : 1),
+  );
   const view = new DataView(bytes.buffer);
   view.setUint32(0, bytes.length, true);
   bytes.set([0x54, 0x56, 0x54, 1], 4);
   view.setUint16(8, full ? 3 : 0, true);
-  view.setUint16(10, 1, true);
+  view.setUint16(10, cols, true);
   view.setUint16(12, rows, true);
   view.setUint32(14, 7, true);
   view.setUint16(18, row, true);
@@ -30,12 +39,362 @@ function wireFrame(row: number, full: boolean, text: string, rows = 1) {
     // Glyph id 1, curly underline, blink, RGB 42/66/70.
     view.setUint32(at + 8, text ? 0x2300_0001 : 0, true);
     view.setUint32(at + 12, 0xff46_422a, true);
-    at += 26;
+    at += stride;
   }
   return bytes;
 }
 
+/** Add a TVT v2 space extent after the final row of a fixture without links. */
+function withSpaces(bytes: Uint8Array, first: number, end: number) {
+  const packet = new Uint8Array(bytes.length + 4);
+  packet.set(bytes);
+  const view = new DataView(packet.buffer);
+  const stride = 10 + view.getUint16(10, true) * 16;
+  view.setUint32(0, packet.length, true);
+  packet[7] = 2;
+  packet[bytes.length - stride + 2] |= 8;
+  view.setUint16(bytes.length, first, true);
+  view.setUint16(bytes.length + 2, end, true);
+  return packet;
+}
+
 describe("native terminal model", () => {
+  it("only falls back to cached selection text if the whole range is visible", async () => {
+    const read = vi.fn(async (): Promise<string | null> => null);
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 1, rows: 1 },
+      vi.fn(),
+      read,
+      vi.fn(),
+      vi.fn(),
+    );
+    model.apply({
+      ...decodeNativeFrame(wireFrame(0, true, "A")),
+      metadata: { modes: [], history: 2, offset: 1, origin: 1, kittyFlags: 0 },
+    });
+    const range = (start: number, end: number) => ({
+      anchor: { line: start, column: 0 },
+      focus: { line: end, column: 0 },
+      rectangular: false,
+    });
+    read.mockResolvedValueOnce("B\nA");
+    expect(await model.selectionTextAsync(range(0, 1))).toBe("B\nA");
+    // After shell exit the menu can still preview the visible row.
+    expect(model.selectionText(range(0, 1))).toBe("A");
+    expect(await model.selectionTextAsync(range(1, 1))).toBe("A");
+    expect(await model.selectionTextAsync(range(0, 1))).toBe("");
+    expect(await model.selectionTextAsync(range(2, 1))).toBe("");
+    read.mockRejectedValueOnce(new Error("cancelled"));
+    expect(await model.selectionTextAsync(range(1, 1))).toBe("A");
+    read.mockRejectedValueOnce(new Error("cancelled"));
+    expect(await model.selectionTextAsync(range(0, 1))).toBe("");
+    const wider = range(1, 1);
+    wider.focus.column = 1;
+    expect(await model.selectionTextAsync(wider)).toBe("");
+    read.mockRejectedValueOnce(new Error("cancelled"));
+    const pending = model.selectionTextAsync(range(1, 1));
+    model.apply(decodeNativeFrame(wireFrame(0, true, "B")));
+    expect(await pending).toBe("");
+  });
+
+  it("keeps Unicode spaces while trimming ASCII padding after a soft wrap", async () => {
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 4, rows: 2 },
+      vi.fn(),
+      async () => null,
+      vi.fn(),
+      vi.fn(),
+    );
+    const frame = decodeNativeFrame(wireFrame(0, true, "A", 2, 4));
+    const at = frame.rowOffset;
+    const next = at + 10 + 16 * 4;
+    frame.data.setUint32(at + 8 + 16, 0x4000_0002, true);
+    frame.data.setUint16(next + 2, 1, true);
+    frame.data.setUint32(next + 8, 3, true);
+    model.apply({
+      ...frame,
+      glyphs: [
+        ...frame.glyphs,
+        { id: 2, style: 0, text: "\u3000" },
+        { id: 3, style: 0, text: "\u00a0" },
+      ],
+    });
+    model.consumeGpuFrame();
+    const range = {
+      anchor: { line: 1, column: 3 },
+      focus: { line: 0, column: 0 },
+      rectangular: false,
+    };
+    expect(await model.selectionTextAsync(range)).toBe("A\u3000 \u00a0");
+    expect(
+      await model.selectionTextAsync({ ...range, rectangular: true }),
+    ).toBe("A\u3000\n\u00a0");
+
+    // A continuation that contains only ASCII padding does not end the
+    // preceding line with spaces.
+    const delta = decodeNativeFrame(
+      withSpaces(wireFrame(1, false, "A", 2, 4), 0, 1),
+    );
+    delta.data.setUint16(delta.rowOffset + 2, 9, true);
+    delta.data.setUint32(delta.rowOffset + 8, 0, true);
+    model.apply(delta);
+    expect(await model.selectionTextAsync(range)).toBe("A\u3000");
+    model.dispose();
+  });
+
+  it("distinguishes a selected blank row from a row of typed spaces", async () => {
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 2, rows: 3 },
+      vi.fn(),
+      async () => null,
+      vi.fn(),
+      vi.fn(),
+    );
+    const frame = decodeNativeFrame(
+      withSpaces(wireFrame(0, true, "A", 3, 2), 1, 2),
+    );
+    const stride = 10 + 2 * 16;
+    frame.data.setUint32(frame.rowOffset + stride + 8, 0, true);
+    frame.data.setUint32(frame.rowOffset + stride * 2 + 8, 0, true);
+    model.apply(frame);
+    const anchor = { line: 0, column: 0 };
+    const focus = { line: 2, column: 0 };
+    const range = { anchor, focus, rectangular: false };
+    expect(await model.selectionTextAsync(range)).toBe("A");
+    expect(
+      await model.selectionTextAsync({ ...range, rectangular: true }),
+    ).toBe("A\n\n");
+    expect(
+      await model.selectionTextAsync({
+        ...range,
+        focus: { line: 2, column: 1 },
+      }),
+    ).toBe("A\n\n");
+    const gpu = model.consumeGpuFrame().cells.slice();
+    model.apply(decodeNativeFrame(wireFrame(2, false, "", 3, 2)));
+    expect(model.consumeGpuFrame().cells).toEqual(gpu);
+    expect(
+      await model.selectionTextAsync({
+        ...range,
+        focus: { line: 2, column: 1 },
+      }),
+    ).toBe("A");
+    const delta = decodeNativeFrame(wireFrame(2, false, "A", 3, 2));
+    model.apply(delta);
+    expect(await model.selectionTextAsync(range)).toBe("A\n\nA");
+    model.dispose();
+  });
+
+  it("reads space bounds between sparse links and the next row across chunks", () => {
+    const raw = wireFrame(0, true, "A", 2, 2);
+    const table = decodeNativeFrame(raw).rowOffset;
+    const second = table + 10 + 2 * 16;
+    const uri = new TextEncoder().encode("https://example.org/");
+    const rowOffset = table + 8 + uri.length;
+    const metadata = new TextEncoder().encode(
+      JSON.stringify({
+        modes: [],
+        kittyFlags: 3,
+        offset: 0,
+        history: 0,
+        origin: 0,
+      }),
+    );
+    const packet = Uint8Array.of(
+      ...raw.subarray(0, table),
+      ...[1, 0, 0, 0, uri.length, 0, 0, 0],
+      ...uri,
+      ...raw.subarray(table, second - 2),
+      ...[1, 0, 0, 0, 1, 0, 0, 0], // one link at column zero, id 1
+      ...[1, 0, 2, 0], // one explicit space at column one
+      ...raw.subarray(second),
+      ...[metadata.length, 0, 0, 0],
+      ...metadata,
+    );
+    new DataView(packet.buffer).setUint32(0, packet.length, true);
+    packet[7] = 2;
+    packet[32] = 1;
+    packet[rowOffset + 2] = 8;
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 2, rows: 2 },
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+    );
+    const receiver = new NativeFrameReceiver((frame) => model.apply(frame));
+    const split = second + 8 + uri.length + 7;
+    expect(receiver.receive(packet.subarray(0, split))).toBe(false);
+    expect(receiver.receive(packet.subarray(split))).toBe(true);
+    expect(model.linkSource().hyperlinkAt(0)).toBe("https://example.org/");
+    expect(model.linkSource().hyperlinkAt(1)).toBeNull();
+    expect(model.grapheme(1, 0)).toBe("A");
+    expect(model.kittyKeyboardFlags()).toBe(3);
+    model.dispose();
+  });
+
+  it("validates the version and bounds of optional row metadata", () => {
+    const raw = wireFrame(0, true, "A", 2, 4);
+    for (const [first, end] of [
+      [0, 0],
+      [3, 2],
+      [0, 5],
+    ]) {
+      expect(() => decodeNativeFrame(withSpaces(raw, first, end))).toThrow(
+        /space/i,
+      );
+    }
+    const legacy = withSpaces(raw, 0, 3);
+    legacy[7] = 1;
+    expect(() => decodeNativeFrame(legacy)).toThrow();
+    const unknown = raw.slice();
+    unknown[7] = 3;
+    expect(() => decodeNativeFrame(unknown)).toThrow(/header/i);
+    const short = withSpaces(raw, 0, 3).slice(0, -2);
+    new DataView(short.buffer).setUint32(0, short.length, true);
+    expect(() => decodeNativeFrame(short)).toThrow();
+  });
+
+  it("treats a wrap spacer after a cursor gap as part of the next row", async () => {
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 3, rows: 2 },
+      vi.fn(),
+      async () => null,
+      vi.fn(),
+      vi.fn(),
+    );
+    const frame = decodeNativeFrame(wireFrame(0, true, "界", 2, 3));
+    const next = frame.rowOffset + 10 + 16 * 3;
+    frame.data.setUint16(frame.rowOffset + 2, 4, true);
+    frame.data.setUint32(frame.rowOffset + 8, 0, true);
+    frame.data.setUint16(next + 2, 1, true);
+    frame.data.setUint32(next + 8, 0x4000_0001, true);
+    model.apply(frame);
+    const focus = { line: 0, column: 2 };
+    const range = { anchor: { line: 0, column: 0 }, focus, rectangular: false };
+    expect(await model.selectionTextAsync(range)).toBe("\n界");
+    expect(await model.selectionTextAsync({ ...range, anchor: focus })).toBe(
+      "界",
+    );
+    expect(
+      await model.selectionTextAsync({ ...range, rectangular: true }),
+    ).toBe("");
+    model.dispose();
+  });
+
+  it("unwraps cached text without joining rectangular selections", async () => {
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 1, rows: 2 },
+      vi.fn(),
+      async () => null,
+      vi.fn(),
+      vi.fn(),
+    );
+    const frame = decodeNativeFrame(wireFrame(0, true, "A", 2));
+    // A one-cell row takes 26 bytes. The next row continues the first.
+    frame.data.setUint16(frame.rowOffset + 26 + 2, 1, true);
+    model.apply(frame);
+    const range = {
+      anchor: { line: 1, column: 0 },
+      focus: { line: 0, column: 0 },
+      rectangular: false,
+    };
+    expect(await model.selectionTextAsync(range)).toBe("AA");
+    expect(
+      await model.selectionTextAsync({ ...range, rectangular: true }),
+    ).toBe("A\nA");
+  });
+
+  it("omits a wide wrap spacer but preserves a real space at the same column", async () => {
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 4, rows: 2 },
+      vi.fn(),
+      async () => null,
+      vi.fn(),
+      vi.fn(),
+    );
+    const frame = decodeNativeFrame(wireFrame(0, true, "a", 2, 4));
+    const { data, rowOffset } = frame;
+    const next = rowOffset + 10 + 4 * 16;
+    data.setUint16(rowOffset + 2, 4, true); // Ends with a wide spacer head.
+    data.setUint32(rowOffset + 8 + 16, 2, true);
+    data.setUint32(rowOffset + 8 + 32, 3, true);
+    data.setUint16(next + 2, 1, true); // Continues the previous row.
+    data.setUint32(next + 8, 0x4000_0004, true);
+    const glyphs = Array.from("abc界", (text, i) => ({
+      id: i + 1,
+      text,
+      style: 0,
+    }));
+    model.apply({ ...frame, glyphs });
+    const gpu = model.consumeGpuFrame().cells.slice();
+    const range = {
+      anchor: { line: 0, column: 0 },
+      focus: { line: 1, column: 1 },
+      rectangular: false,
+    };
+    expect(await model.selectionTextAsync(range)).toBe("abc界");
+    const tail = { line: 1, column: 1 };
+    const padding = { line: 0, column: 3 };
+    for (const rectangular of [true, false]) {
+      const cell = { anchor: tail, focus: tail, rectangular };
+      expect(await model.selectionTextAsync(cell)).toBe("界");
+      const edge = { ...cell, anchor: range.anchor, focus: padding };
+      expect(await model.selectionTextAsync(edge)).toBe(
+        rectangular ? "abc" : "abc界",
+      );
+    }
+    expect(
+      await model.selectionTextAsync({
+        anchor: tail,
+        focus: { line: 0, column: 1 },
+        rectangular: true,
+      }),
+    ).toBe("b\n界");
+    expect(model.readCellLine(0)).toEqual(["a", "b", "c", ""]);
+    expect(model.readCellLine(0, true)).toEqual(["a", "b", "c"]);
+    expect(model.readCellLine(1, true).slice(0, 2)).toEqual(["界", ""]);
+    expect(model.linkSource().rowWrapped).toEqual(new Uint8Array([0, 1]));
+
+    // Clearing just the row flag restores an ordinary blank before the glyph.
+    const delta = decodeNativeFrame(wireFrame(0, false, "a", 2, 4));
+    delta.bytes.set(
+      frame.bytes.subarray(rowOffset + 8, next - 2),
+      delta.rowOffset + 8,
+    );
+    model.apply(delta);
+    expect(model.consumeGpuFrame().cells).toEqual(gpu);
+    expect(await model.selectionTextAsync(range)).toBe("abc 界");
+    expect(model.readCellLine(0)).toEqual(["a", "b", "c", " "]);
+    expect(model.readCellLine(0, true)).toEqual(["a", "b", "c", " "]);
+    expect(await model.selectionTextAsync({ ...range, focus: padding })).toBe(
+      "abc",
+    );
+  });
+
+  it("declines a cached linear copy if the displaced wide glyph is not visible", async () => {
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 2, rows: 1 },
+      vi.fn(),
+      async () => null,
+      vi.fn(),
+      vi.fn(),
+    );
+    const frame = decodeNativeFrame(wireFrame(0, true, "a", 1, 2));
+    frame.data.setUint16(frame.rowOffset + 2, 4, true);
+    model.apply(frame);
+    const range = {
+      anchor: { line: 0, column: 0 },
+      focus: { line: 0, column: 1 },
+      rectangular: false,
+    };
+    expect(model.selectionText(range)).toBe("a");
+    expect(await model.selectionTextAsync(range)).toBe("");
+    expect(
+      await model.selectionTextAsync({ ...range, rectangular: true }),
+    ).toBe("a");
+  });
+
   it("applies a frame only after every chunk and translates the fallback cell fields", () => {
     const model = new NativeTerminalModel(
       { backend: "ghostty-webgpu", cols: 1, rows: 1 },

@@ -10,6 +10,7 @@ import type {
 import type { GhosttyTerminalEvent } from "@terax/ghostty-core/protocol";
 
 const HEADER_BYTES = 42;
+export const ROW_SPACE_BOUNDS = 1 << 3;
 const MAX_FRAME_BYTES = 12 * 1024 * 1024;
 const MAX_RETAINED_PACKET_BYTES = 512 * 1024;
 const EMPTY_GLYPHS: readonly GhosttyGpuGlyph[] = [];
@@ -181,7 +182,9 @@ export function decodeNativeFrame(bytes: Uint8Array): NativeFrame {
     at += 4;
     return value;
   }
-  if (u32() !== bytes.length || u32() !== 0x01545654)
+  const length = u32();
+  const magic = u32();
+  if (length !== bytes.length || (magic !== 0x01545654 && magic !== 0x02545654))
     throw new Error("Invalid native terminal header");
   const flags = u16();
   const cols = u16();
@@ -227,11 +230,18 @@ export function decodeNativeFrame(bytes: Uint8Array): NativeFrame {
     if (index <= previous || index >= rows)
       throw new Error("Invalid native terminal row");
     previous = index;
-    skip(6 + cols * 16); // Wrap flags, selection and packed cells.
+    const rowFlags = u16();
+    skip(4 + cols * 16); // Selection and packed cells.
     const count = u16();
     for (let link = 0; link < count; link++) {
       if (u16() >= cols) throw new Error("Invalid native terminal link");
       skip(4);
+    }
+    if (rowFlags & ROW_SPACE_BOUNDS) {
+      const first = u16();
+      const end = u16();
+      if (magic !== 0x02545654 || first >= end || end > cols)
+        throw new Error("Invalid native terminal space bounds");
     }
   }
   let metadata: NativeFrameMetadata | null = null;

@@ -109,6 +109,10 @@ export function useTerminalSessionServices(
     themeRevision,
     services: {
       getPreferences: () => untrack(settings),
+      showCopyFailure: () =>
+        toast.error("Could not copy terminal selection", {
+          id: "terminal-copy",
+        }),
       openPty,
       isAgentActive: (ptyId: number) =>
         untrack(() => agents()?.[ptyId]?.activity != null),

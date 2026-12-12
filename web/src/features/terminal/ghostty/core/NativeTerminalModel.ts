@@ -16,7 +16,11 @@ import type {
 } from "@/features/terminal/ghostty/GhosttyTerminalModel";
 import type { NativeInput } from "@/features/terminal/ghostty/input/nativeInput";
 import { NativeCellView } from "./nativeCells";
-import type { NativeFrame, NativeFrameMetadata } from "./nativeFrame";
+import {
+  type NativeFrame,
+  type NativeFrameMetadata,
+  ROW_SPACE_BOUNDS,
+} from "./nativeFrame";
 
 type Intent = { kind: string; [key: string]: unknown };
 const NO_DAMAGE: TerminalDamage = { kind: "none" };
@@ -26,6 +30,10 @@ const NO_GLYPHS: readonly GhosttyGpuGlyph[] = [];
 const OVERLAY_DAMAGE: TerminalDamage = { kind: "rows", ranges: NO_RANGES };
 const EMPTY_INPUT = new Uint8Array(0);
 const NATIVE_LITTLE_ENDIAN = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1;
+// Bit 2 comes from the wire. Share the existing per-row damage byte so a
+// spacer survives presentation without adding storage to every native grid.
+const ROW_SPACER_HEAD = 1 << 2;
+const ROW_DIRTY = 1 << 7;
 const EMPTY_CURSOR: TerminalCursor = {
   x: 0,
   y: 0,
@@ -48,7 +56,9 @@ class NativeGrid {
   readonly cellWords: Uint32Array<ArrayBuffer>;
   readonly linkIds: Uint32Array<ArrayBuffer>;
   readonly wrapped: Uint8Array<ArrayBuffer>;
-  readonly dirty: Uint8Array<ArrayBuffer>;
+  readonly rowState: Uint8Array<ArrayBuffer>;
+  // Only grids that receive space extents need this copy metadata.
+  spaces: Uint16Array<ArrayBuffer> | null = null;
 
   constructor(
     readonly size: number,
@@ -60,7 +70,7 @@ class NativeGrid {
     this.cellWords = new Uint32Array(data, 0, size * 4);
     this.linkIds = new Uint32Array(data, size * 16, size);
     this.wrapped = new Uint8Array(data, size * 20, rows);
-    this.dirty = new Uint8Array(data, size * 20 + rows, rows);
+    this.rowState = new Uint8Array(data, size * 20 + rows, rows);
   }
 }
 
@@ -75,7 +85,8 @@ function takeGrid(size: number, rows: number): NativeGrid {
     if (!grid) spareGrids.splice(index, 1);
     else if (grid.size === size && grid.rows === rows) {
       spareGrids.splice(index, 1);
-      grid.dirty.fill(0);
+      grid.rowState.fill(0);
+      grid.spaces?.fill(0);
       return grid;
     }
   }
@@ -194,11 +205,13 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     // A few bulk copies are faster for small deltas. Many-row frames copy
     // words directly to keep the number of transient row views bounded.
     const bulk = rowCount <= 4;
-    const { cells, cellWords, linkIds, wrapped, dirty } = this.grid;
+    const { cells, cellWords, linkIds, wrapped, rowState } = this.grid;
     for (let row = 0; row < rowCount; row++) {
       const index = data.getUint16(offset, true);
       const start = index * frame.cols;
-      wrapped[index] = data.getUint16(offset + 2, true) & 1;
+      const flags = data.getUint16(offset + 2, true);
+      wrapped[index] = flags & 1;
+      rowState[index] = ROW_DIRTY | (flags & ROW_SPACER_HEAD);
       offset += 8;
       const end = offset + rowBytes;
       if (bulk) {
@@ -230,7 +243,16 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
         linkIds[start + column] = data.getUint32(offset + 2, true);
         offset += 6;
       }
-      dirty[index] = 1;
+      if (flags & ROW_SPACE_BOUNDS) {
+        this.grid.spaces ??= new Uint16Array(frame.rows * 2);
+        const spaces = this.grid.spaces;
+        spaces[index * 2] = data.getUint16(offset, true);
+        spaces[index * 2 + 1] = data.getUint16(offset + 2, true);
+        offset += 4;
+      } else if (this.grid.spaces) {
+        this.grid.spaces[index * 2] = 0;
+        this.grid.spaces[index * 2 + 1] = 0;
+      }
       this.firstDirty = Math.min(this.firstDirty, index);
       this.lastDirty = Math.max(this.lastDirty, index);
       this.soa?.update(this.grid, this.glyphs, start, frame.cols);
@@ -333,7 +355,7 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     if (this.firstDirty > this.lastDirty) return NO_RANGES;
     const ranges: { start: number; end: number }[] = [];
     for (let row = this.firstDirty; row <= this.lastDirty; row++) {
-      if (!this.grid.dirty[row]) continue;
+      if (!(this.grid.rowState[row] & ROW_DIRTY)) continue;
       const previous = ranges[ranges.length - 1];
       if (previous && previous.end + 1 === row) previous.end = row;
       else ranges.push({ start: row, end: row });
@@ -346,7 +368,8 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     ranges: readonly TerminalRowRange[],
   ): TerminalDamage {
     this.full = false;
-    this.grid.dirty.fill(0, this.firstDirty, this.lastDirty + 1);
+    for (let row = this.firstDirty; row <= this.lastDirty; row++)
+      this.grid.rowState[row] &= ~ROW_DIRTY;
     this.firstDirty = Infinity;
     this.lastDirty = -1;
     const damage = full
@@ -549,21 +572,25 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
       column >= cols
     )
       return "";
+    if (column === cols - 1 && this.grid.rowState[row] & ROW_SPACER_HEAD)
+      return "";
     const index = row * cols + column;
     const data = this.grid.cellData;
     const glyph = data.getUint32(index * 16, true) & 0x00ff_ffff;
     if (glyph !== 0) return this.glyphs[glyph - 1]?.text ?? "";
-    const wideTail =
-      column > 0 &&
-      (data.getUint32((index - 1) * 16, true) & 0x4000_0000) !== 0;
-    return wideTail ? "" : " ";
+    return column > 0 && this.wideGlyphAt(index - 1) ? "" : " ";
   }
-  readCellLine(line: number): readonly string[] {
+  private wideGlyphAt(index: number): boolean {
+    return (this.grid.cellData.getUint32(index * 16, true) & 0x4000_0000) !== 0;
+  }
+  readCellLine(line: number, omitWrapPadding = false): readonly string[] {
     const row = line - this.viewportOriginLine();
     if (row < 0 || row >= (this.frame?.rows ?? 0)) return [];
-    return Array.from({ length: this.frame?.cols ?? 0 }, (_, col) =>
-      this.grapheme(row, col),
-    );
+    // The spacer before a wrapped glyph is not part of the preceding word.
+    // Link lookup still needs all columns at their original coordinates.
+    let length = this.frame?.cols ?? 0;
+    if (omitWrapPadding && this.grid.rowState[row] & ROW_SPACER_HEAD) length--;
+    return Array.from({ length }, (_, col) => this.grapheme(row, col));
   }
   readText(maxLines: number): string {
     const rows = this.frame?.rows ?? 0;
@@ -632,17 +659,51 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
       rectangular: false,
     });
   }
-  selectionText(selection: TerminalBufferSelection): string {
+  selectionText(
+    selection: TerminalBufferSelection,
+    requireFullRange = false,
+  ): string {
     let { anchor, focus } = selection;
     if (
       anchor.line > focus.line ||
       (anchor.line === focus.line && anchor.column > focus.column)
     )
       [anchor, focus] = [focus, anchor];
-    const lines: string[] = [];
+    const parts: string[] = [];
+    let logicalRow = 0;
     const origin = this.viewportOriginLine();
+    const cols = this.frame?.cols ?? 0;
     const start = Math.max(anchor.line, origin);
-    const end = Math.min(focus.line, origin + (this.frame?.rows ?? 0) - 1);
+    const rows = this.frame?.rows ?? 0;
+    let end = Math.min(focus.line, origin + rows - 1);
+    // After shell exit only the viewport survives. Copy only complete selections.
+    if (
+      requireFullRange &&
+      (start !== anchor.line ||
+        end !== focus.line ||
+        Math.min(anchor.column, focus.column) < 0 ||
+        Math.max(anchor.column, focus.column) >= cols)
+    )
+      return "";
+    // Ending on a spacer selects the wide glyph on the following row.
+    // Include that row in normal formatting, even if the spacer row was blank.
+    const lastRow = end - origin;
+    if (
+      !selection.rectangular &&
+      end === focus.line &&
+      focus.column === cols - 1 &&
+      this.grid.rowState[lastRow] & ROW_SPACER_HEAD
+    ) {
+      if (
+        lastRow + 1 < rows &&
+        this.grid.wrapped[lastRow + 1] &&
+        this.wideGlyphAt((lastRow + 1) * cols) &&
+        this.grapheme(lastRow + 1, 0)
+      ) {
+        end++;
+        focus = { line: end, column: 0 };
+      } else if (requireFullRange) return "";
+    }
     for (let line = start; line <= end; line++) {
       const first = selection.rectangular
         ? Math.min(anchor.column, focus.column)
@@ -653,23 +714,63 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
         ? Math.max(anchor.column, focus.column)
         : line === focus.line
           ? focus.column
-          : this.cols - 1;
-      lines.push(
-        this.readCellLine(line)
-          .slice(first, last + 1)
-          .join("")
-          .trimEnd(),
-      );
+          : cols - 1;
+      const row = line - origin;
+      // Starting on a spacer skips straight to the next physical row.
+      if (
+        !selection.rectangular &&
+        first === cols - 1 &&
+        this.grid.rowState[row] & ROW_SPACER_HEAD
+      )
+        continue;
+      // Starting on the trailing cell still selects the complete glyph.
+      const from =
+        first > 0 && first < cols && this.wideGlyphAt(row * cols + first - 1)
+          ? first - 1
+          : first;
+      // Only scan the selected cells. A typed ASCII space and an unused
+      // cell paint the same, but only the former keeps a final blank line.
+      let text = "";
+      const spaces = this.grid.spaces;
+      let hasText =
+        spaces !== null &&
+        from < spaces[row * 2 + 1] &&
+        last >= spaces[row * 2];
+      for (let col = Math.max(0, from); col <= last && col < cols; col++) {
+        const glyph = this.grapheme(row, col);
+        if (!glyph) continue;
+        text += glyph;
+        if (glyph !== " ") hasText = true;
+      }
+      if (selection.rectangular) {
+        parts.push(text);
+      } else if (hasText) {
+        // Join soft wraps before trimming. Keep gaps between lines, but
+        // don't append a newline for unused cells below the last text.
+        parts[logicalRow] = (parts[logicalRow] ?? "") + text;
+        if (!this.grid.wrapped[row + 1]) logicalRow++;
+      } else {
+        logicalRow++;
+      }
     }
-    return lines.join("\n");
+    return parts.map(trimAsciiPadding).join("\n");
   }
   async selectionTextAsync(
     selection: TerminalBufferSelection,
   ): Promise<string> {
-    return (
-      (await this.read({ kind: "text", ...selection })) ??
-      this.selectionText(selection)
+    const revision = this.contentRevision;
+    const origin = this.viewportOriginLine();
+    // Exiting the shell cancels queued reads. Never substitute newer output.
+    const text = await this.read({ kind: "text", ...selection }).catch(
+      () => null,
     );
+    if (text !== null) return text;
+    if (
+      revision !== this.contentRevision ||
+      origin !== this.viewportOriginLine()
+    )
+      return "";
+    return this.selectionText(selection, true);
   }
   async readCellLinesAsync(
     first: number,
@@ -746,4 +847,11 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     this.listeners.clear();
     this.metadata = null;
   }
+}
+
+// libghostty strips U+0020 only. Other spaces belong to the copied text.
+function trimAsciiPadding(text: string): string {
+  let end = text.length;
+  while (text[end - 1] === " ") end--;
+  return text.slice(0, end);
 }
