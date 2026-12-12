@@ -89,17 +89,19 @@ export class TerminalSelectionController {
     if (tracked === undefined || selectionsEqual(this.selection, tracked)) {
       return false;
     }
-    // A wider word on the other row can push a rectangle's corner past
-    // the original word. Keep its range when the pin moves with scrollback.
-    const expanded =
+    // Pruning old rows shifts the pin without moving its column. Keep both
+    // edges even when that row is outside the native viewport. A rectangle
+    // can also extend its corner past the original word.
+    const keepRange =
       this.anchorRange &&
       this.selection &&
-      this.selection.anchor.column > this.anchorRange.end &&
-      this.anchorRange.end < this.options.model.cols;
+      this.anchorRange.end < this.options.model.cols &&
+      (this.selection.anchor.column === tracked?.anchor.column ||
+        this.selection.anchor.column > this.anchorRange.end);
     this.selection = tracked;
     this.meaningful =
       tracked !== null && (this.meaningful || this.pointerId === null);
-    if (tracked && this.pointerId !== null && !expanded) {
+    if (tracked && this.pointerId !== null && !keepRange) {
       this.anchorRange = this.#rangeForPoint(tracked.anchor);
     }
     if (!tracked) {

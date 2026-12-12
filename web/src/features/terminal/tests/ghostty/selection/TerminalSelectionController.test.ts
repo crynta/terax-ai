@@ -407,6 +407,53 @@ describe("terminal selection pointer ownership", () => {
     },
   );
 
+  it.each([
+    [2, 2, 6],
+    [3, 0, 12],
+  ])(
+    "keeps both edges of an offscreen anchor when a %i-click drag reverses",
+    (clicks, start, end) => {
+      const { controller, model, pointer, mouseDown } = dragFixture();
+      let origin = 4;
+      vi.spyOn(model, "bufferLineAtViewportRow").mockImplementation(
+        (row) => origin + row,
+      );
+      vi.spyOn(model, "readCellLine").mockImplementation((line) =>
+        line < origin ? [] : Array.from("  alpha delta   "),
+      );
+      try {
+        pointer("pointerdown", 35);
+        mouseDown(clicks, 35);
+        pointer("pointermove", 95, 30);
+
+        // Output prunes an older row. The original line survives in history
+        // while the native viewport no longer contains its cells.
+        origin = 5;
+        model.setSelection?.({
+          anchor: { line: 3, column: start },
+          focus: { line: 4, column: 12 },
+          rectangular: false,
+        });
+        expect(controller.reconcile()).toBe(true);
+        origin = 2;
+        pointer("pointermove", 35);
+        expect(controller.value?.anchor).toEqual({ line: 3, column: end });
+
+        origin = 5;
+        model.setSelection?.({
+          anchor: { line: 2, column: end },
+          focus: { line: 1, column: start },
+          rectangular: false,
+        });
+        expect(controller.reconcile()).toBe(true);
+        pointer("pointerup", 35);
+        expect(controller.value?.anchor).toEqual({ line: 2, column: start });
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
   it("keeps a pinned word's column after it leaves the cached viewport", () => {
     const fixture = dragFixture();
     try {
