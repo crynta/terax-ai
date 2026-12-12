@@ -50,6 +50,46 @@ it("tracks the selected match, updates on edits and reuses the index for navigat
   expect(target.matches()).toBeUndefined();
 });
 
+it("counts overlapping results selected by reverse navigation", () => {
+  const target = setup("aaa");
+  target.setQuery("aa");
+  flush();
+  expect(view.state.selection.main).toMatchObject({ from: 0, to: 2 });
+  expect(target.matches()).toMatchObject({ current: 1, total: 2 });
+  target.findPrevious("aa");
+  flush();
+  expect(view.state.selection.main).toMatchObject({ from: 1, to: 3 });
+  expect(target.matches()).toMatchObject({ current: 2, total: 2 });
+  view.dispatch({ selection: { anchor: 3 } });
+  target.findPrevious("aa");
+  flush();
+  expect(target.matches()).toMatchObject({ current: 2, total: 2 });
+});
+
+it.each([
+  { search: "Foo", caseSensitive: true, wholeWord: true },
+  { search: "F[o]+", regexp: true, caseSensitive: true, wholeWord: true },
+])("keeps the editor's options for the same query $search", (config) => {
+  const target = setup("foo Foobar Foo");
+  target.setQuery(config.search);
+  const native = new SearchQuery({ ...config, replace: "New" });
+  view.dispatch({
+    effects: setSearchQuery.of(native),
+    selection: { anchor: 0 },
+  });
+  flush();
+  expect(target.matches()).toBeUndefined();
+  target.findNext(config.search);
+  flush();
+  expect(getSearchQuery(view.state)).toBe(native);
+  expect(view.state.selection.main).toMatchObject({ from: 11, to: 14 });
+  expect(target.matches()).toMatchObject({ current: 1, total: 1 });
+  target.clearQuery();
+  flush();
+  expect(target.matches()).toBeUndefined();
+  expect(getSearchQuery(view.state)).toBe(native);
+});
+
 it("drops a completed miss when the editor's own search takes over", () => {
   const target = setup("output");
   target.setQuery("other");

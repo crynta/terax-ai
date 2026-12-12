@@ -3,6 +3,7 @@ import {
   findNext,
   findPrevious,
   getSearchQuery,
+  SearchCursor,
   SearchQuery,
   setSearchQuery,
 } from "@codemirror/search";
@@ -19,11 +20,15 @@ function indexMatches(state: EditorState, query: SearchQuery) {
   const doc = state.doc;
   if (doc.length > MAX_INDEX_LENGTH) return { doc, query };
   const cursor = query.getCursor(state);
+  // CodeMirror's reverse string search can land on the second "aa" in "aaa".
+  const next = () =>
+    cursor instanceof SearchCursor ? cursor.nextOverlapping() : cursor.next();
   const ranges: { from: number; to: number }[] = [];
-  let match = cursor.next();
+  let match = next();
   while (!match.done && ranges.length < MAX_MATCHES) {
-    ranges.push(match.value);
-    match = cursor.next();
+    const { from, to } = match.value;
+    ranges.push({ from, to });
+    match = next();
   }
   return { doc, query, ranges, truncated: !match.done };
 }
@@ -31,9 +36,11 @@ function indexMatches(state: EditorState, query: SearchQuery) {
 export function createEditorSearch(getView: () => EditorView | null) {
   const [matches, setMatches] = createSignal<SearchMatches>();
   let index: ReturnType<typeof indexMatches> | undefined;
+  let headerQuery: SearchQuery | undefined;
 
   function reset() {
     index = undefined;
+    headerQuery = undefined;
     setMatches(undefined);
   }
 
@@ -62,12 +69,13 @@ export function createEditorSearch(getView: () => EditorView | null) {
     const view = getView();
     if (!view) return reset();
     const previous = getSearchQuery(view.state);
-    if (!query && previous !== index?.query) return reset();
-    if (previous.search !== query || previous !== index?.query) {
+    // The header can navigate a query owned by CodeMirror's panel without
+    // replacing its matching options or clearing it when the header closes.
+    if (!query && previous !== headerQuery) return reset();
+    if (previous.search !== query) {
       reset();
-      view.dispatch({
-        effects: setSearchQuery.of(new SearchQuery({ search: query })),
-      });
+      headerQuery = new SearchQuery({ search: query });
+      view.dispatch({ effects: setSearchQuery.of(headerQuery) });
     }
     if (!query) return reset();
     move(view);
