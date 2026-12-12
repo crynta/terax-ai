@@ -1,0 +1,167 @@
+import type { KeyBinding, ShortcutId, Tab } from "@/core/commands";
+import {
+  buildShortcuts,
+  installShortcuts,
+  shellShortcutDisabled,
+  tabDigit,
+} from "@/features/shortcuts/shortcuts";
+import { cleanup, render } from "@solidjs/testing-library";
+import { createStore, flush, reconcile } from "solid-js";
+import { afterEach, expect, it, vi } from "vitest";
+
+afterEach(cleanup);
+
+function key(target: EventTarget, init: KeyboardEventInit) {
+  const event = new KeyboardEvent("keydown", {
+    bubbles: true,
+    cancelable: true,
+    ...init,
+  });
+  target.dispatchEvent(event);
+  return event;
+}
+
+it("uses macOS Command defaults and respects the focused terminal collision", () => {
+  const palette = vi.fn();
+  const clear = vi.fn();
+  const { getByText, unmount } = render(() => {
+    installShortcuts({
+      shortcuts: buildShortcuts(true),
+      handlers: () => ({
+        "commandPalette.open": palette,
+        "terminal.clear": clear,
+      }),
+      isDisabled: (id, event) =>
+        shellShortcutDisabled(id, event, { activeTab: null }),
+    });
+    return (
+      <div>
+        <span data-terax-terminal-surface="">Terminal</span>
+        <button type="button">Toolbar</button>
+      </div>
+    );
+  });
+  const terminal = getByText("Terminal");
+  const downstream = vi.fn();
+  terminal.addEventListener("keydown", downstream);
+  expect(key(terminal, { key: "k", metaKey: true }).defaultPrevented).toBe(
+    true,
+  );
+  expect(clear).toHaveBeenCalledOnce();
+  expect(palette).not.toHaveBeenCalled();
+  expect(downstream).not.toHaveBeenCalled();
+
+  expect(
+    key(getByText("Toolbar"), { key: "k", metaKey: true }).defaultPrevented,
+  ).toBe(true);
+  expect(palette).toHaveBeenCalledOnce();
+
+  unmount();
+  expect(key(window, { key: "k", metaKey: true }).defaultPrevented).toBe(false);
+  expect(palette).toHaveBeenCalledOnce();
+});
+
+it("uses Windows/Linux Ctrl+Shift defaults and shifted tab digits by physical code", () => {
+  const open = vi.fn();
+  const tab = vi.fn((event: KeyboardEvent) => tabDigit(event, event.shiftKey));
+  render(() => {
+    installShortcuts({
+      shortcuts: buildShortcuts(false),
+      handlers: () => ({
+        "tab.new": open,
+        "tab.selectByIndex": tab,
+      }),
+    });
+    return null;
+  });
+  expect(key(window, { key: "t", ctrlKey: true }).defaultPrevented).toBe(false);
+  expect(key(window, { key: "t", metaKey: true }).defaultPrevented).toBe(false);
+  expect(
+    key(window, { key: "T", ctrlKey: true, shiftKey: true }).defaultPrevented,
+  ).toBe(true);
+  expect(open).toHaveBeenCalledOnce();
+  expect(
+    key(window, { key: "T", ctrlKey: true, shiftKey: true, repeat: true })
+      .defaultPrevented,
+  ).toBe(false);
+  expect(
+    key(window, { key: "@", code: "Digit2", ctrlKey: true, shiftKey: true })
+      .defaultPrevented,
+  ).toBe(true);
+  expect(tab).toHaveLastReturnedWith(2);
+});
+
+it("reads replacement overrides and gives a recorded logical key priority", () => {
+  const [settings, setSettings] = createStore<{
+    shortcuts: Partial<Record<ShortcutId, KeyBinding[]>>;
+  }>({ shortcuts: {} });
+  const original = settings.shortcuts;
+  const open = vi.fn();
+  const preview = vi.fn();
+  render(() => {
+    installShortcuts({
+      shortcuts: buildShortcuts(true),
+      user: () => settings.shortcuts,
+      handlers: () => ({ "tab.new": open, "tab.newPreview": preview }),
+    });
+    return null;
+  });
+  key(window, { key: "t", metaKey: true });
+  expect(open).toHaveBeenCalledOnce();
+  setSettings(
+    reconcile({
+      shortcuts: { "tab.newPreview": [{ key: "t", meta: true, ctrl: null }] },
+    }),
+  );
+  flush();
+  expect(settings.shortcuts).toBe(original);
+  key(window, { key: "t", code: "KeyD", metaKey: true });
+  expect(open).toHaveBeenCalledOnce();
+  expect(preview).toHaveBeenCalledOnce();
+  setSettings(reconcile({ shortcuts: { "tab.new": [] } }));
+  flush();
+  expect(key(window, { key: "t", metaKey: true }).defaultPrevented).toBe(false);
+});
+
+it("gates editor, Blocks, pane swapping, sidebar and selection in their existing contexts", () => {
+  const tab: Tab = {
+    kind: "terminal",
+    id: 1,
+    title: "Terminal",
+    cold: false,
+    blocks: true,
+    private: false,
+    activeLeafId: 1,
+    tree: { kind: "leaf", id: 1 },
+  };
+  const target = document.createElement("div");
+  target.setAttribute("data-terax-terminal-surface", "");
+  const event = key(target, { key: "b", metaKey: true });
+  const disabled = (
+    id: ShortcutId,
+    activeTab: Tab | null = tab,
+    hasSelection = false,
+  ) =>
+    shellShortcutDisabled(id, event, {
+      activeTab,
+      hasSelection: () => hasSelection,
+    });
+  expect(disabled("editor.save")).toBe(true);
+  expect(
+    disabled("editor.save", {
+      kind: "editor",
+      id: 2,
+      title: "File",
+      cold: false,
+      path: "/file",
+      dirty: false,
+      preview: false,
+    }),
+  ).toBe(false);
+  expect(disabled("blocks.prev")).toBe(false);
+  expect(disabled("blocks.prev", { ...tab, blocks: false })).toBe(true);
+  expect(disabled("pane.swapLeft")).toBe(true);
+  expect(disabled("sidebar.toggle")).toBe(true);
+  expect(disabled("ai.askSelection")).toBe(true);
+  expect(disabled("ai.askSelection", tab, true)).toBe(false);
+});
