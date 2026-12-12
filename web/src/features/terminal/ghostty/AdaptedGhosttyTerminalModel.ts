@@ -44,7 +44,6 @@ import type {
   GhosttySearchViewportSpan,
   GhosttyTerminalModelApi,
   GhosttyTerminalModelOptions,
-  TerminalBufferPoint,
   TerminalBufferSelection,
 } from "./GhosttyTerminalModel";
 
@@ -644,7 +643,12 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
   selectionText(selection: TerminalBufferSelection): string {
     this.#assertLive();
     if (this.#terminal.selection()) return this.#terminal.selectionText();
-    const { start, end, left, right } = normalizeBufferSelection(selection);
+    let { anchor: start, focus: end } = selection;
+    if (
+      start.line > end.line ||
+      (start.line === end.line && start.column > end.column)
+    )
+      [start, end] = [end, start];
     // Ghostty distinguishes typed spaces at a soft wrap from wide-cell
     // padding. Trimming each physical row before joining loses that detail.
     if (!selection.rectangular)
@@ -654,6 +658,8 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
         start.column,
         end.column,
       );
+    const left = Math.min(start.column, end.column);
+    const right = Math.max(start.column, end.column);
     return this.#terminal
       .readLines(start.line, end.line)
       .map(({ cells }) =>
@@ -1164,26 +1170,6 @@ function validateDimensions(cols: number, rows: number): void {
   ) {
     throw new RangeError(`Invalid terminal dimensions: ${cols}x${rows}`);
   }
-}
-
-function normalizeBufferSelection(selection: TerminalBufferSelection): {
-  readonly start: TerminalBufferPoint;
-  readonly end: TerminalBufferPoint;
-  readonly left: number;
-  readonly right: number;
-} {
-  const anchorFirst =
-    selection.anchor.line < selection.focus.line ||
-    (selection.anchor.line === selection.focus.line &&
-      selection.anchor.column <= selection.focus.column);
-  const start = anchorFirst ? selection.anchor : selection.focus;
-  const end = anchorFirst ? selection.focus : selection.anchor;
-  return {
-    start,
-    end,
-    left: Math.min(selection.anchor.column, selection.focus.column),
-    right: Math.max(selection.anchor.column, selection.focus.column),
-  };
 }
 
 function clampInteger(value: number, min: number, max: number): number {

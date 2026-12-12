@@ -9,7 +9,7 @@ import type {
   TerminalBufferSelection,
 } from "../../../ghostty/GhosttyTerminalModel";
 import {
-  normalizeSelection,
+  normalizeSelectionBounds,
   selectionContains,
   shouldStartTerminalSelection,
   TerminalSelectionController,
@@ -307,6 +307,54 @@ describe("terminal selection pointer ownership", () => {
         expect(select(40)).toBe("cmd");
       } finally {
         fixture.controller.dispose();
+        model.dispose();
+      }
+    },
+  );
+
+  it.each(["ghostty-vt", "ghostty-vt-scalar"])(
+    "copies entire words in a rectangle dragged across rows in either direction (%s)",
+    async (artifact) => {
+      const bytes = await readFile(ghosttyWasmPath(`${artifact}.wasm`));
+      const core = await TeraxGhostty.loadBytes(Uint8Array.from(bytes).buffer);
+      const model = new AdaptedGhosttyTerminalModel(core, {
+        backend: "ghostty-webgpu",
+        cols: 80,
+        rows: 24,
+      });
+      const { target, controller, pointer } = dragFixture(model);
+      try {
+        model.write(
+          new TextEncoder().encode(
+            "alpha bravo\r\ncharl delta\r\nprojectname\r\n  log info",
+          ),
+        );
+        const both = "alpha bravo\ncharl delta";
+        const nested = "projectname\n  log info";
+        for (const [clientX, clientY, endX, endY, text] of [
+          [85, 10, 25, 30, both],
+          [25, 30, 85, 10, both],
+          [25, 10, 85, 30, both],
+          [85, 30, 25, 10, both],
+          [35, 50, 35, 70, nested],
+          [35, 70, 35, 50, nested],
+        ] as const) {
+          const start = { clientX, clientY, altKey: true };
+          target.dispatchEvent(
+            new PointerEvent("pointerdown", {
+              ...start,
+              pointerId: 1,
+              pointerType: "mouse",
+            }),
+          );
+          target.dispatchEvent(
+            new MouseEvent("mousedown", { ...start, detail: 2 }),
+          );
+          pointer("pointerup", endX, endY);
+          expect(controller.text()).toBe(text);
+        }
+      } finally {
+        controller.dispose();
         model.dispose();
       }
     },
@@ -653,16 +701,19 @@ function dragFixture(
 describe("terminal selection geometry", () => {
   it("normalizes backward selections", () => {
     expect(
-      normalizeSelection({
+      normalizeSelectionBounds({
         anchor: { line: 8, column: 2 },
         focus: { line: 3, column: 7 },
         rectangular: false,
       }),
     ).toEqual({
-      start: { line: 3, column: 7 },
-      end: { line: 8, column: 2 },
+      startLine: 3,
+      startColumn: 7,
+      endLine: 8,
+      endColumn: 2,
       left: 2,
       right: 7,
+      rectangular: false,
     });
   });
 

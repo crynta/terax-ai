@@ -476,22 +476,6 @@ export function normalizeSelectionBounds(
   };
 }
 
-export function normalizeSelection(selection: TerminalBufferSelection): {
-  readonly start: TerminalBufferPoint;
-  readonly end: TerminalBufferPoint;
-  readonly left: number;
-  readonly right: number;
-} {
-  const anchorBeforeFocus =
-    comparePoints(selection.anchor, selection.focus) <= 0;
-  return {
-    start: anchorBeforeFocus ? selection.anchor : selection.focus,
-    end: anchorBeforeFocus ? selection.focus : selection.anchor,
-    left: Math.min(selection.anchor.column, selection.focus.column),
-    right: Math.max(selection.anchor.column, selection.focus.column),
-  };
-}
-
 function selectionForRanges(
   anchor: TerminalBufferPoint,
   focus: TerminalBufferPoint,
@@ -499,15 +483,22 @@ function selectionForRanges(
   focusRange: { readonly start: number; readonly end: number },
   rectangular: boolean,
 ): TerminalBufferSelection {
-  const forward = comparePoints(anchor, focus) <= 0;
+  // A rectangle spans the outer edges of both words, even if one
+  // contains the other or the drag crosses rows from right to left.
+  const forward = rectangular
+    ? anchorRange.start <= focusRange.start
+    : comparePoints(anchor, focus) <= 0;
+  const right = rectangular
+    ? Math.max(anchorRange.end, focusRange.end)
+    : (forward ? focusRange : anchorRange).end;
   return {
     anchor: {
       line: anchor.line,
-      column: forward ? anchorRange.start : anchorRange.end,
+      column: forward ? anchorRange.start : right,
     },
     focus: {
       line: focus.line,
-      column: forward ? focusRange.end : focusRange.start,
+      column: forward ? right : focusRange.start,
     },
     rectangular,
   };
