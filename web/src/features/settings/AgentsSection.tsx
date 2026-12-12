@@ -444,6 +444,10 @@ function SnippetEditorDialog(props: {
     untrack(() => ({ ...props.snippet })),
   );
 
+  // Keep the user's separators in the field while typing. The draft always
+  // holds the normalized handle for duplicate checks and saves.
+  const edit = (field: keyof Snippet, value: string) =>
+    setDraft((current) => ({ ...current, [field]: value }));
   const handleErr = () =>
     !draft().handle
       ? "Required."
@@ -479,12 +483,12 @@ function SnippetEditorDialog(props: {
               </span>
               <Input
                 aria-label="Handle"
-                value={draft().handle}
+                defaultValue={props.snippet.handle}
+                onBlur={(e) => {
+                  e.currentTarget.value = draft().handle;
+                }}
                 onInput={(e) =>
-                  setDraft({
-                    ...draft(),
-                    handle: normalizeHandle(e.currentTarget.value),
-                  })
+                  edit("handle", normalizeHandle(e.currentTarget.value))
                 }
                 placeholder="review"
                 class="h-8 pl-5 font-mono text-[11.5px]"
@@ -499,9 +503,7 @@ function SnippetEditorDialog(props: {
             <Input
               aria-label="Name"
               value={draft().name}
-              onInput={(e) =>
-                setDraft({ ...draft(), name: e.currentTarget.value })
-              }
+              onInput={(e) => edit("name", e.currentTarget.value)}
               placeholder="e.g. Pre-merge review checklist"
               class="h-8 text-[12px]"
             />
@@ -512,9 +514,7 @@ function SnippetEditorDialog(props: {
           <Input
             aria-label="Description"
             value={draft().description}
-            onInput={(e) =>
-              setDraft({ ...draft(), description: e.currentTarget.value })
-            }
+            onInput={(e) => edit("description", e.currentTarget.value)}
             placeholder="One line — shown in the # picker"
             class="h-8 text-[12px]"
           />
@@ -524,9 +524,7 @@ function SnippetEditorDialog(props: {
           <Textarea
             aria-label="Content"
             value={draft().content}
-            onInput={(e) =>
-              setDraft({ ...draft(), content: e.currentTarget.value })
-            }
+            onInput={(e) => edit("content", e.currentTarget.value)}
             placeholder="Inserted into the prompt as a <snippet> block when you use #handle."
             class="min-h-40 resize-y font-mono text-[11.5px] leading-relaxed"
           />
