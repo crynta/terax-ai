@@ -305,7 +305,7 @@ function RenderedMessage(props: {
     props.deferred
       ? estimateMessageHeight({
           role: props.message.role,
-          parts: props.message.parts.map((part) => ({
+          parts: groups().map(({ parts: [part] }) => ({
             type: string(part.type) ?? "",
             text: part.text,
           })),
@@ -396,13 +396,27 @@ function RenderedMessage(props: {
 
 function groupParts(parts: ChatPart[]) {
   const groups: { index: number; parts: ChatPart[] }[] = [];
+  const reasoning: string[] = [];
   const isRead = (part: ChatPart) =>
     toolName(part) === "read_file" && part.state !== "approval-requested";
   for (let index = 0; index < parts.length; index++) {
     const part = parts[index];
+    if (part.type === "reasoning") {
+      const text = string(part.text);
+      if (text) reasoning.push(text);
+      continue;
+    }
     const last = groups.at(-1);
     if (last && isRead(last.parts[0]) && isRead(part)) last.parts.push(part);
     else groups.push({ index, parts: [part] });
+  }
+  // Keep the disclosure mounted as interleaved deltas arrive. The original
+  // indices still identify the streamed answer and tools, and history stays intact.
+  if (reasoning.length) {
+    groups.unshift({
+      index: -1,
+      parts: [{ type: "reasoning", text: reasoning.join("\n\n") }],
+    });
   }
   return groups;
 }
