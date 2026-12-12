@@ -44,6 +44,20 @@ function wireFrame(
   return bytes;
 }
 
+/** Add a TVT v2 space extent after the final row of a fixture without links. */
+function withSpaces(bytes: Uint8Array, first: number, end: number) {
+  const packet = new Uint8Array(bytes.length + 4);
+  packet.set(bytes);
+  const view = new DataView(packet.buffer);
+  const stride = 10 + view.getUint16(10, true) * 16;
+  view.setUint32(0, packet.length, true);
+  packet[7] = 2;
+  packet[bytes.length - stride + 2] |= 8;
+  view.setUint16(bytes.length, first, true);
+  view.setUint16(bytes.length + 2, end, true);
+  return packet;
+}
+
 describe("native terminal model", () => {
   it("only falls back to cached selection text if the whole range is visible", async () => {
     const read = vi.fn(async (): Promise<string | null> => null);
@@ -95,7 +109,6 @@ describe("native terminal model", () => {
     const at = frame.rowOffset;
     const next = at + 10 + 16 * 4;
     frame.data.setUint32(at + 8 + 16, 0x4000_0002, true);
-    frame.data.setUint32(at + 8 + 48, 0x8000_0000, true);
     frame.data.setUint16(next + 2, 1, true);
     frame.data.setUint32(next + 8, 3, true);
     model.apply({
@@ -119,9 +132,11 @@ describe("native terminal model", () => {
 
     // A continuation that contains only ASCII padding does not end the
     // preceding line with spaces.
-    const delta = decodeNativeFrame(wireFrame(1, false, "A", 2, 4));
-    delta.data.setUint16(delta.rowOffset + 2, 1, true);
-    delta.data.setUint32(delta.rowOffset + 8, 0x8000_0000, true);
+    const delta = decodeNativeFrame(
+      withSpaces(wireFrame(1, false, "A", 2, 4), 0, 1),
+    );
+    delta.data.setUint16(delta.rowOffset + 2, 9, true);
+    delta.data.setUint32(delta.rowOffset + 8, 0, true);
     model.apply(delta);
     expect(await model.selectionTextAsync(range)).toBe("A\u3000");
     model.dispose();
@@ -135,11 +150,12 @@ describe("native terminal model", () => {
       vi.fn(),
       vi.fn(),
     );
-    const frame = decodeNativeFrame(wireFrame(0, true, "A", 3, 2));
+    const frame = decodeNativeFrame(
+      withSpaces(wireFrame(0, true, "A", 3, 2), 1, 2),
+    );
     const stride = 10 + 2 * 16;
     frame.data.setUint32(frame.rowOffset + stride + 8, 0, true);
     frame.data.setUint32(frame.rowOffset + stride * 2 + 8, 0, true);
-    frame.data.setUint32(frame.rowOffset + stride * 2 + 24, 0x8000_0000, true);
     model.apply(frame);
     const anchor = { line: 0, column: 0 };
     const focus = { line: 2, column: 0 };
@@ -154,10 +170,89 @@ describe("native terminal model", () => {
         focus: { line: 2, column: 1 },
       }),
     ).toBe("A\n\n");
+    const gpu = model.consumeGpuFrame().cells.slice();
+    model.apply(decodeNativeFrame(wireFrame(2, false, "", 3, 2)));
+    expect(model.consumeGpuFrame().cells).toEqual(gpu);
+    expect(
+      await model.selectionTextAsync({
+        ...range,
+        focus: { line: 2, column: 1 },
+      }),
+    ).toBe("A");
     const delta = decodeNativeFrame(wireFrame(2, false, "A", 3, 2));
     model.apply(delta);
     expect(await model.selectionTextAsync(range)).toBe("A\n\nA");
     model.dispose();
+  });
+
+  it("reads space bounds between sparse links and the next row across chunks", () => {
+    const raw = wireFrame(0, true, "A", 2, 2);
+    const table = decodeNativeFrame(raw).rowOffset;
+    const second = table + 10 + 2 * 16;
+    const uri = new TextEncoder().encode("https://example.org/");
+    const rowOffset = table + 8 + uri.length;
+    const metadata = new TextEncoder().encode(
+      JSON.stringify({
+        modes: [],
+        kittyFlags: 3,
+        offset: 0,
+        history: 0,
+        origin: 0,
+      }),
+    );
+    const packet = Uint8Array.of(
+      ...raw.subarray(0, table),
+      ...[1, 0, 0, 0, uri.length, 0, 0, 0],
+      ...uri,
+      ...raw.subarray(table, second - 2),
+      ...[1, 0, 0, 0, 1, 0, 0, 0], // one link at column zero, id 1
+      ...[1, 0, 2, 0], // one explicit space at column one
+      ...raw.subarray(second),
+      ...[metadata.length, 0, 0, 0],
+      ...metadata,
+    );
+    new DataView(packet.buffer).setUint32(0, packet.length, true);
+    packet[7] = 2;
+    packet[32] = 1;
+    packet[rowOffset + 2] = 8;
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 2, rows: 2 },
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+    );
+    const receiver = new NativeFrameReceiver((frame) => model.apply(frame));
+    const split = second + 8 + uri.length + 7;
+    expect(receiver.receive(packet.subarray(0, split))).toBe(false);
+    expect(receiver.receive(packet.subarray(split))).toBe(true);
+    expect(model.linkSource().hyperlinkAt(0)).toBe("https://example.org/");
+    expect(model.linkSource().hyperlinkAt(1)).toBeNull();
+    expect(model.grapheme(1, 0)).toBe("A");
+    expect(model.kittyKeyboardFlags()).toBe(3);
+    model.dispose();
+  });
+
+  it("validates the version and bounds of optional row metadata", () => {
+    const raw = wireFrame(0, true, "A", 2, 4);
+    for (const [first, end] of [
+      [0, 0],
+      [3, 2],
+      [0, 5],
+    ]) {
+      expect(() => decodeNativeFrame(withSpaces(raw, first, end))).toThrow(
+        /space/i,
+      );
+    }
+    const legacy = withSpaces(raw, 0, 3);
+    legacy[7] = 1;
+    expect(() => decodeNativeFrame(legacy)).toThrow();
+    const unknown = raw.slice();
+    unknown[7] = 3;
+    expect(() => decodeNativeFrame(unknown)).toThrow(/header/i);
+    const short = withSpaces(raw, 0, 3).slice(0, -2);
+    new DataView(short.buffer).setUint32(0, short.length, true);
+    expect(() => decodeNativeFrame(short)).toThrow();
   });
 
   it("treats a wrap spacer after a cursor gap as part of the next row", async () => {

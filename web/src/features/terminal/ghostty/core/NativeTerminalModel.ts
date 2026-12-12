@@ -16,7 +16,11 @@ import type {
 } from "@/features/terminal/ghostty/GhosttyTerminalModel";
 import type { NativeInput } from "@/features/terminal/ghostty/input/nativeInput";
 import { NativeCellView } from "./nativeCells";
-import type { NativeFrame, NativeFrameMetadata } from "./nativeFrame";
+import {
+  type NativeFrame,
+  type NativeFrameMetadata,
+  ROW_SPACE_BOUNDS,
+} from "./nativeFrame";
 
 type Intent = { kind: string; [key: string]: unknown };
 const NO_DAMAGE: TerminalDamage = { kind: "none" };
@@ -30,8 +34,6 @@ const NATIVE_LITTLE_ENDIAN = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1;
 // spacer survives presentation without adding storage to every native grid.
 const ROW_SPACER_HEAD = 1 << 2;
 const ROW_DIRTY = 1 << 7;
-// Bit 31 is native copy metadata, outside the glyph and drawing flags.
-const TYPED_SPACE = 0x8000_0000;
 const EMPTY_CURSOR: TerminalCursor = {
   x: 0,
   y: 0,
@@ -55,6 +57,8 @@ class NativeGrid {
   readonly linkIds: Uint32Array<ArrayBuffer>;
   readonly wrapped: Uint8Array<ArrayBuffer>;
   readonly rowState: Uint8Array<ArrayBuffer>;
+  // Only grids that receive space extents need this copy metadata.
+  spaces: Uint16Array<ArrayBuffer> | null = null;
 
   constructor(
     readonly size: number,
@@ -82,6 +86,7 @@ function takeGrid(size: number, rows: number): NativeGrid {
     else if (grid.size === size && grid.rows === rows) {
       spareGrids.splice(index, 1);
       grid.rowState.fill(0);
+      grid.spaces?.fill(0);
       return grid;
     }
   }
@@ -237,6 +242,16 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
         const column = data.getUint16(offset, true);
         linkIds[start + column] = data.getUint32(offset + 2, true);
         offset += 6;
+      }
+      if (flags & ROW_SPACE_BOUNDS) {
+        this.grid.spaces ??= new Uint16Array(frame.rows * 2);
+        const spaces = this.grid.spaces;
+        spaces[index * 2] = data.getUint16(offset, true);
+        spaces[index * 2 + 1] = data.getUint16(offset + 2, true);
+        offset += 4;
+      } else if (this.grid.spaces) {
+        this.grid.spaces[index * 2] = 0;
+        this.grid.spaces[index * 2 + 1] = 0;
       }
       this.firstDirty = Math.min(this.firstDirty, index);
       this.lastDirty = Math.max(this.lastDirty, index);
@@ -716,16 +731,16 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
       // Only scan the selected cells. A typed ASCII space and an unused
       // cell paint the same, but only the former keeps a final blank line.
       let text = "";
-      let hasText = false;
+      const spaces = this.grid.spaces;
+      let hasText =
+        spaces !== null &&
+        from < spaces[row * 2 + 1] &&
+        last >= spaces[row * 2];
       for (let col = Math.max(0, from); col <= last && col < cols; col++) {
         const glyph = this.grapheme(row, col);
         if (!glyph) continue;
         text += glyph;
-        hasText ||=
-          glyph !== " " ||
-          (this.grid.cellData.getUint32((row * cols + col) * 16, true) &
-            TYPED_SPACE) !==
-            0;
+        if (glyph !== " ") hasText = true;
       }
       if (selection.rectangular) {
         parts.push(text);

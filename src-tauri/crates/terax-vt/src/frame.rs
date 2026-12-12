@@ -53,8 +53,9 @@ impl RenderFrame<'_> {
     /// Bit 0 in the frame flags invalidates all rows, bit 1 resets links.
     /// Cursor flags from bit 0 are visible, blinking, then wide-tail.
     /// Row flags from bit 0 are wrapped, selected, then a trailing spacer head.
-    /// Bit 31 of the first packed cell word marks an explicit ASCII space
-    /// for cached text reads. It changes neither glyph ids nor drawing flags.
+    /// Frames with explicit ASCII spaces use TVT v2. Row flag bit 3 adds
+    /// the first space column and exclusive end (u16 each) after that row's
+    /// links. The packed GPU records stay byte-identical to the WASM model.
     pub fn encode(&self, dst: &mut Vec<u8>) -> Result<(), FrameSizeError> {
         let cols = usize::from(self.cols);
         let mut size = 42u64;
@@ -65,7 +66,12 @@ impl RenderFrame<'_> {
             size += 8 + uri.len() as u64;
         }
         size += (10 + 16 * cols as u64) * self.damaged_rows.len() as u64;
+        let mut version = 1;
         for &row in self.damaged_rows {
+            if self.row_metadata[usize::from(row)].spaces.is_some() {
+                size += 4;
+                version = 2;
+            }
             let start = usize::from(row) * cols;
             size += 6 * self.link_ids[start..start + cols]
                 .iter()
@@ -78,7 +84,8 @@ impl RenderFrame<'_> {
         dst.try_reserve(capacity).map_err(|_| FrameSizeError)?;
 
         put_u32(dst, wire_size);
-        dst.extend_from_slice(b"TVT\x01");
+        dst.extend_from_slice(b"TVT");
+        dst.push(version);
         put_u16(
             dst,
             u16::from(self.full_damage) | (u16::from(self.links_reset) << 1),
@@ -121,7 +128,8 @@ impl RenderFrame<'_> {
                 dst,
                 u16::from(metadata.wrapped)
                     | (u16::from(metadata.selection.is_some()) << 1)
-                    | (u16::from(metadata.spacer_head) << 2),
+                    | (u16::from(metadata.spacer_head) << 2)
+                    | (u16::from(metadata.spaces.is_some()) << 3),
             );
             put_u16(dst, selection_start);
             put_u16(dst, selection_end);
@@ -137,6 +145,10 @@ impl RenderFrame<'_> {
                 }
             }
             dst[count_offset..count_offset + 2].copy_from_slice(&count.to_le_bytes());
+            if let Some((first, end)) = metadata.spaces {
+                put_u16(dst, first);
+                put_u16(dst, end);
+            }
         }
         debug_assert_eq!(dst.len(), capacity);
         Ok(())
