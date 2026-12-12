@@ -74,8 +74,9 @@ export function buildFormatterCommand(
   formatter: ExternalFormatter,
   path: string,
   customTemplate: string,
+  windows: boolean,
 ): string | null {
-  const quoted = quoteShellArg(path);
+  const quoted = quoteShellArg(path, windows);
   if (formatter === "custom") {
     const template = customTemplate.trim();
     if (!template) return null;
