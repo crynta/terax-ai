@@ -353,6 +353,51 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
       }
     });
 
+    it("trims ASCII padding but keeps Unicode spaces in both selection shapes", () => {
+      const { model, write } = create(8, 3);
+      try {
+        write("abc\u3000  \r\nA\u00a0\u202f \r\n\u2003 ");
+        const range = {
+          anchor: { line: 2, column: 7 },
+          focus: { line: 0, column: 0 },
+        };
+        for (const rectangular of [true, false]) {
+          expect(model.selectionText({ ...range, rectangular })).toBe(
+            "abc\u3000\nA\u00a0\u202f\n\u2003",
+          );
+        }
+        expect(lineEndColumn(model.readCellLine(0, true))).toBe(4);
+        expect(lineEndColumn(model.readCellLine(1, true))).toBe(2);
+      } finally {
+        model.dispose();
+      }
+    });
+
+    it("bounds decoded cells per batch when copying narrow columns on a wide grid", () => {
+      const { model, write } = create(512, 3);
+      const read = vi.spyOn(TeraxGhosttyTerminal.prototype, "readLines");
+      try {
+        const lines = Array.from({ length: 19 }, (_, i) => String(i));
+        write(lines.join("\r\n"));
+        read.mockClear();
+        expect(
+          model.selectionText({
+            anchor: { line: 0, column: 0 },
+            focus: { line: 18, column: 1 },
+            rectangular: true,
+          }),
+        ).toBe(lines.join("\n"));
+        expect(read.mock.calls.map(([from, to]) => [from, to])).toEqual([
+          [0, 7],
+          [8, 15],
+          [16, 18],
+        ]);
+      } finally {
+        read.mockRestore();
+        model.dispose();
+      }
+    });
+
     it("keeps wide tails on both sides of a batch boundary without moving the pins", () => {
       const { model, write } = create(8, 4);
       const read = vi.spyOn(TeraxGhosttyTerminal.prototype, "readLines");

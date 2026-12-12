@@ -47,7 +47,7 @@ import type {
   TerminalBufferSelection,
 } from "./GhosttyTerminalModel";
 
-const SELECTION_BATCH_ROWS = 64;
+const SELECTION_BATCH_CELLS = 4_096;
 const NO_DAMAGE: TerminalDamage = { kind: "none" };
 const FULL_DAMAGE: TerminalDamage = { kind: "full" };
 const NO_GLYPHS: readonly GhosttyGpuGlyph[] = Object.freeze([]);
@@ -621,7 +621,7 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     this.#notifyDamage();
   }
 
-  readCellLine(line: number, omitWrapPadding = false): readonly string[] {
+  readCellLine(line: number, omitWrapPadding?: boolean): readonly string[] {
     this.#assertLive();
     // A vanished row must not resolve to the first or last surviving row.
     return (
@@ -655,24 +655,30 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     const left = Math.min(start.column, end.column);
     const right = Math.max(start.column, end.column);
     const rows: string[] = [];
-    // Match the core's 64-row batches. Keep only the selected text across batches.
+    // Bound temporary decoded cells even on wide grids. The core reads up to 64 rows.
+    const batchRows = Math.max(
+      1,
+      Math.min(64, Math.floor(SELECTION_BATCH_CELLS / this.#colsValue)),
+    );
     let line = start.line;
     while (line <= end.line) {
       const batch = this.#terminal.readLines(
         line,
-        Math.min(end.line, line + SELECTION_BATCH_ROWS - 1),
+        Math.min(end.line, line + batchRows - 1),
         left === this.#colsValue - 1,
       );
       if (!batch.length) break;
       for (const { cells } of batch) {
         // Starting on a wide tail still selects its whole glyph.
         const first = left > 0 && cells[left] === "" ? left - 1 : left;
-        rows.push(
-          cells
-            .slice(first, right + 1)
-            .join("")
-            .trimEnd(),
-        );
+        // Match Ghostty. Non-breaking and full-width spaces are text.
+        let limit = Math.min(right + 1, cells.length);
+        while (
+          limit > first &&
+          (cells[limit - 1] === "" || cells[limit - 1] === " ")
+        )
+          limit--;
+        rows.push(cells.slice(first, limit).join(""));
       }
       line += batch.length;
     }

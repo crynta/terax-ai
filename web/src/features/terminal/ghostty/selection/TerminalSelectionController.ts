@@ -100,7 +100,7 @@ export class TerminalSelectionController {
     this.meaningful =
       tracked !== null && (this.meaningful || this.pointerId === null);
     if (tracked && this.pointerId !== null && !expanded) {
-      this.anchorRange = this.rangeForPoint(tracked.anchor, this.mode);
+      this.anchorRange = this.#rangeForPoint(tracked.anchor);
     }
     if (!tracked) {
       this.anchorRange = null;
@@ -187,7 +187,7 @@ export class TerminalSelectionController {
     this.mode =
       event.detail >= 3 ? "line" : event.detail === 2 ? "word" : "character";
     this.meaningful = event.shiftKey || this.mode !== "character";
-    this.beginSelection(existingAnchor ?? point, point, event.altKey);
+    this.#beginSelection(existingAnchor ?? point, point, event.altKey);
   };
 
   private readonly handleMouseDown = (event: MouseEvent): void => {
@@ -201,26 +201,26 @@ export class TerminalSelectionController {
 
     this.mode = event.detail === 2 ? "word" : "line";
     this.meaningful = true;
-    this.beginSelection(
+    this.#beginSelection(
       this.selection.anchor,
       point,
       this.selection.rectangular,
     );
   };
 
-  private beginSelection(
+  #beginSelection(
     anchor: TerminalBufferPoint,
     point: TerminalBufferPoint,
     rectangular: boolean,
   ): void {
-    this.anchorRange = this.rangeForPoint(anchor, this.mode);
+    this.anchorRange = this.#rangeForPoint(anchor);
     this.selection = selectionForRanges(
       anchor,
       point,
       this.anchorRange,
       comparePoints(anchor, point) === 0
         ? this.anchorRange
-        : this.rangeForPoint(point, this.mode),
+        : this.#rangeForPoint(point),
       rectangular,
     );
     this.commitSelection();
@@ -276,7 +276,7 @@ export class TerminalSelectionController {
     this.reconcile();
     const point = this.pointFromClient(event.clientX, event.clientY, true);
     if (!point || !this.selection || !this.anchorRange) return;
-    const focusRange = this.rangeForPoint(point, this.mode);
+    const focusRange = this.#rangeForPoint(point);
     const selection = selectionForRanges(
       this.selection.anchor,
       point,
@@ -292,17 +292,17 @@ export class TerminalSelectionController {
     this.options.onChange();
   }
 
-  private rangeForPoint(
-    point: TerminalBufferPoint,
-    mode: SelectionMode,
-  ): { readonly start: number; readonly end: number } {
+  #rangeForPoint(point: TerminalBufferPoint): {
+    readonly start: number;
+    readonly end: number;
+  } {
     const cells =
-      mode === "character"
+      this.mode === "character"
         ? null
         : this.options.model.readCellLine(point.line, true);
     // A native anchor may be pinned in scrollback outside the cached viewport.
     if (!cells?.length) return { start: point.column, end: point.column };
-    return mode === "word"
+    return this.mode === "word"
       ? wordRange(cells, point.column)
       : { start: 0, end: lineEndColumn(cells) };
   }

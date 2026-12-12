@@ -23,7 +23,7 @@ export function wordRange(cells: readonly string[], column: number) {
 
 export function lineEndColumn(cells: readonly string[]): number {
   for (let column = cells.length - 1; column >= 0; column--) {
-    if (cells[column].trim())
+    if (cells[column] && cells[column] !== " ")
       return cells[column + 1] === "" ? column + 1 : column;
   }
   return 0;
