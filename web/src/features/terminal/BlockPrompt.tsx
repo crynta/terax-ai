@@ -15,6 +15,7 @@ import {
   interruptGhosttySession,
   submitToGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
+import { focusUntilActive } from "@/features/terminal/ghostty/input/focusRetry";
 import {
   createEffect,
   createMemo,
@@ -130,7 +131,12 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
     () => [editor(), prompt(), props.focused] as const,
     ([handle, editable, focused]) => {
       handle?.setEditable(editable);
-      if (editable && focused) handle?.focus();
+      if (!handle || !editable || !focused) return;
+      handle.focus();
+      // The pane can still be hidden while the new tab is committing.
+      if (handle.view.hasFocus) return;
+      const target = handle.view.contentDOM;
+      return focusUntilActive(target, handle.focus, () => target.isConnected);
     },
   );
   createEffect(

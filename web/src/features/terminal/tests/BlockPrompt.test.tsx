@@ -45,6 +45,8 @@ const mocks = vi.hoisted(() => {
       retheme: vi.fn(),
       destroy: vi.fn(),
       view: {
+        contentDOM: options.parent,
+        hasFocus: true,
         state: {
           replaceSelection: vi.fn((text: string) => ({ text })),
           selection: { main: { empty: true } },
@@ -117,6 +119,46 @@ afterEach(() => {
   mocks.states.clear();
   vi.clearAllMocks();
 });
+
+it.each(["ready", "unfocused", "running", "other", "unmounted"])(
+  "retries a refused prompt focus only while the same tab still needs it (%s)",
+  (next) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const outside = document.body.appendChild(document.createElement("button"));
+    try {
+      const leaf = mocks.leaf("prompt", "");
+      mocks.states.set(3, leaf);
+      settings();
+      const [focused, setFocused] = createSignal(false);
+      const ui = render(() => (
+        <BlockPrompt leafId={3} focused={focused()} shortcut="Ctrl U" />
+      ));
+      flush();
+      const handle = lastEditor();
+      const target = handle.view.contentDOM;
+      target.tabIndex = -1;
+      handle.view.hasFocus = false;
+      setFocused(true);
+      flush();
+      expect(handle.focus).toHaveBeenCalled();
+      expect(document.activeElement).not.toBe(target);
+
+      if (next === "unfocused") setFocused(false);
+      if (next === "running") leaf.changeMode("running");
+      if (next === "other") outside.focus();
+      if (next === "unmounted") ui.unmount();
+      flush();
+      handle.focus.mockClear().mockImplementation(() => target.focus());
+      vi.advanceTimersByTime(600);
+      expect(handle.focus).toHaveBeenCalledTimes(next === "ready" ? 1 : 0);
+      if (next === "ready") expect(document.activeElement).toBe(target);
+      if (next === "other") expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("retargets drafts and editor hooks through prompt, running, hidden and plain leaves", () => {
   const primary = mocks.leaf("prompt", "primary");
