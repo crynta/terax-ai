@@ -429,7 +429,9 @@ it("requires a second delete action and uses the native file clipboard", async (
   expect(paste.textContent).toMatch(/(?:Ctrl\+|⌘)V/);
   fireEvent.click(paste);
   flush();
-  expect(ipc.explorerPaste).toHaveBeenCalledWith("root-id", file);
+  await waitFor(() =>
+    expect(ipc.explorerPaste).toHaveBeenCalledWith("root-id", file),
+  );
 
   fireEvent.contextMenu(row);
   flush();
@@ -443,6 +445,97 @@ it("requires a second delete action and uses the native file clipboard", async (
   );
   flush();
   expect(ipc.explorerDelete).toHaveBeenCalledWith("root-id", [file]);
+});
+
+function delayFileCopy() {
+  let finish!: () => void;
+  ipc.explorerClipboardSet.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  return finish;
+}
+
+it("orders keyboard and menu copies before paste and snapshots the target", async () => {
+  const first = delayFileCopy();
+  const second = delayFileCopy();
+  const view = mount();
+  const row = await view.findByRole("treeitem", { name: "index.ts" });
+  const tree = view.getByRole("tree");
+  fireEvent.contextMenu(row);
+  flush();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Copy File" }));
+  flush();
+  fireEvent.keyDown(tree, { key: "Home" });
+  flush();
+  fireEvent.keyDown(tree, { key: "c", ctrlKey: true });
+  fireEvent.keyDown(tree, { key: "End" });
+  flush();
+  fireEvent.keyDown(tree, { key: "v", ctrlKey: true });
+  fireEvent.keyDown(tree, { key: "v", ctrlKey: true });
+  fireEvent.keyDown(tree, { key: "Home" });
+  flush();
+  expect(ipc.explorerClipboardSet.mock.calls).toEqual([["root-id", [file]]]);
+  expect(ipc.explorerPaste).not.toHaveBeenCalled();
+  first();
+  await waitFor(() =>
+    expect(ipc.explorerClipboardSet).toHaveBeenNthCalledWith(2, "root-id", [
+      folder,
+    ]),
+  );
+  expect(ipc.explorerPaste).not.toHaveBeenCalled();
+  second();
+  await waitFor(() =>
+    expect(ipc.explorerPaste.mock.calls).toEqual([["root-id", file]]),
+  );
+});
+
+it("skips a paste after copy fails and lets the next copy through", async () => {
+  const onError = vi.fn();
+  ipc.explorerClipboardSet.mockRejectedValueOnce("source missing");
+  const view = mount({ onError });
+  await view.findByRole("treeitem", { name: "index.ts" });
+  const tree = view.getByRole("tree");
+  fireEvent.keyDown(tree, { key: "End" });
+  flush();
+  const copyPaste = () => {
+    fireEvent.keyDown(tree, { key: "c", ctrlKey: true });
+    fireEvent.keyDown(tree, { key: "v", ctrlKey: true });
+  };
+  copyPaste();
+  await waitFor(() =>
+    expect(onError).toHaveBeenCalledWith(
+      "Could not copy files: source missing",
+    ),
+  );
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(ipc.explorerPaste).not.toHaveBeenCalled();
+  copyPaste();
+  await waitFor(() => expect(ipc.explorerPaste).toHaveBeenCalledTimes(1));
+});
+
+it("drops a queued paste on close and shares the pending copy with the next workspace", async () => {
+  const finish = delayFileCopy();
+  const view = mount();
+  const row = await view.findByRole("treeitem", { name: "index.ts" });
+  fireEvent.contextMenu(row);
+  flush();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Copy File" }));
+  flush();
+  fireEvent.contextMenu(row);
+  flush();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Paste" }));
+  view.unmount();
+  ipc.explorerOpen.mockResolvedValueOnce("next-id");
+  const next = mount({ spaceId: "other" });
+  await next.findByRole("treeitem", { name: "index.ts" });
+  fireEvent.keyDown(next.getByRole("tree"), { key: "v", ctrlKey: true });
+  expect(ipc.explorerPaste).not.toHaveBeenCalled();
+  finish();
+  await waitFor(() =>
+    expect(ipc.explorerPaste.mock.calls).toEqual([["next-id", null]]),
+  );
 });
 
 it("does not apply a paste completion from a different workspace", async () => {

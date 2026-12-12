@@ -109,6 +109,11 @@ const gitText: Record<GitCode, string> = {
   D: "text-rose-200/80",
 };
 
+// Rust keeps one file clipboard per webview, shared across workspace changes.
+// Only pastes queued behind a failed copy should skip the old contents.
+type FileClipboardState = "ready" | "copy-failed";
+let pendingFileClipboard: Promise<FileClipboardState> | undefined;
+
 export function FileExplorer(props: Props) {
   const scope = createMemo(
     (previous: Scope | null | undefined): Scope | null => {
@@ -335,20 +340,51 @@ function Explorer(props: Props & { scope: Scope }) {
     if (result.created.length) setSelectWhenListed(result.created.map(keyPath));
   }
 
-  function paste(path: string | null) {
-    if (pasteBusy) return;
+  function queueFileClipboard(
+    action: "copy" | "paste",
+    run: (id: string) => Promise<unknown>,
+  ) {
+    const pasting = action === "paste";
+    if (pasting && pasteBusy) return;
+    const previous = pendingFileClipboard;
+    const onFailure = pasting ? "ready" : "copy-failed";
+    async function execute(id: string): Promise<FileClipboardState> {
+      if (previous && (await previous) === "copy-failed" && pasting)
+        return "copy-failed";
+      if (!explorer.isCurrent(id)) return onFailure;
+      await run(id);
+      return "ready";
+    }
+
+    const message = pasting ? "Paste failed" : "Could not copy files";
     perform(async (id) => {
-      pasteBusy = true;
+      if (pasting) pasteBusy = true;
+      const task = execute(id);
+      const pending = task.catch(() => onFailure);
+      pendingFileClipboard = pending;
       try {
-        const result = await commands.explorerPaste(id, path);
-        if (!explorer.isCurrent(id)) return;
-        if (!result.created.length && !result.failed.length)
-          toast.message("No files on the clipboard");
-        else chooseCopies(result, id);
+        await task;
       } finally {
-        pasteBusy = false;
+        if (pendingFileClipboard === pending) pendingFileClipboard = undefined;
+        if (pasting) pasteBusy = false;
       }
-    }, "Paste failed");
+    }, message);
+  }
+
+  function copyFiles(paths: string[]) {
+    queueFileClipboard("copy", (id) =>
+      commands.explorerClipboardSet(id, paths),
+    );
+  }
+
+  function paste(path: string | null) {
+    queueFileClipboard("paste", async (id) => {
+      const result = await commands.explorerPaste(id, path);
+      if (!explorer.isCurrent(id)) return;
+      if (!result.created.length && !result.failed.length)
+        toast.message("No files on the clipboard");
+      else chooseCopies(result, id);
+    });
   }
 
   function copy(
@@ -720,12 +756,9 @@ function Explorer(props: Props & { scope: Scope }) {
         );
     }
     if (!menu.search && menu.paths.length)
-      item(menu.paths.length > 1 ? "Copy Files" : "Copy File", () => {
-        perform(
-          (id) => commands.explorerClipboardSet(id, menu.paths),
-          "Could not copy files",
-        );
-      });
+      item(menu.paths.length > 1 ? "Copy Files" : "Copy File", () =>
+        copyFiles(menu.paths),
+      );
     if (menu.target && menu.paths.length <= 1 && props.onAttachToAgent) {
       separator("Agent");
       item("Attach to Agent", () => props.onAttachToAgent?.(path));
@@ -798,10 +831,7 @@ function Explorer(props: Props & { scope: Scope }) {
         paste(path);
       } else if (key === "c" && selected().size) {
         event.preventDefault();
-        perform(
-          (id) => commands.explorerClipboardSet(id, [...selected()]),
-          "Could not copy files",
-        );
+        copyFiles([...selected()]);
       }
       return;
     }
