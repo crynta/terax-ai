@@ -195,6 +195,9 @@ fn apply_common(
     cmd.env("TERAX_TERMINAL", "1");
     if blocks {
         cmd.env("TERAX_BLOCKS", "1");
+    } else {
+        // A nested terminal can inherit its parent's block-mode setting.
+        cmd.env_remove("TERAX_BLOCKS");
     }
     let appimage_overrides = workspace::appimage_env_overrides();
     let clean_path = match appimage_overrides.iter().find(|(key, _)| *key == "PATH") {
@@ -1274,6 +1277,32 @@ mod tests {
     fn empty_or_missing_override_is_none() {
         assert_eq!(sanitize_shell_override(Some("   ".into())), None);
         assert_eq!(sanitize_shell_override(None), None);
+    }
+
+    #[test]
+    fn common_env_sets_terminal_basics_without_control_context() {
+        let mut command = CommandBuilder::new("shell");
+        command.env_clear();
+        apply_common(&mut command, None, false, None);
+
+        assert_eq!(command.get_env("TERM"), Some(OsStr::new("xterm-256color")));
+        assert_eq!(command.get_env("COLORTERM"), Some(OsStr::new("truecolor")));
+        assert_eq!(command.get_env("TERAX_TERMINAL"), Some(OsStr::new("1")));
+        assert_eq!(command.get_env("TERAX_BLOCKS"), None);
+        assert_eq!(command.get_env("TERAX_CONTROL_ADDR"), None);
+        assert_eq!(command.get_env("TERAX_CONTROL_TOKEN"), None);
+        assert_eq!(command.get_env("TERAX_PANE_ID"), None);
+    }
+
+    #[test]
+    fn block_mode_follows_the_pane_even_if_the_parent_enabled_it() {
+        let mut command = CommandBuilder::new("shell");
+        command.env("TERAX_BLOCKS", "1");
+        apply_common(&mut command, None, false, None);
+        assert_eq!(command.get_env("TERAX_BLOCKS"), None);
+
+        apply_common(&mut command, None, true, None);
+        assert_eq!(command.get_env("TERAX_BLOCKS"), Some(OsStr::new("1")));
     }
 
     #[test]
