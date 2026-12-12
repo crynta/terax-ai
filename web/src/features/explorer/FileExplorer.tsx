@@ -111,8 +111,8 @@ const gitText: Record<GitCode, string> = {
 
 // Rust keeps one file clipboard per webview, shared across workspace changes.
 // Only pastes queued behind a failed copy should skip the old contents.
-type FileClipboardState = "ready" | "copy-failed";
-let pendingFileClipboard: Promise<FileClipboardState> | undefined;
+type CopyFailure = { reason: unknown; reported: boolean };
+let pendingFileClipboard: Promise<CopyFailure | undefined> | undefined;
 
 export function FileExplorer(props: Props) {
   const scope = createMemo(
@@ -209,6 +209,8 @@ function Explorer(props: Props & { scope: Scope }) {
   const node = (path: string) => explorer.nodes()[path];
   const isDirectory = (path: string) =>
     path === root() || node(path)?.entry?.kind === "dir";
+  const destinationDir = (path: string) =>
+    isDirectory(path) ? path : parentDir(path, windows, root());
   const names = (path: string) =>
     node(path)?.entry?.name ?? rootName(path, windows);
   const keyPath = (path: string) =>
@@ -344,31 +346,36 @@ function Explorer(props: Props & { scope: Scope }) {
     action: "copy" | "paste",
     run: (id: string) => Promise<unknown>,
   ) {
+    const id = explorer.id();
     const pasting = action === "paste";
-    if (pasting && pasteBusy) return;
+    if (!id || !explorer.isCurrent(id) || (pasting && pasteBusy)) return;
+    if (pasting) pasteBusy = true;
     const previous = pendingFileClipboard;
-    const onFailure = pasting ? "ready" : "copy-failed";
-    async function execute(id: string): Promise<FileClipboardState> {
-      if (previous && (await previous) === "copy-failed" && pasting)
-        return "copy-failed";
-      if (!explorer.isCurrent(id)) return onFailure;
-      await run(id);
-      return "ready";
-    }
-
-    const message = pasting ? "Paste failed" : "Could not copy files";
-    perform(async (id) => {
-      if (pasting) pasteBusy = true;
-      const task = execute(id);
-      const pending = task.catch(() => onFailure);
-      pendingFileClipboard = pending;
+    const execute = async (): Promise<CopyFailure | undefined> => {
+      const failure = previous && (await previous);
+      if (pasting && failure) return failure;
+      if (!explorer.isCurrent(id))
+        return pasting
+          ? undefined
+          : { reason: "Source workspace changed", reported: false };
       try {
-        await task;
-      } finally {
-        if (pendingFileClipboard === pending) pendingFileClipboard = undefined;
-        if (pasting) pasteBusy = false;
+        await run(id);
+      } catch (reason) {
+        if (!pasting) return { reason, reported: false };
+        if (explorer.isCurrent(id))
+          reportError(`Paste failed: ${String(reason)}`);
       }
-    }, message);
+    };
+    const pending = execute();
+    pendingFileClipboard = pending;
+    void pending.then((failure) => {
+      if (pendingFileClipboard === pending) pendingFileClipboard = undefined;
+      if (pasting) pasteBusy = false;
+      if (failure && !failure.reported && explorer.isCurrent(id)) {
+        failure.reported = true;
+        reportError(`Could not copy files: ${String(failure.reason)}`);
+      }
+    });
   }
 
   function copyFiles(paths: string[]) {
@@ -377,9 +384,11 @@ function Explorer(props: Props & { scope: Scope }) {
     );
   }
 
-  function paste(path: string | null) {
+  function paste(directory: string | null) {
     queueFileClipboard("paste", async (id) => {
-      const result = await commands.explorerPaste(id, path);
+      if (directory && !isDirectory(directory))
+        throw new Error("The destination folder is no longer available");
+      const result = await commands.explorerPaste(id, directory);
       if (!explorer.isCurrent(id)) return;
       if (!result.created.length && !result.failed.length)
         toast.message("No files on the clipboard");
@@ -489,12 +498,7 @@ function Explorer(props: Props & { scope: Scope }) {
   const drag = createExplorerDrag({
     enabled: () => enabled() && !query().trim() && !edit(),
     viewport: () => viewport,
-    target: ({ path }) =>
-      path
-        ? isDirectory(path)
-          ? path
-          : parentDir(path, windows, root())
-        : root(),
+    target: ({ path }) => (path ? destinationDir(path) : root()),
     parent: (path) => parentDir(path, windows, root()),
     selected(path) {
       if (selected().has(path))
@@ -741,7 +745,7 @@ function Explorer(props: Props & { scope: Scope }) {
           item("Rename", () => setEdit({ path, kind: "rename" }));
         item(
           "Paste",
-          () => paste(menu.target?.path ?? null),
+          () => paste(menu.target ? destination : null),
           IS_MAC ? "⌘V" : "Ctrl+V",
         );
       }
@@ -828,7 +832,7 @@ function Explorer(props: Props & { scope: Scope }) {
     ) {
       if (key === "v") {
         event.preventDefault();
-        paste(path);
+        paste(path ? destinationDir(path) : null);
       } else if (key === "c" && selected().size) {
         event.preventDefault();
         copyFiles([...selected()]);
