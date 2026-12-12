@@ -245,8 +245,7 @@ export class TerminalLinkInteraction {
   private evaluate(force = false): void {
     const pointer = this.pointer;
     if (
-      !pointer ||
-      !pointer.modifier ||
+      !pointer?.modifier ||
       this.options.blocked(pointer.shift, pointer.target)
     ) {
       this.cellKey = -1;

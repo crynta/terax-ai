@@ -87,6 +87,39 @@ it("reveals a compact composer, focuses it, and keeps it mounted when closed", a
   expect(commands.ptyShellName).not.toHaveBeenCalled();
 });
 
+it("updates the shell component without remounting it for leaf changes", () => {
+  const [leaf, setLeaf] = createSignal(2);
+  const [ready, setReady] = createSignal(false);
+  const Pending = (p: { leafId: number }) => <span>Loading {p.leafId}</span>;
+  const Shell = (p: { leafId: number }) => (
+    <input aria-label="Shell" data-leaf={p.leafId} />
+  );
+  const ui = render(() => (
+    <WorkspaceInputBar
+      native={false}
+      block
+      terminal
+      leafId={leaf()}
+      prompt={ready() ? Shell : Pending}
+      cwd={null}
+      home={null}
+      assistantVisible={false}
+      onMode={vi.fn()}
+    />
+  ));
+  expect(ui.getByText("Loading 2")).toBeTruthy();
+  setReady(true);
+  flush();
+  expect(ui.queryByText("Loading 2")).toBeNull();
+  const input = ui.getByLabelText("Shell");
+  input.focus();
+  setLeaf(3);
+  flush();
+  expect(ui.getByLabelText("Shell")).toBe(input);
+  expect(input.getAttribute("data-leaf")).toBe("3");
+  expect(document.activeElement).toBe(input);
+});
+
 it("switches between Shell and AI in a block tab via visible controls", () => {
   const [assistant, setAssistant] = createSignal(false);
   const { getByRole, queryByRole } = render(() => (

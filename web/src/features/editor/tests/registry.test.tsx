@@ -2,7 +2,7 @@ import { editorRegistry } from "@/features/editor/registry";
 import type { FilePane } from "@/features/editor/FilePane";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import type { ComponentProps } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 
 const { request, controller } = vi.hoisted(() => ({
   request: {
@@ -46,7 +46,8 @@ it("passes the editor's owning workspace and cancellation signal to native compl
     open: vi.fn(),
     close: vi.fn(),
     nativeCompletion,
-  }).editor!;
+  }).editor;
+  assert.isDefined(Editor);
   const view = render(() => (
     <Editor
       kind="editor"

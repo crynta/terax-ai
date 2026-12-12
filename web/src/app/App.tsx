@@ -931,7 +931,7 @@ export function App(props: {
                           runtime={paneRuntime}
                           onError={reportError}
                           onVisibleLeavesChanged={(id, leaves) => {
-                            if (id === space()?.activeTabId)
+                            if (leaves.length > 0)
                               setVisible({ tab: id, leaves });
                           }}
                         />
