@@ -1,13 +1,24 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, ToSocketAddrs};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
+use futures_util::{future::Abortable, FutureExt, StreamExt};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
-use tauri::ipc::Channel;
+use tauri::ipc::{InvokeBody, JavaScriptChannelId, Request, Response};
+use tauri::{State, WebviewWindow};
+use terax_ai::runtime::RequestError;
+
+mod clients;
+mod ip;
+mod stream;
+use super::ipc_body;
+use clients::{client_for, Profile};
+use ip::{ip_kind, IpKind};
+pub use stream::AiStreamState;
 
 const HEADER_BLOCKLIST: &[&str] = &[
     "host",
@@ -30,64 +41,33 @@ fn is_blocked_host_name(host: &str) -> bool {
     )
 }
 
-fn ip_kind(ip: IpAddr) -> IpKind {
-    match ip {
-        IpAddr::V4(v) => {
-            let o = v.octets();
-            // Cloud metadata IPv4: 169.254.169.254
-            if v.is_link_local() {
-                return IpKind::BlockedMetadata;
-            }
-            if v.is_loopback() || v.is_unspecified() || v.is_broadcast() || v.is_multicast() {
-                return IpKind::Loopback;
-            }
-            // RFC1918 + CGNAT + benchmarking + IETF
-            if o[0] == 10
-                || (o[0] == 172 && (16..=31).contains(&o[1]))
-                || (o[0] == 192 && o[1] == 168)
-                || (o[0] == 100 && (64..=127).contains(&o[1]))
-                || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
-            {
-                return IpKind::Private;
-            }
-            IpKind::Public
-        }
-        IpAddr::V6(v) => {
-            if v.is_loopback() || v.is_unspecified() || v.is_multicast() {
-                return IpKind::Loopback;
-            }
-            // Cloud metadata IPv6 (AWS): fd00:ec2::254
-            let segs = v.segments();
-            if segs[0] == 0xfd00 && segs[1] == 0xec2 {
-                return IpKind::BlockedMetadata;
-            }
-            // fe80::/10 link-local
-            if segs[0] & 0xffc0 == 0xfe80 {
-                return IpKind::BlockedMetadata;
-            }
-            // fc00::/7 unique-local (private)
-            if segs[0] & 0xfe00 == 0xfc00 {
-                return IpKind::Private;
-            }
-            IpKind::Public
-        }
+fn permanent(message: String) -> RequestError {
+    RequestError {
+        message,
+        retryable: false,
+        previous_response_missing: false,
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-enum IpKind {
-    Public,
-    Private,
-    Loopback,
-    BlockedMetadata,
+fn dns_failure(error: std::io::Error) -> RequestError {
+    use std::io::ErrorKind;
+    // Some system resolvers report transient and permanent lookup failures
+    // with the same opaque I/O kind. Bound retries in the runtime in that case.
+    RequestError {
+        retryable: !matches!(
+            error.kind(),
+            ErrorKind::NotFound | ErrorKind::InvalidInput | ErrorKind::PermissionDenied
+        ),
+        ..permanent(format!("dns: {error}"))
+    }
 }
 
 /// Resolve `host` once and return both its safety classification and the
 /// concrete IPs we resolved. Callers can pin reqwest to these IPs to defeat
 /// DNS rebinding (where a second lookup returns a different address).
-async fn resolve_and_classify(host: &str) -> Result<(IpKind, Vec<IpAddr>), String> {
-    // Direct literal? Skip DNS.
-    if let Ok(ip) = host.parse::<IpAddr>() {
+async fn resolve_and_classify(host: &str) -> Result<(IpKind, Vec<IpAddr>), RequestError> {
+    // Direct literal? Skip DNS. `Url::host_str` keeps the brackets of IPv6.
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
         return Ok((ip_kind(ip), vec![ip]));
     }
     let host_owned = host.to_string();
@@ -97,10 +77,10 @@ async fn resolve_and_classify(host: &str) -> Result<(IpKind, Vec<IpAddr>), Strin
             .map(|it| it.map(|a| a.ip()).collect::<Vec<_>>())
     })
     .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| format!("dns: {e}"))?;
+    .map_err(|e| permanent(e.to_string()))?
+    .map_err(dns_failure)?;
     if lookup.is_empty() {
-        return Err("dns: no addresses".into());
+        return Err(permanent("dns: no addresses".into()));
     }
     let mut worst = IpKind::Public;
     for ip in &lookup {
@@ -115,8 +95,6 @@ async fn resolve_and_classify(host: &str) -> Result<(IpKind, Vec<IpAddr>), Strin
     }
     Ok((worst, lookup))
 }
-
-use std::net::ToSocketAddrs;
 
 fn validate_url(url: &str, allow_private: bool) -> Result<reqwest::Url, String> {
     let parsed = reqwest::Url::parse(url).map_err(|e| format!("invalid url: {e}"))?;
@@ -144,14 +122,14 @@ fn validate_url(url: &str, allow_private: bool) -> Result<reqwest::Url, String> 
 async fn classify_and_collect_safe_ips(
     host: &str,
     allow_private: bool,
-) -> Result<Vec<IpAddr>, String> {
+) -> Result<Vec<IpAddr>, RequestError> {
     let (worst, ips) = resolve_and_classify(host).await?;
     match worst {
-        IpKind::BlockedMetadata => return Err(format!("host not allowed: {host}")),
+        IpKind::BlockedMetadata => return Err(permanent(format!("host not allowed: {host}"))),
         IpKind::Loopback | IpKind::Private if !allow_private => {
-            return Err(format!(
+            return Err(permanent(format!(
                 "host {host} resolves to a private/loopback address; this endpoint requires explicit opt-in",
-            ));
+            )));
         }
         _ => {}
     }
@@ -164,7 +142,7 @@ async fn classify_and_collect_safe_ips(
         })
         .collect();
     if safe.is_empty() {
-        return Err(format!("host {host}: no safe IPs"));
+        return Err(permanent(format!("host {host}: no safe IPs")));
     }
     Ok(safe)
 }
@@ -189,6 +167,7 @@ fn sanitize_headers(headers: Option<HashMap<String, String>>) -> Result<HeaderMa
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn lm_ping(base_url: String) -> Result<u16, String> {
     let trimmed = base_url.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -200,14 +179,11 @@ pub async fn lm_ping(base_url: String) -> Result<u16, String> {
         .host_str()
         .ok_or_else(|| "missing host".to_string())?
         .to_string();
-    let safe_ips = classify_and_collect_safe_ips(&host, true).await?;
+    let safe_ips = classify_and_collect_safe_ips(&host, true)
+        .await
+        .map_err(|e| e.message)?;
 
-    let mut builder = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .redirect(reqwest::redirect::Policy::none());
-    let addrs: Vec<SocketAddr> = safe_ips.iter().map(|ip| SocketAddr::new(*ip, 0)).collect();
-    builder = builder.resolve_to_addrs(&host, &addrs);
-    let client = builder.build().map_err(|e| e.to_string())?;
+    let client = client_for(Profile::Ping, &host, &safe_ips, true)?;
     client
         .get(parsed)
         .send()
@@ -215,88 +191,173 @@ pub async fn lm_ping(base_url: String) -> Result<u16, String> {
         .map(|r| r.status().as_u16())
         .map_err(|e| e.to_string())
 }
+
 // AI HTTP proxy — bypasses webview CORS / Mixed-Content / PNA so local-network
 // model servers (LM Studio, Ollama, vLLM) work in the production bundle.
 
-#[derive(Debug, Serialize)]
-pub struct HttpResponse {
-    pub status: u16,
-    pub headers: HashMap<String, String>,
-    pub body: Vec<u8>,
-}
-
-fn build_request(
-    client: &reqwest::Client,
+async fn guarded_request(
+    profile: Profile,
+    url: &str,
     method: &str,
-    url: reqwest::Url,
+    allow_private: bool,
     headers: Option<HashMap<String, String>>,
-    body: Option<Vec<u8>>,
-) -> Result<reqwest::RequestBuilder, String> {
-    let method = Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-    let mut req = client.request(method, url);
-    let map = sanitize_headers(headers)?;
-    req = req.headers(map);
-    if let Some(b) = body {
-        req = req.body(b);
+    body: Option<Bytes>,
+) -> Result<reqwest::RequestBuilder, RequestError> {
+    let parsed = validate_url(url, allow_private).map_err(permanent)?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| permanent("missing host".into()))?;
+    let method = Method::from_bytes(method.as_bytes()).map_err(|e| permanent(e.to_string()))?;
+    let headers = sanitize_headers(headers).map_err(permanent)?;
+    let ips = classify_and_collect_safe_ips(host, allow_private).await?;
+    let client = client_for(profile, host, &ips, allow_private).map_err(permanent)?;
+    let mut request = client.request(method, parsed).headers(headers);
+    if let Some(body) = body {
+        request = request.body(body);
     }
-    Ok(req)
+    Ok(request)
 }
 
-fn build_safe_client(
-    allow_private: bool,
-    pinned: &[(String, Vec<IpAddr>)],
-) -> Result<reqwest::Client, String> {
-    let mut builder = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10));
-    // Pin reqwest's resolver to the IPs we just classified. Without this,
-    // reqwest's own DNS lookup could return a different (private/metadata) IP
-    // for the same hostname between classify and connect — classic DNS
-    // rebinding attack. We pin port 0 because reqwest fills in the actual
-    // port from the URL when wiring up the override map.
-    for (host, ips) in pinned {
-        let addrs: Vec<SocketAddr> = ips.iter().map(|ip| SocketAddr::new(*ip, 0)).collect();
-        if !addrs.is_empty() {
-            builder = builder.resolve_to_addrs(host, &addrs);
+/// Audio uses the guarded public provider resolver or addresses proven to be
+/// loopback. The voice client never follows redirects or consults proxy settings.
+pub(crate) async fn voice_request(
+    url: &str,
+    local: bool,
+    headers: HashMap<String, String>,
+    body: Bytes,
+    timeout: Duration,
+) -> Result<String, String> {
+    const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+    let request = async {
+        let request = if local {
+            let parsed = validate_url(url, true)?;
+            let host = parsed.host_str().ok_or("missing host")?;
+            let ips = voice_loopback_addresses(host)?;
+            client_for(Profile::Voice, host, &ips, true)?
+                .post(parsed)
+                .headers(sanitize_headers(Some(headers))?)
+                .body(body)
+        } else {
+            guarded_request(
+                Profile::Voice,
+                url,
+                "POST",
+                false,
+                Some(headers),
+                Some(body),
+            )
+            .await
+            .map_err(|error| error.message)?
+        };
+        let mut response = request
+            .send()
+            .await
+            .map_err(|err| err.without_url().to_string())?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("Transcription failed (HTTP {status})"));
         }
+        let mut text = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|err| err.without_url().to_string())?
+        {
+            if chunk.len() > MAX_RESPONSE_BYTES - text.len() {
+                return Err("Transcription exceeds the response size limit".into());
+            }
+            text.extend_from_slice(&chunk);
+        }
+        String::from_utf8(text).map_err(|_| "Transcription was not valid text".into())
+    };
+    tokio::time::timeout(timeout, request)
+        .await
+        .map_err(|_| "Transcription timed out")?
+}
+
+pub(crate) fn voice_loopback_addresses(host: &str) -> Result<Vec<IpAddr>, String> {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    if host.eq_ignore_ascii_case("localhost") {
+        return Ok(vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]);
     }
-    builder
-        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() > 10 {
-                return attempt.error("too many redirects");
-            }
-            let next = attempt.url();
-            match next.scheme() {
-                "http" | "https" => {}
-                _ => return attempt.stop(),
-            }
-            if next.username() != "" || next.password().is_some() {
-                return attempt.stop();
-            }
-            let Some(host) = next.host_str() else {
-                return attempt.stop();
-            };
-            if is_blocked_host_name(host) {
-                return attempt.stop();
-            }
-            if let Ok(ip) = host.parse::<IpAddr>() {
-                let k = ip_kind(ip);
-                if k == IpKind::BlockedMetadata {
-                    return attempt.stop();
+    let ip = host.trim_matches(['[', ']']).parse::<IpAddr>().ok();
+    match ip {
+        Some(ip) if ip.is_loopback() => Ok(vec![ip]),
+        _ => Err("Whisper.cpp requires a loopback address".into()),
+    }
+}
+
+fn previous_response_not_found(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .is_ok_and(|body| body["error"]["code"] == "previous_response_not_found")
+}
+
+async fn detects_missing_previous_response(mut response: reqwest::Response) -> bool {
+    const MAX_ERROR_BYTES: usize = 8 * 1024;
+    let read = async {
+        let mut body = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) if chunk.len() <= MAX_ERROR_BYTES - body.len() => {
+                    body.extend_from_slice(&chunk);
                 }
-                if !allow_private && matches!(k, IpKind::Loopback | IpKind::Private) {
-                    return attempt.stop();
-                }
-            } else if !allow_private {
-                if let Some(prev) = attempt.previous().last() {
-                    if prev.host_str() != Some(host) {
-                        return attempt.stop();
-                    }
-                }
+                Ok(None) => return previous_response_not_found(&body),
+                _ => return false,
             }
-            attempt.follow()
-        }))
-        .build()
-        .map_err(|e| e.to_string())
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), read)
+        .await
+        .unwrap_or(false)
+}
+
+pub(crate) struct ProviderTransport;
+
+impl terax_ai::runtime::Transport for ProviderTransport {
+    fn send(
+        &self,
+        request: terax_ai::wire::HttpRequest,
+    ) -> futures_util::future::BoxFuture<
+        '_,
+        Result<terax_ai::runtime::Body, terax_ai::runtime::RequestError>,
+    > {
+        use terax_ai::runtime::Body;
+        Box::pin(async move {
+            let has_previous_response = request.body["previous_response_id"].is_string();
+            let body = serde_json::to_vec(&request.body).map_err(|e| permanent(e.to_string()))?;
+            if body.len() > MAX_REQUEST_BYTES {
+                return Err(permanent("provider request exceeds size limit".into()));
+            }
+            let req = guarded_request(
+                Profile::Provider,
+                &request.url,
+                "POST",
+                request.allow_private,
+                Some(request.headers.into_iter().collect()),
+                Some(body.into()),
+            )
+            .await?;
+            let response = req.send().await.map_err(|e| RequestError {
+                retryable: e.is_connect() || e.is_timeout(),
+                ..permanent(e.without_url().to_string())
+            })?;
+            let status = response.status();
+            if !status.is_success() {
+                return Err(RequestError {
+                    retryable: status.is_server_error() || matches!(status.as_u16(), 408 | 429),
+                    previous_response_missing: has_previous_response
+                        && matches!(status.as_u16(), 400 | 404)
+                        && detects_missing_previous_response(response).await,
+                    ..permanent(format!("provider returned HTTP {status}"))
+                });
+            }
+            Ok(Box::pin(
+                response
+                    .bytes_stream()
+                    .map(|r| r.map_err(|e| e.without_url().to_string())),
+            ) as Body)
+        })
+    }
 }
 
 fn header_map_to_strings(headers: &HeaderMap) -> HashMap<String, String> {
@@ -309,240 +370,208 @@ fn header_map_to_strings(headers: &HeaderMap) -> HashMap<String, String> {
     out
 }
 
-#[tauri::command]
-pub async fn ai_http_request(
-    url: String,
-    method: String,
-    headers: Option<HashMap<String, String>>,
-    body: Option<Vec<u8>>,
-    allow_private_network: Option<bool>,
-) -> Result<HttpResponse, String> {
-    let allow_private = allow_private_network.unwrap_or(false);
-    let parsed = validate_url(&url, allow_private)?;
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "missing host".to_string())?
-        .to_string();
-    let safe_ips = classify_and_collect_safe_ips(&host, allow_private).await?;
+#[derive(Serialize)]
+struct StreamHeaders {
+    status: u16,
+    headers: HashMap<String, String>,
+}
 
-    let client = build_safe_client(allow_private, &[(host, safe_ips)])?;
+/// Packet kinds the webview decodes: 0 headers, 1 body, 2 end, 3 error.
+fn stream_packet(kind: u8, bytes: &[u8]) -> Response {
+    let mut packet = Vec::with_capacity(bytes.len() + 1);
+    packet.push(kind);
+    packet.extend_from_slice(bytes);
+    Response::new(packet)
+}
 
-    let req = build_request(&client, &method, parsed, headers, body)?;
-    let resp = req.send().await.map_err(|e| e.to_string())?;
+const MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
 
-    let status = resp.status().as_u16();
-    let headers = header_map_to_strings(resp.headers());
-    let body = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
-    Ok(HttpResponse {
-        status,
-        headers,
-        body,
+/// The IPC message owns the request buffer and frees it when the command
+/// returns, while the request task outlives the command, so exactly one copy
+/// is needed to hand the body over. The platform fallback that delivers JSON
+/// instead of raw bytes is handled by `ipc_body`.
+fn request_body(body: &InvokeBody) -> Result<Option<Bytes>, String> {
+    let bytes = ipc_body::bytes_of(body, MAX_REQUEST_BYTES, ipc_body::JSON_FALLBACK_MAX_BYTES)?;
+    Ok(match bytes {
+        _ if bytes.is_empty() => None,
+        Cow::Borrowed(raw) => Some(Bytes::copy_from_slice(raw)),
+        Cow::Owned(vec) => Some(Bytes::from(vec)),
     })
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum AiStreamEvent {
-    Headers {
-        status: u16,
-        headers: HashMap<String, String>,
-    },
-    Chunk {
-        bytes: Vec<u8>,
-    },
-    End,
-    Error {
-        message: String,
-    },
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StreamRequest {
+    request_id: String,
+    url: String,
+    method: String,
+    headers: Option<HashMap<String, String>>,
+    allow_private_network: Option<bool>,
+    on_event: JavaScriptChannelId,
 }
 
 #[tauri::command]
 pub async fn ai_http_stream(
-    url: String,
-    method: String,
-    headers: Option<HashMap<String, String>>,
-    body: Option<Vec<u8>>,
-    allow_private_network: Option<bool>,
-    on_event: Channel<AiStreamEvent>,
+    window: WebviewWindow,
+    state: State<'_, AiStreamState>,
+    request: Request<'_>,
 ) -> Result<(), String> {
-    let allow_private = allow_private_network.unwrap_or(false);
-    let parsed = match validate_url(&url, allow_private) {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = on_event.send(AiStreamEvent::Error { message: e.clone() });
-            return Err(e);
+    let metadata = request
+        .headers()
+        .get("x-terax-ai-request")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| value.len() <= 64 * 1024)
+        .ok_or("missing or oversized AI request metadata")?;
+    let StreamRequest {
+        request_id,
+        url,
+        method,
+        headers,
+        allow_private_network,
+        on_event,
+    } = serde_json::from_str(metadata).map_err(|e| e.to_string())?;
+    let on_event = on_event.channel_on::<_, Response>(window.as_ref().clone());
+    let body = request_body(request.body())?;
+    let (lease, registration) = state.start(window.label(), &request_id)?;
+    tauri::async_runtime::spawn(async move {
+        let run = async {
+            let allow_private = allow_private_network.unwrap_or(false);
+            let request =
+                guarded_request(Profile::Stream, &url, &method, allow_private, headers, body)
+                    .await
+                    .map_err(|e| e.message)?;
+            let response = request.send().await.map_err(|e| e.to_string())?;
+            let metadata = serde_json::to_vec(&StreamHeaders {
+                status: response.status().as_u16(),
+                headers: header_map_to_strings(response.headers()),
+            })
+            .map_err(|e| e.to_string())?;
+            on_event
+                .send(stream_packet(0, &metadata))
+                .map_err(|e| e.to_string())?;
+            pump(response.bytes_stream(), &lease.control, |packet| {
+                on_event
+                    .send(Response::new(packet))
+                    .map_err(|e| e.to_string())
+            })
+            .await?;
+            on_event
+                .send(stream_packet(2, &[]))
+                .map_err(|e| e.to_string())?;
+            Ok::<(), String>(())
+        };
+        if let Ok(Err(error)) = Abortable::new(run, registration).await {
+            let _ = on_event.send(stream_packet(3, error.as_bytes()));
         }
-    };
-    let host = match parsed.host_str() {
-        Some(h) => h.to_string(),
-        None => {
-            let e = "missing host".to_string();
-            let _ = on_event.send(AiStreamEvent::Error { message: e.clone() });
-            return Err(e);
-        }
-    };
-    let safe_ips = match classify_and_collect_safe_ips(&host, allow_private).await {
-        Ok(v) => v,
-        Err(e) => {
-            let _ = on_event.send(AiStreamEvent::Error { message: e.clone() });
-            return Err(e);
-        }
-    };
-
-    let client = build_safe_client(allow_private, &[(host, safe_ips)])?;
-
-    let req = build_request(&client, &method, parsed, headers, body)?;
-    let resp = match req.send().await {
-        Ok(r) => r,
-        Err(e) => {
-            let _ = on_event.send(AiStreamEvent::Error {
-                message: e.to_string(),
-            });
-            return Err(e.to_string());
-        }
-    };
-
-    let status = resp.status().as_u16();
-    let headers = header_map_to_strings(resp.headers());
-    let _ = on_event.send(AiStreamEvent::Headers { status, headers });
-
-    let mut stream = resp.bytes_stream();
-    while let Some(item) = stream.next().await {
-        match item {
-            Ok(chunk) => {
-                let bytes: Bytes = chunk;
-                if on_event
-                    .send(AiStreamEvent::Chunk {
-                        bytes: bytes.to_vec(),
-                    })
-                    .is_err()
-                {
-                    // Channel dropped (frontend aborted) — stop streaming.
-                    return Ok(());
-                }
-            }
-            Err(e) => {
-                let _ = on_event.send(AiStreamEvent::Error {
-                    message: e.to_string(),
-                });
-                return Err(e.to_string());
-            }
-        }
-    }
-
-    let _ = on_event.send(AiStreamEvent::End);
+        drop(lease);
+    });
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::net::Ipv4Addr;
+/// Moves a response body to the webview under byte-window flow control.
+/// Network chunks that are already available are coalesced into one packet, and
+/// while the window is full the next packet keeps filling from the network, so
+/// a slow consumer sees fewer, larger messages rather than a backlog of tiny
+/// ones.
+async fn pump<S, E>(
+    mut chunks: S,
+    control: &stream::StreamControl,
+    mut send: impl FnMut(Vec<u8>) -> Result<(), String>,
+) -> Result<(), String>
+where
+    S: futures_util::Stream<Item = Result<Bytes, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    use stream::{fill_packet, new_packet, payload_len, CHUNK_BYTES};
 
-    #[test]
-    fn metadata_ips_classified_as_blocked() {
-        // AWS / Google / Azure all share the IPv4 169.254.169.254 link-local.
-        assert_eq!(
-            ip_kind(IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))),
-            IpKind::BlockedMetadata
-        );
-        // AWS IPv6 metadata
-        assert_eq!(
-            ip_kind("fd00:ec2::254".parse().unwrap()),
-            IpKind::BlockedMetadata
-        );
-        // Any link-local IPv4 (169.254/16) — same network range, still blocked.
-        assert_eq!(
-            ip_kind(IpAddr::V4(Ipv4Addr::new(169, 254, 1, 1))),
-            IpKind::BlockedMetadata
-        );
-        // IPv6 link-local fe80::/10
-        assert_eq!(
-            ip_kind("fe80::1".parse().unwrap()),
-            IpKind::BlockedMetadata
-        );
-    }
-
-    #[test]
-    fn private_ips_classified_correctly() {
-        assert_eq!(
-            ip_kind(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))),
-            IpKind::Private
-        );
-        assert_eq!(
-            ip_kind(IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1))),
-            IpKind::Private
-        );
-        assert_eq!(
-            ip_kind(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1))),
-            IpKind::Private
-        );
-        // CGNAT 100.64/10
-        assert_eq!(
-            ip_kind(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1))),
-            IpKind::Private
-        );
-    }
-
-    #[test]
-    fn loopback_classified_as_loopback() {
-        assert_eq!(
-            ip_kind(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))),
-            IpKind::Loopback
-        );
-        assert_eq!(ip_kind("::1".parse().unwrap()), IpKind::Loopback);
-    }
-
-    #[test]
-    fn public_ips_classified_as_public() {
-        assert_eq!(
-            ip_kind(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))),
-            IpKind::Public
-        );
-        assert_eq!(
-            ip_kind(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))),
-            IpKind::Public
-        );
-    }
-
-    #[test]
-    fn validate_url_blocks_userinfo_and_metadata_hostnames() {
-        // URLs with userinfo can confuse browsers / leak creds in redirects.
-        assert!(validate_url("http://user:pass@example.com/", true).is_err());
-        // Cloud metadata-by-name.
-        assert!(validate_url("http://metadata.google.internal/", true).is_err());
-        assert!(validate_url("http://metadata/", true).is_err());
-        assert!(validate_url("http://metadata.azure.com/", true).is_err());
-    }
-
-    #[test]
-    fn validate_url_rejects_non_http_schemes() {
-        assert!(validate_url("ftp://example.com/", true).is_err());
-        assert!(validate_url("file:///etc/passwd", true).is_err());
-        assert!(validate_url("javascript:alert(1)", true).is_err());
-    }
-
-    #[test]
-    fn sanitize_headers_blocks_crlf_injection() {
-        let mut h = HashMap::new();
-        h.insert("X-Foo".to_string(), "bar\r\nX-Evil: yes".to_string());
-        assert!(sanitize_headers(Some(h)).is_err());
-    }
-
-    #[test]
-    fn sanitize_headers_blocks_hop_by_hop_headers() {
-        for hop in [
-            "host",
-            "content-length",
-            "connection",
-            "proxy-authorization",
-        ] {
-            let mut h = HashMap::new();
-            h.insert(hop.to_string(), "value".to_string());
-            assert!(
-                sanitize_headers(Some(h)).is_err(),
-                "expected {hop} to be rejected"
-            );
+    let mut packet = new_packet(1, 0);
+    let mut carry = Bytes::new();
+    // A network failure still delivers whatever arrived before it.
+    let mut ended = false;
+    let mut failure: Option<String> = None;
+    loop {
+        fill_packet(&mut packet, &mut carry);
+        while payload_len(&packet) < CHUNK_BYTES && carry.is_empty() && !ended {
+            match chunks.next().now_or_never() {
+                Some(Some(Ok(next))) => {
+                    carry = next;
+                    fill_packet(&mut packet, &mut carry);
+                }
+                Some(Some(Err(e))) => {
+                    failure = Some(e.to_string());
+                    ended = true;
+                }
+                Some(None) => ended = true,
+                None => break,
+            }
+        }
+        if payload_len(&packet) == 0 {
+            if ended {
+                return failure.map_or(Ok(()), Err);
+            }
+            match chunks.next().await {
+                Some(Ok(next)) => carry = next,
+                Some(Err(e)) => return Err(e.to_string()),
+                None => return Ok(()),
+            }
+            continue;
+        }
+        while !control.try_reserve(payload_len(&packet))? {
+            let can_absorb = payload_len(&packet) < CHUNK_BYTES && carry.is_empty() && !ended;
+            if can_absorb {
+                tokio::select! {
+                    changed = control.credit_changed() => changed?,
+                    next = chunks.next() => match next {
+                        Some(Ok(next)) => {
+                            carry = next;
+                            fill_packet(&mut packet, &mut carry);
+                        }
+                        Some(Err(e)) => {
+                            failure = Some(e.to_string());
+                            ended = true;
+                        }
+                        None => ended = true,
+                    },
+                }
+            } else {
+                control.credit_changed().await?;
+            }
+        }
+        send(std::mem::replace(&mut packet, new_packet(1, 0)))?;
+        if ended && carry.is_empty() {
+            return failure.map_or(Ok(()), Err);
         }
     }
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn ai_http_cancel(
+    window: WebviewWindow,
+    state: State<'_, AiStreamState>,
+    request_id: String,
+) -> Result<(), String> {
+    state.cancel(window.label(), &request_id);
+    Ok(())
+}
+
+/// Async so the acknowledgment never rides the main thread, which is where
+/// Tauri runs a plain command.
+#[tauri::command]
+#[specta::specta]
+pub async fn ai_http_ack(
+    window: WebviewWindow,
+    state: State<'_, AiStreamState>,
+    request_id: String,
+    bytes: u64,
+) -> Result<(), String> {
+    state.acknowledge(window.label(), &request_id, bytes)
+}
+
+#[cfg(test)]
+#[path = "net/tests/guarded_provider.rs"]
+mod guarded_provider_tests;
+
+#[cfg(test)]
+#[path = "tests/net.rs"]
+mod tests;
