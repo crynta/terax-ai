@@ -1,7 +1,6 @@
-import { ghosttyWasmPath } from "../../ghosttyWasmPath";
 import { readFile } from "node:fs/promises";
-import { TeraxGhostty } from "@terax/ghostty-core/adapted";
 import { AdaptedGhosttyTerminalModel } from "@/features/terminal/ghostty/AdaptedGhosttyTerminalModel";
+import { TeraxGhostty } from "@terax/ghostty-core/adapted";
 import { describe, expect, it, vi } from "vitest";
 import { NativeTerminalModel } from "../../../ghostty/core/NativeTerminalModel";
 import { TerminalLinkInteraction } from "../../../ghostty/core/TerminalLinkInteraction";
@@ -15,6 +14,7 @@ import {
   shouldStartTerminalSelection,
   TerminalSelectionController,
 } from "../../../ghostty/selection/TerminalSelectionController";
+import { ghosttyWasmPath } from "../../ghosttyWasmPath";
 
 describe("selection across renderer replacement", () => {
   it("adopts native selection immediately and reconciles pruning without clearing the model", () => {
@@ -426,7 +426,27 @@ describe("terminal selection pointer ownership", () => {
         fixture.pointer("pointermove", 45, 480 - y);
         raf.mock.calls[2][0](82);
         expect(send).toHaveBeenCalledWith({ kind: "scrollBy", lines: -step });
+        // Reverse the drag before the previous scroll reaches the viewport.
+        fixture.pointer("pointermove", 45, y);
+        raf.mock.calls[3][0](98);
+        fixture.controller.reconcile();
+        expect(raf).toHaveBeenCalledTimes(4);
+        offset = edge + step;
+        fixture.controller.reconcile();
+        fixture.controller.reconcile();
+        expect(raf).toHaveBeenCalledTimes(5);
+        send.mockClear();
+        raf.mock.calls[4][0](114);
+        expect(send).toHaveBeenCalledWith({ kind: "scrollBy", lines: step });
+        offset = edge;
+        raf.mock.calls[5][0](130);
+        fixture.pointer("pointerup", 45, y);
+        offset = edge + step;
+        fixture.controller.reconcile();
+        expect(raf).toHaveBeenCalledTimes(6);
+
         // Wheel and keyboard reversals still reach the host before its next frame.
+        offset = edge;
         model.scrollBy(step);
         expect(send).toHaveBeenLastCalledWith({
           kind: "scrollBy",

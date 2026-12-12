@@ -44,6 +44,7 @@ export class TerminalSelectionController {
   private lastClientX = 0;
   private lastClientY = 0;
   private autoScrollFrame: number | null = null;
+  private pausedDirection = 0;
   private disposed = false;
 
   constructor(private readonly options: TerminalSelectionControllerOptions) {
@@ -90,6 +91,14 @@ export class TerminalSelectionController {
 
   reconcile(): boolean {
     const tracked = this.options.model.trackedSelection?.();
+    // A native scroll sent before a reversal can move a stationary drag off the edge.
+    if (
+      this.pausedDirection &&
+      tracked !== null &&
+      !this.atScrollBoundary(this.pausedDirection)
+    ) {
+      this.updateAutoScroll();
+    }
     if (tracked === undefined || selectionsEqual(this.selection, tracked)) {
       return false;
     }
@@ -338,7 +347,13 @@ export class TerminalSelectionController {
     };
   }
 
+  private atScrollBoundary(direction: number): boolean {
+    const { offset, history } = this.options.model.scrollPosition();
+    return direction < 0 ? offset >= history : offset <= 0;
+  }
+
   private updateAutoScroll(): void {
+    this.pausedDirection = 0;
     const rect = this.options.target.getBoundingClientRect();
     if (this.lastClientY >= rect.top && this.lastClientY <= rect.bottom) {
       this.stopAutoScroll();
@@ -366,9 +381,8 @@ export class TerminalSelectionController {
       const direction = Math.sign(overflow);
       // Native scroll requests are asynchronous. Finish the drag focus on
       // the last visible row once the viewport reports the requested edge.
-      const { offset, history } = this.options.model.scrollPosition();
-      if (direction < 0 ? offset >= history : offset <= 0) {
-        this.autoScrollFrame = null;
+      if (this.atScrollBoundary(direction)) {
+        this.pausedDirection = direction;
         this.updateFocus({
           clientX: this.lastClientX,
           clientY: this.lastClientY,
@@ -406,6 +420,7 @@ export class TerminalSelectionController {
   }
 
   private stopAutoScroll(): void {
+    this.pausedDirection = 0;
     if (this.autoScrollFrame !== null)
       cancelAnimationFrame(this.autoScrollFrame);
     this.autoScrollFrame = null;
