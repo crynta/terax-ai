@@ -1,10 +1,7 @@
 import type { WebGpuSharedResources } from "./WebGpuSharedResources";
 import { terminalWindowFocused } from "@/core/renderScheduling";
 import { bindTerminalInteraction } from "@/features/terminal/ghostty/input/terminalInteraction";
-import {
-  isClampedScrollEcho,
-  TerminalScrollbarSync,
-} from "@/features/terminal/ghostty/gpu/terminalScrollbar";
+import { TerminalScrollbarSync } from "@/features/terminal/ghostty/gpu/terminalScrollbar";
 import { terminalWindowPresentation } from "@/core/windowPresentation";
 import type { TerminalSurface } from "@/features/terminal/backend/contracts";
 import { smoothHooks } from "@/core/smoothHooks";
@@ -834,33 +831,13 @@ export class WebGpuTerminalSurface
     this.#queueFit();
   };
 
-  // The only place that reads scrollTop: scroll events are rare and the value
-  // is the user's, not ours.
+  // Only an actual change of row should take the viewport off the bottom.
   readonly #handleScroll = (): void => {
     if (!this.#host || !this.#visible || this.#documentSuspended) return;
-    const scrollTop = this.#scrollbar.scrollTop;
-    const written = this.#scrollbarSync.writtenScrollTop;
-    if (scrollTop === written) return;
-    this.#scrollbarSync.invalidate();
-    this.#scrollbarSync.observe(scrollTop);
-    if (
-      isClampedScrollEcho(
-        written,
-        scrollTop,
-        this.#scrollbar.scrollHeight,
-        this.#scrollbar.clientHeight,
-      )
-    ) {
-      // The browser clamped our write to shorter content: not a drag, take the model's position.
-      this.#updateScrollbar();
-      return;
-    }
-    const { history, offset } = this.options.model.scrollPosition();
-    const line = Math.round(scrollTop / this.#metrics.cellHeight);
-    if (history - line !== offset) {
-      this.#handleInteraction();
-      this.options.model.scrollTo(history - line);
-    }
+    const offset = this.#scrollbarSync.readScrollOffset();
+    if (offset === null) return;
+    this.#handleInteraction();
+    this.options.model.scrollTo(offset);
   };
 
   #initializeGpuResources(resources: WebGpuSharedResources): void {
