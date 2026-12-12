@@ -641,34 +641,39 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
   }
 
   selectionText(selection: TerminalBufferSelection): string {
-    this.#assertLive();
-    if (this.#terminal.selection()) return this.#terminal.selectionText();
-    let { anchor: start, focus: end } = selection;
-    if (
-      start.line > end.line ||
-      (start.line === end.line && start.column > end.column)
-    )
-      [start, end] = [end, start];
-    // Ghostty distinguishes typed spaces at a soft wrap from wide-cell
-    // padding. Trimming each physical row before joining loses that detail.
-    if (!selection.rectangular)
-      return this.#terminal.readTextRange(
-        start.line,
-        end.line,
-        start.column,
-        end.column,
-      );
+    let {
+      anchor: start,
+      focus: end,
+      rectangular,
+    } = this.trackedSelection() ?? selection;
+    // Ghostty handles both directions within a row.
+    if (start.line > end.line) [start, end] = [end, start];
+    // Ghostty distinguishes typed spaces at a soft wrap from wide-cell padding.
+    if (!rectangular)
+      return this.readTextRange(start.line, end.line, start.column, end.column);
+
+    // A rectangle keeps physical rows, including empty ones and soft wraps.
     const left = Math.min(start.column, end.column);
     const right = Math.max(start.column, end.column);
-    return this.#terminal
-      .readLines(start.line, end.line)
-      .map(({ cells }) =>
+    const rows: string[] = [];
+    for (let line = start.line; line <= end.line; line++) {
+      const cells = this.readCellLine(line);
+      if (!cells.length) break;
+      // Both a wide tail and wrap padding are empty. Only the tail resolves
+      // to the glyph immediately on its left.
+      const first =
+        cells[left] === "" &&
+        this.readTextRange(line, line, left, left) === cells[left - 1]
+          ? left - 1
+          : left;
+      rows.push(
         cells
-          .slice(left, right + 1)
+          .slice(first, right + 1)
           .join("")
           .trimEnd(),
-      )
-      .join("\n");
+      );
+    }
+    return rows.join("\n");
   }
 
   setSelection(selection: TerminalBufferSelection | null): void {

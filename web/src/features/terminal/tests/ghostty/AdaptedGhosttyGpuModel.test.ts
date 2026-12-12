@@ -279,6 +279,52 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
       },
     );
 
+    it.each([
+      ["abcdefghijklmnopqr", 1, 3, "bcd\nhij\nnop"],
+      ["abcdef  界KL🔴2345", 1, 3, "bcd\n 界\n🔴23"],
+      ["abcde界ix y z  ", 0, 5, "abcde\n界ix y\n z"],
+      ["abcde界ix y z  ", 5, 5, "\ny\n"],
+      ["abcd界efgh語xyzw🔴", 5, 5, "界\n語\n🔴"],
+      ["ab    \r\n      \r\n      ", 1, 3, "b\n\n"],
+    ] as const)(
+      "keeps physical rows when copying a rectangle from %s at columns %i to %i",
+      (text, left, right, expected) => {
+        const { model, write } = create(6, 4);
+        try {
+          write(text);
+          const range = {
+            anchor: { line: 2, column: left },
+            focus: { line: 0, column: right },
+            rectangular: true,
+          };
+          expect(model.selectionText(range)).toBe(expected);
+          model.setSelection(range);
+          expect(model.selectionText(range)).toBe(expected);
+          expect(model.trackedSelection()).toEqual(range);
+        } finally {
+          model.dispose();
+        }
+      },
+    );
+
+    it("keeps every row across scrollback pages when copying a rectangle", () => {
+      const { model, write } = create(100, 8);
+      try {
+        write("alpha xyz\r\n".repeat(1_000));
+        const range = {
+          anchor: { line: 999, column: 8 },
+          focus: { line: 0, column: 6 },
+          rectangular: true,
+        };
+        model.setSelection(range);
+        expect(model.selectionText(range)).toBe(
+          Array(1_000).fill("xyz").join("\n"),
+        );
+      } finally {
+        model.dispose();
+      }
+    });
+
     it("does not substitute a surviving row for an obsolete selection anchor", () => {
       const { model, write } = create(10, 2);
       try {

@@ -448,21 +448,13 @@ export function selectionBoundsContain(
   line: number,
   column: number,
 ): boolean {
-  if (bounds.rectangular) {
-    return (
-      line >= bounds.startLine &&
-      line <= bounds.endLine &&
-      column >= bounds.left &&
-      column <= bounds.right
-    );
-  }
   if (line < bounds.startLine || line > bounds.endLine) return false;
-  if (bounds.startLine === bounds.endLine) {
-    return column >= bounds.startColumn && column <= bounds.endColumn;
-  }
-  if (line === bounds.startLine) return column >= bounds.startColumn;
-  if (line === bounds.endLine) return column <= bounds.endColumn;
-  return true;
+  if (bounds.rectangular)
+    return column >= bounds.left && column <= bounds.right;
+  return (
+    (line !== bounds.startLine || column >= bounds.startColumn) &&
+    (line !== bounds.endLine || column <= bounds.endColumn)
+  );
 }
 
 export function normalizeSelectionBounds(
@@ -528,10 +520,8 @@ function selectionsEqual(
   if (!left || !right) return false;
   return (
     left.rectangular === right.rectangular &&
-    left.anchor.line === right.anchor.line &&
-    left.anchor.column === right.anchor.column &&
-    left.focus.line === right.focus.line &&
-    left.focus.column === right.focus.column
+    comparePoints(left.anchor, right.anchor) === 0 &&
+    comparePoints(left.focus, right.focus) === 0
   );
 }
 
