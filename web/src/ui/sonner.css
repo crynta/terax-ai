@@ -1,0 +1,208 @@
+.terax-toaster {
+  position: fixed;
+  z-index: 999999999;
+  width: 356px;
+  margin: 0;
+  padding: 0;
+  outline: none;
+  list-style: none;
+  font-family:
+    ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif, "Apple Color Emoji",
+    "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --toast-edge: 24px;
+  --toast-lift: -1;
+}
+
+.terax-toaster[data-x="left"] {
+  left: var(--toast-edge);
+}
+
+.terax-toaster[data-x="right"] {
+  right: var(--toast-edge);
+}
+
+.terax-toaster[data-x="center"] {
+  left: calc(50% - 178px);
+}
+
+.terax-toaster[data-y="top"] {
+  top: var(--toast-edge);
+  --toast-lift: 1;
+}
+
+.terax-toaster[data-y="bottom"] {
+  bottom: var(--toast-edge);
+}
+
+.terax-toast {
+  position: absolute;
+  inset-inline: 0;
+  z-index: var(--toast-order);
+  color: var(--normal-text);
+  background: var(--normal-bg);
+  border: 1px solid var(--normal-border);
+  border-radius: var(--border-radius);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 10%);
+  font-size: 13px;
+  outline: none;
+  overflow-wrap: anywhere;
+  opacity: 1;
+  touch-action: none;
+  --toast-slide: calc(var(--toast-lift) * var(--toast-offset));
+  transform: translate(var(--toast-swipe-x), calc(var(--toast-slide) + var(--toast-swipe-y)))
+    scale(var(--toast-scale));
+  transition: transform 400ms, opacity 400ms, height 400ms, box-shadow 200ms;
+}
+
+.terax-toaster[data-y="top"] .terax-toast {
+  top: 0;
+}
+
+.terax-toaster[data-y="bottom"] .terax-toast {
+  bottom: 0;
+}
+
+.terax-toast:focus-visible {
+  box-shadow: 0 4px 12px rgb(0 0 0 / 10%), 0 0 0 2px rgb(0 0 0 / 20%);
+}
+
+.terax-toast[data-mounted="false"],
+.terax-toast[data-closing="true"] {
+  --toast-slide: calc(var(--toast-lift) * (var(--toast-offset) - 100%));
+  opacity: 0;
+}
+
+.terax-toast[data-closing="true"],
+.terax-toast[data-visible="false"] {
+  pointer-events: none;
+}
+
+.terax-toast[data-visible="false"] {
+  opacity: 0;
+}
+
+.terax-toast[data-covered="true"] {
+  height: var(--toast-front-height);
+}
+
+.terax-toast[data-dragging="true"] {
+  transition: none;
+  user-select: none;
+}
+
+.terax-toast-body {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 16px;
+  transition: opacity 400ms;
+}
+
+.terax-toast[data-covered="true"] .terax-toast-body {
+  opacity: 0;
+}
+
+.terax-toast[data-expanded="true"]::after {
+  position: absolute;
+  inset-inline: 0;
+  height: 15px;
+  content: "";
+}
+
+.terax-toaster[data-y="top"] .terax-toast::after {
+  top: 100%;
+}
+
+.terax-toaster[data-y="bottom"] .terax-toast::after {
+  bottom: 100%;
+}
+
+.terax-toast-icon {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex: 0 0 16px;
+  min-width: 0;
+  height: 16px;
+  margin-inline: -3px 4px;
+}
+
+.terax-toast-icon > * {
+  flex-shrink: 0;
+}
+
+.terax-toast-icon svg {
+  margin-inline-start: -1px;
+}
+
+.terax-toast-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.terax-toast-title {
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.terax-toast-description {
+  color: #3f3f3f;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+.terax-toaster[data-theme="dark"] .terax-toast-description {
+  color: hsl(0 0% 91%);
+}
+
+.terax-toast [data-toast-button] {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 24px;
+  padding-inline: 8px;
+  margin-inline-start: auto;
+  color: var(--normal-bg);
+  background: var(--normal-text);
+  border: 0;
+  border-radius: 4px;
+  outline: none;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 400ms, box-shadow 200ms;
+}
+
+.terax-toast [data-toast-button]:focus-visible {
+  box-shadow: 0 0 0 2px rgb(0 0 0 / 40%);
+}
+
+.terax-toast [data-toast-button="cancel"] {
+  color: var(--normal-text);
+  background: rgb(0 0 0 / 8%);
+}
+
+.terax-toaster[data-theme="dark"] [data-toast-button="cancel"] {
+  background: rgb(255 255 255 / 30%);
+}
+
+@media (max-width: 600px) {
+  .terax-toaster[data-x] {
+    left: var(--toast-edge);
+    right: var(--toast-edge);
+    width: auto;
+    --toast-edge: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terax-toast,
+  .terax-toast-body {
+    transition: none;
+  }
+}

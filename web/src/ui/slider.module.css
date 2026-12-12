@@ -1,0 +1,58 @@
+.slider {
+  --track: linear-gradient(
+    to right,
+    var(--primary) var(--slider-fill),
+    color-mix(in oklab, var(--input) 90%, transparent) var(--slider-fill)
+  );
+  --thumb-shadow: var(--shadow-md, 0 4px 6px -1px rgb(0 0 0 / 10%));
+  --thumb-ring: 0 0 0 1px rgb(0 0 0 / 10%);
+  appearance: none;
+  width: 100%;
+  height: 1rem;
+  touch-action: none;
+  background: transparent;
+  outline: none;
+}
+
+.slider::-webkit-slider-runnable-track {
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: var(--track);
+}
+
+.slider::-moz-range-track {
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: var(--track);
+}
+
+.slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 1.5rem;
+  height: 1rem;
+  margin-top: -0.25rem;
+  border-radius: 9999px;
+  background: white;
+  box-shadow: var(--thumb-ring), var(--thumb-shadow);
+  transition: box-shadow var(--dur-fast);
+}
+
+.slider::-moz-range-thumb {
+  width: 1.5rem;
+  height: 1rem;
+  border: none;
+  border-radius: 9999px;
+  background: white;
+  box-shadow: var(--thumb-ring), var(--thumb-shadow);
+  transition: box-shadow var(--dur-fast);
+}
+
+.slider::-webkit-slider-thumb:hover,
+.slider:focus-visible::-webkit-slider-thumb {
+  --thumb-ring: 0 0 0 4px color-mix(in oklab, var(--ring) 30%, transparent);
+}
+
+.slider::-moz-range-thumb:hover,
+.slider:focus-visible::-moz-range-thumb {
+  --thumb-ring: 0 0 0 4px color-mix(in oklab, var(--ring) 30%, transparent);
+}
