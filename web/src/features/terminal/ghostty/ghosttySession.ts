@@ -365,6 +365,8 @@ export function submitToGhosttySession(leafId: number, text: string): boolean {
         ),
       );
   if (accepted) {
+    // The next command must not receive text requested by the old prompt.
+    session.input?.cancelPendingPastes();
     session.commandTracked = false;
     const blocks = ghosttyBlocks(leafId);
     if (blocks) {
@@ -1025,9 +1027,9 @@ function applyBlockInputMode(
   const blocks = ghosttyBlocks(session.leafId);
   if (!input || !blocks) return;
   const prompt = blocks.getMode() === "prompt";
-  const changed =
-    input.getAttribute("data-terax-block-prompt") !== String(prompt);
-  if (!changed) return;
+  const previous = input.getAttribute("data-terax-block-prompt");
+  if (previous === String(prompt)) return;
+  if (previous !== null) session.input?.cancelPendingPastes();
   input.setAttribute("data-terax-block-prompt", String(prompt));
   surface?.setCursorEnabled(!prompt);
   if (session.visible && session.focused) focusSessionSurface(session, surface);
