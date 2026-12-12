@@ -79,6 +79,60 @@ fn prunes_deleted_subtrees_without_unwatching_drive_or_posix_root() {
 }
 
 #[test]
+fn manual_refresh_reaches_expanded_folders_after_a_missed_deletion() {
+    for root in ["/repo", "C:/"] {
+        let mut tree = Explorer::new(root.to_owned(), Preferences::default());
+        let open = join_path(root, "open");
+        let closed = join_path(root, "closed");
+        let deleted = join_path(&open, "deleted");
+        let mut initial = Entities::default();
+        let listing = || {
+            vec![
+                entry("open", EntryKind::Dir),
+                entry("closed", EntryKind::Dir),
+            ]
+        };
+        tree.reconcile(root, Ok(listing()), &mut initial);
+        tree.reconcile(&closed, Ok(vec![]), &mut initial);
+        tree.set_expanded(&open, true);
+        tree.reconcile(
+            &open,
+            Ok(vec![entry("deleted", EntryKind::Dir)]),
+            &mut initial,
+        );
+        tree.set_expanded(&deleted, true);
+        tree.reconcile(
+            &deleted,
+            Ok(vec![entry("file", EntryKind::File)]),
+            &mut initial,
+        );
+
+        assert_eq!(
+            tree.refresh_targets(open.clone()),
+            BTreeSet::from([open.clone()])
+        );
+        let mut delta = Entities::default();
+        let mut reads = Vec::new();
+        for dir in tree.refresh_targets(root.to_owned()) {
+            if tree.is_directory(&dir) {
+                let entries = if dir == root { listing() } else { vec![] };
+                tree.reconcile(&dir, Ok(entries), &mut delta);
+                reads.push(dir);
+            }
+        }
+        assert_eq!(reads, [root, open.as_str()]);
+        assert_eq!(
+            delta.remove,
+            BTreeSet::from([join_path(&deleted, "file"), deleted])
+        );
+        assert_eq!(
+            tree.watched_dirs().collect::<Vec<_>>(),
+            [root, open.as_str()]
+        );
+    }
+}
+
+#[test]
 fn preserves_natural_listing_and_filters_hidden_rows() {
     let mut tree = Explorer::new("/repo".into(), Preferences::default());
     let mut delta = Entities::default();
