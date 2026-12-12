@@ -444,6 +444,7 @@ export class TeraxGhosttyInstance {
 
 export class TeraxGhosttyTerminal {
   private readonly cache: RenderViewCache = createRenderViewCache();
+  #memoryView: DataView | null = null;
   private readonly handle: number;
   private exports: TeraxGhosttyWasmExports;
   private memory: WebAssembly.Memory;
@@ -776,27 +777,27 @@ export class TeraxGhosttyTerminal {
 
     const events: GhosttyTerminalEvent[] = [];
     const pointer = this.exports.restty_events_ptr(this.handle);
-    validateRange(this.memory.buffer, pointer, length);
-    const bytes = new Uint8Array(this.memory.buffer, pointer, length);
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    let offset = 0;
+    const view = this.#recordView(pointer, length);
+    const end = pointer + length;
+    let offset = pointer;
     try {
-      while (offset < bytes.byteLength) {
-        if (bytes.byteLength - offset < EVENT_HEADER_BYTES) {
+      while (offset < end) {
+        if (end - offset < EVENT_HEADER_BYTES) {
           throw new Error("Truncated Ghostty semantic event header");
         }
-        const type = bytes[offset];
+        const type = view.getUint8(offset);
         const payloadLength = view.getUint32(offset + 1, true);
         offset += EVENT_HEADER_BYTES;
         if (
           payloadLength > MAX_EVENT_PAYLOAD_BYTES ||
-          offset + payloadLength > bytes.byteLength
+          offset + payloadLength > end
         ) {
           throw new Error("Invalid Ghostty semantic event payload");
         }
         const event = decodeTerminalEvent(
           type,
-          bytes.subarray(offset, offset + payloadLength),
+          new Uint8Array(view.buffer, offset, payloadLength),
+          view,
         );
         if (event) events.push(event);
         offset += payloadLength;
@@ -1019,19 +1020,14 @@ export class TeraxGhosttyTerminal {
   searchStatus(): TeraxGhosttySearchStatus {
     this.assertLive();
     const pointer = this.exports.restty_search_status_ptr(this.handle);
-    validateRange(this.memory.buffer, pointer, SEARCH_STATUS_BYTES);
-    const view = new DataView(
-      this.memory.buffer,
-      pointer,
-      SEARCH_STATUS_BYTES,
-    );
+    const view = this.#recordView(pointer, SEARCH_STATUS_BYTES);
     return {
-      active: view.getUint8(0) !== 0,
-      pending: view.getUint8(1) !== 0,
-      complete: view.getUint8(2) !== 0,
-      generation: view.getUint32(4, true),
-      totalMatches: view.getUint32(8, true),
-      selectedIndex: view.getInt32(12, true),
+      active: view.getUint8(pointer) !== 0,
+      pending: view.getUint8(pointer + 1) !== 0,
+      complete: view.getUint8(pointer + 2) !== 0,
+      generation: view.getUint32(pointer + 4, true),
+      totalMatches: view.getUint32(pointer + 8, true),
+      selectedIndex: view.getInt32(pointer + 12, true),
     };
   }
 
@@ -1040,19 +1036,10 @@ export class TeraxGhosttyTerminal {
     const count = this.exports.restty_search_viewport_match_count(this.handle);
     if (count === 0) return [];
     const pointer = this.exports.restty_search_viewport_matches_ptr(this.handle);
-    validateRange(
-      this.memory.buffer,
-      pointer,
-      count * SEARCH_VIEWPORT_SPAN_BYTES,
-    );
-    const view = new DataView(
-      this.memory.buffer,
-      pointer,
-      count * SEARCH_VIEWPORT_SPAN_BYTES,
-    );
+    const view = this.#recordView(pointer, count * SEARCH_VIEWPORT_SPAN_BYTES);
     const matches = new Array<TeraxGhosttySearchViewportSpan>(count);
     for (let index = 0; index < count; index += 1) {
-      const offset = index * SEARCH_VIEWPORT_SPAN_BYTES;
+      const offset = pointer + index * SEARCH_VIEWPORT_SPAN_BYTES;
       matches[index] = {
         row: view.getUint16(offset, true),
         startColumn: view.getUint16(offset + 2, true),
@@ -1244,9 +1231,33 @@ export class TeraxGhosttyTerminal {
     this.inputPointer = 0;
     this.inputCapacity = 0;
     clearRenderViewCache(this.cache);
+    this.#memoryView = null;
     this.exports = null as never;
     this.memory = null as never;
     this.instance = null as never;
+  }
+
+  // A memory growth replaces the buffer and detaches the old view. Check
+  // the requested region even when reusing the view for another record.
+  #recordView(pointer: number, length: number): DataView {
+    const buffer = this.memory.buffer;
+    validateRange(buffer, pointer, length);
+    if (this.#memoryView?.buffer !== buffer) this.#memoryView = new DataView(buffer);
+    return this.#memoryView;
+  }
+
+  #readCursor(): TeraxGhosttyRenderBase["cursor"] {
+    const pointer = this.exports.restty_cursor_info_ptr(this.handle);
+    const view = this.#recordView(pointer, CURSOR_BYTES);
+    return {
+      row: view.getUint16(pointer, true),
+      column: view.getUint16(pointer + 2, true),
+      visible: view.getUint8(pointer + 4) !== 0,
+      style: decodeCursorStyle(view.getUint8(pointer + 5)),
+      blinking: view.getUint8(pointer + 6) !== 0,
+      wideTail: view.getUint8(pointer + 7) !== 0,
+      colorRgba: view.getUint32(pointer + 8, true),
+    };
   }
 
   private readRenderState(): TeraxGhosttyRenderState {
@@ -1254,13 +1265,9 @@ export class TeraxGhosttyTerminal {
     const cols = this.exports.restty_cols(this.handle);
     validateDimensions(cols, rows);
     const cellCount = rows * cols;
-    const buffer = this.memory.buffer;
     const graphemeCount = this.exports.restty_grapheme_buffer_len(this.handle);
     const linkCount = this.exports.restty_link_count(this.handle);
     const linkBytesLength = this.exports.restty_link_buffer_len(this.handle);
-    const cursorPointer = this.exports.restty_cursor_info_ptr(this.handle);
-    validateRange(buffer, cursorPointer, CURSOR_BYTES);
-    const cursorView = new DataView(buffer, cursorPointer, CURSOR_BYTES);
 
     return {
       rows,
@@ -1391,15 +1398,7 @@ export class TeraxGhosttyTerminal {
         Uint8Array,
         emptyBytes,
       ),
-      cursor: {
-        row: cursorView.getUint16(0, true),
-        column: cursorView.getUint16(2, true),
-        visible: cursorView.getUint8(4) !== 0,
-        style: decodeCursorStyle(cursorView.getUint8(5)),
-        blinking: cursorView.getUint8(6) !== 0,
-        wideTail: cursorView.getUint8(7) !== 0,
-        colorRgba: cursorView.getUint32(8, true),
-      },
+      cursor: this.#readCursor(),
     };
   }
 
@@ -1415,12 +1414,8 @@ export class TeraxGhosttyTerminal {
     const cols = this.exports.restty_cols(this.handle);
     validateDimensions(cols, rows);
     const cellCount = rows * cols;
-    const buffer = this.memory.buffer;
     const linkCount = this.exports.restty_link_count(this.handle);
     const linkBytesLength = this.exports.restty_link_buffer_len(this.handle);
-    const cursorPointer = this.exports.restty_cursor_info_ptr(this.handle);
-    validateRange(buffer, cursorPointer, CURSOR_BYTES);
-    const cursorView = new DataView(buffer, cursorPointer, CURSOR_BYTES);
     const cellsPtr = this.exports.restty_gpu_cells_ptr(this.handle);
 
     return {
@@ -1486,15 +1481,7 @@ export class TeraxGhosttyTerminal {
         Uint8Array,
         emptyBytes,
       ),
-      cursor: {
-        row: cursorView.getUint16(0, true),
-        column: cursorView.getUint16(2, true),
-        visible: cursorView.getUint8(4) !== 0,
-        style: decodeCursorStyle(cursorView.getUint8(5)),
-        blinking: cursorView.getUint8(6) !== 0,
-        wideTail: cursorView.getUint8(7) !== 0,
-        colorRgba: cursorView.getUint32(8, true),
-      },
+      cursor: this.#readCursor(),
     };
   }
 
@@ -1789,7 +1776,9 @@ function decodeLines(
 function decodeTerminalEvent(
   type: number,
   payload: Uint8Array,
+  view: DataView,
 ): GhosttyTerminalEvent | null {
+  const offset = payload.byteOffset;
   switch (type) {
     case 1:
       return { type: "bell" };
@@ -1806,11 +1795,7 @@ function decodeTerminalEvent(
       };
     case 5: {
       if (payload.byteLength < 4) return null;
-      const titleLength = new DataView(
-        payload.buffer,
-        payload.byteOffset,
-        payload.byteLength,
-      ).getUint32(0, true);
+      const titleLength = view.getUint32(offset, true);
       if (titleLength > payload.byteLength - 4) return null;
       return {
         type: "notification",
@@ -1820,7 +1805,7 @@ function decodeTerminalEvent(
     }
     case 6: {
       if (payload.byteLength < 4) return { type: "prompt-start" };
-      const marker = new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0, true);
+      const marker = view.getUint32(offset, true);
       return marker ? { type: "prompt-start", marker } : { type: "prompt-start" };
     }
     case 7:
@@ -1831,16 +1816,15 @@ function decodeTerminalEvent(
         : { type: "prompt-end" };
     case 9: {
       if (payload.byteLength < 4) return null;
-      const marker = new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0, true);
+      const marker = view.getUint32(offset, true);
       return marker ? { type: "end-of-input", marker, command: textDecoder.decode(payload.subarray(4)) } : { type: "end-of-input" };
     }
     case 10: {
       if (payload.byteLength < 9) return null;
-      const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-      const marker = view.getUint32(0, true);
+      const marker = view.getUint32(offset, true);
       return {
         type: "end-of-command",
-        exitCode: payload[4] ? view.getInt32(5, true) : null,
+        exitCode: payload[4] ? view.getInt32(offset + 5, true) : null,
         ...(marker ? { marker } : {}),
       };
     }
