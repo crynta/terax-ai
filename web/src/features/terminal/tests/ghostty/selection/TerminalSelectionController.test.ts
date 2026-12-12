@@ -10,7 +10,7 @@ import type {
 } from "../../../ghostty/GhosttyTerminalModel";
 import {
   normalizeSelectionBounds,
-  selectionContains,
+  selectionBoundsContain,
   shouldStartTerminalSelection,
   TerminalSelectionController,
 } from "../../../ghostty/selection/TerminalSelectionController";
@@ -43,7 +43,12 @@ describe("selection across renderer replacement", () => {
     original.dispose();
     const replacement = create();
     expect(replacement.text()).toBe("hello");
-    expect(replacement.contains(4, 3)).toBe(true);
+    expect(replacement.normalizedBounds()).toMatchObject({
+      startLine: 4,
+      endLine: 4,
+      startColumn: 1,
+      endColumn: 5,
+    });
     tracked = null;
     expect(replacement.reconcile()).toBe(true);
     expect(replacement.text()).toBeNull();
@@ -353,6 +358,48 @@ describe("terminal selection pointer ownership", () => {
           pointer("pointerup", endX, endY);
           expect(controller.text()).toBe(text);
         }
+      } finally {
+        controller.dispose();
+        model.dispose();
+      }
+    },
+  );
+
+  it.each(["ghostty-vt", "ghostty-vt-scalar"])(
+    "distinguishes wide spaces, glyph tails and wrap padding on clicks (%s)",
+    async (artifact) => {
+      const bytes = await readFile(ghosttyWasmPath(`${artifact}.wasm`));
+      const core = await TeraxGhostty.loadBytes(Uint8Array.from(bytes).buffer);
+      const model = new AdaptedGhosttyTerminalModel(core, {
+        backend: "ghostty-webgpu",
+        cols: 8,
+        rows: 4,
+      });
+      const { pointer, mouseDown, controller } = dragFixture(model);
+      const click = (column: number, detail = 2) => {
+        const x = column * 10 + 5;
+        pointer("pointerdown", x);
+        mouseDown(detail, x);
+        pointer("pointerup", x);
+        return controller.text();
+      };
+      const write = (text: string) =>
+        model.write(new TextEncoder().encode(`\x1b[H\x1b[2J${text}`));
+      try {
+        write("abc\u3000def");
+        expect(click(3)).toBe("\u3000");
+        expect(click(4)).toBe("\u3000");
+        expect(click(5)).toBe("def");
+
+        write("abcdefg界");
+        expect(click(6)).toBe("abcdefg");
+        expect(click(6, 3)).toBe("abcdefg");
+        expect(controller.value?.focus.column).toBe(6);
+
+        write("abcdef界");
+        expect(click(7)).toBe("abcdef界");
+        expect(click(6, 3)).toBe("abcdef界");
+        expect(controller.value?.focus.column).toBe(7);
       } finally {
         controller.dispose();
         model.dispose();
@@ -775,11 +822,12 @@ describe("terminal selection geometry", () => {
       focus: { line: 5, column: 2 },
       rectangular: false,
     };
-    expect(selectionContains(selection, { line: 3, column: 6 })).toBe(false);
-    expect(selectionContains(selection, { line: 3, column: 7 })).toBe(true);
-    expect(selectionContains(selection, { line: 4, column: 0 })).toBe(true);
-    expect(selectionContains(selection, { line: 5, column: 2 })).toBe(true);
-    expect(selectionContains(selection, { line: 5, column: 3 })).toBe(false);
+    const bounds = normalizeSelectionBounds(selection);
+    expect(selectionBoundsContain(bounds, 3, 6)).toBe(false);
+    expect(selectionBoundsContain(bounds, 3, 7)).toBe(true);
+    expect(selectionBoundsContain(bounds, 4, 0)).toBe(true);
+    expect(selectionBoundsContain(bounds, 5, 2)).toBe(true);
+    expect(selectionBoundsContain(bounds, 5, 3)).toBe(false);
   });
 
   it("matches rectangular selections in either drag direction", () => {
@@ -788,9 +836,10 @@ describe("terminal selection geometry", () => {
       focus: { line: 2, column: 3 },
       rectangular: true,
     };
-    expect(selectionContains(selection, { line: 2, column: 3 })).toBe(true);
-    expect(selectionContains(selection, { line: 4, column: 6 })).toBe(true);
-    expect(selectionContains(selection, { line: 5, column: 9 })).toBe(false);
-    expect(selectionContains(selection, { line: 1, column: 6 })).toBe(false);
+    const bounds = normalizeSelectionBounds(selection);
+    expect(selectionBoundsContain(bounds, 2, 3)).toBe(true);
+    expect(selectionBoundsContain(bounds, 4, 6)).toBe(true);
+    expect(selectionBoundsContain(bounds, 5, 9)).toBe(false);
+    expect(selectionBoundsContain(bounds, 1, 6)).toBe(false);
   });
 });

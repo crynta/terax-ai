@@ -688,8 +688,13 @@ export class TeraxGhosttyTerminal {
    * Reads buffer lines `firstLine..lastLine` (absolute, scrollback included)
    * straight from the screen: the viewport and the render state are left
    * untouched, in either render format. Lines past the end are omitted.
+   * Selection can exclude a final wrap spacer while retaining wide tails.
    */
-  readLines(firstLine: number, lastLine: number): TeraxGhosttyLine[] {
+  readLines(
+    firstLine: number,
+    lastLine: number,
+    omitWrapPadding = false,
+  ): TeraxGhosttyLine[] {
     this.assertLive();
     if (
       !Number.isSafeInteger(firstLine) ||
@@ -701,8 +706,10 @@ export class TeraxGhosttyTerminal {
     }
     const cols = this.cols;
     const lines: TeraxGhosttyLine[] = [];
-    const total = this.scrollbar().total;
-    const last = Math.min(lastLine, total - 1);
+    const last = Math.min(
+      lastLine,
+      this.exports.restty_scrollbar_total(this.handle) - 1,
+    );
     for (let first = firstLine; first <= last; first += LINE_CHUNK_LINES) {
       const chunkLast = Math.min(last, first + LINE_CHUNK_LINES - 1);
       checkResult(
@@ -721,6 +728,21 @@ export class TeraxGhosttyTerminal {
         );
       } finally {
         this.exports.restty_line_cells_release(this.handle);
+      }
+    }
+    if (omitWrapPadding) {
+      // Only a wide tail resolves to the previous glyph. A wrap spacer
+      // resolves to the displaced glyph at the start of the next row.
+      const lastCol = cols - 1;
+      let line = firstLine;
+      for (const { cells } of lines) {
+        if (
+          cells[lastCol] === "" &&
+          this.readTextRange(line, line, lastCol, lastCol) !== cells[lastCol - 1]
+        ) {
+          cells.pop();
+        }
+        line++;
       }
     }
     return lines;
@@ -847,15 +869,35 @@ export class TeraxGhosttyTerminal {
     return this.exports.restty_semantic_marker_count(this.handle);
   }
 
-  readTextRange(startLine: number, endLine: number, startCol = 0, endCol = this.cols - 1): string {
+  readTextRange(
+    startLine: number,
+    endLine: number,
+    startCol = 0,
+    endCol?: number,
+  ): string {
     this.assertLive();
-    const total = this.scrollbar().total;
-    if (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine) || startLine < 0 || endLine < startLine || startLine >= total) return "";
-    checkResult(this.exports.restty_text_range_prepare(this.handle, startLine, clampInteger(startCol, 0, this.cols - 1), Math.min(total - 1, endLine), clampInteger(endCol, 0, this.cols - 1)), "read terminal text range");
-    const length = this.exports.restty_selection_text_len(this.handle);
-    const pointer = this.exports.restty_selection_text_ptr(this.handle);
-    validateRange(this.memory.buffer, pointer, length);
-    return textDecoder.decode(new Uint8Array(this.memory.buffer, pointer, length));
+    const total = this.exports.restty_scrollbar_total(this.handle);
+    if (
+      !Number.isSafeInteger(startLine) ||
+      !Number.isSafeInteger(endLine) ||
+      startLine < 0 ||
+      endLine < startLine ||
+      startLine >= total
+    ) {
+      return "";
+    }
+    const last = this.cols - 1;
+    checkResult(
+      this.exports.restty_text_range_prepare(
+        this.handle,
+        startLine,
+        clampInteger(startCol, 0, last),
+        Math.min(total - 1, endLine),
+        clampInteger(endCol ?? last, 0, last),
+      ),
+      "read terminal text range",
+    );
+    return this.#preparedSelectionText();
   }
 
   scrollViewport(deltaRows: number): void {
@@ -1121,6 +1163,10 @@ export class TeraxGhosttyTerminal {
       this.exports.restty_selection_text_prepare(this.handle),
       "prepare selection text",
     );
+    return this.#preparedSelectionText();
+  }
+
+  #preparedSelectionText(): string {
     const length = this.exports.restty_selection_text_len(this.handle);
     if (length === 0) return "";
     const pointer = this.exports.restty_selection_text_ptr(this.handle);

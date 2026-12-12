@@ -166,7 +166,8 @@ export interface GhosttyTerminalModelApi extends TerminalModel {
   revision(): number;
   viewportOriginLine(): number;
   bufferLineAtViewportRow(row: number): number;
-  readCellLine(line: number): readonly string[];
+  /** Word and line hits omit wrap padding but keep both cells of a wide glyph. */
+  readCellLine(line: number, omitWrapPadding?: boolean): readonly string[];
   selectionText(selection: TerminalBufferSelection): string;
   selectionTextAsync?(selection: TerminalBufferSelection): Promise<string>;
   setSelection?(selection: TerminalBufferSelection | null): void;

@@ -79,11 +79,6 @@ export class TerminalSelectionController {
       : null;
   }
 
-  contains(line: number, column: number): boolean {
-    const bounds = this.normalizedBounds();
-    return bounds ? selectionBoundsContain(bounds, line, column) : false;
-  }
-
   normalizedBounds(): TerminalSelectionBounds | null {
     const selection = this.value;
     return selection ? normalizeSelectionBounds(selection) : null;
@@ -302,7 +297,9 @@ export class TerminalSelectionController {
     mode: SelectionMode,
   ): { readonly start: number; readonly end: number } {
     const cells =
-      mode === "character" ? null : this.options.model.readCellLine(point.line);
+      mode === "character"
+        ? null
+        : this.options.model.readCellLine(point.line, true);
     // A native anchor may be pinned in scrollback outside the cached viewport.
     if (!cells?.length) return { start: point.column, end: point.column };
     return mode === "word"
@@ -429,17 +426,6 @@ export function shouldStartTerminalSelection(
     event.button === 0 &&
     !shouldIgnoreTarget(event.target) &&
     (!mouseTracking || event.shiftKey)
-  );
-}
-
-export function selectionContains(
-  selection: TerminalBufferSelection,
-  point: TerminalBufferPoint,
-): boolean {
-  return selectionBoundsContain(
-    normalizeSelectionBounds(selection),
-    point.line,
-    point.column,
   );
 }
 

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import {
   GPU_CELL_BYTES,
   TeraxGhostty,
+  TeraxGhosttyTerminal,
   decodeGpuCell,
 } from "@terax/ghostty-core/adapted";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -307,6 +308,33 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
       },
     );
 
+    it("rejects invalid grids before allocation or changing the current viewport", () => {
+      const { model, write } = create();
+      const allocate = vi.spyOn(core, "instantiate");
+      try {
+        write("active");
+        for (const [cols, rows] of [
+          [0, 24],
+          [80, -1],
+          [3.5, 1],
+          [1, Number.NaN],
+          [Number.POSITIVE_INFINITY, 1],
+          [4_097, 1],
+          [1, 4_097],
+          [1_025, 1_024],
+        ] as const) {
+          expect(() => create(cols, rows)).toThrow(RangeError);
+          expect(() => model.resize(cols, rows)).toThrow(RangeError);
+        }
+        expect(allocate).not.toHaveBeenCalled();
+        expect([model.cols, model.rows]).toEqual([40, 8]);
+        expect(model.readText(8)).toBe("active");
+      } finally {
+        allocate.mockRestore();
+        model.dispose();
+      }
+    });
+
     it("keeps every row across scrollback pages when copying a rectangle", () => {
       const { model, write } = create(100, 8);
       try {
@@ -321,6 +349,36 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
           Array(1_000).fill("xyz").join("\n"),
         );
       } finally {
+        model.dispose();
+      }
+    });
+
+    it("keeps wide tails on both sides of a batch boundary without moving the pins", () => {
+      const { model, write } = create(8, 4);
+      const read = vi.spyOn(TeraxGhosttyTerminal.prototype, "readLines");
+      try {
+        const lines = Array.from({ length: 130 }, (_, i) =>
+          i % 2 === 0 ? "abcdef界" : "abcdef語",
+        );
+        write(lines.join("\r\n"));
+        const range = {
+          anchor: { line: 129, column: 7 },
+          focus: { line: 0, column: 7 },
+          rectangular: true,
+        };
+        model.setSelection(range);
+        read.mockClear();
+        expect(model.selectionText(range)).toBe(
+          lines.map((row) => row.slice(-1)).join("\n"),
+        );
+        expect(read.mock.calls.map(([from, to]) => [from, to])).toEqual([
+          [0, 63],
+          [64, 127],
+          [128, 129],
+        ]);
+        expect(model.trackedSelection()).toEqual(range);
+      } finally {
+        read.mockRestore();
         model.dispose();
       }
     });

@@ -47,8 +47,7 @@ import type {
   TerminalBufferSelection,
 } from "./GhosttyTerminalModel";
 
-const MAX_DIMENSION = 4_096;
-const MAX_CELLS = 1_048_576;
+const SELECTION_BATCH_ROWS = 64;
 const NO_DAMAGE: TerminalDamage = { kind: "none" };
 const FULL_DAMAGE: TerminalDamage = { kind: "full" };
 const NO_GLYPHS: readonly GhosttyGpuGlyph[] = Object.freeze([]);
@@ -126,7 +125,6 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     ghostty: TeraxGhostty,
     options: AdaptedGhosttyTerminalModelOptions,
   ) {
-    validateDimensions(options.cols, options.rows);
     this.backend = options.backend;
     this.#colsValue = options.cols;
     this.#rowsValue = options.rows;
@@ -309,7 +307,6 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
 
   resize(cols: number, rows: number): void {
     this.#assertLive();
-    validateDimensions(cols, rows);
     if (cols === this.#colsValue && rows === this.#rowsValue) return;
 
     this.#terminal.resize(cols, rows);
@@ -624,10 +621,12 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     this.#notifyDamage();
   }
 
-  readCellLine(line: number): readonly string[] {
+  readCellLine(line: number, omitWrapPadding = false): readonly string[] {
     this.#assertLive();
     // A vanished row must not resolve to the first or last surviving row.
-    return this.#terminal.readLines(line, line)[0]?.cells ?? [];
+    return (
+      this.#terminal.readLines(line, line, omitWrapPadding)[0]?.cells ?? []
+    );
   }
 
   bufferCursorLine(): number {
@@ -656,22 +655,26 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     const left = Math.min(start.column, end.column);
     const right = Math.max(start.column, end.column);
     const rows: string[] = [];
-    for (let line = start.line; line <= end.line; line++) {
-      const cells = this.readCellLine(line);
-      if (!cells.length) break;
-      // Both a wide tail and wrap padding are empty. Only the tail resolves
-      // to the glyph immediately on its left.
-      const first =
-        cells[left] === "" &&
-        this.readTextRange(line, line, left, left) === cells[left - 1]
-          ? left - 1
-          : left;
-      rows.push(
-        cells
-          .slice(first, right + 1)
-          .join("")
-          .trimEnd(),
+    // Match the core's 64-row batches. Keep only the selected text across batches.
+    let line = start.line;
+    while (line <= end.line) {
+      const batch = this.#terminal.readLines(
+        line,
+        Math.min(end.line, line + SELECTION_BATCH_ROWS - 1),
+        left === this.#colsValue - 1,
       );
+      if (!batch.length) break;
+      for (const { cells } of batch) {
+        // Starting on a wide tail still selects its whole glyph.
+        const first = left > 0 && cells[left] === "" ? left - 1 : left;
+        rows.push(
+          cells
+            .slice(first, right + 1)
+            .join("")
+            .trimEnd(),
+        );
+      }
+      line += batch.length;
     }
     return rows.join("\n");
   }
@@ -1161,20 +1164,6 @@ function scrollPositionFromScrollbar(scrollbar: {
     offset: Math.max(0, history - Math.min(history, scrollbar.offset)),
     history,
   };
-}
-
-function validateDimensions(cols: number, rows: number): void {
-  if (
-    !Number.isSafeInteger(cols) ||
-    !Number.isSafeInteger(rows) ||
-    cols <= 0 ||
-    rows <= 0 ||
-    cols > MAX_DIMENSION ||
-    rows > MAX_DIMENSION ||
-    cols * rows > MAX_CELLS
-  ) {
-    throw new RangeError(`Invalid terminal dimensions: ${cols}x${rows}`);
-  }
 }
 
 function clampInteger(value: number, min: number, max: number): number {
