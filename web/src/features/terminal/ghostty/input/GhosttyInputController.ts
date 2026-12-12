@@ -522,8 +522,7 @@ export class GhosttyInputController {
     if (this.composing || event.isComposing) return;
     const { inputType } = event;
     if (inputType === "insertFromPaste") {
-      this.paste(terminalPasteSnapshot(event.data));
-      consume(event);
+      this.handlePaste(event);
       return;
     }
     const text =
@@ -549,9 +548,12 @@ export class GhosttyInputController {
     this.proxy.arm();
   };
 
-  private readonly handlePaste = (event: ClipboardEvent): void => {
+  private readonly handlePaste = (event: ClipboardEvent | InputEvent): void => {
+    if (event.defaultPrevented) return;
     const text = terminalPasteSnapshot(
-      event.clipboardData?.getData("text/plain"),
+      "clipboardData" in event
+        ? event.clipboardData?.getData("text/plain")
+        : (event.data ?? event.dataTransfer?.getData("text/plain")),
     );
     if (!text) return;
     consume(event);

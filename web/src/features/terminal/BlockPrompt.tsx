@@ -87,8 +87,8 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
         commands.historyList(query, limit).catch(() => []),
       onChange: activity,
       onSubmit(text) {
-        pasteRevision++;
         void commands.historyRecord(text).catch(() => {});
+        pasteRevision++;
         const first = text.trim().split(/\s+/)[0];
         if (first && !names.includes(first))
           names = [first, ...names.slice(0, 1999)];

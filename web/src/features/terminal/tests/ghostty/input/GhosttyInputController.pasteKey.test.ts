@@ -386,6 +386,54 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
     },
   );
 
+  it.each(["paste", "beforeinput"])(
+    "skips %s already handled in capture, including its clipboard read",
+    (type) => {
+      const { controller, input, sent } = harness(0);
+      const getData = vi.fn(() => "duplicate");
+      try {
+        const event = Object.assign(new Event(type, { cancelable: true }), {
+          clipboardData: { getData },
+          inputType: "insertFromPaste",
+          data: "duplicate",
+        });
+        event.preventDefault();
+        clipboard.snapshot.mockClear();
+        input.dispatchEvent(event);
+        expect(sent()).toEqual([]);
+        expect(getData).not.toHaveBeenCalled();
+        expect(clipboard.snapshot).not.toHaveBeenCalled();
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it("uses the beforeinput transfer when the browser omits paste data", () => {
+    const { controller, input, sent } = harness(0);
+    try {
+      const getData = vi.fn(() => "transfer");
+      const paste = (data: string | null) => {
+        const event = Object.assign(
+          new Event("beforeinput", { cancelable: true }),
+          {
+            inputType: "insertFromPaste",
+            dataTransfer: { getData },
+            data,
+          },
+        );
+        input.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
+      };
+      paste(null);
+      paste("direct");
+      expect(sent()).toEqual(["transfer", "direct"]);
+      expect(getData).toHaveBeenCalledExactlyOnceWith("text/plain");
+    } finally {
+      controller.dispose();
+    }
+  });
+
   it("leaves non-text clipboard events alone without a pending terminal copy", () => {
     const { controller, input, sent } = harness(0);
     try {
