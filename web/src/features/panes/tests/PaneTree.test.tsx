@@ -143,6 +143,136 @@ it("renders nonterminal tabs through the same typed registry", () => {
   expect(queryByRole("separator")).toBeNull();
 });
 
+it("keeps a maximized terminal through metadata, ratio and visibility updates", () => {
+  const [tab, setTab] = createSignal<Tab>(terminal);
+  const [visible, setVisible] = createSignal(true);
+  const changed = vi.fn();
+  const ui = render(() => (
+    <PaneTree
+      tab={tab()}
+      visible={visible()}
+      onVisibleLeavesChanged={changed}
+    />
+  ));
+  fireEvent.click(ui.getAllByRole("button", { name: "Maximize pane" })[0]);
+  flush();
+  const restore = ui.getByRole("button", { name: "Restore panes" });
+  expect(changed).toHaveBeenLastCalledWith(terminal.id, [left.id]);
+
+  setTab({
+    ...terminal,
+    title: "build",
+    cwd: "/tmp",
+    tree: { ...split, ratios: [0.3, 0.7] },
+  });
+  flush();
+  expect(ui.queryByRole("button", { name: "Restore panes" })).toBe(restore);
+  expect(changed).toHaveBeenLastCalledWith(terminal.id, [left.id]);
+
+  setVisible(false);
+  flush();
+  expect(changed).toHaveBeenLastCalledWith(terminal.id, []);
+  setTab({ ...terminal, title: "ready" });
+  flush();
+  setVisible(true);
+  flush();
+  expect(changed).toHaveBeenLastCalledWith(terminal.id, [left.id]);
+  expect(commands.workspacePane).not.toHaveBeenCalled();
+  fireEvent.click(restore);
+  flush();
+  expect(changed).toHaveBeenLastCalledWith(terminal.id, [left.id, right.id]);
+});
+
+it("drops the old maximization when the root split collapses and is recreated", () => {
+  const [tab, setTab] = createSignal<Tab>(terminal);
+  const ui = render(() => <PaneTree tab={tab()} />);
+  fireEvent.click(ui.getAllByRole("button", { name: "Maximize pane" })[0]);
+  flush();
+  setTab({ ...terminal, tree: left });
+  flush();
+  setTab({ ...terminal, tree: { ...split, id: 8 } });
+  flush();
+  expect(ui.queryByRole("button", { name: "Restore panes" })).toBeNull();
+  expect(ui.getAllByRole("button", { name: "Maximize pane" })).toHaveLength(2);
+});
+
+it("waits for the new active leaf when maximizing an unfocused pane", () => {
+  const [tab, setTab] = createSignal<Tab>(terminal);
+  const changed = vi.fn();
+  const ui = render(() => (
+    <PaneTree tab={tab()} onVisibleLeavesChanged={changed} />
+  ));
+  fireEvent.click(ui.getAllByRole("button", { name: "Maximize pane" })[1]);
+  flush();
+  expect(commands.workspacePane).toHaveBeenCalledExactlyOnceWith(terminal.id, {
+    kind: "focus",
+    leafId: right.id,
+  });
+  setTab({ ...terminal, activeLeafId: right.id });
+  flush();
+  expect(changed).toHaveBeenLastCalledWith(terminal.id, [right.id]);
+  setTab({ ...terminal, activeLeafId: right.id, title: "updated" });
+  flush();
+  expect(changed).toHaveBeenLastCalledWith(terminal.id, [right.id]);
+});
+
+it("does not revive a rejected maximize when that pane is focused later", async () => {
+  const [tab, setTab] = createSignal<Tab>(terminal);
+  const onError = vi.fn();
+  vi.mocked(commands.workspacePane).mockRejectedValueOnce(
+    new Error("Cannot focus"),
+  );
+  const ui = render(() => <PaneTree tab={tab()} onError={onError} />);
+  fireEvent.click(ui.getAllByRole("button", { name: "Maximize pane" })[1]);
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
+  setTab({ ...terminal, activeLeafId: right.id });
+  flush();
+  expect(ui.queryByRole("button", { name: "Restore panes" })).toBeNull();
+});
+
+it("retains a newer maximize while an earlier focus update is delivered", () => {
+  const third = { kind: "leaf", id: 4 } as const;
+  const tree = {
+    ...split,
+    children: [left, right, third],
+    ratios: [0.3, 0.3, 0.4],
+  };
+  const [active, setActive] = createSignal(1);
+  const changed = vi.fn();
+  const ui = render(() => (
+    <PaneTree
+      tab={{ ...terminal, tree, activeLeafId: active() }}
+      onVisibleLeavesChanged={changed}
+    />
+  ));
+  const buttons = ui.getAllByRole("button", { name: "Maximize pane" });
+  fireEvent.click(buttons[1]);
+  flush();
+  fireEvent.click(buttons[2]);
+  flush();
+  setActive(right.id);
+  flush();
+  setActive(third.id);
+  flush();
+  expect(changed).toHaveBeenLastCalledWith(terminal.id, [third.id]);
+  expect(vi.mocked(commands.workspacePane).mock.calls).toEqual([
+    [terminal.id, { kind: "focus", leafId: right.id }],
+    [terminal.id, { kind: "focus", leafId: third.id }],
+  ]);
+});
+
+it("allows a pointer to change the requested focus back before a reply", () => {
+  const ui = render(() => <PaneTree tab={terminal} />);
+  const [first, second] =
+    ui.container.querySelectorAll<HTMLElement>("[data-pane-leaf]");
+  second.focus();
+  fireEvent.mouseDown(first);
+  expect(vi.mocked(commands.workspacePane).mock.calls).toEqual([
+    [terminal.id, { kind: "focus", leafId: right.id }],
+    [terminal.id, { kind: "focus", leafId: left.id }],
+  ]);
+});
+
 it("clears maximization when the active leaf changes in a hidden tab", () => {
   const [visible, setVisible] = createSignal(true);
   const [activeLeafId, setActiveLeafId] = createSignal(terminal.activeLeafId);

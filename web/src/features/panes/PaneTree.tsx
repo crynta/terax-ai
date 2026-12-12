@@ -91,8 +91,13 @@ function TerminalLeaf(props: { leaf: PaneLeaf; terminal: TerminalProps }) {
     (props.terminal.maximized === undefined ||
       props.terminal.maximized === props.leaf.id);
   onSettled(() => {
+    // Applying a focus update from the workspace also fires focusin. Echoing
+    // it can overwrite a newer click that is still in flight.
+    const onFocusIn = () => {
+      if (!focused()) focus();
+    };
     element.addEventListener("mousedown", focus, true);
-    element.addEventListener("focusin", focus);
+    element.addEventListener("focusin", onFocusIn);
     const onDoubleClick = (event: MouseEvent) => {
       // Terminal text selection and other child gestures own their events.
       if (
@@ -113,7 +118,7 @@ function TerminalLeaf(props: { leaf: PaneLeaf; terminal: TerminalProps }) {
     }
     return () => {
       element.removeEventListener("mousedown", focus, true);
-      element.removeEventListener("focusin", focus);
+      element.removeEventListener("focusin", onFocusIn);
       element.removeEventListener("dblclick", onDoubleClick);
     };
   });
@@ -340,8 +345,10 @@ function TerminalTree(props: {
       return;
     const pending = { leafId };
     pendingFocus = pending;
-    void send({ kind: "focus", leafId }).finally(() => {
-      if (pendingFocus === pending) pendingFocus = undefined;
+    void send({ kind: "focus", leafId }).then((focused) => {
+      if (pendingFocus !== pending) return;
+      pendingFocus = undefined;
+      if (!focused) setMaximizedLeaf((id) => (id === leafId ? undefined : id));
     });
   }
 
@@ -349,10 +356,12 @@ function TerminalTree(props: {
     props.visible ? props.tab.activeLeafId : undefined,
   );
   createEffect(
-    () => props.tab.activeLeafId,
-    (_id, previous) => {
-      setMaximizedLeaf((maximized) =>
-        maximized === previous ? undefined : maximized,
+    () =>
+      props.tab.tree.kind === "split" ? props.tab.activeLeafId : undefined,
+    (id, previous) => {
+      if (id === previous) return;
+      setMaximizedLeaf((current) =>
+        id === undefined || current === previous ? undefined : current,
       );
     },
   );
