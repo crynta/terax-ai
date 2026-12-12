@@ -4949,7 +4949,7 @@ dependencies = [
 name = "terax"
 version = "0.9.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "block2",
  "bytes",
  "dirs 7.0.0",
