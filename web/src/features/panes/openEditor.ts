@@ -3,6 +3,7 @@ import {
   type Tab_Serialize,
   type WorkspaceEnv,
 } from "@/core/commands";
+import { drivePathKey } from "@/core/desktopPaths";
 import type { PaneCapabilities } from "@/features/panes/paneRuntime";
 import { createEffect, createSignal, onCleanup } from "solid-js";
 
@@ -31,8 +32,23 @@ type LocationRequest = {
   column?: number;
 };
 
+// Rust matches editor tabs by exact path. Prefer an exact match if an older
+// workspace already has both spellings, otherwise reuse the existing spelling.
+function editorPath(target: string, tabs: readonly Tab_Serialize[]): string {
+  const key = drivePathKey(target);
+  if (!key) return target;
+  let match: string | undefined;
+  for (const tab of tabs) {
+    if (tab.kind !== "editor") continue;
+    if (tab.path === target) return target;
+    if (!match && drivePathKey(tab.path) === key) match = tab.path;
+  }
+  return match ?? target;
+}
+
 export function createEditorOpener(ctx: {
   spaceId(): string | undefined;
+  tabs(): readonly Tab_Serialize[];
   root(): string | null;
   env(): WorkspaceEnv | undefined;
   active(): Tab_Serialize | undefined;
@@ -79,21 +95,19 @@ export function createEditorOpener(ctx: {
       }
     },
   );
-  return async (path: string, line?: number, column?: number) => {
+  return async (target: string, line?: number, column?: number) => {
     const spaceId = ctx.spaceId();
     if (!spaceId) return;
+    const env = ctx.env();
+    const path =
+      env?.kind === "local" ? editorPath(target, ctx.tabs()) : target;
     const request =
       line === undefined
         ? undefined
         : { source: ctx.active()?.id, path, line, column, spaceId };
     setPending(request && { request });
     try {
-      const tabId = await openPinnedEditor(
-        spaceId,
-        ctx.root(),
-        ctx.env(),
-        path,
-      );
+      const tabId = await openPinnedEditor(spaceId, ctx.root(), env, path);
       if (request && !disposed)
         setPending((current) =>
           current?.request !== request

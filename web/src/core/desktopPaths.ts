@@ -1,6 +1,14 @@
 import type { WorkspaceEnv } from "@/core/commands";
 import { IS_MAC, IS_WINDOWS } from "@/core/platform";
 
+/** Drive case and separators vary between the shell, file picker and LSP.
+ * Preserve the case of every filename, including in case-sensitive directories. */
+export function drivePathKey(path: string): string | null {
+  return /^[a-z]:[\\/]/i.test(path)
+    ? path[0].toUpperCase() + path.slice(1).replaceAll("\\", "/")
+    : null;
+}
+
 export const revealLabel = IS_MAC
   ? "Reveal in Finder"
   : IS_WINDOWS

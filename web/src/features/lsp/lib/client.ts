@@ -239,38 +239,31 @@ const linkHover: Extension = [
 ];
 
 export function lspInteractions(opts: {
-  client: TeraxLspClient;
+  client: Pick<
+    TeraxLspClient,
+    "textDocumentDefinition" | "textDocumentReferences"
+  >;
   documentUri: string;
   rootPath: string;
-  onExternal: (uri: string, line: number) => void;
+  onExternal?: (path: string, line: number, column: number) => void;
 }): Extension {
-  const navigate = (view: EditorView, loc: LspLocation): void => {
-    if (loc.uri === opts.documentUri) {
-      const targetLine = Math.min(
-        loc.range.start.line + 1,
-        view.state.doc.lines,
-      );
-      const lineObj = view.state.doc.line(targetLine);
-      const target = Math.min(
-        lineObj.from + loc.range.start.character,
-        lineObj.to,
-      );
-      view.dispatch({
-        selection: { anchor: target },
-        effects: EditorView.scrollIntoView(target, { y: "center" }),
-      });
-      view.focus();
-    } else {
-      opts.onExternal(loc.uri, loc.range.start.line + 1);
+  const documentPath = fileUriToPath(opts.documentUri);
+  const root = opts.rootPath.endsWith("/")
+    ? opts.rootPath
+    : `${opts.rootPath}/`;
+  const navigate = (view: EditorView, item: LocationItem): void => {
+    const { path, line, character } = item;
+    if (path !== documentPath) {
+      opts.onExternal?.(path, line + 1, character + 1);
+      return;
     }
-  };
-
-  const label = (loc: LspLocation): string => {
-    const path = fileUriToPath(loc.uri) ?? loc.uri;
-    const rel = path.startsWith(`${opts.rootPath}/`)
-      ? path.slice(opts.rootPath.length + 1)
-      : path;
-    return `${rel}:${loc.range.start.line + 1}`;
+    const row = view.state.doc.line(Math.min(line + 1, view.state.doc.lines));
+    const target = Math.min(row.from + character, row.to);
+    view.dispatch({
+      selection: { anchor: target },
+      effects: EditorView.scrollIntoView(target, { y: "center" }),
+    });
+    view.focus();
   };
 
   const showResults = (
@@ -279,28 +272,35 @@ export function lspInteractions(opts: {
     locs: LspLocation[],
   ): void => {
     if (locs.length === 0) return;
-    if (locs.length === 1) {
-      navigate(view, locs[0]);
+    const byLoc = new Map<string, LocationItem>();
+    for (const loc of locs) {
+      const path = fileUriToPath(loc.uri);
+      if (!path) continue;
+      const { line, character } = loc.range.start;
+      const label = path.startsWith(root) ? path.slice(root.length) : path;
+      byLoc.set(`${path}:${line}:${character}`, {
+        path,
+        line,
+        character,
+        label,
+      });
+    }
+    const items = [...byLoc.values()];
+    if (items.length === 0) return;
+    if (items.length === 1) {
+      navigate(view, items[0]);
       return;
     }
-    const byLoc = new Map<string, LspLocation>();
-    for (const loc of locs) byLoc.set(label(loc), loc);
-    const items: LocationItem[] = [...byLoc.entries()]
-      .map(([text, loc]) => ({
-        uri: loc.uri,
-        line: loc.range.start.line,
-        character: loc.range.start.character,
-        label: text,
-      }))
-      .sort((a, b) => a.label.localeCompare(b.label));
+    items.sort(
+      (a, b) =>
+        a.label.localeCompare(b.label) ||
+        a.line - b.line ||
+        a.character - b.character,
+    );
     openLocationsPanel(view, {
       title,
       items,
-      onPick: (item) =>
-        navigate(view, {
-          uri: item.uri,
-          range: { start: { line: item.line, character: item.character } },
-        }),
+      onPick: (item) => navigate(view, item),
     });
   };
 
@@ -309,37 +309,34 @@ export function lspInteractions(opts: {
     return { line: line.number - 1, character: pos - line.from };
   };
 
-  const gotoDefinition = async (
+  // A late definition must not displace a newer lookup or reopen a hidden tab.
+  let latest = 0;
+  const lookup = async (
     view: EditorView,
     pos: number,
+    title: "Definitions" | "References",
   ): Promise<void> => {
+    const request = ++latest;
+    const doc = view.state.doc;
+    const params = {
+      textDocument: { uri: opts.documentUri },
+      position: positionAt(view, pos),
+    };
     let result: DefinitionResult;
     try {
-      result = await opts.client.textDocumentDefinition({
-        textDocument: { uri: opts.documentUri },
-        position: positionAt(view, pos),
-      });
+      result =
+        title === "Definitions"
+          ? await opts.client.textDocumentDefinition(params)
+          : await opts.client.textDocumentReferences({
+              ...params,
+              context: { includeDeclaration: true },
+            });
     } catch {
       return;
     }
-    showResults(view, "Definitions", normalizeLocations(result));
-  };
-
-  const findReferences = async (
-    view: EditorView,
-    pos: number,
-  ): Promise<void> => {
-    let result: LspLocation[] | null;
-    try {
-      result = await opts.client.textDocumentReferences({
-        textDocument: { uri: opts.documentUri },
-        position: positionAt(view, pos),
-        context: { includeDeclaration: true },
-      });
-    } catch {
+    if (request !== latest || !view.dom.isConnected || doc !== view.state.doc)
       return;
-    }
-    showResults(view, "References", result ?? []);
+    showResults(view, title, normalizeLocations(result));
   };
 
   return [
@@ -351,7 +348,7 @@ export function lspInteractions(opts: {
         key: "F12",
         preventDefault: true,
         run: (view) => {
-          void gotoDefinition(view, view.state.selection.main.head);
+          void lookup(view, view.state.selection.main.head, "Definitions");
           return true;
         },
       },
@@ -359,7 +356,7 @@ export function lspInteractions(opts: {
         key: "Shift-F12",
         preventDefault: true,
         run: (view) => {
-          void findReferences(view, view.state.selection.main.head);
+          void lookup(view, view.state.selection.main.head, "References");
           return true;
         },
       },
@@ -378,13 +375,16 @@ export function lspInteractions(opts: {
       },
     ]),
     EditorView.domEventHandlers({
+      blur: () => {
+        latest++;
+      },
       mousedown: (event, view) => {
         if (!(event.metaKey || event.ctrlKey) || event.button !== 0) {
           return false;
         }
         const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
         if (pos == null) return false;
-        void gotoDefinition(view, pos);
+        void lookup(view, pos, "Definitions");
         return true;
       },
     }),
@@ -420,8 +420,11 @@ export class TeraxLspClient extends LanguageServerClient {
     position: LspPos;
     context: { includeDeclaration: boolean };
   }): Promise<LspLocation[] | null> {
-    return this.raw.request("textDocument/references", params, 10_000) as
-      Promise<LspLocation[] | null>;
+    return this.raw.request(
+      "textDocument/references",
+      params,
+      10_000,
+    ) as Promise<LspLocation[] | null>;
   }
 
   textDocumentDidClose(uri: string): void {

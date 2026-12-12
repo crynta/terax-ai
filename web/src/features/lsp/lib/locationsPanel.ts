@@ -2,7 +2,7 @@ import { StateEffect, StateField } from "@codemirror/state";
 import { type EditorView, type Panel, showPanel } from "@codemirror/view";
 
 export type LocationItem = {
-  uri: string;
+  path: string;
   /** 0-based */
   line: number;
   character: number;
@@ -56,7 +56,11 @@ function createPanel(view: EditorView, spec: PanelSpec): Panel {
   let active = 0;
   const rows: HTMLElement[] = spec.items.map((item, i) => {
     const li = document.createElement("li");
-    li.textContent = item.label;
+    const file = document.createElement("span");
+    file.textContent = item.label;
+    const position = `:${item.line + 1}:${item.character + 1}`;
+    li.append(file, position);
+    li.title = item.path + position;
     li.addEventListener("mousedown", (e) => {
       e.preventDefault();
       pick(i);

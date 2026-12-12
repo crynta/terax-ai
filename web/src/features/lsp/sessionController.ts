@@ -1,4 +1,5 @@
 import type { LspCustomServer } from "@/core/commands";
+import { drivePathKey } from "@/core/desktopPaths";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { TeraxLspClient } from "@/features/lsp/lib/client";
@@ -6,7 +7,7 @@ import {
   type LspPreset,
   serverForLanguage,
 } from "@/core/lspPresets";
-import { fileUriToPath, pathToFileUri } from "@/features/lsp/lib/uri";
+import { pathToFileUri } from "@/features/lsp/lib/uri";
 import type { Transport } from "codemirror-languageserver";
 
 export type LspSpawnConfig = {
@@ -120,7 +121,7 @@ export function createLspSessionController(platform: Platform) {
   async function acquireDocExtension(
     path: string,
     langId: string,
-    navigate?: (path: string, line: number) => void,
+    navigate?: (path: string, line: number, column: number) => void,
   ): Promise<LspDocHandle | null> {
     if (!platform.isLocal()) return null;
     const prefs = platform.preferences();
@@ -139,7 +140,8 @@ export function createLspSessionController(platform: Platform) {
       preset.rootMarkers.length > 0 ? preset.rootMarkers : [".git"];
     const root = await platform.resolveRoot(path, markers).catch(() => null);
     if (!root) return null;
-    const key = `${preset.id}\u0000${root}`;
+    const rootPath = drivePathKey(root) ?? root;
+    const key = `${preset.id}\u0000${rootPath}`;
     if (
       !platform.isLocal() ||
       crashedOut(key) ||
@@ -194,11 +196,8 @@ export function createLspSessionController(platform: Platform) {
       mod.lspInteractions({
         client: managed.client,
         documentUri: uri,
-        rootPath: managed.root.replace(/\\/g, "/"),
-        onExternal: (extUri, line) => {
-          const target = fileUriToPath(extUri);
-          if (target) navigate?.(target, line);
-        },
+        rootPath,
+        onExternal: navigate,
       }),
       mod.languageServerWithTransport({
         client: managed.client,

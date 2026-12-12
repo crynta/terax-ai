@@ -83,7 +83,8 @@ export function TextFilePane(props: TextFileProps) {
     ready: props.text.size <= SYNTAX_MAX_BYTES,
     environment: props.workspace,
     settings: prefs.value,
-    navigate: (target, line) => void props.onOpenFile?.(target, line),
+    navigate: (target, line, column) =>
+      void props.onOpenFile?.(target, line, column),
   }));
   const [inline, setInline] =
     createSignal<ReturnType<typeof createInlineCompletion>>();
