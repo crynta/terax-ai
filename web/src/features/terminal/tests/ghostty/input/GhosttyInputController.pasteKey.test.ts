@@ -252,7 +252,7 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
     [0, true, true],
     [0, true, false],
   ] as const)(
-    "pairs native Ctrl+V releases with accepted event-reporting presses (flags %i, accepted %s, late %s)",
+    "pairs native Ctrl+V releases only with accepted presses (flags %i, accepted %s, late %s)",
     async (flags, accepted, late) => {
       const { controller, model, key } = harness(flags);
       const nativeInput = vi.fn(() => accepted);
@@ -267,7 +267,7 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
           1,
           expect.objectContaining({ action: KeyAction.PRESS, mods: Mods.CTRL }),
         );
-        if (accepted && flags === 3) {
+        if (accepted) {
           expect(nativeInput).toHaveBeenCalledTimes(2);
           expect(nativeInput).toHaveBeenLastCalledWith(
             expect.objectContaining({ action: KeyAction.RELEASE, mods: 0 }),
@@ -315,6 +315,43 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
             [expect.objectContaining({ action: KeyAction.RELEASE, mods: 0 })],
           ]);
         } else expect(sent()).toEqual([PRESS, "\x1b[118;1:3u"]);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it.each(["keyup before", "keyup after", "blur after"])(
+    "lets the native encoder pair V when the protocol changes during the read (%s)",
+    async (release) => {
+      const { controller, input, key, model } = harness(0);
+      const nativeInput = vi.fn(() => true);
+      model.nativeInput = nativeInput;
+      let flags = 0;
+      model.kittyKeyboardFlags = () => flags;
+      try {
+        key("keydown");
+        if (release === "keyup before") key("keyup", false, false);
+        flags = 3;
+        clipboard.resolve("");
+        await settle();
+        if (release === "blur after") {
+          // A stale frame can still report legacy mode after the native press.
+          flags = 0;
+          input.dispatchEvent(new Event("blur"));
+        }
+        key("keyup", false, false);
+        expect(nativeInput).toHaveBeenNthCalledWith(
+          1,
+          expect.objectContaining({ action: KeyAction.PRESS }),
+        );
+        expect(nativeInput).toHaveBeenNthCalledWith(
+          2,
+          expect.objectContaining({ action: KeyAction.RELEASE }),
+        );
+        expect(nativeInput).toHaveBeenCalledTimes(
+          release === "blur after" ? 3 : 2,
+        );
       } finally {
         controller.dispose();
       }

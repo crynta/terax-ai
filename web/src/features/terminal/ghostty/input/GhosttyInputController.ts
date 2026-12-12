@@ -328,7 +328,9 @@ export class GhosttyInputController {
           kind: "key",
           ...data,
         });
-        if (!accepted || !(flags & KITTY_REPORT_EVENT_TYPES)) return;
+        // The native encoder sees the mode at delivery, after the clipboard
+        // read. It suppresses releases for presses it encoded as plain text.
+        if (!accepted) return;
         if (waiting.released)
           this.options.model.nativeInput({
             kind: "key",
@@ -498,7 +500,9 @@ export class GhosttyInputController {
   private releasePressedKeys(): void {
     for (const waiting of this.pasteKeys.values()) waiting.released = true;
     if (this.pressedKeys.size === 0) return;
-    const reports = (this.kittyFlags() & KITTY_REPORT_EVENT_TYPES) !== 0;
+    const reports =
+      !!this.options.model.nativeInput ||
+      (this.kittyFlags() & KITTY_REPORT_EVENT_TYPES) !== 0;
     const pressed = [...this.pressedKeys.values()];
     this.pressedKeys.clear();
     if (!reports || this.disposed) return;
