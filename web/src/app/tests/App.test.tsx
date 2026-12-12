@@ -213,6 +213,69 @@ it("keeps the same editor and undo history when its owning space becomes inactiv
   expect(mounts).toBe(1);
 });
 
+it("masks the shared terminal canvas in the same update that reveals the editor", () => {
+  const [selected, select] = createSignal(1);
+  const tabs = [
+    ...[1, 2].map((id) => ({
+      id,
+      kind: "terminal",
+      title: "Shell",
+      activeLeafId: id,
+      tree: { kind: "leaf", id, cwd: "/work", slotId: null },
+      cold: false,
+    })),
+    {
+      kind: "editor",
+      id: 3,
+      title: "file.ts",
+      path: "/work/file.ts",
+      cold: false,
+    },
+  ];
+  vi.mocked(useTopic).mockImplementation((name) => {
+    if (name === "workspace")
+      return {
+        value: {
+          activeId: "a",
+          spaces: [
+            { id: "a", name: "Project", root: "/work", env: { kind: "local" } },
+          ],
+        },
+      };
+    if (name === "space:a")
+      return {
+        get value() {
+          return { tabs, activeTabId: selected(), tabMru: [1, 2, 3] };
+        },
+      };
+    return {};
+  });
+  const ui = render(() => (
+    <App
+      registry={{
+        terminal: () => null,
+        editor: () => <textarea aria-label="File" />,
+      }}
+    />
+  ));
+  const area = ui.container.querySelector<HTMLElement>("[data-terminal-area]");
+  if (!area) throw new Error("Missing shared terminal layer");
+  const canvas = document.createElement("canvas");
+  canvas.style.visibility = "visible";
+  area.append(canvas);
+  for (const id of [2, 3, 1, 3, 2]) {
+    select(id);
+    flush();
+    expect(!!ui.queryByRole("textbox", { name: "File" })).toBe(id === 3);
+    expect(area.classList.contains("opacity-0")).toBe(id === 3);
+    expect(area.hidden).toBe(false);
+    expect(ui.container.querySelector("[data-terminal-area] canvas")).toBe(
+      canvas,
+    );
+    expect(canvas.style.visibility).toBe("visible");
+  }
+});
+
 it("routes real palette selections to the focused terminal and registered explorer", async () => {
   const leaf = (id: number) => ({
     kind: "leaf",
