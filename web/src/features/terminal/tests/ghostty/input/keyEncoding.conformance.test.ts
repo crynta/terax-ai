@@ -932,6 +932,39 @@ describe.each(ARTIFACTS)(
       }
     });
 
+    it("finishes a reported press without consuming the IME's keyup", async () => {
+      const h = await setup(3);
+      try {
+        h.press({ key: "ArrowUp", code: "ArrowUp" });
+        const up = h.press(
+          { key: "Process", code: "ArrowUp", isComposing: true },
+          "keyup",
+        );
+        expect(up.defaultPrevented).toBe(false);
+        h.press({ key: "Process", code: "KeyA", isComposing: true });
+        h.press({ key: "a", code: "KeyA" }, "keyup");
+        h.input.dispatchEvent(new Event("blur"));
+        expect(h.sent).toEqual([`${E}[A`, `${E}[1;1:3A`]);
+      } finally {
+        h.dispose();
+      }
+    });
+
+    it("pairs a press with a keyup already handled by the webview", async () => {
+      const h = await setup(3);
+      try {
+        const key = { key: "ArrowUp", code: "ArrowUp" };
+        h.press(key);
+        const up = keyEvent({ ...key, name: "up", press: {} }, "keyup");
+        up.preventDefault();
+        h.input.dispatchEvent(up);
+        h.press(key, "keyup");
+        expect(h.sent).toEqual([`${E}[A`, `${E}[1;1:3A`]);
+      } finally {
+        h.dispose();
+      }
+    });
+
     it("releases held keys when focus leaves, so none stays down", async () => {
       const h = await setup(3);
       try {
@@ -975,6 +1008,30 @@ describe.each(ARTIFACTS)(
         h.dispose();
       }
     });
+
+    it.each([
+      [0, "\u0441", "KeyC", "\x03", true],
+      [0, "x", "KeyC", "\x18", false],
+      [0, "c", "KeyX", "\x03", true],
+      [3, "\u0441", "KeyC", "\x1b[1089;5u", false],
+      [3, "x", "KeyC", "\x1b[120;5u", false],
+      [3, "c", "KeyX", "\x1b[99;5u", true],
+    ] as const)(
+      "cancels a pending paste only on interrupt (flags %s, %s, %s)",
+      async (flags, key, code, bytes, cancel) => {
+        clipboard.text = "late";
+        const h = await setup(flags, { isWindows: true });
+        try {
+          h.press({ key: "v", code: "KeyV", ctrlKey: true });
+          h.press({ key, code, ctrlKey: true });
+          expect(h.sent).toEqual([bytes]);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          expect(h.sent).toEqual(cancel ? [bytes] : [bytes, "late"]);
+        } finally {
+          h.dispose();
+        }
+      },
+    );
 
     it("falls back to the Kitty spelling of Ctrl+V when there is nothing to paste", async () => {
       clipboard.text = "";

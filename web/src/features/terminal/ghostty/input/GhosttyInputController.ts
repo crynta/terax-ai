@@ -9,6 +9,7 @@ import {
   buildKeyEvent,
   canonicalKittyPress,
   ignoredForIme,
+  isLayoutKey,
   KITTY_REPORT_EVENT_TYPES,
   type KeyContext,
   type KeyRoute,
@@ -185,8 +186,7 @@ export class GhosttyInputController {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const entry of this.pasteQueue) entry.cancel();
-    this.pasteQueue.clear();
+    this.cancelPendingPastes();
     this.pasteKeys.clear();
     this.imeAnchor?.end();
     this.mouse?.dispose();
@@ -262,6 +262,7 @@ export class GhosttyInputController {
     switch (route.kind) {
       case "bytes":
         consume(event);
+        if (route.text === "\x03") this.cancelPendingPastes();
         this.emitText(route.text, "keydown");
         return;
       case "text":
@@ -283,6 +284,7 @@ export class GhosttyInputController {
         const encoded = this.encodeKeyDown(event, route.key, route.utf8);
         if (encoded.byteLength > 0) {
           consume(event);
+          this.cancelOnInterrupt(event, encoded);
           this.options.model.scrollToBottom();
           this.options.onData(encoded);
         }
@@ -322,7 +324,13 @@ export class GhosttyInputController {
         return;
       }
       if (data && this.options.model.nativeInput) {
-        this.options.model.nativeInput({ kind: "key", ...data });
+        const accepted = this.options.model.nativeInput({
+          kind: "key",
+          ...data,
+        });
+        // The native encoder sees the mode at delivery, after the clipboard
+        // read. It suppresses releases for presses it encoded as plain text.
+        if (!accepted) return;
         if (waiting.released)
           this.options.model.nativeInput({
             kind: "key",
@@ -383,6 +391,31 @@ export class GhosttyInputController {
       .then(finish);
   }
 
+  private cancelOnInterrupt(event: KeyboardEvent, encoded?: Uint8Array): void {
+    if (this.pasteQueue.size === 0) return;
+    if (encoded?.byteLength === 1) {
+      if (encoded[0] === 3) this.cancelPendingPastes();
+      return;
+    }
+    // Native input is encoded in the PTY. Legacy Ctrl falls back to the
+    // physical key on non-Latin layouts, while Kitty reports the character.
+    if (
+      event.ctrlKey &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      (this.kittyFlags() === 0
+        ? isLayoutKey(event, "c")
+        : event.key.toLowerCase() === "c")
+    )
+      this.cancelPendingPastes();
+  }
+
+  cancelPendingPastes(): void {
+    for (const entry of this.pasteQueue) entry.cancel();
+    this.pasteQueue.clear();
+  }
+
   private drainPastes(): void {
     for (const entry of this.pasteQueue) {
       if (!entry.deliver) return;
@@ -406,7 +439,8 @@ export class GhosttyInputController {
     const action = event.repeat ? KeyAction.REPEAT : KeyAction.PRESS;
     const data = buildKeyEvent(event, key, action, this.kittyFlags(), utf8);
     model.scrollToBottom();
-    model.nativeInput({ kind: "key", ...data, fallback });
+    if (!model.nativeInput({ kind: "key", ...data, fallback })) return true;
+    this.cancelOnInterrupt(event);
     if (this.kittyFlags() & KITTY_REPORT_EVENT_TYPES)
       this.pressedKeys.set(event.code, data);
     return true;
@@ -439,7 +473,8 @@ export class GhosttyInputController {
     const pressed = this.pressedKeys.get(event.code);
     if (!pressed) return;
     this.pressedKeys.delete(event.code);
-    if (event.defaultPrevented || this.composing || event.isComposing) return;
+    // The IME may own this keyup, but the application already saw the press.
+    const handled = ignoredForIme(event, this.keyContext);
     if (this.options.model.nativeInput) {
       this.options.model.nativeInput({
         kind: "key",
@@ -447,7 +482,7 @@ export class GhosttyInputController {
         action: KeyAction.RELEASE,
         mods: keyModifiers(event, this.kittyFlags()),
       });
-      consume(event);
+      if (!handled) consume(event);
       return;
     }
     const encoded = this.options.model.encodeKey({
@@ -456,7 +491,7 @@ export class GhosttyInputController {
       mods: keyModifiers(event, this.kittyFlags()),
     });
     if (encoded.byteLength > 0) {
-      consume(event);
+      if (!handled) consume(event);
       this.options.onData(encoded);
     }
   };
@@ -465,7 +500,9 @@ export class GhosttyInputController {
   private releasePressedKeys(): void {
     for (const waiting of this.pasteKeys.values()) waiting.released = true;
     if (this.pressedKeys.size === 0) return;
-    const reports = (this.kittyFlags() & KITTY_REPORT_EVENT_TYPES) !== 0;
+    const reports =
+      !!this.options.model.nativeInput ||
+      (this.kittyFlags() & KITTY_REPORT_EVENT_TYPES) !== 0;
     const pressed = [...this.pressedKeys.values()];
     this.pressedKeys.clear();
     if (!reports || this.disposed) return;

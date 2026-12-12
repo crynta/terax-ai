@@ -6,7 +6,9 @@ import {
   ghosttyPtyIdForLeaf,
   ghosttySessionActions,
   ghosttySessionsForDiagnostics,
+  interruptGhosttySession,
   mountGhosttySession,
+  submitToGhosttySession,
   whenGhosttySessionReady,
   writeToGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
@@ -26,6 +28,7 @@ const renderer = vi.hoisted(() => ({
   detach: vi.fn(),
   setVisible: vi.fn(),
   setFocused: vi.fn(),
+  setCursorEnabled: vi.fn(),
   setCursorOptions: vi.fn(),
   cellSize: () => ({ width: 9, height: 16 }),
   inputElement: () => document.createElement("textarea"),
@@ -94,8 +97,10 @@ vi.mock("@/features/terminal/ghostty/webgl/WebGlTerminalSurface", () => ({
     readonly eventTarget = renderer.eventTarget;
   },
 }));
+const cancelPendingPastes = vi.hoisted(() => vi.fn());
 vi.mock("@/features/terminal/ghostty/input/GhosttyInputController", () => ({
   GhosttyInputController: class {
+    cancelPendingPastes = cancelPendingPastes;
     dispose() {}
   },
 }));
@@ -164,6 +169,61 @@ afterEach(() => {
 });
 
 describe("shared terminal session", () => {
+  it("cancels pending clipboard reads on a command bar interrupt", async () => {
+    mount(document.createElement("div")).setPresentation(true, true);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    expect(interruptGhosttySession(leafId)).toBe(true);
+    expect(cancelPendingPastes).toHaveBeenCalledOnce();
+  });
+
+  it("cancels a late paste only after the terminal accepts a submission", async () => {
+    const nativeInput = vi
+      .fn()
+      .mockReturnValueOnce(false)
+      .mockReturnValue(true);
+    const model = { ...core.model, nativeInput };
+    native.mockResolvedValueOnce({ ...core, model });
+    mount(document.createElement("div")).setPresentation(true, false);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    expect(submitToGhosttySession(leafId, "echo test")).toBe(false);
+    expect(cancelPendingPastes).not.toHaveBeenCalled();
+    expect(submitToGhosttySession(leafId, "echo test")).toBe(true);
+    expect(cancelPendingPastes).toHaveBeenCalledOnce();
+  });
+
+  it("drops pending pastes when input switches between a CLI and the block prompt", async () => {
+    const attach = vi
+      .spyOn(GhosttyBlockSession.prototype, "attach")
+      .mockResolvedValue();
+    const input = vi
+      .spyOn(renderer, "inputElement")
+      .mockReturnValue(document.createElement("textarea"));
+    try {
+      mount(document.createElement("div"), {}, true).setPresentation(
+        true,
+        false,
+      );
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      const blocks = ghosttyBlocks(leafId);
+      if (!blocks?.modeEffect) throw new Error("Missing block input switch");
+      const mode = vi.spyOn(blocks, "getMode");
+      mode.mockReturnValue("running");
+      blocks.modeEffect();
+      expect(cancelPendingPastes).not.toHaveBeenCalled();
+      mode.mockReturnValue("prompt");
+      blocks.modeEffect();
+      blocks.modeEffect();
+      expect(cancelPendingPastes).toHaveBeenCalledOnce();
+      mode.mockReturnValue("running");
+      blocks.modeEffect();
+      mode.mockRestore();
+      expect(cancelPendingPastes).toHaveBeenCalledTimes(2);
+    } finally {
+      input.mockRestore();
+      attach.mockRestore();
+    }
+  });
+
   it("prepares the block model before opening a block PTY", async () => {
     const attach = vi
       .spyOn(GhosttyBlockSession.prototype, "attach")
