@@ -55,6 +55,34 @@ fn encoding_uses_live_terminal_modes() {
 }
 
 #[test]
+fn rectangle_preserves_rows_across_scrollback_pages() {
+    let mut term = Terminal::new(100, 8, 2_000).unwrap();
+    term.write(&b"alpha xyz\r\n".repeat(1_000));
+    let start = Cell { row: 0, col: 6 };
+    let end = Cell { row: 999, col: 8 };
+    term.select_rectangle(Some((start, end)), true).unwrap();
+    let text = term.text_rectangle(start, end, true).unwrap();
+    assert_eq!(text, ["xyz"; 1_000].join("\n").as_bytes());
+    assert_eq!(term.current_selection().unwrap(), Some((start, end, true)));
+}
+
+#[test]
+fn rectangle_distinguishes_wrap_padding_from_the_tail_of_a_wide_glyph() {
+    let mut term = Terminal::new(6, 4, 0).unwrap();
+    term.write("abcde界ix y z  ".as_bytes());
+    let start = Cell { row: 0, col: 5 };
+    let end = Cell { row: 2, col: 5 };
+    assert_eq!(term.text_rectangle(start, end, true).unwrap(), b"\ny\n");
+
+    let mut term = Terminal::new(6, 4, 0).unwrap();
+    term.write("abcd界efgh語xyzw🔴".as_bytes());
+    assert_eq!(
+        term.text_rectangle(start, end, true).unwrap(),
+        "界\n語\n🔴".as_bytes()
+    );
+}
+
+#[test]
 fn ranges_search_and_pins_survive_reflow() {
     let mut t = Terminal::new(12, 3, 100).unwrap();
     t.write(b"ab NEEDLE cd\r\nneedle");

@@ -205,12 +205,6 @@ impl Terminal {
         end: Cell,
         rectangle: bool,
     ) -> Result<Vec<u8>, Error> {
-        let selection = sys::GhosttySelection {
-            rectangle,
-            ..self.selection(start, end)?
-        };
-        // A rectangle captures physical rows even across soft wraps.
-        let unwrap = !rectangle;
         let mut formatter = ptr::null_mut();
         unsafe {
             check(sys::ghostty_formatter_terminal_new(
@@ -219,19 +213,41 @@ impl Terminal {
                 self.raw,
             ))?;
             let result = (|| {
-                check(sys::ghostty_formatter_set(
-                    formatter,
-                    sys::GHOSTTY_FORMATTER_OPT_SELECTION,
-                    ptr::from_ref(&selection).cast(),
-                ))?;
+                let unwrap = !rectangle;
                 check(sys::ghostty_formatter_set(
                     formatter,
                     sys::GHOSTTY_FORMATTER_OPT_UNWRAP,
                     ptr::from_ref(&unwrap).cast(),
                 ))?;
-                read_buffer(|buf, cap, written| {
-                    sys::ghostty_formatter_format_buf(formatter, buf, cap, written)
-                })
+                let format = |start, end| {
+                    let selection = sys::GhosttySelection {
+                        rectangle,
+                        ..self.selection(start, end)?
+                    };
+                    check(sys::ghostty_formatter_set(
+                        formatter,
+                        sys::GHOSTTY_FORMATTER_OPT_SELECTION,
+                        ptr::from_ref(&selection).cast(),
+                    ))?;
+                    read_buffer(|buf, cap, written| {
+                        sys::ghostty_formatter_format_buf(formatter, buf, cap, written)
+                    })
+                };
+                if !rectangle || start.row == end.row {
+                    return format(start, end);
+                }
+
+                // libghostty can omit separators at page boundaries and skip
+                // blank rows. Keep using its glyph handling within each row.
+                let first = start.row.min(end.row);
+                let mut text = Vec::new();
+                for row in first..=start.row.max(end.row) {
+                    if row != first {
+                        text.push(b'\n');
+                    }
+                    text.extend(format(Cell { row, ..start }, Cell { row, ..end })?);
+                }
+                Ok(text)
             })();
             sys::ghostty_formatter_free(formatter);
             result
