@@ -149,37 +149,40 @@ export function windowFrameNeeded(state: {
   );
 }
 
+type WindowCanvasHooks = { readonly requestFrame: () => void };
+
 export class WebGpuWindowCanvas {
+  readonly #hooks: WindowCanvasHooks;
   readonly canvas: HTMLCanvasElement;
-  private readonly context: GPUCanvasContext;
-  private readonly backing: CanvasBackingStore;
-  private readonly panes = new Map<WindowCanvasPane, PaneState>();
-  private readonly observer: ResizeObserver;
-  private readonly pixelRatioMonitor: DevicePixelRatioMonitor;
-  private readonly unsubscribeGesture: () => void;
-  private area: HTMLElement | null = null;
-  private areaCss: CssRect | null = null;
-  private areaDevice: { width: number; height: number } | null = null;
-  private scale = devicePixelScale();
-  private generation: number;
-  private device: GPUDevice;
-  private gestureActive = terminalResizeInteractionActive();
-  private gestureStartInner: CssSize = windowInnerSize();
-  private layoutStale = true;
-  private dirty = true;
-  private shown = false;
-  private hideTimer: ReturnType<typeof setTimeout> | null = null;
-  private lastGeometryCheck = Number.NEGATIVE_INFINITY;
-  private reallocations = 0;
-  private frames = 0;
-  private geometryChecks = 0;
-  private geometryCorrections = 0;
-  private reconfigurations = 0;
-  private disposed = false;
+  readonly #context: GPUCanvasContext;
+  readonly #backing: CanvasBackingStore;
+  readonly #panes = new Map<WindowCanvasPane, PaneState>();
+  readonly #observer: ResizeObserver;
+  readonly #pixelRatioMonitor: DevicePixelRatioMonitor;
+  readonly #unsubscribeGesture: () => void;
+  #area: HTMLElement | null = null;
+  #areaCss: CssRect | null = null;
+  #areaDevice: { width: number; height: number } | null = null;
+  #scale = devicePixelScale();
+  #generation: number;
+  #device: GPUDevice;
+  #gestureActive = terminalResizeInteractionActive();
+  #gestureStartInner: CssSize = windowInnerSize();
+  #layoutStale = true;
+  #dirty = true;
+  #shown = false;
+  #hideTimer: ReturnType<typeof setTimeout> | null = null;
+  #lastGeometryCheck = Number.NEGATIVE_INFINITY;
+  #reallocations = 0;
+  #frames = 0;
+  #geometryChecks = 0;
+  #geometryCorrections = 0;
+  #reconfigurations = 0;
+  #disposed = false;
 
   constructor(
     configuration: WindowCanvasConfiguration,
-    private readonly hooks: { readonly requestFrame: () => void },
+    hooks: WindowCanvasHooks,
   ) {
     const canvas = document.createElement("canvas");
     canvas.setAttribute("aria-hidden", "true");
@@ -201,37 +204,38 @@ export class WebGpuWindowCanvas {
       canvas.height = 1;
       throw error;
     }
+    this.#hooks = hooks;
     this.canvas = canvas;
-    this.context = context;
-    this.generation = configuration.generation;
-    this.device = configuration.device;
-    this.backing = new CanvasBackingStore(canvas);
-    this.observer = new ResizeObserver(() => {
-      if (!this.area) return;
+    this.#context = context;
+    this.#generation = configuration.generation;
+    this.#device = configuration.device;
+    this.#backing = new CanvasBackingStore(canvas);
+    this.#observer = new ResizeObserver(() => {
+      if (!this.#area) return;
       noteTerminalHostResize(this);
-      this.measureArea();
+      this.#measureArea();
     });
-    this.pixelRatioMonitor = new DevicePixelRatioMonitor(() =>
-      this.measureArea(),
+    this.#pixelRatioMonitor = new DevicePixelRatioMonitor(() =>
+      this.#measureArea(),
     );
-    this.unsubscribeGesture = subscribeTerminalResizeInteraction((active) => {
-      this.gestureActive = active;
+    this.#unsubscribeGesture = subscribeTerminalResizeInteraction((active) => {
+      this.#gestureActive = active;
       if (active) {
-        this.gestureStartInner = windowInnerSize();
+        this.#gestureStartInner = windowInnerSize();
         return;
       }
       // The gesture is over: shrink the backing to the area, once.
-      this.restage();
-      this.requestFrame();
+      this.#restage();
+      this.#requestFrame();
     });
   }
 
   get hostArea(): HTMLElement | null {
-    return this.area;
+    return this.#area;
   }
 
   get paneCount(): number {
-    return this.panes.size;
+    return this.#panes.size;
   }
 
   /**
@@ -239,88 +243,88 @@ export class WebGpuWindowCanvas {
    * following the area's size. The same element moves to a new area when the old one is gone.
    */
   mount(area: HTMLElement): void {
-    if (this.area === area) return;
-    if (this.area) {
-      this.observer.disconnect();
-      this.pixelRatioMonitor.stop();
-      window.removeEventListener?.("resize", this.handleWindowResize);
+    if (this.#area === area) return;
+    if (this.#area) {
+      this.#observer.disconnect();
+      this.#pixelRatioMonitor.stop();
+      window.removeEventListener?.("resize", this.#handleWindowResize);
     }
-    this.area = area;
+    this.#area = area;
     area.insertBefore(this.canvas, area.firstChild);
     try {
-      this.observer.observe(area, { box: "device-pixel-content-box" });
+      this.#observer.observe(area, { box: "device-pixel-content-box" });
     } catch {
-      this.observer.observe(area);
+      this.#observer.observe(area);
     }
-    window.addEventListener?.("resize", this.handleWindowResize);
-    this.pixelRatioMonitor.start();
-    this.measureArea();
-    this.layoutStale = true;
-    this.dirty = true;
+    window.addEventListener?.("resize", this.#handleWindowResize);
+    this.#pixelRatioMonitor.start();
+    this.#measureArea();
+    this.#layoutStale = true;
+    this.#dirty = true;
   }
 
   addPane(pane: WindowCanvasPane, host: HTMLElement): PaneBinding {
     const state: PaneState = { host, css: null, rect: null, drawn: false };
-    this.panes.set(pane, state);
-    this.layoutStale = true;
-    this.dirty = true;
+    this.#panes.set(pane, state);
+    this.#layoutStale = true;
+    this.#dirty = true;
     return {
       setBounds: (bounds) => {
-        if (!this.panes.has(pane) || cssRectsEqual(state.css, bounds)) return;
+        if (!this.#panes.has(pane) || cssRectsEqual(state.css, bounds)) return;
         if (__TERAX_BENCH__ && pane.benchId !== undefined)
           smoothHooks()?.rect(pane.benchId, performance.now());
         state.css = bounds;
-        this.layoutStale = true;
+        this.#layoutStale = true;
       },
       rect: () => state.rect,
       invalidate: () => {
-        if (!this.panes.has(pane)) return;
-        this.dirty = true;
+        if (!this.#panes.has(pane)) return;
+        this.#dirty = true;
       },
     };
   }
 
   removePane(pane: WindowCanvasPane): void {
-    if (!this.panes.delete(pane)) return;
-    this.layoutStale = true;
-    this.dirty = true;
-    if (this.panes.size === 0) this.hide();
+    if (!this.#panes.delete(pane)) return;
+    this.#layoutStale = true;
+    this.#dirty = true;
+    if (this.#panes.size === 0) this.#hide();
   }
 
   hasPane(pane: WindowCanvasPane): boolean {
-    return this.panes.has(pane);
+    return this.#panes.has(pane);
   }
 
   firstPane(): WindowCanvasPane | undefined {
-    return this.panes.keys().next().value;
+    return this.#panes.keys().next().value;
   }
 
   /** True while something outside the panes asks for a redraw. */
   get isDirty(): boolean {
-    return this.dirty;
+    return this.#dirty;
   }
 
   /** The window must draw again (resumed from a pause, a device change). */
   markDirty(): void {
-    this.dirty = true;
+    this.#dirty = true;
   }
 
   /** The canvas now belongs to a replacement device: same element, same swapchain. */
   reconfigure(configuration: WindowCanvasConfiguration): void {
-    if (this.disposed || configuration.generation === this.generation) return;
-    this.context.configure({
+    if (this.#disposed || configuration.generation === this.#generation) return;
+    this.#context.configure({
       device: configuration.device,
       format: configuration.format,
       alphaMode: "opaque",
     });
-    this.generation = configuration.generation;
-    this.device = configuration.device;
-    this.reconfigurations += 1;
-    this.restage();
-    this.dirty = true;
+    this.#generation = configuration.generation;
+    this.#device = configuration.device;
+    this.#reconfigurations += 1;
+    this.#restage();
+    this.#dirty = true;
     // Reconfiguring cleared the canvas, and the panes cover it again (`handleDeviceLoss`):
     // each one is revealed anew by the first frame the replacement device draws for it.
-    for (const state of this.panes.values()) state.drawn = false;
+    for (const state of this.#panes.values()) state.drawn = false;
   }
 
   /**
@@ -329,7 +333,7 @@ export class WebGpuWindowCanvas {
    */
   beginFrame(): WindowFrameStart {
     const benchStart = __TERAX_BENCH__ ? performance.now() : 0;
-    const reallocated = this.backing.commit();
+    const reallocated = this.#backing.commit();
     if (reallocated) {
       if (__TERAX_BENCH__) {
         const now = performance.now();
@@ -338,25 +342,25 @@ export class WebGpuWindowCanvas {
           now - benchStart,
           this.canvas.width,
           this.canvas.height,
-          this.gestureActive,
-          this.areaDevice
-            ? `${this.areaDevice.width}x${this.areaDevice.height}`
+          this.#gestureActive,
+          this.#areaDevice
+            ? `${this.#areaDevice.width}x${this.#areaDevice.height}`
             : "-",
         );
       }
-      this.reallocations += 1;
-      this.layoutStale = true;
+      this.#reallocations += 1;
+      this.#layoutStale = true;
     }
     const moved: WindowCanvasPane[] = [];
-    if (this.layoutStale) {
-      this.layoutStale = false;
-      const area = this.areaCss;
-      const size = this.backing.size;
-      for (const [pane, state] of this.panes) {
+    if (this.#layoutStale) {
+      this.#layoutStale = false;
+      const area = this.#areaCss;
+      const size = this.#backing.size;
+      for (const [pane, state] of this.#panes) {
         const next =
           area && state.css
             ? clampToCanvas(
-                snapPaneRect(state.css, area, this.scale),
+                snapPaneRect(state.css, area, this.#scale),
                 size.width,
                 size.height,
               )
@@ -375,14 +379,14 @@ export class WebGpuWindowCanvas {
 
   /** Takes and clears the "something outside the panes changed" flag. */
   consumeDirty(): boolean {
-    const dirty = this.dirty;
-    this.dirty = false;
+    const dirty = this.#dirty;
+    this.#dirty = false;
     return dirty;
   }
 
   drawableCount(): number {
     let count = 0;
-    for (const [pane, state] of this.panes) {
+    for (const [pane, state] of this.#panes) {
       if (state.rect && pane.drawable()) count += 1;
     }
     return count;
@@ -398,7 +402,7 @@ export class WebGpuWindowCanvas {
   ): WindowFrameResult {
     let clear: GPUColor | null = null;
     const drawable: Array<[WindowCanvasPane, PaneState]> = [];
-    for (const entry of this.panes) {
+    for (const entry of this.#panes) {
       if (!entry[1].rect || !entry[0].drawable()) continue;
       drawable.push(entry);
       clear ??= rgbClear(entry[0].background());
@@ -408,7 +412,7 @@ export class WebGpuWindowCanvas {
       label: "Terax terminal window pass",
       colorAttachments: [
         {
-          view: this.context.getCurrentTexture().createView(),
+          view: this.#context.getCurrentTexture().createView(),
           clearValue: clear,
           loadOp: "clear",
           storeOp: "store",
@@ -432,8 +436,8 @@ export class WebGpuWindowCanvas {
       for (const [pane] of drawable)
         if (pane.benchId !== undefined) smoothHooks()?.drawn(pane.benchId, now);
     }
-    this.frames += 1;
-    this.show();
+    this.#frames += 1;
+    this.#show();
     return { drawn: drawable.length, revealed };
   }
 
@@ -442,12 +446,15 @@ export class WebGpuWindowCanvas {
    * and only while producing frames. Idle windows do no work.
    */
   verifyGeometry(now: number): void {
-    if (!this.area || now - this.lastGeometryCheck < GEOMETRY_CHECK_INTERVAL_MS)
+    if (
+      !this.#area ||
+      now - this.#lastGeometryCheck < GEOMETRY_CHECK_INTERVAL_MS
+    )
       return;
-    this.lastGeometryCheck = now;
-    this.geometryChecks += 1;
-    if (this.readAreaRect()) this.geometryCorrections += 1;
-    for (const state of this.panes.values()) {
+    this.#lastGeometryCheck = now;
+    this.#geometryChecks += 1;
+    if (this.#readAreaRect()) this.#geometryCorrections += 1;
+    for (const state of this.#panes.values()) {
       const rect = state.host.getBoundingClientRect();
       const next: CssRect = {
         left: rect.left,
@@ -457,56 +464,56 @@ export class WebGpuWindowCanvas {
       };
       if (cssRectsEqual(state.css, next)) continue;
       // Count corrections only after the pane has its first measurement.
-      if (state.css) this.geometryCorrections += 1;
+      if (state.css) this.#geometryCorrections += 1;
       state.css = next;
-      this.layoutStale = true;
+      this.#layoutStale = true;
     }
-    if (this.layoutStale) this.dirty = true;
+    if (this.#layoutStale) this.#dirty = true;
   }
 
   diagnostics(): WindowCanvasStats {
     let drawable = 0;
-    for (const [pane, state] of this.panes) {
+    for (const [pane, state] of this.#panes) {
       if (state.rect && pane.drawable()) drawable += 1;
     }
     return {
       width: this.canvas.width,
       height: this.canvas.height,
       colorBytes: this.canvas.width * this.canvas.height * 4,
-      panes: this.panes.size,
+      panes: this.#panes.size,
       drawable,
-      reallocations: this.reallocations,
-      frames: this.frames,
-      geometryChecks: this.geometryChecks,
-      geometryCorrections: this.geometryCorrections,
-      gestureActive: this.gestureActive,
-      reconfigured: this.reconfigurations,
+      reallocations: this.#reallocations,
+      frames: this.#frames,
+      geometryChecks: this.#geometryChecks,
+      geometryCorrections: this.#geometryCorrections,
+      gestureActive: this.#gestureActive,
+      reconfigured: this.#reconfigurations,
     };
   }
 
   /** Final teardown, only when the runtime itself goes away for good. */
   dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true;
-    this.observer.disconnect();
-    this.pixelRatioMonitor.stop();
-    this.unsubscribeGesture();
-    if (this.hideTimer !== null) clearTimeout(this.hideTimer);
-    window.removeEventListener?.("resize", this.handleWindowResize);
-    this.panes.clear();
-    this.context.unconfigure();
+    if (this.#disposed) return;
+    this.#disposed = true;
+    this.#observer.disconnect();
+    this.#pixelRatioMonitor.stop();
+    this.#unsubscribeGesture();
+    if (this.#hideTimer !== null) clearTimeout(this.#hideTimer);
+    window.removeEventListener?.("resize", this.#handleWindowResize);
+    this.#panes.clear();
+    this.#context.unconfigure();
     this.canvas.remove();
-    this.area = null;
+    this.#area = null;
   }
 
-  private readonly handleWindowResize = (): void => {
-    this.measureArea();
+  readonly #handleWindowResize = (): void => {
+    this.#measureArea();
   };
 
-  private measureArea(): void {
-    if (!this.area) return;
-    this.readAreaRect();
-    this.requestFrame();
+  #measureArea(): void {
+    if (!this.#area) return;
+    this.#readAreaRect();
+    this.#requestFrame();
   }
 
   /**
@@ -514,8 +521,8 @@ export class WebGpuWindowCanvas {
    * can affect both the backing and the snap offset without changing the CSS box.
    * Only beginFrame commits the backing, including when a check repairs it.
    */
-  private readAreaRect(): boolean {
-    const area = this.area;
+  #readAreaRect(): boolean {
+    const area = this.#area;
     if (!area) return false;
     const rect = area.getBoundingClientRect();
     const next: CssRect = {
@@ -525,22 +532,23 @@ export class WebGpuWindowCanvas {
       height: rect.height,
     };
     const scale = devicePixelScale();
-    if (scale === this.scale && cssRectsEqual(this.areaCss, next)) return false;
-    this.areaCss = next;
-    this.scale = scale;
-    this.applyPosition(next);
+    if (scale === this.#scale && cssRectsEqual(this.#areaCss, next))
+      return false;
+    this.#areaCss = next;
+    this.#scale = scale;
+    this.#applyPosition(next);
     // Round up to cover the area. The host clips the surplus.
-    this.areaDevice = {
+    this.#areaDevice = {
       width: Math.ceil(next.width * scale - 1e-6),
       height: Math.ceil(next.height * scale - 1e-6),
     };
-    this.layoutStale = true;
-    this.restage();
+    this.#layoutStale = true;
+    this.#restage();
     return true;
   }
 
-  private applyPosition(area: CssRect): void {
-    const offset = snapOffsetCss(area.left, area.top, this.scale);
+  #applyPosition(area: CssRect): void {
+    const offset = snapOffsetCss(area.left, area.top, this.#scale);
     // A fractional transform resamples Chromium's already pixel-snapped canvas layer.
     // Position in layout instead, so snapping happens once, before compositing.
     const left = `${offset.x}px`;
@@ -549,46 +557,46 @@ export class WebGpuWindowCanvas {
     if (this.canvas.style.top !== top) this.canvas.style.top = top;
   }
 
-  private restage(): void {
-    const device = this.areaDevice;
-    const area = this.area;
+  #restage(): void {
+    const device = this.#areaDevice;
+    const area = this.#area;
     if (!device || !area || device.width < 1 || device.height < 1) return;
     // A texture cannot exceed the device limit; an area that does is drawn up to it.
-    const limit = this.device.limits?.maxTextureDimension2D ?? 8192;
-    this.backing.stage(
+    const limit = this.#device.limits?.maxTextureDimension2D ?? 8192;
+    this.#backing.stage(
       device.width,
       device.height,
-      this.scale,
-      this.gestureGrowth(area),
+      this.#scale,
+      this.#gestureGrowth(area),
       limit,
     );
-    this.layoutStale = true;
+    this.#layoutStale = true;
   }
 
   /** During a drag the canvas never shrinks and grows once, to the bound the drag cannot exceed. */
-  private gestureGrowth(area: HTMLElement): GestureGrowth | undefined {
-    if (!this.gestureActive) return undefined;
+  #gestureGrowth(area: HTMLElement): GestureGrowth | undefined {
+    if (!this.#gestureActive) return undefined;
     return () =>
       gestureBackingBound(
         measureGestureBackingEnvironment(
           area,
-          this.gestureStartInner,
-          this.scale,
-          this.device.limits?.maxTextureDimension2D ?? 8192,
+          this.#gestureStartInner,
+          this.#scale,
+          this.#device.limits?.maxTextureDimension2D ?? 8192,
         ),
       );
   }
 
-  private requestFrame(): void {
-    this.dirty = true;
-    this.hooks.requestFrame();
+  #requestFrame(): void {
+    this.#dirty = true;
+    this.#hooks.requestFrame();
   }
 
-  private show(): void {
-    if (this.hideTimer !== null) clearTimeout(this.hideTimer);
-    this.hideTimer = null;
-    if (this.shown) return;
-    this.shown = true;
+  #show(): void {
+    if (this.#hideTimer !== null) clearTimeout(this.#hideTimer);
+    this.#hideTimer = null;
+    if (this.#shown) return;
+    this.#shown = true;
     this.canvas.style.visibility = "visible";
   }
 
@@ -597,12 +605,12 @@ export class WebGpuWindowCanvas {
    * just before the new ones join, and toggling the visibility of a presented WebGPU canvas
    * makes the engine rebuild its layer, so a switch must not toggle it.
    */
-  private hide(): void {
-    if (!this.shown || this.hideTimer !== null) return;
-    this.hideTimer = setTimeout(() => {
-      this.hideTimer = null;
-      if (this.panes.size > 0) return;
-      this.shown = false;
+  #hide(): void {
+    if (!this.#shown || this.#hideTimer !== null) return;
+    this.#hideTimer = setTimeout(() => {
+      this.#hideTimer = null;
+      if (this.#panes.size > 0) return;
+      this.#shown = false;
       this.canvas.style.visibility = "hidden";
     }, HIDE_DELAY_MS);
   }

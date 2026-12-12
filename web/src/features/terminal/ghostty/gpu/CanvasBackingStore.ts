@@ -28,25 +28,27 @@ export type GestureGrowth = () => {
  * not one per step.
  */
 export class CanvasBackingStore {
-  private presented = false;
-  private targetWidth: number;
-  private targetHeight: number;
-  private targetCssWidth: string;
-  private targetCssHeight: string;
+  readonly #canvas: CanvasTarget;
+  #presented = false;
+  #targetWidth: number;
+  #targetHeight: number;
+  #targetCssWidth: string;
+  #targetCssHeight: string;
 
-  constructor(private readonly canvas: CanvasTarget) {
-    this.targetWidth = canvas.width;
-    this.targetHeight = canvas.height;
-    this.targetCssWidth = canvas.style.width;
-    this.targetCssHeight = canvas.style.height;
+  constructor(canvas: CanvasTarget) {
+    this.#canvas = canvas;
+    this.#targetWidth = canvas.width;
+    this.#targetHeight = canvas.height;
+    this.#targetCssWidth = canvas.style.width;
+    this.#targetCssHeight = canvas.style.height;
   }
 
   get pending(): boolean {
     return (
-      this.canvas.width !== this.targetWidth ||
-      this.canvas.height !== this.targetHeight ||
-      this.canvas.style.width !== this.targetCssWidth ||
-      this.canvas.style.height !== this.targetCssHeight
+      this.#canvas.width !== this.#targetWidth ||
+      this.#canvas.height !== this.#targetHeight ||
+      this.#canvas.style.width !== this.#targetCssWidth ||
+      this.#canvas.style.height !== this.#targetCssHeight
     );
   }
 
@@ -62,23 +64,24 @@ export class CanvasBackingStore {
     const ratio = Number.isFinite(scale) && scale > 0 ? scale : 1;
     let nextTargetWidth = requiredWidth;
     let nextTargetHeight = requiredHeight;
-    if (this.presented && gesture) {
+    if (this.#presented && gesture) {
       const grows =
-        requiredWidth > this.targetWidth || requiredHeight > this.targetHeight;
+        requiredWidth > this.#targetWidth ||
+        requiredHeight > this.#targetHeight;
       const bound = grows ? gesture() : null;
       nextTargetWidth = gestureDimension(
-        this.targetWidth,
+        this.#targetWidth,
         requiredWidth,
         bound?.width,
       );
       nextTargetHeight = gestureDimension(
-        this.targetHeight,
+        this.#targetHeight,
         requiredHeight,
         bound?.height,
       );
-    } else if (this.presented) {
-      nextTargetWidth = reusableDimension(this.targetWidth, requiredWidth);
-      nextTargetHeight = reusableDimension(this.targetHeight, requiredHeight);
+    } else if (this.#presented) {
+      nextTargetWidth = reusableDimension(this.#targetWidth, requiredWidth);
+      nextTargetHeight = reusableDimension(this.#targetHeight, requiredHeight);
     }
     // Rounding up or reusing storage from a previous device can exceed
     // the current device limit even when the requested size fits.
@@ -87,38 +90,38 @@ export class CanvasBackingStore {
     const targetCssWidth = `${nextTargetWidth / ratio}px`;
     const targetCssHeight = `${nextTargetHeight / ratio}px`;
     const changed =
-      this.targetWidth !== nextTargetWidth ||
-      this.targetHeight !== nextTargetHeight ||
-      this.targetCssWidth !== targetCssWidth ||
-      this.targetCssHeight !== targetCssHeight;
-    this.targetWidth = nextTargetWidth;
-    this.targetHeight = nextTargetHeight;
-    this.targetCssWidth = targetCssWidth;
-    this.targetCssHeight = targetCssHeight;
+      this.#targetWidth !== nextTargetWidth ||
+      this.#targetHeight !== nextTargetHeight ||
+      this.#targetCssWidth !== targetCssWidth ||
+      this.#targetCssHeight !== targetCssHeight;
+    this.#targetWidth = nextTargetWidth;
+    this.#targetHeight = nextTargetHeight;
+    this.#targetCssWidth = targetCssWidth;
+    this.#targetCssHeight = targetCssHeight;
     return changed;
   }
 
   commit(): boolean {
     if (!this.pending) return false;
-    this.presented = true;
-    if (this.canvas.style.width !== this.targetCssWidth) {
-      this.canvas.style.width = this.targetCssWidth;
+    this.#presented = true;
+    if (this.#canvas.style.width !== this.#targetCssWidth) {
+      this.#canvas.style.width = this.#targetCssWidth;
     }
-    if (this.canvas.style.height !== this.targetCssHeight) {
-      this.canvas.style.height = this.targetCssHeight;
+    if (this.#canvas.style.height !== this.#targetCssHeight) {
+      this.#canvas.style.height = this.#targetCssHeight;
     }
-    if (this.canvas.width !== this.targetWidth) {
-      this.canvas.width = this.targetWidth;
+    if (this.#canvas.width !== this.#targetWidth) {
+      this.#canvas.width = this.#targetWidth;
     }
-    if (this.canvas.height !== this.targetHeight) {
-      this.canvas.height = this.targetHeight;
+    if (this.#canvas.height !== this.#targetHeight) {
+      this.#canvas.height = this.#targetHeight;
     }
     return true;
   }
 
   /** The backing size (device pixels) the canvas holds right now. */
   get size(): { readonly width: number; readonly height: number } {
-    return { width: this.canvas.width, height: this.canvas.height };
+    return { width: this.#canvas.width, height: this.#canvas.height };
   }
 }
 
