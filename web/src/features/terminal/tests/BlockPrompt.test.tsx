@@ -215,31 +215,6 @@ it("routes command history, paste, shortcuts, interrupt and live presentation se
     "editor",
   );
 
-  const setData = vi.fn();
-  mocks.selectedText.mockReturnValue("terminal selection");
-  const copy = (handled = false) => {
-    const event = new Event("copy", { bubbles: true, cancelable: true });
-    if (handled) event.preventDefault();
-    Object.defineProperty(event, "clipboardData", { value: { setData } });
-    handle.options.parent.dispatchEvent(event);
-    return event;
-  };
-  expect(copy().defaultPrevented).toBe(true);
-  expect(setData).toHaveBeenCalledWith("text/plain", "terminal selection");
-  mocks.copyNativeSelection.mockReturnValueOnce(true);
-  expect(copy().defaultPrevented).toBe(true);
-  expect(mocks.copyNativeSelection).toHaveBeenLastCalledWith(3);
-  expect(mocks.selectedText).toHaveBeenCalledOnce();
-  expect(copy(true).defaultPrevented).toBe(true);
-  const selection = handle.view.state.selection;
-  selection.ranges = [selection.main, { empty: false }];
-  expect(copy().defaultPrevented).toBe(false);
-  selection.main.empty = false;
-  selection.ranges = [selection.main];
-  expect(copy().defaultPrevented).toBe(false);
-  expect(mocks.copyNativeSelection).toHaveBeenCalledTimes(2);
-  expect(setData).toHaveBeenCalledOnce();
-
   setFont({ family: "Menlo", size: 17, weight: "500" });
   setShortcut("Alt S");
   flush();
@@ -251,3 +226,43 @@ it("routes command history, paste, shortcuts, interrupt and live presentation se
   expect(handle.retheme.mock.calls).toHaveLength(earlier + 1);
   expect(handle.retheme).toHaveBeenLastCalledWith("Menlo", 17, "500");
 });
+
+it.each(["copy", "cut"])(
+  "routes %s to selected output when the prompt has no selection",
+  (type) => {
+    mocks.states.set(3, mocks.leaf("prompt", "git status"));
+    settings();
+    render(() => <BlockPrompt leafId={3} focused shortcut="Ctrl U" />);
+    flush();
+    const handle = lastEditor();
+    const setData = vi.fn();
+    mocks.selectedText.mockReturnValueOnce("terminal selection");
+    const dispatch = (handled = false) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      if (handled) event.preventDefault();
+      Object.defineProperty(event, "clipboardData", { value: { setData } });
+      handle.options.parent.dispatchEvent(event);
+      return event;
+    };
+    expect(dispatch().defaultPrevented).toBe(true);
+    expect(setData).toHaveBeenCalledWith("text/plain", "terminal selection");
+    mocks.copyNativeSelection.mockReturnValueOnce(true);
+    expect(dispatch().defaultPrevented).toBe(true);
+    expect(mocks.copyNativeSelection).toHaveBeenLastCalledWith(3);
+    expect(mocks.selectedText).toHaveBeenCalledOnce();
+    expect(dispatch(true).defaultPrevented).toBe(true);
+    const selection = handle.view.state.selection;
+    selection.ranges = [selection.main, { empty: false }];
+    expect(dispatch().defaultPrevented).toBe(false);
+    selection.main.empty = false;
+    selection.ranges = [selection.main];
+    expect(dispatch().defaultPrevented).toBe(false);
+    expect(mocks.copyNativeSelection).toHaveBeenCalledTimes(2);
+    expect(setData).toHaveBeenCalledOnce();
+    selection.main.empty = true;
+    expect(dispatch().defaultPrevented).toBe(false);
+    cleanup();
+    expect(dispatch().defaultPrevented).toBe(false);
+    expect(mocks.copyNativeSelection).toHaveBeenCalledTimes(3);
+  },
+);

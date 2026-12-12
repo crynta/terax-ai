@@ -123,10 +123,13 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       }
     };
     root.addEventListener("copy", copy, true);
+    // Otherwise CodeMirror cuts the entire draft line for an empty selection.
+    root.addEventListener("cut", copy, true);
     setEditor(handle);
     return () => {
       available = false;
       root.removeEventListener("copy", copy, true);
+      root.removeEventListener("cut", copy, true);
       state.draft = handle.getValue();
       activity(state.draft);
       state.focus = null;
