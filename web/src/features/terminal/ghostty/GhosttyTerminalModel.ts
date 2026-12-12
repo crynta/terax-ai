@@ -166,11 +166,8 @@ export interface GhosttyTerminalModelApi extends TerminalModel {
   revision(): number;
   viewportOriginLine(): number;
   bufferLineAtViewportRow(row: number): number;
-  wordRangeAt(point: TerminalBufferPoint): {
-    readonly start: number;
-    readonly end: number;
-  };
-  lineEndColumn(line: number): number;
+  /** Word and line hits omit wrap padding but keep both cells of a wide glyph. */
+  readCellLine(line: number, omitWrapPadding?: boolean): readonly string[];
   selectionText(selection: TerminalBufferSelection): string;
   selectionTextAsync?(selection: TerminalBufferSelection): Promise<string>;
   setSelection?(selection: TerminalBufferSelection | null): void;
@@ -192,7 +189,6 @@ export interface GhosttyTerminalModelApi extends TerminalModel {
   bufferCursorLine?(): number;
   bufferCursorColumn?(): number;
   readTextAsync?(maxLines: number): Promise<string>;
-  readCellLine?(line: number): readonly string[];
   readCellLinesAsync?(
     first: number,
     last: number,

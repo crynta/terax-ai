@@ -7,6 +7,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { PackedCellView } from "../../ghostty/core/packedCells";
 import { linkUriAt } from "../../ghostty/core/ViewportLinkResolver";
 import { GhosttyCoreRuntime } from "../../ghostty/GhosttyCoreRuntime";
+import { wordRange } from "../../ghostty/selection/selectionRanges";
 
 let wasmBytes: ArrayBuffer;
 let wasmModule: WebAssembly.Module;
@@ -602,7 +603,7 @@ describe("GhosttyCoreRuntime", () => {
         rectangular: true,
       }),
     ).toBe("one\ntwo\nthr");
-    expect(model.wordRangeAt({ line: 1, column: 6 })).toEqual({
+    expect(wordRange(model.readCellLine(1), 6)).toEqual({
       start: 5,
       end: 9,
     });

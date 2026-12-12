@@ -10,6 +10,7 @@ import type {
 import type {
   TeraxGhostty,
   TeraxGhosttyGpuRenderState,
+  TeraxGhosttyLine,
   TeraxGhosttyRenderBase,
   TeraxGhosttyRenderState,
   TeraxGhosttyTerminal,
@@ -43,21 +44,14 @@ import type {
   GhosttySearchViewportSpan,
   GhosttyTerminalModelApi,
   GhosttyTerminalModelOptions,
-  TerminalBufferPoint,
   TerminalBufferSelection,
 } from "./GhosttyTerminalModel";
 
-const MAX_DIMENSION = 4_096;
-const MAX_CELLS = 1_048_576;
+const SELECTION_BATCH_CELLS = 4_096;
 const NO_DAMAGE: TerminalDamage = { kind: "none" };
 const FULL_DAMAGE: TerminalDamage = { kind: "full" };
 const NO_GLYPHS: readonly GhosttyGpuGlyph[] = Object.freeze([]);
 const NO_RANGES: readonly TerminalRowRange[] = Object.freeze([]);
-
-type BufferLine = {
-  readonly cells: string[];
-  readonly wrapped: boolean;
-};
 
 type ScrollPosition = {
   readonly offset: number;
@@ -131,7 +125,6 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     ghostty: TeraxGhostty,
     options: AdaptedGhosttyTerminalModelOptions,
   ) {
-    validateDimensions(options.cols, options.rows);
     this.backend = options.backend;
     this.#colsValue = options.cols;
     this.#rowsValue = options.rows;
@@ -314,7 +307,6 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
 
   resize(cols: number, rows: number): void {
     this.#assertLive();
-    validateDimensions(cols, rows);
     if (cols === this.#colsValue && rows === this.#rowsValue) return;
 
     this.#terminal.resize(cols, rows);
@@ -500,8 +492,7 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
       return "";
     }
     if (this.#renderFormatValue === "gpu") {
-      const line = this.#readBufferLine(this.viewportOriginLine() + row);
-      return line.cells[column] ?? "";
+      return this.readCellLine(this.viewportOriginLine() + row)[column] ?? "";
     }
     const state = this.#ensureRenderState();
     return this.#terminal.graphemeAt(state, row * state.cols + column);
@@ -523,7 +514,12 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
       linkIds: state.linkIds,
       rowWrapped: state.rowWrapped,
       hyperlinkAt: (index) => this.#terminal.hyperlinkAt(state, index),
-      readLines: (first, last) => this.#readBufferLines(first, last),
+      readLines: (first, last) => {
+        const result = new Map<number, TeraxGhosttyLine>();
+        const lines = this.#terminal.readLines(first, last);
+        for (let i = 0; i < lines.length; i++) result.set(first + i, lines[i]);
+        return result;
+      },
     };
   }
 
@@ -625,8 +621,12 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     this.#notifyDamage();
   }
 
-  readCellLine(line: number): readonly string[] {
-    return this.#readBufferLine(line).cells;
+  readCellLine(line: number, omitWrapPadding?: boolean): readonly string[] {
+    this.#assertLive();
+    // A vanished row must not resolve to the first or last surviving row.
+    return (
+      this.#terminal.readLines(line, line, omitWrapPadding)[0]?.cells ?? []
+    );
   }
 
   bufferCursorLine(): number {
@@ -639,75 +639,50 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     return this.#terminal.bufferCursorColumn();
   }
 
-  wordRangeAt(point: TerminalBufferPoint): {
-    readonly start: number;
-    readonly end: number;
-  } {
-    this.#assertLive();
-    const cells = this.#readBufferLine(point.line).cells;
-    const column = clampInteger(point.column, 0, this.#colsValue - 1);
-    const category = wordCategory(cells[column] ?? "");
-    let start = column;
-    let end = column;
-    while (start > 0 && wordCategory(cells[start - 1] ?? "") === category) {
-      start -= 1;
-    }
-    while (
-      end + 1 < this.#colsValue &&
-      wordCategory(cells[end + 1] ?? "") === category
-    ) {
-      end += 1;
-    }
-    return { start, end };
-  }
-
-  lineEndColumn(line: number): number {
-    this.#assertLive();
-    const cells = this.#readBufferLine(line).cells;
-    for (let column = cells.length - 1; column >= 0; column -= 1) {
-      if (cells[column].trim() !== "") return column;
-    }
-    return 0;
-  }
-
   selectionText(selection: TerminalBufferSelection): string {
-    this.#assertLive();
-    if (this.#terminal.selection()) return this.#terminal.selectionText();
-    const normalized = normalizeBufferSelection(selection);
-    const snapshots = this.#readBufferLines(
-      normalized.start.line,
-      normalized.end.line,
-    );
-    const lines: string[] = [];
+    let {
+      anchor: start,
+      focus: end,
+      rectangular,
+    } = this.trackedSelection() ?? selection;
+    // Ghostty handles both directions within a row.
+    if (start.line > end.line) [start, end] = [end, start];
+    // Ghostty distinguishes typed spaces at a soft wrap from wide-cell padding.
+    if (!rectangular)
+      return this.readTextRange(start.line, end.line, start.column, end.column);
 
-    for (
-      let line = normalized.start.line;
-      line <= normalized.end.line;
-      line += 1
-    ) {
-      const snapshot = snapshots.get(line) ?? emptyBufferLine(this.#colsValue);
-      const startColumn = selection.rectangular
-        ? normalized.left
-        : line === normalized.start.line
-          ? normalized.start.column
-          : 0;
-      const endColumn = selection.rectangular
-        ? normalized.right
-        : line === normalized.end.line
-          ? normalized.end.column
-          : this.#colsValue - 1;
-      let value = "";
-      for (let column = startColumn; column <= endColumn; column += 1) {
-        value += snapshot.cells[column] ?? "";
+    // A rectangle keeps physical rows, including empty ones and soft wraps.
+    const left = Math.min(start.column, end.column);
+    const right = Math.max(start.column, end.column);
+    const rows: string[] = [];
+    // Bound temporary decoded cells even on wide grids. The core reads up to 64 rows.
+    const batchRows = Math.max(
+      1,
+      Math.min(64, Math.floor(SELECTION_BATCH_CELLS / this.#colsValue)),
+    );
+    let line = start.line;
+    while (line <= end.line) {
+      const batch = this.#terminal.readLines(
+        line,
+        Math.min(end.line, line + batchRows - 1),
+        left === this.#colsValue - 1,
+      );
+      if (!batch.length) break;
+      for (const { cells } of batch) {
+        // Starting on a wide tail still selects its whole glyph.
+        const first = left > 0 && cells[left] === "" ? left - 1 : left;
+        // Match Ghostty. Non-breaking and full-width spaces are text.
+        let limit = Math.min(right + 1, cells.length);
+        while (
+          limit > first &&
+          (cells[limit - 1] === "" || cells[limit - 1] === " ")
+        )
+          limit--;
+        rows.push(cells.slice(first, limit).join(""));
       }
-      const text = value.trimEnd();
-      if (lines.length > 0 && !selection.rectangular && snapshot.wrapped) {
-        lines[lines.length - 1] += text;
-      } else {
-        lines.push(text);
-      }
+      line += batch.length;
     }
-    return lines.join("\n");
+    return rows.join("\n");
   }
 
   setSelection(selection: TerminalBufferSelection | null): void {
@@ -963,35 +938,6 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     }
   }
 
-  #readBufferLine(line: number): BufferLine {
-    const scrollbar = this.#terminal.scrollbar();
-    if (scrollbar.total === 0) return emptyBufferLine(this.#colsValue);
-    const safeLine = clampInteger(line, 0, scrollbar.total - 1);
-    return (
-      this.#readBufferLines(safeLine, safeLine).get(safeLine) ??
-      emptyBufferLine(this.#colsValue)
-    );
-  }
-
-  #readBufferLines(
-    firstLine: number,
-    lastLine: number,
-  ): Map<number, BufferLine> {
-    const result = new Map<number, BufferLine>();
-    const total = this.#terminal.scrollbar().total;
-    if (total === 0 || lastLine < firstLine) return result;
-
-    const first = clampInteger(firstLine, 0, total - 1);
-    const last = clampInteger(lastLine, first, total - 1);
-    // Decoded straight from the screen: the viewport, the render state and
-    // pending damage are untouched, and no presentation buffers are rebuilt.
-    const lines = this.#terminal.readLines(first, last);
-    for (let index = 0; index < lines.length; index += 1) {
-      result.set(first + index, lines[index]);
-    }
-    return result;
-  }
-
   #drainReplies(): void {
     if (!this.#replySink) return;
     const bytes = this.#terminal.drainOutputBytes();
@@ -1111,10 +1057,6 @@ class GhosttyRenderCellView implements TerminalCellReader {
   }
 }
 
-function emptyBufferLine(cols: number): BufferLine {
-  return { cells: Array.from({ length: cols }, () => ""), wrapped: false };
-}
-
 function rendererWidth(width: number): number {
   if (width === 1) return 2;
   if (width === 2 || width === 3) return 0;
@@ -1228,46 +1170,6 @@ function scrollPositionFromScrollbar(scrollbar: {
     offset: Math.max(0, history - Math.min(history, scrollbar.offset)),
     history,
   };
-}
-
-function validateDimensions(cols: number, rows: number): void {
-  if (
-    !Number.isSafeInteger(cols) ||
-    !Number.isSafeInteger(rows) ||
-    cols <= 0 ||
-    rows <= 0 ||
-    cols > MAX_DIMENSION ||
-    rows > MAX_DIMENSION ||
-    cols * rows > MAX_CELLS
-  ) {
-    throw new RangeError(`Invalid terminal dimensions: ${cols}x${rows}`);
-  }
-}
-
-function normalizeBufferSelection(selection: TerminalBufferSelection): {
-  readonly start: TerminalBufferPoint;
-  readonly end: TerminalBufferPoint;
-  readonly left: number;
-  readonly right: number;
-} {
-  const anchorFirst =
-    selection.anchor.line < selection.focus.line ||
-    (selection.anchor.line === selection.focus.line &&
-      selection.anchor.column <= selection.focus.column);
-  const start = anchorFirst ? selection.anchor : selection.focus;
-  const end = anchorFirst ? selection.focus : selection.anchor;
-  return {
-    start,
-    end,
-    left: Math.min(selection.anchor.column, selection.focus.column),
-    right: Math.max(selection.anchor.column, selection.focus.column),
-  };
-}
-
-function wordCategory(value: string): "space" | "word" | "punctuation" {
-  if (/\s/u.test(value)) return "space";
-  if (/^[\p{Letter}\p{Number}_]$/u.test(value)) return "word";
-  return "punctuation";
 }
 
 function clampInteger(value: number, min: number, max: number): number {

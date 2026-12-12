@@ -3,12 +3,17 @@ import { readFile } from "node:fs/promises";
 import {
   GPU_CELL_BYTES,
   TeraxGhostty,
+  TeraxGhosttyTerminal,
   decodeGpuCell,
 } from "@terax/ghostty-core/adapted";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { AdaptedGhosttyTerminalModel } from "../../ghostty/AdaptedGhosttyTerminalModel";
 import { linkUriAt } from "../../ghostty/core/ViewportLinkResolver";
 import type { GhosttyGpuFrame } from "../../ghostty/GhosttyTerminalModel";
+import {
+  lineEndColumn,
+  wordRange,
+} from "../../ghostty/selection/selectionRanges";
 
 const encoder = new TextEncoder();
 
@@ -248,6 +253,196 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
       }
     });
 
+    it.each(["abc界", "abc 界", "ab  cd"])(
+      "preserves real spaces and skips wrap padding in an unpinned range (%s)",
+      (text) => {
+        const { model, write } = create(4, 3);
+        try {
+          write(text);
+          model.consumeGpuFrame();
+          const anchor = { line: 0, column: 0 };
+          const focus = { line: 1, column: 1 };
+          expect(
+            model.selectionText({ anchor, focus, rectangular: false }),
+          ).toBe(text);
+          expect(
+            model.selectionText({
+              anchor: focus,
+              focus: anchor,
+              rectangular: false,
+            }),
+          ).toBe(text);
+          expect(model.trackedSelection()).toBeNull();
+          expect(model.consumeGpuFrame().damage.kind).toBe("none");
+        } finally {
+          model.dispose();
+        }
+      },
+    );
+
+    it.each([
+      ["abcdefghijklmnopqr", 1, 3, "bcd\nhij\nnop"],
+      ["abcdef  界KL🔴2345", 1, 3, "bcd\n 界\n🔴23"],
+      ["abcde界ix y z  ", 0, 5, "abcde\n界ix y\n z"],
+      ["abcde界ix y z  ", 5, 5, "\ny\n"],
+      ["abcd界efgh語xyzw🔴", 5, 5, "界\n語\n🔴"],
+      ["ab    \r\n      \r\n      ", 1, 3, "b\n\n"],
+    ] as const)(
+      "keeps physical rows when copying a rectangle from %s at columns %i to %i",
+      (text, left, right, expected) => {
+        const { model, write } = create(6, 4);
+        try {
+          write(text);
+          const range = {
+            anchor: { line: 2, column: left },
+            focus: { line: 0, column: right },
+            rectangular: true,
+          };
+          expect(model.selectionText(range)).toBe(expected);
+          model.setSelection(range);
+          expect(model.selectionText(range)).toBe(expected);
+          expect(model.trackedSelection()).toEqual(range);
+        } finally {
+          model.dispose();
+        }
+      },
+    );
+
+    it("rejects invalid grids before allocation or changing the current viewport", () => {
+      const { model, write } = create();
+      const allocate = vi.spyOn(core, "instantiate");
+      try {
+        write("active");
+        for (const [cols, rows] of [
+          [0, 24],
+          [80, -1],
+          [3.5, 1],
+          [1, Number.NaN],
+          [Number.POSITIVE_INFINITY, 1],
+          [4_097, 1],
+          [1, 4_097],
+          [1_025, 1_024],
+        ] as const) {
+          expect(() => create(cols, rows)).toThrow(RangeError);
+          expect(() => model.resize(cols, rows)).toThrow(RangeError);
+        }
+        expect(allocate).not.toHaveBeenCalled();
+        expect([model.cols, model.rows]).toEqual([40, 8]);
+        expect(model.readText(8)).toBe("active");
+      } finally {
+        allocate.mockRestore();
+        model.dispose();
+      }
+    });
+
+    it("keeps every row across scrollback pages when copying a rectangle", () => {
+      const { model, write } = create(100, 8);
+      try {
+        write("alpha xyz\r\n".repeat(1_000));
+        const range = {
+          anchor: { line: 999, column: 8 },
+          focus: { line: 0, column: 6 },
+          rectangular: true,
+        };
+        model.setSelection(range);
+        expect(model.selectionText(range)).toBe(
+          Array(1_000).fill("xyz").join("\n"),
+        );
+      } finally {
+        model.dispose();
+      }
+    });
+
+    it("trims ASCII padding but keeps Unicode spaces in both selection shapes", () => {
+      const { model, write } = create(8, 3);
+      try {
+        write("abc\u3000  \r\nA\u00a0\u202f \r\n\u2003 ");
+        const range = {
+          anchor: { line: 2, column: 7 },
+          focus: { line: 0, column: 0 },
+        };
+        for (const rectangular of [true, false]) {
+          expect(model.selectionText({ ...range, rectangular })).toBe(
+            "abc\u3000\nA\u00a0\u202f\n\u2003",
+          );
+        }
+        expect(lineEndColumn(model.readCellLine(0, true))).toBe(4);
+        expect(lineEndColumn(model.readCellLine(1, true))).toBe(2);
+      } finally {
+        model.dispose();
+      }
+    });
+
+    it("bounds decoded cells per batch when copying narrow columns on a wide grid", () => {
+      const { model, write } = create(512, 3);
+      const read = vi.spyOn(TeraxGhosttyTerminal.prototype, "readLines");
+      try {
+        const lines = Array.from({ length: 19 }, (_, i) => String(i));
+        write(lines.join("\r\n"));
+        read.mockClear();
+        expect(
+          model.selectionText({
+            anchor: { line: 0, column: 0 },
+            focus: { line: 18, column: 1 },
+            rectangular: true,
+          }),
+        ).toBe(lines.join("\n"));
+        expect(read.mock.calls.map(([from, to]) => [from, to])).toEqual([
+          [0, 7],
+          [8, 15],
+          [16, 18],
+        ]);
+      } finally {
+        read.mockRestore();
+        model.dispose();
+      }
+    });
+
+    it("keeps wide tails on both sides of a batch boundary without moving the pins", () => {
+      const { model, write } = create(8, 4);
+      const read = vi.spyOn(TeraxGhosttyTerminal.prototype, "readLines");
+      try {
+        const lines = Array.from({ length: 130 }, (_, i) =>
+          i % 2 === 0 ? "abcdef界" : "abcdef語",
+        );
+        write(lines.join("\r\n"));
+        const range = {
+          anchor: { line: 129, column: 7 },
+          focus: { line: 0, column: 7 },
+          rectangular: true,
+        };
+        model.setSelection(range);
+        read.mockClear();
+        expect(model.selectionText(range)).toBe(
+          lines.map((row) => row.slice(-1)).join("\n"),
+        );
+        expect(read.mock.calls.map(([from, to]) => [from, to])).toEqual([
+          [0, 63],
+          [64, 127],
+          [128, 129],
+        ]);
+        expect(model.trackedSelection()).toEqual(range);
+      } finally {
+        read.mockRestore();
+        model.dispose();
+      }
+    });
+
+    it("does not substitute a surviving row for an obsolete selection anchor", () => {
+      const { model, write } = create(10, 2);
+      try {
+        write("first\r\nlast");
+        model.consumeGpuFrame();
+        expect(model.readCellLine(-1)).toEqual([]);
+        expect(model.readCellLine(2)).toEqual([]);
+        expect(model.linkSource().readLines(2, 2).size).toBe(0);
+        expect(model.readCellLine(1).join("").trimEnd()).toBe("last");
+        expect(model.consumeGpuFrame().damage.kind).toBe("none");
+      } finally {
+        model.dispose();
+      }
+    });
+
     it("answers cursor, link, grapheme and line queries without disturbing the frame", () => {
       const { model, write } = create(60, 6);
       try {
@@ -261,11 +456,11 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
         expect(linkUriAt(model, 0, 1)).toBeNull();
         expect(model.grapheme(0, 0)).toBe("s");
         expect(model.readCellLine(1).slice(0, 6).join("")).toBe("second");
-        expect(model.wordRangeAt({ line: 1, column: 2 })).toEqual({
+        expect(wordRange(model.readCellLine(1), 2)).toEqual({
           start: 0,
           end: 5,
         });
-        expect(model.lineEndColumn(1)).toBe(5);
+        expect(lineEndColumn(model.readCellLine(1))).toBe(5);
         expect(
           model.selectionText({
             anchor: { line: 0, column: 0 },

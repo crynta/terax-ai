@@ -3,6 +3,7 @@ import type {
   TerminalBufferPoint,
   TerminalBufferSelection,
 } from "../GhosttyTerminalModel";
+import { lineEndColumn, wordRange } from "./selectionRanges";
 
 type SelectionMode = "character" | "word" | "line";
 const MOUSE_DRAG_THRESHOLD_PX = 3;
@@ -78,11 +79,6 @@ export class TerminalSelectionController {
       : null;
   }
 
-  contains(line: number, column: number): boolean {
-    const bounds = this.normalizedBounds();
-    return bounds ? selectionBoundsContain(bounds, line, column) : false;
-  }
-
   normalizedBounds(): TerminalSelectionBounds | null {
     const selection = this.value;
     return selection ? normalizeSelectionBounds(selection) : null;
@@ -93,11 +89,20 @@ export class TerminalSelectionController {
     if (tracked === undefined || selectionsEqual(this.selection, tracked)) {
       return false;
     }
+    // Pruning old rows shifts the pin without moving its column. Keep both
+    // edges even when that row is outside the native viewport. A rectangle
+    // can also extend its corner past the original word.
+    const keepRange =
+      this.anchorRange &&
+      this.selection &&
+      this.anchorRange.end < this.options.model.cols &&
+      (this.selection.anchor.column === tracked?.anchor.column ||
+        this.selection.anchor.column > this.anchorRange.end);
     this.selection = tracked;
     this.meaningful =
       tracked !== null && (this.meaningful || this.pointerId === null);
-    if (tracked && this.pointerId !== null) {
-      this.anchorRange = this.rangeForPoint(tracked.anchor, this.mode);
+    if (tracked && this.pointerId !== null && !keepRange) {
+      this.anchorRange = this.#rangeForPoint(tracked.anchor);
     }
     if (!tracked) {
       this.anchorRange = null;
@@ -166,6 +171,8 @@ export class TerminalSelectionController {
 
     const point = this.pointFromEvent(event);
     if (!point) return;
+    // Output may move or prune the pinned anchor before the next render.
+    if (event.shiftKey) this.reconcile();
     // Canceling mouse pointerdown would suppress the native click count.
     if (event.pointerType !== "mouse") event.preventDefault();
     event.stopPropagation();
@@ -181,19 +188,8 @@ export class TerminalSelectionController {
     const existingAnchor = event.shiftKey ? this.selection?.anchor : undefined;
     this.mode =
       event.detail >= 3 ? "line" : event.detail === 2 ? "word" : "character";
-    const anchor = existingAnchor ?? point;
-    this.anchorRange = this.rangeForPoint(anchor, this.mode);
-    const focusRange = this.rangeForPoint(point, this.mode);
-    this.selection = selectionForRanges(
-      anchor,
-      point,
-      this.anchorRange,
-      focusRange,
-      event.altKey,
-    );
     this.meaningful = event.shiftKey || this.mode !== "character";
-    this.commitSelection();
-    this.options.onChange();
+    this.#beginSelection(existingAnchor ?? point, point, event.altKey);
   };
 
   private readonly handleMouseDown = (event: MouseEvent): void => {
@@ -206,19 +202,32 @@ export class TerminalSelectionController {
     if (!point) return;
 
     this.mode = event.detail === 2 ? "word" : "line";
-    const { anchor, rectangular } = this.selection;
-    this.anchorRange = this.rangeForPoint(anchor, this.mode);
+    this.meaningful = true;
+    this.#beginSelection(
+      this.selection.anchor,
+      point,
+      this.selection.rectangular,
+    );
+  };
+
+  #beginSelection(
+    anchor: TerminalBufferPoint,
+    point: TerminalBufferPoint,
+    rectangular: boolean,
+  ): void {
+    this.anchorRange = this.#rangeForPoint(anchor);
     this.selection = selectionForRanges(
       anchor,
       point,
       this.anchorRange,
-      this.rangeForPoint(point, this.mode),
+      comparePoints(anchor, point) === 0
+        ? this.anchorRange
+        : this.#rangeForPoint(point),
       rectangular,
     );
-    this.meaningful = true;
     this.commitSelection();
     this.options.onChange();
-  };
+  }
 
   private readonly handlePointerMove = (event: PointerEvent): void => {
     if (event.pointerId !== this.pointerId || !this.selection) return;
@@ -269,7 +278,7 @@ export class TerminalSelectionController {
     this.reconcile();
     const point = this.pointFromClient(event.clientX, event.clientY, true);
     if (!point || !this.selection || !this.anchorRange) return;
-    const focusRange = this.rangeForPoint(point, this.mode);
+    const focusRange = this.#rangeForPoint(point);
     const selection = selectionForRanges(
       this.selection.anchor,
       point,
@@ -285,18 +294,19 @@ export class TerminalSelectionController {
     this.options.onChange();
   }
 
-  private rangeForPoint(
-    point: TerminalBufferPoint,
-    mode: SelectionMode,
-  ): { readonly start: number; readonly end: number } {
-    if (mode === "word") return this.options.model.wordRangeAt(point);
-    if (mode === "line") {
-      return {
-        start: 0,
-        end: this.options.model.lineEndColumn(point.line),
-      };
-    }
-    return { start: point.column, end: point.column };
+  #rangeForPoint(point: TerminalBufferPoint): {
+    readonly start: number;
+    readonly end: number;
+  } {
+    const cells =
+      this.mode === "character"
+        ? null
+        : this.options.model.readCellLine(point.line, true);
+    // A native anchor may be pinned in scrollback outside the cached viewport.
+    if (!cells?.length) return { start: point.column, end: point.column };
+    return this.mode === "word"
+      ? wordRange(cells, point.column)
+      : { start: 0, end: lineEndColumn(cells) };
   }
 
   private pointFromEvent(event: PointerEvent): TerminalBufferPoint | null {
@@ -421,37 +431,18 @@ export function shouldStartTerminalSelection(
   );
 }
 
-export function selectionContains(
-  selection: TerminalBufferSelection,
-  point: TerminalBufferPoint,
-): boolean {
-  return selectionBoundsContain(
-    normalizeSelectionBounds(selection),
-    point.line,
-    point.column,
-  );
-}
-
 export function selectionBoundsContain(
   bounds: TerminalSelectionBounds,
   line: number,
   column: number,
 ): boolean {
-  if (bounds.rectangular) {
-    return (
-      line >= bounds.startLine &&
-      line <= bounds.endLine &&
-      column >= bounds.left &&
-      column <= bounds.right
-    );
-  }
   if (line < bounds.startLine || line > bounds.endLine) return false;
-  if (bounds.startLine === bounds.endLine) {
-    return column >= bounds.startColumn && column <= bounds.endColumn;
-  }
-  if (line === bounds.startLine) return column >= bounds.startColumn;
-  if (line === bounds.endLine) return column <= bounds.endColumn;
-  return true;
+  if (bounds.rectangular)
+    return column >= bounds.left && column <= bounds.right;
+  return (
+    (line !== bounds.startLine || column >= bounds.startColumn) &&
+    (line !== bounds.endLine || column <= bounds.endColumn)
+  );
 }
 
 export function normalizeSelectionBounds(
@@ -472,22 +463,6 @@ export function normalizeSelectionBounds(
   };
 }
 
-export function normalizeSelection(selection: TerminalBufferSelection): {
-  readonly start: TerminalBufferPoint;
-  readonly end: TerminalBufferPoint;
-  readonly left: number;
-  readonly right: number;
-} {
-  const anchorBeforeFocus =
-    comparePoints(selection.anchor, selection.focus) <= 0;
-  return {
-    start: anchorBeforeFocus ? selection.anchor : selection.focus,
-    end: anchorBeforeFocus ? selection.focus : selection.anchor,
-    left: Math.min(selection.anchor.column, selection.focus.column),
-    right: Math.max(selection.anchor.column, selection.focus.column),
-  };
-}
-
 function selectionForRanges(
   anchor: TerminalBufferPoint,
   focus: TerminalBufferPoint,
@@ -495,15 +470,22 @@ function selectionForRanges(
   focusRange: { readonly start: number; readonly end: number },
   rectangular: boolean,
 ): TerminalBufferSelection {
-  const forward = comparePoints(anchor, focus) <= 0;
+  // A rectangle spans the outer edges of both words, even if one
+  // contains the other or the drag crosses rows from right to left.
+  const forward = rectangular
+    ? anchorRange.start <= focusRange.start
+    : comparePoints(anchor, focus) <= 0;
+  const right = rectangular
+    ? Math.max(anchorRange.end, focusRange.end)
+    : (forward ? focusRange : anchorRange).end;
   return {
     anchor: {
       line: anchor.line,
-      column: forward ? anchorRange.start : anchorRange.end,
+      column: forward ? anchorRange.start : right,
     },
     focus: {
       line: focus.line,
-      column: forward ? focusRange.end : focusRange.start,
+      column: forward ? right : focusRange.start,
     },
     rectangular,
   };
@@ -526,10 +508,8 @@ function selectionsEqual(
   if (!left || !right) return false;
   return (
     left.rectangular === right.rectangular &&
-    left.anchor.line === right.anchor.line &&
-    left.anchor.column === right.anchor.column &&
-    left.focus.line === right.focus.line &&
-    left.focus.column === right.focus.column
+    comparePoints(left.anchor, right.anchor) === 0 &&
+    comparePoints(left.focus, right.focus) === 0
   );
 }
 

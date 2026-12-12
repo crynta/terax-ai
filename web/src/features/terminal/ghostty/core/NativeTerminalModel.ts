@@ -11,7 +11,6 @@ import type {
   GhosttySearchStatus,
   GhosttyTerminalModelApi,
   GhosttyTerminalModelOptions,
-  TerminalBufferPoint,
   TerminalBufferSelection,
 } from "@/features/terminal/ghostty/GhosttyTerminalModel";
 import type { NativeInput } from "@/features/terminal/ghostty/input/nativeInput";
@@ -603,23 +602,6 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     };
   }
 
-  wordRangeAt(point: TerminalBufferPoint): { start: number; end: number } {
-    const cells = this.readCellLine(point.line);
-    const whitespace = (cell: string | undefined) => !cell?.trim();
-    const space = whitespace(cells[point.column]);
-    let start = point.column;
-    let end = point.column;
-    while (start > 0 && whitespace(cells[start - 1]) === space) start--;
-    while (end + 1 < cells.length && whitespace(cells[end + 1]) === space)
-      end++;
-    return { start, end };
-  }
-  lineEndColumn(line: number): number {
-    const cells = this.readCellLine(line);
-    for (let col = cells.length - 1; col >= 0; col--)
-      if (cells[col].trim() !== "") return col;
-    return 0;
-  }
   readTextRange(
     startLine: number,
     endLine: number,

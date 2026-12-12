@@ -9,8 +9,8 @@ import type {
   TerminalBufferSelection,
 } from "../../../ghostty/GhosttyTerminalModel";
 import {
-  normalizeSelection,
-  selectionContains,
+  normalizeSelectionBounds,
+  selectionBoundsContain,
   shouldStartTerminalSelection,
   TerminalSelectionController,
 } from "../../../ghostty/selection/TerminalSelectionController";
@@ -43,7 +43,12 @@ describe("selection across renderer replacement", () => {
     original.dispose();
     const replacement = create();
     expect(replacement.text()).toBe("hello");
-    expect(replacement.contains(4, 3)).toBe(true);
+    expect(replacement.normalizedBounds()).toMatchObject({
+      startLine: 4,
+      endLine: 4,
+      startColumn: 1,
+      endColumn: 5,
+    });
     tracked = null;
     expect(replacement.reconcile()).toBe(true);
     expect(replacement.text()).toBeNull();
@@ -271,11 +276,291 @@ describe("terminal selection pointer ownership", () => {
     }
   });
 
+  it.each(["ghostty-vt", "ghostty-vt-scalar"])(
+    "keeps paths, combined accents and wide cells together on double-click (%s)",
+    async (artifact) => {
+      const bytes = await readFile(ghosttyWasmPath(`${artifact}.wasm`));
+      const core = await TeraxGhostty.loadBytes(Uint8Array.from(bytes).buffer);
+      const model = new AdaptedGhosttyTerminalModel(core, {
+        backend: "ghostty-webgpu",
+        cols: 80,
+        rows: 24,
+      });
+      const fixture = dragFixture(model);
+      const select = (column: number) => {
+        const x = column * 10 + 5;
+        fixture.pointer("pointerdown", x);
+        fixture.mouseDown(2, x);
+        fixture.pointer("pointerup", x);
+        return fixture.controller.text();
+      };
+      try {
+        model.write(
+          new TextEncoder().encode(
+            '日本語 de\u0301ja (src/my-file.ts:12:3),"a_b"|cmd',
+          ),
+        );
+        for (let col = 0; col < 6; col++) expect(select(col)).toBe("日本語");
+        expect(select(8)).toBe("de\u0301ja");
+        expect(select(12)).toBe("(");
+        expect(select(13)).toBe("src/my-file.ts:12:3");
+        expect(select(28)).toBe("src/my-file.ts:12:3");
+        expect(select(32)).toBe(")");
+        expect(select(33)).toBe(",");
+        expect(select(36)).toBe("a_b");
+        expect(select(39)).toBe("|");
+        expect(select(40)).toBe("cmd");
+      } finally {
+        fixture.controller.dispose();
+        model.dispose();
+      }
+    },
+  );
+
+  it.each(["ghostty-vt", "ghostty-vt-scalar"])(
+    "copies entire words in a rectangle dragged across rows in either direction (%s)",
+    async (artifact) => {
+      const bytes = await readFile(ghosttyWasmPath(`${artifact}.wasm`));
+      const core = await TeraxGhostty.loadBytes(Uint8Array.from(bytes).buffer);
+      const model = new AdaptedGhosttyTerminalModel(core, {
+        backend: "ghostty-webgpu",
+        cols: 80,
+        rows: 24,
+      });
+      const { target, controller, pointer } = dragFixture(model);
+      try {
+        model.write(
+          new TextEncoder().encode(
+            "alpha bravo\r\ncharl delta\r\nprojectname\r\n  log info",
+          ),
+        );
+        const both = "alpha bravo\ncharl delta";
+        const nested = "projectname\n  log info";
+        for (const [clientX, clientY, endX, endY, text] of [
+          [85, 10, 25, 30, both],
+          [25, 30, 85, 10, both],
+          [25, 10, 85, 30, both],
+          [85, 30, 25, 10, both],
+          [35, 50, 35, 70, nested],
+          [35, 70, 35, 50, nested],
+        ] as const) {
+          const start = { clientX, clientY, altKey: true };
+          target.dispatchEvent(
+            new PointerEvent("pointerdown", {
+              ...start,
+              pointerId: 1,
+              pointerType: "mouse",
+            }),
+          );
+          target.dispatchEvent(
+            new MouseEvent("mousedown", { ...start, detail: 2 }),
+          );
+          pointer("pointerup", endX, endY);
+          expect(controller.text()).toBe(text);
+        }
+      } finally {
+        controller.dispose();
+        model.dispose();
+      }
+    },
+  );
+
+  it.each(["ghostty-vt", "ghostty-vt-scalar"])(
+    "distinguishes wide spaces, glyph tails and wrap padding on clicks (%s)",
+    async (artifact) => {
+      const bytes = await readFile(ghosttyWasmPath(`${artifact}.wasm`));
+      const core = await TeraxGhostty.loadBytes(Uint8Array.from(bytes).buffer);
+      const model = new AdaptedGhosttyTerminalModel(core, {
+        backend: "ghostty-webgpu",
+        cols: 8,
+        rows: 4,
+      });
+      const { pointer, mouseDown, controller } = dragFixture(model);
+      const click = (column: number, detail = 2) => {
+        const x = column * 10 + 5;
+        pointer("pointerdown", x);
+        mouseDown(detail, x);
+        pointer("pointerup", x);
+        return controller.text();
+      };
+      const write = (text: string) =>
+        model.write(new TextEncoder().encode(`\x1b[H\x1b[2J${text}`));
+      try {
+        write("abc\u3000def");
+        expect(click(3)).toBe("\u3000");
+        expect(click(4)).toBe("\u3000");
+        expect(click(5)).toBe("def");
+
+        write("abcdefg界");
+        expect(click(6)).toBe("abcdefg");
+        expect(click(6, 3)).toBe("abcdefg");
+        expect(controller.value?.focus.column).toBe(6);
+
+        write("abcdef界");
+        expect(click(7)).toBe("abcdef界");
+        expect(click(6, 3)).toBe("abcdef界");
+        expect(controller.value?.focus.column).toBe(7);
+      } finally {
+        controller.dispose();
+        model.dispose();
+      }
+    },
+  );
+
+  it.each([
+    [2, 2, 6],
+    [3, 0, 12],
+  ])(
+    "keeps both edges of an offscreen anchor when a %i-click drag reverses",
+    (clicks, start, end) => {
+      const { controller, model, pointer, mouseDown } = dragFixture();
+      let origin = 4;
+      vi.spyOn(model, "bufferLineAtViewportRow").mockImplementation(
+        (row) => origin + row,
+      );
+      vi.spyOn(model, "readCellLine").mockImplementation((line) =>
+        line < origin ? [] : Array.from("  alpha delta   "),
+      );
+      try {
+        pointer("pointerdown", 35);
+        mouseDown(clicks, 35);
+        pointer("pointermove", 95, 30);
+
+        // Output prunes an older row. The original line survives in history
+        // while the native viewport no longer contains its cells.
+        origin = 5;
+        model.setSelection?.({
+          anchor: { line: 3, column: start },
+          focus: { line: 4, column: 12 },
+          rectangular: false,
+        });
+        expect(controller.reconcile()).toBe(true);
+        origin = 2;
+        pointer("pointermove", 35);
+        expect(controller.value?.anchor).toEqual({ line: 3, column: end });
+
+        origin = 5;
+        model.setSelection?.({
+          anchor: { line: 2, column: end },
+          focus: { line: 1, column: start },
+          rectangular: false,
+        });
+        expect(controller.reconcile()).toBe(true);
+        pointer("pointerup", 35);
+        expect(controller.value?.anchor).toEqual({ line: 2, column: start });
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it("keeps a pinned word's column after it leaves the cached viewport", () => {
+    const fixture = dragFixture();
+    try {
+      fixture.pointer("pointerdown", 35);
+      fixture.mouseDown(2, 35);
+      fixture.model.setSelection?.({
+        anchor: { line: 0, column: 7 },
+        focus: { line: 0, column: 11 },
+        rectangular: false,
+      });
+      vi.spyOn(fixture.model, "readCellLine").mockImplementation((line) =>
+        line === 0 ? [] : Array.from("new row"),
+      );
+      fixture.pointer("pointermove", 45, 30);
+      expect(fixture.controller.value).toEqual({
+        anchor: { line: 0, column: 7 },
+        focus: { line: 1, column: 6 },
+        rectangular: false,
+      });
+    } finally {
+      fixture.controller.dispose();
+    }
+  });
+
+  it.each([80, 12])(
+    "keeps the original word when older rows are pruned mid-drag at %i columns",
+    (cols) => {
+      const { controller, model, target, pointer } = dragFixture();
+      const lines = [
+        "history",
+        "     cat xyz",
+        "abcdefghijklmn",
+        "     dog end",
+      ];
+      vi.spyOn(model, "readCellLine").mockImplementation((line) =>
+        Array.from(lines[line]?.padEnd(model.cols).slice(0, model.cols) ?? ""),
+      );
+      try {
+        const start = { clientX: 65, clientY: 30, altKey: true };
+        target.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            ...start,
+            pointerId: 1,
+            pointerType: "mouse",
+          }),
+        );
+        target.dispatchEvent(
+          new MouseEvent("mousedown", { ...start, detail: 2 }),
+        );
+        pointer("pointermove", 15, 50);
+        expect(controller.normalizedBounds()).toMatchObject({
+          left: 0,
+          right: 13,
+        });
+
+        // Both pinned rows survive. The corner beyond "cat" may also be clipped.
+        lines.shift();
+        Object.assign(model, { cols });
+        model.setSelection?.({
+          anchor: { line: 0, column: Math.min(cols - 1, 13) },
+          focus: { line: 1, column: 0 },
+          rectangular: true,
+        });
+        pointer("pointerup", 65, 50);
+        expect(controller.normalizedBounds()).toMatchObject({
+          startLine: 0,
+          endLine: 2,
+          left: 5,
+          right: 7,
+        });
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it("extends the current anchor after reflow and drops a pruned anchor before Shift-click", () => {
+    const fixture = dragFixture();
+    try {
+      fixture.pointer("pointerdown", 15);
+      fixture.pointer("pointerup", 45);
+      fixture.model.setSelection?.({
+        anchor: { line: 1, column: 7 },
+        focus: { line: 1, column: 10 },
+        rectangular: false,
+      });
+      const extend = () => {
+        fixture.pointer("pointerdown", 35, 10, false, 1, true);
+        fixture.pointer("pointerup", 35);
+        return fixture.controller.value?.anchor;
+      };
+      expect(extend()).toEqual({ line: 1, column: 7 });
+      fixture.model.setSelection?.(null);
+      expect(extend()).toEqual({ line: 0, column: 3 });
+    } finally {
+      fixture.controller.dispose();
+    }
+  });
+
   it("selects words and lines using the native mouse click count", () => {
     const fixture = dragFixture();
     try {
+      const read = vi.spyOn(fixture.model, "readCellLine");
       expect(fixture.pointer("pointerdown", 35)).toBe(true);
+      expect(read).not.toHaveBeenCalled();
       expect(fixture.mouseDown(2, 35)).toBe(false);
+      expect(read).toHaveBeenCalledOnce();
       fixture.pointer("pointerup", 35);
       expect(fixture.controller.value?.anchor.column).toBe(2);
       expect(fixture.controller.value?.focus.column).toBe(6);
@@ -499,8 +784,7 @@ function dragFixture(
         tracked = value;
       },
       bufferLineAtViewportRow: (row: number) => row,
-      wordRangeAt: () => ({ start: 2, end: 6 }),
-      lineEndColumn: () => 12,
+      readCellLine: () => Array.from("  alpha delta   "),
       scrollBy: vi.fn(() => false),
     } as unknown as GhosttyTerminalModelApi);
   const onChange = vi.fn();
@@ -528,6 +812,7 @@ function dragFixture(
       clientY = 10,
       ctrlKey = false,
       pointerId = 1,
+      shiftKey = false,
     ) =>
       target.dispatchEvent(
         Object.assign(new Event(type, { cancelable: true }), {
@@ -537,7 +822,7 @@ function dragFixture(
           pointerType: "mouse",
           detail: 0,
           ctrlKey,
-          shiftKey: false,
+          shiftKey,
           altKey: false,
           clientX,
           clientY,
@@ -562,16 +847,19 @@ function dragFixture(
 describe("terminal selection geometry", () => {
   it("normalizes backward selections", () => {
     expect(
-      normalizeSelection({
+      normalizeSelectionBounds({
         anchor: { line: 8, column: 2 },
         focus: { line: 3, column: 7 },
         rectangular: false,
       }),
     ).toEqual({
-      start: { line: 3, column: 7 },
-      end: { line: 8, column: 2 },
+      startLine: 3,
+      startColumn: 7,
+      endLine: 8,
+      endColumn: 2,
       left: 2,
       right: 7,
+      rectangular: false,
     });
   });
 
@@ -581,11 +869,12 @@ describe("terminal selection geometry", () => {
       focus: { line: 5, column: 2 },
       rectangular: false,
     };
-    expect(selectionContains(selection, { line: 3, column: 6 })).toBe(false);
-    expect(selectionContains(selection, { line: 3, column: 7 })).toBe(true);
-    expect(selectionContains(selection, { line: 4, column: 0 })).toBe(true);
-    expect(selectionContains(selection, { line: 5, column: 2 })).toBe(true);
-    expect(selectionContains(selection, { line: 5, column: 3 })).toBe(false);
+    const bounds = normalizeSelectionBounds(selection);
+    expect(selectionBoundsContain(bounds, 3, 6)).toBe(false);
+    expect(selectionBoundsContain(bounds, 3, 7)).toBe(true);
+    expect(selectionBoundsContain(bounds, 4, 0)).toBe(true);
+    expect(selectionBoundsContain(bounds, 5, 2)).toBe(true);
+    expect(selectionBoundsContain(bounds, 5, 3)).toBe(false);
   });
 
   it("matches rectangular selections in either drag direction", () => {
@@ -594,9 +883,10 @@ describe("terminal selection geometry", () => {
       focus: { line: 2, column: 3 },
       rectangular: true,
     };
-    expect(selectionContains(selection, { line: 2, column: 3 })).toBe(true);
-    expect(selectionContains(selection, { line: 4, column: 6 })).toBe(true);
-    expect(selectionContains(selection, { line: 5, column: 9 })).toBe(false);
-    expect(selectionContains(selection, { line: 1, column: 6 })).toBe(false);
+    const bounds = normalizeSelectionBounds(selection);
+    expect(selectionBoundsContain(bounds, 2, 3)).toBe(true);
+    expect(selectionBoundsContain(bounds, 4, 6)).toBe(true);
+    expect(selectionBoundsContain(bounds, 5, 9)).toBe(false);
+    expect(selectionBoundsContain(bounds, 1, 6)).toBe(false);
   });
 });
