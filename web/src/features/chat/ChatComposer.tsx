@@ -74,6 +74,7 @@ export function ChatComposer(props: {
     () => props.workspaceRoot,
     () => props.workspace,
   );
+  const activeIndex = () => (picker.canAccept() ? picker.index() : -1);
   let dismissed: ReturnType<typeof composerTrigger>;
   const updatePicker = () => {
     const trigger =
@@ -116,13 +117,24 @@ export function ChatComposer(props: {
     });
   }
   function pick(index: number) {
+    if (!picker.canAccept()) return;
     const item = picker.choices()[index];
     if (item) replaceTrigger(item.path ? "" : item.token, item.path);
   }
   const [attachmentBusy, setAttachmentBusy] = createSignal(false);
   let disposed = false;
+  let pasteTask: ReturnType<typeof setTimeout> | undefined;
+  // Keep Enter from submitting or accepting a suggestion during the paste
+  // event sequence. The next turn can submit immediately.
+  const markPaste = () => {
+    if (pasteTask !== undefined) return;
+    pasteTask = setTimeout(() => {
+      pasteTask = undefined;
+    }, 0);
+  };
   onCleanup(() => {
     disposed = true;
+    clearTimeout(pasteTask);
   });
   if (!globalThis.CSS?.supports?.("field-sizing", "content")) {
     createEffect(
@@ -202,6 +214,7 @@ export function ChatComposer(props: {
   const paste: JSX.EventHandler<HTMLTextAreaElement, ClipboardEvent> = (
     event,
   ) => {
+    markPaste();
     const images = Array.from(event.clipboardData?.files ?? []).filter((file) =>
       IMAGE_MIME.test(file.type),
     );
@@ -276,6 +289,7 @@ export function ChatComposer(props: {
           id={listId}
           role="listbox"
           aria-label="Prompt suggestions"
+          aria-busy={picker.searching() ? "true" : "false"}
           class="absolute bottom-full left-0 z-20 mb-1 max-h-60 min-w-56 overflow-auto rounded-lg border border-border bg-popover p-1 shadow-lg"
         >
           <Show
@@ -297,10 +311,13 @@ export function ChatComposer(props: {
                   id={`${listId}-${i()}`}
                   tabindex="-1"
                   role="option"
-                  aria-selected={i() === picker.index() ? "true" : "false"}
-                  class={`block w-full truncate rounded px-2 py-1 text-left text-xs ${i() === picker.index() ? "bg-accent" : ""}`}
+                  disabled={!picker.canAccept()}
+                  aria-selected={i() === activeIndex() ? "true" : "false"}
+                  class={`block w-full truncate rounded px-2 py-1 text-left text-xs disabled:opacity-50 ${i() === activeIndex() ? "bg-accent" : ""}`}
                   onPointerDown={(e) => e.preventDefault()}
-                  onPointerMove={() => picker.setIndex(i())}
+                  onPointerMove={() => {
+                    if (picker.canAccept()) picker.setIndex(i());
+                  }}
                   onClick={() => pick(i())}
                 >
                   {item.path ? item.label : `${item.token} · ${item.label}`}
@@ -314,8 +331,8 @@ export function ChatComposer(props: {
         ref={textarea}
         aria-controls={picker.trigger() ? listId : undefined}
         aria-activedescendant={
-          picker.trigger() && picker.choices()[picker.index()]
-            ? `${listId}-${picker.index()}`
+          picker.trigger() && picker.choices()[activeIndex()]
+            ? `${listId}-${activeIndex()}`
             : undefined
         }
         onClick={updatePicker}
@@ -342,13 +359,29 @@ export function ChatComposer(props: {
         rows={1}
         value={props.draft.text}
         onInput={(event) => {
+          if (event.inputType === "insertFromPaste") markPaste();
           props.onDraft({ ...props.draft, text: event.currentTarget.value });
           dismissed = undefined;
           updatePicker();
         }}
         onPaste={paste}
+        onBeforeInput={(event) => {
+          if (event.inputType === "insertFromPaste") markPaste();
+        }}
         onKeyDown={(event) => {
-          if (event.isComposing) return;
+          if (
+            event.defaultPrevented ||
+            event.isComposing ||
+            event.keyCode === 229
+          )
+            return;
+          const plain =
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey;
+          const enter =
+            plain && event.key === "Enter" && pasteTask === undefined;
           const count = picker.choices().length;
           const match = picker.trigger();
           if (match) {
@@ -357,10 +390,12 @@ export function ChatComposer(props: {
               (event.key === "ArrowDown" || event.key === "ArrowUp")
             ) {
               event.preventDefault();
-              picker.setIndex(
-                (i) =>
-                  (i + (event.key === "ArrowDown" ? 1 : count - 1)) % count,
-              );
+              if (picker.canAccept()) {
+                picker.setIndex(
+                  (i) =>
+                    (i + (event.key === "ArrowDown" ? 1 : count - 1)) % count,
+                );
+              }
               return;
             }
             if (event.key === "Escape") {
@@ -370,19 +405,14 @@ export function ChatComposer(props: {
               else picker.setTrigger(undefined);
               return;
             }
-            if (
-              count &&
-              (event.key === "Tab" ||
-                (event.key === "Enter" && !event.shiftKey))
-            ) {
+            const tab = plain && event.key === "Tab";
+            if ((count && (tab || enter)) || (enter && picker.searching())) {
               event.preventDefault();
-              if (picker.canAccept()) pick(picker.index());
+              pick(picker.index());
               return;
             }
           }
-          if (event.key === "Enter" && !event.shiftKey) {
-            submit(event);
-          }
+          if (enter) submit(event);
         }}
         class="field-sizing-content max-h-40 min-h-5 w-full resize-none bg-transparent px-1 text-[13px] leading-relaxed outline-none placeholder:text-muted-foreground/60"
       />

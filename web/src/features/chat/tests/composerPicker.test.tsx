@@ -100,7 +100,126 @@ it("retains a file result while the next query is in flight", async () => {
   await waitFor(() => expect(picker.choices()).toEqual([]));
 });
 
-it.each(["Enter", "Tab"])(
+function renderComposer() {
+  const [draft, setDraft] = createSignal<Draft>({
+    text: "",
+    attachments: [],
+    paths: [],
+  });
+  const submit = vi.fn();
+  render(() => (
+    <ChatComposer
+      sessionId={null}
+      draft={draft()}
+      workspaceRoot="/work"
+      workspace={{ kind: "local" }}
+      busy={false}
+      enabled
+      cancelPending={false}
+      modelId=""
+      models={[]}
+      favoriteModelIds={[]}
+      recentModelIds={[]}
+      planMode={false}
+      pendingEdits={0}
+      onDraft={setDraft}
+      onModel={vi.fn()}
+      onFavoriteModel={vi.fn()}
+      onPlanMode={vi.fn()}
+      onReview={vi.fn()}
+      onSettings={vi.fn()}
+      onSubmit={submit}
+      onCancel={vi.fn()}
+      onError={vi.fn()}
+    />
+  ));
+  const input = screen.getByRole("textbox", { name: "Message" });
+  return { input, draft, submit };
+}
+
+it.each(["paste", "beforeinput", "input"])(
+  "keeps multiline text in the draft when Enter accompanies %s",
+  async (source) => {
+    const { input, draft, submit } = renderComposer();
+    const text = "first line\nsecond line";
+    if (source === "paste") {
+      fireEvent.paste(input, {
+        clipboardData: { files: [], getData: () => text },
+      });
+    } else if (source === "beforeinput") {
+      fireEvent(
+        input,
+        new InputEvent("beforeinput", {
+          bubbles: true,
+          inputType: "insertFromPaste",
+          data: text,
+        }),
+      );
+    }
+    fireEvent.input(input, {
+      inputType: source === "input" ? "insertFromPaste" : "insertText",
+      target: { value: text },
+    });
+    flush();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(draft().text).toBe(text);
+    expect(submit).not.toHaveBeenCalled();
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(submit).toHaveBeenCalledOnce();
+  },
+);
+
+it("leaves composition and modified Enter to the textarea", () => {
+  const { input, draft, submit } = renderComposer();
+  fireEvent.input(input, {
+    inputType: "insertFromDictation",
+    target: { value: "dictated text" },
+  });
+  flush();
+  for (const init of [
+    { isComposing: true },
+    { keyCode: 229 },
+    { shiftKey: true },
+    { ctrlKey: true },
+    { metaKey: true },
+    { altKey: true },
+  ]) {
+    expect(fireEvent.keyDown(input, { key: "Enter", ...init })).toBe(true);
+  }
+  expect(submit).not.toHaveBeenCalled();
+  expect(draft().text).toBe("dictated text");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+it("does not submit a file query on Enter before the first result", async () => {
+  vi.spyOn(commands, "fsSearch").mockResolvedValue({
+    hits: [],
+    cancelled: false,
+    truncated: false,
+  });
+  const { input, draft, submit } = renderComposer();
+  fireEvent.input(input, { target: { value: "read @draft" } });
+  flush();
+  expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(false);
+  expect(submit).not.toHaveBeenCalled();
+  expect(draft().text).toBe("read @draft");
+  await screen.findByText("No files found.");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+it("leaves Shift+Tab available for keyboard navigation with the picker open", () => {
+  const { input, draft } = renderComposer();
+  fireEvent.input(input, { target: { value: "/pla" } });
+  flush();
+  expect(fireEvent.keyDown(input, { key: "Tab", shiftKey: true })).toBe(true);
+  expect(draft().text).toBe("/pla");
+});
+
+it.each(["Enter", "Tab", "click"])(
   "waits for the current file query before accepting with %s",
   async (key) => {
     const reply = (name: string) => ({
@@ -117,53 +236,35 @@ it.each(["Enter", "Tab"])(
     vi.spyOn(commands, "fsSearch")
       .mockResolvedValueOnce(reply("alpha.txt"))
       .mockReturnValueOnce(next);
-    const [draft, setDraft] = createSignal<Draft>({
-      text: "",
-      attachments: [],
-      paths: [],
-    });
-    const submit = vi.fn();
-    render(() => (
-      <ChatComposer
-        sessionId={null}
-        draft={draft()}
-        workspaceRoot="/work"
-        workspace={{ kind: "local" }}
-        busy={false}
-        enabled
-        cancelPending={false}
-        modelId=""
-        models={[]}
-        favoriteModelIds={[]}
-        recentModelIds={[]}
-        planMode={false}
-        pendingEdits={0}
-        onDraft={setDraft}
-        onModel={vi.fn()}
-        onFavoriteModel={vi.fn()}
-        onPlanMode={vi.fn()}
-        onReview={vi.fn()}
-        onSettings={vi.fn()}
-        onSubmit={submit}
-        onCancel={vi.fn()}
-        onError={vi.fn()}
-      />
-    ));
-    const input = screen.getByRole("textbox", { name: "Message" });
+    const { input, draft, submit } = renderComposer();
     fireEvent.input(input, { target: { value: "@alpha" } });
     await screen.findByRole("option", { name: "alpha.txt" });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    fireEvent.paste(input, { clipboardData: { files: [] } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    flush();
+    expect(draft()).toMatchObject({ text: "@alpha", paths: [] });
+    expect(submit).not.toHaveBeenCalled();
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
     fireEvent.input(input, { target: { value: "@beta" } });
     flush();
-    expect(screen.getByRole("option", { name: "alpha.txt" })).toBeTruthy();
-    fireEvent.keyDown(input, { key });
+    const stale = screen.getByRole("option", { name: "alpha.txt" });
+    expect(screen.getByRole("listbox").getAttribute("aria-busy")).toBe("true");
+    expect(stale.hasAttribute("disabled")).toBe(true);
+    expect(input.hasAttribute("aria-activedescendant")).toBe(false);
+    if (key === "click") fireEvent.click(stale);
+    else fireEvent.keyDown(input, { key });
     flush();
     expect(draft()).toMatchObject({ text: "@beta", paths: [] });
     expect(submit).not.toHaveBeenCalled();
 
     finish(reply("beta.txt"));
-    await screen.findByRole("option", { name: "beta.txt" });
-    fireEvent.keyDown(input, { key });
+    const fresh = await screen.findByRole("option", { name: "beta.txt" });
+    expect(screen.getByRole("listbox").getAttribute("aria-busy")).toBe("false");
+    expect(fresh.hasAttribute("disabled")).toBe(false);
+    if (key === "click") fireEvent.click(fresh);
+    else fireEvent.keyDown(input, { key });
     flush();
     expect(draft().paths).toEqual(["/work/beta.txt"]);
   },
