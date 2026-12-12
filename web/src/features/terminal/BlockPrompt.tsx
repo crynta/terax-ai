@@ -3,6 +3,7 @@ import { runScopeHandlers } from "@codemirror/view";
 import { IS_WINDOWS } from "@/core/platform";
 import { completeShellPath } from "@/features/terminal/block/lib/completeShellPath";
 import type { BlockMode } from "@/features/terminal/block/lib/modeMachine";
+import { shellPasteChange } from "@/features/terminal/block/lib/shellPaste";
 import {
   createShellEditor,
   shellPlaceholder,
@@ -105,8 +106,9 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       handle.focus();
       return runScopeHandlers(handle.view, event, "editor");
     };
+    const { view } = handle;
     state.paste = (text) => {
-      handle.view.dispatch(handle.view.state.replaceSelection(text));
+      view.dispatch(shellPasteChange(view.state, text));
       handle.focus();
     };
     const copy = (event: ClipboardEvent) => {
@@ -119,7 +121,6 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       }
     };
     // CodeMirror receives its own paste events when the prompt owns focus.
-    const { view } = handle;
     const paste = (event: ClipboardEvent) => {
       if (event.defaultPrevented || !prompt()) return;
       const snapshot = terminalPasteSnapshot(
@@ -134,7 +135,7 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
           view.hasFocus &&
           revision === pasteRevision
         )
-          view.dispatch(view.state.replaceSelection(text), {
+          view.dispatch(shellPasteChange(view.state, text), {
             userEvent: "input.paste",
             scrollIntoView: true,
           });

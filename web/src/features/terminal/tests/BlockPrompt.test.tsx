@@ -50,7 +50,7 @@ const mocks = vi.hoisted(() => {
         hasFocus: true,
         state: {
           replaceSelection: vi.fn((text: string) => ({ text })),
-          selection: { main: { empty: true } },
+          selection: { main: { empty: true }, ranges: [{ empty: true }] },
         },
         dispatch: vi.fn(),
       },
