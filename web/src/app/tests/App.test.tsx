@@ -42,6 +42,7 @@ vi.mock("@/core/commands", () => ({
     openSettingsWindow: vi.fn(async () => null),
     controlFrontendReady: vi.fn(async () => {}),
     workspaceCommand: vi.fn(async () => null),
+    wslHome: vi.fn(),
     scmGetTarget: vi.fn(async () => null),
     scmPlanContext: vi.fn(async () => ({
       live: true,
@@ -76,6 +77,85 @@ afterEach(() => {
   vi.clearAllMocks();
   pendingClose.mockReturnValue(null);
   vi.unstubAllGlobals();
+});
+
+it("only uses the home of the active environment for a space without a root", async () => {
+  const [id, switchSpace] = createSignal("local");
+  let finishDebian!: (path: string) => void;
+  vi.mocked(homeDir).mockResolvedValueOnce("C:\\Users\\dev");
+  vi.mocked(commands.wslHome)
+    .mockResolvedValueOnce("/home/ubuntu")
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishDebian = resolve;
+      }),
+    );
+  vi.mocked(useTopic).mockImplementation((name) => {
+    if (name === "workspace")
+      return {
+        get value() {
+          return {
+            activeId: id(),
+            spaces: [
+              {
+                id: "local",
+                name: "Desktop",
+                root: null,
+                env: { kind: "local" },
+              },
+              {
+                id: "project",
+                name: "Project",
+                root: "C:/work",
+                env: { kind: "local" },
+              },
+              ...["Ubuntu", "Debian"].map((distro) => ({
+                id: distro,
+                name: distro,
+                root: null,
+                env: { kind: "wsl", distro },
+              })),
+            ],
+          };
+        },
+      };
+    if (name.startsWith("space:"))
+      return { value: { tabs: [], tabMru: [], activeTabId: null } };
+    return {};
+  });
+  render(() => <App registry={{ explorer: () => null }} />);
+  const roots = (space: string) =>
+    vi
+      .mocked(commands.scmPlanContext)
+      .mock.calls.filter(([spaceId]) => spaceId === space)
+      .map(([, , input]) => input.explorerRoot);
+  await vi.waitFor(() => expect(roots("local")).toContain("C:/Users/dev"));
+  switchSpace("Ubuntu");
+  flush();
+  await vi.waitFor(() => expect(roots("Ubuntu")).toContain("/home/ubuntu"));
+  expect(roots("Ubuntu")).toEqual([null, "/home/ubuntu"]);
+  switchSpace("Debian");
+  flush();
+  expect(roots("Debian")).toEqual([null]);
+  expect(commands.wslHome).toHaveBeenLastCalledWith("Debian");
+  switchSpace("project");
+  flush();
+  finishDebian("/home/debian");
+  await Promise.resolve();
+  flush();
+  expect(roots("project")).toEqual(["C:/work"]);
+  switchSpace("local");
+  flush();
+  expect(roots("local").at(-1)).toBe("/home");
+  expect(homeDir).toHaveBeenCalledTimes(2);
+  fireEvent.keyDown(document.body, { key: "t", ctrlKey: true, shiftKey: true });
+  expect(commands.workspaceCommand).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "openTab",
+      spaceId: "local",
+      tab: expect.objectContaining({ kind: "terminal", cwd: "/home" }),
+    }),
+  );
 });
 
 it("renders Rust selection, commits the keyboard switcher on modifier release, and keeps repository demand stable across snapshots", async () => {
