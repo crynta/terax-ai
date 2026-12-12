@@ -157,6 +157,16 @@ describe("terminal clipboard", () => {
     expect(web.writeText).not.toHaveBeenCalled();
   });
 
+  it("uses the preceding copy for a waiting paste even when the clipboard changes again", async () => {
+    native.readText.mockResolvedValue("later copy");
+    const copy = writeTerminalClipboard(Promise.resolve("first"));
+    const paste = readTerminalClipboard();
+    await copy;
+    await expect(paste).resolves.toBe("first");
+    expect(native.readText).not.toHaveBeenCalled();
+    await expect(readTerminalClipboard()).resolves.toBe("later copy");
+  });
+
   it("uses browser clipboard APIs in a browser preview", async () => {
     vi.stubGlobal("isTauri", false);
     web.readText.mockResolvedValue("web");

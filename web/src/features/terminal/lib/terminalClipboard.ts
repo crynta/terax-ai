@@ -1,12 +1,13 @@
 import { isTauri } from "@tauri-apps/api/core";
 
 const SELECTION_TIMEOUT_MS = 3000;
-let pendingNativeWrite: Promise<void> | null = null;
+let pendingNativeWrite: Promise<string> | null = null;
 
 export async function readTerminalClipboard(): Promise<string | null> {
   if (pendingNativeWrite) {
     try {
-      await pendingNativeWrite;
+      // A later copy can win a second trip to the system clipboard.
+      return await pendingNativeWrite;
     } catch {
       return null;
     }
@@ -42,7 +43,7 @@ export async function writeTerminalClipboard(
 ): Promise<void> {
   const text = typeof source === "string" ? source : readSelection(source);
   if (isTauri()) {
-    const write = async (previous: Promise<void> | null) => {
+    const write = async (previous: Promise<string> | null) => {
       // Observe a failed selection immediately, but never overtake an older copy.
       const [, result] = await Promise.allSettled([previous, text]);
       if (result.status === "rejected") throw result.reason;
@@ -50,6 +51,7 @@ export async function writeTerminalClipboard(
         "@tauri-apps/plugin-clipboard-manager"
       );
       await writeText(result.value);
+      return result.value;
     };
     const pending = write(pendingNativeWrite);
     pendingNativeWrite = pending;
