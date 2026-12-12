@@ -25,6 +25,7 @@ import {
   For,
   onCleanup,
   Show,
+  untrack,
 } from "solid-js";
 import { describeError, SettingRow, useSettings } from "../form";
 
@@ -37,7 +38,7 @@ function detect(command: string, again = false): Promise<string | null> {
   if (!again) {
     const request = pending.get(command);
     if (request) return request;
-    const current = detected().get(command);
+    const current = untrack(detected).get(command);
     if (current !== undefined) return Promise.resolve(current);
   } else {
     setDetected((previous) => {

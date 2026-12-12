@@ -16,6 +16,7 @@ import {
   createStore,
   type Element,
   onCleanup,
+  untrack,
   useContext,
 } from "solid-js";
 import type { LspRuntimeSession } from "./sessionController";
@@ -53,8 +54,15 @@ function createLspRuntime(
   const detect = (command: string, force = false) => {
     const current = pending.get(command);
     if (current) return force ? current : current.catch(() => null);
-    if (!force && Object.hasOwn(status.detected, command))
-      return Promise.resolve(status.detected[command]);
+    if (!force) {
+      // The command triggers detection. A cache write must not trigger another probe.
+      const cached = untrack(() =>
+        Object.hasOwn(status.detected, command)
+          ? status.detected[command]
+          : undefined,
+      );
+      if (cached !== undefined) return Promise.resolve(cached);
+    }
     const handle = editorCommands
       .lspProbe(command, force)
       .catch((error: unknown) => {
