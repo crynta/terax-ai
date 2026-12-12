@@ -932,6 +932,39 @@ describe.each(ARTIFACTS)(
       }
     });
 
+    it("finishes a reported press without consuming the IME's keyup", async () => {
+      const h = await setup(3);
+      try {
+        h.press({ key: "ArrowUp", code: "ArrowUp" });
+        const up = h.press(
+          { key: "Process", code: "ArrowUp", isComposing: true },
+          "keyup",
+        );
+        expect(up.defaultPrevented).toBe(false);
+        h.press({ key: "Process", code: "KeyA", isComposing: true });
+        h.press({ key: "a", code: "KeyA" }, "keyup");
+        h.input.dispatchEvent(new Event("blur"));
+        expect(h.sent).toEqual([`${E}[A`, `${E}[1;1:3A`]);
+      } finally {
+        h.dispose();
+      }
+    });
+
+    it("pairs a press with a keyup already handled by the webview", async () => {
+      const h = await setup(3);
+      try {
+        const key = { key: "ArrowUp", code: "ArrowUp" };
+        h.press(key);
+        const up = keyEvent({ ...key, name: "up", press: {} }, "keyup");
+        up.preventDefault();
+        h.input.dispatchEvent(up);
+        h.press(key, "keyup");
+        expect(h.sent).toEqual([`${E}[A`, `${E}[1;1:3A`]);
+      } finally {
+        h.dispose();
+      }
+    });
+
     it("releases held keys when focus leaves, so none stays down", async () => {
       const h = await setup(3);
       try {

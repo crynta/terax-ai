@@ -471,7 +471,8 @@ export class GhosttyInputController {
     const pressed = this.pressedKeys.get(event.code);
     if (!pressed) return;
     this.pressedKeys.delete(event.code);
-    if (event.defaultPrevented || this.composing || event.isComposing) return;
+    // The IME may own this keyup, but the application already saw the press.
+    const handled = ignoredForIme(event, this.keyContext);
     if (this.options.model.nativeInput) {
       this.options.model.nativeInput({
         kind: "key",
@@ -479,7 +480,7 @@ export class GhosttyInputController {
         action: KeyAction.RELEASE,
         mods: keyModifiers(event, this.kittyFlags()),
       });
-      consume(event);
+      if (!handled) consume(event);
       return;
     }
     const encoded = this.options.model.encodeKey({
@@ -488,7 +489,7 @@ export class GhosttyInputController {
       mods: keyModifiers(event, this.kittyFlags()),
     });
     if (encoded.byteLength > 0) {
-      consume(event);
+      if (!handled) consume(event);
       this.options.onData(encoded);
     }
   };

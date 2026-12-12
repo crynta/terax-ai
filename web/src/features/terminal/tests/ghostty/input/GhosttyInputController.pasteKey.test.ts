@@ -279,6 +279,48 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
     },
   );
 
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ] as const)(
+    "releases a forwarded V when composition starts before keyup (native %s, late read %s)",
+    async (native, late) => {
+      const { controller, input, key, model, sent } = harness(3);
+      const nativeInput = vi.fn(() => true);
+      if (native) model.nativeInput = nativeInput;
+      try {
+        key("keydown");
+        if (!late) {
+          clipboard.resolve("");
+          await settle();
+        }
+        input.dispatchEvent(new Event("compositionstart"));
+        // The application needs its release, but the IME still owns the DOM event.
+        expect(key("keyup", false, false)).toBe(true);
+        if (late) {
+          clipboard.resolve("");
+          await settle();
+        }
+        key("keyup");
+        if (native) {
+          expect(nativeInput.mock.calls).toEqual([
+            [
+              expect.objectContaining({
+                action: KeyAction.PRESS,
+                mods: Mods.CTRL,
+              }),
+            ],
+            [expect.objectContaining({ action: KeyAction.RELEASE, mods: 0 })],
+          ]);
+        } else expect(sent()).toEqual([PRESS, "\x1b[118;1:3u"]);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
   it("does not replace a pending press when the held paste key repeats", async () => {
     const { controller, key, sent } = harness(3);
     try {
