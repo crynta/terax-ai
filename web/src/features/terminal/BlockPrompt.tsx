@@ -24,6 +24,8 @@ import {
 } from "solid-js";
 import { createTerminalVisualSettings } from "./terminalSettings";
 
+const COMMAND_LIMIT = 2000;
+
 type PromptProps = {
   leafId: number;
   focused: boolean;
@@ -45,9 +47,13 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
     let available = true;
     let names: string[] = [];
     void commands
-      .historyCommands("", 2000)
+      .historyCommands("", COMMAND_LIMIT)
       .then((value) => {
-        if (available) names = value;
+        if (!available) return;
+        // A cold history scan can finish after the first command was accepted.
+        names = names.length
+          ? [...new Set([...names, ...value])].slice(0, COMMAND_LIMIT)
+          : value;
       })
       .catch(() => {});
     const activity = (value: string) => {
@@ -83,11 +89,12 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
         commands.historyList(query, limit).catch(() => []),
       onChange: activity,
       onSubmit(text) {
+        if (!submitToGhosttySession(leaf, text)) return false;
         void commands.historyRecord(text).catch(() => {});
         const first = text.trim().split(/\s+/)[0];
         if (first && !names.includes(first))
-          names = [first, ...names.slice(0, 1999)];
-        submitToGhosttySession(leaf, text);
+          names = [first, ...names.slice(0, COMMAND_LIMIT - 1)];
+        return true;
       },
       onInterrupt: () => {
         interruptGhosttySession(leaf);

@@ -56,7 +56,8 @@ export type ShellEditorOptions = {
   fontSize: number;
   fontWeight: string;
   placeholderText?: string;
-  onSubmit: (text: string) => void;
+  /** Clear the draft only when the session accepts the command. */
+  onSubmit: (text: string) => boolean;
   onInterrupt: () => void;
   /** Escape with no completion open; return true when handled. */
   onEscape?: () => boolean;
@@ -389,8 +390,7 @@ export function createShellEditor(opts: ShellEditorOptions): ShellEditorHandle {
           if (view.state.readOnly) return false;
           const text = view.state.doc.toString();
           if (!text.trim()) return true;
-          opts.onSubmit(text);
-          clear(view);
+          if (opts.onSubmit(text)) clear(view);
           return true;
         },
       },
