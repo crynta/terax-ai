@@ -1115,6 +1115,44 @@ describe("GhosttyCoreRuntime", () => {
       }
     });
 
+    it("reads held pages only when sharing a constrained budget", async () => {
+      const runtime = new GhosttyCoreRuntime(
+        () => TeraxGhostty.loadBytes(wasmBytes.slice(0)),
+        { scrollbackBudgetBytes: 2 * REQUEST },
+      );
+      try {
+        const create = (leafId: number) =>
+          runtime.createModel({ leafId, cols: 120, rows: 40 });
+        const first = await create(1);
+        const held = vi.spyOn(first, "scrollbackPageBytes");
+        const second = await create(2);
+        expect(held).not.toHaveBeenCalled();
+        const third = await create(3);
+        expect(held).toHaveBeenCalled();
+        expect(first.scrollbackByteLimit).toBeLessThan(REQUEST);
+
+        held.mockClear();
+        third.dispose();
+        expect(held).not.toHaveBeenCalled();
+        expect(first.scrollbackByteLimit).toBe(REQUEST);
+        expect(second.scrollbackByteLimit).toBe(REQUEST);
+
+        runtime.setScrollbackBudget(8 * MIB);
+        expect(first.scrollbackByteLimit).toBe(4 * MIB);
+        expect(second.scrollbackByteLimit).toBe(4 * MIB);
+        const update = vi.spyOn(second, "setScrollbackByteLimit");
+        runtime.disposeAllModels();
+        expect(update).not.toHaveBeenCalled();
+        expect(runtime.diagnostics()).toMatchObject({
+          idleReleaseScheduled: true,
+          wasmInstanceCount: 0,
+          modelCount: 0,
+        });
+      } finally {
+        runtime.dispose();
+      }
+    });
+
     it("does not scale terminals while the total fits the default budget", async () => {
       const runtime = new GhosttyCoreRuntime(() =>
         TeraxGhostty.loadBytes(wasmBytes.slice(0)),
