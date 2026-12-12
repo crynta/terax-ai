@@ -136,6 +136,7 @@ export type GhosttySessionPreferences = {
 
 type GhosttySessionServices = {
   getPreferences(): GhosttySessionPreferences;
+  showCopyFailure(): void;
   openPty: ReturnType<typeof createPtyBridge>;
   isAgentActive(ptyId: number): boolean;
   activateLink(
@@ -405,6 +406,10 @@ export function pasteIntoGhosttySession(leafId: number, text: string): boolean {
 
 export function ghosttySelectionForLeaf(leafId: number): string | null {
   return sessions.get(leafId)?.surface?.getSelection() ?? null;
+}
+
+export function copyNativeSelectionForLeaf(leafId: number): boolean {
+  return sessions.get(leafId)?.input?.copyNativeSelection?.() ?? false;
 }
 
 export function ghosttyCwdForLeaf(leafId: number): string | null {
@@ -948,19 +953,11 @@ function createGhosttyInput(
     onPaste: insertPromptText,
     getSelection: () => surface.getSelection(),
     onCopy: () => {
-      const nativeText =
-        model.selectionTextAsync && surface.getSelectionAsync();
-      if (nativeText) {
-        void nativeText
-          .then((text) => {
-            if (text) return writeTerminalClipboard(text);
-          })
-          .catch(() => {});
-        return true;
-      }
-      const text = surface.getSelection();
+      const text =
+        (model.selectionTextAsync && surface.getSelectionAsync()) ??
+        surface.getSelection();
       if (!text) return false;
-      void writeTerminalClipboard(text).catch(() => {});
+      void writeTerminalClipboard(text).catch(session.services.showCopyFailure);
       return true;
     },
   });

@@ -46,8 +46,10 @@ const mocks = vi.hoisted(() => {
       destroy: vi.fn(),
       view: {
         state: {
+          lineBreak: "\n",
+          sliceDoc: vi.fn(),
           replaceSelection: vi.fn((text: string) => ({ text })),
-          selection: { main: { empty: true } },
+          selection: { main: { empty: true }, ranges: [{ empty: true }] },
         },
         dispatch: vi.fn(),
       },
@@ -61,6 +63,9 @@ const mocks = vi.hoisted(() => {
     visualSettings: vi.fn(),
     runScopeHandlers: vi.fn().mockReturnValue(true),
     focusTerminal: vi.fn(),
+    writeText: vi.fn().mockResolvedValue(undefined),
+    pendingCopy: vi.fn(() => false),
+    copyNativeSelection: vi.fn(),
     selectedText: vi.fn(),
     submit: vi.fn(),
     interrupt: vi.fn(),
@@ -74,6 +79,11 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock("@/core/commands", () => ({ commands: mocks.commands }));
+vi.mock(import("../lib/terminalClipboard"), async (original) => ({
+  ...(await original()),
+  hasPendingTerminalCopy: mocks.pendingCopy,
+  writeTerminalClipboard: mocks.writeText,
+}));
 vi.mock("@codemirror/view", () => ({
   runScopeHandlers: mocks.runScopeHandlers,
 }));
@@ -85,6 +95,7 @@ vi.mock("@/features/terminal/ghostty/ghosttyBlockSessions", () => ({
   ensureGhosttyBlocks: (id: number) => mocks.states.get(id),
 }));
 vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
+  copyNativeSelectionForLeaf: mocks.copyNativeSelection,
   focusGhosttySession: mocks.focusTerminal,
   ghosttyCwdForLeaf: (id: number) => `/fixture/${id}`,
   ghosttySelectionForLeaf: mocks.selectedText,
@@ -213,20 +224,6 @@ it("routes command history, paste, shortcuts, interrupt and live presentation se
     "editor",
   );
 
-  const setData = vi.fn();
-  mocks.selectedText.mockReturnValue("terminal selection");
-  const copy = () => {
-    const event = new Event("copy", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "clipboardData", { value: { setData } });
-    handle.options.parent.dispatchEvent(event);
-    return event;
-  };
-  expect(copy().defaultPrevented).toBe(true);
-  expect(setData).toHaveBeenCalledWith("text/plain", "terminal selection");
-  handle.view.state.selection.main.empty = false;
-  expect(copy().defaultPrevented).toBe(false);
-  expect(setData).toHaveBeenCalledOnce();
-
   setFont({ family: "Menlo", size: 17, weight: "500" });
   setShortcut("Alt S");
   flush();
@@ -237,4 +234,149 @@ it("routes command history, paste, shortcuts, interrupt and live presentation se
   flush();
   expect(handle.retheme.mock.calls).toHaveLength(earlier + 1);
   expect(handle.retheme).toHaveBeenLastCalledWith("Menlo", 17, "500");
+});
+
+it.each(["copy", "cut"])(
+  "routes %s to selected output when the prompt has no selection",
+  (type) => {
+    mocks.states.set(3, mocks.leaf("prompt", "git status"));
+    settings();
+    render(() => <BlockPrompt leafId={3} focused shortcut="Ctrl U" />);
+    flush();
+    const handle = lastEditor();
+    const setData = vi.fn();
+    mocks.selectedText.mockReturnValueOnce("terminal selection");
+    const dispatch = (handled = false) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      if (handled) event.preventDefault();
+      Object.defineProperty(event, "clipboardData", { value: { setData } });
+      handle.options.parent.dispatchEvent(event);
+      return event;
+    };
+    expect(dispatch().defaultPrevented).toBe(true);
+    expect(setData).toHaveBeenCalledWith("text/plain", "terminal selection");
+    mocks.copyNativeSelection.mockReturnValueOnce(true);
+    expect(dispatch().defaultPrevented).toBe(true);
+    expect(mocks.copyNativeSelection).toHaveBeenLastCalledWith(3);
+    expect(mocks.selectedText).toHaveBeenCalledOnce();
+    expect(dispatch(true).defaultPrevented).toBe(true);
+    const selection = handle.view.state.selection;
+    selection.ranges = [selection.main, { empty: false }];
+    expect(dispatch().defaultPrevented).toBe(false);
+    selection.main.empty = false;
+    selection.ranges = [selection.main];
+    expect(dispatch().defaultPrevented).toBe(false);
+    expect(mocks.copyNativeSelection).toHaveBeenCalledTimes(2);
+    expect(setData).toHaveBeenCalledOnce();
+    selection.main.empty = true;
+    expect(dispatch().defaultPrevented).toBe(false);
+    cleanup();
+    expect(dispatch().defaultPrevented).toBe(false);
+    expect(mocks.copyNativeSelection).toHaveBeenCalledTimes(3);
+  },
+);
+
+it.each(["copy", "cut"])(
+  "keeps the editor's %s ahead of an older pending native write",
+  (type) => {
+    mocks.states.set(3, mocks.leaf("prompt", "git status"));
+    settings();
+    render(() => <BlockPrompt leafId={3} focused shortcut="Ctrl U" />);
+    flush();
+    const handle = lastEditor();
+    const target = handle.options.parent;
+    const selection = handle.view.state.selection;
+    const dispatch = (text: string) => {
+      selection.ranges = [{ empty: false }];
+      const getData = vi.fn(() => "");
+      target.addEventListener(
+        type,
+        (event) => {
+          event.preventDefault();
+          getData.mockReturnValue(text);
+          if (type === "cut") selection.ranges = [{ empty: true }];
+        },
+        { once: true },
+      );
+      target.dispatchEvent(
+        Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+          clipboardData: { getData },
+        }),
+      );
+      return getData;
+    };
+    expect(dispatch("normal")).not.toHaveBeenCalled();
+    expect(mocks.writeText).not.toHaveBeenCalled();
+    mocks.pendingCopy.mockReturnValueOnce(true);
+    expect(dispatch("git\nstatus")).toHaveBeenCalledWith("text/plain");
+    expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith("git\nstatus");
+    mocks.pendingCopy.mockReturnValueOnce(true);
+    dispatch("");
+    expect(mocks.writeText).toHaveBeenCalledOnce();
+    expect(mocks.copyNativeSelection).not.toHaveBeenCalled();
+    cleanup();
+    expect(dispatch("after unmount")).not.toHaveBeenCalled();
+  },
+);
+
+it("does not enqueue the viewport preview after a full native copy", () => {
+  mocks.states.set(3, mocks.leaf("prompt", "git status"));
+  settings();
+  render(() => <BlockPrompt leafId={3} focused shortcut="Ctrl U" />);
+  flush();
+  mocks.copyNativeSelection.mockReturnValueOnce(true);
+  mocks.pendingCopy.mockReturnValue(true);
+  try {
+    const event = Object.assign(
+      new Event("copy", { bubbles: true, cancelable: true }),
+      {
+        clipboardData: { getData: () => "preview" },
+      },
+    );
+    lastEditor().options.parent.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(mocks.copyNativeSelection).toHaveBeenCalledOnce();
+    expect(mocks.writeText).not.toHaveBeenCalled();
+  } finally {
+    mocks.pendingCopy.mockReturnValue(false);
+  }
+});
+
+it("handles Ctrl+Shift+C before the editor can treat it as Ctrl+C", () => {
+  const leaf = mocks.leaf("prompt", "git status");
+  mocks.states.set(3, leaf);
+  settings();
+  render(() => <BlockPrompt leafId={3} focused shortcut="Ctrl U" />);
+  flush();
+  const { options, view } = lastEditor();
+  const chord = (key = "c", shiftKey = true) =>
+    new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      shiftKey,
+      key,
+      code: "KeyC",
+    });
+  const send = (event: KeyboardEvent) => {
+    options.parent.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  mocks.copyNativeSelection.mockReturnValueOnce(true);
+  expect(send(chord())).toBe(true);
+  expect(mocks.copyNativeSelection).toHaveBeenCalledExactlyOnceWith(3);
+  expect(mocks.writeText).not.toHaveBeenCalled();
+  mocks.selectedText.mockReturnValueOnce("terminal selection");
+  expect(send(chord("С"))).toBe(true);
+  expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith("terminal selection");
+  expect(send(chord("c", false))).toBe(false);
+  expect(send(chord("j"))).toBe(false);
+
+  const { selection, sliceDoc } = view.state;
+  selection.ranges = [{ empty: false }, selection.main, { empty: false }];
+  sliceDoc.mockReturnValueOnce("git").mockReturnValueOnce("status");
+  expect(leaf.keyDown?.(chord("C"))).toBe(true);
+  expect(mocks.runScopeHandlers).not.toHaveBeenCalled();
+  expect(mocks.writeText).toHaveBeenLastCalledWith("git\nstatus");
+  expect(mocks.copyNativeSelection).toHaveBeenCalledTimes(2);
 });

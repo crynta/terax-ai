@@ -1,6 +1,6 @@
 import { commands, type WorkspaceEnv } from "@/core/commands";
 import { runScopeHandlers } from "@codemirror/view";
-import { IS_WINDOWS } from "@/core/platform";
+import { IS_MAC, IS_WINDOWS } from "@/core/platform";
 import { completeShellPath } from "@/features/terminal/block/lib/completeShellPath";
 import type { BlockMode } from "@/features/terminal/block/lib/modeMachine";
 import {
@@ -8,7 +8,14 @@ import {
   shellPlaceholder,
 } from "@/features/terminal/block/lib/shellEditorCore";
 import { ensureGhosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
+import { clipboardShortcut } from "@/features/terminal/ghostty/input/keyRouting";
 import {
+  hasPendingTerminalCopy,
+  writeTerminalClipboard,
+} from "@/features/terminal/lib/terminalClipboard";
+import { toast } from "@/ui/toast";
+import {
+  copyNativeSelectionForLeaf,
   focusGhosttySession,
   ghosttyCwdForLeaf,
   ghosttySelectionForLeaf,
@@ -96,7 +103,46 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
     });
     handle.setValue(state.draft);
     state.focus = () => handle.focus();
+    const copyText = (text?: string | null) => {
+      if (!text) return;
+      void writeTerminalClipboard(text).catch(() =>
+        toast.error("Could not copy terminal selection", {
+          id: "terminal-copy",
+        }),
+      );
+    };
+    // Let CodeMirror finish cutting and read the exact payload it wrote.
+    // Otherwise an earlier native write can overwrite the browser copy.
+    const preserveCopy = (event: ClipboardEvent) => {
+      if (!event.defaultPrevented || !hasPendingTerminalCopy()) return;
+      copyText(event.clipboardData?.getData("text/plain"));
+    };
+    // CodeMirror can match Ctrl+Shift+C as Ctrl+C when the layout reports
+    // a lowercase key. Handle the terminal copy chord before either keymap.
+    const copyShortcut = (event: KeyboardEvent) => {
+      if (
+        !event.ctrlKey ||
+        !event.shiftKey ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        clipboardShortcut(event, { isMac: IS_MAC, isWindows: IS_WINDOWS }) !==
+          "copy"
+      )
+        return false;
+      event.preventDefault();
+      const editor = handle.view.state;
+      const ranges = editor.selection.ranges.filter((range) => !range.empty);
+      if (!ranges.length && copyNativeSelectionForLeaf(leaf)) return true;
+      const text = ranges.length
+        ? ranges
+            .map(({ from, to }) => editor.sliceDoc(from, to))
+            .join(editor.lineBreak)
+        : ghosttySelectionForLeaf(leaf);
+      copyText(text);
+      return true;
+    };
     state.keyDown = (event) => {
+      if (copyShortcut(event)) return true;
       handle.focus();
       return runScopeHandlers(handle.view, event, "editor");
     };
@@ -105,8 +151,17 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       handle.focus();
     };
     const copy = (event: ClipboardEvent) => {
-      if (!handle.view.state.selection.main.empty || !event.clipboardData)
+      if (
+        event.defaultPrevented ||
+        handle.view.state.selection.ranges.some((range) => !range.empty)
+      )
         return;
+      if (copyNativeSelectionForLeaf(leaf)) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      if (!event.clipboardData) return;
       const selection = ghosttySelectionForLeaf(leaf);
       if (selection) {
         event.preventDefault();
@@ -114,9 +169,18 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       }
     };
     root.addEventListener("copy", copy, true);
+    // Otherwise CodeMirror cuts the entire draft line for an empty selection.
+    root.addEventListener("cut", copy, true);
+    root.addEventListener("keydown", copyShortcut, true);
+    root.addEventListener("copy", preserveCopy);
+    root.addEventListener("cut", preserveCopy);
     setEditor(handle);
     return () => {
       available = false;
+      root.removeEventListener("cut", preserveCopy);
+      root.removeEventListener("copy", preserveCopy);
+      root.removeEventListener("keydown", copyShortcut, true);
+      root.removeEventListener("cut", copy, true);
       root.removeEventListener("copy", copy, true);
       state.draft = handle.getValue();
       activity(state.draft);

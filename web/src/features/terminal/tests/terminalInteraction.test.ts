@@ -5,7 +5,9 @@ import { GhosttyInputController } from "@/features/terminal/ghostty/input/Ghostt
 import { describe, expect, it, vi } from "vitest";
 
 const reads = vi.hoisted(() => [] as ((text: string) => void)[]);
+const pendingCopy = vi.hoisted(() => vi.fn(() => false));
 vi.mock("@/features/terminal/lib/terminalClipboard", () => ({
+  hasPendingTerminalCopy: pendingCopy,
   readTerminalClipboard: () =>
     new Promise<string>((resolve) => {
       reads.push(resolve);
@@ -17,6 +19,7 @@ function makeInput(nativeInput?: GhosttyTerminalModelApi["nativeInput"]) {
   const target = document.createElement("div");
   const model = {
     nativeInput,
+    selectionTextAsync: nativeInput ? vi.fn() : undefined,
     cols: 80,
     rows: 24,
     modes: () => ({
@@ -35,6 +38,7 @@ function makeInput(nativeInput?: GhosttyTerminalModelApi["nativeInput"]) {
   } as unknown as GhosttyTerminalModelApi;
   const output: string[] = [];
   const copy = vi.fn(() => true);
+  const getSelection = vi.fn<() => string | null>(() => "visible rows");
   const controller = new GhosttyInputController({
     model,
     input,
@@ -43,10 +47,11 @@ function makeInput(nativeInput?: GhosttyTerminalModelApi["nativeInput"]) {
     gridShiftY: () => 40,
     onData: (bytes) => output.push(new TextDecoder().decode(bytes)),
     onCopy: copy,
+    getSelection,
     isMac: false,
     isWindows: false,
   });
-  return { input, target, output, copy, controller };
+  return { input, target, output, copy, controller, model, getSelection };
 }
 
 function key(input: HTMLTextAreaElement, value: string) {
@@ -62,6 +67,102 @@ function key(input: HTMLTextAreaElement, value: string) {
 }
 
 describe("terminal input boundary", () => {
+  it.each(["copy", "cut"])(
+    "uses the full native selection for menu %s instead of the visible rows",
+    (type) => {
+      const { input, target, copy, controller } = makeInput(() => true);
+      try {
+        target.dispatchEvent(new MouseEvent("contextmenu", { shiftKey: true }));
+        expect(input.value).toBe("visible rows");
+        expect(copy).not.toHaveBeenCalled();
+        const setData = vi.fn();
+        const event = Object.assign(new Event(type, { cancelable: true }), {
+          clipboardData: { setData },
+        });
+        input.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
+        expect(copy).toHaveBeenCalledOnce();
+        expect(setData).not.toHaveBeenCalled();
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it("keeps menu copy enabled when a native selection scrolls entirely out of view", () => {
+    const { input, target, copy, controller, model, getSelection } = makeInput(
+      () => true,
+    );
+    getSelection.mockReturnValue(null);
+    model.trackedSelection = () => ({
+      anchor: { line: 1, column: 0 },
+      focus: { line: 2, column: 7 },
+      rectangular: false,
+    });
+    const menu = () =>
+      target.dispatchEvent(new MouseEvent("contextmenu", { shiftKey: true }));
+    try {
+      menu();
+      expect(input.selectionEnd).toBeGreaterThan(input.selectionStart);
+      expect(copy).not.toHaveBeenCalled();
+      const setData = vi.fn();
+      input.dispatchEvent(
+        Object.assign(new Event("copy", { cancelable: true }), {
+          clipboardData: { setData },
+        }),
+      );
+      expect(copy).toHaveBeenCalledOnce();
+      expect(setData).not.toHaveBeenCalled();
+
+      input.dispatchEvent(new Event("blur"));
+      expect(input.value).toBe("");
+      model.trackedSelection = () => null;
+      menu();
+      expect(input.selectionEnd).toBe(input.selectionStart);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("uses the clipboard event directly with a synchronous selection", () => {
+    const { input, copy, controller } = makeInput();
+    try {
+      const setData = vi.fn();
+      input.dispatchEvent(
+        Object.assign(new Event("copy", { cancelable: true }), {
+          clipboardData: { setData },
+        }),
+      );
+      expect(setData).toHaveBeenCalledExactlyOnceWith(
+        "text/plain",
+        "visible rows",
+      );
+      expect(copy).not.toHaveBeenCalled();
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it.each(["copy", "cut"])(
+    "queues synchronous %s behind a pending clipboard write",
+    (type) => {
+      const { input, controller, copy } = makeInput();
+      try {
+        pendingCopy.mockReturnValueOnce(true);
+        const setData = vi.fn();
+        input.dispatchEvent(
+          Object.assign(new Event(type, { cancelable: true }), {
+            clipboardData: { setData },
+          }),
+        );
+        expect(copy).toHaveBeenCalledOnce();
+        expect(setData).not.toHaveBeenCalled();
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
   it("reports focus to the native model and emits composition bytes once", async () => {
     const nativeInput = vi.fn(() => true);
     const { input, output, controller } = makeInput(nativeInput);
