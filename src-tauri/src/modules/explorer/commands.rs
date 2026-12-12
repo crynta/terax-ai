@@ -181,7 +181,7 @@ pub async fn explorer_refresh(
     fs::blocking(move || {
         check_current(&app, &root, &owner)?;
         root.check_path(&path)?;
-        root.refresh_paths(&app, [path]);
+        root.refresh_with(&app, |tree| tree.refresh_targets(path));
         Ok(())
     })
     .await
