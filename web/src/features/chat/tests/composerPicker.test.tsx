@@ -194,7 +194,32 @@ it("leaves composition and modified Enter to the textarea", () => {
   expect(submit).toHaveBeenCalledOnce();
 });
 
-it.each(["Enter", "Tab"])(
+it("does not submit a file query on Enter before the first result", async () => {
+  vi.spyOn(commands, "fsSearch").mockResolvedValue({
+    hits: [],
+    cancelled: false,
+    truncated: false,
+  });
+  const { input, draft, submit } = renderComposer();
+  fireEvent.input(input, { target: { value: "read @draft" } });
+  flush();
+  expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(false);
+  expect(submit).not.toHaveBeenCalled();
+  expect(draft().text).toBe("read @draft");
+  await screen.findByText("No files found.");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+it("leaves Shift+Tab available for keyboard navigation with the picker open", () => {
+  const { input, draft } = renderComposer();
+  fireEvent.input(input, { target: { value: "/pla" } });
+  flush();
+  expect(fireEvent.keyDown(input, { key: "Tab", shiftKey: true })).toBe(true);
+  expect(draft().text).toBe("/pla");
+});
+
+it.each(["Enter", "Tab", "click"])(
   "waits for the current file query before accepting with %s",
   async (key) => {
     const reply = (name: string) => ({
@@ -224,15 +249,22 @@ it.each(["Enter", "Tab"])(
 
     fireEvent.input(input, { target: { value: "@beta" } });
     flush();
-    expect(screen.getByRole("option", { name: "alpha.txt" })).toBeTruthy();
-    fireEvent.keyDown(input, { key });
+    const stale = screen.getByRole("option", { name: "alpha.txt" });
+    expect(screen.getByRole("listbox").getAttribute("aria-busy")).toBe("true");
+    expect(stale.hasAttribute("disabled")).toBe(true);
+    expect(input.hasAttribute("aria-activedescendant")).toBe(false);
+    if (key === "click") fireEvent.click(stale);
+    else fireEvent.keyDown(input, { key });
     flush();
     expect(draft()).toMatchObject({ text: "@beta", paths: [] });
     expect(submit).not.toHaveBeenCalled();
 
     finish(reply("beta.txt"));
-    await screen.findByRole("option", { name: "beta.txt" });
-    fireEvent.keyDown(input, { key });
+    const fresh = await screen.findByRole("option", { name: "beta.txt" });
+    expect(screen.getByRole("listbox").getAttribute("aria-busy")).toBe("false");
+    expect(fresh.hasAttribute("disabled")).toBe(false);
+    if (key === "click") fireEvent.click(fresh);
+    else fireEvent.keyDown(input, { key });
     flush();
     expect(draft().paths).toEqual(["/work/beta.txt"]);
   },

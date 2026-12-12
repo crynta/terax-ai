@@ -74,6 +74,7 @@ export function ChatComposer(props: {
     () => props.workspaceRoot,
     () => props.workspace,
   );
+  const activeIndex = () => (picker.canAccept() ? picker.index() : -1);
   let dismissed: ReturnType<typeof composerTrigger>;
   const updatePicker = () => {
     const trigger =
@@ -116,6 +117,7 @@ export function ChatComposer(props: {
     });
   }
   function pick(index: number) {
+    if (!picker.canAccept()) return;
     const item = picker.choices()[index];
     if (item) replaceTrigger(item.path ? "" : item.token, item.path);
   }
@@ -287,6 +289,7 @@ export function ChatComposer(props: {
           id={listId}
           role="listbox"
           aria-label="Prompt suggestions"
+          aria-busy={picker.searching() ? "true" : "false"}
           class="absolute bottom-full left-0 z-20 mb-1 max-h-60 min-w-56 overflow-auto rounded-lg border border-border bg-popover p-1 shadow-lg"
         >
           <Show
@@ -308,10 +311,13 @@ export function ChatComposer(props: {
                   id={`${listId}-${i()}`}
                   tabindex="-1"
                   role="option"
-                  aria-selected={i() === picker.index() ? "true" : "false"}
-                  class={`block w-full truncate rounded px-2 py-1 text-left text-xs ${i() === picker.index() ? "bg-accent" : ""}`}
+                  disabled={!picker.canAccept()}
+                  aria-selected={i() === activeIndex() ? "true" : "false"}
+                  class={`block w-full truncate rounded px-2 py-1 text-left text-xs disabled:opacity-50 ${i() === activeIndex() ? "bg-accent" : ""}`}
                   onPointerDown={(e) => e.preventDefault()}
-                  onPointerMove={() => picker.setIndex(i())}
+                  onPointerMove={() => {
+                    if (picker.canAccept()) picker.setIndex(i());
+                  }}
                   onClick={() => pick(i())}
                 >
                   {item.path ? item.label : `${item.token} · ${item.label}`}
@@ -325,8 +331,8 @@ export function ChatComposer(props: {
         ref={textarea}
         aria-controls={picker.trigger() ? listId : undefined}
         aria-activedescendant={
-          picker.trigger() && picker.choices()[picker.index()]
-            ? `${listId}-${picker.index()}`
+          picker.trigger() && picker.choices()[activeIndex()]
+            ? `${listId}-${activeIndex()}`
             : undefined
         }
         onClick={updatePicker}
@@ -369,13 +375,13 @@ export function ChatComposer(props: {
             event.keyCode === 229
           )
             return;
-          const enter =
-            event.key === "Enter" &&
+          const plain =
             !event.shiftKey &&
             !event.ctrlKey &&
             !event.metaKey &&
-            !event.altKey &&
-            pasteTask === undefined;
+            !event.altKey;
+          const enter =
+            plain && event.key === "Enter" && pasteTask === undefined;
           const count = picker.choices().length;
           const match = picker.trigger();
           if (match) {
@@ -384,10 +390,12 @@ export function ChatComposer(props: {
               (event.key === "ArrowDown" || event.key === "ArrowUp")
             ) {
               event.preventDefault();
-              picker.setIndex(
-                (i) =>
-                  (i + (event.key === "ArrowDown" ? 1 : count - 1)) % count,
-              );
+              if (picker.canAccept()) {
+                picker.setIndex(
+                  (i) =>
+                    (i + (event.key === "ArrowDown" ? 1 : count - 1)) % count,
+                );
+              }
               return;
             }
             if (event.key === "Escape") {
@@ -397,9 +405,10 @@ export function ChatComposer(props: {
               else picker.setTrigger(undefined);
               return;
             }
-            if (count && (event.key === "Tab" || enter)) {
+            const tab = plain && event.key === "Tab";
+            if ((count && (tab || enter)) || (enter && picker.searching())) {
               event.preventDefault();
-              if (picker.canAccept()) pick(picker.index());
+              pick(picker.index());
               return;
             }
           }
