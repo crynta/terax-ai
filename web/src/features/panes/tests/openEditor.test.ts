@@ -77,3 +77,43 @@ it("records opens after success and delivers a location once its matching editor
     dispose();
   }
 });
+
+it("delivers a Windows jump only to the matching path and committed tab ID", async () => {
+  const [active, setActive] = createSignal(editor(1, "D:\\project\\source.ts"));
+  const jumpTo = vi.fn();
+  const [open, dispose] = createRoot(
+    (dispose) =>
+      [
+        createEditorOpener({
+          active,
+          editor: () => ({ jumpTo }),
+          spaceId: () => "a",
+          root: () => "D:\\project",
+          env: () => ({ kind: "local" }),
+        }),
+        dispose,
+      ] as const,
+  );
+  try {
+    vi.mocked(commands.workspaceCommand).mockResolvedValue(2);
+    await open("d:/project/Other.ts", 17, 7);
+    setActive(editor(3, "D:\\project\\Other.ts"));
+    flush();
+    expect(jumpTo).not.toHaveBeenCalled();
+    setActive(editor(2, "D:\\project\\Other.ts"));
+    flush();
+    expect(jumpTo).not.toHaveBeenCalled();
+    setActive(editor(1, "D:\\project\\source.ts"));
+    flush();
+    await open("d:/project/Other.ts", 17, 7);
+    setActive(editor(2, "D:\\project\\Other.ts"));
+    flush();
+    expect(jumpTo).toHaveBeenCalledExactlyOnceWith(17, 7);
+
+    await open("d:/project/other.ts", 3, 5);
+    flush();
+    expect(jumpTo).toHaveBeenCalledOnce();
+  } finally {
+    dispose();
+  }
+});

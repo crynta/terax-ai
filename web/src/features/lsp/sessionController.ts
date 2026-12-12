@@ -1,4 +1,5 @@
 import type { LspCustomServer } from "@/core/commands";
+import { drivePathKey } from "@/core/desktopPaths";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { TeraxLspClient } from "@/features/lsp/lib/client";
@@ -6,7 +7,7 @@ import {
   type LspPreset,
   serverForLanguage,
 } from "@/core/lspPresets";
-import { fileUriToPath, pathToFileUri } from "@/features/lsp/lib/uri";
+import { pathToFileUri } from "@/features/lsp/lib/uri";
 import type { Transport } from "codemirror-languageserver";
 
 export type LspSpawnConfig = {
@@ -79,7 +80,8 @@ export function createLspSessionController(platform: Platform) {
     root: string;
     client: TeraxLspClient;
     transport: LspTransport;
-    refs: Map<string, number>;
+    // didClose belongs to the URI, didSave to the actual editor path.
+    refs: Map<string, Map<string, number>>;
     idleTimer: ReturnType<typeof setTimeout> | null;
     closing: boolean;
     suppressRetry?: boolean;
@@ -120,7 +122,7 @@ export function createLspSessionController(platform: Platform) {
   async function acquireDocExtension(
     path: string,
     langId: string,
-    navigate?: (path: string, line: number) => void,
+    navigate?: (path: string, line: number, column: number) => void,
   ): Promise<LspDocHandle | null> {
     if (!platform.isLocal()) return null;
     const prefs = platform.preferences();
@@ -139,6 +141,9 @@ export function createLspSessionController(platform: Platform) {
       preset.rootMarkers.length > 0 ? preset.rootMarkers : [".git"];
     const root = await platform.resolveRoot(path, markers).catch(() => null);
     if (!root) return null;
+    const rootPath = drivePathKey(root) ?? root;
+    // Restored aliases may have different unsaved text. Keep the original root
+    // as the session identity so their didOpen/didChange streams stay separate.
     const key = `${preset.id}\u0000${root}`;
     if (
       !platform.isLocal() ||
@@ -194,11 +199,8 @@ export function createLspSessionController(platform: Platform) {
       mod.lspInteractions({
         client: managed.client,
         documentUri: uri,
-        rootPath: managed.root.replace(/\\/g, "/"),
-        onExternal: (extUri, line) => {
-          const target = fileUriToPath(extUri);
-          if (target) navigate?.(target, line);
-        },
+        rootPath,
+        onExternal: navigate,
       }),
       mod.languageServerWithTransport({
         client: managed.client,
@@ -214,14 +216,14 @@ export function createLspSessionController(platform: Platform) {
       }) as Extension,
     ];
 
-    addRef(managed, uri);
+    addRef(managed, uri, path);
     let released = false;
     return {
       extension,
       release: () => {
         if (released) return;
         released = true;
-        releaseRef(managed, uri);
+        releaseRef(managed, uri, path);
       },
     };
   }
@@ -416,21 +418,26 @@ export function createLspSessionController(platform: Platform) {
     retryTimers.set(key, timer);
   }
 
-  function addRef(managed: Managed, uri: string): void {
+  function addRef(managed: Managed, uri: string, path: string): void {
     if (managed.idleTimer) {
       clearTimeout(managed.idleTimer);
       managed.idleTimer = null;
     }
-    managed.refs.set(uri, (managed.refs.get(uri) ?? 0) + 1);
+    const paths = managed.refs.get(uri) ?? new Map<string, number>();
+    paths.set(path, (paths.get(path) ?? 0) + 1);
+    managed.refs.set(uri, paths);
   }
 
-  function releaseRef(managed: Managed, uri: string): void {
-    const count = managed.refs.get(uri);
-    if (count === undefined) return;
+  function releaseRef(managed: Managed, uri: string, path: string): void {
+    const paths = managed.refs.get(uri);
+    const count = paths?.get(path);
+    if (!paths || count === undefined) return;
     if (count > 1) {
-      managed.refs.set(uri, count - 1);
+      paths.set(path, count - 1);
       return;
     }
+    paths.delete(path);
+    if (paths.size > 0) return;
     managed.refs.delete(uri);
     if (!managed.closing) managed.client.textDocumentDidClose(uri);
     if (managed.refs.size === 0 && !managed.closing) {
@@ -473,7 +480,7 @@ export function createLspSessionController(platform: Platform) {
   function notifyDocumentSaved(path: string): void {
     const uri = pathToFileUri(path);
     for (const managed of sessions.values()) {
-      if (managed.refs.has(uri) && !managed.closing) {
+      if (managed.refs.get(uri)?.has(path) && !managed.closing) {
         managed.client.textDocumentDidSave(uri);
       }
     }

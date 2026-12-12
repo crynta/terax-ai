@@ -3,6 +3,7 @@ import {
   type Tab_Serialize,
   type WorkspaceEnv,
 } from "@/core/commands";
+import { sameEditorPath } from "@/core/desktopPaths";
 import type { PaneCapabilities } from "@/features/panes/paneRuntime";
 import { createEffect, createSignal, onCleanup } from "solid-js";
 
@@ -62,15 +63,16 @@ export function createEditorOpener(ctx: {
     (value, previous) => {
       if (!value) return;
       const { request, activeId, activePath, tabId, spaceId, jump } = value;
-      const atTarget = activePath === request.path;
+      const atTarget = sameEditorPath(activePath, request.path);
       const leftTarget =
         previous?.request === request &&
-        previous.activePath === request.path &&
+        sameEditorPath(previous.activePath, request.path) &&
         !atTarget;
       if (
         spaceId !== request.spaceId ||
         leftTarget ||
-        (!atTarget && activeId !== request.source)
+        (activeId !== request.source &&
+          (!atTarget || (tabId !== undefined && activeId !== tabId)))
       ) {
         setPending(undefined);
       } else if (atTarget && activeId === tabId && jump) {

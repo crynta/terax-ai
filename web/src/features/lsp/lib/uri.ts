@@ -1,5 +1,7 @@
+import { drivePathKey } from "@/core/desktopPaths";
+
 export function pathToFileUri(path: string): string {
-  let p = path.replace(/\\/g, "/");
+  let p = path.startsWith("/") ? path : path.replaceAll("\\", "/");
   if (!p.startsWith("/")) p = `/${p}`;
   return `file://${p
     .split("/")
@@ -11,8 +13,13 @@ export function pathToFileUri(path: string): string {
 
 export function fileUriToPath(uri: string): string | null {
   if (!uri.startsWith("file://")) return null;
-  let p = decodeURIComponent(uri.slice("file://".length));
+  let p: string;
+  try {
+    p = decodeURIComponent(uri.slice("file://".length));
+  } catch {
+    return null;
+  }
   // Windows drive-letter URIs carry a leading slash: file:///C:/dir
   if (/^\/[A-Za-z]:\//.test(p)) p = p.slice(1);
-  return p;
+  return drivePathKey(p) ?? p;
 }

@@ -391,12 +391,15 @@ const chrome = EditorView.theme({
       outline: "none",
     },
     "& li": {
+      display: "flex",
       padding: "3px 8px",
       borderRadius: "5px",
       cursor: "pointer",
       whiteSpace: "nowrap",
-      overflow: "hidden",
-      textOverflow: "ellipsis",
+      "& > span": {
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+      },
       "&:hover": { backgroundColor: "var(--accent)" },
     },
     "& li.cm-lsp-locations-active": {

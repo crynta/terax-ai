@@ -807,15 +807,7 @@ impl Workspace {
             }
             OpenTab::Editor { path, pin } => {
                 validate_name(&path)?;
-                let matches = tabs.iter().enumerate().filter(|(_, tab)| {
-                    matches!(&tab.kind, TabKind::Editor { path: candidate, .. } if *candidate == path)
-                });
-                let existing = if pin {
-                    matches.map(|(index, _)| index).next()
-                } else {
-                    preferred_match(matches)
-                };
-                if let Some(index) = existing {
+                if let Some(index) = editor_index(&self.spaces[space_index], &path, pin) {
                     let tab = &mut self.spaces[space_index].tabs[index];
                     if pin {
                         tab.pin();
@@ -1404,6 +1396,41 @@ impl Tab {
             _ => return Err(WorkspaceError::WrongTabKind),
         }
         Ok(())
+    }
+}
+
+fn editor_index(space: &Space, path: &str, pin: bool) -> Option<usize> {
+    // A restored workspace can already contain both spellings with different edits.
+    let exact = editor_match(&space.tabs, pin, |candidate| candidate == path);
+    if exact.is_some() || space.meta.env != WorkspaceEnv::Local {
+        return exact;
+    }
+    let (drive, tail) = drive_path(path)?;
+    editor_match(&space.tabs, pin, |candidate| {
+        drive_path(candidate).is_some_and(|(other, rest)| {
+            drive == other && tail.split(['/', '\\']).eq(rest.split(['/', '\\']))
+        })
+    })
+}
+
+fn drive_path(path: &str) -> Option<(u8, &str)> {
+    let [drive, b':', b'/' | b'\\', ..] = path.as_bytes() else {
+        return None;
+    };
+    drive
+        .is_ascii_alphabetic()
+        .then_some((drive.to_ascii_uppercase(), &path[3..]))
+}
+
+fn editor_match(tabs: &[Tab], pin: bool, accepts: impl Fn(&str) -> bool) -> Option<usize> {
+    let mut matches = tabs
+        .iter()
+        .enumerate()
+        .filter(|(_, tab)| matches!(&tab.kind, TabKind::Editor { path, .. } if accepts(path)));
+    if pin {
+        matches.next().map(|(index, _)| index)
+    } else {
+        preferred_match(matches)
     }
 }
 

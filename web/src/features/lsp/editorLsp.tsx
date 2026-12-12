@@ -208,7 +208,7 @@ export function createEditorLsp(
     ready: boolean;
     environment?: WorkspaceEnv;
     settings?: Settings_Serialize;
-    navigate?: (path: string, line: number) => void;
+    navigate?: (path: string, line: number, column: number) => void;
   },
 ) {
   const runtime = useLspRuntime();
@@ -255,7 +255,9 @@ export function createEditorLsp(
         const handle = await service.acquireDocExtension(
           document.path,
           document.langId,
-          (path, line) => input().navigate?.(path, line),
+          (path, line, column) => {
+            if (!cancelled) input().navigate?.(path, line, column);
+          },
         );
         if (!handle) return;
         if (cancelled) handle.release();
