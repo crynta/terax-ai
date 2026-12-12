@@ -36,6 +36,7 @@ export class TerminalNativeSelection {
     return [
       [target, "pointerdown", this.pointerDown as EventListener, true],
       [target, "contextmenu", this.contextMenu as EventListener, false],
+      [input, "paste", this.reset, false],
       [input, "copy", this.copy as EventListener, false],
       [input, "cut", this.copy as EventListener, false],
       [input, "blur", this.reset, false],
@@ -45,6 +46,7 @@ export class TerminalNativeSelection {
   private readonly pointerDown = (event: PointerEvent): void => {
     this.reset();
     if (
+      event.defaultPrevented ||
       (event.button !== 2 &&
         !(this.options.isMac && event.button === 0 && event.ctrlKey)) ||
       (this.options.mouseTracking() && !event.shiftKey)
@@ -56,7 +58,11 @@ export class TerminalNativeSelection {
   };
 
   private readonly contextMenu = (event: MouseEvent): void => {
-    if (this.options.mouseTracking() && !event.shiftKey) {
+    if (
+      event.defaultPrevented ||
+      (this.options.mouseTracking() && !event.shiftKey)
+    ) {
+      this.reset();
       event.preventDefault();
       return;
     }
@@ -82,6 +88,8 @@ export class TerminalNativeSelection {
   }
 
   private readonly copy = (event: ClipboardEvent): void => {
+    this.reset();
+    if (event.defaultPrevented) return;
     // The proxy's placeholder is selected whenever there is no terminal text:
     // native Copy/Cut must not put it on the clipboard.
     event.preventDefault();
