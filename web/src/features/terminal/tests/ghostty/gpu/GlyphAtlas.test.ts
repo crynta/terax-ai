@@ -8,6 +8,7 @@ import {
   GLYPH_ENTRY_WORDS,
   GlyphAtlas,
 } from "../../../ghostty/gpu/GlyphAtlas";
+import { TerminalGlyphMap } from "@/features/terminal/ghostty/gpu/GlyphMap";
 import { deriveFontMetrics } from "../../../ghostty/gpu/terminalVisuals";
 
 const METRICS = deriveFontMetrics(
@@ -154,6 +155,63 @@ function liveTextures(textures: Texture[]) {
 describe("GlyphAtlas", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("shares a canvas read across a burst without re-rasterizing cached text", () => {
+    const h = createHarness();
+    const read = vi.spyOn(h.context, "getImageData");
+    const atlas = new GlyphAtlas(h.device, METRICS);
+    const glyphs = Array.from("abc0123Aabc", (text, index) => ({
+      text,
+      style: index >= 8 ? 1 : 0,
+      id: index + 1,
+    }));
+    for (let epoch = 1; epoch <= 2; epoch++) {
+      const map = new TerminalGlyphMap();
+      map.resetForEpoch(epoch);
+      map.add(glyphs);
+      map.process(atlas, { exhausted: () => false });
+      expect(map.pending).toBe(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(h.writeTexture).toHaveBeenCalledTimes(glyphs.length);
+      expect(h.context.fillText).toHaveBeenCalledTimes(glyphs.length);
+      for (const { id, text, style } of glyphs)
+        expect(map.entries[id]).toBe(atlas.resolve(text, style));
+      expect(map.entries[1]).not.toBe(map.entries[9]);
+    }
+    atlas.dispose();
+  });
+
+  it("respects an exhausted shared budget and leaves mixed glyphs to their normal paths", () => {
+    const h = createHarness();
+    const atlas = new GlyphAtlas(h.device, METRICS);
+    const map = new TerminalGlyphMap();
+    const texts = [
+      "a",
+      "b",
+      "c",
+      "d",
+      "W",
+      "Z",
+      "x",
+      "y",
+      "COLOR",
+      "😀",
+      "é",
+      "┼",
+    ];
+    map.add(texts.map((text, i) => ({ id: i + 1, style: 0, text })));
+    expect(map.process(atlas, { exhausted: () => true }).resolved).toBe(1);
+    expect(h.context.fillText).toHaveBeenCalledOnce();
+    map.process(atlas, { exhausted: () => false });
+    expect(map.pending).toBe(0);
+    expect(h.writeTexture).toHaveBeenCalledTimes(texts.length);
+    expect(h.writeTexture.mock.calls[4][3]).toEqual([250, 250, 1]);
+    expect(h.writeTexture.mock.calls[8][0].texture.format).toBe("rgba8unorm");
+    expect(h.context.clip).toHaveBeenCalled();
+    for (const [i, text] of texts.entries())
+      expect(map.entries[i + 1]).toBe(atlas.resolve(text, 0));
+    atlas.dispose();
+  });
+
   it("rasterizes once per text and style and shares the index", () => {
     const h = createHarness();
     const atlas = new GlyphAtlas(h.device, METRICS);
@@ -174,8 +232,12 @@ describe("GlyphAtlas", () => {
       throw new Error("chunk missing");
     });
     try {
-      const { GlyphAtlas: FreshAtlas } = await import("../../../ghostty/gpu/GlyphAtlas");
-      const { loadLazyBuiltin } = await import("../../../ghostty/gpu/builtin/lazyGlyphs");
+      const { GlyphAtlas: FreshAtlas } = await import(
+        "../../../ghostty/gpu/GlyphAtlas"
+      );
+      const { loadLazyBuiltin } = await import(
+        "../../../ghostty/gpu/builtin/lazyGlyphs"
+      );
       const h = createHarness();
       const atlas = new FreshAtlas(h.device, METRICS);
       atlas.resolve("\u{1fb00}", 0);

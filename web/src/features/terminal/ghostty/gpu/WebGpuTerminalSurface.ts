@@ -75,6 +75,7 @@ import {
 } from "./WebGpuTerminalRuntime";
 import type { PaneBinding } from "./WebGpuWindowCanvas";
 
+const GLYPH_HOLD_MS = 50;
 const CURSOR_BLINK_MS = 600;
 const TEXT_BLINK_MS = 600;
 
@@ -150,7 +151,7 @@ export class WebGpuTerminalSurface
   #deferredGridResizeCount = 0;
   #atlasLease: GlyphAtlasLease | null = null;
   #glyphMap = new TerminalGlyphMap();
-  #atlasBlocked = false;
+  #heldRows: { start: number; end: number; until: number } | null = null;
   #uniformBuffer: GPUBuffer | null = null;
   #cellsBuffer: GPUBuffer | null = null;
   #glyphMapBuffer: GPUBuffer | null = null;
@@ -176,6 +177,7 @@ export class WebGpuTerminalSurface
   #runtimeRegistered = false;
   #resizeInteractionActive = terminalResizeInteractionActive();
   #compactAfterResize = false;
+  #compactCells = false;
   #nativeCursorVisible = false;
   #windowFocused = terminalWindowFocused();
   #cursorVisible = true;
@@ -620,6 +622,9 @@ export class WebGpuTerminalSurface
         `Terminal surface exceeds ${MAX_WEBGPU_SURFACE_CELLS} visible cells`,
       );
     }
+    if (this.#prepareGlyphs(frame, atlasStale, resync, budget)) {
+      return this.#refreshHeldViewport(device);
+    }
     const bufferReplaced = this.#ensureCellCapacity(expectedCells, device);
     const cellsUploaded = this.#uploadCells(
       frame,
@@ -627,13 +632,7 @@ export class WebGpuTerminalSurface
       device,
     );
     this.#blinkingCells = frame.blinkingCells;
-    const glyphsChanged = this.#updateGlyphs(
-      frame,
-      atlasStale,
-      resync,
-      budget,
-      device,
-    );
+    const glyphsChanged = this.#uploadGlyphs(device);
 
     const cursor = model.cursor();
     const viewportOrigin = model.viewportOriginLine();
@@ -671,11 +670,6 @@ export class WebGpuTerminalSurface
     this.#forceFullRedraw = false;
     this.#forcePresent = false;
     this.#frameCount += 1;
-    // Glyphs left over by the raster budget finish on a follow-up frame; a
-    // full atlas waits for the runtime's flush instead of spinning.
-    if (this.#glyphMap.pending > 0 && !this.#atlasBlocked) {
-      this.runtime.schedule(this);
-    }
     if (this.#frameCount === 1) this.options.onFirstFrame?.();
     this.options.onFrame?.();
     return true;
@@ -870,7 +864,7 @@ export class WebGpuTerminalSurface
       this.#contrast = currentTextContrast();
       this.#atlasLease = this.runtime.acquireGlyphAtlas(this.#metrics, this);
       this.#glyphMap = new TerminalGlyphMap();
-      this.#atlasBlocked = false;
+      this.#heldRows = null;
       this.#needsResync = true;
       this.#forceFullRedraw = true;
       this.#screen.invalidate();
@@ -1022,10 +1016,8 @@ export class WebGpuTerminalSurface
     if (bounds) {
       this.#resizeToHost(bounds, false, true);
     }
-    // Compaction replaces the cell buffer, and while presentation is held (the prompt redraw
-    // after the gesture's resize) the pane keeps drawing the old buffer; replacing it would
-    // leave the pane without a bind group until the hold ends. The flag stays set, and the
-    // frame that ends the hold compacts.
+    // Compact the model before borrowing its cell view. Keep the GPU buffer
+    // drawable until both the prompt and the new glyphs are ready to upload.
     if (
       this.#compactAfterResize &&
       !this.#resizeInteractionActive &&
@@ -1033,7 +1025,7 @@ export class WebGpuTerminalSurface
     ) {
       this.#compactAfterResize = false;
       this.options.model.compactPresentationResources();
-      this.#compactCellCapacity();
+      this.#compactCells = true;
       this.#forceFullRedraw = true;
     }
   }
@@ -1129,23 +1121,21 @@ export class WebGpuTerminalSurface
     );
   }
 
-  /** Grows the cell buffer; true if it was replaced (every row must upload). */
+  /** A replacement needs every row uploaded in the same frame. */
   #ensureCellCapacity(cellCount: number, device: GPUDevice): boolean {
-    if (cellCount <= this.#cellCapacity && this.#cellsBuffer) return false;
-    const capacity = nextWebGpuCellCapacity(this.#cellCapacity, cellCount);
-    this.#replaceCellBuffer(capacity, device);
+    const compact = this.#compactCells;
+    this.#compactCells = false;
+    if (cellCount <= this.#cellCapacity && this.#cellsBuffer) {
+      if (!compact || this.#resizeInteractionActive) return false;
+      const capacity = compactWebGpuCellCapacity(this.#cellCapacity, cellCount);
+      if (capacity === null) return false;
+      this.#replaceCellBuffer(capacity, device);
+      this.#cellCompactionCount += 1;
+    } else {
+      const capacity = nextWebGpuCellCapacity(this.#cellCapacity, cellCount);
+      this.#replaceCellBuffer(capacity, device);
+    }
     return true;
-  }
-
-  #compactCellCapacity(): void {
-    if (!this.#cellsBuffer || !this.#host || this.#documentSuspended) return;
-    const required = this.options.model.cols * this.options.model.rows;
-    const capacity = compactWebGpuCellCapacity(this.#cellCapacity, required);
-    if (capacity === null) return;
-    this.#replaceCellBuffer(capacity, this.runtime.resources().device);
-    this.#cellCompactionCount += 1;
-    this.#forceFullRedraw = true;
-    this.#needsResync = true;
   }
 
   #replaceCellBuffer(capacity: number, device: GPUDevice): void {
@@ -1175,9 +1165,13 @@ export class WebGpuTerminalSurface
     const buffer = this.#cellsBuffer;
     if (!buffer) return false;
     const rowBytes = frame.cols * CELL_RECORD_BYTES;
+    const held = this.#heldRows;
+    this.#heldRows = null;
     const ranges = everything
       ? [{ start: 0, end: frame.rows - 1 }]
-      : frame.dirtyRanges;
+      : held && held.start <= held.end
+        ? [held]
+        : frame.dirtyRanges;
     for (const range of ranges) {
       const offset = range.start * rowBytes;
       const length = (range.end - range.start + 1) * rowBytes;
@@ -1188,23 +1182,18 @@ export class WebGpuTerminalSurface
     return ranges.length > 0;
   }
 
-  /**
-   * Maintains `glyph_map`: epoch resets, new ids, recovery after an atlas
-   * flush, and rasterization within the frame budget. Returns true if the map
-   * changed in a way that needs a redraw.
-   */
-  #updateGlyphs(
+  /** Keep the previous GPU buffers intact until a burst is ready, even if a neighbour redraws. */
+  #prepareGlyphs(
     frame: GhosttyGpuFrame,
     atlasStale: boolean,
     resync: boolean,
     budget: RasterBudget,
-    device: GPUDevice,
   ): boolean {
     const lease = this.#atlasLease;
     if (!lease) return false;
     const atlas = lease.atlas;
     const map = this.#glyphMap;
-    const grew = map.ensureCapacity(frame.glyphCount);
+    map.ensureCapacity(frame.glyphCount);
     if (frame.epoch !== map.zigEpoch) {
       map.resetForEpoch(frame.epoch);
       map.adoptAtlasEpoch(atlas.epoch);
@@ -1221,16 +1210,46 @@ export class WebGpuTerminalSurface
     }
 
     map.shedBacklog(frame.cells, frame.cols, frame.rows);
-    const allowance =
-      this.#frameCount === 0 || resync
-        ? FIRST_FRAME_RASTER_BUDGET_MS
-        : undefined;
-    const result = map.process(atlas, budget, allowance);
+    const { full } = map.process(
+      atlas,
+      budget,
+      resync ? FIRST_FRAME_RASTER_BUDGET_MS : undefined,
+    );
     atlas.commit();
-    this.#atlasBlocked = result.full;
-    if (result.full) lease.requestFlush();
+    if (full) lease.requestFlush();
+    else if (map.pending) this.runtime.schedule(this);
 
-    if (grew || this.#glyphMapBuffer === null) {
+    // Old indices no longer address the same glyphs after an atlas flush.
+    if (atlasStale && this.#hasFrame) {
+      this.#heldRows = null;
+      return false;
+    }
+    const pending = !full && map.pending > 0;
+    if (pending) {
+      this.#heldRows ??= {
+        start: frame.rows,
+        end: -1,
+        until: performance.now() + GLYPH_HOLD_MS,
+      };
+    }
+    const held = this.#heldRows;
+    if (!held) return false;
+    // A resize replaces the grid. Never retain the borrowed cell view across frames.
+    if (frame.fullDamage) {
+      held.start = 0;
+      held.end = frame.rows - 1;
+    } else {
+      for (const range of frame.dirtyRanges) {
+        held.start = Math.min(held.start, range.start);
+        held.end = Math.max(held.end, range.end);
+      }
+    }
+    return pending && performance.now() < held.until;
+  }
+
+  #uploadGlyphs(device: GPUDevice): boolean {
+    const map = this.#glyphMap;
+    if (this.#glyphMapBuffer?.size !== map.capacity * 4) {
       this.#glyphMapBuffer?.destroy();
       this.#glyphMapBuffer = this.#createGlyphMapBuffer(device, map.capacity);
       map.markAllDirty();
@@ -1249,7 +1268,7 @@ export class WebGpuTerminalSurface
       this.#uploadCount += 1;
       this.#uploadedBytes += count * 4;
     }
-    return dirty !== null || result.resolved > 0;
+    return dirty !== null;
   }
 
   /** Uploads the highlight mask only when it changes; frees it when empty. */

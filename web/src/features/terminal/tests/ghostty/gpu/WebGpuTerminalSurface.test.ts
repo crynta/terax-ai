@@ -205,6 +205,103 @@ describe("glyph map", () => {
     expect([...entries]).toEqual([100, 101, 102]);
   });
 
+  it("keeps a complete pane drawable during a burst and uploads the latest dirty rows once", async () => {
+    const h = await harness();
+    h.render();
+    h.writeBuffer.mockClear();
+    h.gpu.announce([
+      { id: 1, style: 0, text: "a" },
+      { id: 2, style: 0, text: "b" },
+    ]);
+    h.gpu.setCell(120, 1);
+    h.gpu.setCell(121, 2);
+    h.gpu.dirty([{ start: 1, end: 1 }]);
+    expect(h.render({ exhausted: () => true })).toBe(false);
+    expect(h.surface.drawable()).toBe(true);
+    h.encode();
+    expect(h.pass.draw).toHaveBeenCalledTimes(2);
+    expect(h.writeBuffer).not.toHaveBeenCalled();
+    h.gpu.setCell(240, 2);
+    h.gpu.dirty([{ start: 2, end: 2 }]);
+    h.schedule.mockClear();
+    expect(h.render()).toBe(true);
+    const writes = h.writeBuffer.mock.calls.filter(
+      ([b]) => b === h.lastCellsBuffer(),
+    );
+    expect(writes).toEqual([
+      [h.lastCellsBuffer(), 120 * CELL, h.gpu.cells, 120 * CELL, 240 * CELL],
+    ]);
+    expect(h.surface.diagnostics().pendingGlyphs).toBe(0);
+    expect(h.schedule).not.toHaveBeenCalled();
+  });
+
+  it("bounds the wait for a continuous stream of uncached glyphs", async () => {
+    vi.useFakeTimers();
+    const h = await harness();
+    const budget = { exhausted: () => true };
+    h.gpu.announce(
+      Array.from("ABCDE", (text, i) => ({ id: i + 1, text, style: 0 })),
+    );
+    expect(h.render(budget)).toBe(false);
+    expect(h.surface.drawable()).toBe(false);
+    vi.advanceTimersByTime(35);
+    h.gpu.announce([{ id: 6, style: 0, text: "F" }]);
+    expect(h.render(budget)).toBe(false);
+    vi.advanceTimersByTime(16);
+    expect(h.render(budget)).toBe(true);
+    expect(h.surface.diagnostics().pendingGlyphs).toBe(3);
+    expect(h.surface.drawable()).toBe(true);
+    h.schedule.mockClear();
+    expect(h.render()).toBe(true);
+    expect(h.schedule).not.toHaveBeenCalled();
+  });
+
+  it("replaces held rows on shrink and grows the map only when ready", async () => {
+    const h = await harness();
+    h.render();
+    const previous = h.lastGlyphMapBuffer();
+    h.gpu.announce([
+      { id: 1024, text: "a", style: 0 },
+      { id: 1025, text: "b", style: 0 },
+    ]);
+    h.gpu.dirty([{ start: 38, end: 39 }]);
+    expect(h.render({ exhausted: () => true })).toBe(false);
+    expect(h.lastGlyphMapBuffer()).toBe(previous);
+    h.model.resize(80, 10);
+    h.writeBuffer.mockClear();
+    expect(h.render()).toBe(true);
+    expect(h.lastGlyphMapBuffer()).not.toBe(previous);
+    expect(h.writeBuffer).toHaveBeenCalledWith(
+      h.lastCellsBuffer(),
+      0,
+      h.gpu.cells,
+      0,
+      80 * 10 * CELL,
+    );
+  });
+
+  it("never redraws old glyph indices after the atlas flushes during a hold", async () => {
+    const h = await harness();
+    h.render();
+    h.gpu.announce(
+      Array.from("abcd", (text, i) => ({ id: i + 1, text, style: 0 })),
+    );
+    for (let i = 0; i < 4; i++) h.gpu.setCell(i, i + 1);
+    const budget = { exhausted: () => true };
+    expect(h.render(budget)).toBe(false);
+    h.atlas.epoch++;
+    h.writeBuffer.mockClear();
+    expect(h.render(budget)).toBe(true);
+    expect(h.writeBuffer).toHaveBeenCalledWith(
+      h.lastCellsBuffer(),
+      0,
+      h.gpu.cells,
+      0,
+      h.gpu.cells.byteLength,
+    );
+    expect(h.surface.drawable()).toBe(true);
+  });
+
   it("stays pending when the raster budget runs out and schedules a follow-up frame", async () => {
     const h = await harness();
     h.render();
@@ -217,7 +314,7 @@ describe("glyph map", () => {
       })),
     );
     const budget = { exhausted: () => true };
-    expect(h.render(budget)).toBe(true);
+    expect(h.render(budget)).toBe(false);
     expect(h.atlas.resolve).toHaveBeenCalledTimes(1);
     expect(h.surface.diagnostics().pendingGlyphs).toBe(49);
     expect(h.schedule).toHaveBeenCalledWith(h.surface);
@@ -1029,10 +1126,29 @@ describe("a resize gesture ending in a prompt redraw hold", () => {
     expect(h.createBuffer).toHaveBeenCalledTimes(buffers);
     expect(h.surface.drawable()).toBe(true);
     expect(h.model.compactPresentationResources).not.toHaveBeenCalled();
-    // The redraw ended: the frame that shows it compacts, and the pane is drawable again at
-    // the end of that very frame.
+    // The prompt returns with uncached glyphs. A neighbour can still redraw the old pane.
     holdPresentation(h, false);
+    const previous = h.lastCellsBuffer();
+    h.gpu.announce([
+      { id: 1, style: 0, text: "a" },
+      { id: 2, style: 0, text: "b" },
+    ]);
+    h.render({ exhausted: () => true });
+    expect(h.surface.diagnostics().pendingGlyphs).toBeGreaterThan(0);
+    expect(h.surface.drawable()).toBe(true);
+    expect(h.lastCellsBuffer()).toBe(previous);
+    h.encode();
+    expect(h.pass.draw).toHaveBeenCalledTimes(2);
+    h.writeBuffer.mockClear();
     h.render();
+    expect(h.lastCellsBuffer()).not.toBe(previous);
+    expect(h.writeBuffer).toHaveBeenCalledWith(
+      h.lastCellsBuffer(),
+      0,
+      h.gpu.cells,
+      0,
+      h.gpu.cells.byteLength,
+    );
     expect(h.surface.diagnostics().cellCompactions).toBe(1);
     expect(h.model.compactPresentationResources).toHaveBeenCalledOnce();
     expect(h.surface.drawable()).toBe(true);

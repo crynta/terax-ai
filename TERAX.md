@@ -124,9 +124,10 @@ re-measures the font and rebuilds atlas and buffers.
 Each terminal maps Ghostty glyph ids to a glyph atlas shared per font and ratio.
 The atlas grows (coverage 1024 to 2048 to 4096, colour 512 to 2048) before it
 flushes into a new epoch; after a flush each surface rescans its visible cells and
-re-rasterizes only what it shows. Rasterization is limited to about two
-milliseconds per frame across surfaces, leftover glyphs draw on follow-up frames,
-and a backlog from scrolled-away output keeps only visible glyphs queued.
+re-rasterizes only what it shows. Surfaces share a two-millisecond rasterization
+budget, checked between glyphs or batches of up to 32 printable ASCII characters.
+A burst can hold the previous pane for 50 ms while the next frame is prepared.
+Only dirty row bounds survive the hold. Large backlogs keep only visible glyphs queued.
 Both renderers draw identical glyph pixels at every ratio (visual harness parity
 at 1, 1.25, 1.5 and 2), so grayscale text gets no contrast curve unless
 `localStorage["terax:terminal-text-contrast"]` is `on` or a strength; when set, both
