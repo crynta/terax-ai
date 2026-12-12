@@ -39,28 +39,28 @@ export class TerminalSelectionController {
     null;
   private mode: SelectionMode = "character";
   private pointerId: number | null = null;
-  private pendingMouseDrag = false;
+  #pendingMouseDrag = false;
   private meaningful = false;
   private lastClientX = 0;
   private lastClientY = 0;
-  private autoScrollFrame: number | null = null;
+  #autoScrollFrame: number | null = null;
   private disposed = false;
 
   constructor(private readonly options: TerminalSelectionControllerOptions) {
     this.selection = options.model.trackedSelection?.() ?? null;
     this.meaningful = this.selection !== null;
-    this.listen("addEventListener");
+    this.#listen("addEventListener");
   }
 
-  private listen(method: "addEventListener" | "removeEventListener"): void {
+  #listen(method: "addEventListener" | "removeEventListener"): void {
     const { target } = this.options;
     const listen: HTMLElement["addEventListener"] = target[method].bind(target);
-    listen("pointerdown", this.handlePointerDown);
-    listen("mousedown", this.handleMouseDown);
-    listen("pointermove", this.handlePointerMove);
-    listen("pointerup", this.handlePointerUp);
-    listen("pointercancel", this.handleLostCapture);
-    listen("lostpointercapture", this.handleLostCapture);
+    listen("pointerdown", this.#handlePointerDown);
+    listen("mousedown", this.#handleMouseDown);
+    listen("pointermove", this.#handlePointerMove);
+    listen("pointerup", this.#handlePointerUp);
+    listen("pointercancel", this.#handleLostCapture);
+    listen("lostpointercapture", this.#handleLostCapture);
   }
 
   get value(): TerminalBufferSelection | null {
@@ -114,14 +114,14 @@ export class TerminalSelectionController {
     if (this.disposed) return;
     this.disposed = true;
     this.suspend();
-    this.listen("removeEventListener");
+    this.#listen("removeEventListener");
   }
 
   readonly suspend = (): void => {
     const pointerId = this.pointerId;
     if (pointerId === null) return;
     this.pointerId = null;
-    this.stopAutoScroll();
+    this.#stopAutoScroll();
     this.anchorRange = null;
     const { target } = this.options;
     target.ownerDocument.defaultView?.removeEventListener("blur", this.suspend);
@@ -136,11 +136,11 @@ export class TerminalSelectionController {
     }
   };
 
-  private readonly handleLostCapture = (event: PointerEvent): void => {
+  readonly #handleLostCapture = (event: PointerEvent): void => {
     if (event.pointerId === this.pointerId) this.suspend();
   };
 
-  private readonly handlePointerDown = (event: PointerEvent): void => {
+  readonly #handlePointerDown = (event: PointerEvent): void => {
     if (
       !shouldStartTerminalSelection(
         event,
@@ -163,7 +163,7 @@ export class TerminalSelectionController {
     if (event.pointerType !== "mouse") event.preventDefault();
     event.stopPropagation();
     this.pointerId = event.pointerId;
-    this.pendingMouseDrag = event.pointerType === "mouse";
+    this.#pendingMouseDrag = event.pointerType === "mouse";
     const { target } = this.options;
     target.setPointerCapture(event.pointerId);
     // A window can lose focus without hiding the pane or releasing capture.
@@ -189,7 +189,7 @@ export class TerminalSelectionController {
     this.options.onChange();
   };
 
-  private readonly handleMouseDown = (event: MouseEvent): void => {
+  readonly #handleMouseDown = (event: MouseEvent): void => {
     if (event.button !== 0 || this.pointerId === null || !this.selection)
       return;
     event.preventDefault();
@@ -213,7 +213,7 @@ export class TerminalSelectionController {
     this.options.onChange();
   };
 
-  private readonly handlePointerMove = (event: PointerEvent): void => {
+  readonly #handlePointerMove = (event: PointerEvent): void => {
     if (event.pointerId !== this.pointerId || !this.selection) return;
     // With chorded buttons, releasing the primary button can be a move
     // rather than a pointerup. Also recover if the release was missed.
@@ -222,31 +222,31 @@ export class TerminalSelectionController {
       return;
     }
     event.preventDefault();
-    if (!this.passedMouseDragThreshold(event)) return;
+    if (!this.#passedMouseDragThreshold(event)) return;
     this.lastClientX = event.clientX;
     this.lastClientY = event.clientY;
     // Measure once, before notifying the view of a changed selection.
     const rect = this.options.target.getBoundingClientRect();
     this.updateFocus(event, rect);
-    if (this.selection && this.pointerId !== null) this.updateAutoScroll(rect);
+    if (this.selection && this.pointerId !== null) this.#updateAutoScroll(rect);
   };
 
-  private readonly handlePointerUp = (event: PointerEvent): void => {
+  readonly #handlePointerUp = (event: PointerEvent): void => {
     if (event.pointerId !== this.pointerId) return;
     event.preventDefault();
-    if (this.passedMouseDragThreshold(event)) this.updateFocus(event);
+    if (this.#passedMouseDragThreshold(event)) this.updateFocus(event);
     this.suspend();
   };
 
-  private passedMouseDragThreshold(event: PointerEvent): boolean {
-    if (this.meaningful || !this.pendingMouseDrag) return true;
+  #passedMouseDragThreshold(event: PointerEvent): boolean {
+    if (this.meaningful || !this.#pendingMouseDrag) return true;
     // The last position remains the press position until the threshold is met.
     const distance = Math.hypot(
       event.clientX - this.lastClientX,
       event.clientY - this.lastClientY,
     );
-    this.pendingMouseDrag = distance < MOUSE_DRAG_THRESHOLD_PX;
-    return !this.pendingMouseDrag;
+    this.#pendingMouseDrag = distance < MOUSE_DRAG_THRESHOLD_PX;
+    return !this.#pendingMouseDrag;
   }
 
   private updateFocus(
@@ -320,24 +320,24 @@ export class TerminalSelectionController {
     };
   }
 
-  private scrollOverflow({ top, bottom }: DOMRect): number {
+  #scrollOverflow({ top, bottom }: DOMRect): number {
     return this.lastClientY - Math.max(top, Math.min(this.lastClientY, bottom));
   }
 
-  private updateAutoScroll(rect: DOMRect): void {
-    if (!this.scrollOverflow(rect)) {
-      this.stopAutoScroll();
+  #updateAutoScroll(rect: DOMRect): void {
+    if (!this.#scrollOverflow(rect)) {
+      this.#stopAutoScroll();
       return;
     }
-    if (this.autoScrollFrame !== null) return;
+    if (this.#autoScrollFrame !== null) return;
     let lastFrame: number | null = null;
     let pendingRows = 0;
     const tick = (now: number) => {
-      this.autoScrollFrame = null;
+      this.#autoScrollFrame = null;
       if (this.pointerId === null) return;
       const currentRect = this.options.target.getBoundingClientRect();
       // Layout can move the pane back under a stationary pointer between frames.
-      const overflow = this.scrollOverflow(currentRect);
+      const overflow = this.#scrollOverflow(currentRect);
       if (!overflow) return;
       const cellHeight = Math.max(1, this.options.cellSize().height);
       const direction = Math.sign(overflow);
@@ -370,15 +370,15 @@ export class TerminalSelectionController {
       }
       // Scrolling can invalidate the selection when focus reconciles with the model.
       if (this.selection && this.pointerId !== null)
-        this.autoScrollFrame = requestAnimationFrame(tick);
+        this.#autoScrollFrame = requestAnimationFrame(tick);
     };
-    this.autoScrollFrame = requestAnimationFrame(tick);
+    this.#autoScrollFrame = requestAnimationFrame(tick);
   }
 
-  private stopAutoScroll(): void {
-    if (this.autoScrollFrame !== null)
-      cancelAnimationFrame(this.autoScrollFrame);
-    this.autoScrollFrame = null;
+  #stopAutoScroll(): void {
+    if (this.#autoScrollFrame !== null)
+      cancelAnimationFrame(this.#autoScrollFrame);
+    this.#autoScrollFrame = null;
   }
 
   private commitSelection(): void {
