@@ -1,3 +1,7 @@
+pub mod capture;
+pub(crate) mod group;
+pub mod rss;
+
 #[cfg(windows)]
 pub mod job;
 
