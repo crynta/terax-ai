@@ -907,7 +907,10 @@ export function App(props: {
                 <div
                   data-terminal-area=""
                   aria-hidden="true"
-                  class="zoom-exempt pointer-events-none absolute inset-0 overflow-hidden"
+                  class={[
+                    "zoom-exempt pointer-events-none absolute inset-0 overflow-hidden",
+                    !activeTerminal() && "opacity-0",
+                  ]}
                 />
                 <For each={panels()} keyed={(tab) => tab.id}>
                   {(tab) => (
