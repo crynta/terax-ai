@@ -10,7 +10,7 @@ import {
 import { formatDroppedPaths } from "@/features/terminal/lib/quoteShellPath";
 import { isTauri } from "@tauri-apps/api/core";
 import { listenWindowFileDrop } from "@/core/windowFileDrop";
-import { createSignal, onSettled } from "solid-js";
+import { createSignal, onCleanup, onSettled } from "solid-js";
 
 function leafAt(x: number, y: number) {
   const leaf = document
@@ -23,7 +23,12 @@ function leafAt(x: number, y: number) {
 
 export function createTerminalFileDrop() {
   const [target, setTarget] = createSignal<number | null>(null);
+  const pending = new Map<number, Promise<string>>();
   let active = true;
+  onCleanup(() => {
+    active = false;
+    pending.clear();
+  });
 
   function updateTarget(x: number, y: number) {
     const leaf = leafAt(x, y);
@@ -38,7 +43,7 @@ export function createTerminalFileDrop() {
   function dropPath(paths: string[], x: number, y: number) {
     clearTarget();
     const leaf = leafAt(x, y);
-    if (leaf === null || !paths.length) return false;
+    if (!active || leaf === null || !paths.length) return false;
     const id = ghosttyPtyIdForLeaf(leaf);
     if (id === null) return false;
     // The shell name lookup can finish after a restart or a tab switch.
@@ -46,8 +51,15 @@ export function createTerminalFileDrop() {
       active &&
       ghosttyPtyIdForLeaf(leaf) === id &&
       document.querySelector(`[data-terminal-drop-leaf="${leaf}"]`) !== null;
-    void commands
-      .ptySessionShell(id)
+    // Callbacks on the same lookup run in drop order, independently per PTY.
+    let lookup = pending.get(id);
+    if (!lookup) {
+      lookup = commands.ptySessionShell(id);
+      pending.set(id, lookup);
+      const clear = () => pending.delete(id);
+      void lookup.then(clear, clear);
+    }
+    void lookup
       .then((shell) => {
         if (!isCurrent()) return;
         const dialect = shellDialect(shell);
@@ -63,7 +75,7 @@ export function createTerminalFileDrop() {
 
   onSettled(() => {
     if (!isTauri()) return;
-    const unlisten = listenWindowFileDrop(
+    return listenWindowFileDrop(
       (payload) => {
         if (!active) return;
         if (payload.type === "leave") {
@@ -81,10 +93,6 @@ export function createTerminalFileDrop() {
       (error) =>
         console.error("Could not listen for terminal file drops", error),
     );
-    return () => {
-      active = false;
-      unlisten();
-    };
   });
 
   return { target, updateTarget, dropPath, clearTarget };
