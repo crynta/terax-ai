@@ -2,6 +2,7 @@ import type { WebGpuSharedResources } from "./WebGpuSharedResources";
 import { smoothHooks } from "@/core/smoothHooks";
 import { subscribeTerminalResizeInteraction } from "@/core/terminalResizeInteraction";
 import { SurfaceFramePacer } from "@/features/terminal/ghostty/SurfaceFramePacer";
+import { requestTerminalFrame } from "@/features/terminal/ghostty/terminalAnimationFrame";
 import {
   subscribeWindowPresentation,
   terminalWindowPresentation,
@@ -201,7 +202,7 @@ export class WebGpuTerminalRuntime {
   private glyphPipeline: GPURenderPipeline | null = null;
   private bindGroupLayout: GPUBindGroupLayout | null = null;
   private emptyStorage: GPUBuffer | null = null;
-  private animationFrame: number | null = null;
+  private cancelAnimation: (() => void) | null = null;
   private frameTimer: ReturnType<typeof setTimeout> | null = null;
   private frameTimerDueAt = 0;
   private atlasReapDeferred = false;
@@ -347,10 +348,6 @@ export class WebGpuTerminalRuntime {
   interact(surface: WebGpuRuntimeSurface): void {
     if (this.disposed || !this.surfaces.has(surface)) return;
     this.pacer.interact(surface, performance.now());
-    if (this.frameTimer !== null) {
-      clearTimeout(this.frameTimer);
-      this.frameTimer = null;
-    }
     this.requestFrame();
   }
 
@@ -507,7 +504,7 @@ export class WebGpuTerminalRuntime {
         this.windowFocused,
         this.hasFocusedSurface(),
       ),
-      frameScheduled: this.animationFrame !== null || this.frameTimer !== null,
+      frameScheduled: this.cancelAnimation !== null || this.frameTimer !== null,
       healthy: this.fatalError === null,
       lastError: this.fatalError?.message ?? null,
     };
@@ -603,31 +600,28 @@ export class WebGpuTerminalRuntime {
     this.requestFrame();
   };
 
+  private canDraw(): boolean {
+    return (
+      this.dirtySurfaces.size > 0 &&
+      !this.disposed &&
+      !this.fatalError &&
+      !this.recovering &&
+      !this.pendingRecoveryReason &&
+      this.inFlightFrames < MAX_IN_FLIGHT_FRAMES &&
+      terminalWindowPresentation().visible
+    );
+  }
+
   private requestFrame(): void {
     if (
       this.inFlightFrames >= MAX_IN_FLIGHT_FRAMES &&
       this.dirtySurfaces.size > 0
     )
       this.stalledFrameRequests += 1;
-    if (
-      this.disposed ||
-      this.animationFrame !== null ||
-      this.recovering ||
-      this.pendingRecoveryReason ||
-      this.inFlightFrames >= MAX_IN_FLIGHT_FRAMES ||
-      this.fatalError ||
-      this.dirtySurfaces.size === 0 ||
-      !terminalWindowPresentation().visible
-    ) {
-      return;
-    }
-    const plan = this.pacer.plan(
-      this.dirtySurfaces,
-      this.windowFocused,
-      performance.now(),
-    );
-    if (plan.kind === "idle") return;
+    if (this.cancelAnimation !== null || !this.canDraw()) return;
     const now = performance.now();
+    const plan = this.pacer.plan(this.dirtySurfaces, this.windowFocused, now);
+    if (plan.kind === "idle") return;
     if (this.frameTimer !== null) {
       // A pane that turns dirty while the page sleeps for a later deadline (a background tick)
       // must not wait for that sleep: keep it only if it already ends in time.
@@ -636,8 +630,7 @@ export class WebGpuTerminalRuntime {
         now + plan.delayMs >= this.frameTimerDueAt - 0.5
       )
         return;
-      clearTimeout(this.frameTimer);
-      this.frameTimer = null;
+      this.cancelScheduledFrame();
     }
     if (plan.kind === "wait") {
       // Sleep until a callback requested then lands on a vsync that can serve the deadline.
@@ -649,25 +642,17 @@ export class WebGpuTerminalRuntime {
       }, plan.delayMs);
       return;
     }
-    this.animationFrame = requestAnimationFrame((frameAt) =>
+    this.cancelAnimation = requestTerminalFrame((frameAt) =>
       this.flushFrame(frameAt),
     );
   }
 
   private flushFrame(frameAt = performance.now()): void {
     const benchStart = __TERAX_BENCH__ ? performance.now() : 0;
-    this.animationFrame = null;
+    this.cancelAnimation = null;
     this.pacer.frameStarted(frameAt);
     this.animationFrames += 1;
-    if (
-      this.disposed ||
-      this.recovering ||
-      this.pendingRecoveryReason ||
-      this.inFlightFrames >= MAX_IN_FLIGHT_FRAMES ||
-      !terminalWindowPresentation().visible ||
-      this.dirtySurfaces.size === 0
-    )
-      return;
+    if (!this.canDraw()) return;
     const batch = this.dirtySurfaces;
     this.dirtySurfaces = this.renderSurfaces;
     this.renderSurfaces = batch;
@@ -892,8 +877,8 @@ export class WebGpuTerminalRuntime {
   }
 
   private cancelScheduledFrame(): void {
-    if (this.animationFrame !== null) cancelAnimationFrame(this.animationFrame);
-    this.animationFrame = null;
+    this.cancelAnimation?.();
+    this.cancelAnimation = null;
     if (this.frameTimer !== null) clearTimeout(this.frameTimer);
     this.frameTimer = null;
   }
