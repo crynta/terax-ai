@@ -135,6 +135,23 @@ describe("native terminal model", () => {
       rectangular: false,
     };
     expect(await model.selectionTextAsync(range)).toBe("abc界");
+    const tail = { line: 1, column: 1 };
+    const padding = { line: 0, column: 3 };
+    for (const rectangular of [true, false]) {
+      const cell = { anchor: tail, focus: tail, rectangular };
+      expect(await model.selectionTextAsync(cell)).toBe("界");
+      const edge = { ...cell, anchor: range.anchor, focus: padding };
+      expect(await model.selectionTextAsync(edge)).toBe(
+        rectangular ? "abc" : "abc界",
+      );
+    }
+    expect(
+      await model.selectionTextAsync({
+        anchor: tail,
+        focus: { line: 0, column: 1 },
+        rectangular: true,
+      }),
+    ).toBe("b\n界");
     expect(model.readCellLine(0)).toEqual(["a", "b", "c", ""]);
     expect(model.linkSource().rowWrapped).toEqual(new Uint8Array([0, 1]));
 
@@ -148,6 +165,32 @@ describe("native terminal model", () => {
     expect(model.consumeGpuFrame().cells).toEqual(gpu);
     expect(await model.selectionTextAsync(range)).toBe("abc 界");
     expect(model.readCellLine(0)).toEqual(["a", "b", "c", " "]);
+    expect(await model.selectionTextAsync({ ...range, focus: padding })).toBe(
+      "abc",
+    );
+  });
+
+  it("declines a cached linear copy if the displaced wide glyph is not visible", async () => {
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 2, rows: 1 },
+      vi.fn(),
+      async () => null,
+      vi.fn(),
+      vi.fn(),
+    );
+    const frame = decodeNativeFrame(wireFrame(0, true, "a", 1, 2));
+    frame.data.setUint16(frame.rowOffset + 2, 4, true);
+    model.apply(frame);
+    const range = {
+      anchor: { line: 0, column: 0 },
+      focus: { line: 0, column: 1 },
+      rectangular: false,
+    };
+    expect(model.selectionText(range)).toBe("a");
+    expect(await model.selectionTextAsync(range)).toBe("");
+    expect(
+      await model.selectionTextAsync({ ...range, rectangular: true }),
+    ).toBe("a");
   });
 
   it("applies a frame only after every chunk and translates the fallback cell fields", () => {

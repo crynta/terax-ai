@@ -561,10 +561,10 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     const data = this.grid.cellData;
     const glyph = data.getUint32(index * 16, true) & 0x00ff_ffff;
     if (glyph !== 0) return this.glyphs[glyph - 1]?.text ?? "";
-    const wideTail =
-      column > 0 &&
-      (data.getUint32((index - 1) * 16, true) & 0x4000_0000) !== 0;
-    return wideTail ? "" : " ";
+    return column > 0 && this.wideGlyphAt(index - 1) ? "" : " ";
+  }
+  private wideGlyphAt(index: number): boolean {
+    return (this.grid.cellData.getUint32(index * 16, true) & 0x4000_0000) !== 0;
   }
   readCellLine(line: number): readonly string[] {
     const row = line - this.viewportOriginLine();
@@ -675,13 +675,33 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
         : line === focus.line
           ? focus.column
           : cols - 1;
-      const text = this.readCellLine(line)
-        .slice(first, last + 1)
+      const row = line - origin;
+      // Starting on the trailing cell still selects the complete glyph.
+      const from =
+        first > 0 && first < cols && this.wideGlyphAt(row * cols + first - 1)
+          ? first - 1
+          : first;
+      let text = this.readCellLine(line)
+        .slice(from, last + 1)
         .join("");
-      const wraps =
+      // A linear selection ending on wrap padding includes the displaced
+      // glyph. Never recover a partial selection when that row is missing.
+      if (
         !selection.rectangular &&
-        line < end &&
-        this.grid.wrapped[line - origin + 1];
+        line === focus.line &&
+        last === cols - 1 &&
+        this.grid.rowState[row] & ROW_SPACER_HEAD
+      ) {
+        const next =
+          row + 1 < (this.frame?.rows ?? 0) &&
+          this.grid.wrapped[row + 1] &&
+          this.wideGlyphAt((row + 1) * cols) &&
+          this.grapheme(row + 1, 0);
+        if (!next && requireFullRange) return "";
+        if (next) text += next;
+      }
+      const wraps =
+        !selection.rectangular && line < end && this.grid.wrapped[row + 1];
       parts.push(wraps ? text : text.trimEnd());
       if (!wraps && line < end) parts.push("\n");
     }
