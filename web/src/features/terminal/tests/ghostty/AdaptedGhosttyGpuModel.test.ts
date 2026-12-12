@@ -186,6 +186,75 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
       }
     });
 
+    it.each([
+      ["sync", "\x1b[?2026h", "\x1b[?2026l"],
+      ["prompt", "\x1b]133;A\x07", "\x1b]133;B\x07"],
+    ])(
+      "waits for the final %s boundary in a single PTY write",
+      (kind, start, end) => {
+        const { model, write, frame } = create();
+        try {
+          frame();
+          const damage = vi.fn();
+          model.subscribeDamage(damage);
+          write(`${start}one`);
+          write(`${end}${start}two`);
+          expect(model.presentationSuppressed()).toBe(true);
+          expect(damage).not.toHaveBeenCalled();
+          write(end);
+          expect(model.presentationSuppressed()).toBe(false);
+          expect(damage).toHaveBeenCalledOnce();
+          expect(model.readText(8)).toBe(
+            kind === "prompt" ? "one\ntwo" : "onetwo",
+          );
+        } finally {
+          model.dispose();
+        }
+      },
+    );
+
+    it("keeps the new deadline when a packet both resets and restarts a hold", () => {
+      vi.useFakeTimers();
+      const { model, write, frame } = create();
+      try {
+        frame();
+        const damage = vi.fn();
+        model.subscribeDamage(damage);
+        write("\x1b[?2026hfirst");
+        vi.advanceTimersByTime(900);
+        write("\x1b[?2026l\x1b[?2026hsecond");
+        vi.advanceTimersByTime(999);
+        expect(damage).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(damage).toHaveBeenCalledOnce();
+        expect(model.presentationSuppressed()).toBe(false);
+        frame();
+        write("third");
+        expect(damage).toHaveBeenCalledTimes(2);
+      } finally {
+        model.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it("finishes nested writes from a reply before notifying the renderer", () => {
+      const { model, write, frame } = create();
+      try {
+        frame();
+        const damage = vi.fn();
+        model.subscribeDamage(damage);
+        model.setReplySink(() => {
+          write("reply content");
+          expect(damage).not.toHaveBeenCalled();
+        });
+        write("\x1b[5n");
+        expect(damage).toHaveBeenCalledOnce();
+        expect(model.readText(8)).toContain("reply content");
+      } finally {
+        model.dispose();
+      }
+    });
+
     it("honors synchronized output through deferPresentation and then delivers every change", () => {
       const { model, write, frame: consume, reader } = create();
       try {

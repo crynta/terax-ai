@@ -11,52 +11,31 @@ export const SYNCHRONIZED_OUTPUT_PRESENTATION_WATCHDOG_MS = 1_000;
  */
 export class SynchronizedOutputPresentationGate {
   private watchdog: ReturnType<typeof setTimeout> | null = null;
-  private suppressedValue = false;
-  private expired = false;
+  private active = false;
 
   constructor(private readonly release: () => void) {}
 
   get suppressed(): boolean {
-    return this.suppressedValue;
+    return this.watchdog !== null;
   }
 
   observe(active: boolean): void {
+    if (active === this.active) return;
+    this.active = active;
     if (active) {
-      if (!this.suppressedValue && !this.expired) {
-        this.suppressedValue = true;
-        this.armWatchdog();
-      }
-      return;
+      this.watchdog = setTimeout(() => {
+        this.watchdog = null;
+        this.release();
+      }, SYNCHRONIZED_OUTPUT_PRESENTATION_WATCHDOG_MS);
+    } else if (this.suppressed) {
+      this.dispose();
+      this.release();
     }
-    this.expired = false;
-    if (this.suppressedValue) this.finish();
   }
 
   dispose(): void {
-    this.clearWatchdog();
-    this.suppressedValue = false;
-    this.expired = false;
-  }
-
-  private finish(): void {
-    this.clearWatchdog();
-    this.suppressedValue = false;
-    this.release();
-  }
-
-  private armWatchdog(): void {
-    this.clearWatchdog();
-    this.watchdog = globalThis.setTimeout(() => {
-      this.watchdog = null;
-      if (!this.suppressedValue) return;
-      this.suppressedValue = false;
-      this.expired = true;
-      this.release();
-    }, SYNCHRONIZED_OUTPUT_PRESENTATION_WATCHDOG_MS);
-  }
-
-  private clearWatchdog(): void {
-    if (this.watchdog !== null) globalThis.clearTimeout(this.watchdog);
+    if (this.watchdog !== null) clearTimeout(this.watchdog);
     this.watchdog = null;
+    this.active = false;
   }
 }
