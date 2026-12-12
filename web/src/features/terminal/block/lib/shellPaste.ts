@@ -1,4 +1,18 @@
-import { EditorSelection, type EditorState } from "@codemirror/state";
+import {
+  EditorSelection,
+  type EditorState,
+  type Transaction,
+} from "@codemirror/state";
+
+/** Repeated pastes share the caret left by the preceding paste. */
+export function changesPasteTarget(tx: Transaction): boolean {
+  return (
+    (tx.docChanged ||
+      (tx.selection !== undefined &&
+        !tx.selection.eq(tx.startState.selection))) &&
+    !tx.isUserEvent("input.paste")
+  );
+}
 
 /** Match CodeMirror's line distribution when a paste bypasses its DOM handler. */
 export function shellPasteChange(state: EditorState, text: string) {

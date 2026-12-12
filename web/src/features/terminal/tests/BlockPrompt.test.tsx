@@ -212,6 +212,9 @@ it("keeps delayed clipboard text in the original editable prompt", () => {
   const interrupted = paste(true);
   options.onInterrupt();
   interrupted("interrupted");
+  const moved = paste(true);
+  options.onPasteTargetChange?.();
+  moved("moved");
   const submitted = paste(true);
   options.onSubmit("echo test");
   submitted("submitted");
@@ -258,7 +261,10 @@ it("routes command history, paste, shortcuts, interrupt and live presentation se
   expect(leaf.controller.clearSelection).toHaveBeenCalledOnce();
 
   leaf.paste?.("text");
-  expect(handle.view.dispatch).toHaveBeenCalledWith({ text: "text" });
+  expect(handle.view.dispatch).toHaveBeenCalledWith(
+    { text: "text" },
+    { userEvent: "input.paste" },
+  );
   const key = new KeyboardEvent("keydown", { key: "ArrowUp" });
   expect(leaf.keyDown?.(key)).toBe(true);
   expect(mocks.runScopeHandlers).toHaveBeenCalledWith(

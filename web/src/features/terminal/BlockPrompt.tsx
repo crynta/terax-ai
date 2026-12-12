@@ -85,6 +85,9 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       suggest: (line) => commands.historySuggest(line).catch(() => null),
       historyList: (query, limit = 200) =>
         commands.historyList(query, limit).catch(() => []),
+      onPasteTargetChange: () => {
+        pasteRevision++;
+      },
       onChange: activity,
       onSubmit(text) {
         void commands.historyRecord(text).catch(() => {});
@@ -108,7 +111,9 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
     };
     const { view } = handle;
     state.paste = (text) => {
-      view.dispatch(shellPasteChange(view.state, text));
+      view.dispatch(shellPasteChange(view.state, text), {
+        userEvent: "input.paste",
+      });
       handle.focus();
     };
     const copy = (event: ClipboardEvent) => {
