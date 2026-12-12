@@ -62,6 +62,32 @@ describe("GhosttySearchController (loads its engine on first use)", () => {
     search.dispose();
   });
 
+  it("publishes the latest count after lazy loading and clears it with the query", async () => {
+    const result = { ...status, totalMatches: 4, selectedIndex: 1 };
+    const stub = model({
+      stepSearch: () => result,
+      selectSearchMatch: () => result,
+    });
+    const search = new GhosttySearchController(stub, vi.fn());
+    const report = vi.fn();
+    search.onMatches = report;
+    search.findNext("first");
+    search.findNext("second");
+    expect(report).not.toHaveBeenCalled();
+    await vi.dynamicImportSettled();
+    expect(report).toHaveBeenCalledExactlyOnceWith({
+      query: "second",
+      current: 2,
+      total: 4,
+    });
+    const matches = report.mock.calls[0][0];
+    search.findNext("second");
+    expect(report.mock.calls[1][0]).toBe(matches);
+    search.clearDecorations();
+    expect(report).toHaveBeenLastCalledWith(undefined);
+    search.dispose();
+  });
+
   it("replays only the latest request made while loading", async () => {
     const stub = model();
     const onChange = vi.fn();

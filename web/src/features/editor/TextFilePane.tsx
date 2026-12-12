@@ -10,6 +10,7 @@ import type {
   DocumentState,
 } from "@/features/editor/document";
 import { useEditorPreferences } from "@/features/editor/editorPreferences";
+import { createEditorSearch } from "@/features/editor/lib/editorSearch";
 import {
   buildFormatterCommand,
   resolveFormatter,
@@ -27,14 +28,7 @@ import {
   forEachDiagnostic,
   setDiagnosticsEffect,
 } from "@codemirror/lint";
-import {
-  findNext,
-  findPrevious,
-  getSearchQuery,
-  openSearchPanel,
-  SearchQuery,
-  setSearchQuery,
-} from "@codemirror/search";
+import { openSearchPanel } from "@codemirror/search";
 import { EditorView } from "@codemirror/view";
 import {
   createEffect,
@@ -121,6 +115,7 @@ export function TextFilePane(props: TextFileProps) {
     },
   );
   let view: EditorView | null = null;
+  const search = createEditorSearch(() => view);
   let copySubmitting = false;
   let writtenCopy: string | undefined;
   let saveTask:
@@ -137,23 +132,7 @@ export function TextFilePane(props: TextFileProps) {
         prefs.value?.editorAutoSave ? prefs.value.editorAutoSaveDelay : null,
       saved: lsp.saved,
       capabilities: {
-        search: {
-          kind: "editor",
-          setQuery(query) {
-            updateQuery(query);
-            if (view && query) findNext(view);
-          },
-          clearQuery: () => updateQuery(""),
-          findNext(query) {
-            updateQuery(query);
-            if (view) findNext(view);
-          },
-          findPrevious(query) {
-            updateQuery(query);
-            if (view) findPrevious(view);
-          },
-          focus: () => view?.focus(),
-        },
+        search: search.target,
         selection: () => {
           if (!view) return null;
           const { from, to } = view.state.selection.main;
@@ -195,13 +174,6 @@ export function TextFilePane(props: TextFileProps) {
     return releaseCapabilities;
   });
 
-  function updateQuery(query: string) {
-    if (view && getSearchQuery(view.state).search !== query)
-      view.dispatch({
-        effects: setSearchQuery.of(new SearchQuery({ search: query })),
-      });
-  }
-
   function jumpTo(line: number, column?: number, focus = true) {
     if (!view) {
       props.deferJump(line, column, focus);
@@ -229,6 +201,7 @@ export function TextFilePane(props: TextFileProps) {
   );
 
   function viewChanged(next: EditorView | null) {
+    if (view !== next) search.reset();
     view = next;
     if (!next) setDiagnostics({ errors: 0, warnings: 0 });
     if (!next) return;
@@ -260,7 +233,12 @@ export function TextFilePane(props: TextFileProps) {
   });
 
   const editorExtension = createMemo(() => {
-    return [diagnosticCounts, lsp.extension() ?? [], inline()?.extension ?? []];
+    return [
+      diagnosticCounts,
+      search.extension,
+      lsp.extension() ?? [],
+      inline()?.extension ?? [],
+    ];
   });
 
   function save(overwrite = false) {

@@ -1,4 +1,5 @@
 import { reportError } from "@/app/close";
+import type { SearchMatches } from "@/core/searchTarget";
 import {
   type CloseTarget,
   commands,
@@ -18,6 +19,7 @@ import {
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import {
   type Accessor,
+  createEffect,
   createSignal,
   Loading,
   lazy,
@@ -49,6 +51,15 @@ export function createTerminalFeature(options: {
   const launch = createAgentGroupLauncher(options.space, options.spaceId);
   const Terminal: NonNullable<PaneContentRegistry["terminal"]> = (props) => {
     const [search, setSearch] = createSignal<TerminalSearchController>();
+    const [matches, setMatches] = createSignal<SearchMatches>();
+    createEffect(search, (controller) => {
+      if (!controller) return;
+      controller.onMatches = setMatches;
+      return () => {
+        controller.onMatches = undefined;
+        setMatches(undefined);
+      };
+    });
     let handle: TerminalPaneHandle | null = null;
     const { leafId, tabId } = untrack(() => ({
       leafId: props.leaf.id,
@@ -56,6 +67,7 @@ export function createTerminalFeature(options: {
     }));
     const searchTarget = {
       kind: "terminal" as const,
+      matches,
       setQuery(query: string) {
         if (query)
           search()?.findNext(query, { incremental: true, decorations });

@@ -5,6 +5,7 @@ import { ghosttyPtyIdForLeaf } from "@/features/terminal/ghostty/ghosttySession"
 import { cleanup, render } from "@solidjs/testing-library";
 import { type ComponentProps, createSignal, flush, onSettled } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import type { TerminalSearchController } from "../search/TerminalSearchController";
 import type { TerminalPane } from "../TerminalPane";
 import { createTerminalFeature } from "../terminalFeature";
 
@@ -15,6 +16,7 @@ const { handle, search, drop, shell, blocks } = vi.hoisted(() => ({
     getSelection: vi.fn(),
   },
   search: {
+    onMatches: undefined as TerminalSearchController["onMatches"],
     findNext: vi.fn(),
     findPrevious: vi.fn(),
     clearDecorations: vi.fn(),
@@ -102,6 +104,10 @@ it("routes shell actions to the registered leaf and rechecks focus after looking
   });
   flush();
   capabilities.search?.setQuery("abc");
+  const count = { query: "abc", current: 1, total: 4 };
+  search.onMatches?.(count);
+  flush();
+  expect(capabilities.search?.matches?.()).toEqual(count);
   expect(search.findNext).toHaveBeenCalledWith(
     "abc",
     expect.objectContaining({ incremental: true }),
@@ -127,6 +133,8 @@ it("routes shell actions to the registered leaf and rechecks focus after looking
   expect(handle.writeAtPrompt).toHaveBeenCalledTimes(1);
   view.getByRole("button", { name: "Exit" }).click();
   expect(close).toHaveBeenCalledWith({ kind: "exitedLeaf", leafId: 12 });
+  view.unmount();
+  expect(search.onMatches).toBeUndefined();
 });
 
 function renderTerminal() {

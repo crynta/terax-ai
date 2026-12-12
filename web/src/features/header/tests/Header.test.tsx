@@ -1,4 +1,6 @@
+import type { SearchMatches } from "@/core/searchTarget";
 import { Header } from "@/features/header/Header";
+import { SearchInline } from "@/features/header/SearchInline";
 import {
   cleanup,
   fireEvent,
@@ -23,6 +25,58 @@ vi.mock("@/core/platform", () => ({
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+it("only shows results for the current search and leaves IME confirmation to the input", () => {
+  const [matches, setMatches] = createSignal<SearchMatches>();
+  const first = {
+    kind: "terminal" as const,
+    matches,
+    setQuery: vi.fn(),
+    clearQuery: vi.fn(),
+    findNext: vi.fn(),
+    focus: vi.fn(),
+  };
+  const [target, setTarget] = createSignal(first);
+  const view = render(() => <SearchInline compact={false} target={target()} />);
+  const field = view.getByRole<HTMLInputElement>("textbox");
+  const status = () => view.queryByRole("status")?.textContent;
+  fireEvent.input(field, { target: { value: "gi" }, isComposing: true });
+  expect(first.setQuery).not.toHaveBeenCalled();
+  field.value = "git";
+  field.dispatchEvent(
+    new CompositionEvent("compositionend", { bubbles: true }),
+  );
+  field.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+  expect(first.setQuery).toHaveBeenCalledExactlyOnceWith("git");
+  setMatches({ query: "gi", current: 1, total: 3 });
+  flush();
+  expect(status()).toBeUndefined();
+  fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(field, { key: "Escape", keyCode: 229 });
+  expect(first.findNext).not.toHaveBeenCalled();
+  expect(first.clearQuery).not.toHaveBeenCalled();
+  setMatches({ query: "git", current: 2, total: 3 });
+  flush();
+  expect(status()).toBe("2/3");
+  const frame = view.getByRole("status").parentElement;
+  frame?.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+  expect(document.activeElement).toBe(field);
+  setMatches({ query: "git", current: 1111111, total: 2222222 });
+  flush();
+  expect(status()).toBe("1111111/2222222");
+  setMatches({ query: "git", current: 0, total: 1000, truncated: true });
+  flush();
+  expect(status()).toBe("1000+");
+  setMatches({ query: "git", current: 0, total: 0 });
+  flush();
+  expect(status()).toBe("0");
+  setTarget({ ...first, clearQuery: vi.fn() });
+  flush();
+  expect(first.clearQuery).toHaveBeenCalledOnce();
+  expect(field.value).toBe("");
+  expect(status()).toBeUndefined();
 });
 
 it("dispatches toolbar actions and manages compact search focus and navigation", async () => {

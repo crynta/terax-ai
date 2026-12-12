@@ -17,6 +17,7 @@ const IDLE: GhosttySearchSnapshot = { query: "", pendingDirection: null };
  * returns false, which nothing reads.
  */
 export class GhosttySearchController implements TerminalSearchController {
+  declare onMatches?: TerminalSearchController["onMatches"];
   private search: GhosttySearchEngine | null = null;
   private queued: GhosttySearchSnapshot | null = null;
   private loading = false;
@@ -117,7 +118,10 @@ export class GhosttySearchController implements TerminalSearchController {
     import("./GhosttySearchEngine").then(
       ({ GhosttySearchEngine }) => {
         if (this.disposed) return;
-        const search = new GhosttySearchEngine(this.model, this.onChange);
+        const search = new GhosttySearchEngine(this.model, (matches) => {
+          this.onMatches?.(matches);
+          this.onChange();
+        });
         this.search = search;
         const queued = this.queued;
         this.queued = null;
