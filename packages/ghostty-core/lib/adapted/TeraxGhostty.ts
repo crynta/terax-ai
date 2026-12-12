@@ -180,6 +180,8 @@ const requiredExports = [
 const textDecoder = new TextDecoder();
 const emptyBytes = new Uint8Array(0);
 const emptyUint32 = new Uint32Array(0);
+// Empty batches own no WASM memory and remain valid across instances and growth.
+const emptyGlyphs = Object.freeze(new GpuGlyphBatch(emptyUint32));
 const emptyEvents: GhosttyTerminalEvent[] = [];
 
 type RenderViewCache = {
@@ -649,13 +651,14 @@ export class TeraxGhosttyTerminal {
    */
   pendingGpuGlyphs(): GpuGlyphBatch {
     this.assertLive();
+    const length = this.exports.restty_gpu_new_glyphs_len(this.handle);
+    if (length === 0) return emptyGlyphs;
     return new GpuGlyphBatch(
-      this.optionalView(
+      this.view(
         this.cache.gpuNewGlyphs,
         this.exports.restty_gpu_new_glyphs_ptr(this.handle),
-        this.exports.restty_gpu_new_glyphs_len(this.handle),
+        length,
         Uint32Array,
-        emptyUint32,
       ),
     );
   }
@@ -674,13 +677,13 @@ export class TeraxGhosttyTerminal {
   gpuGlyphTable(): GpuGlyphBatch {
     this.assertLive();
     const length = this.exports.restty_gpu_glyphs_len(this.handle);
+    if (length === 0) return emptyGlyphs;
     return new GpuGlyphBatch(
-      this.optionalView(
+      this.view(
         this.cache.gpuAllGlyphs,
         this.exports.restty_gpu_glyphs_ptr(this.handle),
         length,
         Uint32Array,
-        emptyUint32,
       ),
     );
   }
@@ -1345,9 +1348,9 @@ export class TeraxGhosttyTerminal {
         cellCount,
         Uint32Array,
       ),
-      graphemeCodepoints: this.optionalView(
+      graphemeCodepoints: this.#optionalView(
         this.cache.graphemeCodepoints,
-        this.exports.restty_grapheme_buffer_ptr(this.handle),
+        this.exports.restty_grapheme_buffer_ptr,
         graphemeCount,
         Uint32Array,
         emptyUint32,
@@ -1377,23 +1380,23 @@ export class TeraxGhosttyTerminal {
         Uint8Array,
       ),
       fullDamage: this.exports.restty_damage_full(this.handle) !== 0,
-      linkOffsets: this.optionalView(
+      linkOffsets: this.#optionalView(
         this.cache.linkOffsets,
-        this.exports.restty_link_offsets_ptr(this.handle),
+        this.exports.restty_link_offsets_ptr,
         linkCount,
         Uint32Array,
         emptyUint32,
       ),
-      linkLengths: this.optionalView(
+      linkLengths: this.#optionalView(
         this.cache.linkLengths,
-        this.exports.restty_link_lengths_ptr(this.handle),
+        this.exports.restty_link_lengths_ptr,
         linkCount,
         Uint32Array,
         emptyUint32,
       ),
-      linkBytes: this.optionalView(
+      linkBytes: this.#optionalView(
         this.cache.linkBytes,
-        this.exports.restty_link_buffer_ptr(this.handle),
+        this.exports.restty_link_buffer_ptr,
         linkBytesLength,
         Uint8Array,
         emptyBytes,
@@ -1460,23 +1463,23 @@ export class TeraxGhosttyTerminal {
         Uint8Array,
       ),
       fullDamage: this.exports.restty_damage_full(this.handle) !== 0,
-      linkOffsets: this.optionalView(
+      linkOffsets: this.#optionalView(
         this.cache.linkOffsets,
-        this.exports.restty_link_offsets_ptr(this.handle),
+        this.exports.restty_link_offsets_ptr,
         linkCount,
         Uint32Array,
         emptyUint32,
       ),
-      linkLengths: this.optionalView(
+      linkLengths: this.#optionalView(
         this.cache.linkLengths,
-        this.exports.restty_link_lengths_ptr(this.handle),
+        this.exports.restty_link_lengths_ptr,
         linkCount,
         Uint32Array,
         emptyUint32,
       ),
-      linkBytes: this.optionalView(
+      linkBytes: this.#optionalView(
         this.cache.linkBytes,
-        this.exports.restty_link_buffer_ptr(this.handle),
+        this.exports.restty_link_buffer_ptr,
         linkBytesLength,
         Uint8Array,
         emptyBytes,
@@ -1511,16 +1514,17 @@ export class TeraxGhosttyTerminal {
     );
   }
 
-  private optionalView<T extends TypedArray>(
+  // Empty link and grapheme tables need no pointer call into WASM.
+  #optionalView<T extends TypedArray>(
     entry: ViewCacheEntry<T>,
-    pointer: number,
+    getPointer: (handle: number) => number,
     length: number,
     Constructor: TypedArrayConstructor<T>,
     empty: T,
   ): T {
     return length === 0
       ? empty
-      : this.view(entry, pointer, length, Constructor);
+      : this.view(entry, getPointer(this.handle), length, Constructor);
   }
 
   private allocate(length: number): number {

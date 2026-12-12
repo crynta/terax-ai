@@ -397,6 +397,49 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
       }
     });
 
+    it("reuses empty glyph batches and restores borrowed views after growth", () => {
+      const terminal = core.createTerminal(40, 8);
+      try {
+        terminal.setRenderFormat("gpu");
+        const empty = terminal.updateGpuRenderState().newGlyphs;
+        expect(empty.isEmpty).toBe(true);
+        expect(terminal.pendingGpuGlyphs()).toBe(empty);
+        expect(terminal.gpuGlyphTable()).toBe(empty);
+
+        terminal.write(
+          encoder.encode(
+            "\x1b]8;;https://example.com\x07界e\u0301\x1b]8;;\x07",
+          ),
+        );
+        const frame = terminal.updateGpuRenderState();
+        const glyphs = frame.newGlyphs.toArray();
+        expect(glyphs.map((glyph) => glyph.text)).toEqual(["界", "e\u0301"]);
+        expect(new TextDecoder().decode(frame.linkBytes)).toContain(
+          "https://example.com",
+        );
+        terminal.acknowledgeGpuGlyphs();
+        expect(terminal.pendingGpuGlyphs()).toBe(empty);
+        terminal.wasmMemory.grow(1);
+        const refreshed = terminal.readGpuRenderState();
+        expect(refreshed.newGlyphs).toBe(empty);
+        expect(terminal.gpuGlyphTable().toArray()).toEqual(glyphs);
+        expect(refreshed.linkOffsets.length).toBeGreaterThan(0);
+        expect(refreshed.linkLengths.length).toBe(refreshed.linkOffsets.length);
+        expect(new TextDecoder().decode(refreshed.linkBytes)).toContain(
+          "https://example.com",
+        );
+
+        terminal.setRenderFormat("soa");
+        const soa = terminal.updateRenderState();
+        expect(soa.graphemeCodepoints).toContain(0x301);
+        expect(new TextDecoder().decode(soa.linkBytes)).toContain(
+          "https://example.com",
+        );
+      } finally {
+        terminal.dispose();
+      }
+    });
+
     it("reads the same cursor in both formats after a memory change", () => {
       const terminal = core.createTerminal(40, 8);
       try {
