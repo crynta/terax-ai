@@ -41,6 +41,56 @@ function compare(a, b, width, height, ax = 0, ay = 0) {
   return { pixels: width * height, different, maxDelta, meanDelta: +(sumDelta / (width * height)).toFixed(5) };
 }
 
+// A WebGPU readback calls setTheme, which can hide a missing repaint. After a
+// tab switch, only inspect the compositor and let the surface schedule itself.
+async function restoreTab(page, alternate, screenshot, againstTexture) {
+  const prompt = "unsent prompt";
+  await page.evaluate(async ({ alternate, prompt }) => {
+    const h = window.harness;
+    h.write((alternate ? "\x1b[?1049h\x1b[H" : "\r\n") + prompt);
+    await h.settle();
+  }, { alternate, prompt });
+  const typed = await screenshot("-typed");
+  assert.ok(againstTexture(typed).different > 100, "temporary text must change the image");
+  await page.evaluate(async (alternate) => {
+    const h = window.harness;
+    h.surface.setVisible(false);
+    await h.frames(2);
+    if (alternate) h.write("\x1b[?1049l");
+    h.surface.setVisible(true);
+    await h.settle();
+  }, alternate);
+  if (!alternate) {
+    const returned = await screenshot("-returned");
+    assert.equal(compare(returned, typed, typed.width, typed.height).different, 0, "the prompt must survive a tab switch");
+    await page.evaluate(async (length) => {
+      const h = window.harness;
+      h.write("\b \b".repeat(length));
+      await h.settle();
+    }, prompt.length);
+  }
+  return againstTexture(await screenshot("-restored"));
+}
+
+async function restoreHistory(page) {
+  const { offset, rows } = await page.evaluate(async () => {
+    const h = window.harness;
+    const { rows } = h.diagnostics();
+    const half = Math.floor(rows / 2);
+    h.write("\x1b[" + rows + ";1H" + "\r\nforeground output".repeat(half));
+    await h.settle();
+    h.surface.setVisible(false);
+    await h.frames(2);
+    h.write("\r\nbackground output".repeat(rows - half));
+    h.surface.setVisible(true);
+    await h.settle();
+    h.model.scrollTo(rows);
+    await h.settle();
+    return { offset: h.model.scrollPosition().offset, rows };
+  });
+  assert.equal(offset, rows, "scrollback must contain output from before and during the tab switch");
+}
+
 try {
   await server.listen();
   const url = `http://127.0.0.1:${server.httpServer.address().port}`;
@@ -98,18 +148,27 @@ try {
           assert.deepEqual(geometry.devicePixelContentBoxSize, geometry.backing, "native device-pixel box must equal the backing (DPR emulation alone is insufficient)");
           const raw = { width: meta.width, height: meta.height, data: await fs.readFile(path.join(out, `${name}.rgba`)) };
           assert.equal(raw.data.length, raw.width * raw.height * 4, "complete RGBA readback");
-          const shot = await page.screenshot({ path: path.join(out, `${name}.png`) });
-          const screen = PNG.sync.read(shot);
+          const screenshot = async (suffix = "") =>
+            PNG.sync.read(await page.screenshot({ path: path.join(out, `${name}${suffix}.png`) }));
+          const screen = await screenshot();
           assert.equal(screen.width, 1100 * dpr, "screenshot must contain physical pixels");
           const width = Math.min(meta.width, Math.round(950 * dpr));
           const height = Math.min(meta.height, Math.round(600 * dpr));
-          const composed = compare(screen, raw, width, height, Math.round(origin.x * dpr), Math.round(origin.y * dpr));
+          const againstTexture = (image) => compare(image, raw, width, height, Math.round(origin.x * dpr), Math.round(origin.y * dpr));
+          const composed = againstTexture(screen);
           const parity = renderer === "webgpu" ? compare(raw, references[index], width, height) : null;
           if (renderer === "webgl") references[index] = raw;
-          const report = { dpr, renderer, origin, composed, parity };
+          const alternate = index === 1;
+          const restored = await restoreTab(page, alternate, screenshot, againstTexture);
+          let history = null;
+          if (alternate) {
+            await restoreHistory(page);
+            history = againstTexture(await screenshot("-history"));
+          }
+          const report = { dpr, renderer, origin, composed, parity, restored, history };
           reports.push(report);
           console.log(JSON.stringify(report));
-          if (composed.different || parity?.different) failures.push(name);
+          if (composed.different || parity?.different || restored.different || history?.different) failures.push(name);
         }
         assert.deepEqual(pageErrors, [], "browser errors");
         await page.close();

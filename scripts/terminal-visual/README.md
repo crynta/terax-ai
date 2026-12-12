@@ -32,6 +32,15 @@ Raw readbacks alone cannot detect a compositor blur. Captures and `scaling.json`
 are written to `TERAX_VISUAL_OUT` or a temporary directory printed by the runner.
 `TERAX_VISUAL_SOURCE_ROOT` runs this gate against an older source tree too.
 
+The same run checks tab restoration without forcing a fresh texture readback.
+At the first origin it keeps unsubmitted text through a hide/show cycle, then
+erases it with shell-style backspaces. At the second it leaves the alternate
+screen while hidden. It then scrolls one screen of output, half before and half
+during a tab switch, and scrolls back. The `restored` and `history` comparisons
+use the original texture so a stale glyph or a missing line fails the gate.
+The harness runs the Ghostty WASM model with the production WebGL and WebGPU
+surfaces. It does not launch a native shell.
+
 The #1357 reproduction at origin (11, 21), 1001 × 641 CSS px, on macOS Chromium:
 
 | DPR | Compared pixels | WebGPU differing pixels before → after | WebGL before → after |
