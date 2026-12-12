@@ -1,3 +1,5 @@
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+
 const COPY_TIMEOUT_MS = 3000;
 
 // All native text copies in this webview compete for the same clipboard.
@@ -30,7 +32,6 @@ export async function writeNativeClipboardText(
     // Observe a failed lookup immediately, but never overtake an older copy.
     const [, result] = await Promise.allSettled([previous, text]);
     if (result.status === "rejected") throw result.reason;
-    const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
     if (isCurrent && !isCurrent())
       throw new Error("Copy source is no longer available");
     await writeText(result.value);
