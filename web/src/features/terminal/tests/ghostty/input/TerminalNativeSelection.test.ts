@@ -93,6 +93,30 @@ describe("native terminal text selection", () => {
     h.bridge.dispose();
   });
 
+  it.each(["copy", "cut", "paste"])(
+    "releases the field after menu %s even without a blur",
+    (type) => {
+      const h = harness();
+      h.dispatch("contextmenu");
+      const event = new Event(type, { cancelable: true });
+      h.input.dispatchEvent(event);
+      expect(h.input.value).toBe(PLACEHOLDER);
+      expect(event.defaultPrevented).toBe(type !== "paste");
+      h.bridge.dispose();
+    },
+  );
+
+  it("does not overwrite a copy already handled by the webview", () => {
+    const h = harness();
+    h.dispatch("contextmenu");
+    const event = new Event("copy", { cancelable: true });
+    event.preventDefault();
+    h.input.dispatchEvent(event);
+    expect(h.getSelection).toHaveBeenCalledOnce();
+    expect(h.input.value).toBe(PLACEHOLDER);
+    h.bridge.dispose();
+  });
+
   it.each([false, true])(
     "releases the field when the app takes over a prepared menu (Shift %s)",
     (shiftKey) => {
