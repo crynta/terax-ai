@@ -151,6 +151,10 @@ export function windowFrameNeeded(state: {
 
 type WindowCanvasHooks = { readonly requestFrame: () => void };
 
+function textureLimit(device: GPUDevice): number {
+  return device.limits?.maxTextureDimension2D ?? 8192;
+}
+
 export class WebGpuWindowCanvas {
   readonly #hooks: WindowCanvasHooks;
   readonly canvas: HTMLCanvasElement;
@@ -165,7 +169,7 @@ export class WebGpuWindowCanvas {
   #areaDevice: { width: number; height: number } | null = null;
   #scale = devicePixelScale();
   #generation: number;
-  #device: GPUDevice;
+  #textureLimit: number;
   #gestureActive = terminalResizeInteractionActive();
   #gestureStartInner: CssSize = windowInnerSize();
   #layoutStale = true;
@@ -208,7 +212,7 @@ export class WebGpuWindowCanvas {
     this.canvas = canvas;
     this.#context = context;
     this.#generation = configuration.generation;
-    this.#device = configuration.device;
+    this.#textureLimit = textureLimit(configuration.device);
     this.#backing = new CanvasBackingStore(canvas);
     this.#observer = new ResizeObserver(() => {
       if (!this.#area) return;
@@ -312,14 +316,17 @@ export class WebGpuWindowCanvas {
   /** The canvas now belongs to a replacement device: same element, same swapchain. */
   reconfigure(configuration: WindowCanvasConfiguration): void {
     if (this.#disposed || configuration.generation === this.#generation) return;
+    const limit = textureLimit(configuration.device);
+    this.#backing.prepareForDevice(limit, this.#scale);
     this.#context.configure({
       device: configuration.device,
       format: configuration.format,
       alphaMode: "opaque",
     });
     this.#generation = configuration.generation;
-    this.#device = configuration.device;
+    this.#textureLimit = limit;
     this.#reconfigurations += 1;
+    this.#layoutStale = true;
     this.#restage();
     this.#dirty = true;
     // Reconfiguring cleared the canvas, and the panes cover it again (`handleDeviceLoss`):
@@ -561,14 +568,12 @@ export class WebGpuWindowCanvas {
     const device = this.#areaDevice;
     const area = this.#area;
     if (!device || !area || device.width < 1 || device.height < 1) return;
-    // A texture cannot exceed the device limit; an area that does is drawn up to it.
-    const limit = this.#device.limits?.maxTextureDimension2D ?? 8192;
     this.#backing.stage(
       device.width,
       device.height,
       this.#scale,
       this.#gestureGrowth(area),
-      limit,
+      this.#textureLimit,
     );
     this.#layoutStale = true;
   }
@@ -582,7 +587,7 @@ export class WebGpuWindowCanvas {
           area,
           this.#gestureStartInner,
           this.#scale,
-          this.#device.limits?.maxTextureDimension2D ?? 8192,
+          this.#textureLimit,
         ),
       );
   }

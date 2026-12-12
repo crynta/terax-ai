@@ -93,15 +93,30 @@ export class CanvasBackingStore {
     // the current device limit even when the requested size fits.
     nextTargetWidth = Math.min(nextTargetWidth, limit);
     nextTargetHeight = Math.min(nextTargetHeight, limit);
-    const targetCssWidth = `${nextTargetWidth / ratio}px`;
-    const targetCssHeight = `${nextTargetHeight / ratio}px`;
+    return this.#setTarget(nextTargetWidth, nextTargetHeight, ratio);
+  }
+
+  /**
+   * WebGPU validates the live canvas when configuring the replacement device.
+   * Discard pending sizes from the old device until the host is measurable.
+   */
+  prepareForDevice(limit: number, scale: number): void {
+    const canvas = this.#canvas;
+    if (canvas.width > limit) canvas.width = limit;
+    if (canvas.height > limit) canvas.height = limit;
+    this.#setTarget(canvas.width, canvas.height, scale);
+  }
+
+  #setTarget(width: number, height: number, scale: number): boolean {
+    const targetCssWidth = `${width / scale}px`;
+    const targetCssHeight = `${height / scale}px`;
     const changed =
-      this.#targetWidth !== nextTargetWidth ||
-      this.#targetHeight !== nextTargetHeight ||
+      this.#targetWidth !== width ||
+      this.#targetHeight !== height ||
       this.#targetCssWidth !== targetCssWidth ||
       this.#targetCssHeight !== targetCssHeight;
-    this.#targetWidth = nextTargetWidth;
-    this.#targetHeight = nextTargetHeight;
+    this.#targetWidth = width;
+    this.#targetHeight = height;
     this.#targetCssWidth = targetCssWidth;
     this.#targetCssHeight = targetCssHeight;
     return changed;

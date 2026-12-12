@@ -306,6 +306,10 @@ describe("WebGpuWindowCanvas", () => {
     t.canvas.beginFrame();
     expect(t.canvases[0].width).toBe(8300);
 
+    // WebGPU validates the current size at configure time.
+    t.context.configure.mockImplementationOnce(() => {
+      expect(t.canvases[0].width).toBeLessThanOrEqual(8192);
+    });
     // Replacing the GPU does not resize the host. A nearby size would normally
     // reuse the old backing, which this device cannot present.
     t.canvas.reconfigure({
@@ -323,6 +327,20 @@ describe("WebGpuWindowCanvas", () => {
     });
     t.canvas.beginFrame();
     expect(t.canvases[0].width).toBeGreaterThanOrEqual(8300);
+  });
+
+  it("discards a pending resize when the host is hidden during reconfiguration", () => {
+    const t = setup();
+    t.canvas.beginFrame();
+    t.resizeArea(8400, 9000);
+    t.resizeArea(0, 0);
+    t.canvas.reconfigure({
+      device: { limits: { maxTextureDimension2D: 8192 } } as GPUDevice,
+      format: "bgra8unorm",
+      generation: 2,
+    });
+    t.canvas.beginFrame();
+    expect(t.canvases[0]).toMatchObject({ width: 800, height: 600 });
   });
 
   it("caps both rounded dimensions after the backing has presented", () => {
