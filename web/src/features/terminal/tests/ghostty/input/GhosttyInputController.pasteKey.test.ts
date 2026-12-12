@@ -24,7 +24,11 @@ vi.mock("@/features/terminal/lib/terminalClipboard", () => ({
 const PRESS = "\x1b[118;5u";
 const RELEASE = "\x1b[118;5:3u";
 
-function harness(flags: number, target = new FakeElement()) {
+function harness(
+  flags: number,
+  target = new FakeElement(),
+  onPaste?: () => boolean,
+) {
   const input = new FakeTextArea();
   const onData = vi.fn<(bytes: Uint8Array) => void>();
   const model = {
@@ -65,6 +69,7 @@ function harness(flags: number, target = new FakeElement()) {
     input: input as unknown as HTMLTextAreaElement,
     pointerTarget: target as unknown as HTMLElement,
     getSelection: () => "selected text",
+    onPaste,
     cellSize: () => ({ width: 10, height: 20 }),
     onData,
     onCopy: () => false,
@@ -442,6 +447,25 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
       });
       input.dispatchEvent(event);
       expect(event.defaultPrevented).toBe(false);
+      expect(sent()).toEqual([]);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("offers the prompt both clipboard requests before either read finishes", async () => {
+    const onPaste = vi.fn(() => true);
+    const { controller, pressPaste, sent } = harness(0, undefined, onPaste);
+    try {
+      const read = pressPaste();
+      expect(onPaste).toHaveBeenCalledWith(expect.any(Promise));
+      const menu = Promise.resolve("menu");
+      controller.paste(menu);
+      expect(onPaste).toHaveBeenLastCalledWith(menu);
+      onPaste.mockReturnValue(false);
+      read.resolve("key");
+      await settle();
+      expect(onPaste).toHaveBeenCalledTimes(2);
       expect(sent()).toEqual([]);
     } finally {
       controller.dispose();

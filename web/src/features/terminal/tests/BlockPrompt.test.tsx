@@ -1,5 +1,6 @@
 import type { BlockMode } from "@/features/terminal/block/lib/modeMachine";
 import type { createShellEditor } from "@/features/terminal/block/lib/shellEditorCore";
+import type { GhosttyBlockSession } from "@/features/terminal/ghostty/ghosttyBlockSessions";
 import type { queuePromptPaste } from "@/features/terminal/ghostty/ghosttySession";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
@@ -14,7 +15,7 @@ const mocks = vi.hoisted(() => {
       draft,
       inputActive: false,
       focus: null as (() => void) | null,
-      paste: null as ((text: string) => void) | null,
+      paste: null as GhosttyBlockSession["paste"],
       keyDown: null as ((event: KeyboardEvent) => boolean) | null,
       changed: vi.fn(),
       controller: { clearSelection: vi.fn().mockReturnValue(true) },
@@ -231,6 +232,36 @@ it("keeps delayed clipboard text in the original editable prompt", () => {
   cleanup();
   closed("closed");
   expect(view.dispatch).toHaveBeenCalledOnce();
+});
+
+it("captures the prompt selection when the terminal input receives a paste", () => {
+  const leaf = mocks.leaf("prompt", "git status");
+  mocks.states.set(3, leaf);
+  settings();
+  render(() => <BlockPrompt leafId={3} focused shortcut="Ctrl U" />);
+  flush();
+  const { view, options, focus } = lastEditor();
+  focus.mockClear();
+  const snapshot = Promise.resolve("copied");
+  mocks.queuePromptPaste.mockReturnValueOnce(true);
+  leaf.paste?.(snapshot);
+  expect(focus).toHaveBeenCalledOnce();
+  expect(mocks.queuePromptPaste).toHaveBeenCalledWith(
+    3,
+    snapshot,
+    expect.any(Function),
+  );
+  const insert = mocks.queuePromptPaste.mock.calls[0][2];
+  options.onPasteTargetChange?.();
+  insert("copied");
+  expect(view.dispatch).not.toHaveBeenCalled();
+  expect(focus).toHaveBeenCalledOnce();
+  leaf.paste?.("x", "type");
+  expect(mocks.queuePromptPaste).toHaveBeenCalledOnce();
+  expect(view.dispatch).toHaveBeenCalledWith(
+    { text: "x" },
+    { userEvent: "input.type" },
+  );
 });
 
 it("routes command history, paste, shortcuts, interrupt and live presentation settings", async () => {

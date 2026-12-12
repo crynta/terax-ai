@@ -24,7 +24,10 @@ import {
   onSettled,
   Show,
 } from "solid-js";
-import { terminalPasteSnapshot } from "./lib/terminalClipboard";
+import {
+  type PasteSnapshot,
+  terminalPasteSnapshot,
+} from "./lib/terminalClipboard";
 import { createTerminalVisualSettings } from "./terminalSettings";
 
 type PromptProps = {
@@ -110,11 +113,31 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       return runScopeHandlers(handle.view, event, "editor");
     };
     const { view } = handle;
-    state.paste = (text) => {
-      view.dispatch(shellPasteChange(view.state, text), {
-        userEvent: "input.paste",
+    const deferPaste = (snapshot: PasteSnapshot) => {
+      const revision = pasteRevision;
+      return queuePromptPaste(leaf, snapshot, (text) => {
+        if (
+          available &&
+          prompt() &&
+          props.focused &&
+          view.hasFocus &&
+          revision === pasteRevision
+        )
+          view.dispatch(shellPasteChange(view.state, text), {
+            userEvent: "input.paste",
+            scrollIntoView: true,
+          });
       });
+    };
+    // The terminal input can own focus after a context click. Transfer it
+    // when the user asks to paste, never when a delayed clipboard read ends.
+    state.paste = (text, source) => {
       handle.focus();
+      if (source !== "type" && deferPaste(text)) return;
+      if (typeof text === "string")
+        view.dispatch(shellPasteChange(view.state, text), {
+          userEvent: source === "type" ? "input.type" : "input.paste",
+        });
     };
     const copy = (event: ClipboardEvent) => {
       if (!handle.view.state.selection.main.empty || !event.clipboardData)
@@ -131,21 +154,7 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       const snapshot = terminalPasteSnapshot(
         event.clipboardData?.getData("text/plain"),
       );
-      if (!snapshot) return;
-      const revision = pasteRevision;
-      const deferred = queuePromptPaste(leaf, snapshot, (text) => {
-        if (
-          available &&
-          prompt() &&
-          view.hasFocus &&
-          revision === pasteRevision
-        )
-          view.dispatch(shellPasteChange(view.state, text), {
-            userEvent: "input.paste",
-            scrollIntoView: true,
-          });
-      });
-      if (deferred) event.preventDefault();
+      if (snapshot && deferPaste(snapshot)) event.preventDefault();
     };
     const blur = () => {
       pasteRevision++;

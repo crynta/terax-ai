@@ -54,7 +54,8 @@ export type GhosttyInputControllerOptions = {
   readonly onData: (bytes: Uint8Array, paste?: boolean) => void;
   readonly onCopy: () => boolean;
   readonly getSelection?: () => string | null;
-  readonly onPaste?: (text: string) => boolean;
+  /** Let the prompt capture its target before an asynchronous clipboard read. */
+  readonly onPaste?: (text: PasteSnapshot) => boolean;
   readonly onText?: (text: string) => boolean;
   readonly onKeyDown?: (event: KeyboardEvent) => boolean;
   /** Which Option key acts as Alt (Meta); read per key so a preference change applies at once. */
@@ -173,6 +174,7 @@ export class GhosttyInputController {
   paste(text: PasteSnapshot): void {
     if (this.disposed || !text) return;
     this.nativeSelection?.reset();
+    if (this.options.onPaste?.(text)) return;
     if (!this.deferPaste(text, this.deliverPaste) && typeof text === "string")
       this.deliverPaste(text);
   }
@@ -192,7 +194,6 @@ export class GhosttyInputController {
   }
 
   private readonly deliverPaste = (text: string): void => {
-    if (this.options.onPaste?.(text)) return;
     if (this.options.model.nativeInput) {
       this.options.model.scrollToBottom();
       this.options.model.nativeInput({ kind: "paste", text });
@@ -336,6 +337,8 @@ export class GhosttyInputController {
     const { code } = event;
     // A repeat must not replace the pending press that the next keyup releases.
     if (event.repeat && this.pasteKeys.has(code)) return;
+    const read = readTerminalClipboard();
+    if (this.options.onPaste?.(read)) return;
     const flags = this.kittyFlags();
     const data = route.forwardKeyWhenEmpty
       ? buildKeyEvent(event, Key.V, KeyAction.PRESS, flags)
@@ -385,12 +388,12 @@ export class GhosttyInputController {
         mods: waiting.mods ?? data.mods,
       });
       if (release.byteLength > 0) this.options.onData(release);
-    });
+    }, read);
   }
 
   private readPaste(
     deliver: (text: string | null) => void,
-    read = readTerminalClipboard(),
+    read: Promise<string | null>,
   ): void {
     let expire = () => {};
     const deadline = new Promise<null>((resolve) => {

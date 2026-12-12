@@ -923,10 +923,13 @@ function createGhosttyInput(
   model: GhosttyTerminalModelApi,
   surface: GhosttySurface,
 ): GhosttyInputController {
-  const insertPromptText = (text: string): boolean => {
+  const insertPromptText = (
+    text: PasteSnapshot,
+    source?: "paste" | "type",
+  ): boolean => {
     const blocks = ghosttyBlocks(session.leafId);
-    if (blocks?.getMode() !== "prompt" || !blocks.paste) return false;
-    blocks.paste(text);
+    if (blocks?.getMode() !== "prompt") return false;
+    blocks.paste?.(text, source);
     return true;
   };
   return new GhosttyInputController({
@@ -955,7 +958,7 @@ function createGhosttyInput(
         blocks?.getMode() === "prompt" && (blocks.keyDown?.(event) ?? false)
       );
     },
-    onText: insertPromptText,
+    onText: (text) => insertPromptText(text, "type"),
     onPaste: insertPromptText,
     getSelection: () => surface.getSelection(),
     onCopy: () => {
