@@ -428,6 +428,52 @@ describe("terminal selection pointer ownership", () => {
     }
   });
 
+  it("stops a drag on window blur without changing the selected range", () => {
+    let frame: FrameRequestCallback | undefined;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frame = callback;
+      return 1;
+    });
+    const cancel = vi.fn();
+    vi.stubGlobal("cancelAnimationFrame", cancel);
+    const fixture = dragFixture();
+    try {
+      fixture.pointer("pointerdown", 15);
+      fixture.pointer("pointermove", 45, -20);
+      const selected = fixture.tracked();
+      expect(selected).not.toBeNull();
+      expect(frame).toBeDefined();
+      window.dispatchEvent(new Event("blur"));
+      expect(fixture.hasCapture()).toBe(false);
+      expect(cancel).toHaveBeenCalledWith(1);
+
+      // A late frame or release outside the pane must not change the selection.
+      frame?.(16);
+      fixture.pointer("pointerup", 220, 100);
+      expect(fixture.model.scrollBy).not.toHaveBeenCalled();
+      expect(fixture.controller.value).toEqual(selected);
+      expect(fixture.tracked()).toEqual(selected);
+    } finally {
+      fixture.controller.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("releases a pending click on window blur and accepts a new pointer", () => {
+    const fixture = dragFixture();
+    try {
+      fixture.pointer("pointerdown", 15);
+      window.dispatchEvent(new Event("blur"));
+      expect(fixture.hasCapture()).toBe(false);
+      expect(fixture.tracked()).toBeNull();
+      fixture.pointer("pointerdown", 35, 10, false, 2);
+      fixture.pointer("pointerup", 55, 10, false, 2);
+      expect(fixture.controller.value?.focus.column).toBe(5);
+    } finally {
+      fixture.controller.dispose();
+    }
+  });
+
   it("stops autoscrolling when the pane grows under a stationary pointer", () => {
     let frame: FrameRequestCallback | undefined;
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -553,6 +599,7 @@ function dragFixture(
   let capture: number | null = null;
   let bottom = 480;
   const target = Object.assign(new EventTarget(), {
+    ownerDocument: document,
     setPointerCapture: (id: number) => {
       capture = id;
     },

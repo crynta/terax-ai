@@ -39,7 +39,7 @@ export class TerminalSelectionController {
     null;
   private mode: SelectionMode = "character";
   private pointerId: number | null = null;
-  private mousePress: { x: number; y: number } | null = null;
+  private pendingMouseDrag = false;
   private meaningful = false;
   private lastClientX = 0;
   private lastClientY = 0;
@@ -49,15 +49,18 @@ export class TerminalSelectionController {
   constructor(private readonly options: TerminalSelectionControllerOptions) {
     this.selection = options.model.trackedSelection?.() ?? null;
     this.meaningful = this.selection !== null;
-    options.target.addEventListener("pointerdown", this.handlePointerDown);
-    options.target.addEventListener("mousedown", this.handleMouseDown);
-    options.target.addEventListener("pointermove", this.handlePointerMove);
-    options.target.addEventListener("pointerup", this.handlePointerUp);
-    options.target.addEventListener("pointercancel", this.handleLostCapture);
-    options.target.addEventListener(
-      "lostpointercapture",
-      this.handleLostCapture,
-    );
+    this.listen("addEventListener");
+  }
+
+  private listen(method: "addEventListener" | "removeEventListener"): void {
+    const { target } = this.options;
+    const listen: HTMLElement["addEventListener"] = target[method].bind(target);
+    listen("pointerdown", this.handlePointerDown);
+    listen("mousedown", this.handleMouseDown);
+    listen("pointermove", this.handlePointerMove);
+    listen("pointerup", this.handlePointerUp);
+    listen("pointercancel", this.handleLostCapture);
+    listen("lostpointercapture", this.handleLostCapture);
   }
 
   get value(): TerminalBufferSelection | null {
@@ -107,41 +110,31 @@ export class TerminalSelectionController {
     return true;
   }
 
-  clear(): boolean {
-    if (!this.selection && !this.meaningful) return false;
-    this.selection = null;
-    this.anchorRange = null;
-    this.meaningful = false;
-    this.stopAutoScroll();
-    this.options.model.setSelection?.(null);
-    this.options.onChange();
-    return true;
-  }
-
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.suspend();
-    const { target } = this.options;
-    target.removeEventListener("pointerdown", this.handlePointerDown);
-    target.removeEventListener("mousedown", this.handleMouseDown);
-    target.removeEventListener("pointermove", this.handlePointerMove);
-    target.removeEventListener("pointerup", this.handlePointerUp);
-    target.removeEventListener("pointercancel", this.handleLostCapture);
-    target.removeEventListener("lostpointercapture", this.handleLostCapture);
+    this.listen("removeEventListener");
   }
 
-  suspend(): void {
-    this.stopAutoScroll();
-    const { target } = this.options;
+  readonly suspend = (): void => {
     const pointerId = this.pointerId;
+    if (pointerId === null) return;
     this.pointerId = null;
-    this.mousePress = null;
-    if (!this.meaningful) this.clear();
-    if (pointerId !== null && target.hasPointerCapture(pointerId)) {
+    this.stopAutoScroll();
+    this.anchorRange = null;
+    const { target } = this.options;
+    target.ownerDocument.defaultView?.removeEventListener("blur", this.suspend);
+    if (target.hasPointerCapture(pointerId))
       target.releasePointerCapture(pointerId);
+
+    // Drop a pending click, but never clear a finished or already pruned range.
+    if (!this.meaningful && this.selection) {
+      this.selection = null;
+      this.commitSelection();
+      this.options.onChange();
     }
-  }
+  };
 
   private readonly handleLostCapture = (event: PointerEvent): void => {
     if (event.pointerId === this.pointerId) this.suspend();
@@ -170,11 +163,11 @@ export class TerminalSelectionController {
     if (event.pointerType !== "mouse") event.preventDefault();
     event.stopPropagation();
     this.pointerId = event.pointerId;
-    this.mousePress =
-      event.pointerType === "mouse"
-        ? { x: event.clientX, y: event.clientY }
-        : null;
-    this.options.target.setPointerCapture(event.pointerId);
+    this.pendingMouseDrag = event.pointerType === "mouse";
+    const { target } = this.options;
+    target.setPointerCapture(event.pointerId);
+    // A window can lose focus without hiding the pane or releasing capture.
+    target.ownerDocument.defaultView?.addEventListener("blur", this.suspend);
     this.lastClientX = event.clientX;
     this.lastClientY = event.clientY;
 
@@ -202,7 +195,7 @@ export class TerminalSelectionController {
     event.preventDefault();
     event.stopPropagation();
     if (event.detail < 2) return;
-    const point = this.pointFromClient(event.clientX, event.clientY, false);
+    const point = this.pointFromEvent(event);
     if (!point) return;
 
     this.mode = event.detail === 2 ? "word" : "line";
@@ -244,19 +237,21 @@ export class TerminalSelectionController {
   };
 
   private passedMouseDragThreshold(event: PointerEvent): boolean {
-    if (this.meaningful || !this.mousePress) return true;
-    const dx = event.clientX - this.mousePress.x;
-    const dy = event.clientY - this.mousePress.y;
-    if (dx * dx + dy * dy < MOUSE_DRAG_THRESHOLD_PX ** 2) return false;
-    this.mousePress = null;
-    return true;
+    if (this.meaningful || !this.pendingMouseDrag) return true;
+    // The last position remains the press position until the threshold is met.
+    const distance = Math.hypot(
+      event.clientX - this.lastClientX,
+      event.clientY - this.lastClientY,
+    );
+    this.pendingMouseDrag = distance < MOUSE_DRAG_THRESHOLD_PX;
+    return !this.pendingMouseDrag;
   }
 
   private updateFocus(
     event: Pick<PointerEvent, "clientX" | "clientY" | "altKey">,
   ): void {
     this.reconcile();
-    const point = this.pointFromClient(event.clientX, event.clientY, true);
+    const point = this.pointFromEvent(event, true);
     if (!point || !this.selection || !this.anchorRange) return;
     const focusRange = this.rangeForPoint(point, this.mode);
     const selection = selectionForRanges(
@@ -288,14 +283,9 @@ export class TerminalSelectionController {
     return { start: point.column, end: point.column };
   }
 
-  private pointFromEvent(event: PointerEvent): TerminalBufferPoint | null {
-    return this.pointFromClient(event.clientX, event.clientY, false);
-  }
-
-  private pointFromClient(
-    clientX: number,
-    clientY: number,
-    clamp: boolean,
+  private pointFromEvent(
+    { clientX, clientY }: Pick<MouseEvent, "clientX" | "clientY">,
+    clamp = false,
   ): TerminalBufferPoint | null {
     const rect = this.options.target.getBoundingClientRect();
     const cell = this.options.cellSize();
