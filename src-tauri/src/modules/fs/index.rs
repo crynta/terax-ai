@@ -10,7 +10,8 @@
 //! returned to the query that asked for it but never cached.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use ignore::WalkBuilder;
@@ -37,6 +38,8 @@ pub const PRUNE_DIRS: &[&str] = &[
 ];
 
 const MAX_SLOTS: usize = 2;
+const MAX_BUILDS: usize = 2;
+const CANCEL_POLL: Duration = Duration::from_millis(25);
 const TTL: Duration = Duration::from_secs(45);
 /// Upper bound on the packed path text of one index (about 50k typical paths).
 const MAX_PACKED_BYTES: usize = 16 * 1024 * 1024;
@@ -135,8 +138,42 @@ struct Table {
 #[derive(Default)]
 struct Inner {
     table: Mutex<Table>,
-    /// Serializes cold walks so concurrent queries for one root share a build.
-    build: Mutex<()>,
+    builds: Mutex<Vec<Arc<Build>>>,
+    available: Condvar,
+}
+
+struct Build {
+    key: IndexKey,
+    result: Mutex<Option<Option<Arc<FileIndex>>>>,
+    ready: Condvar,
+    waiters: AtomicUsize,
+}
+
+struct BuildGuard<'a> {
+    inner: &'a Inner,
+    build: Arc<Build>,
+}
+
+impl Drop for BuildGuard<'_> {
+    fn drop(&mut self) {
+        self.build
+            .result
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert(None);
+        self.build.ready.notify_all();
+        let mut builds = self.inner.builds.lock().unwrap_or_else(|e| e.into_inner());
+        builds.retain(|build| !Arc::ptr_eq(build, &self.build));
+        self.inner.available.notify_all();
+    }
+}
+
+struct BuildWaiter(Arc<Build>);
+
+impl Drop for BuildWaiter {
+    fn drop(&mut self) {
+        self.0.waiters.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Unregisters the walk when the build ends, however it ends (a panic in the
@@ -203,30 +240,107 @@ fn is_pruned_relative(relative: &str) -> bool {
 impl FileIndexState {
     /// Returns the cached index for `key` or builds it.
     pub fn get_or_build(&self, key: &IndexKey) -> Arc<FileIndex> {
-        self.get_or_build_with(key, Instant::now(), || build_index(key))
+        self.get_or_build_cancelled(key, &|| false)
+            .expect("uncancellable build")
     }
 
-    pub(crate) fn get_or_build_with(
+    pub fn get_or_build_cancelled(
+        &self,
+        key: &IndexKey,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Arc<FileIndex>> {
+        self.get_or_build_cancellable_with(key, Instant::now(), cancelled, |stop| {
+            build_index_cancelled(key, stop)
+        })
+    }
+
+    #[cfg(test)]
+    fn get_or_build_with(
         &self,
         key: &IndexKey,
         now: Instant,
         build: impl FnOnce() -> FileIndex,
     ) -> Arc<FileIndex> {
-        if let Some(hit) = self.lookup(key, now) {
-            return hit;
-        }
-        let _build = self.0.build.lock().unwrap_or_else(|e| e.into_inner());
-        // Another caller may have finished the same walk while we waited.
-        if let Some(hit) = self.lookup(key, now) {
-            return hit;
-        }
+        self.get_or_build_cancellable_with(key, now, &|| false, |_| Some(build()))
+            .unwrap()
+    }
+
+    fn get_or_build_cancellable_with(
+        &self,
+        key: &IndexKey,
+        now: Instant,
+        cancelled: &dyn Fn() -> bool,
+        build: impl FnOnce(&dyn Fn() -> bool) -> Option<FileIndex>,
+    ) -> Option<Arc<FileIndex>> {
+        let owned = loop {
+            let mut builds = self.0.builds.lock().unwrap_or_else(|e| e.into_inner());
+            if cancelled() {
+                return None;
+            }
+            if let Some(hit) = self.lookup(key, now) {
+                return Some(hit);
+            }
+            if let Some(active) = builds.iter().find(|build| build.key == *key).cloned() {
+                active.waiters.fetch_add(1, Ordering::SeqCst);
+                let _waiter = BuildWaiter(active.clone());
+                drop(builds);
+                let mut result = active.result.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if cancelled() {
+                        return None;
+                    }
+                    if result.is_some() {
+                        // A completed walk may have been invalidated; only the
+                        // cache can supply a still-current shared result.
+                        break;
+                    }
+                    result = active
+                        .ready
+                        .wait_timeout(result, CANCEL_POLL)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
+                continue;
+            }
+            if builds.len() < MAX_BUILDS {
+                let active = Arc::new(Build {
+                    key: key.clone(),
+                    result: Mutex::new(None),
+                    ready: Condvar::new(),
+                    waiters: AtomicUsize::new(0),
+                });
+                builds.push(active.clone());
+                break BuildGuard {
+                    inner: &self.0,
+                    build: active,
+                };
+            }
+            drop(
+                self.0
+                    .available
+                    .wait_timeout(builds, CANCEL_POLL)
+                    .unwrap_or_else(|e| e.into_inner()),
+            );
+        };
         let prefix = event_prefix(&key.root);
         let walk = self.begin_walk(&prefix);
-        let index = Arc::new(build());
-        if !walk.dirty() {
-            self.insert(key, prefix, index.clone(), now);
+        let abandoned = || cancelled() && owned.build.waiters.load(Ordering::SeqCst) == 0;
+        let index = if abandoned() {
+            None
+        } else {
+            build(&abandoned).map(Arc::new)
+        };
+        if let Some(index) = &index {
+            if !walk.dirty() {
+                self.insert(key, prefix, index.clone(), now);
+            }
         }
-        index
+        *owned.build.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(index.clone());
+        if cancelled() {
+            None
+        } else {
+            index
+        }
     }
 
     fn begin_walk(&self, event_prefix: &str) -> WalkGuard<'_> {
@@ -311,7 +425,15 @@ impl FileIndexState {
     }
 }
 
+#[cfg(test)]
 fn build_index(key: &IndexKey) -> FileIndex {
+    build_index_cancelled(key, &|| false).unwrap()
+}
+
+fn build_index_cancelled(key: &IndexKey, cancelled: &dyn Fn() -> bool) -> Option<FileIndex> {
+    if cancelled() {
+        return None;
+    }
     let walker = WalkBuilder::new(&key.root)
         .hidden(!key.show_hidden)
         .git_ignore(true)
@@ -336,7 +458,11 @@ fn build_index(key: &IndexKey) -> FileIndex {
     let mut entries = Packed::default();
     let mut scanned = 0usize;
     let mut truncated = false;
-    for dent in walker.flatten() {
+    for dent in walker {
+        if cancelled() {
+            return None;
+        }
+        let Ok(dent) = dent else { continue };
         scanned += 1;
         if scanned > MAX_SCANNED {
             truncated = true;
@@ -355,269 +481,9 @@ fn build_index(key: &IndexKey) -> FileIndex {
             break;
         }
     }
-    FileIndex { entries, truncated }
+    Some(FileIndex { entries, truncated })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    fn key(root: &Path) -> IndexKey {
-        IndexKey {
-            root: root.to_path_buf(),
-            show_hidden: false,
-            max_depth: None,
-        }
-    }
-
-    fn tree() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("src/deep")).unwrap();
-        std::fs::create_dir_all(dir.path().join("node_modules/pkg")).unwrap();
-        std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
-        std::fs::write(dir.path().join("src/deep/b.rs"), "").unwrap();
-        std::fs::write(dir.path().join("node_modules/pkg/index.js"), "").unwrap();
-        dir
-    }
-
-    #[test]
-    fn packed_round_trips_entries_and_directory_flags() {
-        let mut packed = Packed::default();
-        assert!(packed.push("src", true));
-        assert!(packed.push("src/a.rs", false));
-        assert!(packed.push("", false));
-        assert_eq!(packed.len(), 3);
-        assert_eq!(packed.get(0), ("src", true));
-        assert_eq!(packed.get(1), ("src/a.rs", false));
-        assert_eq!(packed.get(2), ("", false));
-        assert_eq!(packed.iter().count(), 3);
-    }
-
-    #[test]
-    fn packed_refuses_entries_past_its_budgets() {
-        let mut packed = Packed::default();
-        for i in 0..MAX_SCANNED {
-            assert!(packed.push(&i.to_string(), false));
-        }
-        assert!(!packed.push("one-too-many", false));
-        let mut huge = Packed::default();
-        assert!(!huge.push(&"x".repeat(MAX_PACKED_BYTES + 1), false));
-    }
-
-    #[test]
-    fn walk_lists_files_and_dirs_and_prunes_heavy_directories() {
-        let dir = tree();
-        let index = build_index(&key(dir.path()));
-        let mut rels: Vec<_> = index
-            .entries
-            .iter()
-            .map(|(r, d)| (r.to_string(), d))
-            .collect();
-        rels.sort();
-        assert_eq!(
-            rels,
-            vec![
-                ("src".to_string(), true),
-                ("src/a.rs".to_string(), false),
-                ("src/deep".to_string(), true),
-                ("src/deep/b.rs".to_string(), false),
-            ]
-        );
-        assert!(!index.truncated);
-    }
-
-    #[test]
-    fn depth_limit_is_part_of_the_walk() {
-        let dir = tree();
-        let mut shallow = key(dir.path());
-        shallow.max_depth = Some(1);
-        let index = build_index(&shallow);
-        assert!(index.entries.iter().all(|(rel, _)| !rel.contains("deep/")));
-    }
-
-    #[test]
-    fn a_fresh_index_is_reused_until_a_change_arrives() {
-        let dir = tree();
-        let state = FileIndexState::default();
-        let builds = AtomicUsize::new(0);
-        let now = Instant::now();
-        let k = key(dir.path());
-        let get = |at: Instant| {
-            state.get_or_build_with(&k, at, || {
-                builds.fetch_add(1, Ordering::SeqCst);
-                build_index(&k)
-            })
-        };
-        get(now);
-        get(now + Duration::from_secs(1));
-        assert_eq!(builds.load(Ordering::SeqCst), 1);
-
-        let canonical = std::fs::canonicalize(dir.path()).unwrap();
-        state.note_change(&to_canon(canonical.join("src")));
-        assert_eq!(
-            state.slot_count(),
-            0,
-            "changed index is dropped, not kept stale"
-        );
-        get(now + Duration::from_secs(2));
-        assert_eq!(builds.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn changes_inside_pruned_directories_do_not_invalidate() {
-        let dir = tree();
-        let state = FileIndexState::default();
-        let k = key(dir.path());
-        let now = Instant::now();
-        state.get_or_build_with(&k, now, || build_index(&k));
-        let canonical = std::fs::canonicalize(dir.path()).unwrap();
-        state.note_change(&to_canon(canonical.join("node_modules/pkg")));
-        state.note_change(&to_canon(canonical.join("target")));
-        state.note_change("/somewhere/else");
-        assert_eq!(state.slot_count(), 1);
-        state.note_change(&to_canon(&canonical));
-        assert_eq!(state.slot_count(), 0, "a change at the root itself counts");
-    }
-
-    #[test]
-    fn a_renamed_ancestor_invalidates_the_index() {
-        let dir = tree();
-        let state = FileIndexState::default();
-        let k = key(&dir.path().join("src"));
-        state.get_or_build_with(&k, Instant::now(), || build_index(&k));
-        let canonical = std::fs::canonicalize(dir.path()).unwrap();
-        state.note_change(&to_canon(&canonical));
-        assert_eq!(state.slot_count(), 0);
-    }
-
-    #[test]
-    fn entries_expire_after_the_ttl() {
-        let dir = tree();
-        let state = FileIndexState::default();
-        let builds = AtomicUsize::new(0);
-        let k = key(dir.path());
-        let now = Instant::now();
-        let get = |at: Instant| {
-            state.get_or_build_with(&k, at, || {
-                builds.fetch_add(1, Ordering::SeqCst);
-                build_index(&k)
-            })
-        };
-        get(now);
-        get(now + TTL - Duration::from_secs(1));
-        assert_eq!(builds.load(Ordering::SeqCst), 1);
-        get(now + TTL + Duration::from_secs(1));
-        assert_eq!(builds.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn memory_is_bounded_by_evicting_the_least_recently_used_root() {
-        let state = FileIndexState::default();
-        let dirs: Vec<_> = (0..3).map(|_| tree()).collect();
-        let now = Instant::now();
-        for (i, dir) in dirs.iter().enumerate() {
-            let k = key(dir.path());
-            state.get_or_build_with(&k, now + Duration::from_secs(i as u64), || build_index(&k));
-        }
-        assert_eq!(state.slot_count(), MAX_SLOTS);
-        assert!(state.cached_bytes() < 64 * 1024);
-        let table = state.0.table.lock().unwrap();
-        assert!(table
-            .slots
-            .iter()
-            .all(|slot| slot.key.root != dirs[0].path()));
-    }
-
-    #[test]
-    fn a_change_during_a_cold_walk_is_returned_but_never_cached() {
-        let dir = tree();
-        let state = FileIndexState::default();
-        let k = key(dir.path());
-        let canonical = std::fs::canonicalize(dir.path()).unwrap();
-        let builds = AtomicUsize::new(0);
-        let now = Instant::now();
-        let first = state.get_or_build_with(&k, now, || {
-            builds.fetch_add(1, Ordering::SeqCst);
-            let listing = build_index(&k);
-            // Created after the walker passed this directory, reported before
-            // the walk returns: the listing above does not have it.
-            std::fs::write(dir.path().join("src/late.rs"), "").unwrap();
-            state.note_change(&to_canon(canonical.join("src/late.rs")));
-            listing
-        });
-        assert!(first.entries.iter().all(|(rel, _)| rel != "src/late.rs"));
-        assert_eq!(state.slot_count(), 0, "a stale listing must not be cached");
-        assert_eq!(state.walks_in_flight(), 0);
-
-        let second = state.get_or_build_with(&k, now, || {
-            builds.fetch_add(1, Ordering::SeqCst);
-            build_index(&k)
-        });
-        assert_eq!(builds.load(Ordering::SeqCst), 2);
-        assert!(second.entries.iter().any(|(rel, _)| rel == "src/late.rs"));
-        assert_eq!(state.slot_count(), 1, "a clean walk is cached");
-    }
-
-    #[test]
-    fn only_changes_that_can_alter_the_walked_root_taint_it() {
-        let dir = tree();
-        let state = FileIndexState::default();
-        let k = key(dir.path());
-        let canonical = std::fs::canonicalize(dir.path()).unwrap();
-        let now = Instant::now();
-        state.get_or_build_with(&k, now, || {
-            state.note_change("/somewhere/else");
-            state.note_change(&to_canon(canonical.join("node_modules/pkg")));
-            state.note_change(&to_canon(canonical.join("target/debug")));
-            build_index(&k)
-        });
-        assert_eq!(state.slot_count(), 1);
-
-        for path in [
-            to_canon(&canonical),
-            to_canon(canonical.join("src/new.rs")),
-            to_canon(canonical.parent().unwrap()),
-        ] {
-            let state = FileIndexState::default();
-            state.get_or_build_with(&k, now, || {
-                state.note_change(&path);
-                build_index(&k)
-            });
-            assert_eq!(state.slot_count(), 0, "{path} must taint the walk");
-        }
-    }
-
-    #[test]
-    fn a_walk_that_panics_leaves_no_registration_behind() {
-        let dir = tree();
-        let state = FileIndexState::default();
-        let k = key(dir.path());
-        let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            state.get_or_build_with(&k, Instant::now(), || panic!("walker failed"));
-        }));
-        assert!(attempt.is_err());
-        assert_eq!(state.walks_in_flight(), 0);
-        assert_eq!(state.slot_count(), 0);
-        state.get_or_build_with(&k, Instant::now(), || build_index(&k));
-        assert_eq!(state.slot_count(), 1);
-    }
-
-    #[test]
-    fn different_visibility_or_depth_are_separate_entries() {
-        let dir = tree();
-        let state = FileIndexState::default();
-        let now = Instant::now();
-        let mut hidden = key(dir.path());
-        hidden.show_hidden = true;
-        let shown = key(dir.path());
-        let builds = AtomicUsize::new(0);
-        for k in [&hidden, &shown, &hidden, &shown] {
-            state.get_or_build_with(k, now, || {
-                builds.fetch_add(1, Ordering::SeqCst);
-                build_index(k)
-            });
-        }
-        assert_eq!(builds.load(Ordering::SeqCst), 2);
-    }
-}
+#[path = "tests/index.rs"]
+mod tests;

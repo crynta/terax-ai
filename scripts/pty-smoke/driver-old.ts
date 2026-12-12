@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { openPty } from "@/modules/terminal/lib/pty-bridge";
+import { openPty } from "virtual:historical-pty-bridge";
 import type { Driver } from "./scenarios";
 
 const realFetch = window.fetch.bind(window);

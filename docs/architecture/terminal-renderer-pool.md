@@ -2,7 +2,12 @@
 
 This guide elaborates on `TERAX.md`, which takes precedence.
 
-Every terminal leaf owns one libghostty model and one PTY. Renderer leases never
+Every terminal leaf owns one PTY and one libghostty model. Rust creates the
+native model by default. A native initialization failure selects adapted WASM
+for that pane. Setting `terax.experimental.terminal-backend` to `adapted` in
+local storage selects WASM for new panes. Both backends use the same renderers.
+
+Renderer leases never
 own terminal state. Switching tabs, changing graphics APIs, or losing a GPU
 context cannot reset the parser, scrollback, selection, search, or command blocks.
 
@@ -17,7 +22,7 @@ drag. Each frame uses one encoder/submission and one render pass for all panes.
 Per-pane deadlines bound focused, background-pane, and unfocused-window
 cadences to 60, 30, and 15 fps. At most two submissions await GPU completion.
 
-`ghostty/webgl/WebGlTerminalRuntime.ts` pools at most five WebGL2 renderer slots.
+`ghostty/webgl/WebGlTerminalRuntime.ts` pools at most twelve WebGL2 renderer slots (browsers drop the oldest context past sixteen); a pane beyond them shows its error and retry state rather than throwing.
 Each slot owns a `WebGlCellRenderer`, which consumes the same Ghostty model and
 dirty-row information as WebGPU. One idle slot stays warm for up to 30 seconds.
 The adapted renderer retains its upstream MIT attribution; no xterm runtime or

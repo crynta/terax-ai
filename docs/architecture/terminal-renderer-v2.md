@@ -14,9 +14,13 @@ the per-cell JavaScript ran every tick. Cell geometry was CSS pixels × ratio, s
 at fractional ratios (Windows 125%/150%) glyphs landed between device pixels and
 were linearly filtered: the Windows text blur.
 
-## Bridge (Zig → GPU)
+## Cell stream
 
-Zig: `packages/ghostty-core/adapted/wasm/src/terax.zig`; TS:
+The default Rust bridge in `src-tauri/crates/terax-vt` sends changed rows
+through the PTY stream. `NativeTerminalModel` applies them to the webview’s
+resident viewport. The adapted fallback produces the same record format in WASM.
+
+Adapted Zig bridge: `packages/ghostty-core/adapted/wasm/src/terax.zig`; TS:
 `packages/ghostty-core/lib/adapted/` (`gpuCells.ts`) and
 `GhosttyTerminalModelApi.consumeGpuFrame()`. Tests: `AdaptedGhosttyGpu.test.ts`,
 `AdaptedGhosttyGpuModel.test.ts` (incl. a randomized cell-by-cell equivalence
@@ -66,7 +70,7 @@ for (const { start, end } of frame.dirtyRanges) {
 }
 ```
 
-`frame.cells` is borrowed from WASM memory: upload before any other model call.
+The adapted backend borrows `frame.cells` from WASM memory. Upload before any other model call.
 
 ## GPU side
 
@@ -95,12 +99,25 @@ translated by the negative fractional device offset of the terminal area
 frame), and pane rectangles are rounded edge by edge relative to it.
 `devicePixelContentBoxSize` supplies the exact size where the engine reports it.
 
-Grayscale antialiasing at ratios below 2 (and on Windows/Linux) gets
-DirectWrite-style contrast (`DWrite_EnhanceContrast` scaled by foreground
-lightness, blended toward `DWrite_ApplyAlphaCorrection` with Windows Terminal's
-1.8 gamma ratios). macOS Retina output is unchanged.
-`localStorage["terax:terminal-text-contrast"]` (`off`, `on` or a strength) tunes
-it without a build; the defaults (0.5 / 0.5) still need a look on real Windows.
+Grayscale antialiasing carries no contrast curve by default, so the WebGL and WebGPU
+renderers draw identical glyph pixels at every ratio (`scripts/terminal-visual`
+`parity` at 1, 1.25, 1.5 and 2). `localStorage["terax:terminal-text-contrast"]`
+(`on` or a strength, `off` to clear) turns on DirectWrite-style contrast
+(`DWrite_EnhanceContrast` scaled by foreground lightness, blended toward
+`DWrite_ApplyAlphaCorrection` with Windows Terminal's 1.8 gamma ratios, 0.5 / 0.5
+for `on`) in both renderers' glyph shaders, never on colour glyphs or cell-exact
+shapes. The curve is a tuning aid: enabled by default it made WebGPU text heavier
+and softer than WebGL on Windows and on 1x displays (#1357, #1372).
+
+Private-use glyphs are placed by a constraint per codepoint range
+(`gpu/GlyphPlacement.ts`, after Ghostty's Nerd Font attributes): the version-control
+icons are drawn as designed, other icons as designed but shrunk past two cells or the
+cell height, and Powerline separators and extras are stretched so their ink box fills
+exactly one or two cells (flush edges, no seam). An icon or extra that may take two cells
+follows Ghostty's `constraintWidth`: two only when the next cell is blank, it is not the
+last column and the cell before is not a symbol, else one (clipped to the cell). The atlas
+keeps two consecutive table entries for such a glyph (flags `NEIGHBOUR` and `SYMBOL`) and
+the glyph vertex shader selects the entry from the cell records around the instance.
 
 ## Window canvas
 

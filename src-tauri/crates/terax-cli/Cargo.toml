@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[lib]
+name = "terax_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "terax-cli"
 path = "src/main.rs"
@@ -18,7 +22,7 @@ terax-control-protocol = { path = "../terax-control-protocol" }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
 ] }

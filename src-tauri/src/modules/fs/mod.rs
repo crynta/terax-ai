@@ -1,17 +1,25 @@
+pub mod ai;
+pub mod assets;
 pub mod clipboard;
 pub mod copy;
 pub mod file;
 pub mod grep;
 pub mod index;
+#[cfg(windows)]
+mod local_file;
 pub mod mutate;
+pub mod project_memory;
+mod read_policy;
 pub mod search;
 pub mod supersede;
 pub mod tree;
 pub mod watch;
 
-use std::path::Path;
+use std::{path::Path, sync::Mutex};
 
 use crate::modules::workspace::WorkspaceEnv;
+
+static FILE_MUTATIONS: Mutex<()> = Mutex::new(());
 
 /// Runs blocking filesystem work off the async workers and the main thread.
 /// Tauri runs a non-async command inline in the IPC handler (the main thread on

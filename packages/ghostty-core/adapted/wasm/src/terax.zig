@@ -32,6 +32,7 @@ const TerminalEvent = enum(u8) {
     end_of_input = 9,
     end_of_command = 10,
     screen_cleared = 11,
+    synchronized_output_reset = 12,
 };
 
 const CursorInfo = extern struct {
@@ -647,10 +648,30 @@ const StreamHandler = struct {
 
     fn deviceStatusReport(
         self: *StreamHandler,
-        req: ghostty.device_status.Request,
+        value: StreamAction.Value(.device_status),
     ) !void {
-        switch (req) {
+        switch (value.request) {
             .operating_status => try self.appendOutput("\x1b[0n"),
+            .printer_status,
+            .udk_status,
+            .locator_status,
+            .locator_type,
+            .macro_space,
+            .data_integrity,
+            .multiple_sessions,
+            => try self.appendOutput(ghostty.device_status.fixedReport(value.request).?),
+            .keyboard_status => {
+                var buf: [ghostty.device_status.max_keyboard_report_encode_size]u8 = undefined;
+                var writer: std.Io.Writer = .fixed(&buf);
+                try ghostty.device_status.encodeKeyboardReport(&writer, .level_2);
+                try self.appendOutput(writer.buffered());
+            },
+            .memory_checksum => {
+                var buf: [ghostty.device_status.max_memory_checksum_report_encode_size]u8 = undefined;
+                var writer: std.Io.Writer = .fixed(&buf);
+                try ghostty.device_status.encodeMemoryChecksumReport(&writer, value.id);
+                try self.appendOutput(writer.buffered());
+            },
             .cursor_position => {
                 const pos = self.cursorReportPos();
 
@@ -731,10 +752,6 @@ const StreamHandler = struct {
             .csi_21_t => unreachable,
         }
         try self.appendOutput(writer.buffered());
-    }
-
-    fn reportXtversion(self: *StreamHandler) !void {
-        try self.appendOutput("\x1bP>|ghostty 1.3.2-dev\x1b\\");
     }
 
     fn colorOperation(
@@ -846,13 +863,27 @@ const StreamHandler = struct {
             .full_reset => {
                 defer self.readonly.vt(action, value);
                 try self.clearSemanticMarkers();
+                if (self.term.modes.get(.synchronized_output))
+                    try self.emitEvent(.synchronized_output_reset, &.{});
+            },
+            .reset_mode, .restore_mode => {
+                const was_synchronized = self.term.modes.get(.synchronized_output);
+                self.readonly.vt(action, value);
+                if (value.mode == .synchronized_output and was_synchronized and !self.term.modes.get(.synchronized_output))
+                    try self.emitEvent(.synchronized_output_reset, &.{});
             },
             .request_mode => try self.requestMode(value.mode),
             .request_mode_unknown => try self.requestModeUnknown(value.mode, value.ansi),
             .size_report => try self.sizeReport(value),
-            .xtversion => try self.reportXtversion(),
+            .xtversion => try self.appendOutput("\x1bP>|libghostty\x1b\\"),
             .device_attributes => try self.deviceAttributes(value),
-            .device_status => try self.deviceStatusReport(value.request),
+            .device_status => try self.deviceStatusReport(value),
+            .modify_key_query => {
+                var buf: [16]u8 = undefined;
+                const report = try self.term.modifyOtherKeysReport(&buf);
+                try self.appendOutput("\x1b[");
+                try self.appendOutput(report);
+            },
             .kitty_keyboard_query => try self.queryKittyKeyboard(),
             .color_operation => try self.colorOperation(value),
             .dcs_hook => try self.dcsHook(value),
@@ -884,7 +915,11 @@ const StreamHandler = struct {
             .semantic_prompt => {
                 self.readonly.vt(action, value);
                 switch (value.action) {
-                    .fresh_line_new_prompt, .prompt_start => try self.emitEvent(.prompt_start, &.{}),
+                    .fresh_line_new_prompt, .prompt_start => {
+                        var marker: [4]u8 = undefined;
+                        std.mem.writeInt(u32, &marker, try self.semantic_markers.capture(self.alloc, self.term), .little);
+                        try self.emitEvent(.prompt_start, &.{&marker});
+                    },
                     .end_prompt_start_input, .end_prompt_start_input_terminate_eol => {
                         const block_input = [_]u8{@intFromBool(!std.mem.eql(u8, value.options_unvalidated, "terax_blocks=0"))};
                         try self.emitEvent(.prompt_end, &.{&block_input});
@@ -932,7 +967,8 @@ const StreamHandler = struct {
 const TerminalStream = ghostty.Stream(StreamHandler);
 
 const SemanticMarkers = struct {
-    const capacity = 2048;
+    // GhosttyBlocks retains 1,000 commands, each with C, D and A pins.
+    const capacity = 4096;
     const Entry = struct { id: u32, pin: *ghostty.PageList.Pin };
     enabled: bool = false,
     entries: std.ArrayListUnmanaged(Entry) = .empty,
@@ -1165,7 +1201,7 @@ const SequenceView = struct {
 const GlyphTable = struct {
     stream: std.ArrayListUnmanaged(u32) = .empty,
     offsets: std.ArrayListUnmanaged(u32) = .empty,
-    ascii: [ascii_glyph_slots]u32 = [_]u32{0} ** ascii_glyph_slots,
+    ascii: [ascii_glyph_slots]u32 = @splat(0),
     singles: std.AutoHashMapUnmanaged(u32, u32) = .empty,
     sequences: std.HashMapUnmanaged(
         u32,
@@ -1928,7 +1964,9 @@ pub export fn restty_encode_key(
     h.key_output_len = 0;
     const action = std.enums.fromInt(ghostty.input.KeyAction, action_value) orelse
         return @intFromEnum(ErrorCode.invalid_arg);
-    const key = std.enums.fromInt(ghostty.input.Key, key_value) orelse
+    // The web key numbering predates Fn in Ghostty's enum.
+    if (key_value >= @intFromEnum(ghostty.input.Key.paste)) return @intFromEnum(ErrorCode.invalid_arg);
+    const key = std.enums.fromInt(ghostty.input.Key, key_value + @as(i32, @intFromBool(key_value >= @intFromEnum(ghostty.input.Key.@"fn")))) orelse
         return @intFromEnum(ErrorCode.invalid_arg);
     if (unshifted_codepoint > 0x10FFFF) return @intFromEnum(ErrorCode.invalid_arg);
 
