@@ -55,6 +55,8 @@ export type WindowCanvasConfiguration = {
 
 /** What the window canvas needs from a pane to draw it. */
 export interface WindowCanvasPane {
+  /** Queue a missed fit before this frame. True if the pane must prepare. */
+  recoverFit?(bounds: CssRect, scale: number, missedResize: boolean): boolean;
   /** The pane has uploaded a frame and its bind group is ready. */
   drawable(): boolean;
   /** Theme background; the first drawable pane's colour clears the canvas. */
@@ -79,6 +81,7 @@ type PaneState = {
   readonly host: HTMLElement;
   css: CssRect | null;
   rect: DeviceRect | null;
+  missedResize: boolean;
   /** Drawn at least once since it joined. */
   drawn: boolean;
 };
@@ -86,7 +89,7 @@ type PaneState = {
 export type WindowFrameStart = {
   /** The backing store was reallocated: the canvas is blank and everything must draw. */
   readonly reallocated: boolean;
-  /** Panes whose rectangle changed; they must refresh their uniform before drawing. */
+  /** Panes whose rectangle or grid must be refreshed before drawing. */
   readonly moved: readonly WindowCanvasPane[];
 };
 
@@ -268,7 +271,13 @@ export class WebGpuWindowCanvas {
   }
 
   addPane(pane: WindowCanvasPane, host: HTMLElement): PaneBinding {
-    const state: PaneState = { host, css: null, rect: null, drawn: false };
+    const state: PaneState = {
+      host,
+      css: null,
+      rect: null,
+      drawn: false,
+      missedResize: false,
+    };
     this.#panes.set(pane, state);
     this.#layoutStale = true;
     this.#dirty = true;
@@ -372,7 +381,12 @@ export class WebGpuWindowCanvas {
                 size.height,
               )
             : null;
-        if (deviceRectsEqual(next, state.rect)) {
+        // A smaller host on a higher-density display can have the same device rect.
+        const fit =
+          state.css &&
+          pane.recoverFit?.(state.css, this.#scale, state.missedResize);
+        state.missedResize = false;
+        if (!fit && deviceRectsEqual(next, state.rect)) {
           if (__TERAX_BENCH__ && pane.benchId !== undefined)
             smoothHooks()?.unchanged(pane.benchId);
           continue;
@@ -471,7 +485,11 @@ export class WebGpuWindowCanvas {
       };
       if (cssRectsEqual(state.css, next)) continue;
       // Count corrections only after the pane has its first measurement.
-      if (state.css) this.#geometryCorrections += 1;
+      if (state.css) {
+        this.#geometryCorrections += 1;
+        if (state.css.width !== next.width || state.css.height !== next.height)
+          state.missedResize = true;
+      }
       state.css = next;
       this.#layoutStale = true;
     }

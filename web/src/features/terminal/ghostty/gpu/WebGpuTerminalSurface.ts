@@ -952,6 +952,18 @@ export class WebGpuTerminalSurface
     this.#needsResync = true;
   }
 
+  recoverFit(
+    bounds: TerminalFitBounds,
+    scale: number,
+    missedResize: boolean,
+  ): boolean {
+    if (!missedResize && this.#metrics.scale === scale) return false;
+    // Keep an observer's exact device bounds unless its host has changed since.
+    // prepareFrame applies the fit and refreshes the atlas before uploading cells.
+    if (missedResize || !this.#fitQueue.pending) this.#fitQueue.request(bounds);
+    return true;
+  }
+
   #queueFit(bounds?: TerminalFitBounds): void {
     if (!this.#host) return;
     // The pane's rectangle in the window canvas follows the layout at once; the grid follows
