@@ -300,14 +300,60 @@ describe("WebGpuWindowCanvas", () => {
     expect(t.canvases[0].style.top).toBe("0px");
   });
 
-  it("never sizes the canvas past what the device allows", () => {
+  it("respects a replacement device's limit even if the old allocation is reusable", () => {
     const t = setup();
-    (t.canvas as unknown as { device: GPUDevice }).device = {
-      limits: { maxTextureDimension2D: 640 },
-    } as GPUDevice;
-    t.resizeArea(1000, 700);
+    t.resizeArea(8300, 620);
     t.canvas.beginFrame();
-    expect(t.canvases[0]).toMatchObject({ width: 640, height: 640 });
+    expect(t.canvases[0].width).toBe(8300);
+
+    // WebGPU validates the current size at configure time.
+    t.context.configure.mockImplementationOnce(() => {
+      expect(t.canvases[0].width).toBeLessThanOrEqual(8192);
+    });
+    // Replacing the GPU does not resize the host. A nearby size would normally
+    // reuse the old backing, which this device cannot present.
+    t.canvas.reconfigure({
+      device: { limits: { maxTextureDimension2D: 8192 } } as GPUDevice,
+      format: "bgra8unorm",
+      generation: 2,
+    });
+    t.canvas.beginFrame();
+    expect(t.canvases[0].width).toBe(8192);
+
+    t.canvas.reconfigure({
+      device: { limits: { maxTextureDimension2D: 16384 } } as GPUDevice,
+      format: "bgra8unorm",
+      generation: 3,
+    });
+    t.canvas.beginFrame();
+    expect(t.canvases[0].width).toBeGreaterThanOrEqual(8300);
+  });
+
+  it("discards a pending resize when the host is hidden during reconfiguration", () => {
+    const t = setup();
+    t.canvas.beginFrame();
+    t.resizeArea(8400, 9000);
+    t.resizeArea(0, 0);
+    t.canvas.reconfigure({
+      device: { limits: { maxTextureDimension2D: 8192 } } as GPUDevice,
+      format: "bgra8unorm",
+      generation: 2,
+    });
+    t.canvas.beginFrame();
+    expect(t.canvases[0]).toMatchObject({ width: 800, height: 600 });
+  });
+
+  it("caps both rounded dimensions after the backing has presented", () => {
+    const t = setup();
+    t.canvas.reconfigure({
+      device: { limits: { maxTextureDimension2D: 900 } } as GPUDevice,
+      format: "bgra8unorm",
+      generation: 2,
+    });
+    t.canvas.beginFrame();
+    t.resizeArea(1000, 1000);
+    t.canvas.beginFrame();
+    expect(t.canvases[0]).toMatchObject({ width: 900, height: 900 });
   });
 
   it("cuts a pane that reaches past a canvas that has not grown yet", () => {
@@ -472,6 +518,51 @@ describe("WebGpuWindowCanvas", () => {
       expect(t.canvas.diagnostics().geometryCorrections).toBe(1);
       expect(t.canvas.isDirty).toBe(true);
     });
+
+    it.each([
+      { width: 1024, height: 768, scale: 1 },
+      { width: 800, height: 600, scale: 1.5 },
+    ])(
+      "recovers a missed area or display change ($width x $height at $scale) in the current frame",
+      ({ width, height, scale }) => {
+        const t = setup();
+        const p = t.pane();
+        const host = t.host(t.area.rect);
+        const binding = t.canvas.addPane(p, host as never);
+        binding.setBounds(host.rect);
+        t.canvas.beginFrame();
+        t.canvas.consumeDirty();
+        t.requestFrame.mockClear();
+
+        // No resize, observer or display notification reaches the canvas.
+        t.area.rect = { ...t.area.rect, width, height };
+        host.rect = t.area.rect;
+        t.setScale(scale);
+        t.canvas.verifyGeometry(0);
+        expect(t.canvases[0]).toMatchObject({ width: 800, height: 600 });
+        expect(t.canvas.beginFrame()).toEqual({
+          reallocated: true,
+          moved: [p],
+        });
+        expect(binding.rect()).toEqual({
+          x: 0,
+          y: 0,
+          width: width * scale,
+          height: height * scale,
+        });
+        expect(
+          Number.parseFloat(t.canvases[0].style.width) * scale,
+        ).toBeCloseTo(t.canvases[0].width);
+        t.canvas.consumeDirty();
+        t.canvas.verifyGeometry(GEOMETRY_CHECK_INTERVAL_MS);
+        expect(t.canvas.beginFrame()).toEqual({
+          reallocated: false,
+          moved: [],
+        });
+        expect(t.canvas.isDirty).toBe(false);
+        expect(t.requestFrame).not.toHaveBeenCalled();
+      },
+    );
 
     it("does nothing when the layout is as the observers left it", () => {
       const t = setup();

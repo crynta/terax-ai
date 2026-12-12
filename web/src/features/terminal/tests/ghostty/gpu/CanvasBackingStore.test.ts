@@ -70,6 +70,29 @@ describe("CanvasBackingStore", () => {
     expect(intrinsicWrites).toBe(0);
   });
 
+  it("settles after the browser rounds the CSS size at a fractional scale", () => {
+    const canvas = fakeCanvas(300, 150);
+    const backing = new CanvasBackingStore(canvas);
+    backing.stage(1024, 512, 1.5);
+    expect(backing.commit()).toBe(true);
+    // Chromium serializes the written dimensions with fewer decimal places.
+    canvas.style.width = "682.667px";
+    canvas.style.height = "341.333px";
+    expect(backing.pending).toBe(false);
+    expect(backing.commit()).toBe(false);
+    expect(backing.stage(1024, 512, 1.5)).toBe(false);
+
+    // A reverted change stays clean. A real scale change still commits.
+    backing.stage(1024, 512, 2);
+    backing.stage(1024, 512, 1.5);
+    expect(backing.commit()).toBe(false);
+    expect(canvas.style).toEqual({ width: "682.667px", height: "341.333px" });
+    backing.stage(1024, 512, 1.75);
+    expect(backing.commit()).toBe(true);
+    expect(canvas.style.width).toBe(`${1024 / 1.75}px`);
+    expect(canvas.style.height).toBe(`${512 / 1.75}px`);
+  });
+
   it("always styles the canvas at exactly backing size over the ratio", () => {
     for (const scale of [1, 1.25, 1.5, 1.75, 2, 2.25, 3]) {
       const canvas = fakeCanvas(300, 150);
@@ -141,6 +164,21 @@ describe("CanvasBackingStore", () => {
       });
       // Nothing to grow, so nothing is measured.
       expect(growth).not.toHaveBeenCalled();
+    });
+
+    it("stops measuring growth when the device limit is reached", () => {
+      const { canvas, backing } = presented(1000, 800);
+      const growth = vi.fn(() => ({ width: 3000, height: 2800 }));
+      for (const width of [1800, 2000, 2400]) {
+        backing.stage(width, 1200, 2, growth, 1800);
+        backing.commit();
+      }
+      expect(growth).toHaveBeenCalledTimes(1);
+      expect(canvas).toMatchObject({
+        width: 1800,
+        height: 1800,
+        style: { width: "900px", height: "900px" },
+      });
     });
 
     it("allocates once, to the bound, when the window outgrows the backing", () => {

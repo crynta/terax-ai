@@ -44,13 +44,13 @@ const isExact = (intervalMs: number): boolean =>
  * until a pane is due (every other callback at 120 Hz, half of them for panes below 60 Hz).
  */
 export class SurfaceFramePacer {
-  private presentedAt = new WeakMap<Surface, number>();
-  private interactiveUntil = new WeakMap<Surface, number>();
-  private dirtyAt = new WeakMap<Surface, number>();
-  private lastFrameAt: number | undefined;
-  private refreshMs = DEFAULT_REFRESH_MS;
-  private refreshAt = Number.NEGATIVE_INFINITY;
-  private gestureValue = false;
+  #presentedAt = new WeakMap<Surface, number>();
+  #interactiveUntil = new WeakMap<Surface, number>();
+  #dirtyAt = new WeakMap<Surface, number>();
+  #lastFrameAt: number | undefined;
+  #refreshMs = DEFAULT_REFRESH_MS;
+  #refreshAt = Number.NEGATIVE_INFINITY;
+  #gestureValue = false;
 
   /**
    * A resize gesture (window edge, pane divider) is live: panes follow the layout on every
@@ -58,44 +58,44 @@ export class SurfaceFramePacer {
    * refresh while its rectangle moves every refresh is the stutter people see.
    */
   setGesture(active: boolean): void {
-    this.gestureValue = active;
+    this.#gestureValue = active;
   }
 
   interact(surface: Surface, now: number): void {
-    this.interactiveUntil.set(surface, now + INTERACTION_PRIORITY_MS);
+    this.#interactiveUntil.set(surface, now + INTERACTION_PRIORITY_MS);
   }
 
   /** The surface has something new to draw; only the first notification since it last drew counts. */
   dirty(surface: Surface, now: number): void {
-    if (!this.dirtyAt.has(surface)) this.dirtyAt.set(surface, now);
+    if (!this.#dirtyAt.has(surface)) this.#dirtyAt.set(surface, now);
   }
 
   /** How long the surface has been waiting to draw what it last reported (undefined if nothing). */
   waited(surface: Surface, now: number): number | undefined {
-    const since = this.dirtyAt.get(surface);
+    const since = this.#dirtyAt.get(surface);
     return since === undefined ? undefined : Math.max(0, now - since);
   }
 
   /** The surface is being drawn (or found unchanged): later changes start a new wait. */
   settled(surface: Surface): void {
-    this.dirtyAt.delete(surface);
+    this.#dirtyAt.delete(surface);
   }
 
   presented(surface: Surface, now: number): void {
-    this.presentedAt.set(surface, now);
-    this.dirtyAt.delete(surface);
+    this.#presentedAt.set(surface, now);
+    this.#dirtyAt.delete(surface);
   }
 
   /** An animation frame callback ran at `frameAt`: learn the display's refresh interval and phase. */
   frameStarted(frameAt: number): void {
-    const previous = this.lastFrameAt;
-    this.lastFrameAt = frameAt;
+    const previous = this.#lastFrameAt;
+    this.#lastFrameAt = frameAt;
     if (previous === undefined) return;
     const delta = frameAt - previous;
     if (delta < MIN_REFRESH_MS || delta > MAX_REFRESH_SAMPLE_MS) return;
-    if (delta < this.refreshMs || frameAt - this.refreshAt > REFRESH_TTL_MS) {
-      this.refreshMs = delta;
-      this.refreshAt = frameAt;
+    if (delta < this.#refreshMs || frameAt - this.#refreshAt > REFRESH_TTL_MS) {
+      this.#refreshMs = delta;
+      this.#refreshAt = frameAt;
     }
   }
 
@@ -106,14 +106,17 @@ export class SurfaceFramePacer {
   ): FramePlan {
     let earliest = Number.POSITIVE_INFINITY;
     for (const surface of surfaces) {
-      earliest = Math.min(earliest, this.deadline(surface, windowFocused, now));
+      earliest = Math.min(
+        earliest,
+        this.#deadline(surface, windowFocused, now),
+      );
     }
     if (earliest === Number.POSITIVE_INFINITY) return { kind: "idle" };
     const wait = earliest - now;
     if (wait <= TOLERANCE_MS) return { kind: "frame" };
 
-    const refresh = this.currentRefresh(now);
-    const last = this.lastFrameAt;
+    const refresh = this.#currentRefresh(now);
+    const last = this.#lastFrameAt;
     if (last === undefined || now - last > PHASE_TTL_MS) {
       // Phase unknown: a callback lands somewhere within one refresh from now.
       return wait <= refresh
@@ -129,38 +132,34 @@ export class SurfaceFramePacer {
   }
 
   due(surface: Surface, windowFocused: boolean, now: number): boolean {
-    return now + TOLERANCE_MS >= this.deadline(surface, windowFocused, now);
+    return now + TOLERANCE_MS >= this.#deadline(surface, windowFocused, now);
   }
 
   reset(): void {
-    this.presentedAt = new WeakMap();
-    this.interactiveUntil = new WeakMap();
-    this.dirtyAt = new WeakMap();
-    this.lastFrameAt = undefined;
-    this.refreshMs = DEFAULT_REFRESH_MS;
-    this.refreshAt = Number.NEGATIVE_INFINITY;
+    this.#presentedAt = new WeakMap();
+    this.#interactiveUntil = new WeakMap();
+    this.#dirtyAt = new WeakMap();
+    this.#lastFrameAt = undefined;
+    this.#refreshMs = DEFAULT_REFRESH_MS;
+    this.#refreshAt = Number.NEGATIVE_INFINITY;
   }
 
-  private currentRefresh(now: number): number {
-    return now - this.refreshAt > REFRESH_TTL_MS
-      ? Math.max(this.refreshMs, DEFAULT_REFRESH_MS)
-      : this.refreshMs;
+  #currentRefresh(now: number): number {
+    return now - this.#refreshAt > REFRESH_TTL_MS
+      ? Math.max(this.#refreshMs, DEFAULT_REFRESH_MS)
+      : this.#refreshMs;
   }
 
-  private deadline(
-    surface: Surface,
-    windowFocused: boolean,
-    now: number,
-  ): number {
-    const last = this.presentedAt.get(surface);
+  #deadline(surface: Surface, windowFocused: boolean, now: number): number {
+    const last = this.#presentedAt.get(surface);
     if (last === undefined) return Number.NEGATIVE_INFINITY;
-    if (this.gestureValue) return last;
+    if (this.#gestureValue) return last;
     const interval =
-      now < (this.interactiveUntil.get(surface) ?? 0)
+      now < (this.#interactiveUntil.get(surface) ?? 0)
         ? FOCUSED_TERMINAL_FRAME_INTERVAL_MS
         : terminalFrameIntervalMs(windowFocused, surface.isFocused());
     const spaced = last + interval;
-    const dirty = this.dirtyAt.get(surface);
+    const dirty = this.#dirtyAt.get(surface);
     if (isExact(interval) || dirty === undefined) return spaced;
     // End of the tick in which the pane turned dirty, and not within half a tick of its last
     // frame (so a frame that landed late in its tick does not repeat at the next boundary).
