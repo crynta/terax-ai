@@ -5,7 +5,10 @@ import {
   type GitFileDiff_Serialize,
   type WorkspaceEnv,
 } from "@/core/commands";
-import { notifyRepositoryChanged } from "@/core/gitChanges";
+import {
+  notifyFilesDiscarded,
+  notifyRepositoryChanged,
+} from "@/core/gitChanges";
 import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
@@ -79,7 +82,11 @@ export function HunkDialog(props: {
         },
         workspace,
       );
-      if (result.applied) notifyRepositoryChanged(repoRoot, workspace);
+      if (result.applied) {
+        if (mode === "revert")
+          notifyFilesDiscarded(repoRoot, workspace, [path]);
+        notifyRepositoryChanged(repoRoot, workspace);
+      }
       if (!active) return;
       if (result.applied)
         setMessage(

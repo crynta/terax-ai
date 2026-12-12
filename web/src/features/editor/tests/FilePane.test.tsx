@@ -1,5 +1,9 @@
 import { commands, type Tab } from "@/core/commands";
 import { commands as editorCommands } from "@/core/editorBindings";
+import {
+  notifyFilesDiscarded,
+  notifyRepositoryChanged,
+} from "@/core/gitChanges";
 import { FilePane } from "@/features/editor/FilePane";
 import type { PaneCapabilities } from "@/features/panes/paneRuntime";
 import { search } from "@codemirror/search";
@@ -178,6 +182,76 @@ it("publishes dirty state, blocks overwriting a reviewed write, and saves after 
       dirty: false,
     }),
   );
+});
+
+it("refreshes only discarded files even if native watching failed", async () => {
+  native.windows = true;
+  vi.mocked(commands.fsWatchAdd).mockRejectedValueOnce("watch unavailable");
+  const path = "C:\\repo\\src\\file.ts";
+  const ui = render(() => (
+    <FilePane
+      kind="editor"
+      tab={{ ...tab, path }}
+      visible
+      workspace={{ kind: "local" }}
+      registerCapabilities={() => () => {}}
+    />
+  ));
+  const editor = await ui.findByRole<HTMLTextAreaElement>("textbox");
+  const read = vi.mocked(editorCommands.fsReadEditorFile);
+  notifyRepositoryChanged("C:/repo", null);
+  notifyFilesDiscarded("C:/other", null, ["src/file.ts"]);
+  notifyFilesDiscarded("C:/repo", null, ["src/other.ts"]);
+  notifyFilesDiscarded("C:/repo", { kind: "wsl", distro: "Debian" }, [
+    "src/file.ts",
+  ]);
+  expect(read).toHaveBeenCalledOnce();
+
+  read.mockResolvedValueOnce({
+    file: { kind: "text", content: "restored\n", mtime: 2, size: 9 },
+    version: { hash: "restored", size: 9 },
+  });
+  notifyFilesDiscarded("C:/repo/", null, ["src/file.ts", "src/other.ts"]);
+  await vi.waitFor(() => {
+    flush();
+    expect(editor.value).toBe("restored\n");
+  });
+  ui.unmount();
+  notifyFilesDiscarded("C:/repo", null, ["src/file.ts"]);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a WSL draft on discard and only accepts a matching distro and path", async () => {
+  native.windows = true;
+  const env = { kind: "wsl", distro: "Debian" } as const;
+  const ui = render(() => (
+    <FilePane
+      kind="editor"
+      tab={{ ...tab, path: "/repo/src/file.ts" }}
+      visible
+      workspace={env}
+      registerCapabilities={() => () => {}}
+    />
+  ));
+  const editor = await ui.findByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.input(editor, { target: { value: "my draft\n" } });
+  flush();
+  const read = vi.mocked(editorCommands.fsReadEditorFile);
+  notifyFilesDiscarded("/repo", null, ["src/file.ts"]);
+  notifyFilesDiscarded("/repo", { kind: "wsl", distro: "Ubuntu" }, [
+    "src/file.ts",
+  ]);
+  notifyFilesDiscarded("/repo", env, ["src\\file.ts", "src/FILE.ts"]);
+  expect(read).toHaveBeenCalledOnce();
+
+  read.mockResolvedValueOnce({
+    file: { kind: "text", content: "restored\n", mtime: 2, size: 9 },
+    version: { hash: "restored", size: 9 },
+  });
+  notifyFilesDiscarded("/repo", env, ["src/file.ts"]);
+  await ui.findByText("File changed on disk");
+  expect(editor.value).toBe("my draft\n");
+  expect(editorCommands.fsSaveEditorFile).not.toHaveBeenCalled();
 });
 
 it("moves a dirty buffer and filesystem observers with a retargeted tab", async () => {

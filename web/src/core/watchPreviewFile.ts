@@ -1,4 +1,5 @@
 import { commands, type WorkspaceEnv } from "@/core/commands";
+import { onFilesDiscarded, worktreePathKey } from "@/core/gitChanges";
 import { IS_WINDOWS } from "@/core/platform";
 import { parentDir } from "@/core/pathParent";
 import { touchesPath } from "@/core/fileReload";
@@ -79,6 +80,15 @@ export function watchPreviewFile(
     await registration;
     if (disposed) return;
     initialized = true;
+    const distro = workspace?.kind === "wsl" ? workspace.distro : undefined;
+    const key = worktreePathKey(path, workspace);
+    const resolved = canonical && worktreePathKey(canonical, workspace);
+    unlisten.push(
+      onFilesDiscarded((env, paths) => {
+        if ((env?.kind === "wsl" ? env.distro : undefined) !== distro) return;
+        if (paths.has(key) || (resolved && paths.has(resolved))) changed();
+      }),
+    );
     ready();
   });
 

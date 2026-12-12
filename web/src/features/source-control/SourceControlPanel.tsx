@@ -7,7 +7,10 @@ import {
   type ScmTopics,
   type WorkspaceEnv,
 } from "@/core/commands";
-import { notifyRepositoryChanged } from "@/core/gitChanges";
+import {
+  notifyFilesDiscarded,
+  notifyRepositoryChanged,
+} from "@/core/gitChanges";
 import { IS_MAC, IS_WINDOWS } from "@/core/platform";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import { ScmTooltip } from "@/features/source-control/ScmTooltip";
@@ -297,10 +300,12 @@ function RepositoryPanel(props: {
   function confirmDiscard(files: readonly GitChangedFile_Serialize[]) {
     setDiscard(undefined);
     void runMutation("Discarding…", async (root, env) => {
-      await commands.gitDiscard(
+      const entries = files.map(({ path, untracked }) => ({ path, untracked }));
+      await commands.gitDiscard(root, entries, env);
+      notifyFilesDiscarded(
         root,
-        files.map(({ path, untracked }) => ({ path, untracked })),
         env,
+        entries.map(({ path }) => path),
       );
     });
   }

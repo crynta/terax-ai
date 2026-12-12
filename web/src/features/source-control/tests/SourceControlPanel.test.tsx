@@ -5,7 +5,7 @@ import {
   type ScmSummary_Serialize,
   type WorkspaceEnv,
 } from "@/core/commands";
-import { onRepositoryChanged } from "@/core/gitChanges";
+import { onFilesDiscarded, onRepositoryChanged } from "@/core/gitChanges";
 import { SourceControlPanel } from "@/features/source-control/SourceControlPanel";
 import {
   cleanup,
@@ -16,7 +16,7 @@ import {
 } from "@solidjs/testing-library";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { createSignal, createStore, flush, untrack } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 const { topic } = vi.hoisted(() => ({ topic: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -367,6 +367,8 @@ it("reports remote progress and failures and checks out a selected branch", asyn
 });
 
 it("sends Rust hunk IDs and scopes, shows refusal, and confirms hunk discard", async () => {
+  const discarded = vi.fn();
+  onTestFinished(onFilesDiscarded(discarded));
   const load = vi.spyOn(commands, "gitDiffFile").mockResolvedValue(diff);
   const apply = vi
     .spyOn(commands, "gitApplyHunks")
@@ -425,6 +427,10 @@ it("sends Rust hunk IDs and scopes, shows refusal, and confirms hunk discard", a
     null,
   );
   expect(screen.getByText("Hunk discarded.")).toBeTruthy();
+  expect(discarded).toHaveBeenCalledExactlyOnceWith(
+    null,
+    new Set(["/repo/src/file.ts"]),
+  );
 });
 
 it("unstages a single hunk from the index without exposing a worktree discard action", async () => {
@@ -515,6 +521,8 @@ it("retains the current repository draft and selection through opening a diff an
 });
 
 it("discards all worktree changes in one confirmed command and preserves staged-only entries", async () => {
+  const discarded = vi.fn();
+  onTestFinished(onFilesDiscarded(discarded));
   const discard = vi.spyOn(commands, "gitDiscard").mockResolvedValue(null);
   const ui = panel();
   ui.setModel((draft) => {
@@ -551,6 +559,23 @@ it("discards all worktree changes in one confirmed command and preserves staged-
     ],
     null,
   );
+  expect(discarded).toHaveBeenCalledExactlyOnceWith(
+    null,
+    new Set(["/repo/src/file.ts", "/repo/untracked.txt"]),
+  );
+});
+
+it("does not invalidate open files when Git rejects a discard", async () => {
+  const discarded = vi.fn();
+  onTestFinished(onFilesDiscarded(discarded));
+  vi.spyOn(commands, "gitDiscard").mockRejectedValueOnce("index locked");
+  const ui = panel();
+  fireEvent.click(ui.getByRole("button", { name: `Discard ${file.path}` }));
+  flush();
+  fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
+  await settle();
+  expect(ui.getByRole("alert").textContent).toBe("index locked");
+  expect(discarded).not.toHaveBeenCalled();
 });
 
 it("preserves literal POSIX backslashes when opening a file from its context menu", async () => {
