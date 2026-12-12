@@ -1,7 +1,10 @@
 import type { TerminalInputProxy } from "./TerminalInputProxy";
 
 type Options = {
-  readonly proxy: Pick<TerminalInputProxy, "expose" | "release">;
+  readonly proxy: Pick<
+    TerminalInputProxy,
+    "expose" | "release" | "isComposing"
+  >;
   readonly input: HTMLTextAreaElement;
   readonly target: HTMLElement;
   readonly getSelection: () => string | null;
@@ -38,6 +41,8 @@ export class TerminalNativeSelection {
       [target, "contextmenu", this.contextMenu as EventListener, false],
       [input, "copy", this.copy as EventListener, false],
       [input, "cut", this.copy as EventListener, false],
+      // Return the input to its resting position before the IME saves it.
+      [input, "compositionstart", this.reset, false],
       [input, "blur", this.reset, false],
     ];
   }
@@ -64,6 +69,10 @@ export class TerminalNativeSelection {
   };
 
   private prepare(event: MouseEvent): void {
+    if (this.options.proxy.isComposing) {
+      event.preventDefault();
+      return;
+    }
     const { target, input } = this.options;
     const rect = target.getBoundingClientRect();
     this.originalStyle ??= input.style.cssText;

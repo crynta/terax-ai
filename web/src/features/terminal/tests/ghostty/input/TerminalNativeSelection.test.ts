@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { FakeTextArea } from "../../../ghostty/input/fakeTextArea";
 import {
   TERMINAL_INPUT_PLACEHOLDER as PLACEHOLDER,
   TerminalInputProxy,
@@ -7,20 +6,20 @@ import {
 import { TerminalNativeSelection } from "../../../ghostty/input/TerminalNativeSelection";
 
 function harness() {
-  const target = Object.assign(new EventTarget(), {
-    getBoundingClientRect: () => ({ left: 100, top: 50 }),
-  });
-  const input = new FakeTextArea();
-  input.style.cssText = "original";
+  const target = document.createElement("div");
+  target.getBoundingClientRect = () => new DOMRect(100, 50, 800, 480);
+  const input = document.createElement("textarea");
+  input.style.pointerEvents = "none";
+  target.append(input);
   input.focus = vi.fn();
   vi.spyOn(input, "select");
-  const proxy = new TerminalInputProxy(input as unknown as HTMLTextAreaElement);
+  const proxy = new TerminalInputProxy(input);
   const getSelection = vi.fn(() => "selected output");
   const mouseTracking = vi.fn(() => false);
   const bridge = new TerminalNativeSelection({
     proxy,
-    target: target as unknown as HTMLElement,
-    input: input as unknown as HTMLTextAreaElement,
+    target,
+    input,
     getSelection,
     mouseTracking,
     isMac: true,
@@ -45,6 +44,7 @@ describe("native terminal text selection", () => {
     "exposes selection only for a context click: %s",
     (click) => {
       const h = harness();
+      const restingStyle = h.input.style.cssText;
       expect(h.getSelection).not.toHaveBeenCalled();
       h.dispatch("pointerdown", click);
       expect(h.input.value).toBe("selected output");
@@ -55,7 +55,45 @@ describe("native terminal text selection", () => {
       expect(h.dispatch("contextmenu").defaultPrevented).toBe(false);
       h.input.dispatchEvent(new Event("blur"));
       expect(h.input.value).toBe(PLACEHOLDER);
-      expect(h.input.style.cssText).toBe("original");
+      expect(h.input.style.cssText).toBe(restingStyle);
+      h.bridge.dispose();
+    },
+  );
+
+  it("keeps a context click from moving or selecting marked IME text", () => {
+    const h = harness();
+    h.input.dispatchEvent(new Event("compositionstart"));
+    h.input.value = "ni";
+    h.input.setSelectionRange(1, 2);
+    expect(h.dispatch("pointerdown").defaultPrevented).toBe(true);
+    expect(h.dispatch("contextmenu").defaultPrevented).toBe(true);
+    expect(h.getSelection).not.toHaveBeenCalled();
+    expect(h.input.focus).not.toHaveBeenCalled();
+    expect(h.input.select).not.toHaveBeenCalled();
+    expect([
+      h.input.value,
+      h.input.selectionStart,
+      h.input.selectionEnd,
+    ]).toEqual(["ni", 1, 2]);
+    h.input.dispatchEvent(new Event("compositionend"));
+    expect(h.input.value).toBe(PLACEHOLDER);
+    h.dispatch("contextmenu");
+    expect(h.input.value).toBe("selected output");
+    h.bridge.dispose();
+  });
+
+  it.each(["compositionend", "blur"])(
+    "releases the previous menu before IME starts and resets the field on %s",
+    (end) => {
+      const h = harness();
+      const restingStyle = h.input.style.cssText;
+      h.dispatch("contextmenu");
+      expect(h.input.style.pointerEvents).toBe("auto");
+      h.input.dispatchEvent(new Event("compositionstart"));
+      expect(h.input.style.cssText).toBe(restingStyle);
+      h.input.value = "ni";
+      h.input.dispatchEvent(new Event(end));
+      expect(h.input.value).toBe(PLACEHOLDER);
       h.bridge.dispose();
     },
   );

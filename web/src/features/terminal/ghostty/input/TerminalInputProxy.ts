@@ -47,6 +47,10 @@ export class TerminalInputProxy {
     this.arm();
   }
 
+  get isComposing(): boolean {
+    return this.composing;
+  }
+
   dispose(): void {
     for (const [type, listener] of this.listeners())
       this.input.removeEventListener(type, listener);
@@ -59,7 +63,7 @@ export class TerminalInputProxy {
       ["input", this.settle],
       ["keyup", this.settle],
       ["focus", this.settle],
-      ["blur", this.blur],
+      ["blur", this.compositionEnd],
     ];
   }
 
@@ -110,9 +114,5 @@ export class TerminalInputProxy {
   private readonly settle = (event: Event): void => {
     if (this.composing || (event as InputEvent).isComposing) return;
     this.arm();
-  };
-
-  private readonly blur = (): void => {
-    this.composing = false;
   };
 }
