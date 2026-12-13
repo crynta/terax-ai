@@ -474,6 +474,10 @@ export function pasteIntoGhosttySession(leafId: number, text: string): boolean {
   return true;
 }
 
+export function ghosttyBracketedPaste(leafId: number): boolean {
+  return sessions.get(leafId)?.model?.modes().bracketedPaste ?? false;
+}
+
 export function ghosttySelectionForLeaf(leafId: number): string | null {
   return sessions.get(leafId)?.surface?.getSelection() ?? null;
 }

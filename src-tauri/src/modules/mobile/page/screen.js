@@ -1,6 +1,7 @@
 "use strict";
-// Pure helpers for the terminal view: light highlighting, the answer choices of an agent's
-// question and the split panes of the terminal list. No DOM, so they run the same in tests.
+// Pure helpers for the page: light highlighting, the answer choices of an agent's question and
+// answering them, the split panes of the terminal list, and the ordering rules for replies and
+// pairing. No DOM, so they run the same in tests.
 (function (root) {
   const BOX_EDGE = /^\s*[│┃|]\s?|\s?[│┃|]\s*$/g;
   // A menu line: an optional pointer, a number, a multi-select checkbox, then the label.
@@ -8,7 +9,8 @@
   const OPTION = /^(\s*(?:([❯›>▸▶➤])\s*)?(\d{1,2})[.)]\s+(?:\[([ ✔✓xX])\]\s+)?)(\S.*?)\s*$/;
   // Claude's question menus also have unnumbered rows the pointer can rest on.
   const ACTION = /^(\s*(?:([❯›>▸▶➤])\s*)?)(Next|Submit|Chat about this)\s*$/;
-  const TYPED = /^type something\.?$/i;
+  // Claude names its free-text row "Type something." in a single choice and "Type something else" beside ticks.
+  const TYPED = /^type something(?: else)?\.?$/i;
   const MENU_HINT = /Enter to (?:select|confirm)|to navigate/;
   // The pointer of a menu without numbers; group 1 runs up to where the label starts.
   const PLAIN_POINTER = /^(\s*[❯›>▸▶➤]\s+)\S/;
@@ -398,5 +400,403 @@
     });
   }
 
-  root.TeraxScreen = { lineKinds, choices, question, keysFor, wrapRows, slices, paneGroups, paneIcon };
+  // Answering an agent's menu. The pointer moves while an answer's keys arrive, so a menu is known
+  // by its question, labels and ticks, never by where the pointer is.
+  function menuKey(asked, found) {
+    return [asked || "", ...found.options.map((option) => `${option.checked ? "x" : "-"}${option.label}`)].join("\n");
+  }
+
+  // How long, and through how many later request ids of this tab, the page may reuse an id for a
+  // retry. Terax remembers an id for 24 hours and through the next 1023 ids of the phone
+  // (mobile/dedupe.rs); these stay inside both, leaving room for another open tab of the phone.
+  const RETRY_ID_MAX_AGE_MS = 23 * 60 * 60 * 1000;
+  const RETRY_ID_MAX_LATER = 512;
+  // Past this a key that got no answer has settled one way or the other on the Mac (Terax waits
+  // 5 s for the window, then a minute more for a late answer), so the live screen is the truth.
+  const ANSWER_SETTLE_MS = 90 * 1000;
+
+  /**
+   * Whether a request id taken at `held.at`, as this tab's `held.seq`th fresh id, may still be
+   * reused: Terax is sure to remember it, so a retry runs at most once.
+   */
+  function retryIdUsable(held, now, idsSent) {
+    if (!held || !Number.isFinite(held.at) || !Number.isSafeInteger(held.seq)) return false;
+    return now - held.at < RETRY_ID_MAX_AGE_MS && idsSent - held.seq < RETRY_ID_MAX_LATER;
+  }
+
+  /**
+   * What the page offers for a terminal's menu, given the answer held for it: "open" for a new
+   * answer, "blocked" while an answer's keys go out or just went out, "retry" when an answer
+   * failed and can be sent again under its own request ids, "unconfirmed" when it failed and
+   * cannot, so only the live screen can say whether it ran.
+   */
+  function menuState(guard, key, now, retryMs, idsSent) {
+    if (!guard) return "open";
+    if (guard.sending) return "blocked";
+    if (guard.failed) {
+      if (guard.key !== key) return "blocked";
+      return !guard.unconfirmed && retryIdUsable(guard, now, idsSent) ? "retry" : "unconfirmed";
+    }
+    return guard.key === key && now - guard.sentAt < retryMs ? "blocked" : "open";
+  }
+
+  /** Whether a terminal's menu must not get a new answer now; see `menuState`. */
+  function menuBlocked(guard, key, now, retryMs, idsSent = 0) {
+    return menuState(guard, key, now, retryMs, idsSent) !== "open";
+  }
+
+  /**
+   * Sends one answer's keys in order, guarded per terminal in `guards` so two answers never
+   * interleave. Each key has its own request id, kept with the answer: a failed answer stays
+   * held, and answering that same menu again resends the same keys under the same ids from the
+   * first one not confirmed, so Terax never runs a key twice. "blocked" sends nothing, "failed"
+   * stopped at a key that did not go out.
+   */
+  async function answerMenu(guards, leaf, key, keys, io) {
+    let guard = guards.get(leaf);
+    const now = io.now();
+    const offer = menuState(guard, key, now, io.retryMs, io.idsSent());
+    // A Retry names the answer it resends; one released or replaced since does nothing.
+    if (io.retryOf !== undefined && (io.retryOf !== guard || offer !== "retry")) return "blocked";
+    if (offer === "retry") {
+      guard.failed = false;
+      guard.sending = true;
+    } else if (offer === "open" && keys.length > 0) {
+      const seq = io.idsSent() + 1;
+      guard = {
+        key,
+        keys: [...keys],
+        rids: keys.map(() => io.newId()),
+        done: 0,
+        sending: true,
+        failed: false,
+        unconfirmed: false,
+        sentAt: 0,
+        at: now,
+        seq,
+      };
+      guards.set(leaf, guard);
+    } else {
+      return "blocked";
+    }
+    while (guard.done < guard.keys.length) {
+      let outcome;
+      try {
+        outcome = await io.send(guard.keys[guard.done], guard.rids[guard.done]);
+      } catch {
+        outcome = false;
+      }
+      const ok = outcome === true || (outcome && outcome.ok === true);
+      if (!ok) {
+        guard.sending = false;
+        guard.failed = true;
+        // Terax could not tell whether this key ran; its id is refused from now on.
+        if (outcome && outcome.code === "unconfirmed") guard.unconfirmed = true;
+        return "failed";
+      }
+      guard.done += 1;
+    }
+    guard.sending = false;
+    guard.sentAt = io.now();
+    // Keys without Enter only move the pointer (to the free-text row): nothing was answered, so
+    // the menu stays open for the text typed next.
+    if (guard.keys[guard.keys.length - 1] !== "enter" && guards.get(leaf) === guard) guards.delete(leaf);
+    return "sent";
+  }
+
+  /**
+   * Gives up a failed answer instead of retrying it. Its keys may still have reached the terminal,
+   * so it is held as unconfirmed: the menu comes back only once a live screen shows it changed,
+   * or after its keys have surely settled. False when that answer is no longer held.
+   */
+  function discardAnswer(guards, leaf, guard) {
+    if (!guard || guards.get(leaf) !== guard || !guard.failed) return false;
+    guard.unconfirmed = true;
+    guard.discarded = true;
+    return true;
+  }
+
+  /**
+   * Whether the live screen frees a terminal's held answer: its keys are not going out and the
+   * screen shows no menu, or another one, so the same question asked again shows at once. A
+   * failed answer that can no longer be retried is freed by any live screen once its keys have
+   * surely settled on the Mac, so a new answer starts from where the pointer really is.
+   */
+  function guardReleased(guard, liveKey, now = 0, idsSent = 0) {
+    if (!guard || guard.sending) return false;
+    if (liveKey !== guard.key) return true;
+    return (
+      guard.failed === true &&
+      (guard.unconfirmed || !retryIdUsable(guard, now, idsSent)) &&
+      now - guard.at >= ANSWER_SETTLE_MS
+    );
+  }
+
+  /**
+   * What the page offers for a send it could not confirm: "retry" under its own request id while
+   * Terax is sure to remember it, else "resend", a new deliberate send with a new id. A send Terax
+   * itself refused as unconfirmed may have run; sending it again is only ever a new send.
+   */
+  function unsentOffer(unsent, now, idsSent) {
+    if (!unsent || typeof unsent.rid !== "string") return "resend";
+    if (unsent.code === "unconfirmed") return "resend";
+    return retryIdUsable(unsent, now, idsSent) ? "retry" : "resend";
+  }
+
+  /**
+   * Edit turns an unsent text into a new send. One that may have arrived ("retry": Terax did not
+   * confirm it) is first marked `warned` and shown as such; only a second tap edits it.
+   */
+  function unsentEdit(unsent, now, idsSent) {
+    if (unsent.warned || unsentOffer(unsent, now, idsSent) !== "retry") return "edit";
+    unsent.warned = true;
+    return "warn";
+  }
+
+  /** Whether an alert banner can be seen: shown, its layer not hidden, and no sheet over it. */
+  function alertOnScreen(showing, layerHidden, covered) {
+    return showing === true && !layerHidden && !covered;
+  }
+
+  /** The notifications switch as stored, which another tab of the page may have changed. */
+  function storedNotify(raw) {
+    try {
+      return JSON.parse(raw || "{}")?.notify === true;
+    } catch {
+      return false;
+    }
+  }
+
+  // A held answer's live screen is asked again after 30 s, doubling to at most 5 minutes.
+  const RECHECK_FIRST_MS = 30000;
+  const RECHECK_MAX_MS = 300000;
+
+  function recheckDelay(tries) {
+    const step = Number.isSafeInteger(tries) && tries > 0 ? Math.min(tries, 10) : 0;
+    return Math.min(RECHECK_FIRST_MS * 2 ** step, RECHECK_MAX_MS);
+  }
+
+  /** Whether to hand Terax the push subscription again: alerts on, none in flight, not too often. */
+  function renewDue(notify, pending, last, now, gap) {
+    return notify === true && !pending && now - last >= gap;
+  }
+
+  /** Unsent texts of terminals that are still listed; the others can never be sent. */
+  function liveUnsent(unsent, leaves) {
+    const known = new Set(leaves);
+    return unsent.filter((item) => known.has(item.leaf));
+  }
+
+  /**
+   * Hands this browser's push subscription to Terax. Terax answers `gone` when it is the one its
+   * push service said no longer exists; then the page drops it and hands over a new one, once.
+   */
+  async function handOverSubscription(io) {
+    let subscription = await io.current();
+    if ((await io.send(subscription))?.gone !== true) return subscription;
+    await io.drop(subscription);
+    subscription = await io.fresh();
+    if ((await io.send(subscription))?.gone === true) {
+      throw new Error("This browser keeps a push subscription its push service dropped. Turn notifications off and on again.");
+    }
+    return subscription;
+  }
+
+  /** The key of the menu a screen shows, or null when it shows none. */
+  function menuKeyOf(text) {
+    const found = text ? choices(text) : null;
+    return found ? menuKey(question(text), found) : null;
+  }
+
+  /** The next session handshake counter: above the last one, and the clock when that is higher. */
+  function nextHandshakeCounter(last, now) {
+    const base = Number.isSafeInteger(last) && last > 0 ? last : 0;
+    return Math.max(base + 1, Number.isSafeInteger(now) ? now : 0);
+  }
+
+  // Alerts carried in replies: at most this many shown at once, ids remembered to skip repeats.
+  const MAX_ALERTS_SHOWN = 3;
+  const MAX_ALERT_IDS = 64;
+  // How long a proof rides on requests; Terax needs it within a few seconds.
+  const PROOF_KEEP_MS = 30000;
+  const MAX_PROOFS = 16;
+
+  /**
+   * Alerts Terax offers this page in its replies while it waits to hear whether the page showed
+   * them. Each is taken once (Terax repeats it on every reply until its grace ends), kept until
+   * dismissed or opened, newest first, and only well formed ones are kept.
+   */
+  function alertInbox() {
+    const known = [];
+    let shown = [];
+    return {
+      /** The alerts in `list` not seen before; they join the shown ones. */
+      take(list) {
+        if (!Array.isArray(list)) return [];
+        const fresh = [];
+        for (const item of list.slice(0, 16)) {
+          if (!item || !Number.isSafeInteger(item.id) || item.id <= 0 || known.includes(item.id)) continue;
+          if (typeof item.title !== "string" || !Number.isSafeInteger(item.leaf) || item.leaf < 0) continue;
+          known.push(item.id);
+          if (known.length > MAX_ALERT_IDS) known.shift();
+          fresh.push({
+            id: item.id,
+            kind: typeof item.kind === "string" ? item.kind : "",
+            title: item.title,
+            body: typeof item.body === "string" ? item.body : "",
+            leaf: item.leaf,
+            agent: typeof item.agent === "string" ? item.agent : null,
+          });
+        }
+        shown = [...[...fresh].reverse(), ...shown].slice(0, MAX_ALERTS_SHOWN);
+        return fresh;
+      },
+      dismiss(id) {
+        shown = shown.filter((alert) => alert.id !== id);
+      },
+      shown() {
+        return shown;
+      },
+      showing(id) {
+        return shown.some((alert) => alert.id === id);
+      },
+    };
+  }
+
+  /**
+   * When this page may tell Terax it showed an alert: only for that alert's id, once it was on
+   * screen while the page was visible and still is a moment later (after `settle`). A hidden page,
+   * or one hidden or reconnected meanwhile, proves nothing. Terax pushes to a phone that cannot
+   * prove it, so a wrong "no" costs a duplicate notification and only a wrong "yes" could lose one.
+   */
+  function alertProof() {
+    let generation = 0;
+    let proved = [];
+    let pending = new Set();
+    return {
+      /**
+       * An alert is on screen (see `alertOnScreen`): a ticket to settle after the dwell, or null
+       * when it is proved already or a ticket for it is still running.
+       */
+      shown(id, visible) {
+        if (!visible || !Number.isSafeInteger(id) || pending.has(id) || proved.some((item) => item.id === id)) return null;
+        pending.add(id);
+        return { id, generation };
+      },
+      /** True when the alert stayed on screen with the page visible: send the proof now. */
+      settle(ticket, visible, onScreen, now) {
+        if (!ticket) return false;
+        if (ticket.generation === generation) pending.delete(ticket.id);
+        if (!visible || !onScreen || ticket.generation !== generation) return false;
+        proved = [...proved.filter((item) => item.id !== ticket.id), { id: ticket.id, at: now }].slice(-MAX_PROOFS);
+        return true;
+      },
+      /** The page was hidden or something covered the alerts: running tickets prove nothing. */
+      hidden() {
+        generation += 1;
+        pending = new Set();
+      },
+      /** A new session: Terax heard nothing from this one yet, and earlier tickets prove nothing. */
+      reset() {
+        generation += 1;
+        pending = new Set();
+        proved = [];
+      },
+      /** The ids to send as `pa` with a request, or null. */
+      echo(visible, now) {
+        if (!visible) return null;
+        proved = proved.filter((item) => now - item.at < PROOF_KEEP_MS);
+        return proved.length > 0 ? proved.map((item) => item.id) : null;
+      },
+    };
+  }
+
+  /**
+   * Orders MenuTools replies. A status asked while an action was on its way, or before it ended,
+   * may predate it, and an older status must not replace a newer one.
+   */
+  function macReplies() {
+    let started = 0;
+    let applied = 0;
+    let barrier = 0;
+    let actions = 0;
+    return {
+      begin(kind) {
+        started += 1;
+        if (kind === "action") actions += 1;
+        return { seq: started, kind };
+      },
+      /** Whether the reply of `ticket` may be applied; call once per ticket, also on failure. */
+      settle(ticket, ok) {
+        if (ticket.kind === "action") {
+          actions -= 1;
+          barrier = started;
+          if (ok) applied = Math.max(applied, ticket.seq);
+          return ok;
+        }
+        if (!ok || actions > 0 || ticket.seq <= barrier || ticket.seq <= applied) return false;
+        applied = ticket.seq;
+        return true;
+      },
+    };
+  }
+
+  /**
+   * Stable keys for MenuTools sessions, which carry no id: agent, app, project and name, with a
+   * count for rows that share all four, so a reordered list keeps each key on its session.
+   */
+  function sessionKeys(sessions) {
+    const seen = new Map();
+    return sessions.map((session) => {
+      const field = (name) => (session && typeof session[name] === "string" ? session[name] : "");
+      const base = JSON.stringify(["agent", "app", "project", "name"].map(field));
+      const count = seen.get(base) ?? 0;
+      seen.set(base, count + 1);
+      return `m${base}#${count}`;
+    });
+  }
+
+  /**
+   * What a page opened with a pairing code does. "pair" when there is no saved device or Terax
+   * refused it; "drop" the code when the saved device opened a session, so a scan does not take
+   * another of the four slots; "keep" it for a reload when Terax could not be reached.
+   */
+  function pairingPlan(hasCode, hasDevice, session) {
+    if (!hasCode) return "none";
+    if (!hasDevice || session === "unpaired") return "pair";
+    return session === "open" ? "drop" : "keep";
+  }
+
+  root.TeraxScreen = {
+    lineKinds,
+    choices,
+    question,
+    keysFor,
+    wrapRows,
+    slices,
+    paneGroups,
+    paneIcon,
+    menuKey,
+    menuState,
+    menuBlocked,
+    answerMenu,
+    guardReleased,
+    retryIdUsable,
+    unsentOffer,
+    handOverSubscription,
+    menuKeyOf,
+    nextHandshakeCounter,
+    alertInbox,
+    alertProof,
+    discardAnswer,
+    unsentEdit,
+    liveUnsent,
+    renewDue,
+    alertOnScreen,
+    storedNotify,
+    recheckDelay,
+    macReplies,
+    sessionKeys,
+    pairingPlan,
+  };
 })(globalThis);

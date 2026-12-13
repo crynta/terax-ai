@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { emptyRegistry, notificationEffect, reduceAgents } from "./reducer";
+import {
+  emptyRegistry,
+  expiringSubagents,
+  nextSubagentExpiry,
+  notificationEffect,
+  reduceAgents,
+  SUBAGENT_STALE_MS,
+} from "./reducer";
 import type {
   Agent,
   AgentHookEvent,
@@ -946,5 +953,220 @@ describe("background sub-agents", () => {
 
   it("leaves a working agent working when a sub-agent ends mid-turn", () => {
     expect(stateAfter(hook("prompt"), start("a"), stop("a"))).toBe("working");
+  });
+
+  it("makes the agent done again over Claude's idle reminder", () => {
+    let registry = run(hook("prompt"), start("a"), hook("stop"), seen());
+    registry = reduceAgents(
+      registry,
+      hook("notification", { notificationType: "idle_prompt" }),
+    );
+    expect(agentOf(registry).waitingReason).toBe("idle");
+    registry = reduceAgents(registry, stop("a"));
+    expect(agentOf(registry).state).toBe("done");
+  });
+
+  it("keeps a real question when the last one ends", () => {
+    let registry = run(hook("prompt"), start("a"), hook("stop"), seen());
+    registry = reduceAgents(
+      registry,
+      hook("notification", { notificationType: "elicitation_dialog" }),
+    );
+    registry = reduceAgents(registry, stop("a"));
+    expect(agentOf(registry)).toMatchObject({
+      state: "needs-input",
+      waitingReason: "elicitation",
+    });
+  });
+});
+
+describe("sub-agents that never report their end", () => {
+  const start = (id: string) =>
+    hook("subagent-start", {
+      subagent: { id, type: "general-purpose", state: "running" },
+    });
+  const expire = (at: number): AgentModelEvent => ({
+    type: "expire-subagents",
+    at,
+  });
+  const seen = (): AgentModelEvent => ({
+    type: "acknowledge",
+    ptyId: PTY,
+    at: tick(),
+  });
+
+  it("ends a silent running one once the turn is over and the bound passed", () => {
+    const registry = run(hook("prompt"), start("a"), hook("stop"));
+    const startedAt = agentOf(registry).subagents.a?.startedAt ?? 0;
+    const expiry = nextSubagentExpiry(registry);
+    expect(expiry).toBe(startedAt + SUBAGENT_STALE_MS);
+    expect(reduceAgents(registry, expire((expiry ?? 0) - 1))).toBe(registry);
+    const ended = reduceAgents(registry, expire(expiry ?? 0));
+    const after = agentOf(ended);
+    expect(after.subagents.a).toMatchObject({ state: "done", expired: true });
+    expect(after.state).toBe("done");
+    expect(nextSubagentExpiry(ended)).toBeNull();
+  });
+
+  it("still makes the agent done again when the expired one's own stop comes late", () => {
+    let registry = run(hook("prompt"), start("a"), hook("stop"), seen());
+    registry = reduceAgents(
+      registry,
+      expire(nextSubagentExpiry(registry) ?? 0),
+    );
+    expect(agentOf(registry).state).toBe("idle");
+    registry = reduceAgents(registry, {
+      type: "hook",
+      event: {
+        paneId: 2,
+        ptyId: PTY,
+        agent: "claude",
+        kind: "subagent-stop",
+        subagent: { id: "a", type: "general-purpose", state: "done" },
+        at: clock + 2 * SUBAGENT_STALE_MS,
+      },
+    });
+    expect(agentOf(registry).state).toBe("done");
+  });
+
+  it("never expires one while the agent's own turn runs", () => {
+    const registry = run(hook("prompt"), start("a"));
+    expect(nextSubagentExpiry(registry)).toBeNull();
+    expect(reduceAgents(registry, expire(clock + 10 * SUBAGENT_STALE_MS))).toBe(
+      registry,
+    );
+  });
+
+  it("counts any start or stop in the batch as a sign of life", () => {
+    let registry = run(hook("prompt"), start("a"), hook("stop"));
+    const later = clock + SUBAGENT_STALE_MS - 100;
+    registry = reduceAgents(registry, {
+      type: "hook",
+      event: {
+        paneId: 2,
+        ptyId: PTY,
+        agent: "claude",
+        kind: "subagent-start",
+        subagent: { id: "b", type: "x", state: "running" },
+        at: later,
+      },
+    });
+    expect(nextSubagentExpiry(registry)).toBe(later + SUBAGENT_STALE_MS);
+  });
+
+  it("leaves a stale one to the bridge's look at its transcript, even over a new prompt", () => {
+    const registry = run(hook("prompt"), start("a"), hook("stop"));
+    const late = clock + SUBAGENT_STALE_MS + 10;
+    const next = reduceAgents(registry, {
+      type: "hook",
+      event: {
+        paneId: 2,
+        ptyId: PTY,
+        agent: "claude",
+        kind: "prompt",
+        at: late,
+      },
+    });
+    expect(agentOf(next).subagents.a?.state).toBe("running");
+    expect(nextSubagentExpiry(next)).toBeNull();
+    const ended = reduceAgents(next, hook("stop", { at: late + 10 }));
+    expect(expiringSubagents(ended, late + 10)).toEqual([
+      { ptyId: PTY, paneId: 2, ids: ["a"] },
+    ]);
+  });
+});
+
+describe("sub-agent liveness from its own transcript", () => {
+  const start = (id: string) =>
+    hook("subagent-start", {
+      subagent: { id, type: "general-purpose", state: "running" },
+    });
+  const activity = (id: string, at: number): AgentModelEvent => ({
+    type: "subagent-activity",
+    ptyId: PTY,
+    id,
+    at,
+  });
+  const expire = (at: number): AgentModelEvent => ({
+    type: "expire-subagents",
+    at,
+  });
+
+  it("names the ones due for a look, only once their bound passed", () => {
+    const registry = run(hook("prompt"), start("a"), hook("stop"));
+    const expiry = nextSubagentExpiry(registry) ?? 0;
+    expect(expiringSubagents(registry, expiry - 1)).toEqual([]);
+    expect(expiringSubagents(registry, expiry)).toEqual([
+      { ptyId: PTY, paneId: 2, ids: ["a"] },
+    ]);
+    expect(expiringSubagents(run(hook("prompt"), start("a")), expiry)).toEqual(
+      [],
+    );
+  });
+
+  it("keeps one whose transcript was written within the bound and moves its expiry", () => {
+    let registry = run(hook("prompt"), start("a"), hook("stop"));
+    const expiry = nextSubagentExpiry(registry) ?? 0;
+    const written = expiry - 5_000;
+    registry = reduceAgents(registry, activity("a", written));
+    registry = reduceAgents(registry, expire(expiry));
+    expect(agentOf(registry).subagents.a).toMatchObject({
+      state: "running",
+      activeAt: written,
+    });
+    expect(nextSubagentExpiry(registry)).toBe(written + SUBAGENT_STALE_MS);
+    expect(expiringSubagents(registry, expiry)).toEqual([]);
+    const later = reduceAgents(registry, expire(written + SUBAGENT_STALE_MS));
+    expect(agentOf(later).subagents.a).toMatchObject({
+      state: "done",
+      expired: true,
+    });
+  });
+
+  it("expires one whose transcript stayed silent for the whole bound", () => {
+    let registry = run(hook("prompt"), start("a"), hook("stop"));
+    const startedAt = agentOf(registry).subagents.a?.startedAt ?? 0;
+    const expiry = nextSubagentExpiry(registry) ?? 0;
+    registry = reduceAgents(registry, activity("a", startedAt + 1));
+    expect(nextSubagentExpiry(registry)).toBe(expiry + 1);
+    registry = reduceAgents(registry, expire(expiry + 1));
+    expect(agentOf(registry).subagents.a).toMatchObject({
+      state: "done",
+      expired: true,
+    });
+  });
+
+  it("expires one without a transcript and keeps a live sibling", () => {
+    let registry = run(hook("prompt"), start("a"), start("b"), hook("stop"));
+    const expiry = nextSubagentExpiry(registry) ?? 0;
+    registry = reduceAgents(registry, activity("b", expiry - 1));
+    registry = reduceAgents(registry, expire(expiry));
+    const after = agentOf(registry);
+    expect(after.subagents.a).toMatchObject({ state: "done", expired: true });
+    expect(after.subagents.b?.state).toBe("running");
+    expect(after.state).toBe("done");
+  });
+
+  it("ignores activity that is older, not a number, or for one not running", () => {
+    let registry = run(hook("prompt"), start("a"), hook("stop"));
+    registry = reduceAgents(registry, activity("a", 5_000));
+    expect(reduceAgents(registry, activity("a", 4_000))).toBe(registry);
+    expect(reduceAgents(registry, activity("a", Number.NaN))).toBe(registry);
+    expect(reduceAgents(registry, activity("zz", 9_000))).toBe(registry);
+    const stopped = reduceAgents(
+      registry,
+      hook("subagent-stop", {
+        subagent: { id: "a", type: "general-purpose", state: "done" },
+      }),
+    );
+    expect(reduceAgents(stopped, activity("a", 9_000))).toBe(stopped);
+  });
+
+  it("clears with the agent's exit as before", () => {
+    let registry = run(hook("prompt"), start("a"), hook("stop"));
+    registry = reduceAgents(registry, signal("exited"));
+    expect(agentOf(registry).subagents).toEqual({});
+    expect(nextSubagentExpiry(registry)).toBeNull();
+    expect(reduceAgents(registry, activity("a", clock + 1))).toBe(registry);
   });
 });

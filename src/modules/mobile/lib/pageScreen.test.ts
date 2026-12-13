@@ -209,6 +209,10 @@ describe("choices", () => {
     );
     expect(found?.selected).toBe(1);
     expect(labels(menu(3))?.selected).toBe(3);
+    const other = plain(
+      screen.choices(menu(1).replace("Type something", "Type something else")),
+    );
+    expect(other?.options[2].typed).toBe(true);
   });
 
   it("keeps a preview drawn beside the options out of the labels", () => {

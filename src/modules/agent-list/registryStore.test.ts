@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentModelEvent } from "@/modules/agents/model";
 import { emptyRegistry } from "@/modules/agents/model";
-import { subscribeTurnSeen, useAgentRegistry } from "./registryStore";
+import {
+  stalePtys,
+  subscribeTurnSeen,
+  useAgentRegistry,
+} from "./registryStore";
 
 const PTY = 7;
 let clock = 0;
@@ -55,5 +59,24 @@ describe("subscribeTurnSeen", () => {
     expect(useAgentRegistry.getState().registry[PTY]?.state).toBe("idle");
     expect(seen).not.toHaveBeenCalled();
     stop();
+  });
+});
+
+describe("stalePtys", () => {
+  it("names agents whose PTY no pane holds, or whose pane closed", () => {
+    hook("prompt");
+    useAgentRegistry.getState().dispatch({
+      type: "hook",
+      event: { paneId: 2, ptyId: 8, agent: "claude", kind: "prompt", at: 1 },
+    });
+    useAgentRegistry.getState().dispatch({
+      type: "hook",
+      event: { paneId: 3, ptyId: 9, agent: "claude", kind: "prompt", at: 1 },
+    });
+    const { registry } = useAgentRegistry.getState();
+    // PTY 7 was replaced by a respawn (its pane now holds another PTY), 9's pane closed.
+    const leafOf = (ptyId: number) =>
+      ptyId === 8 ? 20 : ptyId === 9 ? 30 : null;
+    expect(stalePtys(registry, leafOf, new Set([10, 20]))).toEqual([7, 9]);
   });
 });

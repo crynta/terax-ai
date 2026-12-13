@@ -5,7 +5,12 @@ import { usePreferencesStore } from "@/modules/settings/preferences";
 import { setMobileShareMac } from "@/modules/settings/store";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState } from "react";
-import { deviceActivity, pairingExpiry } from "./lib/labels";
+import {
+  alertTroubleNotice,
+  deviceActivity,
+  expiredNotice,
+  pairingExpiry,
+} from "./lib/labels";
 import { type MobileStatus, phoneConnected } from "./lib/status";
 
 const CLOUDFLARED_INSTALL = "brew install cloudflared";
@@ -41,7 +46,9 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
     if (!status.running) return;
     const timer = setInterval(() => {
       setNow(Date.now());
-      void invoke<MobileStatus>("mobile_status").then(onStatus);
+      void invoke<MobileStatus>("mobile_status")
+        .then(onStatus)
+        .catch(() => {});
     }, 2000);
     return () => clearInterval(timer);
   }, [status.running, onStatus]);
@@ -87,7 +94,7 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
       onStatus(await invoke<MobileStatus>("mobile_revoke", { device }));
     });
 
-  const { tunnel, pairing, devices } = status;
+  const { tunnel, pairing, devices, expired, alertTrouble } = status;
   const connected = phoneConnected(status, now);
 
   return (
@@ -187,6 +194,35 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
             >
               {devices.length > 0 ? "Pair another phone" : "Show a new code"}
             </Button>
+          )}
+          {alertTrouble.length > 0 && (
+            <ul className="flex flex-col gap-1">
+              {alertTrouble.map((trouble) => (
+                <li
+                  key={`${trouble.label}-${trouble.kind}-${trouble.sinceMs}`}
+                  className="rounded-lg bg-muted px-2.5 py-1.5 text-foreground text-xs leading-relaxed"
+                >
+                  {alertTroubleNotice(trouble, (ms) =>
+                    new Date(ms).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    }),
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {expired.length > 0 && (
+            <ul className="flex flex-col gap-1">
+              {expired.map((notice) => (
+                <li
+                  key={`${notice.label}-${notice.atMs}`}
+                  className="rounded-lg bg-muted px-2.5 py-1.5 text-muted-foreground text-xs leading-relaxed"
+                >
+                  {expiredNotice(notice)}
+                </li>
+              ))}
+            </ul>
           )}
           {devices.length > 0 && (
             <ul className="flex flex-col gap-1">

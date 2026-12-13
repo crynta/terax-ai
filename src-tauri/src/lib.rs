@@ -428,6 +428,7 @@ pub fn run() {
             modules::agent_events::agent_decision_respond,
             modules::agent_events::agent_chat,
             modules::agent_events::agent_subagent_chat,
+            modules::agent_events::agent_subagent_activity,
             modules::agent_events::agent_brief,
             get_launch_dir,
             get_launch_files,

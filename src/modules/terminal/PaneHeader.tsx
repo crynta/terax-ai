@@ -11,10 +11,13 @@ import {
   memo,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  useEffect,
 } from "react";
 import {
+  cancelPaneDrag,
   dropZone,
   PANE_DRAG_THRESHOLD_PX,
+  trackPaneDrag,
   usePaneDragStore,
 } from "./lib/paneDrag";
 import type { PaneEdge, SplitDir } from "./lib/panes";
@@ -234,10 +237,14 @@ function startPaneDrag(
     }
     set({ tabId, leafId, target: targetAt(ev.clientX, ev.clientY) });
   };
+  let ended = false;
   const end = (commit: boolean) => {
-    grip.removeEventListener("pointermove", onPointerMove);
-    grip.removeEventListener("pointerup", onPointerUp);
-    grip.removeEventListener("pointercancel", onCancel);
+    if (ended) return;
+    ended = true;
+    release();
+    window.removeEventListener("pointermove", onPointerMove, true);
+    window.removeEventListener("pointerup", onPointerUp, true);
+    window.removeEventListener("pointercancel", onCancel, true);
     grip.removeEventListener("lostpointercapture", onCancel);
     window.removeEventListener("keydown", onKeyDown, true);
     if (grip.hasPointerCapture(pointerId))
@@ -250,16 +257,21 @@ function startPaneDrag(
   const onPointerUp = (ev: PointerEvent) => {
     if (ev.pointerId === pointerId) end(true);
   };
-  const onCancel = () => end(false);
+  const onCancel = (ev: PointerEvent) => {
+    if (ev.pointerId === pointerId) end(false);
+  };
   const onKeyDown = (ev: KeyboardEvent) => {
     if (ev.key !== "Escape") return;
     ev.preventDefault();
     ev.stopPropagation();
     end(false);
   };
-  grip.addEventListener("pointermove", onPointerMove);
-  grip.addEventListener("pointerup", onPointerUp);
-  grip.addEventListener("pointercancel", onCancel);
+  // On the window, not the grip: a grip that unmounts mid-drag (its pane
+  // closed or zoomed) must not leave the drag, cursor and drop zone behind.
+  const release = trackPaneDrag(leafId, () => end(false));
+  window.addEventListener("pointermove", onPointerMove, true);
+  window.addEventListener("pointerup", onPointerUp, true);
+  window.addEventListener("pointercancel", onCancel, true);
   grip.addEventListener("lostpointercapture", onCancel);
   window.addEventListener("keydown", onKeyDown, true);
 }
@@ -298,6 +310,9 @@ export const PaneHeader = memo(function PaneHeader({
 }: Props) {
   const agent = useLeafAgent(leafId);
   const dragging = usePaneDragStore((s) => s.drag?.leafId === leafId);
+  // Losing the grip (unmount, or a zoom that makes the pane unmovable) ends its drag.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a change of movable must end the drag too
+  useEffect(() => () => cancelPaneDrag(leafId), [leafId, movable]);
   const splitRightHint = useShortcutHint("pane.splitRight");
   const splitDownHint = useShortcutHint("pane.splitDown");
   const zoomHint = useShortcutHint("pane.zoom");
@@ -327,6 +342,36 @@ export const PaneHeader = memo(function PaneHeader({
       {state ? <Status state={state} /> : null}
       <SubagentChip leafId={leafId} />
       <div className="invisible flex shrink-0 items-center gap-0.5 group-focus-within/pane-head:visible group-hover/pane-head:visible">
+        {movable ? (
+          <button
+            type="button"
+            aria-label="Drag to move pane"
+            title="Drag onto another pane: an edge places it there, the middle swaps"
+            onPointerDown={(event) =>
+              startPaneDrag(event, tabId, leafId, onMove)
+            }
+            onMouseDown={(event) => event.preventDefault()}
+            className={cn(
+              "flex size-[22px] shrink-0 cursor-grab items-center justify-center rounded-[5px] text-muted-foreground outline-none hover:bg-foreground/[0.08] hover:text-foreground active:cursor-grabbing",
+              dragging && "visible",
+            )}
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 14 6"
+              width={14}
+              height={6}
+              fill="currentColor"
+            >
+              <circle cx="2" cy="1" r="1" />
+              <circle cx="7" cy="1" r="1" />
+              <circle cx="12" cy="1" r="1" />
+              <circle cx="2" cy="5" r="1" />
+              <circle cx="7" cy="5" r="1" />
+              <circle cx="12" cy="5" r="1" />
+            </svg>
+          </button>
+        ) : null}
         {canSplit ? (
           <>
             <HeaderButton
@@ -358,34 +403,6 @@ export const PaneHeader = memo(function PaneHeader({
           onClick={onClose}
         />
       </div>
-      {movable ? (
-        <button
-          type="button"
-          aria-label="Drag to move pane"
-          title="Drag onto another pane: an edge places it there, the middle swaps"
-          onPointerDown={(event) => startPaneDrag(event, tabId, leafId, onMove)}
-          onMouseDown={(event) => event.preventDefault()}
-          className={cn(
-            "absolute inset-x-0 top-1.5 mx-auto flex h-[18px] w-7 cursor-grab items-center justify-center rounded-[4px] bg-background text-muted-foreground outline-none hover:bg-foreground/[0.08] hover:text-foreground active:cursor-grabbing",
-            dragging ? "visible" : "invisible group-hover/pane-head:visible",
-          )}
-        >
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 14 6"
-            width={14}
-            height={6}
-            fill="currentColor"
-          >
-            <circle cx="2" cy="1" r="1" />
-            <circle cx="7" cy="1" r="1" />
-            <circle cx="12" cy="1" r="1" />
-            <circle cx="2" cy="5" r="1" />
-            <circle cx="7" cy="5" r="1" />
-            <circle cx="12" cy="5" r="1" />
-          </svg>
-        </button>
-      ) : null}
     </div>
   );
 });

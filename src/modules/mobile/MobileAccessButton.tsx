@@ -12,6 +12,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { lazy, Suspense, useEffect, useState } from "react";
 import {
+  alertWarning,
   MOBILE_OFF,
   MOBILE_STATUS_EVENT,
   type MobileStatus,
@@ -23,22 +24,33 @@ export function MobileAccessButton() {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<MobileStatus>(MOBILE_OFF);
   const shareMac = usePreferencesStore((s) => s.mobileShareMac);
+  const hydrated = usePreferencesStore((s) => s.hydrated);
 
   // The native side refuses MenuTools requests on its own, so the choice holds
-  // whether or not this panel was ever opened.
+  // whether or not this panel was ever opened. It refuses them until told, so
+  // nothing is sent before the stored choice has loaded.
   useEffect(() => {
+    if (!hydrated) return;
     void invoke("mobile_set_mac_sharing", { shared: shareMac }).catch(() => {});
-  }, [shareMac]);
+  }, [shareMac, hydrated]);
 
   useEffect(() => {
     let disposed = false;
+    let heard = false;
     let unlisten: (() => void) | undefined;
-    void listen<MobileStatus>(MOBILE_STATUS_EVENT, ({ payload }) =>
-      setStatus(payload),
-    ).then((stop) => {
+    void listen<MobileStatus>(MOBILE_STATUS_EVENT, ({ payload }) => {
+      heard = true;
+      setStatus(payload);
+    }).then((stop) => {
       if (disposed) stop();
       else unlisten = stop;
     });
+    // After a reload the server and tunnel may still run; no event says so.
+    void invoke<MobileStatus>("mobile_status")
+      .then((current) => {
+        if (!disposed && !heard) setStatus(current);
+      })
+      .catch(() => {});
     return () => {
       disposed = true;
       unlisten?.();
@@ -46,6 +58,8 @@ export function MobileAccessButton() {
   }, []);
 
   const live = status.running && status.tunnel.state === "ready";
+  const warning = alertWarning(status);
+  const label = warning ?? (live ? "Phone access is on" : "Phone access");
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -53,7 +67,8 @@ export function MobileAccessButton() {
         <Button
           size="icon-sm"
           variant="ghost"
-          title={live ? "Phone access is on" : "Phone access"}
+          title={label}
+          aria-label={label}
           className={cn(
             "relative shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground",
             status.running && "text-foreground",
@@ -64,7 +79,7 @@ export function MobileAccessButton() {
             <span
               className={cn(
                 "absolute top-1 right-1 size-1.5 rounded-full",
-                live ? "bg-emerald-500" : "bg-amber-500",
+                live && !warning ? "bg-emerald-500" : "bg-amber-500",
               )}
             />
           )}

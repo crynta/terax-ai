@@ -33,3 +33,16 @@ export function shouldDisableAskSelection(
   if (event.ctrlKey && event.shiftKey) return false;
   return inTerminal() && !hasSelection();
 }
+
+/**
+ * Plain Ctrl+B is Claude Code's "run in background" key, so a terminal keeps it
+ * when a user binds the sidebar there. Any chord with Shift or Command never
+ * reaches the shell (macOS sends no Command keys to a PTY), so it stays ours.
+ */
+export function shouldDeferSidebarToggle(
+  event: Pick<KeyboardEvent, "ctrlKey" | "metaKey" | "shiftKey">,
+  inTerminal: () => boolean,
+): boolean {
+  if (!event.ctrlKey || event.metaKey || event.shiftKey) return false;
+  return inTerminal();
+}

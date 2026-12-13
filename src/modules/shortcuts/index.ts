@@ -12,6 +12,7 @@ export {
 export { useShortcutHint, useShortcutLabel } from "./lib/useShortcutLabel";
 export { shortcutLabel } from "./lib/shortcutLabel";
 export {
+  shouldDeferSidebarToggle,
   shouldDisableAskSelection,
   shouldDisablePaneSwapShortcut,
 } from "./lib/shortcutScope";

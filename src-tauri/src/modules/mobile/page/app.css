@@ -364,6 +364,77 @@ body:not([data-view="mac"]) .mac-only { display: none !important; }
   line-height: 1.35;
 }
 .choices-hint { font-size: 11px; color: var(--muted); }
+.choices-top { display: flex; align-items: flex-start; gap: 8px; }
+.choices-top .choices-question { flex: 1; min-width: 0; padding-top: 4px; }
+/* Folds the card into a bar so the whole terminal shows; the bar opens it again. */
+.choices-hide {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  min-height: 32px;
+  padding: 0;
+  margin: -2px -6px 0 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+.choices.folded { padding: 4px; max-height: none; gap: 4px; }
+.choices-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  text-align: left;
+  border-color: transparent;
+  background: transparent;
+}
+.choices-bar-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.choices-bar-show { flex: none; font-size: 12px; font-weight: 600; color: var(--accent); }
+.choices-bar .chevron { color: var(--accent); }
+.chevron { flex: none; width: 18px; height: 18px; }
+.chevron.up { transform: rotate(-90deg); }
+.chevron.down { transform: rotate(90deg); }
+/* The pointer is on the free-text row: its answer is typed in the input under the card. */
+.choices-typing { margin-top: 4px; font-size: 12px; font-weight: 600; color: var(--accent); }
+.choices.folded .choices-typing { margin: 0 10px 6px; }
+/* An answer that failed: retried as it was, never recomputed from an older screen. */
+.choices-held, .a-held {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.held-text { flex: 1; min-width: 0; }
+.held-retry { flex: none; min-height: 32px; padding: 0 12px; border-radius: 8px; font-weight: 600; }
+
+/* Sends Terax did not confirm, kept apart from what is being typed. */
+.unsent { display: flex; flex-direction: column; gap: 6px; }
+.unsent[hidden] { display: none; }
+.unsent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
+  font-size: 12px;
+}
+.unsent-label { flex: none; color: var(--warn); font-weight: 600; }
+.unsent-row { flex-wrap: wrap; }
+.unsent-warning { order: 1; flex-basis: 100%; color: var(--warn); }
+.unsent-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.unsent-action { flex: none; min-height: 32px; padding: 0 10px; border-radius: 8px; font-size: 12px; }
 .choices-list { display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .choice {
   display: flex;
@@ -637,6 +708,43 @@ textarea:focus { outline: none; }
 }
 body:not([data-view="terminals"]) .toast { bottom: calc(env(safe-area-inset-bottom) + 16px); }
 
+/* Alerts Terax offers while this page is open: over every view, under the header. */
+.alerts {
+  position: fixed;
+  top: calc(env(safe-area-inset-top) + 54px);
+  left: max(10px, env(safe-area-inset-left));
+  right: max(10px, env(safe-area-inset-right));
+  z-index: 21;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.alerts[hidden] { display: none; }
+.alert-row {
+  display: flex;
+  align-items: stretch;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--blue);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.alert-row.asking { border-left-color: var(--orange); }
+.alert-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  text-align: left;
+  background: none;
+  border: 0;
+}
+.alert-title { font-weight: 600; font-size: 14px; }
+.alert-body { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.alert-close { flex: none; width: 44px; background: none; border: 0; font-size: 20px; color: var(--muted); }
+
 /* Switcher sheet: tools, then every terminal by space. */
 .switcher-panel { max-height: 80%; display: flex; flex-direction: column; }
 .switcher-tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 8px; }
@@ -671,7 +779,7 @@ body:not([data-view="terminals"]) .toast { bottom: calc(env(safe-area-inset-bott
   .pill-bar { padding-top: env(safe-area-inset-top); }
   .pill { height: 40px; }
   .dock { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 4px; padding-bottom: calc(env(safe-area-inset-bottom) + 4px); }
-  .choices, .pad { flex-basis: 100%; }
+  .choices, .pad, .unsent { flex-basis: 100%; }
   .pad { padding: 6px; }
   .pad-keys { grid-template-columns: repeat(6, 1fr); }
   .pad-nav { grid-template-columns: repeat(6, 1fr); grid-template-areas: "bs left up down right enter"; }

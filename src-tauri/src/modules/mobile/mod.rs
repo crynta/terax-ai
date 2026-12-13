@@ -6,11 +6,13 @@
 
 mod alarm;
 mod crypto;
+mod dedupe;
 mod http;
 pub(crate) mod mac;
 mod pairing;
 pub(crate) mod process;
 mod push;
+mod tmux;
 mod tunnel;
 mod webpush;
 
@@ -39,9 +41,17 @@ const METHODS: &[&str] = &[
     "list", "screen", "send", "key", "scroll", "open", "close", "watch", "decide",
 ];
 const FRONTEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a state-changing request the window did not answer in time is
+/// still waited for, so a retry of it is not run a second time meanwhile.
+const LATE_REPLY: Duration = Duration::from_secs(60);
 /// Longest a phone's `watch` may wait for a change before it is answered as unchanged.
 const MAX_WATCH: Duration = Duration::from_secs(25);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest a client may take to send a whole request, however it paces the bytes.
+const REQUEST_DEADLINE: Duration = Duration::from_secs(20);
+/// After a failed accept (out of descriptors), the pause before the next try.
+const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(50);
+const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(1);
 const MAX_CONNECTIONS: usize = 16;
 const MAX_PENDING: usize = 32;
 const FAREWELL_GRACE: Duration = Duration::from_millis(300);
@@ -132,6 +142,10 @@ pub struct MobileStatus {
     tunnel: TunnelInfo,
     pairing: Option<PairingView>,
     devices: Vec<DeviceInfo>,
+    /// Phones unpaired because their page was not opened for a day.
+    expired: Vec<pairing::ExpiredDevice>,
+    /// Paired phones alerts are not reaching, and why.
+    alert_trouble: Vec<push::AlertTrouble>,
     last_client_ms: Option<u64>,
 }
 
@@ -156,7 +170,14 @@ pub struct FrontendReply {
     result: Value,
     #[serde(default)]
     error: Option<String>,
+    /// Part of the request reached the terminal before a later part was
+    /// refused: it may have run, so its id is never freed for a retry.
+    #[serde(default)]
+    partial: bool,
 }
+
+/// What the phone hears about a request that only partly reached the terminal.
+const PARTIAL: &str = "Only part of it reached the terminal, so it may have run. Check the terminal before sending it again.";
 
 struct Server {
     generation: u64,
@@ -167,6 +188,7 @@ struct Server {
     child: Option<Child>,
     auth: Arc<Mutex<Auth>>,
     push: Arc<Mutex<push::Push>>,
+    dedupe: Arc<Mutex<dedupe::Dedupe>>,
     /// Rings phones away from the page while MenuTools' Wake-me-when-done alarm sounds.
     alarm: Arc<alarm::Watch>,
     pairing: Option<PairingView>,
@@ -209,6 +231,8 @@ impl Server {
 struct PendingReply {
     sender: SyncSender<FrontendReply>,
     watch: bool,
+    /// The phone that asked.
+    device: String,
 }
 
 /// Why the link to phones is about to go away, told to every waiting `watch`.
@@ -232,7 +256,6 @@ impl Farewell {
     }
 }
 
-#[derive(Default)]
 struct Inner {
     server: Mutex<Option<Server>>,
     pending: Mutex<HashMap<u64, PendingReply>>,
@@ -242,6 +265,21 @@ struct Inner {
     mac_hidden: Arc<AtomicBool>,
     /// Panes of private tabs, as the window last reported them.
     private_panes: Mutex<HashSet<u32>>,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        Self {
+            server: Mutex::default(),
+            pending: Mutex::default(),
+            next_request: AtomicU64::default(),
+            generation: AtomicU64::default(),
+            // Hidden until the window reports the stored choice, so a launch never shares
+            // MenuTools data the user turned off.
+            mac_hidden: Arc::new(AtomicBool::new(true)),
+            private_panes: Mutex::default(),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -262,6 +300,69 @@ impl MobileState {
             }
             stop_server(server);
         }
+    }
+
+    /// A removed phone's waiting watches end now; `rpc` then answers them
+    /// unsealed, as any request from an unknown phone.
+    fn end_watches_of(&self, device: &str) -> usize {
+        let senders: Vec<SyncSender<FrontendReply>> = {
+            let mut pending = self.0.pending.lock().expect("mobile pending poisoned");
+            let ids: Vec<u64> = pending
+                .iter()
+                .filter(|(_, entry)| entry.watch && entry.device == device)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.iter()
+                .filter_map(|id| pending.remove(id))
+                .map(|entry| entry.sender)
+                .collect()
+        };
+        senders
+            .into_iter()
+            .filter(|sender| {
+                sender
+                    .send(FrontendReply {
+                        ok: false,
+                        result: Value::Null,
+                        error: Some("this phone was removed".into()),
+                        partial: false,
+                    })
+                    .is_ok()
+            })
+            .count()
+    }
+
+    /// Answers the waiting watches of these phones with a nudge, which carries
+    /// the alerts their page may show and prove it showed (see `with_push_news`).
+    fn nudge_watches(&self, devices: &[String]) -> usize {
+        if devices.is_empty() {
+            return 0;
+        }
+        let senders: Vec<SyncSender<FrontendReply>> = {
+            let mut pending = self.0.pending.lock().expect("mobile pending poisoned");
+            let ids: Vec<u64> = pending
+                .iter()
+                .filter(|(_, entry)| entry.watch && devices.contains(&entry.device))
+                .map(|(id, _)| *id)
+                .collect();
+            ids.iter()
+                .filter_map(|id| pending.remove(id))
+                .map(|entry| entry.sender)
+                .collect()
+        };
+        senders
+            .into_iter()
+            .filter(|sender| {
+                sender
+                    .send(FrontendReply {
+                        ok: true,
+                        result: json!({ "unchanged": true, "nudge": true }),
+                        error: None,
+                        partial: false,
+                    })
+                    .is_ok()
+            })
+            .count()
     }
 
     /// Answers every waiting `watch` with the reason the link is going away.
@@ -287,6 +388,7 @@ impl MobileState {
                         ok: true,
                         result: json!({ "farewell": reason.as_str() }),
                         error: None,
+                        partial: false,
                     })
                     .is_ok()
             })
@@ -311,6 +413,8 @@ fn status_of(server: Option<&Server>) -> MobileStatus {
             tunnel: TunnelInfo::default(),
             pairing: None,
             devices: Vec::new(),
+            expired: Vec::new(),
+            alert_trouble: Vec::new(),
             last_client_ms: None,
         };
     };
@@ -327,7 +431,13 @@ fn status_of(server: Option<&Server>) -> MobileStatus {
             .pairing
             .clone()
             .filter(|view| Some(view.key) == open && Some(view.base.as_str()) == live),
+        alert_trouble: server
+            .push
+            .lock()
+            .expect("mobile push poisoned")
+            .troubles(&auth.devices(now)),
         devices: auth.devices(now),
+        expired: auth.notices(),
         last_client_ms: match server.last_client_ms.load(Ordering::Acquire) {
             0 => None,
             ms => Some(ms),
@@ -338,6 +448,7 @@ fn status_of(server: Option<&Server>) -> MobileStatus {
 fn stop_server(mut server: Server) {
     server.stop.store(true, Ordering::Release);
     server.alarm.stop();
+    server.push.lock().expect("mobile push poisoned").stop();
     let _ = TcpStream::connect_timeout(
         &([127, 0, 0, 1], server.port).into(),
         Duration::from_millis(200),
@@ -517,6 +628,14 @@ pub async fn mobile_start(
         .ok_or("could not create a pairing code")?;
     let auth = Arc::new(Mutex::new(auth));
     let push = Arc::new(Mutex::new(push::Push::default()));
+    {
+        // The panel and the header dot follow alert trouble as it changes.
+        let (app, state) = (app.clone(), state.clone());
+        push.lock()
+            .expect("mobile push poisoned")
+            .set_notify(Arc::new(move || emit_status(&app, &state)));
+    }
+    let dedupe = Arc::new(Mutex::new(dedupe::Dedupe::default()));
     let stop = Arc::new(AtomicBool::new(false));
     let last_client_ms = Arc::new(AtomicU64::new(0));
     let alarm_watch = Arc::new(alarm::Watch::default());
@@ -528,6 +647,7 @@ pub async fn mobile_start(
         state.0.mac_hidden.clone(),
     )
     .map_err(|error| format!("spawn alarm watcher: {error}"))?;
+    // From here on every early return must stop the alarm thread, which nothing else owns yet.
 
     {
         let ctx = ServeContext {
@@ -535,6 +655,7 @@ pub async fn mobile_start(
             state: state.clone(),
             auth: auth.clone(),
             push: push.clone(),
+            dedupe: dedupe.clone(),
             alarm: alarm_watch.clone(),
             stop: stop.clone(),
             last_client_ms: last_client_ms.clone(),
@@ -544,7 +665,10 @@ pub async fn mobile_start(
             .name("terax-mobile-listener".into())
             .stack_size(256 * 1024)
             .spawn(move || accept_loop(listener, ctx))
-            .map_err(|error| format!("spawn phone access listener: {error}"))?;
+            .map_err(|error| {
+                alarm_watch.stop();
+                format!("spawn phone access listener: {error}")
+            })?;
     }
 
     let server = Server {
@@ -559,6 +683,7 @@ pub async fn mobile_start(
         child: None,
         auth,
         push,
+        dedupe,
         alarm: alarm_watch,
         pairing: None,
     };
@@ -651,11 +776,18 @@ pub fn mobile_revoke(
         .as_ref()
     {
         server
-            .auth
+            .push
             .lock()
-            .expect("mobile auth poisoned")
-            .revoke(&device);
+            .expect("mobile push poisoned")
+            .forget_device(&device);
+        lock(&server.auth).revoke(&device);
+        server
+            .dedupe
+            .lock()
+            .expect("mobile dedupe poisoned")
+            .forget_device(&device);
     }
+    state.end_watches_of(&device);
     emit_status(&app, &state);
     Ok(state.status())
 }
@@ -697,29 +829,38 @@ pub fn mobile_set_private_panes(
     Ok(())
 }
 
-/// An agent alert from the window. Sent to subscribed phones that are paired
-/// and away from the page; nothing happens while phone access is off.
+/// An agent alert from the window. Sent to subscribed phones that are paired:
+/// at once to those away from the page; to those that seem to look it is
+/// offered in their replies (a waiting watch is answered at once) and pushed
+/// after a short grace unless their page proves it showed that alert. Nothing
+/// happens while phone access is off.
 #[tauri::command]
 pub async fn mobile_push(
     state: tauri::State<'_, MobileState>,
     alert: push::Alert,
 ) -> Result<(), String> {
     let now = now_ms();
-    let planned = {
+    // Only the handles are taken under the server lock; building the push
+    // client, planning and any status the change emits happen outside it.
+    let (auth, push) = {
         let guard = state.0.server.lock().expect("mobile server poisoned");
         let Some(server) = guard.as_ref() else {
             return Ok(());
         };
-        let devices = lock(&server.auth).devices(now);
-        let delivery = server
-            .push
-            .lock()
-            .expect("mobile push poisoned")
-            .plan(&alert, &devices, now);
-        delivery.map(|delivery| (server.push.clone(), delivery))
+        (server.auth.clone(), server.push.clone())
     };
-    if let Some((push, delivery)) = planned {
-        push::deliver(push, delivery).await;
+    push::prepare_client(&push);
+    if let Some(farewell) = push::sweep_expired(&auth, &push, now) {
+        tauri::async_runtime::spawn(push::deliver_farewell(auth.clone(), push.clone(), farewell));
+    }
+    let devices = lock(&auth).devices(now);
+    let planned = push::with_push(&push, |push| push.plan(&alert, &devices, now));
+    if let Some(delivery) = planned {
+        state.nudge_watches(&delivery.deferred_devices());
+        push::deliver(push, delivery, move |device, alert| {
+            lock(&auth).saw_alert(device, alert)
+        })
+        .await;
     }
     Ok(())
 }
@@ -745,6 +886,7 @@ struct ServeContext {
     state: MobileState,
     auth: Arc<Mutex<Auth>>,
     push: Arc<Mutex<push::Push>>,
+    dedupe: Arc<Mutex<dedupe::Dedupe>>,
     alarm: Arc<alarm::Watch>,
     stop: Arc<AtomicBool>,
     last_client_ms: Arc<AtomicU64>,
@@ -759,12 +901,34 @@ impl Drop for ConnectionSlot {
     }
 }
 
+/// The pause after `failures` accept errors in a row: short at first, then
+/// longer, so running out of descriptors does not spin a core.
+fn accept_backoff(failures: u32) -> Duration {
+    ACCEPT_BACKOFF_MIN
+        .saturating_mul(1 << failures.saturating_sub(1).min(5))
+        .min(ACCEPT_BACKOFF_MAX)
+}
+
 fn accept_loop(listener: TcpListener, ctx: ServeContext) {
+    let mut failures = 0u32;
     for incoming in listener.incoming() {
         if ctx.stop.load(Ordering::Acquire) {
             break;
         }
-        let Ok(mut stream) = incoming else { continue };
+        let mut stream = match incoming {
+            Ok(stream) => {
+                failures = 0;
+                stream
+            }
+            Err(error) => {
+                failures = failures.saturating_add(1);
+                if failures == 1 {
+                    log::warn!("mobile: accept failed: {error}");
+                }
+                thread::sleep(accept_backoff(failures));
+                continue;
+            }
+        };
         if ctx.active.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
             ctx.active.fetch_sub(1, Ordering::AcqRel);
             let _ = http::write_response(&mut stream, 503, "text/plain", b"busy");
@@ -783,11 +947,15 @@ fn accept_loop(listener: TcpListener, ctx: ServeContext) {
 }
 
 fn handle_connection(mut stream: TcpStream, ctx: &ServeContext) {
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    let request = match http::read_request(&mut BufReader::new(&mut stream)) {
+    let read = http::read_request(&mut BufReader::new(http::Deadline::new(
+        &stream,
+        REQUEST_DEADLINE,
+        IO_TIMEOUT,
+    )));
+    let request = match read {
         Ok(request) => request,
-        Err(http::HttpError::Closed) => return,
+        Err(http::HttpError::Closed | http::HttpError::TimedOut) => return,
         Err(error) => {
             let _ = http::write_response(&mut stream, error.status(), "text/plain", b"bad request");
             return;
@@ -845,6 +1013,7 @@ fn denied(error: Denied) -> Reply {
         Denied::Malformed => (400, TEXT, b"bad request".as_slice().into()),
         Denied::Full => (409, TEXT, b"too many paired devices".as_slice().into()),
         Denied::Unavailable => (500, TEXT, b"unavailable".as_slice().into()),
+        Denied::Stale => (409, TEXT, b"stale handshake".as_slice().into()),
     }
 }
 
@@ -901,6 +1070,33 @@ fn session(request: &http::Request, ctx: &ServeContext) -> Reply {
     }
 }
 
+/// The reply `answer` builds, plus what push has for this phone, read after
+/// it ran so a watch a new alert answered carries that alert: `alerts`, the
+/// alerts its page may show and then prove it showed by id, and `pg` when
+/// Terax holds no subscription for it, so a page with alerts on hands one over.
+fn with_push_news(push: &Mutex<push::Push>, device: &str, answer: impl FnOnce() -> Value) -> Value {
+    let mut outcome = answer();
+    let push = push.lock().expect("mobile push poisoned");
+    let alerts = push.shown_alerts(device);
+    if !alerts.is_empty() {
+        outcome["alerts"] = Value::Array(alerts);
+    }
+    if push.needs_subscription(device) {
+        outcome["pg"] = json!(true);
+    }
+    outcome
+}
+
+/// A refused request as the page reads it. One that only partly ran carries
+/// the code the page shows as "may have run".
+fn refusal(status: u16, error: &str) -> Value {
+    let mut refused = json!({ "ok": false, "status": status, "error": error });
+    if error == PARTIAL {
+        refused["code"] = json!("unconfirmed");
+    }
+    refused
+}
+
 /// Replies to authenticated requests are sealed whatever the outcome, so the
 /// tunnel cannot tell a failed command from a successful one.
 fn rpc(request: &http::Request, ctx: &ServeContext) -> Reply {
@@ -909,15 +1105,135 @@ fn rpc(request: &http::Request, ctx: &ServeContext) -> Reply {
         Err(error) => return denied(error),
     };
     ctx.last_client_ms.store(now_ms(), Ordering::Release);
-    let outcome = match answer(ctx, &request.method, request.params, &request.device) {
-        Ok(result) => json!({ "ok": true, "result": result }),
-        Err((status, error)) => json!({ "ok": false, "status": status, "error": error }),
-    };
+    let pairing::Request {
+        method,
+        params,
+        reply,
+        device,
+        request_id,
+    } = request;
+    let outcome = with_push_news(&ctx.push, &device, || {
+        match Ticket::begin(&ctx.dedupe, &device, request_id, &method, now_ms()) {
+            Err(early) => early,
+            Ok(mut ticket) => {
+                let watch = (method == "watch").then(|| WatchHold::new(&ctx.auth, &device));
+                let result = answer(ctx, &method, params, &device, &mut ticket);
+                drop(watch);
+                if let Some(ticket) = ticket {
+                    ticket.finish(&result, now_ms());
+                }
+                match result {
+                    Ok(result) => json!({ "ok": true, "result": result }),
+                    Err((status, error)) => refusal(status, &error),
+                }
+            }
+        }
+    });
+    // Removed while it waited: the phone learns it the way any unknown phone does.
+    if !lock(&ctx.auth).is_paired(&device) {
+        return denied(Denied::Unauthorized);
+    }
     (
         200,
         SEALED,
-        request.reply.seal(outcome.to_string().as_bytes()).into(),
+        reply.seal(outcome.to_string().as_bytes()).into(),
     )
+}
+
+/// A state-changing request with the page's id, held in the dedupe map from
+/// before it runs until its outcome is known. One dropped unsettled (a panic
+/// while answering, a waiter thread that could not start) leaves the id
+/// unconfirmed: a retry is refused, never run a second time.
+struct Ticket {
+    dedupe: Arc<Mutex<dedupe::Dedupe>>,
+    device: String,
+    id: String,
+    settled: bool,
+}
+
+impl Ticket {
+    /// `Ok(None)` runs a request that needs no dedupe, `Ok(Some)` runs one that
+    /// holds its id, `Err` is the answer to a repeat, without running it.
+    fn begin(
+        dedupe: &Arc<Mutex<dedupe::Dedupe>>,
+        device: &str,
+        id: Option<String>,
+        method: &str,
+        now: u64,
+    ) -> Result<Option<Ticket>, Value> {
+        let Some(id) = id.filter(|_| dedupe::DEDUPED.contains(&method)) else {
+            return Ok(None);
+        };
+        let begun = dedupe
+            .lock()
+            .expect("mobile dedupe poisoned")
+            .begin(device, &id, method, now);
+        let refused = |code: &str, status: u16, error: &str| json!({ "ok": false, "status": status, "error": error, "code": code });
+        match begun {
+            dedupe::Begin::Run => Ok(Some(Ticket {
+                dedupe: dedupe.clone(),
+                device: device.to_string(),
+                id,
+                settled: false,
+            })),
+            dedupe::Begin::Done(result) => Err(json!({ "ok": true, "result": result })),
+            dedupe::Begin::Running => Err(refused("sending", 409, "Still sending")),
+            dedupe::Begin::Unconfirmed => Err(refused(
+                "unconfirmed",
+                409,
+                "Terax did not confirm it ran. Check the terminal before sending it again.",
+            )),
+            dedupe::Begin::Mismatch => Err(refused("mismatch", 400, "request id reused")),
+        }
+    }
+
+    fn dedupe(&self) -> std::sync::MutexGuard<'_, dedupe::Dedupe> {
+        // A panic elsewhere must not leave this id running: settle it even then.
+        self.dedupe
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn finish(mut self, result: &Result<Value, (u16, String)>, now: u64) {
+        self.settled = true;
+        self.dedupe()
+            .finish(&self.device, &self.id, result.as_ref().ok(), now);
+    }
+
+    fn unconfirmed(mut self, now: u64) {
+        self.settled = true;
+        self.dedupe().unconfirmed(&self.device, &self.id, now);
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.dedupe().unconfirmed(&self.device, &self.id, now_ms());
+        }
+    }
+}
+
+/// Marks a phone as looking at its page while one of its watches waits, so
+/// alerts are not pushed to a phone that shows them already.
+struct WatchHold<'a> {
+    auth: &'a Mutex<Auth>,
+    device: &'a str,
+}
+
+impl<'a> WatchHold<'a> {
+    fn new(auth: &'a Mutex<Auth>, device: &'a str) -> Self {
+        lock(auth).begin_watch(device);
+        Self { auth, device }
+    }
+}
+
+impl Drop for WatchHold<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut auth) = self.auth.lock() {
+            auth.end_watch(self.device, now_ms());
+        }
+    }
 }
 
 /// `mac.*` methods are answered here from MenuTools; terminal methods go to the window.
@@ -926,9 +1242,14 @@ fn answer(
     method: &str,
     params: Value,
     device: &str,
+    ticket: &mut Option<Ticket>,
 ) -> Result<Value, (u16, String)> {
     if let Some(result) = answer_push(ctx, method, &params, device) {
         return result;
+    }
+    // `open_request` already marked the phone away, in the order the page sent it.
+    if method == pairing::AWAY_METHOD {
+        return Ok(json!({ "ok": true }));
     }
     if mac::is_mac_method(method) && ctx.state.0.mac_hidden.load(Ordering::Acquire) {
         return Err((403, MAC_HIDDEN.into()));
@@ -942,7 +1263,7 @@ fn answer(
             .map_err(|failure| (failure.status(), failure.message()));
     }
     match METHODS.iter().copied().find(|known| *known == method) {
-        Some(method) => forward(ctx, method, params),
+        Some(method) => forward(ctx, method, params, device, ticket),
         None => Err((404, "unknown method".into())),
     }
 }
@@ -955,15 +1276,36 @@ fn answer_push(
     params: &Value,
     device: &str,
 ) -> Option<Result<Value, (u16, String)>> {
-    let mut push = ctx.push.lock().expect("mobile push poisoned");
+    if !method.starts_with("push.") {
+        return None;
+    }
+    // Handing over or withdrawing a subscription can clear the panel's alert trouble.
+    push::with_push(&ctx.push, |push| {
+        answer_push_with(push, method, params, device)
+    })
+}
+
+fn answer_push_with(
+    push: &mut push::Push,
+    method: &str,
+    params: &Value,
+    device: &str,
+) -> Option<Result<Value, (u16, String)>> {
     let result = match method {
         "push.key" => push
             .public_key()
             .map(|key| json!({ "key": key }))
             .map_err(|error| (500, error.to_string())),
+        // `gone`: the page handed over the subscription its push service dropped; it makes a new one.
         "push.subscribe" => push
             .subscribe(device, params)
-            .map(|()| json!({ "ok": true }))
+            .map(|stored| {
+                if stored {
+                    json!({ "ok": true })
+                } else {
+                    json!({ "gone": true })
+                }
+            })
             .map_err(|error| (400, error.to_string())),
         "push.unsubscribe" => Ok(json!({ "removed": push.unsubscribe(device) })),
         "push.prefs" => push
@@ -991,40 +1333,52 @@ fn link_sessions(ctx: &ServeContext, status: Value) -> Value {
         .lock()
         .expect("mobile private panes poisoned")
         .clone();
-    link_sessions_with(
-        status,
-        &private,
-        |pid| process::pane_of(pid, &shells, process::parent_pid),
-        |pid| process::app_of(pid, process::parent_pid, process::process_path),
-    )
+    let mut resolver = tmux::Resolver::new(&shells, &private);
+    link_sessions_with(status, &private, |pid| resolver.place(pid))
 }
 
-/// Sessions running in a private tab are dropped: private tabs never leave the machine.
+/// Sessions running in a private tab are dropped: private tabs never leave the
+/// machine. A session in tmux is placed by the clients showing its tmux
+/// session (`tmux::place_in`): dropped if any of them is, or ever was, in a
+/// private pane, else linked to the most recently active client's pane. A tmux
+/// session that cannot be shown to have stayed out of private panes (a client
+/// over ssh, no answer, detached without a seen public attach) is always
+/// dropped. While any private tab exists other sessions fail closed too: one
+/// that leads neither to an open Terax pane nor an app's own process (another
+/// multiplexer, a daemon, no pid) could be in that tab and is dropped.
 fn link_sessions_with(
     mut status: Value,
     private: &HashSet<u32>,
-    pane_of: impl Fn(u32) -> Option<u32>,
-    app_of: impl Fn(u32) -> Option<String>,
+    mut place: impl FnMut(u32) -> process::Place,
 ) -> Value {
     let Some(sessions) = status.get_mut("sessions").and_then(Value::as_array_mut) else {
         return status;
     };
+    let unknown_kept = private.is_empty();
     sessions.retain_mut(|session| {
         let Some(session) = session.as_object_mut() else {
-            return true;
+            return unknown_kept;
         };
         let pid = session
             .remove("pid")
             .and_then(|pid| pid.as_u64())
             .and_then(|pid| u32::try_from(pid).ok());
-        let Some(pid) = pid else { return true };
-        if let Some(leaf) = pane_of(pid) {
-            if private.contains(&leaf) {
-                return false;
+        let Some(pid) = pid else {
+            return unknown_kept;
+        };
+        match place(pid) {
+            process::Place::Pane(leaf) => {
+                if private.contains(&leaf) {
+                    return false;
+                }
+                session.insert("leaf".into(), leaf.into());
             }
-            session.insert("leaf".into(), leaf.into());
-        } else if let Some(app) = app_of(pid) {
-            session.insert("app".into(), app.into());
+            process::Place::App(app) => {
+                session.insert("app".into(), app.into());
+            }
+            process::Place::Detached => {}
+            process::Place::Private | process::Place::Withheld => return false,
+            process::Place::Unknown => return unknown_kept,
         }
         true
     });
@@ -1045,7 +1399,13 @@ fn reply_timeout(method: &str, params: &Value) -> Duration {
     wait + FRONTEND_TIMEOUT
 }
 
-fn forward(ctx: &ServeContext, method: &str, params: Value) -> Result<Value, (u16, String)> {
+fn forward(
+    ctx: &ServeContext,
+    method: &str,
+    params: Value,
+    device: &str,
+    ticket: &mut Option<Ticket>,
+) -> Result<Value, (u16, String)> {
     let inner = &ctx.state.0;
     let id = inner.next_request.fetch_add(1, Ordering::AcqRel);
     let (sender, receiver) = mpsc::sync_channel(1);
@@ -1060,6 +1420,7 @@ fn forward(ctx: &ServeContext, method: &str, params: Value) -> Result<Value, (u1
             PendingReply {
                 sender,
                 watch: method == "watch",
+                device: device.to_string(),
             },
         );
     }
@@ -1073,15 +1434,72 @@ fn forward(ctx: &ServeContext, method: &str, params: Value) -> Result<Value, (u1
         return Err((502, "Terax window unavailable".into()));
     }
     match receiver.recv_timeout(timeout) {
-        Ok(reply) if reply.ok => Ok(reply.result),
-        Ok(reply) => Err((400, reply.error.unwrap_or_else(|| "request failed".into()))),
+        Ok(reply) => window_reply(reply, ticket),
         Err(_) => {
+            // The window may still run it: its id stays taken until the late answer.
+            if let Some(ticket) = ticket.take() {
+                let state = ctx.state.clone();
+                let waiting = thread::Builder::new()
+                    .name("terax-mobile-late".into())
+                    .stack_size(128 * 1024)
+                    .spawn(move || await_late_reply(&state, id, &receiver, ticket, LATE_REPLY));
+                if waiting.is_ok() {
+                    return Err((504, "Terax window did not respond yet".into()));
+                }
+                // The ticket went down with the failed spawn, which left its id unconfirmed.
+            }
             inner
                 .pending
                 .lock()
                 .expect("mobile pending poisoned")
                 .remove(&id);
             Err((504, "Terax window did not respond".into()))
+        }
+    }
+}
+
+/// The window's answer in time. One that only partly ran leaves its id
+/// unconfirmed, so a retry is refused instead of run again.
+fn window_reply(reply: FrontendReply, ticket: &mut Option<Ticket>) -> Result<Value, (u16, String)> {
+    if reply.partial {
+        if let Some(ticket) = ticket.take() {
+            ticket.unconfirmed(now_ms());
+        }
+    }
+    reply_result(reply)
+}
+
+fn reply_result(reply: FrontendReply) -> Result<Value, (u16, String)> {
+    if reply.partial {
+        Err((409, PARTIAL.into()))
+    } else if reply.ok {
+        Ok(reply.result)
+    } else {
+        Err((400, reply.error.unwrap_or_else(|| "request failed".into())))
+    }
+}
+
+/// Settles a state-changing request the window answered late: its result is
+/// kept for a retry, a failure frees the id, and no answer at all marks it
+/// unconfirmed so a retry is refused instead of run twice.
+fn await_late_reply(
+    state: &MobileState,
+    id: u64,
+    receiver: &mpsc::Receiver<FrontendReply>,
+    ticket: Ticket,
+    wait: Duration,
+) {
+    match receiver.recv_timeout(wait) {
+        Ok(reply) if reply.partial => ticket.unconfirmed(now_ms()),
+        Ok(reply) => ticket.finish(&reply_result(reply), now_ms()),
+        Err(_) => {
+            state
+                .0
+                .pending
+                .lock()
+                .expect("mobile pending poisoned")
+                .remove(&id);
+            ticket.unconfirmed(now_ms());
         }
     }
 }
@@ -1167,6 +1585,7 @@ mod tests {
                 PendingReply {
                     sender: watch,
                     watch: true,
+                    device: "a".into(),
                 },
             );
             pending.insert(
@@ -1174,6 +1593,7 @@ mod tests {
                 PendingReply {
                     sender: other,
                     watch: false,
+                    device: "a".into(),
                 },
             );
         }
@@ -1187,33 +1607,465 @@ mod tests {
         assert_eq!(state.farewell(Farewell::Closed), 0);
     }
 
-    #[test]
-    fn sessions_in_private_panes_never_reach_the_phone() {
-        let status = json!({ "sessions": [
+    fn sessions() -> Value {
+        json!({ "sessions": [
             { "pid": 10, "name": "open" },
             { "pid": 20, "name": "secret", "detail": "question" },
             { "pid": 30, "name": "elsewhere" },
+            { "pid": 40, "name": "unknown" },
+            { "pid": 50, "name": "was private" },
+            { "pid": 60, "name": "detached" },
+            { "pid": 70, "name": "withheld" },
             { "name": "no pid" },
-        ] });
-        let private = HashSet::from([2]);
-        let linked = link_sessions_with(
-            status,
-            &private,
-            |pid| match pid {
-                10 => Some(1),
-                20 => Some(2),
-                _ => None,
-            },
-            |pid| (pid == 30).then(|| "iTerm".to_string()),
-        );
+        ] })
+    }
+
+    fn link(private: &HashSet<u32>) -> Value {
+        link_sessions_with(sessions(), private, |pid| match pid {
+            10 => process::Place::Pane(1),
+            20 => process::Place::Pane(2),
+            30 => process::Place::App("iTerm".into()),
+            50 => process::Place::Private,
+            60 => process::Place::Detached,
+            70 => process::Place::Withheld,
+            _ => process::Place::Unknown,
+        })
+    }
+
+    #[test]
+    fn sessions_in_private_panes_never_reach_the_phone() {
         assert_eq!(
-            linked,
+            link(&HashSet::from([2])),
             json!({ "sessions": [
                 { "name": "open", "leaf": 1 },
                 { "name": "elsewhere", "app": "iTerm" },
-                { "name": "no pid" },
-            ] })
+                { "name": "detached" },
+            ] }),
+            "with a private tab open, sessions that cannot be placed are dropped"
         );
+        assert_eq!(
+            link(&HashSet::new()),
+            json!({ "sessions": [
+                { "name": "open", "leaf": 1 },
+                { "name": "secret", "detail": "question", "leaf": 2 },
+                { "name": "elsewhere", "app": "iTerm" },
+                { "name": "unknown" },
+                { "name": "detached" },
+                { "name": "no pid" },
+            ] }),
+            "a session once shown in a private pane, or withheld by tmux, stays dropped \
+             with no private tab open"
+        );
+    }
+
+    /// The real placement over a fake process tree: an agent whose binary lives
+    /// in an app bundle, inside tmux, shown by a tmux client in a private pane.
+    #[test]
+    fn an_app_bundle_inside_tmux_does_not_place_the_session() {
+        let parents = HashMap::from([
+            (500, 400),
+            (400, 300),
+            (300, 1),
+            (700, 600),
+            (600, 1),
+            (800, 900),
+            (900, 1),
+        ]);
+        let paths = HashMap::from([
+            (500, "/Applications/Cursor.app/Contents/Resources/bin/agent"),
+            (400, "/bin/zsh"),
+            (300, "/opt/homebrew/bin/tmux"),
+            (700, "/opt/homebrew/bin/tmux"),
+            (800, "/opt/homebrew/bin/tmux"),
+            (900, "/usr/sbin/sshd"),
+        ]);
+        let shells = [(600, 7)];
+        let walk = |pid: u32| {
+            process::ancestry(
+                pid,
+                &shells,
+                |pid| parents.get(&pid).copied(),
+                |pid| paths.get(&pid).map(|path| path.to_string()),
+            )
+        };
+        let server = tmux::ServerId {
+            pid: 300,
+            started: 1,
+        };
+        let link_with =
+            |panes: &str, clients: &str, private: &HashSet<u32>, memory: &mut tmux::Memory| {
+                let snapshot =
+                    tmux::parse_snapshot(&format!("S 300\nP 400 $0 {panes}\n{clients}")).unwrap();
+                link_sessions_with(
+                    json!({ "sessions": [{ "pid": 500, "name": "agent" }] }),
+                    private,
+                    |pid| match walk(pid) {
+                        process::Ancestry::Tmux { root, .. } => {
+                            tmux::observe(&snapshot, server, private, memory, walk);
+                            tmux::place_in(root, &snapshot, server, private, memory, walk)
+                        }
+                        other => panic!("placed outside tmux: {other:?}"),
+                    },
+                )
+            };
+        let none = json!({ "sessions": [] });
+        let shown = json!({ "sessions": [{ "name": "agent" }] });
+        let private = HashSet::from([7]);
+        let public = HashSet::new();
+
+        let mut memory = tmux::Memory::default();
+        assert_eq!(
+            link_with("100", "C 700 $0 1 100\n", &private, &mut memory),
+            none
+        );
+        assert_eq!(
+            link_with("100", "", &public, &mut memory),
+            none,
+            "detached after its private tab closed"
+        );
+
+        let mut memory = tmux::Memory::default();
+        assert_eq!(
+            link_with("100", "", &public, &mut memory),
+            none,
+            "started privately and detached before any status: never seen public"
+        );
+
+        let mut memory = tmux::Memory::default();
+        assert_eq!(
+            link_with("100", "C 800 $0 1 100\n", &private, &mut memory),
+            none,
+            "a client reached over ssh"
+        );
+        assert_eq!(
+            link_with("100", "C 800 $0 1 100\n", &public, &mut memory),
+            none,
+            "a client reached over ssh is withheld without a private tab too"
+        );
+
+        let mut memory = tmux::Memory::default();
+        assert_eq!(
+            link_with("100", "C 700 $0 1 100\n", &public, &mut memory),
+            json!({ "sessions": [{ "name": "agent", "leaf": 7 }] })
+        );
+        assert_eq!(
+            link_with("100", "", &public, &mut memory),
+            shown,
+            "detached with no attach since the public one"
+        );
+        assert_eq!(link_with("100", "", &private, &mut memory), shown);
+        assert_eq!(
+            link_with("105", "", &public, &mut memory),
+            none,
+            "attached since we looked, from wherever, then detached"
+        );
+    }
+
+    #[test]
+    fn a_removed_phone_has_its_waiting_watch_answered() {
+        let state = MobileState::default();
+        let (mine, answered) = mpsc::sync_channel(1);
+        let (theirs, untouched) = mpsc::sync_channel(1);
+        {
+            let mut pending = state.0.pending.lock().unwrap();
+            pending.insert(
+                1,
+                PendingReply {
+                    sender: mine,
+                    watch: true,
+                    device: "gone".into(),
+                },
+            );
+            pending.insert(
+                2,
+                PendingReply {
+                    sender: theirs,
+                    watch: true,
+                    device: "kept".into(),
+                },
+            );
+        }
+        assert_eq!(state.end_watches_of("gone"), 1);
+        assert!(!answered.try_recv().unwrap().ok);
+        assert!(untouched.try_recv().is_err());
+        assert_eq!(state.0.pending.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_deferred_alert_answers_only_the_watches_of_its_phones() {
+        let state = MobileState::default();
+        let mut receivers = Vec::new();
+        {
+            let mut pending = state.0.pending.lock().unwrap();
+            for (id, device, watch) in [
+                (1, "looking", true),
+                (2, "looking", false),
+                (3, "other", true),
+            ] {
+                let (sender, receiver) = mpsc::sync_channel(1);
+                pending.insert(
+                    id,
+                    PendingReply {
+                        sender,
+                        watch,
+                        device: device.into(),
+                    },
+                );
+                receivers.push(receiver);
+            }
+        }
+        assert_eq!(state.nudge_watches(&[]), 0);
+        assert_eq!(state.nudge_watches(&["looking".to_string()]), 1);
+        let reply = receivers[0].try_recv().unwrap();
+        assert!(reply.ok);
+        assert_eq!(reply.result, json!({ "unchanged": true, "nudge": true }));
+        assert!(receivers[1].try_recv().is_err(), "a send is not a watch");
+        assert!(receivers[2].try_recv().is_err());
+        assert_eq!(state.0.pending.lock().unwrap().len(), 2);
+    }
+
+    const RID: &str = "0123456789abcdef0123456789abcdef";
+
+    fn begin(dedupe: &Arc<Mutex<dedupe::Dedupe>>, method: &str) -> Result<Option<Ticket>, Value> {
+        Ticket::begin(dedupe, "phone", Some(RID.into()), method, 1_000)
+    }
+
+    #[test]
+    fn a_retried_request_never_runs_twice() {
+        let dedupe = Arc::new(Mutex::new(dedupe::Dedupe::default()));
+        let ticket = begin(&dedupe, "send").unwrap().expect("first try runs");
+        let running = begin(&dedupe, "send").err().expect("in flight");
+        assert_eq!(running["status"], 409);
+        assert_eq!(running["code"], "sending");
+        ticket.finish(&Ok(json!({ "ok": true })), 1_100);
+        assert_eq!(
+            begin(&dedupe, "send").err(),
+            Some(json!({ "ok": true, "result": { "ok": true } })),
+            "a completed send answers with its result"
+        );
+        assert!(
+            Ticket::begin(&dedupe, "phone", None, "send", 1_200)
+                .unwrap()
+                .is_none(),
+            "a page without ids is served as before"
+        );
+        assert!(
+            Ticket::begin(&dedupe, "phone", Some(RID.into()), "watch", 1_200)
+                .unwrap()
+                .is_none(),
+            "reads are not deduped"
+        );
+    }
+
+    #[test]
+    fn a_failed_request_runs_again_on_retry() {
+        let dedupe = Arc::new(Mutex::new(dedupe::Dedupe::default()));
+        let ticket = begin(&dedupe, "key").unwrap().unwrap();
+        ticket.finish(&Err((400, "terminal is not available".into())), 1_100);
+        assert!(begin(&dedupe, "key").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_late_window_answer_settles_the_id_and_silence_refuses_retries() {
+        let state = MobileState::default();
+        let dedupe = Arc::new(Mutex::new(dedupe::Dedupe::default()));
+
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let ticket = begin(&dedupe, "open").unwrap().unwrap();
+        sender
+            .send(FrontendReply {
+                ok: true,
+                result: json!({ "leaf": 9 }),
+                error: None,
+                partial: false,
+            })
+            .unwrap();
+        await_late_reply(&state, 1, &receiver, ticket, Duration::from_millis(10));
+        assert_eq!(
+            begin(&dedupe, "open").err().unwrap()["result"],
+            json!({ "leaf": 9 })
+        );
+
+        let dedupe = Arc::new(Mutex::new(dedupe::Dedupe::default()));
+        let (sender, receiver) = mpsc::sync_channel(1);
+        state.0.pending.lock().unwrap().insert(
+            2,
+            PendingReply {
+                sender,
+                watch: false,
+                device: "phone".into(),
+            },
+        );
+        let ticket = begin(&dedupe, "send").unwrap().unwrap();
+        await_late_reply(&state, 2, &receiver, ticket, Duration::from_millis(10));
+        assert!(state.0.pending.lock().unwrap().is_empty());
+        let refused = begin(&dedupe, "send").err().unwrap();
+        assert_eq!(refused["code"], "unconfirmed");
+        assert_eq!(refused["status"], 409);
+    }
+
+    #[test]
+    fn a_ticket_dropped_unsettled_refuses_its_retry_instead_of_running_it() {
+        let dedupe = Arc::new(Mutex::new(dedupe::Dedupe::default()));
+        let ticket = begin(&dedupe, "send").unwrap().unwrap();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _held = ticket;
+            panic!("answer failed half way");
+        }));
+        assert!(panicked.is_err());
+        let refused = begin(&dedupe, "send").err().unwrap();
+        assert_eq!(refused["code"], "unconfirmed");
+
+        let dedupe = Arc::new(Mutex::new(dedupe::Dedupe::default()));
+        let waiter = begin(&dedupe, "key").unwrap().unwrap();
+        // What a waiter thread that never started does with the ticket it was given.
+        drop(waiter);
+        assert_eq!(begin(&dedupe, "key").err().unwrap()["code"], "unconfirmed");
+
+        let dedupe = Arc::new(Mutex::new(dedupe::Dedupe::default()));
+        begin(&dedupe, "open")
+            .unwrap()
+            .unwrap()
+            .finish(&Ok(json!({ "leaf": 2 })), 1_100);
+        assert_eq!(
+            begin(&dedupe, "open").err().unwrap()["result"],
+            json!({ "leaf": 2 }),
+            "a settled ticket is not touched by its drop"
+        );
+    }
+
+    #[test]
+    fn a_reply_carries_the_alerts_planned_while_it_was_answered_and_asks_for_a_subscription() {
+        let push = Mutex::new(push::Push::default());
+        let outcome = with_push_news(&push, "phone", || json!({ "ok": true }));
+        assert_eq!(outcome["pg"], true, "Terax holds no subscription for it");
+        assert!(outcome.get("alerts").is_none());
+        push.lock().unwrap().public_key().unwrap();
+        let private = ring::agreement::EphemeralPrivateKey::generate(
+            &ring::agreement::ECDH_P256,
+            &ring::rand::SystemRandom::new(),
+        )
+        .unwrap();
+        let subscription = json!({
+            "endpoint": "https://fcm.googleapis.com/fcm/send/abc",
+            "keys": {
+                "p256dh": webpush::b64url_encode(private.compute_public_key().unwrap().as_ref()),
+                "auth": webpush::b64url_encode(&[7u8; 16]),
+            }
+        });
+        push.lock()
+            .unwrap()
+            .subscribe("phone", &subscription)
+            .unwrap();
+        let looking = pairing::DeviceInfo {
+            id: "phone".into(),
+            label: "Phone".into(),
+            paired_ms: 0,
+            last_seen_ms: 0,
+            watching: true,
+            away: false,
+        };
+        let outcome = with_push_news(&push, "phone", || {
+            // The nudge that answers a waiting watch comes after the alert is planned.
+            let alert: push::Alert = serde_json::from_value(json!({
+                "kind": "attention", "title": "Claude needs your input", "leaf": 4,
+            }))
+            .unwrap();
+            push.lock()
+                .unwrap()
+                .plan(&alert, std::slice::from_ref(&looking), 1_000)
+                .expect("deferred");
+            json!({ "ok": true, "result": { "unchanged": true, "nudge": true } })
+        });
+        assert!(outcome.get("pg").is_none());
+        assert_eq!(outcome["alerts"][0]["leaf"], 4);
+        assert!(outcome["alerts"][0]["id"].as_u64().is_some());
+        assert!(
+            with_push_news(&push, "other", || json!({}))
+                .get("alerts")
+                .is_none(),
+            "only to the phone it was offered to"
+        );
+    }
+
+    #[test]
+    fn a_send_that_only_partly_reached_the_terminal_is_never_run_again() {
+        let partial = || FrontendReply {
+            ok: false,
+            result: Value::Null,
+            error: Some("terminal is not accepting input".into()),
+            partial: true,
+        };
+        let dedupe = Arc::new(Mutex::new(dedupe::Dedupe::default()));
+        let mut ticket = begin(&dedupe, "send").unwrap();
+        let answer = window_reply(partial(), &mut ticket);
+        assert_eq!(answer, Err((409, PARTIAL.into())));
+        assert_eq!(refusal(409, PARTIAL)["code"], "unconfirmed");
+        assert!(refusal(400, "terminal is not accepting input")
+            .get("code")
+            .is_none());
+        assert_eq!(
+            begin(&dedupe, "send").err().unwrap()["code"],
+            "unconfirmed",
+            "its retry is refused, not run"
+        );
+
+        let state = MobileState::default();
+        let dedupe = Arc::new(Mutex::new(dedupe::Dedupe::default()));
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let late = begin(&dedupe, "send").unwrap().unwrap();
+        sender.send(partial()).unwrap();
+        await_late_reply(&state, 3, &receiver, late, Duration::from_millis(10));
+        assert_eq!(begin(&dedupe, "send").err().unwrap()["code"], "unconfirmed");
+
+        let dedupe = Arc::new(Mutex::new(dedupe::Dedupe::default()));
+        let mut refused = begin(&dedupe, "send").unwrap();
+        let clean = FrontendReply {
+            partial: false,
+            ..partial()
+        };
+        assert_eq!(window_reply(clean, &mut refused).unwrap_err().0, 400);
+        refused
+            .unwrap()
+            .finish(&Err((400, "refused".into())), now_ms());
+        assert!(
+            begin(&dedupe, "send").unwrap().is_some(),
+            "a clean refusal with nothing written may be retried"
+        );
+    }
+
+    #[test]
+    fn the_page_puts_ids_on_exactly_the_methods_deduped_here() {
+        let list = APP_JS
+            .split("const DEDUPED_METHODS = [")
+            .nth(1)
+            .and_then(|rest| rest.split(']').next())
+            .expect("app.js lists DEDUPED_METHODS");
+        let names: Vec<&str> = list
+            .split(',')
+            .map(|name| name.trim().trim_matches('"'))
+            .filter(|name| !name.is_empty())
+            .collect();
+        assert_eq!(names, dedupe::DEDUPED);
+    }
+
+    #[test]
+    fn a_stale_handshake_is_a_conflict_not_an_unpaired_phone() {
+        assert_eq!(denied(Denied::Stale).0, 409);
+        assert_eq!(denied(Denied::Unauthorized).0, 401);
+    }
+
+    #[test]
+    fn menutools_data_stays_hidden_until_the_window_reports_the_choice() {
+        assert!(MobileState::default().0.mac_hidden.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn accept_failures_back_off_up_to_a_second() {
+        assert_eq!(accept_backoff(1), ACCEPT_BACKOFF_MIN);
+        assert!(accept_backoff(2) > accept_backoff(1));
+        assert_eq!(accept_backoff(40), ACCEPT_BACKOFF_MAX);
+        assert_eq!(accept_backoff(u32::MAX), ACCEPT_BACKOFF_MAX);
     }
 
     fn post(path: &str, header: Option<(&str, &str)>, body: &[u8]) -> http::Request {

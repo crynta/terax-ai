@@ -32,6 +32,11 @@ export type WatchContext = {
   warmTab(tabId: number): void;
   /** The phone looked at these panes' agents: the shown terminal and cards it checked. */
   seen?(leaves: number[]): void;
+  /**
+   * Changes when the theme does (the screen part carries its colours). Reading the colours
+   * themselves costs a style resolution per token, too much for every tick.
+   */
+  themeKey?(): string;
   /** What the agent dashboard reads; without it a dashboard watch gets no dash part. */
   dash?: {
     sessions(): Readonly<Record<number, TrackedSession>>;
@@ -44,6 +49,8 @@ const TICK_MS = 100;
 const CHAT_EVERY_MS = 1000;
 // One page holds one watch; a few phones with a spare each.
 const MAX_WAITERS = 8;
+// A page renews its watch at once, so a watcher silent this long is gone (reloaded or closed).
+const WATCHER_IDLE_MS = 60_000;
 // A transcript changes on every token, so a working agent's brief is read at most this often.
 const BRIEF_WORKING_MS = 3000;
 const BRIEF_IDLE_MS = 15_000;
@@ -60,6 +67,20 @@ type BriefEntry = {
 };
 
 type ScreenPart = { version: string } & Record<string, unknown>;
+
+type ChatPart = { version: string } & Record<string, unknown>;
+
+/**
+ * What one page's watches share: when its chat was last read, and a chat read whose answer has
+ * not reached the page yet. A watch finished by a screen change before the read resolved leaves
+ * it here for the next watch, so a busy screen never starves the chat.
+ */
+type WatcherState = {
+  chatCheckedAt: number;
+  chatBusy: boolean;
+  chat: { leaf: number; part: ChatPart } | null;
+  usedAt: number;
+};
 
 /** The text a phone shows, with the visible lines in their real colours. */
 function readScreen(terminal: MobileTerminal, lines: number): ScreenPart {
@@ -113,8 +134,8 @@ function readScreen(terminal: MobileTerminal, lines: number): ScreenPart {
  */
 export function createWatchServer(ctx: WatchContext) {
   const waiters = new Map<string, () => void>();
-  // When each phone last had its chat read, so a streaming agent costs one read a second.
-  const chatChecked = new Map<string, number>();
+  // Per page, so a streaming agent costs one chat read a second.
+  const watchers = new Map<string, WatcherState>();
   // Shared by every phone: one transcript read and one screen read per pane.
   const briefs = new Map<number, BriefEntry>();
   const prompts = new Map<number, { revision: number | null; text: string }>();
@@ -163,6 +184,8 @@ export function createWatchServer(ctx: WatchContext) {
         onChange();
       })
       .catch(() => {
+        // Forget the version too, or the next read answers `unchanged` and the brief stays empty.
+        entry.version = null;
         entry.brief = null;
       })
       .finally(() => {
@@ -234,19 +257,39 @@ export function createWatchServer(ctx: WatchContext) {
     }));
   }
 
+  function watcherState(watcher: string): WatcherState {
+    let state = watchers.get(watcher);
+    if (!state) {
+      state = { chatCheckedAt: 0, chatBusy: false, chat: null, usedAt: 0 };
+      watchers.set(watcher, state);
+    }
+    state.usedAt = Date.now();
+    return state;
+  }
+
+  /** Drops the state of pages that stopped watching; watcher ids are random per page load. */
+  function pruneWatchers(now: number) {
+    for (const [watcher, state] of watchers) {
+      if (!waiters.has(watcher) && now - state.usedAt > WATCHER_IDLE_MS) {
+        watchers.delete(watcher);
+      }
+    }
+  }
+
   function wait(request: WatchRequest): Promise<unknown> {
     return new Promise((resolve) => {
       let done = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
-      let screenRevision: number | null | undefined;
+      let screenKey: string | undefined;
       let screen: ScreenPart | null = null;
-      let chatBusy = false;
+      const phone = watcherState(request.watcher);
       const deadline = Date.now() + request.wait;
 
       const finish = (value: unknown) => {
         if (done) return;
         done = true;
         clearTimeout(timer);
+        phone.usedAt = Date.now();
         if (waiters.get(request.watcher) === cancel) {
           waiters.delete(request.watcher);
         }
@@ -255,32 +298,48 @@ export function createWatchServer(ctx: WatchContext) {
       const cancel = () => finish({ unchanged: true });
       waiters.set(request.watcher, cancel);
 
+      const wake = () => {
+        if (done) return;
+        clearTimeout(timer);
+        check();
+      };
+
       const checkChat = (terminal: MobileTerminal) => {
-        const checkedAt = chatChecked.get(request.watcher) ?? 0;
-        if (chatBusy || Date.now() - checkedAt < CHAT_EVERY_MS) return;
-        chatBusy = true;
-        chatChecked.set(request.watcher, Date.now());
+        if (
+          phone.chatBusy ||
+          Date.now() - phone.chatCheckedAt < CHAT_EVERY_MS
+        ) {
+          return;
+        }
+        phone.chatBusy = true;
+        phone.chatCheckedAt = Date.now();
+        const leaf = terminal.leaf;
         invoke<Record<string, unknown>>("agent_chat", {
-          pane: terminal.leaf,
+          pane: leaf,
           since: request.since.chat,
         })
           .then((chat) => {
-            if (done || chat.unchanged === true) return;
+            if (chat.unchanged === true) {
+              // The page has the current chat, so anything held back is older.
+              if (phone.chat?.leaf === leaf) phone.chat = null;
+              return;
+            }
             const version =
               chat.available === true && typeof chat.version === "string"
                 ? chat.version
                 : "none";
-            if (version !== request.since.chat) {
-              finish({ chat: { ...chat, version } });
-            }
+            phone.chat = { leaf, part: { ...chat, version } };
+            wake();
           })
           .catch(() => {
-            if (!done && request.since.chat !== "none") {
-              finish({ chat: { available: false, version: "none" } });
-            }
+            phone.chat = {
+              leaf,
+              part: { available: false, version: "none" },
+            };
+            wake();
           })
           .finally(() => {
-            chatBusy = false;
+            phone.chatBusy = false;
           });
       };
 
@@ -291,8 +350,15 @@ export function createWatchServer(ctx: WatchContext) {
           request.leaf === null
             ? undefined
             : list.terminals.find((item) => item.leaf === request.leaf);
-        if (request.view === "chat" && shown) checkChat(shown);
         const reply: Record<string, unknown> = {};
+        if (request.view === "chat" && shown) {
+          checkChat(shown);
+          const held = phone.chat;
+          if (held && held.leaf === shown.leaf) {
+            if (held.part.version === request.since.chat) phone.chat = null;
+            else reply.chat = held.part;
+          }
+        }
         const listVersion = versionOf(list);
         if (listVersion !== request.since.list) {
           reply.list = { version: listVersion, ...list };
@@ -304,12 +370,7 @@ export function createWatchServer(ctx: WatchContext) {
         }
         if (request.dash) {
           const decided = new Set(decisions.map((item) => item.leaf));
-          const dash = dashFor(list.terminals, decided, () => {
-            if (!done) {
-              clearTimeout(timer);
-              check();
-            }
-          });
+          const dash = dashFor(list.terminals, decided, wake);
           if (dash) {
             const dashVersion = versionOf(dash);
             if (dashVersion !== request.since.dash) {
@@ -327,11 +388,11 @@ export function createWatchServer(ctx: WatchContext) {
             ctx.warmTab(terminal.tab);
             part = { version: "starting", starting: true };
           } else {
-            // The screen is read again only once the terminal changed.
-            const revision = leafRevision(terminal.leaf);
-            if (!screen || revision !== screenRevision || revision === null) {
+            const key = screenKeyOf(terminal.leaf);
+            // The screen is read again only once the terminal, its theme or its scroll route changed.
+            if (!screen || key === null || key !== screenKey) {
               screen = readScreen(terminal, request.lines);
-              screenRevision = revision;
+              screenKey = key ?? undefined;
             }
             part = screen;
           }
@@ -351,6 +412,21 @@ export function createWatchServer(ctx: WatchContext) {
     });
   }
 
+  /** Everything a screen part depends on; null when the terminal cannot say. */
+  function screenKeyOf(leaf: number): string | null {
+    const revision = leafRevision(leaf);
+    if (revision === null) return null;
+    return `${revision}\u0000${leafProgramScroll(leaf) ?? ""}\u0000${ctx.themeKey?.() ?? ""}`;
+  }
+
+  /** Answers every waiting phone and forgets what pages had. */
+  function reset(): void {
+    for (const cancel of [...waiters.values()]) cancel();
+    watchers.clear();
+    briefs.clear();
+    prompts.clear();
+  }
+
   return {
     watch(params: unknown): Promise<unknown> {
       if (disposed) throw new MobileRequestError("Terax is reloading");
@@ -367,17 +443,17 @@ export function createWatchServer(ctx: WatchContext) {
         if (seen.length > 0) ctx.seen(seen);
       }
       waiters.get(request.watcher)?.();
+      pruneWatchers(Date.now());
       if (waiters.size >= MAX_WAITERS) {
         throw new MobileRequestError("too many phones are waiting");
       }
       return wait(request);
     },
+    /** Phone access stopped: nothing may keep reading for phones that are gone. */
+    reset,
     dispose(): void {
       disposed = true;
-      chatChecked.clear();
-      briefs.clear();
-      prompts.clear();
-      for (const cancel of [...waiters.values()]) cancel();
+      reset();
     },
   };
 }

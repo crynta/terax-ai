@@ -50,3 +50,23 @@ export const usePaneDragStore = create<{
   drag: null,
   set: (drag) => set({ drag }),
 }));
+
+let activeDrag: { leafId: number; cancel: () => void } | null = null;
+
+/**
+ * Registers the drag in progress so it can be ended from outside its grip.
+ * Returns the release to call when the drag ends on its own.
+ */
+export function trackPaneDrag(leafId: number, cancel: () => void): () => void {
+  activeDrag?.cancel();
+  const entry = { leafId, cancel };
+  activeDrag = entry;
+  return () => {
+    if (activeDrag === entry) activeDrag = null;
+  };
+}
+
+/** Ends a drag of this pane without moving it (its grip went away). */
+export function cancelPaneDrag(leafId: number): void {
+  if (activeDrag?.leafId === leafId) activeDrag.cancel();
+}

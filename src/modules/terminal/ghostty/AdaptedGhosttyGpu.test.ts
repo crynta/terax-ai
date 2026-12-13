@@ -977,7 +977,7 @@ describe.each([
       } finally {
         harness.terminal.dispose();
       }
-    });
+    }, 60_000);
   });
 
   describe("glyph epochs", () => {

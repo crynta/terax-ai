@@ -5,6 +5,8 @@ import {
   NEW_TRACK,
   QUIET_TICKS,
   stepActivity,
+  answerWatch,
+  promptRevision,
 } from "./activity";
 
 function run(steps: readonly (readonly [number | null, boolean?])[]): {
@@ -67,5 +69,60 @@ describe("stepActivity", () => {
       null,
       null,
     ]);
+  });
+});
+
+describe("answerWatch", () => {
+  const waiting = {
+    provenance: "hook" as const,
+    state: "needs-approval" as const,
+    waitingReason: "permission" as const,
+    subagents: {},
+  };
+  const sub = (state: "running" | "done") => ({
+    a: {
+      id: "a",
+      type: "x",
+      state,
+      startedAt: 1,
+      endedAt: null,
+      message: null,
+    },
+  });
+
+  it("watches the whole screen of a hooked agent that waits on the user", () => {
+    expect(answerWatch(waiting)).toBe("screen");
+    expect(answerWatch({ ...waiting, subagents: sub("done") })).toBe("screen");
+  });
+
+  it("watches only the prompt rows while a sub-agent's progress moves the screen", () => {
+    expect(answerWatch({ ...waiting, subagents: sub("running") })).toBe(
+      "prompt",
+    );
+  });
+
+  it("does not for the idle reminder or an agent without hooks", () => {
+    expect(
+      answerWatch({
+        ...waiting,
+        state: "needs-input",
+        waitingReason: "idle",
+      }),
+    ).toBeNull();
+    expect(answerWatch({ ...waiting, provenance: "osc" })).toBeNull();
+  });
+});
+describe("promptRevision", () => {
+  const box = "> Allow Bash: npm test?\n  1. Yes\n  2. No\n";
+  it("ignores progress lines above the prompt rows and trailing blank rows", () => {
+    const a = `agent-1 step 3\nagent-2 step 9\nx\nx\nx\nx\n${box}\n\n`;
+    const b = `agent-1 step 4\nagent-2 step 10\nx\nx\nx\nx\n${box}`;
+    expect(promptRevision(a)).toBe(promptRevision(b));
+  });
+
+  it("changes when the prompt rows do", () => {
+    expect(promptRevision(`a\n${box}`)).not.toBe(
+      promptRevision("a\n* Running (3s)\n"),
+    );
   });
 });

@@ -9,6 +9,7 @@ import type {
   HookEventKind,
   PendingPermission,
   Provenance,
+  SubagentSummary,
   ToolInfo,
   WaitingReason,
 } from "./types";
@@ -20,6 +21,15 @@ export const emptyRegistry: AgentRegistry = {};
 const MAX_RUNNING_TOOLS = 64;
 const MAX_PENDING_PERMISSIONS = 8;
 const MAX_SUBAGENTS = 64;
+
+/**
+ * A running sub-agent counts as ended without saying so once its agent's own
+ * turn is over and, for this long, its batch has shown no start or stop and
+ * its own transcript has not been seen written (the bridge looks at the file
+ * before letting one go). Generous because Claude's background agents run on
+ * after the turn and report nothing until they end.
+ */
+export const SUBAGENT_STALE_MS = 60 * 60_000;
 
 const NEEDS_YOU: ReadonlySet<AgentState> = new Set([
   "needs-approval",
@@ -148,6 +158,133 @@ function setState(
     stateSince: agent.state === state ? agent.stateSince : at,
     attentionSince: NEEDS_YOU.has(state) ? (agent.attentionSince ?? at) : null,
     updatedAt: at,
+  };
+}
+
+/**
+ * The agent's own turn is over: it finished, failed, was interrupted, or sits
+ * at its prompt with only Claude's idle reminder.
+ */
+function turnOver(agent: Pick<Agent, "state" | "waitingReason">): boolean {
+  return (
+    agent.state === "idle" ||
+    agent.state === "done" ||
+    agent.state === "error" ||
+    (agent.state === "needs-input" && agent.waitingReason === "idle")
+  );
+}
+
+/** When the newest sub-agent of the batch started or ended. */
+function batchActivity(subagents: Agent["subagents"]): number {
+  let last = Number.NEGATIVE_INFINITY;
+  for (const sub of Object.values(subagents)) {
+    last = Math.max(last, sub.startedAt, sub.endedAt ?? sub.startedAt);
+  }
+  return last;
+}
+
+/** Whether this agent's running sub-agents could expire: none keeps a foreground one alive. */
+function canExpire(agent: Agent): boolean {
+  return agent.state !== "exited" && turnOver(agent);
+}
+
+/** When one running sub-agent counts as gone, from its batch and its own transcript. */
+function expiryOf(sub: SubagentSummary, batch: number): number {
+  return (
+    Math.max(batch, sub.activeAt ?? Number.NEGATIVE_INFINITY) +
+    SUBAGENT_STALE_MS
+  );
+}
+
+/**
+ * When the first running sub-agent of this agent counts as gone (see
+ * `SUBAGENT_STALE_MS`), or null when none could expire: none runs, or the
+ * agent's own turn is still going.
+ */
+export function subagentExpiry(agent: Agent): number | null {
+  if (!canExpire(agent)) return null;
+  const batch = batchActivity(agent.subagents);
+  let first: number | null = null;
+  for (const sub of Object.values(agent.subagents)) {
+    if (sub.state !== "running") continue;
+    const expiry = expiryOf(sub, batch);
+    if (first === null || expiry < first) first = expiry;
+  }
+  return first;
+}
+
+/** Ends the running sub-agents that can no longer be running at `at`, marked `expired`. */
+function expireSubagents(agent: Agent, at: number): Agent {
+  if (!canExpire(agent)) return agent;
+  const batch = batchActivity(agent.subagents);
+  let changed = false;
+  const subagents = Object.fromEntries(
+    Object.entries(agent.subagents).map(([id, sub]) => {
+      if (sub.state !== "running" || at < expiryOf(sub, batch)) {
+        return [id, sub];
+      }
+      changed = true;
+      return [
+        id,
+        { ...sub, state: "done" as const, endedAt: at, expired: true },
+      ];
+    }),
+  );
+  return changed ? { ...agent, subagents } : agent;
+}
+
+/** The earliest moment some sub-agent of the registry expires, or null. */
+export function nextSubagentExpiry(registry: AgentRegistry): number | null {
+  let next: number | null = null;
+  for (const agent of Object.values(registry)) {
+    const expiry = subagentExpiry(agent);
+    if (expiry !== null && (next === null || expiry < next)) next = expiry;
+  }
+  return next;
+}
+
+export type ExpiringSubagents = {
+  ptyId: number;
+  paneId: number | null;
+  ids: string[];
+};
+
+/**
+ * The running sub-agents that would expire at `at`, by agent, so their
+ * transcripts can be looked at first: one written within the bound is alive.
+ */
+export function expiringSubagents(
+  registry: AgentRegistry,
+  at: number,
+): ExpiringSubagents[] {
+  const result: ExpiringSubagents[] = [];
+  for (const agent of Object.values(registry)) {
+    if (!canExpire(agent)) continue;
+    const batch = batchActivity(agent.subagents);
+    const ids = Object.values(agent.subagents)
+      .filter((sub) => sub.state === "running" && at >= expiryOf(sub, batch))
+      .map((sub) => sub.id);
+    if (ids.length) {
+      result.push({ ptyId: agent.ptyId, paneId: agent.paneId, ids });
+    }
+  }
+  return result;
+}
+
+/** Records a sign of life from a running sub-agent's own transcript. */
+function subagentActivity(agent: Agent, id: string, at: number): Agent {
+  const sub = agent.subagents[id];
+  if (
+    agent.state === "exited" ||
+    sub?.state !== "running" ||
+    !Number.isFinite(at) ||
+    at <= (sub.activeAt ?? Number.NEGATIVE_INFINITY)
+  ) {
+    return agent;
+  }
+  return {
+    ...agent,
+    subagents: { ...agent.subagents, [id]: { ...sub, activeAt: at } },
   };
 }
 
@@ -289,6 +426,21 @@ export function reduceAgents(
         pendingPermissions: [],
       });
     }
+    case "subagent-activity": {
+      const agent = registry[event.ptyId];
+      if (!agent) return registry;
+      const next = subagentActivity(agent, event.id, event.at);
+      return next === agent ? registry : put(registry, next);
+    }
+    case "expire-subagents": {
+      let next = registry;
+      for (const agent of Object.values(registry)) {
+        if (event.hold?.includes(agent.ptyId)) continue;
+        const settled = expireSubagents(agent, event.at);
+        if (settled !== agent) next = put(next, settled);
+      }
+      return next;
+    }
     case "remove": {
       if (!(event.ptyId in registry)) return registry;
       const next = { ...registry };
@@ -369,6 +521,8 @@ function reduceHook(
       event.at,
     );
   } else {
+    // Expiry waits for the bridge, which first looks for a sub-agent's own
+    // transcript; ending one here could end one that is still working.
     agent = existing;
   }
 
@@ -585,13 +739,15 @@ function applyHook(agent: Agent, event: AgentHookEvent): Agent {
         ),
       };
       // The last background sub-agent finishing after the agent's own turn
-      // ended is the news: the agent is done (unseen) again.
+      // ended is the news: the agent is done (unseen) again, also over the
+      // idle reminder, which is no question of its own.
       const busy = Object.values(next.subagents).some(
         (sub) => sub.state === "running",
       );
-      return !busy &&
-        previous?.state === "running" &&
-        (agent.state === "idle" || agent.state === "done")
+      const ended = turnOver(agent) && agent.state !== "error";
+      // An expired one's own stop proves it ran on, so it counts as well.
+      const finished = previous?.state === "running" || previous?.expired;
+      return !busy && finished && ended
         ? setState(next, "done", null, at)
         : next;
     }

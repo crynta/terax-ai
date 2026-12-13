@@ -1,4 +1,6 @@
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, ErrorKind, Read, Write};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
 
 pub const MAX_HEAD_BYTES: usize = 8 * 1024;
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -28,6 +30,8 @@ pub enum HttpError {
     HeadTooLarge,
     BodyTooLarge,
     Unsupported,
+    /// The client took too long to send its request.
+    TimedOut,
 }
 
 impl HttpError {
@@ -37,7 +41,55 @@ impl HttpError {
             HttpError::HeadTooLarge => 431,
             HttpError::BodyTooLarge => 413,
             HttpError::Unsupported => 501,
+            HttpError::TimedOut => 408,
         }
+    }
+}
+
+fn io_error(error: std::io::Error) -> HttpError {
+    match error.kind() {
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => HttpError::TimedOut,
+        _ => HttpError::Malformed,
+    }
+}
+
+/// A source whose next read can be bounded in time.
+pub trait ReadTimeout {
+    fn limit_read(&self, timeout: Duration) -> std::io::Result<()>;
+}
+
+impl ReadTimeout for &TcpStream {
+    fn limit_read(&self, timeout: Duration) -> std::io::Result<()> {
+        self.set_read_timeout(Some(timeout))
+    }
+}
+
+/// Bounds the whole request, not only each read: a client sending a byte just
+/// before every read timeout would otherwise hold its connection slot forever.
+pub struct Deadline<R> {
+    inner: R,
+    deadline: Instant,
+    per_read: Duration,
+}
+
+impl<R> Deadline<R> {
+    pub fn new(inner: R, total: Duration, per_read: Duration) -> Self {
+        Self {
+            inner,
+            deadline: Instant::now() + total,
+            per_read,
+        }
+    }
+}
+
+impl<R: Read + ReadTimeout> Read for Deadline<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        self.inner.limit_read(left.min(self.per_read))?;
+        self.inner.read(buf)
     }
 }
 
@@ -103,9 +155,7 @@ pub fn read_request(reader: &mut impl BufRead) -> Result<Request, HttpError> {
         return Err(HttpError::BodyTooLarge);
     }
     request.body = vec![0; length];
-    reader
-        .read_exact(&mut request.body)
-        .map_err(|_| HttpError::Malformed)?;
+    reader.read_exact(&mut request.body).map_err(io_error)?;
     Ok(request)
 }
 
@@ -125,9 +175,7 @@ fn read_chunked(reader: &mut impl BufRead) -> Result<Vec<u8>, HttpError> {
         }
         let start = body.len();
         body.resize(start + size, 0);
-        reader
-            .read_exact(&mut body[start..])
-            .map_err(|_| HttpError::Malformed)?;
+        reader.read_exact(&mut body[start..]).map_err(io_error)?;
         if !read_line(reader, &mut line_bytes)?.is_empty() {
             return Err(HttpError::Malformed);
         }
@@ -141,7 +189,7 @@ fn read_line(reader: &mut impl BufRead, head_bytes: &mut usize) -> Result<String
         .by_ref()
         .take(remaining as u64 + 1)
         .read_until(b'\n', &mut line)
-        .map_err(|_| HttpError::Malformed)?;
+        .map_err(io_error)?;
     *head_bytes += line.len();
     if *head_bytes > MAX_HEAD_BYTES {
         return Err(HttpError::HeadTooLarge);
@@ -166,6 +214,7 @@ pub fn reason(status: u16) -> &'static str {
         401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        408 => "Request Timeout",
         413 => "Payload Too Large",
         429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
@@ -257,6 +306,72 @@ mod tests {
             parse(b"POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\n{}").unwrap_err(),
             HttpError::Malformed
         );
+    }
+
+    /// Sends one byte per read, each just inside the read timeout.
+    struct Trickle {
+        data: Vec<u8>,
+        sent: usize,
+        delay: Duration,
+        limits: std::cell::RefCell<Vec<Duration>>,
+    }
+
+    impl Read for Trickle {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(self.delay);
+            let Some(byte) = self.data.get(self.sent) else {
+                return Ok(0);
+            };
+            buf[0] = *byte;
+            self.sent += 1;
+            Ok(1)
+        }
+    }
+
+    impl ReadTimeout for Trickle {
+        fn limit_read(&self, timeout: Duration) -> std::io::Result<()> {
+            self.limits.borrow_mut().push(timeout);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_slow_client_runs_out_of_time_for_the_whole_request() {
+        let mut raw = b"POST /api/rpc HTTP/1.1\r\nContent-Length: 64\r\n\r\n".to_vec();
+        raw.extend_from_slice(&[b'x'; 64]);
+        let trickle = Trickle {
+            data: raw,
+            sent: 0,
+            delay: Duration::from_millis(2),
+            limits: Default::default(),
+        };
+        let total = Duration::from_millis(60);
+        let per_read = Duration::from_millis(40);
+        let mut reader = std::io::BufReader::new(Deadline::new(trickle, total, per_read));
+        let started = Instant::now();
+        assert_eq!(read_request(&mut reader).unwrap_err(), HttpError::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let deadline = reader.into_inner();
+        assert!(deadline.inner.sent < deadline.inner.data.len());
+        let limits = deadline.inner.limits.borrow();
+        assert!(limits.iter().all(|limit| *limit <= per_read));
+        assert!(limits.last().is_some_and(|limit| *limit < per_read));
+    }
+
+    #[test]
+    fn a_prompt_client_is_read_whole() {
+        let trickle = Trickle {
+            data: b"GET / HTTP/1.1\r\n\r\n".to_vec(),
+            sent: 0,
+            delay: Duration::ZERO,
+            limits: Default::default(),
+        };
+        let mut reader = std::io::BufReader::new(Deadline::new(
+            trickle,
+            Duration::from_secs(5),
+            Duration::from_secs(1),
+        ));
+        assert_eq!(read_request(&mut reader).unwrap().path, "/");
     }
 
     #[test]

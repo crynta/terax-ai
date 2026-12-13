@@ -161,6 +161,45 @@ pub fn subagent_transcript(session: &Path, agent_id: &str) -> Option<PathBuf> {
     )
 }
 
+/// The most sub-agents one activity request may name.
+pub const ACTIVITY_MAX_IDS: usize = 16;
+
+/// When each named sub-agent of a session last wrote its own transcript, in
+/// milliseconds since the epoch, or None when it has none that counts: an id
+/// that is not a plain token, a missing file, a link, anything but a regular
+/// file, or a path outside the agent's transcript roots. Only metadata is
+/// read, never the file. Err when more than `ACTIVITY_MAX_IDS` are named.
+pub fn subagent_activity(
+    session: &Path,
+    ids: &[String],
+    home: &Path,
+    claude_config: Option<&Path>,
+) -> Result<Vec<(String, Option<u64>)>, &'static str> {
+    if ids.len() > ACTIVITY_MAX_IDS {
+        return Err("too many sub-agents");
+    }
+    Ok(ids
+        .iter()
+        .map(|id| {
+            let modified = subagent_transcript(session, id).and_then(|reported| {
+                let meta = std::fs::symlink_metadata(&reported).ok()?;
+                if !meta.file_type().is_file() {
+                    return None;
+                }
+                allowed_path(ChatAgent::Claude, &reported, home, claude_config, None)?;
+                let millis = meta
+                    .modified()
+                    .ok()?
+                    .duration_since(UNIX_EPOCH)
+                    .ok()?
+                    .as_millis();
+                u64::try_from(millis).ok()
+            });
+            (id.clone(), modified)
+        })
+        .collect())
+}
+
 /// What Claude Code records about a sub-agent beside its transcript
 /// (`agent-<id>.meta.json`): the short description it was given and its model.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -190,13 +229,15 @@ pub fn parse_subagent_meta(bytes: &[u8]) -> SubagentMeta {
 }
 
 /// Reads the meta file beside a sub-agent transcript that already passed
-/// `allowed_path`; missing or oversized files give an empty meta.
+/// `allowed_path`; missing or oversized files give an empty meta. Only a
+/// regular file in the transcript's own directory is read: a symlink could
+/// name any file and a FIFO would hold a blocking-pool thread forever.
 pub fn read_subagent_meta(transcript: &Path) -> SubagentMeta {
     let Some(name) = transcript.file_stem().and_then(|stem| stem.to_str()) else {
         return SubagentMeta::default();
     };
     let path = transcript.with_file_name(format!("{name}.meta.json"));
-    let Ok(file) = File::open(&path) else {
+    let Some(file) = open_regular_no_follow(&path) else {
         return SubagentMeta::default();
     };
     let mut bytes = Vec::new();
@@ -209,6 +250,28 @@ pub fn read_subagent_meta(transcript: &Path) -> SubagentMeta {
         return SubagentMeta::default();
     }
     parse_subagent_meta(&bytes)
+}
+
+fn open_regular_no_follow(path: &Path) -> Option<File> {
+    if !std::fs::symlink_metadata(path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // The checks above race a swap; these keep a swapped-in link or FIFO from being followed or blocking.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: a swapped-in link is opened itself, and is no file below.
+        options.custom_flags(0x0020_0000);
+    }
+    let file = options.open(path).ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
 }
 
 fn version_of(meta: &Metadata) -> String {
@@ -987,6 +1050,56 @@ mod tests {
     }
 
     #[test]
+    fn subagent_meta_is_read_only_from_a_regular_file_beside_the_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("subagents");
+        let transcript = folder.join("agent-a1.jsonl");
+        write_file(&transcript, b"{}\n");
+        let meta = folder.join("agent-a1.meta.json");
+        write_file(&meta, br#"{"description":"Audit","model":"haiku"}"#);
+        assert_eq!(
+            read_subagent_meta(&transcript).description.as_deref(),
+            Some("Audit")
+        );
+
+        let big = folder.join("agent-big.meta.json");
+        write_file(&big, &vec![b' '; META_MAX_BYTES as usize + 1]);
+        assert_eq!(
+            read_subagent_meta(&folder.join("agent-big.jsonl")),
+            SubagentMeta::default()
+        );
+        std::fs::create_dir_all(folder.join("agent-dir.meta.json")).unwrap();
+        assert_eq!(
+            read_subagent_meta(&folder.join("agent-dir.jsonl")),
+            SubagentMeta::default()
+        );
+
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("secret.json");
+            write_file(&outside, br#"{"description":"secret"}"#);
+            std::os::unix::fs::symlink(&outside, folder.join("agent-link.meta.json")).unwrap();
+            assert_eq!(
+                read_subagent_meta(&folder.join("agent-link.jsonl")),
+                SubagentMeta::default()
+            );
+
+            let fifo = folder.join("agent-fifo.meta.json");
+            let c_path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+            let (done, wait) = std::sync::mpsc::channel();
+            let probe = folder.join("agent-fifo.jsonl");
+            std::thread::spawn(move || {
+                let _ = done.send(read_subagent_meta(&probe));
+            });
+            assert_eq!(
+                wait.recv_timeout(std::time::Duration::from_secs(5)),
+                Ok(SubagentMeta::default())
+            );
+        }
+    }
+
+    #[test]
     fn a_subagent_transcript_keeps_its_sidechain_entries() {
         let lines = [
             json!({"type": "user", "isSidechain": true, "message": {"role": "user", "content": "Audit the mouse feature"}}),
@@ -1029,6 +1142,83 @@ mod tests {
             assert_eq!(subagent_transcript(session, bad), None, "{bad}");
         }
         assert_eq!(subagent_transcript(Path::new("/h/abc.json"), "a1"), None);
+    }
+
+    #[test]
+    fn subagent_activity_reads_only_confined_regular_transcripts() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let session = home
+            .join(".claude")
+            .join("projects")
+            .join("p")
+            .join("abc.jsonl");
+        write_file(&session, b"{}\n");
+        let folder = session.with_extension("").join("subagents");
+        write_file(&folder.join("agent-live.jsonl"), b"{}\n");
+        std::fs::create_dir_all(folder.join("agent-dir.jsonl")).unwrap();
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+
+        let modified = std::fs::metadata(folder.join("agent-live.jsonl"))
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let result = subagent_activity(
+            &session,
+            &ids(&["live", "agent-live", "missing", "dir", "../abc", ""]),
+            &home,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            result,
+            vec![
+                ("live".to_string(), Some(modified)),
+                ("agent-live".to_string(), Some(modified)),
+                ("missing".to_string(), None),
+                ("dir".to_string(), None),
+                ("../abc".to_string(), None),
+                (String::new(), None),
+            ]
+        );
+
+        let outside = dir.path().join("elsewhere").join("abc.jsonl");
+        write_file(
+            &outside
+                .with_extension("")
+                .join("subagents")
+                .join("agent-x.jsonl"),
+            b"{}\n",
+        );
+        assert_eq!(
+            subagent_activity(&outside, &ids(&["x"]), &home, None).unwrap(),
+            vec![("x".to_string(), None)]
+        );
+
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("elsewhere").join("t.jsonl");
+            write_file(&target, b"{}\n");
+            std::os::unix::fs::symlink(&target, folder.join("agent-link.jsonl")).unwrap();
+            let inner = folder.join("agent-inner.jsonl");
+            std::os::unix::fs::symlink(folder.join("agent-live.jsonl"), &inner).unwrap();
+            assert_eq!(
+                subagent_activity(&session, &ids(&["link", "inner"]), &home, None).unwrap(),
+                vec![("link".to_string(), None), ("inner".to_string(), None)]
+            );
+        }
+
+        let many: Vec<String> = (0..=ACTIVITY_MAX_IDS).map(|i| format!("a{i}")).collect();
+        assert!(subagent_activity(&session, &many, &home, None).is_err());
+        assert_eq!(
+            subagent_activity(&session, &many[..ACTIVITY_MAX_IDS], &home, None)
+                .unwrap()
+                .len(),
+            ACTIVITY_MAX_IDS
+        );
     }
 
     use super::*;

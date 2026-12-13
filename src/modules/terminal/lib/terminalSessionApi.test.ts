@@ -9,6 +9,7 @@ import {
   disposeSession,
   leafCwd,
   leafGridSelection,
+  pasteToLeaf,
   whenSessionReady,
   writeToSession,
 } from "./terminalSessionApi";
@@ -17,6 +18,7 @@ vi.mock("@/modules/terminal/ghostty/useGhosttyTerminalSession", () => ({
   clearGhosttySession: vi.fn(() => false),
   disposeGhosttySession: vi.fn(() => false),
   focusGhosttySession: vi.fn(),
+  ghosttyBracketedPaste: vi.fn(() => false),
   ghosttyFocusedLeaf: vi.fn(() => null),
   ghosttyLeafHasForegroundProcess: vi.fn(async () => false),
   ghosttyLeafIdForPty: vi.fn(() => null),
@@ -46,6 +48,20 @@ describe("terminalSessionApi", () => {
     vi.mocked(ghosttySession.writeToGhosttySession).mockReturnValue(true);
 
     expect(writeToSession(7, "hello")).toBe(true);
+  });
+
+  it("pastes several lines and their Enter as one write", () => {
+    vi.mocked(ghosttySession.ghosttyBracketedPaste).mockReturnValue(true);
+    vi.mocked(ghosttySession.writeToGhosttySession).mockReturnValue(true);
+    expect(pasteToLeaf(7, "a\nb", true)).toBe(true);
+    expect(ghosttySession.writeToGhosttySession).toHaveBeenCalledOnce();
+    expect(ghosttySession.writeToGhosttySession).toHaveBeenCalledWith(
+      7,
+      "\x1b[200~a\rb\x1b[201~\r",
+    );
+    vi.mocked(ghosttySession.writeToGhosttySession).mockReturnValue(false);
+    expect(pasteToLeaf(7, "a\nb", true)).toBe(false);
+    expect(ghosttySession.pasteIntoGhosttySession).not.toHaveBeenCalled();
   });
 
   it("returns failure when there is no accepting session", () => {

@@ -452,11 +452,19 @@ export const EditorPane = memo(
       if (pendingPath === path) focusWhenRendered(view, pendingPath);
     }, [focusWhenRendered, path]);
 
+    // The CodeMirror view is created in the child's effect and reaches cmRef
+    // one render later, so pending focus and goto retry once it exists.
+    const [viewEpoch, setViewEpoch] = useState(0);
+    const onCreateEditor = useCallback(
+      () => setViewEpoch((epoch) => epoch + 1),
+      [],
+    );
+
     useEffect(() => {
-      if (doc.status !== "ready") return;
+      if (doc.status !== "ready" || viewEpoch === 0) return;
       applyPendingGoto();
       applyPendingFocus();
-    }, [doc.status, applyPendingFocus, applyPendingGoto]);
+    }, [doc.status, viewEpoch, applyPendingFocus, applyPendingGoto]);
 
     const extensions = useMemo(
       () => [
@@ -738,11 +746,27 @@ export const EditorPane = memo(
 
       if (isImage || isVideo || isAudio || isPdf) {
         const assetUrl = assetGrant.urlFor(path);
-        if (!assetUrl) return (
-          <div className="p-4 text-xs text-muted-foreground">
-            {assetGrant.error ? <><p role="alert">Media preview unavailable: {assetGrant.error}</p><button type="button" className="mt-2 underline" onClick={assetGrant.retry}>Retry</button></> : "Loading media preview…"}
-          </div>
-        );
+        if (!assetUrl)
+          return (
+            <div className="p-4 text-xs text-muted-foreground">
+              {assetGrant.error ? (
+                <>
+                  <p role="alert">
+                    Media preview unavailable: {assetGrant.error}
+                  </p>
+                  <button
+                    type="button"
+                    className="mt-2 underline"
+                    onClick={assetGrant.retry}
+                  >
+                    Retry
+                  </button>
+                </>
+              ) : (
+                "Loading media preview…"
+              )}
+            </div>
+          );
         return (
           <div className="flex h-full min-h-0 flex-col items-center justify-center bg-background p-4 overflow-auto">
             {isImage && (
@@ -803,6 +827,7 @@ export const EditorPane = memo(
           ref={cmRef}
           value={doc.content}
           onChange={handleChange}
+          onCreateEditor={onCreateEditor}
           theme={themeExt}
           extensions={extensions}
           height="100%"

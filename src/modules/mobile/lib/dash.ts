@@ -49,6 +49,31 @@ export const EMPTY_TIMELINE: Timeline = {
 };
 
 /**
+ * The timeline when phone access starts. The model does not keep when an agent's turn began, so a
+ * running agent's turn is counted from when it entered its current state (for a question, when it
+ * began to ask), never from when the agent was launched; without a usable time, from now.
+ */
+export function startTimeline(
+  sessions: Readonly<Record<number, TrackedSession>>,
+  now: number,
+): Timeline {
+  const turns = new Map<number, number>();
+  for (const [key, session] of Object.entries(sessions)) {
+    const entered =
+      session.status === "waiting" && session.attentionSince !== null
+        ? Math.min(session.lastActivityAt, session.attentionSince)
+        : session.lastActivityAt;
+    turns.set(
+      Number(key),
+      Number.isFinite(entered)
+        ? Math.min(Math.max(entered, session.startedAt), now)
+        : now,
+    );
+  }
+  return { ...EMPTY_TIMELINE, turns };
+}
+
+/**
  * The timeline after one agent-store change. A turn starts when an agent appears or goes back to
  * work after finishing (not after a question, which stays inside the turn, and whose wait is added
  * to the turn's waited time). An agent that leaves the store is remembered as ended, except in a

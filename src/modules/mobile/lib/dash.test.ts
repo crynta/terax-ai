@@ -6,6 +6,7 @@ import {
   ENDED_KEEP_MS,
   MAX_ENDED,
   type PaneLabel,
+  startTimeline,
   type Timeline,
   type TrackedSession,
 } from "./dash";
@@ -35,6 +36,34 @@ const label =
     ...extra,
   });
 const never = () => false;
+
+describe("startTimeline", () => {
+  it("counts running turns from when each agent entered its state, not from its launch", () => {
+    const t = startTimeline(
+      {
+        1: session("working", { startedAt: 100, lastActivityAt: 5_000 }),
+        2: session("waiting", {
+          startedAt: 100,
+          lastActivityAt: 7_000,
+          attentionSince: 6_000,
+        }),
+        3: session("waiting", { startedAt: 100, lastActivityAt: 8_000 }),
+        4: session("working", { startedAt: 100, lastActivityAt: 99_999 }),
+        5: session("working", { startedAt: 100, lastActivityAt: Number.NaN }),
+      },
+      10_000,
+    );
+    expect([...t.turns]).toEqual([
+      [1, 5_000],
+      [2, 6_000],
+      [3, 8_000],
+      [4, 10_000],
+      [5, 10_000],
+    ]);
+    expect(t.waited.size).toBe(0);
+    expect(t.ended).toEqual([]);
+  });
+});
 
 describe("advanceTimeline", () => {
   it("starts a turn when an agent appears and again when it works after finishing", () => {

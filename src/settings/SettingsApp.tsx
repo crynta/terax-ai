@@ -99,7 +99,11 @@ function readInitialTab(): SettingsTab {
   return "general";
 }
 
-export function SettingsApp() {
+export function SettingsApp({
+  onFirstCommit,
+}: {
+  onFirstCommit?: () => void;
+} = {}) {
   const [active, setActive] = useState<SettingsTab>(readInitialTab);
   const init = usePreferencesStore((s) => s.init);
   const ActiveSection = TABS.find((t) => t.id === active)?.component;
@@ -107,6 +111,11 @@ export function SettingsApp() {
   useEffect(() => {
     void init();
   }, [init]);
+
+  const [firstCommit] = useState(() => onFirstCommit);
+  useEffect(() => {
+    firstCommit?.();
+  }, [firstCommit]);
 
   useEffect(() => {
     const apply = (detail: string) => {

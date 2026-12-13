@@ -25,13 +25,32 @@ function exchange(step, id) {
   };
 }
 
+async function refused(promise) {
+  try {
+    await promise;
+  } catch {
+    return true;
+  }
+  return false;
+}
+
 (async () => {
   const device = await TeraxCrypto.pair(TeraxCrypto.unhex(process.argv[2]), exchange("pair", null));
-  const opened = await TeraxCrypto.openSession(device.id, device.secret, exchange("session", device.id));
+  let first = null;
+  const opened = await TeraxCrypto.openSession(device.id, device.secret, 5, (body) => {
+    first = body;
+    return exchange("session", device.id)(body);
+  });
   const session = await TeraxCrypto.session(opened.id, opened.secret);
   const { counter, body } = await session.seal({ m: "screen", p: { leaf: 7 } });
   const reply = await session.open(counter, await exchange("rpc", opened.id)(body));
-  say({ done: reply });
+  // A captured handshake sent again, and a fresh one with a counter already used, are refused.
+  if (!(await refused(exchange("replay", device.id)(first)))) throw new Error("replayed handshake accepted");
+  if (!(await refused(TeraxCrypto.openSession(device.id, device.secret, 5, exchange("stale", device.id))))) {
+    throw new Error("stale counter accepted");
+  }
+  const next = await TeraxCrypto.openSession(device.id, device.secret, 6, exchange("session", device.id));
+  say({ done: { ...reply, reopened: /^[0-9a-f]{32}$/.test(next.id) } });
   process.exit(0);
 })().catch((error) => {
   say({ fail: String(error && error.stack ? error.stack : error) });

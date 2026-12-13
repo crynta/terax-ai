@@ -24,6 +24,7 @@ const SshStatusIndicator = lazy(() => import("./SshStatusIndicator"));
 type Props = {
   cwd: string | null;
   filePath?: string | null;
+  emptyLabel?: string | null;
   home: string | null;
   onCd: (path: string) => void;
   onWorkspaceChange: (env: WorkspaceEnv) => void;
@@ -40,6 +41,7 @@ type Props = {
 export function StatusBar({
   cwd,
   filePath,
+  emptyLabel,
   home,
   onCd,
   onWorkspaceChange,
@@ -61,7 +63,13 @@ export function StatusBar({
             <SshStatusIndicator host={sshHost} onReconnect={onReconnectSsh} />
           </Suspense>
         ) : null}
-        <CwdBreadcrumb cwd={cwd} filePath={filePath} home={home} onCd={onCd} />
+        <CwdBreadcrumb
+          cwd={cwd}
+          filePath={filePath}
+          emptyLabel={emptyLabel}
+          home={home}
+          onCd={onCd}
+        />
         <LspStatusPill filePath={filePath ?? null} />
         <DiagnosticsBadge filePath={filePath ?? null} />
         {privateActive ? (

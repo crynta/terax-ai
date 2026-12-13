@@ -121,8 +121,14 @@ export default function AgentsPanel({
           : onActivateLocal()
       }
       actions={ROW_ACTIONS}
+      peekable={canPeekOver(tabs, activeId)}
     />
   );
+}
+
+/** A peek draws in the terminal layer, so only a terminal tab can be peeked over. */
+function canPeekOver(tabs: readonly Tab[], activeId: number): boolean {
+  return tabs.find((tab) => tab.id === activeId)?.kind === "terminal";
 }
 
 /** What a row with a pane offers besides going to it. */
@@ -154,6 +160,7 @@ export function AgentsView({
   onToggleSort,
   onActivate,
   actions,
+  peekable = true,
 }: {
   rows: AgentRow[];
   sort: AgentSort;
@@ -161,6 +168,8 @@ export function AgentsView({
   onToggleSort: () => void;
   onActivate: (row: AgentRow) => void;
   actions?: RowActions;
+  /** A peek shows over a terminal tab only; elsewhere the rows offer Go to. */
+  peekable?: boolean;
 }) {
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const groups = useMemo(() => groupAgentRows(rows, sort), [rows, sort]);
@@ -216,6 +225,7 @@ export function AgentsView({
               showSpace={showSpace}
               onActivate={onActivate}
               actions={actions}
+              peekable={peekable}
               foldedRows={folded}
               onToggleRow={toggleFold}
             />
@@ -234,6 +244,7 @@ function Group({
   showSpace,
   onActivate,
   actions,
+  peekable,
   foldedRows,
   onToggleRow,
 }: {
@@ -244,6 +255,7 @@ function Group({
   showSpace: boolean;
   onActivate: (row: AgentRow) => void;
   actions?: RowActions;
+  peekable: boolean;
   foldedRows: ReadonlySet<string>;
   onToggleRow: (key: string) => void;
 }) {
@@ -283,6 +295,7 @@ function Group({
                   showSpace={showSpace || group.id === PINNED_GROUP_ID}
                   onClick={() => onActivate(row)}
                   actions={actions}
+                  peekable={peekable}
                   subsFolded={subsFolded}
                   onToggleSubs={() => onToggleRow(row.key)}
                 />
@@ -379,6 +392,7 @@ function Row({
   showSpace,
   onClick,
   actions,
+  peekable,
   subsFolded,
   onToggleSubs,
 }: {
@@ -387,13 +401,15 @@ function Row({
   showSpace: boolean;
   onClick: () => void;
   actions?: RowActions;
+  peekable: boolean;
   subsFolded: boolean;
   onToggleSubs: () => void;
 }) {
   const age = row.since > 0 ? shortAge(Math.max(0, now - row.since)) : "";
   const urgent = row.state === "needs-you" || row.state === "done";
   const leafId = row.target?.leafId ?? null;
-  const canPeek = leafId !== null && !row.shownTab && actions !== undefined;
+  const canPeek =
+    peekable && leafId !== null && !row.shownTab && actions !== undefined;
   const subs = row.subagents.length;
   const label = `${displayAgent(row.agent)}: ${STATE_LABEL[row.state].toLowerCase()}`;
   const button = (

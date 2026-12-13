@@ -4,6 +4,7 @@ import {
   latestDecision,
 } from "@/modules/mobile/lib/decisions";
 import {
+  alertEvent,
   forgetAgentSignal,
   notifyPhone,
   recordAgentSignal,
@@ -89,6 +90,7 @@ function route(
       body: asking ? decisionSummary(asking) : info?.title,
       leaf: session.leafId,
       agent: agentIconKey(session.agent) || "agent",
+      event: alertEvent(session.leafId, kind),
     });
   }
 }

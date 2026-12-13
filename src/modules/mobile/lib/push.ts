@@ -7,7 +7,22 @@ export type PhoneAlert = {
   leaf: number;
   /** Agent id (`claude`, `codex`, ...): the phone's icon and per-agent filter. */
   agent?: string;
+  /**
+   * Names the agent transition this alert reports, from `alertEvent`. Terax holds back only a
+   * second report of the same event; a new one with the same text always goes.
+   */
+  event: string;
 };
+
+// Per window load, so an event of an earlier load is never taken for a new one.
+const eventRun = Math.random().toString(36).slice(2, 10) || "0";
+let eventCount = 0;
+
+/** A new event id, one per agent transition reported. */
+export function alertEvent(leaf: number, kind: PhoneAlert["kind"]): string {
+  eventCount += 1;
+  return `${eventRun}-${leaf}-${kind}-${eventCount}`;
+}
 
 /**
  * Offers an agent alert to paired phones that turned notifications on. The

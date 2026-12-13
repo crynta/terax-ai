@@ -44,8 +44,9 @@ export function publishLeafCell(leafId: number, cell: LeafCell): void {
 }
 
 export function clearLeafGeometry(leafId: number): void {
-  const had = scales.delete(leafId) || cells.delete(leafId);
-  if (had) emit();
+  const hadScale = scales.delete(leafId);
+  const hadCell = cells.delete(leafId);
+  if (hadScale || hadCell) emit();
 }
 
 export function useLeafFontScale(leafId: number): number {

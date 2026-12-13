@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   encodeTerminalPaste,
+  encodeTerminalPasteInput,
   encodeTerminalSubmission,
   enqueueTerminalInput,
   normalizeTerminalPaste,
@@ -66,5 +67,32 @@ describe("terminal input encoding", () => {
     expect(encodeTerminalSubmission(command, true)).toBe(
       `${encodeTerminalPaste(command, true)}\r`,
     );
+  });
+
+  it("puts a paste and its Enter in one write the queue takes whole or not at all", () => {
+    expect(encodeTerminalPasteInput("a\nb", true, true)).toBe(
+      `${encodeTerminalPaste("a\nb", true)}\r`,
+    );
+    expect(encodeTerminalPasteInput("a\nb", false, false)).toBe("a\rb");
+    let queued: Uint8Array[] = [];
+    const session = {
+      commandTracked: true,
+      writer: {
+        enqueue: (bytes: Uint8Array) => {
+          if (bytes.length > 8) return false;
+          queued = [...queued, bytes];
+          return true;
+        },
+      },
+    };
+    const encode = (text: string) =>
+      new TextEncoder().encode(encodeTerminalPasteInput(text, false, true));
+    expect(enqueueTerminalInput(session, encode("one\ntwo"))).toBe(true);
+    expect(queued).toHaveLength(1);
+    expect(session.commandTracked).toBe(false);
+    session.commandTracked = true;
+    expect(enqueueTerminalInput(session, encode("longer\nline"))).toBe(false);
+    expect(queued).toHaveLength(1);
+    expect(session.commandTracked).toBe(true);
   });
 });

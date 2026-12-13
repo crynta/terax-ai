@@ -23,26 +23,32 @@ export function phoneStatus(phase: AgentPhase): MobileAgent["status"] {
 /**
  * The dashboard's sessions by pane, from the agent model; exited agents are left out. Looking at a
  * finished agent moves it from done to idle without moving when it finished, so that time is
- * carried over from `previous`.
+ * carried over from `previous`. A seen turn the desktop marked unread is done again, as the
+ * desktop's list shows it, and keeps the time the turn finished.
  */
 export function phoneSessions<T extends PhaseAgent>(
   agents: Readonly<Record<number, T>>,
   phaseOf: (agent: T) => AgentPhase | null,
   previous: Readonly<Record<number, PhoneSession>> = {},
+  markedUnread: (leaf: number) => boolean = () => false,
 ): Record<number, PhoneSession> {
   const sessions: Record<number, PhoneSession> = {};
-  for (const [leaf, agent] of Object.entries(agents)) {
-    const phase = phaseOf(agent);
-    if (!phase) continue;
-    const before = previous[Number(leaf)];
+  for (const [key, agent] of Object.entries(agents)) {
+    const leaf = Number(key);
+    const shown = phaseOf(agent);
+    if (!shown) continue;
+    const phase: AgentPhase =
+      shown === "idle" && markedUnread(leaf) ? "done" : shown;
+    const before = previous[leaf];
+    const settled = shown === "idle";
     const finishedAt =
-      phase === "idle" &&
+      settled &&
       before &&
       before.startedAt === agent.startedAt &&
       (before.phase === "done" || before.phase === "idle")
         ? before.lastActivityAt
         : null;
-    sessions[Number(leaf)] = {
+    sessions[leaf] = {
       agent: agent.agent,
       status: phase === "working" ? "working" : "waiting",
       startedAt: agent.startedAt,

@@ -178,9 +178,18 @@ _terax_zshrc_setup() {
     [[ "${PS1-}" == *$'\e]133;B'* ]]
   }
 
+  # Prompt-start marker for redraws. A resize clears the prompt and zsh draws it
+  # again without running precmd, so the redrawn prompt must carry its own start
+  # or the next resize no longer finds it and leaves the old text behind. precmd
+  # marks the first draw itself (a framework may rebuild PS1 after it), so the
+  # copy inside PS1 is added only once the line editor runs and is taken out
+  # again before the next prompt.
+  typeset -g _terax_prompt_start=$'%{\e]133;A\e\\%}'
+
   _terax_precmd() {
     local _terax_ret=$?
     emulate -L zsh
+    PS1="${PS1//"$_terax_prompt_start"/}"
     printf '\e]133;D;%s\e\\' "$_terax_ret"
     _terax_report_cwd
     # In block mode the host renders its own input bar, so suppress the shell
@@ -223,6 +232,11 @@ _terax_zshrc_setup() {
       zle reset-prompt
     fi
     _terax_prompt_has_end || printf '\e]133;B\e\\'
+    # Only when the prompt also carries its end: a redraw of a prompt rebuilt
+    # after our precmd would otherwise start a prompt that never ends.
+    if [[ -z "${TERAX_BLOCKS-}" && "${PS1-}" != *$'\e]133;A'* ]] && _terax_prompt_has_end; then
+      PS1="${_terax_prompt_start}${PS1-}"
+    fi
     return 0
   }
 

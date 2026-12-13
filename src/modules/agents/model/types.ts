@@ -99,6 +99,10 @@ export type AgentModelEvent =
   | { type: "acknowledge"; ptyId: number; at: number }
   /** The user answered at the agent's own prompt and its screen shows it working again. */
   | { type: "answered"; ptyId: number; at: number }
+  /** A running sub-agent's own transcript was last written at `at`: it is alive then. */
+  | { type: "subagent-activity"; ptyId: number; id: string; at: number }
+  /** Time passed: running sub-agents silent past their bound are taken as ended. */
+  | { type: "expire-subagents"; at: number; hold?: readonly number[] }
   | { type: "remove"; ptyId: number };
 
 export type SubagentSummary = {
@@ -108,6 +112,10 @@ export type SubagentSummary = {
   startedAt: number;
   endedAt: number | null;
   message: string | null;
+  /** Ended by the staleness bound, not by its own stop, which may still come. */
+  expired?: boolean;
+  /** When its own transcript was last seen written, a sign of life hooks do not give. */
+  activeAt?: number;
 };
 
 export type CurrentTool = {

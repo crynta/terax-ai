@@ -1,5 +1,5 @@
 import type { Tab } from "@/modules/tabs/lib/useTabs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   describeTerminals,
   keySequence,
@@ -7,6 +7,7 @@ import {
   MAX_SCROLL_STEPS,
   MAX_SEND_CHARS,
   closeRefusal,
+  failedReply,
   MobileRequestError,
   parseOpen,
   parseScreen,
@@ -240,5 +241,27 @@ describe("closeRefusal", () => {
     expect(closeRefusal([tab(1, "a", leaf(4))], 42)).toBe(
       "terminal is not available",
     );
+  });
+});
+
+describe("failedReply", () => {
+  it("tells Terax when part of a request already reached the terminal", () => {
+    const refused = new MobileRequestError("terminal is not accepting input");
+    expect(failedReply(refused)).toEqual({
+      ok: false,
+      error: "terminal is not accepting input",
+      partial: false,
+    });
+    refused.partial = true;
+    expect(failedReply(refused).partial).toBe(true);
+  });
+
+  it("never words an unexpected failure for the phone", () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(failedReply(new Error("secret path"))).toEqual({
+      ok: false,
+      error: "request failed",
+    });
+    quiet.mockRestore();
   });
 });

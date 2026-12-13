@@ -116,18 +116,19 @@ type HastNode = {
   children?: HastNode[];
 };
 
-/**
- * Rehype plugin that rewrites relative `<img src>` to `toUrl(absolutePath)` when
- * `policy` allows it. A relative path it refuses stays as written (it will not
- * load), and a document-supplied asset-protocol URL is dropped outright.
- * It has to run after sanitize (which strips the asset scheme) and before
- * harden (which would block a relative URL it cannot resolve).
- */
-export function rehypeLocalImages(
-  basePath: string,
-  toUrl: (absolutePath: string) => string,
-  policy: LocalImagePolicy,
-) {
+type LocalImageOptions = {
+  /**
+   * Streamdown caches one processor per plugin list, keyed by plugin names and
+   * JSON options. Functions drop out of that key, so this string names the
+   * document and its asset grant and keeps two previews from sharing one.
+   */
+  cacheKey: string;
+  basePath: string;
+  toUrl: (absolutePath: string) => string;
+  policy: LocalImagePolicy;
+};
+
+function localImages({ basePath, toUrl, policy }: LocalImageOptions) {
   const rewrite = (node: HastNode): void => {
     if (node.type === "element" && node.tagName === "img") {
       const src = node.properties?.src;
@@ -144,5 +145,89 @@ export function rehypeLocalImages(
     }
     node.children?.forEach(rewrite);
   };
-  return () => (tree: unknown) => rewrite(tree as HastNode);
+  return (tree: unknown) => rewrite(tree as HastNode);
+}
+
+/**
+ * Rehype plugin (a `[plugin, options]` pair) that rewrites relative `<img src>`
+ * to `toUrl(absolutePath)` when `policy` allows it. A relative path it refuses
+ * stays as written (it will not load), and a document-supplied asset-protocol
+ * URL is dropped outright. It has to run after sanitize (which strips the asset
+ * scheme) and before harden (which would block a relative URL it cannot
+ * resolve). `grant` names the asset grant `toUrl` uses, so a new grant builds a
+ * new processor instead of reusing one that still holds the old `toUrl`.
+ */
+export function rehypeLocalImages(
+  basePath: string,
+  toUrl: (absolutePath: string) => string,
+  policy: LocalImagePolicy,
+  grant = "",
+): [typeof localImages, LocalImageOptions] {
+  return [
+    localImages,
+    {
+      cacheKey: `${basePath}\u0000${policy.boundary}\u0000${grant}`,
+      basePath,
+      toUrl,
+      policy,
+    },
+  ];
+}
+
+type LocalLinkOptions = {
+  basePath: string;
+  boundary: string;
+  isReadable: (absolutePath: string) => boolean;
+};
+
+function localLinks({ basePath, boundary, isReadable }: LocalLinkOptions) {
+  const rewrite = (node: HastNode): void => {
+    if (node.type === "element" && node.tagName === "a") {
+      const href = node.properties?.href;
+      if (typeof href === "string" && node.properties) {
+        const target = localLinkTarget(basePath, boundary, href);
+        if (target && isReadable(target)) {
+          node.properties.dataLocalPath = target;
+          const bare = href.trim();
+          node.properties.href =
+            bare.startsWith("./") || bare.startsWith("../")
+              ? bare
+              : `./${bare}`;
+        }
+      }
+    }
+    node.children?.forEach(rewrite);
+  };
+  return (tree: unknown) => rewrite(tree as HastNode);
+}
+
+/**
+ * The file a relative link in the document at `basePath` points to, when it is a
+ * file under `boundary`. Folders (a trailing slash), anchors, absolute paths and
+ * URLs give null.
+ */
+export function localLinkTarget(
+  basePath: string,
+  boundary: string,
+  href: string,
+): string | null {
+  const bare = href.trim().split(/[?#]/)[0];
+  if (!bare || bare.endsWith("/") || bare.endsWith("\\")) return null;
+  const abs = resolveRelativeAsset(basePath, bare);
+  return abs && isInsideRoot(boundary, abs) ? abs : null;
+}
+
+/**
+ * Rehype plugin (a `[plugin, options]` pair) that marks relative links to files
+ * under `boundary` with `data-local-path` so the preview opens them in Terax.
+ * A secret path (`isReadable` false) is left as written, which harden blocks.
+ * Their `href` becomes explicitly path-relative (`./docs/x.md`), which harden
+ * lets through; it would block a bare `docs/x.md`. Runs before harden.
+ */
+export function rehypeLocalLinks(
+  basePath: string,
+  boundary: string,
+  isReadable: (absolutePath: string) => boolean,
+): [typeof localLinks, LocalLinkOptions] {
+  return [localLinks, { basePath, boundary, isReadable }];
 }

@@ -210,6 +210,24 @@ s.run("printf 'RESULT:reply=%s:' \"$REPLY\"")
 check("prompt cwd encoding preserves the user REPLY", s.result("reply") == "user-value", s.result("reply"))
 s.close()
 
+# A resize clears the prompt and zsh redraws it without running precmd. The
+# redrawn prompt must start with its own A, or the next resize cannot find it
+# and the old prompt text stays on screen.
+s = Session({".zshrc": "PS1='PROMPT> '\n"})
+s.run("true")
+for cols in (60, 30, 90):
+    before = len(s.out)
+    fcntl.ioctl(s.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, cols, 0, 0))
+    s.pump(0.6)
+    redraw = s.out[before:]
+    check(f"a redraw at {cols} columns starts the prompt again", re.search(rb"\x1b\]133;A\x1b\\[^\x1b]*PROMPT> ", redraw) is not None, redraw)
+s.run("true")
+s.run("true")
+marks = s.marks()
+check("redraw marks never pile up in the prompt", marks.count("133:A") == marks.count("133:B"), marks)
+check("each new prompt is started once", all(text.count("PROMPT> ") == 1 for text in prompt_text_between_a_and_b(s)), prompt_text_between_a_and_b(s))
+s.close()
+
 # A prompt framework that rebuilds PS1 in a precmd running after ours, the way
 # powerlevel10k keeps its hook last, must still end up with a prompt end after
 # its prompt text on every prompt.
@@ -226,6 +244,11 @@ s.run("true")
 texts = prompt_text_between_a_and_b(s)
 check("a framework that rebuilds PS1 last still gets a prompt end", len(texts) >= 3 and all("late> " in text for text in texts), texts)
 check("exactly one prompt end per prompt", s.marks().count("133:A") == s.marks().count("133:B"), s.marks())
+for cols in (60, 30):
+    fcntl.ioctl(s.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, cols, 0, 0))
+    s.pump(0.6)
+s.run("true")
+check("a redraw of a late-rebuilt prompt starts no prompt it cannot end", s.marks().count("133:A") == s.marks().count("133:B"), s.marks())
 s.close()
 
 # Another plugin that hooks line-init through add-zle-hook-widget installs the

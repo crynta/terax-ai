@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  shouldDeferSidebarToggle,
   shouldDisableAskSelection,
   shouldDisablePaneSwapShortcut,
 } from "@/modules/shortcuts/lib/shortcutScope";
@@ -66,5 +67,31 @@ describe("shouldDisableAskSelection", () => {
     const selected = vi.fn(() => false);
     shouldDisableAskSelection(chord, () => true, selected);
     expect(selected).not.toHaveBeenCalled();
+  });
+});
+
+describe("shouldDeferSidebarToggle", () => {
+  const key = (ctrlKey: boolean, metaKey: boolean, shiftKey: boolean) => ({
+    ctrlKey,
+    metaKey,
+    shiftKey,
+  });
+
+  it("leaves plain Ctrl+B to a focused terminal", () => {
+    expect(shouldDeferSidebarToggle(key(true, false, false), () => true)).toBe(
+      true,
+    );
+    expect(shouldDeferSidebarToggle(key(true, false, false), () => false)).toBe(
+      false,
+    );
+  });
+
+  it("keeps Cmd+B, Cmd+Shift+B and Ctrl+Shift+B in a terminal", () => {
+    for (const event of [
+      key(false, true, false),
+      key(false, true, true),
+      key(true, false, true),
+    ])
+      expect(shouldDeferSidebarToggle(event, () => true)).toBe(false);
   });
 });

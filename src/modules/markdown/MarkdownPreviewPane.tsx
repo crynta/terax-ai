@@ -2,16 +2,14 @@ import { MarkdownCode } from "@/components/ai-elements/markdown-code";
 import { checkReadable } from "@/modules/ai/lib/security";
 import { cn } from "@/lib/utils";
 import { useAssetGrant } from "@/lib/useAssetGrant";
-import {
-  memo,
-  useCallback,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-} from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { defaultRehypePlugins, Streamdown } from "streamdown";
-import { previewBoundary, rehypeLocalImages } from "./lib/assetPath";
-import { MarkdownLink } from "./MarkdownLink";
+import {
+  previewBoundary,
+  rehypeLocalImages,
+  rehypeLocalLinks,
+} from "./lib/assetPath";
+import { MarkdownLink, type MarkdownLinkProps } from "./MarkdownLink";
 import { MarkdownViewToggle } from "./MarkdownViewToggle";
 import { useMarkdownDocument } from "./useMarkdownDocument";
 import { envCaps, type WorkspaceEnv } from "@/modules/workspace";
@@ -23,9 +21,9 @@ type Props = {
   workspaceRoot?: string | null;
   visible: boolean;
   onSetView: (mode: "rendered" | "raw") => void;
+  /** Opens a file a relative link in the document points to. */
+  onOpenFile?: (path: string) => void;
 };
-
-const components = { a: MarkdownLink, code: MarkdownCode };
 
 export function MarkdownPreviewPane({
   path,
@@ -33,6 +31,7 @@ export function MarkdownPreviewPane({
   workspaceRoot = null,
   visible,
   onSetView,
+  onOpenFile,
 }: Props) {
   const status = useMarkdownDocument(path, visible, env);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -93,6 +92,7 @@ export function MarkdownPreviewPane({
               boundary={previewBoundary(path, workspaceRoot)}
               content={content}
               assets={envCaps(env).mediaPreview}
+              onOpenFile={onOpenFile}
             />
           )}
         </div>
@@ -101,15 +101,21 @@ export function MarkdownPreviewPane({
   );
 }
 
+/** A transparent pixel while the asset grant is pending, so nothing reads "blocked". */
+const PENDING_IMAGE =
+  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
 const MarkdownBody = memo(function MarkdownBody({
   path,
   boundary,
   content,
   assets,
+  onOpenFile,
 }: {
   path: string;
   boundary: string;
   content: string;
+  onOpenFile?: (path: string) => void;
   /** Local images need a native asset grant, which remote workspaces lack. */
   assets: boolean;
 }) {
@@ -118,31 +124,63 @@ const MarkdownBody = memo(function MarkdownBody({
     error: assetError,
     retry,
   } = useAssetGrant(assets ? boundary : null);
+  // The grant's URL for the boundary names the token, so the image plugin's
+  // cache key changes when the grant arrives (see rehypeLocalImages).
+  const pending = assets && !assetError;
+  const grant = assetUrlFor(boundary) ?? (pending ? "pending" : "none");
   const rehypePlugins = useMemo(() => {
     const d = defaultRehypePlugins;
     return [
       d.raw,
       d.sanitize,
-      rehypeLocalImages(path, (abs) => assetUrlFor(abs) ?? "data:,", {
-        boundary,
-        isReadable: (abs) => checkReadable(abs).ok,
-      }),
+      rehypeLocalImages(
+        path,
+        // Without a grant coming, "data:," makes harden show the image as blocked.
+        (abs) => assetUrlFor(abs) ?? (pending ? PENDING_IMAGE : "data:,"),
+        { boundary, isReadable: (abs) => checkReadable(abs).ok },
+        grant,
+      ),
+      rehypeLocalLinks(path, boundary, (abs) => checkReadable(abs).ok),
       d.harden,
     ];
-  }, [path, boundary, assetUrlFor]);
+  }, [path, boundary, assetUrlFor, grant, pending]);
+  const openFileRef = useRef(onOpenFile);
+  openFileRef.current = onOpenFile;
+  const components = useMemo(
+    () => ({
+      a: (props: MarkdownLinkProps) => (
+        <MarkdownLink
+          {...props}
+          onOpenLocal={(target) => openFileRef.current?.(target)}
+        />
+      ),
+      code: MarkdownCode,
+    }),
+    [],
+  );
 
   return (
     <>
-    {assetError && <div className="mb-3 text-xs text-muted-foreground"><p role="alert">Local images unavailable: {assetError}</p><button type="button" className="underline" onClick={retry}>Retry images</button></div>}
-    <Streamdown
-      className="select-text [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
-      components={components}
-      rehypePlugins={rehypePlugins}
-      mode="static"
-      parseIncompleteMarkdown={false}
-    >
-      {content}
-    </Streamdown>
+      {assetError && (
+        <div className="mb-3 text-xs text-muted-foreground">
+          <p role="alert">Local images unavailable: {assetError}</p>
+          <button type="button" className="underline" onClick={retry}>
+            Retry images
+          </button>
+        </div>
+      )}
+      <Streamdown
+        // Streamdown's memo ignores rehypePlugins, so a new asset grant would
+        // never re-render the images; the key makes it.
+        key={grant}
+        className="select-text [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+        components={components}
+        rehypePlugins={rehypePlugins}
+        mode="static"
+        parseIncompleteMarkdown={false}
+      >
+        {content}
+      </Streamdown>
     </>
   );
 });

@@ -1,4 +1,5 @@
 import { acknowledgeLeaves, noteRemoteInput } from "@/modules/agent-list";
+import { useAgentMarks } from "@/modules/agent-list/marksStore";
 import {
   AGENT_LAUNCHERS,
   type AgentLauncherId,
@@ -15,7 +16,7 @@ import { leafIds } from "@/modules/terminal/lib/panes";
 import {
   getLeafBlockMode,
   leafScreen,
-  pasteIntoSession,
+  pasteToLeaf,
   scrollLeafProgram,
   submitToLeaf,
   whenSessionReady,
@@ -29,14 +30,17 @@ import { connectAgentTimeline, currentTimeline } from "./agentTimeline";
 import { phoneStatus } from "./lib/agentSessions";
 import type { PaneLabel } from "./lib/dash";
 import { parseDecide } from "./lib/decisions";
+import { type SendIO, sendText } from "./lib/send";
 import {
   closeRefusal,
   describeTerminals,
   keySequence,
   type MobileAgent,
   type MobileLauncher,
+  type MobileReply,
   MobileRequestError,
   type MobileTerminal,
+  failedReply,
   parseOpen,
   parseScreen,
   parseScroll,
@@ -54,6 +58,12 @@ import { connectPhoneDecisions, currentDecisions } from "./phoneDecisions";
 import { createWatchServer } from "./watchServer";
 
 type MobileRequest = { id: number; method: string; params: unknown };
+
+/** The theme engine writes the light/dark class and the colour variables onto the root. */
+function themeKey(): string {
+  const root = document.documentElement;
+  return `${root.className}\u0000${root.style.cssText}`;
+}
 
 type OpenTab = (
   cwd: string | undefined,
@@ -97,17 +107,12 @@ function startAgent(leaf: number, launcher: AgentLauncherId): void {
   })();
 }
 
-function sendText(leaf: number, text: string, enter: boolean): boolean {
-  if (enter && getLeafBlockMode(leaf) === "prompt") {
-    submitToLeaf(leaf, text);
-    return true;
-  }
-  if (text.includes("\n")) {
-    if (!pasteIntoSession(leaf, text)) return false;
-    return enter ? writeToSession(leaf, "\r") : true;
-  }
-  return writeToSession(leaf, enter ? `${text}\r` : text);
-}
+const TERMINAL_INPUT: SendIO = {
+  atPrompt: (leaf) => getLeafBlockMode(leaf) === "prompt",
+  submit: submitToLeaf,
+  paste: pasteToLeaf,
+  write: writeToSession,
+};
 
 function phoneAgents(): Record<number, MobileAgent> {
   const agents: Record<number, MobileAgent> = {};
@@ -215,7 +220,8 @@ function handle(request: MobileRequest, options: Handlers): unknown {
       const { leaf } = requireTerminal(request.params, terminals);
       const { text, enter } = parseSend(request.params);
       noteRemoteInput();
-      if (!sendText(leaf, text, enter)) {
+      const sent = sendText(TERMINAL_INPUT, leaf, text, enter);
+      if (sent !== "sent") {
         throw new MobileRequestError("terminal is not accepting input");
       }
       return { ok: true };
@@ -306,7 +312,12 @@ export function useMobileBridge({
       decisions: currentDecisions,
       agentKey: (agent) => agentIconKey(agent) || "agent",
       warmTab,
-      seen: acknowledgeLeaves,
+      // Looking from the phone is a visit, like on the desktop: it also ends an unread mark.
+      seen: (leaves) => {
+        acknowledgeLeaves(leaves);
+        useAgentMarks.getState().clearUnread(leaves);
+      },
+      themeKey,
       dash: {
         sessions: currentPhoneSessions,
         timeline: currentTimeline,
@@ -314,14 +325,22 @@ export function useMobileBridge({
       },
     });
     const options: Handlers = { ...base, watch: watches.watch };
+    // A reply can lose the race with phone access stopping; native then has nobody to give it to.
     const respond = (id: number, reply: MobileReply) =>
-      void invoke("mobile_respond", { requestId: id, reply });
+      void invoke("mobile_respond", { requestId: id, reply }).catch(() => {});
+    let unlistenStatus: (() => void) | undefined;
+    void listen<MobileStatus>(MOBILE_STATUS_EVENT, ({ payload }) => {
+      if (!payload.running) watches.reset();
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlistenStatus = stop;
+    });
     void listen<MobileRequest>("terax:mobile-request", ({ payload }) => {
       let result: unknown;
       try {
         result = handle(payload, options);
       } catch (error) {
-        respond(payload.id, failure(error));
+        respond(payload.id, failedReply(error));
         return;
       }
       if (!(result instanceof Promise)) {
@@ -330,7 +349,7 @@ export function useMobileBridge({
       }
       result.then(
         (value) => respond(payload.id, { ok: true, result: value }),
-        (error) => respond(payload.id, failure(error)),
+        (error) => respond(payload.id, failedReply(error)),
       );
     }).then((stop) => {
       if (disposed) stop();
@@ -339,20 +358,8 @@ export function useMobileBridge({
     return () => {
       disposed = true;
       unlisten?.();
+      unlistenStatus?.();
       watches.dispose();
     };
   }, [tabsRef, activeTabIdRef, warmTab, openTab, closePane]);
-}
-
-type MobileReply = { ok: boolean; result?: unknown; error?: string };
-
-function failure(error: unknown): MobileReply {
-  if (!(error instanceof MobileRequestError)) {
-    console.error("[terax] phone request failed:", error);
-  }
-  return {
-    ok: false,
-    error:
-      error instanceof MobileRequestError ? error.message : "request failed",
-  };
 }

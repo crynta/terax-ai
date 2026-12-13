@@ -28,6 +28,8 @@ import { segmentsFromCwd } from "./lib/pathUtils";
 type Props = {
   cwd: string | null;
   filePath?: string | null;
+  /** Shown when there is neither a file nor a directory; nothing when null. */
+  emptyLabel?: string | null;
   home: string | null;
   onCd: (path: string) => void;
 };
@@ -43,7 +45,13 @@ function basename(path: string): string {
   return i === -1 ? path : path.slice(i + 1);
 }
 
-export function CwdBreadcrumb({ cwd, filePath, home, onCd }: Props) {
+export function CwdBreadcrumb({
+  cwd,
+  filePath,
+  emptyLabel = "no directory",
+  home,
+  onCd,
+}: Props) {
   // File mode: dir segments navigate; filename is the terminal leaf.
   if (filePath) {
     const dir = dirname(filePath);
@@ -82,8 +90,9 @@ export function CwdBreadcrumb({ cwd, filePath, home, onCd }: Props) {
   }
 
   if (!cwd) {
+    if (!emptyLabel) return null;
     return (
-      <span className="text-xs text-muted-foreground/70">no directory</span>
+      <span className="text-xs text-muted-foreground/70">{emptyLabel}</span>
     );
   }
 

@@ -3,8 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 const invoke = vi.fn(() => Promise.resolve());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
-const { agentAskedLast, forgetAgentSignal, notifyPhone, recordAgentSignal } =
-  await import("./push");
+const {
+  agentAskedLast,
+  alertEvent,
+  forgetAgentSignal,
+  notifyPhone,
+  recordAgentSignal,
+} = await import("./push");
 
 describe("agentAskedLast", () => {
   it("follows the last signal whether or not it was pushed", () => {
@@ -22,8 +27,19 @@ describe("agentAskedLast", () => {
   });
 
   it("pushing an alert does not change the signal", () => {
-    notifyPhone({ kind: "attention", title: "t", leaf: 9 });
+    notifyPhone({ kind: "attention", title: "t", leaf: 9, event: "e" });
     expect(invoke).toHaveBeenCalledOnce();
     expect(agentAskedLast(9)).toBe(false);
+  });
+});
+
+describe("alertEvent", () => {
+  it("names every transition apart, as a token Terax accepts", () => {
+    const first = alertEvent(3, "attention");
+    const second = alertEvent(3, "attention");
+    expect(first).not.toBe(second);
+    for (const id of [first, second, alertEvent(4_294_967_295, "finished")]) {
+      expect(id).toMatch(/^[A-Za-z0-9_:.-]{1,64}$/);
+    }
   });
 });

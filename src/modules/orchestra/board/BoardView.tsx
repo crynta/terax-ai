@@ -1,4 +1,5 @@
 import { MinusSignIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { useBoardTilesStore } from "@/modules/terminal/lib/boardTiles";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { BoardTask } from "../lib/board";
@@ -393,6 +394,10 @@ function BoardTile(props: TileProps) {
 
   const origin = toScreen(rect, view);
   const screen = { x: origin.x, y: origin.y, w: width, h: height };
+  const visible = intersects(screen, viewport);
+  const setVisible = useBoardTilesStore((s) => s.setVisible);
+  useEffect(() => setVisible(leafId, visible), [leafId, visible, setVisible]);
+  useEffect(() => () => setVisible(leafId, false), [leafId, setVisible]);
   return (
     <div
       data-board-tile={leafId}
@@ -411,7 +416,7 @@ function BoardTile(props: TileProps) {
         onPointerDown={(event) => props.onMoveStart(leafId, event)}
       />
       <div data-board-tile-body className="relative min-h-0 flex-1">
-        {props.renderLeaf(leafId, intersects(screen, viewport))}
+        {props.renderLeaf(leafId, visible)}
       </div>
       <div
         aria-hidden

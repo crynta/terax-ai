@@ -89,7 +89,7 @@ export function NewTabMenu({
   return (
     <Popover open={launcherOpen} onOpenChange={setLauncherOpen}>
       <PopoverAnchor asChild>
-        <span className="inline-flex">
+        <span className="inline-flex shrink-0">
           <DropdownMenu open={menuOpen} onOpenChange={onMenuOpenChange}>
             <DropdownMenuTrigger asChild>
               <Button

@@ -4,7 +4,9 @@ import {
   isAllowedLocalImage,
   isInsideRoot,
   previewBoundary,
+  localLinkTarget,
   rehypeLocalImages,
+  rehypeLocalLinks,
   resolveRelativeAsset,
 } from "./assetPath";
 
@@ -81,7 +83,17 @@ describe("isAllowedLocalImage", () => {
   const p = policy("/w/p");
 
   it("allows image types inside the boundary", () => {
-    for (const ext of ["png", "JPG", "jpeg", "gif", "webp", "avif", "svg", "bmp", "ico"]) {
+    for (const ext of [
+      "png",
+      "JPG",
+      "jpeg",
+      "gif",
+      "webp",
+      "avif",
+      "svg",
+      "bmp",
+      "ico",
+    ]) {
       expect(isAllowedLocalImage(`/w/p/img/a.${ext}`, p)).toBe(true);
     }
   });
@@ -93,7 +105,15 @@ describe("isAllowedLocalImage", () => {
   });
 
   it("refuses anything that is not an image type", () => {
-    for (const name of ["notes.md", "id_rsa", "a.png.txt", "a", ".png", "data.json", "x.html"]) {
+    for (const name of [
+      "notes.md",
+      "id_rsa",
+      "a.png.txt",
+      "a",
+      ".png",
+      "data.json",
+      "x.html",
+    ]) {
       expect(isAllowedLocalImage(`/w/p/${name}`, p)).toBe(false);
     }
   });
@@ -115,8 +135,16 @@ describe("rehypeLocalImages", () => {
   });
   const run = (src: string, doc = "/w/p/docs/readme.md", root = "/w/p") => {
     const node = img(src);
-    const t = { type: "root", children: [{ type: "element", tagName: "p", children: [node] }] };
-    rehypeLocalImages(doc, (p) => `asset://${p}`, policy(root))()(t);
+    const t = {
+      type: "root",
+      children: [{ type: "element", tagName: "p", children: [node] }],
+    };
+    const [plugin, options] = rehypeLocalImages(
+      doc,
+      (p) => `asset://${p}`,
+      policy(root),
+    );
+    plugin(options)(t);
     return node.properties.src;
   };
 
@@ -130,7 +158,9 @@ describe("rehypeLocalImages", () => {
   });
 
   it("does not rewrite traversal out of the workspace", () => {
-    expect(run("../../../../.ssh/id_rsa.png")).toBe("../../../../.ssh/id_rsa.png");
+    expect(run("../../../../.ssh/id_rsa.png")).toBe(
+      "../../../../.ssh/id_rsa.png",
+    );
     expect(run("../../../etc/logo.png")).toBe("../../../etc/logo.png");
   });
 
@@ -152,7 +182,98 @@ describe("rehypeLocalImages", () => {
   });
 
   it("confines a document outside the workspace to its own folder", () => {
-    expect(run("./a.png", "/elsewhere/d/r.md", "/elsewhere/d")).toBe("asset:///elsewhere/d/a.png");
-    expect(run("../a.png", "/elsewhere/d/r.md", "/elsewhere/d")).toBe("../a.png");
+    expect(run("./a.png", "/elsewhere/d/r.md", "/elsewhere/d")).toBe(
+      "asset:///elsewhere/d/a.png",
+    );
+    expect(run("../a.png", "/elsewhere/d/r.md", "/elsewhere/d")).toBe(
+      "../a.png",
+    );
+  });
+});
+
+describe("plugin cache keys", () => {
+  // Streamdown keys its processor cache by plugin names and JSON options, so
+  // options that differ only in functions would share one processor.
+  const key = (pair: [unknown, unknown]) => JSON.stringify(pair[1]);
+  const pol = (boundary: string) => ({ boundary, isReadable: () => true });
+
+  it("differ per document, boundary and asset grant", () => {
+    const toUrl = (p: string) => p;
+    const keys = [
+      key(rehypeLocalImages("/w/a.md", toUrl, pol("/w"), "pending")),
+      key(rehypeLocalImages("/w/a.md", toUrl, pol("/w"), "asset://x?token=1")),
+      key(rehypeLocalImages("/w/b.md", toUrl, pol("/w"), "pending")),
+      key(rehypeLocalImages("/w/a.md", toUrl, pol("/w/sub"), "pending")),
+      key(rehypeLocalLinks("/w/a.md", "/w", () => true)),
+      key(rehypeLocalLinks("/w/b.md", "/w", () => true)),
+    ];
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+});
+
+describe("localLinkTarget", () => {
+  const doc = "/w/p/README.md";
+
+  it("resolves relative links to files under the boundary", () => {
+    expect(localLinkTarget(doc, "/w/p", "docs/README.md")).toBe(
+      "/w/p/docs/README.md",
+    );
+    expect(localLinkTarget(doc, "/w/p", "./FORK.md#gates")).toBe(
+      "/w/p/FORK.md",
+    );
+    expect(localLinkTarget("/w/p/docs/a.md", "/w/p", "../b.md")).toBe(
+      "/w/p/b.md",
+    );
+  });
+
+  it("ignores folders, anchors, absolute paths, URLs and escapes", () => {
+    for (const href of [
+      "src/",
+      "#top",
+      "/etc/passwd",
+      "https://x.dev/a.md",
+      "mailto:a@b",
+      "../../x.md",
+      "",
+    ])
+      expect(localLinkTarget(doc, "/w/p", href)).toBeNull();
+  });
+});
+
+describe("rehypeLocalLinks", () => {
+  const run = (href: string) => {
+    const node = {
+      type: "element",
+      tagName: "a",
+      properties: { href } as Record<string, unknown>,
+      children: [],
+    };
+    const [plugin, options] = rehypeLocalLinks(
+      "/w/p/README.md",
+      "/w/p",
+      (abs) => !abs.includes("/.env"),
+    );
+    plugin(options)({ type: "root", children: [node] });
+    return node.properties;
+  };
+
+  it("marks local links and makes them path-relative for harden", () => {
+    expect(run("docs/README.md")).toEqual({
+      href: "./docs/README.md",
+      dataLocalPath: "/w/p/docs/README.md",
+    });
+    expect(run("./a.md")).toEqual({
+      href: "./a.md",
+      dataLocalPath: "/w/p/a.md",
+    });
+  });
+
+  it("leaves other links untouched", () => {
+    expect(run("https://x.dev")).toEqual({ href: "https://x.dev" });
+    expect(run("../../out.md")).toEqual({ href: "../../out.md" });
+  });
+
+  it("leaves links to secret paths unmarked", () => {
+    expect(run(".env")).toEqual({ href: ".env" });
   });
 });

@@ -1,4 +1,7 @@
+import type { Tab, TerminalTab } from "@/modules/tabs/lib/useTabs";
 import { create } from "zustand";
+import { leafIds } from "./panes";
+import { zoomedLeaf } from "./paneZoom";
 
 /**
  * The pane shown over the current tab without switching to it (Herdr's peek).
@@ -13,3 +16,62 @@ export const usePeekStore = create<{
   open: (leafId) => set({ leafId }),
   close: () => set((s) => (s.leafId === null ? s : { leafId: null })),
 }));
+
+/**
+ * The tab a peek shows a pane of: a live, non-board terminal tab other than
+ * the shown one. A pane of the shown tab is simply focused, so it is no peek,
+ * and nothing is peeked over a tab that is not a terminal (the terminal layer,
+ * where a peek draws, is hidden then).
+ */
+export function peekedTab(
+  tabs: readonly Tab[],
+  activeId: number,
+  peekLeaf: number | null,
+): TerminalTab | undefined {
+  if (peekLeaf === null) return undefined;
+  const shown = tabs.find((t) => t.id === activeId);
+  if (shown?.kind !== "terminal") return undefined;
+  return tabs.find(
+    (t): t is TerminalTab =>
+      t.kind === "terminal" &&
+      !t.cold &&
+      t.id !== activeId &&
+      !t.board &&
+      leafIds(t.paneTree).includes(peekLeaf),
+  );
+}
+
+/**
+ * The panes the user can see: under a peek only the peeked one (the shown tab
+ * steps aside), in a zoomed tab only the zoomed one, on a board the tiles
+ * inside its viewport (`boardVisible`), else every pane of the shown terminal
+ * tab.
+ */
+export function leavesOnScreen(
+  tabs: readonly Tab[],
+  activeId: number,
+  peekLeaf: number | null,
+  zoomed: Readonly<Record<number, string>>,
+  boardVisible: Readonly<Record<number, true>>,
+): number[] {
+  if (peekLeaf !== null && peekedTab(tabs, activeId, peekLeaf)) {
+    return [peekLeaf];
+  }
+  const tab = tabs.find((t) => t.id === activeId);
+  if (tab?.kind !== "terminal") return [];
+  const leaves = leafIds(tab.paneTree);
+  if (tab.board) return leaves.filter((leafId) => leafId in boardVisible);
+  const zoomedId = zoomedLeaf(zoomed[tab.id], leaves, tab.activeLeafId);
+  return zoomedId === null ? leaves : [zoomedId];
+}
+
+/**
+ * Whether a peek covers the shown tab. Pane and tab commands then leave the
+ * hidden tab alone: closing ends the peek, split, zoom, swap and focus moves
+ * do nothing.
+ */
+export function isPeeking(tabs: readonly Tab[], activeId: number): boolean {
+  return (
+    peekedTab(tabs, activeId, usePeekStore.getState().leafId) !== undefined
+  );
+}

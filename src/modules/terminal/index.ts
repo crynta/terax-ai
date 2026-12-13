@@ -32,4 +32,9 @@ export {
 export type { TerminalPaneHandle } from "./TerminalPane";
 export { type PaneActions, TerminalStack } from "./TerminalStack";
 export { usePaneZoomStore } from "./lib/paneZoom";
-export { usePeekStore } from "./lib/peek";
+export {
+  isPeeking,
+  leavesOnScreen,
+  peekedTab,
+  usePeekStore,
+} from "./lib/peek";

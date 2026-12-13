@@ -1,9 +1,10 @@
 import { useAgentRegistry } from "@/modules/agent-list";
-import { currentPhoneSessions } from "./agentSessions";
+import { currentPhoneSessions, resetPhoneSessions } from "./agentSessions";
 import {
   advanceTimeline,
   EMPTY_TIMELINE,
   type PaneLabel,
+  startTimeline,
   type Timeline,
 } from "./lib/dash";
 
@@ -29,16 +30,10 @@ export function connectAgentTimeline(
       if (label) labels.set(leaf, label);
     }
   };
+  resetPhoneSessions();
   let sessions = currentPhoneSessions();
   remember(sessions);
-  timeline = advanceTimeline(
-    EMPTY_TIMELINE,
-    {},
-    sessions,
-    Date.now(),
-    () => false,
-    () => null,
-  );
+  timeline = startTimeline(sessions, Date.now());
   const stop = useAgentRegistry.subscribe((state, prev) => {
     if (state.registry === prev.registry) return;
     const before = sessions;
@@ -65,5 +60,6 @@ export function connectAgentTimeline(
     stop();
     labels.clear();
     timeline = EMPTY_TIMELINE;
+    resetPhoneSessions();
   };
 }

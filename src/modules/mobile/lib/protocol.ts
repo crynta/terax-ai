@@ -38,7 +38,26 @@ export type MobileTerminal = {
   tabTitle?: string;
 };
 
-export class MobileRequestError extends Error {}
+export class MobileRequestError extends Error {
+  /** Part of the request already reached the terminal: Terax never runs it again as a retry. */
+  partial = false;
+}
+
+export type MobileReply = {
+  ok: boolean;
+  result?: unknown;
+  error?: string;
+  partial?: boolean;
+};
+
+/** The window's answer to a request that threw; only its own refusals are worded for the phone. */
+export function failedReply(error: unknown): MobileReply {
+  if (!(error instanceof MobileRequestError)) {
+    console.error("[terax] phone request failed:", error);
+    return { ok: false, error: "request failed" };
+  }
+  return { ok: false, error: error.message, partial: error.partial };
+}
 
 const KEYS: Record<string, string> = {
   enter: "\r",

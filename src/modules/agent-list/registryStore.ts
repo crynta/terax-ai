@@ -52,3 +52,22 @@ export function agentsByLeaf(
   }
   return byLeaf;
 }
+
+/**
+ * Agents whose terminal is gone: no pane holds their PTY any more (the pane
+ * closed, or it was respawned with a new PTY), or their pane is not among the
+ * `open` ones.
+ */
+export function stalePtys(
+  registry: AgentRegistry,
+  leafOf: (ptyId: number) => number | null,
+  open: ReadonlySet<number>,
+): number[] {
+  const stale: number[] = [];
+  for (const key of Object.keys(registry)) {
+    const ptyId = Number(key);
+    const leafId = leafOf(ptyId);
+    if (leafId === null || !open.has(leafId)) stale.push(ptyId);
+  }
+  return stale;
+}

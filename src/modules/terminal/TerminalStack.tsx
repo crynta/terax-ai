@@ -13,7 +13,7 @@ import {
   type SplitDir,
 } from "./lib/panes";
 import { usePaneZoomStore, zoomedLeaf } from "./lib/paneZoom";
-import { usePeekStore } from "./lib/peek";
+import { peekedTab, usePeekStore } from "./lib/peek";
 import {
   beginTerminalResizeInteraction,
   endTerminalResizeInteraction,
@@ -75,21 +75,13 @@ export function TerminalStack({
   const terminals = useMemo(() => selectLiveTerminals(tabs), [tabs]);
   const zoom = usePaneZoomStore((s) => s.zoomed);
   const toggleZoom = usePaneZoomStore((s) => s.toggle);
+  const pruneZoom = usePaneZoomStore((s) => s.prune);
   const paneFrames = usePreferencesStore((s) => s.paneFrames);
   const framed = paneFrames && paneActions !== undefined;
   const paneGap = usePreferencesStore((s) => s.paneGap);
   const peekLeaf = usePeekStore((s) => s.leafId);
   const closePeek = usePeekStore((s) => s.close);
-  // A pane of another (non-board) tab; one in the shown tab is simply focused.
-  const peekTab =
-    peekLeaf === null
-      ? undefined
-      : terminals.find(
-          (t) =>
-            t.id !== activeId &&
-            !t.board &&
-            leafIds(t.paneTree).includes(peekLeaf),
-        );
+  const peekTab = peekedTab(terminals, activeId, peekLeaf);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: switching tabs ends a peek
   useEffect(() => {
@@ -133,12 +125,17 @@ export function TerminalStack({
 
   useEffect(() => {
     const live = new Set<number>();
-    for (const t of terminals)
-      for (const id of leafIds(t.paneTree)) live.add(id);
+    const panesByTab = new Map<number, number[]>();
+    for (const t of terminals) {
+      const leaves = leafIds(t.paneTree);
+      panesByTab.set(t.id, leaves);
+      for (const id of leaves) live.add(id);
+    }
     for (const id of bundles.current.keys()) {
       if (!live.has(id)) bundles.current.delete(id);
     }
-  }, [terminals]);
+    pruneZoom(panesByTab);
+  }, [terminals, pruneZoom]);
 
   return (
     <div

@@ -6,6 +6,8 @@ import {
   railCapacity,
   railLayout,
   railOrder,
+  retainRails,
+  useSubagentRail,
 } from "@/modules/terminal/lib/subagentRail";
 
 const sub = (
@@ -56,5 +58,33 @@ describe("railLayout", () => {
     const { cards, overflow } = railLayout(subs, 2, ["e", "gone", "c"]);
     expect(cards.map((s) => s.id)).toEqual(["c", "e"]);
     expect(overflow.map((s) => s.id)).toEqual(["a", "b", "d"]);
+  });
+});
+
+describe("retainRails", () => {
+  it("forgets the rail of panes no longer kept, keeping the rest as is", () => {
+    const state = {
+      open: { 1: true as const, 2: true as const },
+      focus: { 2: "a" },
+      picked: { 1: ["b"], 3: ["c"] },
+    };
+    const next = retainRails(state, (leaf) => leaf === 1);
+    expect(next).toEqual({
+      open: { 1: true },
+      focus: {},
+      picked: { 1: ["b"] },
+    });
+    expect(retainRails(state, () => true).open).toBe(state.open);
+  });
+
+  it("does not reopen a rail by itself once its batch was cleared", () => {
+    useSubagentRail.setState({ open: {}, focus: {}, picked: {} });
+    useSubagentRail.getState().show(7, "a");
+    useSubagentRail.getState().retain(() => false);
+    expect(useSubagentRail.getState().open[7]).toBeUndefined();
+    expect(useSubagentRail.getState().focus[7]).toBeUndefined();
+    const before = useSubagentRail.getState();
+    useSubagentRail.getState().retain(() => false);
+    expect(useSubagentRail.getState()).toBe(before);
   });
 });

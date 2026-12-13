@@ -59,4 +59,25 @@ describe("phoneSessions", () => {
     );
     expect(interrupted[1].lastActivityAt).toBe(900);
   });
+
+  it("shows a seen turn marked unread on the desktop as done, keeping when it finished", () => {
+    const phaseOf = (entry: ReturnType<typeof agent>) => entry.phase;
+    const done = phoneSessions({ 1: agent("done", 100) }, phaseOf);
+    const seen = phoneSessions({ 1: agent("idle", 900) }, phaseOf, done);
+    const marked = phoneSessions(
+      { 1: agent("idle", 900), 2: agent("working", 50) },
+      phaseOf,
+      seen,
+      (leaf) => leaf === 1 || leaf === 2,
+    );
+    expect(marked[1]).toMatchObject({
+      phase: "done",
+      status: "waiting",
+      lastActivityAt: 100,
+    });
+    expect(phoneStatus(marked[1].phase)).toBe("done");
+    expect(marked[2].phase).toBe("working");
+    const read = phoneSessions({ 1: agent("idle", 900) }, phaseOf, marked);
+    expect(read[1]).toMatchObject({ phase: "idle", lastActivityAt: 100 });
+  });
 });

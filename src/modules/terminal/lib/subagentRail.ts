@@ -101,6 +101,34 @@ export function railLayout(
   };
 }
 
+type RailState = Pick<RailStore, "open" | "focus" | "picked">;
+
+function keepEntries<T>(
+  entries: Readonly<Record<number, T>>,
+  keep: (leafId: number) => boolean,
+): Readonly<Record<number, T>> {
+  const kept = Object.entries(entries).filter(([key]) => keep(Number(key)));
+  return kept.length === Object.keys(entries).length
+    ? entries
+    : Object.fromEntries(kept);
+}
+
+/**
+ * The rail state of the panes `keep` accepts; the rest (closed panes, agents
+ * whose sub-agents are gone) forget their rail, so a later batch does not
+ * reopen it by itself. Unchanged parts keep their identity.
+ */
+export function retainRails(
+  state: RailState,
+  keep: (leafId: number) => boolean,
+): RailState {
+  return {
+    open: keepEntries(state.open, keep),
+    focus: keepEntries(state.focus, keep),
+    picked: keepEntries(state.picked, keep),
+  };
+}
+
 type RailStore = {
   /** Panes whose rail the user opened; it shows while they have sub-agents. */
   open: Readonly<Record<number, true>>;
@@ -113,6 +141,7 @@ type RailStore = {
   show: (leafId: number, subId?: string) => void;
   setFocus: (leafId: number, subId: string | null) => void;
   pick: (leafId: number, subId: string) => void;
+  retain: (keep: (leafId: number) => boolean) => void;
 };
 
 export const useSubagentRail = create<RailStore>((set) => ({
@@ -148,6 +177,15 @@ export const useSubagentRail = create<RailStore>((set) => ({
           [leafId]: [subId, ...previous].slice(0, RAIL_MAX_CARDS),
         },
       };
+    }),
+  retain: (keep) =>
+    set((s) => {
+      const next = retainRails(s, keep);
+      return next.open === s.open &&
+        next.focus === s.focus &&
+        next.picked === s.picked
+        ? s
+        : next;
     }),
 }));
 

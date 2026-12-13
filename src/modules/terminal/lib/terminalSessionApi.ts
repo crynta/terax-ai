@@ -16,6 +16,7 @@ import {
   hasGhosttySession,
   interruptGhosttySession,
   pasteIntoGhosttySession,
+  ghosttyBracketedPaste,
   scrollGhosttyProgram,
   submitToGhosttySession,
   whenGhosttySessionReady,
@@ -27,6 +28,7 @@ import {
   ghosttyBlocks,
 } from "@/modules/terminal/ghostty/ghosttyBlockSessions";
 export type { WatermarkState } from "@/modules/terminal/ghostty/ghosttyBlockSessions";
+import { encodeTerminalPasteInput } from "@/modules/terminal/ghostty/input/terminalInputEncoding";
 import { forgetLeafPresentation } from "@/modules/terminal/lib/ptyPresentation";
 import type { WatermarkState } from "@/modules/terminal/ghostty/ghosttyBlockSessions";
 
@@ -49,12 +51,32 @@ export function writeToSession(leafId: number, data: string): boolean {
   return writeToGhosttySession(leafId, data);
 }
 
-export function submitToLeaf(leafId: number, text: string): void {
-  submitToGhosttySession(leafId, text);
+/** False when the terminal did not take the text (shell gone, or its input queue full). */
+export function submitToLeaf(leafId: number, text: string): boolean {
+  return submitToGhosttySession(leafId, text);
 }
 
 export function interruptLeaf(leafId: number): void {
   interruptGhosttySession(leafId);
+}
+
+/**
+ * Pastes text and, when asked, its Enter as one write the input queue takes
+ * whole or not at all. A paste without Enter at a block prompt goes to its
+ * command editor, as a local paste would.
+ */
+export function pasteToLeaf(
+  leafId: number,
+  text: string,
+  enter: boolean,
+): boolean {
+  if (!enter && getLeafBlockMode(leafId) === "prompt") {
+    return pasteIntoGhosttySession(leafId, text);
+  }
+  return writeToGhosttySession(
+    leafId,
+    encodeTerminalPasteInput(text, ghosttyBracketedPaste(leafId), enter),
+  );
 }
 
 export function pasteIntoSession(leafId: number, text: string): boolean {

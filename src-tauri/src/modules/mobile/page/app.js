@@ -123,6 +123,8 @@ const els = {
   sheetOptions: $("sheet-options"),
   sheetCancel: $("sheet-cancel"),
   choices: $("choices"),
+  unsent: $("unsent"),
+  alerts: $("alerts"),
   decision: $("decision"),
   chat: $("chat"),
   mode: $("mode"),
@@ -132,6 +134,7 @@ const els = {
   settingsClose: $("settings-close"),
   fontLabel: $("font-label"),
   colorToggle: $("color-toggle"),
+  cardsToggle: $("cards-toggle"),
   notifyToggle: $("notify-toggle"),
   notifyButton: $("notify-button"),
   notifySub: $("notify-sub"),
@@ -173,7 +176,11 @@ function takePairingKey() {
 function loadDevice() {
   try {
     const saved = JSON.parse(storageGet(localStorage, DEVICE_KEY) || "null");
-    if (saved && /^[0-9a-f]{32}$/.test(saved.id) && /^[0-9a-f]{64}$/.test(saved.secret)) return saved;
+    if (saved && /^[0-9a-f]{32}$/.test(saved.id) && /^[0-9a-f]{64}$/.test(saved.secret)) {
+      // A device saved before handshake counters has none: it starts from 0.
+      const counter = Number.isSafeInteger(saved.counter) && saved.counter > 0 ? saved.counter : 0;
+      return { id: saved.id, secret: saved.secret, counter };
+    }
   } catch {}
   return null;
 }
@@ -195,7 +202,7 @@ function loadAlerts(saved) {
 const HEROES = ["none", "orbit", "tiles", "discs", "droplets", "atom", "mosaic"];
 
 function loadPrefs() {
-  const defaults = { fontSize: 0, wrap: false, view: "terminals", color: true, notify: false, keys: false, mode: "terminal", hero: "orbit", alerts: loadAlerts(null) };
+  const defaults = { fontSize: 0, wrap: false, view: "terminals", color: true, notify: false, keys: false, mode: "terminal", hero: "orbit", cards: true, alerts: loadAlerts(null) };
   try {
     const saved = JSON.parse(storageGet(localStorage, PREFS_KEY) || "{}");
     return {
@@ -207,6 +214,7 @@ function loadPrefs() {
       keys: saved.keys === true,
       mode: saved.mode === "chat" ? "chat" : "terminal",
       hero: HEROES.includes(saved.hero) ? saved.hero : "orbit",
+      cards: saved.cards !== false,
       alerts: loadAlerts(saved.alerts),
     };
   } catch {
@@ -243,7 +251,8 @@ const state = {
   restPending: null,
   macOff: false,
   // The Agents view: the lane on screen (null picks one), the dashboard part of the watch, ended
-  // agents dismissed on this page, and the menu each card last answered (and when).
+  // agents dismissed on this page. `sentPrompt`: per terminal, the menu last answered from either
+  // view, while its keys go out and when the last one went.
   lane: null,
   dash: null,
   dismissed: new Set(),
@@ -274,11 +283,162 @@ const state = {
 };
 
 class ApiError extends Error {
-  constructor(status, message, unpaired = false) {
+  constructor(status, message, unpaired = false, code = null) {
     super(message);
     this.status = status;
     this.unpaired = unpaired;
+    this.code = code;
   }
+}
+
+// Requests that change something on the Mac carry a random id, so one retried after a timeout runs
+// once: Terax answers a repeat of a running id with "Still sending" and a finished one with its result.
+const DEDUPED_METHODS = ["send", "key", "scroll", "open", "close", "decide", "mac.action"];
+
+// Fresh request ids this tab has made. A retry may reuse an id only while Terax is sure to remember
+// it, which `TeraxScreen.retryIdUsable` reads from this count and the id's age.
+let idsSent = 0;
+
+function newRequestId() {
+  idsSent += 1;
+  return TeraxCrypto.hex(crypto.getRandomValues(new Uint8Array(16)));
+}
+
+// Alerts Terax offers in its replies while this phone seems to look at the page. Each shows as a
+// banner; one kept on screen a moment while the page is visible is proved by its id (`pa`), and
+// Terax skips the push only for that alert. Any other alert is pushed after a short grace.
+const inbox = TeraxScreen.alertInbox();
+const proof = TeraxScreen.alertProof();
+const SHOWN_DWELL_MS = 700;
+
+function pageVisible() {
+  return document.visibilityState === "visible";
+}
+
+function takeAlerts(list) {
+  if (inbox.take(list).length === 0) return;
+  renderAlerts();
+  proveAlerts();
+}
+
+/** Whether this alert's banner can be seen now: shown, and no sheet over it. */
+function alertSeen(id) {
+  const covered = document.querySelector(".sheet:not([hidden])") !== null;
+  return TeraxScreen.alertOnScreen(inbox.showing(id), els.alerts.hidden, covered);
+}
+
+/** Starts the dwell for every banner on screen that is not proved yet. */
+function proveAlerts() {
+  if (!pageVisible()) return;
+  for (const alert of inbox.shown()) {
+    const ticket = alertSeen(alert.id) ? proof.shown(alert.id, true) : null;
+    if (!ticket) continue;
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        // The next watch carries the proof; replacing the open one sends it now.
+        if (proof.settle(ticket, pageVisible(), alertSeen(alert.id), Date.now())) kick();
+      }, SHOWN_DWELL_MS);
+    });
+  }
+}
+
+// A sheet opened over the banners stops their dwell; closing it starts it again.
+const sheetWatch = new MutationObserver(() => {
+  if (document.querySelector(".sheet:not([hidden])")) proof.hidden();
+  else proveAlerts();
+});
+for (const sheet of document.querySelectorAll(".sheet")) sheetWatch.observe(sheet, { attributes: true, attributeFilter: ["hidden"] });
+
+function dismissAlert(id) {
+  inbox.dismiss(id);
+  renderAlerts();
+}
+
+/** The alert banners over whatever view is shown: tap one to open its terminal. */
+function renderAlerts() {
+  const shown = inbox.shown();
+  els.alerts.hidden = shown.length === 0;
+  els.alerts.replaceChildren(
+    ...shown.map((alert) => {
+      const row = el("div", `alert-row ${alert.kind === "attention" ? "asking" : "done"}`);
+      const open = el("button", "alert-open");
+      open.type = "button";
+      open.append(el("span", "alert-title", alert.title));
+      if (alert.body) open.append(el("span", "alert-body", alert.body));
+      open.addEventListener("click", () => {
+        dismissAlert(alert.id);
+        openLeaf(alert.leaf);
+      });
+      const close = el("button", "alert-close", "\u00d7");
+      close.type = "button";
+      close.setAttribute("aria-label", "Dismiss");
+      close.addEventListener("click", () => dismissAlert(alert.id));
+      row.append(open, close);
+      return row;
+    }),
+  );
+}
+
+// Terax holds no push subscription for this phone (its push service dropped it, or the phone
+// turned alerts on in another tab): a page with alerts on hands one over again, at most once a
+// minute, without waiting for a reload.
+const RENEW_GAP_MS = 60000;
+let renewedAt = 0;
+
+function renewNotifications() {
+  // Another tab may have turned alerts off since this one loaded.
+  const stored = storageGet(localStorage, PREFS_KEY);
+  if (stored !== null) prefs.notify = TeraxScreen.storedNotify(stored);
+  if (!TeraxScreen.renewDue(prefs.notify, notifyPending, renewedAt, Date.now(), RENEW_GAP_MS)) return;
+  renewedAt = Date.now();
+  void resumeNotifications().then(renderNotifyButton);
+}
+
+// The session requests go out on, once open.
+let liveSession = null;
+// An `away` sealed ahead under the counter after the newest request, so a page going to the
+// background sends it at once: a browser may suspend the page before any await would return.
+let preparedAway = null;
+
+async function prepareAway(session) {
+  const counter = session.reserve();
+  const sealed = await session.sealAt(counter, { m: "away", p: {} });
+  if (!preparedAway || preparedAway.session !== session || preparedAway.counter < counter) {
+    preparedAway = { session, ...sealed };
+  }
+}
+
+function beacon(session, body) {
+  fetch("/api/rpc", {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream", "X-Terax-Session": session.id },
+    body,
+    cache: "no-store",
+    keepalive: true,
+  }).catch(() => {});
+}
+
+/**
+ * The page went to the background: it stops proving anything, and tells Terax so alerts come by
+ * push meanwhile. A request sealed after the prepared `away` would make it look older to Terax,
+ * so then a fresh one follows. If neither arrives the phone still gets its alert after the grace,
+ * since a hidden page never proves it saw one.
+ */
+function goneAway() {
+  proof.hidden();
+  const session = liveSession;
+  const ready = preparedAway;
+  preparedAway = null;
+  if (!session || state.link !== "ok") return;
+  const fresh = ready && ready.session === session;
+  if (fresh) beacon(session, ready.body);
+  if (!fresh || session.last() > ready.counter) {
+    session
+      .seal({ m: "away", p: {} })
+      .then(({ body }) => beacon(session, body))
+      .catch(() => {});
+  }
+  void prepareAway(session).catch(() => {});
 }
 
 async function post(path, headers, body, signal) {
@@ -299,20 +459,47 @@ async function post(path, headers, body, signal) {
 let device = null;
 let sessionPromise = null;
 
+/**
+ * The next session handshake counter, saved before it is used so no handshake is ever sent twice
+ * with one. Another tab of this page may have moved it on, so the stored value counts too.
+ */
+function nextHandshakeCounter() {
+  const stored = loadDevice();
+  const last = Math.max(device.counter || 0, stored && stored.id === device.id ? stored.counter : 0);
+  device.counter = TeraxScreen.nextHandshakeCounter(last, Date.now());
+  storageSet(localStorage, DEVICE_KEY, JSON.stringify(device));
+  return device.counter;
+}
+
+function openSession() {
+  return TeraxCrypto.openSession(device.id, TeraxCrypto.unhex(device.secret), nextHandshakeCounter(), (body) =>
+    post("/api/session", { "X-Terax-Device": device.id }, body),
+  );
+}
+
 function connect() {
   if (!sessionPromise) {
     const current = (async () => {
       let opened;
       try {
-        opened = await TeraxCrypto.openSession(device.id, TeraxCrypto.unhex(device.secret), (body) =>
-          post("/api/session", { "X-Terax-Device": device.id }, body),
-        );
+        try {
+          opened = await openSession();
+        } catch (error) {
+          // 409: another tab used a higher counter meanwhile; the next one is above it.
+          if (!(error instanceof ApiError && error.status === 409)) throw error;
+          opened = await openSession();
+        }
       } catch (error) {
         // Only Terax refusing the device itself means this phone is unpaired.
         if (error instanceof ApiError && error.status === 401) throw new ApiError(401, error.message, true);
         throw error;
       }
-      return TeraxCrypto.session(opened.id, opened.secret);
+      // An epoch from an older session proves nothing to this one.
+      proof.reset();
+      preparedAway = null;
+      const session = await TeraxCrypto.session(opened.id, opened.secret);
+      liveSession = session;
+      return session;
     })();
     sessionPromise = current;
     current.catch(() => {
@@ -326,11 +513,17 @@ function connect() {
 // longer knows is reopened once from the device secret. Any reply from Terax
 // means the link works; failing to reach it says why when it can.
 async function api(method, params, options = {}, retried = false) {
+  if (!options.rid && DEDUPED_METHODS.includes(method)) options = { ...options, rid: newRequestId() };
   let reply;
   try {
     const current = connect();
     const session = await current;
-    const { counter, body } = await session.seal({ m: method, p: params ?? {} });
+    const message = { m: method, p: params ?? {} };
+    if (options.rid) message.r = options.rid;
+    const seen = proof.echo(pageVisible(), Date.now());
+    if (seen !== null) message.pa = seen;
+    const { counter, body } = await session.seal(message);
+    void prepareAway(session).catch(() => {});
     let sealed;
     try {
       sealed = await post("/api/rpc", { "X-Terax-Session": session.id }, body, options.signal);
@@ -347,13 +540,15 @@ async function api(method, params, options = {}, retried = false) {
     if (!aborted(error) && !options.signal?.aborted) linkTrouble(error);
     throw error;
   }
+  takeAlerts(reply.alerts);
+  if (reply.pg === true) renewNotifications();
   // Terax answered; a window that is gone or busy is still a problem with Terax.
   if (!reply.ok && (reply.status === 502 || reply.status === 504)) {
     linkTrouble(new ApiError(reply.status, reply.error || "Terax did not answer"));
   } else {
     linkOk();
   }
-  if (!reply.ok) throw new ApiError(reply.status || 400, reply.error || "Request failed");
+  if (!reply.ok) throw new ApiError(reply.status || 400, reply.error || "Request failed", false, typeof reply.code === "string" ? reply.code : null);
   return reply.result;
 }
 
@@ -379,9 +574,11 @@ const GOODBYES = ["sleep", "closed", "off"];
 
 function linkOk() {
   if (state.link === "ok" && state.failures === 0) return;
+  const back = state.link !== "new";
   state.link = "ok";
   state.failures = 0;
   renderLink();
+  if (back) recheckHeldAnswers();
 }
 
 function linkTrouble(error) {
@@ -673,6 +870,7 @@ function selectLeaf(leaf) {
   els.screen.textContent = "";
   els.chat.replaceChildren();
   renderChoices(null);
+  renderUnsent();
   renderTabs();
   renderMode();
   renderDecision();
@@ -697,6 +895,8 @@ function openLeaf(leaf) {
 /** The terminal list from a watch (or a one-off `list`), and what it means for the one shown. */
 function applyList(result) {
   state.terminals = Array.isArray(result.terminals) ? result.terminals : [];
+  // Text kept for a terminal that closed can never be sent.
+  unsent = TeraxScreen.liveUnsent(unsent, state.terminals.map((terminal) => terminal.leaf));
   state.spaces = Array.isArray(result.spaces) ? result.spaces : [];
   state.launchers = Array.isArray(result.launchers) ? result.launchers : [];
   if (state.wantLeaf != null && Date.now() > state.wantUntil) state.wantLeaf = null;
@@ -724,6 +924,7 @@ function applyList(result) {
     state.styled = null;
     els.screen.textContent = "";
     renderChoices(null);
+    renderUnsent();
   }
   renderTabs();
   renderMode();
@@ -953,6 +1154,10 @@ function wrappedLine(row, lines) {
 }
 
 let choicesKey = "";
+// The terminal and question whose card was folded away, so a tick keeps it folded and a new
+// question shows in full again.
+let choicesFolded = "";
+const TYPE_HINT = "Type your answer below, then Send";
 
 /**
  * The agent's menu as a card over the input: its question, then every option with its full
@@ -968,13 +1173,44 @@ function renderChoices(found) {
     return;
   }
   const asked = state.text ? TeraxScreen.question(state.text) : "";
-  const key = JSON.stringify([asked, found.selected, found.options]);
+  const offer = menuOffer(state.leaf, TeraxScreen.menuKey(asked, found));
+  const folded = choicesFolded === `${state.leaf}\n${asked}`;
+  const key = JSON.stringify([asked, found.selected, found.options, offer, folded]);
   if (key === choicesKey && !els.choices.hidden) return;
+  // A tick or an answer in flight rebuilds the card; the same question keeps where the list was scrolled.
+  const scrolled = !els.choices.hidden && els.choices.dataset.asked === asked ? (els.choices.querySelector(".choices-list")?.scrollTop ?? 0) : 0;
   choicesKey = key;
+  const held = heldAnswer(state.leaf, TeraxScreen.menuKey(asked, found), offer, "choices-held");
+  // The pointer rests on the free-text row, moved there from the phone or the Mac.
+  const typing = found.options[found.selected]?.typed === true;
+  els.choices.dataset.asked = asked;
+  els.choices.classList.toggle("folded", folded);
+  els.choices.hidden = false;
+  if (folded) {
+    const bar = el("button", "choices-bar");
+    bar.type = "button";
+    bar.setAttribute("aria-expanded", "false");
+    bar.append(el("span", "choices-bar-text", asked || "The agent is asking"), el("span", "choices-bar-show", "Show"), chevronIcon("up"));
+    bar.addEventListener("click", () => foldChoices(""));
+    els.choices.replaceChildren(...[bar, typing ? el("span", "choices-typing", TYPE_HINT) : null, held].filter(Boolean));
+    return;
+  }
   const head = el("div", "choices-head");
-  if (asked) head.append(el("span", "choices-question", asked));
+  const top = el("div", "choices-top");
+  top.append(el("span", "choices-question", asked || "The agent is asking"));
+  const hide = el("button", "choices-hide");
+  hide.type = "button";
+  hide.title = "Hide to see the whole terminal";
+  hide.setAttribute("aria-label", "Hide the question");
+  hide.setAttribute("aria-expanded", "true");
+  hide.append(chevronIcon("down"));
+  hide.addEventListener("click", () => foldChoices(`${state.leaf}\n${asked}`));
+  top.append(hide);
+  head.append(top);
   const many = found.options.some((option) => option.checked !== null);
   head.append(el("span", "choices-hint", many ? "Tap to tick, then Submit" : `${found.options.length} options`));
+  if (typing) head.append(el("span", "choices-typing", TYPE_HINT));
+  if (held) head.append(held);
   const list = el("div", "choices-list");
   list.append(
     ...found.options.map((option, index) => {
@@ -989,12 +1225,181 @@ function renderChoices(found) {
       text.append(el("span", "choice-label", option.typed ? "Type an answer" : option.label));
       if (option.detail) text.append(el("span", "choice-detail", option.detail));
       button.append(badge, text);
+      button.disabled = offer !== "open";
       button.addEventListener("click", () => void answer(index));
       return button;
     }),
   );
   els.choices.replaceChildren(head, list);
-  els.choices.hidden = false;
+  list.scrollTop = scrolled;
+}
+
+function chevronIcon(direction) {
+  const svg = icon("chevron");
+  svg.classList.add("chevron", direction);
+  return svg;
+}
+
+/** Folds the menu card into a bar over the input, or opens it again ("" opens). */
+function foldChoices(fold) {
+  choicesFolded = fold;
+  renderChoices(shownChoices());
+  fitScreenAnchor();
+  if (state.stickToBottom) els.wrap.scrollTop = els.wrap.scrollHeight;
+}
+
+/** What a terminal's menu offers now: see `TeraxScreen.menuState`. */
+function menuOffer(leaf, key) {
+  return TeraxScreen.menuState(state.sentPrompt.get(leaf), key, Date.now(), MENU_RETRY_MS, idsSent);
+}
+
+/**
+ * The line a menu shows while an answer to it failed: Retry resends that same answer under the
+ * same request ids, so a key that did reach the terminal does not run again. A new answer waits
+ * until the live screen shows the menu changed or gone.
+ */
+function heldAnswer(leaf, key, offer, className) {
+  if (offer !== "retry" && offer !== "unconfirmed") return null;
+  const guard = state.sentPrompt.get(leaf);
+  const row = el("div", className);
+  if (offer === "retry") {
+    row.append(el("span", "held-text", "Your answer did not reach the terminal yet."));
+    const retry = el("button", "held-retry", "Retry");
+    retry.type = "button";
+    retry.addEventListener("click", () => void answerMenu(leaf, key, [], guard));
+    const discard = el("button", "held-retry", "Discard");
+    discard.type = "button";
+    discard.addEventListener("click", () => discardAnswer(leaf, guard));
+    row.append(retry, discard);
+  } else {
+    const text = guard?.discarded
+      ? "Answer discarded. Part of it may have reached the terminal; the menu comes back once the terminal shows where it stands."
+      : "Terax could not confirm your answer. Check the terminal; the menu comes back once it shows the result.";
+    row.append(el("span", "held-text", text));
+    const check = el("button", "held-retry", "Check again");
+    check.type = "button";
+    check.addEventListener("click", () => void checkAgain(leaf));
+    row.append(check);
+  }
+  return row;
+}
+
+/** Reads the terminal's live screen now for a held answer, and says what it found. */
+async function checkAgain(leaf) {
+  const outcome = await recheckAnswer(leaf);
+  if (outcome === "held") toast("The terminal still shows this menu. It comes back once the answer's keys have surely settled.");
+  else if (outcome === "unknown") toast("Could not read the terminal; Terax tries again shortly.", true);
+}
+
+/** Gives up a failed answer; a fresh screen of the terminal says when its menu may be answered again. */
+function discardAnswer(leaf, guard) {
+  if (!TeraxScreen.discardAnswer(state.sentPrompt, leaf, guard)) return;
+  refreshMenus();
+  void recheckAnswer(leaf);
+}
+
+/**
+ * The menu card for the terminal on screen, none while a permission request holds it or the
+ * Question cards setting is off. An answer's keys only disable its buttons: hiding it made a
+ * multi-select vanish and return on every tick.
+ */
+function shownChoices() {
+  if (!prefs.cards || !state.text || state.decisions.some((item) => item.leaf === state.leaf)) return null;
+  return TeraxScreen.choices(state.text);
+}
+
+/** Shows the menus again where an answer stopped holding them. */
+function refreshMenus() {
+  renderAgents();
+  if (!state.text) return;
+  renderChoices(shownChoices());
+  fitScreenAnchor();
+  if (state.stickToBottom) els.wrap.scrollTop = els.wrap.scrollHeight;
+}
+
+// A key that got no answer has settled on the Mac by then; a fresh screen then says what happened.
+const ANSWER_RECHECK_MS = 91000;
+const ANSWER_SETTLE_MS = 90000;
+
+/**
+ * One answer to a terminal's menu, from either view; a second waits until this one has settled.
+ * An answer that failed is held with its keys and request ids; answering that menu again retries it.
+ */
+async function answerMenu(leaf, key, keys, retryOf) {
+  const pending = TeraxScreen.answerMenu(state.sentPrompt, leaf, key, keys, {
+    send: (name, rid) => queued(() => sendNow("key", { key: name }, leaf, rid)),
+    now: Date.now,
+    retryMs: MENU_RETRY_MS,
+    newId: newRequestId,
+    idsSent: () => idsSent,
+    retryOf,
+  });
+  refreshMenus();
+  const result = await pending;
+  if (result === "sent") setTimeout(refreshMenus, MENU_RETRY_MS + 100);
+  else if (result === "failed") {
+    refreshMenus();
+    scheduleRecheck(leaf, ANSWER_RECHECK_MS, 0);
+  }
+  return result;
+}
+
+// One pending recheck per terminal with a held answer.
+const recheckTimers = new Map();
+
+function scheduleRecheck(leaf, delay, tries) {
+  clearTimeout(recheckTimers.get(leaf));
+  recheckTimers.set(
+    leaf,
+    setTimeout(() => {
+      recheckTimers.delete(leaf);
+      void recheckAnswer(leaf, tries);
+    }, delay),
+  );
+}
+
+/** The link works again: held answers waiting on an unreadable screen look at once. */
+function recheckHeldAnswers() {
+  for (const [leaf, guard] of state.sentPrompt) {
+    if (guard.failed && recheckTimers.has(leaf)) void recheckAnswer(leaf);
+  }
+}
+
+/**
+ * A failed answer asks the terminal's own live screen, read for it now whatever view is shown
+ * (never the Agents view's data, which can be older), whether its menu changed or went, by the
+ * same rules as the terminal view. A terminal that is gone frees it. A screen it cannot read is
+ * asked again with backoff for as long as the page is open (`recheckDelay`); one that still shows
+ * the menu is asked again once the answer's keys have surely settled. "released", "held" or
+ * "unknown".
+ */
+async function recheckAnswer(leaf, tries = 0) {
+  const guard = state.sentPrompt.get(leaf);
+  if (!guard?.failed) return "released";
+  clearTimeout(recheckTimers.get(leaf));
+  recheckTimers.delete(leaf);
+  let text = null;
+  try {
+    const screen = await api("screen", { leaf, lines: SCREEN_LINES });
+    text = typeof screen?.text === "string" ? screen.text : null;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 400 && /terminal/i.test(error.message)) text = "";
+  }
+  if (state.sentPrompt.get(leaf) !== guard) return "released";
+  if (text === null) {
+    if (!recheckTimers.has(leaf)) scheduleRecheck(leaf, TeraxScreen.recheckDelay(tries), tries + 1);
+    return "unknown";
+  }
+  const now = Date.now();
+  if (TeraxScreen.guardReleased(guard, TeraxScreen.menuKeyOf(text), now, idsSent)) {
+    state.sentPrompt.delete(leaf);
+    refreshMenus();
+    return "released";
+  }
+  if (!guard.sending && guard.failed && !recheckTimers.has(leaf) && TeraxScreen.menuState(guard, guard.key, now, MENU_RETRY_MS, idsSent) === "unconfirmed") {
+    scheduleRecheck(leaf, Math.max(0, guard.at + ANSWER_SETTLE_MS - now) + 1000, 0);
+  }
+  return "held";
 }
 
 /**
@@ -1004,20 +1409,19 @@ function renderChoices(found) {
 async function answer(index) {
   const found = state.choices;
   const leaf = state.leaf;
-  if (!found) return;
+  if (!found || leaf === null) return;
+  const key = TeraxScreen.menuKey(TeraxScreen.question(state.text), found);
+  if (menuOffer(leaf, key) !== "open") return;
   const typed = found.options[index].typed;
   // Focus inside the tap itself, or iOS will not open the keyboard. Any other answer needs no
   // typing, so the keyboard goes away.
   if (typed) {
-    els.input.placeholder = "Your answer";
+    els.input.placeholder = TYPE_HINT;
     els.input.focus();
   } else {
     els.input.blur();
   }
-  renderChoices(null);
-  for (const key of TeraxScreen.keysFor(found.selected, index, !typed)) {
-    if (!(await send("key", { key }, leaf))) return;
-  }
+  await answerMenu(leaf, key, TeraxScreen.keysFor(found.selected, index, !typed));
 }
 
 // Agents whose conversation Terax can read (their hooks report a transcript).
@@ -1061,7 +1465,7 @@ function setMode(mode) {
   renderMode();
   if (mode === "terminal" && state.text) {
     renderScreenText(state.text);
-    renderChoices(state.decisions.some((item) => item.leaf === state.leaf) ? null : TeraxScreen.choices(state.text));
+    renderChoices(shownChoices());
     els.wrap.scrollTop = els.wrap.scrollHeight;
   }
   kick();
@@ -1198,7 +1602,7 @@ function renderDecision() {
   els.decision.hidden = !decision || prefs.view !== "terminals";
   if (!decision) {
     els.decision.replaceChildren();
-    if (state.text) renderChoices(TeraxScreen.choices(state.text));
+    if (state.text) renderChoices(shownChoices());
     return;
   }
   renderChoices(null);
@@ -1234,9 +1638,10 @@ async function decide(decision, answer) {
     toast(answer.behavior === "deny" ? "Denied" : "Allowed");
   } catch (error) {
     handleError(error);
-    // Answered elsewhere: the next watch drops it from the list.
     toast(error.message || "Could not answer", true);
-    state.decisions = state.decisions.filter((item) => item.id !== decision.id);
+    // The card stays and the next watch sends the whole list again: it drops a request answered
+    // elsewhere and keeps one the hook still waits on.
+    state.versions.decisions = null;
   } finally {
     state.answering = null;
     renderDecision();
@@ -1248,6 +1653,17 @@ async function decide(decision, answer) {
 function nearBottom() {
   const el = els.wrap;
   return el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+}
+
+/**
+ * The live screen of the terminal shown no longer has the menu an answer went to: an identical
+ * question asked again shows at once instead of after MENU_RETRY_MS. Only a live screen may do
+ * this; the Agents view's data can be older than the answer.
+ */
+function releaseAnsweredGuard(leaf, text) {
+  const guard = state.sentPrompt.get(leaf);
+  if (!guard) return;
+  if (TeraxScreen.guardReleased(guard, TeraxScreen.menuKeyOf(text), Date.now(), idsSent)) state.sentPrompt.delete(leaf);
 }
 
 /** A screen from a watch: the text, and the visible lines in their real colours. */
@@ -1268,6 +1684,7 @@ function applyScreen(result) {
     }
   }
   state.text = typeof result.text === "string" ? result.text : "";
+  releaseAnsweredGuard(state.leaf, state.text);
   state.styled =
     Array.isArray(result.lines) && Array.isArray(result.styles) && Number.isSafeInteger(result.from)
       ? { from: result.from, lines: result.lines, styles: result.styles, blank: Number.isSafeInteger(result.blank) ? Math.max(0, result.blank) : 0 }
@@ -1279,7 +1696,7 @@ function applyScreen(result) {
     els.screen.hidden = false;
   }
   renderScreenText(state.text);
-  renderChoices(state.decisions.some((item) => item.leaf === state.leaf) ? null : TeraxScreen.choices(state.text));
+  renderChoices(shownChoices());
   // The answer buttons change the terminal's height.
   fitScreenAnchor();
   if (state.stickToBottom) els.wrap.scrollTop = els.wrap.scrollHeight;
@@ -1350,6 +1767,8 @@ async function watchLoop() {
         continue;
       }
       for (const leaf of params.seen) state.seenLeaves.delete(leaf);
+      // A new alert answered the watch; it came with the reply and shows as a banner.
+      if (result?.nudge) continue;
       applyWatch(result, params);
     } catch (error) {
       clearTimeout(limit);
@@ -1412,20 +1831,28 @@ const queued = lane();
 const macQueued = lane();
 
 /** The terminal is the one shown when the user tapped, even if they switch before it is sent. */
+const SEND_TIMEOUT_MS = 15000;
+
 function send(method, params, leaf = state.leaf) {
-  return queued(() => sendNow(method, params, leaf));
+  return queued(async () => (await sendNow(method, params, leaf)).ok);
 }
 
-async function sendNow(method, params, leaf) {
-  if (leaf === null) return false;
+/** `{ ok }`, plus the refusal's `code` when Terax gave one. `rid` is reused for a retried send. */
+async function sendNow(method, params, leaf, rid) {
+  if (leaf === null) return { ok: false, code: null };
+  // A stalled link must not hold the send queue (and an answer's guard) for minutes.
+  const controller = new AbortController();
+  const limit = setTimeout(() => controller.abort(new DOMException("timeout", "TimeoutError")), SEND_TIMEOUT_MS);
   try {
-    await api(method, { leaf, ...params });
+    await api(method, { leaf, ...params }, { signal: controller.signal, rid });
     if (leaf === state.leaf) state.stickToBottom = true;
-    return true;
+    return { ok: true, code: null };
   } catch (error) {
     handleError(error);
-    toast(error.message || "Could not send", true);
-    return false;
+    toast(aborted(error) || controller.signal.aborted ? "Could not send: no answer from Terax" : error.message || "Could not send", true);
+    return { ok: false, code: error instanceof ApiError ? error.code : null };
+  } finally {
+    clearTimeout(limit);
   }
 }
 
@@ -1439,13 +1866,102 @@ function autosize() {
   els.input.style.height = `${Math.min(els.input.scrollHeight, 120)}px`;
 }
 
+// One send at a time: the text leaves the input at once, so a second tap cannot send it again.
+// A send that was not confirmed is kept apart, above the input, with its own request id: Retry
+// sends it again under that id, so if the first try did arrive Terax does not run it twice. It is
+// never merged into what was typed since, which stays as it is.
+let submitting = false;
+let unsentSeq = 0;
+// `{ id, text, leaf, rid, at, seq, code }`, oldest first.
+let unsent = [];
+
+function holdUnsent(text, leaf, rid, at, seq, code) {
+  unsentSeq += 1;
+  unsent.push({ id: unsentSeq, text, leaf, rid, at, seq, code });
+  renderUnsent();
+}
+
+function dropUnsent(item) {
+  unsent = unsent.filter((other) => other !== item);
+  renderUnsent();
+}
+
+/** Sends `text` to `leaf` under `rid`; one that is not confirmed is held for Retry. */
+async function sendText(text, leaf, rid, at, seq) {
+  const result = await queued(() => sendNow("send", { text, enter: true }, leaf, rid));
+  if (result.ok) return true;
+  holdUnsent(text, leaf, rid, at, seq, result.code);
+  return false;
+}
+
+function freshSend(text, leaf) {
+  const rid = newRequestId();
+  return sendText(text, leaf, rid, Date.now(), idsSent);
+}
+
+async function retryUnsent(item) {
+  dropUnsent(item);
+  if (TeraxScreen.unsentOffer(item, Date.now(), idsSent) === "retry") {
+    await sendText(item.text, item.leaf, item.rid, item.at, item.seq);
+  } else {
+    await freshSend(item.text, item.leaf);
+  }
+}
+
+/** The sends to the terminal on screen that were not confirmed, each with Retry and Discard. */
+function renderUnsent() {
+  const items = unsent.filter((item) => item.leaf === state.leaf);
+  els.unsent.hidden = items.length === 0;
+  els.unsent.replaceChildren(
+    ...items.map((item) => {
+      const offer = TeraxScreen.unsentOffer(item, Date.now(), idsSent);
+      const row = el("div", "unsent-row");
+      const label = offer === "retry" && !item.warned ? "Not confirmed" : "May have run";
+      row.append(el("span", "unsent-label", label), el("span", "unsent-text", item.text));
+      if (item.warned) {
+        row.append(el("span", "unsent-warning", "It may already have run. Check the terminal; Edit again makes it a new send."));
+      }
+      const again = el("button", "unsent-action", offer === "retry" ? "Retry" : "Send again");
+      again.type = "button";
+      again.title = offer === "retry" ? "Sent once at most, even if the first try arrived" : "Check the terminal first: this is a new send";
+      again.addEventListener("click", () => void retryUnsent(item));
+      const edit = el("button", "unsent-action", item.warned ? "Edit anyway" : "Edit");
+      edit.type = "button";
+      edit.addEventListener("click", () => {
+        if (els.input.value) {
+          toast("Clear the input first", true);
+          return;
+        }
+        if (TeraxScreen.unsentEdit(item, Date.now(), idsSent) === "warn") {
+          renderUnsent();
+          return;
+        }
+        dropUnsent(item);
+        els.input.value = item.text;
+        autosize();
+        els.input.focus();
+      });
+      const discard = el("button", "unsent-action", "Discard");
+      discard.type = "button";
+      discard.addEventListener("click", () => dropUnsent(item));
+      row.append(again, edit, discard);
+      return row;
+    }),
+  );
+}
+
 els.form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (submitting) return;
+  submitting = true;
   const text = els.input.value;
-  if (await send("send", { text, enter: true })) {
-    els.input.value = "";
-    els.input.placeholder = "Reply or command";
-    autosize();
+  const leaf = state.leaf;
+  els.input.value = "";
+  autosize();
+  try {
+    if (await freshSend(text, leaf)) els.input.placeholder = "Reply or command";
+  } finally {
+    submitting = false;
   }
 });
 
@@ -1748,7 +2264,8 @@ function notifyHint() {
 
 function renderSettings() {
   els.colorToggle.checked = prefs.color;
-  els.notifyToggle.checked = prefs.notify;
+  els.cardsToggle.checked = prefs.cards;
+  els.notifyToggle.checked = notifyWant ?? prefs.notify;
   els.notifyToggle.disabled = !pushSupported();
   els.notifySub.textContent = notifyHint();
   renderAlertPrefs();
@@ -1805,8 +2322,28 @@ for (const button of els.mode.querySelectorAll("button")) {
 }
 
 // The header bell, beside Rest: one tap turns alerts on or off. A browser without push keeps a
-// dim bell whose tap says why.
+// dim bell whose tap says why. The bell and the settings switch share one change at a time; a
+// choice made while one runs is applied after it, so the last choice wins.
 let notifyPending = false;
+let notifyWant = null;
+
+async function requestNotifications(on) {
+  notifyWant = on;
+  if (notifyPending) return;
+  notifyPending = true;
+  renderSettings();
+  try {
+    for (let applied = null; notifyWant !== applied; ) {
+      applied = notifyWant;
+      await setNotifications(applied);
+    }
+  } finally {
+    notifyWant = null;
+    notifyPending = false;
+    renderSettings();
+  }
+}
+
 function renderNotifyButton() {
   const button = els.notifyButton;
   const supported = pushSupported();
@@ -1850,12 +2387,7 @@ els.notifyButton.addEventListener("click", () => {
     toast(notifyHint(), true);
     return;
   }
-  notifyPending = true;
-  renderNotifyButton();
-  void setNotifications(!prefs.notify).finally(() => {
-    notifyPending = false;
-    renderNotifyButton();
-  });
+  void requestNotifications(!prefs.notify);
 });
 
 els.settingsOpen.addEventListener("click", () => {
@@ -1874,7 +2406,15 @@ els.colorToggle.addEventListener("change", () => {
   savePrefs();
   if (state.text) renderScreenText(state.text);
 });
-els.notifyToggle.addEventListener("change", () => void setNotifications(els.notifyToggle.checked));
+els.cardsToggle.addEventListener("change", () => {
+  prefs.cards = els.cardsToggle.checked;
+  savePrefs();
+  if (!state.text) return;
+  renderChoices(shownChoices());
+  fitScreenAnchor();
+  if (state.stickToBottom) els.wrap.scrollTop = els.wrap.scrollHeight;
+});
+els.notifyToggle.addEventListener("change", () => void requestNotifications(els.notifyToggle.checked));
 
 // Notifications: the page subscribes through a service worker and hands Terax the subscription.
 // Terax sends each alert encrypted for this browser, so the push service relays only ciphertext.
@@ -1899,13 +2439,18 @@ async function subscribePush() {
   await navigator.serviceWorker.ready;
   const { key } = await api("push.key");
   const applicationServerKey = base64UrlBytes(key);
-  let subscription = await registration.pushManager.getSubscription();
-  if (subscription && !sameBytes(subscription.options?.applicationServerKey, applicationServerKey)) {
-    await subscription.unsubscribe();
-    subscription = null;
-  }
-  subscription ??= await subscribeAgain(registration, applicationServerKey);
-  await api("push.subscribe", { ...subscription.toJSON(), prefs: prefs.alerts });
+  await TeraxScreen.handOverSubscription({
+    current: async () => {
+      const subscription = await registration.pushManager.getSubscription();
+      if (subscription && sameBytes(subscription.options?.applicationServerKey, applicationServerKey)) return subscription;
+      await subscription?.unsubscribe();
+      return subscribeAgain(registration, applicationServerKey);
+    },
+    send: (subscription) => api("push.subscribe", { ...subscription.toJSON(), prefs: prefs.alerts }),
+    // Its push service no longer knows it (Terax was told 404 or 410): a new one replaces it.
+    drop: (subscription) => subscription.unsubscribe().catch(() => {}),
+    fresh: () => subscribeAgain(registration, applicationServerKey),
+  });
 }
 
 // The browser's push service can refuse a subscription made right after the previous one was
@@ -1960,18 +2505,32 @@ async function setNotifications(on) {
 }
 
 /** Renews the subscription on each load, so Terax has it again after it restarted. */
+const RENEW_TIMEOUT_MS = 20000;
+
 async function resumeNotifications() {
-  if (!prefs.notify || !pushSupported()) return;
+  if (!prefs.notify || !pushSupported() || notifyPending) return;
   if (Notification.permission !== "granted") {
     prefs.notify = false;
     storageSet(localStorage, PREFS_KEY, JSON.stringify(prefs));
     return;
   }
+  notifyPending = true;
+  renderSettings();
   try {
-    await subscribePush();
+    // A worker that never gets ready must not keep the bell and switch locked.
+    await Promise.race([
+      subscribePush(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("renewal timed out")), RENEW_TIMEOUT_MS)),
+    ]);
   } catch (error) {
     console.warn("[terax] could not renew notifications:", error);
+  } finally {
+    notifyPending = false;
+    renderSettings();
   }
+  // The switch was used while the renewal ran.
+  if (notifyWant !== null && notifyWant !== prefs.notify) void requestNotifications(notifyWant);
+  else notifyWant = null;
 }
 
 navigator.serviceWorker?.addEventListener("message", (event) => {
@@ -1991,12 +2550,31 @@ els.toBottom.addEventListener("click", () => {
 window.addEventListener("resize", applyFont);
 document.addEventListener("visibilitychange", () => {
   syncClock();
-  if (!document.hidden) {
+  if (document.hidden) {
+    stopRinger();
+    // A locked phone still holds its watch open for a while; tell Terax it is
+    // away so alerts come by push meanwhile. The next request clears it.
+    watchAbort?.abort();
+    goneAway();
+  } else {
     tickClocks();
     kick();
     void refreshMac();
+    proveAlerts();
+    renewNotifications();
     nudgeNotifyButton();
   }
+});
+window.addEventListener("pagehide", goneAway);
+// Notifications are one switch for the browser: a change in another tab of the page holds here too,
+// so this tab never turns them back on.
+window.addEventListener("storage", (event) => {
+  if (event.key !== PREFS_KEY && event.key !== null) return;
+  const notify = TeraxScreen.storedNotify(event.newValue);
+  if (notify === prefs.notify) return;
+  prefs.notify = notify;
+  renderSettings();
+  renderNotifyButton();
 });
 window.addEventListener("online", kick);
 window.addEventListener("offline", () => linkTrouble(new TypeError("offline")));
@@ -2174,11 +2752,12 @@ function agentLanes() {
     });
   }
   const sessions = Array.isArray(state.mac?.sessions) ? state.mac.sessions : [];
+  const keys = TeraxScreen.sessionKeys(sessions);
   sessions.forEach((session, index) => {
     if (num(session.leaf) != null) return;
     const status = sessionState(session);
     const card = {
-      key: `m${index}`,
+      key: keys[index],
       leaf: null,
       agentKey: ICONS[session.agent] ? session.agent : "agent",
       agent: AGENT_NAMES[session.agent] ?? "Agent",
@@ -2311,18 +2890,15 @@ function decisionBody(card) {
 }
 
 /** The agent's own menu, read from its screen, as buttons that press the keys for you. */
-// The pointer moves while an answer's keys arrive, so a menu is known by its question, labels and ticks.
-function menuKey(asked, found) {
-  return [asked || "", ...found.options.map((option) => `${option.checked ? "x" : "-"}${option.label}`)].join("\n");
-}
-
 function menuBody(card, found) {
   const asked = TeraxScreen.question(card.info.prompt);
-  const answered = state.sentPrompt.get(card.leaf);
-  const sent =
-    answered?.key === menuKey(asked, found) && Date.now() - answered.at < MENU_RETRY_MS;
+  const menuKey = TeraxScreen.menuKey(asked, found);
+  const offer = menuOffer(card.leaf, menuKey);
+  const sent = offer !== "open";
   const nodes = [];
   if (asked) nodes.push(el("div", "a-question", asked));
+  const held = heldAnswer(card.leaf, menuKey, offer, "a-held");
+  if (held) nodes.push(held);
   const list = el("div", "a-options");
   found.options.forEach((option, index) => {
     const button = el("button", "a-option");
@@ -2344,25 +2920,16 @@ function menuBody(card, found) {
 
 async function answerFromCard(card, found, index) {
   const option = found.options[index];
+  const key = TeraxScreen.menuKey(TeraxScreen.question(card.info.prompt), found);
+  if (menuOffer(card.leaf, key) !== "open") return;
+  // The free-text row takes only the pointer; the answer is typed in the terminal's input. Focus
+  // inside the tap itself, or iOS will not open the keyboard.
   if (option.typed) {
     openFromCard(card, "terminal");
-    els.input.placeholder = "Your answer";
+    els.input.placeholder = TYPE_HINT;
     els.input.focus();
-    return;
   }
-  state.sentPrompt.set(card.leaf, {
-    key: menuKey(TeraxScreen.question(card.info.prompt), found),
-    at: Date.now(),
-  });
-  renderAgents();
-  setTimeout(renderAgents, MENU_RETRY_MS + 100);
-  for (const key of TeraxScreen.keysFor(found.selected, index, true)) {
-    if (!(await send("key", { key }, card.leaf))) {
-      state.sentPrompt.delete(card.leaf);
-      renderAgents();
-      return;
-    }
-  }
+  await answerMenu(card.leaf, key, TeraxScreen.keysFor(found.selected, index, !option.typed));
 }
 
 function needsCard(card) {
@@ -2377,7 +2944,6 @@ function needsCard(card) {
   } else if (found) {
     node.append(...menuBody(card, found));
   } else {
-    state.sentPrompt.delete(card.leaf);
     const text = card.info?.last || card.detail;
     if (text) node.append(quote(text, 4));
     if (card.leaf != null) node.append(el("p", "a-hint", "Answer it in the terminal."));
@@ -2808,8 +3374,9 @@ function renderAfterDone(afterDone) {
 }
 
 // Rings whatever view is open, so an alarm reaches a phone left on a terminal.
+// A hidden page leaves the ringing to the alarm push, and syncs again when it is shown.
 function syncRinger(afterDone) {
-  if (afterDone?.alarm === true) startRinger();
+  if (afterDone?.alarm === true && !document.hidden) startRinger();
   else stopRinger();
 }
 
@@ -2903,16 +3470,23 @@ function renderFresh() {
   }
 }
 
+// Status polls, refreshes and actions all write `state.mac`; a reply that may be older than the one
+// on screen is dropped. start() stops the page before any of them when screen.js did not load.
+const macReplies = globalThis.TeraxScreen ? TeraxScreen.macReplies() : null;
+
 async function refreshFromMac() {
   if (state.refreshing || state.stopped) return;
   state.refreshing = true;
   renderFresh();
+  const ticket = macReplies.begin("status");
   try {
-    state.mac = await api("mac.status", { refresh: true });
+    const status = await api("mac.status", { refresh: true });
+    if (macReplies.settle(ticket, true)) state.mac = status;
     state.refreshedAt = Date.now();
     renderMac();
     setTimeout(renderFresh, 4100);
   } catch (error) {
+    macReplies.settle(ticket, false);
     if (macRefused(error)) {
       toast("MenuTools sharing is off in Terax");
     } else if (error instanceof ApiError && error.status === 503) {
@@ -2987,11 +3561,15 @@ function showMacMissing(message) {
 
 async function refreshMac() {
   if (state.stopped || document.hidden) return;
+  const ticket = macReplies.begin("status");
   try {
-    state.mac = await api("mac.status");
+    const status = await api("mac.status");
     setMacShared(true);
+    if (!macReplies.settle(ticket, true)) return;
+    state.mac = status;
     renderMac();
   } catch (error) {
+    macReplies.settle(ticket, false);
     if (macRefused(error)) return;
     if (error instanceof ApiError && error.status === 503) {
       showMacMissing(error.message);
@@ -3014,9 +3592,13 @@ function macAction(params) {
   return macQueued(async () => {
     state.macBusy = true;
     renderMac();
+    const ticket = macReplies.begin("action");
     try {
-      state.mac = await api("mac.action", params);
+      const status = await api("mac.action", params);
+      macReplies.settle(ticket, true);
+      state.mac = status;
     } catch (error) {
+      macReplies.settle(ticket, false);
       // MenuTools refusing an action (400), being closed (503) or not shared (403) says nothing about the link.
       if (macRefused(error)) return;
       if (!(error instanceof ApiError && (error.status === 400 || error.status === 503))) handleError(error);
@@ -3148,6 +3730,16 @@ async function pairWith(pairingKey) {
   }
 }
 
+/** Whether the device this phone already holds still opens a session: "open", "unpaired" or "unreachable". */
+async function trySavedDevice() {
+  try {
+    await connect();
+    return "open";
+  } catch (error) {
+    return error instanceof ApiError && error.unpaired ? "unpaired" : "unreachable";
+  }
+}
+
 function takeLeafFromAddress() {
   const match = /(?:^|[#&])leaf=(\d{1,9})(?:&|$)/.exec(location.hash);
   if (!match) return null;
@@ -3172,7 +3764,10 @@ async function start() {
   }
   const pairingKey = takePairingKey();
   device = loadDevice();
-  if (pairingKey) {
+  const saved = pairingKey && device ? await trySavedDevice() : null;
+  const plan = TeraxScreen.pairingPlan(Boolean(pairingKey), Boolean(device), saved);
+  if (plan === "drop") storageRemove(sessionStorage, PENDING_KEY);
+  if (plan === "pair") {
     const problem = await pairWith(pairingKey);
     if (problem) {
       stop(problem);
@@ -3192,6 +3787,7 @@ async function start() {
   showView(prefs.view, false);
   renderNotifyButton();
   await refreshMac();
+  renewedAt = Date.now();
   void resumeNotifications().then(() => {
     renderNotifyButton();
     nudgeNotifyButton();

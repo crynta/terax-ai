@@ -6,7 +6,9 @@ const terminal = {
   revision: 1,
   text: "hello",
   scroll: null as "report" | "arrows" | null,
+  foreground: 1,
 };
+const theme = { key: "dark" };
 const native = { invoke: vi.fn() };
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -24,7 +26,7 @@ vi.mock("@/modules/terminal/lib/terminalSessionApi", () => ({
       styles: [{ fg: 1, bg: 2, flags: 0 }],
     },
     cols: 80,
-    foreground: 1,
+    foreground: terminal.foreground,
     background: 2,
   }),
 }));
@@ -62,6 +64,7 @@ function server(withDash = false) {
     agentKey: (agent) => agent,
     warmTab,
     seen,
+    themeKey: () => theme.key,
     dash: withDash
       ? {
           sessions: () => ({
@@ -104,6 +107,8 @@ beforeEach(() => {
   terminal.revision = 1;
   terminal.text = "hello";
   terminal.scroll = null;
+  terminal.foreground = 1;
+  theme.key = "dark";
   native.invoke.mockReset();
   warmTab.mockReset();
   seen.mockReset();
@@ -352,6 +357,136 @@ describe("watch", () => {
       wait: 0,
     })) as Reply;
     expect(reply.dash.agents).toMatchObject([{ leaf: 1, prompt: null }]);
+  });
+
+  it("delivers a chat read with a later watch when the screen answered first", async () => {
+    native.invoke.mockResolvedValue({
+      available: true,
+      version: "v2",
+      items: [{ role: "assistant", text: "working" }],
+    });
+    const watches = server();
+    const had = (await watches.watch({
+      watcher: "w",
+      leaf: 1,
+      wait: 0,
+    })) as Reply;
+    let since: Record<string, string> = {
+      list: had.list.version,
+      decisions: had.decisions.version,
+      screen: had.screen.version,
+      chat: "v1",
+    };
+    const chats: unknown[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      terminal.revision += 1;
+      terminal.text = `output ${i}`;
+      const reply = (await watches.watch({
+        watcher: "w",
+        leaf: 1,
+        view: "chat",
+        since,
+        wait: 20000,
+      })) as Reply;
+      expect(reply.screen).toBeDefined();
+      if (reply.chat) {
+        chats.push(reply.chat);
+        since = { ...since, chat: reply.chat.version };
+      }
+      since = { ...since, screen: reply.screen.version };
+      await vi.advanceTimersByTimeAsync(300);
+    }
+    expect(chats).toEqual([
+      {
+        available: true,
+        version: "v2",
+        items: [{ role: "assistant", text: "working" }],
+      },
+    ]);
+    expect(native.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("wakes a waiting watch when the theme changes the screen's colours", async () => {
+    const { watches, reply: had } = await first({ wait: 0 });
+    const since = {
+      list: had.list.version,
+      decisions: had.decisions.version,
+      screen: had.screen.version,
+    };
+    let answered: Reply | null = null;
+    void watches
+      .watch({ watcher: "w", leaf: 1, since, wait: 20000 })
+      .then((value) => {
+        answered = value as Reply;
+      });
+    terminal.foreground = 9;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(answered).toBeNull();
+    theme.key = "light";
+    await vi.advanceTimersByTimeAsync(150);
+    expect((answered as unknown as Reply | null)?.screen).toMatchObject({
+      fg: 9,
+    });
+  });
+
+  it("asks for the whole brief again after a failed read", async () => {
+    terminals = [listed(1, { agentStatus: "waiting" })];
+    native.invoke
+      .mockResolvedValueOnce({ available: true, version: "b1", files: 1 })
+      .mockRejectedValueOnce(new Error("busy"))
+      .mockResolvedValue({ available: true, unchanged: true, version: "b1" });
+    const watches = server(true);
+    for (let i = 0; i < 3; i += 1) {
+      await watches.watch({ watcher: "w", dash: true, wait: 0 });
+      await vi.advanceTimersByTimeAsync(15_001);
+    }
+    expect(native.invoke.mock.calls.map((call) => call[1])).toEqual([
+      { pane: 1, since: null },
+      { pane: 1, since: "b1" },
+      { pane: 1, since: null },
+    ]);
+  });
+
+  it("answers waiting phones and forgets their state when phone access stops", async () => {
+    native.invoke.mockResolvedValue({
+      available: true,
+      unchanged: true,
+      version: "v1",
+    });
+    const watches = server();
+    const had = (await watches.watch({
+      watcher: "w",
+      leaf: 1,
+      view: "chat",
+      since: { chat: "v1" },
+      wait: 0,
+    })) as Reply;
+    expect(native.invoke).toHaveBeenCalledTimes(1);
+    const waiting = watches.watch({
+      watcher: "w",
+      leaf: 1,
+      view: "chat",
+      since: {
+        list: had.list.version,
+        decisions: had.decisions.version,
+        screen: had.screen.version,
+        chat: "v1",
+      },
+      wait: 20000,
+    });
+    watches.reset();
+    await expect(waiting).resolves.toEqual({ unchanged: true });
+    // The page's chat read time was forgotten, so a new page reads at once.
+    await watches.watch({
+      watcher: "w",
+      leaf: 1,
+      view: "chat",
+      since: { chat: "v1" },
+      wait: 0,
+    });
+    expect(native.invoke).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(native.invoke).toHaveBeenCalledTimes(2);
   });
 
   it("answers every waiting phone when Terax reloads", async () => {

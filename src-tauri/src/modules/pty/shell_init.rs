@@ -395,7 +395,8 @@ mod unix {
         let (shell, shell_path) = Shell::resolve(shell_override);
         let mut cmd = CommandBuilder::new(&shell_path);
         super::apply_common(&mut cmd, cwd, blocks, control.as_ref());
-        apply_shell_init(&mut cmd, &shell, &shell_path);
+        let inherited = std::env::var("ZDOTDIR").ok();
+        apply_shell_init(&mut cmd, &shell, &shell_path, inherited.as_deref());
         Ok(cmd)
     }
 
@@ -439,13 +440,18 @@ mod unix {
                 .is_some_and(|name| name.starts_with("terax"))
     }
 
-    fn apply_shell_init(cmd: &mut CommandBuilder, shell: &Shell, shell_path: &str) {
+    fn apply_shell_init(
+        cmd: &mut CommandBuilder,
+        shell: &Shell,
+        shell_path: &str,
+        inherited_zdotdir: Option<&str>,
+    ) {
         match shell {
             Shell::Zsh => {
                 match prepare_zdotdir() {
                     Ok(zdotdir) => {
                         // Guard against Terax-in-Terax :)
-                        match user_zdotdir_for(std::env::var("ZDOTDIR").ok().as_deref(), &zdotdir) {
+                        match user_zdotdir_for(inherited_zdotdir, &zdotdir) {
                             UserZdotdir::Set(user) => {
                                 cmd.env("TERAX_USER_ZDOTDIR", user);
                             }
@@ -635,19 +641,22 @@ mod unix {
         fn zsh_starts_from_the_integration_dir_and_forgets_a_stale_user_zdotdir() {
             let mut cmd = CommandBuilder::new("/bin/zsh");
             cmd.env("TERAX_USER_ZDOTDIR", "/left/over/from/a/parent/terminal");
-            apply_shell_init(&mut cmd, &Shell::Zsh, "/bin/zsh");
+            apply_shell_init(&mut cmd, &Shell::Zsh, "/bin/zsh", None);
             let zdotdir = cmd.get_env("ZDOTDIR").expect("ZDOTDIR is set");
             assert!(Path::new(zdotdir).ends_with("shell-integration/zsh"));
             assert!(cmd.get_argv().iter().any(|arg| arg == "-l"));
-            match std::env::var("ZDOTDIR") {
-                Ok(user) if !user.is_empty() && Path::new(&user) != Path::new(zdotdir) => {
-                    assert_eq!(
-                        cmd.get_env("TERAX_USER_ZDOTDIR"),
-                        Some(std::ffi::OsStr::new(&user))
-                    );
-                }
-                _ => assert_eq!(cmd.get_env("TERAX_USER_ZDOTDIR"), None),
-            }
+            assert_eq!(cmd.get_env("TERAX_USER_ZDOTDIR"), None);
+            let mut own = CommandBuilder::new("/bin/zsh");
+            apply_shell_init(
+                &mut own,
+                &Shell::Zsh,
+                "/bin/zsh",
+                Some("/home/me/.config/zsh"),
+            );
+            assert_eq!(
+                own.get_env("TERAX_USER_ZDOTDIR"),
+                Some(std::ffi::OsStr::new("/home/me/.config/zsh"))
+            );
             for file in [".zshenv", ".zprofile", ".zshrc", ".zlogin"] {
                 assert!(Path::new(zdotdir).join(file).is_file(), "{file}");
             }
@@ -656,7 +665,7 @@ mod unix {
         #[test]
         fn builds_unix_fish_launch_with_post_config_rewrap() {
             let mut cmd = CommandBuilder::new("/usr/bin/fish");
-            apply_shell_init(&mut cmd, &Shell::Fish, "/usr/bin/fish");
+            apply_shell_init(&mut cmd, &Shell::Fish, "/usr/bin/fish", None);
             let argv: Vec<_> = cmd
                 .get_argv()
                 .iter()

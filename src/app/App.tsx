@@ -79,6 +79,7 @@ import {
   type ShortcutHandlers,
   type ShortcutId,
   isEditorOwnedShortcut,
+  shouldDeferSidebarToggle,
   shouldDisableAskSelection,
   shouldDisablePaneSwapShortcut,
   tabDigit,
@@ -121,9 +122,11 @@ import {
   disposeSession,
   findLeafCwd,
   hasLeaf,
+  isPeeking,
   isTerminalSurfaceTarget,
   leafIds,
   usePaneZoomStore,
+  usePeekStore,
   navigateFocusedBlocks,
   type PaneActions,
   type PaneBounds,
@@ -968,7 +971,8 @@ export default function App() {
       : null;
 
   const activeFilePath = (() => {
-    if (activeTab?.kind === "editor") return activeTab.path;
+    if (activeTab?.kind === "editor" || activeTab?.kind === "markdown")
+      return activeTab.path || null;
     if (activeTab?.kind === "git-diff") {
       if (/^([A-Za-z]:|\/|\\)/.test(activeTab.path)) return activeTab.path;
       const root = activeTab.repoRoot.replace(/[\\/]+$/, "");
@@ -982,6 +986,12 @@ export default function App() {
     }
     return null;
   })();
+  const statusEmptyLabel =
+    activeTab?.kind === "terminal"
+      ? "no directory"
+      : activeTab?.kind === "editor" && activeTab.untitled
+        ? "Untitled"
+        : null;
   const explorerActiveFilePath =
     activeTab?.kind === "editor" || activeTab?.kind === "markdown"
       ? activeTab.path
@@ -1050,7 +1060,8 @@ export default function App() {
   const splitActivePaneInActiveTab = useCallback(
     (dir: "row" | "col") => {
       const t = tabsRef.current.find((x) => x.id === activeId);
-      if (!t || t.kind !== "terminal") return;
+      if (!t || t.kind !== "terminal" || isPeeking(tabsRef.current, activeId))
+        return;
       splitActivePane(activeId, dir);
     },
     [activeId, splitActivePane],
@@ -1059,6 +1070,7 @@ export default function App() {
   const toggleActivePaneZoom = useCallback(() => {
     const t = tabsRef.current.find((x) => x.id === activeId);
     if (t?.kind !== "terminal" || t.board) return;
+    if (isPeeking(tabsRef.current, activeId)) return;
     usePaneZoomStore.getState().toggle(t.id, leafIds(t.paneTree));
   }, [activeId]);
 
@@ -1079,12 +1091,18 @@ export default function App() {
 
   const swapActivePane = useCallback(
     (direction: "left" | "right" | "up" | "down") => {
+      if (isPeeking(tabsRef.current, activeId)) return;
       swapActivePaneInDirection(activeId, direction, livePaneBounds(activeId));
     },
     [activeId, livePaneBounds, swapActivePaneInDirection],
   );
 
   const handleCloseTabOrPane = useCallback(() => {
+    // The peek is what the user sees; closing ends it, never the hidden tab.
+    if (isPeeking(tabsRef.current, activeId)) {
+      usePeekStore.getState().close();
+      return;
+    }
     const t = tabsRef.current.find((x) => x.id === activeId);
     if (t?.kind === "terminal" && leafIds(t.paneTree).length > 1) {
       closeActivePane(activeId);
@@ -1172,8 +1190,14 @@ export default function App() {
       "pane.splitRight": () => splitActivePaneInActiveTab("row"),
       "pane.splitDown": () => splitActivePaneInActiveTab("col"),
       "pane.zoom": toggleActivePaneZoom,
-      "pane.focusNext": () => focusNextPaneInTab(activeId, 1),
-      "pane.focusPrev": () => focusNextPaneInTab(activeId, -1),
+      "pane.focusNext": () => {
+        if (!isPeeking(tabsRef.current, activeId))
+          focusNextPaneInTab(activeId, 1);
+      },
+      "pane.focusPrev": () => {
+        if (!isPeeking(tabsRef.current, activeId))
+          focusNextPaneInTab(activeId, -1);
+      },
       "pane.swapLeft": () => swapActivePane("left"),
       "pane.swapRight": () => swapActivePane("right"),
       "pane.swapUp": () => swapActivePane("up"),
@@ -1310,15 +1334,11 @@ export default function App() {
         return !(activeTab?.kind === "terminal" && activeTab.blocks === true);
       }
       if (id === "sidebar.toggle") {
-        // Ctrl+B is also Claude Code's "run in background" key. While a terminal
-        // is focused, let Ctrl+B reach the shell/Claude instead of toggling the
-        // sidebar. Ctrl+Shift+B (second binding) still toggles it from anywhere.
         const target =
           (e.target as HTMLElement | null) ?? document.activeElement;
-        const inTerminal = isTerminalSurfaceTarget(target);
-        // Only defer the plain (no-shift) Ctrl/⌘+B binding; the Shift variant
-        // is the always-on toggle and is never claimed by the terminal.
-        return inTerminal && !e.shiftKey;
+        return shouldDeferSidebarToggle(e, () =>
+          isTerminalSurfaceTarget(target),
+        );
       }
       return false;
     },
@@ -1932,6 +1952,7 @@ export default function App() {
                         onOpenCommitFile={openCommitFileDiffTab}
                         onGitHistorySearchHandle={setGitHistoryHandle}
                         onSetMarkdownView={setMarkdownView}
+                        onOpenFile={handleOpenFile}
                         onRunScript={runScriptInNewTab}
                         onSetDocView={setDocView}
                         untitledActions={untitledActions}
@@ -1960,6 +1981,7 @@ export default function App() {
             <StatusBar
               cwd={activeCwd}
               filePath={activeFilePath}
+              emptyLabel={statusEmptyLabel}
               home={home}
               onCd={sendCd}
               onWorkspaceChange={handleWorkspaceChange}

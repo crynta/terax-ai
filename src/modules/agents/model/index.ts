@@ -7,9 +7,14 @@ export {
 } from "./attention";
 export {
   emptyRegistry,
+  type ExpiringSubagents,
+  expiringSubagents,
   needsYou,
+  nextSubagentExpiry,
   notificationEffect,
   reduceAgents,
+  SUBAGENT_STALE_MS,
+  subagentExpiry,
   waitsOnUser,
 } from "./reducer";
 export {

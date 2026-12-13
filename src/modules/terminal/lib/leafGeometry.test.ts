@@ -34,4 +34,17 @@ describe("leaf geometry", () => {
     stop();
     clearLeafGeometry(903);
   });
+
+  it("forgets the cell on clear even when the leaf also had a scale", () => {
+    const cell = { width: 8, height: 17, fontSize: 13 };
+    setLeafFontScale(904, 1.25);
+    publishLeafCell(904, cell);
+    clearLeafGeometry(904);
+    const listener = vi.fn();
+    const stop = subscribeLeafGeometry(listener);
+    publishLeafCell(904, { ...cell });
+    expect(listener).toHaveBeenCalledTimes(1);
+    stop();
+    clearLeafGeometry(904);
+  });
 });

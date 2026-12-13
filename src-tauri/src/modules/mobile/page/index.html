@@ -137,6 +137,7 @@
       <button type="button" class="k-right" data-key="right" data-repeat aria-label="Right"><span class="icon" data-icon="arrowRight"></span></button>
     </div>
   </div>
+  <div class="unsent" id="unsent" role="group" aria-label="Sends not confirmed" hidden></div>
   <form id="send-form" class="capsule" autocomplete="off">
     <button type="button" class="round" id="keys-toggle" aria-pressed="false" aria-label="Keys"><span class="icon" data-icon="keyboard"></span></button>
     <textarea id="input" rows="1" placeholder="Reply or command" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send"></textarea>
@@ -171,6 +172,10 @@
       <input type="checkbox" class="switch" id="color-toggle">
     </label>
     <label class="setting">
+      <span class="setting-text"><span class="setting-name">Question cards</span><span class="setting-sub">An agent's question as buttons over the input. Off: answer in the terminal with the keys</span></span>
+      <input type="checkbox" class="switch" id="cards-toggle">
+    </label>
+    <label class="setting">
       <span class="setting-text"><span class="setting-name">Notifications</span><span class="setting-sub" id="notify-sub">When an agent needs input or finishes, even with this page closed</span></span>
       <input type="checkbox" class="switch" id="notify-toggle">
     </label>
@@ -189,6 +194,7 @@
     <button type="button" class="sheet-cancel" id="settings-close">Done</button>
   </div>
 </div>
+<div id="alerts" class="alerts" role="region" aria-label="Alerts" aria-live="polite" hidden></div>
 <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

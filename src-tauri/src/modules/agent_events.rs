@@ -413,14 +413,12 @@ fn settles_requests(kind: HookKind) -> bool {
     )
 }
 
+/// Sub-agent starts and stops are not here: a lost stop would leave its agent
+/// shown working until the session ends, and they are rare next to tool calls.
 fn droppable(kind: HookKind) -> bool {
     matches!(
         kind,
-        HookKind::ToolStart
-            | HookKind::ToolEnd
-            | HookKind::SubagentStart
-            | HookKind::SubagentStop
-            | HookKind::Notification
+        HookKind::ToolStart | HookKind::ToolEnd | HookKind::Notification
     )
 }
 
@@ -869,6 +867,62 @@ pub async fn agent_subagent_chat(
     })
     .await
     .map_err(|error| format!("read sub-agent chat: {error}"))
+}
+
+/// When each of Claude Code's sub-agents working for the agent in a pane last
+/// wrote its own transcript, `{ <id>: <ms since epoch> | null }`, so the agent
+/// model ends only the ones that went quiet. Same transcript rules as
+/// `agent_subagent_chat`; only metadata is read. At most
+/// `agent_chat::ACTIVITY_MAX_IDS` ids per call.
+#[tauri::command]
+pub async fn agent_subagent_activity(
+    app: tauri::AppHandle,
+    pane: u32,
+    ids: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    use crate::modules::agent_chat;
+    if ids.len() > agent_chat::ACTIVITY_MAX_IDS {
+        return Err("too many sub-agents".into());
+    }
+    let silent = |ids: &[String]| {
+        serde_json::Value::Object(
+            ids.iter()
+                .map(|id| (id.clone(), serde_json::Value::Null))
+                .collect(),
+        )
+    };
+    let transcript = app
+        .try_state::<crate::modules::pty::PtyState>()
+        .and_then(|pty| pty.pane_target(pane))
+        .and_then(|target| {
+            app.try_state::<crate::modules::control::ControlState>()
+                .and_then(|control| control.hooks().transcript(pane, target.pty_id))
+        })
+        .filter(|transcript| transcript.agent.as_str() == "claude");
+    let Some(transcript) = transcript else {
+        return Ok(silent(&ids));
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(home) = dirs::home_dir() else {
+            return Ok(silent(&ids));
+        };
+        let claude_config = std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from);
+        let activity = agent_chat::subagent_activity(
+            std::path::Path::new(&transcript.path),
+            &ids,
+            &home,
+            claude_config.as_deref(),
+        )?;
+        Ok(serde_json::Value::Object(
+            activity
+                .into_iter()
+                .map(|(id, at)| (id, at.map_or(serde_json::Value::Null, |at| json!(at))))
+                .collect(),
+        ))
+    })
+    .await
+    .map_err(|error| format!("read sub-agent activity: {error}"))?
+    .map_err(|error: &'static str| error.to_string())
 }
 
 /// Items read for a brief: enough for one long turn.
@@ -1622,6 +1676,21 @@ mod tests {
             }
         }
         assert!(dropped >= 150);
+        for event in ["SubagentStart", "SubagentStop"] {
+            let response = handle(
+                &server,
+                &request(
+                    "claude",
+                    event,
+                    json!({ "agent_id": "agent-1", "agent_type": "reviewer" }),
+                    None,
+                    Some(3),
+                ),
+                &state,
+                host.as_ref(),
+            );
+            assert!(result(&response).accepted, "{event} was dropped");
+        }
         let stop = handle(
             &server,
             &request("claude", "Stop", json!({}), None, Some(3)),

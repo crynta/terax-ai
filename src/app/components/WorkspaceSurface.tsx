@@ -34,6 +34,7 @@ type Props = {
   onOpenCommitFile: GitHistoryStackProps["onOpenCommitFile"];
   onGitHistorySearchHandle: GitHistoryStackProps["onSearchHandle"];
   onSetMarkdownView: EditorStackProps["onSetMarkdownView"];
+  onOpenFile: (path: string) => void;
   onRunScript: EditorStackProps["onRunScript"];
   onSetDocView: EditorStackProps["onSetDocView"];
   untitledActions: EditorStackProps["untitledActions"];
@@ -70,6 +71,7 @@ export function WorkspaceSurface({
   onOpenCommitFile,
   onGitHistorySearchHandle,
   onSetMarkdownView,
+  onOpenFile,
   onRunScript,
   onSetDocView,
   untitledActions,
@@ -144,6 +146,7 @@ export function WorkspaceSurface({
           tabs={tabs}
           activeId={activeId}
           onSetMarkdownView={onSetMarkdownView}
+          onOpenFile={onOpenFile}
         />
       </div>
       <div

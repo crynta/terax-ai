@@ -22,6 +22,16 @@ export function encodeTerminalSubmission(
       : normalized;
   return `${payload}\r`;
 }
+/** A paste and, when asked, its Enter as one write, so the queue takes both or neither. */
+export function encodeTerminalPasteInput(
+  text: string,
+  bracketedPaste: boolean,
+  enter: boolean,
+): string {
+  const data = encodeTerminalPaste(text, bracketedPaste);
+  return enter ? `${data}\r` : data;
+}
+
 /** Revoke prompt readiness before queued input can start a command. */
 export function enqueueTerminalInput(
   session: {
