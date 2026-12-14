@@ -9,6 +9,7 @@ import {
 import { hostRevealPath, revealLabel } from "@/core/desktopPaths";
 import { parentDir } from "@/core/pathParent";
 import { IS_MAC, IS_WINDOWS, isPrimaryModifierPressed } from "@/core/platform";
+import { escapeForShell } from "@/core/shellQuote";
 import { excludeNestedSources } from "@/features/explorer/lib/batchMove";
 import { Button } from "@/ui/button";
 import { FileIcon, FolderIcon } from "@/ui/FileIcon";
@@ -710,12 +711,13 @@ function Explorer(props: Props & { scope: Scope }) {
         );
       }
       separator("Copy paths");
-      item("Copy Path", () => clipboard(path));
+      item("Copy Path", () => clipboard(escapeForShell(path, windows)));
       if (menu.target && !menu.search)
         item("Copy Relative Path", () =>
           perform(async (id) => {
             const relative = await commands.explorerRelativePath(id, path);
-            if (explorer.isCurrent(id)) await writeText(relative);
+            if (explorer.isCurrent(id))
+              await writeText(escapeForShell(relative, windows));
           }, "Could not copy relative path"),
         );
     }
