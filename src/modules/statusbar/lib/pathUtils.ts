@@ -10,9 +10,15 @@ function normalize(p: string): string {
   return p.replace(/\\/g, "/");
 }
 
+function normalizeHomePath(value: string): string {
+  const normalized = normalize(value);
+  if (normalized === "/" || /^[A-Za-z]:\/$/.test(normalized)) return normalized;
+  return normalized.replace(/\/+$/, "");
+}
+
 export function segmentsFromCwd(cwd: string, home: string | null): Segment[] {
   const normCwd = normalize(cwd);
-  const normHome = home !== null ? normalize(home) : null;
+  const normHome = home !== null ? normalizeHomePath(home) : null;
 
   const usingHome =
     normHome !== null &&

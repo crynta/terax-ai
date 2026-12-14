@@ -30,6 +30,17 @@ describe("segmentsFromCwd", () => {
     expect(segments.map((s) => s.label)).toEqual(["/", "Users", "mefoo"]);
   });
 
+  it("recognizes a home path that ends with a separator", () => {
+    expect(shape("/Users/me/projects", "/Users/me/")).toEqual([
+      { label: "~", fullPath: "/Users/me", isHome: true },
+      { label: "projects", fullPath: "/Users/me/projects", isHome: false },
+    ]);
+    expect(shape("C:\\Users\\me\\proj", "C:\\Users\\me\\")).toEqual([
+      { label: "~", fullPath: "C:/Users/me", isHome: true },
+      { label: "proj", fullPath: "C:/Users/me/proj", isHome: false },
+    ]);
+  });
+
   it("builds unix absolute paths from the / root", () => {
     expect(shape("/usr/local/bin", null)).toEqual([
       { label: "/", fullPath: "/", isHome: false },
