@@ -117,6 +117,45 @@ it("remembers a whole-line copy until the editor copies a selection", () => {
   }
 });
 
+it("pastes inline after the shortcut copies the same text as a line copy", () => {
+  const editor = mountEditor();
+  try {
+    editor.setValue("git \nstatus");
+    editor.focus();
+    const { view } = editor;
+    view.contentDOM.dispatchEvent(
+      Object.assign(new Event("copy", { cancelable: true }), {
+        clipboardData: { setData: vi.fn(), clearData: vi.fn() },
+      }),
+    );
+    expect(editor.copiedLines).toBe("status");
+    view.dispatch({ selection: EditorSelection.single(5, 11) });
+    const text = editor.copySelection() ?? "";
+    expect(text).toBe("status");
+    expect(editor.copiedLines).toBeNull();
+    view.dispatch({ selection: EditorSelection.single(4) });
+    const change = shellPasteChange(view.state, text, editor.copiedLines);
+    expect(view.state.update(change).newDoc.toString()).toBe("git status\nstatus");
+    view.contentDOM.dispatchEvent(
+      Object.assign(new Event("paste", { cancelable: true }), {
+        clipboardData: { getData: () => text },
+      }),
+    );
+    expect(editor.getValue()).toBe("git status\nstatus");
+    expect(editor.copySelection()).toBeNull();
+    view.dispatch({
+      selection: EditorSelection.create([
+        EditorSelection.range(0, 3),
+        EditorSelection.cursor(4),
+        EditorSelection.range(11, 17),
+      ]),
+    });
+    expect(editor.copySelection()).toBe("git\nstatus");
+  } finally {
+    editor.destroy();
+  }
+});
+
 it("invalidates delayed pastes on edits and selection moves but keeps a paste sequence", () => {
   const changed = vi.fn();
   const editor = mountEditor(changed);
