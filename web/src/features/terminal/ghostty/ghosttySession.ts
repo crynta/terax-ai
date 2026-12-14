@@ -20,7 +20,10 @@ import {
 import { PtyResizeDelivery } from "@/features/terminal/lib/ptyResizeDelivery";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import type { createPtyBridge, PtySession } from "../lib/ptyBridge";
-import { writeTerminalClipboard } from "../lib/terminalClipboard";
+import {
+  type PasteSnapshot,
+  writeTerminalClipboard,
+} from "../lib/terminalClipboard";
 import { loadAdaptedCore } from "./adaptedCore";
 import { GhosttySemanticEventRouter } from "./core/GhosttySemanticEventRouter";
 import type { TerminalLinkHit } from "./core/terminalLinks";
@@ -365,6 +368,8 @@ export function submitToGhosttySession(leafId: number, text: string): boolean {
         ),
       );
   if (accepted) {
+    // The next command must not receive text requested by the old prompt.
+    session.input?.cancelPendingPastes();
     session.commandTracked = false;
     const blocks = ghosttyBlocks(leafId);
     if (blocks) {
@@ -378,7 +383,9 @@ export function submitToGhosttySession(leafId: number, text: string): boolean {
 
 export function interruptGhosttySession(leafId: number): boolean {
   const session = sessions.get(leafId);
-  return session?.writer.enqueue(Uint8Array.of(3), true) ?? false;
+  if (!session?.writer.enqueue(Uint8Array.of(3), true)) return false;
+  session.input?.cancelPendingPastes();
+  return true;
 }
 
 export function clearGhosttySession(leafId: number): boolean {
@@ -388,6 +395,14 @@ export function clearGhosttySession(leafId: number): boolean {
   session.model.clear();
   focusGhosttySession(leafId);
   return true;
+}
+
+export function queuePromptPaste(
+  leafId: number,
+  text: PasteSnapshot,
+  insert: (text: string) => void,
+): boolean {
+  return sessions.get(leafId)?.input?.deferPaste(text, insert) ?? false;
 }
 
 export function pasteIntoGhosttySession(leafId: number, text: string): boolean {
@@ -912,10 +927,13 @@ function createGhosttyInput(
   model: GhosttyTerminalModelApi,
   surface: GhosttySurface,
 ): GhosttyInputController {
-  const insertPromptText = (text: string): boolean => {
+  const insertPromptText = (
+    text: PasteSnapshot,
+    source?: "paste" | "type",
+  ): boolean => {
     const blocks = ghosttyBlocks(session.leafId);
-    if (blocks?.getMode() !== "prompt" || !blocks.paste) return false;
-    blocks.paste(text);
+    if (blocks?.getMode() !== "prompt") return false;
+    blocks.paste?.(text, source);
     return true;
   };
   return new GhosttyInputController({
@@ -944,7 +962,7 @@ function createGhosttyInput(
         blocks?.getMode() === "prompt" && (blocks.keyDown?.(event) ?? false)
       );
     },
-    onText: insertPromptText,
+    onText: (text) => insertPromptText(text, "type"),
     onPaste: insertPromptText,
     getSelection: () => surface.getSelection(),
     onCopy: () => {
@@ -1023,9 +1041,9 @@ function applyBlockInputMode(
   const blocks = ghosttyBlocks(session.leafId);
   if (!input || !blocks) return;
   const prompt = blocks.getMode() === "prompt";
-  const changed =
-    input.getAttribute("data-terax-block-prompt") !== String(prompt);
-  if (!changed) return;
+  const previous = input.getAttribute("data-terax-block-prompt");
+  if (previous === String(prompt)) return;
+  if (previous !== null) session.input?.cancelPendingPastes();
   input.setAttribute("data-terax-block-prompt", String(prompt));
   surface?.setCursorEnabled(!prompt);
   if (session.visible && session.focused) focusSessionSurface(session, surface);
