@@ -44,16 +44,16 @@ function harness(flags: number) {
       blinking: false,
       style: "block",
     }),
-    encodeKey: (event: KeyEvent) =>
-      new TextEncoder().encode(
-        flags === 0
-          ? "\x16"
-          : event.action === KeyAction.RELEASE
-            ? (event.mods & Mods.CTRL) !== 0
-              ? RELEASE
-              : "\x1b[118;1:3u"
-            : PRESS,
-      ),
+    encodeKey: (event: KeyEvent) => {
+      const encoder = new TextEncoder();
+      if (event.utf8 === "c")
+        return encoder.encode(flags === 0 ? "\x03" : "\x1b[99;5u");
+      if (flags === 0) return encoder.encode("\x16");
+      if (event.action !== KeyAction.RELEASE) return encoder.encode(PRESS);
+      return encoder.encode(
+        (event.mods & Mods.CTRL) !== 0 ? RELEASE : "\x1b[118;1:3u",
+      );
+    },
     kittyKeyboardFlags: () => flags,
   } as unknown as GhosttyTerminalModelApi;
   const controller = new GhosttyInputController({
@@ -62,16 +62,22 @@ function harness(flags: number) {
     pointerTarget: new FakeElement() as unknown as HTMLElement,
     cellSize: () => ({ width: 10, height: 20 }),
     onData,
-    onCopy: () => false,
+    onCopy: () => true,
     isMac: false,
     isWindows: true,
   });
-  const key = (type: "keydown" | "keyup", repeat = false, ctrlKey = true) =>
+  const key = (
+    type: "keydown" | "keyup",
+    repeat = false,
+    ctrlKey = true,
+    letter = "v",
+    code = `Key${letter.toUpperCase()}`,
+  ) =>
     input.dispatchEvent(
       Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
-        key: "v",
-        code: "KeyV",
-        keyCode: 86,
+        key: letter,
+        code,
+        keyCode: letter.toUpperCase().charCodeAt(0),
         ctrlKey,
         shiftKey: false,
         altKey: false,
@@ -88,7 +94,7 @@ function harness(flags: number) {
   };
   const sent = () =>
     onData.mock.calls.map(([bytes]) => new TextDecoder().decode(bytes));
-  return { controller, input, key, pressPaste, sent, onData };
+  return { controller, model, input, key, pressPaste, sent, onData };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -97,6 +103,115 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it.each([
+    [0, "\x03", "KeyC"],
+    [3, "\x1b[99;5u", "KeyC"],
+    [3, "\x1b[99;5u", "KeyX"],
+  ])(
+    "discards pending pastes when Ctrl+C is forwarded (flags: %s, sequence: %s, code: %s)",
+    async (flags, interrupt, code) => {
+      const { controller, key, pressPaste, sent } = harness(flags);
+      try {
+        const first = pressPaste();
+        const second = pressPaste();
+        second.resolve("second");
+        await settle();
+        expect(sent()).toEqual([]);
+
+        key("keydown", false, true, "c", code);
+        const next = pressPaste();
+        next.resolve("next");
+        await settle();
+        expect(sent()).toEqual([interrupt, "next"]);
+
+        first.resolve("first");
+        await settle();
+        expect(sent()).toEqual([interrupt, "next"]);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "cancels the paste only when the native terminal accepts Ctrl+C (accepted: %s)",
+    async (accepted) => {
+      const { controller, model, key, pressPaste } = harness(3);
+      const nativeInput = vi.fn(() => accepted);
+      model.nativeInput = nativeInput;
+      try {
+        const read = pressPaste();
+        key("keydown", false, true, "c", "KeyX");
+        expect(nativeInput).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ kind: "key", utf8: "c" }),
+        );
+        key("keyup", false, true, "c", "KeyX");
+        read.resolve("before");
+        await settle();
+        expect(nativeInput).toHaveBeenCalledTimes(2);
+        expect(nativeInput).toHaveBeenLastCalledWith(
+          accepted
+            ? expect.objectContaining({
+                kind: "key",
+                action: KeyAction.RELEASE,
+              })
+            : { kind: "paste", text: "before" },
+        );
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it.each([
+    [0, "\u0441", true],
+    [3, "\u0441", false],
+    [0, "x", false],
+    [3, "x", false],
+  ] as const)(
+    "matches native Ctrl on the physical C key to the layout (flags %s, %s)",
+    async (flags, letter, cancels) => {
+      const { controller, model, key, pressPaste } = harness(flags);
+      const nativeInput = vi.fn(() => true);
+      model.nativeInput = nativeInput;
+      try {
+        const read = pressPaste();
+        key("keydown", false, true, letter, "KeyC");
+        read.resolve("paste");
+        await settle();
+        expect(nativeInput).toHaveBeenCalledTimes(cancels ? 1 : 2);
+        if (!cancels)
+          expect(nativeInput).toHaveBeenLastCalledWith({
+            kind: "paste",
+            text: "paste",
+          });
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it("keeps a pending paste when Ctrl+Shift+C copies a selection", async () => {
+    const { controller, input, pressPaste, sent } = harness(3);
+    try {
+      const read = pressPaste();
+      const copy = new KeyboardEvent("keydown", {
+        key: "C",
+        code: "KeyC",
+        ctrlKey: true,
+        shiftKey: true,
+        cancelable: true,
+      });
+      input.dispatchEvent(copy);
+      expect(copy.defaultPrevented).toBe(true);
+      read.resolve("before");
+      await settle();
+      expect(sent()).toEqual(["before"]);
+    } finally {
+      controller.dispose();
+    }
   });
 
   it("suppresses Windows Ctrl+V when the preceding copy fails", async () => {
@@ -123,6 +238,120 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
         await settle();
         if (!late) key("keyup", false, false);
         expect(sent()).toEqual([PRESS, "\x1b[118;1:3u"]);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it.each([
+    [3, true, true],
+    [3, true, false],
+    [3, false, true],
+    [3, false, false],
+    [0, true, true],
+    [0, true, false],
+  ] as const)(
+    "pairs native Ctrl+V releases only with accepted presses (flags %i, accepted %s, late %s)",
+    async (flags, accepted, late) => {
+      const { controller, model, key } = harness(flags);
+      const nativeInput = vi.fn(() => accepted);
+      model.nativeInput = nativeInput;
+      try {
+        key("keydown");
+        if (late) key("keyup", false, false);
+        clipboard.resolve("");
+        await settle();
+        if (!late) key("keyup", false, false);
+        expect(nativeInput).toHaveBeenNthCalledWith(
+          1,
+          expect.objectContaining({ action: KeyAction.PRESS, mods: Mods.CTRL }),
+        );
+        if (accepted) {
+          expect(nativeInput).toHaveBeenCalledTimes(2);
+          expect(nativeInput).toHaveBeenLastCalledWith(
+            expect.objectContaining({ action: KeyAction.RELEASE, mods: 0 }),
+          );
+        } else expect(nativeInput).toHaveBeenCalledOnce();
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ] as const)(
+    "releases a forwarded V when composition starts before keyup (native %s, late read %s)",
+    async (native, late) => {
+      const { controller, input, key, model, sent } = harness(3);
+      const nativeInput = vi.fn(() => true);
+      if (native) model.nativeInput = nativeInput;
+      try {
+        key("keydown");
+        if (!late) {
+          clipboard.resolve("");
+          await settle();
+        }
+        input.dispatchEvent(new Event("compositionstart"));
+        // The application needs its release, but the IME still owns the DOM event.
+        expect(key("keyup", false, false)).toBe(true);
+        if (late) {
+          clipboard.resolve("");
+          await settle();
+        }
+        key("keyup");
+        if (native) {
+          expect(nativeInput.mock.calls).toEqual([
+            [
+              expect.objectContaining({
+                action: KeyAction.PRESS,
+                mods: Mods.CTRL,
+              }),
+            ],
+            [expect.objectContaining({ action: KeyAction.RELEASE, mods: 0 })],
+          ]);
+        } else expect(sent()).toEqual([PRESS, "\x1b[118;1:3u"]);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it.each(["keyup before", "keyup after", "blur after"])(
+    "lets the native encoder pair V when the protocol changes during the read (%s)",
+    async (release) => {
+      const { controller, input, key, model } = harness(0);
+      const nativeInput = vi.fn(() => true);
+      model.nativeInput = nativeInput;
+      let flags = 0;
+      model.kittyKeyboardFlags = () => flags;
+      try {
+        key("keydown");
+        if (release === "keyup before") key("keyup", false, false);
+        flags = 3;
+        clipboard.resolve("");
+        await settle();
+        if (release === "blur after") {
+          // A stale frame can still report legacy mode after the native press.
+          flags = 0;
+          input.dispatchEvent(new Event("blur"));
+        }
+        key("keyup", false, false);
+        expect(nativeInput).toHaveBeenNthCalledWith(
+          1,
+          expect.objectContaining({ action: KeyAction.PRESS }),
+        );
+        expect(nativeInput).toHaveBeenNthCalledWith(
+          2,
+          expect.objectContaining({ action: KeyAction.RELEASE }),
+        );
+        expect(nativeInput).toHaveBeenCalledTimes(
+          release === "blur after" ? 3 : 2,
+        );
       } finally {
         controller.dispose();
       }
