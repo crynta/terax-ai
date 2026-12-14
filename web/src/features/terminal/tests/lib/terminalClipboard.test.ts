@@ -1,3 +1,5 @@
+import type { GhosttyTerminalModelApi } from "@/features/terminal/ghostty/GhosttyTerminalModel";
+import { GhosttyInputController } from "@/features/terminal/ghostty/input/GhosttyInputController";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   hasPendingTerminalCopy,
@@ -21,6 +23,44 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("terminal clipboard", () => {
+  it("delivers an immediate paste after a slow selection and native write", async () => {
+    vi.useFakeTimers();
+    const send = vi.fn(() => true);
+    const input = document.createElement("textarea");
+    const controller = new GhosttyInputController({
+      input,
+      pointerTarget: input,
+      model: {
+        nativeInput: send,
+        scrollToBottom: () => false,
+      } as unknown as GhosttyTerminalModelApi,
+      onData: vi.fn(),
+      onCopy: () => false,
+      cellSize: () => ({ width: 10, height: 20 }),
+    });
+    try {
+      native.writeText.mockImplementationOnce(
+        () => new Promise<void>((resolve) => setTimeout(resolve, 200)),
+      );
+      const copy = writeTerminalClipboard(
+        new Promise<string>((resolve) => setTimeout(resolve, 2900, "fresh")),
+      );
+      controller.paste(terminalPasteSnapshot("stale"));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(send).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(100);
+      await copy;
+      expect(send).toHaveBeenCalledExactlyOnceWith({
+        kind: "paste",
+        text: "fresh",
+      });
+      expect(native.readText).not.toHaveBeenCalled();
+    } finally {
+      controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps copy order even when a later selection fails first", async () => {
     let finish!: (value: string) => void;
     const selection = new Promise<string>((resolve) => {

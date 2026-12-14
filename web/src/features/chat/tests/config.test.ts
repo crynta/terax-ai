@@ -1,9 +1,13 @@
-﻿import { describe, expect, it } from "vitest";
+﻿// @vitest-environment node
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
 import {
   compatModelIdForEndpoint,
   endpointIdFromCompatModel,
   estimateCost,
+  getAutocompleteEligibleModels,
   getModelContextLimit,
+  getPickerModels,
   isCompatModelId,
   migrateLegacyCompatEndpoint,
   modelKeepsReasoning,
@@ -35,6 +39,40 @@ describe("compat model id helpers", () => {
     expect(isCompatModelId("gpt-5.4-mini")).toBe(false);
     expect(endpointIdFromCompatModel("gpt-5.4-mini")).toBe("");
   });
+});
+
+describe("current picker models", () => {
+  it.each([
+    // Model, provider, context limit and input/output/cached input per million tokens.
+    ["gpt-6.3-astra", "openai", 1_050_000, 8, 40, 0.4],
+    ["gpt-6.2-sol", "openai", 1_050_000, 2, 10, 0.1],
+    ["gpt-6.1-terra", "openai", 1_050_000, 1, 5, 0.05],
+    ["gpt-6-luna", "openai", 1_050_000, 0.1, 0.5, 0.01],
+    ["gpt-6.2-astra", "openai", 1_050_000, 8, 40, 0.4],
+    ["claude-fable-5-2", "anthropic", 1_000_000, 8, 40, 0.2],
+    ["claude-opus-5-5", "anthropic", 1_000_000, 4, 20, 0.2],
+    ["claude-sonnet-5-5", "anthropic", 1_000_000, 2, 10, 0.1],
+    ["claude-haiku-5-5", "anthropic", 1_000_000, 0.1, 0.5, 0.01],
+    ["gemini-4-neon", "google", 1_048_576, 3, 15, 0.15],
+    ["grok-4.7", "xai", 500_000, 2, 6, 0.5],
+    ["mistral-large-4-0", "mistral", 1_000_000, 0.7, 2.1, 0.07],
+    ["mistral-small-latest", "mistral", 256_000, 0.15, 0.6, undefined],
+    ["qwen-3.8-27b", "cerebras", 65_536, 0.99, 1.49, undefined],
+    ["inkling-2-small", "cerebras", 262_144, 0.19, 1.5, undefined],
+  ] as const)(
+    "offers %s with its published limits and base rates",
+    (id, provider, limit, input, output, cacheRead) => {
+      const model = resolveModel(id);
+      expect(getPickerModels()).toContain(model);
+      expect(model.provider).toBe(provider);
+      expect(getModelContextLimit(id)).toBe(limit);
+      expect(MODEL_PRICING[id]).toEqual({ input, output, cacheRead });
+      expect(modelUsesReasoningTokens(provider, id)).toBe(true);
+      expect(modelSupportsTemperature(provider, id)).toBe(
+        provider !== "openai" && provider !== "anthropic",
+      );
+    },
+  );
 });
 
 describe("resolveModel", () => {
@@ -96,19 +134,24 @@ describe("getModelContextLimit", () => {
 describe("current model pricing", () => {
   it.each([
     ["gpt-5.6", 5, 30, 0.5],
-    ["gpt-5.6-terra", 2.5, 15, 0.25],
-    ["gpt-5.6-luna", 1, 6, 0.1],
+    ["gpt-5.6-terra", 2, 12, 0.2],
+    ["gpt-5.6-luna", 0.2, 1.2, 0.02],
     ["claude-fable-5", 10, 50, 1],
-    ["claude-sonnet-5", 3, 15, 0.3],
-    ["grok-4.5", 2, 6, 0.5],
-  ] as const)("uses the published token pricing for %s", (modelId, input, output, cacheRead) => {
-    expect(MODEL_PRICING[modelId]).toEqual({ input, output, cacheRead });
-  });
+    ["claude-sonnet-5", 2, 10, 0.2],
+    ["grok-4.5", 2, 6, 0.3],
+  ] as const)(
+    "uses the published token pricing for %s",
+    (modelId, input, output, cacheRead) => {
+      expect(MODEL_PRICING[modelId]).toEqual({ input, output, cacheRead });
+    },
+  );
 });
 
 describe("modelKeepsReasoning", () => {
   it("keeps reasoning for compat endpoints (freeform provider)", () => {
-    const info = resolveModel(compatModelIdForEndpoint(endpoint.id), [endpoint]);
+    const info = resolveModel(compatModelIdForEndpoint(endpoint.id), [
+      endpoint,
+    ]);
     expect(modelKeepsReasoning(info)).toBe(true);
   });
 
@@ -148,9 +191,12 @@ describe("model sampling capabilities", () => {
     ["anthropic", "claude-sonnet-5"],
     ["xai", "grok-4.5"],
     ["groq", "openai/gpt-oss-20b"],
-  ] as const)("allocates a reasoning output budget for %s/%s", (provider, modelId) => {
-    expect(modelUsesReasoningTokens(provider, modelId)).toBe(true);
-  });
+  ] as const)(
+    "allocates a reasoning output budget for %s/%s",
+    (provider, modelId) => {
+      expect(modelUsesReasoningTokens(provider, modelId)).toBe(true);
+    },
+  );
 });
 
 describe("migrateLegacyCompatEndpoint", () => {
@@ -178,6 +224,50 @@ describe("migrateLegacyCompatEndpoint", () => {
 
 describe("model catalog invariants", () => {
   const allIds: string[] = MODELS.map((m) => m.id);
+
+  it("matches the native provider routes and sorted settings allowlist", () => {
+    const crates = new URL("../../../../../src-tauri/crates/", import.meta.url);
+    const wire = readFileSync(
+      new URL("terax-ai/src/wire/catalogue.rs", crates),
+      "utf8",
+    );
+    const settings = readFileSync(
+      new URL("terax-state/src/settings/model_ids.rs", crates),
+      "utf8",
+    );
+    const routes = wire.matchAll(
+      /ModelInfo\s*\{\s*id:\s*"([^"]+)",\s*provider:\s*"([^"]+)"/g,
+    );
+    expect(
+      Array.from(routes, ([, id, provider]) => [id, provider]).sort(),
+    ).toEqual(MODELS.map(({ id, provider }) => [id, provider]).sort());
+    const ids = settings.matchAll(/^\s*"([^"]+)",\s*$/gm);
+    expect(Array.from(ids, ([, id]) => id)).toEqual([...allIds].sort());
+    expect(new Set(allIds).size).toBe(allIds.length);
+  });
+
+  it("keeps saved IDs resolvable without offering retired models", () => {
+    const completion = getAutocompleteEligibleModels();
+    const choices = getPickerModels();
+    for (const id of [
+      "grok-build-0.1",
+      "deepseek-reasoner",
+      "qwen-3-32b",
+      "gemini-2.5-flash",
+      "codestral-latest",
+    ]) {
+      expect(resolveModel(id).id).toBe(id);
+      expect(choices.some((model) => model.id === id)).toBe(false);
+      expect(completion.some((model) => model.id === id)).toBe(false);
+    }
+    expect(completion.map((model) => model.id)).toEqual(
+      expect.arrayContaining([
+        "gpt-6-luna",
+        "claude-haiku-5-5",
+        "qwen-3.8-27b",
+      ]),
+    );
+  });
 
   it("keeps the context-limit table free of stale catalog ids", () => {
     const stale = Object.keys(MODEL_CONTEXT_LIMITS).filter(
@@ -217,8 +307,12 @@ describe("estimateCost", () => {
   });
 
   it("falls back to the input price when a model has no cache-read rate", () => {
-    const grok = { inputTokens: 1_000_000, outputTokens: 0, cachedInputTokens: 400_000 };
-    expect(estimateCost("grok-4.20-reasoning", grok)).toBeCloseTo(3, 6);
+    const tokens = {
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+      cachedInputTokens: 400_000,
+    };
+    expect(estimateCost("gpt-oss-120b", tokens)).toBeCloseTo(0.35, 6);
   });
 
   it("never charges negative fresh tokens when cache exceeds input", () => {
