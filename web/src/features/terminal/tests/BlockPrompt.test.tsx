@@ -41,6 +41,7 @@ const mocks = vi.hoisted(() => {
         options.onChange?.(text);
       }),
       getValue: () => value,
+      copySelection: vi.fn<() => string | null>(() => null),
       focus: vi.fn(),
       setEditable: vi.fn(),
       setPlaceholder: vi.fn(),
@@ -51,7 +52,6 @@ const mocks = vi.hoisted(() => {
         hasFocus: true,
         state: {
           lineBreak: "\n",
-          sliceDoc: vi.fn(),
           replaceSelection: vi.fn((text: string) => ({ text })),
           selection: { main: { empty: true }, ranges: [{ empty: true }] },
         },
@@ -463,9 +463,11 @@ it("handles Ctrl+Shift+C before the editor can treat it as Ctrl+C", () => {
   expect(send(chord("c", false))).toBe(false);
   expect(send(chord("j"))).toBe(false);
 
-  const { selection, sliceDoc } = view.state;
+  const { selection } = view.state;
+  const { copySelection } = lastEditor();
+  expect(copySelection).toHaveBeenCalledTimes(2);
   selection.ranges = [{ empty: false }, selection.main, { empty: false }];
-  sliceDoc.mockReturnValueOnce("git").mockReturnValueOnce("status");
+  copySelection.mockReturnValueOnce("git\nstatus");
   expect(leaf.keyDown?.(chord("C"))).toBe(true);
   expect(mocks.runScopeHandlers).not.toHaveBeenCalled();
   expect(mocks.writeText).toHaveBeenLastCalledWith("git\nstatus");

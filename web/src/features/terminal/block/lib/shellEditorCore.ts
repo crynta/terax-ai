@@ -82,6 +82,7 @@ export const shellPlaceholder = (hint: string) =>
 export type ShellEditorHandle = {
   readonly view: EditorView;
   readonly copiedLines: string | null;
+  copySelection(): string | null;
   focus(): void;
   getValue(): string;
   setValue(text: string): void;
@@ -488,6 +489,34 @@ export function createShellEditor(opts: ShellEditorOptions): ShellEditorHandle {
     view,
     get copiedLines() {
       return copiedLines;
+    },
+    copySelection() {
+      // Let CodeMirror update its private line-copy state, but leave the
+      // actual clipboard write to the terminal queue.
+      const { state } = view;
+      const ranges = state.selection.ranges.filter((range) => !range.empty);
+      if (!ranges.length) return null;
+      view.focus();
+      let text = "";
+      const clipboardData = {
+        clearData() {
+          text = "";
+        },
+        setData(type: string, value: string) {
+          if (type === "text/plain") text = value;
+        },
+      };
+      view.contentDOM.dispatchEvent(
+        Object.assign(new Event("copy", { cancelable: true }), {
+          clipboardData,
+        }),
+      );
+      if (text) return text;
+      // A detached DOM selection can leave the event unhandled.
+      copiedLines = null;
+      return ranges
+        .map(({ from, to }) => state.sliceDoc(from, to))
+        .join(state.lineBreak);
     },
     focus: () => view.focus(),
     getValue: () => view.state.doc.toString(),

@@ -140,15 +140,10 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       )
         return false;
       event.preventDefault();
-      const editor = handle.view.state;
-      const ranges = editor.selection.ranges.filter((range) => !range.empty);
-      if (!ranges.length && copyNativeSelectionForLeaf(leaf)) return true;
-      const text = ranges.length
-        ? ranges
-            .map(({ from, to }) => editor.sliceDoc(from, to))
-            .join(editor.lineBreak)
-        : ghosttySelectionForLeaf(leaf);
-      copyText(text);
+      const selected = handle.copySelection();
+      if (selected !== null) copyText(selected);
+      else if (!copyNativeSelectionForLeaf(leaf))
+        copyText(ghosttySelectionForLeaf(leaf));
       return true;
     };
     state.keyDown = (event) => {
