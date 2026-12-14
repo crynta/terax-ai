@@ -20,7 +20,10 @@ import {
 import { PtyResizeDelivery } from "@/features/terminal/lib/ptyResizeDelivery";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import type { createPtyBridge, PtySession } from "../lib/ptyBridge";
-import { writeTerminalClipboard } from "../lib/terminalClipboard";
+import {
+  type PasteSnapshot,
+  writeTerminalClipboard,
+} from "../lib/terminalClipboard";
 import { loadAdaptedCore } from "./adaptedCore";
 import { GhosttySemanticEventRouter } from "./core/GhosttySemanticEventRouter";
 import type { TerminalLinkHit } from "./core/terminalLinks";
@@ -392,6 +395,14 @@ export function clearGhosttySession(leafId: number): boolean {
   session.model.clear();
   focusGhosttySession(leafId);
   return true;
+}
+
+export function queuePromptPaste(
+  leafId: number,
+  text: PasteSnapshot,
+  insert: (text: string) => void,
+): boolean {
+  return sessions.get(leafId)?.input?.deferPaste(text, insert) ?? false;
 }
 
 export function pasteIntoGhosttySession(leafId: number, text: string): boolean {
@@ -916,10 +927,13 @@ function createGhosttyInput(
   model: GhosttyTerminalModelApi,
   surface: GhosttySurface,
 ): GhosttyInputController {
-  const insertPromptText = (text: string): boolean => {
+  const insertPromptText = (
+    text: PasteSnapshot,
+    source?: "paste" | "type",
+  ): boolean => {
     const blocks = ghosttyBlocks(session.leafId);
-    if (blocks?.getMode() !== "prompt" || !blocks.paste) return false;
-    blocks.paste(text);
+    if (blocks?.getMode() !== "prompt") return false;
+    blocks.paste?.(text, source);
     return true;
   };
   return new GhosttyInputController({
@@ -948,7 +962,7 @@ function createGhosttyInput(
         blocks?.getMode() === "prompt" && (blocks.keyDown?.(event) ?? false)
       );
     },
-    onText: insertPromptText,
+    onText: (text) => insertPromptText(text, "type"),
     onPaste: insertPromptText,
     getSelection: () => surface.getSelection(),
     onCopy: () => {

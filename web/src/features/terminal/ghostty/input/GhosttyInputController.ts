@@ -1,8 +1,13 @@
+import { pendingNativeWrite } from "@/core/textClipboard";
 import type { ImeAnchor } from "@/features/terminal/ghostty/input/ImeAnchor";
 import type { TerminalMouse } from "@/features/terminal/ghostty/input/TerminalMouse";
 import { TerminalInputProxy } from "@/features/terminal/ghostty/input/TerminalInputProxy";
 import { TerminalNativeSelection } from "@/features/terminal/ghostty/input/TerminalNativeSelection";
-import { readTerminalClipboard } from "@/features/terminal/lib/terminalClipboard";
+import {
+  type PasteSnapshot,
+  readTerminalClipboard,
+  terminalPasteSnapshot,
+} from "@/features/terminal/lib/terminalClipboard";
 import { Key, KeyAction, type KeyEvent } from "@terax/ghostty-core/protocol";
 import type { GhosttyTerminalModelApi } from "../GhosttyTerminalModel";
 import {
@@ -56,7 +61,8 @@ export type GhosttyInputControllerOptions = {
   readonly onData: (bytes: Uint8Array, paste?: boolean) => void;
   readonly onCopy: () => boolean;
   readonly getSelection?: () => string | null;
-  readonly onPaste?: (text: string) => boolean;
+  /** Let the prompt capture its target before an asynchronous clipboard read. */
+  readonly onPaste?: (text: PasteSnapshot) => boolean;
   readonly onText?: (text: string) => boolean;
   readonly onKeyDown?: (event: KeyboardEvent) => boolean;
   /** Which Option key acts as Alt (Meta); read per key so a preference change applies at once. */
@@ -172,11 +178,30 @@ export class GhosttyInputController {
     );
   }
 
-  paste(text: string): void {
+  paste(text: PasteSnapshot): void {
     if (this.disposed || !text) return;
     this.lastData = "";
     this.nativeSelection?.reset();
     if (this.options.onPaste?.(text)) return;
+    if (!this.deferPaste(text, this.deliverPaste) && typeof text === "string")
+      this.deliverPaste(text);
+  }
+
+  // Leave synchronous pastes to the caller, including CodeMirror in block mode.
+  deferPaste(text: PasteSnapshot, insert: (value: string) => void): boolean {
+    if (typeof text !== "string") {
+      this.readPaste((fresh) => {
+        if (fresh) insert(fresh);
+      }, text);
+      return true;
+    }
+    if (this.pasteQueue.size === 0) return false;
+    this.enqueuePaste({ deliver: () => insert(text), cancel: () => {} });
+    this.drainPastes();
+    return true;
+  }
+
+  private readonly deliverPaste = (text: string): void => {
     if (this.options.model.nativeInput) {
       this.options.model.scrollToBottom();
       this.options.model.nativeInput({ kind: "paste", text });
@@ -187,7 +212,7 @@ export class GhosttyInputController {
       "paste",
       false,
     );
-  }
+  };
 
   dispose(): void {
     if (this.disposed) return;
@@ -303,6 +328,17 @@ export class GhosttyInputController {
     }
   };
 
+  private enqueuePaste(entry: QueuedPaste): void {
+    if (this.pasteQueue.size === MAX_QUEUED_PASTES) {
+      const oldest = this.pasteQueue.values().next().value;
+      if (oldest) {
+        this.pasteQueue.delete(oldest);
+        oldest.cancel();
+      }
+    }
+    this.pasteQueue.add(entry);
+  }
+
   private pasteFromClipboard(
     event: KeyboardEvent,
     route: Extract<KeyRoute, { kind: "paste" }>,
@@ -312,6 +348,8 @@ export class GhosttyInputController {
     const { code } = event;
     // A repeat must not replace the pending press that the next keyup releases.
     if (event.repeat && this.pasteKeys.has(code)) return;
+    const read = readTerminalClipboard();
+    if (this.options.onPaste?.(read)) return;
     const flags = this.kittyFlags();
     const data = route.forwardKeyWhenEmpty
       ? buildKeyEvent(event, Key.V, KeyAction.PRESS, flags)
@@ -324,11 +362,11 @@ export class GhosttyInputController {
       released: false,
     };
     if (data) this.pasteKeys.set(code, waiting);
-    const deliver = (text: string | null) => {
+    this.readPaste((text) => {
       if (this.pasteKeys.get(code) === waiting) this.pasteKeys.delete(code);
       if (this.disposed || text === null) return;
       if (text) {
-        this.paste(text);
+        this.deliverPaste(text);
         return;
       }
       if (data && this.options.model.nativeInput) {
@@ -367,20 +405,23 @@ export class GhosttyInputController {
         mods: waiting.mods ?? data.mods,
       });
       if (release.byteLength > 0) this.options.onData(release);
-    };
+    }, read);
+  }
 
-    if (this.pasteQueue.size === MAX_QUEUED_PASTES) {
-      const oldest = this.pasteQueue.values().next().value;
-      if (oldest) {
-        this.pasteQueue.delete(oldest);
-        oldest.cancel();
-      }
-    }
+  private readPaste(
+    deliver: (text: string | null) => void,
+    read: Promise<string | null>,
+  ): void {
     let expire = () => {};
     const deadline = new Promise<null>((resolve) => {
       expire = () => resolve(null);
     });
-    const timer = setTimeout(expire, PASTE_READ_TIMEOUT_MS);
+    // A native copy may spend its first deadline reading the selection.
+    // Allow a separate bounded interval for the clipboard write to finish.
+    const timer = setTimeout(
+      expire,
+      pendingNativeWrite ? 2 * PASTE_READ_TIMEOUT_MS : PASTE_READ_TIMEOUT_MS,
+    );
     const entry: QueuedPaste = {
       cancel: () => {
         clearTimeout(timer);
@@ -388,13 +429,13 @@ export class GhosttyInputController {
         deliver(null);
       },
     };
-    this.pasteQueue.add(entry);
+    this.enqueuePaste(entry);
     const finish = (text: string | null) => {
       clearTimeout(timer);
       if (this.pasteQueue.has(entry)) entry.deliver = () => deliver(text);
       this.drainPastes();
     };
-    void Promise.race([readTerminalClipboard(), deadline])
+    void Promise.race([read, deadline])
       .catch(() => "")
       .then(finish);
   }
@@ -543,8 +584,7 @@ export class GhosttyInputController {
       return;
     }
     if (inputType === "insertFromPaste") {
-      if (event.data) this.paste(event.data);
-      consume(event);
+      this.handlePaste(event);
       return;
     }
     const text =
@@ -571,8 +611,13 @@ export class GhosttyInputController {
     this.proxy.arm();
   };
 
-  private readonly handlePaste = (event: ClipboardEvent): void => {
-    const text = event.clipboardData?.getData("text/plain") ?? "";
+  private readonly handlePaste = (event: ClipboardEvent | InputEvent): void => {
+    if (event.defaultPrevented) return;
+    const text = terminalPasteSnapshot(
+      "clipboardData" in event
+        ? event.clipboardData?.getData("text/plain")
+        : (event.data ?? event.dataTransfer?.getData("text/plain")),
+    );
     if (!text) return;
     consume(event);
     this.paste(text);
