@@ -760,12 +760,12 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
   ): Promise<string> {
     const revision = this.contentRevision;
     const origin = this.viewportOriginLine();
-    // Exiting the shell cancels queued reads. Never substitute newer output.
-    const text = await this.read({ kind: "text", ...selection }).catch(
-      () => null,
-    );
+    const text = await this.read({ kind: "text", ...selection });
     if (text !== null) return text;
+    // A resize can change the grid before its replacement frame arrives.
     if (
+      this.frame?.cols !== this.cols ||
+      this.frame.rows !== this.rows ||
       revision !== this.contentRevision ||
       origin !== this.viewportOriginLine()
     )

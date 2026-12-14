@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { BoundedPtyWriter } from "@/features/terminal/lib/BoundedPtyWriter";
+import { createNativeSession } from "@/features/terminal/ghostty/core/nativeSession";
 import { NativeTerminalModel } from "../NativeTerminalModel";
 import { decodeNativeFrame, NativeFrameReceiver } from "../nativeFrame";
 import { createNativePtyOutput } from "../nativePtyOutput";
@@ -59,6 +61,46 @@ function withSpaces(bytes: Uint8Array, first: number, end: number) {
 }
 
 describe("native terminal model", () => {
+  it("uses a cancelled read only after the shell exits", async () => {
+    const writer = new BoundedPtyWriter(vi.fn());
+    const session = {
+      writer,
+      leafId: 1,
+      visible: true,
+      disposed: false,
+      shellExited: false,
+      commandTracked: false,
+      pty: {
+        id: 1,
+        write: vi.fn(),
+        resize: vi.fn(),
+        setColors: vi.fn(),
+        close: vi.fn(),
+      },
+    };
+    const { model } = createNativeSession(
+      session,
+      { backend: "ghostty-webgpu", cols: 1, rows: 1 },
+      () => true,
+    );
+    if (!(model instanceof NativeTerminalModel)) throw new Error("No model");
+    const point = { line: 0, column: 0 };
+    const range = { anchor: point, focus: point, rectangular: false };
+    try {
+      model.apply(decodeNativeFrame(wireFrame(0, true, "A")));
+      const live = model.selectionTextAsync(range);
+      writer.clear();
+      await expect(live).rejects.toThrow("Terminal output is unavailable");
+      const exiting = model.selectionTextAsync(range);
+      session.shellExited = true;
+      writer.clear();
+      await expect(exiting).resolves.toBe("A");
+    } finally {
+      model.dispose();
+      writer.dispose();
+    }
+  });
+
   it("only falls back to cached selection text if the whole range is visible", async () => {
     const read = vi.fn(async (): Promise<string | null> => null);
     const model = new NativeTerminalModel(
@@ -84,14 +126,17 @@ describe("native terminal model", () => {
     expect(await model.selectionTextAsync(range(1, 1))).toBe("A");
     expect(await model.selectionTextAsync(range(0, 1))).toBe("");
     expect(await model.selectionTextAsync(range(2, 1))).toBe("");
-    read.mockRejectedValueOnce(new Error("cancelled"));
-    expect(await model.selectionTextAsync(range(1, 1))).toBe("A");
-    read.mockRejectedValueOnce(new Error("cancelled"));
-    expect(await model.selectionTextAsync(range(0, 1))).toBe("");
+    read.mockRejectedValueOnce(new Error("queue full"));
+    await expect(model.selectionTextAsync(range(1, 1))).rejects.toThrow(
+      "queue full",
+    );
     const wider = range(1, 1);
     wider.focus.column = 1;
     expect(await model.selectionTextAsync(wider)).toBe("");
-    read.mockRejectedValueOnce(new Error("cancelled"));
+    const resizing = model.selectionTextAsync(range(1, 1));
+    model.resize(2, 1);
+    expect(await resizing).toBe("");
+    model.resize(1, 1);
     const pending = model.selectionTextAsync(range(1, 1));
     model.apply(decodeNativeFrame(wireFrame(0, true, "B")));
     expect(await pending).toBe("");
