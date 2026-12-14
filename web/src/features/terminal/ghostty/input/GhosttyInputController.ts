@@ -1,3 +1,4 @@
+import { pendingNativeWrite } from "@/core/textClipboard";
 import type { ImeAnchor } from "@/features/terminal/ghostty/input/ImeAnchor";
 import type { TerminalMouse } from "@/features/terminal/ghostty/input/TerminalMouse";
 import { TerminalInputProxy } from "@/features/terminal/ghostty/input/TerminalInputProxy";
@@ -407,7 +408,12 @@ export class GhosttyInputController {
     const deadline = new Promise<null>((resolve) => {
       expire = () => resolve(null);
     });
-    const timer = setTimeout(expire, PASTE_READ_TIMEOUT_MS);
+    // A native copy may spend its first deadline reading the selection.
+    // Allow a separate bounded interval for the clipboard write to finish.
+    const timer = setTimeout(
+      expire,
+      pendingNativeWrite ? 2 * PASTE_READ_TIMEOUT_MS : PASTE_READ_TIMEOUT_MS,
+    );
     const entry: QueuedPaste = {
       cancel: () => {
         clearTimeout(timer);
