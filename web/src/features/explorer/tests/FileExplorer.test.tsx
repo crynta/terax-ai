@@ -617,3 +617,31 @@ it("requires a fresh Space press to confirm trash", async () => {
   fireEvent.keyDown(confirm, { key: " ", code: "Space" });
   expect(ipc.explorerDelete).toHaveBeenCalledWith("root-id", [file]);
 });
+
+it("copies paths escaped for the shell when they contain spaces", async () => {
+  const spaced = `${root}/My Folder`;
+  setNodes({
+    [root]: { ...empty, children: [spaced] },
+    [spaced]: node("My Folder", "dir"),
+  });
+  flush();
+  ipc.explorerRelativePath.mockResolvedValue("My Folder/index.ts");
+  const view = mount();
+  const row = await view.findByRole("treeitem", { name: "My Folder" });
+
+  fireEvent.contextMenu(row);
+  flush();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Copy Path" }));
+  await waitFor(() =>
+    expect(native.writeText).toHaveBeenCalledWith("/workspace/My\\ Folder"),
+  );
+
+  fireEvent.contextMenu(row);
+  flush();
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Copy Relative Path" }),
+  );
+  await waitFor(() =>
+    expect(native.writeText).toHaveBeenCalledWith("My\\ Folder/index.ts"),
+  );
+});
