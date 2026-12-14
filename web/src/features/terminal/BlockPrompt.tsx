@@ -12,6 +12,8 @@ import { ensureGhosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSes
 import { clipboardShortcut } from "@/features/terminal/ghostty/input/keyRouting";
 import {
   hasPendingTerminalCopy,
+  type PasteSnapshot,
+  terminalPasteSnapshot,
   writeTerminalClipboard,
 } from "@/features/terminal/lib/terminalClipboard";
 import { toast } from "@/ui/toast";
@@ -31,10 +33,6 @@ import {
   onSettled,
   Show,
 } from "solid-js";
-import {
-  type PasteSnapshot,
-  terminalPasteSnapshot,
-} from "./lib/terminalClipboard";
 import { createTerminalVisualSettings } from "./terminalSettings";
 
 type PromptProps = {
