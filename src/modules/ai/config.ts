@@ -95,7 +95,7 @@ export const PROVIDERS: readonly ProviderInfo[] = [
     label: "Atlas Cloud",
     keyringAccount: "atlascloud-api-key",
     keyPrefix: null,
-    consoleUrl: "https://www.atlascloud.ai/console/api-keys",
+    consoleUrl: "https://www.atlascloud.ai/console/api-keys?utm_source=github&utm_medium=link&utm_campaign=terax-ai",
   },
   {
     id: "openai-compatible",
