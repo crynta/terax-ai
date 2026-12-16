@@ -68,9 +68,12 @@ run("cargo", cargoArgs);
 
 const extension = target.includes("windows") ? ".exe" : "";
 const profile = release ? "release" : "debug";
+const targetDir = resolve(
+  root,
+  process.env.CARGO_TARGET_DIR || join(tauriDir, "target"),
+);
 const source = join(
-  tauriDir,
-  "target",
+  targetDir,
   target,
   profile,
   `terax-cli${extension}`,

@@ -1,23 +1,41 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "entry": [
-    "src/main.tsx",
-    "src/settings/main.tsx",
-    "scripts/*.mjs",
-    "vite.config.ts",
-    "src/styles/globals.css"
-  ],
-  "project": ["src/**/*.{ts,tsx}"],
-  "ignore": ["src/components/ui/**", "src/components/ai-elements/**"],
   "ignoreDependencies": [
-    "@size-limit/file",
-    "@tauri-apps/plugin-log",
     "@tauri-apps/plugin-window-state",
-    "tailwindcss",
-    "tw-animate-css",
-    "shadcn",
     "@fontsource-variable/inter",
-    "@codemirror/autocomplete",
-    "@uiw/codemirror-themes"
-  ]
+    "@fontsource/jetbrains-mono",
+    "@smoke-driver"
+  ],
+  "ignoreBinaries": [
+    "footprint",
+    "swiftc"
+  ],
+  "ignoreIssues": {
+    "packages/ghostty-core/lib/official/types.ts": [
+      "enumMembers"
+    ]
+  },
+  "workspaces": {
+    ".": {
+      "entry": [
+        "web/src/{app,settings}/main.tsx",
+        "web/src/**/*.test.{ts,tsx}",
+        "web/src/**/*.bench.ts",
+        "web/vite.config.ts",
+        "scripts/**/*.html",
+        "scripts/**/*.{ts,mjs}",
+        "web/src/core/{bindings,*Bindings}.ts"
+      ],
+      "project": [
+        "web/src/**/*.{ts,tsx,css}",
+        "web/*.ts",
+        "scripts/**/*.{ts,mjs}"
+      ],
+      "paths": {
+        "@/*": [
+          "web/src/*"
+        ]
+      }
+    }
+  }
 }
