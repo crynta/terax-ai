@@ -277,6 +277,44 @@ it("uses returned masks for connected models and applies chat and autocomplete s
   );
 });
 
+it("can replace a saved Cerebras model in both dropdowns", async () => {
+  ipc.settingsKeyMasks.mockImplementation((_service, accounts: string[]) =>
+    Promise.resolve(
+      accounts.map((account) =>
+        account === "cerebras-api-key" ? "csk-••••" : null,
+      ),
+    ),
+  );
+  const ui = setup({
+    defaultModelId: "qwen-3-32b",
+    autocompleteEnabled: true,
+    autocompleteModelId: "qwen-3-32b",
+  });
+  await ui.findByText("csk-••••");
+  for (const label of ["Chat model", "Autocomplete model"]) {
+    const trigger = ui.getByRole("button", { name: label });
+    expect(trigger.textContent).toContain("Legacy");
+    fireEvent.click(trigger);
+    flush();
+    expect(screen.queryByRole("menuitem", { name: /^Qwen 3 32B/ })).toBeNull();
+    const choices = await screen.findAllByRole<HTMLButtonElement>("menuitem", {
+      name: /^Qwen 3\.8 27B/,
+    });
+    const connected = choices.filter((item) => !item.disabled);
+    expect(connected).toHaveLength(1);
+    fireEvent.click(connected[0]);
+    flush();
+  }
+  expect(ipc.settingsUpdate).toHaveBeenCalledWith(
+    { defaultModelId: "qwen-3.8-27b" },
+    null,
+  );
+  expect(ipc.settingsUpdate).toHaveBeenCalledWith(
+    { autocompleteProvider: "cerebras", autocompleteModelId: "qwen-3.8-27b" },
+    null,
+  );
+});
+
 it("selects a configured custom endpoint as the chat model", async () => {
   const ui = setup({
     customEndpoints: [

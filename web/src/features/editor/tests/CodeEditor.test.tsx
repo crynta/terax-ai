@@ -83,15 +83,20 @@ test("keeps live edits and the selection when a tab gets a new dirty flag", () =
   const view = attached.mock.calls[0]?.[0];
   if (!view) throw new Error("Editor was not mounted");
   view.dispatch({
-    changes: { from: 4, insert: " 🧪" },
+    changes: { from: 4, insert: " 𠮷" },
     selection: { anchor: 4, head: 7 },
   });
   setTab((previous) => ({ ...previous, dirty: true }));
   flush();
   expect(attached).toHaveBeenCalledOnce();
-  expect(view.state.doc.toString()).toBe("disk 🧪");
+  expect(view.state.doc.toString()).toBe("disk 𠮷");
   expect(view.state.selection.main).toMatchObject({ anchor: 4, head: 7 });
-  expect(changed).toHaveBeenCalledExactlyOnceWith("disk 🧪");
+  view.dispatch({ selection: { anchor: 7, head: 4 } });
+  setTab((previous) => ({ ...previous, dirty: false }));
+  flush();
+  expect(attached).toHaveBeenCalledOnce();
+  expect(view.state.selection.main).toMatchObject({ anchor: 7, head: 4 });
+  expect(changed).toHaveBeenCalledExactlyOnceWith("disk 𠮷");
 });
 
 test("applies a retained draft that arrives during view creation after rename", () => {
