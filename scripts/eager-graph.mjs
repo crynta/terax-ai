@@ -12,7 +12,7 @@ import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const srcAlias = join(root, "src");
+const srcAlias = join(root, "web/src");
 
 export const DEFAULT_WATCH = [
   "@ai-sdk",
@@ -61,7 +61,7 @@ function pkgOf(spec, watch) {
   return watch.find((w) => spec === w || spec.startsWith(w + "/"));
 }
 
-/** @returns {{ moduleCount: number, hits: Map<string, {spec:string, file:string}> }} */
+/** @returns {{ moduleCount: number, files: Set<string>, hits: Map<string, {spec:string, file:string}> }} */
 export function traceEager(entry, watch = DEFAULT_WATCH) {
   const entryFile = resolve(root, entry);
   const seen = new Set();
@@ -89,12 +89,12 @@ export function traceEager(entry, watch = DEFAULT_WATCH) {
       }
     }
   }
-  return { moduleCount: seen.size, hits };
+  return { moduleCount: seen.size, files: seen, hits };
 }
 
 const isCli = process.argv[1] === fileURLToPath(import.meta.url);
 if (isCli) {
-  const entry = process.argv[2] || "src/main.tsx";
+  const entry = process.argv[2] || "web/src/app/main.tsx";
   const watch = process.argv[3] ? process.argv[3].split(",") : DEFAULT_WATCH;
   const { moduleCount, hits } = traceEager(entry, watch);
   console.log(`\nEager graph from ${entry}: ${moduleCount} local modules\n`);
