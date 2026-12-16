@@ -36,6 +36,7 @@ reviews:
     auto_incremental_review: true
     base_branches:
       - main
+      - migration/v0.10
     ignore_title_keywords:
       - wip
       - "[skip-review]"
