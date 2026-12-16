@@ -1,4 +1,5 @@
 import type { Meta, Node_Serialize } from "@/core/commands";
+import { readTerminalClipboard } from "@/features/terminal/lib/terminalClipboard";
 import { toast } from "@/ui/toast";
 import {
   cleanup,
@@ -30,6 +31,7 @@ const native = vi.hoisted(() => ({
   listen: vi.fn(),
   detach: vi.fn(),
   reveal: vi.fn(),
+  readText: vi.fn(),
   writeText: vi.fn(),
   retainTopic: vi.fn(),
   releaseTopic: vi.fn(),
@@ -58,6 +60,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: native.listen }),
 }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  readText: native.readText,
   writeText: native.writeText,
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -134,6 +137,7 @@ beforeEach(() => {
     return Promise.resolve(native.detach);
   });
   native.reveal.mockResolvedValue(undefined);
+  native.readText.mockResolvedValue("old clipboard");
   native.writeText.mockResolvedValue(undefined);
   ipc.explorerRelativePath.mockResolvedValue("index.ts");
   setMeta({ root, expanded: [], preferences });
@@ -598,6 +602,76 @@ it("reveals WSL paths through the host and writes relative paths through the nat
     expect(native.writeText).toHaveBeenCalledWith("index.ts"),
   );
 });
+async function pathMenu() {
+  const view = mount();
+  const fileRow = await view.findByRole("treeitem", { name: "index.ts" });
+  return async (name: "Copy Path" | "Copy Relative Path") => {
+    fireEvent.contextMenu(fileRow);
+    flush();
+    fireEvent.click(await screen.findByRole("menuitem", { name }));
+  };
+}
+
+it("keeps a pending relative copy and the next absolute path in request order", async () => {
+  const copy = await pathMenu();
+  let resolve!: (path: string) => void;
+  ipc.explorerRelativePath.mockReturnValueOnce(
+    new Promise((ready) => {
+      resolve = ready;
+    }),
+  );
+  await copy("Copy Relative Path");
+  const relative = readTerminalClipboard();
+  await copy("Copy Path");
+  const absolute = readTerminalClipboard();
+  resolve("folder name/index.ts");
+  await expect(relative).resolves.toBe("folder name/index.ts");
+  await expect(absolute).resolves.toBe(file);
+  expect(native.writeText.mock.calls).toEqual([
+    ["folder name/index.ts"],
+    [file],
+  ]);
+  expect(native.readText).not.toHaveBeenCalled();
+});
+
+it("waits for the native path write and suppresses stale paste after a failure", async () => {
+  const onError = vi.fn();
+  const view = mount({ onError });
+  const row = await view.findByRole("treeitem", { name: "index.ts" });
+  let fail!: (reason: Error) => void;
+  native.writeText.mockReturnValueOnce(
+    new Promise((_, reject) => {
+      fail = reject;
+    }),
+  );
+  fireEvent.contextMenu(row);
+  flush();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Copy Path" }));
+  const paste = readTerminalClipboard();
+  await waitFor(() => expect(native.writeText).toHaveBeenCalledWith(file));
+  fail(new Error("busy"));
+  await expect(paste).resolves.toBeNull();
+  expect(native.readText).not.toHaveBeenCalled();
+  await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+});
+
+it("discards a late relative path after closing the source explorer", async () => {
+  const copy = await pathMenu();
+  let resolve!: (path: string) => void;
+  ipc.explorerRelativePath.mockReturnValueOnce(
+    new Promise((ready) => {
+      resolve = ready;
+    }),
+  );
+  await copy("Copy Relative Path");
+  const paste = readTerminalClipboard();
+  cleanup();
+  resolve("stale");
+  await expect(paste).resolves.toBeNull();
+  expect(native.writeText).not.toHaveBeenCalled();
+  expect(native.readText).not.toHaveBeenCalled();
+});
+
 it("requires a fresh Space press to confirm trash", async () => {
   const view = mount();
   const row = await view.findByRole("treeitem", { name: "index.ts" });
