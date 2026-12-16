@@ -282,10 +282,11 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
 
     it.each([
       ["abcdefghijklmnopqr", 1, 3, "bcd\nhij\nnop"],
-      ["abcdef  界KL🔴2345", 1, 3, "bcd\n 界\n🔴23"],
+      ["abcdef  界KL𠮷2345", 1, 3, "bcd\n 界\n𠮷23"],
       ["abcde界ix y z  ", 0, 5, "abcde\n界ix y\n z"],
       ["abcde界ix y z  ", 5, 5, "\ny\n"],
-      ["abcd界efgh語xyzw🔴", 5, 5, "界\n語\n🔴"],
+      ["abcd界efgh語xyzw𠮷", 5, 5, "界\n語\n𠮷"],
+      ["e\u0301\r\n\r\n𠮷", 0, 1, "e\u0301\n\n𠮷"],
       ["ab    \r\n      \r\n      ", 1, 3, "b\n\n"],
     ] as const)(
       "keeps physical rows when copying a rectangle from %s at columns %i to %i",
