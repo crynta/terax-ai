@@ -3,13 +3,14 @@ import type {
   GitLogEntry,
   RemoteWebInfo,
 } from "@/core/commands";
+import { writeClipboardText } from "@/core/textClipboard";
+import { cn } from "@/core/utils";
+import AnchoredPopover from "@/ui/AnchoredPopover";
 import { Button } from "@/ui/button";
 import { FileIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
 import { Spinner } from "@/ui/spinner";
 import { Copy01Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
-import { cn } from "@/core/utils";
-import AnchoredPopover from "@/ui/AnchoredPopover";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { absoluteTime, basename, dirname, statusTone } from "./presentation";
@@ -56,7 +57,7 @@ export function CommitDetail(props: {
   async function copySha() {
     setActionError(undefined);
     try {
-      await navigator.clipboard.writeText(props.commit.sha);
+      await writeClipboardText(props.commit.sha);
       if (disposed) return;
       setCopied(true);
       window.clearTimeout(copyTimer);

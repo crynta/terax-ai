@@ -30,6 +30,11 @@ pub struct Cursor {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RowMetadata {
     pub wrapped: bool,
+    /// The last cell is padding before a wide glyph on the next row.
+    pub spacer_head: bool,
+    /// Half-open extent of explicit ASCII spaces for cached linear copies.
+    /// Only prefixes, suffixes and full rows can affect row breaks.
+    pub spaces: Option<(u16, u16)>,
     /// Inclusive columns.
     pub selection: Option<(u16, u16)>,
 }
@@ -429,9 +434,17 @@ impl RenderBridge {
                     GHOSTTY_NO_VALUE => None,
                     error => return Err(RenderError(error)),
                 };
-                let metadata = RowMetadata { wrapped, selection };
-                let mut damaged = invalidate_all || self.row_metadata[row] != metadata;
-                self.row_metadata[row] = metadata;
+                // A spacer head paints like an empty cell but extends a linear
+                // selection to the wide character on the following row.
+                let mut metadata = RowMetadata {
+                    wrapped,
+                    spacer_head: raw_cells.last().is_some_and(|&raw| {
+                        self.cell_layout.decode(raw).wide == GHOSTTY_CELL_WIDE_SPACER_HEAD
+                    }),
+                    spaces: None,
+                    selection,
+                };
+                let mut damaged = invalidate_all;
 
                 let mut cells = cells;
                 check(ghostty_render_state_row_get(
@@ -472,7 +485,10 @@ impl RenderBridge {
                             if info.wide == GHOSTTY_CELL_WIDE_WIDE {
                                 words[0] |= 1 << (ATTR_SHIFT + 6);
                             }
-                            if info.codepoint > 32
+                            if info.codepoint == 32 && !style.invisible {
+                                let x = col as u16;
+                                metadata.spaces.get_or_insert((x, x)).1 = x + 1;
+                            } else if info.codepoint > 32
                                 && info.codepoint != KITTY_PLACEHOLDER
                                 && !style.invisible
                             {
@@ -508,6 +524,8 @@ impl RenderBridge {
                     self.records[cell] = words;
                     self.link_ids[cell] = link;
                 }
+                damaged |= self.row_metadata[row] != metadata;
+                self.row_metadata[row] = metadata;
                 self.blinking_cells =
                     self.blinking_cells - u32::from(self.row_blink[row]) + u32::from(row_blink);
                 self.row_blink[row] = row_blink;

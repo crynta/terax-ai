@@ -55,7 +55,7 @@ fn read_histories() -> Vec<(String, i64)> {
 
 fn zsh_histfile(home: Option<&Path>, histfile: Option<PathBuf>) -> Option<PathBuf> {
     histfile
-        .filter(|file| file.exists())
+        .filter(|file| file.is_file())
         .or_else(|| home.map(|h| h.join(".zsh_history")))
 }
 
@@ -64,7 +64,7 @@ fn fish_histfile(home: Option<&Path>, data_home: Option<PathBuf>) -> Option<Path
         // An empty or relative XDG value must not pick up a file in the launch directory.
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join("fish/fish_history"))
-        .filter(|file| file.exists())
+        .filter(|file| file.is_file())
         .or_else(|| home.map(|h| h.join(".local/share/fish/fish_history")))
 }
 
@@ -238,7 +238,11 @@ mod tests {
         std::fs::write(&custom, b"").unwrap();
         assert_eq!(zsh_histfile(None, Some(custom.clone())), Some(custom));
         let default = home.path().join(".zsh_history");
-        for configured in [None, Some(home.path().join("missing"))] {
+        for configured in [
+            None,
+            Some(home.path().join("missing")),
+            Some(home.path().to_owned()),
+        ] {
             assert_eq!(
                 zsh_histfile(Some(home.path()), configured).as_ref(),
                 Some(&default)
@@ -260,10 +264,13 @@ mod tests {
 
         assert_eq!(fish_histfile(None, Some(absolute)), Some(history));
         let default = home.path().join(".local/share/fish/fish_history");
+        let invalid = home.path().join("invalid");
+        std::fs::create_dir_all(invalid.join("fish/fish_history")).unwrap();
         for data_home in [
             None,
             Some(PathBuf::new()),
             Some(relative),
+            Some(invalid),
             Some(home.path().join("missing")),
         ] {
             assert_eq!(
