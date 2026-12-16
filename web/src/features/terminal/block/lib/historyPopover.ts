@@ -152,7 +152,9 @@ export function historyPopover(fetch: Fetcher) {
   const upOrOpen = (view: EditorView): boolean => {
     const h = view.state.field(historyField, false);
     if (h?.open) {
-      if (h.index > 0) dispatch(view, { ...h, index: h.index - 1 });
+      // The list is recency-ranked (newest first): Up walks toward older.
+      if (h.index < h.items.length - 1)
+        dispatch(view, { ...h, index: h.index + 1 });
       return true;
     }
     const head = view.state.selection.main.head;
@@ -164,8 +166,8 @@ export function historyPopover(fetch: Fetcher) {
   const downOrClose = (view: EditorView): boolean => {
     const h = view.state.field(historyField, false);
     if (!h?.open) return false;
-    if (h.index >= h.items.length - 1) close(view);
-    else dispatch(view, { ...h, index: h.index + 1 });
+    if (h.index <= 0) close(view);
+    else dispatch(view, { ...h, index: h.index - 1 });
     return true;
   };
 
