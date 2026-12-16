@@ -387,11 +387,15 @@ describe("editor language server", () => {
     },
   );
 
-  it.each(["current", "other"])(
-    "navigates to the %s document with a Pyright-style drive URI",
-    async (name) => {
+  it.each([
+    ["current", "file:///d%3A/project/current.ts"],
+    ["current", "file://localhost/d%3A/project/current.ts"],
+    ["other", "file:///d%3A/project/other.ts"],
+  ])(
+    "navigates to the %s document for the Windows definition URI %s",
+    async (name, uri) => {
       const server = fakeServer({
-        uri: `file:///d%3A/project/${name}.ts`,
+        uri,
         range: {
           start: { line: 1, character: 6 },
           end: { line: 1, character: 9 },

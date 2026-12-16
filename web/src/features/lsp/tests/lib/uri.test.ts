@@ -55,6 +55,21 @@ describe("fileUriToPath", () => {
     );
   });
 
+  it("uses only the local file path for a definition", () => {
+    expect(fileUriToPath("file://localhost/d%3A/src/a%23b.ts#L4")).toBe(
+      "D:/src/a#b.ts",
+    );
+    expect(fileUriToPath("file://LOCALHOST/tmp/a%3Fb.ts?rev=2")).toBe(
+      "/tmp/a?b.ts",
+    );
+    expect(fileUriToPath("file:/tmp/c%2B%2B.ts")).toBe("/tmp/c++.ts");
+  });
+
+  it("never treats a remote authority or a relative URI as a local path", () => {
+    expect(fileUriToPath("file://build-host/repo/app.ts")).toBeNull();
+    expect(fileUriToPath("file:app.ts")).toBeNull();
+  });
+
   it("ignores invalid percent escapes in locations", () => {
     expect(fileUriToPath("file:///d%3a/src/bad%2.ts")).toBeNull();
   });

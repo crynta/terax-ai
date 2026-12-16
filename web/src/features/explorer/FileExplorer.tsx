@@ -9,6 +9,7 @@ import {
 import { hostRevealPath, revealLabel } from "@/core/desktopPaths";
 import { parentDir } from "@/core/pathParent";
 import { IS_MAC, IS_WINDOWS, isPrimaryModifierPressed } from "@/core/platform";
+import { writeClipboardText } from "@/core/textClipboard";
 import { excludeNestedSources } from "@/features/explorer/lib/batchMove";
 import { Button } from "@/ui/button";
 import { FileIcon, FolderIcon } from "@/ui/FileIcon";
@@ -28,7 +29,6 @@ import {
   Refresh01Icon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   createEffect,
@@ -669,7 +669,7 @@ function Explorer(props: Props & { scope: Scope }) {
   }
 
   function clipboard(text: string) {
-    perform(async () => writeText(text), "Could not copy path");
+    perform(() => writeClipboardText(text), "Could not copy path");
   }
 
   function menuActions(menu: Context): MenuAction[] {
@@ -713,10 +713,13 @@ function Explorer(props: Props & { scope: Scope }) {
       item("Copy Path", () => clipboard(path));
       if (menu.target && !menu.search)
         item("Copy Relative Path", () =>
-          perform(async (id) => {
-            const relative = await commands.explorerRelativePath(id, path);
-            if (explorer.isCurrent(id)) await writeText(relative);
-          }, "Could not copy relative path"),
+          perform(
+            (id) =>
+              writeClipboardText(commands.explorerRelativePath(id, path), {
+                isCurrent: () => explorer.isCurrent(id),
+              }),
+            "Could not copy relative path",
+          ),
         );
     }
     if (!menu.search && menu.paths.length)
