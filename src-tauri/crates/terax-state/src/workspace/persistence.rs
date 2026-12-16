@@ -120,11 +120,11 @@ pub fn load_workspace_with_local_dirs(
         if meta.id.is_empty() || workspace.spaces.iter().any(|s| s.meta.id == meta.id) {
             return Err(PersistenceError::InvalidSpaces);
         }
-        let mut restore_dir = |cwd: Option<String>| match &meta.env {
-            WorkspaceEnv::Local => cwd.and_then(&mut resolve),
-            WorkspaceEnv::Wsl { .. } => cwd,
+        let mut restore_dir = |cwd: String| match &meta.env {
+            WorkspaceEnv::Local => resolve(cwd),
+            WorkspaceEnv::Wsl { .. } => Some(cwd),
         };
-        meta.root = restore_dir(meta.root);
+        meta.root = meta.root.and_then(&mut restore_dir);
         let mut state = store
             .remove(&format!("state:{}", meta.id))
             .unwrap_or_default();
@@ -196,7 +196,7 @@ fn hydrate_pane(
     workspace: &mut Workspace,
     node: DiskPane,
     active_leaf_id: &mut Option<u32>,
-    restore_dir: &mut impl FnMut(Option<String>) -> Option<String>,
+    restore_dir: &mut impl FnMut(String) -> Option<String>,
 ) -> Result<PaneNode, WorkspaceError> {
     match node {
         DiskPane::Leaf { cwd, active } => {
@@ -204,7 +204,7 @@ fn hydrate_pane(
             if active {
                 active_leaf_id.get_or_insert(id);
             }
-            Ok(PaneNode::leaf(id, restore_dir(cwd)))
+            Ok(PaneNode::leaf(id, cwd.and_then(restore_dir)))
         }
         DiskPane::Split {
             dir,
@@ -247,7 +247,7 @@ fn visit_leaves(node: &PaneNode, visit: &mut impl FnMut(u32, Option<&str>)) {
 fn hydrate_tab(
     workspace: &mut Workspace,
     tab: DiskTab,
-    restore_dir: &mut impl FnMut(Option<String>) -> Option<String>,
+    restore_dir: &mut impl FnMut(String) -> Option<String>,
 ) -> Result<Tab, WorkspaceError> {
     let (title, kind) = match tab {
         DiskTab::Terminal {
