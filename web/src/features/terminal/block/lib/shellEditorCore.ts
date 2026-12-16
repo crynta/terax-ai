@@ -40,6 +40,7 @@ import { completionIcon } from "./completionIcons";
 import { historyOpen, historyPopover } from "./historyPopover";
 import { inlineSuggestion } from "./inlineSuggest";
 import { pathCompletionResult, type PathResult } from "./completeShellPath";
+import { changesPasteTarget } from "./shellPaste";
 import { shellWordAt } from "./shellWord";
 
 const shellLanguage = StreamLanguage.define(shell);
@@ -70,6 +71,8 @@ export type ShellEditorOptions = {
   getCwd?: () => string | null;
   /** Fires on every edit with the current text (used to gate empty-state UI). */
   onChange?: (text: string) => void;
+  /** Other edits and selection moves invalidate a delayed clipboard read. */
+  onPasteTargetChange?: () => void;
 };
 
 /** The empty-input hint; `hint` is the shortcut that switches to the AI input. */
@@ -78,6 +81,8 @@ export const shellPlaceholder = (hint: string) =>
 
 export type ShellEditorHandle = {
   readonly view: EditorView;
+  readonly copiedLines: string | null;
+  copySelection(): string | null;
   focus(): void;
   getValue(): string;
   setValue(text: string): void;
@@ -374,6 +379,7 @@ export function createShellEditor(opts: ShellEditorOptions): ShellEditorHandle {
   const highlightComp = new Compartment();
   const editableComp = new Compartment();
   const placeholderComp = new Compartment();
+  let copiedLines: string | null = null;
 
   const clear = (view: EditorView) =>
     view.dispatch({
@@ -422,6 +428,13 @@ export function createShellEditor(opts: ShellEditorOptions): ShellEditorHandle {
       rectangularSelection(),
       crosshairCursor(),
       EditorState.allowMultipleSelections.of(true),
+      // CodeMirror keeps this distinction private to its DOM paste handler.
+      EditorView.clipboardOutputFilter.of((text, state) => {
+        copiedLines = state.selection.ranges.every((range) => range.empty)
+          ? text
+          : null;
+        return text;
+      }),
       EditorView.lineWrapping,
       tooltips({ parent: document.body }),
       shellLanguage,
@@ -442,10 +455,12 @@ export function createShellEditor(opts: ShellEditorOptions): ShellEditorHandle {
       ...(opts.suggest ? inlineSuggestion(opts.suggest) : []),
       ...(opts.historyList ? historyPopover(opts.historyList) : []),
       placeholderComp.of(placeholder(opts.placeholderText ?? "Run a command")),
-      ...(opts.onChange
+      ...(opts.onChange || opts.onPasteTargetChange
         ? [
             EditorView.updateListener.of((u) => {
               if (u.docChanged) opts.onChange?.(u.state.doc.toString());
+              if (u.transactions.some(changesPasteTarget))
+                opts.onPasteTargetChange?.();
             }),
           ]
         : []),
@@ -472,6 +487,37 @@ export function createShellEditor(opts: ShellEditorOptions): ShellEditorHandle {
 
   return {
     view,
+    get copiedLines() {
+      return copiedLines;
+    },
+    copySelection() {
+      // Let CodeMirror update its private line-copy state, but leave the
+      // actual clipboard write to the terminal queue.
+      const { state } = view;
+      const ranges = state.selection.ranges.filter((range) => !range.empty);
+      if (!ranges.length) return null;
+      view.focus();
+      let text = "";
+      const clipboardData = {
+        clearData() {
+          text = "";
+        },
+        setData(type: string, value: string) {
+          if (type === "text/plain") text = value;
+        },
+      };
+      view.contentDOM.dispatchEvent(
+        Object.assign(new Event("copy", { cancelable: true }), {
+          clipboardData,
+        }),
+      );
+      if (text) return text;
+      // A detached DOM selection can leave the event unhandled.
+      copiedLines = null;
+      return ranges
+        .map(({ from, to }) => state.sliceDoc(from, to))
+        .join(state.lineBreak);
+    },
     focus: () => view.focus(),
     getValue: () => view.state.doc.toString(),
     setValue: (text) =>

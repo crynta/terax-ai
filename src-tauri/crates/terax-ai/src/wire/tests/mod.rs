@@ -107,6 +107,28 @@ fn anthropic_keeps_signed_and_redacted_blocks_and_caches_only_stable_and_tail() 
 }
 
 #[test]
+fn responses_uses_developer_instructions_for_reasoning_models() {
+    for model in [
+        "gpt-6.3-astra",
+        "gpt-6.2-sol",
+        "gpt-6.1-terra",
+        "gpt-6-luna",
+        "gpt-5.4-mini",
+    ] {
+        let body = request(model, &[], None);
+        assert_eq!(body["model"], model);
+        assert_eq!(body["input"][0]["role"], "developer");
+        assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+        assert!(body.get("temperature").is_none());
+    }
+
+    let body = request("gpt-4.1-mini", &[], None);
+    assert_eq!(body["input"][0]["role"], "system");
+    assert!(body.get("include").is_none());
+    assert_eq!(body["temperature"], 0.25);
+}
+
+#[test]
 fn responses_continuation_sends_only_tool_outputs_and_replays_encrypted_reasoning() {
     let (events, parts) = transcript(
         Protocol::Responses,
