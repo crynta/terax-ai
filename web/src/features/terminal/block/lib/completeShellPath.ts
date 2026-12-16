@@ -27,20 +27,24 @@ function pathParts(token: string, windows: boolean): PathParts | null {
   return { directory: path.slice(0, slash + 1), prefix: path.slice(slash + 1) };
 }
 
+const WINDOWS_ROOT = /^(?:[a-z]:|\/\/[^/]+\/[^/]+)(?=\/|$)/i;
+
 function resolveDir(
   directory: string,
   cwd: string,
   windows: boolean,
 ): string | null {
   if (!directory) return cwd;
-  if (windows && /^[a-z]:\//i.test(directory)) return directory;
+  if (windows && WINDOWS_ROOT.test(directory)) return directory;
   const base = windows ? cwd.replace(/\\/g, "/") : cwd;
   if (!directory.startsWith("/"))
     return `${base.replace(/\/$/, "")}/${directory}`;
-  if (!windows || directory.startsWith("//")) return directory;
+  if (!windows) return directory;
+  // Wait for both parts of a UNC root before asking for a directory listing.
+  if (directory.startsWith("//")) return null;
 
   // A rooted path uses the shell's current drive or share.
-  const root = /^(?:[a-z]:|\/\/[^/]+\/[^/]+)(?=\/|$)/i.exec(base);
+  const root = WINDOWS_ROOT.exec(base);
   return root ? root[0] + directory : null;
 }
 

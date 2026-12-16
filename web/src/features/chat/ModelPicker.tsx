@@ -15,6 +15,7 @@ export interface ModelChoice {
   name: string;
   provider?: string;
   providerId?: ProviderId;
+  legacy?: boolean;
   description?: string;
   keywords?: string;
 }
@@ -64,6 +65,7 @@ export function ModelPicker(props: {
       .filter(Boolean);
     return source.filter(
       (model) =>
+        !model.legacy &&
         (!provider() || model.provider === provider()) &&
         (tab() !== "Favorites" || props.favorites.includes(model.id)) &&
         terms.every((term) =>

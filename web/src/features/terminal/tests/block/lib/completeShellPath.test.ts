@@ -1,7 +1,7 @@
 import {
   autocompletion,
-  completionStatus,
   CompletionContext,
+  completionStatus,
 } from "@codemirror/autocomplete";
 import { EditorView } from "@codemirror/view";
 import { expect, it, vi } from "vitest";
@@ -35,16 +35,21 @@ it.each([
   },
 );
 
-it.each(["~/src", "$HOME/src", "D:lib\\ma", "D:ma", "D:"])(
-  "does not list an ambiguous path for %s",
-  async (token) => {
-    const list = vi.fn<List>().mockResolvedValue([]);
-    expect(
-      await completeShellPath(token, "C:/repo", true, current, list),
-    ).toBeNull();
-    expect(list).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  "~/src",
+  "$HOME/src",
+  "D:lib\\ma",
+  "D:ma",
+  "D:",
+  "\\\\host",
+  "\\\\host\\sh",
+])("does not list an ambiguous path for %s", async (token) => {
+  const list = vi.fn<List>().mockResolvedValue([]);
+  expect(
+    await completeShellPath(token, "C:/repo", true, current, list),
+  ).toBeNull();
+  expect(list).not.toHaveBeenCalled();
+});
 
 it("filters the initial listing locally until its directory or visibility changes", async () => {
   const list = vi.fn<List>().mockResolvedValue([
