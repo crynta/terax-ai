@@ -3,6 +3,7 @@ import { subscribeWindowPresentation } from "@/core/windowPresentation";
 import type { GhosttyTerminalModelApi } from "@/features/terminal/ghostty/GhosttyTerminalModel";
 import type { GhosttyBlocks } from "@/features/terminal/ghostty/GhosttyBlocks";
 import type { BlockMode } from "@/features/terminal/block/lib/modeMachine";
+import type { PasteSnapshot } from "@/features/terminal/lib/terminalClipboard";
 import {
   type BlockViewportSignature,
   sameBlockViewport,
@@ -14,7 +15,8 @@ export class GhosttyBlockSession {
   controller: GhosttyBlocks | null = null;
   model: GhosttyTerminalModelApi | null = null;
   focus: (() => void) | null = null;
-  paste: ((text: string) => void) | null = null;
+  paste: ((text: PasteSnapshot, source?: "paste" | "type") => void) | null =
+    null;
   keyDown: ((event: KeyboardEvent) => boolean) | null = null;
   /** Current cell height in CSS px, supplied by the surface owner. */
   cellHeight: () => number = () => 0;

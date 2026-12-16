@@ -67,6 +67,16 @@ fn rectangle_preserves_rows_across_scrollback_pages() {
 }
 
 #[test]
+fn rectangle_keeps_combining_marks_and_an_empty_middle_row() {
+    let mut term = Terminal::new(6, 4, 0).unwrap();
+    term.write("e\u{301}\r\n\r\n𠮷".as_bytes());
+    let start = Cell { row: 0, col: 0 };
+    let end = Cell { row: 2, col: 1 };
+    let text = term.text_rectangle(start, end, true).unwrap();
+    assert_eq!(text, "e\u{301}\n\n𠮷".as_bytes());
+}
+
+#[test]
 fn rectangle_distinguishes_wrap_padding_from_the_tail_of_a_wide_glyph() {
     let mut term = Terminal::new(6, 4, 0).unwrap();
     term.write("abcde界ix y z  ".as_bytes());
@@ -75,10 +85,10 @@ fn rectangle_distinguishes_wrap_padding_from_the_tail_of_a_wide_glyph() {
     assert_eq!(term.text_rectangle(start, end, true).unwrap(), b"\ny\n");
 
     let mut term = Terminal::new(6, 4, 0).unwrap();
-    term.write("abcd界efgh語xyzw🔴".as_bytes());
+    term.write("abcd界efgh語xyzw𠮷".as_bytes());
     assert_eq!(
         term.text_rectangle(start, end, true).unwrap(),
-        "界\n語\n🔴".as_bytes()
+        "界\n語\n𠮷".as_bytes()
     );
 }
 

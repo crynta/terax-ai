@@ -1,7 +1,101 @@
 import { BoundedPtyWriter } from "@/features/terminal/lib/BoundedPtyWriter";
 import { describe, expect, it, vi } from "vitest";
 
+function deferredWrite() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 describe("BoundedPtyWriter", () => {
+  it("starts a replacement PTY without waiting for the old paste", async () => {
+    const old = deferredWrite();
+    const current = deferredWrite();
+    const onError = vi.fn();
+    const writer = new BoundedPtyWriter(onError);
+    const cancel = vi.fn();
+    const run = vi.fn(() => current.promise);
+    const write = vi.fn(async (_bytes: Uint8Array) => {});
+    try {
+      writer.attach({ id: 1, write: () => old.promise });
+      writer.enqueue(new Uint8Array(256 * 1024));
+      writer.enqueue({ byteLength: 0, run: vi.fn(), cancel });
+      writer.detach();
+      writer.clear();
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(writer.pendingBytes).toBe(0);
+
+      writer.enqueue({ byteLength: 128, run });
+      writer.attach({ id: 2, write });
+      expect(run).toHaveBeenCalledExactlyOnceWith(2);
+      writer.enqueue(Uint8Array.of(13));
+      old.reject(new Error("old shell closed"));
+      await Promise.resolve();
+      expect(onError).not.toHaveBeenCalled();
+      expect(writer.pendingBytes).toBe(129);
+      expect(write).not.toHaveBeenCalled();
+      current.resolve();
+      await vi.waitFor(() => expect(writer.pendingBytes).toBe(0));
+      expect(write).toHaveBeenCalledExactlyOnceWith(Uint8Array.of(13));
+    } finally {
+      writer.dispose();
+      old.resolve();
+      current.resolve();
+    }
+  });
+
+  it("serializes zero-byte native controls until the PTY is detached", async () => {
+    const control = deferredWrite();
+    const current = deferredWrite();
+    const writer = new BoundedPtyWriter(vi.fn());
+    const pty = { id: 1, write: vi.fn(() => current.promise) };
+    try {
+      writer.attach(pty);
+      writer.enqueue({ byteLength: 0, run: () => control.promise });
+      writer.enqueue(Uint8Array.of(1));
+      writer.attach(pty);
+      expect(pty.write).not.toHaveBeenCalled();
+      writer.detach();
+      writer.attach(pty);
+      expect(pty.write).toHaveBeenCalledExactlyOnceWith(Uint8Array.of(1));
+      writer.enqueue(Uint8Array.of(2));
+      control.resolve();
+      await Promise.resolve();
+      expect(writer.pendingBytes).toBe(2);
+      expect(pty.write).toHaveBeenCalledOnce();
+      current.resolve();
+      await vi.waitFor(() => expect(writer.pendingBytes).toBe(0));
+      expect(pty.write).toHaveBeenLastCalledWith(Uint8Array.of(2));
+    } finally {
+      writer.dispose();
+      control.resolve();
+      current.resolve();
+    }
+  });
+
+  it("reports active write errors but ignores failures after disposal", async () => {
+    const onError = vi.fn();
+    const writer = new BoundedPtyWriter(onError);
+    const error = new Error("write failed");
+    const write = vi.fn(async () => {
+      throw error;
+    });
+    writer.attach({ id: 1, write });
+    writer.enqueue(Uint8Array.of(1));
+    await Promise.resolve();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(error);
+    writer.enqueue(Uint8Array.of(2));
+    expect(write).toHaveBeenCalledTimes(2);
+    writer.dispose();
+    await Promise.resolve();
+    expect(onError).toHaveBeenCalledOnce();
+    expect(writer.pendingBytes).toBe(0);
+  });
+
   it("counts an in-flight write toward the pending input limit", async () => {
     let finish = () => {};
     const write = vi.fn(
