@@ -1,0 +1,539 @@
+import { commands, type Tab } from "@/core/commands";
+import { commands as editorCommands } from "@/core/editorBindings";
+import { FilePane } from "@/features/editor/FilePane";
+import type { PaneCapabilities } from "@/features/panes/paneRuntime";
+import { search } from "@codemirror/search";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { createSignal, flush, onSettled } from "solid-js";
+import { afterEach, expect, it, vi } from "vitest";
+
+const native = vi.hoisted(() => ({
+  view: undefined as EditorView | undefined,
+  events: new Map<string, (event: { payload: unknown }) => void>(),
+  unlisten: vi.fn(),
+  version: { hash: "initial", size: 8 },
+  settings: {} as { value?: unknown },
+  windows: false,
+}));
+
+vi.mock("@/core/editorBindings", () => ({
+  commands: {
+    fsSaveFileAs: vi.fn().mockResolvedValue(null),
+    fsReadEditorFile: vi.fn().mockResolvedValue({
+      file: { kind: "text", content: "on disk\n", mtime: 1, size: 8 },
+      version: native.version,
+    }),
+    fsSaveEditorFile: vi.fn().mockResolvedValue({
+      kind: "saved",
+      mtime: 2,
+      version: { hash: "updated", size: 9 },
+    }),
+  },
+}));
+vi.mock("@/core/commands", () => ({
+  commands: {
+    workspaceCommand: vi.fn().mockResolvedValue(null),
+    assetGrant: vi.fn().mockResolvedValue("grant"),
+    assetRevoke: vi.fn().mockResolvedValue(null),
+    fsCanonicalize: vi.fn((path: string) => Promise.resolve(path)),
+    shellRunCommand: vi
+      .fn()
+      .mockResolvedValue({ timed_out: false, exit_code: 0 }),
+    fsWatchAdd: vi.fn().mockResolvedValue(null),
+    fsWatchRemove: vi.fn().mockResolvedValue(null),
+  },
+}));
+vi.mock("@/core/state", () => ({ useTopic: () => native.settings }));
+vi.mock("@/core/platform", async (original) => ({
+  ...(await original<typeof import("@/core/platform")>()),
+  get IS_WINDOWS() {
+    return native.windows;
+  },
+}));
+vi.mock("@/features/editor/editorPreferences", () => ({
+  useEditorPreferences: () => () => ({}),
+}));
+vi.mock("@/features/lsp/editorLsp", () => ({
+  createEditorLsp: () => ({ extension: () => null, saved() {} }),
+}));
+vi.mock("@tauri-apps/api/core", () => ({
+  convertFileSrc: (path: string) => `asset://localhost${path}`,
+}));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({
+    listen: async (
+      label: string,
+      callback: (event: { payload: unknown }) => void,
+    ) => {
+      native.events.set(label, callback);
+      return native.unlisten;
+    },
+  }),
+}));
+vi.mock("@/features/editor/CodeEditor", () => ({
+  SYNTAX_MAX_BYTES: Infinity,
+  CodeEditor: (props: {
+    content: string;
+    onChange(value: string): void;
+    onViewChange(view: EditorView | null): void;
+  }) => {
+    onSettled(() => {
+      if (native.view) props.onViewChange(native.view);
+      return () => props.onViewChange(null);
+    });
+    return (
+      <textarea
+        aria-label="File editor"
+        value={props.content}
+        onInput={(event) => props.onChange(event.currentTarget.value)}
+      />
+    );
+  },
+}));
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  native.events.clear();
+  native.view = undefined;
+  native.settings.value = undefined;
+  native.windows = false;
+});
+
+const tab: Extract<Tab, { kind: "editor" }> = {
+  kind: "editor",
+  id: 11,
+  title: "sample.txt",
+  path: "/root/sample.txt",
+  cold: false,
+  dirty: false,
+  preview: false,
+  overrideLanguage: null,
+};
+
+it("publishes dirty state, blocks overwriting a reviewed write, and saves after explicit confirmation", async () => {
+  let capabilities: PaneCapabilities["editor"] | undefined;
+  const env = { kind: "local" } as const;
+  const { findByRole, getByRole } = render(() => (
+    <FilePane
+      kind="editor"
+      tab={tab}
+      visible
+      workspace={env}
+      registerCapabilities={(next) => {
+        capabilities = next;
+        return () => {};
+      }}
+    />
+  ));
+  const editor = (await findByRole("textbox", {
+    name: "File editor",
+  })) as HTMLTextAreaElement;
+  expect(editor.value).toBe("on disk\n");
+
+  await vi.waitFor(() =>
+    expect(commands.fsWatchAdd).toHaveBeenCalledWith(
+      ["/root"],
+      [tab.path],
+      env,
+    ),
+  );
+  fireEvent.input(editor, { target: { value: "my draft\n" } });
+  flush();
+  await vi.waitFor(() =>
+    expect(commands.workspaceCommand).toHaveBeenCalledWith({
+      kind: "setEditorDirty",
+      tabId: tab.id,
+      dirty: true,
+    }),
+  );
+
+  vi.mocked(editorCommands.fsReadEditorFile).mockResolvedValueOnce({
+    file: { kind: "text", content: "applied review\n", size: 15, mtime: 2 },
+    version: { hash: "reviewed", size: 15 },
+  });
+  native.events.get("fs:file-written")?.({
+    payload: { path: tab.path, source: "ai" },
+  });
+  await findByRole("status");
+  await capabilities?.save?.();
+  expect(editor.value).toBe("my draft\n");
+  expect(editorCommands.fsSaveEditorFile).not.toHaveBeenCalled();
+
+  fireEvent.click(getByRole("button", { name: "Overwrite" }));
+  await vi.waitFor(() =>
+    expect(editorCommands.fsSaveEditorFile).toHaveBeenCalledWith(
+      tab.path,
+      "my draft\n",
+      null,
+      env,
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+      kind: "setEditorDirty",
+      tabId: tab.id,
+      dirty: false,
+    }),
+  );
+});
+
+it("moves a dirty buffer and filesystem observers with a retargeted tab", async () => {
+  const [currentTab, setTab] = createSignal(tab);
+  let capabilities: PaneCapabilities["editor"] | undefined;
+  const env = { kind: "local" } as const;
+  const { findByRole, getByRole } = render(() => (
+    <FilePane
+      kind="editor"
+      tab={currentTab()}
+      visible
+      workspace={env}
+      registerCapabilities={(next) => {
+        capabilities = next;
+        return () => {};
+      }}
+    />
+  ));
+  const editor = await findByRole("textbox", { name: "File editor" });
+  fireEvent.input(editor, { target: { value: "my draft\n" } });
+  await vi.waitFor(() =>
+    expect(commands.fsWatchAdd).toHaveBeenCalledWith(
+      ["/root"],
+      [tab.path],
+      env,
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(commands.workspaceCommand).toHaveBeenCalledWith({
+      kind: "setEditorDirty",
+      tabId: tab.id,
+      dirty: true,
+    }),
+  );
+  const newPath = "/root/renamed.txt";
+  setTab({ ...tab, path: newPath, dirty: true, title: "renamed.txt" });
+  flush();
+  await vi.waitFor(() =>
+    expect(commands.fsWatchRemove).toHaveBeenCalledWith(
+      ["/root"],
+      [tab.path],
+      env,
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(commands.fsWatchAdd).toHaveBeenCalledWith(["/root"], [newPath], env),
+  );
+  expect(
+    (getByRole("textbox", { name: "File editor" }) as HTMLTextAreaElement)
+      .value,
+  ).toBe("my draft\n");
+  await capabilities?.save?.();
+  expect(editorCommands.fsSaveEditorFile).toHaveBeenCalledExactlyOnceWith(
+    newPath,
+    "my draft\n",
+    native.version,
+    env,
+  );
+});
+
+it("saves a draft copy under the workspace root and can retry opening it", async () => {
+  let capabilities: PaneCapabilities["editor"] | undefined;
+  const open = vi.fn(async () => {}).mockRejectedValueOnce("Open failed");
+  const env = { kind: "local" } as const;
+  const { findByRole } = render(() => (
+    <FilePane
+      kind="editor"
+      tab={tab}
+      visible
+      workspace={env}
+      workspaceRoot="/root"
+      onOpenFile={open}
+      registerCapabilities={(next) => {
+        capabilities = next;
+        return () => {};
+      }}
+    />
+  ));
+  const editor = await findByRole("textbox", { name: "File editor" });
+  fireEvent.input(editor, { target: { value: "my draft\n" } });
+  await vi.waitFor(() => expect(capabilities?.saveAs).toBeDefined());
+  capabilities?.saveAs?.();
+  flush();
+  await vi.dynamicImportSettled();
+  flush();
+  const input = await screen.findByRole("textbox", {
+    name: "Filename relative to the workspace root",
+  });
+  const form = input.closest("form");
+  if (!form) throw new Error("Save As form was not rendered");
+  fireEvent.input(input, { target: { value: "../copy.txt" } });
+  fireEvent.submit(form);
+  await screen.findByText("Enter a file path relative to the workspace root.");
+  expect(editorCommands.fsSaveFileAs).not.toHaveBeenCalled();
+
+  fireEvent.input(input, { target: { value: "copy.txt" } });
+  fireEvent.submit(form);
+  await screen.findByText("Open failed");
+  fireEvent.submit(form);
+  await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+  expect(open).toHaveBeenLastCalledWith("/root/copy.txt");
+  expect(editorCommands.fsSaveFileAs).toHaveBeenCalledExactlyOnceWith(
+    "/root/copy.txt",
+    "/root",
+    "my draft\n",
+    env,
+  );
+  expect(editorCommands.fsSaveEditorFile).not.toHaveBeenCalled();
+});
+
+it("registers both listeners and awaits the watch before reading a media file", async () => {
+  let completeWatch!: () => void;
+  vi.mocked(commands.fsWatchAdd).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        completeWatch = () => resolve(null);
+      }),
+  );
+  const path = "/root/sample.png";
+  vi.mocked(editorCommands.fsReadEditorFile).mockResolvedValueOnce({
+    file: { kind: "binary", size: 128 },
+    version: null,
+  });
+  const view = render(() => (
+    <FilePane
+      kind="editor"
+      tab={{ ...tab, path }}
+      visible
+      registerCapabilities={() => () => {}}
+    />
+  ));
+
+  await vi.waitFor(() => expect(commands.fsWatchAdd).toHaveBeenCalledOnce());
+  expect(native.events.has("fs:file-written")).toBe(true);
+  expect(native.events.has("fs:changed")).toBe(true);
+  native.events.get("fs:changed")?.({ payload: { paths: [path] } });
+  expect(editorCommands.fsReadEditorFile).not.toHaveBeenCalled();
+  completeWatch();
+
+  expect(await view.findByRole("img")).toBeTruthy();
+  expect(editorCommands.fsReadEditorFile).toHaveBeenCalledExactlyOnceWith(
+    path,
+    null,
+    false,
+  );
+  expect(commands.assetGrant).toHaveBeenCalledExactlyOnceWith(path, null);
+  view.unmount();
+  expect(commands.assetRevoke).toHaveBeenCalledExactlyOnceWith("grant");
+});
+
+it("releases the asset grant if a watched file becomes text", async () => {
+  const path = "/root/sample.svg";
+  vi.mocked(editorCommands.fsReadEditorFile).mockResolvedValueOnce({
+    file: { kind: "toolarge", size: 9000000, limit: 5000000 },
+    version: null,
+  });
+  const view = render(() => (
+    <FilePane
+      kind="editor"
+      tab={{ ...tab, path }}
+      visible
+      registerCapabilities={() => () => {}}
+    />
+  ));
+
+  expect(await view.findByRole("img")).toBeTruthy();
+  native.events.get("fs:changed")?.({ payload: { paths: ["/tmp/other.svg"] } });
+  expect(editorCommands.fsReadEditorFile).toHaveBeenCalledOnce();
+
+  native.events.get("fs:changed")?.({ payload: { paths: [path] } });
+  expect(
+    await view.findByRole("textbox", { name: "File editor" }),
+  ).toBeTruthy();
+  expect(editorCommands.fsReadEditorFile).toHaveBeenCalledTimes(2);
+  expect(view.queryByRole("img")).toBeNull();
+  expect(commands.assetRevoke).toHaveBeenCalledExactlyOnceWith("grant");
+});
+
+it("loads a fresh asset URL when a watched preview changes at the same path", async () => {
+  const path = "/root/sample.png";
+  vi.mocked(editorCommands.fsReadEditorFile)
+    .mockResolvedValueOnce({
+      file: { kind: "binary", size: 128 },
+      version: null,
+    })
+    .mockResolvedValueOnce({
+      file: { kind: "binary", size: 128 },
+      version: null,
+    });
+  vi.mocked(commands.assetGrant)
+    .mockResolvedValueOnce("first-grant")
+    .mockResolvedValueOnce("fresh-grant");
+
+  const [visible, setVisible] = createSignal(true);
+  const view = render(() => (
+    <FilePane
+      kind="editor"
+      tab={{ ...tab, path }}
+      visible={visible()}
+      registerCapabilities={() => () => {}}
+    />
+  ));
+
+  const initial = await view.findByRole("img");
+  expect(initial.getAttribute("src")).toBe(
+    "asset://localhost/root/sample.png?token=first-grant",
+  );
+  setVisible(false);
+  flush();
+  native.events.get("fs:file-written")?.({ payload: { path, source: "ai" } });
+  await vi.waitFor(() => {
+    expect(view.getByRole("img").getAttribute("src")).toBe(
+      "asset://localhost/root/sample.png?token=fresh-grant",
+    );
+  });
+  expect(view.getByRole("img")).not.toBe(initial);
+  expect(commands.assetRevoke).toHaveBeenCalledExactlyOnceWith("first-grant");
+
+  setVisible(true);
+  flush();
+  expect(commands.assetGrant).toHaveBeenCalledTimes(2);
+  view.unmount();
+  expect(commands.assetRevoke).toHaveBeenLastCalledWith("fresh-grant");
+});
+
+it("dispatches a queued line jump once a watched asset becomes a text editor", async () => {
+  const path = "/root/sample.svg";
+  vi.mocked(editorCommands.fsReadEditorFile).mockResolvedValueOnce({
+    file: { kind: "binary", size: 128 },
+    version: null,
+  });
+  const dispatch = vi.fn();
+  native.view = {
+    dispatch,
+    focus: vi.fn(),
+    state: { doc: { lines: 3, line: () => ({ from: 40, length: 4 }) } },
+  } as unknown as EditorView;
+  let capabilities: PaneCapabilities["editor"] | undefined;
+  const view = render(() => (
+    <FilePane
+      kind="editor"
+      tab={{ ...tab, path }}
+      visible
+      registerCapabilities={(next) => {
+        capabilities = next;
+        return () => {};
+      }}
+    />
+  ));
+  expect(await view.findByRole("img")).toBeTruthy();
+  expect(capabilities?.search).toBeUndefined();
+  capabilities?.jumpTo?.(3, 2);
+  expect(dispatch).not.toHaveBeenCalled();
+
+  native.events.get("fs:changed")?.({ payload: { paths: [path] } });
+  expect(
+    await view.findByRole("textbox", { name: "File editor" }),
+  ).toBeTruthy();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ selection: { anchor: 41 } }),
+  );
+  expect(capabilities?.search?.kind).toBe("editor");
+
+  vi.mocked(editorCommands.fsReadEditorFile).mockResolvedValueOnce({
+    file: { kind: "binary", size: 128 },
+    version: null,
+  });
+  native.events.get("fs:changed")?.({ payload: { paths: [path] } });
+  expect(await view.findByRole("img")).toBeTruthy();
+  expect(capabilities?.search).toBeUndefined();
+  expect(editorCommands.fsReadEditorFile).toHaveBeenCalledTimes(3);
+  expect(commands.fsWatchAdd).toHaveBeenCalledOnce();
+});
+
+it("finds editor matches while typing and reads the full CodeMirror selection", async () => {
+  const doc = "first hit\nsecond hit\nlast";
+  const editor = new EditorView({
+    state: EditorState.create({ doc, extensions: [search()] }),
+  });
+  native.view = editor;
+  let capabilities: PaneCapabilities["editor"] | undefined;
+  try {
+    const view = render(() => (
+      <FilePane
+        kind="editor"
+        tab={tab}
+        visible
+        registerCapabilities={(next) => {
+          capabilities = next;
+          return () => {};
+        }}
+      />
+    ));
+    await view.findByRole("textbox", { name: "File editor" });
+    expect(capabilities?.selection?.()).toBeNull();
+    capabilities?.search?.setQuery("hit");
+    expect(editor.state.selection.main.from).toBe(doc.indexOf("hit"));
+    capabilities?.search?.findNext?.("hit");
+    expect(editor.state.selection.main.from).toBe(doc.lastIndexOf("hit"));
+    editor.dispatch({ selection: { anchor: doc.length, head: 0 } });
+    expect(capabilities?.selection?.()).toBe(doc);
+  } finally {
+    editor.destroy();
+  }
+});
+
+it.each([
+  {
+    windows: false,
+    workspace: { kind: "local" } as const,
+    path: "/root/my\\file.txt",
+    cwd: "/root",
+  },
+  {
+    windows: true,
+    workspace: { kind: "wsl", distro: "Debian" } as const,
+    path: "/root/my\\file.txt",
+    cwd: "/root",
+  },
+  {
+    windows: true,
+    workspace: { kind: "local" } as const,
+    path: "C:\\root\\file.txt",
+    cwd: "C:\\root",
+  },
+])(
+  "uses the formatter cwd separators for $workspace.kind ($path)",
+  async ({ windows, workspace, path, cwd }) => {
+    native.windows = windows;
+    native.settings.value = {
+      editorFormatOnSave: true,
+      editorFormatter: "custom",
+      editorFormatterByLang: {},
+      editorCustomFormatCommand: "fmt {file}",
+    };
+    let capabilities: PaneCapabilities["editor"] | undefined;
+    const view = render(() => (
+      <FilePane
+        kind="editor"
+        tab={{ ...tab, path }}
+        workspace={workspace}
+        visible
+        registerCapabilities={(next) => {
+          capabilities = next;
+          return () => {};
+        }}
+      />
+    ));
+    const input = await view.findByRole("textbox", { name: "File editor" });
+    fireEvent.input(input, { target: { value: "draft" } });
+    await capabilities?.save?.();
+    expect(commands.shellRunCommand).toHaveBeenCalledWith(
+      expect.stringMatching(/^fmt /),
+      cwd,
+      20,
+      workspace,
+    );
+  },
+);
