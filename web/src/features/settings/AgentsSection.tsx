@@ -36,8 +36,8 @@ import { listen } from "@tauri-apps/api/event";
 import {
   createSignal,
   type Element,
-  flush,
   For,
+  flush,
   onCleanup,
   onSettled,
   Show,

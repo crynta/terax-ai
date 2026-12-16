@@ -1,10 +1,16 @@
-import type { TerminalInputProxy } from "./TerminalInputProxy";
+import { hasPendingTerminalCopy } from "@/features/terminal/lib/terminalClipboard";
+import {
+  TERMINAL_INPUT_PLACEHOLDER,
+  type TerminalInputProxy,
+} from "./TerminalInputProxy";
 
 type Options = {
   readonly proxy: Pick<TerminalInputProxy, "expose" | "release">;
   readonly input: HTMLTextAreaElement;
   readonly target: HTMLElement;
   readonly getSelection: () => string | null;
+  readonly hasNativeSelection?: () => boolean;
+  readonly copySelection?: () => boolean;
   readonly mouseTracking: () => boolean;
   readonly isMac: boolean;
 };
@@ -76,7 +82,13 @@ export class TerminalNativeSelection {
       pointerEvents: "auto",
       userSelect: "text",
     });
-    this.options.proxy.expose(this.options.getSelection() ?? "");
+    // The webview disables Copy on a collapsed field. A selection entirely
+    // in native scrollback has no preview, but the copy handler can read it.
+    const text = this.options.getSelection();
+    this.options.proxy.expose(
+      text ??
+        (this.options.hasNativeSelection?.() ? TERMINAL_INPUT_PLACEHOLDER : ""),
+    );
     input.focus({ preventScroll: true });
     input.select();
   }
@@ -85,6 +97,11 @@ export class TerminalNativeSelection {
     // The proxy's placeholder is selected whenever there is no terminal text:
     // native Copy/Cut must not put it on the clipboard.
     event.preventDefault();
+    if (
+      (this.options.hasNativeSelection || hasPendingTerminalCopy()) &&
+      this.options.copySelection?.()
+    )
+      return;
     const text = this.options.getSelection();
     if (!text || !event.clipboardData) return;
     event.clipboardData.setData("text/plain", text);

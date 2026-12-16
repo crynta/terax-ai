@@ -250,6 +250,14 @@ it("edits an existing profile in a draft and keeps Rust errors inside the dialog
     value: expect.objectContaining({ id: "my-reviewer", name: "Reviewer 2" }),
   });
   expect(view.getByText("My reviewer")).toBeTruthy();
+
+  const retry = delaySave();
+  fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+  flush();
+  expect(dialog.queryByRole("alert")).toBeNull();
+  expect(dialog.getByDisplayValue("Reviewer 2")).toBeTruthy();
+  await retry();
+  await vi.waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
 });
 
 it("normalizes a snippet handle, rejects duplicates and sends the completed draft", async () => {
