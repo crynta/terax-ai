@@ -1,0 +1,23 @@
+[data-slot="scroll-area-viewport"] {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+[data-slot="scroll-area-viewport"]::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+[data-slot="scroll-area-viewport"]::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+
+@supports selector(::-webkit-scrollbar) {
+  [data-slot="scroll-area-viewport"] {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+}
