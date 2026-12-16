@@ -3,20 +3,20 @@ pub mod ringbuffer;
 pub mod session;
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{mpsc, Arc, RwLock};
-use std::thread;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use serde::Serialize;
-use shared_child::SharedChild;
+use tauri::Manager;
 
-use crate::modules::workspace::{authorize_spawn_cwd, WorkspaceEnv, WorkspaceRegistry};
+use crate::modules::proc::capture::{self, Limits};
 #[cfg(windows)]
 use crate::modules::workspace::validate_wsl_distro_name;
+use crate::modules::workspace::{authorize_spawn_cwd, WorkspaceEnv, WorkspaceRegistry};
 
 use background::{BackgroundLogResponse, BackgroundProc, BackgroundProcInfo};
 use session::{SessionRunOutput, ShellSession};
@@ -25,7 +25,7 @@ const DEFAULT_TIMEOUT_SECS: u64 = 30;
 const MAX_TIMEOUT_SECS: u64 = 300;
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 pub struct CommandOutput {
     pub stdout: String,
     pub stderr: String,
@@ -39,40 +39,46 @@ pub struct CommandOutput {
 /// the user's interactive PTY — that would fight their input. AI tool calls
 /// are presented in chat as their own structured result.
 #[tauri::command]
+#[specta::specta]
 pub async fn shell_run_command(
+    app: tauri::AppHandle,
     command: String,
     cwd: Option<String>,
     timeout_secs: Option<u64>,
     workspace: Option<WorkspaceEnv>,
-    registry: tauri::State<'_, WorkspaceRegistry>,
 ) -> Result<CommandOutput, String> {
     let trimmed = command.trim().to_string();
     if trimmed.is_empty() {
         return Err("empty command".into());
     }
-
     let workspace = WorkspaceEnv::from_option(workspace);
-    authorize_spawn_cwd(&registry, cwd.as_deref(), &workspace)?;
-    let cwd_path = cwd
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let dur = clamp_timeout(timeout_secs);
 
-    let dur = Duration::from_secs(
+    // Authorization canonicalizes the cwd and the run blocks until exit, so
+    // both belong on the blocking pool, never on an async worker.
+    tauri::async_runtime::spawn_blocking(move || {
+        authorize_spawn_cwd(
+            &app.state::<WorkspaceRegistry>(),
+            cwd.as_deref(),
+            &workspace,
+        )?;
+        let cwd_path = cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        run_blocking_inner(trimmed, cwd_path, workspace, dur, None)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+pub(crate) fn clamp_timeout(timeout_secs: Option<u64>) -> Duration {
+    Duration::from_secs(
         timeout_secs
             .unwrap_or(DEFAULT_TIMEOUT_SECS)
             .clamp(1, MAX_TIMEOUT_SECS),
-    );
-
-    // The blocking spawn + wait runs on a worker thread so the Tauri async
-    // runtime stays unblocked.
-    let (tx, rx) = mpsc::channel::<Result<CommandOutput, String>>();
-    thread::spawn(move || {
-        let _ = tx.send(run_blocking(trimmed, cwd_path, workspace, dur));
-    });
-
-    rx.recv().map_err(|e| e.to_string())?
+    )
 }
 
 pub(crate) fn run_blocking_inner(
@@ -80,15 +86,7 @@ pub(crate) fn run_blocking_inner(
     cwd: Option<String>,
     workspace: WorkspaceEnv,
     dur: Duration,
-) -> Result<CommandOutput, String> {
-    run_blocking(command, cwd, workspace, dur)
-}
-
-fn run_blocking(
-    command: String,
-    cwd: Option<String>,
-    workspace: WorkspaceEnv,
-    dur: Duration,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<CommandOutput, String> {
     let mut cmd = build_oneshot_command(&command, &workspace, cwd.as_deref())?;
     if let (WorkspaceEnv::Local, Some(dir)) = (&workspace, cwd) {
@@ -99,50 +97,47 @@ fn run_blocking(
         .stderr(Stdio::piped());
     crate::modules::proc::hide_console(&mut cmd);
 
-    let child = Arc::new(SharedChild::spawn(&mut cmd).map_err(|e| {
-        log::warn!("shell_run_command spawn failed: {e}");
-        e.to_string()
-    })?);
-    let mut stdout_pipe = child.take_stdout().ok_or_else(|| {
-        let _ = child.kill();
-        "no stdout pipe".to_string()
-    })?;
-    let mut stderr_pipe = child.take_stderr().ok_or_else(|| {
-        let _ = child.kill();
-        "no stderr pipe".to_string()
-    })?;
-
-    let stdout_handle = thread::spawn(move || drain(&mut stdout_pipe));
-    let stderr_handle = thread::spawn(move || drain(&mut stderr_pipe));
-
-    let (tx, rx) = mpsc::channel();
-    let waiter = Arc::clone(&child);
-    thread::spawn(move || {
-        let _ = tx.send(waiter.wait());
-    });
-
-    let (exit_code, timed_out) = match rx.recv_timeout(dur) {
-        Ok(Ok(status)) => (status.code(), false),
-        Ok(Err(e)) => return Err(e.to_string()),
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            (None, true)
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            return Err("shell wait thread disconnected".into());
-        }
+    let limits = Limits {
+        stdout: MAX_OUTPUT_BYTES,
+        stderr: MAX_OUTPUT_BYTES,
+        stop_on_stdout_cap: false,
     };
+    let wsl_stop_unconfirmed = cancelled.is_some() && workspace.is_wsl();
+    if cancelled.is_some_and(|check| check()) {
+        return Err("turn cancelled".into());
+    }
+    let captured = if cancelled.is_some() {
+        capture::run_with_cancellation(&mut cmd, dur, limits, None, cancelled)
+    } else {
+        capture::run(&mut cmd, dur, limits)
+    };
+    shell_output(captured, wsl_stop_unconfirmed)
+}
 
-    let (stdout_bytes, stdout_truncated) = stdout_handle.join().unwrap_or((Vec::new(), false));
-    let (stderr_bytes, stderr_truncated) = stderr_handle.join().unwrap_or((Vec::new(), false));
+fn shell_output(
+    captured: io::Result<capture::Captured>,
+    wsl_stop_unconfirmed: bool,
+) -> Result<CommandOutput, String> {
+    let mut captured = captured.map_err(|e| {
+        if wsl_stop_unconfirmed && e.kind() == io::ErrorKind::Interrupted {
+            "turn cancelled; the WSL workload may still be running".to_string()
+        } else {
+            log::warn!("shell_run_command failed: {e}");
+            e.to_string()
+        }
+    })?;
+    if wsl_stop_unconfirmed && captured.timed_out {
+        captured
+            .stderr
+            .extend_from_slice(b"\nCommand timed out; the WSL workload may still be running.");
+    }
 
     Ok(CommandOutput {
-        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
-        exit_code,
-        timed_out,
-        truncated: stdout_truncated || stderr_truncated,
+        stdout: String::from_utf8_lossy(&captured.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&captured.stderr).into_owned(),
+        exit_code: captured.exit_code,
+        timed_out: captured.timed_out,
+        truncated: captured.stdout_truncated || captured.stderr_truncated,
     })
 }
 
@@ -169,84 +164,116 @@ impl Default for ShellState {
 }
 
 #[tauri::command]
-pub fn shell_session_open(
-    state: tauri::State<ShellState>,
-    registry: tauri::State<WorkspaceRegistry>,
+#[specta::specta]
+pub async fn shell_session_open(
+    app: tauri::AppHandle,
     cwd: Option<String>,
     workspace: Option<WorkspaceEnv>,
 ) -> Result<u32, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
-    authorize_spawn_cwd(&registry, cwd.as_deref(), &workspace)?;
-    let initial = match cwd.as_deref().filter(|s| !s.is_empty()) {
-        Some(c) => c.to_string(),
-        None => {
-            if let WorkspaceEnv::Wsl { distro } = &workspace {
-                crate::modules::workspace::wsl_home(distro.clone())?
-            } else {
-                crate::modules::fs::to_canon(dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")))
+    // wsl_home spawns wsl.exe on Windows and authorization hits the disk.
+    let registry_app = app.clone();
+    let (initial, workspace) = tauri::async_runtime::spawn_blocking(move || {
+        authorize_spawn_cwd(
+            &registry_app.state::<WorkspaceRegistry>(),
+            cwd.as_deref(),
+            &workspace,
+        )?;
+        let initial = match cwd.as_deref().filter(|s| !s.is_empty()) {
+            Some(c) => c.to_string(),
+            None => {
+                if let WorkspaceEnv::Wsl { distro } = &workspace {
+                    crate::modules::workspace::wsl_home(distro.clone())?
+                } else {
+                    crate::modules::fs::to_canon(
+                        dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")),
+                    )
+                }
             }
-        }
-    };
+        };
+        Ok::<_, String>((initial, workspace))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(register_session(&app, initial, workspace))
+}
+
+fn register_session(app: &tauri::AppHandle, initial: String, workspace: WorkspaceEnv) -> u32 {
+    let state = app.state::<ShellState>();
     let session = Arc::new(ShellSession::new(initial, workspace));
     let id = state.next_session_id.fetch_add(1, Ordering::Relaxed);
     state.sessions.write().unwrap().insert(id, session);
-    Ok(id)
+    id
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn shell_session_run(
-    state: tauri::State<'_, ShellState>,
-    registry: tauri::State<'_, WorkspaceRegistry>,
+    app: tauri::AppHandle,
     id: u32,
     command: String,
     cwd: Option<String>,
     timeout_secs: Option<u64>,
     workspace: Option<WorkspaceEnv>,
 ) -> Result<SessionRunOutput, String> {
-    let session = state
+    let session = app
+        .state::<ShellState>()
         .sessions
         .read()
         .unwrap()
         .get(&id)
         .cloned()
         .ok_or_else(|| "no shell session".to_string())?;
-    let effective_workspace = workspace.clone().unwrap_or_else(|| session.workspace.clone());
-    authorize_spawn_cwd(&registry, cwd.as_deref(), &effective_workspace)?;
-    let dur = Duration::from_secs(
-        timeout_secs
-            .unwrap_or(DEFAULT_TIMEOUT_SECS)
-            .clamp(1, MAX_TIMEOUT_SECS),
-    );
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(session.run(command, cwd, workspace, dur));
-    });
-    rx.recv().map_err(|e| e.to_string())?
+    let dur = clamp_timeout(timeout_secs);
+    tauri::async_runtime::spawn_blocking(move || {
+        let effective_workspace = workspace
+            .clone()
+            .unwrap_or_else(|| session.workspace.clone());
+        authorize_spawn_cwd(
+            &app.state::<WorkspaceRegistry>(),
+            cwd.as_deref(),
+            &effective_workspace,
+        )?;
+        session.run(command, cwd, workspace, dur)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn shell_session_close(state: tauri::State<ShellState>, id: u32) -> Result<(), String> {
     state.sessions.write().unwrap().remove(&id);
     Ok(())
 }
 
 #[tauri::command]
-pub fn shell_bg_spawn(
-    state: tauri::State<ShellState>,
-    registry: tauri::State<WorkspaceRegistry>,
+#[specta::specta]
+pub async fn shell_bg_spawn(
+    app: tauri::AppHandle,
     command: String,
     cwd: Option<String>,
     workspace: Option<WorkspaceEnv>,
 ) -> Result<u32, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
-    authorize_spawn_cwd(&registry, cwd.as_deref(), &workspace)?;
-    let proc = background::spawn(command, cwd, workspace)?;
-    let id = state.next_bg_id.fetch_add(1, Ordering::Relaxed);
-    state.bg.write().unwrap().insert(id, proc);
-    Ok(id)
+    tauri::async_runtime::spawn_blocking(move || {
+        authorize_spawn_cwd(
+            &app.state::<WorkspaceRegistry>(),
+            cwd.as_deref(),
+            &workspace,
+        )?;
+        let proc = background::spawn(command, cwd, workspace)?;
+        let state = app.state::<ShellState>();
+        let id = state.next_bg_id.fetch_add(1, Ordering::Relaxed);
+        state.bg.write().unwrap().insert(id, proc);
+        Ok(id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn shell_bg_logs(
     state: tauri::State<ShellState>,
     handle: u32,
@@ -263,6 +290,7 @@ pub fn shell_bg_logs(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn shell_bg_kill(state: tauri::State<ShellState>, handle: u32) -> Result<(), String> {
     if let Some(proc) = state.bg.read().unwrap().get(&handle).cloned() {
         proc.kill();
@@ -271,6 +299,7 @@ pub fn shell_bg_kill(state: tauri::State<ShellState>, handle: u32) -> Result<(),
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn shell_bg_list(state: tauri::State<ShellState>) -> Result<Vec<BackgroundProcInfo>, String> {
     let map = state.bg.read().unwrap();
     let mut out = Vec::with_capacity(map.len());
@@ -331,29 +360,9 @@ pub(crate) fn build_oneshot_command(
     }
 }
 
-fn drain<R: Read>(reader: &mut R) -> (Vec<u8>, bool) {
-    let mut out = Vec::new();
-    let mut buf = [0u8; 8192];
-    let mut truncated = false;
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                if out.len() >= MAX_OUTPUT_BYTES {
-                    truncated = true;
-                    continue;
-                }
-                let take = (MAX_OUTPUT_BYTES - out.len()).min(n);
-                out.extend_from_slice(&buf[..take]);
-                if take < n {
-                    truncated = true;
-                }
-            }
-            Err(_) => break,
-        }
-    }
-    (out, truncated)
-}
+#[cfg(test)]
+#[path = "tests/stop_status.rs"]
+mod stop_status_tests;
 
 #[cfg(all(test, unix))]
 mod tests {
@@ -365,6 +374,7 @@ mod tests {
             None,
             WorkspaceEnv::Local,
             Duration::from_secs(timeout_secs),
+            None,
         )
         .expect("run")
     }
