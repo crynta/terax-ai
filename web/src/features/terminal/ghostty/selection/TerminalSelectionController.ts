@@ -44,6 +44,7 @@ export class TerminalSelectionController {
   private lastClientX = 0;
   private lastClientY = 0;
   #autoScrollFrame: number | null = null;
+  #pausedDirection = 0;
   private disposed = false;
 
   constructor(private readonly options: TerminalSelectionControllerOptions) {
@@ -93,6 +94,14 @@ export class TerminalSelectionController {
 
   reconcile(): boolean {
     const tracked = this.options.model.trackedSelection?.();
+    // A native scroll sent before a reversal can move a stationary drag off the edge.
+    if (
+      this.#pausedDirection &&
+      tracked !== null &&
+      !this.#atScrollBoundary(this.#pausedDirection)
+    ) {
+      this.#updateAutoScroll(this.options.target.getBoundingClientRect());
+    }
     if (tracked === undefined || selectionsEqual(this.selection, tracked)) {
       return false;
     }
@@ -131,7 +140,8 @@ export class TerminalSelectionController {
     // Drop a pending click, but never clear a finished or already pruned range.
     if (!this.meaningful && this.selection) {
       this.selection = null;
-      this.commitSelection();
+      if (this.options.model.trackedSelection?.() !== null)
+        this.commitSelection();
       this.options.onChange();
     }
   };
@@ -320,16 +330,32 @@ export class TerminalSelectionController {
     };
   }
 
+  #atScrollBoundary(direction: number): boolean {
+    const { offset, history } = this.options.model.scrollPosition();
+    return direction < 0 ? offset >= history : offset <= 0;
+  }
+
   #scrollOverflow({ top, bottom }: DOMRect): number {
     return this.lastClientY - Math.max(top, Math.min(this.lastClientY, bottom));
   }
 
   #updateAutoScroll(rect: DOMRect): void {
+    this.#pausedDirection = 0;
     if (!this.#scrollOverflow(rect)) {
       this.#stopAutoScroll();
       return;
     }
     if (this.#autoScrollFrame !== null) return;
+    const focusAtPointer = (bounds: DOMRect) => {
+      this.updateFocus(
+        {
+          clientX: this.lastClientX,
+          clientY: this.lastClientY,
+          altKey: this.selection?.rectangular ?? false,
+        },
+        bounds,
+      );
+    };
     let lastFrame: number | null = null;
     let pendingRows = 0;
     const tick = (now: number) => {
@@ -341,6 +367,13 @@ export class TerminalSelectionController {
       if (!overflow) return;
       const cellHeight = Math.max(1, this.options.cellSize().height);
       const direction = Math.sign(overflow);
+      // Native scroll requests are asynchronous. Finish the drag focus on
+      // the last visible row once the viewport reports the requested edge.
+      if (this.#atScrollBoundary(direction)) {
+        this.#pausedDirection = direction;
+        focusAtPointer(currentRect);
+        return;
+      }
       if (pendingRows !== 0 && Math.sign(pendingRows) !== direction)
         pendingRows = 0;
       if (lastFrame === null) {
@@ -359,14 +392,7 @@ export class TerminalSelectionController {
       pendingRows -= rows;
       if (rows !== 0) {
         if (!this.options.model.scrollBy(rows)) return;
-        this.updateFocus(
-          {
-            clientX: this.lastClientX,
-            clientY: this.lastClientY,
-            altKey: this.selection?.rectangular ?? false,
-          },
-          currentRect,
-        );
+        focusAtPointer(currentRect);
       }
       // Scrolling can invalidate the selection when focus reconciles with the model.
       if (this.selection && this.pointerId !== null)
@@ -376,6 +402,7 @@ export class TerminalSelectionController {
   }
 
   #stopAutoScroll(): void {
+    this.#pausedDirection = 0;
     if (this.#autoScrollFrame !== null)
       cancelAnimationFrame(this.#autoScrollFrame);
     this.#autoScrollFrame = null;

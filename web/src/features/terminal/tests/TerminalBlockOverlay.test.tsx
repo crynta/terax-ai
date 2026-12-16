@@ -7,6 +7,7 @@ import {
 } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import { readTerminalClipboard } from "../lib/terminalClipboard";
 import TerminalBlockOverlay from "../TerminalBlockOverlay";
 
 const mocks = vi.hoisted(() => {
@@ -26,6 +27,9 @@ const mocks = vi.hoisted(() => {
   };
   return {
     copy: vi.fn().mockResolvedValue(undefined),
+    read: vi.fn().mockResolvedValue("old clipboard"),
+    error: vi.fn(),
+    success: vi.fn(),
     submit: vi.fn(),
     state: {
       subscribeViewport: () => () => {},
@@ -52,10 +56,15 @@ vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
   ghosttyBlockCellHeight: () => 18,
   submitToGhosttySession: mocks.submit,
 }));
-vi.mock("@/features/terminal/lib/terminalClipboard", () => ({
-  writeTerminalClipboard: mocks.copy,
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: mocks.copy,
+  readText: mocks.read,
 }));
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false }));
+vi.mock("@/core/state", () => ({ useTopic: () => ({}) }));
+vi.mock("@/ui/toast", () => ({
+  toast: { success: mocks.success, error: mocks.error },
+}));
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
 vi.mock("@tauri-apps/api/path", () => ({
   homeDir: () => Promise.resolve("/home/test"),
 }));
@@ -101,6 +110,80 @@ it("copies command and native output, restores prompt focus, and forwards attach
 
   await chooseAction("Run again");
   expect(mocks.submit).toHaveBeenCalledWith(7, "ls");
+});
+
+it.each([
+  ["Copy output", "result"],
+  ["Copy command and output", "$ ls\nresult"],
+])(
+  "reserves %s before an immediate paste and a later copy",
+  async (label, text) => {
+    let finish!: (value: string) => void;
+    mocks.state.controller.readOutputById.mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    render(() => <TerminalBlockOverlay leafId={7} visible />);
+    flush();
+    await chooseAction(label);
+    const first = readTerminalClipboard();
+    await chooseAction("Copy command");
+    const second = readTerminalClipboard();
+    finish("result");
+    await expect(first).resolves.toBe(text);
+    await expect(second).resolves.toBe("ls");
+    expect(mocks.copy.mock.calls).toEqual([[text], ["ls"]]);
+    expect(mocks.read).not.toHaveBeenCalled();
+  },
+);
+
+it("preserves the clipboard when a block disappears during the read", async () => {
+  let finish!: () => void;
+  mocks.state.controller.readOutputById.mockReturnValueOnce(
+    new Promise<null>((resolve) => {
+      finish = () => resolve(null);
+    }),
+  );
+  render(() => <TerminalBlockOverlay leafId={7} visible />);
+  flush();
+  await chooseAction("Copy command and output");
+  const paste = readTerminalClipboard();
+  finish();
+  await expect(paste).resolves.toBeNull();
+  expect(mocks.copy).not.toHaveBeenCalled();
+  expect(mocks.read).not.toHaveBeenCalled();
+  expect(mocks.error).toHaveBeenCalledOnce();
+  await chooseAction("Copy command");
+  await waitFor(() => expect(mocks.copy).toHaveBeenCalledWith("ls"));
+});
+
+it("keeps an empty output from erasing the clipboard but can copy its command", async () => {
+  mocks.state.controller.readOutputById
+    .mockReturnValueOnce("")
+    .mockReturnValueOnce("");
+  render(() => <TerminalBlockOverlay leafId={7} visible />);
+  flush();
+  await chooseAction("Copy output");
+  await waitFor(() => expect(mocks.error).toHaveBeenCalledOnce());
+  expect(mocks.copy).not.toHaveBeenCalled();
+  await chooseAction("Copy command and output");
+  await waitFor(() =>
+    expect(mocks.copy).toHaveBeenCalledExactlyOnceWith("$ ls\n"),
+  );
+});
+
+it("only confirms a successful clipboard write", async () => {
+  mocks.copy.mockRejectedValueOnce(new Error("busy"));
+  render(() => <TerminalBlockOverlay leafId={7} visible />);
+  flush();
+  await chooseAction("Copy command");
+  await waitFor(() => expect(mocks.error).toHaveBeenCalledOnce());
+  expect(mocks.success).not.toHaveBeenCalled();
+  await chooseAction("Copy command");
+  await waitFor(() =>
+    expect(mocks.success).toHaveBeenCalledExactlyOnceWith("Command copied"),
+  );
 });
 
 it("cancels replaced block searches, wraps match navigation, and clears on Escape", async () => {
