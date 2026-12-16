@@ -1,7 +1,7 @@
 import {
   getSearchQuery,
-  search,
   SearchQuery,
+  search,
   setSearchQuery,
 } from "@codemirror/search";
 import { EditorView } from "@codemirror/view";
@@ -117,6 +117,26 @@ it.each([1000, 1001])(
     });
   },
 );
+
+it("drops a stale position outside the index and restores it after an edit", () => {
+  const target = setup("x ".repeat(1001));
+  target.setQuery("x");
+  target.findPrevious("x");
+  flush();
+  expect(view.state.selection.main.from).toBe(2000);
+  expect(target.matches()).toMatchObject({
+    current: 0,
+    total: 1000,
+    truncated: true,
+  });
+  view.dispatch({ changes: { from: 0, to: 2 } });
+  flush();
+  expect(target.matches()).toMatchObject({
+    current: 1000,
+    total: 1000,
+    truncated: false,
+  });
+});
 
 it("keeps navigation available without indexing oversized documents", () => {
   const target = setup(`one two${" ".repeat(64 * 1024)}`);

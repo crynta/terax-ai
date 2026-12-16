@@ -10,11 +10,11 @@ import type {
   DocumentState,
 } from "@/features/editor/document";
 import { useEditorPreferences } from "@/features/editor/editorPreferences";
-import { createEditorSearch } from "@/features/editor/lib/editorSearch";
 import {
   buildFormatterCommand,
   resolveFormatter,
 } from "@/features/editor/formatterConfig";
+import { createEditorSearch } from "@/features/editor/lib/editorSearch";
 import { createEditorLsp } from "@/features/lsp";
 import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
