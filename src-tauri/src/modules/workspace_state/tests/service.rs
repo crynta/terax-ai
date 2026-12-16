@@ -27,6 +27,15 @@ fn session(path: PathBuf) -> Session {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn disconnected_volumes_keep_their_saved_directories() {
+    for root in ["/Volumes", "/media", "/run/media", "/mnt"] {
+        let path = format!("{root}/terax-offline-{}/project", std::process::id());
+        assert!(!missing_local_directory(&path), "{path}");
+    }
+}
+
 #[test]
 fn only_missing_local_directories_and_files_need_recovery() {
     let dir = tempfile::tempdir().unwrap();

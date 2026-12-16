@@ -257,22 +257,8 @@ fn hydrate_tab(
         } => {
             let mut marked_leaf_id = None;
             let tree = hydrate_pane(workspace, tree, &mut marked_leaf_id, restore_dir)?;
-            let mut first_leaf_id = None;
-            let mut first_cwd = None;
-            let mut marked_cwd = None;
-            visit_leaves(&tree, &mut |id, cwd| {
-                if first_leaf_id.is_none() {
-                    first_leaf_id = Some(id);
-                    first_cwd = cwd.map(str::to_owned);
-                }
-                if marked_leaf_id == Some(id) {
-                    marked_cwd = cwd.map(str::to_owned);
-                }
-            });
-            let active_leaf_id = marked_leaf_id
-                .or(first_leaf_id)
-                .expect("hydrated pane has a leaf");
-            let cwd = marked_cwd.or(first_cwd);
+            let active_leaf_id = marked_leaf_id.unwrap_or_else(|| tree.first_leaf_slot_id());
+            let cwd = tree.leaf_cwd(active_leaf_id).map(str::to_owned);
             let title = custom_title.clone().unwrap_or_else(|| {
                 match cwd.as_deref().filter(|cwd| !cwd.is_empty()) {
                     Some(cwd) => super::basename(cwd).to_owned(),

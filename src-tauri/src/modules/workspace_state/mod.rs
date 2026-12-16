@@ -316,6 +316,34 @@ fn open_files(model: &mut Workspace, files: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn volume_available(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    // A disconnected volume can leave an empty mount directory behind. Only
+    // repair a missing subdirectory when an ancestor is on the mounted device.
+    let Some(root) = ["/Volumes", "/media", "/run/media", "/mnt"]
+        .into_iter()
+        .map(Path::new)
+        .find(|root| path.starts_with(root))
+    else {
+        return true;
+    };
+    let Ok(container) = root.metadata() else {
+        return false;
+    };
+    path.ancestors()
+        .skip(1)
+        .take_while(|dir| *dir != root)
+        .find_map(|dir| dir.metadata().ok())
+        .is_some_and(|meta| meta.dev() != container.dev())
+}
+
+#[cfg(not(unix))]
+fn volume_available(path: &Path) -> bool {
+    path.ancestors().last().is_some_and(Path::is_dir)
+}
+
 fn missing_local_directory(saved: &str) -> bool {
     let path = Path::new(saved);
     // An unavailable share or disconnected drive can come back on the next launch.
@@ -325,7 +353,7 @@ fn missing_local_directory(saved: &str) -> bool {
     match std::fs::metadata(path) {
         Ok(meta) => !meta.is_dir(),
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-            !cfg!(windows) || path.ancestors().last().is_some_and(Path::is_dir)
+            volume_available(path)
         }
         Err(_) => false,
     }
