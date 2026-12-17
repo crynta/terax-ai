@@ -121,8 +121,14 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     };
 
     if let Some(window) = app.get_webview_window("settings") {
-        let _ = window.show();
-        let _ = window.set_focus();
+        #[cfg(windows)]
+        if window.is_minimized().map_err(|e| e.to_string())? {
+            window.unminimize().map_err(|e| e.to_string())?;
+        }
+        #[cfg(windows)]
+        let _ = modules::settings::window::fit_to_work_area(&window);
+        window.show().map_err(|e| e.to_string())?;
+        window.set_focus().map_err(|e| e.to_string())?;
         if let Some(t) = tab.as_deref().filter(|s| !s.is_empty()) {
             // emit() serializes via JSON — no string-escape footgun, unlike
             // eval() with format!(). Frontend listens via Tauri event API.
@@ -138,13 +144,14 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
         .resizable(true)
         .visible(false);
 
-    // Parenting keeps Settings above Terax without pinning it over other apps.
-    // Adding always_on_top also breaks webview compositing on macOS (#33, #957).
-    let builder = if let Some(main) = app.get_webview_window("main") {
-        builder.parent(&main).map_err(|e| e.to_string())?
-    } else {
-        builder
-    };
+    // The owner keeps Settings above Terax at the normal window level.
+    let main = app
+        .get_webview_window("main")
+        .ok_or("Terax window closed")?;
+    let builder = builder.parent(&main).map_err(|e| e.to_string())?;
+
+    #[cfg(windows)]
+    let builder = builder.prevent_overflow();
 
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -156,8 +163,10 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let builder = builder.decorations(false).transparent(true);
 
-    #[cfg_attr(windows, allow(unused_variables))]
     let window = builder.build().map_err(|e| e.to_string())?;
+
+    #[cfg(windows)]
+    let _ = modules::settings::window::fit_to_work_area(&window);
 
     // Some Linux compositors (GNOME/Mutter with CSD-by-default) ignore the
     // builder-time decorations flag — re-assert it after realize.
@@ -167,7 +176,7 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     }
 
     #[cfg(target_os = "macos")]
-    if let Some(main) = app.get_webview_window("main") {
+    {
         if let (Ok(main_pos), Ok(main_size), Ok(settings_size)) = (
             main.outer_position(),
             main.outer_size(),
@@ -760,6 +769,10 @@ pub fn run() {
             }
         });
 }
+
+#[cfg(all(test, windows))]
+#[path = "tests/settings_window.rs"]
+mod settings_window_tests;
 
 #[cfg(test)]
 mod launch_target_tests {

@@ -1,4 +1,6 @@
 pub mod library;
+#[cfg(any(windows, test))]
+pub(crate) mod window;
 
 use tauri::{AppHandle, Manager, State};
 use terax_state::settings::{EndpointEdit, FieldErrors, LspActivation, SettingsPatch};
