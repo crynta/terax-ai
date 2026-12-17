@@ -282,6 +282,48 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
       }
     });
 
+    it("keeps the scrollbar and hit testing on the same row after a search jump", () => {
+      const { model, write } = create();
+      try {
+        write(`target\r\n${"other\r\n".repeat(90)}prompt`);
+        const bottom = model.scrollPosition();
+        expect(bottom.history).toBeGreaterThan(0);
+        model.setSearchQuery("target");
+        expect(model.stepSearch(4096).totalMatches).toBe(1);
+        model.selectSearchMatch("next");
+        expect(model.bufferLineAtViewportRow(0)).toBe(0);
+        expect(model.scrollPosition().offset).toBe(bottom.history);
+        expect(model.grapheme(0, 0)).toBe("t");
+
+        model.clearSearch();
+        expect(model.scrollToBottom()).toBe(true);
+        expect(model.viewportOriginLine()).toBe(bottom.history);
+        expect(model.scrollPosition()).toEqual(bottom);
+        expect(model.grapheme(model.rows - 1, 0)).toBe("p");
+      } finally {
+        model.dispose();
+      }
+    });
+
+    it.each(["primary", "alternate"])(
+      "does not jump to matches left over from the %s screen",
+      (screen) => {
+        const { model, write } = create();
+        try {
+          if (screen === "alternate") write("\x1b[?1049h");
+          write("before target\r\n".repeat(4));
+          model.setSearchQuery("target");
+          expect(model.stepSearch(4096).totalMatches).toBe(4);
+          write(screen === "alternate" ? "\x1b[?1049l" : "\x1b[?1049h");
+          const status = model.selectSearchMatch("next");
+          expect(status.selectedIndex).toBe(-1);
+          expect(model.stepSearch(4096).totalMatches).toBe(0);
+        } finally {
+          model.dispose();
+        }
+      },
+    );
+
     it("switches formats on demand and forces full damage each way", () => {
       const { model, write } = create(20, 4);
       try {
