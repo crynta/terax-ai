@@ -452,6 +452,10 @@ command_group!(
 #[path = "tests/bindings.rs"]
 mod bindings_tests;
 
+fn app_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
@@ -492,7 +496,7 @@ pub fn run() {
         modules::ai_sessions::ai_session_save,
     ];
 
-    let context = tauri::generate_context!();
+    let context = app_context();
     let secrets_state = secrets::SecretsState::new(&context.config().identifier);
     let builder = tauri::Builder::default();
     #[cfg(feature = "native-vt")]
