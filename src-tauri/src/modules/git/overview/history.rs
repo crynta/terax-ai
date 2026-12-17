@@ -38,91 +38,10 @@ pub(super) fn metadata(
     selected: Option<&str>,
     entries: &[WorktreeEntry],
 ) -> (WorktreeDefault, HashMap<String, i64>) {
-    let unknown = |reason: &str, choices| WorktreeDefault::Unknown {
-        reason: reason.into(),
-        choices,
-    };
     let mut dates = HashMap::new();
-    let invalid = selected.is_some_and(|name| {
-        !(name.starts_with("refs/heads/") || name.starts_with("refs/remotes/"))
-            || !refs::is_plausible_ref_name(name)
-    });
-    let names = entries
-        .iter()
-        .filter_map(|e| e.branch.as_deref())
-        .filter(|b| refs::is_plausible_ref_name(b))
-        .map(|b| format!("refs/heads/{b}"))
-        .collect::<Vec<_>>();
-    let mut args = vec![
-        "for-each-ref",
-        "--format=%(refname) %(objectname) %(symref) %(committerdate:unix)",
-        "--",
-        selected
-            .filter(|_| !invalid)
-            .unwrap_or("refs/remotes/**/HEAD"),
-    ];
-    // Keep well below CreateProcess's argument limit. The stdin fallback
-    // also covers detached heads and a ref moved during the listing.
-    if names.iter().map(|name| name.len() + 1).sum::<usize>() < 12 * 1024 {
-        args.extend(names.iter().map(String::as_str));
-    }
-    let Ok(bytes) = read_git(repo, &args, None) else {
-        if repo.workspace.is_wsl() {
-            return (
-                unknown(
-                    "Local branch metadata is not supported by this WSL Git.",
-                    vec![],
-                ),
-                dates,
-            );
-        }
-        return (unknown("Could not read the default branch.", vec![]), dates);
-    };
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return (unknown("Could not decode the branch names.", vec![]), dates);
-    };
-    let mut candidates = BTreeMap::new();
-    for line in text.lines() {
-        let mut fields = line.split(' ');
-        let (Some(name), Some(commit), Some(target), Some(date)) =
-            (fields.next(), fields.next(), fields.next(), fields.next())
-        else {
-            return (
-                unknown("Could not read the branch references.", vec![]),
-                dates,
-            );
-        };
-        if !oid(commit) {
-            continue;
-        }
-        if let Ok(date) = date.parse() {
-            dates.insert(commit.to_owned(), date);
-        }
-        if selected == Some(name) && target.is_empty() {
-            candidates.insert(name.to_owned(), commit.to_owned());
-        } else if selected.is_none()
-            && name.starts_with("refs/remotes/")
-            && name.ends_with("/HEAD")
-            && target.starts_with("refs/remotes/")
-        {
-            candidates.insert(target.to_owned(), commit.to_owned());
-        }
-    }
-    let default = match candidates.len() {
-        _ if invalid => unknown("Choose a local or remote-tracking branch.", vec![]),
-        0 => unknown(
-            "No default branch is known locally. Choose a branch.",
-            vec![],
-        ),
-        1 => {
-            let (reference, commit) = candidates.pop_first().expect("one candidate");
-            WorktreeDefault::Known { reference, commit }
-        }
-        _ => unknown(
-            "Several remote HEADs exist. Choose a branch.",
-            candidates.into_keys().collect(),
-        ),
-    };
+    let default = collect_refs(repo, selected, entries, &mut dates);
+    // Detached heads, moved refs, invalid overrides and unreadable remote
+    // names must not prevent a date lookup by the listed commit IDs.
     let mut input = Vec::new();
     for head in entries
         .iter()
@@ -152,6 +71,99 @@ pub(super) fn metadata(
         }
     }
     (default, dates)
+}
+
+fn collect_refs(
+    repo: &ResolvedGitDirectory,
+    selected: Option<&str>,
+    entries: &[WorktreeEntry],
+    dates: &mut HashMap<String, i64>,
+) -> WorktreeDefault {
+    let unknown = |reason: &str, choices| WorktreeDefault::Unknown {
+        reason: reason.into(),
+        choices,
+    };
+    if selected.is_some_and(|name| {
+        !(name.starts_with("refs/heads/") || name.starts_with("refs/remotes/"))
+            || !refs::is_plausible_ref_name(name)
+    }) {
+        return unknown("Choose a local or remote-tracking branch.", vec![]);
+    }
+    let names = entries
+        .iter()
+        .filter_map(|e| e.branch.as_deref())
+        .filter(|b| refs::is_plausible_ref_name(b))
+        .map(|b| format!("refs/heads/{b}"))
+        .collect::<Vec<_>>();
+    let mut args = vec![
+        "for-each-ref",
+        "--format=%(refname) %(objectname) %(symref) %(committerdate:unix)",
+        "--",
+        selected.unwrap_or("refs/remotes/**/HEAD"),
+    ];
+    // Keep well below CreateProcess's argument limit. The stdin fallback
+    // also covers detached heads and a ref moved during the listing.
+    if names.iter().map(|name| name.len() + 1).sum::<usize>() < 12 * 1024 {
+        args.extend(names.iter().map(String::as_str));
+    }
+    let Ok(bytes) = read_git(repo, &args, None) else {
+        return if repo.workspace.is_wsl() {
+            unknown(
+                "Local branch metadata is not supported by this WSL Git.",
+                vec![],
+            )
+        } else {
+            unknown("Could not read the default branch.", vec![])
+        };
+    };
+    let mut candidates = BTreeMap::new();
+    let mut incomplete = false;
+    for record in bytes.split(|b| *b == b'\n').filter(|r| !r.is_empty()) {
+        let Ok(line) = std::str::from_utf8(record) else {
+            incomplete = true;
+            continue;
+        };
+        let mut fields = line.trim_end_matches('\r').split(' ');
+        let (Some(name), Some(commit), Some(target), Some(date)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            incomplete = true;
+            continue;
+        };
+        if !oid(commit) {
+            continue;
+        }
+        if let Ok(date) = date.parse() {
+            dates.insert(commit.to_owned(), date);
+        }
+        if selected == Some(name) && target.is_empty() {
+            candidates.insert(name.to_owned(), commit.to_owned());
+        } else if selected.is_none()
+            && name.starts_with("refs/remotes/")
+            && name.ends_with("/HEAD")
+            && target.starts_with("refs/remotes/")
+        {
+            candidates.insert(target.to_owned(), commit.to_owned());
+        }
+    }
+    match candidates.len() {
+        _ if incomplete => unknown(
+            "Could not read all branch references.",
+            candidates.into_keys().collect(),
+        ),
+        0 => unknown(
+            "No default branch is known locally. Choose a branch.",
+            vec![],
+        ),
+        1 => {
+            let (reference, commit) = candidates.pop_first().expect("one candidate");
+            WorktreeDefault::Known { reference, commit }
+        }
+        _ => unknown(
+            "Several remote HEADs exist. Choose a branch.",
+            candidates.into_keys().collect(),
+        ),
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, specta::Type, PartialEq, Eq)]

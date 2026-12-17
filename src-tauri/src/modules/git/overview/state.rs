@@ -193,8 +193,17 @@ pub(super) fn line_totals(
     // A file can be staged between status and diff. Count the newer diff
     // once. With rm --cached we can't infer the net edit from a deletion
     // and an untracked line count at the same path.
+    // Conversely, unstaging a new path removes it from the diff and it
+    // wasn't in the earlier untracked list. Don't publish partial totals.
+    let mut additions: HashSet<_> = status
+        .files
+        .iter()
+        .filter(|f| matches!(f.index_status.as_str(), "A" | "C" | "R") && f.worktree_status != "D")
+        .map(|f| f.path.as_str())
+        .collect();
     let mut additional: HashSet<_> = untracked.into_iter().collect();
     for file in &files {
+        additions.remove(file.path.as_str());
         if (additional.remove(&file.path) && file.status == diff::FileStatus::Deleted)
             || file
                 .old_path
@@ -203,6 +212,9 @@ pub(super) fn line_totals(
         {
             return None;
         }
+    }
+    if !additions.is_empty() {
+        return None;
     }
     let untracked: Vec<_> = additional.into_iter().collect();
     for rel in &untracked {

@@ -48,6 +48,93 @@ async fn details(repo: &TestRepo, path: &Path) -> WorktreeDetails {
 }
 
 #[test]
+fn broken_remote_head_does_not_hide_checkout_dates_or_override_a_bad_choice() {
+    let repo = TestRepo::new();
+    let remote = repo.root.join(".git/refs/remotes/broken");
+    fs::create_dir_all(&remote).unwrap();
+    fs::write(remote.join("HEAD"), b"broken reference\n").unwrap();
+    let date = repo
+        .git(&["log", "-1", "--format=%ct"])
+        .trim()
+        .parse::<i64>()
+        .unwrap();
+    for selected in [None, Some("main")] {
+        let listing = overview(&repo.registry, &repo.path(), &repo.ws, selected, None).unwrap();
+        let WorktreeDefault::Unknown { reason, .. } = listing.default_branch else {
+            panic!("invalid or unreadable default");
+        };
+        if selected.is_some() {
+            assert_eq!(reason, "Choose a local or remote-tracking branch.");
+        }
+        assert_eq!(listing.worktrees[0].last_commit, Some(date));
+    }
+}
+
+#[test]
+fn unstaging_an_addition_during_the_diff_never_reports_partial_line_totals() {
+    let repo = TestRepo::new();
+    repo.write("README.md", "updated\n");
+    repo.write("new", "one line\n");
+    repo.git(&["add", "new"]);
+    let (root, entries) =
+        worktree::listed_repository(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let (before, _) = state::status(&root, &entries[0]).unwrap();
+    assert_eq!(state::line_totals(&root, &before, vec![]).unwrap().added, 2);
+    repo.git(&["restore", "--staged", "--", "new"]);
+    assert!(state::line_totals(&root, &before, vec![]).is_none());
+    assert!(repo.root.join("new").is_file());
+}
+
+#[tokio::test]
+async fn separate_git_directory_from_a_linked_root_needs_one_verified_main_checkout() {
+    let repo = TestRepo::new();
+    let (_keep, base) = scratch();
+    let admin = base.join("git storage");
+    repo.git(&["init", "-q", "--separate-git-dir", admin.to_str().unwrap()]);
+    repo.write("edit", "local\n");
+    let linked = add(&repo, &base, "linked");
+    let root = linked.to_str().unwrap();
+    let registry = WorkspaceRegistry::default();
+    registry.authorize(&linked).unwrap();
+    let listing = || worktree::listed_repository(&registry, root, &repo.ws).unwrap();
+    let (_, entries) = listing();
+    assert!(entries[0].is_main);
+    assert!(
+        !entries[0].exists && entries[0].access_error.is_some(),
+        "{entries:?}"
+    );
+    assert!(!registry.is_authorized(&fs::canonicalize(&repo.root).unwrap()));
+    registry.authorize(&repo.root).unwrap();
+    let (source, entries) = listing();
+    assert!(paths::same(Path::new(&entries[0].path), &repo.root));
+    let common = common_dir(&source).unwrap();
+    let (target, dir) = checkout(&registry, &source, &common, &entries[0]).unwrap();
+    assert_eq!(dir, fs::canonicalize(&admin).unwrap());
+    assert_eq!(target.local_path, fs::canonicalize(&repo.root).unwrap());
+    let details = Batch::prepare(
+        &registry,
+        root,
+        &repo.ws,
+        Some("refs/heads/main"),
+        &[repo.path()],
+    )
+    .unwrap()
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(details.worktrees.len(), 1);
+    assert_eq!(details.worktrees[0].changes.as_ref().unwrap().untracked, 1);
+    assert!(!registry.is_authorized(&common));
+
+    let ambiguous = base.join("second candidate");
+    fs::create_dir(&ambiguous).unwrap();
+    fs::copy(repo.root.join(".git"), ambiguous.join(".git")).unwrap();
+    registry.authorize(&ambiguous).unwrap();
+    let (_, rows) = listing();
+    assert!(!rows[0].exists && rows[0].access_error.is_some());
+}
+
+#[test]
 fn lists_handmade_locked_detached_and_missing_without_assuming_main_or_writing_files() {
     let repo = TestRepo::new();
     let (_keep, base) = scratch();

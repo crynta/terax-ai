@@ -307,7 +307,43 @@ pub(super) fn listed_repository(
             }
         }
     }
+    if !workspace.is_wsl() {
+        if let Some(main) = entries.first_mut().filter(|e| !e.bare && e.exists) {
+            resolve_separate_main(registry, &repo, main);
+        }
+    }
     Ok((repo, entries))
+}
+
+fn resolve_separate_main(
+    registry: &WorkspaceRegistry,
+    repo: &ResolvedGitDirectory,
+    main: &mut WorktreeEntry,
+) {
+    // From a linked checkout, Git can list the common directory in place
+    // of the main checkout. Recognize it by the linked checkout's own
+    // pointers before consulting any other grants.
+    if paths::same(main.location(), &repo.local_path)
+        || paths::linked_dir(&repo.local_path, main.location()).is_err()
+    {
+        return;
+    }
+    let verified = std::fs::canonicalize(main.location())
+        .ok()
+        .and_then(|common| {
+            let mut candidates = registry.explicit_roots().into_iter().filter(|path| {
+                path.to_str().is_some() && paths::main_checkout(path, &common).is_ok()
+            });
+            let first = candidates.next()?;
+            candidates.next().is_none().then_some(first)
+        });
+    if let Some(root) = verified {
+        main.path = super::utils::display_path(&root);
+    } else {
+        main.exists = false;
+        main.access_error =
+            Some("Cannot identify the main checkout. Open its folder in Terax.".into());
+    }
 }
 
 pub fn list(
