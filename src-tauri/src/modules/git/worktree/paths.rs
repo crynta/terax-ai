@@ -144,24 +144,39 @@ pub(super) fn read_gitfile(file: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn read_pointer(file: &Path) -> Result<String> {
-    let text = String::from_utf8(read_gitfile(file)?)
-        .map_err(|_| GitError::InvalidPath(file.display().to_string()))?;
-    Ok(text.trim_end_matches(['\r', '\n']).into())
+fn read_pointer(file: &Path) -> Result<Vec<u8>> {
+    let mut bytes = read_gitfile(file)?;
+    while matches!(bytes.last(), Some(b'\r' | b'\n')) {
+        bytes.pop();
+    }
+    Ok(bytes)
 }
 
 // Git can store relative pointers. Resolve '..' without walking through a link.
-fn pointer(base: &Path, target: &str) -> Result<PathBuf> {
-    let mut path = if Path::new(target).is_absolute() {
+fn pointer(base: &Path, target: &[u8]) -> Result<PathBuf> {
+    let invalid = || GitError::InvalidPath(base.display().to_string());
+    if target.is_empty() || target.contains(&0) {
+        return Err(invalid());
+    }
+    // Another checkout's backlink can contain arbitrary Unix filename bytes.
+    // A lossy conversion can alias a different, valid UTF-8 checkout.
+    #[cfg(unix)]
+    let target = {
+        use std::os::unix::ffi::OsStrExt;
+        Path::new(std::ffi::OsStr::from_bytes(target))
+    };
+    #[cfg(not(unix))]
+    let target = Path::new(std::str::from_utf8(target).map_err(|_| invalid())?);
+    let mut path = if target.is_absolute() {
         PathBuf::new()
     } else {
         plain_path(base)
     };
-    for part in Path::new(target).components() {
+    for part in target.components() {
         match part {
             Component::ParentDir => {
                 if !directory(&path)? || !path.pop() {
-                    return Err(GitError::InvalidPath(target.into()));
+                    return Err(invalid());
                 }
             }
             Component::CurDir => {}
@@ -179,7 +194,7 @@ pub(in crate::modules::git) fn main_checkout(root: &Path, common: &Path) -> Resu
     let git = root.join(".git");
     let dir = if fs::symlink_metadata(&git)?.is_file() {
         let text = read_pointer(&git)?;
-        pointer(root, text.strip_prefix("gitdir: ").ok_or_else(invalid)?)?
+        pointer(root, text.strip_prefix(b"gitdir: ").ok_or_else(invalid)?)?
     } else {
         git
     };
@@ -196,7 +211,7 @@ pub(in crate::modules::git) fn linked_dir(root: &Path, common: &Path) -> Result<
     }
     let file = root.join(".git");
     let text = read_pointer(&file)?;
-    let dir = pointer(root, text.strip_prefix("gitdir: ").ok_or_else(invalid)?)?;
+    let dir = pointer(root, text.strip_prefix(b"gitdir: ").ok_or_else(invalid)?)?;
     if !dir
         .parent()
         .is_some_and(|p| same(p, &common.join("worktrees")))

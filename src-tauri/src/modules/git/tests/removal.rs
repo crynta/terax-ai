@@ -1089,19 +1089,19 @@ fn wsl_removal_never_resolves_a_linux_path_as_a_local_checkout() {
 
 #[test]
 #[cfg(unix)]
-fn unrelated_non_utf8_worktree_does_not_prevent_archive_inspection() {
+fn non_utf8_sibling_does_not_block_inspection_or_missing_checkout_removal() {
     use std::os::unix::ffi::OsStrExt;
     let f = Fixture::new();
+    // A registration can come from another filesystem. APFS itself cannot
+    // create the non-UTF-8 directory, but Git still lists its backlink.
+    let other = f.home.join("other");
+    f.repo
+        .git(&["worktree", "add", "-q", "--detach", other.to_str().unwrap()]);
+    let gitdir =
+        PathBuf::from(git_in(&other, &["rev-parse", "--absolute-git-dir"]).trim()).join("gitdir");
     let raw = f.home.join(std::ffi::OsStr::from_bytes(b"other-\xff"));
-    let add = git_command(&f.repo.root, &["worktree", "add", "-q", "--detach"])
-        .arg(&raw)
-        .output()
-        .unwrap();
-    assert!(
-        add.status.success(),
-        "{}",
-        String::from_utf8_lossy(&add.stderr)
-    );
+    let backlink = [raw.join(".git").as_os_str().as_bytes(), b"\n"].concat();
+    fs::write(&gitdir, &backlink).unwrap();
     let listing = list(&f.repo.registry, &f.repo.path(), &f.repo.ws).unwrap();
     let unavailable = listing.iter().find(|e| e.access_error.is_some()).unwrap();
     assert_eq!(unavailable.location(), raw);
@@ -1123,8 +1123,11 @@ fn unrelated_non_utf8_worktree_does_not_prevent_archive_inspection() {
     )
     .unwrap();
     assert!(report.blockers.is_empty(), "{report:?}");
-    assert!(f.confirm(&f.request(false)).removed);
-    assert!(raw.join(".git").is_file());
+    fs::remove_dir_all(&f.path).unwrap();
+    let report = f.confirm(&f.request(false));
+    assert!(report.removed, "{report:?}");
+    assert_eq!(fs::read(gitdir).unwrap(), backlink);
+    assert!(other.join(".git").is_file());
 }
 
 #[test]
