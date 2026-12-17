@@ -14,6 +14,12 @@ function readChunk(file) {
   return existsSync(path) ? readFileSync(path, "utf8") : null;
 }
 
+// Size Limit expands each filename as a glob, including its parent directories.
+function assetPattern(file) {
+  const absolute = join(dist, file).replaceAll(sep, "/");
+  return absolute.replace(/[\\()[\]{}*?|]/g, "\\$&");
+}
+
 export default budgets.map(({ window, incremental, path, ...check }) => {
   let files;
   if (window) {
@@ -33,6 +39,5 @@ export default budgets.map(({ window, incremental, path, ...check }) => {
       files = [...trace.files.keys()].filter((file) => !windows["index.html"].trace.files.has(file));
     }
   }
-  // Size Limit reads these as glob patterns, where Windows backslashes escape characters.
-  return { ...check, path: files.map((file) => join(dist, file).replaceAll(sep, "/")) };
+  return { ...check, path: files.map(assetPattern) };
 });

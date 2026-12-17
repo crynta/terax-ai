@@ -182,7 +182,8 @@ describe("built startup graph", () => {
   let outDir = "";
 
   beforeAll(() => {
-    outDir = mkdtempSync(join(tmpdir(), "terax-dist-budget-"));
+    // Size Limit must treat the full build path literally, including glob characters.
+    outDir = mkdtempSync(join(tmpdir(), "terax [dist] (équipe)-"));
     // Sourcemaps list every module inside each chunk, so the package check does
     // not depend on how a chunk happens to be named. Built into a temp dir:
     // the real dist/ is untouched.
@@ -365,19 +366,29 @@ describe("built startup graph", () => {
   });
 
   it("meets the checked-in budgets for both windows and terminal backends", () => {
-    execFileSync(
+    const output = execFileSync(
       process.execPath,
       [
         join(root, "node_modules/size-limit/bin.js"),
         "--config",
         "scripts/size-budget.mjs",
+        "--json",
       ],
       {
         cwd: root,
         env: { ...process.env, TERAX_SIZE_DIST: outDir },
+        encoding: "utf8",
         stdio: "pipe",
       },
     );
+    const checks: { name: string; size: number }[] = JSON.parse(output);
+    const budgets = JSON.parse(
+      readFileSync(join(root, ".size-limit.json"), "utf8"),
+    );
+    expect(checks).toHaveLength(budgets.length);
+    for (const check of checks) {
+      expect(check.size, check.name).toBeGreaterThan(0);
+    }
   });
 
   it("bundles one version of every npm package", () => {
