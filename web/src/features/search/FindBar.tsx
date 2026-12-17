@@ -33,6 +33,7 @@ type FindProps = {
     readOnly(): boolean;
     change(patch: Partial<Record<Option, boolean>>): void;
     selectAll(): void;
+    selectionLimited(): boolean;
     replace(value: string, all: boolean): void;
   };
 };
@@ -277,12 +278,12 @@ export function FindBar(props: FindProps) {
               size="icon-xs"
               class="text-[11px]"
               title={
-                matches()?.truncated
-                  ? "Select up to 1000 matches"
+                props.editor?.selectionLimited()
+                  ? "Too many matches to select (limit 1000)"
                   : "Select all matches"
               }
               aria-label="Select all matches"
-              disabled={disabled() || matches()?.truncated}
+              disabled={disabled() || props.editor?.selectionLimited()}
               onClick={() => props.editor?.selectAll()}
             >
               All

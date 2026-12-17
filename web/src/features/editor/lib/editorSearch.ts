@@ -45,6 +45,7 @@ export function createEditorSearch(view: EditorView) {
   const [query, setQuery] = createSignal(getSearchQuery(view.state));
   const [matches, setMatches] = createSignal<SearchMatches>();
   const [readOnly, setReadOnly] = createSignal(view.state.readOnly);
+  const [selectionLimited, setSelectionLimited] = createSignal(false);
   let index = indexMatches(view.state, getSearchQuery(view.state));
 
   let current = -1;
@@ -76,6 +77,7 @@ export function createEditorSearch(view: EditorView) {
       if (selectionSet) report(state, true);
       return;
     }
+    setSelectionLimited(false);
     if (docChanged || index.query !== next) index = indexMatches(state, next);
     setQuery(next);
     report(state);
@@ -170,16 +172,18 @@ export function createEditorSearch(view: EditorView) {
     change,
     navigate,
     replace,
+    selectionLimited,
     selectAll() {
       if (!canMatch()) return;
-      // CodeMirror returns false both for no matches and for too many.
-      // Count only on this explicit action when live indexing is disabled.
+      // Navigation counts overlaps. Only CodeMirror knows whether the
+      // non-overlapping selections fit its limit.
+      if (selectMatches(view)) return close();
+      // A failed command can also mean there were no matches.
       if (!index.ranges) {
         index = indexMatches(view.state, index.query, true);
         report(view.state);
       }
-      if (index.ranges?.length && !index.truncated && selectMatches(view))
-        close();
+      setSelectionLimited(!!index.truncated);
     },
   };
 }

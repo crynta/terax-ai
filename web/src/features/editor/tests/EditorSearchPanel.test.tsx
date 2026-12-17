@@ -252,6 +252,51 @@ test("keeps live highlighting but waits for navigation before searching a large 
   expect(document.activeElement).toBe(input);
 });
 
+test.each([
+  { prefix: "", count: 501 },
+  { prefix: "line\n".repeat(14000), count: 1000 },
+])(
+  "selects $count non-overlapping ranges despite a truncated navigation count",
+  ({ prefix, count }) => {
+    const { open, status, view, button } = findSetup(
+      prefix + "aa".repeat(count),
+    );
+    const input = open();
+    fireEvent.input(input, { target: { value: "aa" } });
+    flush();
+    if (!prefix) expect(status()).toBe("1 of 1000+");
+    const all = button("Select all matches");
+    expect(all.disabled).toBe(false);
+    fireEvent.click(all);
+    flush();
+    expect(view.state.selection.ranges).toHaveLength(count);
+    expect(view.state.selection.ranges.at(-1)).toMatchObject({
+      from: prefix.length + count * 2 - 2,
+      to: prefix.length + count * 2,
+    });
+    expect(searchPanelOpen(view.state)).toBe(false);
+  },
+);
+
+test("retries selection after a document edit brings it within the limit", () => {
+  const { open, view, button } = findSetup("x ".repeat(1001));
+  const input = open();
+  fireEvent.input(input, { target: { value: "x" } });
+  flush();
+  const all = button("Select all matches");
+  fireEvent.click(all);
+  flush();
+  expect(all.disabled).toBe(true);
+  expect(button("Next match").disabled).toBe(false);
+  view.dispatch({ changes: { from: 2000, to: 2002 } });
+  flush();
+  expect(all.disabled).toBe(false);
+  fireEvent.click(all);
+  flush();
+  expect(view.state.selection.ranges).toHaveLength(1000);
+  expect(searchPanelOpen(view.state)).toBe(false);
+});
+
 test("reports large selections that are empty or above the limit without closing the bar", () => {
   const { open, status, view, button } = findSetup(
     `${"line\n".repeat(14000)}end end`,
