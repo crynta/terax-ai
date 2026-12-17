@@ -30,13 +30,14 @@ import {
   vimHandlersExtension,
 } from "@/features/editor/lib/vim";
 import { basicSetup } from "@uiw/codemirror-extensions-basic-setup";
-import { createEffect, createMemo, createSignal, untrack } from "solid-js";
+import { createEffect, createSignal, untrack } from "solid-js";
 import {
   defaultEditorPreferences,
   type EditorPreferences,
 } from "./editorPreferences";
+import { createEditorSource, type EditorSource } from "./editorSource";
 
-export const SYNTAX_MAX_BYTES = 4 * 1024 * 1024;
+export { SYNTAX_MAX_BYTES } from "./editorSource";
 
 const externalContent = Annotation.define<boolean>();
 const supplemental = new Compartment();
@@ -50,15 +51,9 @@ const diffSetup = basicSetup({
 const noExtension: Extension = [];
 const dimensions = EditorView.theme({ "&": { height: "100%" } });
 
-export type CodeEditorProps = {
-  path: string;
+export type CodeEditorProps = EditorSource & {
   /** Initial text and subsequent externally supplied snapshots. */
   content: string;
-  /** Size of the loaded version in bytes. */
-  size: number;
-  overrideLanguage?: string | null;
-  /** A supplied extension may own language setup, e.g. an inline diff. */
-  syntax?: boolean;
   readOnly?: boolean;
   preferences?: EditorPreferences;
   extension?: Extension | null;
@@ -83,10 +78,6 @@ function readOnlyMode(enabled: boolean): Extension {
   ];
 }
 
-function languagePath(path: string, override: string | null | undefined) {
-  return override ? `dummy.${override}` : path;
-}
-
 function fallbackLanguage(path: string) {
   const name = path.split(/[\\/]/).at(-1) ?? "";
   const dot = name.lastIndexOf(".");
@@ -97,7 +88,7 @@ export function CodeEditor(props: CodeEditorProps) {
   let host!: HTMLDivElement;
   let current: EditorView | null = null;
   let viewContent: string | undefined;
-  const path = createMemo(() => props.path);
+  const { path, languagePath } = createEditorSource(props);
   const [view, setView] = createSignal<EditorView | null>(null);
   const preferences = () => props.preferences ?? defaultEditorPreferences;
   const save = () => {
@@ -252,13 +243,8 @@ export function CodeEditor(props: CodeEditorProps) {
   );
 
   createEffect(
-    () =>
-      [
-        view(),
-        languagePath(path(), props.overrideLanguage),
-        props.syntax !== false && props.size <= SYNTAX_MAX_BYTES,
-      ] as const,
-    ([editor, path, enabled]) => {
+    () => [view(), languagePath()] as const,
+    ([editor, path]) => {
       if (!editor || editor !== current) return;
       const setLanguage = (extension: Extension, id: string | null) => {
         if (editor !== current) return;
@@ -269,7 +255,7 @@ export function CodeEditor(props: CodeEditorProps) {
         }
         props.onLanguageChange?.(id);
       };
-      if (!enabled) {
+      if (path === null) {
         setLanguage(noExtension, null);
         return;
       }

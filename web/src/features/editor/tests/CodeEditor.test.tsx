@@ -1,3 +1,4 @@
+import { redo, undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import { getCM, Vim } from "@replit/codemirror-vim";
 import { cleanup, render } from "@solidjs/testing-library";
@@ -97,6 +98,10 @@ test("keeps live edits and the selection when a tab gets a new dirty flag", () =
   expect(attached).toHaveBeenCalledOnce();
   expect(view.state.selection.main).toMatchObject({ anchor: 7, head: 4 });
   expect(changed).toHaveBeenCalledExactlyOnceWith("disk 𠮷");
+  expect(undo(view)).toBe(true);
+  expect(view.state.doc.toString()).toBe("disk");
+  expect(redo(view)).toBe(true);
+  expect(view.state.doc.toString()).toBe("disk 𠮷");
 });
 
 test("applies a retained draft that arrives during view creation after rename", () => {
@@ -203,6 +208,10 @@ test("applies a lazy grammar and disables syntax for large files", async () => {
     line: "//",
     block: { open: "/*", close: "*/" },
   });
+  onLanguageChange.mockClear();
+  setSize(9);
+  flush();
+  expect(onLanguageChange).not.toHaveBeenCalled();
   setSize(SYNTAX_MAX_BYTES + 1);
   flush();
   expect(onLanguageChange).toHaveBeenLastCalledWith(null);
