@@ -6,12 +6,13 @@ export type SearchMatches = {
   truncated?: boolean;
 };
 
-export type SearchTarget = {
-  kind: "terminal" | "editor" | "git-history";
+export type PaneSearchTarget = {
+  kind: "terminal" | "git-history";
+  /** An empty string clears the active search. */
   setQuery: (query: string) => void;
-  clearQuery: () => void;
   matches?: () => SearchMatches | undefined;
-  findNext?: (query: string) => void;
-  findPrevious?: (query: string) => void;
+  navigate?: (backwards: boolean) => void;
   focus: () => void;
 };
+
+export type SearchTarget = PaneSearchTarget | { kind: "editor"; open(): void };

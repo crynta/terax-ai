@@ -1,19 +1,22 @@
-import type { SearchTarget } from "@/core/searchTarget";
 import { WindowControls } from "@/app/WindowControls";
 import type { AgentEntity, AgentsSummary } from "@/core/commands";
 import { NotificationBell } from "@/features/header/NotificationBell";
-import {
-  SearchInline,
-} from "@/features/header/SearchInline";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import {
   CommandIcon,
+  Search01Icon,
   Settings01Icon,
   SidebarLeftIcon,
 } from "@hugeicons/core-free-icons";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/core/platform";
-import { type Accessor, createSignal, type Element, onSettled } from "solid-js";
+import {
+  type Accessor,
+  createSignal,
+  type Element,
+  onSettled,
+  Show,
+} from "solid-js";
 
 type Props = {
   onToggleSidebar: () => void;
@@ -25,9 +28,8 @@ type Props = {
   agentEntities?: readonly AgentEntity[];
   spaceSwitcher?: Element;
   renderTabs: (compact: Accessor<boolean>) => Element;
-  searchTarget?: SearchTarget | null;
+  onFind?: () => void;
   searchShortcut?: string;
-  registerSearchFocus?: (focus: (() => void) | undefined) => void;
 };
 
 const COMPACT_WIDTH = 720;
@@ -35,6 +37,10 @@ const COMPACT_WIDTH = 720;
 export function Header(props: Props) {
   const [compact, setCompact] = createSignal(false);
   let root!: HTMLDivElement;
+  const findLabel = () =>
+    props.searchShortcut
+      ? `Find in tab (${props.searchShortcut})`
+      : "Find in tab";
 
   onSettled(() => {
     if (typeof ResizeObserver === "undefined") return;
@@ -99,12 +105,29 @@ export function Header(props: Props) {
         <div data-tauri-drag-region="" class="h-full min-w-2 flex-1" />
       </div>
 
-      <SearchInline
-        target={props.searchTarget}
-        compact={compact()}
-        shortcut={props.searchShortcut}
-        registerFocus={props.registerSearchFocus}
-      />
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        disabled={!props.onFind}
+        title={findLabel()}
+        aria-label="Find in tab"
+        class={[
+          "h-7 text-muted-foreground hover:bg-accent hover:text-foreground",
+          compact()
+            ? "size-7 rounded-md p-0"
+            : "gap-2 rounded-full bg-muted/80 px-2.5 text-xs font-normal",
+        ]}
+        onClick={() => props.onFind?.()}
+      >
+        <Icon icon={Search01Icon} size={15} strokeWidth={1.75} />
+        <Show when={!compact()}>
+          Find
+          <kbd class="font-sans text-[11px] empty:hidden">
+            {props.searchShortcut}
+          </kbd>
+        </Show>
+      </Button>
       {IS_MAC && notifications()}
       <Button
         variant="ghost"

@@ -1,21 +1,13 @@
 import { App } from "@/app/App";
 import type { SpaceView_Serialize, Tab_Serialize } from "@/core/commands";
-import type { Header } from "@/features/header/Header";
 import type { PaneContentRegistry } from "@/features/panes/PaneContent";
 import type { StatusBar } from "@/features/statusbar/StatusBar";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import {
-  type ComponentProps,
-  createSignal,
-  flush,
-  onSettled,
-  Show,
-} from "solid-js";
+import { type ComponentProps, createSignal, flush, onSettled } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   space: () => undefined as SpaceView_Serialize | undefined,
-  headerSearchFocus: vi.fn(),
 }));
 vi.mock("@/core/state", () => ({ useTopic: () => ({}) }));
 vi.mock("@/core/workspace", () => ({
@@ -25,21 +17,6 @@ vi.mock("@/core/workspace", () => ({
   }),
 }));
 vi.mock("@tauri-apps/plugin-os", () => ({ platform: () => "macos" }));
-vi.mock("@/features/header/Header", () => ({
-  Header(props: ComponentProps<typeof Header>) {
-    onSettled(() => props.registerSearchFocus?.(state.headerSearchFocus));
-    return (
-      <Show when={props.searchTarget}>
-        {(target) => (
-          <input
-            aria-label="Pane search"
-            onInput={(event) => target().setQuery(event.currentTarget.value)}
-          />
-        )}
-      </Show>
-    );
-  },
-}));
 vi.mock("@/features/statusbar/StatusBar", () => ({
   StatusBar(props: ComponentProps<typeof StatusBar>) {
     return (
@@ -109,13 +86,14 @@ it("binds search, terminal/editor shortcuts, and directory navigation to the act
     "ResizeObserver",
     class {
       observe() {}
+      unobserve() {}
       disconnect() {}
     },
   );
   const undo = vi.fn();
   const save = vi.fn();
   const openSearch = vi.fn();
-  const editorQuery = vi.fn();
+  const focus = vi.fn();
   const terminalQuery = vi.fn();
   const clear = vi.fn();
   const cd = vi.fn();
@@ -129,8 +107,7 @@ it("binds search, terminal/editor shortcuts, and directory navigation to the act
           search: {
             kind: "terminal",
             setQuery: (query) => terminalQuery(id, query),
-            clearQuery() {},
-            focus() {},
+            focus,
           },
           clear: () => clear(id),
           cd: (path) => cd(id, path),
@@ -145,13 +122,7 @@ it("binds search, terminal/editor shortcuts, and directory navigation to the act
         props.registerCapabilities({
           undo,
           save,
-          openSearch,
-          search: {
-            kind: "editor",
-            setQuery: editorQuery,
-            clearQuery() {},
-            focus() {},
-          },
+          search: { kind: "editor", open: openSearch },
         }),
       );
       return <span>Editor</span>;
@@ -163,10 +134,13 @@ it("binds search, terminal/editor shortcuts, and directory navigation to the act
     tabMru: [terminal.id, editor.id],
   });
   state.space = space;
-  const { getByRole, getByText, queryByRole, unmount } = render(() => (
-    <App registry={registry} />
-  ));
-  fireEvent.input(getByRole("textbox", { name: "Pane search" }), {
+  const { findByRole, getByRole, getByText, queryByRole, unmount } = render(
+    () => <App registry={registry} />,
+  );
+  fireEvent.click(getByRole("button", { name: "Find in tab" }));
+  const field = await findByRole<HTMLInputElement>("textbox", { name: "Find" });
+  expect(document.activeElement).toBe(field);
+  fireEvent.input(field, {
     target: { value: "build" },
   });
   expect(terminalQuery).toHaveBeenCalledExactlyOnceWith(3, "build");
@@ -178,7 +152,9 @@ it("binds search, terminal/editor shortcuts, and directory navigation to the act
   expect(toggleInput).toHaveBeenCalledExactlyOnceWith(3);
   expect(shortcut(window, "z")).toBe(false);
   expect(shortcut(window, "f")).toBe(true);
-  expect(state.headerSearchFocus).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(field);
+  expect(field.selectionStart).toBe(0);
+  expect(field.selectionEnd).toBe(5);
   fireEvent.click(getByRole("button", { name: "Go to directory" }));
   await vi.waitFor(() =>
     expect(cd).toHaveBeenCalledExactlyOnceWith(3, "/project"),
@@ -189,20 +165,36 @@ it("binds search, terminal/editor shortcuts, and directory navigation to the act
     tabs: [{ ...terminal, activeLeafId: 4 }, editor],
   }));
   flush();
+  expect(terminalQuery).toHaveBeenLastCalledWith(3, "");
+  expect(focus).not.toHaveBeenCalled();
+  expect(queryByRole("textbox", { name: "Find" })).toBeNull();
   expect(shortcut(getByText("Terminal 4"), "k")).toBe(true);
   expect(clear).toHaveBeenLastCalledWith(4);
+  expect(shortcut(window, "'", { shiftKey: true, code: "Quote" })).toBe(true);
+  flush();
+  expect(queryByRole("button", { name: "Find in tab" })).toBeNull();
+  expect(shortcut(window, "f")).toBe(true);
+  const zenField = await findByRole<HTMLInputElement>("textbox", {
+    name: "Find",
+  });
+  expect(zenField.value).toBe("");
+  fireEvent.input(zenField, { target: { value: "lint" } });
+  expect(terminalQuery).toHaveBeenLastCalledWith(4, "lint");
+  fireEvent.keyDown(zenField, { key: "Escape" });
+  flush();
+  expect(terminalQuery).toHaveBeenLastCalledWith(4, "");
+  expect(focus).toHaveBeenCalledOnce();
+  expect(shortcut(window, "'", { shiftKey: true, code: "Quote" })).toBe(true);
 
   setSpace((previous) => ({ ...previous, activeTabId: editor.id }));
   flush();
-  fireEvent.input(getByRole("textbox", { name: "Pane search" }), {
-    target: { value: "main" },
-  });
-  expect(editorQuery).toHaveBeenCalledExactlyOnceWith("main");
+  fireEvent.click(getByRole("button", { name: "Find in tab" }));
+  expect(openSearch).toHaveBeenCalledOnce();
   expect(shortcut(window, "z")).toBe(true);
   expect(shortcut(window, "s")).toBe(true);
   expect(shortcut(window, "f")).toBe(true);
   expect(undo).toHaveBeenCalledOnce();
-  expect(openSearch).toHaveBeenCalledOnce();
+  expect(openSearch).toHaveBeenCalledTimes(2);
   await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
   expect(shortcut(window, "u")).toBe(false);
   fireEvent.click(getByRole("button", { name: "Go to directory" }));
@@ -214,7 +206,9 @@ it("binds search, terminal/editor shortcuts, and directory navigation to the act
     activeTabId: null,
   }));
   flush();
-  expect(queryByRole("textbox", { name: "Pane search" })).toBeNull();
+  expect(
+    getByRole<HTMLButtonElement>("button", { name: "Find in tab" }).disabled,
+  ).toBe(true);
   expect(shortcut(window, "s")).toBe(false);
   unmount();
   expect(shortcut(window, "f")).toBe(false);

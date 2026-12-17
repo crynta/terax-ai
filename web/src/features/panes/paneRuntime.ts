@@ -11,6 +11,8 @@ import {
 type MaybePromise = void | Promise<void>;
 type PaneSearch<K extends SearchTarget["kind"]> = SearchTarget & { kind: K };
 
+export type DiffSearch = { search: PaneSearch<"editor"> };
+
 export type PaneCapabilities = {
   terminal: {
     search?: PaneSearch<"terminal">;
@@ -23,7 +25,6 @@ export type PaneCapabilities = {
   };
   editor: {
     search?: PaneSearch<"editor">;
-    openSearch?(): void;
     selection?(): string | null;
     undo?(): void;
     redo?(): void;
@@ -35,6 +36,9 @@ export type PaneCapabilities = {
     codeComplete?(): void;
   };
   "git-history": { search?: PaneSearch<"git-history"> };
+  "ai-diff": DiffSearch;
+  "git-diff": DiffSearch;
+  "git-commit-file": DiffSearch;
 };
 
 type RuntimeKind = keyof PaneCapabilities;

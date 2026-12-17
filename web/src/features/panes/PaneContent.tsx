@@ -45,7 +45,7 @@ export type PaneContentData<K extends PaneKind = PaneKind> =
           ? { kind: K; visible: boolean }
           : { kind: K; tab: Extract<Tab, { kind: K }>; visible: boolean };
 
-type PaneContentProps<K extends PaneKind = PaneKind> =
+export type PaneContentProps<K extends PaneKind = PaneKind> =
   K extends keyof PaneCapabilities
     ? PaneContentData<K> & {
         registerCapabilities(capabilities: PaneCapabilities[K]): () => void;
@@ -101,7 +101,12 @@ export function PaneContent(props: {
     const kind = props.content.kind;
     if (
       !runtime ||
-      (kind !== "terminal" && kind !== "editor" && kind !== "git-history")
+      (kind !== "terminal" &&
+        kind !== "editor" &&
+        kind !== "git-history" &&
+        kind !== "ai-diff" &&
+        kind !== "git-diff" &&
+        kind !== "git-commit-file")
     )
       return () => {};
     const scope = () => {

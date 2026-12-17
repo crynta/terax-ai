@@ -40,11 +40,13 @@ vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
 vi.mock("@/features/terminal/ghostty/blockSessionRegistry", () => ({
   ghosttyBlocks: blocks,
 }));
+let searchReady: (controller: TerminalSearchController) => void;
 vi.mock("../TerminalPane", () => ({
   TerminalPane(props: ComponentProps<typeof TerminalPane>) {
     onSettled(() => {
       props.registerHandle?.(props.leafId, handle);
-      props.onSearchReady?.(props.leafId, search);
+      searchReady = (controller) =>
+        props.onSearchReady?.(props.leafId, controller);
       props.onCwd?.(props.leafId, "/work");
       return () => props.registerHandle?.(props.leafId, null);
     });
@@ -103,6 +105,7 @@ it("routes shell actions to the registered leaf and rechecks focus after looking
     );
   });
   flush();
+  searchReady(search);
   capabilities.search?.setQuery("abc");
   const count = { query: "abc", current: 1, total: 4 };
   search.onMatches?.(count);
@@ -113,6 +116,8 @@ it("routes shell actions to the registered leaf and rechecks focus after looking
     expect.objectContaining({ incremental: true }),
   );
   capabilities.search?.setQuery("");
+  flush();
+  expect(capabilities.search?.matches?.()).toBeUndefined();
   expect(search.clearDecorations).toHaveBeenCalledOnce();
   expect(commands.workspacePane).toHaveBeenCalledWith(4, {
     kind: "setCwd",
@@ -179,9 +184,41 @@ function renderTerminal() {
   return {
     view,
     setFocused,
+    searchTarget: capabilities.search,
     insert: (text: string) => capabilities.insertCommand?.(text),
   };
 }
+
+it("opens during terminal startup and replays only the latest live query once", () => {
+  const { searchTarget, view } = renderTerminal();
+  expect(searchTarget).toBeDefined();
+  searchTarget?.setQuery("ab");
+  searchTarget?.setQuery("abc");
+  expect(search.findNext).not.toHaveBeenCalled();
+  searchReady(search);
+  expect(search.findNext).toHaveBeenCalledExactlyOnceWith(
+    "abc",
+    expect.objectContaining({ incremental: true }),
+  );
+  const replacement = { ...search, findNext: vi.fn() };
+  searchReady(replacement);
+  expect(search.onMatches).toBeUndefined();
+  expect(replacement.findNext).not.toHaveBeenCalled();
+  searchTarget?.navigate?.(false);
+  expect(replacement.findNext).toHaveBeenCalledExactlyOnceWith("abc");
+  searchTarget?.navigate?.(true);
+  expect(replacement.findPrevious).toHaveBeenCalledExactlyOnceWith("abc");
+  view.unmount();
+  expect(replacement.onMatches).toBeUndefined();
+});
+
+it("drops a query cleared before the terminal is ready", () => {
+  const { searchTarget } = renderTerminal();
+  searchTarget?.setQuery("abc");
+  searchTarget?.setQuery("");
+  searchReady(search);
+  expect(search.findNext).not.toHaveBeenCalled();
+});
 
 it("recalls plain history at the guarded prompt without appending Enter", async () => {
   const { insert } = renderTerminal();

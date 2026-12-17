@@ -2,7 +2,7 @@ import { commands, type Tab } from "@/core/commands";
 import { commands as editorCommands } from "@/core/editorBindings";
 import { FilePane } from "@/features/editor/FilePane";
 import type { PaneCapabilities } from "@/features/panes/paneRuntime";
-import { search } from "@codemirror/search";
+import { editorSearch } from "@/features/editor/EditorSearchPanel";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
@@ -455,7 +455,8 @@ it("dispatches a queued line jump once a watched asset becomes a text editor", a
 it("finds editor matches while typing and reads the full CodeMirror selection", async () => {
   const doc = "first hit\nsecond hit\nlast";
   const editor = new EditorView({
-    state: EditorState.create({ doc, extensions: [search()] }),
+    parent: document.body,
+    state: EditorState.create({ doc, extensions: [editorSearch] }),
   });
   native.view = editor;
   let capabilities: PaneCapabilities["editor"] | undefined;
@@ -473,14 +474,18 @@ it("finds editor matches while typing and reads the full CodeMirror selection", 
     ));
     await view.findByRole("textbox", { name: "File editor" });
     expect(capabilities?.selection?.()).toBeNull();
-    capabilities?.search?.setQuery("hit");
+    capabilities?.search?.open();
+    const find = await screen.findByRole("textbox", { name: "Find" });
+    fireEvent.input(find, { target: { value: "hit" } });
     expect(editor.state.selection.main.from).toBe(doc.indexOf("hit"));
-    capabilities?.search?.findNext?.("hit");
+    flush();
+    fireEvent.keyDown(find, { key: "Enter" });
     expect(editor.state.selection.main.from).toBe(doc.lastIndexOf("hit"));
     editor.dispatch({ selection: { anchor: doc.length, head: 0 } });
     expect(capabilities?.selection?.()).toBe(doc);
   } finally {
     editor.destroy();
+    editor.dom.remove();
   }
 });
 

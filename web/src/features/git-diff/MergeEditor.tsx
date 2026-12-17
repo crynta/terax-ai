@@ -1,5 +1,11 @@
 import type { EditorTheme } from "@/core/commands";
 import { useTheme } from "@/features/theme";
+import { editorSearch } from "@/features/editor/EditorSearchPanel";
+import {
+  bindDiffSearch,
+  type DiffSearchProps,
+  revealDiffMatch,
+} from "@/features/editor/lib/diffSearch";
 import { defaultKeymap } from "@codemirror/commands";
 import {
   defaultHighlightStyle,
@@ -71,10 +77,12 @@ type DiffContents = {
 const themeSlot = new Compartment();
 const dimensions = EditorView.theme({ "&": { height: "100%" } });
 
-export function MergeEditor(props: {
-  contents: DiffContents;
-  editorTheme: EditorTheme;
-}) {
+export function MergeEditor(
+  props: DiffSearchProps & {
+    contents: DiffContents;
+    editorTheme: EditorTheme;
+  },
+) {
   const appearance = useTheme();
   const theme = createMemo(() => {
     const mode = appearance.resolvedMode;
@@ -100,6 +108,8 @@ export function MergeEditor(props: {
         doc: modifiedContent,
         extensions: [
           ...buildSharedExtensions(),
+          editorSearch,
+          revealDiffMatch,
           DEFAULT_INDENT,
           dimensions,
           themeSlot.of(untrack(theme)),
@@ -129,7 +139,10 @@ export function MergeEditor(props: {
       }),
     });
     current = view;
+    const bind = bindDiffSearch(props);
+    bind(view);
     return () => {
+      bind(null);
       current = undefined;
       view.destroy();
     };

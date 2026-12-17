@@ -1,14 +1,18 @@
 import type { SearchMatches } from "@/core/searchTarget";
 import {
+  closeSearchPanel,
   findNext,
   findPrevious,
   getSearchQuery,
+  replaceAll,
+  replaceNext,
   SearchCursor,
   SearchQuery,
+  selectMatches,
   setSearchQuery,
 } from "@codemirror/search";
 import type { EditorState } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import type { EditorView, ViewUpdate } from "@codemirror/view";
 import { createSignal } from "solid-js";
 
 // A miss scans the entire document synchronously. Bound the extra work on
@@ -17,8 +21,7 @@ const MAX_INDEX_LENGTH = 64 * 1024;
 const MAX_MATCHES = 1000;
 
 function indexMatches(state: EditorState, query: SearchQuery) {
-  const doc = state.doc;
-  if (doc.length > MAX_INDEX_LENGTH) return { doc, query };
+  if (!query.valid || state.doc.length > MAX_INDEX_LENGTH) return { query };
   const cursor = query.getCursor(state);
   // CodeMirror's reverse string search can land on the second "aa" in "aaa".
   const next = () =>
@@ -30,76 +33,121 @@ function indexMatches(state: EditorState, query: SearchQuery) {
     ranges.push({ from, to });
     match = next();
   }
-  return { doc, query, ranges, truncated: !match.done };
+  return { query, ranges, truncated: !match.done };
 }
 
-export function createEditorSearch(getView: () => EditorView | null) {
+export function createEditorSearch(view: EditorView) {
+  const [query, setQuery] = createSignal(getSearchQuery(view.state));
   const [matches, setMatches] = createSignal<SearchMatches>();
-  let index: ReturnType<typeof indexMatches> | undefined;
-  let headerQuery: SearchQuery | undefined;
+  const [readOnly, setReadOnly] = createSignal(view.state.readOnly);
+  let index = indexMatches(view.state, getSearchQuery(view.state));
 
-  function reset() {
-    index = undefined;
-    headerQuery = undefined;
-    setMatches(undefined);
-  }
+  let current = -1;
 
-  function report(state: EditorState) {
-    const query = getSearchQuery(state);
-    if (!query.valid) return reset();
-    if (index?.doc !== state.doc || index.query !== query)
-      index = indexMatches(state, query);
-    if (!index.ranges) return setMatches(undefined);
-    const { from, to } = state.selection.main;
-    const current =
-      index.ranges.findIndex((r) => r.from === from && r.to === to) + 1;
-    const total = index.ranges.length;
-    const truncated = index.truncated;
-    setMatches((previous) =>
-      previous?.query === query.search &&
-      previous.current === current &&
-      previous.total === total &&
-      previous.truncated === truncated
-        ? previous
-        : { query: query.search, current, total, truncated },
-    );
-  }
-
-  function find(query: string, move = findNext) {
-    const view = getView();
-    if (!view) return reset();
-    const previous = getSearchQuery(view.state);
-    // The header can navigate a query owned by CodeMirror's panel without
-    // replacing its matching options or clearing it when the header closes.
-    if (!query && previous !== headerQuery) return reset();
-    if (previous.search !== query) {
-      reset();
-      headerQuery = new SearchQuery({ search: query });
-      view.dispatch({ effects: setSearchQuery.of(headerQuery) });
+  function report(state: EditorState, selectionOnly = false) {
+    const { ranges, query, truncated } = index;
+    if (!ranges) {
+      if (!selectionOnly) setMatches(undefined);
+      return;
     }
-    if (!query) return reset();
-    move(view);
-    if (!index) report(view.state);
+    const { from, to } = state.selection.main;
+    const position = ranges.findIndex((r) => r.from === from && r.to === to);
+    if (selectionOnly && current === position) return;
+    current = position;
+    setMatches({
+      query: query.search,
+      current: current + 1,
+      total: ranges.length,
+      truncated,
+    });
+  }
+  report(view.state);
+
+  function update({ startState, state, docChanged, selectionSet }: ViewUpdate) {
+    if (startState === state) return;
+    const next = getSearchQuery(state);
+    setReadOnly(state.readOnly);
+    if (!docChanged && getSearchQuery(startState) === next) {
+      if (selectionSet) report(state, true);
+      return;
+    }
+    if (docChanged || index.query !== next) index = indexMatches(state, next);
+    setQuery(next);
+    report(state);
+  }
+
+  function select(match?: { from: number; to: number }, query?: SearchQuery) {
+    view.dispatch({
+      effects: query && setSearchQuery.of(query),
+      selection: match && { anchor: match.from, head: match.to },
+      scrollIntoView: !!match,
+      userEvent: "select.search",
+    });
+  }
+
+  function change(patch: Partial<SearchQuery>) {
+    const state = view.state;
+    const previous = getSearchQuery(state);
+    const next = new SearchQuery({ ...previous, ...patch });
+    if (previous.eq(next)) return;
+    const { from, empty } = state.selection.main;
+    const selected =
+      !empty && previous.valid && (!index.ranges || current >= 0);
+    // Refine from the start of the active match in the same transaction.
+    // Large files keep CodeMirror's viewport highlights until explicit navigation.
+    index = indexMatches(state, next);
+    const { ranges, truncated } = index;
+    let match = ranges?.find((range) => range.from >= from);
+    if (!match && truncated) {
+      const cursor = next.getCursor(state, from).next();
+      if (!cursor.done) match = cursor.value;
+    }
+    match ??= ranges?.[0];
+    // Otherwise CodeMirror's selection highlighter keeps showing the old word.
+    if (!match && selected) match = { from, to: from };
+    select(match, next);
+  }
+
+  function navigate(backwards: boolean) {
+    const { ranges, truncated, query } = index;
+    if (!query.valid) return;
+    if (ranges && !truncated && current >= 0)
+      return select(
+        ranges[
+          (current + (backwards ? -1 : 1) + ranges.length) % ranges.length
+        ],
+      );
+    if (!(backwards ? findPrevious : findNext)(view) && !ranges)
+      setMatches({ query: query.search, current: 0, total: 0 });
+  }
+
+  function replace(value: string, all: boolean) {
+    const current = getSearchQuery(view.state);
+    if (view.state.readOnly || !current.valid) return;
+    if (current.replace !== value) {
+      // Changing only the replacement leaves the indexed matches intact.
+      index.query = new SearchQuery({ ...current, replace: value });
+      view.dispatch({ effects: setSearchQuery.of(index.query) });
+    }
+    (all ? replaceAll : replaceNext)(view);
+  }
+
+  function close() {
+    closeSearchPanel(view);
+    view.focus();
   }
 
   return {
-    target: {
-      kind: "editor" as const,
-      matches,
-      setQuery: (query: string) => find(query),
-      clearQuery: () => find(""),
-      findNext: (query: string) => find(query),
-      findPrevious: (query: string) => find(query, findPrevious),
-      focus: () => getView()?.focus(),
+    close,
+    query,
+    matches,
+    readOnly,
+    update,
+    change,
+    navigate,
+    replace,
+    selectAll() {
+      if (getSearchQuery(view.state).valid && selectMatches(view)) close();
     },
-    reset,
-    // Only the header starts counting. CodeMirror's own find panel stays independent.
-    extension: EditorView.updateListener.of(
-      ({ state, docChanged, selectionSet }) => {
-        if (!index) return;
-        if (getSearchQuery(state) !== index.query) reset();
-        else if (docChanged || selectionSet) report(state);
-      },
-    ),
   };
 }

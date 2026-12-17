@@ -1,0 +1,87 @@
+[data-find-bar] {
+  @apply block w-full max-w-[23rem] rounded-xl border border-border bg-popover p-1.5 font-sans text-popover-foreground shadow-lg;
+  container-type: inline-size;
+}
+
+[data-find-bar="editor"] {
+  max-width: 30rem;
+}
+
+[data-find-bar] .find-row {
+  @apply flex flex-wrap items-center justify-end gap-1;
+}
+
+[data-find-bar] .find-query {
+  @apply flex min-w-0 flex-1 items-center gap-1;
+}
+
+[data-find-bar] .find-field {
+  @apply flex min-w-0 flex-1 items-center gap-0.5 rounded-lg border border-border bg-background px-0.5 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/15;
+}
+
+[data-find-bar] .find-row > .find-field {
+  flex-basis: 6rem;
+}
+
+[data-find-bar] .find-field:has([aria-invalid="true"]) {
+  border-color: var(--destructive);
+}
+
+[data-find-bar] input {
+  @apply h-7 min-w-0 flex-1 rounded-md border-none bg-transparent px-1.5 text-[13px] focus-visible:ring-0 aria-invalid:ring-0;
+}
+
+[data-find-bar] button {
+  @apply rounded-md disabled:opacity-40;
+}
+
+[data-find-bar] [data-size="icon-xs"] {
+  @apply text-muted-foreground hover:bg-accent hover:text-foreground;
+}
+
+[data-find-bar] [aria-pressed] {
+  @apply font-mono text-xs aria-pressed:bg-accent aria-pressed:text-foreground aria-pressed:ring-1 aria-pressed:ring-inset aria-pressed:ring-ring/40;
+}
+
+[data-find-bar] output {
+  @apply min-w-0 px-1 text-center text-[11px] tabular-nums select-none empty:hidden;
+}
+
+@container (width < 25rem) {
+  [data-find-bar="editor"] .find-query {
+    flex-basis: 100%;
+  }
+  [data-find-bar="editor"] output {
+    flex: auto;
+  }
+}
+
+@container (width < 19rem) {
+  [data-find-bar] .find-query {
+    flex-basis: 100%;
+  }
+  [data-find-bar] output {
+    flex: auto;
+  }
+}
+
+@container (width < 7rem) {
+  [data-find-bar] [data-size="icon-xs"] {
+    width: 1.25rem;
+  }
+}
+
+.cm-editor .cm-panels-top:has(> .terax-editor-find) {
+  background: transparent;
+  border: none;
+}
+
+.cm-editor .cm-searchMatch {
+  background: color-mix(in srgb, var(--terminal-ansi-yellow) 25%, transparent) !important;
+  border-radius: 2px;
+}
+
+.cm-editor .cm-searchMatch.cm-searchMatch-selected {
+  background: color-mix(in srgb, var(--terminal-ansi-yellow) 45%, transparent) !important;
+  outline: 1px solid var(--terminal-ansi-yellow);
+}

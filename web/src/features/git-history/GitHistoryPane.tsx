@@ -56,7 +56,6 @@ export function GitHistoryPane(props: {
   registerCapabilities?: (
     capabilities: PaneCapabilities["git-history"],
   ) => () => void;
-  onFocusSearch?: () => void;
 }) {
   const [rows, setRows] = createSignal<Commit[]>([]);
   const [railWidth, setRailWidth] = createSignal(22);
@@ -70,7 +69,10 @@ export function GitHistoryPane(props: {
     new Map<string, CommitFilesState>(),
   );
   const scope = createMemo(() => [props.repoRoot, props.workspace] as const);
-  const search = createMemo(() => (query().length >= 2 ? query() : ""));
+  const search = createMemo(() => {
+    const value = query().trim();
+    return value.length >= 2 ? value : "";
+  });
   const filtered = createMemo(() => {
     const needle = search().toLowerCase();
     if (!needle) return rows();
@@ -251,13 +253,13 @@ export function GitHistoryPane(props: {
         kind: "git-history",
         setQuery: (value) => {
           setSelection(undefined);
-          setQuery(value.trim());
+          setQuery(value);
         },
-        clearQuery: () => {
-          setSelection(undefined);
-          setQuery("");
-        },
-        focus: () => props.onFocusSearch?.(),
+        matches: () =>
+          search()
+            ? { query: query(), current: 0, total: filtered().length }
+            : undefined,
+        focus: () => viewport?.focus({ preventScroll: true }),
       },
     }),
   );
@@ -363,6 +365,7 @@ export function GitHistoryPane(props: {
         </div>
         <VirtualList
           aria-label="Git commits"
+          tabindex={-1}
           class="min-h-0 flex-1 overflow-x-hidden [scrollbar-gutter:stable]"
           rowHeight={ROW_HEIGHT}
           items={items()}

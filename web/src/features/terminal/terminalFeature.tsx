@@ -19,7 +19,7 @@ import {
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import {
   type Accessor,
-  createEffect,
+  onCleanup,
   createSignal,
   Loading,
   lazy,
@@ -31,12 +31,6 @@ import { TerminalPane, type TerminalPaneHandle } from "./TerminalPane";
 import { createTerminalFileDrop } from "./terminalFileDrop";
 
 const BlockPrompt = lazy(() => import("./BlockPrompt"));
-const decorations = {
-  matchBackground: "#515c6a",
-  activeMatchBackground: "#d18616",
-  matchOverviewRuler: "#d18616",
-  activeMatchColorOverviewRuler: "#d18616",
-};
 
 export function createTerminalFeature(options: {
   space: Accessor<SpaceView_Serialize | undefined>;
@@ -50,39 +44,34 @@ export function createTerminalFeature(options: {
   const drop = createTerminalFileDrop();
   const launch = createAgentGroupLauncher(options.space, options.spaceId);
   const Terminal: NonNullable<PaneContentRegistry["terminal"]> = (props) => {
-    const [search, setSearch] = createSignal<TerminalSearchController>();
     const [matches, setMatches] = createSignal<SearchMatches>();
-    createEffect(search, (controller) => {
-      if (!controller) return;
-      controller.onMatches = setMatches;
-      return () => {
-        controller.onMatches = undefined;
-        setMatches(undefined);
-      };
+    let search: TerminalSearchController | undefined;
+    let query = "";
+    function setQuery(value: string) {
+      query = value;
+      setMatches(undefined);
+      if (query) search?.findNext(query, { incremental: true });
+      else search?.clearDecorations();
+    }
+    onCleanup(() => {
+      if (search) search.onMatches = undefined;
     });
     let handle: TerminalPaneHandle | null = null;
     const { leafId, tabId } = untrack(() => ({
       leafId: props.leaf.id,
       tabId: props.tab.id,
     }));
-    const searchTarget = {
-      kind: "terminal" as const,
-      matches,
-      setQuery(query: string) {
-        if (query)
-          search()?.findNext(query, { incremental: true, decorations });
-        else search()?.clearDecorations();
-      },
-      clearQuery: () => search()?.clearDecorations(),
-      findNext: (query: string) => search()?.findNext(query, { decorations }),
-      findPrevious: (query: string) =>
-        search()?.findPrevious(query, { decorations }),
-      focus: () => handle?.focus(),
-    };
     onSettled(() =>
       props.registerCapabilities({
-        get search() {
-          return search() && searchTarget;
+        search: {
+          kind: "terminal",
+          matches,
+          setQuery,
+          navigate(backwards) {
+            if (backwards) search?.findPrevious(query);
+            else search?.findNext(query);
+          },
+          focus: () => handle?.focus(),
         },
         async insertCommand(text) {
           const terminal = handle;
@@ -172,7 +161,14 @@ export function createTerminalFeature(options: {
         registerHandle={(_, next) => {
           handle = next;
         }}
-        onSearchReady={(_, controller) => setSearch(controller)}
+        onSearchReady={(_, controller) => {
+          // A replacement surface already restores its search position.
+          const first = !search;
+          if (search) search.onMatches = undefined;
+          search = controller;
+          search.onMatches = setMatches;
+          if (first && query) setQuery(query);
+        }}
         onCwd={(_, cwd) => {
           void commands
             .workspacePane(tabId, { kind: "setCwd", leafId, cwd })

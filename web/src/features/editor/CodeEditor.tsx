@@ -20,6 +20,7 @@ import {
   wordWrapExtension,
   wrapCompartment,
 } from "@/core/editor/extensions";
+import { editorSearch } from "@/features/editor/EditorSearchPanel";
 import { detectIndentUnit } from "@/features/editor/lib/indent";
 import {
   resolveLanguage,
@@ -80,6 +81,7 @@ function readOnlyMode(enabled: boolean): Extension {
     enabled ? diffSetup : editorSetup,
     EditorState.readOnly.of(enabled),
     EditorView.editable.of(!enabled),
+    enabled ? EditorView.contentAttributes.of({ tabindex: "0" }) : noExtension,
   ];
 }
 
@@ -131,6 +133,7 @@ export function CodeEditor(props: CodeEditorProps) {
               wordWrapExtension(isReadOnly ? null : prefs.wrapColumn),
             ),
             ...buildSharedExtensions(),
+            editorSearch,
             indentCompartment.of(
               isReadOnly
                 ? noExtension

@@ -4,6 +4,7 @@ import { IS_WINDOWS } from "@/core/platform";
 import { useTopic } from "@/core/state";
 import { isMarkdownPath } from "@/core/utils";
 import { CodeEditor, SYNTAX_MAX_BYTES } from "@/features/editor/CodeEditor";
+import { editorSearchTarget } from "@/features/editor/EditorSearchPanel";
 import type {
   createFileDocument,
   DocumentConflict,
@@ -14,7 +15,6 @@ import {
   buildFormatterCommand,
   resolveFormatter,
 } from "@/features/editor/formatterConfig";
-import { createEditorSearch } from "@/features/editor/lib/editorSearch";
 import { createEditorLsp } from "@/features/lsp";
 import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
@@ -28,7 +28,6 @@ import {
   forEachDiagnostic,
   setDiagnosticsEffect,
 } from "@codemirror/lint";
-import { openSearchPanel } from "@codemirror/search";
 import { EditorView } from "@codemirror/view";
 import {
   createEffect,
@@ -115,7 +114,6 @@ export function TextFilePane(props: TextFileProps) {
     },
   );
   let view: EditorView | null = null;
-  const search = createEditorSearch(() => view);
   let copySubmitting = false;
   let writtenCopy: string | undefined;
   let saveTask:
@@ -132,14 +130,11 @@ export function TextFilePane(props: TextFileProps) {
         prefs.value?.editorAutoSave ? prefs.value.editorAutoSaveDelay : null,
       saved: lsp.saved,
       capabilities: {
-        search: search.target,
+        search: editorSearchTarget(() => view),
         selection: () => {
           if (!view) return null;
           const { from, to } = view.state.selection.main;
           return from === to ? null : view.state.sliceDoc(from, to);
-        },
-        openSearch: () => {
-          if (view) openSearchPanel(view);
         },
         undo: () => {
           if (view) undo(view);
@@ -201,7 +196,6 @@ export function TextFilePane(props: TextFileProps) {
   );
 
   function viewChanged(next: EditorView | null) {
-    if (view !== next) search.reset();
     view = next;
     if (!next) setDiagnostics({ errors: 0, warnings: 0 });
     if (!next) return;
@@ -233,12 +227,7 @@ export function TextFilePane(props: TextFileProps) {
   });
 
   const editorExtension = createMemo(() => {
-    return [
-      diagnosticCounts,
-      search.extension,
-      lsp.extension() ?? [],
-      inline()?.extension ?? [],
-    ];
+    return [diagnosticCounts, lsp.extension() ?? [], inline()?.extension ?? []];
   });
 
   function save(overwrite = false) {

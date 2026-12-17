@@ -1,4 +1,5 @@
 import type { KeyBinding, ShortcutId, Tab } from "@/core/commands";
+import { IS_MAC } from "@/core/platform";
 import { resolveShortcut } from "@/features/shortcuts/lib/resolveShortcut";
 import {
   shouldDisableAskSelection,
@@ -6,6 +7,7 @@ import {
 } from "@/features/shortcuts/lib/shortcutScope";
 import {
   getBindingTokens,
+  matchBinding,
   SHORTCUTS,
 } from "@/features/shortcuts/shortcutCatalog";
 import { isTerminalSurfaceTarget } from "@/core/terminalSurfaceTarget";
@@ -58,22 +60,46 @@ export function shortcutLabel(id: ShortcutId, user: Overrides = {}) {
   return getBindingTokens(binding).join(" ");
 }
 
+function inFindBar(event: KeyboardEvent) {
+  return (
+    event.target instanceof Element && !!event.target.closest("[data-find-bar]")
+  );
+}
+
 export function installShortcuts(options: {
   user?: () => Overrides | undefined;
   handlers: () => ShortcutHandlers;
   isDisabled?: (id: ShortcutId, e: KeyboardEvent) => boolean;
+  allowCtrlF?: () => boolean;
   shortcuts?: typeof SHORTCUTS;
 }) {
   const user = createMemo(() => normalizeOverrides(options.user?.() ?? {}));
   onSettled(() => {
     const dispatch = (event: KeyboardEvent) => {
       const handlers = options.handlers();
-      const id = resolveShortcut(event, {
+      let id = resolveShortcut(event, {
         shortcuts: options.shortcuts ?? SHORTCUTS,
         user: user(),
         isDisabled: options.isDisabled,
         hasHandler: (id) => handlers[id] !== undefined,
       });
+      // Ctrl+F is also a readline and block prompt binding. Only offer the
+      // editor chord outside terminals, after user shortcuts have had priority.
+      if (
+        !id &&
+        !IS_MAC &&
+        event.ctrlKey &&
+        !event.repeat &&
+        handlers["search.focus"] &&
+        !user()["search.focus"] &&
+        matchBinding(event, { ctrl: true, key: "f" }) &&
+        (options.allowCtrlF?.() || inFindBar(event)) &&
+        !(
+          event.target instanceof Element && event.target.closest(".cm-vimMode")
+        ) &&
+        !options.isDisabled?.("search.focus", event)
+      )
+        id = "search.focus";
       if (id === null) return;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -93,6 +119,13 @@ export function shellShortcutDisabled(
   },
 ): boolean {
   const { activeTab } = context;
+  if (id === "search.focus")
+    return (
+      event.isComposing ||
+      event.keyCode === 229 ||
+      (event.target instanceof Element &&
+        !!event.target.closest('[aria-modal="true"]'))
+    );
   if (
     shouldDisablePaneSwapShortcut(
       id,
@@ -104,7 +137,10 @@ export function shellShortcutDisabled(
     )
   )
     return true;
-  if (id.startsWith("editor.")) return activeTab?.kind !== "editor";
+  if (id.startsWith("editor."))
+    return (
+      activeTab?.kind !== "editor" || (id !== "editor.save" && inFindBar(event))
+    );
   const inTerminal = () =>
     isTerminalSurfaceTarget(event.target ?? document.activeElement);
   if (id === "ai.askSelection") {

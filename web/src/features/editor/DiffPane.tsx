@@ -1,6 +1,11 @@
 import { useTopic } from "@/core/state";
 import { CodeEditor } from "@/features/editor/CodeEditor";
 import { useEditorPreferences } from "@/features/editor/editorPreferences";
+import {
+  bindDiffSearch,
+  type DiffSearchProps,
+  revealDiffMatch,
+} from "@/features/editor/lib/diffSearch";
 import type { PaneContentData } from "@/features/panes";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
@@ -18,12 +23,15 @@ const aiTheme = EditorView.theme({
   ".cm-changedText": { background: "#88ff881a !important" },
 });
 
-function MergeEditor(props: {
-  path: string;
-  original: string;
-  modified: string;
-}) {
+function MergeEditor(
+  props: DiffSearchProps & {
+    path: string;
+    original: string;
+    modified: string;
+  },
+) {
   const preferences = useEditorPreferences();
+  const bindSearch = bindDiffSearch(props);
   const [language, setLanguage] = createSignal<{ ext: Extension }>();
   createEffect(
     () => props.path,
@@ -50,6 +58,7 @@ function MergeEditor(props: {
       syntaxHighlightDeletions: true,
       collapseUnchanged: { margin: 3, minSize: 6 },
     }),
+    revealDiffMatch,
     aiTheme,
   ]);
   return (
@@ -61,6 +70,7 @@ function MergeEditor(props: {
         syntax={false}
         preferences={preferences()}
         readOnly
+        onViewChange={bindSearch}
         extension={extensions()}
       />
     </Show>
@@ -78,7 +88,9 @@ function Stats(props: { added: number; removed: number }) {
 
 type Review = (approvalId: string, approved: boolean) => Promise<void>;
 
-export function AiDiffPane(props: { tab: AiTab; review?: Review }) {
+export function AiDiffPane(
+  props: DiffSearchProps & { tab: AiTab; review?: Review },
+) {
   const content = createMemo(
     () =>
       useTopic(`workspace-diff:${props.tab.id}`) as {
@@ -186,6 +198,7 @@ export function AiDiffPane(props: { tab: AiTab; review?: Review }) {
         <Show when={content().value}>
           {(data) => (
             <MergeEditor
+              registerCapabilities={props.registerCapabilities}
               path={props.tab.path}
               original={data().originalContent}
               modified={data().proposedContent}

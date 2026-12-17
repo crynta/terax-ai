@@ -277,7 +277,7 @@ const chrome = EditorView.theme({
   },
   ".cm-lint-marker": { display: "none" },
 
-  ".cm-panel.cm-search, .cm-panel.cm-gotoLine": {
+  ".cm-panel.cm-gotoLine": {
     display: "flex",
     flexWrap: "wrap",
     alignItems: "center",
@@ -288,7 +288,6 @@ const chrome = EditorView.theme({
     backgroundColor: "var(--popover)",
     borderBottom: "1px solid var(--border)",
   },
-  ".cm-panel.cm-search br": { display: "none" },
   ".cm-panel .cm-textfield": {
     fontFamily: detectMonoFontFamily(),
     fontSize: "12px",
@@ -302,7 +301,6 @@ const chrome = EditorView.theme({
       borderColor: "color-mix(in srgb, var(--ring) 60%, var(--border))",
     },
   },
-  ".cm-panel.cm-search .cm-textfield": { minWidth: "180px" },
   ".cm-panel .cm-button": {
     backgroundImage: "none",
     backgroundColor: "color-mix(in srgb, var(--muted) 60%, transparent)",
@@ -315,35 +313,6 @@ const chrome = EditorView.theme({
     textTransform: "capitalize",
     "&:hover": { backgroundColor: "var(--accent)" },
     "&:active": { backgroundImage: "none" },
-  },
-  ".cm-panel.cm-search label": {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "4px",
-    fontSize: "11px",
-    color: "var(--muted-foreground)",
-    textTransform: "capitalize",
-  },
-  ".cm-panel.cm-search input[type=checkbox]": {
-    accentColor: "var(--primary)",
-  },
-  ".cm-panel.cm-search button[name=close]": {
-    position: "absolute",
-    top: "4px",
-    right: "6px",
-    width: "20px",
-    height: "20px",
-    lineHeight: "1",
-    borderRadius: "5px",
-    border: "none",
-    background: "transparent",
-    color: "var(--muted-foreground)",
-    fontSize: "14px",
-    cursor: "pointer",
-    "&:hover": {
-      backgroundColor: "var(--accent)",
-      color: "var(--foreground)",
-    },
   },
 
   ".cm-lsp-rename-panel": {
