@@ -99,6 +99,15 @@ fn lists_handmade_locked_detached_and_missing_without_assuming_main_or_writing_f
     assert!(
         matches!(listing().default_branch, WorktreeDefault::Known { reference, .. } if reference == "refs/remotes/one/trunk")
     );
+    let invalid = overview(&repo.registry, &repo.path(), &repo.ws, Some("main"), None).unwrap();
+    assert!(matches!(
+        invalid.default_branch,
+        WorktreeDefault::Unknown { .. }
+    ));
+    assert!(invalid
+        .worktrees
+        .iter()
+        .all(|row| row.last_commit.is_some()));
     remote_head(&repo, "two");
     assert!(
         matches!(listing().default_branch, WorktreeDefault::Unknown { choices, .. } if choices.len() == 2)
@@ -156,6 +165,35 @@ async fn status_counts_files_once_per_column_and_does_not_refresh_the_index() {
         )
     );
     assert!(!index.with_extension("lock").exists());
+}
+
+#[tokio::test]
+async fn overlapping_untracked_and_tracked_paths_are_never_counted_twice() {
+    let repo = TestRepo::new();
+    repo.git(&["rm", "-q", "--cached", "README.md"]);
+    let status = details(&repo, &repo.root).await.changes.unwrap();
+    assert_eq!((status.staged, status.untracked), (1, 1));
+    assert!(status.lines.is_none());
+
+    repo.git(&["add", "README.md"]);
+    repo.write("README.md", "updated\n");
+    repo.write("new", "one line\n");
+    let (root, entries) =
+        worktree::listed_repository(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let (before, _) = state::status(&root, &entries[0]).unwrap();
+    repo.git(&["add", "new"]);
+    let lines = state::line_totals(&root, &before, vec!["new".into()]).unwrap();
+    assert_eq!((lines.files, lines.added, lines.removed), (2, 2, 1));
+}
+
+#[tokio::test]
+async fn protected_untracked_paths_keep_file_counts_without_a_content_summary() {
+    let repo = TestRepo::new();
+    repo.write("first", "ordinary\n");
+    repo.write(".env", "SYNTHETIC=true\n");
+    let status = details(&repo, &repo.root).await.changes.unwrap();
+    assert_eq!(status.untracked, 2);
+    assert!(status.lines.is_none());
 }
 
 #[tokio::test]
@@ -224,6 +262,29 @@ async fn a_conflicting_merge_is_not_a_staged_and_unstaged_edit() {
         (0, 0, 1)
     );
     assert!(status.lines.is_none());
+}
+
+#[tokio::test]
+async fn separate_git_directory_keeps_the_authorized_main_folder_for_details_and_size() {
+    let repo = TestRepo::new();
+    let (_keep, base) = scratch();
+    let admin = base.join("git storage");
+    repo.git(&["init", "-q", "--separate-git-dir", admin.to_str().unwrap()]);
+    repo.write("edit", "local\n");
+    let (root, entries) =
+        worktree::listed_repository(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].is_main);
+    assert!(paths::same(Path::new(&entries[0].path), &repo.root));
+    let common = common_dir(&root).unwrap();
+    let (checkout, dir) = checkout(&repo.registry, &root, &common, &entries[0]).unwrap();
+    assert_eq!(dir, fs::canonicalize(&admin).unwrap());
+    assert_eq!(checkout.local_path, fs::canonicalize(&repo.root).unwrap());
+    assert_eq!(
+        details(&repo, &repo.root).await.changes.unwrap().untracked,
+        1
+    );
+    assert!(!repo.registry.is_authorized(&dir));
 }
 
 #[tokio::test]

@@ -95,6 +95,26 @@ fn parses_every_flag_of_the_porcelain_listing() {
 }
 
 #[test]
+fn malformed_path_bytes_are_isolated_from_valid_and_replacement_character_paths() {
+    let entries = parse_worktree_list(b"worktree /repo\0\0worktree /tmp/raw\xff\0detached\0\0worktree /tmp/raw\xef\xbf\xbd\0branch refs/heads/ok\0\0");
+    assert_eq!(entries.len(), 3);
+    assert!(entries[0].access_error.is_none());
+    assert!(!entries[1].exists && entries[1].access_error.is_some());
+    assert_ne!(entries[1].path, entries[2].path);
+    assert!(!Path::new(&entries[1].path).is_absolute());
+    assert_eq!(entries[2].branch.as_deref(), Some("ok"));
+    assert!(entries[2].access_error.is_none());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        assert_eq!(
+            entries[1].location().as_os_str().as_bytes(),
+            b"/tmp/raw\xff"
+        );
+    }
+}
+
+#[test]
 fn paths_with_spaces_and_unicode_survive_parsing() {
     let entries =
         parse_worktree_list("worktree /tmp/my repo/caf\u{e9}\nHEAD abc\nbranch refs/heads/main\n");

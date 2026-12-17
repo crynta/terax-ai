@@ -55,11 +55,23 @@ pub struct WorktreeEntry {
     /// If set, the checkout could not be inspected. It is not known to be missing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_error: Option<String>,
+    // A quoted display name must never identify a filesystem operation.
+    #[serde(skip)]
+    native_path: Option<PathBuf>,
+}
+
+impl WorktreeEntry {
+    fn location(&self) -> &Path {
+        if let Some(path) = self.native_path.as_deref() {
+            return path;
+        }
+        Path::new(&self.path)
+    }
 }
 
 /// With -z each field (including a multi-line lock reason) is NUL terminated.
 /// Older Git versions only support the line-oriented format.
-pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
+pub fn parse_worktree_list(text: impl AsRef<[u8]>) -> Vec<WorktreeEntry> {
     let mut entries: Vec<WorktreeEntry> = Vec::new();
     let mut current: Option<WorktreeEntry> = None;
     let flush = |entries: &mut Vec<WorktreeEntry>, current: &mut Option<WorktreeEntry>| {
@@ -67,13 +79,16 @@ pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
             entries.push(entry);
         }
     };
-    let nul = text.contains('\0');
-    for field in text.split(if nul { '\0' } else { '\n' }) {
-        let line = if nul {
+    let bytes = text.as_ref();
+    let nul = bytes.contains(&0);
+    for field in bytes.split(|b| *b == if nul { 0 } else { b'\n' }) {
+        let raw = if nul {
             field
         } else {
-            field.trim_end_matches('\r')
+            field.strip_suffix(b"\r").unwrap_or(field)
         };
+        let decoded = String::from_utf8_lossy(raw);
+        let line = decoded.as_ref();
         if line.is_empty() {
             flush(&mut entries, &mut current);
             continue;
@@ -84,8 +99,21 @@ pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
         };
         if key == "worktree" {
             flush(&mut entries, &mut current);
+            let invalid = matches!(decoded, std::borrow::Cow::Owned(_));
+            let path = raw.strip_prefix(b"worktree ").unwrap_or_default();
             current = Some(WorktreeEntry {
-                path: value.unwrap_or_default().to_string(),
+                path: if invalid {
+                    format!("\"{}\"", path.escape_ascii())
+                } else {
+                    value.unwrap_or_default().to_owned()
+                },
+                #[cfg(unix)]
+                native_path: invalid.then(|| {
+                    use std::os::unix::ffi::OsStrExt;
+                    PathBuf::from(std::ffi::OsStr::from_bytes(path))
+                }),
+                #[cfg(not(unix))]
+                native_path: None,
                 branch: None,
                 head: None,
                 detached: false,
@@ -95,14 +123,19 @@ pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
                 prunable: false,
                 prunable_reason: None,
                 is_main: entries.is_empty(),
-                exists: true,
-                access_error: None,
+                exists: !invalid,
+                access_error: invalid.then(|| "Worktree path is not valid UTF-8.".into()),
             });
             continue;
         }
         let Some(entry) = current.as_mut() else {
             continue;
         };
+        if matches!(decoded, std::borrow::Cow::Owned(_)) && matches!(key, "branch" | "HEAD") {
+            entry.access_error = Some("Worktree reference is not valid UTF-8.".into());
+            entry.exists = false;
+            continue;
+        }
         match key {
             "HEAD" => entry.head = value.map(str::to_string),
             "branch" => {
@@ -127,13 +160,7 @@ pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
 }
 
 pub(super) fn list_entries(repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEntry>> {
-    let listing = |args| {
-        if repo.workspace.is_wsl() {
-            run(repo, args)
-        } else {
-            inspect_local(repo, args, None, super::types::MAX_OUTPUT_BYTES)
-        }
-    };
+    let listing = |args| inspect_local(repo, args, None, super::types::MAX_OUTPUT_BYTES);
     let mut output = listing(os_args(["worktree", "list", "--porcelain", "-z"]))?;
     if output.exit_code == Some(129) {
         output = listing(os_args(["worktree", "list", "--porcelain"]))?;
@@ -142,10 +169,11 @@ pub(super) fn list_entries(repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEn
     if output.truncated {
         return Err(GitError::command("git worktree list", "incomplete listing"));
     }
-    let text = std::str::from_utf8(&output.stdout)
-        .map_err(|_| GitError::Unsupported("worktree paths must be valid UTF-8"))?;
-    let mut entries = parse_worktree_list(text);
+    let mut entries = parse_worktree_list(&output.stdout);
     for entry in &mut entries {
+        if entry.access_error.is_some() {
+            continue;
+        }
         match entry_exists(&repo.workspace, &entry.path) {
             Ok(exists) => entry.exists = exists,
             Err(error) => {
@@ -257,13 +285,27 @@ pub(super) fn listed_repository(
     }
     let mut repo = super::utils::authorized_repo_root(registry, repo_root, workspace)?;
     super::process::ensure_git_available(workspace)?;
-    let entries = list_entries(&repo)?;
+    let mut entries = list_entries(&repo)?;
     if entries.is_empty()
         || !entries
             .iter()
             .any(|e| same_checkout(workspace, &e.path, &repo.git_path))
     {
         repo = repository(registry, repo_root, workspace)?;
+        // With --separate-git-dir the first row can name the admin
+        // directory. Only replace it with an authorized, verified top level.
+        if !workspace.is_wsl()
+            && !entries
+                .iter()
+                .any(|e| same_checkout(workspace, &e.path, &repo.git_path))
+        {
+            if let Some(main) = entries.first_mut().filter(|e| !e.bare) {
+                paths::main_checkout(&repo.local_path, &common_dir(&repo)?)?;
+                main.path.clone_from(&repo.git_path);
+                main.exists = true;
+                main.access_error = None;
+            }
+        }
     }
     Ok((repo, entries))
 }
@@ -587,7 +629,7 @@ fn add_inner(
     let entries = list_entries(&repo)?;
     let main_path = entries
         .first()
-        .map(|e| PathBuf::from(&e.path))
+        .map(|e| e.location().to_owned())
         .unwrap_or_else(|| repo.local_path.clone());
     let target = match claimed {
         Some(target) => target,

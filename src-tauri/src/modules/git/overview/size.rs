@@ -183,11 +183,35 @@ mod tests {
         fs::create_dir_all(root.join("target")).unwrap();
         fs::write(root.join("target/binary"), [1; 255]).unwrap();
         fs::write(root.join("text"), "hello").unwrap();
-        fs::write(base.join("outside"), "do not count").unwrap();
+        let outside = base.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("file"), "do not count").unwrap();
+        let link = root.join("link");
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&base, root.join("loop")).unwrap();
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
         #[cfg(windows)]
-        let _ = std::os::windows::fs::symlink_dir(&base, root.join("loop"));
+        {
+            use std::os::windows::process::CommandExt;
+            for path in [&link, &outside] {
+                assert!(!path.to_str().unwrap().contains(['%', '"', '\r', '\n']));
+            }
+            let result = std::process::Command::new("cmd.exe")
+                .args(["/D", "/V:OFF", "/C"])
+                .raw_arg(format!(
+                    "mklink /J \"{}\" \"{}\"",
+                    link.display(),
+                    outside.display()
+                ))
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        assert!(paths::is_link(&fs::symlink_metadata(&link).unwrap()));
+        assert!(link.join("file").is_file());
         assert_eq!(
             scan(("main".into(), "size".into()), move || Ok(root))
                 .await
@@ -197,5 +221,8 @@ mod tests {
                 files: 2
             }
         );
+        #[cfg(windows)]
+        fs::remove_dir(link).unwrap();
+        assert!(outside.join("file").is_file());
     }
 }

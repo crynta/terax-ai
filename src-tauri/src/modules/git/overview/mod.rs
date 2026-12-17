@@ -167,9 +167,7 @@ fn checkout(
     }
     let root = Path::new(&entry.path);
     let dir = if entry.is_main {
-        if !paths::directory(root)? || std::fs::canonicalize(root.join(".git"))? != common {
-            return Err(GitError::InvalidPath(entry.path.clone()));
-        }
+        paths::main_checkout(root, common)?;
         common.to_path_buf()
     } else {
         let private = paths::linked_dir(root, common)?;

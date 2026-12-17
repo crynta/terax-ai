@@ -67,7 +67,7 @@ pub(super) fn removal_target<'a>(
     common: &Path,
 ) -> Result<&'a WorktreeEntry> {
     let invalid = |why| GitError::command("git worktree remove", why);
-    let mut matching = entries.iter().filter(|e| same(Path::new(&e.path), path));
+    let mut matching = entries.iter().filter(|e| same(e.location(), path));
     let entry = matching
         .next()
         .ok_or_else(|| invalid("not a worktree of this repository"))?;
@@ -86,7 +86,7 @@ pub(super) fn removal_target<'a>(
         || contains(root, common)
         || entries
             .iter()
-            .any(|e| e.path != entry.path && contains(root, Path::new(&e.path)))
+            .any(|e| e.path != entry.path && contains(root, e.location()))
     {
         return Err(invalid("the folder overlaps Git data or another worktree"));
     }
@@ -171,6 +171,24 @@ fn pointer(base: &Path, target: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+pub(in crate::modules::git) fn main_checkout(root: &Path, common: &Path) -> Result<()> {
+    let invalid = || GitError::InvalidPath(root.display().to_string());
+    if !directory(root)? {
+        return Err(invalid());
+    }
+    let git = root.join(".git");
+    let dir = if fs::symlink_metadata(&git)?.is_file() {
+        let text = read_pointer(&git)?;
+        pointer(root, text.strip_prefix("gitdir: ").ok_or_else(invalid)?)?
+    } else {
+        git
+    };
+    if !directory(&dir)? || fs::canonicalize(dir)? != common {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub(in crate::modules::git) fn linked_dir(root: &Path, common: &Path) -> Result<PathBuf> {
     let invalid = || GitError::command("worktree", "the Git worktree links do not match");
     if !directory(root)? {
@@ -209,7 +227,12 @@ pub(super) fn missing_dir(root: &Path, common: &Path) -> Result<PathBuf> {
             continue;
         }
         let dir = item.path();
-        let back = pointer(&dir, &read_pointer(&dir.join("gitdir"))?)?;
+        let target = match read_pointer(&dir.join("gitdir")) {
+            Ok(target) => target,
+            Err(GitError::Io(e)) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let back = pointer(&dir, &target)?;
         if same(&back, &root.join(".git")) {
             let shared = pointer(&dir, &read_pointer(&dir.join("commondir"))?)?;
             if !same(&shared, common) || matched.is_some() {

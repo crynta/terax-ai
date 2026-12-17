@@ -142,12 +142,19 @@ fn last_change(root: &Path, status: &PorcelainV2) -> Option<i64> {
     latest.map(|x| x as i64)
 }
 
-fn line_totals(
+pub(super) fn line_totals(
     repo: &ResolvedGitDirectory,
     status: &PorcelainV2,
-    untracked: &[String],
+    untracked: Vec<String>,
 ) -> Option<diff::DiffTotals> {
     if !status.conflicts.is_empty() || !status.submodules.is_empty() {
+        return None;
+    }
+    if status.files.iter().any(|f| {
+        std::iter::once(&f.path)
+            .chain(f.original_path.iter())
+            .any(|name| !crate::modules::fs::can_read_contents(&repo.local_path.join(name)))
+    }) {
         return None;
     }
     let mut files = if status.files.len() > untracked.len() {
@@ -180,14 +187,29 @@ fn line_totals(
     } else {
         Vec::new()
     };
-    for rel in untracked {
+    // A file can be staged between status and diff. Count the newer diff
+    // once. With rm --cached we can't infer the net edit from a deletion
+    // and an untracked line count at the same path.
+    let mut additional: HashSet<_> = untracked.into_iter().collect();
+    for file in &files {
+        if (additional.remove(&file.path) && file.status == diff::FileStatus::Deleted)
+            || file
+                .old_path
+                .as_ref()
+                .is_some_and(|p| additional.contains(p))
+        {
+            return None;
+        }
+    }
+    let untracked: Vec<_> = additional.into_iter().collect();
+    for rel in &untracked {
         let file = paths::child(&repo.local_path, rel).ok()?;
         let meta = fs::symlink_metadata(file).ok()?;
         if paths::is_link(&meta) && !meta.file_type().is_symlink() {
             return None;
         }
     }
-    files.extend(review::summarize_untracked(repo, untracked));
+    files.extend(review::summarize_untracked(repo, &untracked));
     if files.iter().any(|file| file.approximate) {
         return None;
     }
@@ -216,7 +238,7 @@ pub(super) fn changes(
         unstaged,
         untracked: untracked.len() as u32,
         conflicted: conflicts.len() as u32,
-        lines: line_totals(repo, &status, &untracked),
+        lines: line_totals(repo, &status, untracked),
         last_local_change: last_change(&repo.local_path, &status),
         upstream: status.upstream,
         upstream_divergence: (status.divergence_known && !shallow).then_some(WorktreeDivergence {

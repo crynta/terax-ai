@@ -43,16 +43,10 @@ pub(super) fn metadata(
         choices,
     };
     let mut dates = HashMap::new();
-    if let Some(name) = selected {
-        if !(name.starts_with("refs/heads/") || name.starts_with("refs/remotes/"))
+    let invalid = selected.is_some_and(|name| {
+        !(name.starts_with("refs/heads/") || name.starts_with("refs/remotes/"))
             || !refs::is_plausible_ref_name(name)
-        {
-            return (
-                unknown("Choose a local or remote-tracking branch.", vec![]),
-                dates,
-            );
-        }
-    }
+    });
     let names = entries
         .iter()
         .filter_map(|e| e.branch.as_deref())
@@ -63,7 +57,9 @@ pub(super) fn metadata(
         "for-each-ref",
         "--format=%(refname) %(objectname) %(symref) %(committerdate:unix)",
         "--",
-        selected.unwrap_or("refs/remotes/**/HEAD"),
+        selected
+            .filter(|_| !invalid)
+            .unwrap_or("refs/remotes/**/HEAD"),
     ];
     // Keep well below CreateProcess's argument limit. The stdin fallback
     // also covers detached heads and a ref moved during the listing.
@@ -113,6 +109,7 @@ pub(super) fn metadata(
         }
     }
     let default = match candidates.len() {
+        _ if invalid => unknown("Choose a local or remote-tracking branch.", vec![]),
         0 => unknown(
             "No default branch is known locally. Choose a branch.",
             vec![],
