@@ -637,13 +637,18 @@ impl Root {
     }
 
     fn refresh_paths(&self, app: &AppHandle, dirs: impl IntoIterator<Item = String>) {
+        self.refresh_with(app, |_| dirs.into_iter().collect());
+    }
+
+    fn refresh_with(&self, app: &AppHandle, targets: impl FnOnce(&Explorer) -> BTreeSet<String>) {
         let mut session = lock(&self.session);
         if !session.active {
             return;
         }
+        let dirs = targets(&session.tree);
         let before = session.tree.meta.clone();
         let mut delta = Entities::default();
-        self.refresh_dirs(app, &mut session, dirs.into_iter().collect(), &mut delta);
+        self.refresh_dirs(app, &mut session, dirs, &mut delta);
         self.publish(app, &session, delta, session.tree.meta != before);
     }
 

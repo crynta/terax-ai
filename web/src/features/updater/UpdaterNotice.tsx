@@ -4,6 +4,7 @@ import {
   type UpdaterSnapshot_Serialize,
 } from "@/core/commands";
 import { useTopic } from "@/core/state";
+import { writeClipboardText } from "@/core/textClipboard";
 import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
 import { Progress } from "@/ui/progress";
@@ -194,8 +195,7 @@ function ManualUpdate(props: {
   const copy = async () => {
     try {
       const text = command();
-      if (!navigator.clipboard?.writeText) return;
-      await navigator.clipboard.writeText(text);
+      await writeClipboardText(text);
       if (!active || command() !== text) return;
       clearTimeout(timeout);
       setCopied(true);

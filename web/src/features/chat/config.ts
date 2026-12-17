@@ -1,124 +1,14 @@
-export const KEYRING_SERVICE = "terax-ai";
+import type { ProviderId } from "./providers";
 
-export type ProviderId =
-  | "openai"
-  | "anthropic"
-  | "google"
-  | "xai"
-  | "cerebras"
-  | "groq"
-  | "deepseek"
-  | "mistral"
-  | "openrouter"
-  | "openai-compatible"
-  | "lmstudio"
-  | "mlx"
-  | "ollama";
-
-export type ProviderInfo = {
-  id: ProviderId;
-  label: string;
-  keyringAccount: string;
-  keyPrefix: string | null;
-  consoleUrl: string;
-  /** Provider accepts (but does not require) an API key. */
-  keyOptional?: boolean;
-};
-
-export const PROVIDERS: readonly ProviderInfo[] = [
-  {
-    id: "openai",
-    label: "OpenAI",
-    keyringAccount: "openai-api-key",
-    keyPrefix: "sk-",
-    consoleUrl: "https://platform.openai.com/api-keys",
-  },
-  {
-    id: "anthropic",
-    label: "Anthropic",
-    keyringAccount: "anthropic-api-key",
-    keyPrefix: "sk-ant-",
-    consoleUrl: "https://console.anthropic.com/settings/keys",
-  },
-  {
-    id: "google",
-    label: "Google",
-    keyringAccount: "google-api-key",
-    keyPrefix: null,
-    consoleUrl: "https://aistudio.google.com/apikey",
-  },
-  {
-    id: "xai",
-    label: "xAI",
-    keyringAccount: "xai-api-key",
-    keyPrefix: "xai-",
-    consoleUrl: "https://console.x.ai/",
-  },
-  {
-    id: "cerebras",
-    label: "Cerebras",
-    keyringAccount: "cerebras-api-key",
-    keyPrefix: "csk-",
-    consoleUrl: "https://cloud.cerebras.ai/",
-  },
-  {
-    id: "groq",
-    label: "Groq",
-    keyringAccount: "groq-api-key",
-    keyPrefix: "gsk_",
-    consoleUrl: "https://console.groq.com/keys",
-  },
-  {
-    id: "deepseek",
-    label: "DeepSeek",
-    keyringAccount: "deepseek-api-key",
-    keyPrefix: "sk-",
-    consoleUrl: "https://platform.deepseek.com/api_keys",
-  },
-  {
-    id: "mistral",
-    label: "Mistral",
-    keyringAccount: "mistral-api-key",
-    keyPrefix: null,
-    consoleUrl: "https://console.mistral.ai/api-keys/",
-  },
-  {
-    id: "openrouter",
-    label: "OpenRouter",
-    keyringAccount: "openrouter-api-key",
-    keyPrefix: "sk-or-",
-    consoleUrl: "https://openrouter.ai/keys",
-  },
-  {
-    id: "openai-compatible",
-    label: "OpenAI Compatible",
-    keyringAccount: "openai-compatible-api-key",
-    keyPrefix: null,
-    consoleUrl: "https://platform.openai.com/docs/api-reference",
-    keyOptional: true,
-  },
-  {
-    id: "lmstudio",
-    label: "LM Studio",
-    keyringAccount: "",
-    keyPrefix: null,
-    consoleUrl: "https://lmstudio.ai/docs/basics/server",
-  },
-  {
-    id: "mlx",
-    label: "MLX",
-    keyringAccount: "",
-    keyPrefix: null,
-    consoleUrl: "https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/SERVER.md",
-  },
-  {
-    id: "ollama",
-    label: "Ollama",
-    keyringAccount: "",
-    keyPrefix: null,
-    consoleUrl: "https://ollama.com/download",
-  },
-] as const;
+export {
+  getProvider,
+  KEYRING_SERVICE,
+  PROVIDERS,
+  type ProviderId,
+  type ProviderInfo,
+  providerNeedsKey,
+  providerSupportsKey,
+} from "./providers";
 
 export type CustomEndpoint = {
   id: string;
@@ -157,12 +47,6 @@ export function migrateLegacyCompatEndpoint(
   return [{ id, name: "Custom endpoint", baseURL, modelId, contextLimit }];
 }
 
-export function getProvider(id: ProviderId): ProviderInfo {
-  const p = PROVIDERS.find((x) => x.id === id);
-  if (!p) throw new Error(`Unknown provider: ${id}`);
-  return p;
-}
-
 /** 1 (lowest) – 5 (highest). For `cost`, higher = cheaper. */
 type CapabilityScore = 1 | 2 | 3 | 4 | 5;
 
@@ -185,17 +69,68 @@ export type ModelInfo = {
   capabilities: ModelCapabilities;
   tags?: readonly ModelTag[];
   supportsTemperature?: boolean;
+  /** Resolve saved selections, but omit these IDs from new choices. */
+  legacy?: true;
 };
 
 export const MODELS = [
   // ── OpenAI ────────────────────────────────────────────────────────────────
-  
+  {
+    id: "gpt-6.3-astra",
+    provider: "openai",
+    label: "GPT-6.3 Astra",
+    hint: "Flagship",
+    description: "Complex code changes and long-running tasks.",
+    capabilities: { intelligence: 5, speed: 3, cost: 1 },
+    tags: ["vision", "reasoning", "tools", "coding"],
+    supportsTemperature: false,
+  },
+  {
+    id: "gpt-6.2-sol",
+    provider: "openai",
+    label: "GPT-6.2 Sol",
+    hint: "Balanced",
+    description: "Everyday coding, debugging and tool use.",
+    capabilities: { intelligence: 5, speed: 4, cost: 3 },
+    tags: ["vision", "reasoning", "tools", "coding"],
+    supportsTemperature: false,
+  },
+  {
+    id: "gpt-6.1-terra",
+    provider: "openai",
+    label: "GPT-6.1 Terra",
+    hint: "Fast",
+    description: "Fast visual reasoning and code review.",
+    capabilities: { intelligence: 4, speed: 5, cost: 4 },
+    tags: ["vision", "reasoning", "tools", "coding"],
+    supportsTemperature: false,
+  },
+  {
+    id: "gpt-6-luna",
+    provider: "openai",
+    label: "GPT-6 Luna",
+    hint: "Efficient",
+    description: "Short completions and high-volume tasks.",
+    capabilities: { intelligence: 3, speed: 5, cost: 5 },
+    tags: ["vision", "reasoning", "tools", "coding"],
+    supportsTemperature: false,
+  },
+  {
+    id: "gpt-6.2-astra",
+    provider: "openai",
+    label: "GPT-6.2 Astra",
+    hint: "Reasoning",
+    description: "Complex debugging and multi-step coding.",
+    capabilities: { intelligence: 5, speed: 3, cost: 1 },
+    tags: ["vision", "reasoning", "tools", "coding"],
+    supportsTemperature: false,
+  },
   {
     id: "gpt-6-astra",
     provider: "openai",
     label: "GPT-6 Astra",
-    hint: "Flagship",
-    description: "Latest and greatest OpenAI model.",
+    hint: "Reasoning",
+    description: "Long-context reasoning and code generation.",
     capabilities: { intelligence: 5, speed: 4, cost: 1 },
     tags: ["vision", "reasoning", "tools", "coding"],
     supportsTemperature: false,
@@ -204,8 +139,8 @@ export const MODELS = [
     id: "gpt-5.6",
     provider: "openai",
     label: "GPT-5.6 Sol",
-    hint: "Flagship",
-    description: "Frontier model for complex professional and agentic work.",
+    hint: "Reasoning",
+    description: "Reasoning and tool use for complex tasks.",
     capabilities: { intelligence: 5, speed: 4, cost: 1 },
     tags: ["vision", "reasoning", "tools", "coding"],
     supportsTemperature: false,
@@ -234,8 +169,8 @@ export const MODELS = [
     id: "gpt-5.5",
     provider: "openai",
     label: "GPT-5.5",
-    hint: "Flagship",
-    description: "Frontier reasoning and code.",
+    hint: "Reasoning",
+    description: "Reasoning and code generation.",
     capabilities: { intelligence: 5, speed: 3, cost: 1 },
     tags: ["vision", "reasoning", "tools", "coding"],
     supportsTemperature: false,
@@ -293,12 +228,51 @@ export const MODELS = [
 
   // ── Anthropic ─────────────────────────────────────────────────────────────
   {
+    id: "claude-fable-5-2",
+    provider: "anthropic",
+    label: "Claude Fable 5.2",
+    hint: "Reasoning",
+    description: "Difficult reasoning and long-running tasks.",
+    capabilities: { intelligence: 5, speed: 3, cost: 1 },
+    tags: ["vision", "reasoning", "tools", "coding"],
+    supportsTemperature: false,
+  },
+  {
+    id: "claude-opus-5-5",
+    provider: "anthropic",
+    label: "Claude Opus 5.5",
+    hint: "Coding",
+    description: "Multi-file changes and long coding sessions.",
+    capabilities: { intelligence: 5, speed: 3, cost: 2 },
+    tags: ["vision", "reasoning", "tools", "coding"],
+    supportsTemperature: false,
+  },
+  {
+    id: "claude-sonnet-5-5",
+    provider: "anthropic",
+    label: "Claude Sonnet 5.5",
+    hint: "Balanced",
+    description: "Fast coding, analysis and tool use.",
+    capabilities: { intelligence: 5, speed: 4, cost: 3 },
+    tags: ["vision", "reasoning", "tools", "coding"],
+    supportsTemperature: false,
+  },
+  {
+    id: "claude-haiku-5-5",
+    provider: "anthropic",
+    label: "Claude Haiku 5.5",
+    hint: "Fast",
+    description: "Quick edits and short completions.",
+    capabilities: { intelligence: 4, speed: 5, cost: 5 },
+    tags: ["vision", "reasoning", "tools", "coding"],
+    supportsTemperature: false,
+  },
+  {
     id: "claude-fable-5",
     provider: "anthropic",
     label: "Claude Fable 5",
-    hint: "Frontier",
-    description:
-      "Most capable Claude for demanding reasoning and long-horizon agentic work.",
+    hint: "Reasoning",
+    description: "Extended reasoning for complex tasks.",
     capabilities: { intelligence: 5, speed: 2, cost: 1 },
     tags: ["vision", "reasoning", "tools", "coding"],
     supportsTemperature: false,
@@ -308,7 +282,7 @@ export const MODELS = [
     provider: "anthropic",
     label: "Claude Sonnet 5",
     hint: "Balanced",
-    description: "Best combination of Claude intelligence and speed.",
+    description: "General-purpose coding and analysis.",
     capabilities: { intelligence: 5, speed: 4, cost: 3 },
     tags: ["vision", "reasoning", "tools", "coding"],
     supportsTemperature: false,
@@ -317,9 +291,8 @@ export const MODELS = [
     id: "claude-opus-4-8",
     provider: "anthropic",
     label: "Claude Opus 4.8",
-    hint: "Best",
-    description:
-      "Anthropic's most capable model for complex reasoning and long-horizon agentic coding.",
+    hint: "Coding",
+    description: "Complex reasoning and multi-step coding.",
     capabilities: { intelligence: 5, speed: 2, cost: 1 },
     tags: ["vision", "reasoning", "tools", "coding"],
     supportsTemperature: false,
@@ -363,13 +336,21 @@ export const MODELS = [
   },
 
   // ── Google ────────────────────────────────────────────────────────────────
-  // -------Gemini-----
+  {
+    id: "gemini-4-neon",
+    provider: "google",
+    label: "Gemini 4 Neon",
+    hint: "Fast",
+    description: "Multimodal coding and multi-step reasoning.",
+    capabilities: { intelligence: 5, speed: 4, cost: 2 },
+    tags: ["vision", "reasoning", "tools", "coding"],
+  },
   {
     id: "gemini-4-hydrogen",
     provider: "google",
     label: "Gemini 4 Hydrogen",
-    hint: "Frontier",
-    description: "Strong reasoning with the latest features and decent speed.",
+    hint: "Balanced",
+    description: "Everyday coding and multimodal reasoning.",
     capabilities: { intelligence: 5, speed: 3, cost: 3 },
     tags: ["vision", "reasoning", "tools", "coding"],
   },
@@ -378,7 +359,7 @@ export const MODELS = [
     provider: "google",
     label: "Gemini 4 Carbon",
     hint: "Flagship",
-    description: "Google's State-of-The-Art model.",
+    description: "Complex reasoning and software engineering.",
     capabilities: { intelligence: 5, speed: 3, cost: 2 },
     tags: ["vision", "reasoning", "tools", "coding"],
   },
@@ -386,7 +367,8 @@ export const MODELS = [
     id: "gemini-4-argon",
     provider: "google",
     label: "Gemini 4 Argon",
-    hint: "Frontier",
+    legacy: true,
+    hint: "Legacy",
     description: "Efficient Gemini 4 frontier reasoning model.",
     capabilities: { intelligence: 5, speed: 4, cost: 2 },
     tags: ["vision", "reasoning", "tools", "coding"],
@@ -422,7 +404,8 @@ export const MODELS = [
     id: "gemini-3.5-flash",
     provider: "google",
     label: "Gemini 3.5 Flash",
-    hint: "Fast",
+    legacy: true,
+    hint: "Legacy",
     description: "High-intelligence, extremely fast multimodal model.",
     capabilities: { intelligence: 4, speed: 5, cost: 4 },
     tags: ["vision", "tools", "coding"],
@@ -440,7 +423,7 @@ export const MODELS = [
     id: "gemini-3.1-pro-preview",
     provider: "google",
     label: "Gemini 3.1 Pro",
-    hint: "Flagship",
+    hint: "Preview",
     description: "Strong reasoning, 1M context.",
     capabilities: { intelligence: 5, speed: 3, cost: 2 },
     tags: ["vision", "reasoning", "tools", "coding"],
@@ -449,7 +432,7 @@ export const MODELS = [
     id: "gemini-3-flash-preview",
     provider: "google",
     label: "Gemini 3 Flash",
-    hint: "Fast",
+    hint: "Preview",
     description: "Fast multimodal, 1M context.",
     capabilities: { intelligence: 4, speed: 5, cost: 4 },
     tags: ["vision", "tools"],
@@ -458,7 +441,8 @@ export const MODELS = [
     id: "gemini-2.5-pro",
     provider: "google",
     label: "Gemini 2.5 Pro",
-    hint: "Stable",
+    legacy: true,
+    hint: "Legacy",
     description: "Production-stable Gemini.",
     capabilities: { intelligence: 4, speed: 3, cost: 3 },
     tags: ["vision", "tools", "coding"],
@@ -467,7 +451,8 @@ export const MODELS = [
     id: "gemini-2.5-flash",
     provider: "google",
     label: "Gemini 2.5 Flash",
-    hint: "Cheap",
+    legacy: true,
+    hint: "Legacy",
     description: "Bulk throughput at low cost.",
     capabilities: { intelligence: 3, speed: 5, cost: 5 },
     tags: ["vision", "tools"],
@@ -495,11 +480,20 @@ export const MODELS = [
 
   // ── xAI ───────────────────────────────────────────────────────────────────
   {
+    id: "grok-4.7",
+    provider: "xai",
+    label: "Grok 4.7",
+    hint: "Flagship",
+    description: "Coding and reasoning with images and tools.",
+    capabilities: { intelligence: 5, speed: 4, cost: 3 },
+    tags: ["vision", "reasoning", "tools", "coding"],
+  },
+  {
     id: "grok-4.5",
     provider: "xai",
     label: "Grok 4.5",
-    hint: "Frontier",
-    description: "Frontier coding, agentic, and knowledge-work model.",
+    hint: "Coding",
+    description: "Code generation and tool use.",
     capabilities: { intelligence: 5, speed: 4, cost: 2 },
     tags: ["vision", "reasoning", "tools", "coding"],
   },
@@ -525,7 +519,8 @@ export const MODELS = [
     id: "grok-4-fast-reasoning",
     provider: "xai",
     label: "Grok 4 Fast",
-    hint: "Reasoning",
+    legacy: true,
+    hint: "Legacy",
     description: "Cheaper Grok 4 with vision and reasoning.",
     capabilities: { intelligence: 4, speed: 4, cost: 4 },
     tags: ["vision", "reasoning", "tools"],
@@ -534,9 +529,8 @@ export const MODELS = [
     id: "grok-4.3",
     provider: "xai",
     label: "Grok 4.3",
-    hint: "Flagship",
-    description:
-      "Most intelligent and fastest Grok. Strong agentic tool use and 1M context.",
+    hint: "Balanced",
+    description: "Tool use with a 1M-token context window.",
     capabilities: { intelligence: 5, speed: 4, cost: 2 },
     tags: ["vision", "reasoning", "tools", "coding"],
   },
@@ -544,7 +538,8 @@ export const MODELS = [
     id: "grok-build-0.1",
     provider: "xai",
     label: "Grok Build 0.1",
-    hint: "Coding",
+    legacy: true,
+    hint: "Legacy",
     description:
       "Specialized fast coding model for agentic workflows (powers Grok Build CLI).",
     capabilities: { intelligence: 4, speed: 5, cost: 4 },
@@ -564,17 +559,18 @@ export const MODELS = [
   {
     id: "deepseek-flash",
     provider: "deepseek",
-    label: "DeepSeek V4.1 Flash",    // v4 routes to v4.1 temporarily. v4 is no longer accesible.
+    label: "DeepSeek V4.1 Flash",
     hint: "Fast",
-    description: "Cheap and fast everyday tier.",
+    description: "Fast coding and image analysis.",
     capabilities: { intelligence: 4, speed: 5, cost: 5 },
-    tags: ["reasoning", "tools"],
+    tags: ["vision", "reasoning", "tools", "coding"],
   },
   {
     id: "deepseek-reasoner",
     provider: "deepseek",
     label: "DeepSeek Reasoner",
-    hint: "Thinking",
+    legacy: true,
+    hint: "Legacy",
     description: "Chain-of-thought at open-weight prices.",
     capabilities: { intelligence: 5, speed: 2, cost: 4 },
     tags: ["reasoning", "coding"],
@@ -582,11 +578,30 @@ export const MODELS = [
 
   // ── Mistral ────────────────────────────────────────────────────────────────
   {
+    id: "mistral-large-4-0",
+    provider: "mistral",
+    label: "Mistral Large 4",
+    hint: "Reasoning",
+    description: "Large codebases and visual reasoning.",
+    capabilities: { intelligence: 5, speed: 3, cost: 4 },
+    tags: ["vision", "reasoning", "tools", "coding"],
+  },
+  {
+    id: "mistral-small-latest",
+    provider: "mistral",
+    label: "Mistral Small 4",
+    hint: "Fast",
+    description: "Low-latency coding and tool use.",
+    capabilities: { intelligence: 4, speed: 5, cost: 5 },
+    tags: ["vision", "reasoning", "tools", "coding"],
+  },
+  {
     id: "mistral-large-latest",
     provider: "mistral",
-    label: "Mistral Large 3",
-    hint: "Best",
-    description: "Flagship Mistral model with 128K context.",
+    label: "Mistral Large (latest)",
+    legacy: true,
+    hint: "Legacy",
+    description: "Mistral Large alias for existing selections.",
     capabilities: { intelligence: 5, speed: 3, cost: 3 },
     tags: ["vision", "tools", "coding"],
   },
@@ -594,7 +609,8 @@ export const MODELS = [
     id: "mistral-medium-latest",
     provider: "mistral",
     label: "Mistral Medium 3.5",
-    hint: "Balanced",
+    legacy: true,
+    hint: "Legacy",
     description: "Good balance of speed and intelligence.",
     capabilities: { intelligence: 4, speed: 4, cost: 4 },
     tags: ["vision", "tools"],
@@ -603,7 +619,8 @@ export const MODELS = [
     id: "codestral-latest",
     provider: "mistral",
     label: "Codestral",
-    hint: "Code",
+    legacy: true,
+    hint: "Legacy",
     description: "Purpose-built coding model from Mistral.",
     capabilities: { intelligence: 4, speed: 4, cost: 4 },
     tags: ["coding"],
@@ -611,11 +628,29 @@ export const MODELS = [
 
   // ── Cerebras (autocomplete-tier) ──────────────────────────────────────────
   {
+    id: "qwen-3.8-27b",
+    provider: "cerebras",
+    label: "Qwen 3.8 27B",
+    hint: "Fast",
+    description: "Fast reasoning and tool use on Cerebras.",
+    capabilities: { intelligence: 4, speed: 5, cost: 4 },
+    tags: ["vision", "reasoning", "tools", "coding"],
+  },
+  {
+    id: "inkling-2-small",
+    provider: "cerebras",
+    label: "Inkling 2 Small",
+    hint: "Preview",
+    description: "Multimodal coding on Cerebras. Limited preview.",
+    capabilities: { intelligence: 4, speed: 5, cost: 4 },
+    tags: ["vision", "reasoning", "tools", "coding"],
+  },
+  {
     id: "gpt-oss-120b",
     provider: "cerebras",
     label: "GPT-OSS 120B",
     hint: "Ultra-fast",
-    description: "Fastest inference on Cerebras silicon.",
+    description: "Low-latency reasoning on Cerebras.",
     capabilities: { intelligence: 4, speed: 5, cost: 4 },
     tags: ["tools", "coding"],
   },
@@ -623,7 +658,8 @@ export const MODELS = [
     id: "llama3.3-70b",
     provider: "cerebras",
     label: "Llama 3.3 70B",
-    hint: "Fast",
+    legacy: true,
+    hint: "Legacy",
     description: "Meta's open model on wafer-scale silicon.",
     capabilities: { intelligence: 3, speed: 5, cost: 5 },
     tags: ["tools"],
@@ -632,7 +668,8 @@ export const MODELS = [
     id: "qwen-3-32b",
     provider: "cerebras",
     label: "Qwen 3 32B",
-    hint: "Fast",
+    legacy: true,
+    hint: "Legacy",
     description: "Multilingual model at extreme speed.",
     capabilities: { intelligence: 3, speed: 5, cost: 5 },
     tags: ["tools", "coding"],
@@ -662,8 +699,8 @@ export const MODELS = [
     id: "qwen/qwen3.8-27b",
     provider: "groq",
     label: "Qwen 3.8 27B",
-    hint: "Fast",
-    description: "Fast open model by Alibaba.",
+    hint: "Preview",
+    description: "Multimodal reasoning and tool use on Groq.",
     capabilities: { intelligence: 3, speed: 5, cost: 2 },
     tags: ["tools", "coding", "vision", "reasoning"],
   },
@@ -671,12 +708,11 @@ export const MODELS = [
     id: "llama-3.3-70b-versatile",
     provider: "groq",
     label: "Llama 3.3 70B",
-    hint: "Versatile",
-    description: "Fast and broadly capable.",
+    hint: "Enterprise",
+    description: "Available to Groq enterprise accounts.",
     capabilities: { intelligence: 4, speed: 5, cost: 5 },
     tags: ["tools"],
   },
-  // deepseek-r1-distill-llama-70b is no longer avaiblable through Groq API.
 
   // ── OpenRouter (gateway; model id is user-supplied at runtime) ────────────
   {
@@ -730,6 +766,10 @@ export const MODELS = [
 ] as const satisfies readonly ModelInfo[];
 
 export type ModelId = (typeof MODELS)[number]["id"];
+
+export function getPickerModels(): readonly ModelInfo[] {
+  return MODELS.filter((model: ModelInfo) => !model.legacy);
+}
 
 export function getCompatModelInfo(
   modelId: string,
@@ -806,6 +846,11 @@ export const DEFAULT_MODEL_ID: ModelId = "gpt-5.4-mini";
  *  context-usage indicator in the AI mini-window header. Conservative
  *  estimates — actual provider limits may shift. */
 export const MODEL_CONTEXT_LIMITS: Record<string, number> = {
+  "gpt-6.3-astra": 1_050_000,
+  "gpt-6.2-sol": 1_050_000,
+  "gpt-6.1-terra": 1_050_000,
+  "gpt-6-luna": 1_050_000,
+  "gpt-6.2-astra": 1_050_000,
   "gpt-6-astra": 1_050_000,
   "gpt-5.6": 1_050_000,
   "gpt-5.6-terra": 1_050_000,
@@ -815,7 +860,11 @@ export const MODEL_CONTEXT_LIMITS: Record<string, number> = {
   "gpt-5.4-mini": 400_000,
   "gpt-5.4-nano": 400_000,
   "gpt-5.3-codex": 400_000,
-  "gpt-4.1-mini": 128_000,
+  "gpt-4.1-mini": 1_047_576,
+  "claude-fable-5-2": 1_000_000,
+  "claude-opus-5-5": 1_000_000,
+  "claude-sonnet-5-5": 1_000_000,
+  "claude-haiku-5-5": 1_000_000,
   "claude-fable-5": 1_000_000,
   "claude-sonnet-5": 1_000_000,
   "claude-opus-4-7": 1_000_000,
@@ -823,44 +872,50 @@ export const MODEL_CONTEXT_LIMITS: Record<string, number> = {
   "claude-sonnet-4-6": 1_000_000,
   "claude-haiku-4-5": 200_000,
   "claude-opus-4-6": 1_000_000,
-  "gemini-3.8-flash": 1_000_000,
-  "gemini-3.6-flash": 1_000_000,
-  "gemini-3.5-flash": 1_000_000,
-  "gemini-3.5-flash-lite": 1_000_000,
-  "gemini-3.1-flash-lite": 1_000_000,
-  "gemini-3.1-pro-preview": 1_000_000,
-  "gemini-4-hydrogen": 1_000_000,
-  "gemini-4-carbon": 1_000_000,
-  "gemini-4-argon": 1_000_000,
-  "gemini-3-flash-preview": 1_000_000,
-  "gemini-2.5-pro": 1_000_000,
-  "gemini-2.5-flash": 1_000_000,
+  "gemini-3.8-flash": 1_048_576,
+  "gemini-3.6-flash": 1_048_576,
+  "gemini-3.5-flash": 1_048_576,
+  "gemini-3.5-flash-lite": 1_048_576,
+  "gemini-3.1-flash-lite": 1_048_576,
+  "gemini-3.1-pro-preview": 1_048_576,
+  "gemini-4-neon": 1_048_576,
+  "gemini-4-hydrogen": 1_048_576,
+  "gemini-4-carbon": 1_048_576,
+  "gemini-4-argon": 1_048_576,
+  "gemini-3-flash-preview": 1_048_576,
+  "gemini-2.5-pro": 1_048_576,
+  "gemini-2.5-flash": 1_048_576,
   "gemma-4-26b-a4b-it": 262_144,
   "gemma-4-31b-it": 262_144,
+  "grok-4.7": 500_000,
   "grok-4.5": 500_000,
-  "grok-4.20-reasoning": 2_000_000,
-  "grok-4.20-non-reasoning": 2_000_000,
-  "grok-4-fast-reasoning": 2_000_000,
+  "grok-4.20-reasoning": 1_000_000,
+  "grok-4.20-non-reasoning": 1_000_000,
+  "grok-4-fast-reasoning": 1_000_000,
   "grok-4.3": 1_000_000,
   "grok-build-0.1": 256_000,
   "deepseek-v4-pro": 1_000_000,
   "deepseek-flash": 1_000_000,
   "deepseek-reasoner": 128_000,
-  "gpt-oss-120b": 128_000,
+  "qwen-3.8-27b": 65_536,
+  "inkling-2-small": 262_144,
+  "gpt-oss-120b": 131_072,
   "llama3.3-70b": 128_000,
   "qwen-3-32b": 32_000,
   "openai/gpt-oss-120b": 131_072,
-  "openai/gpt-oss-20b": 128_000,
-  "llama-3.3-70b-versatile": 128_000,
+  "openai/gpt-oss-20b": 131_072,
+  "llama-3.3-70b-versatile": 131_072,
   "qwen/qwen3.8-27b": 131_072,
   "openrouter-custom": 256_000,
   "openai-compatible-custom": 128_000,
   "lmstudio-local": 32_000,
   "mlx-local": 32_000,
   "ollama-local": 32_000,
-  "mistral-large-latest": 131_072,
-  "mistral-medium-latest": 32_768,
-  "codestral-latest": 256_000,
+  "mistral-large-4-0": 1_000_000,
+  "mistral-small-latest": 256_000,
+  "mistral-large-latest": 256_000,
+  "mistral-medium-latest": 256_000,
+  "codestral-latest": 128_000,
 };
 
 export function getModelContextLimit(
@@ -880,47 +935,67 @@ export type ModelPricing = {
   cacheRead?: number;
 };
 
+// Standard text rates per million tokens, using short-context and off-peak rates.
 export const MODEL_PRICING: Record<string, ModelPricing> = {
-  "gpt-6-astra": { input: 10, output: 50 },
+  "gpt-6.3-astra": { input: 8, output: 40, cacheRead: 0.4 },
+  "gpt-6.2-sol": { input: 2, output: 10, cacheRead: 0.1 },
+  "gpt-6.1-terra": { input: 1, output: 5, cacheRead: 0.05 },
+  "gpt-6-luna": { input: 0.1, output: 0.5, cacheRead: 0.01 },
+  "gpt-6.2-astra": { input: 8, output: 40, cacheRead: 0.4 },
+  "gpt-6-astra": { input: 10, output: 50, cacheRead: 1 },
   "gpt-5.6": { input: 5, output: 30, cacheRead: 0.5 },
-  "gpt-5.6-terra": { input: 2.5, output: 15, cacheRead: 0.25 },
-  "gpt-5.6-luna": { input: 1, output: 6, cacheRead: 0.1 },
+  "gpt-5.6-terra": { input: 2, output: 12, cacheRead: 0.2 },
+  "gpt-5.6-luna": { input: 0.2, output: 1.2, cacheRead: 0.02 },
   "gpt-5.5": { input: 5, output: 30, cacheRead: 0.5 },
   "gpt-5.5-pro": { input: 30, output: 180 },
   "gpt-5.4-mini": { input: 0.75, output: 4.5, cacheRead: 0.075 },
   "gpt-5.4-nano": { input: 0.2, output: 1.25, cacheRead: 0.02 },
-  "gpt-5.3-codex": { input: 1.5, output: 6, cacheRead: 0.15 },
+  "gpt-5.3-codex": { input: 1.75, output: 14, cacheRead: 0.175 },
   "gpt-4.1-mini": { input: 0.4, output: 1.6, cacheRead: 0.1 },
+  "claude-fable-5-2": { input: 8, output: 40, cacheRead: 0.2 },
+  "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2 },
+  "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1 },
+  "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01 },
   "claude-fable-5": { input: 10, output: 50, cacheRead: 1 },
-  "claude-sonnet-5": { input: 3, output: 15, cacheRead: 0.3 },
-  "claude-opus-4-7": { input: 15, output: 75, cacheRead: 1.5 },
+  "claude-sonnet-5": { input: 2, output: 10, cacheRead: 0.2 },
+  "claude-opus-4-7": { input: 5, output: 25, cacheRead: 0.5 },
   "claude-opus-4-8": { input: 5, output: 25, cacheRead: 0.5 },
-  "claude-opus-4-6": { input: 15, output: 75, cacheRead: 1.5 },
+  "claude-opus-4-6": { input: 5, output: 25, cacheRead: 0.5 },
   "claude-sonnet-4-6": { input: 3, output: 15, cacheRead: 0.3 },
   "claude-haiku-4-5": { input: 1, output: 5, cacheRead: 0.1 },
   "gemini-3.8-flash": { input: 0.75, output: 3.75, cacheRead: 0.075 },
   "gemini-3.6-flash": { input: 0.75, output: 3.75, cacheRead: 0.075 },
-  "gemini-3.5-flash": { input: 0.3, output: 2.5, cacheRead: 0.075 },
+  "gemini-3.5-flash": { input: 0.75, output: 3.75, cacheRead: 0.075 },
   "gemini-3.5-flash-lite": { input: 0.3, output: 2.5, cacheRead: 0.03 },
-  "gemini-3.1-flash-lite": { input: 0.075, output: 0.3, cacheRead: 0.015 },
-  "gemini-3.1-pro-preview": { input: 1.25, output: 10, cacheRead: 0.31 },
+  "gemini-3.1-flash-lite": { input: 0.25, output: 1.5, cacheRead: 0.025 },
+  "gemini-3.1-pro-preview": { input: 2, output: 12, cacheRead: 0.2 },
+  "gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15 },
   "gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075 },
   "gemini-4-carbon": { input: 4, output: 20, cacheRead: 0.20 },
   "gemini-4-argon": { input: 4, output: 20, cacheRead: 0.20 },
-  "gemini-3-flash-preview": { input: 0.3, output: 2.5, cacheRead: 0.075 },
-  "gemini-2.5-pro": { input: 1.25, output: 10, cacheRead: 0.31 },
-  "gemini-2.5-flash": { input: 0.3, output: 2.5, cacheRead: 0.075 },
+  "gemini-3-flash-preview": { input: 0.5, output: 3, cacheRead: 0.05 },
+  "gemini-2.5-pro": { input: 0.75, output: 3.75, cacheRead: 0.075 },
+  "gemini-2.5-flash": { input: 0.3, output: 2.5, cacheRead: 0.03 },
   "gemma-4-26b-a4b-it":{ input: 0, output: 0, cacheRead: 0 },
   "gemma-4-31b-it":{ input: 0, output: 0, cacheRead: 0 },
-  "grok-4.5": { input: 2, output: 6, cacheRead: 0.5 },
-  "grok-4.20-reasoning": { input: 3, output: 15 },
-  "grok-4.20-non-reasoning": { input: 1, output: 5 },
-  "grok-4-fast-reasoning": { input: 0.2, output: 0.5 },
-  "grok-4.3": { input: 1.25, output: 2.5 },
+  "grok-4.7": { input: 2, output: 6, cacheRead: 0.5 },
+  "grok-4.5": { input: 2, output: 6, cacheRead: 0.3 },
+  "grok-4.20-reasoning": { input: 1.25, output: 2.5, cacheRead: 0.2 },
+  "grok-4.20-non-reasoning": { input: 1.25, output: 2.5, cacheRead: 0.2 },
+  "grok-4-fast-reasoning": { input: 1.25, output: 2.5, cacheRead: 0.2 },
+  "grok-4.3": { input: 1.25, output: 2.5, cacheRead: 0.2 },
   "grok-build-0.1": { input: 1, output: 2 },
-  "deepseek-v4-pro": { input: 0.28, output: 1.1, cacheRead: 0.028 },
-  "deepseek-flash": { input: 0.07, output: 0.27, cacheRead: 0.007 },
+  "deepseek-v4-pro": { input: 0.66, output: 1.98, cacheRead: 0.022 },
+  "deepseek-flash": { input: 0.15, output: 0.6, cacheRead: 0.003 },
   "deepseek-reasoner": { input: 0.55, output: 2.19, cacheRead: 0.14 },
+  "mistral-large-4-0": { input: 0.7, output: 2.1, cacheRead: 0.07 },
+  "mistral-small-latest": { input: 0.15, output: 0.6 },
+  "qwen-3.8-27b": { input: 0.99, output: 1.49 },
+  "inkling-2-small": { input: 0.19, output: 1.5 },
+  "gpt-oss-120b": { input: 0.35, output: 0.75 },
+  "openai/gpt-oss-120b": { input: 0.33, output: 0.71, cacheRead: 0.17 },
+  "openai/gpt-oss-20b": { input: 0.17, output: 0.36, cacheRead: 0.09 },
+  "qwen/qwen3.8-27b": { input: 0.8, output: 4 },
 };
 
 export function estimateCost(
@@ -944,29 +1019,9 @@ export function estimateCost(
   );
 }
 
-/** Providers that do not require an API key (local servers, key-optional). */
-const KEYLESS_PROVIDERS: readonly ProviderId[] = [
-  "lmstudio",
-  "mlx",
-  "ollama",
-  "openai-compatible",
-] as const;
-
-export function providerNeedsKey(id: ProviderId): boolean {
-  return !KEYLESS_PROVIDERS.includes(id);
-}
-
-/** True for providers that accept an API key — required *or* optional.
- *  Used by Settings to decide whether to render a key card at all. */
-export function providerSupportsKey(id: ProviderId): boolean {
-  if (providerNeedsKey(id)) return true;
-  const p = getProvider(id);
-  return !!p.keyOptional;
-}
-
 /** Curated list of fast models suitable for inline completion (speed ≥ 4). */
 export function getAutocompleteEligibleModels(): readonly ModelInfo[] {
-  return MODELS.filter(
+  return getPickerModels().filter(
     (m) => m.capabilities.speed >= 4 && m.id !== "openai-compatible-custom",
   );
 }
