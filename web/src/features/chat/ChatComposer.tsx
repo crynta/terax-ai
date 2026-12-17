@@ -92,13 +92,27 @@ export function ChatComposer(props: {
     dismissed = undefined;
     picker.setTrigger(trigger);
   };
+  let completing = false;
   function replaceTrigger(token: string, path?: string) {
     const match = picker.trigger();
     if (!match) return;
     const draft = props.draft;
     const after = draft.text.slice(match.end);
     const replacement = token && !/^\s/.test(after) ? `${token} ` : token;
-    textarea.setRangeText(replacement, match.start, match.end, "end");
+    // Native insertion puts the completion on the textarea's undo stack.
+    const doc = textarea.ownerDocument;
+    let inserted = false;
+    if (token && doc.activeElement === textarea) {
+      textarea.setSelectionRange(match.start, match.end);
+      completing = true;
+      try {
+        inserted = doc.execCommand?.("insertText", false, replacement);
+      } finally {
+        completing = false;
+      }
+    }
+    if (!inserted)
+      textarea.setRangeText(replacement, match.start, match.end, "end");
     dismissed = composerTrigger(textarea.value, textarea.selectionStart);
     props.onDraft({
       ...draft,
@@ -337,6 +351,7 @@ export function ChatComposer(props: {
         rows={1}
         value={props.draft.text}
         onInput={(event) => {
+          if (completing) return;
           props.onDraft({ ...props.draft, text: event.currentTarget.value });
           dismissed = undefined;
           updatePicker();

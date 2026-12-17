@@ -728,6 +728,50 @@ it.each(["/", "#"])(
   },
 );
 
+it.each([true, false])(
+  "keeps the submitted draft in sync with native completion (input event %s)",
+  async (dispatchInput) => {
+    const view = fixture();
+    await view.findByText("Ask Terax anything");
+    const input = view.getByRole("textbox", {
+      name: "Message",
+    }) as HTMLTextAreaElement;
+    input.focus();
+    fireEvent.input(input, { target: { value: "/clauzzz later" } });
+    input.setSelectionRange(5, 5);
+    fireEvent.keyUp(input, { key: "ArrowLeft" });
+    const choice = await view.findByRole("option", {
+      name: /Delegate to Claude Code/,
+    });
+    const insert = vi.fn((_command: string, _showUI: boolean, text: string) => {
+      expect(input.selectionStart).toBe(0);
+      expect(input.selectionEnd).toBe(8);
+      input.setRangeText(text, 0, 8, "end");
+      if (dispatchInput) fireEvent.input(input, { inputType: "insertText" });
+      return true;
+    });
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: insert,
+    });
+    try {
+      fireEvent.click(choice);
+      flush();
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
+    expect(insert).toHaveBeenCalledWith("insertText", false, "/claude-code");
+    expect(input.value).toBe("/claude-code later");
+    expect(view.queryByRole("listbox")).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(view.client.aiStartTurn).toHaveBeenCalledWith(
+        expect.objectContaining({ text: "/claude-code later" }),
+      ),
+    );
+  },
+);
+
 it("keeps a later focus change after accepting a command", async () => {
   const view = fixture();
   await view.findByText("Ask Terax anything");
