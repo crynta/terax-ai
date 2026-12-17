@@ -27,6 +27,7 @@ use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
 mod fingerprint;
 pub(super) mod paths;
 mod recovery;
+mod reflog;
 pub(super) mod removal;
 use removal::{Removal, WorktreeRemovalReview};
 pub use removal::{WorktreeRemovalOptions, WorktreeRemoveRequest};
@@ -1593,7 +1594,7 @@ fn remove_inner(
     inspect_commits(&main, entry, evidence.as_mut(), &mut report)?;
     if let Some(proof) = &mut evidence {
         if proof
-            .review_reflogs(&main, &dir, entry, &mut report)
+            .review_reflogs(&main, &dir, &common, entry, &mut report)
             .is_err()
         {
             report.inconclusive.push("worktree reflog".into());
@@ -1778,7 +1779,7 @@ fn execute_removal(
     if let Some(review) = &mut report.review {
         review.outcome = removal::RemovalOutcome::Removed;
         if review.state.options.delete_branch {
-            match removal::delete_branch(main, entry) {
+            match removal::delete_branch(main, entry, review.branch_log.as_ref()) {
                 Ok(()) => review.branch_deleted = true,
                 Err(error) => {
                     review.outcome = removal::RemovalOutcome::BranchKept;

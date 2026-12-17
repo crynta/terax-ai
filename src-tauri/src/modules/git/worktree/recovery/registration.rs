@@ -23,7 +23,7 @@ pub(super) struct Registration {
     saved: Option<(PathBuf, Handle)>,
 }
 
-pub(super) fn read_file(path: &Path, len: u64) -> Result<Vec<u8>> {
+pub(in crate::modules::git::worktree) fn read_file(path: &Path, len: u64) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     File::open(path)?.take(len + 1).read_to_end(&mut data)?;
     if data.len() as u64 != len {
@@ -35,7 +35,7 @@ pub(super) fn read_file(path: &Path, len: u64) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn read_files(dir: &Path) -> Result<Files> {
+pub(in crate::modules::git::worktree) fn read_files(dir: &Path) -> Result<Files> {
     let mut files = Files::new();
     let mut remaining = MAX_BYTES;
     let mut pending = vec![dir.to_owned()];

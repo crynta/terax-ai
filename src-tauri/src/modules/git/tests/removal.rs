@@ -291,6 +291,54 @@ fn private_tips_and_private_reflogs_can_hold_commits_never_checked_out() {
     );
 }
 
+fn old_reflog_tip(f: &Fixture, name: &str) -> String {
+    let oid = f
+        .git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", name])
+        .trim()
+        .to_owned();
+    f.git(&[
+        "-c",
+        "core.logAllRefUpdates=false",
+        "update-ref",
+        name,
+        &oid,
+    ]);
+    f.git(&["update-ref", "--create-reflog", name, "main", &oid]);
+    assert_eq!(
+        f.git(&["reflog", "show", "--format=%H", name]),
+        f.git(&["rev-parse", "main"])
+    );
+    oid
+}
+
+#[test]
+fn the_old_side_of_a_first_reflog_entry_can_be_the_only_copy() {
+    let f = Fixture::new();
+    let local = old_reflog_tip(&f, "refs/worktree/private");
+    // Make the first branch log entry before attaching the checkout. Its
+    // private HEAD log must not supply a second copy of this commit.
+    f.git(&["switch", "-q", "--detach"]);
+    f.repo.git(&["branch", "-D", "topic"]);
+    let branch = old_reflog_tip(&f, "refs/heads/topic");
+    assert_ne!(local, branch);
+    f.git(&["switch", "-q", "topic"]);
+    let private = WorktreeLoss::Commit { oid: local.clone() };
+    let shared = WorktreeLoss::Commit {
+        oid: branch.clone(),
+    };
+    assert_eq!(f.request(false).accepted, vec![private.clone()]);
+    let mut request = f.request(true);
+    assert_eq!(request.accepted.len(), 2, "{request:?}");
+    assert!(request.accepted.contains(&private));
+    assert!(request.accepted.contains(&shared));
+    request.accepted.retain(|loss| loss != &shared);
+    assert!(!f.confirm(&request).removed);
+    f.repo.git(&["tag", "keep-old", &branch]);
+    assert_eq!(f.request(true).accepted, vec![private]);
+    f.repo.git(&["tag", "keep-private", &local]);
+    assert!(f.preview(true).review.unwrap().safe);
+}
+
 #[test]
 fn a_stash_is_branch_specific_and_survives_removal() {
     let f = Fixture::new();
@@ -669,12 +717,42 @@ fn stale_local_ref_is_not_deleted_even_after_the_checkout_is_gone() {
     let f = Fixture::new();
     let repo = repository(&f.repo.registry, &f.repo.path(), &f.repo.ws).unwrap();
     let entry = list_entries(&repo).unwrap().pop().unwrap();
+    let review = f.preview(true).review.unwrap();
     assert!(f.confirm(&f.request(false)).removed);
     f.repo.write("new", "new commit");
     let head = f.repo.commit_all("advanced");
     f.repo.git(&["branch", "-f", "topic", "HEAD"]);
-    assert!(removal::delete_branch(&repo, &entry).is_err());
+    assert!(removal::delete_branch(&repo, &entry, review.branch_log.as_ref()).is_err());
     assert_eq!(f.repo.git(&["rev-parse", "topic"]).trim(), head.trim());
+}
+
+#[test]
+fn returning_to_the_reviewed_tip_does_not_authorize_deleting_a_changed_reflog() {
+    let f = Fixture::new();
+    let repo = repository(&f.repo.registry, &f.repo.path(), &f.repo.ws).unwrap();
+    let entry = list_entries(&repo).unwrap().pop().unwrap();
+    let review = f.preview(true).review.unwrap();
+    assert!(review.safe);
+    assert!(f.confirm(&f.request(false)).removed);
+    let late = f
+        .repo
+        .git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "late"]);
+    let branch = "refs/heads/topic";
+    f.repo.git(&["update-ref", branch, late.trim(), "main"]);
+    f.repo.git(&["update-ref", branch, "main", late.trim()]);
+    assert!(removal::delete_branch(&repo, &entry, review.branch_log.as_ref()).is_err());
+    assert_eq!(f.repo.git(&["rev-parse", "topic@{1}"]), late);
+    assert!(!f.repo.root.join(".git/refs/heads/topic.lock").exists());
+    f.repo.git(&["update-ref", branch, late.trim(), "main"]);
+}
+
+#[test]
+fn a_truncated_private_reflog_cannot_be_approved() {
+    let f = Fixture::new();
+    let log = f.admin().join("logs/HEAD");
+    fs::write(&log, b"truncated").unwrap();
+    f.assert_blocked(RemoveBlocker::Inconclusive);
+    assert_eq!(fs::read(log).unwrap(), b"truncated");
 }
 
 #[test]

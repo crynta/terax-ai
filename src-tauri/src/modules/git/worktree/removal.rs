@@ -21,6 +21,7 @@ use crate::modules::git::utils::ResolvedGitDirectory;
 use crate::modules::git::{refs, task_state};
 
 use super::fingerprint::Fingerprint;
+use super::{recovery, reflog};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -129,6 +130,9 @@ pub struct WorktreeRemovalReview {
     pub submodules: Vec<String>,
     pub nested_repositories: Vec<String>,
     pub branch_deleted: bool,
+    #[serde(skip)]
+    #[specta(skip)]
+    pub(super) branch_log: Option<reflog::BranchLog>,
     /// Full checkout kept on disk if recovery or moving it to Trash failed.
     pub recovery_path: Option<String>,
     /// Private Git directory retained if restoring the index or cleanup failed.
@@ -203,6 +207,7 @@ impl Evidence {
             unique_commits: Vec::new(),
             nested_repositories: Vec::new(),
             branch_deleted: false,
+            branch_log: None,
             recovery_path: None,
             metadata_path: None,
             remainder: None,
@@ -398,6 +403,7 @@ impl Evidence {
         &mut self,
         repo: &ResolvedGitDirectory,
         dir: &Path,
+        common: &Path,
         entry: &WorktreeEntry,
         report: &mut WorktreeRemoveReport,
     ) -> Result<()> {
@@ -412,27 +418,38 @@ impl Evidence {
             "--glob=refs/rewritten",
             "--glob=refs/bisect",
         ];
-        let mut args = vec![admin.as_str(), "reflog", "show", "--format=%H"];
-        args.extend(private);
-        args.push("HEAD");
-        let branch = entry
-            .branch
-            .as_ref()
-            .map(|name| format!("refs/heads/{name}"));
-        if self.review.state.options.delete_branch {
-            args.extend(branch.as_deref());
+        // File-backed reflogs expose both endpoints, including entries
+        // separated by gaps after expiration. Never assume a different ref
+        // backend has empty logs just because it has no logs/ directory.
+        let format = read_git(repo, &[&admin, "rev-parse", "--show-ref-format"], None)?;
+        match format.trim_ascii() {
+            b"files" => {}
+            b"--show-ref-format" if !common.join("reftable").try_exists()? => {}
+            _ => return Err(GitError::Unsupported("unsupported ref storage")),
         }
-        args.push("--");
-        let log = read_git(repo, &args, None)?;
         let mut tips = BTreeSet::new();
-        for line in log.split(|b| *b == b'\n').filter(|s| !s.is_empty()) {
-            let oid = std::str::from_utf8(line)
-                .ok()
-                .filter(|h| history::oid(h))
-                .ok_or(GitError::Unsupported("incomplete worktree reflog"))?;
-            if Some(oid) != entry.head.as_deref() {
-                tips.insert(oid);
+        let private_logs = dir.join("logs");
+        if paths::directory(&private_logs)? {
+            for (name, data) in recovery::read_files(&private_logs)? {
+                if let Some(log) = data {
+                    self.fingerprint.bytes(name.as_os_str().as_encoded_bytes());
+                    self.fingerprint.bytes(&log);
+                    reflog::collect(&log, &mut tips)?;
+                }
             }
+        }
+        if let Some(branch) = entry
+            .branch
+            .as_deref()
+            .filter(|_| self.review.state.options.delete_branch)
+        {
+            let (log, bytes) = reflog::BranchLog::read(common, branch)?;
+            reflog::collect(&bytes, &mut tips)?;
+            self.fingerprint.bytes(&bytes);
+            self.review.branch_log = Some(log);
+        }
+        if let Some(head) = &entry.head {
+            tips.remove(head);
         }
         // --all includes private refs of this checkout. Count them as sources
         // instead, even without a reflog. The current HEAD is reviewed separately.
@@ -527,29 +544,18 @@ fn can_delete_branch(
     !other_checkout && !selected && !entry.detached && entry.head.is_some()
 }
 
-pub(super) fn delete_branch(main: &ResolvedGitDirectory, entry: &WorktreeEntry) -> Result<()> {
-    let (Some(branch), Some(head)) = (&entry.branch, &entry.head) else {
+pub(super) fn delete_branch(
+    main: &ResolvedGitDirectory,
+    entry: &WorktreeEntry,
+    reviewed: Option<&reflog::BranchLog>,
+) -> Result<()> {
+    let (Some(branch), Some(head), Some(log)) = (&entry.branch, &entry.head, reviewed) else {
         return Err(GitError::InvalidRef("HEAD".into()));
     };
-    if !refs::is_plausible_ref_name(branch)
-        || !history::oid(head)
-        || super::list_entries(main)?
-            .iter()
-            .any(|e| e.branch == entry.branch)
-    {
-        return Err(GitError::command(
-            "delete branch",
-            "the local branch is in use",
-        ));
+    if !refs::is_plausible_ref_name(branch) || !history::oid(head) {
+        return Err(GitError::InvalidRef(branch.clone()));
     }
-    // Git performs the comparison under the ref lock. Never follow a symbolic
-    // ref to (or pass the name of) a remote-tracking branch.
-    let reference = format!("refs/heads/{branch}");
-    let result = super::run(
-        main,
-        super::os_args(["update-ref", "--no-deref", "-d", &reference, head]),
-    )?;
-    super::ensure_success(&result, "local branch changed or could not be deleted")
+    reflog::delete_reviewed_branch(main, branch, head, log)
 }
 
 fn branch_stashes(repo: &ResolvedGitDirectory, branch: &str) -> Result<Vec<String>> {

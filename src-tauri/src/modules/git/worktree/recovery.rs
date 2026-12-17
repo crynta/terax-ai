@@ -16,6 +16,7 @@ use super::{
 
 mod registration;
 use registration::Registration;
+pub(super) use registration::{read_file, read_files};
 
 // Includes tracked files, unlike the smaller ignored-entry budget.
 const MAX_CHECKOUT_ENTRIES: usize = 250_000;

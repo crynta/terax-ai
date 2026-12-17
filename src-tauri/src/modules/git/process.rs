@@ -358,31 +358,24 @@ pub(super) fn inspect_local(
     result
 }
 
-fn run_git_full<I, S>(
+pub(super) fn local_command(
+    repo: &super::utils::ResolvedGitDirectory,
+    args: Vec<OsString>,
+) -> Result<Command> {
+    configured_command(
+        &repo.workspace,
+        Some(&repo.git_path),
+        args,
+        RunMode::InspectLocal,
+    )
+}
+
+fn configured_command(
     workspace: &WorkspaceEnv,
     cwd: Option<&str>,
-    args: I,
-    timeout_secs: u64,
-    stdout_cap: usize,
+    mut args: Vec<OsString>,
     mode: RunMode,
-    options: RunOptions,
-) -> Result<GitOutput>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let dur = Duration::from_secs(timeout_secs.clamp(1, MAX_TIMEOUT_SECS));
-    if workspace.is_wsl() && !options.env.is_empty() {
-        // `wsl.exe` does not forward the environment without WSLENV plumbing.
-        return Err(GitError::command(
-            "git",
-            "environment overrides are not supported in WSL workspaces",
-        ));
-    }
-    let mut args: Vec<OsString> = args
-        .into_iter()
-        .map(|arg| arg.as_ref().to_os_string())
-        .collect();
+) -> Result<Command> {
     harden_inspection(&mut args);
     let mut cmd = if mode == RunMode::InspectLocal {
         inspection_command(workspace, cwd, &args)?
@@ -404,6 +397,36 @@ where
     for name in inherited_git_env_to_strip(std::env::vars_os().map(|(key, _)| key)) {
         cmd.env_remove(name);
     }
+    crate::modules::proc::hide_console(&mut cmd);
+    Ok(cmd)
+}
+
+fn run_git_full<I, S>(
+    workspace: &WorkspaceEnv,
+    cwd: Option<&str>,
+    args: I,
+    timeout_secs: u64,
+    stdout_cap: usize,
+    mode: RunMode,
+    options: RunOptions,
+) -> Result<GitOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let dur = Duration::from_secs(timeout_secs.clamp(1, MAX_TIMEOUT_SECS));
+    if workspace.is_wsl() && !options.env.is_empty() {
+        // `wsl.exe` does not forward the environment without WSLENV plumbing.
+        return Err(GitError::command(
+            "git",
+            "environment overrides are not supported in WSL workspaces",
+        ));
+    }
+    let args = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_os_string())
+        .collect();
+    let mut cmd = configured_command(workspace, cwd, args, mode)?;
     for (key, value) in &options.env {
         cmd.env(key, value);
     }
@@ -412,8 +435,6 @@ where
     } else {
         Stdio::null()
     });
-    crate::modules::proc::hide_console(&mut cmd);
-
     let captured = capture::run_with_input(
         &mut cmd,
         dur,
