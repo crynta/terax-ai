@@ -1,5 +1,6 @@
 import { installShortcuts } from "@/features/shortcuts/shortcuts";
 import { cleanup, render } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 
 const listen = vi.hoisted(() =>
@@ -48,6 +49,39 @@ it("routes native Cmd+W through the tab shortcut while a preview has focus", asy
   pending = false;
   invoke();
   expect(close).toHaveBeenCalledOnce();
+});
+
+it("uses the current Cmd+W assignment without registering a second menu listener", () => {
+  const [custom, setCustom] = createSignal(false);
+  const close = vi.fn();
+  const open = vi.fn();
+  listen.mockResolvedValue(vi.fn());
+  render(() => {
+    installShortcuts({
+      handlers: () => ({ "tab.close": close, "tab.new": open }),
+      user: () =>
+        custom()
+          ? {
+              "tab.close": [{ key: "l", meta: true }],
+              "tab.new": [{ key: "w", meta: true }],
+            }
+          : undefined,
+    });
+    return null;
+  });
+  const invoke = listen.mock.calls[0][1];
+  invoke();
+  expect(close).toHaveBeenCalledOnce();
+  setCustom(true);
+  flush();
+  invoke();
+  expect(open).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledOnce();
+  window.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "l", metaKey: true }),
+  );
+  expect(close).toHaveBeenCalledTimes(2);
+  expect(listen).toHaveBeenCalledOnce();
 });
 
 it("honors a disabled binding and tears down a late subscription", async () => {

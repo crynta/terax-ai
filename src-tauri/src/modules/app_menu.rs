@@ -1,7 +1,7 @@
 use std::io;
 
 use tauri::{
-    menu::{Menu, MenuEvent, MenuId, MenuItem, WINDOW_SUBMENU_ID},
+    menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, WINDOW_SUBMENU_ID},
     AppHandle, Emitter, Manager, Runtime,
 };
 
@@ -22,28 +22,40 @@ fn is_guarded_quit(id: &MenuId) -> bool {
 // cannot forward its keydown to the parent, so either native item can
 // otherwise close the whole window before the tab shortcut runs.
 fn install_close_items<R: Runtime>(app: &AppHandle<R>, menu: &Menu<R>) -> tauri::Result<()> {
+    // The File menu has no stable ID. Compare predefined actions with the
+    // platform's own title, which may lose its mnemonic when attached.
+    let close_title = PredefinedMenuItem::close_window(app, None)?
+        .text()?
+        .replace('&', "");
+    let mut shortcuts = 0;
+    let mut windows = 0;
     for entry in menu.items()? {
         let Some(submenu) = entry.as_submenu() else {
-            continue;
-        };
-        let (id, label, accelerator) = if entry.id() == WINDOW_SUBMENU_ID {
-            (CLOSE_WINDOW, "Close Window", None)
-        } else if submenu.text()? == "File" {
-            (CLOSE_SHORTCUT, "Close Tab or Pane", Some("Command+W"))
-        } else {
             continue;
         };
         for (index, item) in submenu.items()?.iter().enumerate() {
             let Some(native) = item.as_predefined_menuitem() else {
                 continue;
             };
-            if matches!(native.text()?.as_str(), "Close Window" | "C&lose Window") {
-                let replacement = MenuItem::with_id(app, id, label, true, accelerator)?;
-                submenu.remove_at(index)?;
-                submenu.insert(&replacement, index)?;
-                break;
+            if close_title.is_empty() || native.text()?.replace('&', "") != close_title {
+                continue;
             }
+            let (id, label, accelerator) = if entry.id() == WINDOW_SUBMENU_ID {
+                windows += 1;
+                (CLOSE_WINDOW, close_title.as_str(), None)
+            } else {
+                shortcuts += 1;
+                (CLOSE_SHORTCUT, "Close Tab or Pane", Some("CmdOrCtrl+W"))
+            };
+            let replacement = MenuItem::with_id(app, id, label, true, accelerator)?;
+            submenu.remove_at(index)?;
+            submenu.insert(&replacement, index)?;
         }
+    }
+    if (shortcuts, windows) != (1, 1) {
+        log::warn!(
+            "unexpected macOS close actions: {shortcuts} tab shortcuts, {windows} window items"
+        );
     }
     Ok(())
 }
