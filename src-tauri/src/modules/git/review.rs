@@ -380,7 +380,10 @@ fn untracked_entry(path: &str) -> DiffFileSummary {
     }
 }
 
-fn summarize_untracked(repo: &ResolvedGitDirectory, paths: &[String]) -> Vec<DiffFileSummary> {
+pub(super) fn summarize_untracked(
+    repo: &ResolvedGitDirectory,
+    paths: &[String],
+) -> Vec<DiffFileSummary> {
     let mut budget = UNTRACKED_COUNT_TOTAL_BYTES;
     let mut counted = 0usize;
     paths

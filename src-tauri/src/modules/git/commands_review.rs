@@ -14,6 +14,7 @@ use crate::modules::git::watch::{GitWatchInfo, GitWatchState};
 use crate::modules::git::worktree::{
     self, PruneReport, WorktreeAddRequest, WorktreeAdded, WorktreeEntry, WorktreeRemoveReport,
 };
+use crate::modules::git::worktree::{WorktreeRemovalOptions, WorktreeRemoveRequest};
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
 async fn blocking<F, T>(app: AppHandle, f: F) -> Result<T, String>
@@ -146,10 +147,36 @@ pub async fn git_worktree_add(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn git_worktree_remove_preview(
+    repo_root: String,
+    path: String,
+    options: Option<WorktreeRemovalOptions>,
+    workspace: Option<WorkspaceEnv>,
+    app: AppHandle,
+) -> Result<WorktreeRemoveReport, String> {
+    super::overview::bounded(move || {
+        let home = dirs::home_dir().ok_or(super::errors::GitError::Unsupported(
+            "could not resolve the home directory",
+        ))?;
+        worktree::preview_removal(
+            &app.state::<WorkspaceRegistry>(),
+            &repo_root,
+            &path,
+            &options.unwrap_or_default(),
+            &WorkspaceEnv::from_option(workspace),
+            &home,
+        )
+    })
+    .await
+    .map_err(Into::into)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn git_worktree_remove(
     repo_root: String,
     path: String,
-    force: Option<bool>,
+    request: WorktreeRemoveRequest,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<WorktreeRemoveReport, String> {
@@ -159,7 +186,9 @@ pub async fn git_worktree_remove(
         workspace,
         None,
         move |r, repo_root, workspace| {
-            worktree::remove(r, repo_root, &path, force.unwrap_or(false), workspace)
+            let home = dirs::home_dir()
+                .ok_or_else(|| "could not resolve the home directory".to_string())?;
+            worktree::remove_reviewed(r, repo_root, &path, &request, workspace, &home)
                 .map_err(Into::into)
         },
     )

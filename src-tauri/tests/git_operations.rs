@@ -731,7 +731,9 @@ fn discovery_preserves_derived_worktree_revocation() {
         fx.run_git(&["add", "."]);
         fx.run_git(&["commit", "-qm", "seed"]);
         let outside = TempDir::new().unwrap();
-        let linked = outside.path().join("linked");
+        let linked = std::fs::canonicalize(outside.path())
+            .unwrap()
+            .join("linked");
         let linked_display = to_canon(&linked);
         fx.run_git(&["worktree", "add", "--detach", &linked_display]);
         let linked_canonical = std::fs::canonicalize(&linked).unwrap();
@@ -745,14 +747,38 @@ fn discovery_preserves_derived_worktree_revocation() {
             terax_lib::modules::git::worktree::prune(&fx.registry, &fx.repo_str(), &fx.workspace)
                 .unwrap();
         } else {
-            terax_lib::modules::git::worktree::remove(
+            use terax_lib::modules::git::worktree::{
+                self, WorktreeRemovalOptions, WorktreeRemoveRequest,
+            };
+            let options = WorktreeRemovalOptions {
+                default_ref: Some("refs/heads/main".into()),
+                ..Default::default()
+            };
+            let preview = worktree::preview_removal(
                 &fx.registry,
                 &fx.repo_str(),
                 &linked_display,
-                false,
+                &options,
                 &fx.workspace,
+                outside.path(),
+            )
+            .unwrap()
+            .review
+            .unwrap();
+            assert!(preview.safe);
+            let result = worktree::remove_reviewed(
+                &fx.registry,
+                &fx.repo_str(),
+                &linked_display,
+                &WorktreeRemoveRequest {
+                    expected: preview.state,
+                    accepted: vec![],
+                },
+                &fx.workspace,
+                outside.path(),
             )
             .unwrap();
+            assert!(result.removed);
         }
         std::fs::create_dir(&linked).unwrap();
         assert!(

@@ -4977,6 +4977,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rustls",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",

@@ -1,0 +1,938 @@
+use super::removal::{RemovalOutcome, WorktreeLoss, WorktreeRemovalOptions, WorktreeRemoveRequest};
+use super::*;
+use crate::modules::git::overview::history::{WorktreeMergeReason, WorktreeMerged};
+use crate::modules::git::overview::state::WorktreeOperation;
+use crate::modules::git::testutil::{git_command, git_in, scratch, TestRepo};
+use std::fs;
+
+struct Fixture {
+    repo: TestRepo,
+    _temp: tempfile::TempDir,
+    home: PathBuf,
+    path: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let repo = TestRepo::new();
+        repo.write(".gitignore", ".env\nsecrets/\ntarget/\n");
+        repo.commit_all("ignore local data");
+        let (temp, home) = scratch();
+        let path = home.join("independent ü");
+        repo.git(&["worktree", "add", "-qb", "topic", path.to_str().unwrap()]);
+        Self {
+            repo,
+            _temp: temp,
+            home,
+            path,
+        }
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        git_in(&self.path, args)
+    }
+
+    fn write(&self, name: &str, data: &str) {
+        let file = self.path.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, data).unwrap();
+    }
+
+    fn admin(&self) -> PathBuf {
+        PathBuf::from(self.git(&["rev-parse", "--absolute-git-dir"]).trim())
+    }
+
+    fn options(&self, delete_branch: bool) -> WorktreeRemovalOptions {
+        WorktreeRemovalOptions {
+            default_ref: Some("refs/heads/main".into()),
+            delete_branch,
+        }
+    }
+
+    fn run(&self, intent: Removal<'_>) -> WorktreeRemoveReport {
+        remove(
+            &self.repo.registry,
+            &self.repo.path(),
+            self.path.to_str().unwrap(),
+            intent,
+            &self.repo.ws,
+        )
+        .unwrap()
+    }
+
+    fn preview(&self, delete_branch: bool) -> WorktreeRemoveReport {
+        self.run(Removal::Preview {
+            home: &self.home,
+            options: &self.options(delete_branch),
+        })
+    }
+
+    fn request(&self, delete_branch: bool) -> WorktreeRemoveRequest {
+        let review = self.preview(delete_branch).review.unwrap();
+        WorktreeRemoveRequest {
+            expected: review.state,
+            accepted: review.losses,
+        }
+    }
+
+    fn confirm(&self, request: &WorktreeRemoveRequest) -> WorktreeRemoveReport {
+        self.run(Removal::Confirm {
+            home: &self.home,
+            request,
+        })
+    }
+
+    fn assert_blocked(&self, blocker: RemoveBlocker) {
+        let result = self.confirm(&self.request(false));
+        assert!(result.blockers.contains(&blocker), "{result:?}");
+        assert!(!result.removed && self.path.is_dir());
+        assert_eq!(result.review.unwrap().outcome, RemovalOutcome::Blocked);
+    }
+}
+
+#[test]
+fn preview_is_passive_and_removal_keeps_the_branch_unless_explicitly_chosen() {
+    let f = Fixture::new();
+    let preview = f.preview(false);
+    assert!(preview.review.as_ref().unwrap().safe, "{preview:?}");
+    assert!(!f.home.join(".terax").exists());
+    assert!(!f.repo.root.join(".git/terax-tasks.lock").exists());
+    let mut request = f.request(false);
+    request.expected.options.delete_branch = true;
+    let changed = f.confirm(&request);
+    assert!(!changed.removed);
+    assert_eq!(changed.review.unwrap().outcome, RemovalOutcome::Changed);
+    let result = f.confirm(&f.request(false));
+    assert!(result.removed && !f.path.exists(), "{result:?}");
+    assert!(!result.review.unwrap().branch_deleted);
+    assert_eq!(
+        f.repo.git(&["rev-parse", "topic"]),
+        f.repo.git(&["rev-parse", "HEAD"])
+    );
+}
+
+#[test]
+fn every_file_and_unique_commit_needs_its_own_consent() {
+    let f = Fixture::new();
+    f.write("first", "only here");
+    f.git(&["add", "first"]);
+    f.git(&["commit", "-qm", "unique"]);
+    let head = f.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    f.write("README.md", "dirty");
+    f.write("new/file.txt", "untracked");
+    f.write("secrets/.env", "ignored");
+    f.write("secrets/another", "also ignored");
+    f.write("target/cache", "regenerable");
+    let report = f.preview(false);
+    assert_eq!(report.unmerged_commits, 1, "{report:?}");
+    assert_eq!(
+        (
+            report.dirty_total,
+            report.untracked_count,
+            report.ignored_total
+        ),
+        (1, 1, 2)
+    );
+    let mut request = f.request(false);
+    assert_eq!(request.accepted.len(), 5, "{request:?}");
+    assert!(request
+        .accepted
+        .contains(&WorktreeLoss::Commit { oid: head }));
+    let declined = request.accepted.pop().unwrap();
+    let blocked = f.confirm(&request);
+    assert_eq!(blocked.review.unwrap().outcome, RemovalOutcome::Blocked);
+    assert!(f.path.join("secrets/.env").is_file());
+    request.accepted.push(declined);
+    let removed = f.confirm(&request);
+    assert!(removed.removed, "{removed:?}");
+    assert!(!f.path.exists());
+}
+
+#[test]
+fn same_name_same_length_edit_in_each_data_class_invalidates_consent() {
+    let f = Fixture::new();
+    for file in ["README.md", "new", ".env"] {
+        f.write(file, "old");
+        let request = f.request(false);
+        f.write(file, "new");
+        let report = f.confirm(&request);
+        assert!(!report.removed);
+        let review = report.review.unwrap();
+        assert_eq!(review.outcome, RemovalOutcome::Changed, "{file}");
+        assert_ne!(review.state.fingerprint, request.expected.fingerprint);
+        assert_eq!(fs::read_to_string(f.path.join(file)).unwrap(), "new");
+    }
+    let before_stage = f.request(false);
+    f.git(&["add", "README.md"]);
+    assert_eq!(
+        f.confirm(&before_stage).review.unwrap().outcome,
+        RemovalOutcome::Changed
+    );
+    let before_commit = f.request(true);
+    f.git(&["commit", "-qm", "different HEAD"]);
+    let updated = f.confirm(&before_commit);
+    assert!(!updated.removed);
+    let review = updated.review.unwrap();
+    assert_eq!(review.outcome, RemovalOutcome::Changed);
+    assert_ne!(review.state.head, before_commit.expected.head);
+}
+
+#[test]
+fn a_stash_is_branch_specific_and_survives_removal() {
+    let f = Fixture::new();
+    f.repo.write("README.md", "main work");
+    f.repo.git(&["stash", "push", "-m", "topic: not this one"]);
+    f.write("README.md", "stash1");
+    f.git(&["stash", "push", "-m", "révision"]);
+    f.write("README.md", "stash2");
+    f.git(&["stash", "push"]);
+    let before = f.git(&["stash", "list", "--format=%H"]);
+    let mut request = f.request(false);
+    assert_eq!(request.accepted.len(), 2, "{request:?}");
+    assert!(request
+        .accepted
+        .iter()
+        .all(|l| matches!(l, WorktreeLoss::Stash { .. })));
+    request.accepted.clear();
+    assert!(!f.confirm(&request).removed);
+    assert!(f.confirm(&f.request(false)).removed);
+    assert_eq!(f.repo.git(&["stash", "list", "--format=%H"]), before);
+}
+
+#[test]
+fn unknown_default_or_overlapping_changes_can_never_be_forced() {
+    let f = Fixture::new();
+    let preview = f.run(Removal::Preview {
+        home: &f.home,
+        options: &WorktreeRemovalOptions::default(),
+    });
+    let review = preview.review.unwrap();
+    assert!(!review.safe && review.comparison.merged == WorktreeMerged::Unknown);
+    assert!(
+        !f.confirm(&WorktreeRemoveRequest {
+            expected: review.state,
+            accepted: review.losses
+        })
+        .removed
+    );
+    f.write("README.md", "branch");
+    f.git(&["commit", "-qam", "branch"]);
+    f.repo.write("README.md", "default");
+    f.repo.commit_all("default");
+    f.assert_blocked(RemoveBlocker::UnknownMerge);
+}
+
+#[test]
+fn squash_preserves_content_but_deleting_the_branch_loses_the_original_commits() {
+    let f = Fixture::new();
+    for name in ["one", "two"] {
+        f.write(name, name);
+        f.git(&["add", name]);
+        f.git(&["commit", "-qm", name]);
+    }
+    f.repo.git(&["merge", "--squash", "topic"]);
+    f.repo.git(&["commit", "-qm", "squash"]);
+    let review = f.preview(false).review.unwrap();
+    assert!(review.safe, "{review:?}");
+    assert_eq!(
+        review.comparison.reason,
+        WorktreeMergeReason::EquivalentChanges
+    );
+    assert_eq!(review.unique_commits.len(), 2);
+    assert!(review.losses.is_empty());
+    let head = f.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    f.repo
+        .git(&["update-ref", "refs/remotes/origin/topic", &head]);
+    let request = f.request(true);
+    assert!(request.accepted.is_empty());
+    let removed = f.confirm(&request);
+    assert!(
+        removed.removed && removed.review.as_ref().unwrap().branch_deleted,
+        "{removed:?}"
+    );
+    assert!(
+        !git_command(&f.repo.root, &["show-ref", "--verify", "refs/heads/topic"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(
+        f.repo
+            .git(&["rev-parse", "refs/remotes/origin/topic"])
+            .trim(),
+        head
+    );
+}
+
+#[test]
+fn detached_unreachable_commit_and_missing_folder_have_separate_named_risks() {
+    let f = Fixture::new();
+    f.git(&["switch", "--detach"]);
+    f.write("README.md", "unreachable");
+    f.git(&["commit", "-qam", "detached"]);
+    let report = f.preview(false);
+    assert_eq!(report.unmerged_commits, 1);
+    assert!(report.branch.is_none());
+    assert_eq!(report.review.unwrap().losses.len(), 1);
+    assert!(!f.confirm(&f.request(true)).removed);
+    let other = f.home.join("offline");
+    f.repo
+        .git(&["worktree", "add", "-qb", "offline", other.to_str().unwrap()]);
+    fs::remove_dir_all(&other).unwrap();
+    fs::remove_dir_all(&f.path).unwrap();
+    let mut request = f.request(false);
+    assert!(request
+        .accepted
+        .iter()
+        .any(|loss| matches!(loss, WorktreeLoss::MissingFolder { .. })));
+    let accepted = std::mem::take(&mut request.accepted);
+    assert!(!f.confirm(&request).removed);
+    request.accepted = accepted;
+    let result = f.confirm(&request);
+    assert!(result.removed, "{result:?}");
+    assert!(f
+        .repo
+        .git(&["worktree", "list", "--porcelain"])
+        .contains("refs/heads/offline"));
+}
+
+#[test]
+fn locks_and_operations_are_not_named_losses() {
+    let f = Fixture::new();
+    let dir = f.admin();
+    let before = f.request(false);
+    f.repo.git(&[
+        "worktree",
+        "lock",
+        "--reason",
+        "mine",
+        f.path.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        f.confirm(&before).review.unwrap().outcome,
+        RemovalOutcome::Changed
+    );
+    f.assert_blocked(RemoveBlocker::Locked);
+    f.repo
+        .git(&["worktree", "unlock", f.path.to_str().unwrap()]);
+    for (marker, operation) in [
+        ("MERGE_HEAD", WorktreeOperation::Merge),
+        ("CHERRY_PICK_HEAD", WorktreeOperation::CherryPick),
+        ("BISECT_LOG", WorktreeOperation::Bisect),
+        ("rebase-merge", WorktreeOperation::Rebase),
+    ] {
+        let file = dir.join(marker);
+        if marker == "rebase-merge" {
+            fs::create_dir(&file).unwrap();
+        } else {
+            fs::write(&file, f.repo.git(&["rev-parse", "HEAD"])).unwrap();
+        }
+        assert!(f
+            .preview(false)
+            .review
+            .unwrap()
+            .operations
+            .contains(&operation));
+        f.assert_blocked(RemoveBlocker::Operation);
+        if file.is_dir() {
+            fs::remove_dir(file).unwrap();
+        } else {
+            fs::remove_file(file).unwrap();
+        }
+    }
+}
+
+#[test]
+fn task_checkouts_use_the_archive_flow_and_a_broken_store_fails_closed() {
+    use crate::modules::git::task_worktree::{create, TaskCreateRequest};
+    let mut f = Fixture::new();
+    let task = create(
+        &f.repo.registry,
+        &f.repo.path(),
+        &TaskCreateRequest {
+            name: "managed".into(),
+            base: None,
+        },
+        &f.repo.ws,
+        &f.home,
+    )
+    .unwrap()
+    .task;
+    f.path = task.path.into();
+    f.assert_blocked(RemoveBlocker::ManagedByTerax);
+    let dest = f.home.join("moved");
+    f.repo.git(&[
+        "worktree",
+        "move",
+        "--",
+        f.path.to_str().unwrap(),
+        dest.to_str().unwrap(),
+    ]);
+    f.path = dest;
+    f.assert_blocked(RemoveBlocker::ManagedByTerax);
+    fs::write(f.home.join(".terax/task-worktrees.json"), "{").unwrap();
+    f.assert_blocked(RemoveBlocker::Inconclusive);
+}
+
+#[test]
+fn submodule_local_edits_are_never_discarded_even_when_config_hides_them() {
+    let source = TestRepo::new();
+    let f = Fixture::new();
+    f.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        "--",
+        &source.path(),
+        "child",
+    ]);
+    f.git(&["commit", "-qm", "link a submodule"]);
+    f.git(&["config", "submodule.child.ignore", "all"]);
+    f.write("child/README.md", "local work");
+    let report = f.preview(false);
+    assert_eq!(report.review.unwrap().submodules, vec!["child"]);
+    f.assert_blocked(RemoveBlocker::Submodule);
+    assert_eq!(
+        fs::read_to_string(f.path.join("child/README.md")).unwrap(),
+        "local work"
+    );
+}
+
+#[test]
+fn assume_unchanged_unreadable_or_truncated_evidence_blocks_a_confirmed_removal() {
+    let f = Fixture::new();
+    f.git(&["update-index", "--assume-unchanged", "README.md"]);
+    f.write("README.md", "invisible to status");
+    f.assert_blocked(RemoveBlocker::Inconclusive);
+    f.git(&["update-index", "--no-assume-unchanged", "README.md"]);
+    f.write(".env", "ignored");
+    let intent = Removal::Confirm {
+        home: &f.home,
+        request: &f.request(false),
+    };
+    let report = remove_inner(
+        &f.repo.registry,
+        &f.repo.path(),
+        f.path.to_str().unwrap(),
+        intent,
+        &f.repo.ws,
+        RemoveLimits {
+            ignored_listing_bytes: 2,
+        },
+    )
+    .unwrap();
+    assert!(report.blockers.contains(&RemoveBlocker::Inconclusive) && !report.removed);
+}
+
+#[test]
+fn main_another_repository_and_an_unregistered_folder_are_never_removal_targets() {
+    let f = Fixture::new();
+    let foreign = TestRepo::new();
+    let request = f.request(false);
+    let intent = || Removal::Confirm {
+        home: &f.home,
+        request: &request,
+    };
+    for path in [&f.repo.root, &foreign.root, &f.home] {
+        assert!(remove(
+            &f.repo.registry,
+            &f.repo.path(),
+            path.to_str().unwrap(),
+            intent(),
+            &f.repo.ws
+        )
+        .is_err());
+        assert!(path.exists());
+    }
+    fs::write(
+        f.path.join(".git"),
+        format!("gitdir: {}/.git\n", foreign.path()),
+    )
+    .unwrap();
+    assert!(remove(
+        &f.repo.registry,
+        &f.repo.path(),
+        f.path.to_str().unwrap(),
+        intent(),
+        &f.repo.ws
+    )
+    .is_err());
+    assert!(foreign.root.join("README.md").is_file());
+    assert!(f.path.is_dir());
+}
+
+#[test]
+fn another_directory_cannot_be_substituted_after_preview() {
+    let f = Fixture::new();
+    let request = f.request(false);
+    let moved = f.home.join("real");
+    fs::rename(&f.path, &moved).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&moved, &f.path).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_dir(&moved, &f.path) {
+        if e.raw_os_error() != Some(1314) {
+            panic!("symlink: {e}");
+        }
+        fs::create_dir(&f.path).unwrap();
+    }
+    assert!(remove(
+        &f.repo.registry,
+        &f.repo.path(),
+        f.path.to_str().unwrap(),
+        Removal::Confirm {
+            home: &f.home,
+            request: &request
+        },
+        &f.repo.ws
+    )
+    .is_err());
+    assert_eq!(
+        fs::read_to_string(moved.join("README.md")).unwrap(),
+        "# demo\n"
+    );
+}
+
+#[test]
+fn nested_repository_and_its_private_commits_are_protected() {
+    let f = Fixture::new();
+    let nested = f.path.join("nested");
+    fs::create_dir(&nested).unwrap();
+    git_in(&nested, &["init", "-q", "-b", "inside"]);
+    f.write("nested/valuable", "not in the outer repository");
+    git_in(&nested, &["add", "valuable"]);
+    git_in(&nested, &["commit", "-qm", "local only"]);
+    f.assert_blocked(RemoveBlocker::NestedRepository);
+    assert!(nested.join("valuable").exists());
+}
+
+#[test]
+fn stale_local_ref_is_not_deleted_even_after_the_checkout_is_gone() {
+    let f = Fixture::new();
+    let repo = repository(&f.repo.registry, &f.repo.path(), &f.repo.ws).unwrap();
+    let entry = list_entries(&repo).unwrap().pop().unwrap();
+    assert!(f.confirm(&f.request(false)).removed);
+    f.repo.write("new", "new commit");
+    let head = f.repo.commit_all("advanced");
+    f.repo.git(&["branch", "-f", "topic", "HEAD"]);
+    assert!(removal::delete_branch(&repo, &entry).is_err());
+    assert_eq!(f.repo.git(&["rev-parse", "topic"]).trim(), head.trim());
+}
+
+#[test]
+fn branch_used_in_another_checkout_cannot_be_deleted() {
+    let f = Fixture::new();
+    f.repo.git(&[
+        "worktree",
+        "add",
+        "--force",
+        f.home.join("other").to_str().unwrap(),
+        "topic",
+    ]);
+    let report = f.confirm(&f.request(true));
+    assert!(report.blockers.contains(&RemoveBlocker::BranchInUse));
+    assert!(!report.removed);
+    assert!(f.confirm(&f.request(false)).removed);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_sharing_violation_reports_the_path_and_is_retryable() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fixture::new();
+    let request = f.request(false);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(f.path.join("README.md"))
+        .unwrap();
+    let report = f.confirm(&request);
+    assert!(!report.removed);
+    let review = report.review.unwrap();
+    assert_eq!(review.outcome, RemovalOutcome::Interrupted);
+    let left = review.remainder.unwrap();
+    assert_eq!(
+        (left.registered, left.folder_exists),
+        (Some(true), Some(true))
+    );
+    assert!(
+        left.message.contains("README.md") && left.remaining_paths.contains(&"README.md".into())
+    );
+    drop(held);
+    assert!(f.confirm(&request).removed);
+}
+
+#[test]
+fn after_partial_removal_only_the_same_directory_gets_its_registration_back() {
+    let f = Fixture::new();
+    f.write("held.txt", "survives");
+    let admin = f.admin();
+    let common = fs::canonicalize(f.repo.root.join(".git")).unwrap();
+    let backup = recovery::Backup::prepare(&f.path, &admin).unwrap();
+    let old = f.request(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // A handle opened after preflight can still interrupt Git.
+        let _held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(f.path.join("held.txt"))
+            .unwrap();
+        let result = git_command(
+            &f.repo.root,
+            &[
+                "worktree",
+                "remove",
+                "--force",
+                "--",
+                f.path.to_str().unwrap(),
+            ],
+        )
+        .output()
+        .unwrap();
+        assert!(!result.status.success());
+    }
+    #[cfg(unix)]
+    {
+        fs::remove_dir_all(&admin).unwrap();
+        fs::remove_file(f.path.join(".git")).unwrap();
+        fs::remove_file(f.path.join("README.md")).unwrap();
+    }
+    backup.restore(&f.path, &common).unwrap();
+    drop(backup);
+    assert!(f.path.join(".git").exists());
+    assert_eq!(
+        fs::read_to_string(f.path.join("held.txt")).unwrap(),
+        "survives"
+    );
+    if !f.path.join("README.md").exists() {
+        assert_eq!(
+            f.confirm(&old).review.unwrap().outcome,
+            RemovalOutcome::Changed
+        );
+    }
+    let report = f.confirm(&f.request(false));
+    assert!(report.removed, "{report:?}");
+}
+
+#[test]
+fn recovery_never_writes_to_a_replacement_directory() {
+    let f = Fixture::new();
+    let admin = f.admin();
+    let backup = recovery::Backup::prepare(&f.path, &admin).unwrap();
+    fs::rename(&f.path, f.home.join("old")).unwrap();
+    fs::create_dir(&f.path).unwrap();
+    f.write("precious", "new owner");
+    assert!(backup.restore(&f.path, &f.repo.root.join(".git")).is_err());
+    assert!(!f.path.join(".git").exists());
+    assert!(f.path.join("precious").is_file());
+}
+
+#[test]
+fn a_new_ignored_file_after_preview_is_not_covered_by_a_previous_approval() {
+    let f = Fixture::new();
+    f.write("secrets/a", "old");
+    let request = f.request(false);
+    f.write("secrets/b", "new");
+    let review = f.confirm(&request).review.unwrap();
+    assert_eq!(review.outcome, RemovalOutcome::Changed);
+    assert!(review.losses.contains(&WorktreeLoss::Ignored {
+        path: "secrets/b".into()
+    }));
+    assert!(f.path.join("secrets/b").exists());
+    let partial = WorktreeRemoveRequest {
+        expected: review.state,
+        accepted: request.accepted,
+    };
+    assert_eq!(
+        f.confirm(&partial).review.unwrap().outcome,
+        RemovalOutcome::Blocked
+    );
+}
+
+#[test]
+fn choosing_delete_for_a_squash_requires_consent_for_the_unreachable_commit_ids() {
+    let f = Fixture::new();
+    f.write("README.md", "one");
+    f.git(&["commit", "-qam", "one"]);
+    f.write("README.md", "two");
+    f.git(&["commit", "-qam", "two"]);
+    f.repo.git(&["merge", "--squash", "topic"]);
+    f.repo.git(&["commit", "-qm", "squashed"]);
+    let mut request = f.request(true);
+    assert_eq!(request.accepted.len(), 2);
+    request.accepted.remove(0);
+    assert!(!f.confirm(&request).removed);
+    assert!(f.confirm(&f.request(true)).review.unwrap().branch_deleted);
+}
+
+#[test]
+fn a_preview_for_one_worktree_cannot_remove_a_different_one_at_the_same_commit() {
+    let f = Fixture::new();
+    let other = f.home.join("second");
+    f.repo
+        .git(&["worktree", "add", "-q", "--detach", other.to_str().unwrap()]);
+    let result = remove(
+        &f.repo.registry,
+        &f.repo.path(),
+        other.to_str().unwrap(),
+        Removal::Confirm {
+            home: &f.home,
+            request: &f.request(false),
+        },
+        &f.repo.ws,
+    )
+    .unwrap();
+    assert!(!result.removed && other.is_dir() && f.path.is_dir());
+    assert_eq!(result.review.unwrap().outcome, RemovalOutcome::Changed);
+}
+
+#[test]
+fn a_removed_link_or_symlink_never_takes_its_destination_with_it() {
+    let f = Fixture::new();
+    let dest = f.home.join("outside");
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join("keep"), "valuable").unwrap();
+    let link = f.path.join("out");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&dest, &link).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_dir(&dest, &link) {
+        if e.raw_os_error() == Some(1314) {
+            return;
+        }
+        panic!("symlink: {e}");
+    }
+    assert!(paths::child(&f.path, "out/keep").is_err());
+    let request = f.request(false);
+    let result = f.confirm(&request);
+    assert!(
+        result.removed
+            || !result.inconclusive.is_empty()
+            || result
+                .review
+                .as_ref()
+                .is_some_and(|r| r.outcome == RemovalOutcome::Interrupted)
+    );
+    assert_eq!(fs::read_to_string(dest.join("keep")).unwrap(), "valuable");
+}
+
+#[cfg(windows)]
+#[test]
+fn long_windows_files_accept_the_same_worktree_with_different_drive_and_file_case() {
+    let f = Fixture::new();
+    let long = format!("{}local.txt", "long directory name/".repeat(15));
+    f.write(&long, "a change");
+    assert!(f.path.join(&long).as_os_str().len() > 260);
+    let request = f.request(false);
+    assert_eq!(
+        request.accepted,
+        vec![WorktreeLoss::Untracked { path: long }]
+    );
+    let other_case = f.path.to_string_lossy().to_uppercase();
+    let result = remove(
+        &f.repo.registry,
+        &f.repo.path(),
+        &other_case,
+        Removal::Confirm {
+            home: &f.home,
+            request: &request,
+        },
+        &f.repo.ws,
+    )
+    .unwrap();
+    assert!(result.removed, "{result:?}");
+    assert!(!f.path.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn an_inaccessible_long_root_is_still_listed_and_never_treated_as_clean() {
+    let mut f = Fixture::new();
+    f.repo.git(&["config", "core.longpaths", "true"]);
+    let parent = (0..5).fold(f.home.clone(), |base, i| {
+        base.join(format!("long directory {i} {}", "x".repeat(34)))
+    });
+    fs::create_dir_all(&parent).unwrap();
+    let moved = parent.join("Later Étape");
+    f.repo.git(&[
+        "worktree",
+        "move",
+        "--",
+        f.path.to_str().unwrap(),
+        moved.to_str().unwrap(),
+    ]);
+    f.path = moved;
+    f.write("valuable.txt", "a change");
+    let report = f.preview(false);
+    assert!(
+        report.review.as_ref().is_some_and(|r| !r.safe),
+        "{report:?}"
+    );
+    if report.untracked_count == 0 {
+        assert!(
+            report
+                .inconclusive
+                .iter()
+                .any(|e| e.contains("shorter path")),
+            "{report:?}"
+        );
+    }
+    let mut request = f.request(false);
+    request.accepted.clear();
+    assert!(!f.confirm(&request).removed);
+    assert!(f.path.join("valuable.txt").is_file());
+}
+
+#[test]
+fn wsl_removal_never_resolves_a_linux_path_as_a_local_checkout() {
+    let f = Fixture::new();
+    let ws = WorkspaceEnv::Wsl {
+        distro: "Ubuntu".into(),
+    };
+    let error = remove(
+        &f.repo.registry,
+        &f.repo.path(),
+        f.path.to_str().unwrap(),
+        Removal::Confirm {
+            home: &f.home,
+            request: &f.request(false),
+        },
+        &ws,
+    )
+    .unwrap_err();
+    assert!(matches!(error, GitError::Unsupported(_)));
+    assert!(f.path.exists());
+}
+
+#[test]
+fn a_missing_folder_can_still_have_staged_work_in_its_own_index() {
+    let f = Fixture::new();
+    f.write("added file", "only in the index\n");
+    f.git(&["add", "--", "added file"]);
+    let admin = f.admin();
+    f.repo.write("main-only", "staged elsewhere\n");
+    f.repo.git(&["add", "--", "main-only"]);
+    fs::remove_dir_all(&f.path).unwrap();
+
+    let mut request = f.request(false);
+    assert_eq!(request.accepted.len(), 2, "{request:?}");
+    assert!(request.accepted.contains(&WorktreeLoss::Changed {
+        path: "added file".into(),
+        from: None,
+    }));
+    request
+        .accepted
+        .retain(|loss| matches!(loss, WorktreeLoss::MissingFolder { .. }));
+    let report = f.confirm(&request);
+    assert!(!report.removed && admin.join("index").is_file());
+    assert_eq!(report.review.unwrap().outcome, RemovalOutcome::Blocked);
+    assert!(f.confirm(&f.request(false)).removed);
+    assert_eq!(
+        f.repo.git(&["diff", "--cached", "--name-only"]).trim(),
+        "main-only"
+    );
+}
+
+#[test]
+fn a_registered_worktree_nested_in_an_ignored_cache_protects_its_parent() {
+    let f = Fixture::new();
+    let before = f.request(false);
+    let nested = f.path.join("target").join("linked");
+    f.repo
+        .git(&["worktree", "add", "-qb", "nested", nested.to_str().unwrap()]);
+    for present in [true, false] {
+        if !present {
+            fs::remove_dir_all(&nested).unwrap();
+        }
+        let result = remove_reviewed(
+            &f.repo.registry,
+            &f.repo.path(),
+            f.path.to_str().unwrap(),
+            &before,
+            &f.repo.ws,
+            &f.home,
+        );
+        assert!(result.unwrap_err().to_string().contains("another worktree"));
+        assert!(f.path.join("README.md").is_file());
+        assert_eq!(nested.exists(), present);
+    }
+    assert!(!f.repo.root.join(".git/terax-tasks.lock").exists());
+}
+
+#[test]
+fn git_storage_is_never_a_removal_target() {
+    let f = Fixture::new();
+    let private = f.repo.root.join(".git/embedded");
+    f.repo.git(&[
+        "worktree",
+        "add",
+        "-qb",
+        "private",
+        private.to_str().unwrap(),
+    ]);
+    let result = preview_removal(
+        &f.repo.registry,
+        &f.repo.path(),
+        private.to_str().unwrap(),
+        &f.options(false),
+        &f.repo.ws,
+        &f.home,
+    );
+    assert!(result.unwrap_err().to_string().contains("Git data"));
+    assert!(private.join(".git").is_file());
+}
+
+#[test]
+fn replacing_a_folder_with_identical_files_invalidates_the_approval() {
+    let f = Fixture::new();
+    let approval = f.request(false);
+    let old = f.home.join("old");
+    fs::rename(&f.path, &old).unwrap();
+    fs::create_dir(&f.path).unwrap();
+    for file in [".git", ".gitignore", "README.md"] {
+        fs::copy(old.join(file), f.path.join(file)).unwrap();
+    }
+    let report = f.confirm(&approval);
+    assert!(!report.removed);
+    let review = report.review.unwrap();
+    assert_eq!(review.outcome, RemovalOutcome::Changed);
+    assert!(review.safe);
+    assert_ne!(review.state.fingerprint, approval.expected.fingerprint);
+    assert!(f.path.join("README.md").is_file() && old.join("README.md").is_file());
+}
+
+#[test]
+fn recovery_metadata_cannot_be_used_after_the_index_changes() {
+    let f = Fixture::new();
+    let dir = f.admin();
+    let common = fs::canonicalize(f.repo.root.join(".git")).unwrap();
+    let backup = recovery::Backup::prepare(&f.path, &dir).unwrap();
+    backup.verify(&f.path, &common).unwrap();
+    f.write("README.md", "staged later");
+    f.git(&["add", "--", "README.md"]);
+    assert!(backup.verify(&f.path, &common).is_err());
+    assert!(backup.restore(&f.path, &common).is_err());
+    assert_eq!(f.git(&["show", ":README.md"]), "staged later");
+}
+
+#[test]
+fn an_ignored_cache_cannot_hide_a_nested_checkout() {
+    let f = Fixture::new();
+    let nested = f.path.join("target/local");
+    fs::create_dir_all(&nested).unwrap();
+    git_in(&nested, &["init", "-q", "-b", "inside"]);
+    f.write("target/local/data", "private work");
+    let preview = f.preview(false);
+    assert!(!preview.review.unwrap().safe);
+    assert!(preview
+        .inconclusive
+        .iter()
+        .any(|e| e.contains("nested Git repository")));
+    f.assert_blocked(RemoveBlocker::Inconclusive);
+    assert!(nested.join("data").exists());
+}

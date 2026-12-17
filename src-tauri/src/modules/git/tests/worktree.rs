@@ -48,11 +48,30 @@ fn the_ignored_summary_counts_both_kinds_and_samples_only_the_data() {
 fn existence_is_looked_up_through_the_workspace_env() {
     let dir = tempfile::tempdir().unwrap();
     let here = dir.path().to_string_lossy().into_owned();
-    assert!(entry_exists(&WorkspaceEnv::Local, &here));
-    assert!(!entry_exists(
-        &WorkspaceEnv::Local,
-        &format!("{here}/missing")
-    ));
+    assert!(entry_exists(&WorkspaceEnv::Local, &here).unwrap());
+    assert!(!entry_exists(&WorkspaceEnv::Local, &format!("{here}/missing")).unwrap());
+    std::fs::write(dir.path().join("file"), b"").unwrap();
+    assert!(entry_exists(&WorkspaceEnv::Local, &format!("{here}/file")).is_err());
+}
+
+#[test]
+fn wsl_checkout_paths_keep_linux_case_and_avoid_ambiguous_windows_spellings() {
+    let wsl = WorkspaceEnv::Wsl {
+        distro: "Ubuntu".into(),
+    };
+    assert!(check_wsl_path("/home/name/project ü").is_ok());
+    assert!(same_checkout(&wsl, "/home/Work/", "/home/Work"));
+    assert!(!same_checkout(&wsl, "/home/Work", "/home/work"));
+    for path in [
+        "C:/repo",
+        "../other",
+        "/mnt/c/../other",
+        "/home/name.",
+        "/home/a\\b",
+        "//share/name",
+    ] {
+        assert!(check_wsl_path(path).is_err(), "{path}");
+    }
 }
 
 #[test]

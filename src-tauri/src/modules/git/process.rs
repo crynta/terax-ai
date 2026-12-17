@@ -275,6 +275,64 @@ where
     run_git_full(workspace, cwd, args, timeout_secs, cap, false, options)
 }
 
+/// Worktree inspection must stay local even when a partial clone is missing
+/// objects. Stop the process at the cap: a partial answer is never evidence
+/// that a checkout is clean or that a branch has merged.
+pub(super) fn inspect_local(
+    repo: &super::utils::ResolvedGitDirectory,
+    mut args: Vec<OsString>,
+    stdin: Option<Vec<u8>>,
+    cap: usize,
+) -> Result<GitOutput> {
+    let mut options = RunOptions {
+        stdin,
+        ..Default::default()
+    };
+    if repo.workspace.is_wsl() {
+        // wsl.exe does not forward these environment variables. Only Git
+        // metadata is read there. Older clients may lack --no-lazy-fetch.
+        args.splice(
+            0..0,
+            [
+                "--no-optional-locks".into(),
+                "--no-lazy-fetch".into(),
+                "--no-replace-objects".into(),
+                "-c".into(),
+                "protocol.allow=never".into(),
+            ],
+        );
+    } else {
+        #[cfg(windows)]
+        args.splice(0..0, ["-c".into(), "core.longpaths=true".into()]);
+        options.env = vec![
+            ("GIT_NO_LAZY_FETCH".into(), "1".into()),
+            ("GIT_ALLOW_PROTOCOL".into(), "".into()),
+            ("GIT_NO_REPLACE_OBJECTS".into(), "1".into()),
+        ];
+    }
+    let result = run_git_full(
+        &repo.workspace,
+        Some(&repo.git_path),
+        args,
+        DEFAULT_TIMEOUT_SECS,
+        cap,
+        true,
+        options,
+    );
+    // core.longpaths covers files inside the checkout. Windows can still
+    // reject CreateProcess's working directory before Git starts.
+    #[cfg(windows)]
+    if !repo.workspace.is_wsl()
+        && repo.git_path.encode_utf16().count() >= 260
+        && matches!(&result, Err(GitError::Io(e)) if matches!(e.raw_os_error(), Some(206 | 267)))
+    {
+        return Err(GitError::Unsupported(
+            "Git cannot open this long worktree root. Move the checkout to a shorter path.",
+        ));
+    }
+    result
+}
+
 fn run_git_uncached<I, S>(
     workspace: &WorkspaceEnv,
     cwd: Option<&str>,

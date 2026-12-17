@@ -68,6 +68,28 @@ pub(crate) struct Store {
     state: State,
 }
 
+// The writer persists atomically. Listing tasks must not create the store or a lock.
+pub(super) fn read_tasks(home: &Path) -> Result<Vec<TaskRecord>> {
+    Ok(read_state(&home.join(".terax/task-worktrees.json"))?.tasks)
+}
+
+fn read_state(path: &Path) -> Result<State> {
+    let state = match File::open(path) {
+        Ok(file) => {
+            let mut bytes = Vec::new();
+            file.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+            if bytes.len() > 4 * 1024 * 1024 {
+                return Err(GitError::command("task store", "exceeds 4 MiB"));
+            }
+            serde_json::from_slice(&bytes)
+                .map_err(|e| GitError::command("task store", e.to_string()))?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(state)
+}
+
 impl Store {
     pub fn open(home: &Path) -> Result<Self> {
         let dir = home.join(".terax");
@@ -81,19 +103,7 @@ impl Store {
         lock.lock()
             .map_err(|e| GitError::command("task store lock", e.to_string()))?;
         let path = dir.join("task-worktrees.json");
-        let state = match File::open(&path) {
-            Ok(file) => {
-                let mut bytes = Vec::new();
-                file.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
-                if bytes.len() > 4 * 1024 * 1024 {
-                    return Err(GitError::command("task store", "exceeds 4 MiB"));
-                }
-                serde_json::from_slice(&bytes)
-                    .map_err(|e| GitError::command("task store", e.to_string()))?
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
-            Err(e) => return Err(e.into()),
-        };
+        let state = read_state(&path)?;
         Ok(Self {
             _lock: lock,
             path,
