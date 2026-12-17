@@ -1,10 +1,10 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde::de::DeserializeOwned;
+use tokio::sync::watch;
 
 use crate::modules::git::{
     self,
@@ -45,10 +45,32 @@ const LIMITS: Limits = Limits {
     stop_on_stdout_cap: true,
 };
 
+#[derive(Debug)]
+pub(super) struct Gh {
+    binary: OsString,
+    path: Option<OsString>,
+}
+
+impl Gh {
+    pub fn new(binary: impl Into<OsString>, path: Option<OsString>) -> Self {
+        Self {
+            binary: binary.into(),
+            path,
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn resolve() -> Self {
+        use crate::modules::lsp::env::{resolve_binary, server_env_overlay};
+        let path = server_env_overlay().get("PATH").map(OsString::from);
+        Self::new(resolve_binary("gh").unwrap_or_else(|| "gh".into()), path)
+    }
+}
+
 pub(super) struct Cli<'a> {
     pub repo: ResolvedGitDirectory,
-    pub cancelled: &'a AtomicBool,
-    pub gh: &'a OsStr,
+    pub cancelled: &'a watch::Receiver<bool>,
+    pub gh: Gh,
     pub deadline: Instant,
 }
 
@@ -56,7 +78,9 @@ impl<'a> Cli<'a> {
     pub fn open(
         registry: &WorkspaceRegistry,
         context: &PullRequestContext,
-        cancelled: &'a AtomicBool,
+        cancelled: &'a watch::Receiver<bool>,
+        gh: Gh,
+        deadline: Instant,
     ) -> Result<Self> {
         let workspace = WorkspaceEnv::from_option(context.workspace.clone());
         #[cfg(windows)]
@@ -74,8 +98,8 @@ impl<'a> Cli<'a> {
         let mut cli = Self {
             repo: authorize(&context.repo_root)?,
             cancelled,
-            gh: OsStr::new("gh"),
-            deadline: Instant::now() + Duration::from_secs(30),
+            gh,
+            deadline,
         };
         let root = cli.git(&["rev-parse", "--show-toplevel"])?;
         cli.repo = authorize(root.trim_end_matches(['\r', '\n']))?;
@@ -94,6 +118,9 @@ impl<'a> Cli<'a> {
             cmd.env_remove(name);
         }
         cmd.env_remove("GH_REPO");
+        if let Some(path) = &self.gh.path {
+            cmd.env("PATH", path);
+        }
         proc::hide_console(&mut cmd);
         Ok(cmd)
     }
@@ -115,7 +142,7 @@ impl<'a> Cli<'a> {
             timeout,
             LIMITS,
             input,
-            Some(&|| self.cancelled.load(Ordering::Acquire)),
+            Some(&|| *self.cancelled.borrow()),
         )
         .map_err(|e| match e.kind() {
             ErrorKind::Interrupted => Error::Cancelled,
@@ -148,22 +175,43 @@ impl<'a> Cli<'a> {
     }
 
     pub fn json<T: DeserializeOwned>(&self, args: &[&str], fields: &str) -> Result<T> {
-        let mut cmd = self.command(self.gh)?;
+        let mut cmd = self.command(&self.gh.binary)?;
         cmd.args(args).args(["--json", fields]);
         let output = self.run(&mut cmd, None, Error::Missing)?;
         match output.exit_code {
             Some(0) => (),
             Some(4) => return Err(Error::SignedOut.into()),
             Some(1 | 2) if args.first() == Some(&"auth") => return Err(Error::TooOld.into()),
-            Some(1 | 8) if args.starts_with(&["pr", "checks"]) && !output.stdout.is_empty() => (),
             _ => return Err(Error::GhFailed.into()),
         }
         serde_json::from_slice(&output.stdout).map_err(|_| Error::InvalidJson.into())
     }
 
+    pub fn graphql<T: DeserializeOwned>(
+        &self,
+        host: &str,
+        args: &[&str],
+        input: Option<serde_json::Value>,
+    ) -> Result<T> {
+        let mut cmd = self.command(&self.gh.binary)?;
+        cmd.args(["api", "graphql", "--hostname", host]).args(args);
+        let input = input.map(|v| {
+            cmd.args(["--input", "-"]);
+            v.to_string().into_bytes()
+        });
+        let output = self.run(&mut cmd, input, Error::Missing)?;
+        match output.exit_code {
+            Some(0) => {
+                serde_json::from_slice(&output.stdout).map_err(|_| Error::InvalidJson.into())
+            }
+            Some(4) => Err(Error::SignedOut.into()),
+            _ => Err(Error::GhFailed.into()),
+        }
+    }
+
     // gh pr create has no JSON mode. Its output is never interpreted.
     pub fn create(&self, args: &[&str], body: String) -> Result<()> {
-        let mut cmd = self.command(self.gh)?;
+        let mut cmd = self.command(&self.gh.binary)?;
         cmd.args(["pr", "create"])
             .args(args)
             .args(["--body-file", "-"]);

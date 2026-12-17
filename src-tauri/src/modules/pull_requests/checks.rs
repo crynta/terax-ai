@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use serde::Deserialize;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
@@ -18,10 +20,35 @@ pub(super) struct Check {
     #[serde(alias = "status")]
     state: String,
     conclusion: Option<String>,
+    workflow_name: Option<String>,
+    check_suite: Option<CheckSuite>,
+    #[serde(alias = "createdAt")]
     started_at: Option<String>,
     completed_at: Option<String>,
     #[serde(alias = "detailsUrl", alias = "targetUrl")]
     link: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckSuite {
+    created_at: Option<String>,
+    app: Option<Node>,
+    workflow_run: Option<WorkflowRun>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkflowRun {
+    event: String,
+    workflow: Option<Node>,
+    run_number: Option<u64>,
+    run_attempt: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Node {
+    id: String,
 }
 
 fn timestamp(value: Option<&str>) -> Option<OffsetDateTime> {
@@ -89,30 +116,113 @@ struct Rollup {
     status_check_rollup: Option<Vec<Check>>,
 }
 
-// List and view return at most 100 checks. Only pr checks can read further
-// pages, and its result doesn't include the commit it belongs to.
+const CHECKS_QUERY: &str = r#"query=query($owner: String!, $name: String!, $oid: GitObjectID!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) {
+      ... on Commit {
+        oid
+        statusCheckRollup {
+          contexts(first: 100, after: $endCursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              ... on StatusContext { context state targetUrl createdAt }
+              ... on CheckRun {
+                name status conclusion startedAt completedAt detailsUrl
+                checkSuite { createdAt app { id } workflowRun { event runNumber runAttempt workflow { id } } }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}"#;
+
+fn latest_runs(mut checks: Vec<Check>) -> Vec<Check> {
+    let mut latest = HashMap::new();
+    let mut keep = vec![true; checks.len()];
+    for (i, check) in checks.iter().enumerate() {
+        let suite = check.check_suite.as_ref();
+        let run = suite.and_then(|s| s.workflow_run.as_ref());
+        let key = (
+            &check.name,
+            suite.is_some(),
+            suite.and_then(|s| s.app.as_ref()).map(|app| &app.id),
+            run.map(|r| &r.event),
+            run.and_then(|r| r.workflow.as_ref())
+                .map(|workflow| &workflow.id),
+        );
+        let started = timestamp(check.started_at.as_deref())
+            .or_else(|| timestamp(suite?.created_at.as_deref()));
+        let order = (started, run.map(|r| (r.run_number, r.run_attempt)));
+        let (previous, index) = latest.entry(key).or_insert((order, i));
+        if order > *previous {
+            keep[*index] = false;
+            (*previous, *index) = (order, i);
+        } else if order < *previous {
+            keep[i] = false;
+        }
+    }
+    let mut keep = keep.into_iter();
+    checks.retain(|_| keep.next().unwrap());
+    checks
+}
+
+// The list projection stops at 100 and omits the workflow event. Resolve only
+// ambiguous or truncated rollups, using the immutable commit for every page.
 pub(super) fn complete_rollup(
     cli: &Cli<'_>,
     repo: &PullRequestRepository,
-    number: u32,
     head: &str,
     first_page: &[Check],
 ) -> Result<Option<Vec<Check>>> {
-    if first_page.len() < 100 {
+    let mut seen = HashSet::new();
+    if first_page.len() < 100
+        && first_page
+            .iter()
+            .all(|c| seen.insert((&c.name, &c.workflow_name)))
+    {
         return Ok(None);
     }
-
-    let number = number.to_string();
-    let slug = repo.slug();
-    let checks = cli.json(
-        &["pr", "checks", &number, "--repo", &slug],
-        "name,state,startedAt,completedAt,link",
+    let pages: Vec<serde_json::Value> = cli.graphql(
+        &repo.host,
+        &[
+            "--paginate",
+            "--slurp",
+            "-f",
+            CHECKS_QUERY,
+            "-f",
+            &format!("owner={}", repo.owner),
+            "-f",
+            &format!("name={}", repo.name),
+            "-f",
+            &format!("oid={head}"),
+        ],
+        None,
     )?;
-    let current: Rollup = cli.json(&["pr", "view", &number, "--repo", &slug], "headRefOid")?;
-    if current.head_ref_oid != head {
-        return Err(Error::HeadChanged.into());
+    let mut checks = Vec::new();
+    let count = pages.len();
+    if count == 0 {
+        return Err(Error::InvalidJson.into());
     }
-    Ok(Some(checks))
+    for (i, mut page) in pages.into_iter().enumerate() {
+        let commit = page
+            .pointer_mut("/data/repository/object")
+            .ok_or(Error::InvalidJson)?;
+        if commit["oid"] != head {
+            return Err(Error::HeadChanged.into());
+        }
+        let contexts = commit
+            .pointer_mut("/statusCheckRollup/contexts")
+            .ok_or(Error::InvalidJson)?;
+        if contexts["pageInfo"]["hasNextPage"] != (i + 1 < count) {
+            return Err(Error::InvalidJson.into());
+        }
+        let nodes = contexts.get_mut("nodes").ok_or(Error::InvalidJson)?.take();
+        let rows: Vec<Check> = serde_json::from_value(nodes).map_err(|_| Error::InvalidJson)?;
+        checks.extend(rows);
+    }
+    Ok(Some(latest_runs(checks)))
 }
 
 pub(super) fn for_pull_request(
@@ -161,7 +271,7 @@ pub(super) fn fetch(
         return Err(Error::HeadChanged.into());
     }
     let checks = view.status_check_rollup.unwrap_or_default();
-    let checks = complete_rollup(cli, repo, number, &view.head_ref_oid, &checks)?.unwrap_or(checks);
+    let checks = complete_rollup(cli, repo, &view.head_ref_oid, &checks)?.unwrap_or(checks);
     Ok((
         view.head_ref_oid,
         checks.into_iter().map(Check::detail).collect(),

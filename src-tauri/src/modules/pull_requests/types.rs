@@ -26,6 +26,7 @@ pub enum PullRequestStatus {
     Missing,
     TooOld,
     SignedOut,
+    RefreshRequired,
     NoGithubRemote,
     ChooseRepository { choices: Vec<PullRequestRepository> },
     Ready { repository: PullRequestRepository },
@@ -136,6 +137,7 @@ pub enum PullRequestErrorKind {
     Missing,
     TooOld,
     SignedOut,
+    RefreshRequired,
     NoGithubRemote,
     ChooseRepository,
     WrongHost,
@@ -169,6 +171,9 @@ impl From<PullRequestErrorKind> for PullRequestError {
             Missing => "Install GitHub CLI in this workspace environment.",
             TooOld => "Update GitHub CLI to a version with JSON authentication status.",
             SignedOut => "Sign in with GitHub CLI for this host and try again.",
+            RefreshRequired => {
+                "Run gh auth status in a terminal to refresh your sign-in, then retry."
+            }
             NoGithubRemote => "Add a GitHub remote to this repository.",
             ChooseRepository => "Select a GitHub repository from the available remotes.",
             WrongHost => "Choose a base repository on the same host as the upstream branch.",

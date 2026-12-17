@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use serde::Deserialize;
+use serde_json::{json, Value};
 
 use crate::modules::git::refs::is_plausible_ref_name;
 
@@ -91,7 +92,7 @@ impl Row {
             _ => return Err(PullRequestErrorKind::InvalidJson.into()),
         };
         let checks = self.status_check_rollup.as_deref().unwrap_or_default();
-        let complete = checks::complete_rollup(cli, base, r.number, &r.head_ref_oid, checks)?;
+        let complete = checks::complete_rollup(cli, base, &r.head_ref_oid, checks)?;
         Ok(PullRequest {
             number: r.number,
             url: r.url.clone(),
@@ -209,6 +210,48 @@ pub(super) fn for_branches(
         .collect())
 }
 
+// A qualified --head identifies a user, but cannot select one of several
+// repositories owned by the same organization.
+fn organization_fork(
+    cli: &Cli<'_>,
+    repos: &RepositorySet,
+    source: &PullRequestRepository,
+) -> Result<Option<(String, String)>> {
+    if source == &repos.base || source.owner.eq_ignore_ascii_case(&repos.login) {
+        return Ok(None);
+    }
+
+    let response: Value = cli.graphql(
+        &source.host,
+        &[],
+        Some(json!({
+            "query": "query($baseOwner:String!, $base:String!, $forkOwner:String!, $fork:String!) {
+            base:repository(owner:$baseOwner,name:$base) { id }
+            fork:repository(owner:$forkOwner,name:$fork) { id owner { __typename } }
+        }",
+            "variables": {
+                "baseOwner": repos.base.owner, "base": repos.base.name,
+                "forkOwner": source.owner, "fork": source.name,
+            }
+        })),
+    )?;
+    let data = &response["data"];
+    match data["fork"]["owner"]["__typename"].as_str() {
+        Some("User") => Ok(None),
+        Some("Organization") => {
+            let id = |key: &str| {
+                data[key]["id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .ok_or(PullRequestErrorKind::InvalidJson)
+            };
+            Ok(Some((id("base")?, id("fork")?)))
+        }
+        _ => Err(PullRequestErrorKind::InvalidJson.into()),
+    }
+}
+
 pub(super) fn create(
     cli: &Cli<'_>,
     service: &PullRequestService,
@@ -235,9 +278,13 @@ pub(super) fn create(
     }
     let repos = RepositorySet::resolve(cli, selected)?;
     let source = repos.head(&branch.remote)?;
+    let fork = organization_fork(cli, &repos, source)?;
     // Authentication can take long enough for a checkout or commit to intervene.
     if Branch::current(cli)?.as_ref() != Some(&branch) {
         return Err(Error::HeadChanged.into());
+    }
+    if !branch.upstream_matches(cli)? {
+        return Err(Error::UpstreamChanged.into());
     }
     let slug = repos.base.slug();
     let head = if source == &repos.base {
@@ -245,6 +292,45 @@ pub(super) fn create(
     } else {
         format!("{}:{}", source.owner, branch.remote_branch)
     };
+    let matches_request = |r: &Reference| {
+        r.valid(&repos.base)
+            && r.matches(source, &branch.remote_branch)
+            && r.head_ref_oid == branch.commit
+            && r.base_ref_name == request.base
+    };
+    if let Some((base_id, head_id)) = fork {
+        let response = cli.graphql::<Value>(
+            &source.host,
+            &[],
+            Some(json!({
+                "query": "mutation($input:CreatePullRequestInput!) {
+                createPullRequest(input:$input) { pullRequest {
+                    number url headRefOid headRefName baseRefName
+                    headRepositoryOwner { login } headRepository { name }
+                } }
+            }",
+                "variables": { "input": {
+                    "repositoryId": base_id, "headRepositoryId": head_id,
+                    "baseRefName": request.base, "headRefName": branch.remote_branch,
+                    "title": request.title, "body": request.body, "draft": request.draft,
+                }}
+            })),
+        );
+        service.branches.clear();
+        let mut response = response.map_err(creation_error)?;
+        let pr = response
+            .pointer_mut("/data/createPullRequest/pullRequest")
+            .ok_or(Error::CreateUnconfirmed)?
+            .take();
+        let row: Reference = serde_json::from_value(pr).map_err(|_| Error::CreateUnconfirmed)?;
+        if !matches_request(&row) {
+            return Err(Error::CreateUnconfirmed.into());
+        }
+        return Ok(CreatePullRequestResult::Created {
+            number: row.number,
+            url: row.url,
+        });
+    }
     let mut args = vec![
         "--repo",
         &slug,
@@ -281,12 +367,7 @@ pub(super) fn create(
             CREATED_FIELDS,
         )
         .map_err(creation_error)?;
-    let mut matches = rows.into_iter().filter(|r| {
-        r.valid(&repos.base)
-            && r.matches(source, &branch.remote_branch)
-            && r.head_ref_oid == branch.commit
-            && r.base_ref_name == request.base
-    });
+    let mut matches = rows.into_iter().filter(matches_request);
     let row = matches.next().ok_or(Error::CreateUnconfirmed)?;
     if matches.next().is_some() {
         return Err(Error::CreateUnconfirmed.into());

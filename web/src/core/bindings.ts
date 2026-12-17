@@ -2057,7 +2057,7 @@ export type PullRequestError = {
 	choices: PullRequestRepository[],
 };
 
-export type PullRequestErrorKind = "invalidInput" | "outsideWorkspace" | "git" | "missing" | "tooOld" | "signedOut" | "noGithubRemote" | "chooseRepository" | "wrongHost" | "detachedHead" | "upstreamChanged" | "headChanged" | "busy" | "cancelled" | "timedOut" | "tooLarge" | "invalidJson" | "ghFailed" | "createUnconfirmed";
+export type PullRequestErrorKind = "invalidInput" | "outsideWorkspace" | "git" | "missing" | "tooOld" | "signedOut" | "refreshRequired" | "noGithubRemote" | "chooseRepository" | "wrongHost" | "detachedHead" | "upstreamChanged" | "headChanged" | "busy" | "cancelled" | "timedOut" | "tooLarge" | "invalidJson" | "ghFailed" | "createUnconfirmed";
 
 export type PullRequestRepository = {
 	host: string,
@@ -2067,7 +2067,7 @@ export type PullRequestRepository = {
 
 export type PullRequestState = "OPEN" | "MERGED" | "CLOSED";
 
-export type PullRequestStatus = { kind: "missing" } | { kind: "tooOld" } | { kind: "signedOut" } | { kind: "noGithubRemote" } | { kind: "chooseRepository"; choices: PullRequestRepository[] } | { kind: "ready"; repository: PullRequestRepository };
+export type PullRequestStatus = { kind: "missing" } | { kind: "tooOld" } | { kind: "signedOut" } | { kind: "refreshRequired" } | { kind: "noGithubRemote" } | { kind: "chooseRepository"; choices: PullRequestRepository[] } | { kind: "ready"; repository: PullRequestRepository };
 
 export type PullRequest_Deserialize = {
 	number: number,

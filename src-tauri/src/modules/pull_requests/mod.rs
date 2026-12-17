@@ -10,20 +10,21 @@ mod types;
 pub use types::*;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tauri::{Manager, WebviewWindow};
+use tokio::sync::watch;
 
 use crate::modules::workspace::WorkspaceRegistry;
 
 use cache::Cache;
-use process::Cli;
+use process::{Cli, Gh};
 use repository::RepositorySet;
 use types::{PullRequestErrorKind as Error, Result};
 
 type RequestKey = (String, String);
-type Active = Arc<Mutex<HashMap<RequestKey, Arc<AtomicBool>>>>;
+type Active = Arc<Mutex<HashMap<RequestKey, watch::Sender<bool>>>>;
 
 #[derive(Default)]
 pub struct PullRequestService {
@@ -35,7 +36,7 @@ pub struct PullRequestService {
 struct Request {
     active: Active,
     key: RequestKey,
-    cancelled: Arc<AtomicBool>,
+    cancelled: watch::Receiver<bool>,
 }
 
 impl Drop for Request {
@@ -54,8 +55,8 @@ impl PullRequestService {
         if active.len() >= 16 || active.contains_key(&key) {
             return Err(Error::Busy.into());
         }
-        let cancelled = Arc::new(AtomicBool::new(false));
-        active.insert(key.clone(), cancelled.clone());
+        let (sender, cancelled) = watch::channel(false);
+        active.insert(key.clone(), sender);
         Ok(Request {
             active: self.active.clone(),
             key,
@@ -66,13 +67,29 @@ impl PullRequestService {
     fn cancel(&self, window: &str, id: Option<&str>) {
         for ((owner, request), flag) in self.active.lock().unwrap().iter() {
             if owner == window && id.is_none_or(|id| id == request) {
-                flag.store(true, Ordering::Release);
+                flag.send_replace(true);
             }
         }
     }
 
     pub(crate) fn cancel_window(&self, window: &str) {
         self.cancel(window, None);
+    }
+}
+
+#[cfg(any(unix, test))]
+async fn login_path(
+    request: &Request,
+    deadline: Instant,
+    resolve: impl FnOnce() -> Gh + Send + 'static,
+) -> Result<Gh> {
+    let mut cancelled = request.cancelled.clone();
+    // The shared login-shell capture can finish for other callers after this one leaves.
+    tokio::select! {
+        biased;
+        _ = cancelled.wait_for(|stop| *stop) => Err(Error::Cancelled.into()),
+        _ = tokio::time::sleep_until(deadline.into()) => Err(Error::TimedOut.into()),
+        result = tokio::task::spawn_blocking(resolve) => result.map_err(|_| Error::GhFailed.into()),
     }
 }
 
@@ -86,10 +103,15 @@ async fn run<T: Send + 'static>(
     let request = window
         .state::<PullRequestService>()
         .start(window.label(), &context.request_id)?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    #[cfg(unix)]
+    let gh = login_path(&request, deadline, Gh::resolve).await?;
+    #[cfg(windows)]
+    let gh = Gh::new("gh", None);
     tauri::async_runtime::spawn_blocking(move || {
         let service = window.state::<PullRequestService>();
         let registry = window.state::<WorkspaceRegistry>();
-        let cli = Cli::open(&registry, &context, &request.cancelled)?;
+        let cli = Cli::open(&registry, &context, &request.cancelled, gh, deadline)?;
         operation(&cli, &service, context.repository.as_ref())
     })
     .await

@@ -8,7 +8,24 @@ fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
     let command = match (&*args[0], &*args[1]) {
         ("auth", "status") => "auth",
-        ("pr", name @ ("create" | "list" | "view" | "checks")) => name,
+        ("pr", name @ ("create" | "list" | "view")) => name,
+        ("api", "graphql") if args.iter().any(|a| a == "--paginate") => {
+            assert!(args.iter().any(|a| a == "--slurp"));
+            assert!(args.iter().any(|a| a.contains("object(oid: $oid)")));
+            "checks"
+        }
+        ("api", "graphql") => {
+            assert!(args.windows(2).any(|p| p == ["--input", "-"]));
+            let mut input = String::new();
+            io::stdin().read_to_string(&mut input).unwrap();
+            let name = if input.contains("CreatePullRequestInput") {
+                "mutation"
+            } else {
+                "repos"
+            };
+            fs::write(format!(".git/{name}.json"), input).unwrap();
+            name
+        }
         _ => panic!("unexpected command"),
     };
     assert_eq!(env::var("GH_PROMPT_DISABLED").unwrap(), "1");
@@ -19,8 +36,11 @@ fn main() {
     if command == "auth" {
         assert!(args.iter().any(|arg| arg == "--no-refresh"));
         assert!(args.iter().any(|arg| arg == "--jq"));
+        if let Ok(oid) = fs::read_to_string(".git/fetch-during-auth") {
+            fs::write(".git/refs/remotes/origin/main", oid).unwrap();
+        }
     }
-    if command != "create" {
+    if args[0] != "api" && command != "create" {
         assert!(args.iter().any(|arg| arg == "--json"));
     }
     let mut log = OpenOptions::new()

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use crate::modules::git::refs::is_plausible_ref_name;
 
@@ -20,6 +21,23 @@ struct Account {
     active: bool,
     state: String,
     login: String,
+    #[serde(default)]
+    refreshable: bool,
+    #[serde(rename = "expiresAt")]
+    expires_at: Option<String>,
+}
+
+impl Account {
+    fn needs_refresh(&self, now: OffsetDateTime) -> bool {
+        // gh can rotate its shared credential ten minutes early. Keep the whole
+        // request outside that window so even a hard cancellation is safe.
+        self.refreshable
+            && self
+                .expires_at
+                .as_deref()
+                .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+                .is_none_or(|expiry| expiry <= now + time::Duration::minutes(11))
+    }
 }
 
 pub(super) struct RepositorySet {
@@ -37,6 +55,8 @@ impl Repository {
         let (host, path) = if raw.contains("://") {
             let url = tauri::Url::parse(raw).ok()?;
             if !matches!(url.scheme(), "https" | "http" | "ssh" | "git")
+                || !(url.username().is_empty()
+                    || (url.scheme() == "ssh" && url.username() == "git"))
                 || url.password().is_some()
                 || url.query().is_some()
                 || url.fragment().is_some()
@@ -87,20 +107,39 @@ impl Repository {
 
 impl RepositorySet {
     pub fn resolve(cli: &Cli<'_>, selected: Option<&Repository>) -> Result<Self> {
-        // Exclude URLs with embedded credentials before git writes them to the pipe.
+        // Filter both the URL and the rewrite base in Git, before either reaches stdout.
         let config = cli.git(&[
             "config",
             "--null",
             "--get-regexp",
-            r"^remote\..*\.url$",
+            r"^(remote\..*\.url|url\.(git@|ssh://git@)?[^@?#]+\.insteadof)$",
             r"^(git@|ssh://git@)?[^@?#]+$",
         ])?;
-        let mut remotes: Vec<_> = config
+        let entries = config
             .split_terminator('\0')
-            .filter_map(|entry| {
-                let (key, url) = entry.split_once('\n')?;
+            .filter_map(|entry| entry.split_once('\n'));
+        let rewrites: Vec<_> = entries
+            .clone()
+            .filter_map(|(key, prefix)| {
+                let base = key.strip_prefix("url.")?.strip_suffix(".insteadof")?;
+                Some((prefix, base))
+            })
+            .collect();
+        let mut remotes: Vec<_> = entries
+            .filter_map(|(key, url)| {
                 let remote = key.strip_prefix("remote.")?.strip_suffix(".url")?;
-                Some((remote.to_owned(), Repository::from_remote(url)?))
+                // Git applies the longest matching insteadOf prefix once, first on ties.
+                let rewrite = rewrites
+                    .iter()
+                    .rev()
+                    .filter(|(prefix, _)| url.starts_with(prefix))
+                    .max_by_key(|(prefix, _)| prefix.len());
+                let effective =
+                    rewrite.map(|(prefix, base)| format!("{base}{}", &url[prefix.len()..]));
+                Some((
+                    remote.to_owned(),
+                    Repository::from_remote(effective.as_deref().unwrap_or(url))?,
+                ))
             })
             .collect();
         if remotes.is_empty() {
@@ -114,7 +153,7 @@ impl RepositorySet {
             "--active",
             "--no-refresh",
             "--jq",
-            "{hosts: (.hosts | with_entries(.value |= map({active, state, login})))}",
+            "{hosts: (.hosts | with_entries(.value |= map({active, state, login, refreshable: (.refreshable // false), expiresAt: .tokenExpiresAt})))}",
         ];
         if remotes.iter().all(|(_, repo)| &repo.host == host) {
             args.extend(["--hostname", host]);
@@ -145,6 +184,9 @@ impl RepositorySet {
             .and_then(|accounts| accounts.iter().find(|a| a.active))
             .ok_or(Error::SignedOut)?;
         match account.state.as_str() {
+            "success" if account.needs_refresh(OffsetDateTime::now_utc()) => {
+                return Err(Error::RefreshRequired.into())
+            }
             "success" if !account.login.is_empty() => (),
             "timeout" => return Err(Error::TimedOut.into()),
             "error" | "refresh_expired" => return Err(Error::SignedOut.into()),
@@ -166,6 +208,7 @@ impl RepositorySet {
                 Error::Missing => Status::Missing,
                 Error::TooOld => Status::TooOld,
                 Error::SignedOut => Status::SignedOut,
+                Error::RefreshRequired => Status::RefreshRequired,
                 Error::NoGithubRemote => Status::NoGithubRemote,
                 Error::ChooseRepository => Status::ChooseRepository { choices: e.choices },
                 _ => return Err(e),

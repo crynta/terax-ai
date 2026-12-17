@@ -16,7 +16,7 @@ const BODY: &str = "First line\r\n\n\"quoted\" body\nRésumé 日本語\n";
 struct Fixture {
     repo: TestRepo,
     gh: PathBuf,
-    cancelled: AtomicBool,
+    cancelled: watch::Receiver<bool>,
     service: PullRequestService,
 }
 
@@ -48,7 +48,7 @@ impl Fixture {
         let this = Self {
             repo,
             gh,
-            cancelled: AtomicBool::new(false),
+            cancelled: watch::channel(false).1,
             service: PullRequestService::default(),
         };
         this.login(HOST, "alice");
@@ -102,9 +102,14 @@ impl Fixture {
             workspace: None,
             repository: None,
         };
-        let mut cli = Cli::open(&self.repo.registry, &context, &self.cancelled).unwrap();
-        cli.gh = self.gh.as_os_str();
-        cli
+        Cli::open(
+            &self.repo.registry,
+            &context,
+            &self.cancelled,
+            Gh::new(&self.gh, None),
+            Instant::now() + Duration::from_secs(30),
+        )
+        .unwrap()
     }
 }
 
@@ -156,9 +161,9 @@ fn status_distinguishes_unavailable_cli_auth_and_remotes() {
     assert!(!f.repo.exists(".git/calls"));
     f.remote("origin", "git@github.com:org/terax.git");
     let absent = f.repo.root.join("missing");
-    cli.gh = absent.as_os_str();
+    cli.gh = Gh::new(absent, None);
     assert_eq!(status(&cli, None).unwrap(), Missing);
-    cli.gh = f.gh.as_os_str();
+    cli.gh = Gh::new(&f.gh, None);
     f.repo.write(".git/auth.code", "1");
     assert_eq!(status(&cli, None).unwrap(), TooOld);
     f.repo.write(".git/auth.code", "0");
@@ -301,6 +306,12 @@ fn one_list_handles_drafts_history_forks_and_reused_branch_names() {
     assert_eq!(f.calls(), "auth\nlist\nauth\nauth\nlist\n");
 }
 
+fn page(sha: &str, nodes: Value, more: bool) -> Value {
+    json!({"data":{"repository":{"object":{"oid":sha,"statusCheckRollup":{
+        "contexts":{"nodes":nodes, "pageInfo":{"hasNextPage":more}}
+    }}}}})
+}
+
 #[test]
 fn checks_preserve_status_links_and_nullable_durations() {
     let f = Fixture::new();
@@ -326,9 +337,12 @@ fn checks_preserve_status_links_and_nullable_durations() {
     f.respond("view", json!({"headRefOid":SHA,"statusCheckRollup":many}));
     f.respond(
         "checks",
-        json!([{"name":"pending","state":"PENDING","link":""}]),
+        json!([page(
+            SHA,
+            json!([{"name":"pending","state":"PENDING","link":""}]),
+            false
+        )]),
     );
-    f.repo.write(".git/checks.code", "8");
     assert_eq!(fetch().unwrap().1[0].state, CheckState::Running);
     f.respond(
         "view",
@@ -344,20 +358,27 @@ fn counts_every_page_and_rejects_checks_from_a_different_commit() {
     let mut pr = row(17, "main", "OPEN");
     pr["statusCheckRollup"] = json!(vec![json!({"name":"test","status":"QUEUED"}); 100]);
     f.respond("list", json!([pr]));
-    let mut checks = vec![json!({"name":"test","state":"SUCCESS"}); 100];
-    checks.push(json!({"name":"last","state":"FAILURE"}));
-    f.respond("checks", json!(checks));
-    f.repo.write(".git/checks.code", "1");
+    let checks: Vec<_> = (0..100)
+        .map(|i| json!({"name":format!("test {i}"),"state":"SUCCESS"}))
+        .collect();
+    let first = page(SHA, json!(checks), true);
+    let last = json!([{"name":"last","state":"FAILURE"}]);
     let cli = f.cli();
     let list = || pulls::for_branches(&cli, &f.service, None, vec!["main".into()]);
-    f.respond("view", json!({"headRefOid":"b".repeat(40)}));
+    f.respond(
+        "checks",
+        json!([first, page(&"b".repeat(40), last.clone(), false)]),
+    );
     assert_eq!(list().unwrap_err().kind, Error::HeadChanged);
-    f.respond("view", json!({"headRefOid":SHA}));
+    f.respond("checks", json!([first]));
+    assert_eq!(list().unwrap_err().kind, Error::InvalidJson);
+    f.respond("checks", json!([first, page(SHA, last, false)]));
     let result = list().unwrap();
     let counts = &result[0].pull_request.as_ref().unwrap().checks;
     assert_eq!(counts.passed, 100);
     assert_eq!(counts.failed, 1);
     assert_eq!(counts.running, 0);
+    assert!(f.args("checks").contains(&format!("oid={SHA}")));
 }
 
 #[test]
@@ -489,9 +510,9 @@ fn cancellation_is_window_scoped_and_stops_a_running_child() {
         assert_eq!(handle.join().unwrap().unwrap_err().kind, Error::Cancelled);
     });
     assert!(f.repo.exists(".git/view.args"));
-    assert!(!other.cancelled.load(Ordering::Acquire));
+    assert!(!*other.cancelled.borrow());
     f.service.cancel_window("second");
-    assert!(other.cancelled.load(Ordering::Acquire));
+    assert!(*other.cancelled.borrow());
     drop(r);
     assert!(f.service.start("main", "request").is_ok());
     let mut cli = f.cli();
@@ -520,7 +541,7 @@ fn a_grant_for_a_subdirectory_does_not_authorize_the_parent_repo() {
         repository: None,
     };
     assert!(
-        matches!(Cli::open(&registry, &context, &AtomicBool::new(false)), Err(e) if e.kind == Error::OutsideWorkspace)
+        matches!(Cli::open(&registry, &context, &watch::channel(false).1, Gh::new("gh", None), Instant::now() + Duration::from_secs(30)), Err(e) if e.kind == Error::OutsideWorkspace)
     );
 }
 
@@ -615,6 +636,278 @@ fn refuses_bad_input_and_unrelated_hosts_before_creating() {
         Error::WrongHost
     );
     assert_eq!(f.calls(), "auth\n");
+}
+
+#[test]
+fn superseded_runs_do_not_hide_distinct_workflows_or_events() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    let run = |workflow, event, minute, conclusion| {
+        json!({
+            "name":"test","workflowName":"ci","status":"COMPLETED","conclusion":conclusion,
+            "startedAt":format!("2026-01-01T10:{minute:02}:00Z"),
+            "checkSuite":{"app":{"id":"app"},"workflowRun":{"event":event,"workflow":{"id":workflow}}}
+        })
+    };
+    let rows = json!([
+        run("one", "push", 2, "SUCCESS"),
+        run("one", "push", 1, "CANCELLED"),
+        run("one", "pull_request", 3, "SKIPPED"),
+        run("two", "push", 4, "FAILURE")
+    ]);
+    let projection = json!([{"name":"test","workflowName":"ci","status":"COMPLETED","conclusion":"CANCELLED"},
+        {"name":"test","workflowName":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]);
+    let mut pr = row(9, "main", "OPEN");
+    pr["statusCheckRollup"] = projection.clone();
+    f.respond("list", json!([pr]));
+    f.respond(
+        "view",
+        json!({"headRefOid":SHA,"statusCheckRollup":projection}),
+    );
+    f.respond("checks", json!([page(SHA, rows, false)]));
+    let cli = f.cli();
+    let result = pulls::for_branches(&cli, &f.service, None, vec!["main".into()]).unwrap();
+    assert_eq!(
+        result[0].pull_request.as_ref().unwrap().checks,
+        CheckCounts {
+            passed: 1,
+            failed: 1,
+            running: 0,
+            skipped: 1
+        }
+    );
+    let checks = checks::for_pull_request(&cli, &f.service, None, 9, Some(SHA.into())).unwrap();
+    assert_eq!(
+        checks.iter().map(|c| c.state).collect::<Vec<_>>(),
+        [CheckState::Passed, CheckState::Skipped, CheckState::Failed]
+    );
+}
+
+#[test]
+fn longest_url_rewrite_wins_and_embedded_logins_are_excluded() {
+    let f = Fixture::new();
+    f.remote("origin", "work:org/terax.git");
+    f.repo.git(&[
+        "config",
+        "url.https://elsewhere.invalid/.insteadOf",
+        "work:",
+    ]);
+    f.repo.git(&[
+        "config",
+        "url.https://github.com/org/.insteadOf",
+        "work:org/",
+    ]);
+    let cli = f.cli();
+    assert_eq!(
+        status(&cli, None).unwrap(),
+        PullRequestStatus::Ready {
+            repository: repository(HOST, "org")
+        }
+    );
+    assert!(f.args("auth").windows(2).any(|p| p == ["--hostname", HOST]));
+    f.repo
+        .git(&["remote", "set-url", "origin", "private:org/terax.git"]);
+    f.repo.git(&[
+        "config",
+        "url.https://user@github.com/.insteadOf",
+        "private:",
+    ]);
+    assert_eq!(
+        status(&cli, None).unwrap(),
+        PullRequestStatus::NoGithubRemote
+    );
+}
+
+#[test]
+fn a_refresh_window_stops_before_any_command_that_may_rotate_credentials() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    f.track("origin", "main");
+    let cli = f.cli();
+    for expiry in [Value::Null, json!("2000-01-01T00:00:00Z")] {
+        f.respond(
+            "auth",
+            json!({"hosts":{HOST:[{"active":true,"login":"alice","state":"success",
+            "refreshable":true,"expiresAt":expiry}]}}),
+        );
+        assert_eq!(
+            status(&cli, None).unwrap(),
+            PullRequestStatus::RefreshRequired
+        );
+        assert_eq!(
+            pulls::for_branches(&cli, &f.service, None, vec!["main".into()])
+                .unwrap_err()
+                .kind,
+            Error::RefreshRequired
+        );
+        assert_eq!(
+            checks::for_pull_request(&cli, &f.service, None, 1, None)
+                .unwrap_err()
+                .kind,
+            Error::RefreshRequired
+        );
+        assert_eq!(
+            pulls::create(&cli, &f.service, None, create_request())
+                .unwrap_err()
+                .kind,
+            Error::RefreshRequired
+        );
+    }
+    assert!(f.calls().lines().all(|c| c == "auth"));
+    f.respond(
+        "auth",
+        json!({"hosts":{HOST:[{"active":true,"login":"alice","state":"success",
+        "refreshable":true,"expiresAt":"2099-01-01T00:00:00Z"}]}}),
+    );
+    assert!(matches!(
+        status(&cli, None).unwrap(),
+        PullRequestStatus::Ready { .. }
+    ));
+}
+
+#[test]
+fn an_upstream_that_moves_during_auth_stops_creation() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    f.track("origin", "main");
+    f.repo.git(&["checkout", "-qb", "newer"]);
+    f.repo.write("b", "remote change");
+    f.repo.commit_all("new upstream tip");
+    f.repo.write(
+        ".git/fetch-during-auth",
+        &f.repo.git(&["rev-parse", "HEAD"]),
+    );
+    f.repo.git(&["checkout", "-q", "main"]);
+    let err = pulls::create(&f.cli(), &f.service, None, create_request()).unwrap_err();
+    assert_eq!(err.kind, Error::UpstreamChanged);
+    assert_eq!(f.calls(), "auth\n");
+}
+
+#[test]
+fn organization_fork_is_identified_by_repository_id() {
+    let f = Fixture::new();
+    f.remote("upstream", "git@github.com:org/terax.git");
+    f.remote("origin", "git@github.com:org/terax-fork.git");
+    let sha = f.track("origin", "topic");
+    let base = repository(HOST, "org");
+    f.respond("repos",json!({"data":{"base":{"id":"base"},"fork":{"id":"fork","owner":{"__typename":"Organization"}}}}));
+    let mut created = row(21, "topic", "OPEN");
+    created["headRepository"]["name"] = json!("terax-fork");
+    created["headRefOid"] = json!(sha);
+    f.respond(
+        "mutation",
+        json!({"data":{"createPullRequest":{"pullRequest":created}}}),
+    );
+    let create = || pulls::create(&f.cli(), &f.service, Some(&base), create_request());
+    assert!(matches!(
+        create().unwrap(),
+        CreatePullRequestResult::Created { number: 21, .. }
+    ));
+    assert_eq!(f.calls(), "auth\nrepos\nmutation\n");
+    let args = f.args("mutation");
+    assert!(args.windows(2).any(|p| p == ["--hostname", HOST]));
+    assert!(!args.iter().any(|a| a.contains(BODY)));
+    let input: Value = serde_json::from_str(&f.repo.read(".git/mutation.json")).unwrap();
+    let pr = &input["variables"]["input"];
+    assert_eq!(pr["repositoryId"], "base");
+    assert_eq!(pr["headRepositoryId"], "fork");
+    assert_eq!(pr["headRefName"], "topic");
+    assert_eq!(pr["body"], BODY);
+    assert_eq!(pr["title"], TITLE);
+    assert_eq!(pr["draft"], true);
+    created["headRepository"]["name"] = json!("wrong");
+    f.respond(
+        "mutation",
+        json!({"data":{"createPullRequest":{"pullRequest":created}}}),
+    );
+    assert_eq!(create().unwrap_err().kind, Error::CreateUnconfirmed);
+}
+
+#[tokio::test]
+async fn caller_can_leave_while_the_login_shell_is_stuck() {
+    let service = PullRequestService::default();
+    for cancel in [true, false] {
+        let request = service.start("main", "lookup").unwrap();
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let (finish, wait) = std::sync::mpsc::channel();
+        let lookup = login_path(
+            &request,
+            Instant::now() + Duration::from_millis(300),
+            move || {
+                let _ = ready.send(());
+                let _ = wait.recv_timeout(Duration::from_secs(5));
+                Gh::new("gh", None)
+            },
+        );
+        let (result, _) = tokio::join!(lookup, async {
+            started.await.unwrap();
+            if cancel {
+                service.cancel_window("main");
+            }
+        });
+        finish.send(()).unwrap();
+        assert_eq!(
+            result.unwrap_err().kind,
+            if cancel {
+                Error::Cancelled
+            } else {
+                Error::TimedOut
+            }
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn gui_launch_finds_gh_and_passes_the_login_path_to_git() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    const BIN: &str = "TERAX_TEST_LOGIN_BIN";
+    if let Some(bin) = std::env::var_os(BIN) {
+        let root = PathBuf::from(bin);
+        let registry = WorkspaceRegistry::default();
+        registry.authorize(&root).unwrap();
+        let context = PullRequestContext {
+            request_id: "lookup".into(),
+            repo_root: root.to_string_lossy().into_owned(),
+            workspace: None,
+            repository: None,
+        };
+        let cancelled = watch::channel(false).1;
+        let cli = Cli::open(
+            &registry,
+            &context,
+            &cancelled,
+            Gh::resolve(),
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+        let marker: Value = cli.json(&["pr", "view", "1"], "number").unwrap();
+        assert_eq!(marker["number"], 42);
+        return;
+    }
+    // A child gives the login environment cache and PATH their own lifetime.
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap().join("brew bin");
+    fs::create_dir(&dir).unwrap();
+    for (name, body) in [
+        ("shell", "printf 'PATH=%s\\0' \"$TERAX_TEST_LOGIN_BIN\""),
+        ("gh", "exec git probe"),
+        ("git", "if [ \"$1\" = probe ]; then printf '{\"number\":42}'; else printf '%s\\n' \"$PWD\"; fi"),
+    ] {
+        let file = dir.join(name);
+        fs::write(&file,format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(file,fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let status = Command::new(std::env::current_exe().unwrap())
+        .arg("gui_launch_finds_gh_and_passes_the_login_path_to_git")
+        .env(BIN, &dir)
+        .env("PATH", "/no-user-tools")
+        .env("SHELL", dir.join("shell"))
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
 
 #[cfg(windows)]
