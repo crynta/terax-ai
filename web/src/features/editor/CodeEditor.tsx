@@ -43,8 +43,12 @@ const externalContent = Annotation.define<boolean>();
 const supplemental = new Compartment();
 const theme = new Compartment();
 const readOnly = new Compartment();
-const editorSetup = [basicSetup(), keymap.of([indentWithTab])];
+const editorSetup = [
+  basicSetup({ searchKeymap: false }),
+  keymap.of([indentWithTab]),
+];
 const diffSetup = basicSetup({
+  searchKeymap: false,
   highlightActiveLine: false,
   highlightActiveLineGutter: false,
 });

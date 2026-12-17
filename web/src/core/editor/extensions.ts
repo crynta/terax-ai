@@ -47,7 +47,7 @@ export function wordWrapExtension(column: number | null): Extension {
 // Only what basicSetup doesn't already cover, to avoid duplicate extensions.
 // basicSetup gives us line numbers, fold gutter, history, indentOnInput,
 // bracketMatching, closeBrackets, autocompletion, highlightActiveLine,
-// highlightSelectionMatches and the search keymap.
+// highlightSelectionMatches. The find panel owns the search keymap.
 // Singleton: per-pane instances would inject duplicate style modules.
 const SHARED_EXTENSIONS: readonly Extension[] = Object.freeze([
   lintGutter(),

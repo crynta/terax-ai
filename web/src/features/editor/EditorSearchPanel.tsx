@@ -1,7 +1,7 @@
 import { createEditorSearch } from "@/features/editor/lib/editorSearch";
 import { FindBar } from "@/features/search/FindBar";
-import { openSearchPanel, search } from "@codemirror/search";
-import type { EditorView, Panel } from "@codemirror/view";
+import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
+import { type EditorView, keymap, type Panel } from "@codemirror/view";
 import { render } from "@solidjs/web";
 
 export function editorSearchTarget(view: () => EditorView | null) {
@@ -14,7 +14,7 @@ export function editorSearchTarget(view: () => EditorView | null) {
       const field = current.dom.querySelector<HTMLInputElement>(
         "[data-find-bar] [main-field]",
       );
-      if (!field) return openSearchPanel(current);
+      if (!field || current.hasFocus) return openSearchPanel(current);
       field.focus({ preventScroll: true });
       field.select();
     },
@@ -50,4 +50,8 @@ function createPanel(view: EditorView): Panel {
   };
 }
 
-export const editorSearch = search({ top: true, createPanel });
+export const editorSearch = [
+  search({ top: true, createPanel }),
+  // The app owns Find so a second Mod-f binding cannot bypass user overrides.
+  keymap.of(searchKeymap.filter(({ run }) => run !== openSearchPanel)),
+];

@@ -10,7 +10,6 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import { unifiedMergeView } from "@codemirror/merge";
-import { searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import {
   drawSelection,
@@ -67,7 +66,7 @@ export function MergeEditor(
           highlightSpecialChars(),
           drawSelection(),
           syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-          keymap.of([...searchKeymap, ...foldKeymap, ...defaultKeymap]),
+          keymap.of([...foldKeymap, ...defaultKeymap]),
           EditorState.readOnly.of(true),
           EditorView.editable.of(false),
           EditorView.contentAttributes.of({

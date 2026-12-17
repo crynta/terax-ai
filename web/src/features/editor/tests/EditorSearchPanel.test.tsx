@@ -1,4 +1,6 @@
 import { editorSearchTarget } from "@/features/editor/EditorSearchPanel";
+import type { KeyBinding } from "@/core/commands";
+import { installShortcuts, shellShortcutDisabled } from "@/features/shortcuts";
 import { undo } from "@codemirror/commands";
 import {
   getSearchQuery,
@@ -24,16 +26,31 @@ afterEach(() => {
 function findSetup(content: string, initiallyReadOnly = false) {
   const [readOnly, setReadOnly] = createSignal(initiallyReadOnly);
   const onChange = vi.fn();
-  const ui = render(() => (
-    <CodeEditor
-      path="/tmp/notes.txt"
-      content={content}
-      size={content.length}
-      readOnly={readOnly()}
-      syntax={false}
-      onChange={onChange}
-    />
-  ));
+  const [binding, setBinding] = createSignal<KeyBinding[]>();
+  const ui = render(() => {
+    let active: EditorView | null = null;
+    const target = editorSearchTarget(() => active);
+    installShortcuts({
+      user: () => ({ "search.focus": binding() }),
+      allowCtrlF: () => !!active,
+      handlers: () => ({ "search.focus": target.open }),
+      isDisabled: (id, event) =>
+        shellShortcutDisabled(id, event, { activeTab: null }),
+    });
+    return (
+      <CodeEditor
+        path="/tmp/notes.txt"
+        onViewChange={(editor) => {
+          active = editor;
+        }}
+        content={content}
+        size={content.length}
+        readOnly={readOnly()}
+        syntax={false}
+        onChange={onChange}
+      />
+    );
+  });
   const host = ui.container.querySelector<HTMLElement>(".cm-content");
   const view = host && EditorView.findFromDOM(host);
   if (!view) throw new Error("Missing editor");
@@ -56,8 +73,43 @@ function findSetup(content: string, initiallyReadOnly = false) {
     ui.getByRole<HTMLButtonElement>("button", { name });
   const status = () =>
     ui.getByRole("status", { name: "Search matches" }).textContent;
-  return { view, ui, button, status, open, onChange, setReadOnly };
+  return { view, ui, button, status, open, onChange, setReadOnly, setBinding };
 }
+
+test("the editor respects disabled and remapped Find shortcuts", () => {
+  const { view, ui, setBinding } = findSetup("one two");
+  view.focus();
+  const press = (key: string) => {
+    fireEvent.keyDown(view.contentDOM, {
+      ctrlKey: true,
+      key,
+      code: `Key${key.toUpperCase()}`,
+    });
+    flush();
+  };
+  setBinding([]);
+  flush();
+  press("f");
+  expect(searchPanelOpen(view.state)).toBe(false);
+  setBinding([{ ctrl: true, key: "j" }]);
+  flush();
+  press("f");
+  expect(searchPanelOpen(view.state)).toBe(false);
+  press("j");
+  expect(ui.getByRole("textbox", { name: "Find" })).toBe(
+    document.activeElement,
+  );
+});
+
+test("reopening Find picks up a new selection without mounting a second bar", () => {
+  const { view, open } = findSetup("one two two");
+  view.dispatch({ selection: { anchor: 0, head: 3 } });
+  const field = open();
+  expect(field.value).toBe("one");
+  view.dispatch({ selection: { anchor: 4, head: 7 } });
+  expect(open()).toBe(field);
+  expect(field.value).toBe("two");
+});
 
 test("Ctrl+F and the pane action share one focused bar with live selection and keyboard navigation", () => {
   const { view, ui, button, status, open } = findSetup("zero Find find Finder");
