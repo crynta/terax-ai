@@ -310,6 +310,16 @@ async fn protected_untracked_paths_keep_file_counts_without_a_content_summary() 
     let status = details(&repo, &repo.root).await.changes.unwrap();
     assert_eq!(status.untracked, 2);
     assert!(status.lines.is_none());
+    let summary = crate::modules::git::review::diff_summary(
+        &repo.registry,
+        &repo.path(),
+        &crate::modules::git::review::GitDiffScope::Uncommitted,
+        &repo.ws,
+    )
+    .unwrap();
+    let entry = summary.files.iter().find(|f| f.path == ".env").unwrap();
+    assert!(entry.approximate);
+    assert_eq!(entry.added, 0);
 }
 
 #[tokio::test]

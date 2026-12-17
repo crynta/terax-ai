@@ -412,7 +412,10 @@ pub(super) fn summarize_untracked(
         .enumerate()
         .map(|(index, path)| {
             let mut entry = untracked_entry(path);
-            if index >= UNTRACKED_COUNT_FILES || budget == 0 {
+            if index >= UNTRACKED_COUNT_FILES
+                || budget == 0
+                || !crate::modules::fs::can_read_contents(&repo.local_path.join(path))
+            {
                 entry.approximate = true;
                 return entry;
             }
