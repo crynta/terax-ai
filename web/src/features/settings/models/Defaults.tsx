@@ -6,6 +6,7 @@ import {
   DEFAULT_MODEL_ID,
   getAutocompleteEligibleModels,
   getCompatModelInfo,
+  getPickerModels,
   getProvider,
   isCompatModelId,
   MODELS,
@@ -103,7 +104,7 @@ export function Defaults(props: { configured: ReadonlySet<ProviderId> }) {
       ),
   );
   const defaults = createMemo(() => [
-    ...MODELS.filter((model) => props.configured.has(model.provider)),
+    ...getPickerModels().filter((model) => props.configured.has(model.provider)),
     ...compatible(),
   ]);
   const autoModels = createMemo(() => [
