@@ -1,0 +1,310 @@
+use std::collections::HashMap;
+
+use serde::Deserialize;
+
+use crate::modules::git::refs::is_plausible_ref_name;
+
+use super::checks::{self, Check};
+use super::process::Cli;
+use super::repository::{branches, Branch, RepositorySet};
+use super::types::*;
+use super::PullRequestService;
+
+const FIELDS: &str = "number,url,headRefName,headRefOid,headRepository,headRepositoryOwner,baseRefName,title,state,isDraft,reviewDecision,mergeStateStatus,statusCheckRollup";
+const CREATED_FIELDS: &str =
+    "number,url,headRefName,headRefOid,headRepository,headRepositoryOwner,baseRefName";
+
+#[derive(Deserialize)]
+struct Owner {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct RepositoryName {
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Reference {
+    number: u32,
+    url: String,
+    base_ref_name: String,
+    head_ref_oid: String,
+    head_ref_name: String,
+    head_repository_owner: Option<Owner>,
+    head_repository: Option<RepositoryName>,
+}
+
+impl Reference {
+    fn matches(&self, repo: &PullRequestRepository, branch: &str) -> bool {
+        self.head_ref_name == branch
+            && self
+                .head_repository_owner
+                .as_ref()
+                .is_some_and(|o| o.login.eq_ignore_ascii_case(&repo.owner))
+            && self
+                .head_repository
+                .as_ref()
+                .is_some_and(|r| r.name.eq_ignore_ascii_case(&repo.name))
+    }
+
+    fn valid(&self, base: &PullRequestRepository) -> bool {
+        self.number != 0
+            && valid_commit(&self.head_ref_oid)
+            && self.url.eq_ignore_ascii_case(&format!(
+                "https://{}/pull/{}",
+                base.slug(),
+                self.number
+            ))
+    }
+}
+
+pub(super) fn valid_commit(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64) && oid.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Row {
+    #[serde(flatten)]
+    reference: Reference,
+    title: String,
+    state: PullRequestState,
+    is_draft: bool,
+    review_decision: Option<String>,
+    merge_state_status: MergeState,
+    status_check_rollup: Option<Vec<Check>>,
+}
+
+impl Row {
+    fn summary(&self, cli: &Cli<'_>, base: &PullRequestRepository) -> Result<PullRequest> {
+        let r = &self.reference;
+        if !r.valid(base) {
+            return Err(PullRequestErrorKind::InvalidJson.into());
+        }
+        let review_decision = match self.review_decision.as_deref() {
+            None | Some("") => None,
+            Some("APPROVED") => Some(ReviewDecision::Approved),
+            Some("CHANGES_REQUESTED") => Some(ReviewDecision::ChangesRequested),
+            Some("REVIEW_REQUIRED") => Some(ReviewDecision::ReviewRequired),
+            _ => return Err(PullRequestErrorKind::InvalidJson.into()),
+        };
+        let checks = self.status_check_rollup.as_deref().unwrap_or_default();
+        let complete = checks::complete_rollup(cli, base, r.number, &r.head_ref_oid, checks)?;
+        Ok(PullRequest {
+            number: r.number,
+            url: r.url.clone(),
+            base: r.base_ref_name.clone(),
+            head_commit: r.head_ref_oid.clone(),
+            title: self.title.clone(),
+            state: self.state,
+            draft: self.is_draft,
+            review_decision,
+            merge_state: self.merge_state_status,
+            checks: checks::counts(complete.as_deref().unwrap_or(checks)),
+        })
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Head {
+    repo: PullRequestRepository,
+    branch: String,
+    commit: String,
+}
+
+fn list(cli: &Cli<'_>, base: &PullRequestRepository, heads: &[&Head]) -> Result<Vec<Row>> {
+    let slug = base.slug();
+    let mut args = vec![
+        "pr", "list", "--repo", &slug, "--state", "all", "--limit", "1000",
+    ];
+    let query;
+    if let [head] = heads {
+        args.extend(["--head", &head.branch]);
+    } else {
+        let terms: Vec<_> = heads
+            .iter()
+            .map(|h| format!("head:\"{}\"", h.branch.replace('"', "\\\"")))
+            .collect();
+        query = format!("({})", terms.join(" OR "));
+        args.extend(["--search", &query]);
+    }
+    let rows: Vec<Row> = cli.json(&args, FIELDS)?;
+    if rows.len() >= 1000 {
+        return Err(PullRequestErrorKind::TooLarge.into());
+    }
+    Ok(rows)
+}
+
+pub(super) fn for_branches(
+    cli: &Cli<'_>,
+    service: &PullRequestService,
+    selected: Option<&PullRequestRepository>,
+    names: Vec<String>,
+) -> Result<Vec<BranchPullRequest>> {
+    if names.len() > 100 || names.iter().any(|name| !is_plausible_ref_name(name)) {
+        return Err(PullRequestErrorKind::InvalidInput.into());
+    }
+    let repos = RepositorySet::resolve(cli, selected)?;
+    let scope = service.branches.scope(&repos, &cli.repo.workspace);
+    let local: HashMap<_, _> = branches(cli, &names)?
+        .into_iter()
+        .map(|b| (b.name.clone(), b))
+        .collect();
+    let mut found = HashMap::new();
+    let mut missing = Vec::new();
+    for name in &names {
+        if found.contains_key(name) {
+            continue;
+        }
+        found.insert(name.clone(), None);
+        let branch = local.get(name);
+        let (repo, remote_name) = match branch.filter(|b| b.tracked()) {
+            Some(b) => match repos.head(&b.remote) {
+                Ok(repo) => (repo, &b.remote_branch),
+                Err(_) => continue,
+            },
+            None => (&repos.base, name),
+        };
+        let head = Head {
+            repo: repo.clone(),
+            branch: remote_name.clone(),
+            commit: branch.map(|b| b.commit.clone()).unwrap_or_default(),
+        };
+        if let Some(value) = service.branches.get(&scope, &head) {
+            found.insert(name.clone(), value);
+        } else {
+            missing.push((name, head));
+        }
+    }
+
+    // GitHub search allows five boolean operators per query.
+    for batch in missing.chunks(6) {
+        let heads: Vec<_> = batch.iter().map(|(_, head)| head).collect();
+        let rows = list(cli, &repos.base, &heads)?;
+        for (name, head) in batch {
+            let value = rows
+                .iter()
+                .filter(|row| row.reference.matches(&head.repo, &head.branch))
+                .max_by_key(|row| (row.state == PullRequestState::Open, row.reference.number))
+                .map(|row| row.summary(cli, &repos.base))
+                .transpose()?;
+            if !head.commit.is_empty()
+                && value
+                    .as_ref()
+                    .is_none_or(|pr| pr.title.len() + pr.base.len() < 4096)
+            {
+                service.branches.insert(&scope, head.clone(), value.clone());
+            }
+            found.insert((*name).clone(), value);
+        }
+    }
+    Ok(names
+        .into_iter()
+        .map(|branch| BranchPullRequest {
+            pull_request: found[&branch].clone(),
+            branch,
+        })
+        .collect())
+}
+
+pub(super) fn create(
+    cli: &Cli<'_>,
+    service: &PullRequestService,
+    selected: Option<&PullRequestRepository>,
+    request: CreatePullRequest,
+) -> Result<CreatePullRequestResult> {
+    use PullRequestErrorKind as Error;
+    if request.title.trim().is_empty()
+        || request.title.contains('\0')
+        || request.title.len() > 1024
+        || request.body.len() > 256 * 1024
+        || !is_plausible_ref_name(&request.base)
+    {
+        return Err(Error::InvalidInput.into());
+    }
+    let Some(branch) = Branch::current(cli)? else {
+        return Ok(CreatePullRequestResult::NoUpstream);
+    };
+    if !branch.tracked() {
+        return Ok(CreatePullRequestResult::NoUpstream);
+    }
+    if !branch.upstream_matches(cli)? {
+        return Ok(CreatePullRequestResult::UnpushedCommits);
+    }
+    let repos = RepositorySet::resolve(cli, selected)?;
+    let source = repos.head(&branch.remote)?;
+    // Authentication can take long enough for a checkout or commit to intervene.
+    if Branch::current(cli)?.as_ref() != Some(&branch) {
+        return Err(Error::HeadChanged.into());
+    }
+    let slug = repos.base.slug();
+    let head = if source == &repos.base {
+        branch.remote_branch.clone()
+    } else {
+        format!("{}:{}", source.owner, branch.remote_branch)
+    };
+    let mut args = vec![
+        "--repo",
+        &slug,
+        "--head",
+        &head,
+        "--base",
+        &request.base,
+        "--title",
+        &request.title,
+    ];
+    if request.draft {
+        args.push("--draft");
+    }
+    let result = cli.create(&args, request.body);
+    service.branches.clear();
+    result.map_err(creation_error)?;
+
+    let rows: Vec<Reference> = cli
+        .json(
+            &[
+                "pr",
+                "list",
+                "--repo",
+                &slug,
+                "--head",
+                &branch.remote_branch,
+                "--base",
+                &request.base,
+                "--state",
+                "open",
+                "--limit",
+                "100",
+            ],
+            CREATED_FIELDS,
+        )
+        .map_err(creation_error)?;
+    let mut matches = rows.into_iter().filter(|r| {
+        r.valid(&repos.base)
+            && r.matches(source, &branch.remote_branch)
+            && r.head_ref_oid == branch.commit
+            && r.base_ref_name == request.base
+    });
+    let row = matches.next().ok_or(Error::CreateUnconfirmed)?;
+    if matches.next().is_some() {
+        return Err(Error::CreateUnconfirmed.into());
+    }
+    Ok(CreatePullRequestResult::Created {
+        number: row.number,
+        url: row.url,
+    })
+}
+
+fn creation_error(mut err: PullRequestError) -> PullRequestError {
+    use PullRequestErrorKind::*;
+    match err.kind {
+        Missing | SignedOut => err,
+        Cancelled | TimedOut | TooLarge => {
+            err.message = "Creation was interrupted. Check GitHub before retrying.";
+            err
+        }
+        _ => CreateUnconfirmed.into(),
+    }
+}

@@ -76,6 +76,7 @@ globset = "0.4"
 nucleo-matcher = "0.3"
 unicode-segmentation = "1"
 shared_child = "1"
+time = { version = "0.3", default-features = false, features = ["parsing"] }
 tauri-plugin-log = "2"
 tauri-plugin-os = "2"
 tauri-plugin-store = "2"
