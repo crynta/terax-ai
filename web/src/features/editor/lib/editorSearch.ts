@@ -113,9 +113,27 @@ export function createEditorSearch(view: EditorView) {
     select(match, next);
   }
 
+  // On large files a native miss normalizes every code point synchronously.
+  // Only rule out plain ASCII misses. CodeMirror still decides every hit,
+  // including escaped text, Unicode equivalences and word boundaries.
+  function canMatch() {
+    const { query, ranges } = index;
+    if (!query.valid) return false;
+    if (ranges) return ranges.length > 0;
+    if (query.regexp || /[\\\r\n]|\P{ASCII}/u.test(query.search)) return true;
+    const fold = (text: string) =>
+      query.caseSensitive ? text : text.toLowerCase();
+    const term = fold(query.search);
+    for (const line of view.state.doc.iterLines()) {
+      if (/\P{ASCII}/u.test(line) || fold(line).includes(term)) return true;
+    }
+    setMatches({ query: query.search, current: 0, total: 0 });
+    return false;
+  }
+
   function navigate(backwards: boolean) {
     const { ranges, truncated, query } = index;
-    if (!query.valid) return;
+    if (!canMatch()) return;
     if (ranges && !truncated && current >= 0)
       return select(
         ranges[
@@ -128,7 +146,7 @@ export function createEditorSearch(view: EditorView) {
 
   function replace(value: string, all: boolean) {
     const current = getSearchQuery(view.state);
-    if (view.state.readOnly || !current.valid) return;
+    if (view.state.readOnly || !canMatch()) return;
     if (current.replace !== value) {
       // Changing only the replacement leaves the indexed matches intact.
       index.query = new SearchQuery({ ...current, replace: value });
@@ -153,7 +171,7 @@ export function createEditorSearch(view: EditorView) {
     navigate,
     replace,
     selectAll() {
-      if (!index.query.valid) return;
+      if (!canMatch()) return;
       // CodeMirror returns false both for no matches and for too many.
       // Count only on this explicit action when live indexing is disabled.
       if (!index.ranges) {

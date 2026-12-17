@@ -1,5 +1,6 @@
 import {
   getSearchQuery,
+  SearchCursor,
   SearchQuery,
   search,
   setSearchQuery,
@@ -183,15 +184,35 @@ it("never scans a large miss on input, and reports a miss only after explicit na
   flush();
   expect(target.matches()).toBeUndefined();
   expect(scans).not.toHaveBeenCalled();
+  const nativeScan = vi.spyOn(SearchCursor.prototype, "nextOverlapping");
   target.navigate(false);
   flush();
   expect(target.matches()).toEqual({ query: "xyz", current: 0, total: 0 });
+  expect(nativeScan).not.toHaveBeenCalled();
   view.dispatch({ changes: { from: 0, insert: "xyz" } });
   flush();
   expect(target.matches()).toBeUndefined();
   target.navigate(false);
   expect(view.state.selection.main).toMatchObject({ from: 0, to: 3 });
 });
+
+it.each([
+  { doc: "NEEDLE", search: "needle" },
+  { doc: "ﬁle", search: "file" },
+  { doc: "éclair", search: "écla" },
+  { doc: "one\ntwo", search: "one\\ntwo" },
+  { doc: "line22", search: "line\\d+", regexp: true },
+])(
+  "keeps CodeMirror's matching semantics for $search in a large document",
+  ({ doc, ...query }) => {
+    const pad = "line\n".repeat(14000);
+    const target = setup(pad + doc);
+    target.change(query);
+    target.navigate(false);
+    expect(view.state.selection.main.from).toBe(pad.length);
+    expect(view.state.selection.main.empty).toBe(false);
+  },
+);
 
 it("applies a query and its first selection together and reindexes once per edit", () => {
   const target = setup("abc abc abc");
