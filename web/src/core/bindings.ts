@@ -3391,6 +3391,8 @@ export type WorktreeRemovalReview_Deserialize = {
 	branchDeleted: boolean,
 	/**  Full checkout kept on disk if recovery or moving it to Trash failed. */
 	recoveryPath?: string | null,
+	/**  Private Git directory retained if restoring the index or cleanup failed. */
+	metadataPath?: string | null,
 	remainder?: RemovalRemainder_Deserialize | null,
 };
 
@@ -3408,6 +3410,8 @@ export type WorktreeRemovalReview_Serialize = {
 	branchDeleted: boolean,
 	/**  Full checkout kept on disk if recovery or moving it to Trash failed. */
 	recoveryPath: string | null,
+	/**  Private Git directory retained if restoring the index or cleanup failed. */
+	metadataPath: string | null,
 	remainder: RemovalRemainder_Serialize | null,
 };
 

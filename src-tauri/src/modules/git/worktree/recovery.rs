@@ -1,9 +1,9 @@
 //! Keep the checkout recoverable while Git drops its registration. An editor
 //! may save through an already open handle even after the last status check.
 
-use std::fs::{self, File};
+use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use same_file::Handle;
@@ -14,17 +14,22 @@ use super::{
     WorktreeRemoveReport,
 };
 
-const MAX_ADMIN_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_ADMIN_ENTRIES: usize = 4096;
+mod registration;
+use registration::Registration;
+
 // Includes tracked files, unlike the smaller ignored-entry budget.
 const MAX_CHECKOUT_ENTRIES: usize = 250_000;
 
 pub(super) struct Backup {
-    checkout: Handle,
+    checkout: Option<Checkout>,
+    registration: Registration,
+    saved: Option<SavedCheckout>,
+}
+
+struct Checkout {
+    handle: Handle,
     tree: u64,
-    dir: PathBuf,
     gitfile: Vec<u8>,
-    files: Vec<(PathBuf, Vec<u8>)>,
 }
 
 #[derive(Debug)]
@@ -96,100 +101,56 @@ fn network_recovery_paths_never_go_to_the_recycle_bin() {
     }
 }
 
+fn private_dir(parent: &Path, prefix: &str) -> Result<tempfile::TempDir> {
+    if !paths::directory(parent)? {
+        return Err(GitError::NotADirectory(parent.display().to_string()));
+    }
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    Ok(builder.tempdir_in(parent)?)
+}
+
 impl Backup {
     pub fn prepare(root: &Path, dir: &Path) -> Result<Self> {
-        let checkout = Handle::from_path(root)?;
-        let tree = check_tree(root, &mut EntryBudget(MAX_CHECKOUT_ENTRIES), check_sharing)?;
-        let gitfile = paths::read_gitfile(&root.join(".git"))?;
-        let mut files = Vec::new();
-        let mut remaining = MAX_ADMIN_BYTES;
-        let mut pending = vec![dir.to_owned()];
-        let mut entries = 0;
-        while let Some(folder) = pending.pop() {
-            if !paths::directory(&folder)? {
-                return Err(GitError::NotADirectory(folder.display().to_string()));
-            }
-            for item in fs::read_dir(folder)? {
-                let item = item?;
-                let meta = item.metadata()?;
-                entries += 1;
-                if paths::is_link(&meta) || entries > MAX_ADMIN_ENTRIES {
-                    return Err(GitError::Unsupported(
-                        "unexpected worktree metadata. Check the Git directory.",
-                    ));
-                }
-                let path = item.path();
-                if meta.is_dir() {
-                    if item.file_name() == "modules" {
-                        return Err(GitError::Unsupported(
-                            "the worktree contains private submodule data",
-                        ));
-                    }
-                    pending.push(path);
-                } else {
-                    if !meta.is_file()
-                        || meta.len() > remaining
-                        || path.extension().is_some_and(|ext| ext == "lock")
-                    {
-                        return Err(GitError::command(
-                            "cannot back up Git metadata",
-                            path.display().to_string(),
-                        ));
-                    }
-                    let mut data = Vec::new();
-                    File::open(&path)?
-                        .take(meta.len() + 1)
-                        .read_to_end(&mut data)?;
-                    if data.len() as u64 != meta.len() {
-                        return Err(GitError::command(
-                            "Git metadata changed",
-                            path.display().to_string(),
-                        ));
-                    }
-                    remaining -= meta.len();
-                    files.push((path, data));
-                }
-            }
-        }
+        let checkout = if paths::directory(root)? {
+            Some(Checkout {
+                handle: Handle::from_path(root)?,
+                tree: check_tree(root, &mut EntryBudget(MAX_CHECKOUT_ENTRIES), check_sharing)?,
+                gitfile: paths::read_gitfile(&root.join(".git"))?,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             checkout,
-            tree,
-            dir: dir.to_owned(),
-            gitfile,
-            files,
+            registration: Registration::read(dir)?,
+            saved: None,
         })
     }
 
     pub fn verify(&self, root: &Path, common: &Path) -> Result<()> {
-        if paths::linked_dir(root, common)? != self.dir {
+        let dir = if let Some(checkout) = &self.checkout {
+            checkout.verify(root)?;
+            paths::linked_dir(root, common)?
+        } else {
+            paths::missing_dir(root, common)?
+        };
+        if !paths::same(&dir, &self.registration.dir) {
             return Err(GitError::command("worktree", "the Git directory changed"));
         }
-        self.verify_metadata(root)
+        self.registration.verify()
     }
 
-    fn verify_metadata(&self, root: &Path) -> Result<()> {
-        if Handle::from_path(root)? != self.checkout
-            || verify_or_missing(&root.join(".git"), &self.gitfile)?
-        {
-            return Err(GitError::command(
-                "worktree",
-                "the checkout was replaced. Refresh the list.",
-            ));
-        }
-        for (path, data) in &self.files {
-            if !paths::directory(path.parent().expect("private Git directory"))?
-                || verify_or_missing(path, data)?
-            {
-                return Err(GitError::command(
-                    "worktree",
-                    "Git metadata changed. Refresh the list.",
-                ));
-            }
-        }
-        Ok(())
+    pub fn persist(&mut self, common: &Path) -> Result<()> {
+        self.registration.persist(common)
     }
 
-    pub fn hold(&self, root: &Path) -> Result<SavedCheckout> {
+    pub fn hold(&mut self, root: &Path) -> Result<PathBuf> {
         let parent = root
             .parent()
             .ok_or_else(|| GitError::InvalidPath(root.display().to_string()))?;
@@ -197,18 +158,11 @@ impl Backup {
             .file_name()
             .ok_or_else(|| GitError::InvalidPath(root.display().to_string()))?;
         let checkout = Handle::from_path(root)?;
-        if checkout != self.checkout {
+        if !self.checkout.as_ref().is_some_and(|c| checkout == c.handle) {
             return Err(GitError::command("worktree", "the checkout was replaced"));
         }
         let prefix = format!("Terax recovery - {:.32} - ", name.to_string_lossy());
-        let mut builder = tempfile::Builder::new();
-        builder.prefix(&prefix);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let folder = builder.tempdir_in(parent)?;
+        let folder = private_dir(parent, &prefix)?;
         let identity = Handle::from_path(folder.path())?;
         // Disarm TempDir before it contains any user data.
         let container = folder.keep();
@@ -217,63 +171,108 @@ impl Backup {
             let _ = fs::remove_dir(container);
             return Err(e.into());
         }
-        Ok(SavedCheckout {
-            path: saved,
+        self.saved = Some(SavedCheckout {
+            path: saved.clone(),
             checkout,
             container: identity,
-        })
+        });
+        Ok(saved)
     }
 
     pub fn unchanged(&self, saved: &Path) -> Result<bool> {
+        let Some(checkout) = &self.checkout else {
+            return Ok(false);
+        };
         if !paths::directory(saved)? {
             return Ok(false);
         }
-        self.verify_metadata(saved)?;
-        Ok(check_tree(saved, &mut EntryBudget(MAX_CHECKOUT_ENTRIES), |_| Ok(()))? == self.tree)
+        checkout.verify(saved)?;
+        self.registration.verify()?;
+        Ok(check_tree(saved, &mut EntryBudget(MAX_CHECKOUT_ENTRIES), |_| Ok(()))? == checkout.tree)
     }
 
-    pub fn put_back(&self, saved: &Path, root: &Path, common: &Path) -> Result<()> {
+    fn put_back(&self, root: &Path, common: &Path) -> Result<()> {
         require_absent(root)?;
-        if !paths::directory(saved)? || Handle::from_path(saved)? != self.checkout {
-            return Err(GitError::command("worktree", "recovery folder changed"));
+        if let Some(saved) = &self.saved {
+            if !paths::directory(&saved.path)? || Handle::from_path(&saved.path)? != saved.checkout
+            {
+                return Err(GitError::command("worktree", "recovery folder changed"));
+            }
+            fs::rename(&saved.path, root)?;
+            if let Some(empty) = saved.path.parent() {
+                let _ = fs::remove_dir(empty);
+            }
         }
-        fs::rename(saved, root)?;
-        if let Some(empty) = saved.parent() {
-            let _ = fs::remove_dir(empty);
+        // If a preflight check failed, Git never touched the registration.
+        // Do not undo a concurrent update while moving the checkout back.
+        if self.registration.persisted() {
+            self.restore(root, common)?;
         }
-        self.restore(root, common)
+        Ok(())
     }
 
     pub fn restore(&self, root: &Path, common: &Path) -> Result<()> {
-        if !paths::directory(root)? {
-            return Ok(());
+        if !paths::directory(common)? {
+            return Err(GitError::NotADirectory(common.display().to_string()));
         }
-        if Handle::from_path(root)? != self.checkout || !paths::directory(common)? {
+        if let Some(checkout) = &self.checkout {
+            if !paths::directory(root)? || Handle::from_path(root)? != checkout.handle {
+                return Err(GitError::command(
+                    "worktree",
+                    "the original checkout is no longer at this path",
+                ));
+            }
+            verify_or_missing(&root.join(".git"), &checkout.gitfile)?;
+        } else {
+            require_absent(root)?;
+        }
+        self.registration.restore()?;
+        if let Some(checkout) = &self.checkout {
+            write_missing(&root.join(".git"), &checkout.gitfile)?;
+        }
+        self.verify(root, common)
+    }
+
+    // On failure try to restore both halves. Report them independently:
+    // the checkout may be back in place while the index still needs recovery.
+    pub fn finish(
+        self,
+        removed: bool,
+        root: &Path,
+        common: &Path,
+        report: &mut WorktreeRemoveReport,
+    ) -> Result<()> {
+        let result = if removed {
+            Ok(())
+        } else {
+            self.put_back(root, common)
+        };
+        if let Some(saved) = self.saved {
+            record_saved(report, &saved.path);
+            if removed {
+                report.saved_checkout = Some(saved);
+            }
+        }
+        if let Some(path) = self.registration.finish(result.is_ok()) {
+            if let Some(review) = &mut report.review {
+                review.metadata_path = Some(crate::modules::git::utils::display_path(&path));
+            }
+        }
+        result
+    }
+}
+
+impl Checkout {
+    fn verify(&self, root: &Path) -> Result<()> {
+        if Handle::from_path(root)? != self.handle
+            || verify_or_missing(&root.join(".git"), &self.gitfile)?
+        {
             return Err(GitError::command(
                 "worktree",
-                "the original checkout is no longer at this path",
+                "the checkout was replaced. Refresh the list.",
             ));
         }
-        let gitfile = root.join(".git");
-        verify_or_missing(&gitfile, &self.gitfile)?;
-        // Restore only the files Git removed. Existing metadata must match,
-        // including the backlink. A different checkout is never adopted.
-        if paths::directory(&self.dir)? {
-            for (file, bytes) in &self.files {
-                if paths::directory(file.parent().expect("private Git directory"))? {
-                    verify_or_missing(file, bytes)?;
-                }
-            }
-        }
-        for (file, bytes) in &self.files {
-            let parent = file.parent().expect("private Git directory");
-            if !paths::directory(parent)? {
-                fs::create_dir_all(parent)?;
-            }
-            write_missing(file, bytes)?;
-        }
-        write_missing(&gitfile, &self.gitfile)?;
-        self.verify(root, common)
+        Ok(())
     }
 }
 
@@ -288,7 +287,7 @@ pub(super) fn require_absent(path: &Path) -> Result<()> {
     }
 }
 
-pub(super) fn record_saved(report: &mut WorktreeRemoveReport, saved: &Path) {
+fn record_saved(report: &mut WorktreeRemoveReport, saved: &Path) {
     if let Some(review) = &mut report.review {
         if !matches!(fs::symlink_metadata(saved), Err(e) if e.kind() == io::ErrorKind::NotFound) {
             review.recovery_path = Some(crate::modules::git::utils::display_path(saved));
@@ -336,7 +335,7 @@ fn verify_or_missing(path: &Path, expected: &[u8]) -> Result<bool> {
             if !paths::is_link(&meta)
                 && meta.is_file()
                 && meta.len() == expected.len() as u64
-                && fs::read(path)? == expected =>
+                && registration::read_file(path, meta.len())? == expected =>
         {
             Ok(false)
         }

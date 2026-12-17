@@ -726,13 +726,14 @@ fn a_save_between_inspection_and_rename_requires_a_new_review() {
     f.write("approved", "old work");
     let admin = f.admin();
     let common = fs::canonicalize(f.repo.root.join(".git")).unwrap();
-    let backup = recovery::Backup::prepare(&f.path, &admin).unwrap();
+    let mut backup = recovery::Backup::prepare(&f.path, &admin).unwrap();
     let request = f.request(false);
+    let mut report = f.preview(false);
     backup.verify(&f.path, &common).unwrap();
     f.write("late", "not approved");
     let held = backup.hold(&f.path).unwrap();
-    assert!(!backup.unchanged(&held.path).unwrap());
-    backup.put_back(&held.path, &f.path, &common).unwrap();
+    assert!(!backup.unchanged(&held).unwrap());
+    backup.finish(false, &f.path, &common, &mut report).unwrap();
     let result = f.confirm(&request);
     let review = result.review.unwrap();
     assert_eq!(review.outcome, RemovalOutcome::Changed);
@@ -754,7 +755,7 @@ fn a_late_save_survives_the_final_git_command() {
     let entries = list_entries(&repo).unwrap();
     let common = common_dir(&repo).unwrap();
     let entry = paths::removal_target(&entries, &f.path, &common).unwrap();
-    let backup = recovery::Backup::prepare(&f.path, &f.admin()).unwrap();
+    let mut backup = recovery::Backup::prepare(&f.path, &f.admin()).unwrap();
     let mut report = f.preview(false);
     assert!(report
         .review
@@ -768,8 +769,7 @@ fn a_late_save_survives_the_final_git_command() {
         .append(true)
         .open(f.path.join("approved"))
         .unwrap();
-    let held = backup.hold(&f.path).unwrap();
-    let path = held.path.clone();
+    let path = backup.hold(&f.path).unwrap();
     assert!(backup.unchanged(&path).unwrap());
     #[cfg(windows)]
     let mut writer = fs::OpenOptions::new()
@@ -784,7 +784,7 @@ fn a_late_save_survives_the_final_git_command() {
         entry,
         &common,
         report,
-        Some((backup, held)),
+        Some(backup),
         false,
     )
     .unwrap();
@@ -822,7 +822,7 @@ fn a_writer_opened_after_preflight_keeps_the_checkout_until_retry() {
     let f = Fixture::new();
     f.write("approved", "original data");
     let request = f.request(false);
-    let backup = recovery::Backup::prepare(&f.path, &f.admin()).unwrap();
+    let mut backup = recovery::Backup::prepare(&f.path, &f.admin()).unwrap();
     let writer = fs::OpenOptions::new()
         .append(true)
         .share_mode(1)
@@ -907,9 +907,8 @@ fn recreating_the_original_path_stops_removal_and_keeps_both_trees() {
     let common = common_dir(&repo).unwrap();
     let entry = paths::removal_target(&entries, &f.path, &common).unwrap();
     let report = f.preview(false);
-    let backup = recovery::Backup::prepare(&f.path, &f.admin()).unwrap();
-    let held = backup.hold(&f.path).unwrap();
-    let path = held.path.clone();
+    let mut backup = recovery::Backup::prepare(&f.path, &f.admin()).unwrap();
+    let path = backup.hold(&f.path).unwrap();
     f.write("new", "replacement");
     let mut result = execute_removal(
         &f.repo.registry,
@@ -917,7 +916,7 @@ fn recreating_the_original_path_stops_removal_and_keeps_both_trees() {
         entry,
         &common,
         report,
-        Some((backup, held)),
+        Some(backup),
         false,
     )
     .unwrap();
@@ -935,6 +934,109 @@ fn recreating_the_original_path_stops_removal_and_keeps_both_trees() {
     );
     assert!(path.join("README.md").is_file());
     assert!(!f.path.join(".git").exists());
+}
+
+#[test]
+fn an_admin_change_before_git_runs_does_not_get_rolled_back() {
+    let f = Fixture::new();
+    let admin = f.admin();
+    let common = f.repo.root.join(".git");
+    let mut report = f.preview(false);
+    let mut backup = recovery::Backup::prepare(&f.path, &admin).unwrap();
+    backup.hold(&f.path).unwrap();
+    fs::remove_file(admin.join("index")).unwrap();
+    fs::write(admin.join("index.lock"), b"new work").unwrap();
+    assert!(backup.persist(&common).is_err());
+    backup.finish(false, &f.path, &common, &mut report).unwrap();
+    assert!(f.path.join("README.md").is_file());
+    assert!(!admin.join("index").exists());
+    assert_eq!(fs::read(admin.join("index.lock")).unwrap(), b"new work");
+    assert!(report.review.unwrap().metadata_path.is_none());
+}
+
+#[test]
+fn failed_index_rollback_keeps_the_staged_version_outside_the_checkout() {
+    let f = Fixture::new();
+    f.write("README.md", "staged only\n");
+    f.git(&["add", "--", "README.md"]);
+    f.write("README.md", "later edit\n");
+    let admin = f.admin();
+    let common = f.repo.root.join(".git");
+    let index = fs::read(admin.join("index")).unwrap();
+    let mut report = f.preview(false);
+    let mut backup = recovery::Backup::prepare(&f.path, &admin).unwrap();
+    backup.hold(&f.path).unwrap();
+    backup.persist(&common).unwrap();
+    // Git removed the original index. A concurrent writer now owns its path.
+    fs::remove_file(admin.join("index")).unwrap();
+    fs::write(admin.join("index"), b"concurrent index").unwrap();
+    assert!(backup.finish(false, &f.path, &common, &mut report).is_err());
+    let review = report.review.unwrap();
+    assert!(review.recovery_path.is_none());
+    let copy = PathBuf::from(review.metadata_path.unwrap());
+    assert_eq!(fs::read(copy.join("index")).unwrap(), index);
+    assert_eq!(fs::read(admin.join("index")).unwrap(), b"concurrent index");
+    assert_eq!(fs::read(f.path.join("README.md")).unwrap(), b"later edit\n");
+    let git_dir = format!("--git-dir={}", copy.display());
+    assert_eq!(
+        f.repo.git(&[&git_dir, "show", ":README.md"]),
+        "staged only\n"
+    );
+}
+
+#[test]
+fn a_missing_checkout_can_recover_its_registration_without_recreating_the_folder() {
+    let f = Fixture::new();
+    f.write("README.md", "staged only\n");
+    f.git(&["add", "--", "README.md"]);
+    let admin = f.admin();
+    let common = f.repo.root.join(".git");
+    let index = fs::read(admin.join("index")).unwrap();
+    fs::remove_dir_all(&f.path).unwrap();
+    let mut report = f.preview(false);
+    let mut backup = recovery::Backup::prepare(&f.path, &admin).unwrap();
+    backup.persist(&common).unwrap();
+    fs::remove_dir_all(&admin).unwrap();
+    backup.finish(false, &f.path, &common, &mut report).unwrap();
+    assert!(!f.path.exists());
+    assert_eq!(fs::read(admin.join("index")).unwrap(), index);
+    assert!(report.review.unwrap().metadata_path.is_none());
+    assert!(f.confirm(&f.request(false)).removed);
+    assert!(!fs::read_dir(common).unwrap().any(|entry| entry
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with("terax-recovery-")));
+}
+
+#[test]
+fn changed_recovery_metadata_is_never_discarded_with_the_registration() {
+    let f = Fixture::new();
+    let admin = f.admin();
+    let common = f.repo.root.join(".git");
+    let mut report = f.preview(false);
+    let mut backup = recovery::Backup::prepare(&f.path, &admin).unwrap();
+    backup.hold(&f.path).unwrap();
+    backup.persist(&common).unwrap();
+    let container = fs::read_dir(&common)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("terax-recovery-")
+        })
+        .unwrap();
+    let saved = container.join(admin.file_name().unwrap());
+    fs::write(saved.join("new"), b"leave me").unwrap();
+    backup.finish(true, &f.path, &common, &mut report).unwrap();
+    assert!(report.review.unwrap().metadata_path.is_some());
+    assert_eq!(fs::read(saved.join("new")).unwrap(), b"leave me");
+    assert_eq!(
+        fs::read(saved.join("index")).unwrap(),
+        fs::read(admin.join("index")).unwrap()
+    );
 }
 
 #[test]

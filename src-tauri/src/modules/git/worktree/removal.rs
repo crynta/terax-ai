@@ -131,6 +131,8 @@ pub struct WorktreeRemovalReview {
     pub branch_deleted: bool,
     /// Full checkout kept on disk if recovery or moving it to Trash failed.
     pub recovery_path: Option<String>,
+    /// Private Git directory retained if restoring the index or cleanup failed.
+    pub metadata_path: Option<String>,
     pub remainder: Option<RemovalRemainder>,
 }
 
@@ -202,6 +204,7 @@ impl Evidence {
             nested_repositories: Vec::new(),
             branch_deleted: false,
             recovery_path: None,
+            metadata_path: None,
             remainder: None,
         };
         if comparison.merged == WorktreeMerged::Unknown {

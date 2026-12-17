@@ -1529,8 +1529,7 @@ fn remove_inner(
         .as_ref()
         .map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
 
-    let recovery = (confirming && entry.exists && !entry.locked)
-        .then(|| recovery::Backup::prepare(root, &dir));
+    let recovery = (confirming && !entry.locked).then(|| recovery::Backup::prepare(root, &dir));
     let mut evidence = if let Some((home, options)) = review {
         let mut evidence =
             removal::Evidence::start(&main, entry, &entries, &common, home, options, &mut report)?;
@@ -1649,23 +1648,24 @@ fn remove_inner(
         {
             return changed();
         }
-        if let Some(backup) = backup {
-            let saved = match backup.hold(root) {
-                Ok(saved) => saved,
-                Err(e) => {
-                    recovery::interrupted(&main, entry, &mut report, e.to_string());
-                    return Ok(report);
+        if let Some(mut backup) = backup {
+            if entry.exists {
+                let saved = match backup.hold(root) {
+                    Ok(saved) => saved,
+                    Err(e) => {
+                        recovery::interrupted(&main, entry, &mut report, e.to_string());
+                        return Ok(report);
+                    }
+                };
+                if !matches!(backup.unchanged(&saved), Ok(true)) {
+                    if let Err(e) = backup.finish(false, root, &common, &mut report) {
+                        recovery::interrupted(&main, entry, &mut report, e.to_string());
+                        return Ok(report);
+                    }
+                    return changed();
                 }
-            };
-            if !matches!(backup.unchanged(&saved.path), Ok(true)) {
-                if let Err(e) = backup.put_back(&saved.path, root, &common) {
-                    recovery::record_saved(&mut report, &saved.path);
-                    recovery::interrupted(&main, entry, &mut report, e.to_string());
-                    return Ok(report);
-                }
-                return changed();
             }
-            held = Some((backup, saved));
+            held = Some(backup);
         }
     }
     execute_removal(registry, &main, entry, &common, report, held, force)
@@ -1677,7 +1677,7 @@ fn execute_removal(
     entry: &WorktreeEntry,
     common: &Path,
     mut report: WorktreeRemoveReport,
-    held: Option<(recovery::Backup, recovery::SavedCheckout)>,
+    mut held: Option<recovery::Backup>,
     force: bool,
 ) -> Result<WorktreeRemoveReport> {
     // Remove only this registration, never prune other offline worktrees.
@@ -1697,6 +1697,10 @@ fn execute_removal(
     };
     let result = ready
         .and_then(|()| {
+            if let Some(backup) = &mut held {
+                backup.persist(common)?;
+                recovery::require_absent(root)?;
+            }
             run_git(
                 &main.workspace,
                 Some(&main.git_path),
@@ -1719,9 +1723,8 @@ fn execute_removal(
             return Err(error);
         }
         let mut message = error.to_string();
-        if let Some((backup, saved)) = &held {
-            if let Err(e) = backup.put_back(&saved.path, root, common) {
-                recovery::record_saved(&mut report, &saved.path);
+        if let Some(backup) = held {
+            if let Err(e) = backup.finish(false, root, common, &mut report) {
                 message.push_str(&format!(". {e}"));
             }
         }
@@ -1733,9 +1736,8 @@ fn execute_removal(
     }
     registry.revoke_derived(root);
     report.removed = true;
-    if let Some((_, saved)) = held {
-        recovery::record_saved(&mut report, &saved.path);
-        report.saved_checkout = Some(saved);
+    if let Some(backup) = held {
+        backup.finish(true, root, common, &mut report)?;
     }
     if let Some(review) = &mut report.review {
         review.outcome = removal::RemovalOutcome::Removed;
