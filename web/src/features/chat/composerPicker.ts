@@ -59,6 +59,7 @@ export function createComposerPicker(
     ({ match, path, workspace }) => {
       let current = true;
       setIndex(0);
+      setFileResult(undefined);
       const distro = workspace?.kind === "wsl" ? workspace.distro : undefined;
       const reuseFiles =
         match?.kind === "@" && path === fileRoot && distro === fileDistro;

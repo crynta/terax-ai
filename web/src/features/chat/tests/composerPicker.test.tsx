@@ -1,5 +1,5 @@
 import { ChatComposer, type Draft } from "@/features/chat/ChatComposer";
-import { commands } from "@/core/commands";
+import { commands, type WorkspaceEnv } from "@/core/commands";
 import {
   cleanup,
   fireEvent,
@@ -101,6 +101,9 @@ it("retains a file result while the next query is in flight", async () => {
 });
 
 function renderComposer() {
+  const [workspace, setWorkspace] = createSignal<WorkspaceEnv>({
+    kind: "local",
+  });
   const [draft, setDraft] = createSignal<Draft>({
     text: "",
     attachments: [],
@@ -112,7 +115,7 @@ function renderComposer() {
       sessionId={null}
       draft={draft()}
       workspaceRoot="/work"
-      workspace={{ kind: "local" }}
+      workspace={workspace()}
       busy={false}
       enabled
       cancelPending={false}
@@ -134,7 +137,7 @@ function renderComposer() {
     />
   ));
   const input = screen.getByRole("textbox", { name: "Message" });
-  return { input, draft, submit };
+  return { input, draft, submit, setWorkspace };
 }
 
 it.each(["paste", "beforeinput", "input"])(
@@ -219,22 +222,51 @@ it("leaves Shift+Tab available for keyboard navigation with the picker open", ()
   expect(draft().text).toBe("/pla");
 });
 
+function fileReply(name: string) {
+  return {
+    hits: [{ path: `/work/${name}`, rel: name, name, is_dir: false, score: 1 }],
+    cancelled: false,
+    truncated: false,
+  };
+}
+
+it("keeps a retained result disabled while refreshing the same file query", async () => {
+  let finish!: (reply: ReturnType<typeof fileReply>) => void;
+  vi.spyOn(commands, "fsSearch")
+    .mockResolvedValueOnce(fileReply("old.ts"))
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+  const { input, draft, submit, setWorkspace } = renderComposer();
+  fireEvent.input(input, { target: { value: "@src" } });
+  await screen.findByRole("option", { name: "old.ts" });
+  setWorkspace({ kind: "local" });
+  await waitFor(() => expect(commands.fsSearch).toHaveBeenCalledTimes(2));
+  const retained = screen.getByRole("option", { name: "old.ts" });
+  fireEvent.click(retained);
+  fireEvent.keyDown(input, { key: "Enter" });
+  flush();
+  expect(draft()).toMatchObject({ text: "@src", paths: [] });
+  expect(submit).not.toHaveBeenCalled();
+  expect(retained.hasAttribute("disabled")).toBe(true);
+  finish(fileReply("new.ts"));
+  fireEvent.click(await screen.findByRole("option", { name: "new.ts" }));
+  flush();
+  expect(draft().paths).toEqual(["/work/new.ts"]);
+});
+
 it.each(["Enter", "Tab", "click"])(
   "waits for the current file query before accepting with %s",
   async (key) => {
-    const reply = (name: string) => ({
-      hits: [
-        { path: `/work/${name}`, rel: name, name, is_dir: false, score: 1 },
-      ],
-      cancelled: false,
-      truncated: false,
-    });
-    let finish = (_reply: ReturnType<typeof reply>) => {};
-    const next = new Promise<ReturnType<typeof reply>>((resolve) => {
+    let finish!: (reply: ReturnType<typeof fileReply>) => void;
+    const next = new Promise<ReturnType<typeof fileReply>>((resolve) => {
       finish = resolve;
     });
     vi.spyOn(commands, "fsSearch")
-      .mockResolvedValueOnce(reply("alpha.txt"))
+      .mockResolvedValueOnce(fileReply("alpha.txt"))
       .mockReturnValueOnce(next);
     const { input, draft, submit } = renderComposer();
     fireEvent.input(input, { target: { value: "@alpha" } });
@@ -259,7 +291,7 @@ it.each(["Enter", "Tab", "click"])(
     expect(draft()).toMatchObject({ text: "@beta", paths: [] });
     expect(submit).not.toHaveBeenCalled();
 
-    finish(reply("beta.txt"));
+    finish(fileReply("beta.txt"));
     const fresh = await screen.findByRole("option", { name: "beta.txt" });
     expect(screen.getByRole("listbox").getAttribute("aria-busy")).toBe("false");
     expect(fresh.hasAttribute("disabled")).toBe(false);

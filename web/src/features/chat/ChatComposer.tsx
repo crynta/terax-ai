@@ -359,10 +359,10 @@ export function ChatComposer(props: {
         rows={1}
         value={props.draft.text}
         onInput={(event) => {
-          if (event.inputType === "insertFromPaste") markPaste();
           props.onDraft({ ...props.draft, text: event.currentTarget.value });
           dismissed = undefined;
           updatePicker();
+          if (event.inputType === "insertFromPaste") markPaste();
         }}
         onPaste={paste}
         onBeforeInput={(event) => {
