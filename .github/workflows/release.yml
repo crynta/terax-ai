@@ -86,6 +86,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TERAX_CLI_TARGET: ${{ matrix.rust-target }}
+          # Keep panic unwinding, but let LLVM omit unnecessary tables on Apple Silicon.
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: "-Cforce-unwind-tables=no"
 
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
