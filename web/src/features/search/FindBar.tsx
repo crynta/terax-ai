@@ -1,4 +1,4 @@
-import type { SearchMatches } from "@/core/searchTarget";
+import type { SearchMatches, SearchResult } from "@/core/searchTarget";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import { Input } from "@/ui/input";
@@ -23,7 +23,7 @@ type Option = "caseSensitive" | "wholeWord" | "regexp";
 type FindProps = {
   label: string;
   query: string;
-  matches?: SearchMatches;
+  matches?: SearchResult;
   onQuery(value: string): void;
   onNavigate?(backwards: boolean): void;
   onClose(): void;
@@ -82,18 +82,27 @@ export function FindBar(props: FindProps) {
   let input!: HTMLInputElement;
   let replaceInput: HTMLInputElement | undefined;
   let composing = false;
-  const matches = createMemo(() => {
+  const result = createMemo(() => {
     if (!props.query) return;
     const result = props.matches;
     return result?.query === props.query ? result : undefined;
   });
+  const matches = () => {
+    const value = result();
+    return value && "total" in value ? value : undefined;
+  };
+  const failed = () => !!result() && !matches();
   const editable = () => props.editor && !props.editor.readOnly();
   const invalid = () => !!props.query && props.editor?.query().valid === false;
   const disabled = () => !props.query || invalid() || matches()?.total === 0;
   const status = () => {
     if (invalid()) return "Invalid regex";
-    const result = matches();
-    if (result) return describeMatches(result);
+    const value = result();
+    if (value)
+      return "failed" in value
+        ? "Failed. Enter to retry"
+        : describeMatches(value);
+    if (props.query && !props.onNavigate) return "Type 2 characters";
     if (props.query && props.onNavigate)
       return props.editor ? "Enter to find" : "Searching…";
     return "";
@@ -237,7 +246,7 @@ export function FindBar(props: FindProps) {
           aria-live="polite"
           aria-atomic="true"
           class={
-            invalid() || matches()?.total === 0
+            invalid() || failed() || matches()?.total === 0
               ? "text-destructive"
               : "text-muted-foreground"
           }
@@ -267,7 +276,11 @@ export function FindBar(props: FindProps) {
               variant="ghost"
               size="icon-xs"
               class="text-[11px]"
-              title="Select all matches"
+              title={
+                matches()?.truncated
+                  ? "Select up to 1000 matches"
+                  : "Select all matches"
+              }
               aria-label="Select all matches"
               disabled={disabled() || matches()?.truncated}
               onClick={() => props.editor?.selectAll()}

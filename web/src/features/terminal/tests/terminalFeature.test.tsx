@@ -111,10 +111,7 @@ it("routes shell actions to the registered leaf and rechecks focus after looking
   search.onMatches?.(count);
   flush();
   expect(capabilities.search?.matches?.()).toEqual(count);
-  expect(search.findNext).toHaveBeenCalledWith(
-    "abc",
-    expect.objectContaining({ incremental: true }),
-  );
+  expect(search.findNext).toHaveBeenCalledExactlyOnceWith("abc");
   capabilities.search?.setQuery("");
   flush();
   expect(capabilities.search?.matches?.()).toBeUndefined();
@@ -196,10 +193,7 @@ it("opens during terminal startup and replays only the latest live query once", 
   searchTarget?.setQuery("abc");
   expect(search.findNext).not.toHaveBeenCalled();
   searchReady(search);
-  expect(search.findNext).toHaveBeenCalledExactlyOnceWith(
-    "abc",
-    expect.objectContaining({ incremental: true }),
-  );
+  expect(search.findNext).toHaveBeenCalledExactlyOnceWith("abc");
   const replacement = { ...search, findNext: vi.fn() };
   searchReady(replacement);
   expect(search.onMatches).toBeUndefined();

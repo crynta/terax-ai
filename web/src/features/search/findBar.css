@@ -7,6 +7,20 @@
   max-width: 30rem;
 }
 
+@keyframes terax-find-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-find-bar],
+  [data-find-bar] .find-row + .find-row {
+    animation: terax-find-in var(--dur-fast) var(--ease-soft);
+  }
+}
+
 [data-find-bar] .find-row {
   @apply flex flex-wrap items-center justify-end gap-1;
 }

@@ -20,8 +20,13 @@ import { createSignal } from "solid-js";
 const MAX_INDEX_LENGTH = 64 * 1024;
 const MAX_MATCHES = 1000;
 
-function indexMatches(state: EditorState, query: SearchQuery) {
-  if (!query.valid || state.doc.length > MAX_INDEX_LENGTH) return { query };
+function indexMatches(
+  state: EditorState,
+  query: SearchQuery,
+  explicit = false,
+) {
+  if (!query.valid || (!explicit && state.doc.length > MAX_INDEX_LENGTH))
+    return { query };
   const cursor = query.getCursor(state);
   // CodeMirror's reverse string search can land on the second "aa" in "aaa".
   const next = () =>
@@ -129,7 +134,8 @@ export function createEditorSearch(view: EditorView) {
       index.query = new SearchQuery({ ...current, replace: value });
       view.dispatch({ effects: setSearchQuery.of(index.query) });
     }
-    (all ? replaceAll : replaceNext)(view);
+    if (!(all ? replaceAll : replaceNext)(view) && !index.ranges)
+      setMatches({ query: current.search, current: 0, total: 0 });
   }
 
   function close() {
@@ -147,7 +153,15 @@ export function createEditorSearch(view: EditorView) {
     navigate,
     replace,
     selectAll() {
-      if (getSearchQuery(view.state).valid && selectMatches(view)) close();
+      if (!index.query.valid) return;
+      // CodeMirror returns false both for no matches and for too many.
+      // Count only on this explicit action when live indexing is disabled.
+      if (!index.ranges) {
+        index = indexMatches(view.state, index.query, true);
+        report(view.state);
+      }
+      if (index.ranges?.length && !index.truncated && selectMatches(view))
+        close();
     },
   };
 }

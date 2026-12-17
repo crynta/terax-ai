@@ -1,6 +1,6 @@
 import type {
   PaneSearchTarget,
-  SearchMatches,
+  SearchResult,
   SearchTarget,
 } from "@/core/searchTarget";
 import { createPaneFind } from "@/features/search/paneFind";
@@ -11,7 +11,7 @@ import { afterEach, expect, it, vi } from "vitest";
 afterEach(cleanup);
 
 function setup(kind: PaneSearchTarget["kind"] = "terminal") {
-  const [matches, setMatches] = createSignal<SearchMatches>();
+  const [matches, setMatches] = createSignal<SearchResult>();
   const source = {
     kind,
     matches,
@@ -120,14 +120,34 @@ it("cleans up the outgoing target without stealing focus or reusing its query", 
   expect(next.focus).toHaveBeenCalledOnce();
 });
 
+it("keeps Enter available after a failed terminal search and clears the error on a new query", async () => {
+  const { ui, source, open, setMatches } = setup();
+  const input = await open();
+  fireEvent.input(input, { target: { value: "git" } });
+  setMatches({ query: "git", failed: true });
+  flush();
+  expect(ui.getByRole("status").textContent).toBe("Failed. Enter to retry");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(source.navigate).toHaveBeenCalledExactlyOnceWith(false);
+  fireEvent.input(input, { target: { value: "github" } });
+  flush();
+  expect(ui.getByRole("status").textContent).toBe("Searching…");
+});
+
 it("only shows filtering controls for Git history", async () => {
-  const { ui, source, open } = setup("git-history");
+  const { ui, source, open, setMatches } = setup("git-history");
   const input = await open();
   expect(ui.getByLabelText("Filter commits")).toBeTruthy();
   expect(ui.queryByRole("button", { name: "Next match" })).toBeNull();
   expect(ui.queryByRole("button", { name: "Toggle replace" })).toBeNull();
+  fireEvent.input(input, { target: { value: " f " } });
+  flush();
+  expect(ui.getByRole("status").textContent).toBe("Type 2 characters");
   fireEvent.input(input, { target: { value: "fix" } });
   expect(source.setQuery).toHaveBeenCalledWith("fix");
+  setMatches({ query: "fix", current: 0, total: 3 });
+  flush();
+  expect(ui.getByRole("status").textContent).toBe("3 matches");
   fireEvent.keyDown(input, { key: "Escape" });
   expect(source.focus).toHaveBeenCalledOnce();
 });

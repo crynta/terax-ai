@@ -172,8 +172,8 @@ export class GhosttySearchEngine implements TerminalSearchController {
     else this.cancelStep();
   }
 
-  // Damage can refresh a search every frame. Reuse an unchanged count so the
-  // header only updates when the query, position or total actually changes.
+  // Damage can refresh a search every frame. Only update the find bar
+  // when the query, position or total changes.
   private completedMatches(): SearchMatches | undefined {
     const { active, complete, selectedIndex, totalMatches } = this.status;
     if (!active || !complete) return undefined;

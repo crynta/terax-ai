@@ -200,6 +200,35 @@ test("keeps live highlighting but waits for navigation before searching a large 
   expect(document.activeElement).toBe(input);
 });
 
+test("reports large selections that are empty or above the limit without closing the bar", () => {
+  const { open, status, view, button } = findSetup(
+    `${"line\n".repeat(14000)}end end`,
+  );
+  const input = open();
+  const select = () => button("Select all matches");
+  function selectAll(value: string) {
+    fireEvent.input(input, { target: { value } });
+    flush();
+    expect(select().disabled).toBe(false);
+    fireEvent.click(select());
+    flush();
+  }
+  selectAll("missing");
+  expect(status()).toBe("No matches");
+  expect(select().disabled).toBe(true);
+  selectAll("line");
+  expect(status()).toBe("1000+ matches");
+  expect(select().disabled).toBe(true);
+  expect(button("Next match").disabled).toBe(false);
+  expect(document.activeElement).toBe(input);
+  expect(view.state.selection.main.empty).toBe(true);
+  selectAll("end");
+  expect(view.state.selection.ranges.map(({ from }) => from)).toEqual([
+    70000, 70004,
+  ]);
+  expect(searchPanelOpen(view.state)).toBe(false);
+});
+
 test("adapts an open search to read-only changes and restores focus on close", () => {
   const { view, ui, open, button, status, setReadOnly } = findSetup(
     "x x",

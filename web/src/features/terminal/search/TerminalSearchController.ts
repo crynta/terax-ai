@@ -1,18 +1,8 @@
-import type { SearchMatches } from "@/core/searchTarget";
-
-type TerminalSearchOptions = {
-  readonly incremental?: boolean;
-  readonly decorations?: {
-    readonly matchBackground?: string;
-    readonly activeMatchBackground?: string;
-    readonly matchOverviewRuler?: string;
-    readonly activeMatchColorOverviewRuler?: string;
-  };
-};
+import type { SearchResult } from "@/core/searchTarget";
 
 export interface TerminalSearchController {
-  onMatches?: (matches: SearchMatches | undefined) => void;
-  findNext(query: string, options?: TerminalSearchOptions): boolean;
-  findPrevious(query: string, options?: TerminalSearchOptions): boolean;
+  onMatches?: (matches: SearchResult | undefined) => void;
+  findNext(query: string): boolean;
+  findPrevious(query: string): boolean;
   clearDecorations(): void;
 }

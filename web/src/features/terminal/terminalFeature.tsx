@@ -1,5 +1,5 @@
 import { reportError } from "@/app/close";
-import type { SearchMatches } from "@/core/searchTarget";
+import type { SearchResult } from "@/core/searchTarget";
 import {
   type CloseTarget,
   commands,
@@ -44,13 +44,13 @@ export function createTerminalFeature(options: {
   const drop = createTerminalFileDrop();
   const launch = createAgentGroupLauncher(options.space, options.spaceId);
   const Terminal: NonNullable<PaneContentRegistry["terminal"]> = (props) => {
-    const [matches, setMatches] = createSignal<SearchMatches>();
+    const [matches, setMatches] = createSignal<SearchResult>();
     let search: TerminalSearchController | undefined;
     let query = "";
     function setQuery(value: string) {
       query = value;
       setMatches(undefined);
-      if (query) search?.findNext(query, { incremental: true });
+      if (query) search?.findNext(query);
       else search?.clearDecorations();
     }
     onCleanup(() => {
