@@ -1,16 +1,18 @@
 import { createExplorerDrag } from "@/features/explorer/drag";
 import { createRoot, flush } from "solid-js";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createTerminalFileDrop } from "../terminalFileDrop";
 
 const mocks = vi.hoisted(() => ({
   ptySessionShell: vi.fn(),
   ptyForLeaf: vi.fn(),
   paste: vi.fn(),
+  error: vi.fn(),
   native: false,
   listen: vi.fn(),
 }));
 vi.mock("@/core/commands", () => ({ commands: mocks }));
+vi.mock("@/ui/toast", () => ({ toast: { error: mocks.error } }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => mocks.native }));
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: mocks.listen }),
@@ -19,6 +21,10 @@ vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
   ghosttyPtyIdForLeaf: mocks.ptyForLeaf,
   pasteIntoGhosttySession: mocks.paste,
 }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
 
 it("targets only terminal leaves, quotes paths for the live shell and drops obsolete results", async () => {
   const pane = document.createElement("div");
@@ -60,9 +66,67 @@ it("targets only terminal leaves, quotes paths for the live shell and drops obso
   }
 });
 
+function setupPanes() {
+  const left = document.body.appendChild(document.createElement("div"));
+  const right = document.body.appendChild(document.createElement("div"));
+  left.dataset.terminalDropLeaf = "7";
+  right.dataset.terminalDropLeaf = "8";
+  Object.defineProperty(document, "elementFromPoint", {
+    configurable: true,
+    value: (x: number) => (x < 100 ? left : right),
+  });
+  mocks.ptyForLeaf.mockImplementation((leaf: number) => leaf + 10);
+  const drop = createRoot((dispose) => ({
+    dispose,
+    ...createTerminalFileDrop(),
+  }));
+  onTestFinished(() => {
+    drop.dispose();
+    left.remove();
+    right.remove();
+    Reflect.deleteProperty(document, "elementFromPoint");
+  });
+  return drop;
+}
+
+it("keeps drops ordered in a pane without blocking other sessions", async () => {
+  const drop = setupPanes();
+  let resolve!: (shell: string) => void;
+  const pending = new Promise<string>((done) => {
+    resolve = done;
+  });
+  mocks.ptySessionShell
+    .mockReturnValueOnce(pending)
+    .mockResolvedValue("cmd.exe");
+  drop.dropPath(["first file"], 1, 2);
+  drop.dropPath(["second", "third"], 1, 2);
+  drop.dropPath(["other pane"], 150, 2);
+  await Promise.resolve();
+  expect(mocks.paste.mock.calls).toEqual([[8, '"other pane" ']]);
+  resolve("pwsh.exe");
+  await pending;
+  expect(mocks.paste.mock.calls.slice(1)).toEqual([
+    [7, "'first file' "],
+    [7, "second third "],
+  ]);
+  expect(mocks.ptySessionShell.mock.calls).toEqual([[17], [18]]);
+});
+
+it("retries after a failed lookup and ignores drops after disposal", async () => {
+  const drop = setupPanes();
+  mocks.ptySessionShell.mockRejectedValueOnce("busy").mockResolvedValue("bash");
+  drop.dropPath(["lost"], 1, 2);
+  await vi.waitFor(() => expect(mocks.error).toHaveBeenCalledWith("busy"));
+  drop.dropPath(["retry"], 1, 2);
+  await Promise.resolve();
+  drop.dropPath(["late"], 1, 2);
+  drop.dispose();
+  await Promise.resolve();
+  expect(mocks.paste.mock.calls).toEqual([[7, "retry "]]);
+});
+
 it("routes one native subscription to the terminal or explorer underneath the drop", async () => {
   mocks.native = true;
-  mocks.paste.mockClear();
   const detach = vi.fn();
   const pane = document.createElement("div");
   pane.dataset.terminalDropLeaf = "7";
