@@ -84,12 +84,20 @@ async fn login_path(
     resolve: impl FnOnce() -> Gh + Send + 'static,
 ) -> Result<Gh> {
     let mut cancelled = request.cancelled.clone();
-    // The shared login-shell capture can finish for other callers after this one leaves.
+    // Dropping a JoinHandle does not stop a blocking task. Keep its permit
+    // until the shared login-shell lookup really finishes, even on cancel.
+    static RESOLVER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     tokio::select! {
         biased;
         _ = cancelled.wait_for(|stop| *stop) => Err(Error::Cancelled.into()),
         _ = tokio::time::sleep_until(deadline.into()) => Err(Error::TimedOut.into()),
-        result = tokio::task::spawn_blocking(resolve) => result.map_err(|_| Error::GhFailed.into()),
+        result = async move {
+            let permit = RESOLVER.acquire().await.expect("static semaphore");
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                resolve()
+            }).await
+        } => result.map_err(|_| Error::GhFailed.into()),
     }
 }
 

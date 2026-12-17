@@ -140,7 +140,7 @@ const CHECKS_QUERY: &str = r#"query=query($owner: String!, $name: String!, $oid:
 
 fn latest_runs(mut checks: Vec<Check>) -> Vec<Check> {
     let mut latest = HashMap::new();
-    let mut keep = vec![true; checks.len()];
+    let mut keep = vec![false; checks.len()];
     for (i, check) in checks.iter().enumerate() {
         let suite = check.check_suite.as_ref();
         let run = suite.and_then(|s| s.workflow_run.as_ref());
@@ -154,13 +154,25 @@ fn latest_runs(mut checks: Vec<Check>) -> Vec<Check> {
         );
         let started = timestamp(check.started_at.as_deref())
             .or_else(|| timestamp(suite?.created_at.as_deref()));
-        let order = (started, run.map(|r| (r.run_number, r.run_attempt)));
-        let (previous, index) = latest.entry(key).or_insert((order, i));
+        // A queued retry can have no start time and reuse the suite creation
+        // date from the first attempt. Only order jobs by time within a run.
+        let order = (
+            run.and_then(|r| r.run_number),
+            run.and_then(|r| r.run_attempt),
+            started,
+        );
+        let (previous, indices) = latest.entry(key).or_insert_with(|| (order, Vec::new()));
         if order > *previous {
-            keep[*index] = false;
-            (*previous, *index) = (order, i);
-        } else if order < *previous {
-            keep[i] = false;
+            *previous = order;
+            indices.clear();
+        }
+        if order == *previous {
+            indices.push(i);
+        }
+    }
+    for (_, indices) in latest.into_values() {
+        for i in indices {
+            keep[i] = true;
         }
     }
     let mut keep = keep.into_iter();

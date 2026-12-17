@@ -45,43 +45,39 @@ pub fn resolve_binary(command: &str) -> Option<PathBuf> {
 
 #[cfg(unix)]
 fn capture_login_env() -> Option<HashMap<String, String>> {
-    use shared_child::SharedChild;
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    use std::sync::mpsc;
-    use std::sync::Arc;
-
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let mut cmd = Command::new(&shell);
-    cmd.args(["-l", "-c", "/usr/bin/env -0"])
-        .stdin(Stdio::null())
+    let mut cmd = std::process::Command::new(shell);
+    cmd.args(["-l", "-c", "/usr/bin/env -0"]);
+    read_env(&mut cmd, CAPTURE_TIMEOUT)
+}
+
+#[cfg(unix)]
+fn read_env(
+    cmd: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> Option<HashMap<String, String>> {
+    use crate::modules::proc::capture::{self, Limits};
+    use std::process::Stdio;
+
+    // A login profile may close stdout long before it exits. Bound the
+    // process lifetime as well as the bytes read from its pipes.
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-
-    let child = Arc::new(SharedChild::spawn(&mut cmd).ok()?);
-    let mut stdout = child.take_stdout()?;
-    let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("terax-lsp-env-capture".into())
-        .spawn(move || {
-            let mut buf = Vec::with_capacity(8 * 1024);
-            let _ = stdout.read_to_end(&mut buf);
-            let _ = tx.send(buf);
-        })
-        .ok()?;
-
-    let bytes = match rx.recv_timeout(CAPTURE_TIMEOUT) {
-        Ok(b) => {
-            let _ = child.wait();
-            b
-        }
-        Err(_) => {
-            log::warn!("lsp: login shell env capture timed out after {CAPTURE_TIMEOUT:?}");
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-    };
+        .stderr(Stdio::piped());
+    let output = capture::run(
+        cmd,
+        timeout,
+        Limits {
+            stdout: 1024 * 1024,
+            stderr: 0,
+            stop_on_stdout_cap: true,
+        },
+    )
+    .ok()?;
+    if output.timed_out || output.stdout_truncated || output.exit_code != Some(0) {
+        return None;
+    }
+    let bytes = output.stdout;
 
     let env: HashMap<String, String> = bytes
         .split(|&b| b == 0)
@@ -104,6 +100,16 @@ fn capture_login_env() -> Option<HashMap<String, String>> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shell_that_closes_stdout_still_has_a_deadline() {
+        use std::time::{Duration, Instant};
+        let mut shell = std::process::Command::new("/bin/sh");
+        shell.args(["-c", "exec 1>&- 2>&-; exec /bin/sleep 5"]);
+        let start = Instant::now();
+        assert!(read_env(&mut shell, Duration::from_millis(100)).is_none());
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
 
     #[test]
     fn resolve_binary_finds_sh() {

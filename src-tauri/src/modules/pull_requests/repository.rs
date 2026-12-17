@@ -150,10 +150,9 @@ impl RepositorySet {
         let mut args = vec![
             "auth",
             "status",
-            "--active",
             "--no-refresh",
             "--jq",
-            "{hosts: (.hosts | with_entries(.value |= map({active, state, login, refreshable: (.refreshable // false), expiresAt: .tokenExpiresAt})))}",
+            "{hosts: (.hosts | with_entries(.value |= map({active, state, login: (.login // \"\"), refreshable: (.refreshable // false), expiresAt: .tokenExpiresAt})))}",
         ];
         if remotes.iter().all(|(_, repo)| &repo.host == host) {
             args.extend(["--hostname", host]);
@@ -178,13 +177,13 @@ impl RepositorySet {
                 })
             }
         };
-        let account = auth
-            .hosts
-            .get(&base.host)
-            .and_then(|accounts| accounts.iter().find(|a| a.active))
-            .ok_or(Error::SignedOut)?;
+        let accounts = auth.hosts.get(&base.host).ok_or(Error::SignedOut)?;
+        let account = accounts.iter().find(|a| a.active).ok_or(Error::SignedOut)?;
+        // A separate terminal can switch gh accounts before the next process
+        // starts. Check every account it could switch to on this host.
+        let now = OffsetDateTime::now_utc();
         match account.state.as_str() {
-            "success" if account.needs_refresh(OffsetDateTime::now_utc()) => {
+            "success" if accounts.iter().any(|a| a.needs_refresh(now)) => {
                 return Err(Error::RefreshRequired.into())
             }
             "success" if !account.login.is_empty() => (),

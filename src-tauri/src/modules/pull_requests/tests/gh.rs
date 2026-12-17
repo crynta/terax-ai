@@ -51,6 +51,12 @@ fn main() {
     writeln!(log, "{command}").unwrap();
     fs::write(format!(".git/{command}.args"), args.join("\0")).unwrap();
     let response = fs::read_to_string(format!(".git/{command}.out")).unwrap();
+    if command == "auth" {
+        if let Ok(next) = fs::read_to_string(".git/switch-after-auth") {
+            assert!(!args.iter().any(|arg| arg == "--active"));
+            fs::write(".git/auth.out", next).unwrap();
+        }
+    }
     if response == "hang" {
         std::thread::sleep(Duration::from_secs(60));
     }
