@@ -82,25 +82,41 @@ describe("selectionUniform", () => {
   });
 
   it("matches the legacy selectionBoundsContain rules for every cell", () => {
+    // Compare entire viewports so slow CI runners don't pay for an assertion
+    // per cell. A failure shows the selection and the rows that differ.
+    const grid = (contains: (row: number, column: number) => boolean) =>
+      Array.from({ length: 24 }, (_, row) => {
+        let cells = "";
+        for (let column = 0; column < 20; column++) {
+          cells += contains(row, column) ? "#" : ".";
+        }
+        return cells;
+      });
     let seed = 7;
     const random = (limit: number) => {
-      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-      return seed % limit;
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+      return Math.floor((seed / 0x80000000) * limit);
     };
     for (let trial = 0; trial < 300; trial += 1) {
       const origin = random(40);
-      const selection = bounds(
-        [origin + random(30) - 3, random(20)],
-        [origin + random(30) - 3, random(20)],
-        random(4) === 0,
-      );
-      const uniform = selectionUniform(selection, origin, 24);
-      for (let row = 0; row < 24; row += 1) {
-        for (let column = 0; column < 20; column += 1) {
-          expect(selectionUniformContains(uniform, row, column)).toBe(
-            selectionBoundsContain(selection, origin + row, column),
-          );
-        }
+      const point = (): [number, number] => [
+        origin + random(30) - 3,
+        random(20),
+      ];
+      const anchor = point();
+      const focus = point();
+      for (const rectangular of [false, true]) {
+        const selection = bounds(anchor, focus, rectangular);
+        const uniform = selectionUniform(selection, origin, 24);
+        const selected = grid((row, column) =>
+          selectionUniformContains(uniform, row, column),
+        );
+        const expected = grid((row, column) =>
+          selectionBoundsContain(selection, origin + row, column),
+        );
+        expect(selected, JSON.stringify({ origin, selection })).toEqual(
+          expected,
+        );
       }
     }
   });
