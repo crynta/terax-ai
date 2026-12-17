@@ -7,10 +7,7 @@ import {
   type ScmTopics,
   type WorkspaceEnv,
 } from "@/core/commands";
-import {
-  notifyFilesDiscarded,
-  notifyRepositoryChanged,
-} from "@/core/gitChanges";
+import { notifyRepositoryChanged, requestFileRefresh } from "@/core/gitChanges";
 import { IS_MAC, IS_WINDOWS } from "@/core/platform";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import { ScmTooltip } from "@/features/source-control/ScmTooltip";
@@ -301,12 +298,20 @@ function RepositoryPanel(props: {
     setDiscard(undefined);
     void runMutation("Discarding…", async (root, env) => {
       const entries = files.map(({ path, untracked }) => ({ path, untracked }));
-      await commands.gitDiscard(root, entries, env);
-      notifyFilesDiscarded(
-        root,
-        env,
-        entries.map(({ path }) => path),
-      );
+      let completed = false;
+      try {
+        await commands.gitDiscard(root, entries, env);
+        completed = true;
+      } finally {
+        // Restore may succeed before clean fails. One collapsed directory
+        // can also contain both removed and locked files.
+        if (completed || entries.length > 1 || entries[0]?.path.endsWith("/"))
+          requestFileRefresh(
+            root,
+            env,
+            entries.map(({ path }) => path),
+          );
+      }
     });
   }
 

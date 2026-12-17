@@ -5,7 +5,7 @@ import {
   type ScmSummary_Serialize,
   type WorkspaceEnv,
 } from "@/core/commands";
-import { onFilesDiscarded, onRepositoryChanged } from "@/core/gitChanges";
+import { onFileRefresh, onRepositoryChanged } from "@/core/gitChanges";
 import { SourceControlPanel } from "@/features/source-control/SourceControlPanel";
 import { readTerminalClipboard } from "@/features/terminal/lib/terminalClipboard";
 import {
@@ -371,7 +371,7 @@ it("reports remote progress and failures and checks out a selected branch", asyn
 
 it("sends Rust hunk IDs and scopes, shows refusal, and confirms hunk discard", async () => {
   const discarded = vi.fn();
-  onTestFinished(onFilesDiscarded(discarded));
+  onTestFinished(onFileRefresh(discarded));
   const load = vi.spyOn(commands, "gitDiffFile").mockResolvedValue(diff);
   const apply = vi
     .spyOn(commands, "gitApplyHunks")
@@ -523,54 +523,78 @@ it("retains the current repository draft and selection through opening a diff an
   expect(draft().value).toBe("");
 });
 
-it("discards all worktree changes in one confirmed command and preserves staged-only entries", async () => {
-  const discarded = vi.fn();
-  onTestFinished(onFilesDiscarded(discarded));
-  const discard = vi.spyOn(commands, "gitDiscard").mockResolvedValue(null);
-  const ui = panel();
-  ui.setModel((draft) => {
-    draft.files.value["untracked.txt"] = {
-      ...file,
-      path: "untracked.txt",
-      untracked: true,
-    };
-    draft.files.value["staged.ts"] = {
-      ...file,
-      path: "staged.ts",
-      staged: true,
-      unstaged: false,
-    };
-  });
+it.each([
+  ["a completed discard", null],
+  ["a failed clean after restore", "Cannot remove untracked.txt"],
+] as const)(
+  "refreshes only the requested worktree files after %s",
+  async (_, failure) => {
+    const discarded = vi.fn();
+    onTestFinished(onFileRefresh(discarded));
+    const discard = vi.spyOn(commands, "gitDiscard").mockResolvedValue(null);
+    if (failure) discard.mockRejectedValueOnce(failure);
+    const ui = panel();
+    ui.setModel((draft) => {
+      draft.files.value["untracked.txt"] = {
+        ...file,
+        path: "untracked.txt",
+        untracked: true,
+      };
+      draft.files.value["staged.ts"] = {
+        ...file,
+        path: "staged.ts",
+        staged: true,
+        unstaged: false,
+      };
+    });
+    flush();
+    fireEvent.click(
+      ui.getByRole("button", { name: "Discard all unstaged changes" }),
+    );
+    flush();
+    expect(discard).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText(
+        "Discard unstaged changes in 2 files? This cannot be undone.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
+    await settle();
+    expect(discard).toHaveBeenCalledWith(
+      "/repo",
+      [
+        { path: file.path, untracked: false },
+        { path: "untracked.txt", untracked: true },
+      ],
+      null,
+    );
+    if (failure) expect(ui.getByRole("alert").textContent).toBe(failure);
+    expect(discarded).toHaveBeenCalledExactlyOnceWith(
+      null,
+      new Set(["/repo/src/file.ts", "/repo/untracked.txt"]),
+    );
+  },
+);
+
+it("rechecks a collapsed untracked directory when clean stops partway through it", async () => {
+  const refresh = vi.fn();
+  onTestFinished(onFileRefresh(refresh));
+  vi.spyOn(commands, "gitDiscard").mockRejectedValueOnce("file locked");
+  const ui = panel({}, { ...file, path: "generated/", untracked: true });
+  fireEvent.click(ui.getByRole("button", { name: "Discard generated/" }));
   flush();
-  fireEvent.click(
-    ui.getByRole("button", { name: "Discard all unstaged changes" }),
-  );
-  flush();
-  expect(discard).not.toHaveBeenCalled();
-  expect(
-    await screen.findByText(
-      "Discard unstaged changes in 2 files? This cannot be undone.",
-    ),
-  ).toBeTruthy();
   fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
   await settle();
-  expect(discard).toHaveBeenCalledWith(
-    "/repo",
-    [
-      { path: file.path, untracked: false },
-      { path: "untracked.txt", untracked: true },
-    ],
+  expect(ui.getByRole("alert").textContent).toBe("file locked");
+  expect(refresh).toHaveBeenCalledExactlyOnceWith(
     null,
-  );
-  expect(discarded).toHaveBeenCalledExactlyOnceWith(
-    null,
-    new Set(["/repo/src/file.ts", "/repo/untracked.txt"]),
+    new Set(["/repo/generated/"]),
   );
 });
 
-it("does not invalidate open files when Git rejects a discard", async () => {
+it("does not invalidate open files when Git rejects a single file discard", async () => {
   const discarded = vi.fn();
-  onTestFinished(onFilesDiscarded(discarded));
+  onTestFinished(onFileRefresh(discarded));
   vi.spyOn(commands, "gitDiscard").mockRejectedValueOnce("index locked");
   const ui = panel();
   fireEvent.click(ui.getByRole("button", { name: `Discard ${file.path}` }));

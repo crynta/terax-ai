@@ -20,12 +20,12 @@ export function onRepositoryChanged(listener: RepositoryChange) {
 }
 
 // Repository invalidation also runs after index-only operations and failures.
-// File watchers need the exact paths of completed worktree discards.
-type DiscardListener = (
+// Only recheck paths a discard could have written, including a partial batch.
+type FileRefreshListener = (
   env: WorkspaceEnv | null,
   paths: ReadonlySet<string>,
 ) => void;
-const discardListeners = new Set<DiscardListener>();
+const fileRefreshListeners = new Set<FileRefreshListener>();
 
 export function worktreePathKey(path: string, env: WorkspaceEnv | null) {
   return IS_WINDOWS && env?.kind !== "wsl"
@@ -33,22 +33,22 @@ export function worktreePathKey(path: string, env: WorkspaceEnv | null) {
     : path;
 }
 
-export function notifyFilesDiscarded(
+export function requestFileRefresh(
   repoRoot: string,
   env: WorkspaceEnv | null,
   paths: readonly string[],
 ) {
-  if (!discardListeners.size) return;
+  if (!fileRefreshListeners.size) return;
   const root = worktreePathKey(repoRoot, env).replace(/\/$/, "");
   const files = new Set(
     paths.map((path) => `${root}/${worktreePathKey(path, env)}`),
   );
-  for (const listener of discardListeners) listener(env, files);
+  for (const listener of fileRefreshListeners) listener(env, files);
 }
 
-export function onFilesDiscarded(listener: DiscardListener) {
-  discardListeners.add(listener);
+export function onFileRefresh(listener: FileRefreshListener) {
+  fileRefreshListeners.add(listener);
   return () => {
-    discardListeners.delete(listener);
+    fileRefreshListeners.delete(listener);
   };
 }
