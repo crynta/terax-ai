@@ -147,7 +147,10 @@ pub(super) fn line_totals(
     status: &PorcelainV2,
     untracked: Vec<String>,
 ) -> Option<diff::DiffTotals> {
-    if !status.conflicts.is_empty() || !status.submodules.is_empty() {
+    if !status.conflicts.is_empty()
+        || !status.submodules.is_empty()
+        || untracked.len() > review::UNTRACKED_COUNT_FILES
+    {
         return None;
     }
     if status.files.iter().any(|f| {

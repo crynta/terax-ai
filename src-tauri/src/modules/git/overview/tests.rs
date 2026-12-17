@@ -187,6 +187,35 @@ async fn overlapping_untracked_and_tracked_paths_are_never_counted_twice() {
 }
 
 #[tokio::test]
+async fn binary_files_count_towards_the_untracked_scan_limit() {
+    use crate::modules::git::review::{diff_summary, GitDiffScope, UNTRACKED_COUNT_FILES};
+
+    let repo = TestRepo::new();
+    for i in 0..UNTRACKED_COUNT_FILES {
+        repo.write_bytes(&format!("{i}.bin"), &[0, 1, 2]);
+    }
+    let at_limit = details(&repo, &repo.root).await.changes.unwrap();
+    assert_eq!(
+        at_limit.lines.unwrap().binary as usize,
+        UNTRACKED_COUNT_FILES
+    );
+    repo.write_bytes("extra.bin", &[0]);
+    let beyond = details(&repo, &repo.root).await.changes.unwrap();
+    assert_eq!(beyond.untracked as usize, UNTRACKED_COUNT_FILES + 1);
+    assert!(beyond.lines.is_none());
+
+    let summary = diff_summary(
+        &repo.registry,
+        &repo.path(),
+        &GitDiffScope::Uncommitted,
+        &repo.ws,
+    )
+    .unwrap();
+    assert_eq!(summary.totals.binary as usize, UNTRACKED_COUNT_FILES);
+    assert!(summary.files.last().unwrap().approximate);
+}
+
+#[tokio::test]
 async fn protected_untracked_paths_keep_file_counts_without_a_content_summary() {
     let repo = TestRepo::new();
     repo.write("first", "ordinary\n");
