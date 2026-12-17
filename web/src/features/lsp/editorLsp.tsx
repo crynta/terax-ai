@@ -5,7 +5,6 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { toast } from "@/ui/toast";
-import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { serverForLanguage } from "@/core/lspPresets";
 import {
@@ -18,7 +17,7 @@ import {
   onCleanup,
   useContext,
 } from "solid-js";
-import type { LspRuntimeSession } from "./sessionController";
+import type { LspDocHandle, LspRuntimeSession } from "./sessionController";
 
 type Preferences = Pick<
   Settings_Serialize,
@@ -173,9 +172,6 @@ function createLspRuntime(
     load,
     preferences,
     isLocal,
-    saved(path: string) {
-      void controller?.then((service) => service.notifyDocumentSaved(path));
-    },
   };
 }
 
@@ -203,6 +199,7 @@ export function useLspRuntime() {
 
 export function createEditorLsp(
   input: () => {
+    tabId: number;
     path: string;
     langId: string | null;
     ready: boolean;
@@ -212,10 +209,10 @@ export function createEditorLsp(
   },
 ) {
   const runtime = useLspRuntime();
-  const [extension, setExtension] = createSignal<Extension | null>(null);
+  const [active, setActive] = createSignal<LspDocHandle>();
   const eligible = createMemo(
     () => {
-      const { path, langId, ready, environment, settings } = input();
+      const { tabId, path, langId, ready, environment, settings } = input();
       if (!ready || !langId || !runtime || environment?.kind !== "local")
         return null;
       const prefs = settings ?? emptyPreferences;
@@ -226,6 +223,7 @@ export function createEditorLsp(
       );
       if (!preset || prefs.lspActivation[preset.id] !== "enabled") return null;
       return {
+        tabId,
         path,
         langId,
         presetId: preset.id,
@@ -237,6 +235,7 @@ export function createEditorLsp(
         previous === next ||
         (previous !== null &&
           next !== null &&
+          previous.tabId === next.tabId &&
           previous.path === next.path &&
           previous.langId === next.langId &&
           previous.presetId === next.presetId &&
@@ -253,8 +252,7 @@ export function createEditorLsp(
       .then(async (service) => {
         if (cancelled) return;
         const handle = await service.acquireDocExtension(
-          document.path,
-          document.langId,
+          document,
           (path, line, column) => {
             if (!cancelled) input().navigate?.(path, line, column);
           },
@@ -263,7 +261,7 @@ export function createEditorLsp(
         if (cancelled) handle.release();
         else {
           release = handle.release;
-          setExtension(() => handle.extension);
+          setActive(handle);
         }
       })
       .catch((error) =>
@@ -273,16 +271,16 @@ export function createEditorLsp(
       );
     return () => {
       cancelled = true;
-      setExtension(null);
+      setActive(undefined);
       release?.();
     };
   });
 
   return {
-    extension,
-    saved: () => runtime?.saved(input().path),
+    extension: () => active()?.extension ?? null,
+    saved: () => active()?.saved(),
     format: async (view: EditorView) =>
-      runtime && extension()
+      runtime && active()
         ? (await runtime.load()).lspFormatDocument(view)
         : ("unsupported" as const),
   };

@@ -403,6 +403,8 @@ fn retarget_updates_only_path_tabs_preserving_dirty_and_raw_language() {
         editor("C:/repo/docs-other/three.md", true),
         false,
     );
+    let other_case = open(&mut ws, &a, editor("c:/repo/Docs/four.md", true), false);
+    let other_drive = open(&mut ws, &a, editor("D:/repo/docs/five.md", true), false);
     apply(
         &mut ws,
         WorkspaceCommand::SetOverrideLanguage {
@@ -435,7 +437,7 @@ fn retarget_updates_only_path_tabs_preserving_dirty_and_raw_language() {
     apply(&mut ws, other_environment);
     let rename = WorkspaceCommand::RetargetPath {
         env: WorkspaceEnv::Local,
-        from: "C:/repo/docs".to_owned(),
+        from: "c:/repo/docs".to_owned(),
         to: r"C:\repo\manual".to_owned(),
     };
     assert_eq!(ws.affected_spaces(&rename), [a, b]);
@@ -448,6 +450,12 @@ fn retarget_updates_only_path_tabs_preserving_dirty_and_raw_language() {
     );
     assert!(
         matches!(&tab(&ws, adjacent).kind, TabKind::Editor { path, .. } if path == "C:/repo/docs-other/three.md")
+    );
+    assert!(
+        matches!(&tab(&ws, other_case).kind, TabKind::Editor { path, .. } if path == "c:/repo/Docs/four.md")
+    );
+    assert!(
+        matches!(&tab(&ws, other_drive).kind, TabKind::Editor { path, .. } if path == "D:/repo/docs/five.md")
     );
     apply(
         &mut ws,

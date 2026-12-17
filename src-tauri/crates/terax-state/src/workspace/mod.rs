@@ -1087,7 +1087,7 @@ impl Workspace {
                 self.spaces.iter().filter(|space| {
                     space.meta.env == *env && space.tabs.iter().any(|tab| {
                         matches!(&tab.kind, TabKind::Editor { path, .. } | TabKind::Markdown { path, .. }
-                            if suffix_under(&normalize_path(path), &from).is_some())
+                            if suffix_under(&normalize_path(path), &from, env).is_some())
                     })
                 }).map(|space| space.meta.id.clone()).collect()
             }
@@ -1310,7 +1310,7 @@ impl Workspace {
                         &mut tab.kind
                     {
                         let normalized = normalize_path(path);
-                        if let Some(suffix) = suffix_under(&normalized, &from) {
+                        if let Some(suffix) = suffix_under(&normalized, &from, &env) {
                             *path = format!("{to}{suffix}");
                             tab.title = path.rsplit('/').next().unwrap_or(path).to_owned();
                         }
@@ -1476,7 +1476,11 @@ fn normalize_path(path: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-fn suffix_under<'a>(path: &'a str, root: &str) -> Option<&'a str> {
+fn suffix_under<'a>(path: &'a str, root: &str, env: &WorkspaceEnv) -> Option<&'a str> {
+    let (path, root) = match (env, drive_path(path), drive_path(root)) {
+        (WorkspaceEnv::Local, Some((a, path)), Some((b, root))) if a == b => (path, root),
+        _ => (path, root),
+    };
     path.strip_prefix(root)
         .filter(|suffix| suffix.is_empty() || suffix.starts_with('/'))
 }

@@ -78,6 +78,7 @@ export function TextFilePane(props: TextFileProps) {
   const cannotPreview = () => dirty() || props.tab.dirty;
   const reportError = (error: unknown) => props.reportError(error);
   const lsp = createEditorLsp(() => ({
+    tabId: props.tab.id,
     path: path(),
     langId: langId(),
     ready: props.text.size <= SYNTAX_MAX_BYTES,

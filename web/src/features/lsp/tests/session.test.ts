@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChannelLspTransport } from "../channelTransport";
 import {
   createLspSessionController,
+  type LspDocHandle,
   type LspExitInfo,
 } from "../sessionController";
 
@@ -21,6 +22,10 @@ type Packet = {
 
 const file = "/project/main.ts";
 const uri = "file:///project/main.ts";
+function doc(path: string, tabId = 1) {
+  return { path, tabId, langId: "ts" };
+}
+
 const range = {
   start: { line: 0, character: 0 },
   end: { line: 0, character: 3 },
@@ -144,8 +149,8 @@ describe("editor language server", () => {
     });
     const service = controller(server);
     const [opened, second] = await Promise.all([
-      service.acquireDocExtension(file, "ts", navigate),
-      service.acquireDocExtension("/project/second.ts", "ts"),
+      service.acquireDocExtension(doc(file), navigate),
+      service.acquireDocExtension(doc("/project/second.ts", 2)),
     ]);
     if (!opened || !second) throw new Error("expected session handles");
 
@@ -215,7 +220,7 @@ describe("editor language server", () => {
     );
     references[1].dispatchEvent(new MouseEvent("mousedown"));
     expect(navigate).toHaveBeenLastCalledWith("/project/definition.ts", 17, 13);
-    service.notifyDocumentSaved(file);
+    opened.saved();
     view.destroy();
     view = undefined;
     opened.release();
@@ -251,27 +256,37 @@ describe("editor language server", () => {
     expect(server.kill).toHaveBeenCalledWith(42);
   });
 
-  it.each(["d:/project/draft.ts", "D:/project/draft.ts"])(
-    "isolates a second draft restored as %s",
-    async (alias) => {
+  it.each([
+    ["d:/project/draft.ts", false],
+    ["D:/project/draft.ts", false],
+    ["d:/project/draft.ts", true],
+    ["D:/project/draft.ts", true],
+    ["D:\\project\\draft.ts", true],
+  ] as const)(
+    "isolates a second draft restored as %s (shared root %s)",
+    async (alias, sharedRoot) => {
       const servers = [fakeServer(), fakeServer()];
       let count = 0;
       const service = controller(
         servers[0],
         async (path) =>
-          path.slice(
-            0,
-            Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")),
-          ),
+          sharedRoot
+            ? "D:\\project"
+            : path.slice(
+                0,
+                Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")),
+              ),
         async () => servers[count++].transport,
       );
       const paths = ["D:\\project\\draft.ts", alias];
       const docs = ["const first = 1", "const second = 2"];
-      const handles = [];
-      const views = [];
+      const handles: LspDocHandle[] = [];
+      const views: EditorView[] = [];
       try {
-        for (const [i, path] of paths.entries()) {
-          const handle = await service.acquireDocExtension(path, "ts");
+        const opened = await Promise.all(
+          paths.map((path, i) => service.acquireDocExtension(doc(path, i + 1))),
+        );
+        for (const [i, handle] of opened.entries()) {
           if (!handle) throw new Error("expected session handle");
           handles.push(handle);
           views.push(
@@ -287,8 +302,21 @@ describe("editor language server", () => {
               ),
             ).toMatchObject([{ params: { textDocument: { text: docs[i] } } }]),
           );
+          const value = ` // draft ${i}`;
+          views[i].dispatch({
+            changes: { from: docs[i].length, insert: value },
+          });
+          await vi.waitFor(() =>
+            expect(
+              server.messages.filter(
+                ({ method }) => method === "textDocument/didChange",
+              ),
+            ).toMatchObject([
+              { params: { contentChanges: [{ text: value }] } },
+            ]),
+          );
         }
-        service.notifyDocumentSaved(paths[0]);
+        handles[0].saved();
         await vi.waitFor(() =>
           expect(
             servers[0].messages.some(
@@ -301,6 +329,21 @@ describe("editor language server", () => {
             ({ method }) => method === "textDocument/didSave",
           ),
         ).toBe(false);
+        views[0].destroy();
+        views.shift();
+        handles[0].release();
+        await vi.waitFor(() =>
+          expect(
+            servers[0].messages.filter(
+              ({ method }) => method === "textDocument/didClose",
+            ),
+          ).toHaveLength(1),
+        );
+        expect(
+          servers[1].messages.some(
+            ({ method }) => method === "textDocument/didClose",
+          ),
+        ).toBe(false);
       } finally {
         for (const editor of views) editor.destroy();
         for (const handle of handles) handle.release();
@@ -309,12 +352,63 @@ describe("editor language server", () => {
     },
   );
 
-  it("closes a document once after the last handle using its URI is released", async () => {
+  it("shares the project across drive spellings for different documents", async () => {
+    const server = fakeServer();
+    const service = controller(server, async (path) =>
+      path.startsWith("D:") ? "D:\\project" : "d:/project",
+    );
+    try {
+      const handles = await Promise.all([
+        service.acquireDocExtension(doc("D:\\project\\a.ts", 1)),
+        service.acquireDocExtension(doc("d:/project/b.ts", 2)),
+      ]);
+      expect(handles.every(Boolean)).toBe(true);
+      expect(server.spawn).toHaveBeenCalledTimes(1);
+      for (const handle of handles) handle?.release();
+    } finally {
+      await service.dispose();
+    }
+  });
+
+  it("keeps a tab on its own server when another draft closes and bounds concurrent opens", async () => {
+    const servers = Array.from({ length: 4 }, () => fakeServer());
+    let spawns = 0;
+    const service = controller(
+      servers[0],
+      undefined,
+      async () => servers[spawns++].transport,
+    );
+    const open = (id: number) => service.acquireDocExtension(doc(file, id));
+    try {
+      const handles = await Promise.all([1, 2, 3, 4, 5].map(open));
+      expect(handles.map(Boolean)).toEqual([true, true, true, true, false]);
+      handles[0]?.release();
+      const second = await open(2);
+      second?.saved();
+      await vi.waitFor(() =>
+        expect(
+          servers.map(({ messages }) =>
+            messages.some(({ method }) => method === "textDocument/didSave"),
+          ),
+        ).toEqual([false, true, false, false]),
+      );
+      const next = await open(5);
+      expect(next).not.toBeNull();
+      expect(spawns).toBe(4);
+      next?.release();
+      second?.release();
+      for (const handle of handles) handle?.release();
+    } finally {
+      await service.dispose();
+    }
+  });
+
+  it("closes a document once after its tab releases the last handle", async () => {
     const server = fakeServer();
     const service = controller(server);
     const handles = await Promise.all(
-      ["D:/a.ts", "D:/a.ts", "D:\\a.ts"].map((path) =>
-        service.acquireDocExtension(path, "ts"),
+      ["D:/a.ts", "d:/a.ts", "D:\\a.ts"].map((path) =>
+        service.acquireDocExtension(doc(path)),
       ),
     );
     try {
@@ -325,8 +419,17 @@ describe("editor language server", () => {
         );
       handles[0]?.release();
       handles[0]?.release();
+      handles[0]?.saved();
+      handles[1]?.saved();
       handles[1]?.release();
-      await Promise.resolve();
+      await vi.waitFor(() =>
+        expect(
+          server.messages.filter(
+            ({ method }) => method === "textDocument/didSave",
+          ),
+        ).toHaveLength(1),
+      );
+      expect(server.spawn).toHaveBeenCalledTimes(1);
       expect(closes()).toHaveLength(0);
       handles[2]?.release();
       await vi.waitFor(() => expect(closes()).toHaveLength(1));
@@ -404,8 +507,7 @@ describe("editor language server", () => {
       const navigate = vi.fn();
       const service = controller(server);
       const opened = await service.acquireDocExtension(
-        "D:\\project\\current.ts",
-        "ts",
+        doc("D:\\project\\current.ts"),
         navigate,
       );
       if (!opened) throw new Error("expected session handle");
@@ -454,7 +556,7 @@ describe("editor language server", () => {
   it("renders and clears a diagnostic mark for the matching document only", async () => {
     const server = fakeServer();
     const service = controller(server);
-    const opened = await service.acquireDocExtension(file, "ts");
+    const opened = await service.acquireDocExtension(doc(file));
     if (!opened) throw new Error("expected session handle");
 
     view = new EditorView({
