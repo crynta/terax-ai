@@ -4,10 +4,46 @@ use specta_typescript::Typescript;
 
 #[test]
 fn typescript_bindings_match() {
-    check_export(super::command_bindings(), "bindings.ts");
-    check_export(super::settings_window_bindings(), "settingsBindings.ts");
-    check_export(super::chat_bindings(), "chatBindings.ts");
-    check_export(super::editor_bindings(), "editorBindings.ts");
+    let tauri_specta::Commands(handle, collect) = super::main_commands();
+    let commands = tauri_specta::Commands(
+        handle,
+        std::sync::Arc::new(move |types| {
+            let mut commands = collect(types);
+            commands
+                .functions
+                .extend(specta::function::collect_functions![
+                    crate::modules::state_stream::state_stream_open,
+                    crate::modules::ai::ai_start_turn
+                ](types));
+            commands
+        }),
+    );
+    let main = tauri_specta::Builder::new()
+        .typ::<terax_state::settings_store::SettingsSnapshot<'static>>()
+        .commands(commands)
+        .typ::<terax_state::workspace::WorkspaceView>()
+        .typ::<terax_state::workspace::SpaceView<'static>>()
+        .typ::<terax_state::agents::AgentEntity>()
+        .typ::<terax_state::agents::AgentsSummary>()
+        .typ::<terax_state::agents::policy::NotificationEffect>()
+        .typ::<terax_state::explorer::Node>()
+        .typ::<terax_state::explorer::Meta>()
+        .typ::<terax_state::scm::ScmSummary>()
+        .typ::<terax_state::scm::ScmFile>()
+        .typ::<terax_state::updater::UpdaterSnapshot>();
+    let settings = tauri_specta::Builder::new()
+        .typ::<crate::modules::settings::library::AssistantLibrarySnapshot>()
+        .commands(super::settings_commands());
+    check_export(main, "bindings.ts");
+    check_export(settings, "settingsBindings.ts");
+    check_export(
+        tauri_specta::Builder::new().commands(super::chat_commands()),
+        "chatBindings.ts",
+    );
+    check_export(
+        tauri_specta::Builder::new().commands(super::editor_commands()),
+        "editorBindings.ts",
+    );
 }
 
 fn check_export(builder: tauri_specta::Builder<tauri::Wry>, filename: &str) {
@@ -53,5 +89,21 @@ PowerShell
   cargo test --manifest-path src-tauri/Cargo.toml -p terax --lib typescript_bindings_match
   Remove-Item Env:TERAX_UPDATE_BINDINGS"#
         );
+    }
+}
+
+#[test]
+fn webviews_can_close_windows_but_cannot_replace_native_menus() {
+    let mut context = super::app_context();
+    let authority = context.runtime_authority_mut();
+    for window in ["main", "settings"] {
+        let allows = |command| {
+            authority
+                .resolve_access(command, window, window, &tauri::ipc::Origin::Local)
+                .is_some()
+        };
+        assert!(allows("plugin:window|close"));
+        assert!(!allows("plugin:menu|set_as_app_menu"));
+        assert!(!allows("plugin:menu|set_as_window_menu"));
     }
 }

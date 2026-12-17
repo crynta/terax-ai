@@ -51,8 +51,7 @@ tauri = { version = "2", default-features = false, features = [
     "wry", "compression", "common-controls-v6", "x11", "dbus",
     "macos-private-api", "protocol-asset",
 ] }
-tauri-specta = "=2.0.0-rc.29"
-specta = { version = "=2.0.0-rc.28", features = ["derive", "serde_json"] }
+specta = { version = "=2.0.0-rc.28", features = ["derive", "function", "serde_json"] }
 tauri-plugin-opener = "2"
 tauri-plugin-clipboard-manager = "2"
 serde = { version = "1", features = ["derive"] }
