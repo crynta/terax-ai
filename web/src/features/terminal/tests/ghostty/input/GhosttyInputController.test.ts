@@ -110,6 +110,25 @@ describe("GhosttyInputController", () => {
       expect(h.onData).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [0.1, 20, 30],
+      [1, 0.5, 120],
+      [1, 10, 6],
+      [10, 1, 6],
+    ])(
+      "reports a full notch split across trackpad events at speed %s and %s px per event",
+      (speed, pixels, steps) => {
+        h.speed.value = speed;
+        for (const direction of [1, -1]) {
+          h.onData.mockClear();
+          for (let i = 1; i < steps; i++) h.wheel(pixels * direction);
+          expect(h.onData).not.toHaveBeenCalled();
+          h.wheel(pixels * direction);
+          expect(h.reports()).toEqual([direction > 0 ? DOWN : UP]);
+        }
+      },
+    );
+
     it("keeps the fraction between events and drops it on reversal", () => {
       h.wheel(45);
       expect(h.onData).not.toHaveBeenCalled();

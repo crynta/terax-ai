@@ -100,6 +100,11 @@ export class WheelAccumulator {
     if (!Number.isFinite(lines) || lines === 0) return 0;
     if (Math.sign(lines) !== Math.sign(this.remainder)) this.remainder = 0;
     this.remainder += lines;
+    // Six 10 px steps can add up to 0.9999999999999999 notches.
+    // Snap only to a nonzero boundary so tiny deltas still accumulate.
+    const nearest = Math.round(this.remainder);
+    if (nearest && Math.abs(nearest - this.remainder) < 1e-12)
+      this.remainder = nearest;
     const whole = Math.trunc(this.remainder) || 0;
     this.remainder -= whole;
     return Math.max(-maxLines, Math.min(maxLines, whole));
