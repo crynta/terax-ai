@@ -1,6 +1,9 @@
 import { commands } from "@/core/commands";
-import { Popover } from "@/ui/Popover";
+import type { LspPreset } from "@/core/lspPresets";
+import { serverForLanguage } from "@/core/lspPresets";
+import { writeClipboardText } from "@/core/textClipboard";
 import { Icon } from "@/ui/Icon";
+import { Popover } from "@/ui/Popover";
 import { toast } from "@/ui/toast";
 import {
   Cancel01Icon,
@@ -10,8 +13,6 @@ import {
   SourceCodeIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
-import type { LspPreset } from "@/core/lspPresets";
-import { serverForLanguage } from "@/core/lspPresets";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   createEffect,
@@ -78,18 +79,23 @@ function InstallPill(props: {
   const [copied, setCopied] = createSignal(false);
   const [checking, setChecking] = createSignal(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(timer));
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+    clearTimeout(timer);
+  });
 
-  const copy = (command: string) => {
-    void navigator.clipboard
-      .writeText(command)
-      .then(() => {
-        setCopied(true);
-        clearTimeout(timer);
-        timer = setTimeout(() => setCopied(false), 1500);
-      })
-      .catch((error) => report("Could not copy command", error));
-  };
+  async function copy(command: string) {
+    try {
+      await writeClipboardText(command);
+      if (disposed) return;
+      setCopied(true);
+      clearTimeout(timer);
+      timer = setTimeout(() => setCopied(false), 1500);
+    } catch (error) {
+      if (!disposed) report("Could not copy command", error);
+    }
+  }
 
   function recheck() {
     setChecking(true);
