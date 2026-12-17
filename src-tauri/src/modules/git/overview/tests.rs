@@ -75,14 +75,19 @@ fn unstaging_an_addition_during_the_diff_never_reports_partial_line_totals() {
     let repo = TestRepo::new();
     repo.write("README.md", "updated\n");
     repo.write("new", "one line\n");
-    repo.git(&["add", "new"]);
     let (root, entries) =
         worktree::listed_repository(&repo.registry, &repo.path(), &repo.ws).unwrap();
-    let (before, _) = state::status(&root, &entries[0]).unwrap();
-    assert_eq!(state::line_totals(&root, &before, vec![]).unwrap().added, 2);
-    repo.git(&["restore", "--staged", "--", "new"]);
-    assert!(state::line_totals(&root, &before, vec![]).is_none());
-    assert!(repo.root.join("new").is_file());
+    for add in [&["add", "new"][..], &["add", "-N", "new"][..]] {
+        repo.git(add);
+        let (before, _) = state::status(&root, &entries[0]).unwrap();
+        assert_eq!(state::line_totals(&root, &before, vec![]).unwrap().added, 2);
+        repo.git(&["restore", "--staged", "--", "new"]);
+        assert!(
+            state::line_totals(&root, &before, vec![]).is_none(),
+            "partial totals after {add:?} and reset"
+        );
+        assert!(repo.root.join("new").is_file());
+    }
 }
 
 #[tokio::test]

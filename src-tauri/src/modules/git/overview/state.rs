@@ -193,12 +193,15 @@ pub(super) fn line_totals(
     // A file can be staged between status and diff. Count the newer diff
     // once. With rm --cached we can't infer the net edit from a deletion
     // and an untracked line count at the same path.
-    // Conversely, unstaging a new path removes it from the diff and it
-    // wasn't in the earlier untracked list. Don't publish partial totals.
+    // Resetting an addition can remove its diff row before status lists it
+    // as untracked. Intent-to-add reports A in the working tree column.
     let mut additions: HashSet<_> = status
         .files
         .iter()
-        .filter(|f| matches!(f.index_status.as_str(), "A" | "C" | "R") && f.worktree_status != "D")
+        .filter(|f| {
+            f.worktree_status == "A"
+                || (matches!(f.index_status.as_str(), "A" | "C" | "R") && f.worktree_status != "D")
+        })
         .map(|f| f.path.as_str())
         .collect();
     let mut additional: HashSet<_> = untracked.into_iter().collect();
