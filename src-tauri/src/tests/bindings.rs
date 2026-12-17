@@ -55,3 +55,19 @@ PowerShell
         );
     }
 }
+
+#[test]
+fn webviews_can_close_windows_but_cannot_replace_native_menus() {
+    let mut context = super::app_context();
+    let authority = context.runtime_authority_mut();
+    for window in ["main", "settings"] {
+        let allows = |command| {
+            authority
+                .resolve_access(command, window, window, &tauri::ipc::Origin::Local)
+                .is_some()
+        };
+        assert!(allows("plugin:window|close"));
+        assert!(!allows("plugin:menu|set_as_app_menu"));
+        assert!(!allows("plugin:menu|set_as_window_menu"));
+    }
+}
