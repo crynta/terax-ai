@@ -9,19 +9,18 @@ use std::path::Path;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use super::recovery::EntryBudget;
 use super::removal::{Evidence, WorktreeLoss};
 use super::{
     identical_to_main, is_regenerable, paths, GitError, IgnoredSummary, Result, MAX_IGNORED_SAMPLE,
 };
 
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_ENTRIES: usize = 50_000;
 
 #[derive(Default)]
 pub(super) struct Fingerprint {
     hash: Sha256,
     read: u64,
-    entries: usize,
 }
 
 impl Fingerprint {
@@ -117,20 +116,21 @@ impl Evidence {
         main: Option<&Path>,
         root: &Path,
         listing: &[u8],
+        limit: usize,
     ) -> Result<IgnoredSummary> {
         let mut summary = IgnoredSummary::default();
         self.fingerprint.bytes(listing);
-        let mut pending = std::str::from_utf8(listing)
+        let mut budget = EntryBudget(limit);
+        let mut pending = Vec::new();
+        for name in std::str::from_utf8(listing)
             .map_err(|_| GitError::Unsupported("ignored paths must be valid UTF-8"))?
             .split('\0')
             .filter(|s| !s.is_empty())
-            .map(|s| s.trim_end_matches('/').to_owned())
-            .collect::<Vec<_>>();
+        {
+            budget.take()?;
+            pending.push(name.trim_end_matches('/').to_owned());
+        }
         while let Some(name) = pending.pop() {
-            self.fingerprint.entries += 1;
-            if self.fingerprint.entries + pending.len() > MAX_ENTRIES {
-                return Err(GitError::Unsupported("too many ignored files to verify"));
-            }
             let path = paths::child(root, &name)?;
             let meta = fs::symlink_metadata(&path)?;
             if meta.is_dir() && !paths::is_link(&meta) {
@@ -141,21 +141,19 @@ impl Evidence {
                 if is_regenerable(&name) {
                     // A cache name is not a guarantee that every descendant
                     // is disposable. Stop on nested repositories or junctions.
-                    let stamp = super::recovery::check_tree(&path, |_| Ok(()))?;
+                    let stamp = super::recovery::check_tree(&path, &mut budget, |_| Ok(()))?;
                     self.fingerprint.bytes(&stamp.to_le_bytes());
                     summary.regenerable += 1;
                     continue;
                 }
                 let start = pending.len();
                 for child in fs::read_dir(&path)? {
+                    budget.take()?;
                     let child = child?
                         .file_name()
                         .into_string()
                         .map_err(|_| GitError::Unsupported("ignored paths must be valid UTF-8"))?;
                     pending.push(format!("{name}/{child}"));
-                    if pending.len() > MAX_ENTRIES {
-                        return Err(GitError::Unsupported("too many ignored files to verify"));
-                    }
                 }
                 pending[start..].sort_unstable();
             } else {

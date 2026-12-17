@@ -16,6 +16,8 @@ use super::{
 
 const MAX_ADMIN_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ADMIN_ENTRIES: usize = 4096;
+// Includes tracked files, unlike the smaller ignored-entry budget.
+const MAX_CHECKOUT_ENTRIES: usize = 250_000;
 
 pub(super) struct Backup {
     checkout: Handle,
@@ -97,7 +99,7 @@ fn network_recovery_paths_never_go_to_the_recycle_bin() {
 impl Backup {
     pub fn prepare(root: &Path, dir: &Path) -> Result<Self> {
         let checkout = Handle::from_path(root)?;
-        let tree = check_tree(root, check_sharing)?;
+        let tree = check_tree(root, &mut EntryBudget(MAX_CHECKOUT_ENTRIES), check_sharing)?;
         let gitfile = paths::read_gitfile(&root.join(".git"))?;
         let mut files = Vec::new();
         let mut remaining = MAX_ADMIN_BYTES;
@@ -227,7 +229,7 @@ impl Backup {
             return Ok(false);
         }
         self.verify_metadata(saved)?;
-        Ok(check_tree(saved, |_| Ok(()))? == self.tree)
+        Ok(check_tree(saved, &mut EntryBudget(MAX_CHECKOUT_ENTRIES), |_| Ok(()))? == self.tree)
     }
 
     pub fn put_back(&self, saved: &Path, root: &Path, common: &Path) -> Result<()> {
@@ -403,7 +405,22 @@ pub(super) fn bare_repository(folder: &Path) -> Result<bool> {
     Ok(true)
 }
 
-pub(super) fn check_tree(root: &Path, check: impl Fn(&Path) -> Result<()>) -> Result<u64> {
+pub(super) struct EntryBudget(pub usize);
+
+impl EntryBudget {
+    pub fn take(&mut self) -> Result<()> {
+        self.0 = self.0.checked_sub(1).ok_or(GitError::Unsupported(
+            "too many worktree entries to verify. Clear generated files and try again.",
+        ))?;
+        Ok(())
+    }
+}
+
+pub(super) fn check_tree(
+    root: &Path,
+    budget: &mut EntryBudget,
+    check: impl Fn(&Path) -> Result<()>,
+) -> Result<u64> {
     check(root)?;
     let mut stamp = DefaultHasher::new();
     let mut pending = vec![root.to_owned()];
@@ -411,7 +428,11 @@ pub(super) fn check_tree(root: &Path, check: impl Fn(&Path) -> Result<()>) -> Re
         if !paths::directory(&folder)? {
             return Err(GitError::NotADirectory(folder.display().to_string()));
         }
-        let mut items = fs::read_dir(&folder)?.collect::<io::Result<Vec<_>>>()?;
+        let mut items = Vec::new();
+        for item in fs::read_dir(&folder)? {
+            budget.take()?;
+            items.push(item?);
+        }
         items.sort_by_cached_key(|item| item.file_name());
         for item in items {
             let path = item.path();
@@ -443,6 +464,23 @@ pub(super) fn check_tree(root: &Path, check: impl Fn(&Path) -> Result<()>) -> Re
         }
     }
     Ok(stamp.finish())
+}
+
+#[test]
+fn tree_budget_bounds_a_wide_directory_before_sorting_or_opening_children() {
+    let (_temp, root) = crate::modules::git::testutil::scratch();
+    for name in ["a", "b", "c"] {
+        fs::write(root.join(name), b"").unwrap();
+    }
+    let mut budget = EntryBudget(2);
+    let error = check_tree(&root, &mut budget, |path| {
+        assert_eq!(path, root);
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(matches!(error, GitError::Unsupported(_)));
+    assert_eq!(budget.0, 0);
+    assert!(check_tree(&root, &mut EntryBudget(3), |_| Ok(())).is_ok());
 }
 
 #[cfg(not(windows))]

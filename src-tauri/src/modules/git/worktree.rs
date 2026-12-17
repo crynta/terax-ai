@@ -995,12 +995,14 @@ const IGNORED_LISTING_CAP_BYTES: usize = 256 * 1024;
 #[derive(Debug, Clone, Copy)]
 pub struct RemoveLimits {
     pub ignored_listing_bytes: usize,
+    pub ignored_entries: usize,
 }
 
 impl Default for RemoveLimits {
     fn default() -> Self {
         Self {
             ignored_listing_bytes: IGNORED_LISTING_CAP_BYTES,
+            ignored_entries: 50_000,
         }
     }
 }
@@ -1439,7 +1441,12 @@ fn inspect_ignored(
         return Ok(());
     }
     let summary = if let Some(proof) = evidence {
-        proof.ignored(main, &worktree.local_path, &output.stdout)?
+        proof.ignored(
+            main,
+            &worktree.local_path,
+            &output.stdout,
+            limits.ignored_entries,
+        )?
     } else {
         summarize_ignored(&output.stdout, |entry| {
             main.is_some_and(|root| identical_to_main(root, &worktree.local_path, entry))

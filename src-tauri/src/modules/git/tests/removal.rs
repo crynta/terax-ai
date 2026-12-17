@@ -482,10 +482,51 @@ fn assume_unchanged_unreadable_or_truncated_evidence_blocks_a_confirmed_removal(
         &f.repo.ws,
         RemoveLimits {
             ignored_listing_bytes: 2,
+            ..RemoveLimits::default()
         },
     )
     .unwrap();
     assert!(report.blockers.contains(&RemoveBlocker::Inconclusive) && !report.removed);
+}
+
+#[test]
+fn collapsed_caches_share_the_ignored_entry_limit_on_preview_and_confirmation() {
+    let f = Fixture::new();
+    f.write("target/debug/a", "a");
+    f.write("target/debug/b", "b");
+    f.write("secrets/local", "keep");
+    let request = f.request(false);
+    for intent in [
+        Removal::Preview {
+            home: &f.home,
+            options: &request.expected.options,
+        },
+        Removal::Confirm {
+            home: &f.home,
+            request: &request,
+        },
+    ] {
+        let report = remove_inner(
+            &f.repo.registry,
+            &f.repo.path(),
+            f.path.to_str().unwrap(),
+            intent,
+            &f.repo.ws,
+            RemoveLimits {
+                ignored_entries: 5,
+                ..RemoveLimits::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            report.blockers.contains(&RemoveBlocker::Inconclusive),
+            "{report:?}"
+        );
+        assert!(!report.removed);
+        assert_eq!(report.ignored_regenerable, 0);
+    }
+    assert!(f.path.join("secrets/local").exists());
+    assert!(f.path.join("target/debug/a").exists());
 }
 
 #[test]
