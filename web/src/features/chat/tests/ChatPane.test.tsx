@@ -496,6 +496,16 @@ it("reviews original and proposed content and reports the preserved version on c
   });
 });
 
+const todoResult = {
+  type: "toolResult",
+  value: {
+    type: "tool-todo_write",
+    toolCallId: "todo-call",
+    state: "output-available",
+    output: { ok: true },
+  },
+};
+
 it("restores native todos and refreshes after a successful todo tool result", async () => {
   let todos = [{ id: "write", title: "Write coverage", status: "pending" }];
   const loadTodos = vi.fn(async () => todos);
@@ -503,15 +513,6 @@ it("restores native todos and refreshes after a successful todo tool result", as
   await view.findByText("Write coverage");
   expect(view.getByText("0/1")).toBeDefined();
   todos = [{ ...todos[0], status: "completed" }];
-  const todoResult = {
-    type: "toolResult",
-    value: {
-      type: "tool-todo_write",
-      toolCallId: "todo-call",
-      state: "output-available",
-      output: { ok: true },
-    },
-  };
   view.publish([step, todoResult]);
   await view.findByText("1/1");
   view.publish([step, todoResult, delta("All done")]);
@@ -530,23 +531,33 @@ it("keeps the result of a todo write when the initial read finishes last", async
     .mockResolvedValue([task]);
   const view = fixture({ aiTodosLoad: load });
   await view.findByText("Ask Terax anything");
-  view.publish([
-    step,
-    {
-      type: "toolResult",
-      value: {
-        type: "tool-todo_write",
-        toolCallId: "review-call",
-        state: "output-available",
-        output: { ok: true },
-      },
-    },
-  ]);
+  view.publish([step, todoResult]);
   await view.findByText("1/1");
   completeFirst([{ ...task, status: "pending" }]);
   await first;
   flush();
   expect(view.getByText("1/1")).toBeDefined();
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the latest todo error when the initial read rejects last", async () => {
+  let rejectFirst!: (error: Error) => void;
+  const first = new Promise<Value[]>((_, reject) => {
+    rejectFirst = reject;
+  });
+  const load = vi
+    .fn<() => Promise<Value[]>>()
+    .mockReturnValueOnce(first)
+    .mockRejectedValueOnce(new Error("Could not reload tasks"));
+  const view = fixture({ aiTodosLoad: load });
+  await view.findByText("Ask Terax anything");
+  view.publish([step, todoResult]);
+  await view.findByText("Could not reload tasks");
+  rejectFirst(new Error("Initial read failed"));
+  await expect(first).rejects.toThrow("Initial read failed");
+  flush();
+  expect(view.queryByText("Initial read failed")).toBeNull();
+  expect(view.getByText("Could not reload tasks")).toBeDefined();
   expect(load).toHaveBeenCalledTimes(2);
 });
 
