@@ -10,6 +10,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseSync } from "vite";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const srcAlias = join(root, "web/src");
@@ -45,17 +46,22 @@ function resolveLocal(spec, fromFile) {
   return null;
 }
 
-const STATIC_IMPORT =
-  /(?:^|\n)\s*import\s+(?!type[\s{])(?:[^"';]*?from\s*)?["']([^"']+)["']/g;
-const STATIC_EXPORT_FROM =
-  /(?:^|\n)\s*export\s+(?!type[\s{])[^"';]*?from\s*["']([^"']+)["']/g;
+function isTypeOnly(node) {
+  return node.importKind === "type" || node.exportKind === "type";
+}
 
-function staticSpecs(code) {
+function staticSpecs(file) {
+  const { program, errors } = parseSync(file, readFileSync(file, "utf8"));
+  if (errors.length) throw new Error(`${file}: ${errors[0].message}`);
+
   const specs = new Set();
-  for (const re of [STATIC_IMPORT, STATIC_EXPORT_FROM]) {
-    re.lastIndex = 0;
-    let m;
-    while ((m = re.exec(code))) specs.add(m[1]);
+  for (const statement of program.body) {
+    // At module scope only imports and re-exports have a source. Empty
+    // specifier lists can still load a module for its side effects.
+    if (!statement.source || isTypeOnly(statement)) continue;
+    const { specifiers } = statement;
+    if (specifiers?.length && specifiers.every(isTypeOnly)) continue;
+    specs.add(statement.source.value);
   }
   return [...specs];
 }
@@ -74,13 +80,7 @@ export function traceEager(entry, watch = DEFAULT_WATCH) {
     const file = queue.shift();
     if (seen.has(file)) continue;
     seen.add(file);
-    let code;
-    try {
-      code = readFileSync(file, "utf8");
-    } catch {
-      continue;
-    }
-    for (const spec of staticSpecs(code)) {
+    for (const spec of staticSpecs(file)) {
       const local = resolveLocal(spec, file);
       if (local) {
         queue.push(local);

@@ -54,6 +54,49 @@ describe("eager graph tracer rules", () => {
     expect(hits.size).toBe(0);
   });
 
+  it("ignores inline types, comments and examples in template strings", () => {
+    write(
+      "entry.ts",
+      [
+        'import { type X, type Y as Alias } from "heavy-pkg/types";',
+        'export { type Z } from "heavy-pkg/re-export";',
+        "/*",
+        'import "heavy-pkg/comment";',
+        "*/",
+        "const example = `",
+        'export * from "heavy-pkg/example";',
+        "`;",
+      ].join("\n"),
+    );
+    expect(trace("entry").hits.size).toBe(0);
+  });
+
+  it.each([
+    'import { type X, useX } from "heavy-pkg";',
+    'export { type X, useX } from "heavy-pkg";',
+    'import {} from "heavy-pkg";',
+    'export {} from "heavy-pkg";',
+    'import/* side effects */"heavy-pkg";',
+    'const ready = true; export * as tools from "heavy-pkg";',
+  ])("traces the runtime dependency in %s", (source) => {
+    write("entry.ts", source);
+    expect(trace("entry").hits.has("heavy-pkg")).toBe(true);
+  });
+
+  it("reports the first runtime dependency in source order", () => {
+    write(
+      "entry.ts",
+      'export * from "heavy-pkg/first";\nimport "heavy-pkg/second";',
+    );
+    expect(trace("entry").hits.get("heavy-pkg")?.spec).toBe("heavy-pkg/first");
+  });
+
+  it("fails on an unreadable entry or an invalid source file", () => {
+    expect(() => trace("missing")).toThrow(/missing\.ts/);
+    write("entry.ts", 'import { from "heavy-pkg";');
+    expect(() => trace("entry")).toThrow(/entry\.ts/);
+  });
+
   it("follows relative chains but only reports watched bare packages", () => {
     write(
       "entry.ts",
