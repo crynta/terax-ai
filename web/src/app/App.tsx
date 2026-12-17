@@ -262,15 +262,12 @@ export function App(props: {
     else openAssistant();
   };
   const setInputMode = (mode: InputMode) => {
-    if (mode === "ai") openAssistant();
-    else {
-      setAssistantVisible(false);
-      if (!blockTab()) {
-        // Git history's search target opens the header field.
-        const pane = paneRuntime.terminal() ?? paneRuntime.editor();
-        pane?.search?.focus?.();
-      }
-    }
+    if (mode === "ai") return openAssistant();
+    setAssistantVisible(false);
+    if (blockTab()) return;
+    // Return to the editing surface without activating a search field.
+    const pane = paneRuntime.terminal() ?? paneRuntime.editor();
+    pane?.search?.focus();
   };
   const [visible, setVisible] = createSignal<{
     tab: number;

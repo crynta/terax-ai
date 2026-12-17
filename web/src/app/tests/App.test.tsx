@@ -550,7 +550,7 @@ it("attaches a terminal renderer to the Rust-provisioned managed agent tab", asy
   expect(await view.findByText("PTY leaf 91")).toBeTruthy();
 });
 
-it("closes provider setup with the assistant shortcut and ignores a late availability check", async () => {
+function renderWithPendingProviderCheck() {
   vi.mocked(useTopic).mockImplementation((name) =>
     name === "settings" ? { value: { lspActivation: {} } } : {},
   );
@@ -562,6 +562,35 @@ it("closes provider setup with the assistant shortcut and ignores a late availab
       }),
   );
   const ui = render(() => <App registry={{ explorer: () => null }} />);
+  return { ui, finish };
+}
+
+it.each([true, false])(
+  "opens setup after a late check only if the conversation is still requested (open: %s)",
+  async (open) => {
+    const { ui, finish } = renderWithPendingProviderCheck();
+    const toggle = () => {
+      fireEvent.keyDown(document.body, {
+        key: "<",
+        code: "Comma",
+        ctrlKey: true,
+        shiftKey: true,
+      });
+      flush();
+    };
+    toggle();
+    if (!open) toggle();
+    expect(commands.openSettingsWindow).not.toHaveBeenCalled();
+    finish();
+    await Promise.resolve();
+    flush();
+    if (open) await ui.findByRole("button", { name: "Connect provider" });
+    expect(commands.openSettingsWindow).toHaveBeenCalledTimes(open ? 1 : 0);
+  },
+);
+
+it("closes provider setup with the assistant shortcut and ignores a late availability check", async () => {
+  const { ui, finish } = renderWithPendingProviderCheck();
   const toggle = () => {
     fireEvent.keyDown(document.body, {
       key: "i",
@@ -595,64 +624,99 @@ it("closes provider setup with the assistant shortcut and ignores a late availab
   expect(state()).toBe("closed");
 });
 
-it("does not activate Git history search when provider setup closes", async () => {
-  const tab = {
-    kind: "git-history",
-    id: 8,
-    title: "History",
-    repoRoot: "/work",
-    cold: false,
-  };
-  vi.mocked(useTopic).mockImplementation(
-    (name): ReturnType<typeof useTopic> => {
-      if (name === "workspace") {
-        return {
-          value: {
-            activeId: "a",
-            spaces: [
-              {
-                id: "a",
-                name: "Project",
-                root: "/work",
-                env: { kind: "local" },
-              },
-            ],
+it.each(["editor", "terminal", "git-history"] as const)(
+  "dismisses provider setup in %s without opening find",
+  async (kind) => {
+    const tab = {
+      id: 8,
+      kind,
+      title: "Work",
+      cold: false,
+      ...(kind === "terminal"
+        ? {
+            activeLeafId: 9,
+            blocks: false,
+            private: false,
+            cwd: "/work",
+            customTitle: null,
+            tree: { kind: "leaf", id: 9, cwd: "/work", slotId: null },
+          }
+        : kind === "editor"
+          ? {
+              path: "/work/notes.txt",
+              dirty: false,
+              preview: false,
+              overrideLanguage: null,
+            }
+          : { repoRoot: "/work" }),
+    };
+    vi.mocked(useTopic).mockImplementation(
+      (name): ReturnType<typeof useTopic> => {
+        if (name === "workspace") {
+          return {
+            value: {
+              activeId: "a",
+              spaces: [
+                {
+                  id: "a",
+                  name: "Project",
+                  root: "/work",
+                  env: { kind: "local" },
+                },
+              ],
+            },
+          };
+        }
+        if (name === "space:a")
+          return { value: { tabs: [tab], tabMru: [8], activeTabId: 8 } };
+        if (name === "settings")
+          return { value: { lspActivation: {}, lspCustomServers: [] } };
+        return {};
+      },
+    );
+    const focus = vi.fn();
+    const openSearch = vi.fn();
+    const search = <K extends typeof kind>(kind: K) => ({
+      kind,
+      focus,
+      open: openSearch,
+      setQuery: vi.fn(),
+      clearQuery: vi.fn(),
+    });
+    const ui = render(() => (
+      <App
+        registry={{
+          explorer: () => null,
+          editor(props) {
+            const capabilities = { search: search("editor"), openSearch };
+            onSettled(() => props.registerCapabilities(capabilities));
+            return <span>Pane</span>;
           },
-        };
-      }
-      if (name === "space:a")
-        return { value: { tabs: [tab], tabMru: [8], activeTabId: 8 } };
-      if (name === "settings") return { value: { lspActivation: {} } };
-      return {};
-    },
-  );
-  const focus = vi.fn();
-  const ui = render(() => (
-    <App
-      registry={{
-        explorer: () => null,
-        "git-history": (props) => {
-          onSettled(() =>
-            props.registerCapabilities({
-              search: {
-                kind: "git-history",
-                setQuery: vi.fn(),
-                clearQuery: vi.fn(),
-                focus,
-              },
-            }),
-          );
-          return <span>Commit list</span>;
-        },
-      }}
-    />
-  ));
-  await ui.findByText("Commit list");
-  fireEvent.click(ui.getByTitle("Open AI agent"));
-  fireEvent.click(await ui.findByRole("button", { name: "Close AI panel" }));
-  flush();
-  expect(focus).not.toHaveBeenCalled();
-});
+          terminal(props) {
+            onSettled(() =>
+              props.registerCapabilities({ search: search("terminal") }),
+            );
+            return <span>Pane</span>;
+          },
+          "git-history"(props) {
+            onSettled(() =>
+              props.registerCapabilities({ search: search("git-history") }),
+            );
+            return <span>Pane</span>;
+          },
+        }}
+      />
+    ));
+    await ui.findByText("Pane");
+    fireEvent.click(ui.getByTitle("Open AI agent"));
+    const close = await ui.findByRole("button", { name: "Close AI panel" });
+    expect(focus).not.toHaveBeenCalled();
+    fireEvent.click(close);
+    flush();
+    expect(focus).toHaveBeenCalledTimes(kind === "git-history" ? 0 : 1);
+    expect(openSearch).not.toHaveBeenCalled();
+  },
+);
 
 it("opens Models and shows Connect provider until a cloud key or a local model is configured", async () => {
   const [local, setLocal] = createSignal(false);
