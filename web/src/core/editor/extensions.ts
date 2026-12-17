@@ -1,8 +1,18 @@
 import { detectMonoFontFamily } from "@/core/fonts";
-import { indentUnit } from "@codemirror/language";
+import {
+  defaultHighlightStyle,
+  foldGutter,
+  indentUnit,
+  syntaxHighlighting,
+} from "@codemirror/language";
 import { lintGutter } from "@codemirror/lint";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import {
+  drawSelection,
+  EditorView,
+  highlightSpecialChars,
+  lineNumbers,
+} from "@codemirror/view";
 import { chromeTheme } from "./chromeTheme";
 
 // Compartments allow runtime reconfiguration without rebuilding state.
@@ -44,16 +54,19 @@ export function wordWrapExtension(column: number | null): Extension {
   ];
 }
 
-// Only what basicSetup doesn't already cover, to avoid duplicate extensions.
-// basicSetup gives us line numbers, fold gutter, history, indentOnInput,
-// bracketMatching, closeBrackets, autocompletion, highlightActiveLine,
-// highlightSelectionMatches. The find panel owns the search keymap.
-// Singleton: per-pane instances would inject duplicate style modules.
+// The file editor and both diff viewers share their display extensions.
+// Editing commands, history and completion stay in the file editor.
 const SHARED_EXTENSIONS: readonly Extension[] = Object.freeze([
+  lineNumbers(),
+  highlightSpecialChars(),
+  foldGutter(),
+  drawSelection(),
+  syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
   lintGutter(),
   chromeTheme(),
   EditorView.theme({
     "&, &.cm-editor, &.cm-editor.cm-focused": {
+      height: "100%",
       backgroundColor: "transparent !important",
       color: "var(--foreground)",
       outline: "none",

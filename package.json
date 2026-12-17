@@ -78,7 +78,6 @@
     "@tauri-apps/plugin-os": "~2.4.0",
     "@tauri-apps/plugin-window-state": "~2.5.0",
     "@terax/ghostty-core": "workspace:*",
-    "@uiw/codemirror-extensions-basic-setup": "4.25.11",
     "@uiw/codemirror-theme-atomone": "^4.25.11",
     "@uiw/codemirror-theme-aura": "^4.25.11",
     "@uiw/codemirror-theme-copilot": "^4.25.11",

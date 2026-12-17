@@ -5,7 +5,7 @@ import {
 import { defaultKeymap, historyKeymap } from "@codemirror/commands";
 import { foldKeymap } from "@codemirror/language";
 import { lintKeymap } from "@codemirror/lint";
-import { searchKeymap } from "@codemirror/search";
+import { openSearchPanel, searchKeymap } from "@codemirror/search";
 import type { KeyBinding as CodeMirrorBinding } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
 import { MAC_DEFAULTS, WIN_LINUX_DEFAULTS } from "../shortcutDefaults";
@@ -459,11 +459,11 @@ function codeMirrorChord(name: string, forceShift = false): KeyBinding {
   };
 }
 
-/** What basicSetup, the shell input and the editor pane install, read from the packages. */
+/** The app owns Find. CodeMirror handles the remaining search commands. */
 const CODEMIRROR_BINDINGS: readonly CodeMirrorBinding[] = [
   closeBracketsKeymap,
   defaultKeymap,
-  searchKeymap,
+  searchKeymap.filter(({ run }) => run !== openSearchPanel),
   historyKeymap,
   foldKeymap,
   completionKeymap,
@@ -484,6 +484,7 @@ for (const binding of CODEMIRROR_BINDINGS)
 describe("Windows and Linux defaults against the editor's CodeMirror keymaps", () => {
   it("reads the keymaps", () => {
     expect(codeMirrorChords.size).toBeGreaterThan(60);
+    expect(codeMirrorChords.has(chord({ ctrl: true, key: "f" }))).toBe(false);
     expect(codeMirrorChords.get(chord({ ctrl: true, key: "z" }))).toBe("Mod-z");
     expect(
       codeMirrorChords.get(chord({ ctrl: true, shift: true, key: "[" })),

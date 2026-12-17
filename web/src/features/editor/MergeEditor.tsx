@@ -3,21 +3,10 @@ import { editorSearch, editorSearchTarget } from "./EditorSearchPanel";
 import { revealDiffMatch } from "./lib/diffSearch";
 import type { DiffSearch } from "@/features/panes";
 import { defaultKeymap } from "@codemirror/commands";
-import {
-  defaultHighlightStyle,
-  foldGutter,
-  foldKeymap,
-  syntaxHighlighting,
-} from "@codemirror/language";
+import { foldKeymap } from "@codemirror/language";
 import { unifiedMergeView } from "@codemirror/merge";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
-import {
-  drawSelection,
-  EditorView,
-  highlightSpecialChars,
-  keymap,
-  lineNumbers,
-} from "@codemirror/view";
+import { EditorView, keymap } from "@codemirror/view";
 import {
   buildSharedExtensions,
   DEFAULT_INDENT,
@@ -35,7 +24,6 @@ type DiffContents = {
 };
 
 const themeSlot = new Compartment();
-const dimensions = EditorView.theme({ "&": { height: "100%" } });
 
 export function MergeEditor(
   props: DiffSearchProps & {
@@ -59,13 +47,7 @@ export function MergeEditor(
           editorSearch,
           revealDiffMatch,
           DEFAULT_INDENT,
-          dimensions,
           themeSlot.of(untrack(() => props.theme)),
-          lineNumbers(),
-          foldGutter(),
-          highlightSpecialChars(),
-          drawSelection(),
-          syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
           keymap.of([...foldKeymap, ...defaultKeymap]),
           EditorState.readOnly.of(true),
           EditorView.editable.of(false),
