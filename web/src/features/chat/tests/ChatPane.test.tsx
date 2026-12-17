@@ -202,14 +202,14 @@ it("renders streaming deltas once and follows content until the reader scrolls u
   await waitFor(() => expect(viewport.scrollTop).toBe(500));
 });
 
+const approval = { type: "approval", value: { id: "approval", call: tool } };
+const pendingApproval = { id: "approval", toolCallId: "call" };
+
 it("responds to the active approval and renders the returned tool result", async () => {
   const view = fixture();
   await view.findByText("Ask Terax anything");
-  const event = { type: "approval", value: { id: "approval", call: tool } };
   view.setHistory([user]);
-  view.publish([step, event], {
-    pending: { id: "approval", toolCallId: "call" },
-  });
+  view.publish([step, approval], { pending: pendingApproval });
   fireEvent.click(await view.findByText("Inspect tool input"));
   await view.findByText(/"content": "Proposed"/);
   fireEvent.click(await view.findByRole("button", { name: "Approve" }));
@@ -220,7 +220,7 @@ it("responds to the active approval and renders the returned tool result", async
   );
   view.publish([
     step,
-    event,
+    approval,
     {
       type: "toolResult",
       value: {
@@ -240,11 +240,8 @@ it("responds to the active approval and renders the returned tool result", async
 it("keeps a follow-up draft until the pending tool decision settles", async () => {
   const view = fixture();
   await view.findByText("Ask Terax anything");
-  const approval = { type: "approval", value: { id: "approval", call: tool } };
   view.setHistory([user]);
-  view.publish([step, approval], {
-    pending: { id: "approval", toolCallId: "call" },
-  });
+  view.publish([step, approval], { pending: pendingApproval });
   const deny = await view.findByRole("button", { name: "Deny" });
   const input = view.getByRole("textbox", { name: "Message" });
   const text = "Keep the original file";
@@ -278,6 +275,68 @@ it("keeps a follow-up draft until the pending tool decision settles", async () =
       expect.objectContaining({ sessionId: TEST_SESSION, text }),
     ),
   );
+});
+
+it("lets the same approval be retried after a failure without sending the draft", async () => {
+  const decide = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("Could not send decision"))
+    .mockResolvedValue(null);
+  const view = fixture({ aiApprovalDecision: decide });
+  await view.findByText("Ask Terax anything");
+  view.publish([step, approval], { pending: pendingApproval });
+  const input = view.getByRole("textbox", { name: "Message" });
+  fireEvent.input(input, { target: { value: "Leave it alone" } });
+  fireEvent.click(await view.findByRole("button", { name: "Deny" }));
+  await view.findByText("Could not send decision");
+  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.click(view.getByRole("button", { name: "Deny" }));
+  flush();
+  expect(decide.mock.calls).toEqual([
+    [TEST_SESSION, "approval", false],
+    [TEST_SESSION, "approval", false],
+  ]);
+  expect(view.queryByText("Could not send decision")).toBeNull();
+  expect(view.getByDisplayValue("Leave it alone")).toBe(input);
+  expect(view.client.aiStartTurn).not.toHaveBeenCalled();
+});
+
+it("ignores an earlier failed decision while the next approval is being answered", async () => {
+  let fail!: (error: Error) => void;
+  const first = new Promise<null>((_, reject) => {
+    fail = reject;
+  });
+  const decide = vi.fn().mockReturnValueOnce(first).mockResolvedValue(null);
+  const view = fixture({ aiApprovalDecision: decide });
+  await view.findByText("Ask Terax anything");
+  view.publish([step, approval], { pending: pendingApproval });
+  fireEvent.click(await view.findByRole("button", { name: "Deny" }));
+
+  const next = { ...tool, toolCallId: "second", approval: { id: "next" } };
+  view.publish(
+    [
+      step,
+      approval,
+      { type: "toolResult", value: { ...tool, state: "output-denied" } },
+      { type: "approval", value: { id: "next", call: next } },
+    ],
+    { pending: { id: "next", toolCallId: "second" } },
+  );
+  const approve = view.getByRole("button", { name: "Approve" });
+  fireEvent.click(approve);
+  flush();
+  expect(approve.hasAttribute("disabled")).toBe(true);
+  fail(new Error("Decision already taken"));
+  await expect(first).rejects.toThrow("Decision already taken");
+  flush();
+  const current = view.getByRole("button", { name: "Approve" });
+  fireEvent.click(current);
+  expect(decide.mock.calls).toEqual([
+    [TEST_SESSION, "approval", false],
+    [TEST_SESSION, "next", true],
+  ]);
+  expect(current.hasAttribute("disabled")).toBe(true);
+  expect(view.queryByText("Decision already taken")).toBeNull();
 });
 
 it("recovers from an evicted prefix using the native checkpoint and approval identity", async () => {
