@@ -72,6 +72,14 @@ jobs:
       - name: Terminal models, input, blocks, transport, and renderer lifecycle
         run: pnpm exec vitest run --root web src/features/terminal
 
+      - name: PowerShell profile under StrictMode
+        if: runner.os == 'Windows'
+        run: |
+          $test = 'src-tauri/src/modules/pty/scripts/profile.test.ps1'
+          powershell.exe -NoProfile -NonInteractive -File $test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh.exe -NoProfile -NonInteractive -File $test
+
       - uses: actions/cache@v6
         if: matrix.os == 'macos-latest'
         with:
