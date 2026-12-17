@@ -1173,7 +1173,7 @@ pub struct WorktreeRemoveReport {
     pub removed: bool,
     #[serde(skip)]
     #[specta(skip)]
-    recovery_identity: Option<same_file::Handle>,
+    saved_checkout: Option<recovery::SavedCheckout>,
     /// Only interactive removal needs a confirmation. Task archives have
     /// their own snapshot, shared paths and recovery protocol.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1650,9 +1650,9 @@ fn remove_inner(
                     return Ok(report);
                 }
             };
-            if !matches!(backup.unchanged(&saved), Ok(true)) {
-                if let Err(e) = backup.put_back(&saved, root, &common) {
-                    recovery::record_saved(&mut report, &saved);
+            if !matches!(backup.unchanged(&saved.path), Ok(true)) {
+                if let Err(e) = backup.put_back(&saved.path, root, &common) {
+                    recovery::record_saved(&mut report, &saved.path);
                     recovery::interrupted(&main, entry, &mut report, e.to_string());
                     return Ok(report);
                 }
@@ -1670,7 +1670,7 @@ fn execute_removal(
     entry: &WorktreeEntry,
     common: &Path,
     mut report: WorktreeRemoveReport,
-    held: Option<(recovery::Backup, PathBuf)>,
+    held: Option<(recovery::Backup, recovery::SavedCheckout)>,
     force: bool,
 ) -> Result<WorktreeRemoveReport> {
     // Remove only this registration, never prune other offline worktrees.
@@ -1713,8 +1713,8 @@ fn execute_removal(
         }
         let mut message = error.to_string();
         if let Some((backup, saved)) = &held {
-            if let Err(e) = backup.put_back(saved, root, common) {
-                recovery::record_saved(&mut report, saved);
+            if let Err(e) = backup.put_back(&saved.path, root, common) {
+                recovery::record_saved(&mut report, &saved.path);
                 message.push_str(&format!(". {e}"));
             }
         }
@@ -1726,8 +1726,9 @@ fn execute_removal(
     }
     registry.revoke_derived(root);
     report.removed = true;
-    if let Some((backup, saved)) = held {
-        backup.keep(&mut report, &saved);
+    if let Some((_, saved)) = held {
+        recovery::record_saved(&mut report, &saved.path);
+        report.saved_checkout = Some(saved);
     }
     if let Some(review) = &mut report.review {
         review.outcome = removal::RemovalOutcome::Removed;

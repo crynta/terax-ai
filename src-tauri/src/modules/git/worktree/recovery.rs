@@ -25,6 +25,75 @@ pub(super) struct Backup {
     files: Vec<(PathBuf, Vec<u8>)>,
 }
 
+#[derive(Debug)]
+pub(super) struct SavedCheckout {
+    pub path: PathBuf,
+    checkout: Handle,
+    container: Handle,
+}
+
+impl SavedCheckout {
+    // Trash restores an item to its original parent. Keep the private folder
+    // with the checkout so that parent still exists when the user restores it.
+    fn recycle_target(&self) -> Result<Option<PathBuf>> {
+        let Some(container) = self.path.parent() else {
+            return Ok(None);
+        };
+        // Windows may permanently delete items on a share or removable drive.
+        // Leave the recovery folder in place on those volumes.
+        #[cfg(windows)]
+        if !on_fixed_drive(container) {
+            return Ok(None);
+        }
+        if !paths::directory(&self.path)?
+            || Handle::from_path(container)? != self.container
+            || Handle::from_path(&self.path)? != self.checkout
+        {
+            return Ok(None);
+        }
+        let mut contents = fs::read_dir(container)?;
+        let only = contents.next().transpose()?;
+        if only.is_some_and(|entry| entry.path() == self.path) && contents.next().is_none() {
+            Ok(Some(container.to_owned()))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn on_fixed_drive(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
+
+    if !path.is_absolute() {
+        return false;
+    }
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else {
+        return false;
+    };
+    // A mapped network share also has a drive letter.
+    let root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: root is a NUL-terminated drive root, valid for the call.
+    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
+}
+
+#[test]
+#[cfg(windows)]
+fn network_recovery_paths_never_go_to_the_recycle_bin() {
+    for path in [
+        r"\\server\share\tree",
+        r"\\?\UNC\server\share\tree",
+        r"\\wsl.localhost\Ubuntu\home\tree",
+    ] {
+        assert!(!on_fixed_drive(Path::new(path)));
+    }
+}
+
 impl Backup {
     pub fn prepare(root: &Path, dir: &Path) -> Result<Self> {
         let checkout = Handle::from_path(root)?;
@@ -118,25 +187,39 @@ impl Backup {
         Ok(())
     }
 
-    pub fn hold(&self, root: &Path) -> Result<PathBuf> {
+    pub fn hold(&self, root: &Path) -> Result<SavedCheckout> {
         let parent = root
             .parent()
             .ok_or_else(|| GitError::InvalidPath(root.display().to_string()))?;
         let name = root
             .file_name()
             .ok_or_else(|| GitError::InvalidPath(root.display().to_string()))?;
-        // Same filesystem, private destination. Disarm TempDir before moving
-        // any user data into it so an error or panic can never erase the tree.
-        let container = tempfile::Builder::new()
-            .prefix(".terax-recovery-")
-            .tempdir_in(parent)?
-            .keep();
+        let checkout = Handle::from_path(root)?;
+        if checkout != self.checkout {
+            return Err(GitError::command("worktree", "the checkout was replaced"));
+        }
+        let prefix = format!("Terax recovery - {:.32} - ", name.to_string_lossy());
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(&prefix);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let folder = builder.tempdir_in(parent)?;
+        let identity = Handle::from_path(folder.path())?;
+        // Disarm TempDir before it contains any user data.
+        let container = folder.keep();
         let saved = container.join(name);
         if let Err(e) = fs::rename(root, &saved) {
             let _ = fs::remove_dir(container);
             return Err(e.into());
         }
-        Ok(saved)
+        Ok(SavedCheckout {
+            path: saved,
+            checkout,
+            container: identity,
+        })
     }
 
     pub fn unchanged(&self, saved: &Path) -> Result<bool> {
@@ -145,11 +228,6 @@ impl Backup {
         }
         self.verify_metadata(saved)?;
         Ok(check_tree(saved, |_| Ok(()))? == self.tree)
-    }
-
-    pub fn keep(self, report: &mut WorktreeRemoveReport, saved: &Path) {
-        record_saved(report, saved);
-        report.recovery_identity = Some(self.checkout);
     }
 
     pub fn put_back(&self, saved: &Path, root: &Path, common: &Path) -> Result<()> {
@@ -234,20 +312,16 @@ impl WorktreeRemoveReport {
         {
             return;
         }
-        let Some(saved) = review.recovery_path.as_deref().map(Path::new) else {
+        let Some(saved) = &self.saved_checkout else {
             return;
         };
-        if matches!(paths::directory(saved), Ok(true))
-            && self
-                .recovery_identity
-                .as_ref()
-                .is_some_and(|id| Handle::from_path(saved).is_ok_and(|current| current == *id))
-            && recycle(saved)
-            && require_absent(saved).is_ok()
-        {
-            if let Some(empty) = saved.parent() {
-                let _ = fs::remove_dir(empty);
-            }
+        let Ok(Some(folder)) = saved.recycle_target() else {
+            return;
+        };
+        // Windows cannot move the parent while a child handle is open.
+        // After this one attempt a failure leaves the path for manual recovery.
+        self.saved_checkout = None;
+        if recycle(&folder) && require_absent(&folder).is_ok() {
             review.recovery_path = None;
         }
     }

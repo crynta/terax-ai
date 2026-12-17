@@ -637,8 +637,8 @@ fn a_save_between_inspection_and_rename_requires_a_new_review() {
     backup.verify(&f.path, &common).unwrap();
     f.write("late", "not approved");
     let held = backup.hold(&f.path).unwrap();
-    assert!(!backup.unchanged(&held).unwrap());
-    backup.put_back(&held, &f.path, &common).unwrap();
+    assert!(!backup.unchanged(&held.path).unwrap());
+    backup.put_back(&held.path, &f.path, &common).unwrap();
     let result = f.confirm(&request);
     let review = result.review.unwrap();
     assert_eq!(review.outcome, RemovalOutcome::Changed);
@@ -675,11 +675,12 @@ fn a_late_save_survives_the_final_git_command() {
         .open(f.path.join("approved"))
         .unwrap();
     let held = backup.hold(&f.path).unwrap();
-    assert!(backup.unchanged(&held).unwrap());
+    let path = held.path.clone();
+    assert!(backup.unchanged(&path).unwrap());
     #[cfg(windows)]
     let mut writer = fs::OpenOptions::new()
         .append(true)
-        .open(held.join("approved"))
+        .open(path.join("approved"))
         .unwrap();
     writer.write_all(b" and new work").unwrap();
     drop(writer);
@@ -689,12 +690,11 @@ fn a_late_save_survives_the_final_git_command() {
         entry,
         &common,
         report,
-        Some((backup, held.clone())),
+        Some((backup, held)),
         false,
     )
     .unwrap();
     assert!(result.removed && !f.path.exists(), "{result:?}");
-    result.recycle_checkout(|_| false);
     let saved = result
         .review
         .as_ref()
@@ -702,16 +702,21 @@ fn a_late_save_survives_the_final_git_command() {
         .recovery_path
         .as_ref()
         .unwrap();
-    assert!(paths::same(Path::new(saved), &held));
+    assert!(paths::same(Path::new(saved), &path));
     assert_eq!(
-        fs::read_to_string(held.join("approved")).unwrap(),
+        fs::read_to_string(path.join("approved")).unwrap(),
         "old work and new work"
     );
     let trash = f.home.join("test-trash");
-    result.recycle_checkout(|path| fs::rename(path, &trash).is_ok());
+    result.recycle_checkout(|folder| {
+        assert_eq!(folder, path.parent().unwrap());
+        fs::rename(folder, &trash).is_ok()
+    });
     assert!(result.review.unwrap().recovery_path.is_none());
+    // A restore must work without recreating a deleted temporary directory.
+    fs::rename(&trash, path.parent().unwrap()).unwrap();
     assert_eq!(
-        fs::read_to_string(trash.join("approved")).unwrap(),
+        fs::read_to_string(path.join("approved")).unwrap(),
         "old work and new work"
     );
 }
@@ -736,6 +741,47 @@ fn a_writer_opened_after_preflight_keeps_the_checkout_until_retry() {
         "original data"
     );
     assert!(f.confirm(&request).removed);
+}
+
+#[test]
+fn unavailable_trash_keeps_the_checkout_at_the_reported_path() {
+    let f = Fixture::new();
+    f.write("approved", "original data");
+    let mut report = f.confirm(&f.request(false));
+    assert!(report.removed);
+    let mut attempted = false;
+    report.recycle_checkout(|_| {
+        attempted = true;
+        false
+    });
+    assert!(attempted);
+    let path = PathBuf::from(report.review.unwrap().recovery_path.unwrap());
+    assert_eq!(
+        fs::read_to_string(path.join("approved")).unwrap(),
+        "original data"
+    );
+}
+
+#[test]
+fn recycling_stops_if_the_private_folder_changes_or_gains_another_file() {
+    let f = Fixture::new();
+    let mut report = f.confirm(&f.request(false));
+    let saved = report.saved_checkout.as_ref().unwrap().path.clone();
+    let folder = saved.parent().unwrap();
+    let other = folder.join("unrelated");
+    fs::write(&other, "keep me").unwrap();
+    report.recycle_checkout(|_| panic!("unexpected sibling"));
+    assert_eq!(fs::read_to_string(&other).unwrap(), "keep me");
+
+    let original = f.home.join("original-container");
+    let moved = f.home.join("moved");
+    fs::rename(&saved, &moved).unwrap();
+    fs::rename(folder, &original).unwrap();
+    fs::create_dir(folder).unwrap();
+    fs::rename(moved, &saved).unwrap();
+    report.recycle_checkout(|_| panic!("different container"));
+    assert!(report.review.unwrap().recovery_path.is_some());
+    assert!(saved.join("README.md").is_file());
 }
 
 #[test]
@@ -769,6 +815,7 @@ fn recreating_the_original_path_stops_removal_and_keeps_both_trees() {
     let report = f.preview(false);
     let backup = recovery::Backup::prepare(&f.path, &f.admin()).unwrap();
     let held = backup.hold(&f.path).unwrap();
+    let path = held.path.clone();
     f.write("new", "replacement");
     let mut result = execute_removal(
         &f.repo.registry,
@@ -776,7 +823,7 @@ fn recreating_the_original_path_stops_removal_and_keeps_both_trees() {
         entry,
         &common,
         report,
-        Some((backup, held.clone())),
+        Some((backup, held)),
         false,
     )
     .unwrap();
@@ -786,13 +833,13 @@ fn recreating_the_original_path_stops_removal_and_keeps_both_trees() {
     assert_eq!(review.outcome, RemovalOutcome::Interrupted);
     assert!(paths::same(
         Path::new(review.recovery_path.as_ref().unwrap()),
-        &held
+        &path
     ));
     assert_eq!(
         fs::read_to_string(f.path.join("new")).unwrap(),
         "replacement"
     );
-    assert!(held.join("README.md").is_file());
+    assert!(path.join("README.md").is_file());
     assert!(!f.path.join(".git").exists());
 }
 
