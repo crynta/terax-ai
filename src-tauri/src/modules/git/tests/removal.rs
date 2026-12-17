@@ -239,6 +239,59 @@ fn a_reset_detached_commit_needs_consent_until_another_ref_preserves_it() {
 }
 
 #[test]
+fn a_private_ref_is_not_a_surviving_copy_of_a_detached_commit() {
+    let f = Fixture::new();
+    f.git(&["switch", "-q", "--detach"]);
+    f.write("README.md", "detached work\n");
+    f.git(&["commit", "-qam", "private work"]);
+    let oid = f.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    f.git(&["update-ref", "refs/worktree/snapshot/original", &oid]);
+    f.git(&["reset", "--hard", "main"]);
+    let mut request = f.request(false);
+    assert_eq!(
+        request.accepted,
+        vec![WorktreeLoss::Commit { oid: oid.clone() }]
+    );
+    request.accepted.clear();
+    assert!(!f.confirm(&request).removed);
+    f.repo.git(&["tag", "keep", &oid]);
+    assert!(f.preview(false).review.unwrap().safe);
+    assert!(f.confirm(&f.request(false)).removed);
+    assert_eq!(f.repo.git(&["rev-parse", "keep"]).trim(), oid);
+}
+
+#[test]
+fn private_tips_and_private_reflogs_can_hold_commits_never_checked_out() {
+    let f = Fixture::new();
+    let commit = |name| {
+        f.git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", name])
+            .trim()
+            .to_owned()
+    };
+    let tip = commit("only a rewritten ref");
+    let log = commit("only a private reflog");
+    let other = commit("not in this worktree");
+    f.git(&["update-ref", "refs/rewritten/topic", &tip]);
+    f.git(&["update-ref", "--create-reflog", "refs/worktree/local", &log]);
+    f.git(&["update-ref", "refs/worktree/local", "main"]);
+    f.repo.git(&["update-ref", "refs/worktree/local", &other]);
+    let mut request = f.request(true);
+    assert_eq!(request.accepted.len(), 2, "{request:?}");
+    assert!(request
+        .accepted
+        .contains(&WorktreeLoss::Commit { oid: tip }));
+    assert!(request
+        .accepted
+        .contains(&WorktreeLoss::Commit { oid: log }));
+    request.accepted.pop();
+    assert!(!f.confirm(&request).removed);
+    assert_eq!(
+        f.repo.git(&["rev-parse", "refs/worktree/local"]).trim(),
+        other
+    );
+}
+
+#[test]
 fn a_stash_is_branch_specific_and_survives_removal() {
     let f = Fixture::new();
     f.repo.write("README.md", "main work");

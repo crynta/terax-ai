@@ -402,42 +402,52 @@ impl Evidence {
             "--git-dir={}",
             crate::modules::git::utils::display_path(dir)
         );
-        let mut refs = vec!["HEAD".to_owned()];
+        // These namespaces and their reflogs disappear with the registration.
+        // HEAD and a branch selected for deletion can also have reset commits.
+        let private = [
+            "--glob=refs/worktree",
+            "--glob=refs/rewritten",
+            "--glob=refs/bisect",
+        ];
+        let mut args = vec![admin.as_str(), "reflog", "show", "--format=%H"];
+        args.extend(private);
+        args.push("HEAD");
+        let branch = entry
+            .branch
+            .as_ref()
+            .map(|name| format!("refs/heads/{name}"));
         if self.review.state.options.delete_branch {
-            if let Some(branch) = &entry.branch {
-                refs.push(format!("refs/heads/{branch}"));
-            }
+            args.extend(branch.as_deref());
         }
-        // A reset can leave a commit reachable only via the private HEAD
-        // reflog. The current tip was already reviewed against other branches.
+        args.push("--");
+        let log = read_git(repo, &args, None)?;
         let mut tips = BTreeSet::new();
-        for reference in refs {
-            let log = read_git(
-                repo,
-                &[&admin, "reflog", "show", "--format=%H", &reference, "--"],
-                None,
-            )?;
-            for line in log.split(|b| *b == b'\n').filter(|s| !s.is_empty()) {
-                let oid = std::str::from_utf8(line)
-                    .ok()
-                    .filter(|h| history::oid(h))
-                    .ok_or(GitError::Unsupported("incomplete worktree reflog"))?;
-                if Some(oid) != entry.head.as_deref() {
-                    tips.insert(oid.to_owned());
-                }
+        for line in log.split(|b| *b == b'\n').filter(|s| !s.is_empty()) {
+            let oid = std::str::from_utf8(line)
+                .ok()
+                .filter(|h| history::oid(h))
+                .ok_or(GitError::Unsupported("incomplete worktree reflog"))?;
+            if Some(oid) != entry.head.as_deref() {
+                tips.insert(oid);
             }
         }
-        if !tips.is_empty() {
-            let tips: Vec<_> = tips.into_iter().collect();
-            let commits = read_git(
-                repo,
-                &[
-                    &admin, "rev-list", "--not", "--all", "--not", "--stdin", "--",
-                ],
-                Some(tips.join("\n").into_bytes()),
-            )?;
-            self.commits(&commits, report, true);
-        }
+        // --all includes private refs of this checkout. Count them as sources
+        // instead, even without a reflog. The current HEAD is reviewed separately.
+        let mut args = vec![
+            admin.as_str(),
+            "rev-list",
+            "--not",
+            "--exclude=refs/worktree/*",
+            "--exclude=refs/rewritten/*",
+            "--exclude=refs/bisect/*",
+            "--all",
+            "--not",
+        ];
+        args.extend(private);
+        args.extend(["--stdin", "--"]);
+        let input = tips.into_iter().collect::<Vec<_>>().join("\n");
+        let commits = read_git(repo, &args, Some(input.into_bytes()))?;
+        self.commits(&commits, report, true);
         Ok(())
     }
 
