@@ -55,6 +55,67 @@ fn only_missing_local_directories_and_files_need_recovery() {
 }
 
 #[test]
+fn a_disconnected_link_is_not_a_deleted_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let link = temp.path().join("drive");
+    let volume = temp.path().join("offline");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&volume, &link).unwrap();
+    #[cfg(windows)]
+    if let Err(error) = std::os::windows::fs::symlink_dir(&volume, &link) {
+        assert_eq!(error.raw_os_error(), Some(1314), "{error}");
+        return;
+    }
+    assert!(!missing_local_directory(&fs::to_canon(&link)));
+    assert!(!missing_local_directory(&fs::to_canon(
+        link.join("project")
+    )));
+}
+
+#[test]
+fn restored_working_directory_survives_a_second_launch_only_with_a_valid_home() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("old project");
+    let home = temp.path().join("maison été");
+    let store = temp.path().join(WORKSPACE_STORE_NAME);
+    std::fs::create_dir(&project).unwrap();
+    let mut model = Workspace::new();
+    persistence::boot_workspace(
+        &mut model,
+        BootOptions {
+            explicit_launch_dir: Some(fs::to_canon(&project)),
+            ..BootOptions::default()
+        },
+    )
+    .unwrap();
+    std::fs::write(&store, persistence::save_workspace(&model).unwrap()).unwrap();
+    std::fs::remove_dir(&project).unwrap();
+
+    let restart = |expected: Option<String>| {
+        let saved = std::fs::read(&store).unwrap();
+        let mut restored = restore_workspace(&saved, local_directory(&home).as_deref()).unwrap();
+        persistence::boot_workspace(&mut restored, BootOptions::default()).unwrap();
+        let bytes = persistence::save_workspace(&restored).unwrap();
+        let reopened = persistence::load_workspace(&bytes).unwrap();
+        assert_eq!(reopened.spaces()[0].meta.root, expected);
+        assert_eq!(
+            persistence::restored_cwds(&reopened),
+            expected
+                .map(|path| (WorkspaceEnv::Local, path))
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+    };
+    restart(None);
+    std::fs::write(&home, "not a directory").unwrap();
+    restart(None);
+    std::fs::remove_file(&home).unwrap();
+    std::fs::create_dir(&home).unwrap();
+    restart(Some(fs::to_canon(&home)));
+    assert!(local_directory(Path::new(".")).is_none());
+}
+
+#[test]
 fn cli_files_open_after_restore_pin_and_dedupe_in_arrival_order() {
     let mut session = session("unused".into());
     let files = ["/launch/main.rs".to_owned(), "/launch/GUIDE.MDX".into()];
