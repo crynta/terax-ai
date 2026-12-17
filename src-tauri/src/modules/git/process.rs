@@ -227,7 +227,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    run_git_uncached(workspace, cwd, args, timeout_secs, MAX_OUTPUT_BYTES, false)
+    run_git_with(workspace, cwd, args, timeout_secs, RunOptions::default())
 }
 
 /// Like `run_git`, but kills git once it has produced `stdout_cap` bytes. For
@@ -243,7 +243,15 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    run_git_uncached(workspace, cwd, args, timeout_secs, stdout_cap, true)
+    run_git_full(
+        workspace,
+        cwd,
+        args,
+        timeout_secs,
+        stdout_cap,
+        RunMode::Capped,
+        RunOptions::default(),
+    )
 }
 
 /// Extras for the few invocations that need environment variables (a private
@@ -272,7 +280,47 @@ where
     } else {
         options.stdout_cap
     };
-    run_git_full(workspace, cwd, args, timeout_secs, cap, false, options)
+    run_git_full(
+        workspace,
+        cwd,
+        args,
+        timeout_secs,
+        cap,
+        RunMode::Normal,
+        options,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunMode {
+    Normal,
+    Capped,
+    InspectLocal,
+}
+
+const LOCAL_ENV: [(&str, &str); 5] = [
+    ("GIT_OPTIONAL_LOCKS", "0"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_NO_LAZY_FETCH", "1"),
+    ("GIT_ALLOW_PROTOCOL", ""),
+    ("GIT_NO_REPLACE_OBJECTS", "1"),
+];
+
+fn inspection_command(
+    workspace: &WorkspaceEnv,
+    cwd: Option<&str>,
+    args: &[OsString],
+) -> Result<Command> {
+    // Older Git ignores GIT_NO_LAZY_FETCH but still enforces the empty
+    // protocol allowlist. Pass both inside WSL through env, without a shell.
+    let mut cmd = workspace_command(workspace, cwd, OsStr::new("git"), &LOCAL_ENV)?;
+    cmd.args(["-c", "protocol.allow=never"]);
+    #[cfg(windows)]
+    if !workspace.is_wsl() {
+        cmd.args(["-c", "core.longpaths=true"]);
+    }
+    cmd.args(args);
+    Ok(cmd)
 }
 
 /// Worktree inspection must stay local even when a partial clone is missing
@@ -280,44 +328,21 @@ where
 /// that a checkout is clean or that a branch has merged.
 pub(super) fn inspect_local(
     repo: &super::utils::ResolvedGitDirectory,
-    mut args: Vec<OsString>,
+    args: Vec<OsString>,
     stdin: Option<Vec<u8>>,
     cap: usize,
 ) -> Result<GitOutput> {
-    let mut options = RunOptions {
-        stdin,
-        ..Default::default()
-    };
-    if repo.workspace.is_wsl() {
-        // wsl.exe does not forward these environment variables. Only Git
-        // metadata is read there. Older clients may lack --no-lazy-fetch.
-        args.splice(
-            0..0,
-            [
-                "--no-optional-locks".into(),
-                "--no-lazy-fetch".into(),
-                "--no-replace-objects".into(),
-                "-c".into(),
-                "protocol.allow=never".into(),
-            ],
-        );
-    } else {
-        #[cfg(windows)]
-        args.splice(0..0, ["-c".into(), "core.longpaths=true".into()]);
-        options.env = vec![
-            ("GIT_NO_LAZY_FETCH".into(), "1".into()),
-            ("GIT_ALLOW_PROTOCOL".into(), "".into()),
-            ("GIT_NO_REPLACE_OBJECTS".into(), "1".into()),
-        ];
-    }
     let result = run_git_full(
         &repo.workspace,
         Some(&repo.git_path),
         args,
         DEFAULT_TIMEOUT_SECS,
         cap,
-        true,
-        options,
+        RunMode::InspectLocal,
+        RunOptions {
+            stdin,
+            ..Default::default()
+        },
     );
     // core.longpaths covers files inside the checkout. Windows can still
     // reject CreateProcess's working directory before Git starts.
@@ -333,36 +358,13 @@ pub(super) fn inspect_local(
     result
 }
 
-fn run_git_uncached<I, S>(
-    workspace: &WorkspaceEnv,
-    cwd: Option<&str>,
-    args: I,
-    timeout_secs: u64,
-    stdout_cap: usize,
-    stop_on_stdout_cap: bool,
-) -> Result<GitOutput>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    run_git_full(
-        workspace,
-        cwd,
-        args,
-        timeout_secs,
-        stdout_cap,
-        stop_on_stdout_cap,
-        RunOptions::default(),
-    )
-}
-
 fn run_git_full<I, S>(
     workspace: &WorkspaceEnv,
     cwd: Option<&str>,
     args: I,
     timeout_secs: u64,
     stdout_cap: usize,
-    stop_on_stdout_cap: bool,
+    mode: RunMode,
     options: RunOptions,
 ) -> Result<GitOutput>
 where
@@ -382,7 +384,11 @@ where
         .map(|arg| arg.as_ref().to_os_string())
         .collect();
     harden_inspection(&mut args);
-    let mut cmd = build_git_command(workspace, cwd, &args)?;
+    let mut cmd = if mode == RunMode::InspectLocal {
+        inspection_command(workspace, cwd, &args)?
+    } else {
+        build_git_command(workspace, cwd, &args)?
+    };
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("SSH_ASKPASS", "")
@@ -414,7 +420,7 @@ where
         Limits {
             stdout: stdout_cap,
             stderr: MAX_OUTPUT_BYTES,
-            stop_on_stdout_cap,
+            stop_on_stdout_cap: mode != RunMode::Normal,
         },
         options.stdin,
     )
@@ -498,9 +504,20 @@ pub(crate) fn inherited_git_env_to_strip(
 }
 
 fn build_git_command(
-    _workspace: &WorkspaceEnv,
+    workspace: &WorkspaceEnv,
     cwd: Option<&str>,
     args: &[OsString],
+) -> Result<Command> {
+    let mut cmd = workspace_command(workspace, cwd, OsStr::new("git"), &[])?;
+    cmd.args(args);
+    Ok(cmd)
+}
+
+pub(crate) fn workspace_command(
+    _workspace: &WorkspaceEnv,
+    cwd: Option<&str>,
+    program: &OsStr,
+    env: &[(&str, &str)],
 ) -> Result<Command> {
     #[cfg(windows)]
     if let WorkspaceEnv::Wsl { distro } = _workspace {
@@ -511,13 +528,18 @@ fn build_git_command(
         if let Some(cwd) = cwd.filter(|s| !s.is_empty()) {
             cmd.arg("--cd").arg(cwd);
         }
-        cmd.arg("--exec").arg("git");
-        cmd.args(args);
+        cmd.arg("--exec");
+        if !env.is_empty() {
+            // wsl.exe does not forward per-command overrides from Windows.
+            cmd.arg("/usr/bin/env");
+            cmd.args(env.iter().map(|(key, value)| format!("{key}={value}")));
+        }
+        cmd.arg(program);
         return Ok(cmd);
     }
 
-    let mut cmd = Command::new("git");
-    cmd.args(args);
+    let mut cmd = Command::new(program);
+    cmd.envs(env.iter().copied());
     if let Some(dir) = cwd.filter(|s| !s.is_empty()) {
         cmd.current_dir(Path::new(dir));
     }
