@@ -80,6 +80,29 @@ describe("WebGL surface renderer ownership", () => {
   });
 });
 
+describe("WebGL scrollback", () => {
+  it("stays at the bottom when the browser clamps the thumb after pruning", () => {
+    const h = harness();
+    const line = h.surface.cellSize().height;
+    h.position.history = 1028;
+    h.render();
+    expect(h.scrollbar.scrollTop).toBe(1028 * line);
+
+    // The browser shortens the track before delivering the scroll event.
+    h.position.history = 494;
+    h.render();
+    h.position.history = 495;
+    h.scrollbar.scrollHeight = h.scrollbar.clientHeight + 494 * line;
+    h.scrollbar.scrollTop = 494 * line;
+    h.scrollbar.dispatchEvent(new Event("scroll"));
+    expect(h.model.scrollTo).not.toHaveBeenCalled();
+
+    h.scrollbar.scrollTop = 490 * line;
+    h.scrollbar.dispatchEvent(new Event("scroll"));
+    expect(h.model.scrollTo).toHaveBeenCalledExactlyOnceWith(5);
+  });
+});
+
 describe("WebGL surface pool exhaustion", () => {
   it("shows the error and retry state instead of throwing when no context is free", () => {
     const h = harness();
@@ -214,6 +237,8 @@ function harness() {
     Object.assign(new EventTarget(), {
       style: { setProperty: vi.fn() },
       scrollTop: 0,
+      scrollHeight: 640,
+      clientHeight: 640,
       setAttribute: vi.fn(),
       getAttribute: vi.fn(),
       append: vi.fn(),
@@ -223,7 +248,14 @@ function harness() {
       getContext: () => measuringContext(),
     });
   const media = new EventTarget();
-  vi.stubGlobal("document", { createElement: element });
+  const elements: ReturnType<typeof element>[] = [];
+  vi.stubGlobal("document", {
+    createElement() {
+      const el = element();
+      elements.push(el);
+      return el;
+    },
+  });
   vi.stubGlobal(
     "window",
     Object.assign(new EventTarget(), {
@@ -254,6 +286,7 @@ function harness() {
     interact: vi.fn(),
     trimForHiddenDocument: vi.fn(),
   };
+  const position = { history: 0, offset: 0 };
   const model = {
     cols: 120,
     rows: 40,
@@ -266,7 +299,8 @@ function harness() {
       rectangular: false,
     }),
     selectionText: () => "selected output",
-    scrollPosition: () => ({ history: 0, offset: 0 }),
+    scrollPosition: () => position,
+    scrollTo: vi.fn(),
     viewportOriginLine: () => 0,
     modes: () => ({ alternateScreen: false }),
     setPixelSize: vi.fn(),
@@ -298,6 +332,18 @@ function harness() {
   surface.attach(hostElement as unknown as HTMLElement);
   return {
     surface,
+    get scrollbar() {
+      const scrollbar = elements.find((el) =>
+        el.setAttribute.mock.calls.some(
+          ([key, value]) => key === "role" && value === "scrollbar",
+        ),
+      );
+      if (!scrollbar) throw new Error("Missing terminal scrollbar");
+      return scrollbar;
+    },
+    position,
+    model,
+    render: () => surface.renderFrame(current as unknown as WebGlCellRenderer),
     host: hostElement as unknown as HTMLElement,
     onResize,
     setHost(width: number, height = 640) {

@@ -4,6 +4,7 @@ import { useTopic } from "@/core/state";
 import {
   compatModelIdForEndpoint,
   MODELS,
+  type ModelInfo,
   PROVIDERS,
 } from "@/features/chat/config";
 import { listen } from "@tauri-apps/api/event";
@@ -31,18 +32,15 @@ export const chatClient = {
   useTurn: (id: string) => useTopic(`ai:turn:${id}`),
   models(settings?: Settings_Serialize): ModelChoice[] {
     return [
-      ...MODELS.map((model) => ({
+      ...MODELS.map((model: ModelInfo) => ({
         id: model.id,
         name: model.label,
+        legacy: model.legacy,
         providerId: model.provider,
         provider: PROVIDERS.find((provider) => provider.id === model.provider)
           ?.label,
         description: model.description,
-        keywords: [
-          ...("tags" in model ? (model.tags ?? []) : []),
-          model.hint,
-          model.provider,
-        ].join(" "),
+        keywords: [...(model.tags ?? []), model.hint, model.provider].join(" "),
       })),
       ...(settings?.customEndpoints ?? []).map((endpoint) => ({
         id: compatModelIdForEndpoint(endpoint.id),
