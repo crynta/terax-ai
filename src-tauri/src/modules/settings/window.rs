@@ -24,6 +24,22 @@ fn fit(
     bounds
 }
 
+// set_size expects client pixels. An undecorated Windows window can still
+// have a shadow outside the client area.
+fn client_size(
+    target: PhysicalSize<u32>,
+    outer: PhysicalSize<u32>,
+    inner: PhysicalSize<u32>,
+) -> PhysicalSize<u32> {
+    let fit_axis = |target: u32, outer: u32, inner: u32| {
+        target.saturating_sub(outer.saturating_sub(inner)).max(1)
+    };
+    PhysicalSize::new(
+        fit_axis(target.width, outer.width, inner.width),
+        fit_axis(target.height, outer.height, inner.height),
+    )
+}
+
 #[cfg(windows)]
 pub(crate) fn fit_to_work_area(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     if window.is_maximized()? || window.is_fullscreen()? {
@@ -32,7 +48,14 @@ pub(crate) fn fit_to_work_area(window: &tauri::WebviewWindow) -> tauri::Result<(
     let Some(monitor) = window.current_monitor()? else {
         return window.center();
     };
-    let area = monitor.work_area();
+    fit_in_area(window, monitor.work_area())
+}
+
+#[cfg(windows)]
+pub(crate) fn fit_in_area(
+    window: &tauri::WebviewWindow,
+    area: &PhysicalRect<i32, u32>,
+) -> tauri::Result<()> {
     if area.size.width == 0 || area.size.height == 0 {
         return Ok(());
     }
@@ -42,7 +65,17 @@ pub(crate) fn fit_to_work_area(window: &tauri::WebviewWindow) -> tauri::Result<(
     };
     let target = fit(bounds, area);
     if target.size != bounds.size {
-        window.set_size(target.size)?;
+        let size = client_size(target.size, bounds.size, window.inner_size()?);
+        // On a small or scaled display the usual minimum may itself be too tall.
+        let available = size.to_logical::<f64>(window.scale_factor()?);
+        let minimum = super::MIN_WINDOW_SIZE;
+        if available.width < minimum.width || available.height < minimum.height {
+            window.set_min_size(Some(tauri::LogicalSize::new(
+                minimum.width.min(available.width),
+                minimum.height.min(available.height),
+            )))?;
+        }
+        window.set_size(size)?;
     }
     if target.position != bounds.position {
         window.set_position(target.position)?;
@@ -80,5 +113,21 @@ mod tests {
         let larger = fit(rect(0, 0, 1500, 1100), &area);
         assert_eq!(larger.size, area.size);
         assert_eq!(larger.position, area.position);
+    }
+
+    #[test]
+    fn fitting_one_axis_preserves_the_other_with_or_without_a_shadow() {
+        let outer = PhysicalSize::new(916, 1108);
+        let inner = PhysicalSize::new(900, 1100);
+        let target = PhysicalSize::new(916, 1040);
+        assert_eq!(
+            client_size(target, outer, inner),
+            PhysicalSize::new(900, 1032)
+        );
+        assert_eq!(client_size(target, outer, outer), target);
+        assert_eq!(
+            client_size(PhysicalSize::new(800, 1108), outer, inner),
+            PhysicalSize::new(784, 1100)
+        );
     }
 }

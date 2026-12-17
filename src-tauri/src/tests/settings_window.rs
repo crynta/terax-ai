@@ -1,4 +1,4 @@
-use tauri::{test, Manager, PhysicalPosition, WebviewWindowBuilder};
+use tauri::{test, Manager, PhysicalPosition, PhysicalSize, WebviewWindowBuilder};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindow, GetWindowLongW, GWL_EXSTYLE, GW_OWNER, WS_EX_TOPMOST,
 };
@@ -57,6 +57,30 @@ fn settings_stays_above_its_owner_only_on_open_and_reopen() {
         reopened.set_position(moved).unwrap();
         assert_eq!(open().outer_position().unwrap(), moved);
     }
+
+    // Resizing one axis must not add another shadow to the other.
+    let width = reopened.inner_size().unwrap().width;
+    reopened
+        .set_size(PhysicalSize::new(width, area.size.height + 80))
+        .unwrap();
+    assert!(reopened.outer_size().unwrap().height > area.size.height);
+    let fitted = open();
+    let position = fitted.outer_position().unwrap();
+    let resized = fitted.outer_size().unwrap();
+    assert_eq!(resized.width, size.width);
+    assert!(position.x >= area.position.x && position.y >= area.position.y);
+    assert!(position.x + resized.width as i32 <= area.position.x + area.size.width as i32);
+    assert!(position.y + resized.height as i32 <= bottom);
+    assert_eq!(open().outer_size().unwrap(), resized);
+
+    // Simulate less space than the configured minimum without changing the display.
+    let small = tauri::PhysicalRect {
+        position: area.position,
+        size: PhysicalSize::new(700, 500),
+    };
+    crate::modules::settings::window::fit_in_area(&fitted, &small).unwrap();
+    assert_eq!(fitted.outer_size().unwrap(), small.size);
+    assert_eq!(fitted.outer_position().unwrap(), small.position);
     reopened.destroy().unwrap();
     main.destroy().unwrap();
 }

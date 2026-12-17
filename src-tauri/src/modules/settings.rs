@@ -7,6 +7,8 @@ use terax_state::settings::{EndpointEdit, FieldErrors, LspActivation, SettingsPa
 use terax_state::settings_store::SettingsStore;
 use terax_state::themes::Theme;
 
+pub(crate) const MIN_WINDOW_SIZE: tauri::LogicalSize<f64> = tauri::LogicalSize::new(820.0, 620.0);
+
 #[tauri::command]
 #[specta::specta]
 pub async fn settings_update<R: tauri::Runtime>(
