@@ -122,7 +122,7 @@ it("binds search, terminal/editor shortcuts, and directory navigation to the act
         props.registerCapabilities({
           undo,
           save,
-          search: { kind: "editor", open: openSearch },
+          search: { kind: "editor", open: openSearch, focus },
         }),
       );
       return <span>Editor</span>;

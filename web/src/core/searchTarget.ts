@@ -15,4 +15,6 @@ export type PaneSearchTarget = {
   focus: () => void;
 };
 
-export type SearchTarget = PaneSearchTarget | { kind: "editor"; open(): void };
+export type SearchTarget =
+  | PaneSearchTarget
+  | { kind: "editor"; open(): void; focus(): void };

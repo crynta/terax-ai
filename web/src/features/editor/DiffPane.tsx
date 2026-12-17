@@ -1,29 +1,19 @@
 import { useTopic } from "@/core/state";
-import { CodeEditor } from "@/features/editor/CodeEditor";
+import { type DiffSearchProps, MergeEditor } from "./MergeEditor";
 import { useEditorPreferences } from "@/features/editor/editorPreferences";
-import {
-  bindDiffSearch,
-  type DiffSearchProps,
-  revealDiffMatch,
-} from "@/features/editor/lib/diffSearch";
 import type { PaneContentData } from "@/features/panes";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
-import { presentableDiff, unifiedMergeView } from "@codemirror/merge";
+import { presentableDiff } from "@codemirror/merge";
 import type { Extension } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
 import { Cancel01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { resolveLanguage } from "@/features/editor/lib/languageResolver";
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
 
 type AiTab = PaneContentData<"ai-diff">["tab"];
 
-const aiTheme = EditorView.theme({
-  ".cm-changedText": { background: "#88ff881a !important" },
-});
-
-function MergeEditor(
+function ProposedDiff(
   props: DiffSearchProps & {
     path: string;
     original: string;
@@ -31,7 +21,6 @@ function MergeEditor(
   },
 ) {
   const preferences = useEditorPreferences();
-  const bindSearch = bindDiffSearch(props);
   const [language, setLanguage] = createSignal<{ ext: Extension }>();
   createEffect(
     () => props.path,
@@ -48,31 +37,30 @@ function MergeEditor(
       };
     },
   );
-  const extensions = createMemo(() => [
-    language()?.ext ?? [],
-    unifiedMergeView({
-      original: props.original,
-      mergeControls: false,
-      highlightChanges: true,
-      gutter: true,
-      syntaxHighlightDeletions: true,
-      collapseUnchanged: { margin: 3, minSize: 6 },
-    }),
-    revealDiffMatch,
-    aiTheme,
-  ]);
+  const contents = createMemo(() => {
+    const loaded = language();
+    return (
+      loaded && {
+        originalContent: props.original,
+        modifiedContent: props.modified,
+        language: loaded.ext,
+      }
+    );
+  });
   return (
-    <Show when={language()}>
-      <CodeEditor
-        path={props.path}
-        content={props.modified}
-        size={props.modified.length}
-        syntax={false}
-        preferences={preferences()}
-        readOnly
-        onViewChange={bindSearch}
-        extension={extensions()}
-      />
+    <Show when={contents()} keyed>
+      {(diff) => (
+        <div
+          class="h-full"
+          style={{ "--editor-font-size": `${preferences().fontSize}px` }}
+        >
+          <MergeEditor
+            contents={diff}
+            theme={preferences().theme}
+            registerCapabilities={props.registerCapabilities}
+          />
+        </div>
+      )}
     </Show>
   );
 }
@@ -197,7 +185,7 @@ export function AiDiffPane(
       <div class="min-h-0 flex-1 overflow-hidden">
         <Show when={content().value}>
           {(data) => (
-            <MergeEditor
+            <ProposedDiff
               registerCapabilities={props.registerCapabilities}
               path={props.tab.path}
               original={data().originalContent}

@@ -92,8 +92,10 @@ test("Ctrl+F and the pane action share one focused bar with live selection and k
   fireEvent.input(input, { target: { value: "Find" } });
   flush();
   expect(status()).toBe("1 of 1");
-  view.focus();
-  editorSearchTarget(() => view).open();
+  const search = editorSearchTarget(() => view);
+  search.focus();
+  expect(document.activeElement).toBe(view.contentDOM);
+  search.open();
   expect(document.activeElement).toBe(input);
   expect(ui.container.querySelectorAll("search")).toHaveLength(1);
   expect(getSearchQuery(view.state).wholeWord).toBe(true);

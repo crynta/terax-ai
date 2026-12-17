@@ -7,6 +7,7 @@ import { render } from "@solidjs/web";
 export function editorSearchTarget(view: () => EditorView | null) {
   return {
     kind: "editor" as const,
+    focus: () => view()?.focus(),
     open() {
       const current = view();
       if (!current) return;
