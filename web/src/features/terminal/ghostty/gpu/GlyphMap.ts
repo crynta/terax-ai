@@ -12,6 +12,8 @@ const GLYPH_ID_MASK = 0x00ff_ffff;
 export const BACKLOG_THRESHOLD = 256;
 const QUEUED_NORMAL = 1;
 const QUEUED_URGENT = 2;
+/** Temporary queue state while rebuilding the visible backlog. */
+const VISIBLE = 4;
 
 export type GlyphSource = {
   readonly id: number;
@@ -22,6 +24,12 @@ export type GlyphSource = {
 export type GlyphResolver = {
   readonly epoch: number;
   resolve(text: string, style: number): number;
+  prepareRun?(
+    queue: number[],
+    head: number,
+    texts: (string | undefined)[],
+    styles: Uint8Array,
+  ): number;
 };
 
 export type RasterBudget = {
@@ -48,7 +56,6 @@ export class TerminalGlyphMap {
   private texts: Array<string | undefined> = [];
   private styles = new Uint8Array(MIN_ENTRIES);
   private queued = new Uint8Array(MIN_ENTRIES);
-  private visibleMark = new Uint8Array(0);
   private normal: number[] = [];
   private normalHead = 0;
   private urgent: number[] = [];
@@ -218,29 +225,23 @@ export class TerminalGlyphMap {
       Math.floor(cells.byteLength / 4),
     );
     const last = Math.min(words.length, cols * rows * 4);
-    if (this.visibleMark.length !== this.values.length) {
-      this.visibleMark = new Uint8Array(this.values.length);
-    } else {
-      this.visibleMark.fill(0);
-    }
     const visible: number[] = [];
     for (let word = 0; word < last; word += 4) {
       const id = words[word] & GLYPH_ID_MASK;
       if (id === 0 || id >= this.values.length) continue;
-      if (this.values[id] !== GLYPH_PENDING || this.visibleMark[id] !== 0) {
+      if (this.values[id] !== GLYPH_PENDING || this.queued[id] === VISIBLE) {
         continue;
       }
-      this.visibleMark[id] = 1;
+      this.queued[id] = VISIBLE;
       visible.push(id);
     }
     let demoted = 0;
     const drop = (queue: number[], head: number) => {
       for (let index = head; index < queue.length; index += 1) {
         const id = queue[index];
+        if (this.queued[id] === VISIBLE) continue;
         this.queued[id] = 0;
-        if (this.values[id] !== GLYPH_PENDING || this.visibleMark[id] !== 0) {
-          continue;
-        }
+        if (this.values[id] !== GLYPH_PENDING) continue;
         this.values[id] = GLYPH_EVICTED;
         this.evictedCount += 1;
         demoted += 1;
@@ -267,13 +268,21 @@ export class TerminalGlyphMap {
     allowanceMs?: number,
   ): GlyphProcessResult {
     let resolved = 0;
+    let ready = 0;
     for (;;) {
       const fromUrgent = this.urgentHead < this.urgent.length;
       if (!fromUrgent && this.normalHead >= this.normal.length) break;
-      if (resolved > 0 && budget.exhausted(allowanceMs)) break;
-      const id = fromUrgent
-        ? this.urgent[this.urgentHead]
-        : this.normal[this.normalHead];
+      const queue = fromUrgent ? this.urgent : this.normal;
+      const head = fromUrgent ? this.urgentHead : this.normalHead;
+      if (!ready) {
+        const batch = queue.length - head >= 4;
+        const spent = (resolved || batch) && budget.exhausted(allowanceMs);
+        if (resolved && spent) break;
+        if (batch && !spent && atlas.prepareRun)
+          ready = atlas.prepareRun(queue, head, this.texts, this.styles);
+      }
+      if (ready) ready--;
+      const id = queue[head];
       const text = this.texts[id];
       if (this.values[id] !== GLYPH_PENDING || text === undefined) {
         this.shift(fromUrgent, id);
