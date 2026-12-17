@@ -21,6 +21,8 @@ struct Account {
     active: bool,
     state: String,
     login: String,
+    #[serde(rename = "tokenSource")]
+    token_source: Option<String>,
     #[serde(default)]
     refreshable: bool,
     #[serde(rename = "expiresAt")]
@@ -28,6 +30,13 @@ struct Account {
 }
 
 impl Account {
+    fn uses_environment(&self) -> bool {
+        matches!(
+            self.token_source.as_deref(),
+            Some("GH_TOKEN" | "GITHUB_TOKEN" | "GH_ENTERPRISE_TOKEN" | "GITHUB_ENTERPRISE_TOKEN")
+        )
+    }
+
     fn needs_refresh(&self, now: OffsetDateTime) -> bool {
         // gh can rotate its shared credential ten minutes early. Keep the whole
         // request outside that window so even a hard cancellation is safe.
@@ -152,7 +161,7 @@ impl RepositorySet {
             "status",
             "--no-refresh",
             "--jq",
-            "{hosts: (.hosts | with_entries(.value |= map({active, state, login: (.login // \"\"), refreshable: (.refreshable // false), expiresAt: .tokenExpiresAt})))}",
+            "{hosts: (.hosts | with_entries(.value |= map({active, state, tokenSource, login: (.login // \"\"), refreshable: (.refreshable // false), expiresAt: .tokenExpiresAt})))}",
         ];
         if remotes.iter().all(|(_, repo)| &repo.host == host) {
             args.extend(["--hostname", host]);
@@ -179,11 +188,16 @@ impl RepositorySet {
         };
         let accounts = auth.hosts.get(&base.host).ok_or(Error::SignedOut)?;
         let account = accounts.iter().find(|a| a.active).ok_or(Error::SignedOut)?;
-        // A separate terminal can switch gh accounts before the next process
-        // starts. Check every account it could switch to on this host.
+        // Another terminal can switch accounts between gh processes, except
+        // when an environment variable pins the account for this host.
+        let pinned = account.uses_environment();
         let now = OffsetDateTime::now_utc();
         match account.state.as_str() {
-            "success" if accounts.iter().any(|a| a.needs_refresh(now)) => {
+            "success"
+                if accounts
+                    .iter()
+                    .any(|a| (a.active || !pinned) && a.needs_refresh(now)) =>
+            {
                 return Err(Error::RefreshRequired.into())
             }
             "success" if !account.login.is_empty() => (),

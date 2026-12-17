@@ -152,15 +152,17 @@ fn latest_runs(mut checks: Vec<Check>) -> Vec<Check> {
             run.and_then(|r| r.workflow.as_ref())
                 .map(|workflow| &workflow.id),
         );
-        let started = timestamp(check.started_at.as_deref())
-            .or_else(|| timestamp(suite?.created_at.as_deref()));
-        // A queued retry can have no start time and reuse the suite creation
-        // date from the first attempt. Only order jobs by time within a run.
-        let order = (
-            run.and_then(|r| r.run_number),
-            run.and_then(|r| r.run_attempt),
-            started,
-        );
+        // Different jobs in one attempt can share a name. Keep the whole
+        // latest attempt, including queued jobs that have no start time.
+        // Other providers may expose only dates.
+        let attempt = run.and_then(|r| r.run_number.zip(r.run_attempt));
+        let fallback = if attempt.is_none() {
+            timestamp(check.started_at.as_deref())
+                .or_else(|| timestamp(suite?.created_at.as_deref()))
+        } else {
+            None
+        };
+        let order = (attempt, fallback);
         let (previous, indices) = latest.entry(key).or_insert_with(|| (order, Vec::new()));
         if order > *previous {
             *previous = order;

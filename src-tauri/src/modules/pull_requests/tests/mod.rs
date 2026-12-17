@@ -684,7 +684,7 @@ fn superseded_runs_do_not_hide_distinct_workflows_or_events() {
 }
 
 #[test]
-fn a_queued_retry_wins_over_the_previous_attempt_but_not_its_own_later_job() {
+fn a_retry_replaces_the_old_attempt_and_keeps_each_same_named_job() {
     let f = Fixture::new();
     f.remote("origin", "git@github.com:org/terax.git");
     let job = |attempt: u32, start: Option<&str>, conclusion: Option<&str>| {
@@ -709,22 +709,33 @@ fn a_queued_retry_wins_over_the_previous_attempt_but_not_its_own_later_job() {
     let counts = &branches[0].pull_request.as_ref().unwrap().checks;
     assert_eq!((counts.running, counts.passed), (1, 0));
     let passed = job(2, Some("2026-01-01T10:04:00Z"), Some("SUCCESS"));
-    let cancelled = job(2, Some("2026-01-01T10:03:00Z"), Some("CANCELLED"));
+    let failed = job(2, Some("2026-01-01T10:03:00Z"), Some("FAILURE"));
+    let cancelled = job(1, Some("2026-01-01T10:02:00Z"), Some("CANCELLED"));
     f.respond(
         "view",
-        json!({"headRefOid":SHA,"statusCheckRollup":[passed, cancelled]}),
+        json!({"headRefOid":SHA,"statusCheckRollup":[passed, failed, cancelled]}),
     );
     f.respond(
         "checks",
         json!([page(
             SHA,
-            json!([passed, cancelled, queued, success]),
+            json!([failed, passed, cancelled, success]),
             false
         )]),
     );
     let details = checks::for_pull_request(&cli, &f.service, None, 9, Some(SHA.into())).unwrap();
-    assert_eq!(details.len(), 1);
-    assert_eq!(details[0].state, CheckState::Passed);
+    assert_eq!(details.len(), 2);
+    assert_eq!(details[0].state, CheckState::Failed);
+    assert_eq!(details[1].state, CheckState::Passed);
+    let updated = pulls::for_branches(
+        &cli,
+        &PullRequestService::default(),
+        None,
+        vec!["main".into()],
+    )
+    .unwrap();
+    let counts = &updated[0].pull_request.as_ref().unwrap().checks;
+    assert_eq!((counts.failed, counts.passed, counts.running), (1, 1, 0));
 }
 
 #[test]
@@ -807,6 +818,33 @@ fn a_refresh_window_stops_before_any_command_that_may_rotate_credentials() {
         status(&cli, None).unwrap(),
         PullRequestStatus::Ready { .. }
     ));
+}
+
+#[test]
+fn environment_auth_does_not_depend_on_the_expiry_of_an_inactive_login() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    let stored = json!({"active":false,"login":"bob","state":"success",
+        "refreshable":true,"expiresAt":"2020-01-01T00:00:00Z"});
+    f.respond("list", json!([]));
+    for source in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+    ] {
+        let active = json!({"active":true,"login":"alice","state":"success","tokenSource":source});
+        f.respond("auth", json!({"hosts":{HOST:[active, stored]}}));
+        pulls::for_branches(&f.cli(), &f.service, None, vec!["main".into()]).unwrap();
+    }
+    assert!(f.args("auth").iter().any(|arg| arg.contains("tokenSource")));
+    assert!(f.calls().lines().any(|c| c == "list"));
+    let keyring = json!({"active":true,"login":"alice","state":"success","tokenSource":"keyring"});
+    f.respond("auth", json!({"hosts":{HOST:[keyring, stored]}}));
+    assert_eq!(
+        status(&f.cli(), None).unwrap(),
+        PullRequestStatus::RefreshRequired
+    );
 }
 
 #[test]
