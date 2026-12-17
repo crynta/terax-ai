@@ -112,6 +112,41 @@ fn preview_is_passive_and_removal_keeps_the_branch_unless_explicitly_chosen() {
 }
 
 #[test]
+fn a_linked_root_can_remove_itself_without_reading_or_granting_the_main_checkout() {
+    let f = Fixture::new();
+    f.repo.write(".env", "synthetic");
+    f.write(".env", "synthetic");
+    let registry = WorkspaceRegistry::default();
+    registry.authorize(&f.path).unwrap();
+    let root = f.path.to_str().unwrap();
+    let review = preview_removal(&registry, root, root, &f.options(true), &f.repo.ws, &f.home)
+        .unwrap()
+        .review
+        .unwrap();
+    assert_eq!(
+        review.losses,
+        vec![WorktreeLoss::Ignored {
+            path: ".env".into()
+        }]
+    );
+    let request = WorktreeRemoveRequest {
+        expected: review.state,
+        accepted: review.losses,
+    };
+    let result = remove_reviewed(&registry, root, root, &request, &f.repo.ws, &f.home).unwrap();
+    assert!(
+        result.removed && result.review.as_ref().unwrap().branch_deleted,
+        "{result:?}"
+    );
+    assert!(!f.path.exists());
+    assert!(!registry.is_authorized(&fs::canonicalize(&f.repo.root).unwrap()));
+    assert_eq!(
+        fs::read_to_string(f.repo.root.join(".env")).unwrap(),
+        "synthetic"
+    );
+}
+
+#[test]
 fn every_file_and_unique_commit_needs_its_own_consent() {
     let f = Fixture::new();
     f.write("first", "only here");
@@ -175,6 +210,32 @@ fn same_name_same_length_edit_in_each_data_class_invalidates_consent() {
     let review = updated.review.unwrap();
     assert_eq!(review.outcome, RemovalOutcome::Changed);
     assert_ne!(review.state.head, before_commit.expected.head);
+}
+
+#[test]
+fn a_reset_detached_commit_needs_consent_until_another_ref_preserves_it() {
+    let f = Fixture::new();
+    f.git(&["switch", "-q", "--detach"]);
+    f.write("README.md", "detached work\n");
+    f.git(&["commit", "-qam", "only in reflog"]);
+    let oid = f.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    f.git(&["reset", "--hard", "main"]);
+    let mut request = f.request(false);
+    assert_eq!(
+        request.accepted,
+        vec![WorktreeLoss::Commit { oid: oid.clone() }]
+    );
+    request.accepted.clear();
+    assert_eq!(
+        f.confirm(&request).review.unwrap().outcome,
+        RemovalOutcome::Blocked
+    );
+    f.repo.git(&["branch", "keep", &oid]);
+    let changed = f.confirm(&request);
+    assert_eq!(changed.review.unwrap().outcome, RemovalOutcome::Changed);
+    assert!(f.preview(false).review.unwrap().safe);
+    assert!(f.confirm(&f.request(false)).removed);
+    assert_eq!(f.repo.git(&["rev-parse", "keep"]).trim(), oid);
 }
 
 #[test]
@@ -566,6 +627,176 @@ fn a_windows_sharing_violation_reports_the_path_and_is_retryable() {
 }
 
 #[test]
+fn a_save_between_inspection_and_rename_requires_a_new_review() {
+    let f = Fixture::new();
+    f.write("approved", "old work");
+    let admin = f.admin();
+    let common = fs::canonicalize(f.repo.root.join(".git")).unwrap();
+    let backup = recovery::Backup::prepare(&f.path, &admin).unwrap();
+    let request = f.request(false);
+    backup.verify(&f.path, &common).unwrap();
+    f.write("late", "not approved");
+    let held = backup.hold(&f.path).unwrap();
+    assert!(!backup.unchanged(&held).unwrap());
+    backup.put_back(&held, &f.path, &common).unwrap();
+    let result = f.confirm(&request);
+    let review = result.review.unwrap();
+    assert_eq!(review.outcome, RemovalOutcome::Changed);
+    assert!(review.losses.contains(&WorktreeLoss::Untracked {
+        path: "late".into()
+    }));
+    assert_eq!(
+        fs::read_to_string(f.path.join("late")).unwrap(),
+        "not approved"
+    );
+}
+
+#[test]
+fn a_late_save_survives_the_final_git_command() {
+    use std::io::Write;
+    let f = Fixture::new();
+    f.write("approved", "old work");
+    let repo = repository(&f.repo.registry, &f.repo.path(), &f.repo.ws).unwrap();
+    let entries = list_entries(&repo).unwrap();
+    let common = common_dir(&repo).unwrap();
+    let entry = paths::removal_target(&entries, &f.path, &common).unwrap();
+    let backup = recovery::Backup::prepare(&f.path, &f.admin()).unwrap();
+    let mut report = f.preview(false);
+    assert!(report
+        .review
+        .as_mut()
+        .unwrap()
+        .confirm(&f.request(false), &report.blockers));
+    // Unix keeps the open descriptor valid across rename. Windows can
+    // refuse the rename itself, tested separately with a live writer.
+    #[cfg(unix)]
+    let mut writer = fs::OpenOptions::new()
+        .append(true)
+        .open(f.path.join("approved"))
+        .unwrap();
+    let held = backup.hold(&f.path).unwrap();
+    assert!(backup.unchanged(&held).unwrap());
+    #[cfg(windows)]
+    let mut writer = fs::OpenOptions::new()
+        .append(true)
+        .open(held.join("approved"))
+        .unwrap();
+    writer.write_all(b" and new work").unwrap();
+    drop(writer);
+    let mut result = execute_removal(
+        &f.repo.registry,
+        &repo,
+        entry,
+        &common,
+        report,
+        Some((backup, held.clone())),
+        false,
+    )
+    .unwrap();
+    assert!(result.removed && !f.path.exists(), "{result:?}");
+    result.recycle_checkout(|_| false);
+    let saved = result
+        .review
+        .as_ref()
+        .unwrap()
+        .recovery_path
+        .as_ref()
+        .unwrap();
+    assert!(paths::same(Path::new(saved), &held));
+    assert_eq!(
+        fs::read_to_string(held.join("approved")).unwrap(),
+        "old work and new work"
+    );
+    let trash = f.home.join("test-trash");
+    result.recycle_checkout(|path| fs::rename(path, &trash).is_ok());
+    assert!(result.review.unwrap().recovery_path.is_none());
+    assert_eq!(
+        fs::read_to_string(trash.join("approved")).unwrap(),
+        "old work and new work"
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn a_writer_opened_after_preflight_keeps_the_checkout_until_retry() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fixture::new();
+    f.write("approved", "original data");
+    let request = f.request(false);
+    let backup = recovery::Backup::prepare(&f.path, &f.admin()).unwrap();
+    let writer = fs::OpenOptions::new()
+        .append(true)
+        .share_mode(1)
+        .open(f.path.join("approved"))
+        .unwrap();
+    assert!(backup.hold(&f.path).is_err());
+    drop(writer);
+    assert_eq!(
+        fs::read_to_string(f.path.join("approved")).unwrap(),
+        "original data"
+    );
+    assert!(f.confirm(&request).removed);
+}
+
+#[test]
+fn a_replacement_at_the_recovery_path_is_never_sent_to_trash() {
+    let f = Fixture::new();
+    let mut report = f.confirm(&f.request(false));
+    let saved = PathBuf::from(
+        report
+            .review
+            .as_ref()
+            .unwrap()
+            .recovery_path
+            .as_ref()
+            .unwrap(),
+    );
+    fs::rename(&saved, f.home.join("kept")).unwrap();
+    fs::create_dir(&saved).unwrap();
+    fs::write(saved.join("new"), "new data").unwrap();
+    report.recycle_checkout(|_| panic!("different checkout"));
+    assert_eq!(fs::read_to_string(saved.join("new")).unwrap(), "new data");
+    assert!(f.home.join("kept/README.md").is_file());
+}
+
+#[test]
+fn recreating_the_original_path_stops_removal_and_keeps_both_trees() {
+    let f = Fixture::new();
+    let repo = repository(&f.repo.registry, &f.repo.path(), &f.repo.ws).unwrap();
+    let entries = list_entries(&repo).unwrap();
+    let common = common_dir(&repo).unwrap();
+    let entry = paths::removal_target(&entries, &f.path, &common).unwrap();
+    let report = f.preview(false);
+    let backup = recovery::Backup::prepare(&f.path, &f.admin()).unwrap();
+    let held = backup.hold(&f.path).unwrap();
+    f.write("new", "replacement");
+    let mut result = execute_removal(
+        &f.repo.registry,
+        &repo,
+        entry,
+        &common,
+        report,
+        Some((backup, held.clone())),
+        false,
+    )
+    .unwrap();
+    assert!(!result.removed);
+    result.recycle_checkout(|_| panic!("interrupted removals must retain the recovery directory"));
+    let review = result.review.unwrap();
+    assert_eq!(review.outcome, RemovalOutcome::Interrupted);
+    assert!(paths::same(
+        Path::new(review.recovery_path.as_ref().unwrap()),
+        &held
+    ));
+    assert_eq!(
+        fs::read_to_string(f.path.join("new")).unwrap(),
+        "replacement"
+    );
+    assert!(held.join("README.md").is_file());
+    assert!(!f.path.join(".git").exists());
+}
+
+#[test]
 fn after_partial_removal_only_the_same_directory_gets_its_registration_back() {
     let f = Fixture::new();
     f.write("held.txt", "survives");
@@ -810,6 +1041,62 @@ fn wsl_removal_never_resolves_a_linux_path_as_a_local_checkout() {
 }
 
 #[test]
+#[cfg(unix)]
+fn unrelated_non_utf8_worktree_does_not_prevent_archive_inspection() {
+    use std::os::unix::ffi::OsStrExt;
+    let f = Fixture::new();
+    let raw = f.home.join(std::ffi::OsStr::from_bytes(b"other-\xff"));
+    let add = git_command(&f.repo.root, &["worktree", "add", "-q", "--detach"])
+        .arg(&raw)
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let listing = list(&f.repo.registry, &f.repo.path(), &f.repo.ws).unwrap();
+    let unavailable = listing.iter().find(|e| e.access_error.is_some()).unwrap();
+    assert_eq!(unavailable.location(), raw);
+    assert!(preview_removal(
+        &f.repo.registry,
+        &f.repo.path(),
+        &unavailable.path,
+        &f.options(false),
+        &f.repo.ws,
+        &f.home
+    )
+    .is_err());
+    let report = inspect_removal(
+        &f.repo.registry,
+        &f.repo.path(),
+        f.path.to_str().unwrap(),
+        &f.repo.ws,
+        &[],
+    )
+    .unwrap();
+    assert!(report.blockers.is_empty(), "{report:?}");
+    assert!(f.confirm(&f.request(false)).removed);
+    assert!(raw.join(".git").is_file());
+}
+
+#[test]
+fn incomplete_sibling_registration_does_not_hide_a_valid_missing_checkout() {
+    let f = Fixture::new();
+    let orphan = f.admin().parent().unwrap().join("unfinished");
+    fs::create_dir(&orphan).unwrap();
+    fs::remove_dir_all(&f.path).unwrap();
+    let request = f.request(false);
+    assert!(matches!(
+        request.accepted.as_slice(),
+        [WorktreeLoss::MissingFolder { .. }]
+    ));
+    let report = f.confirm(&request);
+    assert!(report.removed, "{report:?}");
+    assert!(orphan.is_dir());
+}
+
+#[test]
 fn a_missing_folder_can_still_have_staged_work_in_its_own_index() {
     let f = Fixture::new();
     f.write("added file", "only in the index\n");
@@ -918,6 +1205,17 @@ fn recovery_metadata_cannot_be_used_after_the_index_changes() {
     assert!(backup.verify(&f.path, &common).is_err());
     assert!(backup.restore(&f.path, &common).is_err());
     assert_eq!(f.git(&["show", ":README.md"]), "staged later");
+}
+
+#[test]
+fn ignored_cache_with_a_bare_backup_is_never_disposable() {
+    let f = Fixture::new();
+    let private = f.path.join("target/backup.git");
+    fs::create_dir_all(&private).unwrap();
+    git_in(&private, &["init", "-q", "--bare"]);
+    f.assert_blocked(RemoveBlocker::Inconclusive);
+    assert!(private.join("HEAD").is_file());
+    assert!(recovery::Backup::prepare(&f.path, &f.admin()).is_err());
 }
 
 #[test]

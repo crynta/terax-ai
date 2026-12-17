@@ -1,9 +1,8 @@
-//! Git can discard a worktree's registration even when it fails to remove
-//! all its files. Keep only the private Git metadata until the command exits.
-//! Recovery never deletes files, overwrites a new registration or retries by
-//! recursively deleting a directory that Git no longer lists.
+//! Keep the checkout recoverable while Git drops its registration. An editor
+//! may save through an already open handle even after the last status check.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -20,6 +19,7 @@ const MAX_ADMIN_ENTRIES: usize = 4096;
 
 pub(super) struct Backup {
     checkout: Handle,
+    tree: u64,
     dir: PathBuf,
     gitfile: Vec<u8>,
     files: Vec<(PathBuf, Vec<u8>)>,
@@ -28,7 +28,7 @@ pub(super) struct Backup {
 impl Backup {
     pub fn prepare(root: &Path, dir: &Path) -> Result<Self> {
         let checkout = Handle::from_path(root)?;
-        check_tree(root, check_sharing)?;
+        let tree = check_tree(root, check_sharing)?;
         let gitfile = paths::read_gitfile(&root.join(".git"))?;
         let mut files = Vec::new();
         let mut remaining = MAX_ADMIN_BYTES;
@@ -82,6 +82,7 @@ impl Backup {
         }
         Ok(Self {
             checkout,
+            tree,
             dir: dir.to_owned(),
             gitfile,
             files,
@@ -89,8 +90,14 @@ impl Backup {
     }
 
     pub fn verify(&self, root: &Path, common: &Path) -> Result<()> {
-        if paths::linked_dir(root, common)? != self.dir
-            || Handle::from_path(root)? != self.checkout
+        if paths::linked_dir(root, common)? != self.dir {
+            return Err(GitError::command("worktree", "the Git directory changed"));
+        }
+        self.verify_metadata(root)
+    }
+
+    fn verify_metadata(&self, root: &Path) -> Result<()> {
+        if Handle::from_path(root)? != self.checkout
             || verify_or_missing(&root.join(".git"), &self.gitfile)?
         {
             return Err(GitError::command(
@@ -109,6 +116,52 @@ impl Backup {
             }
         }
         Ok(())
+    }
+
+    pub fn hold(&self, root: &Path) -> Result<PathBuf> {
+        let parent = root
+            .parent()
+            .ok_or_else(|| GitError::InvalidPath(root.display().to_string()))?;
+        let name = root
+            .file_name()
+            .ok_or_else(|| GitError::InvalidPath(root.display().to_string()))?;
+        // Same filesystem, private destination. Disarm TempDir before moving
+        // any user data into it so an error or panic can never erase the tree.
+        let container = tempfile::Builder::new()
+            .prefix(".terax-recovery-")
+            .tempdir_in(parent)?
+            .keep();
+        let saved = container.join(name);
+        if let Err(e) = fs::rename(root, &saved) {
+            let _ = fs::remove_dir(container);
+            return Err(e.into());
+        }
+        Ok(saved)
+    }
+
+    pub fn unchanged(&self, saved: &Path) -> Result<bool> {
+        if !paths::directory(saved)? {
+            return Ok(false);
+        }
+        self.verify_metadata(saved)?;
+        Ok(check_tree(saved, |_| Ok(()))? == self.tree)
+    }
+
+    pub fn keep(self, report: &mut WorktreeRemoveReport, saved: &Path) {
+        record_saved(report, saved);
+        report.recovery_identity = Some(self.checkout);
+    }
+
+    pub fn put_back(&self, saved: &Path, root: &Path, common: &Path) -> Result<()> {
+        require_absent(root)?;
+        if !paths::directory(saved)? || Handle::from_path(saved)? != self.checkout {
+            return Err(GitError::command("worktree", "recovery folder changed"));
+        }
+        fs::rename(saved, root)?;
+        if let Some(empty) = saved.parent() {
+            let _ = fs::remove_dir(empty);
+        }
+        self.restore(root, common)
     }
 
     pub fn restore(&self, root: &Path, common: &Path) -> Result<()> {
@@ -144,6 +197,62 @@ impl Backup {
     }
 }
 
+pub(super) fn require_absent(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+        Ok(_) => Err(GitError::command(
+            "worktree",
+            "the original path is in use again",
+        )),
+    }
+}
+
+pub(super) fn record_saved(report: &mut WorktreeRemoveReport, saved: &Path) {
+    if let Some(review) = &mut report.review {
+        if !matches!(fs::symlink_metadata(saved), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+            review.recovery_path = Some(crate::modules::git::utils::display_path(saved));
+        }
+    }
+}
+
+impl WorktreeRemoveReport {
+    /// The desktop owns the Trash integration. A full or unavailable Trash
+    /// leaves the original files at the returned recovery location.
+    pub(in crate::modules::git) fn recycle_checkout(
+        &mut self,
+        recycle: impl FnOnce(&Path) -> bool,
+    ) {
+        let Some(review) = &mut self.review else {
+            return;
+        };
+        if !self.removed
+            || !matches!(
+                review.outcome,
+                RemovalOutcome::Removed | RemovalOutcome::BranchKept
+            )
+        {
+            return;
+        }
+        let Some(saved) = review.recovery_path.as_deref().map(Path::new) else {
+            return;
+        };
+        if matches!(paths::directory(saved), Ok(true))
+            && self
+                .recovery_identity
+                .as_ref()
+                .is_some_and(|id| Handle::from_path(saved).is_ok_and(|current| current == *id))
+            && recycle(saved)
+            && require_absent(saved).is_ok()
+        {
+            if let Some(empty) = saved.parent() {
+                let _ = fs::remove_dir(empty);
+            }
+            review.recovery_path = None;
+        }
+    }
+}
+
 fn verify_or_missing(path: &Path, expected: &[u8]) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
@@ -163,28 +272,83 @@ fn verify_or_missing(path: &Path, expected: &[u8]) -> Result<bool> {
 }
 
 fn write_missing(path: &Path, bytes: &[u8]) -> Result<()> {
-    if verify_or_missing(path, bytes)? {
-        OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(path)?
-            .write_all(bytes)?;
+    if !verify_or_missing(path, bytes)? {
+        return Ok(());
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| GitError::InvalidPath(path.display().to_string()))?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".terax-recovery-")
+        .tempfile_in(parent)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    publish(tmp, path)
+}
+
+fn publish(tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    if let Err(failure) = tmp.persist_noclobber(path) {
+        let (_, saved) = failure.file.keep().map_err(|e| e.error)?;
+        return Err(GitError::command(
+            "could not restore Git metadata",
+            format!(
+                "{} ({}). Recovery copy: {}",
+                path.display(),
+                failure.error,
+                saved.display()
+            ),
+        ));
     }
     Ok(())
 }
 
-pub(super) fn check_tree(root: &Path, check: impl Fn(&Path) -> Result<()>) -> Result<()> {
+#[cfg(test)]
+#[test]
+fn temporary_recovery_never_replaces_a_concurrent_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let index = tmp.path().join("index");
+    let mut saved = tempfile::NamedTempFile::new_in(tmp.path()).unwrap();
+    saved.write_all(b"complete index").unwrap();
+    let copy = saved.path().to_owned();
+    fs::write(&index, b"other index").unwrap();
+    let err = publish(saved, &index).unwrap_err();
+    assert!(err.to_string().contains(&copy.display().to_string()));
+    assert_eq!(fs::read(&index).unwrap(), b"other index");
+    assert_eq!(fs::read(copy).unwrap(), b"complete index");
+}
+
+pub(super) fn bare_repository(folder: &Path) -> Result<bool> {
+    // A bare repository (even a freshly initialized one) has no .git child.
+    for name in ["HEAD", "objects", "refs"] {
+        match fs::symlink_metadata(folder.join(name)) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(true)
+}
+
+pub(super) fn check_tree(root: &Path, check: impl Fn(&Path) -> Result<()>) -> Result<u64> {
     check(root)?;
+    let mut stamp = DefaultHasher::new();
     let mut pending = vec![root.to_owned()];
     while let Some(folder) = pending.pop() {
         if !paths::directory(&folder)? {
             return Err(GitError::NotADirectory(folder.display().to_string()));
         }
-        for item in fs::read_dir(&folder)? {
-            let item = item?;
+        let mut items = fs::read_dir(&folder)?.collect::<io::Result<Vec<_>>>()?;
+        items.sort_by_cached_key(|item| item.file_name());
+        for item in items {
             let path = item.path();
             let meta = item.metadata()?;
-            if item.file_name().eq_ignore_ascii_case(".git") && folder != root {
+            path.strip_prefix(root).expect("child").hash(&mut stamp);
+            meta.file_type().hash(&mut stamp);
+            meta.len().hash(&mut stamp);
+            meta.modified()?.hash(&mut stamp);
+            if (item.file_name().eq_ignore_ascii_case(".git") && folder != root)
+                || (item.file_name().eq_ignore_ascii_case("HEAD") && bare_repository(&folder)?)
+            {
                 return Err(GitError::command(
                     "nested Git repository",
                     folder.display().to_string(),
@@ -204,7 +368,7 @@ pub(super) fn check_tree(root: &Path, check: impl Fn(&Path) -> Result<()>) -> Re
             }
         }
     }
-    Ok(())
+    Ok(stamp.finish())
 }
 
 #[cfg(not(windows))]
@@ -220,7 +384,7 @@ fn check_sharing(path: &Path) -> Result<()> {
     };
     // Request DELETE access, never FILE_FLAG_DELETE_ON_CLOSE. A conflicting
     // handle then fails here, while the worktree is still intact.
-    OpenOptions::new()
+    fs::OpenOptions::new()
         .access_mode(DELETE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)

@@ -188,8 +188,11 @@ pub async fn git_worktree_remove(
         move |r, repo_root, workspace| {
             let home = dirs::home_dir()
                 .ok_or_else(|| "could not resolve the home directory".to_string())?;
-            worktree::remove_reviewed(r, repo_root, &path, &request, workspace, &home)
-                .map_err(Into::into)
+            let mut report =
+                worktree::remove_reviewed(r, repo_root, &path, &request, workspace, &home)
+                    .map_err(String::from)?;
+            report.recycle_checkout(|saved| trash::delete(saved).is_ok());
+            Ok(report)
         },
     )
     .await

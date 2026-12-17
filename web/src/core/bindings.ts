@@ -3389,6 +3389,8 @@ export type WorktreeRemovalReview_Deserialize = {
 	submodules: string[],
 	nestedRepositories: string[],
 	branchDeleted: boolean,
+	/**  Full checkout kept on disk if recovery or moving it to Trash failed. */
+	recoveryPath?: string | null,
 	remainder?: RemovalRemainder_Deserialize | null,
 };
 
@@ -3404,6 +3406,8 @@ export type WorktreeRemovalReview_Serialize = {
 	submodules: string[],
 	nestedRepositories: string[],
 	branchDeleted: boolean,
+	/**  Full checkout kept on disk if recovery or moving it to Trash failed. */
+	recoveryPath: string | null,
 	remainder: RemovalRemainder_Serialize | null,
 };
 
@@ -3437,10 +3441,7 @@ export type WorktreeRemoveReport_Deserialize = {
 	dirtyFiles: ChangedPath[],
 	dirtyTotal: number,
 	untrackedCount: number,
-	/**
-	 *  Commits on the worktree's HEAD that no other branch, remote ref or tag
-	 *  contains: work that exists nowhere else.
-	 */
+	/**  Commits unique to this checkout, including its private HEAD reflog. */
 	unmergedCommits: number,
 	/**  Ignored files that are not regenerable (a sample, and the count). */
 	ignoredFiles: string[],
@@ -3474,10 +3475,7 @@ export type WorktreeRemoveReport_Serialize = {
 	dirtyFiles: ChangedPath[],
 	dirtyTotal: number,
 	untrackedCount: number,
-	/**
-	 *  Commits on the worktree's HEAD that no other branch, remote ref or tag
-	 *  contains: work that exists nowhere else.
-	 */
+	/**  Commits unique to this checkout, including its private HEAD reflog. */
 	unmergedCommits: number,
 	/**  Ignored files that are not regenerable (a sample, and the count). */
 	ignoredFiles: string[],

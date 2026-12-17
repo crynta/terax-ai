@@ -1,7 +1,7 @@
 //! Evidence for the interactive path through worktree::remove. The archive
 //! path already has a checkpoint and a separate policy for its shared files.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -129,6 +129,8 @@ pub struct WorktreeRemovalReview {
     pub submodules: Vec<String>,
     pub nested_repositories: Vec<String>,
     pub branch_deleted: bool,
+    /// Full checkout kept on disk if recovery or moving it to Trash failed.
+    pub recovery_path: Option<String>,
     pub remainder: Option<RemovalRemainder>,
 }
 
@@ -199,6 +201,7 @@ impl Evidence {
             unique_commits: Vec::new(),
             nested_repositories: Vec::new(),
             branch_deleted: false,
+            recovery_path: None,
             remainder: None,
         };
         if comparison.merged == WorktreeMerged::Unknown {
@@ -388,7 +391,63 @@ impl Evidence {
         Ok(())
     }
 
-    pub(super) fn commits(&mut self, bytes: &[u8], report: &mut WorktreeRemoveReport) {
+    pub(super) fn review_reflogs(
+        &mut self,
+        repo: &ResolvedGitDirectory,
+        dir: &Path,
+        entry: &WorktreeEntry,
+        report: &mut WorktreeRemoveReport,
+    ) -> Result<()> {
+        let admin = format!(
+            "--git-dir={}",
+            crate::modules::git::utils::display_path(dir)
+        );
+        let mut refs = vec!["HEAD".to_owned()];
+        if self.review.state.options.delete_branch {
+            if let Some(branch) = &entry.branch {
+                refs.push(format!("refs/heads/{branch}"));
+            }
+        }
+        // A reset can leave a commit reachable only via the private HEAD
+        // reflog. The current tip was already reviewed against other branches.
+        let mut tips = BTreeSet::new();
+        for reference in refs {
+            let log = read_git(
+                repo,
+                &[&admin, "reflog", "show", "--format=%H", &reference, "--"],
+                None,
+            )?;
+            for line in log.split(|b| *b == b'\n').filter(|s| !s.is_empty()) {
+                let oid = std::str::from_utf8(line)
+                    .ok()
+                    .filter(|h| history::oid(h))
+                    .ok_or(GitError::Unsupported("incomplete worktree reflog"))?;
+                if Some(oid) != entry.head.as_deref() {
+                    tips.insert(oid.to_owned());
+                }
+            }
+        }
+        if !tips.is_empty() {
+            let tips: Vec<_> = tips.into_iter().collect();
+            let commits = read_git(
+                repo,
+                &[
+                    &admin, "rev-list", "--not", "--all", "--not", "--stdin", "--",
+                ],
+                Some(tips.join("\n").into_bytes()),
+            )?;
+            self.commits(&commits, report, true);
+        }
+        Ok(())
+    }
+
+    pub(super) fn commits(
+        &mut self,
+        bytes: &[u8],
+        report: &mut WorktreeRemoveReport,
+        reflog: bool,
+    ) {
+        let first = self.review.unique_commits.len();
         for line in bytes.split(|b| *b == b'\n').filter(|s| !s.is_empty()) {
             let Some(oid) = std::str::from_utf8(line).ok().filter(|h| history::oid(h)) else {
                 report.inconclusive.push("unmerged-commits".into());
@@ -399,14 +458,16 @@ impl Evidence {
         report.unmerged_commits = self.review.unique_commits.len() as u32;
         // A squash keeps content, not the original commits. They stop being
         // reachable if the branch also goes, or if this is a detached HEAD.
-        let at_risk = self.review.comparison.merged != WorktreeMerged::Yes
+        let at_risk = reflog
+            || self.review.comparison.merged != WorktreeMerged::Yes
             || self.review.state.options.delete_branch
             || report.branch.is_none();
-        if at_risk && report.unmerged_commits > 0 {
-            report.blockers.push(RemoveBlocker::Unmerged);
+        if at_risk && self.review.unique_commits.len() > first {
+            if !report.blockers.contains(&RemoveBlocker::Unmerged) {
+                report.blockers.push(RemoveBlocker::Unmerged);
+            }
             self.review.losses.extend(
-                self.review
-                    .unique_commits
+                self.review.unique_commits[first..]
                     .iter()
                     .map(|oid| WorktreeLoss::Commit { oid: oid.clone() }),
             );

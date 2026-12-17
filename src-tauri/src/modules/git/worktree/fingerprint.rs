@@ -65,6 +65,17 @@ impl Fingerprint {
         if paths::is_link(&meta) || !meta.is_file() || meta.len() > MAX_BYTES - self.read {
             return Err(GitError::command("cannot verify file", name));
         }
+        // Protected paths always require explicit consent. Bind them to
+        // filesystem metadata without opening the file or reading its contents.
+        if !crate::modules::fs::can_read_contents(&path) {
+            self.bytes(b"protected");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                self.json(&(meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()))?;
+            }
+            return self.json(&(meta.len(), meta.modified()?, meta.created().ok()));
+        }
         let mut options = OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
@@ -123,14 +134,15 @@ impl Evidence {
             let path = paths::child(root, &name)?;
             let meta = fs::symlink_metadata(&path)?;
             if meta.is_dir() && !paths::is_link(&meta) {
-                if path.join(".git").try_exists()? {
+                if path.join(".git").try_exists()? || super::recovery::bare_repository(&path)? {
                     self.review.nested_repositories.push(name);
                     continue;
                 }
                 if is_regenerable(&name) {
                     // A cache name is not a guarantee that every descendant
                     // is disposable. Stop on nested repositories or junctions.
-                    super::recovery::check_tree(&path, |_| Ok(()))?;
+                    let stamp = super::recovery::check_tree(&path, |_| Ok(()))?;
+                    self.fingerprint.bytes(&stamp.to_le_bytes());
                     summary.regenerable += 1;
                     continue;
                 }
@@ -148,7 +160,11 @@ impl Evidence {
                 pending[start..].sort_unstable();
             } else {
                 self.fingerprint.file(root, &name)?;
-                if main.is_some_and(|main| identical_to_main(main, root, &name)) {
+                if main.is_some_and(|main| {
+                    crate::modules::fs::can_read_contents(&path)
+                        && crate::modules::fs::can_read_contents(&main.join(&name))
+                        && identical_to_main(main, root, &name)
+                }) {
                     summary.identical += 1;
                 } else {
                     summary.total += 1;
