@@ -1,13 +1,13 @@
 import type { KeyBinding, ShortcutId, Tab } from "@/core/commands";
-import { IS_MAC } from "@/core/platform";
 import { resolveShortcut } from "@/features/shortcuts/lib/resolveShortcut";
 import {
+  inFindBar,
+  isPaneFind,
   shouldDisableAskSelection,
   shouldDisablePaneSwapShortcut,
 } from "@/features/shortcuts/lib/shortcutScope";
 import {
   getBindingTokens,
-  matchBinding,
   SHORTCUTS,
 } from "@/features/shortcuts/shortcutCatalog";
 import { isTerminalSurfaceTarget } from "@/core/terminalSurfaceTarget";
@@ -60,12 +60,6 @@ export function shortcutLabel(id: ShortcutId, user: Overrides = {}) {
   return getBindingTokens(binding).join(" ");
 }
 
-function inFindBar(event: KeyboardEvent) {
-  return (
-    event.target instanceof Element && !!event.target.closest("[data-find-bar]")
-  );
-}
-
 export function installShortcuts(options: {
   user?: () => Overrides | undefined;
   handlers: () => ShortcutHandlers;
@@ -83,20 +77,11 @@ export function installShortcuts(options: {
         isDisabled: options.isDisabled,
         hasHandler: (id) => handlers[id] !== undefined,
       });
-      // Ctrl+F is also a readline and block prompt binding. Only offer the
-      // editor chord outside terminals, after user shortcuts have had priority.
       if (
         !id &&
-        !IS_MAC &&
-        event.ctrlKey &&
-        !event.repeat &&
+        isPaneFind(event, options.allowCtrlF) &&
         handlers["search.focus"] &&
         !user()["search.focus"] &&
-        matchBinding(event, { ctrl: true, key: "f" }) &&
-        (options.allowCtrlF?.() || inFindBar(event)) &&
-        !(
-          event.target instanceof Element && event.target.closest(".cm-vimMode")
-        ) &&
         !options.isDisabled?.("search.focus", event)
       )
         id = "search.focus";
