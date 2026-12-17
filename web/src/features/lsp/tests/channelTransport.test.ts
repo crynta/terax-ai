@@ -93,6 +93,59 @@ describe("language server channel transport", () => {
     expect(kill).not.toHaveBeenCalled();
   });
 
+  it("stops the session that is still starting and discards queued messages", async () => {
+    const { transport, spawn, kill, publish, send } = server();
+    spawn.mockResolvedValueOnce(0);
+    const received = vi.fn();
+    transport.onMessage(received);
+    const starting = transport.start(config);
+    publish({ method: "window/logMessage" });
+    const first = transport.stop();
+    const second = transport.stop();
+    publish({ id: 8, method: "workspace/configuration" });
+    expect(kill).not.toHaveBeenCalled();
+    await Promise.all([starting, first, second]);
+    publish({ method: "textDocument/publishDiagnostics" });
+    expect(kill).toHaveBeenCalledExactlyOnceWith(0);
+    expect(received).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(first).toBe(second);
+  });
+
+  it("does not replace a session in flight or reopen a stopped channel", async () => {
+    const { transport, spawn, kill } = server();
+    const starting = transport.start(config);
+    await expect(transport.start(config)).rejects.toThrow("already started");
+    await starting;
+    await transport.stop();
+    await expect(transport.start(config)).rejects.toThrow("closed");
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(kill).toHaveBeenCalledExactlyOnceWith(17);
+  });
+
+  it("notifies a late close listener once if exit races with stop", async () => {
+    const { transport, spawn, kill } = server();
+    const starting = transport.start(config);
+    const stopping = transport.stop();
+    const onClose = vi.fn();
+    transport.onClose(onClose);
+    const [, , exit] = spawn.mock.calls[0];
+    exit.onmessage({ code: 0, stderrTail: "", reason: null });
+    await Promise.all([starting, stopping]);
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(kill).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed spawn to the starter without failing a pending stop", async () => {
+    const { transport, spawn, kill } = server();
+    spawn.mockRejectedValueOnce(new Error("not installed"));
+    const starting = transport.start(config);
+    const stopping = transport.stop();
+    await expect(starting).rejects.toThrow("not installed");
+    await expect(stopping).resolves.toBeUndefined();
+    expect(kill).not.toHaveBeenCalled();
+  });
+
   it("shares an in-flight stop and allows retry after a failed kill", async () => {
     const { transport, kill } = server();
     await transport.start(config);
