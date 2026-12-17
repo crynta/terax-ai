@@ -202,17 +202,21 @@ it("groups only nonempty summaries within each saved reply and keeps tool order"
     toolCallId: path,
     input: { path },
   });
-  const reply = {
+  const reply: Value = {
     id: "first",
     role: "assistant",
     parts: [
       { type: "text", text: "First answer" },
       { type: "reasoning", text: "Earlier note" },
       read("a.ts"),
+      { type: "reasoning", text: "\t \n" },
       read("b.ts"),
       { type: "reasoning", text: "" },
-      { type: "text", text: "After files" },
+      { ...read("c.ts"), state: "approval-requested" },
+      read("d.ts"),
       { type: "reasoning", text: "Later note" },
+      { ...read("e.ts"), output: { ok: false, error: "File unavailable" } },
+      { type: "text", text: "After files" },
     ],
   };
   const original = structuredClone(reply);
@@ -223,6 +227,7 @@ it("groups only nonempty summaries within each saved reply and keeps tool order"
       role: "assistant",
       parts: [
         { type: "reasoning", text: "" },
+        { type: "reasoning", text: " \r\n\t" },
         { type: "text", text: "No notes" },
       ],
     },
@@ -236,6 +241,14 @@ it("groups only nonempty summaries within each saved reply and keeps tool order"
   const summaries = view.getAllByText("Reasoning");
   expect(summaries).toHaveLength(2);
   const files = view.getByText("2 files");
+  expect(files.closest("details")?.textContent).not.toContain("c.ts");
+  expect(
+    view.getByText("Approval requested").closest("details")?.textContent,
+  ).toContain("c.ts");
+  expect(view.getByText("Failed").closest("details")?.textContent).toContain(
+    "e.ts",
+  );
+  expect(view.getByText("File unavailable")).toBeTruthy();
   expect(
     first.compareDocumentPosition(files) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
@@ -399,7 +412,9 @@ it("shows a saved legacy model but only offers current models for new turns", as
   const trigger = view.getByRole("button", { name: "Model" });
   expect(trigger.textContent).toContain("Grok Build 0.1");
   fireEvent.click(trigger);
-  const search = await screen.findByRole("searchbox", { name: "Search models" });
+  const search = await screen.findByRole("searchbox", {
+    name: "Search models",
+  });
   expect(screen.queryByRole("button", { name: "Grok Build 0.1" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Recent" }));
   flush();

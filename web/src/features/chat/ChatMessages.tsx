@@ -397,17 +397,21 @@ function RenderedMessage(props: {
 function groupParts(parts: ChatPart[]) {
   const groups: { index: number; parts: ChatPart[] }[] = [];
   const reasoning: string[] = [];
-  const isRead = (part: ChatPart) =>
-    toolName(part) === "read_file" && part.state !== "approval-requested";
+  const completedRead = (part: ChatPart) =>
+    toolName(part) === "read_file" &&
+    part.state === "output-available" &&
+    !part.errorText &&
+    !toolOutputError(part.output);
   for (let index = 0; index < parts.length; index++) {
     const part = parts[index];
     if (part.type === "reasoning") {
       const text = string(part.text);
-      if (text) reasoning.push(text);
+      if (text?.trim()) reasoning.push(text);
       continue;
     }
     const last = groups.at(-1);
-    if (last && isRead(last.parts[0]) && isRead(part)) last.parts.push(part);
+    if (last && completedRead(last.parts[0]) && completedRead(part))
+      last.parts.push(part);
     else groups.push({ index, parts: [part] });
   }
   // Keep the disclosure mounted as interleaved deltas arrive. The original
