@@ -41,6 +41,7 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct Terminal {
     identity: u64,
+    selection_pins: Option<[TrackedCell; 2]>,
     shell_prefix: Vec<u8>,
     escaped_keys: [bool; sys::GHOSTTY_KEY_PASTE as usize + 1],
     raw: sys::GhosttyTerminal,
@@ -61,6 +62,7 @@ impl Terminal {
         unsafe { check(sys::ghostty_terminal_new(ptr::null(), &mut raw, cols, rows))? };
         let mut terminal = Self {
             raw,
+            selection_pins: None,
             shell_prefix: Vec::new(),
             escaped_keys: [false; sys::GHOSTTY_KEY_PASTE as usize + 1],
             effects: Box::default(),
