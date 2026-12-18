@@ -7,7 +7,12 @@ import {
 import { toast } from "@/ui/toast";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { serverForLanguage } from "@/core/lspPresets";
+import { type Event, listen, type UnlistenFn } from "@tauri-apps/api/event";
+import {
+  LSP_SERVER_FOUND,
+  serverById,
+  serverForLanguage,
+} from "@/core/lspPresets";
 import {
   createContext,
   createEffect,
@@ -41,7 +46,14 @@ function createLspRuntime(
     failures: {} as Record<string, string>,
     detected: {} as Record<string, string | null>,
   });
-  const pending = new Map<string, Promise<string | null>>();
+  const pending = new Map<
+    string,
+    {
+      refresh: boolean;
+      promise: Promise<string | null>;
+    }
+  >();
+  const refreshOnUse = new Set<string>();
   let controller:
     | Promise<
         ReturnType<
@@ -53,8 +65,10 @@ function createLspRuntime(
 
   const detect = (command: string, force = false) => {
     const current = pending.get(command);
-    if (current) return force ? current : current.catch(() => null);
-    if (!force) {
+    const refresh = refreshOnUse.delete(command) || force;
+    if (current && (!refresh || current.refresh))
+      return force ? current.promise : current.promise.catch(() => null);
+    if (!refresh) {
       // The command triggers detection. A cache write must not trigger another probe.
       const cached = untrack(() =>
         Object.hasOwn(status.detected, command)
@@ -64,19 +78,22 @@ function createLspRuntime(
       if (cached !== undefined) return Promise.resolve(cached);
     }
     const handle = editorCommands
-      .lspProbe(command, force)
+      .lspProbe(command, refresh)
       .catch((error: unknown) => {
         if (force) throw error;
         return null;
       })
       .then((path) => {
+        if (pending.get(command)?.promise !== handle) return path;
         setStatus((draft) => {
           draft.detected[command] = path;
         });
         return path;
       })
-      .finally(() => pending.delete(command));
-    pending.set(command, handle);
+      .finally(() => {
+        if (pending.get(command)?.promise === handle) pending.delete(command);
+      });
+    pending.set(command, { refresh, promise: handle });
     return handle;
   };
 
@@ -86,10 +103,43 @@ function createLspRuntime(
     });
   };
 
+  // Settings can discover a binary after the editor has cached a miss.
+  // Refresh it on demand, leaving running sessions and unopened files alone.
+  const refreshMissing = (id: string) =>
+    untrack(() => {
+      const server = serverById(id, preferences().lspCustomServers);
+      if (
+        !server ||
+        status.detected[server.command] ||
+        pending.get(server.command)?.refresh
+      )
+        return false;
+      refreshOnUse.add(server.command);
+      return true;
+    });
+  let stopListening: UnlistenFn | undefined;
+  const onServerFound = ({ payload: id }: Event<string>) => {
+    if (
+      !disposed &&
+      isLocal() &&
+      preferences().lspActivation[id] === "enabled" &&
+      refreshMissing(id)
+    )
+      bumpGeneration(id);
+  };
+
   const load = () =>
     (controller ??= import("./sessionController").then(
-      ({ createLspSessionController }) =>
-        createLspSessionController({
+      ({ createLspSessionController }) => {
+        if (!disposed && native()) {
+          void listen<string>(LSP_SERVER_FOUND, onServerFound)
+            .then((stop) => {
+              if (disposed) stop();
+              else stopListening = stop;
+            })
+            .catch(console.error);
+        }
+        return createLspSessionController({
           isLocal: () => !disposed && native(),
           preferences,
           detectBinary: detect,
@@ -146,7 +196,8 @@ function createLspRuntime(
                 delete draft.failures[presetId];
               }),
           },
-        }),
+        });
+      },
     ));
 
   createEffect(
@@ -155,6 +206,10 @@ function createLspRuntime(
         (id) => preferences().lspActivation[id] === "enabled",
       ),
     (enabled, previous) => {
+      if (previous) {
+        for (const id of enabled)
+          if (!previous.includes(id)) refreshMissing(id);
+      }
       for (const id of previous ?? []) {
         if (!enabled.includes(id))
           void controller?.then((service) =>
@@ -172,6 +227,7 @@ function createLspRuntime(
 
   onCleanup(() => {
     disposed = true;
+    stopListening?.();
     void controller?.then((service) => service.dispose()).catch(console.error);
   });
 
