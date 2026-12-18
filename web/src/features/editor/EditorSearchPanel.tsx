@@ -23,7 +23,7 @@ export function editorSearchTarget(view: () => EditorView | null) {
 
 function createPanel(view: EditorView): Panel {
   const dom = document.createElement("div");
-  dom.className = "terax-editor-find flex justify-end pb-2";
+  dom.className = "terax-editor-find flex min-h-0 justify-end pb-2";
   const session = createEditorSearch(view);
   let dispose: (() => void) | undefined;
   return {

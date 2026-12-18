@@ -31,6 +31,8 @@ type FindProps = {
   onClose(): void;
   registerFocus?(focus: () => void): void;
   editor?: {
+    viewport: HTMLElement;
+    revealMatch(): void;
     query(): Record<Option, boolean> & { valid: boolean };
     readOnly(): boolean;
     change(patch: Partial<Record<Option, boolean>>): void;
@@ -83,6 +85,8 @@ function describeMatches(result: SearchMatches) {
 export function FindBar(props: FindProps) {
   const [expanded, setExpanded] = createSignal(false);
   let replacement = "";
+  let bar!: HTMLElement;
+  let row!: HTMLDivElement;
   let input!: HTMLInputElement;
   let replaceInput: HTMLInputElement | undefined;
   let composing = false;
@@ -121,9 +125,27 @@ export function FindBar(props: FindProps) {
     input.focus({ preventScroll: true });
     input.select();
   }
+
+  function revealFocus(entries?: ResizeObserverEntry[]) {
+    const active = bar.ownerDocument.activeElement;
+    if (!active || !bar.contains(active)) return;
+    if (bar.scrollHeight > bar.clientHeight)
+      active.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const editor = props.editor;
+    if (editor && entries?.some(({ target }) => target === editor.viewport))
+      editor.revealMatch();
+  }
+
   onSettled(() => {
     props.registerFocus?.(focus);
     focus();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(revealFocus);
+    observer.observe(bar);
+    // Wrapping the first row can move Replace even if the bar stays the same size.
+    observer.observe(row);
+    if (props.editor) observer.observe(props.editor.viewport);
+    return () => observer.disconnect();
   });
 
   function toggleReplace() {
@@ -183,9 +205,11 @@ export function FindBar(props: FindProps) {
 
   return (
     <search
+      ref={bar}
       data-find-bar={props.editor ? "editor" : "pane"}
       aria-label={props.label}
       onKeyDown={keyDown}
+      onFocusIn={() => revealFocus()}
       onFocusOut={(event) => {
         // Disabling a keyboard-activated button drops focus onto the page.
         const button = event.target;
@@ -211,7 +235,7 @@ export function FindBar(props: FindProps) {
           event.preventDefault();
       }}
     >
-      <div class="find-row">
+      <div class="find-row" ref={row}>
         <div class="find-query">
           <Show when={editable()}>
             <Action
@@ -257,7 +281,7 @@ export function FindBar(props: FindProps) {
           </div>
         </div>
         <Show when={props.editor}>
-          <div class="flex items-center gap-0.5">
+          <div class="flex flex-wrap items-center justify-end gap-0.5">
             {option("caseSensitive", "Match case", "Aa")}
             {option("wholeWord", "Match whole word", "ab")}
             {option("regexp", "Use regular expression", ".*")}

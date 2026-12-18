@@ -45,7 +45,7 @@ export function createPaneFind(target: Accessor<SearchTarget | undefined>) {
             if (submitted) source.setQuery("");
           });
           return (
-            <div class="pointer-events-none absolute inset-x-2 top-2 z-20 flex justify-end [&>*]:pointer-events-auto">
+            <div class="pointer-events-none absolute inset-x-2 top-2 z-20 flex max-h-[calc(100%-1rem)] justify-end [&>*]:pointer-events-auto">
               <FindBar
                 label={
                   source.kind === "terminal"

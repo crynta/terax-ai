@@ -1,10 +1,15 @@
 [data-find-bar] {
   @apply block w-full max-w-[23rem] rounded-xl border border-border bg-popover p-1.5 font-sans text-popover-foreground shadow-lg;
   container-type: inline-size;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scroll-padding-block: 0.25rem;
 }
 
 [data-find-bar="editor"] {
   max-width: 30rem;
+  min-height: var(--find-min-height);
 }
 
 @keyframes terax-find-in {
@@ -79,15 +84,49 @@
   }
 }
 
+@container (width < 15rem) {
+  [data-find-bar="editor"] .find-row {
+    row-gap: 0.125rem;
+  }
+  [data-find-bar="editor"] input {
+    height: 1.5rem;
+  }
+  [data-find-bar] [data-size="xs"] {
+    padding-inline: 0.375rem;
+  }
+}
+
 @container (width < 7rem) {
   [data-find-bar] [data-size="icon-xs"] {
     width: 1.25rem;
   }
 }
 
+@container (width < 6rem) {
+  [data-find-bar] .find-query {
+    flex-wrap: wrap;
+  }
+  [data-find-bar] .find-query .find-field {
+    flex-basis: 100%;
+  }
+  [data-find-bar] [data-size="xs"] {
+    @apply h-auto min-h-6 max-w-full px-0.5 leading-[1.1] whitespace-normal;
+    overflow-wrap: anywhere;
+  }
+  [data-find-bar] output {
+    overflow-wrap: anywhere;
+  }
+}
+
 .cm-editor .cm-panels-top:has(> .terax-editor-find) {
   background: transparent;
   border: none;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  /* Let the gap below Find shrink first. Keep one field and a line of code. */
+  --find-min-height: 2.375rem;
+  max-height: max(var(--find-min-height), 100% - 2rem);
 }
 
 .cm-editor .cm-searchMatch {

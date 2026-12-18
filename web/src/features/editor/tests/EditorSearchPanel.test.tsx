@@ -20,6 +20,7 @@ beforeEach(mockEditorRange);
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -162,6 +163,51 @@ test("Ctrl+F and the pane action share one focused bar with live selection and k
   expect(searchPanelOpen(view.state)).toBe(false);
   expect(ui.container.querySelector("search")).toBeNull();
   expect(document.activeElement).toBe(view.contentDOM);
+});
+
+test("keeps the active field visible when a split shrinks and stops observing on close", async () => {
+  const { open, ui, button, view } = findSetup("one two");
+  let resize!: (entries: { target: Element }[]) => void;
+  const disconnect = vi.fn();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: typeof resize) {
+        resize = callback;
+      }
+      observe = vi.fn();
+      disconnect = disconnect;
+    },
+  );
+  const input = open();
+  const bar = input.closest("search");
+  fireEvent.input(input, { target: { value: "two" } });
+  flush();
+  fireEvent.click(button("Toggle replace"));
+  flush();
+  await Promise.resolve();
+  const replace = ui.getByRole("textbox", { name: "Replace" });
+  const reveal = vi.fn();
+  Object.assign(replace, { scrollIntoView: reveal });
+  const dispatch = vi.spyOn(view, "dispatch");
+  resize([{ target: view.scrollDOM }]);
+  expect(dispatch).toHaveBeenCalledWith({ scrollIntoView: true });
+  expect(reveal).not.toHaveBeenCalled();
+  Object.defineProperty(bar, "scrollHeight", { value: 160 });
+  resize([]);
+  expect(reveal).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+  const refocus = vi.fn();
+  Object.assign(input, { scrollIntoView: refocus });
+  input.focus({ preventScroll: true });
+  expect(refocus).toHaveBeenCalledOnce();
+  view.focus();
+  dispatch.mockClear();
+  resize([{ target: view.scrollDOM }]);
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(refocus).toHaveBeenCalledOnce();
+  fireEvent.click(button("Close search"));
+  flush();
+  expect(disconnect).toHaveBeenCalledOnce();
 });
 
 test("validates regexes and replaces the current result or all captures through undoable changes", async () => {

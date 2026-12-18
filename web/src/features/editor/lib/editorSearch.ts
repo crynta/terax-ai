@@ -227,6 +227,11 @@ export function createEditorSearch(view: EditorView) {
 
   return {
     close,
+    viewport: view.scrollDOM,
+    revealMatch() {
+      if (current >= 0 || matchLine() !== undefined)
+        view.dispatch({ scrollIntoView: true });
+    },
     query,
     matches,
     matchLine,
