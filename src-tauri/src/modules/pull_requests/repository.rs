@@ -53,6 +53,7 @@ pub(super) struct RepositorySet {
     pub base: Repository,
     pub login: String,
     remotes: Vec<(String, Repository)>,
+    conflicts: HashSet<String>,
 }
 
 impl Repository {
@@ -114,43 +115,144 @@ impl Repository {
     }
 }
 
+// Exclude private rewrite targets before Git writes any config keys. Git
+// can negate its value filter but not its key filter. Of the targets with
+// userinfo, only git@ and ssh://git@ are public SSH addresses.
+fn private_rewrites() -> String {
+    // All lengths except those of "git" and "ssh://git", then names of
+    // either length differing in at least one position.
+    let mut names = vec![String::from(".{0,2}|.{4,8}|.{10,}")];
+    for public in ["git", "ssh://git"] {
+        for (i, c) in public.char_indices() {
+            let rest = public.len() - i - 1;
+            names.push(format!("{}[^{c}].{{{rest}}}", &public[..i]));
+        }
+    }
+    format!(
+        r"^url\.(.*[?#]|.*@.*@|({})@).*\.insteadof$",
+        names.join("|")
+    )
+}
+
+fn shadowed(cli: &Cli<'_>, keys: &str, url: &str, winner: &str) -> Result<bool> {
+    // A private rule can only win if its prefix extends or ties the best
+    // public one. Match all those prefixes in one query, e.g. ^x(y(z)?)?$.
+    // Bound the expression even for malformed or unusually long URLs.
+    if url.len() > 1024 {
+        return Err(Error::TooLarge.into());
+    }
+    let rest = &url[winner.len()..];
+    let mut pattern = format!("^{}", regex::escape(winner));
+    for c in rest.chars() {
+        pattern.push('(');
+        pattern.push_str(&regex::escape(&c.to_string()));
+    }
+    pattern.push_str(&")?".repeat(rest.chars().count()));
+    pattern.push('$');
+    cli.has_config(keys, &pattern)
+}
+
+fn remote_urls(cli: &Cli<'_>) -> Result<Vec<(String, Option<Repository>)>> {
+    let config = cli.git(&[
+        "config",
+        "--null",
+        "--get-regexp",
+        r"^(remote\..*\.url|url\.(git@|ssh://git@)?[^@?#]*\.insteadof)$",
+        r"^(git@|ssh://git@)?[^@?#]*$",
+    ])?;
+    // Git rejects a bare "url" key. Don't silently fall through to a
+    // second URL when the fetch configuration itself is invalid.
+    let entries = config
+        .split_terminator('\0')
+        .map(|entry| entry.split_once('\n').ok_or(Error::Git));
+    // Git groups rules by target even across includes. The first target
+    // in the config wins if two groups have the same longest prefix.
+    let mut order = BTreeMap::new();
+    let mut rewrites = Vec::new();
+    for entry in entries.clone() {
+        let (key, prefix) = entry?;
+        if let Some(base) = key
+            .strip_prefix("url.")
+            .and_then(|k| k.strip_suffix(".insteadof"))
+        {
+            let first = *order.entry(base).or_insert(rewrites.len());
+            rewrites.push((prefix, base, first));
+        }
+    }
+    let private = private_rewrites();
+    let has_private = cli.has_config(&private, r"^(git@|ssh://git@)?[^@?#]*$")?;
+    let mut urls = Vec::new();
+    for entry in entries {
+        let (key, url) = entry?;
+        let Some(remote) = key
+            .strip_prefix("remote.")
+            .and_then(|k| k.strip_suffix(".url"))
+        else {
+            continue;
+        };
+        // Git applies the longest matching insteadOf prefix once.
+        let (prefix, base, _) = rewrites
+            .iter()
+            .filter(|(prefix, ..)| url.starts_with(prefix))
+            .max_by_key(|(prefix, _, first)| (prefix.len(), std::cmp::Reverse(*first)))
+            .copied()
+            .unwrap_or(("", "", 0));
+        let mut repo = Repository::from_remote(&format!("{base}{}", &url[prefix.len()..]));
+        if repo.is_some() && has_private && shadowed(cli, &private, url, prefix)? {
+            repo = None;
+        }
+        urls.push((remote.to_owned(), repo));
+    }
+
+    // Only the name may cross the process boundary for a private URL.
+    let filtered = cli.git(&[
+        "config",
+        "--null",
+        "--name-only",
+        "--get-regexp",
+        r"^remote\..*\.url$",
+        r"!^(git@|ssh://git@)?[^@?#]*$",
+    ])?;
+    for key in filtered.split_terminator('\0') {
+        if let Some(name) = key
+            .strip_prefix("remote.")
+            .and_then(|k| k.strip_suffix(".url"))
+        {
+            urls.push((name.to_owned(), None));
+        }
+    }
+    Ok(urls)
+}
+
+fn conflicting_urls() -> PullRequestError {
+    PullRequestError {
+        message: "Check the conflicting fetch URLs on the remote.",
+        ..Error::UpstreamChanged.into()
+    }
+}
+
 impl RepositorySet {
     pub fn resolve(cli: &Cli<'_>, selected: Option<&Repository>) -> Result<Self> {
-        // Filter both the URL and the rewrite base in Git, before either reaches stdout.
-        let config = cli.git(&[
-            "config",
-            "--null",
-            "--get-regexp",
-            r"^(remote\..*\.url|url\.(git@|ssh://git@)?[^@?#]+\.insteadof)$",
-            r"^(git@|ssh://git@)?[^@?#]+$",
-        ])?;
-        let entries = config
-            .split_terminator('\0')
-            .filter_map(|entry| entry.split_once('\n'));
-        let rewrites: Vec<_> = entries
-            .clone()
-            .filter_map(|(key, prefix)| {
-                let base = key.strip_prefix("url.")?.strip_suffix(".insteadof")?;
-                Some((prefix, base))
+        let urls = remote_urls(cli)?;
+        let mut conflicts = HashSet::new();
+        let mut seen = BTreeMap::new();
+        for (name, repo) in &urls {
+            if seen.insert(name, repo).is_some_and(|prev| prev != repo) {
+                conflicts.insert(name.clone());
+            }
+        }
+        let mut remotes: Vec<_> = urls
+            .into_iter()
+            .filter_map(|(name, repo)| {
+                if conflicts.contains(&name) {
+                    return None;
+                }
+                Some((name, repo?))
             })
             .collect();
-        let mut remotes: Vec<_> = entries
-            .filter_map(|(key, url)| {
-                let remote = key.strip_prefix("remote.")?.strip_suffix(".url")?;
-                // Git applies the longest matching insteadOf prefix once, first on ties.
-                let rewrite = rewrites
-                    .iter()
-                    .rev()
-                    .filter(|(prefix, _)| url.starts_with(prefix))
-                    .max_by_key(|(prefix, _)| prefix.len());
-                let effective =
-                    rewrite.map(|(prefix, base)| format!("{base}{}", &url[prefix.len()..]));
-                Some((
-                    remote.to_owned(),
-                    Repository::from_remote(effective.as_deref().unwrap_or(url))?,
-                ))
-            })
-            .collect();
+        if remotes.is_empty() && !conflicts.is_empty() {
+            return Err(conflicting_urls());
+        }
         if remotes.is_empty() {
             return Err(Error::NoGithubRemote.into());
         }
@@ -209,6 +311,7 @@ impl RepositorySet {
             base: base.clone(),
             login: account.login.clone(),
             remotes,
+            conflicts,
         })
     }
 
@@ -230,11 +333,14 @@ impl RepositorySet {
     }
 
     pub fn head(&self, remote: &str) -> Result<&Repository> {
-        let mut matches = self.remotes.iter().filter(|(name, _)| name == remote);
-        let (_, head) = matches.next().ok_or(Error::NoGithubRemote)?;
-        if matches.any(|(_, repo)| repo != head) {
-            return Err(Error::UpstreamChanged.into());
+        if self.conflicts.contains(remote) {
+            return Err(conflicting_urls());
         }
+        let (_, head) = self
+            .remotes
+            .iter()
+            .find(|(name, _)| name == remote)
+            .ok_or(Error::NoGithubRemote)?;
         if head.host != self.base.host {
             return Err(Error::WrongHost.into());
         }

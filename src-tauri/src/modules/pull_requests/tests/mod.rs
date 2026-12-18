@@ -424,6 +424,9 @@ fn create_uses_the_pushed_fork_ref_and_only_confirms_the_matching_pr() {
     assert!(!args.iter().any(|a| a == BODY || a == "--body"));
     assert_eq!(f.repo.read(".git/body"), BODY);
     assert_eq!(f.repo.git(&["rev-parse", "@{upstream}"]).trim(), sha);
+    // Even output beyond the JSON budget must go directly to the null
+    // device. Only the subsequent JSON lookup can confirm this mutation.
+    f.repo.write(".git/create.out", "huge");
     f.respond("list", json!([]));
     assert_eq!(create().unwrap_err().kind, Error::CreateUnconfirmed);
     assert_eq!(f.calls(), "auth\ncreate\nlist\nauth\ncreate\nlist\n");
@@ -784,6 +787,179 @@ fn longest_url_rewrite_wins_and_embedded_logins_are_excluded() {
         status(&cli, None).unwrap(),
         PullRequestStatus::NoGithubRemote
     );
+}
+
+#[test]
+fn repeated_rewrite_sections_keep_gits_first_base_on_equal_prefixes() {
+    let f = Fixture::new();
+    f.remote("origin", "work:org/terax.git");
+    f.repo.write(
+        ".git/extra",
+        r#"[url "https://github.com/"]
+    insteadOf = other:
+[url "https://elsewhere.invalid/"]
+    insteadOf = work:
+[url "https://github.com/"]
+    insteadOf = work:
+"#,
+    );
+    f.repo.git(&["config", "include.path", "extra"]);
+    assert_eq!(
+        f.repo.git(&["remote", "get-url", "origin"]).trim(),
+        "https://github.com/org/terax.git"
+    );
+    assert_eq!(
+        status(&f.cli(), None).unwrap(),
+        PullRequestStatus::Ready {
+            repository: repository(HOST, "org")
+        }
+    );
+}
+
+#[test]
+fn a_hidden_rewrite_cannot_fall_back_to_a_shorter_github_url() {
+    let f = Fixture::new();
+    f.remote("origin", "work:org/terax.git");
+    f.repo
+        .git(&["config", "url.https://github.com/.insteadOf", "work:"]);
+    f.repo.git(&[
+        "config",
+        "url.https://user@elsewhere.invalid/.insteadOf",
+        "work:org/",
+    ]);
+    let cli = f.cli();
+    assert_eq!(
+        status(&cli, None).unwrap(),
+        PullRequestStatus::NoGithubRemote
+    );
+    assert!(!f.repo.exists(".git/calls"));
+
+    // A longer public rule may still win. An unrelated private rule must
+    // not make all other remotes unusable.
+    f.repo.git(&[
+        "config",
+        "url.git@github.com:org/tera.insteadOf",
+        "work:org/tera",
+    ]);
+    assert_eq!(
+        status(&cli, None).unwrap(),
+        PullRequestStatus::Ready {
+            repository: repository(HOST, "org")
+        }
+    );
+}
+
+#[test]
+fn private_rewrites_respect_literal_prefixes_and_public_ssh_addresses() {
+    let f = Fixture::new();
+    f.remote("origin", "team.+[a]:org/terax.git");
+    f.repo.git(&["config", "include.path", "aliases"]);
+    for (base, visible) in [
+        ("abc@elsewhere.invalid:org/", false),
+        ("ssh://gix@elsewhere.invalid/org/", false),
+        ("git@github.com:org/?", false),
+        ("ssh://git@github.com/org/#", false),
+        ("git@github.com:org/", true),
+        ("ssh://git@github.com/org/", true),
+    ] {
+        f.repo.write(
+            ".git/aliases",
+            &format!(
+                "[url \"https://github.com/\"]\n insteadOf = team.+[a]:\n\
+                 [url \"{base}\"]\n insteadOf = team.+[a]:org/\n\
+                 [url \"https://other@elsewhere.invalid/\"]\n insteadOf = team.+[a]:org/unrelated\n"
+            ),
+        );
+        assert_eq!(
+            matches!(
+                status(&f.cli(), None).unwrap(),
+                PullRequestStatus::Ready { .. }
+            ),
+            visible,
+            "{base}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_fetch_url_value_is_not_silently_skipped() {
+    let f = Fixture::new();
+    f.repo.write(
+        ".git/extra",
+        "[remote \"origin\"]\n url\n url = https://github.com/org/terax.git\n",
+    );
+    f.repo.git(&["config", "include.path", "extra"]);
+    assert_eq!(
+        status(&f.cli(), None).unwrap_err().kind,
+        PullRequestErrorKind::Git
+    );
+    assert!(!f.repo.exists(".git/calls"));
+}
+
+#[test]
+fn a_conflicting_remote_alone_never_selects_one_of_its_urls() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    f.repo.git(&[
+        "config",
+        "--add",
+        "remote.origin.url",
+        "git@github.com:other/terax.git",
+    ]);
+    assert_eq!(
+        status(&f.cli(), None).unwrap_err().kind,
+        PullRequestErrorKind::UpstreamChanged
+    );
+    assert!(!f.repo.exists(".git/calls"));
+}
+
+#[test]
+fn a_second_url_cannot_replace_the_tracking_remotes_fetch_url() {
+    let f = Fixture::new();
+    f.remote("upstream", "https://github.com/org/terax.git");
+    f.remote("origin", "https://gitlab.com/alice/terax.git");
+    f.track("origin", "main");
+    let cli = f.cli();
+    let base = repository(HOST, "org");
+    for first in [
+        "https://gitlab.com/alice/terax.git",
+        "https://user@github.com/alice/terax.git",
+        "../local-mirror",
+        "git@github.com:other/terax.git",
+    ] {
+        f.repo
+            .git(&["config", "--replace-all", "remote.origin.url", first]);
+        f.repo.git(&[
+            "config",
+            "--add",
+            "remote.origin.url",
+            "git@github.com:alice/terax.git",
+        ]);
+        let rows = pulls::for_branches(&cli, &f.service, Some(&base), vec!["main".into()]).unwrap();
+        assert!(rows[0].pull_request.is_none());
+        assert_eq!(
+            pulls::create(&cli, &f.service, Some(&base), create_request())
+                .unwrap_err()
+                .kind,
+            PullRequestErrorKind::UpstreamChanged
+        );
+        assert!(f.calls().lines().all(|c| c == "auth"));
+    }
+
+    f.repo.git(&[
+        "config",
+        "--replace-all",
+        "remote.origin.url",
+        "https://github.com/Alice/Terax",
+    ]);
+    f.repo.git(&[
+        "config",
+        "--add",
+        "remote.origin.url",
+        "git@github.com:alice/terax.git",
+    ]);
+    let repos = RepositorySet::resolve(&cli, Some(&base)).unwrap();
+    assert_eq!(repos.head("origin").unwrap(), &repository(HOST, "alice"));
 }
 
 #[test]
