@@ -1,33 +1,55 @@
 import { Key } from "@terax/ghostty-core/protocol";
 
 /**
- * Physical key (`KeyboardEvent.code`) to the Ghostty key it encodes as. Most
- * codes are the enum name in camel case (`PageDown` is `PAGE_DOWN`); the few
- * that are not are spelled out, and the runs follow the enum's order (A to Z,
- * ZERO to NINE, KP_0 to KP_9, F1 to F24). keyTable.test.ts pins every entry.
+ * Physical key (`KeyboardEvent.code`) to the Ghostty key it encodes as.
+ * The runs follow the enum's order (A to Z, ZERO to NINE, KP_0 to KP_9,
+ * F1 to F24). keyTable.test.ts pins every entry.
  */
 export const KEY_MAP: Readonly<Record<string, Key>> = (() => {
-  const named = Key as unknown as Record<string, Key>;
   const keys: Record<string, Key> = {
     Backquote: Key.GRAVE,
+    Backslash: Key.BACKSLASH,
+    BracketLeft: Key.BRACKET_LEFT,
+    BracketRight: Key.BRACKET_RIGHT,
+    Comma: Key.COMMA,
+    Equal: Key.EQUAL,
+    IntlBackslash: Key.INTL_BACKSLASH,
+    Minus: Key.MINUS,
+    Period: Key.PERIOD,
+    Quote: Key.QUOTE,
+    Semicolon: Key.SEMICOLON,
+    Slash: Key.SLASH,
+    Backspace: Key.BACKSPACE,
+    Enter: Key.ENTER,
+    Space: Key.SPACE,
+    Tab: Key.TAB,
+    Delete: Key.DELETE,
+    End: Key.END,
+    Home: Key.HOME,
+    Insert: Key.INSERT,
+    PageDown: Key.PAGE_DOWN,
+    PageUp: Key.PAGE_UP,
     ArrowDown: Key.DOWN,
     ArrowLeft: Key.LEFT,
     ArrowRight: Key.RIGHT,
     ArrowUp: Key.UP,
+    Escape: Key.ESCAPE,
     NumpadAdd: Key.KP_PLUS,
     NumpadDecimal: Key.KP_PERIOD,
+    NumpadDivide: Key.KP_DIVIDE,
+    NumpadEnter: Key.KP_ENTER,
+    NumpadEqual: Key.KP_EQUAL,
+    NumpadMultiply: Key.KP_MULTIPLY,
     NumpadSubtract: Key.KP_MINUS,
+    AltLeft: Key.ALT_LEFT,
+    AltRight: Key.ALT_RIGHT,
+    ControlLeft: Key.CONTROL_LEFT,
+    ControlRight: Key.CONTROL_RIGHT,
+    MetaLeft: Key.META_LEFT,
+    MetaRight: Key.META_RIGHT,
+    ShiftLeft: Key.SHIFT_LEFT,
+    ShiftRight: Key.SHIFT_RIGHT,
   };
-  for (const code of `Backslash BracketLeft BracketRight Comma Equal IntlBackslash Minus Period Quote Semicolon Slash Backspace Enter Space Tab Delete End Home Insert PageDown PageUp Escape AltLeft AltRight ControlLeft ControlRight MetaLeft MetaRight ShiftLeft ShiftRight NumpadDivide NumpadEnter NumpadEqual NumpadMultiply`.split(
-    " ",
-  ))
-    keys[code] =
-      named[
-        code
-          .replace("Numpad", "KP_")
-          .replace(/([a-z])([A-Z])/g, "$1_$2")
-          .toUpperCase()
-      ];
   for (let i = 0; i < 26; i++)
     keys[`Key${String.fromCharCode(65 + i)}`] = (Key.A + i) as Key;
   for (let i = 0; i < 10; i++) {
