@@ -356,7 +356,7 @@ fn gemini_round_trips_signatures_with_correlated_tool_responses() {
 #[test]
 fn local_providers_use_their_own_server_and_runtime_model() {
     let settings = ModelSettings {
-        lmstudio_base_url: Some("http://localhost:9001/studio/v1/".into()),
+        lmstudio_base_url: Some("  http://localhost:9001/studio%20dev/v1/ \r\n".into()),
         lmstudio_model_id: Some(" studio-model ".into()),
         mlx_base_url: Some("http://localhost:9002/mlx/v1/".into()),
         mlx_model_id: Some("mlx-model".into()),
@@ -368,7 +368,7 @@ fn local_providers_use_their_own_server_and_runtime_model() {
         (
             "lmstudio",
             "studio-model",
-            "http://localhost:9001/studio/v1",
+            "http://localhost:9001/studio%20dev/v1",
         ),
         ("mlx", "mlx-model", "http://localhost:9002/mlx/v1"),
         ("ollama", "ollama-model:latest", "http://localhost:9003/v1"),
@@ -394,13 +394,15 @@ fn missing_or_incomplete_endpoints_never_use_another_configured_model() {
         "customEndpoints": [
             {"id":"ready","name":"Ready","baseURL":"https://ready.example.test/v1","modelId":"ready","contextLimit":4096},
             {"id":"blank","name":"Blank","baseURL":"https://blank.example.test/v1","modelId":"  ","contextLimit":4096},
-            {"id":"offline","name":"Offline","baseURL":" ","modelId":"local","contextLimit":4096}
+            {"id":"offline","name":"Offline","baseURL":" ","modelId":"local","contextLimit":4096},
+            {"id":"empty","name":"Empty","baseURL":" / ","modelId":"local","contextLimit":4096}
         ]
     })).unwrap();
     for (id, reason) in [
         ("compat-removed", "not found"),
         ("compat-blank", "no model ID"),
         ("compat-offline", "no base URL"),
+        ("compat-empty", "no base URL"),
         ("unknown-provider-model", "Unknown assistant model"),
     ] {
         let error = resolve_model(id, &settings).unwrap_err();
@@ -411,7 +413,7 @@ fn missing_or_incomplete_endpoints_never_use_another_configured_model() {
 #[test]
 fn endpoint_policy_and_keys_follow_the_typescript_configuration() {
     let settings: ModelSettings = serde_json::from_value(json!({"customEndpoints":[
-        {"id":"nightly","name":"Nightly","baseURL":"http://127.0.0.1:8888/v1/","modelId":" my-model ","contextLimit":4800},
+        {"id":"nightly","name":"Nightly","baseURL":" http://127.0.0.1:8888/v1/ \n","modelId":" my-model ","contextLimit":4800},
         {"id":"other","name":"Other","baseURL":"https://example.test/v1","modelId":"other","contextLimit":4800}
     ]})).unwrap();
     let target = resolve_model("compat-nightly", &settings).unwrap();
