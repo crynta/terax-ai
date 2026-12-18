@@ -1153,6 +1153,40 @@ describe("GhosttyCoreRuntime", () => {
       }
     });
 
+    it("restores full grants to surviving models when batch disposal is interrupted", async () => {
+      const runtime = new GhosttyCoreRuntime(
+        () => TeraxGhostty.loadBytes(wasmBytes.slice(0)),
+        { scrollbackBudgetBytes: 2 * REQUEST },
+      );
+      try {
+        const [, second, third, fourth] = await Promise.all(
+          [1, 2, 3, 4].map((leafId) =>
+            runtime.createModel({ leafId, cols: 120, rows: 40 }),
+          ),
+        );
+        expect(third.scrollbackByteLimit).toBeLessThan(REQUEST);
+        const dispose = second.dispose.bind(second);
+        vi.spyOn(second, "dispose").mockImplementationOnce(() => {
+          dispose();
+          throw new Error("release interrupted");
+        });
+        const pages = vi.spyOn(third, "scrollbackPageBytes");
+        expect(() => runtime.disposeAllModels()).toThrow("release interrupted");
+        expect(pages).not.toHaveBeenCalled();
+        expect(runtime.diagnostics()).toMatchObject({
+          modelCount: 2,
+          wasmInstanceCount: 2,
+          idleReleaseScheduled: false,
+        });
+        expect(third.scrollbackByteLimit).toBe(REQUEST);
+        expect(fourth.scrollbackByteLimit).toBe(REQUEST);
+        runtime.disposeAllModels();
+        expect(runtime.diagnostics().wasmInstanceCount).toBe(0);
+      } finally {
+        runtime.dispose();
+      }
+    });
+
     it("does not scale terminals while the total fits the default budget", async () => {
       const runtime = new GhosttyCoreRuntime(() =>
         TeraxGhostty.loadBytes(wasmBytes.slice(0)),
