@@ -976,6 +976,9 @@ pub async fn agent_brief(
             Ok(_) => match agent_chat::read(agent, &path, CHAT_TAIL_BYTES, BRIEF_ITEMS) {
                 Ok(view) => {
                     let brief = agent_chat::brief(&view.items);
+                    let (shells, shell_list) = agent_chat::shell_brief(&view.shells);
+                    let (background_agents, background_agent_names) =
+                        agent_chat::background_agent_brief(&view.agents);
                     json!({
                         "available": true,
                         "version": view.version,
@@ -984,6 +987,10 @@ pub async fn agent_brief(
                         "last": brief.last,
                         "subagents": brief.subagents,
                         "subagentNames": brief.subagent_names,
+                        "shells": shells,
+                        "shellList": shell_list,
+                        "backgroundAgents": background_agents,
+                        "backgroundAgentNames": background_agent_names,
                     })
                 }
                 Err(_) => unavailable(),

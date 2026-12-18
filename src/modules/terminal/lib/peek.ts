@@ -42,12 +42,13 @@ export function peekedTab(
 }
 
 /**
- * The panes the user can see: under a peek only the peeked one (the shown tab
- * steps aside), in a zoomed tab only the zoomed one, on a board the tiles
- * inside its viewport (`boardVisible`), else every pane of the shown terminal
- * tab.
+ * The panes the user is looking at: under a peek only the peeked one (the
+ * shown tab steps aside), on a board the tiles inside its viewport
+ * (`boardVisible`), else the focused pane of the shown terminal tab (in a
+ * zoomed tab that is the zoomed one). A split's other panes are visible but
+ * not watched, so a turn ending there stays unseen until it gets focus.
  */
-export function leavesOnScreen(
+export function leavesLookedAt(
   tabs: readonly Tab[],
   activeId: number,
   peekLeaf: number | null,
@@ -62,7 +63,8 @@ export function leavesOnScreen(
   const leaves = leafIds(tab.paneTree);
   if (tab.board) return leaves.filter((leafId) => leafId in boardVisible);
   const zoomedId = zoomedLeaf(zoomed[tab.id], leaves, tab.activeLeafId);
-  return zoomedId === null ? leaves : [zoomedId];
+  if (zoomedId !== null) return [zoomedId];
+  return leaves.includes(tab.activeLeafId) ? [tab.activeLeafId] : [];
 }
 
 /**

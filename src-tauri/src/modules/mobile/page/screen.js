@@ -756,6 +756,51 @@
     });
   }
 
+  const SESSION_LIST = 12;
+  const SESSION_TEXT = 160;
+
+  /**
+   * The subagents and shells MenuTools reports for a session outside Terax, in the shape the
+   * page's cards read for Terax's own agents; null when it reports none. Malformed entries are
+   * dropped and every list and text is capped again, since the reply crossed a process boundary.
+   */
+  function sessionTasks(session) {
+    if (!session || typeof session !== "object") return null;
+    const text = (value) => (typeof value === "string" ? value.trim().slice(0, SESSION_TEXT) : "");
+    const count = (value) => (Number.isInteger(value) && value > 0 ? value : 0);
+    const subagentList = (Array.isArray(session.subagents) ? session.subagents : [])
+      .filter((item) => item && typeof item === "object" && (text(item.description) || text(item.type)))
+      .slice(0, SESSION_LIST)
+      .map((item) => ({
+        description: text(item.description) || text(item.type),
+        type: text(item.type),
+        model: text(item.model),
+        activity: text(item.activity),
+      }));
+    const shellList = (Array.isArray(session.shells) ? session.shells : [])
+      .filter((item) => item && typeof item === "object" && text(item.command))
+      .slice(0, SESSION_LIST)
+      .map((item) => {
+        const ports = (Array.isArray(item.ports) ? item.ports : [])
+          .filter((port) => Number.isInteger(port) && port > 0 && port < 65536)
+          .slice(0, 4);
+        const program = text(item.program);
+        const where = ports.map((port) => `:${port}`).join(" ");
+        const kind = item.server === true ? "Server" : program;
+        return { description: [kind, where].filter(Boolean).join(" · "), command: text(item.command), server: item.server === true };
+      });
+    const subagents = Math.max(count(session.subagentCount), subagentList.length);
+    const shells = Math.max(count(session.shellCount), shellList.length);
+    if (!subagents && !shells) return null;
+    return {
+      subagents,
+      subagentNames: subagentList.map((item) => item.description),
+      subagentList,
+      shells,
+      shellList,
+    };
+  }
+
   /**
    * What a page opened with a pairing code does. "pair" when there is no saved device or Terax
    * refused it; "drop" the code when the saved device opened a session, so a scan does not take
@@ -797,6 +842,7 @@
     recheckDelay,
     macReplies,
     sessionKeys,
+    sessionTasks,
     pairingPlan,
   };
 })(globalThis);

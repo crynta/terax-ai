@@ -137,6 +137,18 @@ type Helpers = {
     settle(ticket: Ticket, ok: boolean): boolean;
   };
   sessionKeys(sessions: unknown[]): string[];
+  sessionTasks(session: unknown): {
+    subagents: number;
+    subagentNames: string[];
+    subagentList: {
+      description: string;
+      type: string;
+      model: string;
+      activity: string;
+    }[];
+    shells: number;
+    shellList: { description: string; command: string; server: boolean }[];
+  } | null;
   pairingPlan(
     hasCode: boolean,
     hasDevice: boolean,
@@ -864,6 +876,79 @@ describe("sessionKeys", () => {
   it("tells apart sessions that look the same, and survives odd rows", () => {
     const keys = page.sessionKeys([a, { ...a }, null, { name: 3 }]);
     expect(new Set(keys).size).toBe(4);
+  });
+});
+
+describe("sessionTasks", () => {
+  it("turns MenuTools' subagents and shells into the lists the cards read", () => {
+    const tasks = page.sessionTasks({
+      subagents: [
+        {
+          description: "A1: search",
+          type: "general-purpose",
+          model: "Opus 5.5",
+          background: true,
+          activity: "Grep  x",
+        },
+        { description: "", type: "Explore" },
+      ],
+      subagentCount: 4,
+      shells: [
+        { command: "pnpm dev", program: "node", ports: [5173], server: true },
+        { command: "pnpm test", program: "node", ports: [], server: false },
+      ],
+      shellCount: 2,
+    });
+    expect(tasks?.subagents).toBe(4);
+    expect(tasks?.subagentNames).toEqual(["A1: search", "Explore"]);
+    expect(tasks?.subagentList[0]).toEqual({
+      description: "A1: search",
+      type: "general-purpose",
+      model: "Opus 5.5",
+      activity: "Grep  x",
+    });
+    expect(tasks?.shells).toBe(2);
+    expect(tasks?.shellList).toEqual([
+      { description: "Server · :5173", command: "pnpm dev", server: true },
+      { description: "node", command: "pnpm test", server: false },
+    ]);
+  });
+
+  it("is null for a session with nothing running, an older MenuTools, or junk", () => {
+    expect(page.sessionTasks({ name: "fix", state: "running" })).toBeNull();
+    expect(page.sessionTasks({ subagents: [], subagentCount: 0 })).toBeNull();
+    expect(page.sessionTasks(null)).toBeNull();
+    expect(page.sessionTasks("x")).toBeNull();
+  });
+
+  it("drops malformed entries and caps lists, text and ports", () => {
+    const tasks = page.sessionTasks({
+      subagents: [
+        null,
+        3,
+        { description: 5 },
+        ...Array.from({ length: 20 }, (_, i) => ({
+          description: `t${i}${"x".repeat(300)}`,
+        })),
+      ],
+      subagentCount: -2,
+      shells: [
+        { command: "" },
+        {
+          command: "srv",
+          ports: [1, 2, 3, 4, 5, 70000, 1.5, "9"],
+          server: "yes",
+        },
+      ],
+      shellCount: 1.5,
+    });
+    expect(tasks?.subagents).toBe(12);
+    expect(tasks?.subagentList).toHaveLength(12);
+    expect(tasks?.subagentNames[0]).toHaveLength(160);
+    expect(tasks?.shells).toBe(1);
+    expect(tasks?.shellList).toEqual([
+      { description: ":1 :2 :3 :4", command: "srv", server: false },
+    ]);
   });
 });
 

@@ -1,7 +1,7 @@
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { describe, expect, it } from "vitest";
 import { useBoardTilesStore } from "./boardTiles";
-import { isPeeking, leavesOnScreen, peekedTab, usePeekStore } from "./peek";
+import { isPeeking, leavesLookedAt, peekedTab, usePeekStore } from "./peek";
 
 function terminal(id: number, leaves: number[], extra: object = {}): Tab {
   const [first, ...rest] = leaves;
@@ -39,7 +39,7 @@ describe("peekedTab", () => {
   it("is no peek while the shown tab is not a terminal, where it cannot draw", () => {
     const withEditor = [...tabs, { id: 9, kind: "editor", path: "/a" } as Tab];
     expect(peekedTab(withEditor, 9, 21)).toBeUndefined();
-    expect(leavesOnScreen(withEditor, 9, 21, {}, {})).toEqual([]);
+    expect(leavesLookedAt(withEditor, 9, 21, {}, {})).toEqual([]);
   });
 
   it("is no peek for the shown tab, a board, a cold tab or nothing", () => {
@@ -51,23 +51,32 @@ describe("peekedTab", () => {
   });
 });
 
-describe("leavesOnScreen", () => {
-  it("is every pane of the shown tab", () => {
-    expect(leavesOnScreen(tabs, 1, null, {}, {})).toEqual([10, 11]);
+describe("leavesLookedAt", () => {
+  it("is only the focused pane of the shown tab, not the rest of its split", () => {
+    expect(leavesLookedAt(tabs, 1, null, {}, {})).toEqual([10]);
+    const focusedRight = tabs.map((t) =>
+      t.id === 1 ? ({ ...t, activeLeafId: 11 } as Tab) : t,
+    );
+    expect(leavesLookedAt(focusedRight, 1, null, {}, {})).toEqual([11]);
+    // A focus id that names no pane of the tab watches nothing.
+    const stale = tabs.map((t) =>
+      t.id === 1 ? ({ ...t, activeLeafId: 99 } as Tab) : t,
+    );
+    expect(leavesLookedAt(stale, 1, null, {}, {})).toEqual([]);
   });
 
   it("is only the peeked pane while a peek covers the shown tab", () => {
-    expect(leavesOnScreen(tabs, 1, 20, {}, {})).toEqual([20]);
+    expect(leavesLookedAt(tabs, 1, 20, {}, {})).toEqual([20]);
   });
 
   it("is only the zoomed pane of a zoomed tab", () => {
-    expect(leavesOnScreen(tabs, 1, null, { 1: "10,11" }, {})).toEqual([10]);
+    expect(leavesLookedAt(tabs, 1, null, { 1: "10,11" }, {})).toEqual([10]);
     // A zoom made with other panes no longer applies.
-    expect(leavesOnScreen(tabs, 1, null, { 1: "10,12" }, {})).toEqual([10, 11]);
+    expect(leavesLookedAt(tabs, 1, null, { 1: "10,12" }, {})).toEqual([10]);
   });
 
   it("ignores a peek of a pane in the shown tab", () => {
-    expect(leavesOnScreen(tabs, 1, 11, { 1: "10,11" }, {})).toEqual([10]);
+    expect(leavesLookedAt(tabs, 1, 11, { 1: "10,11" }, {})).toEqual([10]);
   });
 
   it("is only the board tiles inside the board's viewport", () => {
@@ -75,18 +84,18 @@ describe("leavesOnScreen", () => {
       ...tabs,
       terminal(5, [50, 51, 52], { board: { run: "q", repo: "/q" } }),
     ];
-    expect(leavesOnScreen(board, 5, null, {}, {})).toEqual([]);
-    expect(leavesOnScreen(board, 5, null, {}, { 50: true, 52: true })).toEqual([
+    expect(leavesLookedAt(board, 5, null, {}, {})).toEqual([]);
+    expect(leavesLookedAt(board, 5, null, {}, { 50: true, 52: true })).toEqual([
       50, 52,
     ]);
     // A zoom record never narrows a board.
     expect(
-      leavesOnScreen(board, 5, null, { 5: "50,51,52" }, { 51: true }),
+      leavesLookedAt(board, 5, null, { 5: "50,51,52" }, { 51: true }),
     ).toEqual([51]);
   });
 
   it("is nothing for a tab that is not a terminal", () => {
-    expect(leavesOnScreen(tabs, 9, null, {}, {})).toEqual([]);
+    expect(leavesLookedAt(tabs, 9, null, {}, {})).toEqual([]);
   });
 });
 

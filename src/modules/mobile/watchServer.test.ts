@@ -285,6 +285,15 @@ describe("watch", () => {
       last: "Which one?",
       subagents: 2,
       subagentNames: ["Explore", 7],
+      backgroundAgents: 1,
+      backgroundAgentNames: ["Fixer", 9],
+      shells: 1,
+      shellList: [
+        { description: "Dev server", command: "pnpm dev" },
+        { description: 3, command: "ls" },
+        { command: 7 },
+        null,
+      ],
     });
     const plainReply = (await server(true).watch({
       watcher: "w",
@@ -308,6 +317,8 @@ describe("watch", () => {
         last: null,
         subagents: 0,
         subagentNames: [],
+        shells: 0,
+        shellList: [],
         prompt: "hello",
       },
     ]);
@@ -330,8 +341,13 @@ describe("watch", () => {
         files: 3,
         activity: "Edit a.rs",
         last: "Which one?",
-        subagents: 2,
-        subagentNames: ["Explore"],
+        subagents: 3,
+        subagentNames: ["Explore", "Fixer"],
+        shells: 1,
+        shellList: [
+          { description: "Dev server", command: "pnpm dev" },
+          { description: null, command: "ls" },
+        ],
       },
     ]);
     expect(native.invoke).toHaveBeenCalledTimes(1);

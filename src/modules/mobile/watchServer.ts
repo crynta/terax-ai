@@ -8,6 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   type AgentBrief,
   buildDash,
+  parseShellList,
   type Timeline,
   type TrackedSession,
 } from "./lib/dash";
@@ -83,6 +84,12 @@ type WatcherState = {
 };
 
 /** The text a phone shows, with the visible lines in their real colours. */
+function stringList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [];
+}
+
 function readScreen(terminal: MobileTerminal, lines: number): ScreenPart {
   const styled = leafStyledScreen(terminal.leaf, lines);
   if (!styled) return { version: "starting", starting: true };
@@ -174,11 +181,14 @@ export function createWatchServer(ctx: WatchContext) {
             last: typeof reply.last === "string" ? reply.last : null,
             subagents:
               typeof reply.subagents === "number" ? reply.subagents : 0,
-            subagentNames: Array.isArray(reply.subagentNames)
-              ? reply.subagentNames.filter(
-                  (name): name is string => typeof name === "string",
-                )
-              : [],
+            subagentNames: stringList(reply.subagentNames),
+            backgroundAgents:
+              typeof reply.backgroundAgents === "number"
+                ? reply.backgroundAgents
+                : 0,
+            backgroundAgentNames: stringList(reply.backgroundAgentNames),
+            shells: typeof reply.shells === "number" ? reply.shells : 0,
+            shellList: parseShellList(reply.shellList),
           };
         }
         onChange();

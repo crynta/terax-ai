@@ -725,11 +725,19 @@ body:not([data-view="terminals"]) .toast { bottom: calc(env(safe-area-inset-bott
   align-items: stretch;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-left: 3px solid var(--blue);
   border-radius: 12px;
-  overflow: hidden;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
 }
-.alert-row.asking { border-left-color: var(--orange); }
+/* An inset bar, so the colour never bends round the rounded corners. */
+.alert-row::before {
+  content: "";
+  flex: none;
+  width: 3px;
+  margin: 9px 0 9px 9px;
+  border-radius: 2px;
+  background: var(--blue);
+}
+.alert-row.asking::before { background: var(--orange); }
 .alert-open {
   flex: 1;
   min-width: 0;
@@ -737,6 +745,8 @@ body:not([data-view="terminals"]) .toast { bottom: calc(env(safe-area-inset-bott
   flex-direction: column;
   gap: 2px;
   padding: 8px 10px;
+  color: inherit;
+  font: inherit;
   text-align: left;
   background: none;
   border: 0;
@@ -980,7 +990,16 @@ body.link-down .decision { opacity: 0.5; pointer-events: none; }
 .a-kind { font-size: 12px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--tone); }
 .a-wait { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .a-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.mark.big { width: 44px; height: 44px; border-radius: 13px; }
+.mark.big { position: relative; width: 44px; height: 44px; border-radius: 13px; }
+/* Pencil: in this Terax, the phone can drive it. Eye: elsewhere, status only. */
+.access {
+  position: absolute; right: -5px; bottom: -5px; width: 19px; height: 19px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--card); border: 1.5px solid var(--line);
+}
+.mark.big .access svg { width: 11px; height: 11px; }
+.access.control { color: var(--fg); }
+.access.view { color: var(--muted); }
 .mark.big svg { width: 24px; height: 24px; }
 .acard.ended .mark.big { filter: saturate(0.4); opacity: 0.85; }
 .a-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
@@ -1077,10 +1096,11 @@ body.link-down .decision { opacity: 0.5; pointer-events: none; }
 .a-stat { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; padding: 10px 12px; border-radius: 12px; background: var(--raised); }
 .a-stat span { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
 .a-stat b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 14px var(--mono); font-variant-numeric: tabular-nums; }
-.a-actions { display: flex; align-items: center; gap: 8px; }
+.a-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .a-btn { flex: 1; min-height: 42px; border-radius: 12px; border-color: #2e3037; background: var(--raised); font-weight: 600; }
 .a-btn.quiet { color: var(--muted); }
-.a-where { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 40px; border-radius: 12px; border: 1px dashed #2e3037; font-size: 13px; color: var(--muted); }
+/* A session in another app: a quiet line of its own above the card's buttons. */
+.a-where { flex: 1 1 100%; min-width: 0; padding: 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
 .a-empty { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 56px 24px; text-align: center; color: var(--muted); }
 .a-empty b { font-size: 17px; color: var(--fg); }
 .a-idle > summary { min-height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 4px; font-size: 13px; font-weight: 650; color: var(--muted); cursor: pointer; list-style: none; }
@@ -1092,10 +1112,21 @@ body.link-down .decision { opacity: 0.5; pointer-events: none; }
 body.link-down .acard button { opacity: 0.5; pointer-events: none; }
 
 /* Which picture tops the Agents view: the orbit or one of the dials (page/dials.js). */
-.hero-pick { position: relative; display: flex; width: max-content; max-width: 100%; margin: 2px auto 6px; padding: 3px; gap: 2px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
-.hero-pick::-webkit-scrollbar { display: none; }
-.hero-pick button { flex: none; min-height: 0; padding: 5px 12px; border: 0; border-radius: 999px; background: none; color: var(--muted); font-size: 12px; font-weight: 650; white-space: nowrap; }
-.hero-pick button[aria-pressed="true"] { background: var(--raised); color: var(--fg); box-shadow: inset 0 0 0 1px #33353d; }
+/* The picture above the lanes: an icon in the view's top corner and a menu that keeps the
+   choice, None included. It takes no row: the orbit and atom leave that corner empty and the
+   card pictures start below it; only with no picture does it hold its own room. */
+.hero-pick { position: relative; z-index: 3; height: 0; }
+#sessions-view[data-hero="none"] .hero-pick { height: 40px; }
+.hero-button { position: absolute; top: 0; right: 0; display: flex; align-items: center; justify-content: center; width: 34px; min-height: 34px; height: 34px; padding: 0; border-radius: 10px; background: var(--panel); border-color: var(--line); color: var(--muted); }
+.hero-button .icon { width: 17px; height: 17px; }
+.hero-button[aria-expanded="true"] { color: var(--fg); border-color: #3a3d46; }
+.hero-menu { position: absolute; top: 40px; right: 0; z-index: 5; display: flex; flex-direction: column; min-width: 150px; padding: 4px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); }
+.hero-menu[hidden] { display: none; }
+.hero-menu button { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 12px 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--fg); font-size: 13px; font-weight: 600; text-align: left; }
+.hero-menu button:active { background: var(--raised); }
+.hero-menu .icon { width: 16px; height: 16px; color: var(--accent); visibility: hidden; }
+.hero-menu button[aria-checked="true"] { background: var(--raised); }
+.hero-menu button[aria-checked="true"] .icon { visibility: visible; }
 .dial-host { position: relative; display: flex; justify-content: center; margin: 0 -12px; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
 .dial-host[hidden] { display: none; }
 .dial-host + .lanes-bar { margin-top: 0; }
@@ -1158,6 +1189,10 @@ body.link-down .acard button { opacity: 0.5; pointer-events: none; }
 .planet-check { display: none; position: absolute; right: 5px; top: 5px; width: 14px; height: 14px; border-radius: 50%; background: var(--blue); border: 2px solid var(--bg); align-items: center; justify-content: center; }
 .planet-check svg { width: 8px; height: 8px; fill: none; stroke: var(--bg); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .orbit-planet.done .planet-check { display: flex; }
+.planet-access { position: absolute; left: 4px; bottom: 4px; width: 14px; height: 14px; border-radius: 50%; background: var(--bg); border: 1.5px solid var(--line); display: flex; align-items: center; justify-content: center; color: var(--fg); }
+.planet-access.view { color: var(--muted); }
+.planet-access svg { width: 8px; height: 8px; }
+.orbit-planet.belt .planet-access { display: none; }
 .planet-moons { position: absolute; inset: 0; pointer-events: none; animation: orbit-spin 3.4s linear infinite; }
 .planet-moons i { position: absolute; width: 6px; height: 6px; border-radius: 50%; background: #d6d8de; box-shadow: 0 0 4px rgba(214, 216, 222, 0.6); }
 .planet-moons.ringed { animation: none; }
@@ -1219,5 +1254,16 @@ body.link-down .acard button { opacity: 0.5; pointer-events: none; }
 .a-subs span { display: block; color: #c9cad0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .a-subs span::before { content: ""; display: inline-block; margin-right: 8px; vertical-align: 1px; width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
 .a-subs span.more::before { background: var(--muted); }
+button.a-subs { width: 100%; min-height: 0; text-align: left; font: inherit; font-size: 12px; }
+.a-shells span::before { border-radius: 2px; background: #c6e48b; }
+/* What a tapped sub-agent or shell mark opens. */
+.detail-list { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow-y: auto; overscroll-behavior: contain; }
+.detail-row { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border-radius: 10px; background: var(--raised); border: 1px solid #2a2c33; font-size: 13px; }
+.detail-row b { font-weight: 650; overflow-wrap: anywhere; }
+.detail-row code { font-family: var(--mono); font-size: 11.5px; color: #c6e48b; overflow-wrap: anywhere; white-space: pre-wrap; }
+.detail-kind { font-size: 11.5px; color: var(--muted); }
+.detail-row.sub code { color: var(--muted); }
+.detail-row.sub b::before { content: ""; display: inline-block; margin-right: 8px; vertical-align: 1px; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+.detail-note { margin: 2px 4px; font-size: 12px; color: var(--muted); }
 .acard.focus { box-shadow: 0 0 0 2px var(--tone); }
 .a-showall { align-self: center; min-height: 40px; padding: 0 16px; border-radius: 12px; color: var(--muted); }

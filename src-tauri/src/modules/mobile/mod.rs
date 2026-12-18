@@ -499,6 +499,39 @@ struct Reach {
 }
 
 impl Reach {
+    fn current(&self) -> bool {
+        self.state
+            .0
+            .server
+            .lock()
+            .expect("mobile server poisoned")
+            .as_ref()
+            .is_some_and(|server| server.generation == self.generation)
+    }
+
+    /// Shows the link once the tunnel's address resolves publicly and serves the page. If that
+    /// cannot be confirmed in time it is shown anyway, with a note, rather than never.
+    fn confirm(self, url: String) {
+        tauri::async_runtime::spawn(async move {
+            let outcome = tunnel::wait_reachable(&url, || self.current()).await;
+            if let Err(reason) = &outcome {
+                log::warn!("phone access: could not confirm the tunnel address works: {reason}");
+            }
+            self.update(|server| {
+                if server.tunnel.state != TunnelState::Starting
+                    || server.tunnel.public_url.as_deref() != Some(url.as_str())
+                {
+                    return;
+                }
+                server.tunnel.state = TunnelState::Ready;
+                server.tunnel.error = outcome.err().map(|reason| {
+                    format!("Terax could not confirm this address works yet ({reason}). If the phone cannot open it, turn phone access off and on for a new one.")
+                });
+                server.refresh_pairing(now_ms());
+            });
+        });
+    }
+
     fn update(&self, apply: impl FnOnce(&mut Server)) -> bool {
         {
             let mut guard = self.state.0.server.lock().expect("mobile server poisoned");
@@ -543,17 +576,18 @@ impl Reach {
                         .filter(|server| server.generation == reach.generation)
                         .filter(|server| server.tunnel.public_url.is_none())
                     {
+                        // Still starting: the link is shown only once the address works.
                         server.tunnel = TunnelInfo {
-                            state: TunnelState::Ready,
-                            public_url: Some(url),
+                            state: TunnelState::Starting,
+                            public_url: Some(url.clone()),
                             error: None,
                         };
-                        server.refresh_pairing(now_ms());
                         fresh = true;
                     }
                 }
                 if fresh {
                     emit_status(&reach.app, &reach.state);
+                    reach.clone().confirm(url);
                 }
             }
         };

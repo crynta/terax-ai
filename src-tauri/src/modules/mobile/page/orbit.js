@@ -285,6 +285,11 @@
       });
 
       this.stage.append(this.lines, this.labels, this.planets, this.sun);
+      // A tap on empty space steps back: the picked planet goes, then the picked project.
+      host.addEventListener("click", (event) => {
+        if (event.target.closest?.(".orbit-planet, .orbit-label, button")) return;
+        this.handlers.clear?.();
+      });
       host.append(this.stage);
 
       // A finger on the system freezes it, so a moving planet stays where you aim.
@@ -382,14 +387,15 @@
       tick.append(svgNode("path", { d: "M1.2 4.2 3.2 6 6.8 2" }));
       check.append(tick);
       const tag = node("span", "planet-tag");
-      el.append(moons, sphere, front, count, check, tag);
+      const access = node("span", "planet-access");
+      el.append(moons, sphere, front, count, check, access, tag);
       this.planets.append(el);
       launch(el);
       const trail = svgNode("path", { class: "trail" });
       const tether = svgNode("line", { class: "tether" });
       this.trails.append(trail);
       this.tethers.append(tether);
-      return { el, moons, sphere, front, count, tag, trail, tether, data: { ...input }, angle: null, rad: SUN, offset: 0, lag: 0, look: "" };
+      return { el, moons, sphere, front, count, access, tag, trail, tether, data: { ...input }, angle: null, rad: SUN, offset: 0, lag: 0, look: "" };
     }
 
     createRing(key) {
@@ -408,7 +414,7 @@
       const { focus, project } = this.view;
       const dim = (focus && focus !== data.key) || (project && project !== data.project && data.status !== "belt");
       const subs = data.status === "belt" ? 0 : Math.max(0, data.subagents | 0);
-      const look = [data.status, data.agentKey, data.exited, subs, focus === data.key, dim].join("|");
+      const look = [data.status, data.agentKey, data.exited, subs, focus === data.key, dim, data.control === true].join("|");
       body.el.dataset.key = data.key;
       body.el.setAttribute("aria-label", data.label);
       body.tether.setAttribute("class", `tether${dim ? " dim" : ""}`);
@@ -416,6 +422,9 @@
       body.look = look;
       body.el.className = `orbit-planet ${data.status}${data.exited ? " exited" : ""}${focus === data.key ? " focus" : ""}${dim ? " dim" : ""}${body.el.classList.contains("launching") ? " launching" : ""}`;
       body.sphere.replaceChildren(this.handlers.icon(data.agentKey));
+      // Pencil: the phone can drive it from here; eye: it runs elsewhere and is shown only.
+      body.access.className = `planet-access ${data.control ? "control" : "view"}`;
+      body.access.replaceChildren(this.handlers.icon(data.control ? "pencil" : "eye"));
       body.moons.replaceChildren();
       body.front.replaceChildren();
       body.moons.className = "planet-moons";

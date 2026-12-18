@@ -10,15 +10,8 @@ type Dials = {
   stateOf(status: string): string;
   viewOf(st: string, exited: boolean): string;
   initialsOf(name: string): string;
-  lt(secs: number): number;
   ft(secs: number): string;
   hmix(a: number[], b: number[], p: number): number[];
-  tilesLayout(count: number): {
-    k: number;
-    cols: number;
-    height: number;
-    cells: Point[];
-  };
   mosaicBands(n: number): number[];
   mosaicLayout(sizes: number[]): {
     sections: { head: Box; tiles: Box[] }[];
@@ -97,15 +90,9 @@ describe("dial states", () => {
     expect(dials.viewOf("work", true)).toBe("work");
   });
 
-  it("offers the five pictures, none of the retired ones", () => {
-    expect(Array.from(dials.KINDS)).toEqual([
-      "tiles",
-      "discs",
-      "droplets",
-      "atom",
-      "mosaic",
-    ]);
-    // Tiles, discs, droplets and the mosaic grow to what they hold.
+  it("offers the three pictures, none of the retired ones", () => {
+    expect(Array.from(dials.KINDS)).toEqual(["droplets", "atom", "mosaic"]);
+    // Droplets and the mosaic grow to what they hold.
     expect(Object.keys(dials.HEIGHT)).toEqual(["atom"]);
   });
 
@@ -123,16 +110,6 @@ describe("dial states", () => {
 });
 
 describe("turn time", () => {
-  it("scales 30 s to two hours logarithmically and survives no time at all", () => {
-    expect(dials.lt(0)).toBe(0);
-    expect(dials.lt(-5)).toBe(0);
-    expect(dials.lt(Number.NaN)).toBe(0);
-    expect(dials.lt(30)).toBe(0);
-    expect(dials.lt(7200)).toBe(1);
-    expect(dials.lt(99999)).toBe(1);
-    expect(dials.lt(600)).toBeGreaterThan(dials.lt(120));
-  });
-
   it("prints times the way the concepts do", () => {
     expect(dials.ft(45)).toBe("45s");
     expect(dials.ft(754)).toBe("13m");
@@ -148,37 +125,6 @@ describe("turn time", () => {
     expect(dials.initialsOf("Gemini")).toBe("GE");
     expect(dials.initialsOf("Other agents")).toBe("OT");
     expect(dials.initialsOf("")).toBe("");
-  });
-});
-
-describe("tiles", () => {
-  it("keeps the concept's three columns of cards for up to nine agents", () => {
-    const nine = dials.tilesLayout(9);
-    expect(nine.k).toBe(1);
-    expect(nine.height).toBe(300);
-    expect(nine.cells[4]).toEqual({ x: 117, y: 104 });
-    expect(dials.tilesLayout(1).height).toBe(108);
-    expect(dials.tilesLayout(0).cells).toHaveLength(0);
-  });
-
-  it("shrinks cards for a crowd and never lets them overlap or leave the canvas", () => {
-    for (const count of [1, 4, 9, 10, 16, 17, 26, 40]) {
-      const layout = dials.tilesLayout(count);
-      expect(layout.cells).toHaveLength(count);
-      const cards = layout.cells.map((cell) => ({
-        x: cell.x + 3 * layout.k,
-        y: cell.y + 3 * layout.k,
-        w: 100 * layout.k,
-        h: 88 * layout.k,
-      }));
-      for (const card of cards) {
-        expect(inside(card, { x: 0, y: 0, w: 340, h: layout.height })).toBe(
-          true,
-        );
-      }
-      expectApart(cards);
-    }
-    expect(dials.tilesLayout(26).k).toBeLessThan(1);
   });
 });
 
@@ -245,7 +191,7 @@ describe("mosaic", () => {
   });
 });
 
-describe("flip discs", () => {
+describe("droplet cards", () => {
   const box = { x: 12, y: 12, w: 316, h: Number.POSITIVE_INFINITY };
 
   it("gives each project its own card holding its discs", () => {

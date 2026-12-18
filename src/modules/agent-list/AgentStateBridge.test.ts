@@ -10,7 +10,7 @@ const revision = { value: 0 };
 vi.mock("@/modules/terminal", () => ({
   leafIdForPty: (ptyId: number) => (ptyId === 5 ? 50 : null),
   leafIds: () => [],
-  leavesOnScreen: () => [],
+  leavesLookedAt: () => [],
   ptyIdForLeaf: (leafId: number) => (leafId === 50 ? 5 : null),
   subscribeAgentSignals: () => () => {},
   usePaneZoomStore: () => ({}),

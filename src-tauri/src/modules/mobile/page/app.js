@@ -66,6 +66,9 @@ const ICONS = {
   bellOff: '<path d="M2.52992 14.7696C2.31727 16.1636 3.268 17.1312 4.43205 17.6134C8.89481 19.4622 15.1052 19.4622 19.5679 17.6134C20.732 17.1312 21.6827 16.1636 21.4701 14.7696C21.3394 13.9129 20.6932 13.1995 20.2144 12.5029C19.5873 11.5793 19.525 10.5718 19.5249 9.5C19.5249 5.35786 16.1559 2 12 2C7.84413 2 4.47513 5.35786 4.47513 9.5C4.47503 10.5718 4.41272 11.5793 3.78561 12.5029C3.30684 13.1995 2.66061 13.9129 2.52992 14.7696Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M9 21C9.79613 21.6219 10.8475 22 12 22C13.1525 22 14.2039 21.6219 15 21" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path class="slash" d="M3 3L21 21" stroke="currentColor" stroke-linecap="round" stroke-width="1.5"/>',
   rest: '<path d="M21.5 14.0784C20.3003 14.7189 18.9301 15.0821 17.4751 15.0821C12.7491 15.0821 8.91792 11.2509 8.91792 6.52485C8.91792 5.06986 9.28105 3.69968 9.92163 2.5C5.66765 3.49698 2.5 7.31513 2.5 11.8731C2.5 17.1899 6.8101 21.5 12.1269 21.5C16.6849 21.5 20.503 18.3324 21.5 14.0784Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
   folder: '<path d="M8 7H16.75C18.8567 7 19.91 7 20.6667 7.50559C20.9943 7.72447 21.2755 8.00572 21.4944 8.33329C22 9.08996 22 10.1433 22 12.25C22 15.7612 22 17.5167 21.1573 18.7779C20.7926 19.3238 20.3238 19.7926 19.7779 20.1573C18.5167 21 16.7612 21 13.25 21H12C7.28595 21 4.92893 21 3.46447 19.5355C2 18.0711 2 15.714 2 11V7.94427C2 6.1278 2 5.21956 2.38032 4.53806C2.65142 4.05227 3.05227 3.65142 3.53806 3.38032C4.21956 3 5.1278 3 6.94427 3C8.10802 3 8.6899 3 9.19926 3.19101C10.3622 3.62712 10.8418 4.68358 11.3666 5.73313L12 7" stroke="currentColor" stroke-linecap="round" stroke-width="1.5"/>',
+  picture: '<circle cx="7.5" cy="7.5" r="1.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M2.5 12C2.5 7.52166 2.5 5.28249 3.89124 3.89124C5.28249 2.5 7.52166 2.5 12 2.5C16.4783 2.5 18.7175 2.5 20.1088 3.89124C21.5 5.28249 21.5 7.52166 21.5 12C21.5 16.4783 21.5 18.7175 20.1088 20.1088C18.7175 21.5 16.4783 21.5 12 21.5C7.52166 21.5 5.28249 21.5 3.89124 20.1088C2.5 18.7175 2.5 16.4783 2.5 12Z" stroke="currentColor" stroke-width="1.5"/><path d="M5 21C9.37246 15.775 14.2741 8.88406 21.4975 13.5424" stroke="currentColor" stroke-width="1.5"/>',
+  pencil: '<path d="M4 20l1-4.2L15.6 5.2a2.1 2.1 0 0 1 3 3L8.2 18.8 4 20Z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.8"/><path d="M13.6 7.2l3.2 3.2" stroke="currentColor" stroke-width="1.8"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.8"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.8"/>',
   chevron: '<path d="M9.00005 6C9.00005 6 15 10.4189 15 12C15 13.5812 9 18 9 18" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
   cpu: '<path d="M4 12C4 8.22876 4 6.34315 5.17157 5.17157C6.34315 4 8.22876 4 12 4C15.7712 4 17.6569 4 18.8284 5.17157C20 6.34315 20 8.22876 20 12C20 15.7712 20 17.6569 18.8284 18.8284C17.6569 20 15.7712 20 12 20C8.22876 20 6.34315 20 5.17157 18.8284C4 17.6569 4 15.7712 4 12Z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5"/><path d="M9.5 2V4" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M14.5 2V4" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M9.5 20V22" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M14.5 20V22" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M13 9L9 13" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M15 13L13 15" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M22 14.5L20 14.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M4 9.5L2 9.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M4 14.5L2 14.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M22 9.5L20 9.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
 };
@@ -96,14 +99,17 @@ const els = {
   linkTitle: $("link-title"),
   linkDetail: $("link-detail"),
   wrapToggle: $("wrap"),
-  views: document.querySelectorAll("[data-view]"),
+  // Only the view buttons: <body> carries data-view too, and a listener on it ran a view switch
+  // (and a refresh) on every tap anywhere on the page.
+  views: document.querySelectorAll("button[data-view]"),
   sessionsCount: $("sessions-count"),
   sessionsView: $("sessions-view"),
   lanes: $("lanes"),
   agentCards: $("agent-cards"),
   orbit: $("orbit"),
   dial: $("dial"),
-  heroPick: $("hero-pick"),
+  heroButton: $("hero-button"),
+  heroMenu: $("hero-menu"),
   macEmpty: $("mac-empty"),
   macBody: $("mac-body"),
   macCells: $("mac-cells"),
@@ -196,10 +202,10 @@ function loadAlerts(saved) {
   };
 }
 
-// The picture above the Agents lanes; the dials are kept to compare on a real phone. None shows
-// the lanes alone and runs no animation. A stored choice that is no longer offered falls back to
-// the orbit.
-const HEROES = ["none", "orbit", "tiles", "discs", "droplets", "atom", "mosaic"];
+// The picture above the Agents lanes, picked from a dropdown and kept per phone. None shows the
+// lanes alone and runs no animation. A stored choice that is no longer offered (Tiles, Flip discs)
+// falls back to the orbit.
+const HEROES = ["none", "orbit", "droplets", "atom", "mosaic"];
 
 function loadPrefs() {
   const defaults = { fontSize: 0, wrap: false, view: "terminals", color: true, notify: false, keys: false, mode: "terminal", hero: "orbit", cards: true, alerts: loadAlerts(null) };
@@ -2767,6 +2773,7 @@ function agentLanes() {
       decision: null,
       app: outsideApp(session) ?? "another app",
       detail: typeof session.detail === "string" ? session.detail : null,
+      tasks: TeraxScreen.sessionTasks(session),
       at: num(session.since) ?? 0,
     };
     if (status === "input") lanes.needs.push({ ...card, lane: "needs" });
@@ -2817,6 +2824,7 @@ function cardHead(card) {
   const head = el("div", "a-head");
   const badge = mark(card.agentKey);
   badge.classList.add("big");
+  badge.append(accessBadge(card));
   const text = el("div", "a-text");
   text.append(el("span", "a-title", card.title));
   const waiting = card.jobs ? (card.jobs === 1 ? "waiting on a background job" : `waiting on ${card.jobs} background jobs`) : null;
@@ -2829,6 +2837,23 @@ function cardHead(card) {
     head.append(el("span", `a-pill ${kind}`, ENDED_LABELS[kind] ?? "Ended"));
   }
   return head;
+}
+
+/**
+ * Whether the phone can drive this agent: a pencil for one in Terax's own terminals (type,
+ * answer, open its screen), an eye for one MenuTools sees elsewhere (status and details only).
+ */
+function accessBadge(card) {
+  const control = canControl(card);
+  const node = el("span", `access ${control ? "control" : "view"}`);
+  node.append(icon(control ? "pencil" : "eye"));
+  node.setAttribute("role", "img");
+  node.setAttribute("aria-label", control ? "In this Terax: you can control it" : `In ${card.app ?? "another app"}: view only`);
+  return node;
+}
+
+function canControl(card) {
+  return card.leaf != null;
 }
 
 function cardButton(label, className, onClick) {
@@ -2950,21 +2975,106 @@ function needsCard(card) {
   }
   const subs = subagentLine(card);
   if (subs) node.append(subs);
+  const shells = shellLine(card);
+  if (shells) node.append(shells);
   const actions = cardActions(card);
   if (actions) node.append(actions);
   return node;
 }
 
+// Lines a card shows of its sub-agents or shells; the sheet a tap opens lists them all.
+const CARD_LIST = 3;
+
 /** Subagents still running in this turn: the count and the first few by what they were asked. */
 function subagentLine(card) {
-  const count = card.info?.subagents ?? 0;
+  const count = subagentCount(card);
   if (count <= 0) return null;
-  const node = el("div", "a-subs");
-  node.append(el("b", null, `${count} ${count === 1 ? "subagent" : "subagents"} running`));
-  const names = card.info.subagentNames ?? [];
-  for (const name of names) node.append(el("span", null, name));
-  if (count > names.length) node.append(el("span", "more", `${count - names.length} more`));
+  const names = tasksOf(card)?.subagentNames ?? [];
+  return listLine(card, "subagents", `${count} ${count === 1 ? "sub-agent" : "sub-agents"} running`, names, count);
+}
+
+/** Background shells the agent left running: from its transcript, or MenuTools' count when higher. */
+function shellLine(card) {
+  const count = shellCount(card);
+  if (count <= 0) return null;
+  const names = shellsOf(card).map((shell) => shell.description || shell.command);
+  return listLine(card, "shells", `${count} background ${count === 1 ? "shell" : "shells"} running`, names, count);
+}
+
+function listLine(card, part, title, names, count) {
+  const node = el("button", part === "shells" ? "a-subs a-shells" : "a-subs");
+  node.type = "button";
+  node.append(el("b", null, title));
+  for (const name of names.slice(0, CARD_LIST)) node.append(el("span", null, name));
+  const rest = count - Math.min(names.length, CARD_LIST);
+  if (rest > 0) node.append(el("span", "more", `${rest} more`));
+  node.addEventListener("click", () => showAgentDetail(card.key, part));
   return node;
+}
+
+/** Subagents and shells: from Terax's transcript brief for its own agents, else from MenuTools. */
+function tasksOf(card) {
+  return card.info ?? card.tasks ?? null;
+}
+
+function subagentCount(card) {
+  return tasksOf(card)?.subagents ?? 0;
+}
+
+function shellsOf(card) {
+  const list = tasksOf(card)?.shellList;
+  return Array.isArray(list) ? list : [];
+}
+
+function shellCount(card) {
+  return Math.max(tasksOf(card)?.shells ?? 0, card.jobs ?? 0);
+}
+
+/** The sheet a tapped sub-agent or shell mark opens: everything Terax knows about them. */
+function showAgentDetail(key, part) {
+  const lanes = agentLanes();
+  const card = LANES.flatMap((lane) => lanes[lane]).find((item) => item.key === key);
+  if (!card) return;
+  const rows = [];
+  let title;
+  let note;
+  if (part === "shells") {
+    const count = shellCount(card);
+    const shells = shellsOf(card);
+    title = `${count} background ${count === 1 ? "shell" : "shells"}`;
+    for (const shell of shells) {
+      const row = el("div", "detail-row shell");
+      row.append(el("b", null, shell.description || "Background command"), el("code", null, shell.command));
+      rows.push(row);
+    }
+    if (count > shells.length) {
+      const missing = card.info
+        ? shells.length ? `${count - shells.length} more that Terax did not read from the transcript.` : "Their commands are not in the part of the transcript Terax reads."
+        : `${count - shells.length} more not listed.`;
+      rows.push(el("p", "detail-note", missing));
+    }
+    note = card.info
+      ? "Commands Claude started in the background and has not been told ended."
+      : "Shells Claude has open, servers included, as MenuTools sees them.";
+  } else {
+    const count = subagentCount(card);
+    const tasks = tasksOf(card);
+    const list = Array.isArray(tasks?.subagentList) ? tasks.subagentList : (tasks?.subagentNames ?? []).map((name) => ({ description: name }));
+    title = `${count} ${count === 1 ? "sub-agent" : "sub-agents"}`;
+    for (const item of list) {
+      const row = el("div", "detail-row sub");
+      row.append(el("b", null, item.description));
+      const kind = [item.type, item.model].filter(Boolean).join(" · ");
+      if (kind) row.append(el("span", "detail-kind", kind));
+      if (item.activity) row.append(el("code", null, item.activity));
+      rows.push(row);
+    }
+    if (count > list.length) rows.push(el("p", "detail-note", `${count - list.length} more not named here.`));
+    note = card.info ? "Still running, read from the agent's transcript." : "Still running, as MenuTools sees them.";
+  }
+  const actions = [];
+  if (card.leaf != null) actions.push(["Open terminal", () => openFromCard(card, "terminal")]);
+  openInfo(`${title} of ${card.agent}`, note, rows, actions);
 }
 
 function workingCard(card) {
@@ -2977,6 +3087,8 @@ function workingCard(card) {
   }
   const subs = subagentLine(card);
   if (subs) node.append(subs);
+  const shells = shellLine(card);
+  if (shells) node.append(shells);
   if (card.info?.last) node.append(quote(card.info.last));
   const actions = cardActions(card);
   if (actions) node.append(actions);
@@ -2998,6 +3110,8 @@ function endedCard(card) {
   if (card.ran != null && card.ran > 0) stats.append(stat("Ran", span(card.ran / 1000)));
   if (card.info?.files != null) stats.append(stat("Files", String(card.info.files)));
   if (stats.childNodes.length > 0) node.append(stats);
+  const shells = card.info ? shellLine(card) : null;
+  if (shells) node.append(shells);
   const extra = [];
   if (card.dismiss) {
     extra.push(
@@ -3135,7 +3249,9 @@ function orbitBodies(lanes) {
       waitFrom: null,
       restFrom: null,
       exited: false,
-      subagents: card.info?.subagents ?? 0,
+      subagents: subagentCount(card),
+      shells: shellCount(card),
+      control: canControl(card),
       ...extra,
     });
   };
@@ -3149,7 +3265,7 @@ function orbitBodies(lanes) {
       add(card, "done", { worked: card.info ? workedOf(card.info) : card.ran ?? 0, restFrom: card.at || null, subagents: 0 });
     } else {
       const exited = card.kind === "exited" || card.kind === "closed" || card.kind === "ended";
-      add(card, "belt", { exited, worked: card.info ? workedOf(card.info) : card.ran ?? 0, restFrom: card.at || null, subagents: 0 });
+      add(card, "belt", { exited, worked: card.info ? workedOf(card.info) : card.ran ?? 0, restFrom: card.at || null, subagents: 0, shells: exited ? 0 : shellCount(card) });
     }
   }
   return bodies;
@@ -3185,18 +3301,9 @@ function pickHero(hero) {
   syncClock();
 }
 
-let heroShown = "";
 function renderOrbit(lanes) {
-  for (const button of els.heroPick.querySelectorAll("[data-hero]")) {
-    const on = button.dataset.hero === prefs.hero;
-    button.setAttribute("aria-pressed", String(on));
-    // Only the pill row scrolls, so the page never jumps back to it on a refresh.
-    const pick = els.heroPick;
-    if (on && heroShown !== prefs.hero && pick.clientWidth) {
-      pick.scrollTo({ left: button.offsetLeft - (pick.clientWidth - button.offsetWidth) / 2, behavior: heroShown ? "smooth" : "auto" });
-      heroShown = prefs.hero;
-    }
-  }
+  els.sessionsView.dataset.hero = prefs.hero;
+  for (const item of els.heroMenu.querySelectorAll("[data-hero]")) item.setAttribute("aria-checked", String(item.dataset.hero === prefs.hero));
   const onOrbit = prefs.hero === "orbit";
   const none = prefs.hero === "none";
   els.orbit.hidden = !onOrbit;
@@ -3207,6 +3314,8 @@ function renderOrbit(lanes) {
       dial = new TeraxDials.Dial(els.dial, {
         pick: pickPlanet,
         project: pickProject,
+        detail: showAgentDetail,
+        clear: clearFocus,
         lane: (lane) => {
           state.focus = null;
           showLane(lane);
@@ -3219,10 +3328,26 @@ function renderOrbit(lanes) {
     return;
   }
   if (!orbit && globalThis.TeraxOrbit) {
-    orbit = new TeraxOrbit.Orbit(els.orbit, { icon, pick: pickPlanet, project: pickProject });
+    orbit = new TeraxOrbit.Orbit(els.orbit, { icon, pick: pickPlanet, project: pickProject, clear: clearFocus });
     syncClock();
   }
   orbit?.update(orbitBodies(lanes), { focus: state.focus, project: state.project, sun: orbitSun(lanes) });
+}
+
+function heroMenu(open) {
+  els.heroMenu.hidden = !open;
+  els.heroButton.setAttribute("aria-expanded", String(open));
+}
+
+/**
+ * A tap beside the picked things in the picture or on the page steps back one level: the picked
+ * agent goes first and its project stays picked; with no agent picked, the project goes.
+ */
+function clearFocus() {
+  if (state.focus) state.focus = null;
+  else if (state.project) state.project = null;
+  else return;
+  renderAgents();
 }
 
 function pickPlanet(key) {
@@ -3611,6 +3736,7 @@ function macAction(params) {
 }
 
 function showView(view, refresh = true) {
+  heroMenu(false);
   const next = VIEWS.includes(view) ? view : "terminals";
   // Coming back to Agents opens the lane that matters now.
   if (next === "sessions" && prefs.view !== "sessions") {
@@ -3636,6 +3762,7 @@ function showView(view, refresh = true) {
 /** A question with one destructive answer; Cancel is the sheet's own button. */
 function openConfirm(title, message, action, run) {
   els.sheetTitle.textContent = title;
+  els.sheetCancel.textContent = "Cancel";
   els.sheetOptions.className = "sheet-options single";
   const button = el("button", "danger", action);
   button.type = "button";
@@ -3649,6 +3776,7 @@ function openConfirm(title, message, action, run) {
 
 function openSheet(title, choices) {
   els.sheetTitle.textContent = title;
+  els.sheetCancel.textContent = "Cancel";
   els.sheetOptions.className = "sheet-options";
   els.sheetOptions.replaceChildren(
     ...choices.map(([label, run]) => {
@@ -3661,6 +3789,29 @@ function openSheet(title, choices) {
       return button;
     }),
   );
+  els.sheet.hidden = false;
+}
+
+/** A sheet that only tells: a note, rows of detail, optional actions, and Close. */
+function openInfo(title, note, rows, actions = []) {
+  els.sheetTitle.textContent = title;
+  els.sheetCancel.textContent = "Close";
+  els.sheetOptions.className = "sheet-options single";
+  const list = el("div", "detail-list");
+  list.append(...rows);
+  const nodes = [];
+  if (note) nodes.push(el("p", "sheet-message", note));
+  nodes.push(list);
+  for (const [label, run] of actions) {
+    const button = el("button", null, label);
+    button.type = "button";
+    button.addEventListener("click", () => {
+      closeSheet();
+      run();
+    });
+    nodes.push(button);
+  }
+  els.sheetOptions.replaceChildren(...nodes);
   els.sheet.hidden = false;
 }
 
@@ -3683,7 +3834,28 @@ function timedTile(name, title) {
 fillIcons(document);
 for (const button of els.views) button.addEventListener("click", () => showView(button.dataset.view));
 for (const button of els.lanes.querySelectorAll("[data-lane]")) button.addEventListener("click", () => showLane(button.dataset.lane));
-for (const button of els.heroPick.querySelectorAll("[data-hero]")) button.addEventListener("click", () => pickHero(button.dataset.hero));
+els.heroButton.addEventListener("click", () => heroMenu(els.heroMenu.hidden));
+for (const item of els.heroMenu.querySelectorAll("[data-hero]")) {
+  item.addEventListener("click", () => {
+    heroMenu(false);
+    pickHero(item.dataset.hero);
+  });
+}
+// A tap anywhere else closes the picture menu; one outside a picked agent (its drop or planet,
+// or its card) lets it go.
+document.addEventListener("pointerdown", (event) => {
+  if (!els.heroMenu.hidden && !event.target.closest?.(".hero-pick")) heroMenu(false);
+});
+els.sessionsView.addEventListener("click", (event) => {
+  if ((!state.focus && !state.project) || event.target.closest?.(".acard, .lanes-bar, .dial-host, .orbit-host, button, a, summary")) return;
+  clearFocus();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !els.heroMenu.hidden) {
+    heroMenu(false);
+    els.heroButton.focus();
+  }
+});
 for (const bar of els.fresh) bar.querySelector(".refresh").addEventListener("click", () => void refreshFromMac());
 els.sheetCancel.addEventListener("click", closeSheet);
 els.sheet.addEventListener("click", (event) => {

@@ -61,10 +61,24 @@ pub struct ChatView {
     pub items: Vec<ChatItem>,
     pub version: String,
     pub truncated: bool,
+    /// Background shells still running at the end of the read, oldest first (Claude only).
+    #[serde(skip)]
+    pub shells: Vec<BackgroundShell>,
+    /// Descriptions of the sub-agents Claude started in the background and has not been told
+    /// finished, oldest first. They outlive the turn, like shells.
+    #[serde(skip)]
+    pub agents: Vec<String>,
+}
+
+/// A background shell Claude started and has not been told ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BackgroundShell {
+    pub description: Option<String>,
+    pub command: String,
 }
 
 pub fn parse(agent: ChatAgent, bytes: &[u8], partial_start: bool, limit: usize) -> Vec<ChatItem> {
-    parse_inner(agent, bytes, partial_start, limit).0
+    parse_inner(agent, bytes, partial_start, limit).items
 }
 
 pub fn read(
@@ -92,11 +106,13 @@ pub fn read(
             None => (&buf[..], false),
         }
     };
-    let (items, dropped) = parse_inner(agent, body, partial, limit);
+    let parsed = parse_inner(agent, body, partial, limit);
     Ok(ChatView {
-        items,
+        items: parsed.items,
         version,
-        truncated: start > 0 || dropped,
+        truncated: start > 0 || parsed.dropped,
+        shells: parsed.shells,
+        agents: parsed.agents,
     })
 }
 
@@ -284,12 +300,14 @@ fn version_of(meta: &Metadata) -> String {
     format!("{}-{}", meta.len(), mtime)
 }
 
-fn parse_inner(
-    agent: ChatAgent,
-    bytes: &[u8],
-    partial_start: bool,
-    limit: usize,
-) -> (Vec<ChatItem>, bool) {
+struct Parsed {
+    items: Vec<ChatItem>,
+    dropped: bool,
+    shells: Vec<BackgroundShell>,
+    agents: Vec<String>,
+}
+
+fn parse_inner(agent: ChatAgent, bytes: &[u8], partial_start: bool, limit: usize) -> Parsed {
     let start = if partial_start {
         bytes
             .iter()
@@ -313,7 +331,40 @@ fn parse_inner(
             ChatAgent::Codex => codex_line(&mut builder, &value),
         }
     }
-    builder.finish(limit)
+    let shells = builder.running_shells();
+    let agents = builder.running_agents();
+    let (items, dropped) = builder.finish(limit);
+    Parsed {
+        items,
+        dropped,
+        shells,
+        agents,
+    }
+}
+
+/// Most background shells followed at once; the oldest ended ones go first.
+const SHELLS_TRACKED: usize = 64;
+const SHELL_DESCRIPTION_MAX: usize = 120;
+const SHELL_COMMAND_MAX: usize = 300;
+
+/// A background task Claude started: a Bash command with `run_in_background`, or a sub-agent the
+/// Agent tool launched asynchronously. It ends with the `<task-notification>` Claude gets for its
+/// tool call or task id, a failed start, or a kill tool naming its task id; a message Claude sends
+/// to an ended sub-agent (SendMessage) wakes it again.
+struct Shell {
+    tool_id: String,
+    task_id: Option<String>,
+    kind: TaskKind,
+    shell: BackgroundShell,
+    ended: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TaskKind {
+    Shell,
+    /// Started by the Agent (or Task) tool; it counts as background only once Claude's reply
+    /// says it was launched asynchronously, so a foreground sub-agent is never counted twice.
+    Agent,
 }
 
 #[derive(Default)]
@@ -321,6 +372,7 @@ struct Builder {
     items: Vec<ChatItem>,
     tools: HashMap<String, usize>,
     open_assistant: Option<String>,
+    shells: Vec<Shell>,
 }
 
 impl Builder {
@@ -401,6 +453,120 @@ impl Builder {
         }
     }
 
+    fn shell_started(&mut self, tool_id: &str, input: &Value, kind: TaskKind) {
+        if self.shells.iter().any(|shell| shell.tool_id == tool_id) {
+            return;
+        }
+        let description = str_field(input, "description")
+            .or_else(|| {
+                (kind == TaskKind::Agent)
+                    .then(|| str_field(input, "subagent_type"))
+                    .flatten()
+            })
+            .map(|text| one_line(text, SHELL_DESCRIPTION_MAX))
+            .filter(|text| !text.is_empty());
+        let command = match kind {
+            TaskKind::Shell => {
+                one_line(str_field(input, "command").unwrap_or(""), SHELL_COMMAND_MAX)
+            }
+            TaskKind::Agent => String::new(),
+        };
+        if self.shells.len() >= SHELLS_TRACKED {
+            let drop = self
+                .shells
+                .iter()
+                .position(|shell| shell.ended)
+                .unwrap_or(0);
+            self.shells.remove(drop);
+        }
+        self.shells.push(Shell {
+            tool_id: tool_id.to_string(),
+            task_id: None,
+            kind,
+            shell: BackgroundShell {
+                description,
+                command,
+            },
+            ended: false,
+        });
+    }
+
+    fn shell_result(&mut self, tool_id: &str, text: &str, failed: bool) {
+        let Some(shell) = self
+            .shells
+            .iter_mut()
+            .find(|shell| shell.tool_id == tool_id)
+        else {
+            return;
+        };
+        let task = match shell.kind {
+            TaskKind::Shell => background_task_id(text),
+            TaskKind::Agent => background_agent_id(text),
+        };
+        match task {
+            Some(task) if !failed => shell.task_id = Some(task.to_string()),
+            _ => shell.ended = true,
+        }
+    }
+
+    /// Claude messaged a background sub-agent by its id, which runs it again until its next
+    /// notification.
+    fn agent_woken(&mut self, task_id: &str) {
+        for shell in &mut self.shells {
+            if shell.kind == TaskKind::Agent && shell.task_id.as_deref() == Some(task_id) {
+                shell.ended = false;
+            }
+        }
+    }
+
+    fn shell_ended(&mut self, tool_id: Option<&str>, task_id: Option<&str>) {
+        for shell in &mut self.shells {
+            if tool_id.is_some_and(|id| id == shell.tool_id)
+                || task_id.is_some_and(|id| shell.task_id.as_deref() == Some(id))
+            {
+                shell.ended = true;
+            }
+        }
+    }
+
+    /// Claude tells itself when a background task settles; a notice still reporting it running
+    /// ends nothing.
+    fn notifications(&mut self, text: &str) {
+        for part in text.split("<task-notification>").skip(1) {
+            if tag_content(part, "status") == Some("running") {
+                continue;
+            }
+            self.shell_ended(
+                tag_content(part, "tool-use-id"),
+                tag_content(part, "task-id"),
+            );
+        }
+    }
+
+    fn running_shells(&self) -> Vec<BackgroundShell> {
+        self.shells
+            .iter()
+            .filter(|shell| !shell.ended && shell.kind == TaskKind::Shell)
+            .map(|shell| shell.shell.clone())
+            .collect()
+    }
+
+    fn running_agents(&self) -> Vec<String> {
+        self.shells
+            .iter()
+            .filter(|shell| {
+                !shell.ended && shell.kind == TaskKind::Agent && shell.task_id.is_some()
+            })
+            .map(|shell| {
+                shell
+                    .shell
+                    .description
+                    .clone()
+                    .unwrap_or_else(|| "Sub-agent".into())
+            })
+            .collect()
+    }
+
     fn finish(self, limit: usize) -> (Vec<ChatItem>, bool) {
         let mut items: Vec<ChatItem> = self
             .items
@@ -443,6 +609,29 @@ fn claude_line(b: &mut Builder, entry: &Value, sidechain: bool) {
     {
         return;
     }
+    // A background task's end is often written only as the queued notification (an `enqueue`
+    // queue operation, or a `queued_command` attachment when it reached Claude mid-turn), never as
+    // a user message.
+    match str_field(entry, "type") {
+        Some("queue-operation") if str_field(entry, "operation") == Some("enqueue") => {
+            if let Some(text) = str_field(entry, "content") {
+                b.notifications(text);
+            }
+            return;
+        }
+        Some("attachment") => {
+            if let Some(attachment) = entry
+                .get("attachment")
+                .filter(|attachment| str_field(attachment, "type") == Some("queued_command"))
+            {
+                if let Some(text) = str_field(attachment, "prompt") {
+                    b.notifications(text);
+                }
+            }
+            return;
+        }
+        _ => {}
+    }
     let Some(message) = entry.get("message") else {
         return;
     };
@@ -464,6 +653,7 @@ fn claude_assistant(b: &mut Builder, message: &Value) {
                     Some("tool_use") => {
                         let name = str_field(block, "name").unwrap_or("");
                         let input = block.get("input").unwrap_or(&Value::Null);
+                        claude_shell_tool(b, str_field(block, "id"), name, input);
                         b.tool(
                             str_field(block, "id"),
                             name,
@@ -491,6 +681,7 @@ fn claude_user(b: &mut Builder, message: &Value) {
                     Some("tool_result") => {
                         if let Some(id) = str_field(block, "tool_use_id") {
                             let text = content_text(block.get("content").unwrap_or(&Value::Null));
+                            b.shell_result(id, &text, flag(block, "is_error"));
                             b.result(id, &text, flag(block, "is_error"));
                         }
                     }
@@ -504,6 +695,9 @@ fn claude_user(b: &mut Builder, message: &Value) {
 }
 
 fn claude_user_text(b: &mut Builder, pending: &mut Vec<String>, text: &str) {
+    if text.contains("<task-notification>") {
+        b.notifications(text);
+    }
     match classify_claude_text(text) {
         UserText::Skip => {}
         UserText::Plain(text) => pending.push(text),
@@ -617,6 +811,60 @@ fn wrapped_in_tag(text: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
         && text.ends_with(&format!("</{tag}>"))
+}
+
+/// Starts and stops of Claude's background tasks: Bash with `run_in_background`, Agent calls (counted
+/// once Claude says they run asynchronously), messages that wake a sub-agent, and the tools that
+/// stop a background task by its id.
+fn claude_shell_tool(b: &mut Builder, id: Option<&str>, name: &str, input: &Value) {
+    match name {
+        "Bash" if flag(input, "run_in_background") => {
+            if let Some(id) = id {
+                b.shell_started(id, input, TaskKind::Shell);
+            }
+        }
+        "Agent" | "Task" => {
+            if let Some(id) = id {
+                b.shell_started(id, input, TaskKind::Agent);
+            }
+        }
+        "SendMessage" => {
+            if let Some(to) = str_field(input, "to") {
+                b.agent_woken(to);
+            }
+        }
+        "KillShell" | "KillBash" | "TaskStop" => {
+            let task = ["shell_id", "task_id", "bash_id"]
+                .iter()
+                .find_map(|key| str_field(input, key));
+            b.shell_ended(None, task);
+        }
+        _ => {}
+    }
+}
+
+/// The task id in Claude's answer to a background start: "Command running in background with ID: X."
+fn background_task_id(text: &str) -> Option<&str> {
+    let start = text.find("in background with ID:")? + "in background with ID:".len();
+    let rest = text[start..].trim_start();
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .unwrap_or(rest.len());
+    (end > 0).then(|| &rest[..end])
+}
+
+/// The sub-agent id in Claude's answer to an asynchronous Agent call:
+/// "Async agent launched successfully. ... agentId: X (internal ID ...".
+fn background_agent_id(text: &str) -> Option<&str> {
+    if !text.contains("Async agent launched") {
+        return None;
+    }
+    let start = text.find("agentId:")? + "agentId:".len();
+    let rest = text[start..].trim_start();
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .unwrap_or(rest.len());
+    (end > 0).then(|| &rest[..end])
 }
 
 fn content_text(content: &Value) -> String {
@@ -914,8 +1162,26 @@ fn clip_lines(text: &str) -> String {
 const BRIEF_FILES: usize = 500;
 const BRIEF_TEXT: usize = 280;
 const BRIEF_ACTIVITY: usize = 120;
-const BRIEF_SUBAGENT_NAMES: usize = 6;
+const BRIEF_SUBAGENT_NAMES: usize = 12;
 const BRIEF_SUBAGENT_NAME: usize = 60;
+const BRIEF_SHELLS: usize = 12;
+
+/// The background shells for the phone: how many still run, and the newest of them.
+pub fn shell_brief(shells: &[BackgroundShell]) -> (usize, Vec<BackgroundShell>) {
+    let newest = shells.iter().rev().take(BRIEF_SHELLS).cloned().collect();
+    (shells.len(), newest)
+}
+
+/// How many sub-agents run in the background, and the newest dozen descriptions, newest first.
+pub fn background_agent_brief(agents: &[String]) -> (usize, Vec<String>) {
+    let newest = agents
+        .iter()
+        .rev()
+        .take(BRIEF_SUBAGENT_NAMES)
+        .map(|name| one_line(name, BRIEF_SUBAGENT_NAME))
+        .collect();
+    (agents.len(), newest)
+}
 
 /// What the agent's current (or last) turn amounts to, for the phone's agent cards: how many
 /// files it changed, the tool it ran last when that is the newest entry, and its last message.
@@ -1330,6 +1596,229 @@ mod tests {
         );
     }
 
+    fn background_shell_lines() -> Vec<Value> {
+        let start = |id: &str, input: Value| {
+            json!({"type": "assistant", "message": {"id": format!("m-{id}"), "content": [
+                {"type": "tool_use", "id": id, "name": "Bash", "input": input}
+            ]}})
+        };
+        let started = |id: &str, task: &str| {
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id,
+                "content": format!("Command running in background with ID: {task}. Output is being written to: /tmp/{task}.output")}]}})
+        };
+        let notice = |tool: &str, task: &str, status: &str| {
+            json!({"type": "user", "message": {"content": [{"type": "text", "text": format!(
+                "<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>{tool}</tool-use-id>\n<status>{status}</status>\n<summary>done</summary>\n</task-notification>"
+            )}]}})
+        };
+        vec![
+            start(
+                "t1",
+                json!({"command": "pnpm dev", "description": "Dev server", "run_in_background": true}),
+            ),
+            started("t1", "b1"),
+            start(
+                "t2",
+                json!({"command": "cargo test --locked", "run_in_background": true}),
+            ),
+            started("t2", "b2"),
+            start(
+                "t3",
+                json!({"command": "sleep 60", "run_in_background": true}),
+            ),
+            started("t3", "b3"),
+            start("t4", json!({"command": "ls"})),
+            start(
+                "t5",
+                json!({"command": "missing-tool", "run_in_background": true}),
+            ),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t5",
+                "content": "command not found", "is_error": true}]}}),
+            notice("t2", "b2", "running"),
+            notice("t3", "b3", "completed"),
+            json!({"type": "assistant", "message": {"id": "m-k", "content": [
+                {"type": "tool_use", "id": "t6", "name": "KillShell", "input": {"shell_id": "b9"}}
+            ]}}),
+        ]
+    }
+
+    #[test]
+    fn background_shells_run_until_claude_is_told_they_settled() {
+        let parsed = parse_inner(
+            ChatAgent::Claude,
+            &jsonl(&background_shell_lines()),
+            false,
+            50,
+        );
+        assert_eq!(
+            parsed.shells,
+            [
+                BackgroundShell {
+                    description: Some("Dev server".into()),
+                    command: "pnpm dev".into(),
+                },
+                BackgroundShell {
+                    description: None,
+                    command: "cargo test --locked".into(),
+                },
+            ]
+        );
+        assert!(
+            !parsed
+                .items
+                .iter()
+                .any(|item| matches!(item, ChatItem::User { .. })),
+            "a task notification is not something the user typed"
+        );
+
+        let mut lines = background_shell_lines();
+        lines.push(
+            json!({"type": "assistant", "message": {"id": "m-s", "content": [
+                {"type": "tool_use", "id": "t7", "name": "TaskStop", "input": {"task_id": "b1"}}
+            ]}}),
+        );
+        lines.push(json!({"type": "user", "message": {"content":
+            "<task-notification>\n<task-id>b2</task-id>\n<status>failed</status>\n</task-notification>"}}));
+        let parsed = parse_inner(ChatAgent::Claude, &jsonl(&lines), false, 50);
+        assert!(parsed.shells.is_empty());
+    }
+
+    fn agent_call(tool: &str, description: &str) -> Value {
+        json!({"type": "assistant", "message": {"id": format!("m-{tool}"), "content": [
+            {"type": "tool_use", "id": tool, "name": "Agent",
+             "input": {"description": description, "subagent_type": "general-purpose", "prompt": "..."}}
+        ]}})
+    }
+
+    fn agent_reply(tool: &str, text: &str) -> Value {
+        json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tool,
+            "content": [{"type": "text", "text": text}]}]}})
+    }
+
+    fn launched(tool: &str, agent: &str) -> Value {
+        agent_reply(tool, &format!("Async agent launched successfully. (This tool result is internal metadata.)\nagentId: {agent} (internal ID - do not mention to user. Use SendMessage with to: '{agent}')\nThe agent is working in the background."))
+    }
+
+    fn settled(task: &str, tool: &str) -> String {
+        format!("<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>{tool}</tool-use-id>\n<status>completed</status>\n<summary>Agent finished</summary>\n</task-notification>")
+    }
+
+    #[test]
+    fn background_sub_agents_run_until_their_notification_in_any_form() {
+        let mut lines = vec![
+            agent_call("a1", "Fix UI issues on Oq Dent"),
+            launched("a1", "x1"),
+            agent_call("a2", "Fix UI issues on Emal"),
+            launched("a2", "x2"),
+            agent_call("a3", "Phone-view check"),
+            launched("a3", "x3"),
+            // A foreground sub-agent answers with its report: never a background one.
+            agent_call("a4", "Explore"),
+            agent_reply("a4", "Found three files."),
+            // Still waiting for its first reply: the turn's own count has it, not this one.
+            agent_call("a5", "Review"),
+        ];
+        let parsed = parse_inner(ChatAgent::Claude, &jsonl(&lines), false, 50);
+        assert_eq!(
+            parsed.agents,
+            [
+                "Fix UI issues on Oq Dent",
+                "Fix UI issues on Emal",
+                "Phone-view check"
+            ]
+        );
+        assert_eq!(
+            brief(&parsed.items).subagents,
+            1,
+            "only the foreground call still waiting"
+        );
+
+        // How Claude Code writes an end: only as a queued notification, or delivered mid-turn.
+        lines.push(json!({"type": "queue-operation", "operation": "enqueue", "content": settled("x1", "a1")}));
+        lines.push(json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": settled("x2", "a2")}}));
+        // A dequeue repeats an old notification and ends nothing more.
+        lines.push(json!({"type": "queue-operation", "operation": "remove", "content": settled("x3", "a3")}));
+        let parsed = parse_inner(ChatAgent::Claude, &jsonl(&lines), false, 50);
+        assert_eq!(parsed.agents, ["Phone-view check"]);
+
+        // Messaging an ended sub-agent runs it again until its next notification.
+        lines.push(json!({"type": "assistant", "message": {"id": "m-w", "content": [
+            {"type": "tool_use", "id": "s1", "name": "SendMessage", "input": {"to": "x1", "summary": "one more fix"}}
+        ]}}));
+        let parsed = parse_inner(ChatAgent::Claude, &jsonl(&lines), false, 50);
+        assert_eq!(
+            parsed.agents,
+            ["Fix UI issues on Oq Dent", "Phone-view check"]
+        );
+        lines.push(json!({"type": "user", "message": {"content": settled("x1", "a1")}}));
+        lines.push(json!({"type": "queue-operation", "operation": "enqueue", "content": settled("x3", "a3")}));
+        let parsed = parse_inner(ChatAgent::Claude, &jsonl(&lines), false, 50);
+        assert!(parsed.agents.is_empty());
+        assert!(parsed.shells.is_empty(), "sub-agents are not shells");
+    }
+
+    #[test]
+    fn background_shells_also_end_on_a_queued_notification() {
+        let lines = vec![
+            json!({"type": "assistant", "message": {"id": "m-1", "content": [
+                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "pnpm dev", "run_in_background": true}}
+            ]}}),
+            agent_reply("t1", "Command running in background with ID: b1. Output is being written to: /tmp/b1.output"),
+            json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": settled("b1", "t1")}}),
+        ];
+        let parsed = parse_inner(ChatAgent::Claude, &jsonl(&lines), false, 50);
+        assert!(parsed.shells.is_empty());
+        assert!(parsed.agents.is_empty());
+    }
+
+    #[test]
+    fn background_agent_ids_come_from_claudes_launch_reply() {
+        assert_eq!(
+            background_agent_id("Async agent launched successfully. (meta)\nagentId: aef31fcb4862019e8 (internal ID)"),
+            Some("aef31fcb4862019e8")
+        );
+        assert_eq!(background_agent_id("agentId: x1 in a report"), None);
+        assert_eq!(
+            background_agent_id("Async agent launched successfully."),
+            None
+        );
+        let names: Vec<String> = (1..=14).map(|n| format!("agent {n}")).collect();
+        let (count, newest) = background_agent_brief(&names);
+        assert_eq!(
+            (count, newest.len(), newest[0].as_str()),
+            (14, 12, "agent 14")
+        );
+    }
+
+    #[test]
+    fn background_task_ids_come_from_claudes_start_reply() {
+        assert_eq!(
+            background_task_id("Command running in background with ID: b1x2v8ksl. Output is"),
+            Some("b1x2v8ksl")
+        );
+        assert_eq!(
+            background_task_id("Command running in background with ID: "),
+            None
+        );
+        assert_eq!(background_task_id("exit 1"), None);
+    }
+
+    #[test]
+    fn shell_brief_gives_the_newest_dozen() {
+        let shells: Vec<BackgroundShell> = (1..=14)
+            .map(|n| BackgroundShell {
+                description: None,
+                command: format!("job {n}"),
+            })
+            .collect();
+        let (count, newest) = shell_brief(&shells);
+        assert_eq!(count, 14);
+        assert_eq!(newest.len(), 12);
+        assert_eq!(newest[0].command, "job 14");
+        assert_eq!(newest[11].command, "job 3");
+        assert_eq!(shell_brief(&[]), (0, Vec::new()));
+    }
+
     fn jsonl(lines: &[Value]) -> Vec<u8> {
         let mut out = Vec::new();
         for line in lines {
@@ -1551,11 +2040,15 @@ mod tests {
             .map(|i| claude_user_line(json!(format!("message {i}"))))
             .collect();
         let bytes = jsonl(&lines);
-        let (items, dropped) = parse_inner(ChatAgent::Claude, &bytes, false, 2);
+        let Parsed { items, dropped, .. } = parse_inner(ChatAgent::Claude, &bytes, false, 2);
         assert!(dropped);
         assert_eq!(items, vec![user("message 3"), user("message 4")]);
         assert!(parse(ChatAgent::Claude, &bytes, false, 0).is_empty());
-        let (all, dropped) = parse_inner(ChatAgent::Claude, &bytes, false, 5);
+        let Parsed {
+            items: all,
+            dropped,
+            ..
+        } = parse_inner(ChatAgent::Claude, &bytes, false, 5);
         assert!(!dropped);
         assert_eq!(all.len(), 5);
     }

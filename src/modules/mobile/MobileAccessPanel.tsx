@@ -146,7 +146,10 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
 
       {status.running && tunnel.state === "starting" && (
         <div className="flex h-40 items-center justify-center gap-2 text-muted-foreground text-xs">
-          <Spinner /> Creating tunnel
+          <Spinner />{" "}
+          {tunnel.publicUrl
+            ? "Waiting for the address to go live"
+            : "Creating tunnel"}
         </div>
       )}
 
@@ -251,6 +254,11 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
                 </li>
               ))}
             </ul>
+          )}
+          {tunnel.error && (
+            <p className="text-amber-500 text-xs leading-relaxed">
+              {tunnel.error}
+            </p>
           )}
           <span className="truncate text-muted-foreground text-xs">
             {tunnel.publicUrl}

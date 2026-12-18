@@ -54,14 +54,15 @@
   </main>
 </div>
 <main id="sessions-view" class="page sessions-only">
-  <div class="hero-pick" id="hero-pick" role="group" aria-label="Picture">
-    <button type="button" data-hero="none" aria-pressed="false" aria-label="No picture, lanes only">None</button>
-    <button type="button" data-hero="orbit" aria-pressed="false">Orbit</button>
-    <button type="button" data-hero="tiles" aria-pressed="false">Tiles</button>
-    <button type="button" data-hero="discs" aria-pressed="false">Flip discs</button>
-    <button type="button" data-hero="droplets" aria-pressed="false">Droplets</button>
-    <button type="button" data-hero="atom" aria-pressed="false">Atom</button>
-    <button type="button" data-hero="mosaic" aria-pressed="false">Mosaic</button>
+  <div class="hero-pick">
+    <button type="button" class="hero-button" id="hero-button" aria-haspopup="menu" aria-expanded="false" aria-controls="hero-menu" aria-label="Picture above the lanes" title="Picture"><span class="icon" data-icon="picture"></span></button>
+    <div class="hero-menu" id="hero-menu" role="menu" aria-label="Picture" hidden>
+      <button type="button" role="menuitemradio" data-hero="none" aria-checked="false"><span class="icon" data-icon="check"></span>None</button>
+      <button type="button" role="menuitemradio" data-hero="orbit" aria-checked="false"><span class="icon" data-icon="check"></span>Orbit</button>
+      <button type="button" role="menuitemradio" data-hero="droplets" aria-checked="false"><span class="icon" data-icon="check"></span>Droplets</button>
+      <button type="button" role="menuitemradio" data-hero="atom" aria-checked="false"><span class="icon" data-icon="check"></span>Atom</button>
+      <button type="button" role="menuitemradio" data-hero="mosaic" aria-checked="false"><span class="icon" data-icon="check"></span>Mosaic</button>
+    </div>
   </div>
   <div id="orbit" class="orbit-host"></div>
   <div id="dial" class="dial-host" hidden></div>

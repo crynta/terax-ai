@@ -34,7 +34,7 @@ export { type PaneActions, TerminalStack } from "./TerminalStack";
 export { usePaneZoomStore } from "./lib/paneZoom";
 export {
   isPeeking,
-  leavesOnScreen,
+  leavesLookedAt,
   peekedTab,
   usePeekStore,
 } from "./lib/peek";

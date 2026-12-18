@@ -1,8 +1,6 @@
 // More pictures for the Agents view, beside the orbit, ported from the agent picture concepts and
 // driven by the real agents and their real state changes.
-//   tiles:    a card per agent in the style of the Mac view, a ring filling with turn time.
 //   mosaic:   rows of simple tiles per project, the most urgent agent on the big one.
-//   discs:    a card per project holding a flip disc per agent, flipping over when its state changes.
 //   atom:     an orbit per state, an electron per agent jumping orbits on a change.
 //   droplets: a card per project holding a liquid drop per agent, popping when its state changes.
 (function (root) {
@@ -16,7 +14,7 @@
   const S3 = ["needs", "work", "done"];
   const KH = { needs: [25, 95, 53], work: [156, 84, 42], done: [217, 91, 60], idle: [222, 9, 45] };
   const KCOL = { needs: "#f97316", work: "#10b981", done: "#3b82f6", idle: "#6b7280" };
-  const C = { bg: "#101114", fg: "#e6e6e8", muted: "#8b8d96", needs: "#f0a04b", work: "#4ec98b", done: "#5b9cf6", idle: "#5c5e68", exit: "#5c5e68" };
+  const C = { bg: "#101114", shell: "#c6e48b", fg: "#e6e6e8", muted: "#8b8d96", needs: "#f0a04b", work: "#4ec98b", done: "#5b9cf6", idle: "#5c5e68", exit: "#5c5e68" };
   const SN = { needs: "Needs you", work: "Working", done: "Finished", idle: "Idle", exit: "Exited" };
   const LANE = { needs: "needs", work: "working", done: "ended", idle: "ended" };
   const IDLE_ROW = 24;
@@ -24,12 +22,13 @@
   const SANS = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
   const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, monospace';
   const FRAME_MS = 33;
-  const KINDS = ["tiles", "discs", "droplets", "atom", "mosaic"];
+  const KINDS = ["droplets", "atom", "mosaic"];
   // Canvas heights at 340 wide: the card designs are 340 by 300, the state pictures 340 by 400.
-  // Tiles and discs grow to what they hold.
+  // Droplets and mosaic grow to what they hold.
   const HEIGHT = { atom: 400 };
   const NY = 172;
-  const MOSAIC_BOX = { x: 12, y: 8, w: 316 };
+  // The pictures that fill their width start below the picture button in the view's top corner.
+  const MOSAIC_BOX = { x: 12, y: 36, w: 316 };
   const MOSAIC = { cols: 4, unit: 46, gap: 4, label: 20, section: 10 };
   // Band templates for 1 to 8 tiles, [col, row, w, h] on a grid 4 cells wide: the first tile is
   // the biggest, so the most urgent agent gets it.
@@ -45,11 +44,14 @@
     [[0, 0, 1, 1], [1, 0, 1, 1], [2, 0, 1, 1], [3, 0, 1, 1], [0, 1, 1, 1], [1, 1, 1, 1], [2, 1, 1, 1], [3, 1, 1, 1]],
   ];
   const URGENCY = { needs: 0, work: 1, done: 2, idle: 3 };
-  const DISC_BOX = { x: 12, y: 12, w: 316 };
+  const DISC_BOX = { x: 12, y: 38, w: 316 };
   const DISC_CARD = { pad: 12, head: 36, gap: 8, minW: 112 };
   const DISC_RADII = [24, 20, 16, 13, 10];
   const DISC_MAX_H = 420;
   const DISC_FOOT = 34;
+  const SUB_DROPS = 3;
+  // Where sub-agent drops bud off their agent: up and to the right, in radians from the right.
+  const SUB_ANGLES = [64 * DEG, 32 * DEG, 0];
   const ORBIT_ROT = { needs: 90 * DEG, work: -30 * DEG, done: 30 * DEG };
   const ORBIT_SPD = { needs: 0.35, work: 1.6, done: 0.6 };
   const INITIALS = { claude: "CL", codex: "CX", antigravity: "AG", cursor: "CU", opencode: "OC", pi: "PI", grok: "GK" };
@@ -58,12 +60,6 @@
   const pulse = (t, speed = 4) => 0.5 + 0.5 * Math.sin(t * speed);
   const ease2 = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
   const sum = (list) => list.reduce((total, value) => total + value, 0);
-
-  /** The turn-time scale every design shares: 30 s at 0, two hours at 1, logarithmic between. */
-  function lt(secs) {
-    if (!(secs > 0)) return 0;
-    return clamp((Math.log(secs) - Math.log(30)) / (Math.log(7200) - Math.log(30)), 0, 1);
-  }
 
   /** A turn time as the designs print it: 45s, 12m, 1h05. */
   function ft(secs) {
@@ -104,21 +100,6 @@
     const caps = text.match(/[A-Z]/g);
     if (caps && caps.length >= 2) return caps.slice(0, 2).join("");
     return text.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase();
-  }
-
-  /**
-   * Tiles: cards of 106 by 96 in rows of three, as in the concept, four (at 3/4 size) past nine
-   * agents and five (at 0.6) past sixteen. The canvas grows to the rows it needs.
-   */
-  function tilesLayout(count) {
-    const k = count <= 9 ? 1 : count <= 16 ? 0.75 : 0.6;
-    const cols = Math.round(3 / k);
-    const rows = Math.max(1, Math.ceil(count / cols));
-    const cells = [];
-    for (let index = 0; index < count; index += 1) {
-      cells.push({ x: 11 + (index % cols) * 106 * k, y: 8 + Math.floor(index / cols) * 96 * k });
-    }
-    return { k, cols, height: Math.round(8 + rows * 96 * k + 4), cells };
   }
 
   /**
@@ -193,9 +174,9 @@
   }
 
   /**
-   * Flip discs: a card per project, in name order, holding a disc per agent with its name under
+   * Droplets: a card per project, in name order, holding a drop per agent with its name under
    * it. Cards flow into rows (a small project shares a row, a big one takes it whole) and stretch
-   * to fill it; discs shrink from radius 24 until the cards fit in DISC_MAX_H.
+   * to fill it; drops shrink from radius 24 until the cards fit in DISC_MAX_H.
    */
   function discCards(sizes) {
     const box = DISC_BOX;
@@ -335,6 +316,58 @@
     return c.measureText(s).width;
   }
 
+  /**
+   * Whether the phone can drive the agent: a pencil for one in Terax's own terminals, an eye for
+   * one MenuTools sees elsewhere. Drawn about 2s wide around x, y.
+   */
+  function access(c, x, y, s, color, control) {
+    c.save();
+    c.translate(x, y);
+    c.strokeStyle = color;
+    c.fillStyle = color;
+    c.lineJoin = "round";
+    c.lineCap = "round";
+    if (control) {
+      c.rotate(-Math.PI / 4);
+      c.lineWidth = s * 0.62;
+      c.lineCap = "butt";
+      c.beginPath();
+      c.moveTo(-s * 0.95, 0);
+      c.lineTo(s * 0.4, 0);
+      c.stroke();
+      c.beginPath();
+      c.moveTo(s * 0.52, -s * 0.31);
+      c.lineTo(s * 1.05, 0);
+      c.lineTo(s * 0.52, s * 0.31);
+      c.closePath();
+      c.fill();
+    } else {
+      c.lineWidth = Math.max(1, s * 0.22);
+      c.beginPath();
+      c.moveTo(-s, 0);
+      c.quadraticCurveTo(0, -s * 1.15, s, 0);
+      c.quadraticCurveTo(0, s * 1.15, -s, 0);
+      c.closePath();
+      c.stroke();
+      c.beginPath();
+      c.arc(0, 0, s * 0.34, 0, TAU);
+      c.fill();
+    }
+    c.restore();
+  }
+
+  /** A name with the access mark before it, centred on x. */
+  function namedLabel(c, name, x, y, width, color, size, control) {
+    const s = size * 0.5;
+    const gap = s * 2 + 3;
+    const font = `600 ${size}px ${SANS}`;
+    const label = fit(c, name, Math.max(10, width - gap), font);
+    c.font = font;
+    const left = x - (gap + c.measureText(label).width) / 2;
+    access(c, left + s, y, s, control ? C.fg : C.muted, control);
+    txt(c, label, left + gap, y, color, size, "left", SANS, 600);
+  }
+
   /** Text cut with an ellipsis to fit width at the given font. */
   function fit(c, value, width, font) {
     const text = String(value ?? "");
@@ -376,8 +409,7 @@
     }
 
     heightOf(kind) {
-      if (kind === "tiles") return tilesLayout(this.agents.size - this.counts.idle).height + (this.counts.idle ? IDLE_ROW : 0);
-      if (kind === "discs" || kind === "droplets") return this.discsLayout().bottom + 6 + (this.counts.idle ? IDLE_ROW : 0) + DISC_FOOT;
+      if (kind === "droplets") return this.discsLayout().bottom + 6 + (this.counts.idle ? IDLE_ROW : 0) + DISC_FOOT;
       if (kind === "mosaic") return Math.max(this.mosaicLay().bottom, 90) + 6 + (this.counts.idle ? IDLE_ROW : 0) + 4;
       return HEIGHT[kind] ?? SIZE;
     }
@@ -402,7 +434,7 @@
     }
 
     setKind(kind) {
-      const next = KINDS.includes(kind) ? kind : "tiles";
+      const next = KINDS.includes(kind) ? kind : "droplets";
       if (next === this.kind) return;
       this.kind = next;
       this.waves = [];
@@ -453,6 +485,8 @@
         agent.base = body.base ?? null;
         agent.exited = body.exited === true;
         agent.subagents = body.subagents ?? 0;
+        agent.shells = body.shells ?? 0;
+        agent.control = body.control === true;
       }
       for (const key of [...this.agents.keys()]) if (!seen.has(key)) this.agents.delete(key);
       this.counts = counts;
@@ -500,12 +534,19 @@
       for (const hit of this.hits) {
         const d = hit.w ? (x >= hit.x && x <= hit.x + hit.w && y >= hit.y && y <= hit.y + hit.h ? 0 : Infinity) : Math.hypot(hit.x - x, hit.y - y);
         if (d > (hit.r ?? 0)) continue;
-        // A backdrop (a whole project card) takes a tap only when nothing on it does.
-        const rank = (hit.back ? 1e6 : 0) + d;
+        // A backdrop (a whole project card) takes a tap only when nothing on it does; a mark on a
+        // drop (its sub-agents or shells) wins over the drop.
+        const rank = (hit.back ? 1e6 : 0) + (hit.part ? -1e6 : 0) + d;
         if (!best || rank < best.rank) best = { ...hit, rank };
       }
-      if (!best) return;
-      if (best.key) this.handlers.pick(best.key);
+      // A tap beside every agent steps back one level: a picked agent goes first (its project stays
+      // picked), then the project. With an agent picked, a project card's backdrop does the same.
+      if (!best || (!best.key && this.view.focus)) {
+        if (this.view.focus || this.view.project) this.handlers.clear?.();
+        return;
+      }
+      if (best.part) this.handlers.detail?.(best.key, best.part);
+      else if (best.key) this.handlers.pick(best.key);
       else if (best.project) this.handlers.project(best.project);
       else if (best.lane) this.handlers.lane(best.lane);
     }
@@ -646,71 +687,6 @@
       c.fillRect(0, 0, SIZE, this.h);
     }
 
-    tiles(c, s, t) {
-      this.paper(c);
-      const list = this.groups().flatMap((group) => group.agents);
-      const layout = tilesLayout(list.length);
-      this.idleRow(c, layout.height + IDLE_ROW / 2 - 2);
-      if (!list.length) {
-        txt(c, this.counts.idle ? "No active agents" : "No agents", KX, layout.height / 2, C.muted, 10, "center", SANS, 600);
-        return;
-      }
-      list.forEach((a, i) => {
-        const at = layout.cells[i];
-        const v = viewOf(a.st, a.exited);
-        const k = C[v];
-        const secs = this.secs(a);
-        const f = v === "exit" ? 0 : lt(secs);
-        c.save();
-        c.translate(at.x, at.y);
-        c.scale(layout.k, layout.k);
-        c.globalAlpha = this.dimmed(a) ? 0.25 : 1;
-        rr(c, 3, 3, 100, 88, 12);
-        c.fillStyle = v === "needs" ? "#241b10" : "#17181c";
-        c.fill();
-        if (v === "needs") {
-          c.strokeStyle = rgba(k, 0.4 + 0.5 * pulse(t, 5));
-          c.lineWidth = 1.2;
-          c.stroke();
-        }
-        if (this.view.focus === a.key) {
-          rr(c, 1, 1, 104, 92, 13);
-          c.strokeStyle = "rgba(255,255,255,0.85)";
-          c.lineWidth = 1.6;
-          c.stroke();
-        }
-        rr(c, 3, 3, 100, 88, 12);
-        c.clip();
-        const rx = 25;
-        const ry = 26;
-        c.lineWidth = 3.2;
-        this.dot(c, rx, ry, 13, null, "#2a2c33");
-        if (f) {
-          c.strokeStyle = rgba(k, v === "done" ? 0.6 : 1);
-          c.lineCap = "round";
-          c.beginPath();
-          c.arc(rx, ry, 13, -TAU / 4, -TAU / 4 + f * TAU);
-          c.stroke();
-        }
-        if (v === "work") {
-          c.strokeStyle = "rgba(255,255,255,0.55)";
-          c.beginPath();
-          const head = -TAU / 4 + ((t * 0.45 + i * 0.13) % 1) * f * TAU;
-          c.arc(rx, ry, 13, head, head + 0.25);
-          c.stroke();
-        }
-        c.lineCap = "butt";
-        txt(c, a.initials, rx, ry + 0.5, v === "exit" ? C.muted : C.fg, 8.5, "center", MONO, 700);
-        if (secs > 0) txt(c, ft(secs), 94, 21, k, 13, "right", MONO, 700);
-        txt(c, v === "needs" ? "needs you" : SN[v].toLowerCase(), 94, 35, k, 7.5, "right", SANS, 600);
-        txt(c, a.name, 12, 60, v === "exit" ? C.muted : C.fg, 10, "left", SANS, 700);
-        if (v === "needs" && a.ask) txt(c, a.ask, 12, 74, k, 7.5, "left", MONO, 600);
-        else txt(c, a.project + (a.subagents ? ` · ${a.subagents} sub` : ""), 12, 74, C.muted, 8, "left", SANS, 500);
-        c.restore();
-        this.hits.push({ x: at.x + 3 * layout.k, y: at.y + 3 * layout.k, w: 100 * layout.k, h: 88 * layout.k, r: 0, key: a.key });
-      });
-    }
-
     /** The mosaic's sections for the current projects, rebuilt only when their sizes change. */
     mosaicLay() {
       const sizes = this.groups().map((group) => group.agents.length);
@@ -799,7 +775,10 @@
       if (v === "done") check(c, markX, y + 15, 3.5, k);
       else if (v === "needs") this.dot(c, markX, y + 15, 3 + pulse(t, 5) * 1.5, k);
       else this.spinner(c, markX, y + 15, 4.5, k, t, order);
-      txt(c, fit(c, a.name, tw - 32, `700 10px ${SANS}`), x + 10, y + 15.5, C.fg, 10, "left", SANS, 700);
+      // A small square has room for the name or the mark; the name wins.
+      const nameX = tw >= 72 ? x + 21 : x + 10;
+      if (tw >= 72) access(c, x + 14, y + 15.5, 4, a.control ? C.fg : C.muted, a.control);
+      txt(c, fit(c, a.name, x + tw - 22 - nameX, `700 10px ${SANS}`), nameX, y + 15.5, C.fg, 10, "left", SANS, 700);
       const dfont = v === "needs" ? MONO : SANS;
       if (h >= 80) {
         if (secs > 0) txt(c, fit(c, ft(secs), tw - 20, `700 17px ${MONO}`), x + 10, y + 40, k, 17, "left", MONO, 700);
@@ -882,7 +861,7 @@
       this.hits.push({ x, y, r: 16, lane: LANE[st] });
     }
 
-    /** The flip discs' cards for the current projects, rebuilt only when their sizes change. */
+    /** The droplets' cards for the current projects, rebuilt only when their sizes change. */
     discsLayout() {
       const groups = this.groups();
       const key = groups.map((group) => `${group.project}:${group.agents.length}`).join("|");
@@ -893,17 +872,11 @@
       return this.discLay;
     }
 
-    discs(c, s, t) {
-      s.cnt = s.cnt ?? {};
-      s.seen = s.seen ?? {};
-      this.cardPicture(c, s, t, "flipDisc");
-    }
-
     droplets(c, s, t) {
       this.cardPicture(c, s, t, "droplet");
     }
 
-    /** A card per project, a piece per agent (flip disc or droplet), with idle agents and counts. */
+    /** A card per project, a droplet per agent, with idle agents and counts. */
     cardPicture(c, s, t, piece) {
       this.navy(c);
       const groups = this.groups();
@@ -959,14 +932,15 @@
       const st = a.slot;
       const h = this.tint(a, t);
       const u = r / 31;
-      const R = r * clamp(s[key], 0.6, 1.5) * (st === "needs" ? 1 + 0.05 * pulse(t, 5) : 1);
-      const wob = (st === "work" ? 1 : st === "needs" ? 0.6 : 0.2) * u;
-      const ph = t * (st === "work" ? 2.2 : 1.2) + i * 1.7;
+      // A finished drop breathes slowly, so it reads as settled rather than frozen.
+      const breath = st === "done" && !this.reduced ? 1 + 0.018 * Math.sin(t * 1.1 + i * 1.9) : 1;
+      const R = r * clamp(s[key], 0.6, 1.5) * (st === "needs" ? 1 + 0.05 * pulse(t, 5) : breath);
+      const wob = (st === "work" ? 1.3 : st === "needs" ? 0.6 : 0.45) * u;
+      const ph = t * (st === "work" ? 1.6 : st === "needs" ? 1.2 : 0.55) + i * 1.7;
+      // A working drop also bobs a little, so it reads as busy from across the room.
+      if (st === "work" && !this.reduced) y += Math.sin(t * 1.2 + i * 1.3) * 1.1 * u;
       c.globalAlpha = this.dimmed(a) ? 0.25 : 1;
-      if (this.view.focus === a.key) {
-        c.lineWidth = 1.4;
-        this.dot(c, x, y, r + 6 * u, null, "rgba(255,255,255,0.85)");
-      }
+      const picked = this.view.focus === a.key;
       this.blobPath(c, x, y, R, wob, ph);
       const g = c.createRadialGradient(x - R * 0.35, y - R * 0.4, R * 0.1, x, y, R * 1.1);
       g.addColorStop(0, hs(h, 1, 24));
@@ -976,14 +950,22 @@
       c.shadowBlur = (st === "needs" ? 10 + 10 * pulse(t, 5) : st === "done" ? 5 : 12) * this.scale * u;
       c.fillStyle = g;
       c.fill();
+      // The picked drop lights its own edge, wobbling with it, instead of wearing a ring.
+      if (picked) {
+        c.shadowColor = hs(h, 1, 20);
+        c.shadowBlur = 14 * this.scale * u;
+        c.lineWidth = 2.2 * u;
+        c.strokeStyle = hs(h, 1, 32);
+        c.stroke();
+      }
       c.shadowBlur = 0;
       if (st === "work" && !this.reduced) {
         c.save();
         this.blobPath(c, x, y, R, wob, ph);
         c.clip();
         for (let b = 0; b < 3; b += 1) {
-          const p = (t * 0.45 + b / 3 + i * 0.13) % 1;
-          const bx = x + (b - 1) * R * 0.36 + Math.sin(t * 2 + b + i) * R * 0.06;
+          const p = (t * 0.32 + b / 3 + i * 0.13) % 1;
+          const bx = x + (b - 1) * R * 0.36 + Math.sin(t * 1.4 + b + i) * R * 0.06;
           const by = y + R * 0.7 - p * R * 1.4;
           this.dot(c, bx, by, R * (0.07 + 0.03 * (1 - p)), `rgba(255,255,255,${0.5 * (1 - p)})`);
         }
@@ -1014,10 +996,60 @@
         c.stroke();
       }
       c.restore();
-      const label = fit(c, a.name, 2 * r + 12, `600 8.5px ${SANS}`);
-      txt(c, label, x, y + r + 10, st === "needs" ? C.needs : C.muted, 8.5, "center", SANS, 600);
+      this.subDrops(c, t, a, x, y, r, h, i);
+      this.shellBadge(c, a, x, y, r);
+      namedLabel(c, a.name, x, y + r + 10, 2 * r + 12, st === "needs" ? C.needs : C.muted, 8.5, a.control);
       c.globalAlpha = 1;
       this.hits.push({ x: x - r - 6, y: y - r - 6, w: 2 * r + 12, h: 2 * r + 22, r: 0, key: a.key });
+    }
+
+    /**
+     * Sub-agents: small drops of the agent's own liquid budding off its upper right, at most
+     * three; with more, the last one carries the count of the rest.
+     */
+    subDrops(c, t, a, x, y, r, h, i) {
+      const n = Math.max(0, a.subagents | 0);
+      if (!n) return;
+      const shown = Math.min(n, SUB_DROPS);
+      const sr = Math.max(4.5, r * 0.3);
+      for (let k = 0; k < shown; k += 1) {
+        const th = SUB_ANGLES[k] + (this.reduced ? 0 : Math.sin(t * 1.6 + i + k * 2.1) * 0.06);
+        const d = r * 0.98 + (this.reduced ? 0 : Math.sin(t * 2.3 + k + i) * 0.6);
+        const sx = x + Math.cos(th) * d;
+        const sy = y - Math.sin(th) * d;
+        const g = c.createRadialGradient(sx - sr * 0.35, sy - sr * 0.4, sr * 0.1, sx, sy, sr * 1.1);
+        g.addColorStop(0, hs(h, 1, 24));
+        g.addColorStop(1, hs(h, 1, -10));
+        c.lineWidth = 1.5;
+        this.dot(c, sx, sy, sr, g, C.bg);
+        c.lineWidth = 0.8;
+        this.dot(c, sx, sy, sr, null, "rgba(255,255,255,0.55)");
+        const more = k === shown - 1 && n > SUB_DROPS ? n - SUB_DROPS + 1 : 0;
+        if (more) txt(c, `+${more}`, sx, sy + 0.5, "#0b0f1a", Math.max(6, sr * 1.05), "center", SANS, 800);
+        else this.dot(c, sx - sr * 0.3, sy - sr * 0.35, sr * 0.28, "rgba(255,255,255,0.6)");
+        this.hits.push({ x: sx, y: sy, r: Math.max(9, sr + 4), key: a.key, part: "subagents" });
+      }
+    }
+
+    /** Background shells: a square terminal badge with a prompt on the drop's upper left, with their count. */
+    shellBadge(c, a, x, y, r) {
+      const n = Math.max(0, a.shells | 0);
+      if (!n) return;
+      const size = Math.max(7, r * 0.34);
+      c.font = `800 ${size}px ${MONO}`;
+      const text = n > 1 ? `>_${n}` : ">_";
+      const w = Math.max(size * 1.9, c.measureText(text).width + size * 0.7);
+      const bh = size * 1.45;
+      const bx = x - r * 0.72 - w / 2;
+      const by = y - r * 0.72 - bh / 2;
+      rr(c, bx, by, w, bh, size * 0.32);
+      c.fillStyle = "#0b1016";
+      c.fill();
+      c.lineWidth = 1.2;
+      c.strokeStyle = C.shell;
+      c.stroke();
+      txt(c, text, bx + w / 2, by + bh / 2 + 0.5, C.shell, size, "center", MONO, 800);
+      this.hits.push({ x: bx + w / 2, y: by + bh / 2, r: Math.max(9, w / 2 + 3), key: a.key, part: "shells" });
     }
 
     /** A project's card, in the panel's own gradient. */
@@ -1049,94 +1081,6 @@
       const name = fit(c, group.project, room, `700 10px ${SANS}`);
       txt(c, name, card.x + 14, y + 0.5, this.view.project === group.project ? C.fg : "#c3c7d2", 10, "left", SANS, 700);
       this.hits.push({ x: card.x, y: card.y, w: card.w, h: card.h, r: 0, back: true, project: group.project });
-    }
-
-    /** One agent's flip disc and its name, turning over when its state changes. */
-    flipDisc(c, s, t, a, x, y, r, i) {
-      if (s.cnt[a.key] === undefined) {
-        s.cnt[a.key] = 0;
-        s.seen[a.key] = a.slotSince;
-      }
-      if (s.seen[a.key] !== a.slotSince) {
-        s.seen[a.key] = a.slotSince;
-        s.cnt[a.key] += 1;
-      }
-      const cnt = s.cnt[a.key];
-      this.spring(s, `f${a.key}`, cnt * PI, s.dt, 70, 7.5);
-      const f = s[`f${a.key}`];
-      const p = f - (cnt - 1) * PI;
-      const shown = cnt === 0 || p > PI / 2 ? a.slot : a.slotPrev;
-      const sy = Math.max(Math.abs(Math.cos(f)), 0.05);
-      const h = KH[shown];
-      const u = r / 31;
-      const dim = this.dimmed(a) ? 0.25 : 1;
-      c.globalAlpha = dim;
-      this.dot(c, x, y, r + 4 * u, "rgba(0,0,0,0.35)");
-      c.lineWidth = 1;
-      this.dot(c, x, y, r + 4 * u, null, this.view.focus === a.key ? "rgba(255,255,255,0.85)" : "rgba(255,255,255,0.07)");
-      c.save();
-      c.translate(x, y);
-      c.scale(u, u * sy);
-      const R = 31;
-      const g = c.createLinearGradient(0, -R, 0, R);
-      g.addColorStop(0, hs(h, 1, 12));
-      g.addColorStop(1, hs(h, 1, -12));
-      c.shadowColor = hs(h);
-      c.shadowBlur = (shown === "needs" ? 10 + 10 * pulse(t, 5) : shown === "done" ? 4 : 11) * this.scale * u;
-      c.beginPath();
-      c.arc(0, 0, R, 0, TAU);
-      c.fillStyle = g;
-      c.fill();
-      c.shadowBlur = 0;
-      c.strokeStyle = hs(h, 0.9, 22);
-      c.lineWidth = 1.5;
-      c.beginPath();
-      c.arc(0, 0, R - 1, 0, TAU);
-      c.stroke();
-      c.lineCap = "round";
-      c.lineJoin = "round";
-      if (shown === "work") {
-        c.strokeStyle = "rgba(6,16,28,0.25)";
-        c.lineWidth = 4;
-        c.beginPath();
-        c.arc(0, 0, 13, 0, TAU);
-        c.stroke();
-        c.strokeStyle = "rgba(255,255,255,0.95)";
-        c.beginPath();
-        c.arc(0, 0, 13, t * 4 + i, t * 4 + i + 1.9);
-        c.stroke();
-      } else if (shown === "needs") {
-        c.font = `800 30px ${SANS}`;
-        c.textAlign = "center";
-        c.textBaseline = "middle";
-        c.fillStyle = "#1a0a02";
-        c.fillText("?", 0, 2);
-      } else if (shown === "done") {
-        c.strokeStyle = "#06142e";
-        c.lineWidth = 4.5;
-        c.beginPath();
-        c.moveTo(-11, 1);
-        c.lineTo(-3, 9);
-        c.lineTo(12, -8);
-        c.stroke();
-      } else {
-        c.font = `700 17px ${MONO}`;
-        c.textAlign = "center";
-        c.textBaseline = "middle";
-        c.fillStyle = "rgba(230,232,240,0.75)";
-        c.fillText(a.initials, 0, 1);
-      }
-      c.lineCap = "butt";
-      c.lineJoin = "miter";
-      c.fillStyle = `rgba(0,0,0,${(1 - sy) * 0.55})`;
-      c.beginPath();
-      c.arc(0, 0, R, 0, TAU);
-      c.fill();
-      c.restore();
-      const label = fit(c, a.name, 2 * r + 12, `600 8.5px ${SANS}`);
-      txt(c, label, x, y + r + 10, a.st === "needs" ? C.needs : C.muted, 8.5, "center", SANS, 600);
-      c.globalAlpha = 1;
-      this.hits.push({ x: x - r - 6, y: y - r - 6, w: 2 * r + 12, h: 2 * r + 22, r: 0, key: a.key });
     }
 
     atom(c, s, t) {
@@ -1267,10 +1211,8 @@
     stateOf,
     viewOf,
     initialsOf,
-    lt,
     ft,
     hmix,
-    tilesLayout,
     mosaicLayout,
     discCards,
     orbitPoint,

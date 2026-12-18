@@ -10,7 +10,7 @@ import type { Tab } from "@/modules/tabs";
 import {
   leafIdForPty,
   leafIds,
-  leavesOnScreen,
+  leavesLookedAt,
   ptyIdForLeaf,
   subscribeAgentSignals,
   usePaneZoomStore,
@@ -449,7 +449,7 @@ export function AgentStateBridge({
   const zoomed = usePaneZoomStore((s) => s.zoomed);
   const boardVisible = useBoardTilesStore((s) => s.visible);
   const onScreen = useMemo(
-    () => leavesOnScreen(tabs, activeId, peekLeaf, zoomed, boardVisible),
+    () => leavesLookedAt(tabs, activeId, peekLeaf, zoomed, boardVisible),
     [tabs, activeId, peekLeaf, zoomed, boardVisible],
   );
   const onScreenKey = onScreen.join(",");

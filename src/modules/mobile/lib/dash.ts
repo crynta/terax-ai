@@ -156,7 +156,33 @@ export type AgentBrief = {
   /** Subagents (Claude Code's Task tool) started in this turn and still running. */
   subagents: number;
   subagentNames: string[];
+  /** Subagents launched in the background and not finished, from any turn (they outlive it). */
+  backgroundAgents: number;
+  /** Their newest descriptions (at most 12), newest first. */
+  backgroundAgentNames: string[];
+  /** Background shells (Bash with run_in_background) still running, from any turn. */
+  shells: number;
+  /** The newest of them (at most 12). */
+  shellList: BackgroundShell[];
 };
+
+export type BackgroundShell = { description: string | null; command: string };
+
+/** The background shells in an `agent_brief` reply; malformed entries are dropped. */
+export function parseShellList(value: unknown): BackgroundShell[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const { description, command } = item as Record<string, unknown>;
+    if (typeof command !== "string") return [];
+    return [
+      {
+        description: typeof description === "string" ? description : null,
+        command,
+      },
+    ];
+  });
+}
 
 export type DashAgent = {
   leaf: number;
@@ -171,6 +197,8 @@ export type DashAgent = {
   last: string | null;
   subagents: number;
   subagentNames: string[];
+  shells: number;
+  shellList: BackgroundShell[];
   /** The bottom of the screen of an agent that asks, for the phone to read its menu. */
   prompt: string | null;
 };
@@ -233,8 +261,17 @@ export function buildDash(
       files: brief ? brief.files : null,
       activity: clip(brief?.activity),
       last: clip(brief?.last),
-      subagents: settled ? 0 : (brief?.subagents ?? 0),
-      subagentNames: settled ? [] : (brief?.subagentNames ?? []),
+      // A turn's own sub-agents end with it; background ones outlive it, like shells.
+      subagents:
+        (settled ? 0 : (brief?.subagents ?? 0)) +
+        (brief?.backgroundAgents ?? 0),
+      subagentNames: [
+        ...(settled ? [] : (brief?.subagentNames ?? [])),
+        ...(brief?.backgroundAgentNames ?? []),
+      ].slice(0, 12),
+      // A background shell outlives the turn that started it.
+      shells: brief?.shells ?? 0,
+      shellList: brief?.shellList ?? [],
       prompt:
         terminal.agentStatus === "waiting"
           ? (prompts.get(terminal.leaf) ?? null)
