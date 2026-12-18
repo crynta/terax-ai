@@ -84,12 +84,19 @@ fn drain<R: Read>(
 
 fn spawn_reader<R: Read + Send + 'static>(
     name: &'static str,
-    reader: R,
+    reader: Option<R>,
     cap: usize,
     on_cap: Option<Box<dyn FnOnce() + Send>>,
 ) -> io::Result<Reader> {
     let shared = Arc::new(Mutex::new(Drained::default()));
     let (tx, done) = mpsc::channel();
+    let Some(reader) = reader else {
+        if cap != 0 || on_cap.is_some() {
+            return Err(io::Error::other("missing capture pipe"));
+        }
+        // The stream was redirected to null. Dropping tx signals EOF.
+        return Ok(Reader { shared, done });
+    };
     let writer = shared.clone();
     thread::Builder::new()
         .name(name.into())
@@ -108,8 +115,8 @@ fn collect(reader: &Reader, grace: Duration) -> Drained {
     std::mem::take(&mut *reader.shared.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// `cmd` must already pipe stdout and stderr. Blocks the calling thread, so run
-/// it on the blocking pool.
+/// Pipe each stream, or redirect it to null with a zero limit when its
+/// output is not needed. Run on the blocking pool.
 pub fn run(cmd: &mut Command, timeout: Duration, limits: Limits) -> io::Result<Captured> {
     run_with_input(cmd, timeout, limits, None)
 }
@@ -174,12 +181,6 @@ pub(crate) fn run_with_cancellation(
         let _ = terminate();
         error
     };
-    let stdout = child
-        .take_stdout()
-        .ok_or_else(|| fail(io::Error::other("no stdout pipe")))?;
-    let stderr = child
-        .take_stderr()
-        .ok_or_else(|| fail(io::Error::other("no stderr pipe")))?;
     let on_cap = limits.stop_on_stdout_cap.then(|| {
         let group = group.clone();
         let child = child.clone();
@@ -192,8 +193,9 @@ pub(crate) fn run_with_cancellation(
         }) as Box<dyn FnOnce() + Send>
     });
     let stdout_reader =
-        spawn_reader("terax-cap-out", stdout, limits.stdout, on_cap).map_err(fail)?;
-    let stderr_reader = spawn_reader("terax-cap-err", stderr, limits.stderr, None).map_err(fail)?;
+        spawn_reader("terax-cap-out", child.take_stdout(), limits.stdout, on_cap).map_err(fail)?;
+    let stderr_reader =
+        spawn_reader("terax-cap-err", child.take_stderr(), limits.stderr, None).map_err(fail)?;
     if let Some(input) = input {
         feed_stdin(&child, input).map_err(fail)?;
     }

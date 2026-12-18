@@ -17,6 +17,7 @@ pub mod parser;
 pub mod patch;
 mod plumbing;
 mod process;
+pub(super) use process::{inherited_git_env_to_strip, workspace_command};
 pub mod refs;
 pub mod review;
 #[cfg(test)]
@@ -24,7 +25,7 @@ pub(crate) mod review_tests;
 #[cfg(test)]
 mod tasks_tests;
 #[cfg(test)]
-mod testutil;
+pub(super) mod testutil;
 pub mod types;
 mod untracked;
 pub mod utils;

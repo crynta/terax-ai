@@ -212,6 +212,11 @@ export const commands = {
 	 *  the worktree may already be gone, and its watch must still be released.
 	 */
 	gitUnwatch: (repo: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_unwatch", { repo }, options),
+	pullRequestStatus: (context: PullRequestContext_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PullRequestStatus>("pull_request_status", { context }, options),
+	pullRequestsForBranches: (context: PullRequestContext_Deserialize, branches: string[], options?: InvokeOptions) => __TAURI_INVOKE<BranchPullRequest_Serialize[]>("pull_requests_for_branches", { context, branches }, options),
+	pullRequestChecks: (context: PullRequestContext_Deserialize, number: number, headCommit: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PullRequestCheck_Serialize[]>("pull_request_checks", { context, number, headCommit }, options),
+	pullRequestCreate: (context: PullRequestContext_Deserialize, request: CreatePullRequest, options?: InvokeOptions) => __TAURI_INVOKE<CreatePullRequestResult>("pull_request_create", { context, request }, options),
+	pullRequestCancel: (requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("pull_request_cancel", { requestId }, options),
 	/**
 	 *  Runs a one-shot command via the user's login shell. Output is capped and
 	 *  the process is force-killed on timeout. We deliberately do NOT pipe into
@@ -572,6 +577,18 @@ export type BranchCreated = {
 	commit: string,
 };
 
+export type BranchPullRequest = BranchPullRequest_Serialize | BranchPullRequest_Deserialize;
+
+export type BranchPullRequest_Deserialize = {
+	branch: string,
+	pullRequest?: PullRequest_Deserialize | null,
+};
+
+export type BranchPullRequest_Serialize = {
+	branch: string,
+	pullRequest: PullRequest_Serialize | null,
+};
+
 export type BufferPoint = {
 	line: number,
 	column: number,
@@ -597,6 +614,15 @@ export type ChangedPath = {
 	path: string,
 	status: FileStatus,
 };
+
+export type CheckCounts = {
+	passed: number,
+	failed: number,
+	running: number,
+	skipped: number,
+};
+
+export type CheckState = "passed" | "failed" | "running" | "skipped";
 
 export type CheckpointCreated = CheckpointCreated_Serialize | CheckpointCreated_Deserialize;
 
@@ -793,6 +819,15 @@ export type CopyResult = {
 	created: string[],
 	failed: CopyFailure[],
 };
+
+export type CreatePullRequest = {
+	title: string,
+	body: string,
+	base: string,
+	draft: boolean,
+};
+
+export type CreatePullRequestResult = { kind: "noUpstream" } | { kind: "unpushedCommits" } | { kind: "created"; number: number; url: string };
 
 export type CurrentTool = CurrentTool_Serialize | CurrentTool_Deserialize;
 
@@ -1612,6 +1647,12 @@ export type ManualUpdateInfo = {
 	releaseUrl: string,
 };
 
+export type MergeState = MergeState_Serialize | MergeState_Deserialize;
+
+export type MergeState_Deserialize = "BEHIND" | "BLOCKED" | "CLEAN" | "DIRTY" | "DRAFT" | "HAS_HOOKS" | "UNSTABLE" | string;
+
+export type MergeState_Serialize = "BEHIND" | "BLOCKED" | "CLEAN" | "DIRTY" | "DRAFT" | "HAS_HOOKS" | "UNSTABLE" | "UNKNOWN";
+
 export type Meta = {
 	root: string,
 	expanded: string[],
@@ -1976,6 +2017,84 @@ export type PtySessionDiagnostics = {
 	id: number,
 } & OutputDiagnostics;
 
+export type PullRequest = PullRequest_Serialize | PullRequest_Deserialize;
+
+export type PullRequestCheck = PullRequestCheck_Serialize | PullRequestCheck_Deserialize;
+
+export type PullRequestCheck_Deserialize = {
+	name: string,
+	state: CheckState,
+	durationMs?: number | null,
+	link?: string | null,
+};
+
+export type PullRequestCheck_Serialize = {
+	name: string,
+	state: CheckState,
+	durationMs: number | null,
+	link: string | null,
+};
+
+export type PullRequestContext = PullRequestContext_Serialize | PullRequestContext_Deserialize;
+
+export type PullRequestContext_Deserialize = {
+	requestId: string,
+	repoRoot: string,
+	workspace?: WorkspaceEnv | null,
+	repository?: PullRequestRepository | null,
+};
+
+export type PullRequestContext_Serialize = {
+	requestId: string,
+	repoRoot: string,
+	workspace: WorkspaceEnv | null,
+	repository: PullRequestRepository | null,
+};
+
+export type PullRequestError = {
+	kind: PullRequestErrorKind,
+	message: string,
+	choices: PullRequestRepository[],
+};
+
+export type PullRequestErrorKind = "invalidInput" | "outsideWorkspace" | "git" | "missing" | "tooOld" | "signedOut" | "refreshRequired" | "noGithubRemote" | "chooseRepository" | "wrongHost" | "detachedHead" | "upstreamChanged" | "headChanged" | "busy" | "cancelled" | "timedOut" | "tooLarge" | "invalidJson" | "ghFailed" | "createUnconfirmed";
+
+export type PullRequestRepository = {
+	host: string,
+	owner: string,
+	name: string,
+};
+
+export type PullRequestState = "OPEN" | "MERGED" | "CLOSED";
+
+export type PullRequestStatus = { kind: "missing" } | { kind: "tooOld" } | { kind: "signedOut" } | { kind: "refreshRequired" } | { kind: "noGithubRemote" } | { kind: "chooseRepository"; choices: PullRequestRepository[] } | { kind: "ready"; repository: PullRequestRepository };
+
+export type PullRequest_Deserialize = {
+	number: number,
+	title: string,
+	state: PullRequestState,
+	draft: boolean,
+	url: string,
+	base: string,
+	headCommit: string,
+	reviewDecision?: ReviewDecision | null,
+	mergeState: MergeState_Deserialize,
+	checks: CheckCounts,
+};
+
+export type PullRequest_Serialize = {
+	number: number,
+	title: string,
+	state: PullRequestState,
+	draft: boolean,
+	url: string,
+	base: string,
+	headCommit: string,
+	reviewDecision: ReviewDecision | null,
+	mergeState: MergeState_Serialize,
+	checks: CheckCounts,
+};
+
 export type QueueDiagnostics = {
 	sentBytes: number,
 	acknowledgedBytes: number,
@@ -2136,6 +2255,8 @@ export type RestoreReport_Serialize = {
 	safety: SafetySnapshot | null,
 	atomic: boolean,
 };
+
+export type ReviewDecision = "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED";
 
 export type RunMode = "concurrent" | "exclusive";
 

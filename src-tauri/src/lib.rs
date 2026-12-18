@@ -356,6 +356,11 @@ command_group!(
         git::commands_review::git_upstream_info,
         git::commands_review::git_watch,
         git::commands_review::git_unwatch,
+        modules::pull_requests::pull_request_status,
+        modules::pull_requests::pull_requests_for_branches,
+        modules::pull_requests::pull_request_checks,
+        modules::pull_requests::pull_request_create,
+        modules::pull_requests::pull_request_cancel,
         shell::shell_run_command,
         shell::shell_session_open,
         shell::shell_session_run,
@@ -559,6 +564,11 @@ pub fn run() {
                 if let Some(state) = webview.try_state::<net::AiStreamState>() {
                     state.cancel_window(webview.window().label());
                 }
+                if let Some(state) =
+                    webview.try_state::<modules::pull_requests::PullRequestService>()
+                {
+                    state.cancel_window(webview.window().label());
+                }
                 if let Some(state) = webview.try_state::<lsp::LspState>() {
                     state.close_window(webview.label());
                 }
@@ -623,6 +633,7 @@ pub fn run() {
         .manage(fs::watch::FsWatchState::default())
         .manage(fs::assets::AssetGrants::default())
         .manage(git::watch::GitWatchState::default())
+        .manage(modules::pull_requests::PullRequestService::default())
         .manage(history::HistoryState::default())
         .manage(lsp::LspState::default())
         .manage(fs::supersede::Supersede::default())
@@ -696,6 +707,11 @@ pub fn run() {
                         resources.close_window(&label);
                     }
                     if let Some(state) = app.try_state::<net::AiStreamState>() {
+                        state.cancel_window(&label);
+                    }
+                    if let Some(state) =
+                        app.try_state::<modules::pull_requests::PullRequestService>()
+                    {
                         state.cancel_window(&label);
                     }
                     if let Some(state) = app.try_state::<lsp::LspState>() {

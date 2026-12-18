@@ -1,4 +1,4 @@
-mod env;
+pub(super) mod env;
 mod framing;
 mod session;
 

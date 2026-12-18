@@ -21,6 +21,7 @@ pub mod net;
 pub mod palette;
 pub mod proc;
 pub mod pty;
+pub mod pull_requests;
 pub mod runtime;
 pub mod scm;
 pub mod secrets;
