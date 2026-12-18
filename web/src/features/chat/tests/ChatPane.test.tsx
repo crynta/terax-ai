@@ -172,6 +172,99 @@ const delta = (text: string) => ({
   value: { type: "textDelta", data: text },
 });
 
+it("keeps a single leading disclosure open as the provider interleaves summary and text", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  const summary = (text: string) => ({
+    type: "wire",
+    value: { type: "reasoningDelta", data: { text } },
+  });
+  const first = [step, delta("Result"), summary("First note")];
+  view.publish(first);
+  const title = await view.findByText("Reasoning");
+  const details = title.closest("details");
+  expect(details?.nextElementSibling?.textContent).toContain("Result");
+  fireEvent.click(title);
+  await view.findByText("First note");
+  view.publish([...first, delta("Second line"), summary("Second note")]);
+  await view.findByText("Second note");
+  expect(view.getAllByText("Reasoning")).toEqual([title]);
+  expect(details?.open).toBe(true);
+  expect(details?.textContent).toContain("First note");
+  expect(view.getByText("Second line").closest("details")).toBeNull();
+});
+
+it("groups only nonempty summaries within each saved reply and keeps tool order", async () => {
+  const view = fixture();
+  const read = (path: string) => ({
+    type: "tool-read_file",
+    state: "output-available",
+    toolCallId: path,
+    input: { path },
+  });
+  const reply: Value = {
+    id: "first",
+    role: "assistant",
+    parts: [
+      { type: "text", text: "First answer" },
+      { type: "reasoning", text: "Earlier note" },
+      read("a.ts"),
+      { type: "reasoning", text: "\t \n" },
+      read("b.ts"),
+      { type: "reasoning", text: "" },
+      { ...read("c.ts"), state: "approval-requested" },
+      read("d.ts"),
+      { type: "reasoning", text: "Later note" },
+      { ...read("e.ts"), output: { ok: false, error: "File unavailable" } },
+      { type: "text", text: "After files" },
+    ],
+  };
+  const original = structuredClone(reply);
+  view.setHistory([
+    reply,
+    {
+      id: "empty",
+      role: "assistant",
+      parts: [
+        { type: "reasoning", text: "" },
+        { type: "reasoning", text: " \r\n\t" },
+        { type: "text", text: "No notes" },
+      ],
+    },
+    {
+      id: "next",
+      role: "assistant",
+      parts: [{ type: "reasoning", text: "Other reply" }],
+    },
+  ]);
+  const first = await view.findByText("First answer");
+  const summaries = view.getAllByText("Reasoning");
+  expect(summaries).toHaveLength(2);
+  const files = view.getByText("2 files");
+  expect(files.closest("details")?.textContent).not.toContain("c.ts");
+  expect(
+    view.getByText("Approval requested").closest("details")?.textContent,
+  ).toContain("c.ts");
+  expect(view.getByText("Failed").closest("details")?.textContent).toContain(
+    "e.ts",
+  );
+  expect(view.getByText("File unavailable")).toBeTruthy();
+  expect(
+    first.compareDocumentPosition(files) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    files.compareDocumentPosition(view.getByText("After files")) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  fireEvent.click(summaries[0]);
+  await view.findByText("Earlier note");
+  expect(view.getByText("Later note").closest("details")).toBe(
+    summaries[0].closest("details"),
+  );
+  expect(view.queryByText("Other reply")).toBeNull();
+  expect(reply).toEqual(original);
+});
+
 it("renders streaming deltas once and follows content until the reader scrolls up", async () => {
   const view = fixture();
   await view.findByText("Ask Terax anything");
@@ -319,7 +412,9 @@ it("shows a saved legacy model but only offers current models for new turns", as
   const trigger = view.getByRole("button", { name: "Model" });
   expect(trigger.textContent).toContain("Grok Build 0.1");
   fireEvent.click(trigger);
-  const search = await screen.findByRole("searchbox", { name: "Search models" });
+  const search = await screen.findByRole("searchbox", {
+    name: "Search models",
+  });
   expect(screen.queryByRole("button", { name: "Grok Build 0.1" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Recent" }));
   flush();
