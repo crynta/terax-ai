@@ -278,6 +278,23 @@ async fn overlapping_untracked_and_tracked_paths_are_never_counted_twice() {
     assert_eq!((lines.files, lines.added, lines.removed), (2, 2, 1));
 }
 
+#[test]
+fn a_cached_deletion_after_status_is_not_a_net_deletion() {
+    let repo = TestRepo::new();
+    repo.write("README.md", "updated\n");
+    repo.git(&["add", "README.md"]);
+    let (root, entries) =
+        worktree::listed_repository(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let (before, _) = state::status(&root, &entries[0]).unwrap();
+    repo.git(&["rm", "-q", "--cached", "README.md"]);
+    assert!(state::line_totals(&root, &before, vec![]).is_none());
+
+    fs::remove_file(repo.root.join("README.md")).unwrap();
+    let (deleted, _) = state::status(&root, &entries[0]).unwrap();
+    let lines = state::line_totals(&root, &deleted, vec![]).unwrap();
+    assert_eq!((lines.files, lines.added, lines.removed), (1, 0, 1));
+}
+
 #[tokio::test]
 async fn binary_files_count_towards_the_untracked_scan_limit() {
     use crate::modules::git::review::{diff_summary, GitDiffScope, UNTRACKED_COUNT_FILES};

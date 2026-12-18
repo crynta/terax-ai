@@ -207,11 +207,21 @@ pub(super) fn line_totals(
     let mut additional: HashSet<_> = untracked.into_iter().collect();
     for file in &files {
         additions.remove(file.path.as_str());
-        if (additional.remove(&file.path) && file.status == diff::FileStatus::Deleted)
-            || file
-                .old_path
-                .as_ref()
-                .is_some_and(|p| additional.contains(p))
+        let was_untracked = additional.remove(&file.path);
+        if file.status == diff::FileStatus::Deleted {
+            // rm --cached can run after status. Only a missing path proves
+            // the deletion in the diff also happened in the checkout.
+            let path = paths::child(&repo.local_path, &file.path).ok()?;
+            if was_untracked
+                || !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                return None;
+            }
+        }
+        if file
+            .old_path
+            .as_ref()
+            .is_some_and(|p| additional.contains(p))
         {
             return None;
         }
