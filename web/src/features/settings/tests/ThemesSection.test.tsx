@@ -198,13 +198,15 @@ it("hands theme editing off before closing and removes an active custom theme", 
   );
 });
 
-it("keeps settings open for a retry if the editor misses the theme request", async () => {
+it("keeps settings open for a retry if sending the edit request fails", async () => {
   const view = mount();
   const edit = view.getByRole("button", { name: "Edit My custom theme" });
   ipc.emit.mockRejectedValueOnce(new Error("window unavailable"));
-  fireEvent.click(edit);
+  edit.click();
+  edit.click();
   flush();
   await vi.waitFor(() => expect(edit.hasAttribute("disabled")).toBe(false));
+  expect(ipc.emit).toHaveBeenCalledOnce();
   expect(ipc.close).not.toHaveBeenCalled();
   fireEvent.click(edit);
   await vi.waitFor(() => expect(ipc.close).toHaveBeenCalledOnce());
@@ -215,11 +217,29 @@ it("keeps the local theme file when the native delete fails", async () => {
   const view = mount({ themeId: "terax-default" });
   const remove = view.getByRole("button", { name: "Remove My custom theme" });
   ipc.themesCustomDelete.mockRejectedValueOnce(new Error("save failed"));
-  fireEvent.click(remove);
+  remove.click();
+  remove.click();
   flush();
   await vi.waitFor(() => expect(remove.hasAttribute("disabled")).toBe(false));
-  expect(ipc.themesCustomDelete).toHaveBeenCalledWith(customTheme.id);
+  expect(ipc.themesCustomDelete).toHaveBeenCalledExactlyOnceWith(
+    customTheme.id,
+  );
   expect(ipc.fsDelete).not.toHaveBeenCalled();
+
+  remove.click();
+  await vi.waitFor(() => expect(ipc.fsDelete).toHaveBeenCalledOnce());
+  expect(ipc.themesCustomDelete).toHaveBeenCalledTimes(2);
+});
+
+it("imports a theme once if a drop follows the file selection immediately", async () => {
+  const view = mount();
+  const file = new File([JSON.stringify(customTheme)], "custom.terax-theme");
+  const input = view.getByLabelText("Theme files");
+  Object.defineProperty(input, "files", { value: [file] });
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  fireEvent.drop(input, { dataTransfer: { files: [file] } });
+  await vi.waitFor(() => expect(ipc.settingsUpdate).toHaveBeenCalledOnce());
+  expect(ipc.themesCustomSave).toHaveBeenCalledOnce();
 });
 
 it.each(["missing", "a directory"])(
