@@ -261,6 +261,50 @@ it("retains a newer maximize while an earlier focus update is delivered", () => 
   ]);
 });
 
+it.each(["close", "switch", "unmount"] as const)(
+  "ignores a stale focus failure after %s",
+  async (change) => {
+    const third = { kind: "leaf", id: 4 } as const;
+    const [tab, setTab] = createSignal<Tab>(terminal);
+    const [visible, setVisible] = createSignal(true);
+    const onError = vi.fn();
+    let reject!: (error: Error) => void;
+    const request = new Promise<never>((_, fail) => {
+      reject = fail;
+    });
+    vi.mocked(commands.workspacePane).mockReturnValueOnce(request);
+    const ui = render(() => (
+      <PaneTree tab={tab()} visible={visible()} onError={onError} />
+    ));
+    const panes = () =>
+      ui.container.querySelectorAll<HTMLElement>("[data-pane-leaf]");
+    fireEvent.click(ui.getAllByRole("button", { name: "Maximize pane" })[1]);
+    flush();
+    if (change === "unmount") ui.unmount();
+    else if (change === "close") {
+      setVisible(false);
+      setTab({ ...terminal, tree: { ...split, children: [left, third] } });
+      flush();
+      setVisible(true);
+      flush();
+      fireEvent.mouseDown(panes()[0]);
+      expect(commands.workspacePane).toHaveBeenCalledOnce();
+    } else {
+      fireEvent.mouseDown(panes()[0]);
+      expect(commands.workspacePane).toHaveBeenCalledTimes(2);
+    }
+    reject(new Error("Pane disappeared"));
+    await expect(request).rejects.toThrow("Pane disappeared");
+    flush();
+    expect(onError).not.toHaveBeenCalled();
+    if (change === "switch") {
+      setTab({ ...terminal, activeLeafId: right.id });
+      flush();
+    }
+    expect(ui.queryByRole("button", { name: "Restore panes" })).toBeNull();
+  },
+);
+
 it("allows a pointer to change the requested focus back before a reply", () => {
   const ui = render(() => <PaneTree tab={terminal} />);
   const [first, second] =

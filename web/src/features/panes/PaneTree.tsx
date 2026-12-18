@@ -21,6 +21,7 @@ import {
   createMemo,
   createSignal,
   For,
+  onCleanup,
   onSettled,
   Show,
 } from "solid-js";
@@ -297,7 +298,7 @@ function TerminalTree(props: {
 }) {
   let element!: HTMLDivElement;
   const [maximizedLeaf, setMaximizedLeaf] = createSignal<number>();
-  const maximized = () => {
+  const maximized = createMemo(() => {
     const id = maximizedLeaf();
     return id !== undefined &&
       props.tab.tree.kind === "split" &&
@@ -305,8 +306,11 @@ function TerminalTree(props: {
       containsLeaf(props.tab.tree, id)
       ? id
       : undefined;
-  };
+  });
   let pendingFocus: { leafId: number } | undefined;
+  onCleanup(() => {
+    pendingFocus = undefined;
+  });
 
   createEffect(
     () => {
@@ -331,6 +335,7 @@ function TerminalTree(props: {
       await commands.workspacePane(props.tab.id, action);
       return true;
     } catch (error) {
+      if (action.kind === "focus" && action !== pendingFocus) return false;
       if (props.onError) props.onError(error);
       else console.error("Could not update pane layout", error);
       return false;
@@ -343,9 +348,10 @@ function TerminalTree(props: {
       (!pendingFocus && props.tab.activeLeafId === leafId)
     )
       return;
-    const pending = { leafId };
+    const pending = { kind: "focus", leafId } as const;
     pendingFocus = pending;
-    void send({ kind: "focus", leafId }).then((focused) => {
+    setMaximizedLeaf((id) => (id === leafId ? id : undefined));
+    void send(pending).then((focused) => {
       if (pendingFocus !== pending) return;
       pendingFocus = undefined;
       if (!focused) setMaximizedLeaf((id) => (id === leafId ? undefined : id));
@@ -356,13 +362,16 @@ function TerminalTree(props: {
     props.visible ? props.tab.activeLeafId : undefined,
   );
   createEffect(
-    () =>
-      props.tab.tree.kind === "split" ? props.tab.activeLeafId : undefined,
-    (id, previous) => {
-      if (id === previous) return;
-      setMaximizedLeaf((current) =>
-        id === undefined || current === previous ? undefined : current,
-      );
+    () => [props.tab.tree, props.tab.activeLeafId] as const,
+    ([tree, active], previous) => {
+      // The focused pane can stay the same while a pending target closes.
+      if (pendingFocus && !containsLeaf(tree, pendingFocus.leafId))
+        pendingFocus = undefined;
+      setMaximizedLeaf((current) => {
+        if (current === undefined || tree.kind !== "split") return;
+        if (current === previous?.[1] && current !== active) return;
+        return containsLeaf(tree, current) ? current : undefined;
+      });
     },
   );
   createEffect(activeLeaf, (id) => {
