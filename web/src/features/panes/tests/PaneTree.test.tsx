@@ -333,6 +333,35 @@ it.each([false, true])(
   },
 );
 
+it("follows a workspace cycle received before the maximize reply", async () => {
+  const [active, setActive] = createSignal<number>(left.id);
+  let finish!: () => void;
+  vi.mocked(commands.workspacePane).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve(null);
+    }),
+  );
+  const ui = render(() => (
+    <PaneTree tab={{ ...terminal, activeLeafId: active() }} />
+  ));
+  const [first, second] = ui.getAllByRole("button", { name: "Maximize pane" });
+  fireEvent.click(second);
+  setActive(right.id);
+  flush();
+  expect(ui.getByRole("button", { name: "Restore panes" })).toBe(second);
+  setActive(left.id);
+  flush();
+  finish();
+  await vi.waitFor(() => {
+    expect(document.activeElement).toBe(first.closest("[data-pane-leaf]"));
+    expect(ui.queryByRole("button", { name: "Restore panes" })).toBeNull();
+  });
+  setActive(right.id);
+  flush();
+  expect(ui.queryByRole("button", { name: "Restore panes" })).toBeNull();
+  expect(commands.workspacePane).toHaveBeenCalledOnce();
+});
+
 it("applies the workspace focus if the last keyboard move fails", async () => {
   const [active, setActive] = createSignal(1);
   const onError = vi.fn();

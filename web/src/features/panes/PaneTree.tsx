@@ -355,8 +355,9 @@ function TerminalTree(props: {
     void send(pending).then((focused) => {
       if (pendingFocus !== pending) return;
       pendingFocus = undefined;
+      // A pane cycle can publish another active leaf before this reply.
+      syncFocus(props.tab.tree, props.tab.activeLeafId);
       if (!focused) {
-        setActiveLeafId(props.tab.activeLeafId);
         setMaximizedLeaf((id) => (id === leafId ? undefined : id));
       }
     });
@@ -365,26 +366,28 @@ function TerminalTree(props: {
   const activeLeaf = createMemo(() =>
     props.visible ? activeLeafId() : undefined,
   );
+  function syncFocus(tree: PaneNode, active: number) {
+    // The focused pane can stay the same while a pending target closes.
+    if (pendingFocus && !containsLeaf(tree, pendingFocus.leafId))
+      pendingFocus = undefined;
+    const previous = untrack(activeLeafId);
+    const next =
+      pendingFocus &&
+      pendingFocus.leafId !== active &&
+      containsLeaf(tree, previous)
+        ? previous
+        : active;
+    setActiveLeafId(next);
+    setMaximizedLeaf((current) => {
+      if (current === undefined || tree.kind !== "split") return;
+      if (current === previous && current !== next) return;
+      return containsLeaf(tree, current) ? current : undefined;
+    });
+  }
+
   createEffect(
     () => [props.tab.tree, props.tab.activeLeafId] as const,
-    ([tree, active]) => {
-      // The focused pane can stay the same while a pending target closes.
-      if (pendingFocus && !containsLeaf(tree, pendingFocus.leafId))
-        pendingFocus = undefined;
-      const previous = untrack(activeLeafId);
-      const next =
-        pendingFocus &&
-        pendingFocus.leafId !== active &&
-        containsLeaf(tree, previous)
-          ? previous
-          : active;
-      setActiveLeafId(next);
-      setMaximizedLeaf((current) => {
-        if (current === undefined || tree.kind !== "split") return;
-        if (current === previous && current !== next) return;
-        return containsLeaf(tree, current) ? current : undefined;
-      });
-    },
+    ([tree, active]) => syncFocus(tree, active),
   );
   createEffect(activeLeaf, (id) => {
     if (id === undefined) return;
