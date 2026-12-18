@@ -109,15 +109,21 @@ try {
       for (const renderer of ["webgl", "webgpu"]) {
         const page = await browser.newPage({ viewport: { width: 1100, height: 720 }, deviceScaleFactor: dpr });
         const pageErrors = [];
+        const startupError = Promise.withResolvers();
         page.on("console", (message) => {
           if (message.type() === "error") console.error(message.text());
         });
         page.on("pageerror", (error) => {
-          pageErrors.push(error.message);
-          console.error(error);
+          const failure = new Error(`${renderer} failed at DPR ${dpr} (${error.message})`, { cause: error });
+          pageErrors.push(failure);
+          startupError.reject(failure);
         });
-        await page.goto(`${url}/?renderer=${renderer}&pattern=empty&w=1001&h=641&aw=1001&ah=641`);
-        await page.waitForFunction(() => !!window.harness);
+        // A failed renderer never publishes the harness. Surface its error immediately.
+        await Promise.race([
+          startupError.promise,
+          page.goto(`${url}/?renderer=${renderer}&pattern=empty&w=1001&h=641&aw=1001&ah=641`)
+            .then(() => page.waitForFunction(() => !!window.harness)),
+        ]);
         for (const [index, origin] of origins.entries()) {
           await page.evaluate(async ({ x, y }) => {
             const area = document.querySelector("#stage");

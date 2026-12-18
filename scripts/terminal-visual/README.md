@@ -39,7 +39,9 @@ screen while hidden. It then scrolls one screen of output, half before and half
 during a tab switch, and scrolls back. The `restored` and `history` comparisons
 use the original texture so a stale glyph or a missing line fails the gate.
 The harness runs the Ghostty WASM model with the production WebGL and WebGPU
-surfaces. It does not launch a native shell.
+surfaces. It does not launch a native shell. A failed startup reports the renderer
+and display scale. A WebGPU submission that takes more than ten seconds fails
+the capture so the test cannot mistake an unfinished frame for stale text.
 
 The #1357 reproduction at origin (11, 21), 1001 × 641 CSS px, on macOS Chromium:
 
