@@ -647,11 +647,7 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
   }
 
   selectionText(selection: TerminalBufferSelection): string {
-    let {
-      anchor: start,
-      focus: end,
-      rectangular,
-    } = this.trackedSelection() ?? selection;
+    let { anchor: start, focus: end, rectangular } = selection;
     // Ghostty handles both directions within a row.
     if (start.line > end.line) [start, end] = [end, start];
     // Ghostty distinguishes typed spaces at a soft wrap from wide-cell padding.

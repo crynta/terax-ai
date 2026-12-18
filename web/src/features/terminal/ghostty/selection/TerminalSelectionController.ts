@@ -38,6 +38,7 @@ export class TerminalSelectionController {
   private selection: TerminalBufferSelection | null = null;
   private anchorRange: { readonly start: number; readonly end: number } | null =
     null;
+  #dragRight: number | null = null;
   private mode: SelectionMode = "character";
   private pointerId: number | null = null;
   #pendingMouseDrag = false;
@@ -66,7 +67,13 @@ export class TerminalSelectionController {
   }
 
   get value(): TerminalBufferSelection | null {
-    return this.meaningful ? this.selection : null;
+    if (!this.meaningful || !this.selection) return null;
+    if (this.#dragRight === null) return this.selection;
+    const column = Math.min(this.#dragRight, this.options.model.cols - 1);
+    return {
+      ...this.selection,
+      anchor: { line: this.selection.anchor.line, column },
+    };
   }
 
   text(): string | null {
@@ -102,14 +109,13 @@ export class TerminalSelectionController {
       return false;
     }
     // Pruning old rows shifts the pin without moving its column. Keep both
-    // edges even when that row is outside the native viewport. A rectangle
-    // can also extend its corner past the original word.
+    // edges even when that row is outside the native viewport.
     const keepRange =
       this.anchorRange &&
       this.selection &&
       this.anchorRange.end < this.options.model.cols &&
-      (this.selection.anchor.column === tracked?.anchor.column ||
-        this.selection.anchor.column > this.anchorRange.end);
+      this.selection.anchor.column === tracked?.anchor.column;
+    if (!tracked?.rectangular) this.#dragRight = null;
     this.selection = tracked;
     this.meaningful =
       tracked !== null && (this.meaningful || this.pointerId === null);
@@ -141,6 +147,13 @@ export class TerminalSelectionController {
     target.ownerDocument.defaultView?.removeEventListener("blur", this.suspend);
     if (target.hasPointerCapture(pointerId))
       target.releasePointerCapture(pointerId);
+
+    if (this.#dragRight !== null) {
+      this.reconcile();
+      if (this.#dragRight === null) return;
+      this.selection = this.value;
+      this.commitSelection();
+    }
 
     // Drop a pending click, but never clear a finished or already pruned range.
     if (!this.meaningful && this.selection) {
@@ -283,7 +296,7 @@ export class TerminalSelectionController {
       focusRange,
       this.selection.rectangular || event.altKey,
     );
-    if (selectionsEqual(this.selection, selection)) return;
+    if (selectionsEqual(this.value ?? this.selection, selection)) return;
     if (event instanceof Event) selectionChangedByPointer.add(event);
     this.selection = selection;
     this.meaningful = true;
@@ -419,7 +432,24 @@ export class TerminalSelectionController {
   }
 
   private commitSelection(): void {
-    // Native pins preserve the pending drag anchor across output and reflow.
+    // A longer word can extend a rectangle past both ends of the first word.
+    // Pin the first word during the drag. The outer corner can wrap to a
+    // different row during resize, so only pin that corner on release.
+    this.#dragRight = null;
+    if (
+      this.selection &&
+      this.anchorRange &&
+      this.selection.anchor.column > this.anchorRange.end
+    ) {
+      this.#dragRight = this.selection.anchor.column;
+      this.selection = {
+        ...this.selection,
+        anchor: {
+          line: this.selection.anchor.line,
+          column: this.anchorRange.end,
+        },
+      };
+    }
     this.options.model.setSelection?.(this.selection);
   }
 }

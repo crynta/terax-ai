@@ -328,7 +328,7 @@ describe("terminal selection pointer ownership", () => {
         cols: 80,
         rows: 24,
       });
-      const { target, controller, pointer } = dragFixture(model);
+      const { altDoubleClick, controller, pointer } = dragFixture(model);
       try {
         model.write(
           new TextEncoder().encode(
@@ -345,17 +345,7 @@ describe("terminal selection pointer ownership", () => {
           [35, 50, 35, 70, nested],
           [35, 70, 35, 50, nested],
         ] as const) {
-          const start = { clientX, clientY, altKey: true };
-          target.dispatchEvent(
-            new PointerEvent("pointerdown", {
-              ...start,
-              pointerId: 1,
-              pointerType: "mouse",
-            }),
-          );
-          target.dispatchEvent(
-            new MouseEvent("mousedown", { ...start, detail: 2 }),
-          );
+          altDoubleClick(clientX, clientY);
           pointer("pointerup", endX, endY);
           expect(controller.text()).toBe(text);
         }
@@ -479,10 +469,82 @@ describe("terminal selection pointer ownership", () => {
     }
   });
 
+  it.each(["ghostty-vt", "ghostty-vt-scalar"])(
+    "keeps the original word when the far corner of an Alt drag wraps (%s)",
+    async (artifact) => {
+      const bytes = await readFile(ghosttyWasmPath(`${artifact}.wasm`));
+      const core = await TeraxGhostty.loadBytes(Uint8Array.from(bytes).buffer);
+      const model = new AdaptedGhosttyTerminalModel(core, {
+        backend: "ghostty-webgpu",
+        cols: 36,
+        rows: 9,
+      });
+      const { altDoubleClick, controller, pointer } = dragFixture(model);
+      try {
+        model.write(
+          new TextEncoder().encode(
+            "     cat abcdefghijklmnop\r\nabcdefghijklmnopqrstuv\r\n     dog xyz",
+          ),
+        );
+        altDoubleClick(65, 10);
+        pointer("pointermove", 25, 30);
+        expect(controller.text()).toBe(
+          "     cat abcdefghijklm\nabcdefghijklmnopqrstuv",
+        );
+
+        // The right edge wraps onto a new row. The original word doesn't.
+        model.resize(12, 9);
+        controller.reconcile();
+        pointer("pointerup", 65, 110);
+        expect(controller.text()).toBe("cat\nijk\n\nfgh\nrst\ndog");
+        expect(model.trackedSelection()).toEqual(controller.value);
+      } finally {
+        controller.dispose();
+        model.dispose();
+      }
+    },
+  );
+
+  it.each(["unchanged", "pruned", "replaced"])(
+    "keeps the current selection on blur after an Alt drag (%s)",
+    (end) => {
+      const { controller, model, pointer, altDoubleClick } = dragFixture();
+      vi.spyOn(model, "readCellLine").mockImplementation((line) =>
+        Array.from(line === 0 ? "   cat " : "longword"),
+      );
+      try {
+        altDoubleClick(45, 10);
+        pointer("pointermove", 15, 30);
+        const rectangle = controller.value;
+        expect(rectangle?.anchor.column).toBe(7);
+        const replacement = {
+          anchor: { line: 2, column: 0 },
+          focus: { line: 2, column: 1 },
+          rectangular: false,
+        };
+        if (end === "pruned") model.setSelection?.(null);
+        if (end === "replaced") model.setSelection?.(replacement);
+        const commit = vi.spyOn(model, "setSelection");
+        window.dispatchEvent(new Event("blur"));
+        expect(commit).toHaveBeenCalledTimes(end === "unchanged" ? 1 : 0);
+        const expected =
+          end === "unchanged"
+            ? rectangle
+            : end === "pruned"
+              ? null
+              : replacement;
+        expect(controller.value).toEqual(expected);
+        expect(model.trackedSelection?.()).toEqual(expected);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
   it.each([80, 12])(
     "keeps the original word when older rows are pruned mid-drag at %i columns",
     (cols) => {
-      const { controller, model, target, pointer } = dragFixture();
+      const { controller, model, altDoubleClick, pointer } = dragFixture();
       const lines = [
         "history",
         "     cat xyz",
@@ -493,29 +555,21 @@ describe("terminal selection pointer ownership", () => {
         Array.from(lines[line]?.padEnd(model.cols).slice(0, model.cols) ?? ""),
       );
       try {
-        const start = { clientX: 65, clientY: 30, altKey: true };
-        target.dispatchEvent(
-          new PointerEvent("pointerdown", {
-            ...start,
-            pointerId: 1,
-            pointerType: "mouse",
-          }),
-        );
-        target.dispatchEvent(
-          new MouseEvent("mousedown", { ...start, detail: 2 }),
-        );
+        altDoubleClick(65, 30);
         pointer("pointermove", 15, 50);
         expect(controller.normalizedBounds()).toMatchObject({
           left: 0,
           right: 13,
         });
 
-        // Both pinned rows survive. The corner beyond "cat" may also be clipped.
+        // Prune one line above the two pins, just as Ghostty does.
+        const pinned = model.trackedSelection?.();
+        if (!pinned) throw new Error("Missing drag selection");
         lines.shift();
         Object.assign(model, { cols });
         model.setSelection?.({
-          anchor: { line: 0, column: Math.min(cols - 1, 13) },
-          focus: { line: 1, column: 0 },
+          anchor: { line: 0, column: Math.min(cols - 1, pinned.anchor.column) },
+          focus: { line: 1, column: pinned.focus.column },
           rectangular: true,
         });
         pointer("pointerup", 65, 50);
@@ -1068,6 +1122,19 @@ function dragFixture(
           clientY,
         }),
       ),
+    altDoubleClick: (clientX: number, clientY: number) => {
+      const start = { clientX, clientY, altKey: true };
+      target.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          ...start,
+          pointerId: 1,
+          pointerType: "mouse",
+        }),
+      );
+      target.dispatchEvent(
+        new MouseEvent("mousedown", { ...start, detail: 2 }),
+      );
+    },
     mouseDown: (detail: number, clientX: number) =>
       target.dispatchEvent(
         Object.assign(new Event("mousedown", { cancelable: true }), {
