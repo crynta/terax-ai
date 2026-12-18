@@ -412,6 +412,48 @@ describe("editor language server", () => {
     }
   });
 
+  it("shares the surviving server after a memory limit stops the first draft", async () => {
+    const first = fakeServer();
+    const second = fakeServer();
+    const transport = vi
+      .fn()
+      .mockResolvedValueOnce(first.transport)
+      .mockResolvedValueOnce(second.transport);
+    const service = controller(first, undefined, transport);
+    try {
+      const original = await service.acquireDocExtension(doc(file, 1));
+      const draft = await service.acquireDocExtension(doc(file, 2));
+      first.spawn.mock.calls[0][2].onmessage({
+        code: null,
+        reason: "Memory limit",
+        stderrTail: "",
+      });
+
+      const other = await service.acquireDocExtension(
+        doc("/project/util.ts", 3),
+      );
+      expect(other).not.toBeNull();
+      other?.saved();
+      await vi.waitFor(() =>
+        expect(second.messages).toContainEqual(
+          expect.objectContaining({
+            method: "textDocument/didSave",
+            params: {
+              textDocument: { uri: "file:///project/util.ts" },
+            },
+          }),
+        ),
+      );
+      expect(await service.acquireDocExtension(doc(file, 1))).toBeNull();
+      expect(transport).toHaveBeenCalledTimes(2);
+      other?.release();
+      draft?.release();
+      original?.release();
+    } finally {
+      await service.dispose();
+    }
+  });
+
   it("closes a document once after its tab releases the last handle", async () => {
     const server = fakeServer();
     const service = controller(server);

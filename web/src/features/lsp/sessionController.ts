@@ -144,14 +144,14 @@ export function createLspSessionController(platform: Platform) {
     const uri = pathToFileUri(drivePathKey(path) ?? path);
     const languageId = preset.languages[langId] ?? langId;
     const mod = await import("@/features/lsp/lib/client");
-    // Two restored tabs can own different drafts of the same URI, even
-    // after a rename has made their paths identical.
-    const existing = [...sessions.values()].find(
-      (s) =>
-        s.preset.id === preset.id &&
-        s.root === rootPath &&
-        s.refs.get(uri)?.tabId === tabId,
+    const project = [...sessions.values()].filter(
+      (s) => !s.closing && s.preset.id === preset.id && s.root === rootPath,
     );
+    // Two tabs may hold different drafts of one URI. Keep each draft on
+    // its server and try other running servers before starting one.
+    const existing =
+      project.find((s) => s.refs.get(uri)?.tabId === tabId) ??
+      project.find((s) => !s.refs.has(uri));
     let managed = await acquireSession(preset, rootPath, existing?.slot ?? 0);
     for (let slot = 1; managed && !managed.closing; slot++) {
       const owner = managed.refs.get(uri);
