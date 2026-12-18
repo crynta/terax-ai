@@ -8,6 +8,9 @@ overrides:
   '@lezer/highlight': 1.2.5
   codemirror-languageserver@1>marked: 17.0.6
 
+patchedDependencies:
+  '@codemirror/search@6.7.3': 5d5cf4287f5ab65f4b3fadaff8a4aa93577245874ec9020aaa13197445c3f545
+
 importers:
 
   .:
@@ -61,8 +64,8 @@ importers:
         specifier: ^6.12.2
         version: 6.12.2
       '@codemirror/search':
-        specifier: ^6.7.2
-        version: 6.7.2
+        specifier: ^6.7.3
+        version: 6.7.3(patch_hash=5d5cf4287f5ab65f4b3fadaff8a4aa93577245874ec9020aaa13197445c3f545)
       '@codemirror/state':
         specifier: ^6.7.6
         version: 6.7.6
@@ -92,7 +95,7 @@ importers:
         version: 6.0.0(@codemirror/autocomplete@6.20.3)(@codemirror/lang-css@6.3.1)(@codemirror/lang-html@6.4.12)(@codemirror/lang-javascript@6.2.5)(@codemirror/language@6.12.4)(@codemirror/state@6.7.6)(@codemirror/view@6.43.13)(@lezer/common@1.5.2)(@lezer/highlight@1.2.5)(@lezer/javascript@1.5.4)(@lezer/lr@1.4.10)
       '@replit/codemirror-vim':
         specifier: ^6.4.0
-        version: 6.4.0(@codemirror/commands@6.11.1)(@codemirror/language@6.12.4)(@codemirror/search@6.7.2)(@codemirror/state@6.7.6)(@codemirror/view@6.43.13)
+        version: 6.4.0(@codemirror/commands@6.11.1)(@codemirror/language@6.12.4)(@codemirror/search@6.7.3(patch_hash=5d5cf4287f5ab65f4b3fadaff8a4aa93577245874ec9020aaa13197445c3f545))(@codemirror/state@6.7.6)(@codemirror/view@6.43.13)
       '@solidjs/web':
         specifier: 2.0.4
         version: 2.0.4(solid-js@2.0.4)
@@ -435,8 +438,8 @@ packages:
   '@codemirror/merge@6.12.2':
     resolution: {integrity: sha512-V8JvyAPjHbPupqP7BeMcsdsYCbyPij74jxIbaIJDORI+VZzW44zFmon8bF+oxGWvOKhcRmkiUMXd8MxHr3YA2w==}
 
-  '@codemirror/search@6.7.2':
-    resolution: {integrity: sha512-gUYkYhT2+n/+VGZ+8EzE5WFkYZUZYm1VOKDudIsNqh42uRVQJ0a6Yss9sdKT3MeOYfuL1N6AZA57oza0Oyr0LA==}
+  '@codemirror/search@6.7.3':
+    resolution: {integrity: sha512-pD3bONMUhzkg4+cTpk3mkh3UAveJbZ5fhqPlRhYsP7mgBPEGhyy+8aUvy7Nggsc8MlZMkS1SKGzC7iFGh4YkUw==}
 
   '@codemirror/state@6.7.6':
     resolution: {integrity: sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w==}
@@ -3363,7 +3366,7 @@ snapshots:
       '@lezer/highlight': 1.2.5
       style-mod: 4.1.4
 
-  '@codemirror/search@6.7.2':
+  '@codemirror/search@6.7.3(patch_hash=5d5cf4287f5ab65f4b3fadaff8a4aa93577245874ec9020aaa13197445c3f545)':
     dependencies:
       '@codemirror/state': 6.7.6
       '@codemirror/view': 6.43.13
@@ -3770,11 +3773,11 @@ snapshots:
 
   '@replit/codemirror-vim-core@0.1.0': {}
 
-  '@replit/codemirror-vim@6.4.0(@codemirror/commands@6.11.1)(@codemirror/language@6.12.4)(@codemirror/search@6.7.2)(@codemirror/state@6.7.6)(@codemirror/view@6.43.13)':
+  '@replit/codemirror-vim@6.4.0(@codemirror/commands@6.11.1)(@codemirror/language@6.12.4)(@codemirror/search@6.7.3(patch_hash=5d5cf4287f5ab65f4b3fadaff8a4aa93577245874ec9020aaa13197445c3f545))(@codemirror/state@6.7.6)(@codemirror/view@6.43.13)':
     dependencies:
       '@codemirror/commands': 6.11.1
       '@codemirror/language': 6.12.4
-      '@codemirror/search': 6.7.2
+      '@codemirror/search': 6.7.3(patch_hash=5d5cf4287f5ab65f4b3fadaff8a4aa93577245874ec9020aaa13197445c3f545)
       '@codemirror/state': 6.7.6
       '@codemirror/view': 6.43.13
       '@replit/codemirror-vim-core': 0.1.0

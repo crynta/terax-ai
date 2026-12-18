@@ -47,6 +47,7 @@ function regexpFromCaret(
   state: EditorState,
   query: SearchQuery,
   backwards: boolean,
+  recent: MatchRange[],
 ) {
   const at = state.selection.main.from;
   if (!backwards) {
@@ -59,21 +60,32 @@ function regexpFromCaret(
     return hit.done ? undefined : hit.value;
   }
 
-  // Cutting off the line at the caret creates false word and line endings.
-  // Start on a line boundary to keep repeated groups aligned. Retry from
-  // the top if a match could cross the start of the search window.
+  if (recent.length > 1 && recent.at(-1)?.from === at) {
+    recent.pop();
+    return recent.at(-1);
+  }
+  recent.length = 0;
+  // Use the same line boundary as CodeMirror's RegExpCursor. A window
+  // inside a multiline match can turn part of it into a separate match.
+  const multiline = /\\[sWDnr]|\n|\r|\[\^/.test(query.search);
   function before(end: number) {
     if (!end) return;
-    const line = state.doc.lineAt(Math.max(0, end - 1024));
-    for (let start = line.from; ; start = 0) {
+    // Keep the entire line after the caret for anchors and lookahead.
+    const near = multiline ? 0 : state.doc.lineAt(Math.max(0, end - 1024)).from;
+    for (let start = near; ; start = 0) {
       const cursor = query.getCursor(state, start);
       let previous: MatchRange | undefined;
       let hit = cursor.next();
       while (!hit.done && hit.value.from < end && hit.value.to <= end) {
         previous = hit.value;
+        if (multiline) {
+          // Keep the last positions, never the captured text or input.
+          if (recent.length === MAX_MATCHES) recent.splice(0, MAX_MATCHES / 2);
+          recent.push({ from: previous.from, to: previous.to });
+        }
         hit = cursor.next();
       }
-      if (!start || (previous && previous.from > start)) return previous;
+      if (!start || previous) return previous;
     }
   }
   return before(at) ?? before(state.doc.length + 1);
@@ -85,6 +97,7 @@ export function createEditorSearch(view: EditorView) {
   const [matchLine, setMatchLine] = createSignal<number>();
   const [readOnly, setReadOnly] = createSignal(view.state.readOnly);
   const [selectionLimited, setSelectionLimited] = createSignal(false);
+  const recent: MatchRange[] = [];
   let index = indexMatches(view.state, getSearchQuery(view.state));
 
   let current = -1;
@@ -119,6 +132,7 @@ export function createEditorSearch(view: EditorView) {
       return;
     }
     setSelectionLimited(false);
+    recent.length = 0;
     if (docChanged || index.query !== next) index = indexMatches(state, next);
     setQuery(next);
     report(state);
@@ -192,7 +206,7 @@ export function createEditorSearch(view: EditorView) {
         (state.selection.main.empty &&
           (current >= 0 || matchLine() !== undefined)))
     ) {
-      const next = regexpFromCaret(state, query, backwards);
+      const next = regexpFromCaret(state, query, backwards, recent);
       if (next) select(next);
       found = !!next;
     } else {
