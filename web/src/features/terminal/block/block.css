@@ -8,8 +8,9 @@
 .cm-history-popover {
   display: flex;
   flex-direction: column;
-  min-width: 22rem;
-  max-width: 40rem;
+  box-sizing: border-box;
+  min-width: min(22rem, 100vw);
+  max-width: min(40rem, 100vw);
   overflow: hidden;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
   border-radius: 10px;
