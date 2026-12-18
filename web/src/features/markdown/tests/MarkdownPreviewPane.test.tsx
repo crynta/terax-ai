@@ -10,6 +10,7 @@ const mock = vi.hoisted(() => ({
   error: vi.fn(),
   retry: vi.fn(),
   openUrl: vi.fn().mockResolvedValue(undefined),
+  notify: vi.fn(),
 }));
 vi.mock("../markdownDocument", () => ({ createMarkdownDocument: mock.status }));
 vi.mock("@/core/assetGrant", () => ({
@@ -20,6 +21,7 @@ vi.mock("@/core/assetGrant", () => ({
   }),
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: mock.openUrl }));
+vi.mock("@/ui/toast", () => ({ toast: { error: mock.notify } }));
 
 function showDocument(content: string) {
   const [status, setStatus] = createSignal<MarkdownStatus>({
@@ -77,6 +79,8 @@ it("routes external links through the native opener exactly once without webview
   expect(bubble).not.toHaveBeenCalled();
   click(local, 1);
   click(site, 2);
+  fireEvent.click(site, { button: 1 });
+  fireEvent.click(site, { button: 2 });
   site.addEventListener("click", (event) => event.preventDefault(), true);
   click(site, 0);
   expect(mock.openUrl.mock.calls).toEqual([
@@ -85,6 +89,47 @@ it("routes external links through the native opener exactly once without webview
   ]);
   expect(openFile.mock.calls).toEqual([["/w/notes.md", true, undefined]]);
 });
+
+it.each(["current", "closed"] as const)(
+  "reports an unavailable link handler only for the current preview (%s)",
+  async (state) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      showDocument("Open https://example.com/guide.");
+      const view = render(() => (
+        <MarkdownPreviewPane
+          path="/w/readme.md"
+          workspaceRoot="/w"
+          visible
+          onSetView={vi.fn()}
+        />
+      ));
+      const link = view.getByRole("link", {
+        name: "https://example.com/guide",
+      });
+      mock.openUrl.mockRejectedValueOnce(new Error("No default browser"));
+      fireEvent.click(link);
+      if (state === "closed") view.unmount();
+      await waitFor(() => expect(log).toHaveBeenCalledOnce());
+      if (state === "closed") {
+        expect(mock.notify).not.toHaveBeenCalled();
+        fireEvent.click(link);
+        expect(mock.openUrl).toHaveBeenCalledTimes(1);
+      } else {
+        expect(mock.notify).toHaveBeenCalledExactlyOnceWith(
+          "Could not open link",
+          expect.objectContaining({
+            description: expect.stringMatching(/default app/i),
+          }),
+        );
+        fireEvent.click(link);
+        expect(mock.openUrl).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      log.mockRestore();
+    }
+  },
+);
 
 it("renders GFM, sanitized HTML and lazily highlighted fences", async () => {
   showDocument(
