@@ -24,6 +24,7 @@ import {
   onCleanup,
   onSettled,
   Show,
+  untrack,
 } from "solid-js";
 import {
   PaneContent,
@@ -76,6 +77,7 @@ type TerminalProps = {
   tab: TerminalTab;
   visible: boolean;
   maximized: number | undefined;
+  activeLeafId: number;
   toggleMaximize(leafId: number): void;
   focusLeaf(leafId: number): void;
   resize(splitId: number, ratios: number[]): Promise<boolean>;
@@ -85,20 +87,15 @@ type TerminalProps = {
 
 function TerminalLeaf(props: { leaf: PaneLeaf; terminal: TerminalProps }) {
   let element!: HTMLDivElement;
-  const focused = () => props.leaf.id === props.terminal.tab.activeLeafId;
+  const focused = () => props.leaf.id === props.terminal.activeLeafId;
   const focus = () => props.terminal.focusLeaf(props.leaf.id);
   const visible = () =>
     props.terminal.visible &&
     (props.terminal.maximized === undefined ||
       props.terminal.maximized === props.leaf.id);
   onSettled(() => {
-    // Applying a focus update from the workspace also fires focusin. Echoing
-    // it can overwrite a newer click that is still in flight.
-    const onFocusIn = () => {
-      if (!focused()) focus();
-    };
     element.addEventListener("mousedown", focus, true);
-    element.addEventListener("focusin", onFocusIn);
+    element.addEventListener("focusin", focus);
     const onDoubleClick = (event: MouseEvent) => {
       // Terminal text selection and other child gestures own their events.
       if (
@@ -119,7 +116,7 @@ function TerminalLeaf(props: { leaf: PaneLeaf; terminal: TerminalProps }) {
     }
     return () => {
       element.removeEventListener("mousedown", focus, true);
-      element.removeEventListener("focusin", onFocusIn);
+      element.removeEventListener("focusin", focus);
       element.removeEventListener("dblclick", onDoubleClick);
     };
   });
@@ -297,12 +294,16 @@ function TerminalTree(props: {
   onVisibleLeavesChanged?(tabId: number, ids: readonly number[]): void;
 }) {
   let element!: HTMLDivElement;
+  // Don't hand keyboard input to an older target while a newer request is in flight.
+  const [activeLeafId, setActiveLeafId] = createSignal(
+    untrack(() => props.tab.activeLeafId),
+  );
   const [maximizedLeaf, setMaximizedLeaf] = createSignal<number>();
   const maximized = createMemo(() => {
     const id = maximizedLeaf();
     return id !== undefined &&
       props.tab.tree.kind === "split" &&
-      id === props.tab.activeLeafId &&
+      id === activeLeafId() &&
       containsLeaf(props.tab.tree, id)
       ? id
       : undefined;
@@ -354,22 +355,33 @@ function TerminalTree(props: {
     void send(pending).then((focused) => {
       if (pendingFocus !== pending) return;
       pendingFocus = undefined;
-      if (!focused) setMaximizedLeaf((id) => (id === leafId ? undefined : id));
+      if (!focused) {
+        setActiveLeafId(props.tab.activeLeafId);
+        setMaximizedLeaf((id) => (id === leafId ? undefined : id));
+      }
     });
   }
 
   const activeLeaf = createMemo(() =>
-    props.visible ? props.tab.activeLeafId : undefined,
+    props.visible ? activeLeafId() : undefined,
   );
   createEffect(
     () => [props.tab.tree, props.tab.activeLeafId] as const,
-    ([tree, active], previous) => {
+    ([tree, active]) => {
       // The focused pane can stay the same while a pending target closes.
       if (pendingFocus && !containsLeaf(tree, pendingFocus.leafId))
         pendingFocus = undefined;
+      const previous = untrack(activeLeafId);
+      const next =
+        pendingFocus &&
+        pendingFocus.leafId !== active &&
+        containsLeaf(tree, previous)
+          ? previous
+          : active;
+      setActiveLeafId(next);
       setMaximizedLeaf((current) => {
         if (current === undefined || tree.kind !== "split") return;
-        if (current === previous?.[1] && current !== active) return;
+        if (current === previous && current !== next) return;
         return containsLeaf(tree, current) ? current : undefined;
       });
     },
@@ -397,6 +409,9 @@ function TerminalTree(props: {
           },
           get visible() {
             return props.visible;
+          },
+          get activeLeafId() {
+            return activeLeafId();
           },
           get maximized() {
             return maximized();

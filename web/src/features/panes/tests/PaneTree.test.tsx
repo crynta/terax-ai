@@ -305,6 +305,56 @@ it.each(["close", "switch", "unmount"] as const)(
   },
 );
 
+it.each([false, true])(
+  "keeps the last keyboard target through a stale focus update (maximized: %s)",
+  (maximize) => {
+    const [active, setActive] = createSignal(1);
+    const ui = render(() => (
+      <PaneTree tab={{ ...terminal, activeLeafId: active() }} />
+    ));
+    const [first, second] = ui.getAllByRole("button", {
+      name: "Maximize pane",
+    });
+    second.focus();
+    first.focus();
+    if (maximize) fireEvent.click(first);
+    flush();
+    for (const id of [right.id, left.id]) {
+      setActive(id);
+      flush();
+      expect(document.activeElement).toBe(first);
+      if (maximize)
+        expect(ui.getByRole("button", { name: "Restore panes" })).toBe(first);
+    }
+    expect(vi.mocked(commands.workspacePane).mock.calls).toEqual([
+      [terminal.id, { kind: "focus", leafId: right.id }],
+      [terminal.id, { kind: "focus", leafId: left.id }],
+    ]);
+  },
+);
+
+it("applies the workspace focus if the last keyboard move fails", async () => {
+  const [active, setActive] = createSignal(1);
+  const onError = vi.fn();
+  const ui = render(() => (
+    <PaneTree tab={{ ...terminal, activeLeafId: active() }} onError={onError} />
+  ));
+  const [first, second] = ui.getAllByRole("button", { name: "Maximize pane" });
+  second.focus();
+  vi.mocked(commands.workspacePane).mockRejectedValueOnce(
+    new Error("Cannot switch back"),
+  );
+  first.focus();
+  setActive(right.id);
+  flush();
+  expect(document.activeElement).toBe(first);
+  await vi.waitFor(() => {
+    expect(onError).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(second.closest("[data-pane-leaf]"));
+  });
+  expect(commands.workspacePane).toHaveBeenCalledTimes(2);
+});
+
 it("allows a pointer to change the requested focus back before a reply", () => {
   const ui = render(() => <PaneTree tab={terminal} />);
   const [first, second] =
