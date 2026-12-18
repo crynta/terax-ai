@@ -81,7 +81,14 @@ export class GhosttySearchEngine implements TerminalSearchController {
   }
 
   refreshOverlay(): void {
-    if (this.disposed || this.suspended || this.query) return;
+    if (this.disposed || this.suspended) return;
+    if (this.query) {
+      // The adapted model coalesces damage until the draw. A write or scroll
+      // after the last search step can arrive without a second notification.
+      if (this.status.complete && this.model.searchNeedsRefresh?.())
+        this.step();
+      return;
+    }
     if (this.model.blockSearchActive?.()) this.rebuildViewportMask();
     else if (this.viewportMask.length) this.commitMask(new Uint8Array(0), 0);
   }
