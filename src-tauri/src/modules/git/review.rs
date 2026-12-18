@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::io::Read;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -32,7 +33,7 @@ const PATCH_CAP_BYTES: usize = MAX_OUTPUT_BYTES;
 const CONTENT_CAP_BYTES: u64 = 1024 * 1024;
 const UNTRACKED_LIST_CAP_BYTES: usize = 1024 * 1024;
 const MAX_UNTRACKED_FILES: usize = 2000;
-const UNTRACKED_COUNT_FILES: usize = 300;
+pub(super) const UNTRACKED_COUNT_FILES: usize = 300;
 const UNTRACKED_COUNT_FILE_MAX: u64 = 1024 * 1024;
 const UNTRACKED_COUNT_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
 /// Lines of one file's diff sent over IPC (each costs about 100 bytes of JSON),
@@ -330,6 +331,11 @@ enum UntrackedRead {
 }
 
 fn read_untracked(local_root: &Path, rel: &str, max: u64) -> UntrackedRead {
+    let mut budget = max;
+    read_with_budget(local_root, rel, max, &mut budget)
+}
+
+fn read_with_budget(local_root: &Path, rel: &str, max: u64, budget: &mut u64) -> UntrackedRead {
     let path = local_root.join(rel.trim_end_matches('/'));
     let Ok(meta) = std::fs::symlink_metadata(&path) else {
         return UntrackedRead::Missing;
@@ -346,24 +352,40 @@ fn read_untracked(local_root: &Path, rel: &str, max: u64) -> UntrackedRead {
     if !meta.is_file() {
         return UntrackedRead::Missing;
     }
-    if meta.len() > max {
-        // Still sniff the head so a huge binary is reported as binary.
-        if let Ok(mut file) = std::fs::File::open(&path) {
-            use std::io::Read;
-            let mut head = vec![0u8; diff::BINARY_SNIFF_BYTES];
-            if let Ok(n) = file.read(&mut head) {
-                if looks_binary(&head[..n]) {
-                    return UntrackedRead::Binary;
-                }
-            }
-        }
+    let Ok(file) = std::fs::File::open(&path) else {
+        return UntrackedRead::Missing;
+    };
+    // Bound the read even if the file grows. Charge the bytes consumed by
+    // binary probes and by reads that end in an I/O error.
+    let limit = max.min(*budget);
+    let mut input = file.take(limit);
+    let result = read_regular(&mut input, meta.len());
+    *budget -= limit - input.limit();
+    result
+}
+
+fn read_regular(input: &mut std::io::Take<std::fs::File>, len: u64) -> UntrackedRead {
+    let limit = input.limit();
+    let probe = diff::BINARY_SNIFF_BYTES as u64;
+    let mut bytes = Vec::with_capacity(len.min(limit).min(probe) as usize);
+    if input.by_ref().take(probe).read_to_end(&mut bytes).is_err() {
+        return UntrackedRead::Missing;
+    }
+    if looks_binary(&bytes) {
+        return UntrackedRead::Binary;
+    }
+    if len > limit {
         return UntrackedRead::Large;
     }
-    match std::fs::read(&path) {
-        Ok(bytes) if looks_binary(&bytes) => UntrackedRead::Binary,
-        Ok(bytes) => UntrackedRead::Text(bytes),
-        Err(_) => UntrackedRead::Missing,
+    if len >= probe && input.read_to_end(&mut bytes).is_err() {
+        return UntrackedRead::Missing;
     }
+    if bytes.len() as u64 != len
+        || (input.limit() == 0 && !input.get_ref().metadata().is_ok_and(|m| m.len() == len))
+    {
+        return UntrackedRead::Missing;
+    }
+    UntrackedRead::Text(bytes)
 }
 
 fn untracked_entry(path: &str) -> DiffFileSummary {
@@ -380,21 +402,30 @@ fn untracked_entry(path: &str) -> DiffFileSummary {
     }
 }
 
-fn summarize_untracked(repo: &ResolvedGitDirectory, paths: &[String]) -> Vec<DiffFileSummary> {
+pub(super) fn summarize_untracked(
+    repo: &ResolvedGitDirectory,
+    paths: &[String],
+) -> Vec<DiffFileSummary> {
     let mut budget = UNTRACKED_COUNT_TOTAL_BYTES;
-    let mut counted = 0usize;
     paths
         .iter()
-        .map(|path| {
+        .enumerate()
+        .map(|(index, path)| {
             let mut entry = untracked_entry(path);
-            if counted >= UNTRACKED_COUNT_FILES || budget == 0 {
+            if index >= UNTRACKED_COUNT_FILES
+                || budget == 0
+                || !crate::modules::fs::can_read_contents(&repo.local_path.join(path))
+            {
                 entry.approximate = true;
                 return entry;
             }
-            match read_untracked(&repo.local_path, path, UNTRACKED_COUNT_FILE_MAX.min(budget)) {
+            match read_with_budget(
+                &repo.local_path,
+                path,
+                UNTRACKED_COUNT_FILE_MAX,
+                &mut budget,
+            ) {
                 UntrackedRead::Text(bytes) => {
-                    counted += 1;
-                    budget = budget.saturating_sub(bytes.len() as u64);
                     entry.added = count_lines(&bytes);
                 }
                 UntrackedRead::Binary => entry.binary = true,
@@ -1196,6 +1227,21 @@ fn whole_file(
         }
     }
     Ok(())
+}
+
+#[test]
+fn binary_probes_share_the_text_read_budget() {
+    let (_temp, root) = super::testutil::scratch();
+    let probe = diff::BINARY_SNIFF_BYTES;
+    std::fs::write(root.join("binary"), vec![0; probe * 2]).unwrap();
+    std::fs::write(root.join("prefix"), b"abc\0").unwrap();
+    let mut budget = probe as u64 + 3;
+    let first = read_with_budget(&root, "binary", UNTRACKED_COUNT_FILE_MAX, &mut budget);
+    assert!(matches!(first, UntrackedRead::Binary));
+    assert_eq!(budget, 3);
+    let second = read_with_budget(&root, "prefix", UNTRACKED_COUNT_FILE_MAX, &mut budget);
+    assert!(matches!(second, UntrackedRead::Large));
+    assert_eq!(budget, 0);
 }
 
 #[cfg(test)]

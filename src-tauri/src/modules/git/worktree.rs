@@ -18,11 +18,20 @@ use crate::modules::git::plumbing::{
     branch_exists, check_branch_name, common_dir, head_commit_opt, open_worktree, os_args,
     resolve_commit, run, run_ok, stdout_text,
 };
-use crate::modules::git::process::{ensure_success, run_git, run_git_capped};
+use crate::modules::git::process::{ensure_success, inspect_local, run_git};
 use crate::modules::git::refs;
 use crate::modules::git::types::{DEFAULT_TIMEOUT_SECS, NETWORK_TIMEOUT_SECS};
 use crate::modules::git::utils::{canonical_dir, ResolvedGitDirectory};
 use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
+
+mod fingerprint;
+pub(super) mod paths;
+mod recovery;
+mod reflog;
+pub(super) mod removal;
+mod reservations;
+use removal::{Removal, WorktreeRemovalReview};
+pub use removal::{WorktreeRemovalOptions, WorktreeRemoveRequest};
 
 const MAX_INCLUDE_PATTERNS: usize = 64;
 const MAX_INCLUDE_FILES: usize = 200;
@@ -45,11 +54,26 @@ pub struct WorktreeEntry {
     pub prunable_reason: Option<String>,
     pub is_main: bool,
     pub exists: bool,
+    /// If set, the checkout could not be inspected. It is not known to be missing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_error: Option<String>,
+    // A quoted display name must never identify a filesystem operation.
+    #[serde(skip)]
+    native_path: Option<PathBuf>,
 }
 
-/// Parses `git worktree list --porcelain`: blank-line separated blocks of
-/// `key value` lines.
-pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
+impl WorktreeEntry {
+    fn location(&self) -> &Path {
+        if let Some(path) = self.native_path.as_deref() {
+            return path;
+        }
+        Path::new(&self.path)
+    }
+}
+
+/// With -z each field (including a multi-line lock reason) is NUL terminated.
+/// Older Git versions only support the line-oriented format.
+pub fn parse_worktree_list(text: impl AsRef<[u8]>) -> Vec<WorktreeEntry> {
     let mut entries: Vec<WorktreeEntry> = Vec::new();
     let mut current: Option<WorktreeEntry> = None;
     let flush = |entries: &mut Vec<WorktreeEntry>, current: &mut Option<WorktreeEntry>| {
@@ -57,7 +81,16 @@ pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
             entries.push(entry);
         }
     };
-    for line in text.lines() {
+    let bytes = text.as_ref();
+    let nul = bytes.contains(&0);
+    for field in bytes.split(|b| *b == if nul { 0 } else { b'\n' }) {
+        let raw = if nul {
+            field
+        } else {
+            field.strip_suffix(b"\r").unwrap_or(field)
+        };
+        let decoded = String::from_utf8_lossy(raw);
+        let line = decoded.as_ref();
         if line.is_empty() {
             flush(&mut entries, &mut current);
             continue;
@@ -68,8 +101,21 @@ pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
         };
         if key == "worktree" {
             flush(&mut entries, &mut current);
+            let invalid = matches!(decoded, std::borrow::Cow::Owned(_));
+            let path = raw.strip_prefix(b"worktree ").unwrap_or_default();
             current = Some(WorktreeEntry {
-                path: value.unwrap_or_default().to_string(),
+                path: if invalid {
+                    format!("\"{}\"", path.escape_ascii())
+                } else {
+                    value.unwrap_or_default().to_owned()
+                },
+                #[cfg(unix)]
+                native_path: invalid.then(|| {
+                    use std::os::unix::ffi::OsStrExt;
+                    PathBuf::from(std::ffi::OsStr::from_bytes(path))
+                }),
+                #[cfg(not(unix))]
+                native_path: None,
                 branch: None,
                 head: None,
                 detached: false,
@@ -79,13 +125,19 @@ pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
                 prunable: false,
                 prunable_reason: None,
                 is_main: entries.is_empty(),
-                exists: true,
+                exists: !invalid,
+                access_error: invalid.then(|| "Worktree path is not valid UTF-8.".into()),
             });
             continue;
         }
         let Some(entry) = current.as_mut() else {
             continue;
         };
+        if matches!(decoded, std::borrow::Cow::Owned(_)) && matches!(key, "branch" | "HEAD") {
+            entry.access_error = Some("Worktree reference is not valid UTF-8.".into());
+            entry.exists = false;
+            continue;
+        }
         match key {
             "HEAD" => entry.head = value.map(str::to_string),
             "branch" => {
@@ -109,42 +161,75 @@ pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
     entries
 }
 
-fn list_entries(repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEntry>> {
-    let output = run_ok(
-        repo,
-        os_args(["worktree", "list", "--porcelain"]),
-        "git worktree list failed",
-    )?;
-    let mut entries = parse_worktree_list(&String::from_utf8_lossy(&output.stdout));
+pub(super) fn list_entries(repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEntry>> {
+    let listing = |args| inspect_local(repo, args, None, super::types::MAX_OUTPUT_BYTES);
+    let mut output = listing(os_args(["worktree", "list", "--porcelain", "-z"]))?;
+    if output.exit_code == Some(129) {
+        output = listing(os_args(["worktree", "list", "--porcelain"]))?;
+    }
+    ensure_success(&output, "git worktree list failed")?;
+    if output.truncated {
+        return Err(GitError::command("git worktree list", "incomplete listing"));
+    }
+    let mut entries = parse_worktree_list(&output.stdout);
     for entry in &mut entries {
-        entry.exists = entry_exists(&repo.workspace, &entry.path);
+        if entry.access_error.is_some() {
+            continue;
+        }
+        match entry_exists(&repo.workspace, &entry.path) {
+            Ok(exists) => entry.exists = exists,
+            Err(error) => {
+                entry.exists = false;
+                entry.access_error = Some(error.to_string());
+            }
+        }
     }
     Ok(entries)
+}
+
+// A Linux filename can contain characters that change its meaning when
+// passed to Windows or converted to a UNC path.
+fn check_wsl_path(path: &str) -> Result<()> {
+    if !path.starts_with('/')
+        || path.starts_with("//")
+        || path.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
+        || path.chars().any(char::is_control)
+        || path.split('/').any(|p| p.ends_with(['.', ' ']))
+    {
+        return Err(GitError::Unsupported(
+            "this worktree path is not supported in WSL",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn same_checkout(workspace: &WorkspaceEnv, a: &str, b: &str) -> bool {
+    if workspace.is_wsl() {
+        a.trim_end_matches('/') == b.trim_end_matches('/')
+    } else {
+        paths::same(Path::new(a), Path::new(b))
+    }
 }
 
 /// Whether a path git printed exists. Git prints paths in its own environment
 /// (Linux paths inside WSL), so they are mapped to the host before being
 /// looked up.
-fn entry_exists(workspace: &WorkspaceEnv, path: &str) -> bool {
-    resolve_path(path, workspace).is_dir()
+fn entry_exists(workspace: &WorkspaceEnv, path: &str) -> Result<bool> {
+    if workspace.is_wsl() {
+        check_wsl_path(path)?;
+    }
+    let path = resolve_path(path, workspace);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+        Ok(meta) if paths::is_link(&meta) => Err(GitError::SymlinkRejected(path)),
+        Ok(meta) if !meta.is_dir() => Err(GitError::NotADirectory(path.display().to_string())),
+        Ok(_) => Ok(true),
+    }
 }
 
 const WSL_WORKTREES_UNSUPPORTED: &str =
     "creating and removing worktrees is not supported in WSL workspaces yet";
-
-/// A linked worktree is trusted only if its `.git` file points back into this
-/// repository's `worktrees/` administrative area.
-fn backlinks_to(worktree: &Path, common: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(worktree.join(".git")) else {
-        return false;
-    };
-    let Some(target) = text.trim().strip_prefix("gitdir:") else {
-        return false;
-    };
-    let target = PathBuf::from(target.trim());
-    let target = std::fs::canonicalize(&target).unwrap_or(target);
-    target.starts_with(common.join("worktrees"))
-}
 
 fn authorize_linked(
     registry: &WorkspaceRegistry,
@@ -156,8 +241,110 @@ fn authorize_linked(
         return;
     }
     let path = Path::new(&entry.path);
-    if backlinks_to(path, common) {
+    if paths::linked_dir(path, common).is_ok() {
         let _ = registry.authorize_derived(path, &repo.local_path);
+    }
+}
+
+// A bare repository can own linked checkouts even though it has no top level.
+pub(super) fn repository(
+    registry: &WorkspaceRegistry,
+    repo_root: &str,
+    workspace: &WorkspaceEnv,
+) -> Result<ResolvedGitDirectory> {
+    match open_worktree(registry, repo_root, workspace) {
+        Err(error @ GitError::CommandFailed { .. }) if !workspace.is_wsl() => {
+            let root = super::utils::authorized_repo_root(registry, repo_root, workspace)?;
+            let result = run(&root, os_args(["rev-parse", "--is-bare-repository"]))?;
+            if probe_conclusive(&result)
+                && stdout_text(&result) == "true"
+                && common_dir(&root)? == root.local_path
+            {
+                Ok(root)
+            } else {
+                Err(error)
+            }
+        }
+        other => other,
+    }
+}
+
+/// For the common case of an authorized checkout root the worktree listing
+/// already identifies the top level, including the main entry of a bare repo.
+/// A grant for a subdirectory must never turn into a grant for its parent.
+pub(super) fn listed_repository(
+    registry: &WorkspaceRegistry,
+    repo_root: &str,
+    workspace: &WorkspaceEnv,
+) -> Result<(ResolvedGitDirectory, Vec<WorktreeEntry>)> {
+    if workspace.is_wsl() {
+        if !cfg!(windows) {
+            return Err(GitError::Unsupported(
+                "WSL worktrees are not supported on this platform",
+            ));
+        }
+        check_wsl_path(repo_root)?;
+    }
+    let mut repo = super::utils::authorized_repo_root(registry, repo_root, workspace)?;
+    super::process::ensure_git_available(workspace)?;
+    let mut entries = list_entries(&repo)?;
+    if entries.is_empty()
+        || !entries
+            .iter()
+            .any(|e| same_checkout(workspace, &e.path, &repo.git_path))
+    {
+        repo = repository(registry, repo_root, workspace)?;
+        // With --separate-git-dir the first row can name the admin
+        // directory. Only replace it with an authorized, verified top level.
+        if !workspace.is_wsl()
+            && !entries
+                .iter()
+                .any(|e| same_checkout(workspace, &e.path, &repo.git_path))
+        {
+            if let Some(main) = entries.first_mut().filter(|e| !e.bare) {
+                paths::main_checkout(&repo.local_path, &common_dir(&repo)?)?;
+                main.path.clone_from(&repo.git_path);
+                main.exists = true;
+                main.access_error = None;
+            }
+        }
+    }
+    if !workspace.is_wsl() {
+        if let Some(main) = entries.first_mut().filter(|e| !e.bare && e.exists) {
+            resolve_separate_main(registry, &repo, main);
+        }
+    }
+    Ok((repo, entries))
+}
+
+fn resolve_separate_main(
+    registry: &WorkspaceRegistry,
+    repo: &ResolvedGitDirectory,
+    main: &mut WorktreeEntry,
+) {
+    // From a linked checkout, Git can list the common directory in place
+    // of the main checkout. Recognize it by the linked checkout's own
+    // pointers before consulting any other grants.
+    if paths::same(main.location(), &repo.local_path)
+        || paths::linked_dir(&repo.local_path, main.location()).is_err()
+    {
+        return;
+    }
+    let verified = std::fs::canonicalize(main.location())
+        .ok()
+        .and_then(|common| {
+            let mut candidates = registry.explicit_roots().into_iter().filter(|path| {
+                path.to_str().is_some() && paths::main_checkout(path, &common).is_ok()
+            });
+            let first = candidates.next()?;
+            candidates.next().is_none().then_some(first)
+        });
+    if let Some(root) = verified {
+        main.path = super::utils::display_path(&root);
+    } else {
+        main.exists = false;
+        main.access_error =
+            Some("Cannot identify the main checkout. Open its folder in Terax.".into());
     }
 }
 
@@ -166,8 +353,7 @@ pub fn list(
     repo_root: &str,
     workspace: &WorkspaceEnv,
 ) -> Result<Vec<WorktreeEntry>> {
-    let repo = open_worktree(registry, repo_root, workspace)?;
-    let entries = list_entries(&repo)?;
+    let (repo, entries) = listed_repository(registry, repo_root, workspace)?;
     if !workspace.is_wsl() {
         let common = common_dir(&repo)?;
         for entry in &entries {
@@ -481,7 +667,7 @@ fn add_inner(
     let entries = list_entries(&repo)?;
     let main_path = entries
         .first()
-        .map(|e| PathBuf::from(&e.path))
+        .map(|e| e.location().to_owned())
         .unwrap_or_else(|| repo.local_path.clone());
     let target = match claimed {
         Some(target) => target,
@@ -822,6 +1008,14 @@ pub enum RemoveBlocker {
     Locked,
     Dirty,
     Unmerged,
+    UnknownMerge,
+    Stash,
+    Operation,
+    Submodule,
+    ManagedByTerax,
+    MissingFolder,
+    BranchInUse,
+    NestedRepository,
     /// Ignored files that are not regenerable (`.env`, local databases...):
     /// git itself would delete them without a word.
     Ignored,
@@ -839,12 +1033,14 @@ const IGNORED_LISTING_CAP_BYTES: usize = 256 * 1024;
 #[derive(Debug, Clone, Copy)]
 pub struct RemoveLimits {
     pub ignored_listing_bytes: usize,
+    pub ignored_entries: usize,
 }
 
 impl Default for RemoveLimits {
     fn default() -> Self {
         Self {
             ignored_listing_bytes: IGNORED_LISTING_CAP_BYTES,
+            ignored_entries: 50_000,
         }
     }
 }
@@ -908,10 +1104,10 @@ fn same_bytes(a: &Path, b: &Path, budget: &mut u64) -> bool {
     let (Ok(ma), Ok(mb)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) else {
         return false;
     };
-    if ma.file_type().is_symlink() || mb.file_type().is_symlink() {
+    if paths::is_link(&ma) || paths::is_link(&mb) {
         return ma.file_type().is_symlink()
             && mb.file_type().is_symlink()
-            && std::fs::read_link(a).ok() == std::fs::read_link(b).ok();
+            && matches!((std::fs::read_link(a), std::fs::read_link(b)), (Ok(a), Ok(b)) if a == b);
     }
     if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() || ma.len() > *budget {
         return false;
@@ -939,14 +1135,20 @@ fn same_tree(main: &Path, wt: &Path, files: &mut usize, budget: &mut u64) -> boo
     let Ok(read) = std::fs::read_dir(wt) else {
         return false;
     };
-    for entry in read.flatten() {
+    for entry in read {
+        let Ok(entry) = entry else {
+            return false;
+        };
         let name = entry.file_name();
         let (theirs, ours) = (main.join(&name), wt.join(&name));
-        let Ok(kind) = entry.file_type() else {
+        let Ok(kind) = entry.metadata() else {
             return false;
         };
         if kind.is_dir() {
-            if !theirs.is_dir() || !same_tree(&theirs, &ours, files, budget) {
+            if paths::is_link(&kind)
+                || !paths::directory(&theirs).unwrap_or(false)
+                || !same_tree(&theirs, &ours, files, budget)
+            {
                 return false;
             }
         } else {
@@ -968,11 +1170,18 @@ pub fn identical_to_main(main_root: &Path, worktree_root: &Path, entry: &str) ->
     if rel.is_empty() || validate_include_pattern(rel).is_err() {
         return false;
     }
-    let (main, worktree) = (main_root.join(rel), worktree_root.join(rel));
+    let (Ok(main), Ok(worktree)) = (
+        paths::child(main_root, rel),
+        paths::child(worktree_root, rel),
+    ) else {
+        return false;
+    };
     let mut budget = COMPARE_MAX_BYTES;
     if entry.ends_with('/') {
         let mut files = 0;
-        main.is_dir() && same_tree(&main, &worktree, &mut files, &mut budget)
+        paths::directory(&main).unwrap_or(false)
+            && paths::directory(&worktree).unwrap_or(false)
+            && same_tree(&main, &worktree, &mut files, &mut budget)
     } else {
         same_bytes(&main, &worktree, &mut budget)
     }
@@ -998,10 +1207,17 @@ pub fn summarize_ignored(listing: &[u8], identical: impl Fn(&str) -> bool) -> Ig
     summary
 }
 
-#[derive(Debug, Serialize, specta::Type)]
+#[derive(Debug, Default, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeRemoveReport {
     pub removed: bool,
+    #[serde(skip)]
+    #[specta(skip)]
+    saved_checkout: Option<recovery::SavedCheckout>,
+    /// Only interactive removal needs a confirmation. Task archives have
+    /// their own snapshot, shared paths and recovery protocol.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<WorktreeRemovalReview>,
     pub path: String,
     pub branch: Option<String>,
     pub blockers: Vec<RemoveBlocker>,
@@ -1009,8 +1225,7 @@ pub struct WorktreeRemoveReport {
     pub dirty_files: Vec<ChangedPath>,
     pub dirty_total: u32,
     pub untracked_count: u32,
-    /// Commits on the worktree's HEAD that no other branch, remote ref or tag
-    /// contains: work that exists nowhere else.
+    /// Commits unique to this checkout, including its private HEAD reflog.
     pub unmerged_commits: u32,
     /// Ignored files that are not regenerable (a sample, and the count).
     pub ignored_files: Vec<String>,
@@ -1047,49 +1262,79 @@ pub fn parse_status_v1(bytes: &[u8]) -> (Vec<ChangedPath>, u32) {
         if code == b"!!" {
             continue;
         }
-        let status = match (code[0], code[1]) {
-            (b'R', _) | (_, b'R') => {
-                tokens.next();
-                FileStatus::Renamed
-            }
-            (b'C', _) | (_, b'C') => {
-                tokens.next();
-                FileStatus::Copied
-            }
-            (b'A', _) | (_, b'A') => FileStatus::Added,
-            (b'D', _) | (_, b'D') => FileStatus::Deleted,
-            (b'U', _) | (_, b'U') => FileStatus::Unmerged,
-            (b'T', _) | (_, b'T') => FileStatus::TypeChanged,
-            _ => FileStatus::Modified,
-        };
+        let status = change_status(code[0], code[1]);
+        if matches!(status, FileStatus::Renamed | FileStatus::Copied) {
+            tokens.next();
+        }
         changed.push(ChangedPath { path, status });
     }
     (changed, untracked)
 }
 
-fn same_path(a: &str, b: &Path) -> bool {
-    let a_canon = std::fs::canonicalize(a).unwrap_or_else(|_| PathBuf::from(a));
-    let b_canon = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
-    a_canon == b_canon
+fn change_status(index: u8, worktree: u8) -> FileStatus {
+    match (index, worktree) {
+        (b'R', _) | (_, b'R') => FileStatus::Renamed,
+        (b'C', _) | (_, b'C') => FileStatus::Copied,
+        (b'A', _) | (_, b'A') => FileStatus::Added,
+        (b'D', _) | (_, b'D') => FileStatus::Deleted,
+        (b'U', _) | (_, b'U') => FileStatus::Unmerged,
+        (b'T', _) | (_, b'T') => FileStatus::TypeChanged,
+        _ => FileStatus::Modified,
+    }
 }
 
-pub fn remove(
+pub fn preview_removal(
     registry: &WorkspaceRegistry,
     repo_root: &str,
     path: &str,
-    force: bool,
+    options: &WorktreeRemovalOptions,
     workspace: &WorkspaceEnv,
+    home: &Path,
 ) -> Result<WorktreeRemoveReport> {
-    remove_with_limits(
+    remove(
         registry,
         repo_root,
         path,
-        force,
+        Removal::Preview { home, options },
+        workspace,
+    )
+}
+
+pub fn remove_reviewed(
+    registry: &WorkspaceRegistry,
+    repo_root: &str,
+    path: &str,
+    request: &WorktreeRemoveRequest,
+    workspace: &WorkspaceEnv,
+    home: &Path,
+) -> Result<WorktreeRemoveReport> {
+    remove(
+        registry,
+        repo_root,
+        path,
+        Removal::Confirm { home, request },
+        workspace,
+    )
+}
+
+pub(super) fn remove<'a>(
+    registry: &WorkspaceRegistry,
+    repo_root: &str,
+    path: &str,
+    intent: impl Into<Removal<'a>>,
+    workspace: &WorkspaceEnv,
+) -> Result<WorktreeRemoveReport> {
+    remove_inner(
+        registry,
+        repo_root,
+        path,
+        intent.into(),
         workspace,
         RemoveLimits::default(),
     )
 }
 
+#[cfg(test)]
 pub fn remove_with_limits(
     registry: &WorkspaceRegistry,
     repo_root: &str,
@@ -1098,7 +1343,7 @@ pub fn remove_with_limits(
     workspace: &WorkspaceEnv,
     limits: RemoveLimits,
 ) -> Result<WorktreeRemoveReport> {
-    remove_inner(registry, repo_root, path, force, workspace, limits, None)
+    remove_inner(registry, repo_root, path, force.into(), workspace, limits)
 }
 
 pub(crate) fn inspect_removal(
@@ -1108,14 +1353,12 @@ pub(crate) fn inspect_removal(
     workspace: &WorkspaceEnv,
     excluded: &[String],
 ) -> Result<WorktreeRemoveReport> {
-    remove_inner(
+    remove(
         registry,
         repo_root,
         path,
-        false,
+        Removal::InspectArchive(excluded),
         workspace,
-        RemoveLimits::default(),
-        Some(excluded),
     )
 }
 
@@ -1134,156 +1377,363 @@ fn exclude_pathspecs(
     args
 }
 
-fn remove_inner(
-    registry: &WorkspaceRegistry,
-    repo_root: &str,
-    path: &str,
-    force: bool,
-    workspace: &WorkspaceEnv,
-    limits: RemoveLimits,
-    inspect: Option<&[String]>,
-) -> Result<WorktreeRemoveReport> {
-    if workspace.is_wsl() {
-        return Err(GitError::Unsupported(WSL_WORKTREES_UNSUPPORTED));
-    }
-    let repo = open_worktree(registry, repo_root, workspace)?;
-    let target = PathBuf::from(path);
-    let entries = list_entries(&repo)?;
-    let Some(entry) = entries
-        .iter()
-        .find(|e| same_path(&e.path, &target))
-        .cloned()
+fn inspect_commits(
+    main: &ResolvedGitDirectory,
+    entry: &WorktreeEntry,
+    evidence: Option<&mut removal::Evidence>,
+    report: &mut WorktreeRemoveReport,
+) -> Result<()> {
+    let Some(head) = entry
+        .head
+        .as_deref()
+        .filter(|h| super::overview::history::oid(h))
     else {
-        return Err(GitError::command(
-            "git worktree remove",
-            "not a worktree of this repository",
-        ));
+        if evidence.is_some() {
+            report.inconclusive.push("unmerged-commits".into());
+        }
+        return Ok(());
     };
-    if entry.is_main {
-        return Err(GitError::command(
-            "git worktree remove",
-            "the main worktree cannot be removed",
-        ));
+    let mut args = os_args(["rev-list"]);
+    if evidence.is_none() {
+        args.push("--count".into());
     }
-    let main_path = entries
-        .first()
-        .map(|e| e.path.clone())
-        .unwrap_or_else(|| repo.git_path.clone());
-    let main = open_new(registry, Path::new(&main_path), workspace)?;
-
-    let mut report = WorktreeRemoveReport {
-        removed: false,
-        path: entry.path.clone(),
-        branch: entry.branch.clone(),
-        blockers: Vec::new(),
-        dirty_files: Vec::new(),
-        dirty_total: 0,
-        untracked_count: 0,
-        unmerged_commits: 0,
-        ignored_files: Vec::new(),
-        ignored_total: 0,
-        ignored_regenerable: 0,
-        ignored_identical: 0,
-        inconclusive: Vec::new(),
-        lock_reason: entry.lock_reason.clone(),
-    };
-    if entry.locked {
-        report.blockers.push(RemoveBlocker::Locked);
-        return Ok(report);
+    args.extend(os_args([head, "--not"]));
+    if let Some(branch) = entry.branch.as_deref() {
+        args.push(format!("--exclude={branch}").into());
     }
-
-    if entry.exists {
-        if !workspace.is_wsl() {
-            // After a restart nothing has listed this worktree yet.
-            authorize_linked(registry, &repo, &common_dir(&repo)?, &entry);
-        }
-        let worktree = open_new(registry, Path::new(&entry.path), workspace)?;
-        if !registry.is_authorized(&worktree.local_path) {
-            return Err(GitError::PathOutsideWorkspace(worktree.local_path));
-        }
-        let status = run_ok(
-            &worktree,
-            exclude_pathspecs(
-                os_args(["status", "--porcelain=v1", "-z", "--untracked-files=normal"]),
-                inspect,
-            ),
-            "git status failed",
-        )?;
-        let (changed, untracked) = parse_status_v1(&status.stdout);
-        report.dirty_total = changed.len() as u32;
-        report.dirty_files = changed.into_iter().take(MAX_DIRTY_REPORTED).collect();
-        report.untracked_count = untracked;
-        if report.dirty_total > 0 || untracked > 0 {
-            report.blockers.push(RemoveBlocker::Dirty);
-        }
-
-        // Ignored files are invisible to `status`, yet `git worktree remove`
-        // deletes them like everything else: `.env` files, local databases.
-        let ignored = run_git_capped(
-            &worktree.workspace,
-            Some(&worktree.git_path),
-            exclude_pathspecs(
-                os_args([
-                    "ls-files",
-                    "--others",
-                    "--ignored",
-                    "--exclude-standard",
-                    "--directory",
-                    "-z",
-                ]),
-                inspect,
-            ),
-            DEFAULT_TIMEOUT_SECS,
-            limits.ignored_listing_bytes,
-        )?;
-        if !probe_conclusive(&ignored) {
-            // What was listed may be only a part of the ignored files.
-            report.inconclusive.push("ignored-files".to_string());
-        }
-        let summary = summarize_ignored(&ignored.stdout, |entry| {
-            identical_to_main(&main.local_path, &worktree.local_path, entry)
-        });
-        report.ignored_files = summary.sample;
-        report.ignored_total = summary.total;
-        report.ignored_regenerable = summary.regenerable;
-        report.ignored_identical = summary.identical;
-        if summary.total > 0 {
-            report.blockers.push(RemoveBlocker::Ignored);
-        }
-    }
-
-    if let Some(head) = entry.head.as_deref() {
-        let mut args = os_args(["rev-list", "--count", head, "--not"]);
-        if let Some(branch) = entry.branch.as_deref() {
-            args.push(format!("--exclude={branch}").into());
-        }
-        args.extend(os_args(["--branches", "--remotes", "--tags"]));
-        let counted = run(&main, args)?;
+    args.extend(os_args(["--branches", "--remotes", "--tags", "--"]));
+    let counted = inspect_local(main, args, None, super::types::MAX_OUTPUT_BYTES)?;
+    if !probe_conclusive(&counted) || !counted.stderr.is_empty() {
+        report.inconclusive.push("unmerged-commits".into());
+    } else if let Some(proof) = evidence {
+        proof.commits(&counted.stdout, report, false);
+    } else {
         match stdout_text(&counted).parse::<u32>() {
-            Ok(count) if probe_conclusive(&counted) => report.unmerged_commits = count,
-            _ => report.inconclusive.push("unmerged-commits".to_string()),
+            Ok(count) => report.unmerged_commits = count,
+            Err(_) => report.inconclusive.push("unmerged-commits".into()),
         }
         if report.unmerged_commits > 0 {
             report.blockers.push(RemoveBlocker::Unmerged);
         }
     }
+    Ok(())
+}
 
-    // Fail closed: a check that could not finish proves nothing, and `force`
-    // is how the caller overrides it.
+fn inspect_changes(
+    worktree: &ResolvedGitDirectory,
+    entry: &WorktreeEntry,
+    evidence: Option<&mut removal::Evidence>,
+    excluded: Option<&[String]>,
+    report: &mut WorktreeRemoveReport,
+) -> Result<()> {
+    if let Some(proof) = evidence {
+        if let Err(e) = proof.checkout(worktree, entry, report) {
+            report.inconclusive.push(format!("changes: {e}"));
+        }
+    } else {
+        let status = run_ok(
+            worktree,
+            exclude_pathspecs(
+                os_args(["status", "--porcelain=v1", "-z", "--untracked-files=normal"]),
+                excluded,
+            ),
+            "git status failed",
+        )?;
+        if status.truncated {
+            report.inconclusive.push("status".into());
+        }
+        let (changed, untracked) = parse_status_v1(&status.stdout);
+        report.dirty_total = changed.len() as u32;
+        report.dirty_files = changed.into_iter().take(MAX_DIRTY_REPORTED).collect();
+        report.untracked_count = untracked;
+    }
+    if report.dirty_total > 0 || report.untracked_count > 0 {
+        report.blockers.push(RemoveBlocker::Dirty);
+    }
+    Ok(())
+}
+
+// Ignored files disappear even when Git considers the checkout clean.
+fn inspect_ignored(
+    main: Option<&Path>,
+    worktree: &ResolvedGitDirectory,
+    evidence: Option<&mut removal::Evidence>,
+    excluded: Option<&[String]>,
+    limits: RemoveLimits,
+    report: &mut WorktreeRemoveReport,
+) -> Result<()> {
+    let args = exclude_pathspecs(
+        os_args([
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ]),
+        excluded,
+    );
+    let output = inspect_local(worktree, args, None, limits.ignored_listing_bytes)?;
+    if !probe_conclusive(&output) || !output.stderr.is_empty() {
+        report.inconclusive.push("ignored-files".into());
+        return Ok(());
+    }
+    let summary = if let Some(proof) = evidence {
+        proof.ignored(
+            main,
+            &worktree.local_path,
+            &output.stdout,
+            limits.ignored_entries,
+        )?
+    } else {
+        summarize_ignored(&output.stdout, |entry| {
+            main.is_some_and(|root| identical_to_main(root, &worktree.local_path, entry))
+        })
+    };
+    report.ignored_files = summary.sample;
+    report.ignored_total = summary.total;
+    report.ignored_regenerable = summary.regenerable;
+    report.ignored_identical = summary.identical;
+    if report.ignored_total > 0 {
+        report.blockers.push(RemoveBlocker::Ignored);
+    }
+    Ok(())
+}
+
+fn remove_inner(
+    registry: &WorkspaceRegistry,
+    repo_root: &str,
+    path: &str,
+    intent: Removal<'_>,
+    workspace: &WorkspaceEnv,
+    limits: RemoveLimits,
+) -> Result<WorktreeRemoveReport> {
+    if workspace.is_wsl() {
+        return Err(GitError::Unsupported(WSL_WORKTREES_UNSUPPORTED));
+    }
+    let (repo, entries) = listed_repository(registry, repo_root, workspace)?;
+    let confirming = matches!(intent, Removal::Confirm { .. });
+    let common = common_dir(&repo)?;
+    let entry = paths::removal_target(&entries, Path::new(path), &common)?;
+    let root = Path::new(&entry.path);
+    // Repository operations need a cwd that survives removing the caller's
+    // own linked checkout. This grants no access to the main checkout's files.
+    let main = if paths::same(&repo.local_path, root) {
+        ResolvedGitDirectory {
+            workspace: WorkspaceEnv::Local,
+            git_path: super::utils::display_path(&common),
+            local_path: common.clone(),
+        }
+    } else {
+        repo.clone()
+    };
+    // Match the order of the task archive locks. The archive owns both when
+    // it calls back into this function. A preview never creates a lock file.
+    let _operation = confirming
+        .then(|| super::task_state::lock_operation(&repo))
+        .transpose()?;
+    let mut report = WorktreeRemoveReport {
+        path: entry.path.clone(),
+        branch: entry.branch.clone(),
+        lock_reason: entry.lock_reason.clone(),
+        ..Default::default()
+    };
+    let (review, excluded) = match &intent {
+        Removal::Preview { home, options } => (Some((*home, *options)), None),
+        Removal::Confirm { home, request } => (Some((*home, &request.expected.options)), None),
+        Removal::InspectArchive(excluded) => (None, Some(*excluded)),
+        Removal::Archive { .. } => (None, None),
+    };
+    if entry.locked {
+        report.blockers.push(RemoveBlocker::Locked);
+        if review.is_none() {
+            return Ok(report);
+        }
+    }
+
+    let (dir, target) = if entry.exists {
+        let dir = paths::linked_dir(root, &common)?;
+        registry.authorize_derived(root, &repo.local_path)?;
+        let target = super::utils::authorized_repo_root(registry, &entry.path, workspace)?;
+        (dir, Some(target))
+    } else {
+        (paths::missing_dir(root, &common)?, None)
+    };
+    let lock = target
+        .as_ref()
+        .filter(|_| confirming)
+        .map(super::plumbing::lock_for_repo);
+    let _guard = lock
+        .as_ref()
+        .map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
+
+    let recovery = (confirming && !entry.locked).then(|| recovery::Backup::prepare(root, &dir));
+    let mut evidence = if let Some((home, options)) = review {
+        let mut evidence =
+            removal::Evidence::start(&main, entry, &entries, &common, home, options, &mut report)?;
+        match super::overview::state::operations(&dir) {
+            Ok(operations) => evidence.review.operations = operations,
+            Err(_) => report.inconclusive.push("operations".into()),
+        }
+        evidence.fingerprint.directory(&dir)?;
+        if entry.exists {
+            evidence.fingerprint.directory(root)?;
+            let prepared = recovery.as_ref().and_then(|r| r.as_ref().ok());
+            match recovery::checkout_stamp(root, prepared) {
+                Ok(stamp) => evidence.fingerprint.bytes(&stamp.to_le_bytes()),
+                Err(error) => report.inconclusive.push(format!("checkout: {error}")),
+            }
+        }
+        if dir.join("modules").try_exists()? {
+            report.inconclusive.push("private submodule data".into());
+        }
+        if dir.join("index.lock").try_exists()? || dir.join("HEAD.lock").try_exists()? {
+            report
+                .inconclusive
+                .push("Git is updating the worktree".into());
+        }
+        Some(evidence)
+    } else {
+        None
+    };
+
+    inspect_commits(&main, entry, evidence.as_mut(), &mut report)?;
+    if let Some(proof) = &mut evidence {
+        if proof
+            .review_reflogs(&main, &dir, &common, entry, &mut report)
+            .is_err()
+        {
+            report.inconclusive.push("worktree reflog".into());
+        }
+        if report.inconclusive.is_empty() {
+            if let Err(error) = recovery::check_capacity(&main, &dir, &proof.review) {
+                report.inconclusive.push(format!("recovery: {error}"));
+            }
+        }
+    }
+    if let Some(worktree) = &target {
+        inspect_changes(worktree, entry, evidence.as_mut(), excluded, &mut report)?;
+        let main_path = entries
+            .first()
+            .filter(|e| e.is_main && !e.bare && e.exists)
+            .and_then(|e| super::utils::authorized_repo_root(registry, &e.path, workspace).ok())
+            .filter(|root| paths::main_checkout(&root.local_path, &common).is_ok());
+        if let Err(error) = inspect_ignored(
+            main_path.as_ref().map(|root| root.local_path.as_path()),
+            worktree,
+            evidence.as_mut(),
+            excluded,
+            limits,
+            &mut report,
+        ) {
+            if evidence.is_none() {
+                return Err(error);
+            }
+            report.inconclusive.push(format!("ignored-files: {error}"));
+        }
+    } else if let Some(proof) = &mut evidence {
+        if let Err(error) = proof.missing_checkout(&main, &dir, &mut report) {
+            report.inconclusive.push(format!("staged changes: {error}"));
+        }
+    }
     if !report.inconclusive.is_empty() {
         report.blockers.push(RemoveBlocker::Inconclusive);
     }
-
-    if inspect.is_some() || (!force && !report.blockers.is_empty()) {
-        return Ok(report);
+    if let Some(proof) = evidence {
+        report.review = Some(proof.finish(&mut report)?);
     }
 
-    if entry.exists {
+    let (home, request) = match intent {
+        Removal::Preview { .. } | Removal::InspectArchive(_) => return Ok(report),
+        Removal::Archive { force } => {
+            if !force && !report.blockers.is_empty() {
+                return Ok(report);
+            }
+            return execute_removal(registry, &main, entry, &common, report, None, force);
+        }
+        Removal::Confirm { home, request } => {
+            let review = report.review.as_mut().expect("confirmation has a review");
+            if !review.confirm(request, &report.blockers) {
+                return Ok(report);
+            }
+            (home, request)
+        }
+    };
+    let backup = match recovery {
+        None => return Err(GitError::Unsupported("no worktree recovery state")),
+        Some(Ok(backup)) => backup,
+        Some(Err(e)) => {
+            recovery::interrupted(&main, entry, &mut report, e.to_string());
+            return Ok(report);
+        }
+    };
+    let current = list_entries(&main)?;
+    let fresh = paths::removal_target(&current, root, &common)?;
+    if fresh == entry
+        && !dir.join("index.lock").try_exists()?
+        && !dir.join("HEAD.lock").try_exists()?
+        && super::overview::state::operations(&dir)?.is_empty()
+        && backup.verify(root, &common).is_ok()
+    {
+        let result = execute_removal(registry, &main, entry, &common, report, Some(backup), false)?;
+        if !result
+            .review
+            .as_ref()
+            .is_some_and(|r| r.outcome == removal::RemovalOutcome::Changed)
+        {
+            return Ok(result);
+        }
+    }
+    let mut fresh = preview_removal(
+        registry,
+        repo_root,
+        path,
+        &request.expected.options,
+        workspace,
+        home,
+    )?;
+    if let Some(review) = &mut fresh.review {
+        review.outcome = removal::RemovalOutcome::Changed;
+    }
+    Ok(fresh)
+}
+
+fn execute_removal(
+    registry: &WorkspaceRegistry,
+    main: &ResolvedGitDirectory,
+    entry: &WorktreeEntry,
+    common: &Path,
+    mut report: WorktreeRemoveReport,
+    held: Option<recovery::Backup>,
+    force: bool,
+) -> Result<WorktreeRemoveReport> {
+    // The reviewed path unregisters by moving the private directory intact.
+    // The task archive owns its own checkpoint and Git removal policy.
+    let root = Path::new(&entry.path);
+    if let Some(backup) = held {
+        match backup.unregister(root, common, &mut report) {
+            Ok(true) => {}
+            Ok(false) => {
+                report.review.as_mut().expect("confirmed removal").outcome =
+                    removal::RemovalOutcome::Changed;
+                return Ok(report);
+            }
+            Err(error) => {
+                recovery::interrupted(main, entry, &mut report, error.to_string());
+                if report.removed {
+                    registry.revoke_derived(root);
+                }
+                return Ok(report);
+            }
+        }
+    } else {
         let mut args = os_args(["worktree", "remove"]);
+        #[cfg(windows)]
+        args.splice(0..0, ["-c".into(), "core.longpaths=true".into()]);
         if force {
             args.push("--force".into());
         }
-        args.push(entry.path.clone().into());
+        args.extend(os_args(["--", entry.path.as_str()]));
         let output = run_git(
             &main.workspace,
             Some(&main.git_path),
@@ -1291,20 +1741,30 @@ fn remove_inner(
             NETWORK_TIMEOUT_SECS,
         )?;
         ensure_success(&output, "git worktree remove failed")?;
-    } else {
-        // The directory is already gone (unmounted, deleted): drop this one
-        // administrative entry. A repository-wide prune would also forget every
-        // other stale worktree, such as one on a volume that is merely offline.
-        let output = run_git(
-            &main.workspace,
-            Some(&main.git_path),
-            os_args(["worktree", "remove", "--force", entry.path.as_str()]),
-            NETWORK_TIMEOUT_SECS,
-        )?;
-        ensure_success(&output, "git worktree remove failed")?;
     }
-    registry.revoke_derived(Path::new(&entry.path));
+    registry.revoke_derived(root);
     report.removed = true;
+    if let Some(review) = &mut report.review {
+        review.outcome = removal::RemovalOutcome::Removed;
+        if review.state.options.delete_branch {
+            match removal::delete_branch(main, entry, review.branch_log.as_ref()) {
+                Ok(()) => review.branch_deleted = Some(true),
+                Err(error) => {
+                    review.branch_deleted = entry
+                        .branch
+                        .as_deref()
+                        .and_then(|branch| reflog::branch_present(main, branch).ok())
+                        .map(|present| !present);
+                    review.outcome = if review.branch_deleted == Some(false) {
+                        removal::RemovalOutcome::BranchKept
+                    } else {
+                        removal::RemovalOutcome::Interrupted
+                    };
+                    review.remainder = Some(recovery::remainder(main, entry, error.to_string()));
+                }
+            }
+        }
+    }
     Ok(report)
 }
 
@@ -1341,3 +1801,7 @@ pub fn prune(
 #[cfg(test)]
 #[path = "tests/worktree.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/removal.rs"]
+mod removal_tests;

@@ -2,12 +2,17 @@ use crate::modules::git::types::GitChangedFile;
 
 #[derive(Default)]
 pub struct PorcelainV2 {
+    pub head: Option<String>,
     pub branch: String,
     pub upstream: Option<String>,
     pub ahead: u32,
     pub behind: u32,
+    pub divergence_known: bool,
     pub is_detached: bool,
     pub files: Vec<GitChangedFile>,
+    pub conflicts: Vec<String>,
+    pub submodules: Vec<String>,
+    pub incomplete: bool,
 }
 
 pub fn parse_porcelain_v2(stdout: &str) -> PorcelainV2 {
@@ -17,6 +22,10 @@ pub fn parse_porcelain_v2(stdout: &str) -> PorcelainV2 {
     };
     let mut tokens = stdout.split('\0').filter(|t| !t.is_empty()).peekable();
     while let Some(tok) = tokens.next() {
+        if let Some(oid) = tok.strip_prefix("# branch.oid ") {
+            out.head = Some(oid.to_owned());
+            continue;
+        }
         if let Some(rest) = tok.strip_prefix("# branch.head ") {
             out.branch = rest.to_string();
             out.is_detached = rest == "(detached)";
@@ -28,39 +37,39 @@ pub fn parse_porcelain_v2(stdout: &str) -> PorcelainV2 {
         }
         if let Some(rest) = tok.strip_prefix("# branch.ab ") {
             let mut parts = rest.split_ascii_whitespace();
-            if let Some(a) = parts.next() {
-                out.ahead = a.trim_start_matches('+').parse().unwrap_or(0);
-            }
-            if let Some(b) = parts.next() {
-                out.behind = b.trim_start_matches('-').parse().unwrap_or(0);
+            if let (Some(ahead), Some(behind)) = (
+                parts.next().and_then(|v| v.strip_prefix('+')?.parse().ok()),
+                parts.next().and_then(|v| v.strip_prefix('-')?.parse().ok()),
+            ) {
+                out.ahead = ahead;
+                out.behind = behind;
+                out.divergence_known = true;
             }
             continue;
         }
         if tok.starts_with("# ") {
             continue;
         }
-        if let Some(rest) = tok.strip_prefix("1 ") {
-            if let Some(file) = parse_ordinary(rest) {
-                out.files.push(file);
+        let file = match tok.split_once(' ') {
+            Some(("1", rest)) => parse_ordinary(rest),
+            Some(("2", rest)) => tokens
+                .next()
+                .and_then(|from| parse_renamed(rest, from.into())),
+            Some(("u", rest)) => parse_unmerged(rest),
+            Some(("?", path)) => Some(make_file('?', '?', path, None)),
+            Some(("!", _)) => continue,
+            _ => None,
+        };
+        if let Some(file) = file.filter(|f| !f.path.is_empty()) {
+            if tok.starts_with("u ") {
+                out.conflicts.push(file.path.clone());
             }
-            continue;
-        }
-        if let Some(rest) = tok.strip_prefix("2 ") {
-            let orig = tokens.next().unwrap_or("").to_string();
-            if let Some(file) = parse_renamed(rest, orig) {
-                out.files.push(file);
+            if !file.untracked && tok.as_bytes().get(5) == Some(&b'S') {
+                out.submodules.push(file.path.clone());
             }
-            continue;
-        }
-        if let Some(rest) = tok.strip_prefix("u ") {
-            if let Some(file) = parse_unmerged(rest) {
-                out.files.push(file);
-            }
-            continue;
-        }
-        if let Some(rest) = tok.strip_prefix("? ") {
-            out.files.push(make_file('?', '?', rest, None));
-            continue;
+            out.files.push(file);
+        } else {
+            out.incomplete = true;
         }
     }
     out

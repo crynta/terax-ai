@@ -189,6 +189,10 @@ export const commands = {
 	gitDiffFile: (repoRoot: string, scope: GitDiffScope_Deserialize, path: string, oldPath: string | null, includeContents: boolean | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitFileDiff_Serialize>("git_diff_file", { repoRoot, scope, path, oldPath, includeContents, workspace }, options),
 	gitApplyHunks: (repoRoot: string, request: ApplyHunksRequest_Deserialize, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<ApplyOutcome_Serialize>("git_apply_hunks", { repoRoot, request, workspace }, options),
 	gitWorktreeList: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeEntry_Serialize[]>("git_worktree_list", { repoRoot, workspace }, options),
+	gitWorktreeOverview: (repoRoot: string, defaultRef: string | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeOverview_Serialize>("git_worktree_overview", { repoRoot, defaultRef, workspace }, options),
+	gitWorktreeDetails: (repoRoot: string, paths: string[], defaultRef: string | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeDetailsResult_Serialize>("git_worktree_details", { repoRoot, paths, defaultRef, workspace }, options),
+	gitWorktreeSize: (repoRoot: string, path: string, requestId: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeSize>("git_worktree_size", { repoRoot, path, requestId, workspace }, options),
+	gitWorktreeSizeCancel: (requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("git_worktree_size_cancel", { requestId }, options),
 	gitWorktreeAdd: (repoRoot: string, request: WorktreeAddRequest_Deserialize, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeAdded_Serialize>("git_worktree_add", { repoRoot, request, workspace }, options),
 	taskProjectConfig: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<ProjectConfig_Serialize>("task_project_config", { repoRoot, workspace }, options),
 	taskWorktreeList: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<TaskRecord_Serialize[]>("task_worktree_list", { repoRoot, workspace }, options),
@@ -197,7 +201,8 @@ export const commands = {
 	taskWorktreeArchive: (repoRoot: string, taskId: string, force: boolean | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<TaskArchive_Serialize>("task_worktree_archive", { repoRoot, taskId, force, workspace }, options),
 	taskWorktreeRestore: (repoRoot: string, taskId: string, reference: string | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<TaskCreated_Serialize>("task_worktree_restore", { repoRoot, taskId, reference, workspace }, options),
 	taskWorktreeDiskUsage: (repoRoot: string, taskId: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<DiskUsage>("task_worktree_disk_usage", { repoRoot, taskId, workspace }, options),
-	gitWorktreeRemove: (repoRoot: string, path: string, force: boolean | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeRemoveReport_Serialize>("git_worktree_remove", { repoRoot, path, force, workspace }, options),
+	gitWorktreeRemovePreview: (repoRoot: string, path: string, options: WorktreeRemovalOptions_Deserialize | null, workspace: WorkspaceEnv | null, _options?: InvokeOptions) => __TAURI_INVOKE<WorktreeRemoveReport_Serialize>("git_worktree_remove_preview", { repoRoot, path, options, workspace }, _options),
+	gitWorktreeRemove: (repoRoot: string, path: string, request: WorktreeRemoveRequest_Deserialize, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeRemoveReport_Serialize>("git_worktree_remove", { repoRoot, path, request, workspace }, options),
 	gitWorktreePrune: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<PruneReport>("git_worktree_prune", { repoRoot, workspace }, options),
 	gitCheckpointCreate: (worktree: string, taskId: string, turn: number, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<CheckpointCreated_Serialize>("git_checkpoint_create", { worktree, taskId, turn, workspace }, options),
 	gitCheckpointList: (worktree: string, taskId: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<CheckpointInfo_Serialize[]>("git_checkpoint_list", { worktree, taskId, workspace }, options),
@@ -2035,7 +2040,27 @@ export type RemoteWebInfo = {
 	baseUrl: string,
 };
 
-export type RemoveBlocker = "locked" | "dirty" | "unmerged" |
+export type RemovalOutcome = "preview" | "blocked" | "changed" | "interrupted" | "removed" | "branchKept";
+
+export type RemovalRemainder = RemovalRemainder_Serialize | RemovalRemainder_Deserialize;
+
+export type RemovalRemainder_Deserialize = {
+	message: string,
+	registered?: boolean | null,
+	folderExists?: boolean | null,
+	remainingPaths: string[],
+	truncated: boolean,
+};
+
+export type RemovalRemainder_Serialize = {
+	message: string,
+	registered: boolean | null,
+	folderExists: boolean | null,
+	remainingPaths: string[],
+	truncated: boolean,
+};
+
+export type RemoveBlocker = "locked" | "dirty" | "unmerged" | "unknownMerge" | "stash" | "operation" | "submodule" | "managedByTerax" | "missingFolder" | "branchInUse" | "nestedRepository" |
 /**
  *  Ignored files that are not regenerable (`.env`, local databases...):
  *  git itself would delete them without a word.
@@ -3164,6 +3189,56 @@ export type WorktreeAdded_Serialize = {
 
 export type WorktreeBranch = { mode: "newBranch"; name: string } | { mode: "existingBranch"; name: string } | { mode: "detach" };
 
+export type WorktreeChanges = WorktreeChanges_Serialize | WorktreeChanges_Deserialize;
+
+export type WorktreeChanges_Deserialize = {
+	staged: number,
+	unstaged: number,
+	untracked: number,
+	conflicted: number,
+	/**
+	 *  Net text changes against HEAD, including untracked files. None when
+	 *  conflicted or the bounded diff / untracked scan could not finish.
+	 */
+	lines?: DiffTotals | null,
+	/**  Unix seconds. Git does not record an edit time for deleted files. */
+	lastLocalChange?: number | null,
+	upstream?: string | null,
+	upstreamDivergence?: WorktreeDivergence | null,
+	changedSubmodules: string[],
+};
+
+export type WorktreeChanges_Serialize = {
+	staged: number,
+	unstaged: number,
+	untracked: number,
+	conflicted: number,
+	/**
+	 *  Net text changes against HEAD, including untracked files. None when
+	 *  conflicted or the bounded diff / untracked scan could not finish.
+	 */
+	lines: DiffTotals | null,
+	/**  Unix seconds. Git does not record an edit time for deleted files. */
+	lastLocalChange: number | null,
+	upstream: string | null,
+	upstreamDivergence: WorktreeDivergence | null,
+	changedSubmodules: string[],
+};
+
+export type WorktreeComparison = WorktreeComparison_Serialize | WorktreeComparison_Deserialize;
+
+export type WorktreeComparison_Deserialize = {
+	divergence?: WorktreeDivergence | null,
+	merged: WorktreeMerged,
+	reason: WorktreeMergeReason,
+};
+
+export type WorktreeComparison_Serialize = {
+	divergence: WorktreeDivergence | null,
+	merged: WorktreeMerged,
+	reason: WorktreeMergeReason,
+};
+
 export type WorktreeConfig = WorktreeConfig_Serialize | WorktreeConfig_Deserialize;
 
 export type WorktreeConfig_Deserialize = {
@@ -3180,6 +3255,45 @@ export type WorktreeConfig_Serialize = {
 	branchPrefix: string,
 };
 
+export type WorktreeDefault = { kind: "known"; reference: string; commit: string } | { kind: "unknown"; reason: string; choices: string[] };
+
+export type WorktreeDetails = WorktreeDetails_Serialize | WorktreeDetails_Deserialize;
+
+export type WorktreeDetailsResult = WorktreeDetailsResult_Serialize | WorktreeDetailsResult_Deserialize;
+
+export type WorktreeDetailsResult_Deserialize = {
+	defaultBranch: WorktreeDefault,
+	worktrees: WorktreeDetails_Deserialize[],
+};
+
+export type WorktreeDetailsResult_Serialize = {
+	defaultBranch: WorktreeDefault,
+	worktrees: WorktreeDetails_Serialize[],
+};
+
+export type WorktreeDetails_Deserialize = {
+	path: string,
+	head?: string | null,
+	comparison: WorktreeComparison_Deserialize,
+	changes?: WorktreeChanges_Deserialize | null,
+	operations?: WorktreeOperation[] | null,
+	unavailable?: string | null,
+};
+
+export type WorktreeDetails_Serialize = {
+	path: string,
+	head: string | null,
+	comparison: WorktreeComparison_Serialize,
+	changes: WorktreeChanges_Serialize | null,
+	operations: WorktreeOperation[] | null,
+	unavailable: string | null,
+};
+
+export type WorktreeDivergence = {
+	ahead: number,
+	behind: number,
+};
+
 export type WorktreeEntry = WorktreeEntry_Serialize | WorktreeEntry_Deserialize;
 
 export type WorktreeEntry_Deserialize = {
@@ -3194,6 +3308,8 @@ export type WorktreeEntry_Deserialize = {
 	prunableReason?: string | null,
 	isMain: boolean,
 	exists: boolean,
+	/**  If set, the checkout could not be inspected. It is not known to be missing. */
+	accessError?: string | null,
 };
 
 export type WorktreeEntry_Serialize = {
@@ -3208,12 +3324,126 @@ export type WorktreeEntry_Serialize = {
 	prunableReason: string | null,
 	isMain: boolean,
 	exists: boolean,
+	/**  If set, the checkout could not be inspected. It is not known to be missing. */
+	accessError?: string,
+};
+
+export type WorktreeLoss = WorktreeLoss_Serialize | WorktreeLoss_Deserialize;
+
+export type WorktreeLoss_Deserialize = { kind: "changed"; path: string; from?: string | null } | { kind: "untracked"; path: string } | { kind: "ignored"; path: string } | { kind: "commit"; oid: string } |
+/**  A reminder to account for a branch stash. Removal never drops it. */
+{ kind: "stash"; oid: string } | { kind: "missingFolder"; path: string };
+
+export type WorktreeLoss_Serialize = { kind: "changed"; path: string; from: string | null } | { kind: "untracked"; path: string } | { kind: "ignored"; path: string } | { kind: "commit"; oid: string } |
+/**  A reminder to account for a branch stash. Removal never drops it. */
+{ kind: "stash"; oid: string } | { kind: "missingFolder"; path: string };
+
+export type WorktreeMergeReason = "sameCommit" | "ancestor" |
+/**
+ *  All changes since the common ancestor match, including modes and
+ *  deletions. Git does not record whether this was a squash or a rebase.
+ */
+"equivalentChanges" | "branchOnlyChanges" | "overlappingChanges" | "emptyChange" | "noDefault" | "noCommit" | "shallowHistory" | "incompleteHistory";
+
+export type WorktreeMerged = "yes" | "no" | "unknown";
+
+export type WorktreeOperation = "merge" | "rebase" | "cherryPick" | "bisect" | "revert" | "sequencer" | "applyMailbox";
+
+export type WorktreeOverview = WorktreeOverview_Serialize | WorktreeOverview_Deserialize;
+
+export type WorktreeOverview_Deserialize = {
+	defaultBranch: WorktreeDefault,
+	worktrees: WorktreeRow_Deserialize[],
+};
+
+export type WorktreeOverview_Serialize = {
+	defaultBranch: WorktreeDefault,
+	worktrees: WorktreeRow_Serialize[],
+};
+
+export type WorktreeRemovalOptions = WorktreeRemovalOptions_Serialize | WorktreeRemovalOptions_Deserialize;
+
+export type WorktreeRemovalOptions_Deserialize = {
+	/**  Fully qualified branch chosen by the caller when remote HEAD is ambiguous. */
+	defaultRef?: string | null,
+	deleteBranch?: boolean,
+};
+
+export type WorktreeRemovalOptions_Serialize = {
+	/**  Fully qualified branch chosen by the caller when remote HEAD is ambiguous. */
+	defaultRef: string | null,
+	deleteBranch: boolean,
+};
+
+export type WorktreeRemovalReview = WorktreeRemovalReview_Serialize | WorktreeRemovalReview_Deserialize;
+
+export type WorktreeRemovalReview_Deserialize = {
+	outcome: RemovalOutcome,
+	safe: boolean,
+	state: WorktreeRemovalState_Deserialize,
+	defaultBranch: WorktreeDefault,
+	comparison: WorktreeComparison_Deserialize,
+	losses: WorktreeLoss_Deserialize[],
+	uniqueCommits: string[],
+	operations: WorktreeOperation[],
+	submodules: string[],
+	nestedRepositories: string[],
+	/**  None if the checkout was removed but Git could not verify the branch. */
+	branchDeleted?: boolean | null,
+	/**  Full checkout kept on disk if recovery or moving it to Trash failed. */
+	recoveryPath?: string | null,
+	/**  Private Git directory retained if restoring the index or cleanup failed. */
+	metadataPath?: string | null,
+	/**  Local refs keeping the saved index usable even after garbage collection. */
+	recoveryRefPrefix?: string | null,
+	remainder?: RemovalRemainder_Deserialize | null,
+};
+
+export type WorktreeRemovalReview_Serialize = {
+	outcome: RemovalOutcome,
+	safe: boolean,
+	state: WorktreeRemovalState_Serialize,
+	defaultBranch: WorktreeDefault,
+	comparison: WorktreeComparison_Serialize,
+	losses: WorktreeLoss_Serialize[],
+	uniqueCommits: string[],
+	operations: WorktreeOperation[],
+	submodules: string[],
+	nestedRepositories: string[],
+	/**  None if the checkout was removed but Git could not verify the branch. */
+	branchDeleted: boolean | null,
+	/**  Full checkout kept on disk if recovery or moving it to Trash failed. */
+	recoveryPath: string | null,
+	/**  Private Git directory retained if restoring the index or cleanup failed. */
+	metadataPath: string | null,
+	/**  Local refs keeping the saved index usable even after garbage collection. */
+	recoveryRefPrefix: string | null,
+	remainder: RemovalRemainder_Serialize | null,
+};
+
+export type WorktreeRemovalState = WorktreeRemovalState_Serialize | WorktreeRemovalState_Deserialize;
+
+export type WorktreeRemovalState_Deserialize = {
+	head?: string | null,
+	fingerprint: string,
+	options: WorktreeRemovalOptions_Deserialize,
+};
+
+export type WorktreeRemovalState_Serialize = {
+	head: string | null,
+	fingerprint: string,
+	options: WorktreeRemovalOptions_Serialize,
 };
 
 export type WorktreeRemoveReport = WorktreeRemoveReport_Serialize | WorktreeRemoveReport_Deserialize;
 
 export type WorktreeRemoveReport_Deserialize = {
 	removed: boolean,
+	/**
+	 *  Only interactive removal needs a confirmation. Task archives have
+	 *  their own snapshot, shared paths and recovery protocol.
+	 */
+	review?: WorktreeRemovalReview_Deserialize | null,
 	path: string,
 	branch?: string | null,
 	blockers: RemoveBlocker[],
@@ -3221,10 +3451,7 @@ export type WorktreeRemoveReport_Deserialize = {
 	dirtyFiles: ChangedPath[],
 	dirtyTotal: number,
 	untrackedCount: number,
-	/**
-	 *  Commits on the worktree's HEAD that no other branch, remote ref or tag
-	 *  contains: work that exists nowhere else.
-	 */
+	/**  Commits unique to this checkout, including its private HEAD reflog. */
 	unmergedCommits: number,
 	/**  Ignored files that are not regenerable (a sample, and the count). */
 	ignoredFiles: string[],
@@ -3246,6 +3473,11 @@ export type WorktreeRemoveReport_Deserialize = {
 
 export type WorktreeRemoveReport_Serialize = {
 	removed: boolean,
+	/**
+	 *  Only interactive removal needs a confirmation. Task archives have
+	 *  their own snapshot, shared paths and recovery protocol.
+	 */
+	review?: WorktreeRemovalReview_Serialize,
 	path: string,
 	branch: string | null,
 	blockers: RemoveBlocker[],
@@ -3253,10 +3485,7 @@ export type WorktreeRemoveReport_Serialize = {
 	dirtyFiles: ChangedPath[],
 	dirtyTotal: number,
 	untrackedCount: number,
-	/**
-	 *  Commits on the worktree's HEAD that no other branch, remote ref or tag
-	 *  contains: work that exists nowhere else.
-	 */
+	/**  Commits unique to this checkout, including its private HEAD reflog. */
 	unmergedCommits: number,
 	/**  Ignored files that are not regenerable (a sample, and the count). */
 	ignoredFiles: string[],
@@ -3275,6 +3504,38 @@ export type WorktreeRemoveReport_Serialize = {
 	inconclusive: string[],
 	lockReason: string | null,
 };
+
+export type WorktreeRemoveRequest = WorktreeRemoveRequest_Serialize | WorktreeRemoveRequest_Deserialize;
+
+export type WorktreeRemoveRequest_Deserialize = {
+	expected: WorktreeRemovalState_Deserialize,
+	accepted: WorktreeLoss_Deserialize[],
+};
+
+export type WorktreeRemoveRequest_Serialize = {
+	expected: WorktreeRemovalState_Serialize,
+	accepted: WorktreeLoss_Serialize[],
+};
+
+export type WorktreeRow = WorktreeRow_Serialize | WorktreeRow_Deserialize;
+
+export type WorktreeRow_Deserialize = {
+	entry: WorktreeEntry_Deserialize,
+	/**  Committer date in Unix seconds. */
+	lastCommit?: number | null,
+	/**  None if the task store could not be read. */
+	managedByTerax?: boolean | null,
+};
+
+export type WorktreeRow_Serialize = {
+	entry: WorktreeEntry_Serialize,
+	/**  Committer date in Unix seconds. */
+	lastCommit: number | null,
+	/**  None if the task store could not be read. */
+	managedByTerax: boolean | null,
+};
+
+export type WorktreeSize = { kind: "measured"; bytes: number; files: number } | { kind: "cancelled" };
 
 export type WslDistro = {
 	name: string,

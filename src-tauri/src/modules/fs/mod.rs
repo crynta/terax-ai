@@ -21,6 +21,10 @@ use crate::modules::workspace::WorkspaceEnv;
 
 static FILE_MUTATIONS: Mutex<()> = Mutex::new(());
 
+pub(super) fn can_read_contents(path: &Path) -> bool {
+    read_policy::readable(path).is_ok()
+}
+
 /// Runs blocking filesystem work off the async workers and the main thread.
 /// Tauri runs a non-async command inline in the IPC handler (the main thread on
 /// macOS) and the async runtime has two workers, so every command that touches
