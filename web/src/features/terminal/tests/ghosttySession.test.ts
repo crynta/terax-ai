@@ -238,33 +238,39 @@ describe("shared terminal session", () => {
     }
   });
 
-  it("keeps Find focused if it opens while the previous PTY is closing", async () => {
-    const find = document.body.appendChild(document.createElement("input"));
-    try {
-      mount(document.createElement("div")).setPresentation(true, true);
-      expect(await whenGhosttySessionReady(leafId)).toBe(true);
-      renderer.focus.mockClear();
+  it.each(["before", "during"])(
+    "keeps Find focused if it opens %s PTY shutdown",
+    async (when) => {
+      const find = document.body.appendChild(document.createElement("input"));
+      try {
+        mount(document.createElement("div")).setPresentation(true, true);
+        expect(await whenGhosttySessionReady(leafId)).toBe(true);
+        renderer.focus.mockClear();
 
-      const retry = ghosttySessionActions(leafId).retry();
-      expect(close).toHaveBeenCalledOnce();
-      find.focus();
-      await retry;
-      expect(openPty).toHaveBeenCalledTimes(2);
-      expect(await whenGhosttySessionReady(leafId)).toBe(true);
-      expect(renderer.focus).not.toHaveBeenCalled();
-    } finally {
-      find.remove();
-    }
-  });
+        if (when === "before") find.focus();
+        const retry = ghosttySessionActions(leafId).retry();
+        expect(close).toHaveBeenCalledOnce();
+        if (when === "during") find.focus();
+        await retry;
+        expect(openPty).toHaveBeenCalledTimes(2);
+        expect(await whenGhosttySessionReady(leafId)).toBe(true);
+        expect(renderer.focus).not.toHaveBeenCalled();
+      } finally {
+        find.remove();
+      }
+    },
+  );
 
   it("starts just one replacement terminal when Retry is pressed twice", async () => {
     mount(document.createElement("div")).setPresentation(true, true);
     expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    renderer.focus.mockClear();
     const actions = ghosttySessionActions(leafId);
     await Promise.all([actions.retry(), actions.retry()]);
     expect(await whenGhosttySessionReady(leafId)).toBe(true);
     expect(close).toHaveBeenCalledOnce();
     expect(openPty).toHaveBeenCalledTimes(2);
+    expect(renderer.focus).toHaveBeenCalledOnce();
   });
 
   it("does not restart a terminal closed during Retry", async () => {

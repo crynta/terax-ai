@@ -196,7 +196,7 @@ export function mountGhosttySession(options: Attachment) {
     callbacks.onSearchReady?.(session.surface.searchController());
   }
   if (session.lastCwd !== null) callbacks.onCwd?.(session.lastCwd);
-  void initializeSession(session);
+  void initializeSession(session, document.activeElement);
   void updateSessionFont(session, font);
 
   const isAttached = () => !session.disposed && session.callbacks === callbacks;
@@ -474,7 +474,6 @@ export function disposeGhosttySession(leafId: number): boolean {
 }
 
 async function respawnGhosttySession(session: GhosttySession): Promise<void> {
-  const focusAtLaunch = document.activeElement;
   session.generation += 1;
   session.writer.detach();
   disposeSessionPresentation(session);
@@ -490,7 +489,8 @@ async function respawnGhosttySession(session: GhosttySession): Promise<void> {
   session.rendererError = null;
   session.callbacks.onError?.(null);
   session.initializing = null;
-  await initializeSession(session, focusAtLaunch);
+  // Retry reuses the pane. It has no launcher to take focus back from.
+  await initializeSession(session, null);
 }
 
 function disposeSessionPresentation(session: GhosttySession): void {
@@ -579,7 +579,7 @@ function ensureSession(
 
 function initializeSession(
   session: GhosttySession,
-  focusAtLaunch = document.activeElement,
+  launcher: Element | null,
 ): Promise<void> {
   return startSessionInitialization(
     session,
@@ -587,7 +587,7 @@ function initializeSession(
       initializeTerminalCore(
         session.nativeInitFailed ? "adapted" : selectedTerminalCore(),
         (kind) =>
-          initializeSessionGeneration(session, generation, kind, focusAtLaunch),
+          initializeSessionGeneration(session, generation, kind, launcher),
         () => !session.disposed && generation === session.generation,
         (error) => {
           session.nativeInitFailed = true;
@@ -615,7 +615,7 @@ async function initializeSessionGeneration(
   session: GhosttySession,
   generation: number,
   core: TerminalCoreKind,
-  focusAtLaunch: Element | null,
+  launcher: Element | null,
 ): Promise<void> {
   const preferences = session.services.getPreferences();
   const startup = createStartupTimings();
@@ -864,7 +864,7 @@ async function initializeSessionGeneration(
       attachGhosttySurface(
         session,
         surface,
-        document.activeElement === focusAtLaunch,
+        document.activeElement === launcher,
       );
     } catch (error) {
       if (surface.backend !== "ghostty-webgpu") throw error;
