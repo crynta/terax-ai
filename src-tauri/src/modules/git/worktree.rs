@@ -1743,9 +1743,18 @@ fn execute_removal(
         review.outcome = removal::RemovalOutcome::Removed;
         if review.state.options.delete_branch {
             match removal::delete_branch(main, entry, review.branch_log.as_ref()) {
-                Ok(()) => review.branch_deleted = true,
+                Ok(()) => review.branch_deleted = Some(true),
                 Err(error) => {
-                    review.outcome = removal::RemovalOutcome::BranchKept;
+                    review.branch_deleted = entry
+                        .branch
+                        .as_deref()
+                        .and_then(|branch| reflog::branch_present(main, branch).ok())
+                        .map(|present| !present);
+                    review.outcome = if review.branch_deleted == Some(false) {
+                        removal::RemovalOutcome::BranchKept
+                    } else {
+                        removal::RemovalOutcome::Interrupted
+                    };
                     review.remainder = Some(recovery::remainder(main, entry, error.to_string()));
                 }
             }

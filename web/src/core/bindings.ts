@@ -3388,7 +3388,8 @@ export type WorktreeRemovalReview_Deserialize = {
 	operations: WorktreeOperation[],
 	submodules: string[],
 	nestedRepositories: string[],
-	branchDeleted: boolean,
+	/**  None if the checkout was removed but Git could not verify the branch. */
+	branchDeleted?: boolean | null,
 	/**  Full checkout kept on disk if recovery or moving it to Trash failed. */
 	recoveryPath?: string | null,
 	/**  Private Git directory retained if restoring the index or cleanup failed. */
@@ -3409,7 +3410,8 @@ export type WorktreeRemovalReview_Serialize = {
 	operations: WorktreeOperation[],
 	submodules: string[],
 	nestedRepositories: string[],
-	branchDeleted: boolean,
+	/**  None if the checkout was removed but Git could not verify the branch. */
+	branchDeleted: boolean | null,
 	/**  Full checkout kept on disk if recovery or moving it to Trash failed. */
 	recoveryPath: string | null,
 	/**  Private Git directory retained if restoring the index or cleanup failed. */

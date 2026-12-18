@@ -129,7 +129,8 @@ pub struct WorktreeRemovalReview {
     pub operations: Vec<WorktreeOperation>,
     pub submodules: Vec<String>,
     pub nested_repositories: Vec<String>,
-    pub branch_deleted: bool,
+    /// None if the checkout was removed but Git could not verify the branch.
+    pub branch_deleted: Option<bool>,
     #[serde(skip)]
     #[specta(skip)]
     pub(super) branch_log: Option<reflog::BranchLog>,
@@ -208,7 +209,7 @@ impl Evidence {
             submodules: Vec::new(),
             unique_commits: Vec::new(),
             nested_repositories: Vec::new(),
-            branch_deleted: false,
+            branch_deleted: Some(false),
             branch_log: None,
             recovery_path: None,
             metadata_path: None,

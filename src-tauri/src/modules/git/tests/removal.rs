@@ -104,7 +104,7 @@ fn preview_is_passive_and_removal_keeps_the_branch_unless_explicitly_chosen() {
     assert_eq!(changed.review.unwrap().outcome, RemovalOutcome::Changed);
     let result = f.confirm(&f.request(false));
     assert!(result.removed && !f.path.exists(), "{result:?}");
-    assert!(!result.review.unwrap().branch_deleted);
+    assert_eq!(result.review.unwrap().branch_deleted, Some(false));
     assert_eq!(
         f.repo.git(&["rev-parse", "topic"]),
         f.repo.git(&["rev-parse", "HEAD"])
@@ -135,7 +135,7 @@ fn a_linked_root_can_remove_itself_without_reading_or_granting_the_main_checkout
     };
     let result = remove_reviewed(&registry, root, root, &request, &f.repo.ws, &f.home).unwrap();
     assert!(
-        result.removed && result.review.as_ref().unwrap().branch_deleted,
+        result.removed && result.review.as_ref().unwrap().branch_deleted == Some(true),
         "{result:?}"
     );
     assert!(!f.path.exists());
@@ -409,7 +409,7 @@ fn squash_preserves_content_but_deleting_the_branch_loses_the_original_commits()
     assert!(request.accepted.is_empty());
     let removed = f.confirm(&request);
     assert!(
-        removed.removed && removed.review.as_ref().unwrap().branch_deleted,
+        removed.removed && removed.review.as_ref().unwrap().branch_deleted == Some(true),
         "{removed:?}"
     );
     assert!(
@@ -1533,7 +1533,10 @@ fn choosing_delete_for_a_squash_requires_consent_for_the_unreachable_commit_ids(
     assert_eq!(request.accepted.len(), 2);
     request.accepted.remove(0);
     assert!(!f.confirm(&request).removed);
-    assert!(f.confirm(&f.request(true)).review.unwrap().branch_deleted);
+    assert_eq!(
+        f.confirm(&f.request(true)).review.unwrap().branch_deleted,
+        Some(true)
+    );
 }
 
 #[test]
