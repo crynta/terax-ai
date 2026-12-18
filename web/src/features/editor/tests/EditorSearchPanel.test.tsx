@@ -249,6 +249,14 @@ test("keeps live highlighting but waits for navigation before searching a large 
   expect(view.state.selection.main.from).toBe(0);
   fireEvent.keyDown(input, { key: "Enter" });
   expect(view.state.selection.main.from).toBe(doc.indexOf("last"));
+  flush();
+  expect(status()).toBe("Match on line 14001");
+  view.dispatch({ selection: { anchor: 0 } });
+  flush();
+  expect(status()).toBe("Enter to find");
+  fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+  flush();
+  expect(status()).toBe("Match on line 14001");
   fireEvent.input(input, { target: { value: "missing" } });
   fireEvent.keyDown(input, { key: "Enter" });
   flush();

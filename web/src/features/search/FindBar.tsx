@@ -35,6 +35,7 @@ type FindProps = {
     readOnly(): boolean;
     change(patch: Partial<Record<Option, boolean>>): void;
     selectAll(): void;
+    matchLine(): number | undefined;
     selectionLimited(): boolean;
     replace(value: string, all: boolean): void;
   };
@@ -108,8 +109,11 @@ export function FindBar(props: FindProps) {
       return selectionLimited() ? `${count} · ${selectionLimit}` : count;
     }
     if (props.query && !props.onNavigate) return "Type 2 characters";
-    if (props.query && props.onNavigate)
-      return props.editor ? "Enter to find" : "Searching…";
+    if (props.query && props.onNavigate) {
+      if (!props.editor) return "Searching…";
+      const line = props.editor.matchLine();
+      return line ? `Match on line ${line}` : "Enter to find";
+    }
     return "";
   };
 

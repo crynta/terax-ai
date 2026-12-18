@@ -20,6 +20,8 @@ import { createSignal } from "solid-js";
 const MAX_INDEX_LENGTH = 64 * 1024;
 const MAX_MATCHES = 1000;
 
+type MatchRange = { from: number; to: number };
+
 function indexMatches(
   state: EditorState,
   query: SearchQuery,
@@ -31,7 +33,7 @@ function indexMatches(
   // CodeMirror's reverse string search can land on the second "aa" in "aaa".
   const next = () =>
     cursor instanceof SearchCursor ? cursor.nextOverlapping() : cursor.next();
-  const ranges: { from: number; to: number }[] = [];
+  const ranges: MatchRange[] = [];
   let match = next();
   while (!match.done && ranges.length < MAX_MATCHES) {
     const { from, to } = match.value;
@@ -41,9 +43,46 @@ function indexMatches(
   return { query, ranges, truncated: !match.done };
 }
 
+function regexpFromCaret(
+  state: EditorState,
+  query: SearchQuery,
+  backwards: boolean,
+) {
+  const at = state.selection.main.from;
+  if (!backwards) {
+    // A fresh search at a zero-width result can land on the same position.
+    // Advancing CodeMirror's cursor handles surrogate pairs too.
+    const cursor = query.getCursor(state, at);
+    let hit = cursor.next();
+    if (!hit.done && hit.value.to === at) hit = cursor.next();
+    if (hit.done) hit = query.getCursor(state).next();
+    return hit.done ? undefined : hit.value;
+  }
+
+  // Cutting off the line at the caret creates false word and line endings.
+  // Start on a line boundary to keep repeated groups aligned. Retry from
+  // the top if a match could cross the start of the search window.
+  function before(end: number) {
+    if (!end) return;
+    const line = state.doc.lineAt(Math.max(0, end - 1024));
+    for (let start = line.from; ; start = 0) {
+      const cursor = query.getCursor(state, start);
+      let previous: MatchRange | undefined;
+      let hit = cursor.next();
+      while (!hit.done && hit.value.from < end && hit.value.to <= end) {
+        previous = hit.value;
+        hit = cursor.next();
+      }
+      if (!start || (previous && previous.from > start)) return previous;
+    }
+  }
+  return before(at) ?? before(state.doc.length + 1);
+}
+
 export function createEditorSearch(view: EditorView) {
   const [query, setQuery] = createSignal(getSearchQuery(view.state));
   const [matches, setMatches] = createSignal<SearchMatches>();
+  const [matchLine, setMatchLine] = createSignal<number>();
   const [readOnly, setReadOnly] = createSignal(view.state.readOnly);
   const [selectionLimited, setSelectionLimited] = createSignal(false);
   let index = indexMatches(view.state, getSearchQuery(view.state));
@@ -52,7 +91,9 @@ export function createEditorSearch(view: EditorView) {
 
   function report(state: EditorState, selectionOnly = false) {
     const { ranges, query, truncated } = index;
+    setMatchLine(undefined);
     if (!ranges) {
+      current = -1;
       if (!selectionOnly) setMatches(undefined);
       return;
     }
@@ -83,7 +124,7 @@ export function createEditorSearch(view: EditorView) {
     report(state);
   }
 
-  function select(match?: { from: number; to: number }, query?: SearchQuery) {
+  function select(match?: MatchRange, query?: SearchQuery) {
     view.dispatch({
       effects: query && setSearchQuery.of(query),
       selection: match && { anchor: match.from, head: match.to },
@@ -116,8 +157,8 @@ export function createEditorSearch(view: EditorView) {
   }
 
   // On large files a native miss normalizes every code point synchronously.
-  // Only rule out plain ASCII misses. CodeMirror still decides every hit,
-  // including escaped text, Unicode equivalences and word boundaries.
+  // Only rule out plain ASCII misses. Normalize non-ASCII lines as CodeMirror
+  // does so a search for "file" can still find the ligature in "ﬁle".
   function canMatch() {
     const { query, ranges } = index;
     if (!query.valid) return false;
@@ -127,7 +168,8 @@ export function createEditorSearch(view: EditorView) {
       query.caseSensitive ? text : text.toLowerCase();
     const term = fold(query.search);
     for (const line of view.state.doc.iterLines()) {
-      if (/\P{ASCII}/u.test(line) || fold(line).includes(term)) return true;
+      const text = /\P{ASCII}/u.test(line) ? line.normalize("NFKD") : line;
+      if (fold(text).includes(term)) return true;
     }
     setMatches({ query: query.search, current: 0, total: 0 });
     return false;
@@ -142,8 +184,28 @@ export function createEditorSearch(view: EditorView) {
           (current + (backwards ? -1 : 1) + ranges.length) % ranges.length
         ],
       );
-    if (!(backwards ? findPrevious : findNext)(view) && !ranges)
-      setMatches({ query: query.search, current: 0, total: 0 });
+    const { state } = view;
+    let found: boolean;
+    if (
+      query.regexp &&
+      (backwards ||
+        (state.selection.main.empty &&
+          (current >= 0 || matchLine() !== undefined)))
+    ) {
+      const next = regexpFromCaret(state, query, backwards);
+      if (next) select(next);
+      found = !!next;
+    } else {
+      found = (backwards ? findPrevious : findNext)(view);
+    }
+    if (!found) {
+      if (!ranges) setMatches({ query: query.search, current: 0, total: 0 });
+      return;
+    }
+    if (!ranges || truncated)
+      setMatchLine(
+        view.state.doc.lineAt(view.state.selection.main.from).number,
+      );
   }
 
   function replace(value: string, all: boolean) {
@@ -167,6 +229,7 @@ export function createEditorSearch(view: EditorView) {
     close,
     query,
     matches,
+    matchLine,
     readOnly,
     update,
     change,

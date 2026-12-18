@@ -65,6 +65,75 @@ it("moves past zero-width regex matches in both directions", () => {
   expect(view.state.selection.main).toMatchObject({ from: 0, to: 0 });
 });
 
+it.each([
+  { search: "^", first: 0, last: 72_000 },
+  { search: "$", first: 3, last: 72_000 },
+  { search: "(?=abc)", first: 0, last: 71_996 },
+  { search: "(?<=abc)", first: 3, last: 71_999 },
+])(
+  "steps through $search on long documents and wraps in reverse",
+  ({ search, first, last }) => {
+    const target = setup("abc\n".repeat(18_000));
+    target.change({ search, regexp: true });
+    for (const [backwards, at] of [
+      [false, first],
+      [false, first + 4],
+      [true, first],
+      [true, last],
+      [false, first],
+    ] as const) {
+      target.navigate(backwards);
+      flush();
+      expect(view.state.selection.main).toMatchObject({ from: at, to: at });
+    }
+  },
+);
+
+it.each([
+  { search: "$", from: 3 },
+  { search: "\\b", from: 4 },
+  { search: "(?=abc)", from: 4 },
+])(
+  "keeps the rest of the line in view for a first reverse search for $search",
+  ({ search, from }) => {
+    const target = setup("abc\n".repeat(18_000));
+    view.dispatch({ selection: { anchor: 5 } });
+    target.change({ search, regexp: true });
+    target.navigate(true);
+    expect(view.state.selection.main).toMatchObject({ from, to: from });
+  },
+);
+
+it("does not turn a selected word into a line ending when going backwards", () => {
+  const target = setup("abc\n".repeat(18_000));
+  target.change({ search: "abc|$", regexp: true });
+  target.navigate(false);
+  expect(view.state.selection.main).toMatchObject({ from: 0, to: 3 });
+  target.navigate(true);
+  expect(view.state.selection.main).toMatchObject({ from: 72_000, to: 72_000 });
+});
+
+it("keeps regex groups aligned when wrapping on a long line", () => {
+  const target = setup("x".repeat(65_539));
+  target.change({ search: ".{3}", regexp: true });
+  target.navigate(true);
+  expect(view.state.selection.main).toMatchObject({ from: 65_535, to: 65_538 });
+});
+
+it("keeps moving past the last counted empty match without splitting a surrogate pair", () => {
+  const target = setup("🙂".repeat(1002));
+  target.change({ search: "(?=🙂)", regexp: true });
+  view.dispatch({ selection: { anchor: 1998 } });
+  flush();
+  for (const at of [2000, 2002, 0]) {
+    target.navigate(false);
+    flush();
+    expect(view.state.selection.main).toMatchObject({ from: at, to: at });
+  }
+  target.navigate(true);
+  expect(view.state.selection.main.from).toBe(2002);
+});
+
 it("counts overlapping results selected by reverse navigation", () => {
   const target = setup("aaa");
   target.change({ search: "aa" });
@@ -178,7 +247,7 @@ it("keeps navigation available without indexing oversized documents", () => {
 });
 
 it("never scans a large miss on input, and reports a miss only after explicit navigation", () => {
-  const target = setup("line\n".repeat(15000));
+  const target = setup(`// méthode\n${"line\n".repeat(15000)}`);
   const scans = vi.spyOn(SearchQuery.prototype, "getCursor");
   for (const search of ["x", "xy", "xyz"]) target.change({ search });
   flush();
@@ -199,6 +268,9 @@ it("never scans a large miss on input, and reports a miss only after explicit na
 it.each([
   { doc: "NEEDLE", search: "needle" },
   { doc: "ﬁle", search: "file" },
+  { doc: "Key", search: "key" },
+  { doc: "ＴＩＰ", search: "TIP", caseSensitive: true },
+  { doc: "café", search: "cafe" },
   { doc: "éclair", search: "écla" },
   { doc: "one\ntwo", search: "one\\ntwo" },
   { doc: "line22", search: "line\\d+", regexp: true },
