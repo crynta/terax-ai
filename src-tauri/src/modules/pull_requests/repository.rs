@@ -289,10 +289,12 @@ impl Branch {
     pub fn current(cli: &Cli<'_>) -> Result<Option<Self>> {
         let head = cli.git(&["symbolic-ref", "--quiet", "HEAD"])?;
         let name = head
-            .trim_end()
+            .trim_end_matches(['\r', '\n'])
             .strip_prefix("refs/heads/")
-            .filter(|s| is_plausible_ref_name(s))
             .ok_or(Error::DetachedHead)?;
+        if !is_plausible_ref_name(name) {
+            return Err(Error::InvalidInput.into());
+        }
         Ok(branches(cli, &[name.to_owned()])?
             .into_iter()
             .find(|b| b.name == name))

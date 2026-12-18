@@ -447,6 +447,19 @@ fn create_never_pushes_a_missing_or_ahead_branch() {
 }
 
 #[test]
+fn create_never_substitutes_a_branch_with_a_shorter_name() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    f.track("origin", "main");
+    // Git accepts a trailing non-breaking space, but Terax rejects whitespace in refs.
+    f.repo.git(&["checkout", "-qb", "main\u{a0}"]);
+
+    let error = pulls::create(&f.cli(), &f.service, None, create_request()).unwrap_err();
+    assert_eq!(error.kind, Error::InvalidInput);
+    assert!(!f.repo.exists(".git/calls"));
+}
+
+#[test]
 fn an_interrupted_create_is_never_retried() {
     let f = Fixture::new();
     f.remote("origin", "git@github.com:org/terax.git");
