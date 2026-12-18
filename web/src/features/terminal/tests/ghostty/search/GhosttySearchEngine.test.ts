@@ -145,9 +145,10 @@ describe("GhosttySearchEngine", () => {
       cancel: (handle) => callbacks.delete(handle),
     });
 
+    controller.onMatches = vi.fn();
     expect(controller.findNext("agent")).toBe(true);
     expect(model.stepSearch).toHaveBeenCalledWith(256);
-    expect(onChange).toHaveBeenLastCalledWith(undefined);
+    expect(controller.onMatches).toHaveBeenLastCalledWith(undefined);
     expect(controller.matchAt(1, 2)).toBe(1);
     expect(callbacks.size).toBe(1);
 
@@ -159,11 +160,13 @@ describe("GhosttySearchEngine", () => {
     expect(controller.matchAt(1, 2)).toBe(2);
     expect(controller.matchAt(0, 2)).toBe(0);
     expect(onChange).toHaveBeenCalledTimes(2);
-    expect(onChange).toHaveBeenLastCalledWith({
+    expect(controller.onMatches).toHaveBeenLastCalledWith({
       query: "agent",
       current: 1,
       total: 2,
     });
+    controller.clearDecorations();
+    expect(controller.onMatches).toHaveBeenLastCalledWith(undefined);
   });
 
   it("coalesces streaming invalidations and cancels work when hidden or disposed", () => {

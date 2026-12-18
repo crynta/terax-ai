@@ -22,6 +22,7 @@ type Scheduler = {
 };
 
 export class GhosttySearchEngine implements TerminalSearchController {
+  declare onMatches?: TerminalSearchController["onMatches"];
   private query = "";
   private status: GhosttySearchStatus = emptyStatus();
   private matches?: SearchMatches;
@@ -36,7 +37,7 @@ export class GhosttySearchEngine implements TerminalSearchController {
 
   constructor(
     private readonly model: GhosttyTerminalModelApi,
-    private readonly onChange: (matches?: SearchMatches) => void,
+    private readonly onChange: () => void,
     private readonly scheduler: Scheduler = browserScheduler(),
   ) {}
 
@@ -82,6 +83,7 @@ export class GhosttySearchEngine implements TerminalSearchController {
     this.status = emptyStatus();
     this.matches = undefined;
     this.commitMask(new Uint8Array(0), 0);
+    this.onMatches?.(undefined);
     this.onChange();
   }
 
@@ -167,7 +169,8 @@ export class GhosttySearchEngine implements TerminalSearchController {
       this.status = this.model.selectSearchMatch(direction);
     }
     this.rebuildViewportMask();
-    this.onChange(this.completedMatches());
+    this.onMatches?.(this.completedMatches());
+    this.onChange();
     if (!this.status.complete) this.scheduleStep();
     else this.cancelStep();
   }

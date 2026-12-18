@@ -123,10 +123,8 @@ export class GhosttySearchController implements TerminalSearchController {
     import("./GhosttySearchEngine").then(
       ({ GhosttySearchEngine }) => {
         if (this.disposed) return;
-        const search = new GhosttySearchEngine(this.model, (matches) => {
-          this.onMatches?.(matches);
-          this.onChange();
-        });
+        const search = new GhosttySearchEngine(this.model, this.onChange);
+        search.onMatches = (matches) => this.onMatches?.(matches);
         this.search = search;
         const queued = this.queued;
         this.queued = null;
