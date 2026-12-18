@@ -553,48 +553,67 @@ describe("editor language server", () => {
     },
   );
 
-  it("renders and clears a diagnostic mark for the matching document only", async () => {
-    const server = fakeServer();
-    const service = controller(server);
-    const opened = await service.acquireDocExtension(doc(file));
-    if (!opened) throw new Error("expected session handle");
+  it.each([
+    { path: file, source: uri, others: ["file:///project/another.ts"] },
+    {
+      path: "D:\\équipe + #\\Main.ts",
+      source: "file:///d%3A/%C3%A9quipe%20%2B%20%23/Main.ts",
+      others: [
+        "file:///d%3A/%C3%A9quipe%20%2B%20%23/main.ts",
+        "file://build-host/d%3A/%C3%A9quipe%20%2B%20%23/Main.ts",
+        "file:///d%3A/%C3%A9quipe%20%2B%20%23/Main.ts?rev=2",
+        "file:///d%3A/%C3%A9quipe%20%2B%20%23/Main.ts#cell",
+      ],
+    },
+  ])(
+    "renders and clears diagnostics only for $path",
+    async ({ path, source, others }) => {
+      const server = fakeServer();
+      const service = controller(server);
+      const opened = await service.acquireDocExtension(doc(path));
+      if (!opened) throw new Error("expected session handle");
 
-    view = new EditorView({
-      parent: document.body,
-      doc: "var foo",
-      extensions: [lintGutter(), opened.extension],
-    });
-    await vi.waitFor(() =>
-      expect(
-        server.messages.some(({ method }) => method === "textDocument/didOpen"),
-      ).toBe(true),
-    );
+      view = new EditorView({
+        parent: document.body,
+        doc: "var foo",
+        extensions: [lintGutter(), opened.extension],
+      });
+      await vi.waitFor(() =>
+        expect(
+          server.messages.some(
+            ({ method }) => method === "textDocument/didOpen",
+          ),
+        ).toBe(true),
+      );
 
-    const diagnostics = [{ range, severity: 1, message: "Use let" }];
-    server.publish({
-      method: "textDocument/publishDiagnostics",
-      params: { uri: "file:///project/another.ts", diagnostics },
-    });
-    expect(view.dom.querySelector(".cm-lintRange-error")).toBeNull();
-    server.publish({
-      method: "textDocument/publishDiagnostics",
-      params: { uri, diagnostics },
-    });
-    expect(view.dom.querySelector(".cm-lintRange-error")?.textContent).toBe(
-      "var",
-    );
-    await vi.waitFor(() =>
-      expect(view?.dom.querySelector(".cm-lint-marker-error")).not.toBeNull(),
-    );
+      const diagnostics = [{ range, severity: 1, message: "Use let" }];
+      for (const other of others) {
+        server.publish({
+          method: "textDocument/publishDiagnostics",
+          params: { uri: other, diagnostics },
+        });
+        expect(view.dom.querySelector(".cm-lintRange-error")).toBeNull();
+      }
+      server.publish({
+        method: "textDocument/publishDiagnostics",
+        params: { uri: source, diagnostics },
+      });
+      expect(view.dom.querySelector(".cm-lintRange-error")?.textContent).toBe(
+        "var",
+      );
+      await vi.waitFor(() =>
+        expect(view?.dom.querySelector(".cm-lint-marker-error")).not.toBeNull(),
+      );
 
-    server.publish({
-      method: "textDocument/publishDiagnostics",
-      params: { uri, diagnostics: [] },
-    });
-    expect(view.dom.querySelector(".cm-lintRange-error")).toBeNull();
-    view.destroy();
-    view = undefined;
-    opened.release();
-    await service.restartPresetSessions("typescript");
-  });
+      server.publish({
+        method: "textDocument/publishDiagnostics",
+        params: { uri: source, diagnostics: [] },
+      });
+      expect(view.dom.querySelector(".cm-lintRange-error")).toBeNull();
+      view.destroy();
+      view = undefined;
+      opened.release();
+      await service.restartPresetSessions("typescript");
+    },
+  );
 });

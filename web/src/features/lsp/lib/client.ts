@@ -23,7 +23,7 @@ import {
   locationsPanel,
   openLocationsPanel,
 } from "./locationsPanel";
-import { fileUriToPath } from "./uri";
+import { fileUriToPath, pathToFileUri } from "./uri";
 
 export {
   languageServerWithTransport,
@@ -413,6 +413,25 @@ export class TeraxLspClient extends LanguageServerClient {
       references: { dynamicRegistration: false },
     };
     return params;
+  }
+
+  // CodeMirror compares URI strings. Pyright can reply with file:///d%3A/
+  // for a document opened as file:///D:/. Keep versioned documents distinct.
+  protected override processNotification(
+    notification: Parameters<LanguageServerClient["processNotification"]>[0],
+  ) {
+    if (notification.method === "textDocument/publishDiagnostics") {
+      const uri = notification.params?.uri;
+      if (typeof uri === "string" && !/[?#]/.test(uri)) {
+        const path = fileUriToPath(uri);
+        if (path)
+          return super.processNotification({
+            ...notification,
+            params: { ...notification.params, uri: pathToFileUri(path) },
+          });
+      }
+    }
+    super.processNotification(notification);
   }
 
   textDocumentReferences(params: {
