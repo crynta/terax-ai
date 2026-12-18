@@ -228,6 +228,46 @@ function mountRuntime() {
   return runtime;
 }
 
+it.each(["found", "missing", "closed"])(
+  "handles a Settings notification during a refresh (%s)",
+  async (result) => {
+    const command = "typescript-language-server";
+    const path = "/bin/typescript-language-server";
+    const { detect, load, status } = mountRuntime();
+    await load();
+    let finish!: (value: string | null) => void;
+    const probe = vi
+      .mocked(editorCommands.lspProbe)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(path);
+    const refresh = detect(command, true);
+    const notify = vi.mocked(listen).mock.calls[0][1];
+    for (const id of [1, 2])
+      notify({ event: LSP_SERVER_FOUND, id, payload: "typescript" });
+    flush();
+    expect(status.generations.typescript).toBeUndefined();
+    if (result === "closed") cleanup();
+    finish(result === "found" ? path : null);
+    await refresh;
+    await Promise.resolve();
+    flush();
+    expect(probe).toHaveBeenCalledOnce();
+    expect(status.generations.typescript).toBe(
+      result === "missing" ? 1 : undefined,
+    );
+    if (result === "closed") return;
+    await expect(
+      Promise.all([detect(command), detect(command)]),
+    ).resolves.toEqual([path, path]);
+    expect(probe).toHaveBeenCalledTimes(result === "missing" ? 2 : 1);
+    expect(probe).toHaveBeenLastCalledWith(command, true);
+  },
+);
+
 it("unsubscribes if a listener finishes registering after the editor closes", async () => {
   let register!: (stop: () => void) => void;
   vi.mocked(listen).mockReturnValueOnce(

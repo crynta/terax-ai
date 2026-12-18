@@ -50,6 +50,7 @@ function createLspRuntime(
     string,
     {
       refresh: boolean;
+      notified?: Set<string>;
       promise: Promise<string | null>;
     }
   >();
@@ -118,14 +119,25 @@ function createLspRuntime(
       return true;
     });
   let stopListening: UnlistenFn | undefined;
-  const onServerFound = ({ payload: id }: Event<string>) => {
-    if (
-      !disposed &&
-      isLocal() &&
-      preferences().lspActivation[id] === "enabled" &&
-      refreshMissing(id)
-    )
-      bumpGeneration(id);
+  const enabledCommand = (id: string) => {
+    if (disposed || !isLocal()) return;
+    const prefs = preferences();
+    if (prefs.lspActivation[id] === "enabled")
+      return serverById(id, prefs.lspCustomServers)?.command;
+  };
+  const onServerFound = async ({ payload: id }: Event<string>) => {
+    const command = enabledCommand(id);
+    if (!command) return;
+    const probe = pending.get(command);
+    if (probe?.refresh) {
+      // Settings may have found the binary after this probe checked the disk.
+      probe.notified ??= new Set();
+      if (probe.notified.has(id)) return;
+      probe.notified.add(id);
+      const path = await probe.promise.catch(() => null);
+      if (path || enabledCommand(id) !== command) return;
+    }
+    if (refreshMissing(id)) bumpGeneration(id);
   };
 
   const load = () =>
