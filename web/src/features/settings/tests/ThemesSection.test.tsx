@@ -311,3 +311,53 @@ it("renders appearance preferences and updates image settings atomically", async
   );
   expect(ipc.deleteBgImage).toHaveBeenCalledWith("old-image");
 });
+
+it("accepts another image after cleanup aborts and ignores overlapping changes", async () => {
+  const view = mount({
+    backgroundKind: "image",
+    backgroundImageId: "old-image",
+  });
+  let abort!: () => void;
+  ipc.deleteBgImage.mockReturnValueOnce(
+    new Promise<never>((_, reject) => {
+      abort = () => reject(new DOMException("cleanup", "AbortError"));
+    }),
+  );
+  const choose = view.getByRole<HTMLButtonElement>("button", {
+    name: "Replace image",
+  });
+  const input = view.getByLabelText("Background image");
+  const select = (name: string) =>
+    fireEvent.change(input, {
+      target: { files: [new File(["image"], name, { type: "image/png" })] },
+    });
+  select("first.png");
+  fireEvent.drop(input, {
+    dataTransfer: {
+      files: [new File(["other"], "duplicate.png", { type: "image/png" })],
+    },
+  });
+  await vi.waitFor(() =>
+    expect(ipc.deleteBgImage).toHaveBeenCalledWith("old-image"),
+  );
+  expect(ipc.importBgImageFromFile).toHaveBeenCalledTimes(1);
+  expect(choose.disabled).toBe(true);
+  view.setSnapshot((current) => ({
+    ...current,
+    backgroundImageId: "new-image",
+  }));
+  flush();
+  abort();
+  await vi.waitFor(() => expect(choose.disabled).toBe(false));
+  ipc.importBgImageFromFile.mockResolvedValueOnce({ id: "next-image" });
+  select("next.png");
+  await vi.waitFor(() =>
+    expect(ipc.deleteBgImage).toHaveBeenLastCalledWith("new-image"),
+  );
+  expect(ipc.settingsUpdate.mock.calls).toEqual([
+    [{ backgroundKind: "image", backgroundImageId: "new-image" }, true],
+    [{ backgroundKind: "image", backgroundImageId: "next-image" }, true],
+  ]);
+  expect(choose.disabled).toBe(false);
+  expect(view.queryByRole("alert")).toBeNull();
+});
