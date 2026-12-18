@@ -1,4 +1,8 @@
-import type { QueuedEdit_Serialize, Value } from "@/core/commands";
+import type {
+  QueuedEdit_Serialize,
+  Settings_Serialize,
+  Value,
+} from "@/core/commands";
 import type { StateValue } from "@/core/stream";
 import {
   cleanup,
@@ -10,7 +14,7 @@ import {
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ChatPane, { type ChatPaneProps } from "../ChatPane";
-import type { ChatClient } from "../runtime";
+import { chatClient, type ChatClient } from "../runtime";
 
 const TEST_SESSION = "session";
 const OTHER_SESSION = "other";
@@ -302,6 +306,41 @@ it("loads migrated history and changes settings from the model picker", async ()
   flush();
   fireEvent.click(view.getByRole("button", { name: "Stop" }));
   expect(view.client.aiCancelTurn).toHaveBeenCalledWith(OTHER_SESSION);
+});
+
+it("shows a saved legacy model but only offers current models for new turns", async () => {
+  const view = fixture({ models: chatClient.models }, undefined, {
+    settings: {
+      defaultModelId: "grok-build-0.1",
+      recentModelIds: ["grok-build-0.1"],
+    } as Settings_Serialize,
+  });
+  await view.findByText("Ask Terax anything");
+  const trigger = view.getByRole("button", { name: "Model" });
+  expect(trigger.textContent).toContain("Grok Build 0.1");
+  fireEvent.click(trigger);
+  const search = await screen.findByRole("searchbox", { name: "Search models" });
+  expect(screen.queryByRole("button", { name: "Grok Build 0.1" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Recent" }));
+  flush();
+  expect(screen.queryByRole("button", { name: "Grok Build 0.1" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "All" }));
+  flush();
+  fireEvent.input(search, { target: { value: "gpt-6.3-astra" } });
+  flush();
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(view.client.settingsUpdate).toHaveBeenCalledWith(
+    expect.objectContaining({ defaultModelId: "gpt-6.3-astra" }),
+    true,
+  );
+  fireEvent.input(view.getByRole("textbox", { name: "Message" }), {
+    target: { value: "Review this change" },
+  });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Send" }));
+  expect(view.client.aiStartTurn).toHaveBeenCalledWith(
+    expect.objectContaining({ modelId: "gpt-6.3-astra" }),
+  );
 });
 
 it("filters models by provider, searches with keyboard selection, and persists favorites and recents", async () => {

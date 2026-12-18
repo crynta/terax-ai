@@ -34,6 +34,18 @@ fn completion_uses_its_own_provider_and_model() {
 }
 
 #[test]
+fn google_completion_uses_flash_lite_only_when_no_model_is_selected() {
+    assert_eq!(
+        completion_model(AutocompleteProvider::Google, " "),
+        ("google", "gemini-3.5-flash-lite")
+    );
+    assert_eq!(
+        completion_model(AutocompleteProvider::Google, "gemini-4-neon"),
+        ("google", "gemini-4-neon")
+    );
+}
+
+#[test]
 fn cancellation_applies_before_or_after_inline_admission() {
     let runtime = RuntimeState::default();
     let key = inline_key("first", "request").unwrap();
