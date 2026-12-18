@@ -278,6 +278,7 @@ it("renders appearance preferences and updates image settings atomically", async
   );
   const editor = view.getByRole("button", { name: /Editor theme/ });
   fireEvent.keyDown(editor, { key: "Enter" });
+  await vi.dynamicImportSettled();
   expect(
     (await screen.findByRole("option", { name: "GitHub Light" })).getAttribute(
       "aria-disabled",

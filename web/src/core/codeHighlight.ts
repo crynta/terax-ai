@@ -9,11 +9,8 @@ export type HighlightedNode =
 type ParserLoader = () => Promise<Language>;
 type StreamLoader = () => Promise<StreamParser<unknown>>;
 
-// Only langs that ship a real Lezer parser. Legacy stream-modes (bash,
-// yaml, toml, c/cpp, java, csharp) fall back to plain <pre> — they don't
-// produce a Tree, and dragging in a token-stream driver isn't worth the
-// bytes for chat-side highlight.
-const loaders: Record<string, ParserLoader> = {
+// Languages with a Lezer parser. Legacy modes use the stream loaders below.
+const loaders = {
   js: () => import("@codemirror/lang-javascript").then((m) => m.javascriptLanguage),
   jsx: () => import("@codemirror/lang-javascript").then((m) => m.jsxLanguage),
   ts: () => import("@codemirror/lang-javascript").then((m) => m.typescriptLanguage),
@@ -31,12 +28,12 @@ const loaders: Record<string, ParserLoader> = {
     import("@codemirror/lang-php").then(
       (m) => m.php({ plain: true }).language,
     ),
-};
+} satisfies Record<string, ParserLoader>;
 
 // StreamParser fallback for langs without a Lezer parser. Token names emitted
 // by legacy-modes (e.g. `keyword`, `string`, `comment`, `number`) line up with
 // our `tok-*` CSS by prefix, so the same stylesheet works for both paths.
-const streamLoaders: Record<string, StreamLoader> = {
+const streamLoaders = {
   c: () =>
     import("@codemirror/legacy-modes/mode/clike").then(
       (m) => m.c as unknown as StreamParser<unknown>,
@@ -113,7 +110,7 @@ const streamLoaders: Record<string, StreamLoader> = {
     import("@codemirror/legacy-modes/mode/diff").then(
       (m) => m.diff as unknown as StreamParser<unknown>,
     ),
-};
+} satisfies Record<string, StreamLoader>;
 
 const aliases: Record<string, string> = {
   javascript: "js",
@@ -157,9 +154,10 @@ type ResolvedKey =
 function resolve(lang: string | null | undefined): ResolvedKey | null {
   if (!lang) return null;
   const lower = lang.toLowerCase();
-  const direct = lower in aliases ? aliases[lower]! : lower;
-  if (direct in loaders) return { kind: "lezer", key: direct as keyof typeof loaders };
-  if (direct in streamLoaders)
+  const direct = Object.hasOwn(aliases, lower) ? aliases[lower] : lower;
+  if (Object.hasOwn(loaders, direct))
+    return { kind: "lezer", key: direct as keyof typeof loaders };
+  if (Object.hasOwn(streamLoaders, direct))
     return { kind: "stream", key: direct as keyof typeof streamLoaders };
   return null;
 }
@@ -174,7 +172,7 @@ const streamCache = new Map<string, StreamParser<unknown>>();
 async function getLezer(key: keyof typeof loaders): Promise<Language> {
   const hit = lezerCache.get(key);
   if (hit) return hit;
-  const lang = await loaders[key]!();
+  const lang = await loaders[key]();
   lezerCache.set(key, lang);
   return lang;
 }
@@ -184,7 +182,7 @@ async function getStream(
 ): Promise<StreamParser<unknown>> {
   const hit = streamCache.get(key);
   if (hit) return hit;
-  const parser = await streamLoaders[key]!();
+  const parser = await streamLoaders[key]();
   streamCache.set(key, parser);
   return parser;
 }

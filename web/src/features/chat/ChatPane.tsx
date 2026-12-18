@@ -241,7 +241,7 @@ export default function ChatPane(props: ChatPaneProps) {
   );
 
   const switchSession = async (id: string) => {
-    if (changing || id === sessionId()) return;
+    if (changing || id === untrack(sessionId)) return;
     changing = true;
     setChangingSession(true);
     try {
@@ -258,13 +258,12 @@ export default function ChatPane(props: ChatPaneProps) {
   createEffect(
     () => ({
       id: approvalSession(),
-      active: sessionId(),
       busy: changingSession(),
     }),
-    ({ id, active, busy }) => {
+    ({ id, busy }) => {
       if (!id || busy) return;
       setApprovalSession(undefined);
-      if (id !== active) void switchSession(id);
+      void switchSession(id);
     },
   );
 
