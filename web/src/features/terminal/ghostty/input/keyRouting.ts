@@ -301,7 +301,7 @@ export function canonicalKittyPress(bytes: Uint8Array): Uint8Array {
  * Layouts without Latin letters type something else on the key and are matched
  * by position.
  */
-function isLayoutKey(
+export function isLayoutKey(
   event: Pick<KeyboardEvent, "key" | "code">,
   letter: string,
 ): boolean {

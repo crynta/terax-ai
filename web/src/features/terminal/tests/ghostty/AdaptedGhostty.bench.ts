@@ -5,6 +5,7 @@ import {
   type TeraxGhosttyTerminal,
 } from "@terax/ghostty-core/adapted";
 import { afterAll, beforeAll, bench, describe } from "vitest";
+import { ghosttyWasmPath } from "../ghosttyWasmPath";
 
 const artifacts = ["ghostty-vt.wasm", "ghostty-vt-scalar.wasm"];
 const terminals: TeraxGhosttyTerminal[] = [];
@@ -107,12 +108,7 @@ function packLikeBuildRows(state: TeraxGhosttyRenderState): number {
 
 beforeAll(async () => {
   for (const artifact of artifacts) {
-    const bytes = await readFile(
-      new URL(
-        `../../../../../../packages/ghostty-core/adapted/${artifact}`,
-        import.meta.url,
-      ),
-    );
+    const bytes = await readFile(ghosttyWasmPath(artifact));
     const ghostty = await TeraxGhostty.loadBytes(Uint8Array.from(bytes).buffer);
     terminals.push(
       ghostty.createTerminal(120, 40, {

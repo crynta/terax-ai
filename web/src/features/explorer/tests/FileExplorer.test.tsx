@@ -1,4 +1,5 @@
 import type { Meta, Node_Serialize } from "@/core/commands";
+import { readTerminalClipboard } from "@/features/terminal/lib/terminalClipboard";
 import { toast } from "@/ui/toast";
 import {
   cleanup,
@@ -30,6 +31,7 @@ const native = vi.hoisted(() => ({
   listen: vi.fn(),
   detach: vi.fn(),
   reveal: vi.fn(),
+  readText: vi.fn(),
   writeText: vi.fn(),
   retainTopic: vi.fn(),
   releaseTopic: vi.fn(),
@@ -58,6 +60,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: native.listen }),
 }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  readText: native.readText,
   writeText: native.writeText,
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -134,6 +137,7 @@ beforeEach(() => {
     return Promise.resolve(native.detach);
   });
   native.reveal.mockResolvedValue(undefined);
+  native.readText.mockResolvedValue("old clipboard");
   native.writeText.mockResolvedValue(undefined);
   ipc.explorerRelativePath.mockResolvedValue("index.ts");
   setMeta({ root, expanded: [], preferences });
@@ -429,7 +433,9 @@ it("requires a second delete action and uses the native file clipboard", async (
   expect(paste.textContent).toMatch(/(?:Ctrl\+|⌘)V/);
   fireEvent.click(paste);
   flush();
-  expect(ipc.explorerPaste).toHaveBeenCalledWith("root-id", file);
+  await waitFor(() =>
+    expect(ipc.explorerPaste).toHaveBeenCalledWith("root-id", root),
+  );
 
   fireEvent.contextMenu(row);
   flush();
@@ -444,6 +450,149 @@ it("requires a second delete action and uses the native file clipboard", async (
   flush();
   expect(ipc.explorerDelete).toHaveBeenCalledWith("root-id", [file]);
 });
+
+function delayFileCopy() {
+  let finish!: (error?: string) => void;
+  ipc.explorerClipboardSet.mockReturnValueOnce(
+    new Promise<void>((resolve, reject) => {
+      finish = (error) => (error ? reject(error) : resolve());
+    }),
+  );
+  return finish;
+}
+
+it("orders keyboard and menu copies before paste and snapshots the target", async () => {
+  const first = delayFileCopy();
+  const second = delayFileCopy();
+  const view = mount();
+  const row = await view.findByRole("treeitem", { name: "index.ts" });
+  const tree = view.getByRole("tree");
+  fireEvent.contextMenu(row);
+  flush();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Copy File" }));
+  flush();
+  fireEvent.keyDown(tree, { key: "Home" });
+  flush();
+  fireEvent.keyDown(tree, { key: "c", ctrlKey: true });
+  fireEvent.keyDown(tree, { key: "End" });
+  flush();
+  fireEvent.keyDown(tree, { key: "v", ctrlKey: true });
+  fireEvent.keyDown(tree, { key: "v", ctrlKey: true });
+  fireEvent.keyDown(tree, { key: "Home" });
+  flush();
+  expect(ipc.explorerClipboardSet.mock.calls).toEqual([["root-id", [file]]]);
+  expect(ipc.explorerPaste).not.toHaveBeenCalled();
+  first();
+  await waitFor(() =>
+    expect(ipc.explorerClipboardSet).toHaveBeenNthCalledWith(2, "root-id", [
+      folder,
+    ]),
+  );
+  expect(ipc.explorerPaste).not.toHaveBeenCalled();
+  second();
+  await waitFor(() =>
+    expect(ipc.explorerPaste.mock.calls).toEqual([["root-id", root]]),
+  );
+});
+
+it("skips a paste after copy fails and lets the next copy through", async () => {
+  const onError = vi.fn();
+  ipc.explorerClipboardSet.mockRejectedValueOnce("source missing");
+  const view = mount({ onError });
+  await view.findByRole("treeitem", { name: "index.ts" });
+  const tree = view.getByRole("tree");
+  fireEvent.keyDown(tree, { key: "End" });
+  flush();
+  const copyPaste = () => {
+    fireEvent.keyDown(tree, { key: "c", ctrlKey: true });
+    fireEvent.keyDown(tree, { key: "v", ctrlKey: true });
+  };
+  copyPaste();
+  await waitFor(() =>
+    expect(onError).toHaveBeenCalledWith(
+      "Could not copy files: source missing",
+    ),
+  );
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(ipc.explorerPaste).not.toHaveBeenCalled();
+  copyPaste();
+  await waitFor(() => expect(ipc.explorerPaste).toHaveBeenCalledTimes(1));
+});
+
+it.each([true, false])(
+  "drops a closed workspace's paste and shares its copy result with the next workspace (success: %s)",
+  async (success) => {
+    const finish = delayFileCopy();
+    const onError = vi.fn();
+    const view = mount({ onError });
+    const row = await view.findByRole("treeitem", { name: "index.ts" });
+    fireEvent.contextMenu(row);
+    flush();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy File" }));
+    flush();
+    fireEvent.contextMenu(row);
+    flush();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Paste" }));
+    view.unmount();
+    ipc.explorerOpen.mockResolvedValueOnce("next-id");
+    const next = mount({ spaceId: "other", onError });
+    await next.findByRole("treeitem", { name: "index.ts" });
+    fireEvent.keyDown(next.getByRole("tree"), { key: "v", ctrlKey: true });
+    expect(ipc.explorerPaste).not.toHaveBeenCalled();
+    finish(success ? undefined : "source removed");
+    if (success) {
+      await waitFor(() =>
+        expect(ipc.explorerPaste.mock.calls).toEqual([["next-id", null]]),
+      );
+      expect(onError).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() =>
+        expect(onError).toHaveBeenCalledExactlyOnceWith(
+          "Could not copy files: source removed",
+        ),
+      );
+      expect(ipc.explorerPaste).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it.each(["removed", "replaced with a file", "unchanged"])(
+  "keeps the queued folder destination when it is %s",
+  async (change) => {
+    const finish = delayFileCopy();
+    const onError = vi.fn();
+    const view = mount({ onError });
+    await view.findByRole("treeitem", { name: "index.ts" });
+    const tree = view.getByRole("tree");
+    fireEvent.keyDown(tree, { key: "End" });
+    flush();
+    fireEvent.keyDown(tree, { key: "c", ctrlKey: true });
+    fireEvent.keyDown(tree, { key: "Home" });
+    flush();
+    fireEvent.keyDown(tree, { key: "v", ctrlKey: true });
+    if (change === "replaced with a file")
+      setNodes({ ...nodes(), [folder]: node("src", "file") });
+    else if (change === "removed")
+      setNodes({
+        [root]: { ...empty, children: [file] },
+        [file]: node("index.ts", "file"),
+      });
+    flush();
+    finish();
+    if (change === "unchanged") {
+      await waitFor(() =>
+        expect(ipc.explorerPaste).toHaveBeenCalledExactlyOnceWith(
+          "root-id",
+          folder,
+        ),
+      );
+      expect(onError).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+      expect(ipc.explorerPaste).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it("does not apply a paste completion from a different workspace", async () => {
   const [distro, setDistro] = createSignal("Ubuntu");
@@ -466,7 +615,7 @@ it("does not apply a paste completion from a different workspace", async () => {
   fireEvent.contextMenu(row);
   flush();
   fireEvent.click(await screen.findByRole("menuitem", { name: /^Paste/ }));
-  expect(ipc.explorerPaste).toHaveBeenCalledWith("Ubuntu", file);
+  expect(ipc.explorerPaste).toHaveBeenCalledWith("Ubuntu", root);
 
   setDistro("Debian");
   flush();
@@ -598,6 +747,76 @@ it("reveals WSL paths through the host and writes relative paths through the nat
     expect(native.writeText).toHaveBeenCalledWith("index.ts"),
   );
 });
+async function pathMenu() {
+  const view = mount();
+  const fileRow = await view.findByRole("treeitem", { name: "index.ts" });
+  return async (name: "Copy Path" | "Copy Relative Path") => {
+    fireEvent.contextMenu(fileRow);
+    flush();
+    fireEvent.click(await screen.findByRole("menuitem", { name }));
+  };
+}
+
+it("keeps a pending relative copy and the next absolute path in request order", async () => {
+  const copy = await pathMenu();
+  let resolve!: (path: string) => void;
+  ipc.explorerRelativePath.mockReturnValueOnce(
+    new Promise((ready) => {
+      resolve = ready;
+    }),
+  );
+  await copy("Copy Relative Path");
+  const relative = readTerminalClipboard();
+  await copy("Copy Path");
+  const absolute = readTerminalClipboard();
+  resolve("folder name/index.ts");
+  await expect(relative).resolves.toBe("folder name/index.ts");
+  await expect(absolute).resolves.toBe(file);
+  expect(native.writeText.mock.calls).toEqual([
+    ["folder name/index.ts"],
+    [file],
+  ]);
+  expect(native.readText).not.toHaveBeenCalled();
+});
+
+it("waits for the native path write and suppresses stale paste after a failure", async () => {
+  const onError = vi.fn();
+  const view = mount({ onError });
+  const row = await view.findByRole("treeitem", { name: "index.ts" });
+  let fail!: (reason: Error) => void;
+  native.writeText.mockReturnValueOnce(
+    new Promise((_, reject) => {
+      fail = reject;
+    }),
+  );
+  fireEvent.contextMenu(row);
+  flush();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Copy Path" }));
+  const paste = readTerminalClipboard();
+  await waitFor(() => expect(native.writeText).toHaveBeenCalledWith(file));
+  fail(new Error("busy"));
+  await expect(paste).resolves.toBeNull();
+  expect(native.readText).not.toHaveBeenCalled();
+  await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+});
+
+it("discards a late relative path after closing the source explorer", async () => {
+  const copy = await pathMenu();
+  let resolve!: (path: string) => void;
+  ipc.explorerRelativePath.mockReturnValueOnce(
+    new Promise((ready) => {
+      resolve = ready;
+    }),
+  );
+  await copy("Copy Relative Path");
+  const paste = readTerminalClipboard();
+  cleanup();
+  resolve("stale");
+  await expect(paste).resolves.toBeNull();
+  expect(native.writeText).not.toHaveBeenCalled();
+  expect(native.readText).not.toHaveBeenCalled();
+});
+
 it("requires a fresh Space press to confirm trash", async () => {
   const view = mount();
   const row = await view.findByRole("treeitem", { name: "index.ts" });
