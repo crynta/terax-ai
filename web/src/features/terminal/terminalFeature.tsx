@@ -162,12 +162,11 @@ export function createTerminalFeature(options: {
           handle = next;
         }}
         onSearchReady={(_, controller) => {
-          // A replacement surface already restores its search position.
-          const first = !search;
           if (search) search.onMatches = undefined;
           search = controller;
           search.onMatches = setMatches;
-          if (first && query) setQuery(query);
+          // A renderer swap restores the current match. A new PTY starts empty.
+          if (query && search.snapshot().query !== query) setQuery(query);
         }}
         onCwd={(_, cwd) => {
           void commands

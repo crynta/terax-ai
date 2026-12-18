@@ -17,6 +17,7 @@ const { handle, search, drop, shell, blocks } = vi.hoisted(() => ({
   },
   search: {
     onMatches: undefined as TerminalSearchController["onMatches"],
+    snapshot: () => ({ query: "" }),
     findNext: vi.fn(),
     findPrevious: vi.fn(),
     clearDecorations: vi.fn(),
@@ -194,7 +195,11 @@ it("opens during terminal startup and replays only the latest live query once", 
   expect(search.findNext).not.toHaveBeenCalled();
   searchReady(search);
   expect(search.findNext).toHaveBeenCalledExactlyOnceWith("abc");
-  const replacement = { ...search, findNext: vi.fn() };
+  const replacement = {
+    ...search,
+    snapshot: () => ({ query: "abc" }),
+    findNext: vi.fn(),
+  };
   searchReady(replacement);
   expect(search.onMatches).toBeUndefined();
   expect(replacement.findNext).not.toHaveBeenCalled();
@@ -204,6 +209,26 @@ it("opens during terminal startup and replays only the latest live query once", 
   expect(replacement.findPrevious).toHaveBeenCalledExactlyOnceWith("abc");
   view.unmount();
   expect(replacement.onMatches).toBeUndefined();
+});
+
+it("restarts the active query and clears the old count when the terminal starts over", () => {
+  const { searchTarget } = renderTerminal();
+  searchReady(search);
+  searchTarget?.setQuery("ready");
+  search.onMatches?.({ query: "ready", current: 2, total: 4 });
+  flush();
+  expect(searchTarget?.matches?.()).toMatchObject({ current: 2, total: 4 });
+
+  const restarted = { ...search, findNext: vi.fn() };
+  searchReady(restarted);
+  flush();
+  expect(restarted.findNext).toHaveBeenCalledExactlyOnceWith("ready");
+  expect(searchTarget?.matches?.()).toBeUndefined();
+  expect(search.onMatches).toBeUndefined();
+  const fresh = { query: "ready", current: 1, total: 1 };
+  restarted.onMatches?.(fresh);
+  flush();
+  expect(searchTarget?.matches?.()).toEqual(fresh);
 });
 
 it("drops a query cleared before the terminal is ready", () => {
