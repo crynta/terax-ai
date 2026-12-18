@@ -108,6 +108,7 @@ export type GhosttySession = {
   disposed: boolean;
   generation: number;
   initializing: Promise<void> | null;
+  retrying: boolean;
   startup: GhosttyStartupTimings;
   font: TerminalFontSpec;
 };
@@ -312,20 +313,23 @@ export function ghosttySessionActions(leafId: number) {
       const session = sessions.get(leafId);
       if (session) applyThemeToSession(session);
     },
-    retry() {
+    async retry() {
       const session = sessions.get(leafId);
-      if (!session) return;
-      if (session.rendererError) {
-        void recoverGhosttyRenderer(session, session.generation);
-        return;
-      }
-      void respawnGhosttySession(leafId).catch((error: unknown) => {
-        if (sessions.get(leafId) !== session) return;
+      if (!session || session.retrying) return;
+      session.retrying = true;
+      try {
+        if (session.rendererError)
+          await recoverGhosttyRenderer(session, session.generation);
+        else await respawnGhosttySession(session);
+      } catch (error) {
+        if (session.disposed) return;
         session.callbacks.onError?.({
           kind: "startup",
           message: toError(error).message,
         });
-      });
+      } finally {
+        session.retrying = false;
+      }
     },
   };
 }
@@ -469,29 +473,24 @@ export function disposeGhosttySession(leafId: number): boolean {
   return true;
 }
 
-async function respawnGhosttySession(
-  leafId: number,
-  cwd?: string,
-): Promise<boolean> {
-  const session = sessions.get(leafId);
-  if (!session || session.disposed) return false;
+async function respawnGhosttySession(session: GhosttySession): Promise<void> {
+  const focusAtLaunch = document.activeElement;
   session.generation += 1;
   session.writer.detach();
   disposeSessionPresentation(session);
   await session.pty?.close();
+  if (session.disposed) return;
   session.pty = null;
   session.shellExited = false;
   session.promptIntegrated = false;
   session.commandRunning = false;
   session.commandTracked = false;
   session.lastCwd = null;
-  session.initialCwd = cwd ?? session.initialCwd;
   session.startupError = null;
   session.rendererError = null;
   session.callbacks.onError?.(null);
   session.initializing = null;
-  await initializeSession(session);
-  return true;
+  await initializeSession(session, focusAtLaunch);
 }
 
 function disposeSessionPresentation(session: GhosttySession): void {
@@ -570,6 +569,7 @@ function ensureSession(
     disposed: false,
     generation: 0,
     initializing: null,
+    retrying: false,
     startup: createStartupTimings(),
     font,
   };
@@ -577,8 +577,10 @@ function ensureSession(
   return session;
 }
 
-function initializeSession(session: GhosttySession): Promise<void> {
-  const focusAtLaunch = document.activeElement;
+function initializeSession(
+  session: GhosttySession,
+  focusAtLaunch = document.activeElement,
+): Promise<void> {
   return startSessionInitialization(
     session,
     (generation) =>

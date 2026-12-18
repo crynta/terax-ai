@@ -211,7 +211,9 @@ describe("shared terminal session", () => {
   });
 
   it("focuses a new terminal when the control that opened it still has focus", async () => {
-    const launcher = document.body.appendChild(document.createElement("button"));
+    const launcher = document.body.appendChild(
+      document.createElement("button"),
+    );
     try {
       launcher.focus();
       mount(document.createElement("div")).setPresentation(true, true);
@@ -234,6 +236,66 @@ describe("shared terminal session", () => {
     } finally {
       find.remove();
     }
+  });
+
+  it("keeps Find focused if it opens while the previous PTY is closing", async () => {
+    const find = document.body.appendChild(document.createElement("input"));
+    try {
+      mount(document.createElement("div")).setPresentation(true, true);
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      renderer.focus.mockClear();
+
+      const retry = ghosttySessionActions(leafId).retry();
+      expect(close).toHaveBeenCalledOnce();
+      find.focus();
+      await retry;
+      expect(openPty).toHaveBeenCalledTimes(2);
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      expect(renderer.focus).not.toHaveBeenCalled();
+    } finally {
+      find.remove();
+    }
+  });
+
+  it("starts just one replacement terminal when Retry is pressed twice", async () => {
+    mount(document.createElement("div")).setPresentation(true, true);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    const actions = ghosttySessionActions(leafId);
+    await Promise.all([actions.retry(), actions.retry()]);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    expect(close).toHaveBeenCalledOnce();
+    expect(openPty).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not restart a terminal closed during Retry", async () => {
+    mount(document.createElement("div")).setPresentation(true, true);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    const retry = ghosttySessionActions(leafId).retry();
+    disposeGhosttySession(leafId);
+    await retry;
+    expect(native).toHaveBeenCalledOnce();
+    expect(openPty).toHaveBeenCalledOnce();
+  });
+
+  it("allows another retry if closing the previous PTY fails", async () => {
+    const onError = vi.fn();
+    mount(document.createElement("div"), { onError }).setPresentation(
+      true,
+      true,
+    );
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    close.mockRejectedValueOnce(new Error("Cannot close PTY"));
+    const actions = ghosttySessionActions(leafId);
+    await actions.retry();
+    expect(onError).toHaveBeenLastCalledWith({
+      kind: "startup",
+      message: "Cannot close PTY",
+    });
+    expect(openPty).toHaveBeenCalledOnce();
+
+    await actions.retry();
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    expect(openPty).toHaveBeenCalledTimes(2);
   });
 
   it("does not interrupt typing in search when a block command finishes", async () => {
