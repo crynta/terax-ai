@@ -609,7 +609,14 @@ function ChatSession(
   const [view, setView] = createSignal<TurnView>();
   const [submitting, setSubmitting] = createSignal(false);
   const [cancelling, setCancelling] = createSignal(false);
-  const [answered, setAnswered] = createSignal<string>();
+  const [approvalDecision, setApprovalDecision] = createSignal<{
+    id: string;
+    error?: string;
+  }>();
+  const answeredId = () =>
+    approvalDecision()?.error === undefined
+      ? approvalDecision()?.id
+      : undefined;
   const [failure, setFailure] = createSignal<string>();
   const [dismissed, setDismissed] = createSignal<string>();
   const [compactDismissed, setCompactDismissed] = createSignal<string>();
@@ -877,7 +884,7 @@ function ChatSession(
       const approval =
         turn?.pendingApproval?.id ??
         string(record(turn?.approval?.approval)?.id);
-      return busy() && approval !== answered() ? approval : undefined;
+      return busy() && approval !== answeredId() ? approval : undefined;
     },
     (approval) => {
       if (approval) props.onApproval?.(approval);
@@ -918,8 +925,16 @@ function ChatSession(
       ? user
       : undefined;
   };
+  const approvalId = () => string(record(currentApproval()?.approval)?.id);
+  const approvalError = () => {
+    const decision = approvalDecision();
+    return decision?.error && decision.id === approvalId()
+      ? decision.error
+      : undefined;
+  };
   const visibleError = () => {
     if (historyError()) return historyError();
+    if (approvalError()) return approvalError();
     if (failure()) return failure();
     if (!busy() && lastFailedUser()?.id !== dismissed())
       return lastFailedUser()?.turnError;
@@ -971,7 +986,7 @@ function ChatSession(
     setFailure(undefined);
     setRetryDraft(undefined);
     setDismissed(undefined);
-    setAnswered(undefined);
+    setApprovalDecision(undefined);
     if (!retryUserId) props.onDraft(emptyDraft());
     let failed = false;
     try {
@@ -1047,14 +1062,14 @@ function ChatSession(
   };
 
   const approve = async (id: string, approved: boolean) => {
-    if (answered() === id || record(currentApproval()?.approval)?.id !== id)
-      return;
-    setAnswered(id);
+    if (answeredId() === id || approvalId() !== id) return;
+    const request = { id };
+    setApprovalDecision(request);
     try {
       await props.client.aiApprovalDecision(props.sessionId, id, approved);
     } catch (error) {
-      if (!disposed) setAnswered(undefined);
-      setError(error);
+      if (!disposed && approvalDecision() === request)
+        setApprovalDecision({ id, error: message(error) });
     }
   };
 
@@ -1154,8 +1169,7 @@ function ChatSession(
         step={view()?.step}
         approval={currentApproval()}
         approvalBusy={
-          answered() === record(currentApproval()?.approval)?.id &&
-          answered() !== undefined
+          answeredId() !== undefined && answeredId() === approvalId()
         }
         compacted={
           view()?.attempt === compactDismissed() ? undefined : view()?.compacted
@@ -1172,6 +1186,10 @@ function ChatSession(
         onApprove={(id, approved) => void approve(id, approved)}
         onDismissCompaction={() => setCompactDismissed(view()?.attempt)}
         onDismissError={() => {
+          if (approvalError()) {
+            setApprovalDecision(undefined);
+            return;
+          }
           setFailure(undefined);
           setDismissed(lastFailedUser()?.id);
         }}
