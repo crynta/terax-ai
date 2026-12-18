@@ -238,6 +238,53 @@ fn permission_changes_invalidate_both_the_preview_and_the_final_checkout_check()
 }
 
 #[test]
+fn a_git_clean_permission_change_requires_a_new_review() {
+    let f = Fixture::new();
+    let path = f.path.join("README.md");
+    let alias = f.home.join("other name");
+    fs::hard_link(&path, &alias).unwrap();
+    let original = fs::metadata(&path).unwrap().permissions();
+    let mut changed = original.clone();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Git tracks the executable bit but not group read access.
+        changed.set_mode(original.mode() ^ 0o040);
+    }
+    #[cfg(windows)]
+    changed.set_readonly(true);
+
+    let request = f.request(false);
+    fs::set_permissions(&alias, changed).unwrap();
+    let changed_mode = f.request(false);
+    assert!(f
+        .git(&["--no-optional-locks", "status", "--porcelain"])
+        .is_empty());
+    fs::set_permissions(&alias, original).unwrap();
+    assert_ne!(
+        changed_mode.expected.fingerprint,
+        request.expected.fingerprint
+    );
+    let report = f.confirm(&changed_mode);
+    assert!(!report.removed && path.is_file(), "{report:?}");
+    assert_eq!(report.review.unwrap().outcome, RemovalOutcome::Changed);
+}
+
+#[test]
+fn a_new_empty_directory_requires_a_new_review() {
+    let f = Fixture::new();
+    let request = f.request(false);
+    let notes = f.path.join("notes");
+    fs::create_dir(&notes).unwrap();
+    let result = f.confirm(&request);
+    assert!(!result.removed && notes.is_dir(), "{result:?}");
+    let review = result.review.unwrap();
+    assert_eq!(review.outcome, RemovalOutcome::Changed);
+    assert_ne!(review.state.fingerprint, request.expected.fingerprint);
+    assert!(f.confirm(&f.request(false)).removed);
+}
+
+#[test]
 fn a_reset_detached_commit_needs_consent_until_another_ref_preserves_it() {
     let f = Fixture::new();
     f.git(&["switch", "-q", "--detach"]);

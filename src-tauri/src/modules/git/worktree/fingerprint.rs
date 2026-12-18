@@ -142,7 +142,7 @@ impl Evidence {
                 if is_regenerable(&name) {
                     // A cache name is not a guarantee that every descendant
                     // is disposable. Stop on nested repositories or junctions.
-                    let stamp = super::recovery::check_tree(&path, &mut budget, |_| Ok(()))?;
+                    let stamp = super::recovery::check_tree(&path, &mut budget)?;
                     self.fingerprint.bytes(&stamp.to_le_bytes());
                     summary.regenerable += 1;
                     continue;

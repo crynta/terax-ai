@@ -1578,6 +1578,11 @@ fn remove_inner(
         evidence.fingerprint.directory(&dir)?;
         if entry.exists {
             evidence.fingerprint.directory(root)?;
+            let prepared = recovery.as_ref().and_then(|r| r.as_ref().ok());
+            match recovery::checkout_stamp(root, prepared) {
+                Ok(stamp) => evidence.fingerprint.bytes(&stamp.to_le_bytes()),
+                Err(error) => report.inconclusive.push(format!("checkout: {error}")),
+            }
         }
         if dir.join("modules").try_exists()? {
             report.inconclusive.push("private submodule data".into());

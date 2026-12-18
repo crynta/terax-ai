@@ -125,7 +125,7 @@ impl Backup {
         let checkout = if paths::directory(root)? {
             Some(Checkout {
                 handle: Handle::from_path(root)?,
-                tree: check_tree(root, &mut EntryBudget(MAX_CHECKOUT_ENTRIES), check_sharing)?,
+                tree: inspect_tree(root, &mut EntryBudget(MAX_CHECKOUT_ENTRIES), check_sharing)?,
                 gitfile: paths::read_gitfile(&root.join(".git"))?,
             })
         } else {
@@ -195,7 +195,7 @@ impl Backup {
             return Ok(false);
         }
         checkout.verify(saved)?;
-        Ok(check_tree(saved, &mut EntryBudget(MAX_CHECKOUT_ENTRIES), |_| Ok(()))? == checkout.tree)
+        Ok(check_tree(saved, &mut EntryBudget(MAX_CHECKOUT_ENTRIES))? == checkout.tree)
     }
 
     /// Unregister only the reviewed checkout. A changed registration goes
@@ -379,13 +379,26 @@ impl EntryBudget {
     }
 }
 
-pub(super) fn check_tree(
+/// Git skips empty directories and most permission changes. A preview needs
+/// the same metadata as confirmation, without requesting Windows delete access.
+pub(super) fn checkout_stamp(root: &Path, prepared: Option<&Backup>) -> Result<u64> {
+    match prepared.and_then(|backup| backup.checkout.as_ref()) {
+        Some(checkout) => Ok(checkout.tree),
+        None => check_tree(root, &mut EntryBudget(MAX_CHECKOUT_ENTRIES)),
+    }
+}
+
+pub(super) fn check_tree(root: &Path, budget: &mut EntryBudget) -> Result<u64> {
+    inspect_tree(root, budget, |path| Ok(fs::symlink_metadata(path)?))
+}
+
+fn inspect_tree(
     root: &Path,
     budget: &mut EntryBudget,
-    check: impl Fn(&Path) -> Result<()>,
+    metadata: impl Fn(&Path) -> Result<fs::Metadata>,
 ) -> Result<u64> {
-    check(root)?;
     let mut stamp = DefaultHasher::new();
+    paths::permission_bits(&metadata(root)?).hash(&mut stamp);
     let mut pending = vec![root.to_owned()];
     while let Some(folder) = pending.pop() {
         if !paths::directory(&folder)? {
@@ -399,11 +412,14 @@ pub(super) fn check_tree(
         items.sort_by_cached_key(|item| item.file_name());
         for item in items {
             let path = item.path();
-            let meta = item.metadata()?;
+            // Directory listings on NTFS can lag a save. Read the current
+            // attributes without following a symlink.
+            let meta = metadata(&path)?;
             path.strip_prefix(root).expect("child").hash(&mut stamp);
             meta.file_type().hash(&mut stamp);
             paths::permission_bits(&meta).hash(&mut stamp);
             meta.len().hash(&mut stamp);
+            meta.created().ok().hash(&mut stamp);
             meta.modified()?.hash(&mut stamp);
             if (item.file_name().eq_ignore_ascii_case(".git") && folder != root)
                 || (item.file_name().eq_ignore_ascii_case("HEAD") && bare_repository(&folder)?)
@@ -421,7 +437,6 @@ pub(super) fn check_tree(
                 }
                 continue;
             }
-            check(&path)?;
             if meta.is_dir() {
                 pending.push(path);
             }
@@ -437,30 +452,30 @@ fn tree_budget_bounds_a_wide_directory_before_sorting_or_opening_children() {
         fs::write(root.join(name), b"").unwrap();
     }
     let mut budget = EntryBudget(2);
-    let error = check_tree(&root, &mut budget, |path| {
+    let error = inspect_tree(&root, &mut budget, |path| {
         assert_eq!(path, root);
-        Ok(())
+        Ok(fs::symlink_metadata(path)?)
     })
     .unwrap_err();
     assert!(matches!(error, GitError::Unsupported(_)));
     assert_eq!(budget.0, 0);
-    assert!(check_tree(&root, &mut EntryBudget(3), |_| Ok(())).is_ok());
+    assert!(check_tree(&root, &mut EntryBudget(3)).is_ok());
 }
 
 #[cfg(not(windows))]
-fn check_sharing(_path: &Path) -> Result<()> {
-    Ok(())
+fn check_sharing(path: &Path) -> Result<fs::Metadata> {
+    Ok(fs::symlink_metadata(path)?)
 }
 
 #[cfg(windows)]
-fn check_sharing(path: &Path) -> Result<()> {
+fn check_sharing(path: &Path) -> Result<fs::Metadata> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
     // Request DELETE access, never FILE_FLAG_DELETE_ON_CLOSE. A conflicting
     // handle then fails here, while the worktree is still intact.
-    fs::OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .access_mode(DELETE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
@@ -470,7 +485,7 @@ fn check_sharing(path: &Path) -> Result<()> {
                 format!("{} ({e})", path.display()),
             )
         })?;
-    Ok(())
+    Ok(file.metadata()?)
 }
 
 pub(super) fn remainder(
