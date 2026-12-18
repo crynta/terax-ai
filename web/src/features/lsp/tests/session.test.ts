@@ -168,6 +168,7 @@ describe("editor language server", () => {
     expect(server.spawn.mock.calls[0][0]).toMatchObject({
       presetId: "typescript",
       root: "/project",
+      sessionSlot: 0,
     });
     expect(
       server.messages.filter((message) => message.id === 0 && !message.method),
@@ -295,6 +296,11 @@ describe("editor language server", () => {
         }
         expect(count).toBe(2);
         for (const [i, server] of servers.entries()) {
+          expect(server.spawn.mock.calls[0][0]).toMatchObject({
+            root: "D:/project",
+            presetId: "typescript",
+            sessionSlot: i,
+          });
           await vi.waitFor(() =>
             expect(
               server.messages.filter(
@@ -382,6 +388,9 @@ describe("editor language server", () => {
     try {
       const handles = await Promise.all([1, 2, 3, 4, 5].map(open));
       expect(handles.map(Boolean)).toEqual([true, true, true, true, false]);
+      expect(
+        servers.map(({ spawn }) => spawn.mock.calls[0][0].sessionSlot),
+      ).toEqual([0, 1, 2, 3]);
       handles[0]?.release();
       const second = await open(2);
       second?.saved();

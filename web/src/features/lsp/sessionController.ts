@@ -12,6 +12,7 @@ export type LspSpawnConfig = {
   args: string[];
   root: string;
   presetId?: string;
+  sessionSlot?: number;
   env?: Record<string, string>;
   maxMemoryMb?: number;
 };
@@ -74,6 +75,7 @@ const EVICTION_MIN_AGE_MS = 10_000;
 export function createLspSessionController(platform: Platform) {
   type Managed = {
     key: string;
+    slot: number;
     preset: LspPreset;
     root: string;
     client: TeraxLspClient;
@@ -89,6 +91,7 @@ export function createLspSessionController(platform: Platform) {
   const sessions = new Map<string, Managed>();
   type Starting = {
     presetId: string;
+    slot: number;
     cancelled: boolean;
     promise: Promise<Managed | null>;
   };
@@ -138,7 +141,6 @@ export function createLspSessionController(platform: Platform) {
     const root = await platform.resolveRoot(path, markers).catch(() => null);
     if (!root) return null;
     const rootPath = drivePathKey(root) ?? root;
-    const key = `${preset.id}\u0000${rootPath}`;
     const uri = pathToFileUri(drivePathKey(path) ?? path);
     const languageId = preset.languages[langId] ?? langId;
     const mod = await import("@/features/lsp/lib/client");
@@ -150,12 +152,12 @@ export function createLspSessionController(platform: Platform) {
         s.root === rootPath &&
         s.refs.get(uri)?.tabId === tabId,
     );
-    let managed = await acquireSession(existing?.key ?? key, preset, rootPath);
+    let managed = await acquireSession(preset, rootPath, existing?.slot ?? 0);
     for (let slot = 1; managed && !managed.closing; slot++) {
       const owner = managed.refs.get(uri);
       if (!owner || owner.tabId === tabId) break;
       if (slot >= MAX_SESSIONS_PER_PRESET) return null;
-      managed = await acquireSession(`${key}\u0000${slot}`, preset, rootPath);
+      managed = await acquireSession(preset, rootPath, slot);
     }
     if (!managed || managed.closing) return null;
     const extension: Extension = [
@@ -196,10 +198,11 @@ export function createLspSessionController(platform: Platform) {
   }
 
   async function acquireSession(
-    key: string,
     preset: LspPreset,
     root: string,
+    slot: number,
   ): Promise<Managed | null> {
+    const key = `${preset.id}\u0000${root}\u0000${slot}`;
     if (
       !platform.isLocal() ||
       crashedOut(key) ||
@@ -242,18 +245,20 @@ export function createLspSessionController(platform: Platform) {
       }
     }
 
-    return sessions.get(key) ?? getOrCreateSession(key, preset, root);
+    return sessions.get(key) ?? getOrCreateSession(key, preset, root, slot);
   }
 
   function getOrCreateSession(
     key: string,
     preset: LspPreset,
     root: string,
+    slot: number,
   ): Promise<Managed | null> {
     let start = creating.get(key);
     if (!start) {
       start = {
         presetId: preset.id,
+        slot,
         cancelled: false,
         promise: Promise.resolve(null),
       };
@@ -299,6 +304,7 @@ export function createLspSessionController(platform: Platform) {
         args: preset.args,
         root,
         presetId: preset.id,
+        sessionSlot: start.slot,
         env: preset.env,
         maxMemoryMb: preset.maxMemoryMb,
       });
@@ -325,6 +331,7 @@ export function createLspSessionController(platform: Platform) {
 
     const managed: Managed = {
       key,
+      slot: start.slot,
       preset,
       root,
       client,

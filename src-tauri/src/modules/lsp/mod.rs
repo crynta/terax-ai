@@ -17,6 +17,8 @@ const MAX_SESSIONS_PER_PRESET: usize = 4;
 struct Identity {
     preset: String,
     root: std::path::PathBuf,
+    // Files share slot zero. Divergent drafts of one URI need separate servers.
+    slot: usize,
 }
 
 struct Slot {
@@ -48,6 +50,9 @@ impl LspState {
     fn reserve(&self, id: u32, owner: String, identity: Option<Identity>) -> Result<(), String> {
         let mut sessions = self.sessions.write().unwrap();
         if let Some(identity) = &identity {
+            if identity.slot >= MAX_SESSIONS_PER_PRESET {
+                return Err("lsp: invalid language server slot".into());
+            }
             let same_preset = sessions
                 .values()
                 .filter(|slot| !slot.closed && slot.owner == owner)
@@ -55,7 +60,7 @@ impl LspState {
                 .filter(|active| active.preset == identity.preset);
             let mut count = 0;
             for active in same_preset {
-                if active.root == identity.root {
+                if active.root == identity.root && active.slot == identity.slot {
                     return Err("lsp: server already reserved for this project".into());
                 }
                 count += 1;
@@ -192,6 +197,7 @@ pub async fn lsp_spawn(
     env: Option<HashMap<String, String>>,
     root: String,
     preset_id: Option<String>,
+    session_slot: Option<usize>,
     max_rss_mb: Option<u64>,
     workspace: Option<WorkspaceEnv>,
     on_message: Channel<Response>,
@@ -208,6 +214,7 @@ pub async fn lsp_spawn(
     let identity = preset_id.map(|preset| Identity {
         preset,
         root: root.clone(),
+        slot: session_slot.unwrap_or_default(),
     });
     state.reserve(id, window.label().to_owned(), identity)?;
     let spawn_log = format!("cmd={command} root={}", root.display());
