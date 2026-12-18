@@ -157,6 +157,7 @@ fn split_extends_same_direction_and_close_collapses_nested_branch() {
 fn close_active_leaf_uses_neighbor_without_disturbing_other_slots() {
     let mut terminal = TerminalTab {
         active_leaf_id: 2,
+        last_focus_request: None,
         tree: row(&[1, 2, 3, 4]),
         cwd: None,
         blocks: false,
@@ -172,8 +173,7 @@ fn close_active_leaf_uses_neighbor_without_disturbing_other_slots() {
     assert_eq!(terminal.tree, PaneNode::leaf(1, None));
 }
 
-#[test]
-fn pane_commands_keep_active_leaf_valid_and_guard_renderer_limit() {
+fn split_workspace() -> (Workspace, TabId, LeafId, LeafId) {
     let mut workspace = Workspace::new();
     workspace
         .apply(
@@ -201,13 +201,6 @@ fn pane_commands_keep_active_leaf_valid_and_guard_renderer_limit() {
         )
         .unwrap();
     let tab = workspace.spaces[0].active_tab_id.unwrap();
-    let terminal = |workspace: &Workspace| {
-        let (_, index) = workspace.tab_location(tab).unwrap();
-        let TabKind::Terminal(terminal) = &workspace.spaces[0].tabs[index].kind else {
-            panic!("terminal expected")
-        };
-        terminal.clone()
-    };
     let first = terminal(&workspace).active_leaf_id;
     let second = workspace
         .apply_pane(
@@ -218,6 +211,51 @@ fn pane_commands_keep_active_leaf_valid_and_guard_renderer_limit() {
         )
         .unwrap()
         .unwrap();
+    (workspace, tab, first, second)
+}
+
+fn terminal(workspace: &Workspace) -> TerminalTab {
+    let tab = workspace.spaces[0].active_tab_id.unwrap();
+    let (_, index) = workspace.tab_location(tab).unwrap();
+    let TabKind::Terminal(terminal) = &workspace.spaces[0].tabs[index].kind else {
+        panic!("terminal expected")
+    };
+    terminal.clone()
+}
+
+#[test]
+fn snapshots_acknowledge_focus_even_when_the_older_request_arrives_last() {
+    let (mut workspace, tab, first, second) = split_workspace();
+    let saved = crate::workspace::persistence::save_workspace(&workspace).unwrap();
+    let focus = |leaf_id, request_id| PaneAction::Focus {
+        leaf_id,
+        request_id: Some(request_id),
+    };
+    workspace.apply_pane(tab, focus(second, 2)).unwrap();
+    workspace.apply_pane(tab, focus(first, 1)).unwrap();
+    assert_eq!(terminal(&workspace).active_leaf_id, second);
+    assert_eq!(
+        crate::workspace::persistence::save_workspace(&workspace).unwrap(),
+        saved
+    );
+    workspace
+        .apply_pane(tab, PaneAction::Cycle { forward: true })
+        .unwrap();
+    let snapshot =
+        serde_json::to_value(workspace.space_view(workspace.active_id().unwrap())).unwrap();
+    let current = snapshot["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == tab)
+        .unwrap();
+    assert_eq!(current["activeLeafId"], first);
+    assert_eq!(current["lastFocusRequest"], 2);
+}
+
+#[test]
+fn pane_commands_keep_active_leaf_valid_and_guard_renderer_limit() {
+    let (mut workspace, tab, first, second) = split_workspace();
     assert_ne!(first, second);
     assert_eq!(terminal(&workspace).active_leaf_id, second);
     assert_eq!(terminal(&workspace).tree.leaf_cwd(second), Some("/work"));
@@ -236,7 +274,13 @@ fn pane_commands_keep_active_leaf_valid_and_guard_renderer_limit() {
         .unwrap();
     assert_eq!(terminal(&workspace).cwd.as_deref(), Some("/one"));
     workspace
-        .apply_pane(tab, PaneAction::Focus { leaf_id: second })
+        .apply_pane(
+            tab,
+            PaneAction::Focus {
+                leaf_id: second,
+                request_id: None,
+            },
+        )
         .unwrap();
     assert_eq!(terminal(&workspace).active_leaf_id, second);
     for direction in [SplitDir::Col, SplitDir::Row] {
@@ -256,7 +300,13 @@ fn pane_commands_keep_active_leaf_valid_and_guard_renderer_limit() {
         Err(WorkspaceError::InvalidValue)
     );
     assert_eq!(
-        workspace.apply_pane(tab, PaneAction::Focus { leaf_id: 0 }),
+        workspace.apply_pane(
+            tab,
+            PaneAction::Focus {
+                leaf_id: 0,
+                request_id: None
+            }
+        ),
         Err(WorkspaceError::InvalidValue)
     );
     let PaneNode::Split { id, .. } = before.tree else {
@@ -403,6 +453,20 @@ fn blocks_disable_split_and_cwd_matching_checks_active_tab_metadata() {
 fn pane_action_wire_rejects_null_numbers_but_allows_omitted_bounds() {
     use serde_json::{from_value, json};
 
+    assert_eq!(
+        from_value::<PaneAction>(json!({"kind": "focus", "leafId": 2})).unwrap(),
+        PaneAction::Focus {
+            leaf_id: 2,
+            request_id: None
+        }
+    );
+    assert_eq!(
+        from_value::<PaneAction>(json!({"kind": "focus", "leafId": 2, "requestId": 7})).unwrap(),
+        PaneAction::Focus {
+            leaf_id: 2,
+            request_id: Some(7)
+        }
+    );
     assert!(from_value::<PaneAction>(json!({
         "kind": "resize", "splitId": 1, "ratios": [null, 0.5],
     }))

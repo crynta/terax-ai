@@ -21,6 +21,7 @@ import {
   createMemo,
   createSignal,
   For,
+  onCleanup,
   onSettled,
   Show,
   untrack,
@@ -76,6 +77,7 @@ type TerminalProps = {
   tab: TerminalTab;
   visible: boolean;
   maximized: number | undefined;
+  activeLeafId: number;
   toggleMaximize(leafId: number): void;
   focusLeaf(leafId: number): void;
   resize(splitId: number, ratios: number[]): Promise<boolean>;
@@ -85,7 +87,7 @@ type TerminalProps = {
 
 function TerminalLeaf(props: { leaf: PaneLeaf; terminal: TerminalProps }) {
   let element!: HTMLDivElement;
-  const focused = () => props.leaf.id === props.terminal.tab.activeLeafId;
+  const focused = () => props.leaf.id === props.terminal.activeLeafId;
   const focus = () => props.terminal.focusLeaf(props.leaf.id);
   const visible = () =>
     props.terminal.visible &&
@@ -283,6 +285,9 @@ function TerminalNode(props: { node: PaneNode; terminal: TerminalProps }) {
   );
 }
 
+// A pane tree can remount while a focus command is still in flight.
+let focusRequestId = 0;
+
 function TerminalTree(props: {
   tab: TerminalTab;
   visible: boolean;
@@ -292,17 +297,24 @@ function TerminalTree(props: {
   onVisibleLeavesChanged?(tabId: number, ids: readonly number[]): void;
 }) {
   let element!: HTMLDivElement;
+  // Don't hand keyboard input to an older target while a newer request is in flight.
+  const [activeLeafId, setActiveLeafId] = createSignal(
+    untrack(() => props.tab.activeLeafId),
+  );
   const [maximizedLeaf, setMaximizedLeaf] = createSignal<number>();
-  const maximized = () => {
+  const maximized = createMemo(() => {
     const id = maximizedLeaf();
     return id !== undefined &&
       props.tab.tree.kind === "split" &&
-      id === props.tab.activeLeafId &&
+      id === activeLeafId() &&
       containsLeaf(props.tab.tree, id)
       ? id
       : undefined;
-  };
-  let pendingFocus: { leafId: number } | undefined;
+  });
+  let pendingFocus: { leafId: number; requestId: number } | undefined;
+  onCleanup(() => {
+    pendingFocus = undefined;
+  });
 
   createEffect(
     () => {
@@ -330,6 +342,7 @@ function TerminalTree(props: {
       await commands.workspacePane(props.tab.id, action);
       return true;
     } catch (error) {
+      if (action.kind === "focus" && action !== pendingFocus) return false;
       if (props.onError) props.onError(error);
       else console.error("Could not update pane layout", error);
       return false;
@@ -342,23 +355,53 @@ function TerminalTree(props: {
       (!pendingFocus && props.tab.activeLeafId === leafId)
     )
       return;
-    const pending = { leafId };
+    focusRequestId =
+      Math.max(focusRequestId, props.tab.lastFocusRequest ?? 0) + 1;
+    const pending = {
+      kind: "focus",
+      leafId,
+      requestId: focusRequestId,
+    } as const;
     pendingFocus = pending;
-    void send({ kind: "focus", leafId }).finally(() => {
-      if (pendingFocus === pending) pendingFocus = undefined;
+    setMaximizedLeaf((id) => (id === leafId ? id : undefined));
+    void send(pending).then((focused) => {
+      // Success only means Rust accepted the request. The space snapshot
+      // acknowledging it may arrive on either side of the command reply.
+      if (focused || pendingFocus !== pending) return;
+      pendingFocus = undefined;
+      syncFocus(props.tab.tree, props.tab.activeLeafId);
+      setMaximizedLeaf((id) => (id === leafId ? undefined : id));
     });
   }
 
   const activeLeaf = createMemo(() =>
-    props.visible ? props.tab.activeLeafId : undefined,
+    props.visible ? activeLeafId() : undefined,
   );
+  function syncFocus(tree: PaneNode, active: number, applied?: number | null) {
+    if (
+      pendingFocus &&
+      ((applied ?? 0) >= pendingFocus.requestId ||
+        !containsLeaf(tree, pendingFocus.leafId))
+    )
+      pendingFocus = undefined;
+    const previous = untrack(activeLeafId);
+    const next =
+      pendingFocus && containsLeaf(tree, previous) ? previous : active;
+    setActiveLeafId(next);
+    const target = pendingFocus?.leafId ?? next;
+    setMaximizedLeaf((id) =>
+      tree.kind === "split" && id === target ? id : undefined,
+    );
+  }
+
   createEffect(
-    () => props.tab.activeLeafId,
-    (_id, previous) => {
-      setMaximizedLeaf((maximized) =>
-        maximized === previous ? undefined : maximized,
-      );
-    },
+    () =>
+      [
+        props.tab.tree,
+        props.tab.activeLeafId,
+        props.tab.lastFocusRequest,
+      ] as const,
+    ([tree, active, applied]) => syncFocus(tree, active, applied),
   );
   createEffect(activeLeaf, (id) => {
     if (id === undefined) return;
@@ -383,6 +426,9 @@ function TerminalTree(props: {
           },
           get visible() {
             return props.visible;
+          },
+          get activeLeafId() {
+            return activeLeafId();
           },
           get maximized() {
             return maximized();
