@@ -1047,15 +1047,20 @@ fn failed_index_rollback_keeps_the_staged_version_outside_the_checkout() {
     backup.persist(&common).unwrap();
     // Git removed the original index. A concurrent writer now owns its path.
     fs::remove_file(admin.join("index")).unwrap();
-    fs::write(admin.join("index"), b"concurrent index").unwrap();
+    let other = fs::read(common.join("index")).unwrap();
+    fs::write(admin.join("index"), &other).unwrap();
     assert!(backup.finish(false, &f.path, &common, &mut report).is_err());
     let review = report.review.unwrap();
     assert!(review.recovery_path.is_none());
     let copy = PathBuf::from(review.metadata_path.unwrap());
+    let prefix = review.recovery_ref_prefix.unwrap();
+    assert!(prefix.starts_with("refs/terax/recovery/"));
+    assert!(!f.repo.git(&["for-each-ref", &prefix]).is_empty());
     assert_eq!(fs::read(copy.join("index")).unwrap(), index);
-    assert_eq!(fs::read(admin.join("index")).unwrap(), b"concurrent index");
+    assert_eq!(fs::read(admin.join("index")).unwrap(), other);
     assert_eq!(fs::read(f.path.join("README.md")).unwrap(), b"later edit\n");
     let git_dir = format!("--git-dir={}", copy.display());
+    f.repo.git(&["gc", "--prune=now"]);
     assert_eq!(
         f.repo.git(&[&git_dir, "show", ":README.md"]),
         "staged only\n"
@@ -1079,7 +1084,15 @@ fn a_missing_checkout_can_recover_its_registration_without_recreating_the_folder
     assert!(!f.path.exists());
     assert_eq!(fs::read(admin.join("index")).unwrap(), index);
     assert!(report.review.unwrap().metadata_path.is_none());
+    assert!(f
+        .repo
+        .git(&["for-each-ref", "refs/terax/recovery/"])
+        .is_empty());
     assert!(f.confirm(&f.request(false)).removed);
+    assert!(f
+        .repo
+        .git(&["for-each-ref", "refs/terax/recovery/"])
+        .is_empty());
     assert!(!fs::read_dir(common).unwrap().any(|entry| entry
         .unwrap()
         .file_name()

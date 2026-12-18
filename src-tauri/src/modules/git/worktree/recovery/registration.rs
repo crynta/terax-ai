@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use same_file::Handle;
 
+use super::objects::RecoveryRefs;
 use super::{paths, private_dir, write_missing, GitError, Result};
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -21,6 +22,7 @@ pub(super) struct Registration {
     pub dir: PathBuf,
     files: Files,
     saved: Option<(PathBuf, Handle)>,
+    objects: Option<RecoveryRefs>,
 }
 
 pub(in crate::modules::git::worktree) fn read_file(path: &Path, len: u64) -> Result<Vec<u8>> {
@@ -88,6 +90,7 @@ impl Registration {
             dir: dir.to_owned(),
             files: read_files(dir)?,
             saved: None,
+            objects: None,
         })
     }
 
@@ -123,6 +126,12 @@ impl Registration {
             }
         }
         self.verify()?;
+        let name = container
+            .path()
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or(GitError::Unsupported("invalid recovery directory"))?;
+        self.objects = Some(RecoveryRefs::protect(common, &path, name)?);
         // A panic or process exit after this point must leave the copy intact.
         let _ = container.keep();
         self.saved = Some((path, identity));
@@ -169,12 +178,14 @@ impl Registration {
 
     // Only discard the files we wrote. A rollback failure, a different
     // directory, or an unexpected file leaves the copy available to the user.
-    pub fn finish(mut self, complete: bool) -> Option<PathBuf> {
-        let (path, identity) = self.saved.take()?;
-        if !complete || self.discard(&path, identity).is_err() {
-            return Some(path);
-        }
-        None
+    pub fn finish(mut self, complete: bool) -> (Option<PathBuf>, Option<String>) {
+        let retained = self.saved.take().and_then(|(path, identity)| {
+            (!complete || self.discard(&path, identity).is_err()).then_some(path)
+        });
+        let prefix = self.objects.take().and_then(|refs| {
+            (retained.is_some() || refs.release().is_err()).then_some(refs.prefix)
+        });
+        (retained, prefix)
     }
 
     fn discard(&self, path: &Path, identity: Handle) -> Result<()> {

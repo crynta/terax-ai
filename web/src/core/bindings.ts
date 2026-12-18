@@ -3393,6 +3393,8 @@ export type WorktreeRemovalReview_Deserialize = {
 	recoveryPath?: string | null,
 	/**  Private Git directory retained if restoring the index or cleanup failed. */
 	metadataPath?: string | null,
+	/**  Local refs keeping the saved index usable even after garbage collection. */
+	recoveryRefPrefix?: string | null,
 	remainder?: RemovalRemainder_Deserialize | null,
 };
 
@@ -3412,6 +3414,8 @@ export type WorktreeRemovalReview_Serialize = {
 	recoveryPath: string | null,
 	/**  Private Git directory retained if restoring the index or cleanup failed. */
 	metadataPath: string | null,
+	/**  Local refs keeping the saved index usable even after garbage collection. */
+	recoveryRefPrefix: string | null,
 	remainder: RemovalRemainder_Serialize | null,
 };
 

@@ -14,6 +14,7 @@ use super::{
     WorktreeRemoveReport,
 };
 
+mod objects;
 mod registration;
 use registration::Registration;
 pub(super) use registration::{read_file, read_files};
@@ -254,10 +255,12 @@ impl Backup {
                 report.saved_checkout = Some(saved);
             }
         }
-        if let Some(path) = self.registration.finish(result.is_ok()) {
-            if let Some(review) = &mut report.review {
-                review.metadata_path = Some(crate::modules::git::utils::display_path(&path));
-            }
+        let (path, refs) = self.registration.finish(result.is_ok());
+        if let Some(review) = &mut report.review {
+            review.metadata_path = path
+                .as_deref()
+                .map(crate::modules::git::utils::display_path);
+            review.recovery_ref_prefix = refs;
         }
         result
     }

@@ -137,6 +137,8 @@ pub struct WorktreeRemovalReview {
     pub recovery_path: Option<String>,
     /// Private Git directory retained if restoring the index or cleanup failed.
     pub metadata_path: Option<String>,
+    /// Local refs keeping the saved index usable even after garbage collection.
+    pub recovery_ref_prefix: Option<String>,
     pub remainder: Option<RemovalRemainder>,
 }
 
@@ -210,6 +212,7 @@ impl Evidence {
             branch_log: None,
             recovery_path: None,
             metadata_path: None,
+            recovery_ref_prefix: None,
             remainder: None,
         };
         if comparison.merged == WorktreeMerged::Unknown {
