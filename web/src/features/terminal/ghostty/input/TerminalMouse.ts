@@ -13,6 +13,9 @@ export type MouseHost = {
 };
 
 const encoder = new TextEncoder();
+// MouseEvent.button numbers the middle button before the right one. The
+// buttons bitmask uses the opposite order.
+const BUTTON_MASK = [1, 4, 2];
 
 /**
  * Mouse reports for programs that track the mouse (DEC 1000 to 1006). Nothing
@@ -55,8 +58,8 @@ export class TerminalMouse {
   }
 
   button(event: MouseEvent, release: boolean): void {
-    if (event.button < 0 || event.button > 2) return;
-    const bit = 1 << event.button;
+    const bit = BUTTON_MASK[event.button];
+    if (!bit) return;
     if (release) {
       if ((this.buttons & bit) === 0) return;
       this.buttons &= ~bit;
@@ -82,15 +85,21 @@ export class TerminalMouse {
     this.send(event.button, position, release, event);
   }
 
-  readonly releaseButtons = (): void => {
+  readonly releaseButtons = (): void => this.releaseMissing(0);
+
+  private releaseMissing(held: number): void {
+    const released = this.buttons & ~held;
     const event = this.lastPress;
-    const position = event && this.position(event);
-    if (event && position && this.host.model.modes().mouseTracking)
-      for (let button = 0; button < 3; button++)
-        if ((this.buttons & (1 << button)) !== 0)
-          this.send(button, position, true, event);
-    this.clearButtons();
-  };
+    this.buttons &= held;
+    this.lastMotion = null;
+    if (!this.buttons) this.clearButtons();
+    if (!event || !this.host.model.modes().mouseTracking) return;
+    const position = this.position(event);
+    if (!position) return;
+    for (let button = 0; button < BUTTON_MASK.length; button++)
+      if (released & BUTTON_MASK[button])
+        this.send(button, position, true, event);
+  }
 
   private clearButtons(): void {
     this.buttons = 0;
@@ -104,6 +113,8 @@ export class TerminalMouse {
   }
 
   move(event: MouseEvent): void {
+    // A release outside the webview may never reach the document.
+    if (this.buttons & ~event.buttons) this.releaseMissing(event.buttons);
     const { model } = this.host;
     const buttonMotion = model.mode(1002);
     const anyMotion = model.mode(1003);
@@ -118,11 +129,11 @@ export class TerminalMouse {
     if (!position) return;
     const button =
       32 +
-      ((this.buttons & 1) !== 0
+      ((this.buttons & BUTTON_MASK[0]) !== 0
         ? 0
-        : (this.buttons & 2) !== 0
+        : (this.buttons & BUTTON_MASK[1]) !== 0
           ? 1
-          : (this.buttons & 4) !== 0
+          : (this.buttons & BUTTON_MASK[2]) !== 0
             ? 2
             : 3);
     if (this.buttons !== 0) this.lastPress = event;
