@@ -84,8 +84,10 @@ describe("supervisor launch", () => {
       guide_path: "/a b/guide.md",
       settings_path: "/a b/settings.json",
       job_path: "/a b/job.md",
+      integration_path: "/a b/worktree",
     });
     const command = supervisorLaunchCommand(
+      "claude",
       "claude --model opus",
       files,
       false,
@@ -98,6 +100,28 @@ describe("supervisor launch", () => {
     expect(command).toContain("/a b/job.md");
     expect(command).not.toContain("\n");
     expect(() => parseSupervisorFiles({ guide_path: "x" })).toThrow();
+  });
+
+  it("launches Codex and Antigravity supervisors with the guide in the prompt", () => {
+    const files = parseSupervisorFiles({
+      guide_path: "/a b/guide.md",
+      settings_path: "/a b/settings.json",
+      job_path: "/a b/job.md",
+      integration_path: "/a b/worktree",
+    });
+    const codex = supervisorLaunchCommand("codex", "codex", files, false);
+    expect(codex).toContain(
+      "--sandbox workspace-write --ask-for-approval on-request",
+    );
+    expect(codex).toContain("sandbox_workspace_write.network_access=true");
+    expect(codex).toContain("--add-dir '/a b/worktree'");
+    expect(codex).toContain("/a b/guide.md");
+    expect(codex).not.toContain("--append-system-prompt-file");
+    const agy = supervisorLaunchCommand("antigravity", "agy", files, false);
+    expect(agy).toContain("--settings '/a b/settings.json'");
+    expect(agy).toContain("--mode accept-edits --add-dir '/a b/worktree' -i '");
+    expect(agy).toContain("/a b/job.md");
+    for (const line of [codex, agy]) expect(line).not.toContain("\n");
   });
 
   it("validates screen requests", () => {

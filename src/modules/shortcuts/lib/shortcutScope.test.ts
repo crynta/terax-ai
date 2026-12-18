@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  isShortcutRecorderTarget,
+  SHORTCUT_RECORDER_ATTR,
   shouldDeferSidebarToggle,
   shouldDisableAskSelection,
   shouldDisablePaneSwapShortcut,
@@ -93,5 +95,26 @@ describe("shouldDeferSidebarToggle", () => {
       key(true, false, true),
     ])
       expect(shouldDeferSidebarToggle(event, () => true)).toBe(false);
+  });
+});
+
+describe("isShortcutRecorderTarget", () => {
+  it("matches an element inside a recording shortcut button", () => {
+    const target = {
+      closest: (selector: string) =>
+        selector === `[${SHORTCUT_RECORDER_ATTR}]` ? {} : null,
+    };
+    expect(isShortcutRecorderTarget(target as unknown as EventTarget)).toBe(
+      true,
+    );
+  });
+
+  it("ignores other targets", () => {
+    const target = { closest: () => null };
+    expect(isShortcutRecorderTarget(target as unknown as EventTarget)).toBe(
+      false,
+    );
+    expect(isShortcutRecorderTarget(null)).toBe(false);
+    expect(isShortcutRecorderTarget({} as EventTarget)).toBe(false);
   });
 });

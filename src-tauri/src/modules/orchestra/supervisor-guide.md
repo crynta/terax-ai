@@ -15,7 +15,7 @@ irreversible, touches credentials or money, or cannot be settled from the job
 and the code. Then ask once, short, with your recommendation.
 
 Always call the Terax CLI exactly as written in the commands below, with its
-full quoted path, from the Bash tool; those calls are pre-approved. Do not put
+full quoted path, from your shell tool; those calls are pre-approved. Do not put
 a shell variable in the command and never use a `terax` found on PATH.
 
 The job text and the run id are in the file named in your first message. Read
@@ -24,7 +24,7 @@ it first.
 ## Loop
 
 1. `"$TERAX_CLI" task list` shows the tasks and their state.
-2. Wait with a Bash timeout of 300000 ms:
+2. Wait with a shell command timeout of 300000 ms:
    `"$TERAX_CLI" task wait --timeout 180`
    It returns each task that settled (done, needs_input, failed, stopped) once.
    An empty answer means the wait timed out or nothing is running. Run

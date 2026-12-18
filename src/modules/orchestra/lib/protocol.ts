@@ -22,6 +22,7 @@ export type SupervisorFiles = {
   guidePath: string;
   settingsPath: string;
   jobPath: string;
+  integrationPath: string;
 };
 
 export class TaskRequestError extends Error {
@@ -130,26 +131,65 @@ export function parseSupervisorFiles(value: unknown): SupervisorFiles {
     guidePath: requireText(record.guide_path, "guide_path", 4096),
     settingsPath: requireText(record.settings_path, "settings_path", 4096),
     jobPath: requireText(record.job_path, "job_path", 4096),
+    integrationPath: requireText(
+      record.integration_path,
+      "integration_path",
+      4096,
+    ),
   };
 }
 
-// The guide is the system prompt and the settings pre-approve only the Terax
-// CLI and edits inside the integration worktree, so nothing is installed into
-// the user's Claude config.
+export const SUPERVISOR_AGENTS = ["claude", "codex", "antigravity"] as const;
+export type SupervisorAgent = (typeof SUPERVISOR_AGENTS)[number];
+
+// Nothing is installed into the user's agent config: Claude and Antigravity
+// get session-only settings that pre-approve the Terax CLI and edits inside the
+// integration worktree; Codex gets that worktree as a writable root and the
+// network access its sandbox needs to reach the Terax control socket.
 export function supervisorLaunchCommand(
+  agent: SupervisorAgent,
   command: string,
   files: SupervisorFiles,
   windows?: boolean,
 ): string {
-  const prompt = `Read the job and run id in ${files.jobPath} and supervise that run now, following your instructions.`;
+  const job = `Read the job and run id in ${files.jobPath} and supervise that run now`;
+  const q = (value: string) => quoteShellArg(value, windows);
+  if (agent === "claude") {
+    return [
+      command,
+      "--settings",
+      q(files.settingsPath),
+      "--append-system-prompt-file",
+      q(files.guidePath),
+      "--",
+      q(`${job}, following your instructions.`),
+    ].join(" ");
+  }
+  const prompt = `You are the Terax supervisor. Your instructions are in ${files.guidePath}; read them first and follow them exactly. Then ${job.charAt(0).toLowerCase()}${job.slice(1)}.`;
+  if (agent === "codex") {
+    return [
+      command,
+      "--sandbox",
+      "workspace-write",
+      "--ask-for-approval",
+      "on-request",
+      "-c",
+      "sandbox_workspace_write.network_access=true",
+      "--add-dir",
+      q(files.integrationPath),
+      q(prompt),
+    ].join(" ");
+  }
   return [
     command,
     "--settings",
-    quoteShellArg(files.settingsPath, windows),
-    "--append-system-prompt-file",
-    quoteShellArg(files.guidePath, windows),
-    "--",
-    quoteShellArg(prompt, windows),
+    q(files.settingsPath),
+    "--mode",
+    "accept-edits",
+    "--add-dir",
+    q(files.integrationPath),
+    "-i",
+    q(prompt),
   ].join(" ");
 }
 

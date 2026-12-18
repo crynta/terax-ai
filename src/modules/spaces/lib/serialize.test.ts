@@ -49,9 +49,24 @@ describe("serializeTabs", () => {
         dirty: false,
         preview: false,
       },
+      {
+        id: 9,
+        kind: "settings",
+        spaceId: "s1",
+        title: "Settings",
+        section: "models",
+      },
     ];
     const out = serializeTabs(tabs);
     expect(out.map((t) => t.kind)).toEqual(["terminal", "editor"]);
+  });
+
+  it("does not persist an agent tab's launcher label", () => {
+    const [s] = serializeTabs([
+      term({ title: "Claude", agentLabel: "Claude" }),
+    ]);
+    expect(s).not.toHaveProperty("customTitle");
+    expect(s).not.toHaveProperty("agentLabel");
   });
 
   it("marks the active leaf in a split tree", () => {

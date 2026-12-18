@@ -24,6 +24,7 @@ export {
   onLongCommand,
   type LongCommandEvent,
 } from "./lib/longCommandEvents";
+export { useTerminalTitleStore } from "./lib/terminalTitles";
 export { isTerminalSurfaceTarget } from "./lib/terminalSurfaceTarget";
 export {
   type TerminalPathDropTarget,

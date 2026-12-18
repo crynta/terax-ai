@@ -51,6 +51,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
+import { useSettingsEmbedded } from "../settingsHost";
 
 export function ThemesSection() {
   const { themeId, setThemeId, resolvedMode, customThemes } = useTheme();
@@ -68,11 +69,14 @@ export function ThemesSection() {
   const [bgError, setBgError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bgInputRef = useRef<HTMLInputElement | null>(null);
+  const embedded = useSettingsEmbedded();
 
-  // Editing happens in the main window's code editor, so Settings closes
-  // (destroying its WebContent process) rather than hiding and staying resident.
+  // Editing happens in the main window's code editor. A Settings window closes
+  // (destroying its WebContent process); the Settings tab is already there.
   const startThemeEdit = (req: ThemeEditRequest) =>
-    void handOffThemeEdit(req, () => getCurrentWindow().close());
+    void handOffThemeEdit(req, () =>
+      embedded ? Promise.resolve() : getCurrentWindow().close(),
+    );
   const onCreateTheme = () => startThemeEdit({ action: "create" });
   const onEditTheme = (id: string) => startThemeEdit({ action: "edit", id });
 

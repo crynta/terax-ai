@@ -18,7 +18,12 @@ import {
   validateAgentLaunchCommand,
 } from "@/modules/agents/lib/launcher";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { parseSupervisorFiles, supervisorLaunchCommand } from "../lib/protocol";
+import {
+  parseSupervisorFiles,
+  SUPERVISOR_AGENTS,
+  type SupervisorAgent,
+  supervisorLaunchCommand,
+} from "../lib/protocol";
 import { markSupervised } from "../lib/supervised";
 import {
   createParams,
@@ -101,12 +106,16 @@ export function PlannerBar({
   const ready =
     board.drafts.length > 0 && [...problems.values()].every((p) => !p);
 
+  const supervisor: SupervisorAgent = board.supervisor ?? board.planner;
+
   const startSupervisor = async () => {
-    const claude = validateAgentLaunchCommand(
-      usePreferencesStore.getState().agentLaunchCommands.claude,
+    const launch = validateAgentLaunchCommand(
+      usePreferencesStore.getState().agentLaunchCommands[supervisor],
     );
-    if (!claude.ok) {
-      toast.error(`Supervisor needs Claude: ${claude.error}`);
+    if (!launch.ok) {
+      toast.error(
+        `The ${label(supervisor)} supervisor cannot start: ${launch.error}`,
+      );
       return;
     }
     const job =
@@ -125,7 +134,7 @@ export function PlannerBar({
     if (
       !writeToLeaf(
         consoleLeaf,
-        `${supervisorLaunchCommand(claude.command, files)}\r`,
+        `${supervisorLaunchCommand(supervisor, launch.command, files)}\r`,
       )
     ) {
       throw new Error("the Console terminal is closed");
@@ -256,7 +265,7 @@ export function PlannerBar({
             />
             <label
               className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
-              title="A Claude supervisor answers the workers' questions, waits for every task, merges all the work into one branch and resolves conflicts, so you are not asked."
+              title="A supervisor agent answers the workers' questions, waits for every task, merges all the work into one branch and resolves conflicts, so you are not asked."
             >
               <input
                 type="checkbox"
@@ -268,6 +277,23 @@ export function PlannerBar({
               />
               Supervisor
             </label>
+            <select
+              aria-label="Supervisor agent"
+              value={supervisor}
+              disabled={board.supervising || !board.supervise}
+              onChange={(event) =>
+                update(run, {
+                  supervisor: event.target.value as SupervisorAgent,
+                })
+              }
+              className={SELECT}
+            >
+              {SUPERVISOR_AGENTS.map((id) => (
+                <option key={id} value={id}>
+                  {label(id)}
+                </option>
+              ))}
+            </select>
             <Button
               size="sm"
               className="h-7 gap-1.5 text-xs"

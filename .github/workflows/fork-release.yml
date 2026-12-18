@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: macOS runner label (arm64 builds an Apple Silicon DMG)
+        description: macOS runner label (needs Xcode 26+ for the current window chrome)
         type: string
-        default: macos-14
+        default: macos-26
       run_checks:
         description: Run lint, types and tests before building
         type: boolean
@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-14' }}
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 90
     permissions:
       contents: write
@@ -80,6 +80,12 @@ jobs:
         run: |
           set -euo pipefail
           bundle="src-tauri/target/release/bundle/macos/Terax Fork.app"
+          # macOS draws pre-26 traffic lights and corners for binaries linked against an older SDK.
+          sdk="$(otool -l "$bundle/Contents/MacOS/terax" | awk '/LC_BUILD_VERSION/{f=1} f&&$1=="sdk"{print $2; exit}')"
+          if [[ "${sdk%%.*}" -lt 26 ]]; then
+            echo "::error::terax was linked against macOS SDK $sdk; use a runner with Xcode 26 or newer"
+            exit 1
+          fi
           codesign --force --sign - "$bundle/Contents/MacOS/terax-cli"
           codesign --force --sign - --entitlements src-tauri/entitlements.plist "$bundle"
           codesign --verify --deep --strict "$bundle"

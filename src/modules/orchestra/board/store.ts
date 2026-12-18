@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { Grid, Rect, View } from "./lib/canvas";
+import type { SupervisorAgent } from "../lib/protocol";
 import type { Draft, Planner } from "./lib/drafts";
 
 export type BoardState = {
@@ -10,6 +11,8 @@ export type BoardState = {
   planning: boolean;
   /** A supervisor agent should answer the workers and merge their work. */
   supervise: boolean;
+  /** Null follows the planner, so one choice of provider covers the run. */
+  supervisor: SupervisorAgent | null;
   supervising: boolean;
   rects: Record<number, Rect>;
   grids: Record<number, Grid>;
@@ -23,6 +26,7 @@ const EMPTY: BoardState = {
   drafts: [],
   planning: false,
   supervise: true,
+  supervisor: null,
   supervising: false,
   rects: {},
   grids: {},

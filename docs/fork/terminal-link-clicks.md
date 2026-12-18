@@ -4,6 +4,8 @@
 
 The selection controller cancels pointerdown to own text selection. Both terminal renderers previously activated links through mousedown and mouseup. Canceling pointerdown suppresses those compatibility mouse events, so an ordinary click could fail to open a URL. See the [Pointer Events compatibility mapping](https://www.w3.org/TR/pointerevents3/#compatibility-mapping-with-mouse-events).
 
+Since the upstream double/triple-click fix (crynta/terax-ai#1520, ported 2026-12) a mouse pointerdown is no longer canceled, but links still activate only through the selection controller.
+
 ## Change
 
 WebGPU and WebGL now dispatch a verified selection-controller click through the same terminal-cell handler. It looks up the current cell's hyperlink and calls the existing native external opener. The previous parallel mouse activation handlers are removed.

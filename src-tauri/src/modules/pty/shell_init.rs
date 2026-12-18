@@ -218,6 +218,29 @@ fn ensure_utf8_locale(cmd: &mut CommandBuilder) {
     cmd.env("LANG", fallback);
 }
 
+/// Terax started from inside a Claude Code session (its Bash tool, a desktop session) inherits that
+/// session's variables. A `claude` run in a pane then takes itself for a child session: it writes no
+/// `~/.claude/sessions/<pid>.json`, so session monitors never see it, and the host's tokens leak
+/// into every shell. Only stripped when Terax itself carries `CLAUDECODE`, so a user's own
+/// `CLAUDE_CODE_*` settings in a normal launch are kept (shell rc files set them again anyway).
+fn is_inherited_claude_var(key: &str) -> bool {
+    key == "CLAUDECODE"
+        || key == "CLAUDE_PID"
+        || key == "CLAUDE_EFFORT"
+        || key.starts_with("CLAUDE_CODE_")
+        || key.starts_with("CLAUDE_AGENT_SDK_")
+}
+
+fn strip_inherited_claude_env(cmd: &mut CommandBuilder, parent: impl Iterator<Item = String>) {
+    let keys: Vec<String> = parent.collect();
+    if !keys.iter().any(|k| k == "CLAUDECODE") {
+        return;
+    }
+    for key in keys.iter().filter(|k| is_inherited_claude_var(k)) {
+        cmd.env_remove(key);
+    }
+}
+
 fn apply_common(
     cmd: &mut CommandBuilder,
     cwd: Option<String>,
@@ -227,6 +250,10 @@ fn apply_common(
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERAX_TERMINAL", "1");
+    strip_inherited_claude_env(
+        cmd,
+        std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()),
+    );
     if blocks {
         cmd.env("TERAX_BLOCKS", "1");
     }
@@ -1326,7 +1353,8 @@ mod tests {
     use portable_pty::CommandBuilder;
 
     use super::{
-        apply_common, cmd_prompt, integration_root_for, sanitize_shell_override, ShellControlEnv,
+        apply_common, cmd_prompt, integration_root_for, sanitize_shell_override,
+        strip_inherited_claude_env, ShellControlEnv,
     };
 
     #[test]
@@ -1384,6 +1412,47 @@ mod tests {
     fn empty_or_missing_override_is_none() {
         assert_eq!(sanitize_shell_override(Some("   ".into())), None);
         assert_eq!(sanitize_shell_override(None), None);
+    }
+
+    #[test]
+    fn inherited_claude_session_env_is_stripped() {
+        let mut command = CommandBuilder::new("shell");
+        for key in [
+            "CLAUDECODE",
+            "CLAUDE_CODE_CHILD_SESSION",
+            "CLAUDE_AGENT_SDK_VERSION",
+            "CLAUDE_PID",
+        ] {
+            command.env(key, "1");
+        }
+        command.env("CLAUDE_CONFIG_DIR", "/x");
+        let parent = [
+            "CLAUDECODE",
+            "CLAUDE_CODE_CHILD_SESSION",
+            "CLAUDE_AGENT_SDK_VERSION",
+            "CLAUDE_PID",
+            "CLAUDE_CONFIG_DIR",
+        ];
+        strip_inherited_claude_env(&mut command, parent.iter().map(|s| s.to_string()));
+        assert_eq!(command.get_env("CLAUDECODE"), None);
+        assert_eq!(command.get_env("CLAUDE_CODE_CHILD_SESSION"), None);
+        assert_eq!(command.get_env("CLAUDE_AGENT_SDK_VERSION"), None);
+        assert_eq!(command.get_env("CLAUDE_PID"), None);
+        assert_eq!(command.get_env("CLAUDE_CONFIG_DIR"), Some(OsStr::new("/x")));
+    }
+
+    #[test]
+    fn claude_settings_kept_outside_a_claude_session() {
+        let mut command = CommandBuilder::new("shell");
+        command.env("CLAUDE_CODE_USE_BEDROCK", "1");
+        strip_inherited_claude_env(
+            &mut command,
+            ["CLAUDE_CODE_USE_BEDROCK".to_string()].into_iter(),
+        );
+        assert_eq!(
+            command.get_env("CLAUDE_CODE_USE_BEDROCK"),
+            Some(OsStr::new("1"))
+        );
     }
 
     #[test]

@@ -120,4 +120,22 @@ describe("PromptPresentationGate", () => {
     }
     gate.dispose();
   });
+
+  it("keeps the original deadline when the shell repeats the prompt start", () => {
+    vi.useFakeTimers();
+    const release = vi.fn();
+    const gate = new PromptPresentationGate(release);
+    gate.observe({ type: "prompt-start" });
+    for (let i = 0; i < 3; i += 1) {
+      vi.advanceTimersByTime(PROMPT_PRESENTATION_WATCHDOG_MS / 4);
+      gate.observe({ type: "prompt-start" });
+    }
+    vi.advanceTimersByTime(PROMPT_PRESENTATION_WATCHDOG_MS / 4 - 1);
+    expect(gate.suppressed).toBe(true);
+    expect(release).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(gate.suppressed).toBe(false);
+    expect(release).toHaveBeenCalledOnce();
+    gate.dispose();
+  });
 });

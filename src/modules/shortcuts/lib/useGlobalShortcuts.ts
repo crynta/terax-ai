@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { SHORTCUTS, type ShortcutId } from "../shortcuts";
 import { resolveShortcut } from "./resolveShortcut";
+import { isShortcutRecorderTarget } from "./shortcutScope";
 
 type ShortcutHandler = (e: KeyboardEvent) => void;
 export type ShortcutHandlers = Partial<Record<ShortcutId, ShortcutHandler>>;
@@ -22,6 +23,7 @@ export function useGlobalShortcuts(
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (isShortcutRecorderTarget(e.target)) return;
       const { handlers, options } = latest.current;
       const id = resolveShortcut(e, {
         shortcuts: SHORTCUTS,

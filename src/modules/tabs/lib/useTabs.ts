@@ -1,4 +1,5 @@
 import { isMarkdownPath } from "@/lib/utils";
+import type { SettingsTab as SettingsSection } from "@/modules/settings/openSettingsWindow";
 import {
   type AgentInstanceCount,
   createAgentPanePlan,
@@ -62,6 +63,8 @@ export type TerminalTab = TabBase & {
   private?: boolean;
   /** User-set label that overrides the cwd-derived name. Survives cd. */
   customTitle?: string;
+  /** Launcher label of an agent tab ("Claude"); prefixes the dynamic title. */
+  agentLabel?: string;
   /** Orchestra board shown as a canvas of tiles instead of split panes.
    *  `repo` is pinned because `cwd` follows whichever tile has focus. */
   board?: { run: string; repo: string };
@@ -147,6 +150,13 @@ export type GitCommitFileDiffTab = TabBase & {
   originalPath: string | null;
 };
 
+export type SettingsPageTab = TabBase & {
+  id: number;
+  kind: "settings";
+  title: string;
+  section: SettingsSection;
+};
+
 export type Tab =
   | TerminalTab
   | EditorTab
@@ -155,7 +165,8 @@ export type Tab =
   | AiDiffTab
   | GitDiffTab
   | GitHistoryTab
-  | GitCommitFileDiffTab;
+  | GitCommitFileDiffTab
+  | SettingsPageTab;
 
 export type TabPatch = Partial<{
   title: string;
@@ -408,13 +419,35 @@ export function planCloseOtherTabs(
   };
 }
 
+export function canReplaceLastTab(
+  tab: Tab,
+): tab is GitHistoryTab | SettingsPageTab {
+  return tab.kind === "git-history" || tab.kind === "settings";
+}
+
 export function planSingleTabClose(
   tabs: Tab[],
   closingId: number,
   activeId: number,
+  allocId: () => number,
 ): CloseTabsPlanResult | null {
   const fallback = nextActiveInSpace(tabs, closingId);
-  if (fallback === null) return null;
+  if (fallback === null) {
+    const closing = tabs.find((tab) => tab.id === closingId);
+    if (!closing || !canReplaceLastTab(closing)) return null;
+    const replacement = coldTerminalTab(
+      allocId(),
+      allocId(),
+      closing.spaceId,
+      closing.kind === "git-history" ? closing.repoRoot : undefined,
+    );
+    return {
+      tabs: tabs.map((tab) => (tab.id === closingId ? replacement : tab)),
+      closeIds: [closingId],
+      disposeLeafIds: [],
+      nextActiveId: activeId === closingId ? replacement.id : activeId,
+    };
+  }
   return applyCloseTabsPlan(tabs, fallback, {
     closeIds: [closingId],
     nextActiveId: activeId === closingId ? fallback : activeId,
@@ -555,6 +588,48 @@ export function planCommitHistoryOpen(
   };
 }
 
+/** Settings is a single tab per window: reopening moves it into the active
+ *  space and switches to the requested section, keeping the current one when
+ *  none is given. */
+export function planSettingsTabOpen(
+  tabs: Tab[],
+  section: SettingsSection | undefined,
+  spaceId: string,
+  allocId: () => number,
+): { tabs: Tab[]; targetId: number } {
+  const existing = tabs.find(
+    (tab): tab is SettingsPageTab => tab.kind === "settings",
+  );
+  if (existing) {
+    const nextSection = section ?? existing.section;
+    if (existing.spaceId === spaceId && existing.section === nextSection) {
+      return { tabs, targetId: existing.id };
+    }
+    return {
+      tabs: tabs.map((tab) =>
+        tab.id === existing.id
+          ? { ...existing, spaceId, section: nextSection }
+          : tab,
+      ),
+      targetId: existing.id,
+    };
+  }
+  const id = allocId();
+  return {
+    tabs: [
+      ...tabs,
+      {
+        id,
+        kind: "settings",
+        spaceId,
+        title: "Settings",
+        section: section ?? "general",
+      } satisfies SettingsPageTab,
+    ],
+    targetId: id,
+  };
+}
+
 function coldTerminalTab(
   tabId: number,
   leafId: number,
@@ -654,13 +729,16 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     });
   }, [activeId, booted, setTabs]);
 
-  const warmTab = useCallback((id: number) => {
-    setTabs((curr) =>
-      curr.some((x) => x.id === id && x.cold)
-        ? curr.map((x) => (x.id === id ? { ...x, cold: false } : x))
-        : curr,
-    );
-  }, []);
+  const warmTab = useCallback(
+    (id: number) => {
+      setTabs((curr) =>
+        curr.some((x) => x.id === id && x.cold)
+          ? curr.map((x) => (x.id === id ? { ...x, cold: false } : x))
+          : curr,
+      );
+    },
+    [setTabs],
+  );
 
   const allocId = useCallback(() => nextIdRef.current++, []);
 
@@ -828,53 +906,59 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     [setActiveId, setTabs],
   );
 
-  const newBoardTab = useCallback((board: { run: string; repo: string }) => {
-    const cwd = board.repo;
-    const tabId = nextIdRef.current++;
-    const leafId = nextIdRef.current++;
-    setTabs((t) => [
-      ...t,
-      {
-        id: tabId,
-        kind: "terminal",
-        spaceId: activeSpaceIdRef.current,
-        title: "Task board",
-        customTitle: "Task board",
-        cwd,
-        paneTree: { kind: "leaf", id: leafId, cwd },
-        activeLeafId: leafId,
-        board,
-      },
-    ]);
-    setActiveId(tabId);
-    return tabId;
-  }, []);
+  const newBoardTab = useCallback(
+    (board: { run: string; repo: string }) => {
+      const cwd = board.repo;
+      const tabId = nextIdRef.current++;
+      const leafId = nextIdRef.current++;
+      setTabs((t) => [
+        ...t,
+        {
+          id: tabId,
+          kind: "terminal",
+          spaceId: activeSpaceIdRef.current,
+          title: "Task board",
+          customTitle: "Task board",
+          cwd,
+          paneTree: { kind: "leaf", id: leafId, cwd },
+          activeLeafId: leafId,
+          board,
+        },
+      ]);
+      setActiveId(tabId);
+      return tabId;
+    },
+    [setActiveId, setTabs],
+  );
 
   /** Adds a worker tile to a board without moving focus. The caller checks
    *  `MAX_BOARD_LEAVES` first; the ids are allocated up front so they are
    *  known before the state update runs. */
-  const addBoardLeaf = useCallback((tabId: number, cwd: string) => {
-    const splitId = nextIdRef.current++;
-    const leafId = nextIdRef.current++;
-    setTabs((curr) =>
-      curr.map((t) => {
-        if (t.id !== tabId || t.kind !== "terminal" || !t.board) return t;
-        const leaves = leafIds(t.paneTree);
-        if (leaves.length >= MAX_BOARD_LEAVES) return t;
-        const last = leaves[leaves.length - 1];
-        const paneTree = splitLeaf(
-          t.paneTree,
-          last,
-          splitId,
-          leafId,
-          "row",
-          cwd,
-        );
-        return { ...t, paneTree };
-      }),
-    );
-    return leafId;
-  }, []);
+  const addBoardLeaf = useCallback(
+    (tabId: number, cwd: string) => {
+      const splitId = nextIdRef.current++;
+      const leafId = nextIdRef.current++;
+      setTabs((curr) =>
+        curr.map((t) => {
+          if (t.id !== tabId || t.kind !== "terminal" || !t.board) return t;
+          const leaves = leafIds(t.paneTree);
+          if (leaves.length >= MAX_BOARD_LEAVES) return t;
+          const last = leaves[leaves.length - 1];
+          const paneTree = splitLeaf(
+            t.paneTree,
+            last,
+            splitId,
+            leafId,
+            "row",
+            cwd,
+          );
+          return { ...t, paneTree };
+        }),
+      );
+      return leafId;
+    },
+    [setTabs],
+  );
 
   useEffect(() => {
     if (!import.meta.env?.DEV || typeof window === "undefined") return;
@@ -903,7 +987,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
           kind: "terminal",
           spaceId: options.spaceId ?? activeSpaceIdRef.current,
           title,
-          customTitle: title,
+          agentLabel: title,
           cwd,
           paneTree,
           activeLeafId: agentLeafIds[0],
@@ -1141,7 +1225,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     setTabs(plan.tabs);
     setActiveId(plan.tabId);
     return plan.tabId;
-  }, []);
+  }, [setTabs, setActiveId]);
 
   const untitledActions = useMemo<UntitledActions>(
     () => ({
@@ -1152,18 +1236,21 @@ export function useTabs(initial?: Partial<TerminalTab>) {
       convertToFile: (id, path) =>
         setTabs((curr) => convertUntitledToFile(curr, id, path)),
     }),
-    [],
+    [setTabs],
   );
 
-  const setDocView = useCallback((id: number, view: DocView) => {
-    setTabs((curr) =>
-      curr.map((t) =>
-        t.id === id && t.kind === "editor" && (t.docView ?? "code") !== view
-          ? { ...t, docView: view }
-          : t,
-      ),
-    );
-  }, []);
+  const setDocView = useCallback(
+    (id: number, view: DocView) => {
+      setTabs((curr) =>
+        curr.map((t) =>
+          t.id === id && t.kind === "editor" && (t.docView ?? "code") !== view
+            ? { ...t, docView: view }
+            : t,
+        ),
+      );
+    },
+    [setTabs],
+  );
 
   const setMarkdownView = useCallback(
     (id: number, mode: "rendered" | "raw") => {
@@ -1243,6 +1330,22 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     [setTabs, setActiveId],
   );
 
+  const openSettingsTab = useCallback(
+    (section?: SettingsSection) => {
+      const curr = tabsRef.current;
+      const plan = planSettingsTabOpen(
+        curr,
+        section,
+        activeSpaceIdRef.current,
+        () => nextIdRef.current++,
+      );
+      if (plan.tabs !== curr) setTabs(plan.tabs);
+      setActiveId(plan.targetId);
+      return plan.targetId;
+    },
+    [setTabs, setActiveId],
+  );
+
   const openCommitFileDiffTab = useCallback(
     (input: {
       repoRoot: string;
@@ -1307,6 +1410,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
         tabsRef.current,
         id,
         activeIdRef.current,
+        allocId,
       );
       if (!result) return;
       tabsRef.current = result.tabs;
@@ -1315,7 +1419,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
       setActiveId(result.nextActiveId);
       for (const lid of result.disposeLeafIds) disposeSession(lid);
     },
-    [setTabs, setActiveId],
+    [allocId, setTabs, setActiveId],
   );
 
   const closeTabs = useCallback(
@@ -1666,6 +1770,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     openGitDiffTab,
     openCommitHistoryTab,
     openCommitFileDiffTab,
+    openSettingsTab,
     setAiDiffStatus,
     closeAiDiffTab,
     closeTab,

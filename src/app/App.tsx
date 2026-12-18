@@ -72,7 +72,10 @@ import {
   useSshConnections,
   useSshHosts,
 } from "@/modules/remote";
-import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
+import {
+  openSettings,
+  registerSettingsOpener,
+} from "@/modules/settings/openSettings";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { setShowHidden } from "@/modules/settings/store";
 import {
@@ -227,6 +230,7 @@ export default function App() {
     openGitDiffTab,
     openCommitHistoryTab,
     openCommitFileDiffTab,
+    openSettingsTab,
     closeTab,
     closeTabs,
     updateTab,
@@ -248,6 +252,8 @@ export default function App() {
   // (e.g. cdInNewTab) read the latest pane state instead of a stale closure.
   const tabsRef = useRef(tabs);
   const activeIdRef = useRef(activeId);
+
+  useEffect(() => registerSettingsOpener(openSettingsTab), [openSettingsTab]);
 
   const activeTerminalTab = useMemo(() => {
     const t = tabs.find((x) => x.id === activeId);
@@ -601,7 +607,7 @@ export default function App() {
 
   const togglePanelAndFocus = useCallback(() => {
     if (!hasComposer) {
-      void openSettingsWindow("models");
+      openSettings("models");
       return;
     }
     if (panelOpen) {
@@ -617,7 +623,7 @@ export default function App() {
   const handleAttachFileToAgent = useCallback(
     (path: string) => {
       if (!hasComposer) {
-        void openSettingsWindow("models");
+        openSettings("models");
         return;
       }
       // Dispatch a window event the composer listens for. Same pattern as
@@ -633,7 +639,7 @@ export default function App() {
 
   const askFromSelection = useCallback(() => {
     if (!hasComposer) {
-      void openSettingsWindow("models");
+      openSettings("models");
       return;
     }
     const selection = captureActiveSelection();
@@ -1218,7 +1224,7 @@ export default function App() {
       "ai.toggle": togglePanelAndFocus,
       "ai.toggleMini": () => {
         if (!hasComposer) {
-          void openSettingsWindow("models");
+          openSettings("models");
           return;
         }
         toggleMini();
@@ -1236,7 +1242,7 @@ export default function App() {
         const t = stepAgentTarget(tabsRef.current, activeId, -1);
         if (t) activateAgentTarget(t.tabId, t.leafId);
       },
-      "settings.open": () => void openSettingsWindow(),
+      "settings.open": () => openSettings(),
       "sidebar.toggle": toggleSidebar,
       "explorer.focus": toggleExplorerFocus,
       "explorer.toggleHidden": toggleHiddenFiles,
@@ -1617,8 +1623,8 @@ export default function App() {
             toggleHiddenFiles,
             toggleAi: togglePanelAndFocus,
             askAiSelection: askFromSelection,
-            openSettings: () => void openSettingsWindow(),
-            openKeyboardShortcuts: () => void openSettingsWindow("shortcuts"),
+            openSettings: () => openSettings(),
+            openKeyboardShortcuts: () => openSettings("shortcuts"),
             spaces: useSpaces.getState().spaces,
             activeSpaceId,
             openSpacesOverview: () => setSwitcherOpen(true),
@@ -1821,7 +1827,7 @@ export default function App() {
               onOpenCommandPalette={() => openCommandPalette("commands")}
               onActivateAgent={onActivateAgent}
               onActivateLocalAgent={onActivateLocalAgent}
-              onOpenSettings={() => void openSettingsWindow()}
+              onOpenSettings={() => openSettings()}
               spaceSwitcher={spaceSwitcher}
               searchTarget={searchTarget}
               searchRef={searchInlineRef}
@@ -1957,6 +1963,7 @@ export default function App() {
                         onSetDocView={setDocView}
                         untitledActions={untitledActions}
                         explorerRoot={explorerRoot}
+                        onSettingsSectionChange={openSettingsTab}
                       />
                     </div>
 
@@ -1969,7 +1976,7 @@ export default function App() {
                       hasComposer={hasComposer}
                       panelOpen={panelOpen}
                       keysLoaded={keysLoaded}
-                      onConnect={() => void openSettingsWindow("models")}
+                      onConnect={() => openSettings("models")}
                     />
                   </div>
                 </div>

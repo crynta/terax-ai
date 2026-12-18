@@ -24,7 +24,11 @@ import { resolveDisplayName } from "@/modules/editor/lib/languageResolver";
 import { FileIcon } from "@/modules/explorer/FileIcon";
 import { useAgentMarks } from "@/modules/agent-list/marksStore";
 import { useAgentRegistry } from "@/modules/agent-list/registryStore";
-import { leafIds, ptyIdForLeaf } from "@/modules/terminal";
+import {
+  leafIds,
+  ptyIdForLeaf,
+  useTerminalTitleStore,
+} from "@/modules/terminal";
 import {
   ArrowRight01Icon,
   Cancel01Icon,
@@ -35,6 +39,7 @@ import {
   Globe02Icon,
   IncognitoIcon,
   PencilEdit02Icon,
+  Settings01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -48,9 +53,15 @@ import {
 } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { type TabAgentBadge, tabAgentStatus } from "./lib/tabAgentStatus";
-import { labelFor } from "./lib/tabLabel";
+import { dynamicTitleOf, labelFor, tooltipFor } from "./lib/tabLabel";
+import { tabWheelPixels } from "./lib/tabWheel";
 import { untitledHasContent } from "./lib/untitledTabs";
-import type { EditorTab, Tab, TerminalTab } from "./lib/useTabs";
+import {
+  canReplaceLastTab,
+  type EditorTab,
+  type Tab,
+  type TerminalTab,
+} from "./lib/useTabs";
 import { NewTabMenu } from "./NewTabMenu";
 
 type Props = {
@@ -108,6 +119,7 @@ export function TabBar({
   const scrollRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const titles = useTerminalTitleStore((s) => s.titles);
   const [draggingId, setDraggingId] = useState<number | null>(null);
   const [dropGap, setDropGap] = useState<number | null>(null);
   const [showAllLanguages, setShowAllLanguages] = useState(false);
@@ -193,10 +205,12 @@ export function TabBar({
     const el = scrollRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-      if (el.scrollWidth <= el.clientWidth) return;
+      if (e.defaultPrevented) return;
+      const width = el.clientWidth;
+      const pixels = tabWheelPixels(e, width);
+      if (pixels === 0 || el.scrollWidth <= width) return;
       e.preventDefault();
-      el.scrollLeft += e.deltaY;
+      el.scrollLeft += pixels;
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
@@ -249,10 +263,12 @@ export function TabBar({
                 }
               />
               {tabs.map((t, i) => {
+                const canClose = tabs.length > 1 || canReplaceLastTab(t);
                 const isPreview =
                   (t.kind === "editor" || t.kind === "git-diff") && t.preview;
                 const isActive = t.id === activeId;
                 const isNew = !firstRender && !seen.has(t.id);
+                const dynamicTitle = dynamicTitleOf(t, titles);
 
                 const srcIndex = tabs.findIndex((x) => x.id === draggingId);
                 const showGap = (gap: number) =>
@@ -277,7 +293,7 @@ export function TabBar({
                       >
                         <TabIcon tab={t} />
                         <TabRenameInput
-                          initial={labelFor(t)}
+                          initial={labelFor(t, dynamicTitle)}
                           onCommit={(value) => {
                             onRename(t.id, value);
                             setEditingId(null);
@@ -297,6 +313,11 @@ export function TabBar({
                     value={String(t.id)}
                     data-tab-id={t.id}
                     data-tab-active={isActive ? "true" : undefined}
+                    title={
+                      t.kind === "terminal"
+                        ? tooltipFor(t, dynamicTitle)
+                        : undefined
+                    }
                     onPointerDown={(e) => {
                       if (e.button !== 0) return;
                       if ((e.target as HTMLElement).closest("[data-no-drag]"))
@@ -333,7 +354,7 @@ export function TabBar({
                     onPointerCancel={(e) => endDrag(e.currentTarget)}
                     onDoubleClick={() => isPreview && onPin(t.id)}
                     onAuxClick={(e) => {
-                      if (e.button === 1 && tabs.length > 1) {
+                      if (e.button === 1 && canClose) {
                         e.preventDefault();
                         e.stopPropagation();
                         onClose(t.id);
@@ -360,11 +381,7 @@ export function TabBar({
                         ? "text-foreground dark:text-foreground"
                         : "text-muted-foreground hover:text-foreground/80 dark:text-muted-foreground",
                       draggingId === t.id && "opacity-50",
-                      compact
-                        ? "px-1.5!"
-                        : tabs.length === 1
-                          ? "px-2!"
-                          : "ps-2! pe-1!",
+                      compact ? "px-1.5!" : !canClose ? "px-2!" : "ps-2! pe-1!",
                     )}
                   >
                     <span
@@ -476,7 +493,7 @@ export function TabBar({
                       {/* Preview tabs use italic to signal the transient state,
                         matching the visual convention from VSCode. */}
                       <span className={cn("truncate", isPreview && "italic")}>
-                        {labelFor(t)}
+                        {labelFor(t, dynamicTitle)}
                       </span>
                       {t.kind === "editor" &&
                       (t.dirty || untitledHasContent(t)) ? (
@@ -486,7 +503,7 @@ export function TabBar({
                         />
                       ) : null}
                     </span>
-                    {tabs.length > 1 && (
+                    {canClose && (
                       <span
                         role="button"
                         aria-label="Close tab"
@@ -537,7 +554,7 @@ export function TabBar({
                             />
                             <span className="flex-1">Rename</span>
                           </ContextMenuItem>
-                          {tabs.length > 1 && (
+                          {canClose && (
                             <>
                               <ContextMenuSeparator />
                               <ContextMenuItem
@@ -757,6 +774,16 @@ export function TabIcon({ tab }: { tab: Tab }) {
     return (
       <HugeiconsIcon
         icon={GitCompareIcon}
+        size={14}
+        strokeWidth={2}
+        className="shrink-0"
+      />
+    );
+  }
+  if (tab.kind === "settings") {
+    return (
+      <HugeiconsIcon
+        icon={Settings01Icon}
         size={14}
         strokeWidth={2}
         className="shrink-0"

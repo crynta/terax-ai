@@ -6,7 +6,8 @@ import {
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { useShortcutLabel } from "@/modules/shortcuts";
-import { labelFor, type Tab, TabIcon } from "@/modules/tabs";
+import { dynamicTitleOf, labelFor, type Tab, TabIcon } from "@/modules/tabs";
+import { useTerminalTitleStore } from "@/modules/terminal";
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -546,6 +547,9 @@ function TabRow({
   onClose: () => void;
 }) {
   const subtitle = subtitleFor(tab);
+  const dynamicTitle = useTerminalTitleStore((s) =>
+    dynamicTitleOf(tab, s.titles),
+  );
   const isDragging = dragging?.kind === "tab" && dragging.id === tab.id;
   const reorderEdge =
     drop?.kind === "tab" && drop.tabId === tab.id ? drop.edge : null;
@@ -577,7 +581,7 @@ function TabRow({
         <TabIcon tab={tab} />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-[11.5px] leading-tight">
-            {labelFor(tab)}
+            {labelFor(tab, dynamicTitle)}
           </span>
           {subtitle && (
             <span className="truncate text-[9.5px] leading-tight text-muted-foreground/55">

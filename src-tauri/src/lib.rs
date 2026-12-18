@@ -252,7 +252,20 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             if let Some(main) = _app.get_webview_window("main") {
                 let handle = _app.handle().clone();
+                // tao applies trafficLightPosition only in drawRect of a view the
+                // webview covers; set_title is the public call that reapplies it.
+                let _ = main.set_title("Terax");
+                let titled = main.clone();
                 main.on_window_event(move |event| {
+                    if matches!(
+                        event,
+                        WindowEvent::Resized(_)
+                            | WindowEvent::Focused(_)
+                            | WindowEvent::ScaleFactorChanged { .. }
+                            | WindowEvent::ThemeChanged(_)
+                    ) {
+                        let _ = titled.set_title("Terax");
+                    }
                     // CloseRequested can be cancelled by the frontend guard.
                     if matches!(event, WindowEvent::Destroyed) {
                         if let Some(settings) = handle.get_webview_window("settings") {

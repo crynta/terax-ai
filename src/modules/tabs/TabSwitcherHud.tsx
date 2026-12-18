@@ -1,6 +1,7 @@
 import { cn } from "@/lib/utils";
 import { useMemo } from "react";
-import { labelFor } from "./lib/tabLabel";
+import { useTerminalTitleStore } from "@/modules/terminal";
+import { dynamicTitleOf, labelFor } from "./lib/tabLabel";
 import type { TabSwitcherState } from "./lib/useTabSwitcher";
 import type { Tab } from "./lib/useTabs";
 import { TabIcon } from "./TabBar";
@@ -23,6 +24,7 @@ export function TabSwitcherHud({
   state: TabSwitcherState;
 }) {
   const byId = useMemo(() => new Map(tabs.map((t) => [t.id, t])), [tabs]);
+  const titles = useTerminalTitleStore((s) => s.titles);
   const rows = state.order
     .map((id) => byId.get(id))
     .filter((t): t is Tab => t !== undefined);
@@ -47,7 +49,9 @@ export function TabSwitcherHud({
               )}
             >
               <TabIcon tab={t} />
-              <span className="min-w-0 flex-1 truncate">{labelFor(t)}</span>
+              <span className="min-w-0 flex-1 truncate">
+                {labelFor(t, dynamicTitleOf(t, titles))}
+              </span>
               {subtitle && (
                 <span className="shrink-0 truncate text-[10px] text-muted-foreground/55">
                   {subtitle}

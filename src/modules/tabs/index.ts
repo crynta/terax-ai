@@ -1,11 +1,15 @@
 export { TabBar, TabIcon } from "./TabBar";
 export { TabSwitcherHud } from "./TabSwitcherHud";
-export { useTabSwitcher } from "./lib/useTabSwitcher";
-export { labelFor } from "./lib/tabLabel";
+export {
+  useTabSwitcher,
+  type TabSwitcherState,
+} from "./lib/useTabSwitcher";
+export { dynamicTitleOf, labelFor, tooltipFor } from "./lib/tabLabel";
 export {
   MAX_PANES_PER_TAB,
   useTabs,
   nextActiveInSpace,
+  canReplaceLastTab,
   planCloseTabsToRight,
   planCloseOtherTabs,
   type CloseTabsPlan,
@@ -18,6 +22,7 @@ export {
   type GitDiffTab,
   type GitHistoryTab,
   type GitCommitFileDiffTab,
+  type SettingsPageTab,
   type AiDiffStatus,
 } from "./lib/useTabs";
 export {
