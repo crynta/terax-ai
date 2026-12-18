@@ -1,14 +1,16 @@
-//! Keep the checkout recoverable while Git drops its registration. An editor
+//! Keep the checkout recoverable while dropping its registration. An editor
 //! may save through an already open handle even after the last status check.
 
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use same_file::Handle;
 
-use super::removal::{RemovalOutcome, RemovalRemainder};
+use crate::modules::fs::mutate::rename_no_replace;
+
+use super::removal::{RemovalOutcome, RemovalRemainder, WorktreeRemovalReview};
 use super::{
     list_entries, paths, GitError, ResolvedGitDirectory, Result, WorktreeEntry,
     WorktreeRemoveReport,
@@ -148,8 +150,8 @@ impl Backup {
         self.registration.verify()
     }
 
-    pub fn persist(&mut self, common: &Path) -> Result<()> {
-        self.registration.persist(common)
+    pub fn persist(&mut self, common: &Path, review: &WorktreeRemovalReview) -> Result<bool> {
+        self.registration.persist(common, review)
     }
 
     pub fn hold(&mut self, root: &Path) -> Result<PathBuf> {
@@ -159,6 +161,9 @@ impl Backup {
         let name = root
             .file_name()
             .ok_or_else(|| GitError::InvalidPath(root.display().to_string()))?;
+        if !paths::directory(root)? {
+            return Err(GitError::NotADirectory(root.display().to_string()));
+        }
         let checkout = Handle::from_path(root)?;
         if !self.checkout.as_ref().is_some_and(|c| checkout == c.handle) {
             return Err(GitError::command("worktree", "the checkout was replaced"));
@@ -169,7 +174,7 @@ impl Backup {
         // Disarm TempDir before it contains any user data.
         let container = folder.keep();
         let saved = container.join(name);
-        if let Err(e) = fs::rename(root, &saved) {
+        if let Err(e) = rename_no_replace(root, &saved) {
             let _ = fs::remove_dir(container);
             return Err(e.into());
         }
@@ -189,56 +194,68 @@ impl Backup {
             return Ok(false);
         }
         checkout.verify(saved)?;
-        self.registration.verify()?;
         Ok(check_tree(saved, &mut EntryBudget(MAX_CHECKOUT_ENTRIES), |_| Ok(()))? == checkout.tree)
     }
 
-    fn put_back(&self, root: &Path, common: &Path) -> Result<()> {
-        require_absent(root)?;
+    /// Unregister only the reviewed checkout. A changed registration goes
+    /// back in place before the caller obtains a fresh preview.
+    pub fn unregister(
+        mut self,
+        root: &Path,
+        common: &Path,
+        report: &mut WorktreeRemoveReport,
+    ) -> Result<bool> {
+        let review = report.review.as_ref().expect("confirmed removal");
+        let result = (|| {
+            // Keep the checkout in place until the index is safe. Otherwise
+            // a concurrent worktree prune can remove a missing checkout's index.
+            if !self.persist(common, review)? {
+                return Ok(false);
+            }
+            if self.checkout.is_some() {
+                let saved = self.hold(root)?;
+                // Editors can still save through a handle opened before the move.
+                if !self.unchanged(&saved)? {
+                    return Ok(false);
+                }
+            }
+            require_absent(root)?;
+            Ok(true)
+        })();
+        let cleanup = self.finish(matches!(result, Ok(true)), root, common, report);
+        with_recovery(result, cleanup)
+    }
+
+    fn put_back(&mut self, root: &Path, common: &Path) -> Result<()> {
         if let Some(saved) = &self.saved {
+            require_absent(root)?;
             if !paths::directory(&saved.path)? || Handle::from_path(&saved.path)? != saved.checkout
             {
                 return Err(GitError::command("worktree", "recovery folder changed"));
             }
-            fs::rename(&saved.path, root)?;
+            rename_no_replace(&saved.path, root)?;
             if let Some(empty) = saved.path.parent() {
                 let _ = fs::remove_dir(empty);
             }
         }
-        // If a preflight check failed, Git never touched the registration.
-        // Do not undo a concurrent update while moving the checkout back.
-        if self.registration.persisted() {
-            self.restore(root, common)?;
-        }
-        Ok(())
-    }
-
-    pub fn restore(&self, root: &Path, common: &Path) -> Result<()> {
         if !paths::directory(common)? {
             return Err(GitError::NotADirectory(common.display().to_string()));
         }
         if let Some(checkout) = &self.checkout {
-            if !paths::directory(root)? || Handle::from_path(root)? != checkout.handle {
-                return Err(GitError::command(
-                    "worktree",
-                    "the original checkout is no longer at this path",
-                ));
+            if !paths::directory(root)? {
+                return Err(GitError::NotADirectory(root.display().to_string()));
             }
-            verify_or_missing(&root.join(".git"), &checkout.gitfile)?;
+            checkout.verify(root)?;
         } else {
             require_absent(root)?;
         }
-        self.registration.restore()?;
-        if let Some(checkout) = &self.checkout {
-            write_missing(&root.join(".git"), &checkout.gitfile)?;
-        }
-        self.verify(root, common)
+        self.registration.restore()
     }
 
     // On failure try to restore both halves. Report them independently:
     // the checkout may be back in place while the index still needs recovery.
     pub fn finish(
-        self,
+        mut self,
         removed: bool,
         root: &Path,
         common: &Path,
@@ -255,21 +272,27 @@ impl Backup {
                 report.saved_checkout = Some(saved);
             }
         }
-        let (path, refs) = self.registration.finish(result.is_ok());
-        if let Some(review) = &mut report.review {
-            review.metadata_path = path
-                .as_deref()
-                .map(crate::modules::git::utils::display_path);
-            review.recovery_ref_prefix = refs;
-        }
-        result
+        let review = report.review.as_mut().expect("confirmed removal");
+        let cleanup = self.registration.finish(result.is_ok(), review);
+        with_recovery(result, cleanup)
+    }
+}
+
+fn with_recovery<T>(result: Result<T>, cleanup: Result<()>) -> Result<T> {
+    match (result, cleanup) {
+        (Err(error), Err(rollback)) => Err(GitError::command(
+            "worktree",
+            format!("{error}. Recovery failed: {rollback}"),
+        )),
+        (_, Err(error)) => Err(error),
+        (result, Ok(())) => result,
     }
 }
 
 impl Checkout {
     fn verify(&self, root: &Path) -> Result<()> {
         if Handle::from_path(root)? != self.handle
-            || verify_or_missing(&root.join(".git"), &self.gitfile)?
+            || paths::read_gitfile(&root.join(".git"))? != self.gitfile
         {
             return Err(GitError::command(
                 "worktree",
@@ -330,70 +353,6 @@ impl WorktreeRemoveReport {
             review.recovery_path = None;
         }
     }
-}
-
-fn verify_or_missing(path: &Path, expected: &[u8]) -> Result<bool> {
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
-        Ok(meta)
-            if !paths::is_link(&meta)
-                && meta.is_file()
-                && meta.len() == expected.len() as u64
-                && registration::read_file(path, meta.len())? == expected =>
-        {
-            Ok(false)
-        }
-        _ => Err(GitError::command(
-            "Git metadata changed. Inspect the worktree",
-            path.display().to_string(),
-        )),
-    }
-}
-
-fn write_missing(path: &Path, bytes: &[u8]) -> Result<()> {
-    if !verify_or_missing(path, bytes)? {
-        return Ok(());
-    }
-    let parent = path
-        .parent()
-        .ok_or_else(|| GitError::InvalidPath(path.display().to_string()))?;
-    let mut tmp = tempfile::Builder::new()
-        .prefix(".terax-recovery-")
-        .tempfile_in(parent)?;
-    tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
-    publish(tmp, path)
-}
-
-fn publish(tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
-    if let Err(failure) = tmp.persist_noclobber(path) {
-        let (_, saved) = failure.file.keep().map_err(|e| e.error)?;
-        return Err(GitError::command(
-            "could not restore Git metadata",
-            format!(
-                "{} ({}). Recovery copy: {}",
-                path.display(),
-                failure.error,
-                saved.display()
-            ),
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-#[test]
-fn temporary_recovery_never_replaces_a_concurrent_write() {
-    let tmp = tempfile::tempdir().unwrap();
-    let index = tmp.path().join("index");
-    let mut saved = tempfile::NamedTempFile::new_in(tmp.path()).unwrap();
-    saved.write_all(b"complete index").unwrap();
-    let copy = saved.path().to_owned();
-    fs::write(&index, b"other index").unwrap();
-    let err = publish(saved, &index).unwrap_err();
-    assert!(err.to_string().contains(&copy.display().to_string()));
-    assert_eq!(fs::read(&index).unwrap(), b"other index");
-    assert_eq!(fs::read(copy).unwrap(), b"complete index");
 }
 
 pub(super) fn bare_repository(folder: &Path) -> Result<bool> {

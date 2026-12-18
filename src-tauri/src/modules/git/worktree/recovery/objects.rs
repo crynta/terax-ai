@@ -8,6 +8,7 @@ use std::path::Path;
 
 use crate::modules::git::overview::{history, read_git};
 use crate::modules::git::utils::{display_path, ResolvedGitDirectory};
+use crate::modules::git::worktree::removal::WorktreeRemovalReview;
 use crate::modules::git::{
     checkpoint, errors::GitError, errors::Result, plumbing::os_args, process,
 };
@@ -20,17 +21,46 @@ pub(super) struct RecoveryRefs {
 }
 
 impl RecoveryRefs {
-    pub fn protect(common: &Path, dir: &Path, name: &str) -> Result<Self> {
+    pub fn protect(
+        common: &Path,
+        dir: &Path,
+        name: &str,
+        review: &WorktreeRemovalReview,
+    ) -> Result<Option<Self>> {
         let repo = ResolvedGitDirectory {
             workspace: WorkspaceEnv::Local,
             git_path: display_path(common),
             local_path: common.to_owned(),
         };
+        let mut objects = Self::index_objects(&repo, dir)?;
+        // A symbolic HEAD can stay byte-for-byte identical while its branch
+        // advances. rev-list included the current commit with the staged objects.
+        if !review
+            .state
+            .head
+            .as_ref()
+            .is_some_and(|head| objects.contains(head))
+        {
+            return Ok(None);
+        }
+        // A private ref or either side of a reflog record can be the last
+        // reference to a commit. Keep these recoverable along with the index.
+        objects.extend(review.unique_commits.iter().cloned());
+        let refs = Self {
+            repo,
+            prefix: format!("refs/terax/recovery/{name}/"),
+            objects,
+        };
+        refs.update("create")?;
+        Ok(Some(refs))
+    }
+
+    fn index_objects(repo: &ResolvedGitDirectory, dir: &Path) -> Result<BTreeSet<String>> {
         let admin = format!("--git-dir={}", display_path(dir));
-        // Avoid walking the commit history or creating a ref for every clean
-        // file in a large checkout. The index may contain unmerged stages.
+        // Limit traversal to HEAD and the indexed objects outside its tree.
+        // Putting --no-walk before a negative revision still walks ancestors.
         let raw = read_git(
-            &repo,
+            repo,
             &[
                 &admin,
                 "rev-list",
@@ -38,7 +68,7 @@ impl RecoveryRefs {
                 "--no-object-names",
                 "--single-worktree",
                 "--indexed-objects",
-                "--no-walk",
+                "--max-count=1",
                 "HEAD",
                 "--not",
                 "HEAD^{tree}",
@@ -56,18 +86,21 @@ impl RecoveryRefs {
                 ))?;
             objects.insert(oid.to_owned());
         }
-        if objects.is_empty() || objects.len() > 4096 {
-            return Err(GitError::Unsupported(
-                "could not protect the index. Save staged work before removing the worktree.",
-            ));
+        Ok(objects)
+    }
+
+    pub fn keep_late_index(&self, dir: &Path) -> Result<()> {
+        let mut objects = Self::index_objects(&self.repo, dir)?;
+        objects.retain(|oid| !self.objects.contains(oid));
+        if objects.is_empty() {
+            return Ok(());
         }
-        let refs = Self {
-            repo,
-            prefix: format!("refs/terax/recovery/{name}/"),
+        Self {
+            repo: self.repo.clone(),
+            prefix: format!("{}latest/", self.prefix),
             objects,
-        };
-        refs.update("create")?;
-        Ok(refs)
+        }
+        .update("create")
     }
 
     pub fn release(&self) -> Result<()> {
@@ -75,6 +108,11 @@ impl RecoveryRefs {
     }
 
     fn update(&self, action: &str) -> Result<()> {
+        if self.objects.len() > 4096 {
+            return Err(GitError::Unsupported(
+                "too many recovery objects. Save staged work and private commits first.",
+            ));
+        }
         let mut input = String::new();
         for (i, oid) in self.objects.iter().enumerate() {
             writeln!(input, "{action} {}{i} {oid}", self.prefix).expect("write ref command");

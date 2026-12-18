@@ -1632,80 +1632,59 @@ fn remove_inner(
         report.review = Some(proof.finish(&mut report)?);
     }
 
-    let force = match intent {
+    let (home, request) = match intent {
         Removal::Preview { .. } | Removal::InspectArchive(_) => return Ok(report),
         Removal::Archive { force } => {
             if !force && !report.blockers.is_empty() {
                 return Ok(report);
             }
-            force
+            return execute_removal(registry, &main, entry, &common, report, None, force);
         }
-        Removal::Confirm { request, .. } => {
+        Removal::Confirm { home, request } => {
             let review = report.review.as_mut().expect("confirmation has a review");
             if !review.confirm(request, &report.blockers) {
                 return Ok(report);
             }
-            // Only the archive path uses Git's force mode. A reviewed
-            // checkout will be moved intact before dropping its registration.
-            false
+            (home, request)
         }
     };
-    let backup = match recovery.transpose() {
-        Ok(backup) => backup,
-        Err(e) => {
+    let backup = match recovery {
+        None => return Err(GitError::Unsupported("no worktree recovery state")),
+        Some(Ok(backup)) => backup,
+        Some(Err(e)) => {
             recovery::interrupted(&main, entry, &mut report, e.to_string());
             return Ok(report);
         }
     };
-    let mut held = None;
-    if let Removal::Confirm { home, request } = intent {
-        let changed = || {
-            let mut fresh = preview_removal(
-                registry,
-                repo_root,
-                path,
-                &request.expected.options,
-                workspace,
-                home,
-            )?;
-            if let Some(review) = &mut fresh.review {
-                review.outcome = removal::RemovalOutcome::Changed;
-            }
-            Ok(fresh)
-        };
-        let current = list_entries(&main)?;
-        let fresh = paths::removal_target(&current, root, &common)?;
-        if fresh != entry
-            || dir.join("index.lock").try_exists()?
-            || dir.join("HEAD.lock").try_exists()?
-            || !super::overview::state::operations(&dir)?.is_empty()
-            || backup
-                .as_ref()
-                .is_some_and(|b| b.verify(root, &common).is_err())
+    let current = list_entries(&main)?;
+    let fresh = paths::removal_target(&current, root, &common)?;
+    if fresh == entry
+        && !dir.join("index.lock").try_exists()?
+        && !dir.join("HEAD.lock").try_exists()?
+        && super::overview::state::operations(&dir)?.is_empty()
+        && backup.verify(root, &common).is_ok()
+    {
+        let result = execute_removal(registry, &main, entry, &common, report, Some(backup), false)?;
+        if !result
+            .review
+            .as_ref()
+            .is_some_and(|r| r.outcome == removal::RemovalOutcome::Changed)
         {
-            return changed();
-        }
-        if let Some(mut backup) = backup {
-            if entry.exists {
-                let saved = match backup.hold(root) {
-                    Ok(saved) => saved,
-                    Err(e) => {
-                        recovery::interrupted(&main, entry, &mut report, e.to_string());
-                        return Ok(report);
-                    }
-                };
-                if !matches!(backup.unchanged(&saved), Ok(true)) {
-                    if let Err(e) = backup.finish(false, root, &common, &mut report) {
-                        recovery::interrupted(&main, entry, &mut report, e.to_string());
-                        return Ok(report);
-                    }
-                    return changed();
-                }
-            }
-            held = Some(backup);
+            return Ok(result);
         }
     }
-    execute_removal(registry, &main, entry, &common, report, held, force)
+    let mut fresh = preview_removal(
+        registry,
+        repo_root,
+        path,
+        &request.expected.options,
+        workspace,
+        home,
+    )?;
+    if let Some(review) = &mut fresh.review {
+        review.outcome = removal::RemovalOutcome::Changed;
+    }
+    Ok(fresh)
 }
 
 fn execute_removal(
@@ -1714,68 +1693,46 @@ fn execute_removal(
     entry: &WorktreeEntry,
     common: &Path,
     mut report: WorktreeRemoveReport,
-    mut held: Option<recovery::Backup>,
+    held: Option<recovery::Backup>,
     force: bool,
 ) -> Result<WorktreeRemoveReport> {
-    // Remove only this registration, never prune other offline worktrees.
+    // The reviewed path unregisters by moving the private directory intact.
+    // The task archive owns its own checkpoint and Git removal policy.
     let root = Path::new(&entry.path);
-    let confirming = report.review.is_some();
-    let mut args = os_args(["worktree", "remove"]);
-    #[cfg(windows)]
-    args.splice(0..0, ["-c".into(), "core.longpaths=true".into()]);
-    if force {
-        args.push("--force".into());
-    }
-    args.extend(os_args(["--", entry.path.as_str()]));
-    let ready = if confirming {
-        recovery::require_absent(root)
+    if let Some(backup) = held {
+        match backup.unregister(root, common, &mut report) {
+            Ok(true) => {}
+            Ok(false) => {
+                report.review.as_mut().expect("confirmed removal").outcome =
+                    removal::RemovalOutcome::Changed;
+                return Ok(report);
+            }
+            Err(error) => {
+                recovery::interrupted(main, entry, &mut report, error.to_string());
+                if report.removed {
+                    registry.revoke_derived(root);
+                }
+                return Ok(report);
+            }
+        }
     } else {
-        Ok(())
-    };
-    let result = ready
-        .and_then(|()| {
-            if let Some(backup) = &mut held {
-                backup.persist(common)?;
-                recovery::require_absent(root)?;
-            }
-            run_git(
-                &main.workspace,
-                Some(&main.git_path),
-                args,
-                NETWORK_TIMEOUT_SECS,
-            )
-        })
-        .and_then(|output| ensure_success(&output, "git worktree remove failed"))
-        .and_then(|()| {
-            if confirming && paths::directory(root)? {
-                return Err(GitError::command(
-                    "git worktree remove",
-                    "the folder still exists",
-                ));
-            }
-            Ok(())
-        });
-    if let Err(error) = result {
-        if !confirming {
-            return Err(error);
+        let mut args = os_args(["worktree", "remove"]);
+        #[cfg(windows)]
+        args.splice(0..0, ["-c".into(), "core.longpaths=true".into()]);
+        if force {
+            args.push("--force".into());
         }
-        let mut message = error.to_string();
-        if let Some(backup) = held {
-            if let Err(e) = backup.finish(false, root, common, &mut report) {
-                message.push_str(&format!(". {e}"));
-            }
-        }
-        recovery::interrupted(main, entry, &mut report, message);
-        if report.removed {
-            registry.revoke_derived(root);
-        }
-        return Ok(report);
+        args.extend(os_args(["--", entry.path.as_str()]));
+        let output = run_git(
+            &main.workspace,
+            Some(&main.git_path),
+            args,
+            NETWORK_TIMEOUT_SECS,
+        )?;
+        ensure_success(&output, "git worktree remove failed")?;
     }
     registry.revoke_derived(root);
     report.removed = true;
-    if let Some(backup) = held {
-        backup.finish(true, root, common, &mut report)?;
-    }
     if let Some(review) = &mut report.review {
         review.outcome = removal::RemovalOutcome::Removed;
         if review.state.options.delete_branch {
