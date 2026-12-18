@@ -1,12 +1,10 @@
 import type { LspCustomServer } from "@/core/commands";
+import { drivePathKey } from "@/core/desktopPaths";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { TeraxLspClient } from "@/features/lsp/lib/client";
-import {
-  type LspPreset,
-  serverForLanguage,
-} from "@/core/lspPresets";
-import { fileUriToPath, pathToFileUri } from "@/features/lsp/lib/uri";
+import { type LspPreset, serverForLanguage } from "@/core/lspPresets";
+import { pathToFileUri } from "@/features/lsp/lib/uri";
 import type { Transport } from "codemirror-languageserver";
 
 export type LspSpawnConfig = {
@@ -14,6 +12,7 @@ export type LspSpawnConfig = {
   args: string[];
   root: string;
   presetId?: string;
+  sessionSlot?: number;
   env?: Record<string, string>;
   maxMemoryMb?: number;
 };
@@ -61,6 +60,7 @@ type Platform = {
 
 export type LspDocHandle = {
   extension: Extension;
+  saved: () => void;
   release: () => void;
 };
 
@@ -75,11 +75,12 @@ const EVICTION_MIN_AGE_MS = 10_000;
 export function createLspSessionController(platform: Platform) {
   type Managed = {
     key: string;
+    slot: number;
     preset: LspPreset;
     root: string;
     client: TeraxLspClient;
     transport: LspTransport;
-    refs: Map<string, number>;
+    refs: Map<string, { tabId: number; count: number }>;
     idleTimer: ReturnType<typeof setTimeout> | null;
     closing: boolean;
     suppressRetry?: boolean;
@@ -90,6 +91,7 @@ export function createLspSessionController(platform: Platform) {
   const sessions = new Map<string, Managed>();
   type Starting = {
     presetId: string;
+    slot: number;
     cancelled: boolean;
     promise: Promise<Managed | null>;
   };
@@ -118,9 +120,8 @@ export function createLspSessionController(platform: Platform) {
   }
 
   async function acquireDocExtension(
-    path: string,
-    langId: string,
-    navigate?: (path: string, line: number) => void,
+    { path, langId, tabId }: { path: string; langId: string; tabId: number },
+    navigate?: (path: string, line: number, column: number) => void,
   ): Promise<LspDocHandle | null> {
     if (!platform.isLocal()) return null;
     const prefs = platform.preferences();
@@ -139,7 +140,69 @@ export function createLspSessionController(platform: Platform) {
       preset.rootMarkers.length > 0 ? preset.rootMarkers : [".git"];
     const root = await platform.resolveRoot(path, markers).catch(() => null);
     if (!root) return null;
-    const key = `${preset.id}\u0000${root}`;
+    const rootPath = drivePathKey(root) ?? root;
+    const uri = pathToFileUri(drivePathKey(path) ?? path);
+    const languageId = preset.languages[langId] ?? langId;
+    const mod = await import("@/features/lsp/lib/client");
+    const project = [...sessions.values()].filter(
+      (s) => !s.closing && s.preset.id === preset.id && s.root === rootPath,
+    );
+    // Two tabs may hold different drafts of one URI. Keep each draft on
+    // its server and try other running servers before starting one.
+    const existing =
+      project.find((s) => s.refs.get(uri)?.tabId === tabId) ??
+      project.find((s) => !s.refs.has(uri));
+    let managed = await acquireSession(preset, rootPath, existing?.slot ?? 0);
+    for (let slot = 1; managed && !managed.closing; slot++) {
+      const owner = managed.refs.get(uri);
+      if (!owner || owner.tabId === tabId) break;
+      if (slot >= MAX_SESSIONS_PER_PRESET) return null;
+      managed = await acquireSession(preset, rootPath, slot);
+    }
+    if (!managed || managed.closing) return null;
+    const extension: Extension = [
+      mod.lspInteractions({
+        client: managed.client,
+        documentUri: uri,
+        rootPath,
+        onExternal: navigate,
+      }),
+      mod.languageServerWithTransport({
+        client: managed.client,
+        transport: managed.transport,
+        rootUri: pathToFileUri(managed.root),
+        workspaceFolders: [
+          { uri: pathToFileUri(managed.root), name: basename(managed.root) },
+        ],
+        documentUri: uri,
+        languageId,
+        allowHTMLContent: false,
+        synchronizationMethod: mod.SynchronizationMethod.Incremental,
+      }) as Extension,
+    ];
+
+    addRef(managed, uri, tabId);
+    let released = false;
+    return {
+      extension,
+      saved: () => {
+        if (!released && !managed.closing)
+          managed.client.textDocumentDidSave(uri);
+      },
+      release: () => {
+        if (released) return;
+        released = true;
+        releaseRef(managed, uri);
+      },
+    };
+  }
+
+  async function acquireSession(
+    preset: LspPreset,
+    root: string,
+    slot: number,
+  ): Promise<Managed | null> {
+    const key = `${preset.id}\u0000${root}\u0000${slot}`;
     if (
       !platform.isLocal() ||
       crashedOut(key) ||
@@ -182,59 +245,20 @@ export function createLspSessionController(platform: Platform) {
       }
     }
 
-    const managed =
-      sessions.get(key) ?? (await getOrCreateSession(key, preset, root));
-    if (!managed || managed.closing) return null;
-
-    const uri = pathToFileUri(path);
-    const languageId = preset.languages[langId] ?? langId;
-    const mod = await import("@/features/lsp/lib/client");
-    if (managed.closing) return null;
-    const extension: Extension = [
-      mod.lspInteractions({
-        client: managed.client,
-        documentUri: uri,
-        rootPath: managed.root.replace(/\\/g, "/"),
-        onExternal: (extUri, line) => {
-          const target = fileUriToPath(extUri);
-          if (target) navigate?.(target, line);
-        },
-      }),
-      mod.languageServerWithTransport({
-        client: managed.client,
-        transport: managed.transport,
-        rootUri: pathToFileUri(managed.root),
-        workspaceFolders: [
-          { uri: pathToFileUri(managed.root), name: basename(managed.root) },
-        ],
-        documentUri: uri,
-        languageId,
-        allowHTMLContent: false,
-        synchronizationMethod: mod.SynchronizationMethod.Incremental,
-      }) as Extension,
-    ];
-
-    addRef(managed, uri);
-    let released = false;
-    return {
-      extension,
-      release: () => {
-        if (released) return;
-        released = true;
-        releaseRef(managed, uri);
-      },
-    };
+    return sessions.get(key) ?? getOrCreateSession(key, preset, root, slot);
   }
 
   function getOrCreateSession(
     key: string,
     preset: LspPreset,
     root: string,
+    slot: number,
   ): Promise<Managed | null> {
     let start = creating.get(key);
     if (!start) {
       start = {
         presetId: preset.id,
+        slot,
         cancelled: false,
         promise: Promise.resolve(null),
       };
@@ -280,6 +304,7 @@ export function createLspSessionController(platform: Platform) {
         args: preset.args,
         root,
         presetId: preset.id,
+        sessionSlot: start.slot,
         env: preset.env,
         maxMemoryMb: preset.maxMemoryMb,
       });
@@ -306,6 +331,7 @@ export function createLspSessionController(platform: Platform) {
 
     const managed: Managed = {
       key,
+      slot: start.slot,
       preset,
       root,
       client,
@@ -416,21 +442,21 @@ export function createLspSessionController(platform: Platform) {
     retryTimers.set(key, timer);
   }
 
-  function addRef(managed: Managed, uri: string): void {
+  function addRef(managed: Managed, uri: string, tabId: number): void {
     if (managed.idleTimer) {
       clearTimeout(managed.idleTimer);
       managed.idleTimer = null;
     }
-    managed.refs.set(uri, (managed.refs.get(uri) ?? 0) + 1);
+    const ref = managed.refs.get(uri);
+    if (ref) ref.count++;
+    else managed.refs.set(uri, { tabId, count: 1 });
   }
 
   function releaseRef(managed: Managed, uri: string): void {
-    const count = managed.refs.get(uri);
-    if (count === undefined) return;
-    if (count > 1) {
-      managed.refs.set(uri, count - 1);
-      return;
-    }
+    const ref = managed.refs.get(uri);
+    if (!ref) return;
+    ref.count--;
+    if (ref.count > 0) return;
     managed.refs.delete(uri);
     if (!managed.closing) managed.client.textDocumentDidClose(uri);
     if (managed.refs.size === 0 && !managed.closing) {
@@ -470,15 +496,6 @@ export function createLspSessionController(platform: Platform) {
     return managed.closePromise;
   }
 
-  function notifyDocumentSaved(path: string): void {
-    const uri = pathToFileUri(path);
-    for (const managed of sessions.values()) {
-      if (managed.refs.has(uri) && !managed.closing) {
-        managed.client.textDocumentDidSave(uri);
-      }
-    }
-  }
-
   function stopPresetSessions(presetId: string): Promise<void> {
     const existing = stopping.get(presetId);
     if (existing) return existing;
@@ -511,9 +528,7 @@ export function createLspSessionController(platform: Platform) {
     view: EditorView,
   ): Promise<"done" | "unsupported"> {
     if (sessions.size === 0) return "unsupported";
-    const { formatDocumentAndWait } = await import(
-      "@/features/lsp/lib/client"
-    );
+    const { formatDocumentAndWait } = await import("@/features/lsp/lib/client");
     return formatDocumentAndWait(view);
   }
 
@@ -539,7 +554,6 @@ export function createLspSessionController(platform: Platform) {
   return {
     dispose,
     acquireDocExtension,
-    notifyDocumentSaved,
     lspFormatDocument,
     restartPresetSessions,
     stopPresetSessions,

@@ -10,6 +10,7 @@ fn managed_slots_reserve_unique_roots_and_close_by_window() {
             Some(Identity {
                 preset: "typescript".to_owned(),
                 root: format!("/project-{root}").into(),
+                slot: 0,
             }),
         )
     };
@@ -27,4 +28,30 @@ fn managed_slots_reserve_unique_roots_and_close_by_window() {
     assert!(state.session("secondary", 8).unwrap().is_none());
     assert!(reserve(5, "main", 5).is_ok());
     assert!(reserve(7, "secondary", 1).is_err());
+}
+
+#[test]
+fn draft_slots_share_the_window_and_preset_limit() {
+    let state = LspState::default();
+    let reserve = |id, root: &str, slot| {
+        state.reserve(
+            id,
+            "main".into(),
+            Some(Identity {
+                preset: "pyright".into(),
+                root: root.into(),
+                slot,
+            }),
+        )
+    };
+
+    reserve(1, "/one", 0).unwrap();
+    reserve(2, "/one", 1).unwrap();
+    assert!(reserve(3, "/one", 1).is_err());
+    assert!(reserve(3, "/one", MAX_SESSIONS_PER_PRESET).is_err());
+    reserve(3, "/two", 0).unwrap();
+    reserve(4, "/three", 0).unwrap();
+    assert!(reserve(5, "/one", 2).is_err());
+    state.take(2);
+    reserve(5, "/one", 1).unwrap();
 }

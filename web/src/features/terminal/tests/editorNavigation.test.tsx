@@ -96,6 +96,19 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("keeps a terminal link position when the workspace returns a Windows path alias", async () => {
+  const view = mount();
+  vi.mocked(commands.fsCanonicalize).mockResolvedValueOnce(
+    "d:/project/main.rs",
+  );
+  vi.mocked(commands.workspaceCommand).mockResolvedValueOnce(editor.id);
+  await view.click(17, 7);
+  view.setActive({ ...editor, path: "D:\\project\\main.rs" });
+  view.setMounted(true);
+  flush();
+  expect(view.jumpTo).toHaveBeenCalledExactlyOnceWith(17, 7);
+});
+
 it("delivers the exact link location when the opened editor mounts, and when an existing editor is activated", async () => {
   const view = mount();
   let finishOpen!: (tabId: number) => void;
