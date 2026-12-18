@@ -285,6 +285,9 @@ function TerminalNode(props: { node: PaneNode; terminal: TerminalProps }) {
   );
 }
 
+// A pane tree can remount while a focus command is still in flight.
+let focusRequestId = 0;
+
 function TerminalTree(props: {
   tab: TerminalTab;
   visible: boolean;
@@ -308,7 +311,7 @@ function TerminalTree(props: {
       ? id
       : undefined;
   });
-  let pendingFocus: { leafId: number } | undefined;
+  let pendingFocus: { leafId: number; requestId: number } | undefined;
   onCleanup(() => {
     pendingFocus = undefined;
   });
@@ -349,45 +352,53 @@ function TerminalTree(props: {
       (!pendingFocus && props.tab.activeLeafId === leafId)
     )
       return;
-    const pending = { kind: "focus", leafId } as const;
+    focusRequestId =
+      Math.max(focusRequestId, props.tab.lastFocusRequest ?? 0) + 1;
+    const pending = {
+      kind: "focus",
+      leafId,
+      requestId: focusRequestId,
+    } as const;
     pendingFocus = pending;
     setMaximizedLeaf((id) => (id === leafId ? id : undefined));
     void send(pending).then((focused) => {
-      if (pendingFocus !== pending) return;
+      // Success only means Rust accepted the request. The space snapshot
+      // acknowledging it may arrive on either side of the command reply.
+      if (focused || pendingFocus !== pending) return;
       pendingFocus = undefined;
-      // A pane cycle can publish another active leaf before this reply.
       syncFocus(props.tab.tree, props.tab.activeLeafId);
-      if (!focused) {
-        setMaximizedLeaf((id) => (id === leafId ? undefined : id));
-      }
+      setMaximizedLeaf((id) => (id === leafId ? undefined : id));
     });
   }
 
   const activeLeaf = createMemo(() =>
     props.visible ? activeLeafId() : undefined,
   );
-  function syncFocus(tree: PaneNode, active: number) {
-    // The focused pane can stay the same while a pending target closes.
-    if (pendingFocus && !containsLeaf(tree, pendingFocus.leafId))
+  function syncFocus(tree: PaneNode, active: number, applied?: number | null) {
+    if (
+      pendingFocus &&
+      ((applied ?? 0) >= pendingFocus.requestId ||
+        !containsLeaf(tree, pendingFocus.leafId))
+    )
       pendingFocus = undefined;
     const previous = untrack(activeLeafId);
     const next =
-      pendingFocus &&
-      pendingFocus.leafId !== active &&
-      containsLeaf(tree, previous)
-        ? previous
-        : active;
+      pendingFocus && containsLeaf(tree, previous) ? previous : active;
     setActiveLeafId(next);
-    setMaximizedLeaf((current) => {
-      if (current === undefined || tree.kind !== "split") return;
-      if (current === previous && current !== next) return;
-      return containsLeaf(tree, current) ? current : undefined;
-    });
+    const target = pendingFocus?.leafId ?? next;
+    setMaximizedLeaf((id) =>
+      tree.kind === "split" && id === target ? id : undefined,
+    );
   }
 
   createEffect(
-    () => [props.tab.tree, props.tab.activeLeafId] as const,
-    ([tree, active]) => syncFocus(tree, active),
+    () =>
+      [
+        props.tab.tree,
+        props.tab.activeLeafId,
+        props.tab.lastFocusRequest,
+      ] as const,
+    ([tree, active, applied]) => syncFocus(tree, active, applied),
   );
   createEffect(activeLeaf, (id) => {
     if (id === undefined) return;

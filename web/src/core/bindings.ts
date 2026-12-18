@@ -1830,9 +1830,9 @@ export type PaletteTheme = {
 
 export type PaneAction = PaneAction_Serialize | PaneAction_Deserialize;
 
-export type PaneAction_Deserialize = { kind: "split"; direction: SplitDir } | { kind: "focus"; leafId: number } | { kind: "cycle"; forward: boolean } | { kind: "swap"; direction: PaneDirection; bounds?: PaneBounds[] | null } | { kind: "resize"; splitId: number; ratios: number[] } | { kind: "setCwd"; leafId: number; cwd: string };
+export type PaneAction_Deserialize = { kind: "split"; direction: SplitDir } | { kind: "focus"; leafId: number; requestId?: number | null } | { kind: "cycle"; forward: boolean } | { kind: "swap"; direction: PaneDirection; bounds?: PaneBounds[] | null } | { kind: "resize"; splitId: number; ratios: number[] } | { kind: "setCwd"; leafId: number; cwd: string };
 
-export type PaneAction_Serialize = { kind: "split"; direction: SplitDir } | { kind: "focus"; leafId: number } | { kind: "cycle"; forward: boolean } | { kind: "swap"; direction: PaneDirection; bounds: PaneBounds[] | null } | { kind: "resize"; splitId: number; ratios: number[] } | { kind: "setCwd"; leafId: number; cwd: string };
+export type PaneAction_Serialize = { kind: "split"; direction: SplitDir } | { kind: "focus"; leafId: number; requestId?: number } | { kind: "cycle"; forward: boolean } | { kind: "swap"; direction: PaneDirection; bounds: PaneBounds[] | null } | { kind: "resize"; splitId: number; ratios: number[] } | { kind: "setCwd"; leafId: number; cwd: string };
 
 export type PaneBounds = {
 	id: number,
@@ -2869,6 +2869,11 @@ export type TerminalTab = TerminalTab_Serialize | TerminalTab_Deserialize;
 export type TerminalTab_Deserialize = {
 	tree: PaneNode_Deserialize,
 	activeLeafId: number,
+	/**
+	 *  Echoed in space snapshots, never persisted. Several focus changes can
+	 *  share a snapshot, including a round trip back to the same leaf.
+	 */
+	lastFocusRequest?: number | null,
 	cwd?: string | null,
 	blocks: boolean,
 	private: boolean,
@@ -2878,6 +2883,11 @@ export type TerminalTab_Deserialize = {
 export type TerminalTab_Serialize = {
 	tree: PaneNode_Serialize,
 	activeLeafId: number,
+	/**
+	 *  Echoed in space snapshots, never persisted. Several focus changes can
+	 *  share a snapshot, including a round trip back to the same leaf.
+	 */
+	lastFocusRequest?: number,
 	cwd: string | null,
 	blocks: boolean,
 	private: boolean,

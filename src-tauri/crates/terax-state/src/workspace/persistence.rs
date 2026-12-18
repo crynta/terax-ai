@@ -266,6 +266,7 @@ fn hydrate_tab(workspace: &mut Workspace, tab: DiskTab) -> Result<Tab, Workspace
                 TabKind::Terminal(TerminalTab {
                     tree,
                     active_leaf_id,
+                    last_focus_request: None,
                     blocks,
                     private: false,
                     custom_title,
