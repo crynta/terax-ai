@@ -66,13 +66,14 @@ fn measure(path: &Path, cancel: &watch::Receiver<bool>) -> Result<WorktreeSize> 
             if *cancel.borrow() {
                 return Ok(WorktreeSize::Cancelled);
             }
-            let item = item?;
-            let meta = item.metadata()?;
+            // NTFS can cache an old length here after a write through another hard link.
+            let path = item?.path();
+            let meta = fs::symlink_metadata(&path)?;
             if paths::is_link(&meta) {
                 continue;
             }
             if meta.is_dir() {
-                pending.push(item.path());
+                pending.push(path);
             } else if meta.is_file() {
                 files += 1;
                 bytes = bytes
@@ -174,6 +175,26 @@ mod tests {
         unblock.send(()).unwrap();
         assert_eq!(result.unwrap().unwrap().unwrap(), WorktreeSize::Cancelled);
         assert!(!cancel(&id));
+    }
+
+    #[test]
+    fn measures_the_current_length_after_an_edit_through_another_hard_link() {
+        let (_keep, base) = scratch();
+        let root = base.join("checkout");
+        fs::create_dir(&root).unwrap();
+        let file = root.join("file");
+        let alias = base.join("other name");
+        fs::write(&file, "four").unwrap();
+        fs::hard_link(&file, &alias).unwrap();
+        fs::write(alias, "changed data").unwrap();
+
+        assert_eq!(
+            measure(&root, &watch::channel(false).1).unwrap(),
+            WorktreeSize::Measured {
+                bytes: 12,
+                files: 1
+            }
+        );
     }
 
     #[tokio::test]
