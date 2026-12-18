@@ -166,9 +166,46 @@ it("round trips a newly written starter theme through an editor save", async () 
   commands.fsReadFile.mockResolvedValueOnce({ kind: "text", content });
   emit("fs:file-written", { source: "editor", path: file });
   await vi.waitFor(() =>
-    expect(commands.themesCustomSave).toHaveBeenLastCalledWith(starter, null),
+    expect(commands.themesCustomSave.mock.calls).toEqual([
+      [starter, true],
+      [starter, null],
+    ]),
   );
+  expect(commands.fsWriteFile).toHaveBeenCalledOnce();
+  expect(commands.fsReadFile).toHaveBeenCalledExactlyOnceWith(file, null, null);
   expect(errors).not.toHaveBeenCalled();
+});
+
+it("reads the next editor save after a pending theme update fails", async () => {
+  const { errors } = mount();
+  const failure = new Error("Could not save theme");
+  let reject!: (error: Error) => void;
+  commands.themesCustomSave.mockImplementationOnce(
+    () =>
+      new Promise<never>((_, fail) => {
+        reject = fail;
+      }),
+  );
+  for (const name of ["First", "Second"]) {
+    commands.fsReadFile.mockResolvedValueOnce({
+      kind: "text",
+      content: JSON.stringify({ ...custom, name }),
+    });
+    emit("fs:file-written", { source: "editor", path });
+  }
+
+  await vi.waitFor(() =>
+    expect(commands.themesCustomSave).toHaveBeenCalledOnce(),
+  );
+  expect(commands.fsReadFile).toHaveBeenCalledOnce();
+  reject(failure);
+  await vi.waitFor(() =>
+    expect(commands.themesCustomSave).toHaveBeenCalledTimes(2),
+  );
+  expect(errors).toHaveBeenCalledExactlyOnceWith(failure);
+  expect(
+    commands.themesCustomSave.mock.calls.map(([theme]) => theme.name),
+  ).toEqual(["First", "Second"]);
 });
 
 it.each([
