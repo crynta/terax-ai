@@ -150,6 +150,7 @@ export interface GhosttyTerminalModelApi extends TerminalModel {
   setSearchQuery(query: string): GhosttySearchStatus;
   clearSearch(): void;
   stepSearch(budget?: number): GhosttySearchStatus;
+  searchNeedsRefresh?(): boolean;
   selectSearchMatch(direction: "next" | "previous"): GhosttySearchStatus;
   searchViewportMatches(): readonly GhosttySearchViewportSpan[];
   setCursorOptions(

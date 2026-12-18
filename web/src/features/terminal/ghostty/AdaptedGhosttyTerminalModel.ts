@@ -355,11 +355,15 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     return status;
   }
 
+  searchNeedsRefresh(): boolean {
+    return this.#searchRevision !== this.#contentRevision;
+  }
+
   selectSearchMatch(direction: "next" | "previous"): GhosttySearchStatus {
     this.#assertLive();
     // A write or resize can leave the previous screen's matches visible
     // until the next search step. Do not follow stale buffer positions.
-    if (this.#searchRevision !== this.#contentRevision) {
+    if (this.searchNeedsRefresh()) {
       const current = this.stepSearch(1);
       if (!current.complete || !current.totalMatches) return current;
     }
@@ -560,6 +564,7 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     if (next === current.offset) return false;
 
     this.#terminal.scrollViewportTo(current.history - next);
+    this.#searchRevision = -1;
     this.#scrollPositionValue = { offset: next, history: current.history };
     this.#invalidateRenderState();
     this.#pendingDamage = FULL_DAMAGE;
