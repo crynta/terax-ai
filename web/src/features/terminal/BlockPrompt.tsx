@@ -27,6 +27,7 @@ import {
   submitToGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
 import { focusUntilActive } from "@/features/terminal/ghostty/input/focusRetry";
+import { canRestoreTerminalFocus } from "@/features/terminal/ghostty/input/terminalFocus";
 import {
   createEffect,
   createMemo,
@@ -248,10 +249,11 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
     };
   });
   createEffect(
-    () => [editor(), prompt(), props.focused] as const,
-    ([handle, editable, focused]) => {
+    () => [editor(), prompt(), props.focused, props.leafId] as const,
+    ([handle, editable, focused, leafId]) => {
       handle?.setEditable(editable);
-      if (!handle || !editable || !focused) return;
+      if (!handle || !editable || !focused || !canRestoreTerminalFocus(leafId))
+        return;
       handle.focus();
       // The pane can still be hidden while the new tab is committing.
       if (handle.view.hasFocus) return;
@@ -283,7 +285,11 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       >
         ❯
       </span>
-      <div ref={parent} class="min-w-0 flex-1" />
+      <div
+        ref={parent}
+        data-shell-prompt={props.leafId}
+        class="min-w-0 flex-1"
+      />
     </div>
   );
 }

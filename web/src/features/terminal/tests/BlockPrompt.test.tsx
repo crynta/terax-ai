@@ -175,6 +175,38 @@ it.each(["ready", "unfocused", "running", "other", "unmounted"])(
   },
 );
 
+it("keeps the active search field when the shell prompt returns", () => {
+  const state = mocks.leaf("running", "draft");
+  mocks.states.set(3, state);
+  settings();
+  const ui = render(() => (
+    <>
+      <input aria-label="Find" />
+      <div data-pane-leaf="3" tabindex="-1" data-testid="pane" />
+      <BlockPrompt leafId={3} focused shortcut="Ctrl U" />
+    </>
+  ));
+  flush();
+  const handle = lastEditor();
+  const target = handle.view.contentDOM;
+  target.tabIndex = -1;
+  handle.focus.mockClear().mockImplementation(() => target.focus());
+  const find = ui.getByLabelText("Find");
+  find.focus();
+  state.changeMode("prompt");
+  flush();
+  expect(document.activeElement).toBe(find);
+  expect(handle.focus).not.toHaveBeenCalled();
+
+  ui.getByTestId("pane").focus();
+  state.changeMode("running");
+  flush();
+  state.changeMode("prompt");
+  flush();
+  expect(document.activeElement).toBe(target);
+  expect(handle.focus).toHaveBeenCalledOnce();
+});
+
 it("retargets drafts and editor hooks through prompt, running, hidden and plain leaves", () => {
   const primary = mocks.leaf("prompt", "primary");
   const secondary = mocks.leaf("plain", "secondary");

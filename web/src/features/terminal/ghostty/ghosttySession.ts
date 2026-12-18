@@ -9,6 +9,7 @@ import {
   disposeGhosttyBlocks,
   ghosttyBlocks,
 } from "@/features/terminal/ghostty/blockSessionRegistry";
+import { canRestoreTerminalFocus } from "@/features/terminal/ghostty/input/terminalFocus";
 import { loadSessionRenderer } from "@/features/terminal/ghostty/loadSessionRenderer";
 import { initializeSessionGeneration as startSessionInitialization } from "@/features/terminal/ghostty/sessionInitialization";
 import { BoundedPtyWriter } from "@/features/terminal/lib/BoundedPtyWriter";
@@ -270,7 +271,7 @@ function updatePresentation(
   if (!surface || session.rendererError) return;
   if (visible && session.container) {
     try {
-      attachGhosttySurface(session, surface);
+      attachGhosttySurface(session, surface, true);
     } catch (error) {
       reportRendererFailure(session, toError(error));
     }
@@ -577,12 +578,14 @@ function ensureSession(
 }
 
 function initializeSession(session: GhosttySession): Promise<void> {
+  const focusAtLaunch = document.activeElement;
   return startSessionInitialization(
     session,
     (generation) =>
       initializeTerminalCore(
         session.nativeInitFailed ? "adapted" : selectedTerminalCore(),
-        (kind) => initializeSessionGeneration(session, generation, kind),
+        (kind) =>
+          initializeSessionGeneration(session, generation, kind, focusAtLaunch),
         () => !session.disposed && generation === session.generation,
         (error) => {
           session.nativeInitFailed = true;
@@ -610,6 +613,7 @@ async function initializeSessionGeneration(
   session: GhosttySession,
   generation: number,
   core: TerminalCoreKind,
+  focusAtLaunch: Element | null,
 ): Promise<void> {
   const preferences = session.services.getPreferences();
   const startup = createStartupTimings();
@@ -743,7 +747,15 @@ async function initializeSessionGeneration(
     blockSession.cellHeight = () => session.surface?.cellSize().height ?? 0;
     // The shell/prompt input switch only depends on the block mode, so it runs
     // when the mode changes instead of after every PTY chunk.
-    blockSession.modeEffect = () => applyBlockInputMode(session);
+    blockSession.modeEffect = () => {
+      if (
+        applyBlockInputMode(session) &&
+        session.visible &&
+        session.focused &&
+        canRestoreTerminalFocus(session.leafId)
+      )
+        focusSessionSurface(session, session.surface);
+    };
   }
   await blockSession?.attach(model, () => session.surface?.requestFrame());
   if (!alive()) return;
@@ -847,7 +859,11 @@ async function initializeSessionGeneration(
 
   if (session.visible && session.container) {
     try {
-      attachGhosttySurface(session, surface);
+      attachGhosttySurface(
+        session,
+        surface,
+        document.activeElement === focusAtLaunch,
+      );
     } catch (error) {
       if (surface.backend !== "ghostty-webgpu") throw error;
       try {
@@ -1033,17 +1049,17 @@ function focusSessionSurface(
 function applyBlockInputMode(
   session: GhosttySession,
   surface = session.surface,
-): void {
+): boolean {
   const input = surface?.inputElement();
   const blocks = ghosttyBlocks(session.leafId);
-  if (!input || !blocks) return;
+  if (!input || !blocks) return false;
   const prompt = blocks.getMode() === "prompt";
   const previous = input.getAttribute("data-terax-block-prompt");
-  if (previous === String(prompt)) return;
+  if (previous === String(prompt)) return false;
   if (previous !== null) session.input?.cancelPendingPastes();
   input.setAttribute("data-terax-block-prompt", String(prompt));
   surface?.setCursorEnabled(!prompt);
-  if (session.visible && session.focused) focusSessionSurface(session, surface);
+  return true;
 }
 
 /**
@@ -1074,13 +1090,15 @@ export function ghosttyBlockGeometry(
 function attachGhosttySurface(
   session: GhosttySession,
   surface: GhosttySurface,
+  activated = false,
 ): void {
   if (!session.container) return;
   surface.attach(session.container);
   surface.setVisible(true);
   surface.setFocused(session.focused);
   applyBlockInputMode(session, surface);
-  if (session.focused) focusSessionSurface(session, surface);
+  if (session.focused && (activated || canRestoreTerminalFocus(session.leafId)))
+    focusSessionSurface(session, surface);
 }
 
 function createWebGlFallbackSurface(
