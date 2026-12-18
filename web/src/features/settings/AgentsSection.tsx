@@ -34,9 +34,12 @@ import {
 } from "@hugeicons/core-free-icons";
 import { listen } from "@tauri-apps/api/event";
 import {
+  createEffect,
   createSignal,
   type Element,
   For,
+  flush,
+  onCleanup,
   onSettled,
   Show,
   untrack,
@@ -350,6 +353,9 @@ function AgentEditorDialog(props: {
     untrack(() => ({ ...props.agent })),
   );
 
+  const edit = <K extends keyof Agent>(field: K, value: Agent[K]) =>
+    setDraft((current) => ({ ...current, [field]: value }));
+
   const isNew = () => !props.existing.some((a) => a.id === draft().id);
   const canSave = () =>
     draft().name.trim().length > 0 && draft().instructions.trim().length > 0;
@@ -373,7 +379,7 @@ function AgentEditorDialog(props: {
                     type="button"
                     aria-label={id}
                     aria-pressed={active() ? "true" : "false"}
-                    onClick={() => setDraft({ ...draft(), icon: id })}
+                    onClick={() => edit("icon", id)}
                     class={cn(
                       "flex size-7 items-center justify-center rounded-md border transition-colors",
                       active()
@@ -392,9 +398,7 @@ function AgentEditorDialog(props: {
             <Input
               aria-label="Name"
               value={draft().name}
-              onInput={(e) =>
-                setDraft({ ...draft(), name: e.currentTarget.value })
-              }
+              onInput={(e) => edit("name", e.currentTarget.value)}
               class="h-8 text-[12px]"
               placeholder="e.g. Test Engineer"
             />
@@ -405,9 +409,7 @@ function AgentEditorDialog(props: {
           <Input
             aria-label="Description"
             value={draft().description}
-            onInput={(e) =>
-              setDraft({ ...draft(), description: e.currentTarget.value })
-            }
+            onInput={(e) => edit("description", e.currentTarget.value)}
             placeholder="One line — shown in the agent picker"
             class="h-8 text-[12px]"
           />
@@ -417,9 +419,7 @@ function AgentEditorDialog(props: {
           <Textarea
             aria-label="Instructions"
             value={draft().instructions}
-            onInput={(e) =>
-              setDraft({ ...draft(), instructions: e.currentTarget.value })
-            }
+            onInput={(e) => edit("instructions", e.currentTarget.value)}
             placeholder="Persona & rules. Appended to Terax's core system prompt."
             class="min-h-40 resize-y text-[12px] leading-relaxed"
           />
@@ -427,7 +427,8 @@ function AgentEditorDialog(props: {
       </div>
       <EditorActions
         canSave={canSave()}
-        onSave={() => props.onSave(draft())}
+        draft={draft()}
+        onSave={props.onSave}
         onClose={props.onClose}
       />
     </Dialog>
@@ -535,27 +536,38 @@ function SnippetEditorDialog(props: {
       </div>
       <EditorActions
         canSave={canSave()}
-        onSave={() => props.onSave(draft())}
+        draft={draft()}
+        onSave={props.onSave}
         onClose={props.onClose}
       />
     </Dialog>
   );
 }
 
-function EditorActions(props: {
+function EditorActions<T>(props: {
   canSave: boolean;
-  onSave: () => Promise<unknown>;
+  draft: T;
+  onSave: (draft: T) => Promise<unknown>;
   onClose: () => void;
 }) {
+  let active = true;
+  onCleanup(() => {
+    active = false;
+  });
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal("");
   async function save() {
-    if (!props.canSave || saving()) return;
+    // Commit any edits and a previous Save click from the same event batch.
+    flush();
+    if (!active || !props.canSave || saving()) return;
+    const submitted = props.draft;
     setSaving(true);
     setError("");
     try {
-      await props.onSave();
-      props.onClose();
+      await props.onSave(submitted);
+      // A newer edit can still be queued when the save resolves.
+      flush();
+      if (active && props.draft === submitted) props.onClose();
     } catch (err) {
       setError(describeError(err));
     } finally {
@@ -587,27 +599,52 @@ function EditorActions(props: {
 
 function CustomInstructionsBlock(props: { value: string }) {
   const form = useSettings();
-  const [draft, setDraft] = createSignal<string | undefined>(undefined);
-  const text = () => draft() ?? props.value;
+  const [draft, setDraft] = createSignal<{
+    value: string;
+    revision?: number;
+  }>();
+  const [saving, setSaving] = createSignal(false);
+  const text = () => draft()?.value ?? props.value;
+  // The write can finish before the settings snapshot reaches this window.
+  createEffect(
+    () => {
+      const current = draft();
+      return current?.revision !== undefined &&
+        form.prefs.revision >= current.revision
+        ? current
+        : undefined;
+    },
+    (saved) => {
+      if (saved)
+        setDraft((current) => (current === saved ? undefined : current));
+    },
+  );
+  const save = () => {
+    flush();
+    if (saving()) return;
+    const submitted = draft();
+    setSaving(true);
+    form.submit(async () => {
+      try {
+        const revision = await form.updateWithRevision({
+          customInstructions: text(),
+        });
+        if (submitted) {
+          setDraft((current) =>
+            current === submitted ? { ...submitted, revision } : current,
+          );
+        }
+      } finally {
+        setSaving(false);
+      }
+    }, null);
+  };
   return (
     <div class="flex flex-col gap-2">
       <div class="flex items-center justify-between">
         <Label>Custom instructions</Label>
         <Show when={text() || draft() !== undefined}>
-          <Button
-            size="xs"
-            onClick={() => {
-              const value = text();
-              form.submit(async () => {
-                await form.update(
-                  { customInstructions: value },
-                  undefined,
-                  null,
-                );
-                if (draft() === value) setDraft(undefined);
-              });
-            }}
-          >
+          <Button size="xs" disabled={saving()} onClick={save}>
             Save
           </Button>
         </Show>
@@ -615,7 +652,7 @@ function CustomInstructionsBlock(props: { value: string }) {
       <Textarea
         aria-label="Custom instructions"
         value={text()}
-        onInput={(e) => setDraft(e.currentTarget.value)}
+        onInput={(e) => setDraft({ value: e.currentTarget.value })}
         placeholder="e.g. Always reply in concise bullet points. Prefer pnpm over npm. My machine is an M-series Mac."
         class="min-h-[100px] resize-y bg-card/60 font-sans text-[12px] leading-relaxed border border-border"
       />
