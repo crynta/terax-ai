@@ -1,7 +1,7 @@
 import { deleteBgImage, importBgImageFromFile } from "@/features/theme";
 import { Button } from "@/ui/button";
 import { Slider } from "@/ui/Slider";
-import { createSignal, Show } from "solid-js";
+import { createSignal, flush, Show } from "solid-js";
 import { SettingsError, useSettings } from "../form";
 
 export function BackgroundSettings() {
@@ -15,6 +15,8 @@ export function BackgroundSettings() {
   let input!: HTMLInputElement;
 
   const changeImage = (file?: File) => {
+    // A drop can arrive before the first change has disabled the picker.
+    flush();
     if (busy()) return;
     setImageError("");
     setBusy(true);
