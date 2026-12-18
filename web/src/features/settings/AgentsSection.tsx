@@ -34,6 +34,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { listen } from "@tauri-apps/api/event";
 import {
+  createEffect,
   createSignal,
   type Element,
   For,
@@ -597,27 +598,52 @@ function EditorActions<T>(props: {
 
 function CustomInstructionsBlock(props: { value: string }) {
   const form = useSettings();
-  const [draft, setDraft] = createSignal<string | undefined>(undefined);
-  const text = () => draft() ?? props.value;
+  const [draft, setDraft] = createSignal<{
+    value: string;
+    revision?: number;
+  }>();
+  const [saving, setSaving] = createSignal(false);
+  const text = () => draft()?.value ?? props.value;
+  // The write can finish before the settings snapshot reaches this window.
+  createEffect(
+    () => {
+      const current = draft();
+      return current?.revision !== undefined &&
+        form.prefs.revision >= current.revision
+        ? current
+        : undefined;
+    },
+    (saved) => {
+      if (saved)
+        setDraft((current) => (current === saved ? undefined : current));
+    },
+  );
+  const save = () => {
+    flush();
+    if (saving()) return;
+    const submitted = draft();
+    setSaving(true);
+    form.submit(async () => {
+      try {
+        const revision = await form.updateWithRevision({
+          customInstructions: text(),
+        });
+        if (submitted) {
+          setDraft((current) =>
+            current === submitted ? { ...submitted, revision } : current,
+          );
+        }
+      } finally {
+        setSaving(false);
+      }
+    }, null);
+  };
   return (
     <div class="flex flex-col gap-2">
       <div class="flex items-center justify-between">
         <Label>Custom instructions</Label>
         <Show when={text() || draft() !== undefined}>
-          <Button
-            size="xs"
-            onClick={() => {
-              const value = text();
-              form.submit(async () => {
-                await form.update(
-                  { customInstructions: value },
-                  undefined,
-                  null,
-                );
-                if (draft() === value) setDraft(undefined);
-              });
-            }}
-          >
+          <Button size="xs" disabled={saving()} onClick={save}>
             Save
           </Button>
         </Show>
@@ -625,7 +651,7 @@ function CustomInstructionsBlock(props: { value: string }) {
       <Textarea
         aria-label="Custom instructions"
         value={text()}
-        onInput={(e) => setDraft(e.currentTarget.value)}
+        onInput={(e) => setDraft({ value: e.currentTarget.value })}
         placeholder="e.g. Always reply in concise bullet points. Prefer pnpm over npm. My machine is an M-series Mac."
         class="min-h-[100px] resize-y bg-card/60 font-sans text-[12px] leading-relaxed border border-border"
       />

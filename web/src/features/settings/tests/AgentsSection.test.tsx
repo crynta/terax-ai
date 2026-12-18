@@ -7,7 +7,7 @@ import {
   screen,
   within,
 } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentsSection } from "../AgentsSection";
 import { SettingsProvider } from "../form";
@@ -16,17 +16,19 @@ const legacy = vi.hoisted(() => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/api/event", () => legacy);
 vi.mock("@/core/commands", () => ({
   commands: {
-    settingsUpdate: vi.fn(async () => null),
+    settingsUpdate: vi.fn(async () => 2),
   },
 }));
 vi.mock("@/core/settingsBindings", () => ({
   commands: { settingsAssistantLibrary: vi.fn(async () => null) },
 }));
+const initialSettings = { revision: 1, customInstructions: "Use pnpm" };
+const [settings, setSettings] = createSignal(initialSettings);
 vi.mock("@/core/state", () => ({
   useTopic: (name: string) => ({
-    value:
-      name === "settings"
-        ? { customInstructions: "Use pnpm" }
+    get value() {
+      return name === "settings"
+        ? settings()
         : {
             profiles: [
               {
@@ -48,10 +50,13 @@ vi.mock("@/core/state", () => ({
                 content: "Explain this",
               },
             ],
-          },
+          };
+    },
   }),
 }));
 beforeEach(() => {
+  setSettings(initialSettings);
+  flush();
   vi.clearAllMocks();
 });
 afterEach(cleanup);
@@ -91,6 +96,76 @@ it("reads the native library, changes a profile, and saves empty custom instruct
     { customInstructions: "" },
     null,
   );
+});
+
+it("saves the latest instructions once and preserves changes made during the write", async () => {
+  const view = open();
+  const field = view.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Custom instructions",
+  });
+  const button = view.getByRole<HTMLButtonElement>("button", { name: "Save" });
+  const update = vi.mocked(commands.settingsUpdate);
+  let done!: () => void;
+  const pending = new Promise<number>((resolve) => {
+    done = () => resolve(2);
+  });
+  update.mockReturnValueOnce(pending).mockResolvedValueOnce(3);
+  fireEvent.input(field, { target: { value: "Keep it short" } });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  flush();
+  expect(update).toHaveBeenCalledExactlyOnceWith(
+    { customInstructions: "Keep it short" },
+    null,
+  );
+  expect(button.disabled).toBe(true);
+  done();
+  fireEvent.input(field, { target: { value: "Keep it shorter" } });
+  await vi.waitFor(() => expect(button.disabled).toBe(false));
+  setSettings({ revision: 2, customInstructions: "Keep it short" });
+  flush();
+  expect(field.value).toBe("Keep it shorter");
+  fireEvent.click(button);
+  flush();
+  expect(button.disabled).toBe(true);
+  expect(update).toHaveBeenLastCalledWith(
+    { customInstructions: "Keep it shorter" },
+    null,
+  );
+  await vi.waitFor(() => expect(button.disabled).toBe(false));
+  expect(field.value).toBe("Keep it shorter");
+  setSettings({ revision: 3, customInstructions: "Keep it shorter" });
+  flush();
+  setSettings({
+    revision: 4,
+    customInstructions: "Updated from another window",
+  });
+  flush();
+  expect(field.isConnected).toBe(true);
+  await vi.waitFor(() =>
+    expect(field.value).toBe("Updated from another window"),
+  );
+});
+
+it("keeps the custom instructions ready to retry when saving fails", async () => {
+  const view = open();
+  const field = view.getByLabelText<HTMLTextAreaElement>("Custom instructions");
+  const save = view.getByRole<HTMLButtonElement>("button", { name: "Save" });
+  const update = vi.mocked(commands.settingsUpdate);
+  update.mockRejectedValueOnce(new Error("Write failed"));
+  fireEvent.input(field, { target: { value: "Review the diff" } });
+  fireEvent.click(save);
+  flush();
+  expect(save.disabled).toBe(true);
+  await vi.waitFor(() => expect(save.disabled).toBe(false));
+  expect(field.value).toBe("Review the diff");
+  fireEvent.click(save);
+  flush();
+  await vi.waitFor(() => expect(save.disabled).toBe(false));
+  expect(update.mock.calls).toEqual([
+    [{ customInstructions: "Review the diff" }, null],
+    [{ customInstructions: "Review the diff" }, null],
+  ]);
 });
 
 async function editEntry(label: string, title: string) {
