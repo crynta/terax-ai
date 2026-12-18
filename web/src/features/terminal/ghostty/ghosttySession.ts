@@ -9,6 +9,7 @@ import {
   disposeGhosttyBlocks,
   ghosttyBlocks,
 } from "@/features/terminal/ghostty/blockSessionRegistry";
+import { canRestoreTerminalFocus } from "@/features/terminal/ghostty/input/terminalFocus";
 import { loadSessionRenderer } from "@/features/terminal/ghostty/loadSessionRenderer";
 import { initializeSessionGeneration as startSessionInitialization } from "@/features/terminal/ghostty/sessionInitialization";
 import { BoundedPtyWriter } from "@/features/terminal/lib/BoundedPtyWriter";
@@ -107,6 +108,7 @@ export type GhosttySession = {
   disposed: boolean;
   generation: number;
   initializing: Promise<void> | null;
+  retrying: boolean;
   startup: GhosttyStartupTimings;
   font: TerminalFontSpec;
 };
@@ -194,7 +196,7 @@ export function mountGhosttySession(options: Attachment) {
     callbacks.onSearchReady?.(session.surface.searchController());
   }
   if (session.lastCwd !== null) callbacks.onCwd?.(session.lastCwd);
-  void initializeSession(session);
+  void initializeSession(session, document.activeElement);
   void updateSessionFont(session, font);
 
   const isAttached = () => !session.disposed && session.callbacks === callbacks;
@@ -270,7 +272,7 @@ function updatePresentation(
   if (!surface || session.rendererError) return;
   if (visible && session.container) {
     try {
-      attachGhosttySurface(session, surface);
+      attachGhosttySurface(session, surface, true);
     } catch (error) {
       reportRendererFailure(session, toError(error));
     }
@@ -311,20 +313,21 @@ export function ghosttySessionActions(leafId: number) {
       const session = sessions.get(leafId);
       if (session) applyThemeToSession(session);
     },
-    retry() {
+    async retry() {
       const session = sessions.get(leafId);
-      if (!session) return;
-      if (session.rendererError) {
-        void recoverGhosttyRenderer(session, session.generation);
-        return;
+      if (!session || session.retrying) return;
+      session.retrying = true;
+      try {
+        if (session.rendererError)
+          await recoverGhosttyRenderer(session, session.generation);
+        else await respawnGhosttySession(session);
+      } catch (error) {
+        if (session.disposed) return;
+        session.startupError = toError(error).message;
+        session.callbacks.onError?.(sessionFailure(session));
+      } finally {
+        session.retrying = false;
       }
-      void respawnGhosttySession(leafId).catch((error: unknown) => {
-        if (sessions.get(leafId) !== session) return;
-        session.callbacks.onError?.({
-          kind: "startup",
-          message: toError(error).message,
-        });
-      });
     },
   };
 }
@@ -461,36 +464,33 @@ export function disposeGhosttySession(leafId: number): boolean {
   session.model?.dispose();
   session.ptyResize.reset();
   session.writer.dispose();
-  void session.pty?.close();
+  void session.pty?.close().catch((error: unknown) => {
+    console.error("[terax] Ghostty PTY close failed:", error);
+  });
   session.pty = null;
   sessions.delete(leafId);
   forgetLeafPresentation(leafId);
   return true;
 }
 
-async function respawnGhosttySession(
-  leafId: number,
-  cwd?: string,
-): Promise<boolean> {
-  const session = sessions.get(leafId);
-  if (!session || session.disposed) return false;
+async function respawnGhosttySession(session: GhosttySession): Promise<void> {
   session.generation += 1;
   session.writer.detach();
   disposeSessionPresentation(session);
   await session.pty?.close();
+  if (session.disposed) return;
   session.pty = null;
   session.shellExited = false;
   session.promptIntegrated = false;
   session.commandRunning = false;
   session.commandTracked = false;
   session.lastCwd = null;
-  session.initialCwd = cwd ?? session.initialCwd;
   session.startupError = null;
   session.rendererError = null;
   session.callbacks.onError?.(null);
   session.initializing = null;
-  await initializeSession(session);
-  return true;
+  // Retry reuses the pane. It has no launcher to take focus back from.
+  await initializeSession(session, null);
 }
 
 function disposeSessionPresentation(session: GhosttySession): void {
@@ -569,6 +569,7 @@ function ensureSession(
     disposed: false,
     generation: 0,
     initializing: null,
+    retrying: false,
     startup: createStartupTimings(),
     font,
   };
@@ -576,13 +577,17 @@ function ensureSession(
   return session;
 }
 
-function initializeSession(session: GhosttySession): Promise<void> {
+function initializeSession(
+  session: GhosttySession,
+  launcher: Element | null,
+): Promise<void> {
   return startSessionInitialization(
     session,
     (generation) =>
       initializeTerminalCore(
         session.nativeInitFailed ? "adapted" : selectedTerminalCore(),
-        (kind) => initializeSessionGeneration(session, generation, kind),
+        (kind) =>
+          initializeSessionGeneration(session, generation, kind, launcher),
         () => !session.disposed && generation === session.generation,
         (error) => {
           session.nativeInitFailed = true;
@@ -610,6 +615,7 @@ async function initializeSessionGeneration(
   session: GhosttySession,
   generation: number,
   core: TerminalCoreKind,
+  launcher: Element | null,
 ): Promise<void> {
   const preferences = session.services.getPreferences();
   const startup = createStartupTimings();
@@ -743,7 +749,15 @@ async function initializeSessionGeneration(
     blockSession.cellHeight = () => session.surface?.cellSize().height ?? 0;
     // The shell/prompt input switch only depends on the block mode, so it runs
     // when the mode changes instead of after every PTY chunk.
-    blockSession.modeEffect = () => applyBlockInputMode(session);
+    blockSession.modeEffect = () => {
+      if (
+        applyBlockInputMode(session) &&
+        session.visible &&
+        session.focused &&
+        canRestoreTerminalFocus(session.leafId)
+      )
+        focusSessionSurface(session, session.surface);
+    };
   }
   await blockSession?.attach(model, () => session.surface?.requestFrame());
   if (!alive()) return;
@@ -847,7 +861,11 @@ async function initializeSessionGeneration(
 
   if (session.visible && session.container) {
     try {
-      attachGhosttySurface(session, surface);
+      attachGhosttySurface(
+        session,
+        surface,
+        document.activeElement === launcher,
+      );
     } catch (error) {
       if (surface.backend !== "ghostty-webgpu") throw error;
       try {
@@ -1033,17 +1051,17 @@ function focusSessionSurface(
 function applyBlockInputMode(
   session: GhosttySession,
   surface = session.surface,
-): void {
+): boolean {
   const input = surface?.inputElement();
   const blocks = ghosttyBlocks(session.leafId);
-  if (!input || !blocks) return;
+  if (!input || !blocks) return false;
   const prompt = blocks.getMode() === "prompt";
   const previous = input.getAttribute("data-terax-block-prompt");
-  if (previous === String(prompt)) return;
+  if (previous === String(prompt)) return false;
   if (previous !== null) session.input?.cancelPendingPastes();
   input.setAttribute("data-terax-block-prompt", String(prompt));
   surface?.setCursorEnabled(!prompt);
-  if (session.visible && session.focused) focusSessionSurface(session, surface);
+  return true;
 }
 
 /**
@@ -1074,13 +1092,15 @@ export function ghosttyBlockGeometry(
 function attachGhosttySurface(
   session: GhosttySession,
   surface: GhosttySurface,
+  activated = false,
 ): void {
   if (!session.container) return;
   surface.attach(session.container);
   surface.setVisible(true);
   surface.setFocused(session.focused);
   applyBlockInputMode(session, surface);
-  if (session.focused) focusSessionSurface(session, surface);
+  if (session.focused && (activated || canRestoreTerminalFocus(session.leafId)))
+    focusSessionSurface(session, surface);
 }
 
 function createWebGlFallbackSurface(

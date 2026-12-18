@@ -210,6 +210,150 @@ describe("shared terminal session", () => {
     expect(cancelPendingPastes).toHaveBeenCalledOnce();
   });
 
+  it("focuses a new terminal when the control that opened it still has focus", async () => {
+    const launcher = document.body.appendChild(
+      document.createElement("button"),
+    );
+    try {
+      launcher.focus();
+      mount(document.createElement("div")).setPresentation(true, true);
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      expect(renderer.focus).toHaveBeenCalledOnce();
+    } finally {
+      launcher.remove();
+    }
+  });
+
+  it("leaves search focused while a terminal loads and accepts an explicit focus request", async () => {
+    const find = document.body.appendChild(document.createElement("input"));
+    try {
+      mount(document.createElement("div")).setPresentation(true, true);
+      find.focus();
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      expect(renderer.focus).not.toHaveBeenCalled();
+      ghosttySessionActions(leafId).focus();
+      expect(renderer.focus).toHaveBeenCalledOnce();
+    } finally {
+      find.remove();
+    }
+  });
+
+  it.each(["before", "during"])(
+    "keeps Find focused if it opens %s PTY shutdown",
+    async (when) => {
+      const find = document.body.appendChild(document.createElement("input"));
+      try {
+        mount(document.createElement("div")).setPresentation(true, true);
+        expect(await whenGhosttySessionReady(leafId)).toBe(true);
+        renderer.focus.mockClear();
+
+        if (when === "before") find.focus();
+        const retry = ghosttySessionActions(leafId).retry();
+        expect(close).toHaveBeenCalledOnce();
+        if (when === "during") find.focus();
+        await retry;
+        expect(openPty).toHaveBeenCalledTimes(2);
+        expect(await whenGhosttySessionReady(leafId)).toBe(true);
+        expect(renderer.focus).not.toHaveBeenCalled();
+      } finally {
+        find.remove();
+      }
+    },
+  );
+
+  it("starts just one replacement terminal when Retry is pressed twice", async () => {
+    mount(document.createElement("div")).setPresentation(true, true);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    renderer.focus.mockClear();
+    const actions = ghosttySessionActions(leafId);
+    await Promise.all([actions.retry(), actions.retry()]);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    expect(close).toHaveBeenCalledOnce();
+    expect(openPty).toHaveBeenCalledTimes(2);
+    expect(renderer.focus).toHaveBeenCalledOnce();
+  });
+
+  it("does not restart a terminal closed during Retry", async () => {
+    mount(document.createElement("div")).setPresentation(true, true);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    const retry = ghosttySessionActions(leafId).retry();
+    disposeGhosttySession(leafId);
+    await retry;
+    expect(native).toHaveBeenCalledOnce();
+    expect(openPty).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a failed close visible across a remount until Retry succeeds", async () => {
+    const onError = vi.fn();
+    const pane = mount(document.createElement("div"), { onError });
+    pane.setPresentation(true, true);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    close.mockRejectedValueOnce(new Error("Cannot close PTY"));
+    const actions = ghosttySessionActions(leafId);
+    await actions.retry();
+    expect(onError).toHaveBeenLastCalledWith({
+      kind: "startup",
+      message: "Cannot close PTY",
+    });
+    expect(openPty).toHaveBeenCalledOnce();
+
+    pane.dispose();
+    const onRemount = vi.fn();
+    mount(document.createElement("div"), {
+      onError: onRemount,
+    }).setPresentation(true, true);
+    expect(onRemount).toHaveBeenLastCalledWith({
+      kind: "startup",
+      message: "Cannot close PTY",
+    });
+    await actions.retry();
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    expect(onRemount).toHaveBeenLastCalledWith(null);
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(openPty).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not interrupt typing in search when a block command finishes", async () => {
+    const attach = vi
+      .spyOn(GhosttyBlockSession.prototype, "attach")
+      .mockResolvedValue();
+    const input = vi
+      .spyOn(renderer, "inputElement")
+      .mockReturnValue(document.createElement("textarea"));
+    const find = document.body.appendChild(document.createElement("input"));
+    try {
+      mount(document.createElement("div"), {}, true).setPresentation(
+        true,
+        true,
+      );
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      const blocks = ghosttyBlocks(leafId);
+      if (!blocks?.modeEffect) throw new Error("Missing block input switch");
+      const mode = vi.spyOn(blocks, "getMode");
+      mode.mockReturnValue("running");
+      blocks.modeEffect();
+      const focus = vi.fn();
+      blocks.focus = focus;
+      find.focus();
+      mode.mockReturnValue("prompt");
+      blocks.modeEffect();
+      expect(focus).not.toHaveBeenCalled();
+      renderer.focus.mockClear();
+      mode.mockReturnValue("running");
+      blocks.modeEffect();
+      expect(renderer.focus).not.toHaveBeenCalled();
+      find.blur();
+      mode.mockReturnValue("prompt");
+      blocks.modeEffect();
+      expect(focus).toHaveBeenCalledOnce();
+      mode.mockRestore();
+    } finally {
+      find.remove();
+      input.mockRestore();
+      attach.mockRestore();
+    }
+  });
+
   it("drops pending pastes when input switches between a CLI and the block prompt", async () => {
     const attach = vi
       .spyOn(GhosttyBlockSession.prototype, "attach")

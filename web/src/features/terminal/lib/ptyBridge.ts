@@ -265,7 +265,7 @@ export function createPtyBridge(deps: PtyBridgeServices) {
     }
     receiver.start();
 
-    let closed = false;
+    let closing: Promise<unknown> | null = null;
     const headers = { "x-pty-id": String(sessionId) };
 
     return {
@@ -284,13 +284,16 @@ export function createPtyBridge(deps: PtyBridgeServices) {
         await ipc.resize(sessionId, c, r);
       },
       setColors: async (next) => {
-        if (!closed) await ipc.setColors(sessionId, next);
+        if (!released) await ipc.setColors(sessionId, next);
       },
       close: async () => {
-        if (closed) return;
-        closed = true;
         releaseHandlers();
-        await ipc.close(sessionId);
+        // Share one close until it fails. Retry must still reach the old PTY.
+        closing ??= ipc.close(sessionId).catch((error: unknown) => {
+          closing = null;
+          throw error;
+        });
+        await closing;
       },
     };
   };
