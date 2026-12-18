@@ -7,6 +7,8 @@ import {
   within,
 } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
+import { emit } from "@tauri-apps/api/event";
+import { LSP_SERVER_FOUND } from "@/core/lspPresets";
 import { afterEach, expect, it, vi } from "vitest";
 import defaults from "../../../../../src-tauri/crates/terax-state/src/settings/tests/fixtures/defaults.json";
 import { EditorSection } from "../EditorSection";
@@ -15,6 +17,7 @@ import { SettingsProvider } from "../form";
 const topic = vi.hoisted(() => ({
   read: () => ({}) as unknown as Settings_Serialize,
 }));
+vi.mock("@tauri-apps/api/event", () => ({ emit: vi.fn(async () => {}) }));
 vi.mock("@/core/state", () => ({
   useTopic: (name: string) => {
     expect(name).toBe("settings");
@@ -38,6 +41,7 @@ vi.mock("@/core/commands", () => ({
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
 function mount(overrides: Partial<Settings_Serialize> = {}) {
@@ -183,12 +187,13 @@ it("offers installation for an undetected preset and enables it when rediscovere
 });
 
 it("reuses detection across visits and ignores an older detection after a fresh check", async () => {
+  const warn = vi.spyOn(console, "warn");
   const { view } = mount();
   await view.findByText("rust-analyzer (rs) - /opt/bin/rust-analyzer");
   view.unmount();
   vi.mocked(commands.lspDetect).mockClear();
 
-  const next = mount().view;
+  const next = mount({ lspActivation: { "rust-analyzer": "enabled" } }).view;
   expect(
     next.getByText("rust-analyzer (rs) - /opt/bin/rust-analyzer"),
   ).toBeTruthy();
@@ -208,9 +213,20 @@ it("reuses detection across visits and ignores an older detection after a fresh 
   expect(commands.lspDetect).toHaveBeenCalledTimes(2);
   await next.findByText("rust-analyzer (rs) - /new/rust-analyzer");
   finishOld("/old/rust-analyzer");
-  await Promise.resolve();
+  await vi.waitFor(() =>
+    expect(vi.mocked(commands.lspDetect).mock.settledResults[0].type).toBe(
+      "fulfilled",
+    ),
+  );
   flush();
   expect(
     next.getByText("rust-analyzer (rs) - /new/rust-analyzer"),
   ).toBeTruthy();
+  expect(emit).toHaveBeenCalledExactlyOnceWith(
+    LSP_SERVER_FOUND,
+    "rust-analyzer",
+  );
+  expect(warn.mock.calls.flat().map(String).join(" ")).not.toMatch(
+    /STRICT_READ_UNTRACKED|untracked reactive read/i,
+  );
 });

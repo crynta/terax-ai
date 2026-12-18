@@ -1,22 +1,33 @@
 import { commands as editorCommands } from "@/core/editorBindings";
-import { commands } from "@/core/commands";
+import { commands, type Settings_Serialize } from "@/core/commands";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
+import { listen } from "@tauri-apps/api/event";
+import { LSP_SERVER_FOUND } from "@/core/lspPresets";
 import { afterEach, expect, it, vi } from "vitest";
 import { toast } from "@/ui/toast";
-import { LspProvider } from "../editorLsp";
+import defaults from "../../../../../src-tauri/crates/terax-state/src/settings/tests/fixtures/defaults.json";
+import { createEditorLsp, LspProvider, useLspRuntime } from "../editorLsp";
+import { createLspSessionController } from "../sessionController";
 import { LspStatusPill } from "../LspStatusPill";
 
+vi.mock("../sessionController", { spy: true });
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => vi.fn()),
+}));
 vi.mock("@/core/editorBindings", () => ({ commands: { lspProbe: vi.fn() } }));
 vi.mock("@/core/commands", () => ({
   commands: {
     settingsSetLspActivation: vi.fn().mockResolvedValue(null),
+    lspResolveRoot: vi.fn(),
   },
 }));
 
 afterEach(() => {
   cleanup();
+  vi.mocked(editorCommands.lspProbe).mockReset();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
 it("offers to enable a detected server through typed settings IPC", async () => {
@@ -109,4 +120,239 @@ it("reports a rejected recheck and lets the user retry", async () => {
   } finally {
     report.mockRestore();
   }
+});
+
+it.each(["cached", "pending", "already enabled"])(
+  "discovers a newly installed server from Settings (%s)",
+  async (initial) => {
+    const command = "typescript-language-server";
+    const path = "/bin/typescript-language-server";
+    const [settings, setSettings] = createSignal({
+      ...defaults,
+      schemaVersion: 1,
+      lspActivation:
+        initial === "already enabled" ? { typescript: "enabled" } : {},
+    } as Settings_Serialize);
+    let miss!: (path: null) => void;
+    const probe = vi
+      .mocked(editorCommands.lspProbe)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          miss = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(path);
+    const resolveRoot = vi
+      .mocked(commands.lspResolveRoot)
+      .mockResolvedValue(null);
+    function Editor() {
+      for (const tabId of [1, 2]) {
+        createEditorLsp(() => ({
+          tabId,
+          path: `/project/file${tabId}.ts`,
+          langId: "ts",
+          environment: { kind: "local" },
+          settings: settings(),
+          ready: true,
+        }));
+      }
+      return <LspStatusPill filePath="/project/file1.ts" />;
+    }
+    const ui = render(() => (
+      <LspProvider native settings={settings()} environment={{ kind: "local" }}>
+        <Editor />
+      </LspProvider>
+    ));
+    flush();
+    await vi.waitFor(() =>
+      expect(probe).toHaveBeenCalledExactlyOnceWith(command, false),
+    );
+    if (initial === "already enabled") {
+      miss(null);
+      expect(listen).toHaveBeenCalledExactlyOnceWith(
+        LSP_SERVER_FOUND,
+        expect.any(Function),
+      );
+      const handle = vi.mocked(listen).mock.calls[0][1];
+      handle({ event: LSP_SERVER_FOUND, id: 1, payload: "typescript" });
+      flush();
+    } else if (initial === "cached") {
+      miss(null);
+      await ui.findByRole("button", { name: "Install TypeScript LSP" });
+    }
+    setSettings((current) => ({
+      ...current,
+      lspActivation: { typescript: "enabled" },
+    }));
+    flush();
+    await vi.waitFor(() => expect(resolveRoot).toHaveBeenCalledTimes(2));
+    const notify = vi.mocked(listen).mock.calls[0][1];
+    notify({ event: LSP_SERVER_FOUND, id: 2, payload: "typescript" });
+    flush();
+    if (initial === "pending") {
+      miss(null);
+      await vi.waitFor(() =>
+        expect(probe.mock.settledResults[0].type).toBe("fulfilled"),
+      );
+    }
+    setSettings((current) => ({ ...current, lspActivation: {} }));
+    flush();
+    await ui.findByRole("button", { name: "Enable TypeScript LSP" });
+    expect(probe.mock.calls).toEqual([
+      [command, false],
+      [command, true],
+    ]);
+  },
+);
+
+function mountRuntime() {
+  let runtime!: NonNullable<ReturnType<typeof useLspRuntime>>;
+  function Capture() {
+    const value = useLspRuntime();
+    if (!value) throw new Error("Missing LSP provider");
+    runtime = value;
+    return null;
+  }
+  const settings = {
+    ...defaults,
+    schemaVersion: 1,
+    lspActivation: { typescript: "enabled" },
+  } as Settings_Serialize;
+  render(() => (
+    <LspProvider native settings={settings} environment={{ kind: "local" }}>
+      <Capture />
+      <LspStatusPill filePath="/project/main.ts" />
+    </LspProvider>
+  ));
+  flush();
+  return runtime;
+}
+
+it.each(["found", "missing", "closed"])(
+  "handles a Settings notification during a refresh (%s)",
+  async (result) => {
+    const command = "typescript-language-server";
+    const path = "/bin/typescript-language-server";
+    const { detect, load, status } = mountRuntime();
+    await load();
+    let finish!: (value: string | null) => void;
+    const probe = vi
+      .mocked(editorCommands.lspProbe)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(path);
+    const refresh = detect(command, true);
+    const notify = vi.mocked(listen).mock.calls[0][1];
+    for (const id of [1, 2])
+      notify({ event: LSP_SERVER_FOUND, id, payload: "typescript" });
+    flush();
+    expect(status.generations.typescript).toBeUndefined();
+    if (result === "closed") cleanup();
+    finish(result === "found" ? path : null);
+    await refresh;
+    await Promise.resolve();
+    flush();
+    expect(probe).toHaveBeenCalledOnce();
+    expect(status.generations.typescript).toBe(
+      result === "missing" ? 1 : undefined,
+    );
+    if (result === "closed") return;
+    await expect(
+      Promise.all([detect(command), detect(command)]),
+    ).resolves.toEqual([path, path]);
+    expect(probe).toHaveBeenCalledTimes(result === "missing" ? 2 : 1);
+    expect(probe).toHaveBeenLastCalledWith(command, true);
+  },
+);
+
+it("unsubscribes if a listener finishes registering after the editor closes", async () => {
+  let register!: (stop: () => void) => void;
+  vi.mocked(listen).mockReturnValueOnce(
+    new Promise((resolve) => {
+      register = resolve;
+    }),
+  );
+  const { load } = mountRuntime();
+  await load();
+  cleanup();
+  const stop = vi.fn();
+  register(stop);
+  await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+});
+
+it("shares ongoing probes and caches both missing and detected servers until a recheck", async () => {
+  const warn = vi.spyOn(console, "warn");
+  const { detect } = mountRuntime();
+  const probe = vi
+    .mocked(editorCommands.lspProbe)
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce("/bin/gopls");
+  expect(await Promise.all([detect("gopls"), detect("gopls")])).toEqual([
+    null,
+    null,
+  ]);
+  flush();
+  await expect(detect("gopls")).resolves.toBeNull();
+  expect(probe).toHaveBeenCalledOnce();
+  await expect(detect("gopls", true)).resolves.toBe("/bin/gopls");
+  flush();
+  await expect(detect("gopls")).resolves.toBe("/bin/gopls");
+  expect(probe.mock.calls).toEqual([
+    ["gopls", false],
+    ["gopls", true],
+  ]);
+  expect(warn.mock.calls.flat().map(String).join(" ")).not.toMatch(
+    /STRICT_READ_UNTRACKED|untracked reactive read/i,
+  );
+});
+
+it("updates the active session without requesting a restart during quiet cleanup", async () => {
+  const { load, status } = mountRuntime();
+  const service = await load();
+  expect(await load()).toBe(service);
+  expect(createLspSessionController).toHaveBeenCalledOnce();
+  const [{ runtime }] = vi.mocked(createLspSessionController).mock.calls[0];
+  const session = {
+    key: "typescript\u0000/project",
+    presetId: "typescript",
+    root: "/project",
+  };
+  runtime.upsertSession({ ...session, status: "starting" });
+  flush();
+  expect(screen.getByTitle("Language server starting")).toBeTruthy();
+  runtime.upsertSession({ ...session, status: "running" });
+  flush();
+  expect(screen.getByTitle("Language server active")).toBeTruthy();
+  expect(Object.keys(status.sessions)).toEqual([session.key]);
+  runtime.removeSessionQuiet(session.key);
+  flush();
+  expect(screen.queryByTitle("Language server active")).toBeNull();
+  expect(status.generations.typescript).toBeUndefined();
+  runtime.upsertSession({ ...session, status: "running" });
+  runtime.removeSession(session.key, session.presetId);
+  flush();
+  expect(status.sessions[session.key]).toBeUndefined();
+  expect(status.generations.typescript).toBe(1);
+});
+
+it("clears only the restarted server's failure and advances its generation", async () => {
+  const { load, status } = mountRuntime();
+  const service = await load();
+  const [{ runtime }] = vi.mocked(createLspSessionController).mock.calls[0];
+  runtime.setFailed("typescript", "Server exited");
+  runtime.setFailed("rust-analyzer", "Other session");
+  runtime.bumpGeneration("rust-analyzer");
+  runtime.bumpGeneration("typescript");
+  flush();
+  expect(screen.getByTitle("Language server stopped")).toBeTruthy();
+  await service.restartPresetSessions("typescript");
+  flush();
+  expect(screen.queryByTitle("Language server stopped")).toBeNull();
+  expect(status.failures.typescript).toBeUndefined();
+  expect(status.failures["rust-analyzer"]).toBe("Other session");
+  expect(status.generations.typescript).toBe(2);
+  expect(status.generations["rust-analyzer"]).toBe(1);
 });
