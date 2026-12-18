@@ -112,10 +112,6 @@ fn parse_launch_target() -> LaunchTarget {
     resolve_launch_target(entries)
 }
 
-const fn settings_always_on_top(is_macos: bool) -> bool {
-    !is_macos
-}
-
 #[tauri::command]
 #[specta::specta]
 async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Result<(), String> {
@@ -125,10 +121,14 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     };
 
     if let Some(window) = app.get_webview_window("settings") {
-        #[cfg(not(target_os = "macos"))]
-        let _ = window.set_always_on_top(true);
-        let _ = window.show();
-        let _ = window.set_focus();
+        #[cfg(windows)]
+        if window.is_minimized().map_err(|e| e.to_string())? {
+            window.unminimize().map_err(|e| e.to_string())?;
+        }
+        #[cfg(windows)]
+        let _ = modules::settings::window::fit_to_work_area(&window);
+        window.show().map_err(|e| e.to_string())?;
+        window.set_focus().map_err(|e| e.to_string())?;
         if let Some(t) = tab.as_deref().filter(|s| !s.is_empty()) {
             // emit() serializes via JSON — no string-escape footgun, unlike
             // eval() with format!(). Frontend listens via Tauri event API.
@@ -137,22 +137,22 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
         return Ok(());
     }
 
+    let minimum = modules::settings::MIN_WINDOW_SIZE;
     let builder = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App(url_path.into()))
         .title("Settings")
         .inner_size(900.0, 700.0)
-        .min_inner_size(820.0, 620.0)
+        .min_inner_size(minimum.width, minimum.height)
         .resizable(true)
-        .visible(false)
-        .always_on_top(settings_always_on_top(cfg!(target_os = "macos")));
+        .visible(false);
 
-    // A normal-level child stays above Terax but recedes with the app on macOS.
-    // Never combine the macOS parent with always_on_top; that breaks WebView
-    // compositing and can hide Settings behind the main window (#33, #957).
-    let builder = if let Some(main) = app.get_webview_window("main") {
-        builder.parent(&main).map_err(|e| e.to_string())?
-    } else {
-        builder
-    };
+    // The owner keeps Settings above Terax at the normal window level.
+    let main = app
+        .get_webview_window("main")
+        .ok_or("Terax window closed")?;
+    let builder = builder.parent(&main).map_err(|e| e.to_string())?;
+
+    #[cfg(windows)]
+    let builder = builder.prevent_overflow();
 
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -164,8 +164,10 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let builder = builder.decorations(false).transparent(true);
 
-    #[cfg_attr(windows, allow(unused_variables))]
     let window = builder.build().map_err(|e| e.to_string())?;
+
+    #[cfg(windows)]
+    let _ = modules::settings::window::fit_to_work_area(&window);
 
     // Some Linux compositors (GNOME/Mutter with CSD-by-default) ignore the
     // builder-time decorations flag — re-assert it after realize.
@@ -175,7 +177,7 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     }
 
     #[cfg(target_os = "macos")]
-    if let Some(main) = app.get_webview_window("main") {
+    {
         if let (Ok(main_pos), Ok(main_size), Ok(settings_size)) = (
             main.outer_position(),
             main.outer_size(),
@@ -769,9 +771,13 @@ pub fn run() {
         });
 }
 
+#[cfg(all(test, windows))]
+#[path = "tests/settings_window.rs"]
+mod settings_window_tests;
+
 #[cfg(test)]
 mod launch_target_tests {
-    use super::{resolve_launch_target, settings_always_on_top, LaunchEntry, LaunchTarget};
+    use super::{resolve_launch_target, LaunchEntry, LaunchTarget};
     use std::path::PathBuf;
 
     #[test]
@@ -816,11 +822,5 @@ mod launch_target_tests {
         ]);
         assert_eq!(out.dir.as_deref(), Some("/workspace"));
         assert_eq!(out.files, vec!["/other/x.rs".to_string()]);
-    }
-
-    #[test]
-    fn settings_float_only_outside_macos() {
-        assert!(!settings_always_on_top(true));
-        assert!(settings_always_on_top(false));
     }
 }

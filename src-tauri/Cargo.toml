@@ -158,6 +158,9 @@ windows-sys = { version = "0.101", features = [
 	"Win32_UI_Shell",
 ] }
 
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.101", features = ["Win32_UI_WindowsAndMessaging"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Already in the tree via tauri; used directly for the file clipboard.
 gtk = "0.18"
