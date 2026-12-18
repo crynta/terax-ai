@@ -181,7 +181,9 @@ it("prefills an existing handle and keeps its identity on save", async () => {
   const handle = dialog.getByLabelText("Handle") as HTMLInputElement;
   expect(handle.value).toBe("explain");
   fireEvent.input(handle, { target: { value: "  Explain  MORE!! " } });
+  fireEvent.blur(handle);
   flush();
+  expect(handle.value).toBe("explain-more");
   fireEvent.click(dialog.getByRole("button", { name: "Save" }));
   expect(library.settingsAssistantLibrary).toHaveBeenCalledWith({
     kind: "saveSnippet",

@@ -485,7 +485,10 @@ function SnippetEditorDialog(props: {
                 aria-label="Handle"
                 defaultValue={props.snippet.handle}
                 onBlur={(e) => {
-                  e.currentTarget.value = draft().handle;
+                  // The last input can still be queued when focus moves.
+                  e.currentTarget.value = normalizeHandle(
+                    e.currentTarget.value,
+                  );
                 }}
                 onInput={(e) =>
                   edit("handle", normalizeHandle(e.currentTarget.value))
