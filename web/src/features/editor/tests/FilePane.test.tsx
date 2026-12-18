@@ -6,7 +6,7 @@ import { search } from "@codemirror/search";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
-import { createSignal, flush, onSettled } from "solid-js";
+import { createEffect, createSignal, flush, onSettled } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 
 const native = vi.hoisted(() => ({
@@ -79,6 +79,13 @@ vi.mock("@/features/editor/CodeEditor", () => ({
     onChange(value: string): void;
     onViewChange(view: EditorView | null): void;
   }) => {
+    const [value, setValue] = createSignal("");
+    createEffect(
+      () => props.content,
+      (content) => {
+        setValue(content);
+      },
+    );
     onSettled(() => {
       if (native.view) props.onViewChange(native.view);
       return () => props.onViewChange(null);
@@ -86,8 +93,12 @@ vi.mock("@/features/editor/CodeEditor", () => ({
     return (
       <textarea
         aria-label="File editor"
-        value={props.content}
-        onInput={(event) => props.onChange(event.currentTarget.value)}
+        value={value()}
+        onInput={(event) => {
+          const content = event.currentTarget.value;
+          setValue(content);
+          props.onChange(content);
+        }}
       />
     );
   },
@@ -235,6 +246,48 @@ it("moves a dirty buffer and filesystem observers with a retargeted tab", async 
     "my draft\n",
     native.version,
     env,
+  );
+});
+
+it("keeps a draft for equivalent workspace snapshots and resets it for another distro", async () => {
+  const env = { kind: "wsl" as const, distro: "Debian" };
+  const [workspace, setWorkspace] = createSignal(env);
+  const ui = render(() => (
+    <FilePane
+      kind="editor"
+      tab={tab}
+      visible
+      workspace={workspace()}
+      registerCapabilities={() => () => {}}
+    />
+  ));
+  const editor = await ui.findByRole("textbox", { name: "File editor" });
+  fireEvent.input(editor, { target: { value: "my draft\n" } });
+  setWorkspace({ ...env });
+  flush();
+  expect(ui.getByDisplayValue("my draft")).toBe(editor);
+  expect(commands.fsWatchAdd).toHaveBeenCalledOnce();
+  expect(commands.fsWatchRemove).not.toHaveBeenCalledWith(
+    ["/root"],
+    [tab.path],
+    env,
+  );
+
+  const next = { kind: "wsl", distro: "Ubuntu" } as const;
+  setWorkspace(next);
+  flush();
+  expect(await ui.findByDisplayValue("on disk")).toBeTruthy();
+  expect(commands.fsWatchAdd).toHaveBeenLastCalledWith(
+    ["/root"],
+    [tab.path],
+    next,
+  );
+  await vi.waitFor(() =>
+    expect(commands.fsWatchRemove).toHaveBeenCalledWith(
+      ["/root"],
+      [tab.path],
+      env,
+    ),
   );
 });
 
