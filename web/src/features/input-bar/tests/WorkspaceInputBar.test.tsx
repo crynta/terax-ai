@@ -17,6 +17,46 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("dismisses the provider banner locally and keeps Escape available to the terminal", () => {
+  const close = vi.fn();
+  const connect = vi.fn();
+  const [visible, setVisible] = createSignal(true);
+  const [loading, setLoading] = createSignal(true);
+  const ui = render(() => (
+    <WorkspaceInputBar
+      native={false}
+      block={false}
+      terminal
+      cwd="/repo"
+      home="/home/dev"
+      assistantVisible={visible()}
+      providerConfigured={false}
+      providersLoading={loading()}
+      onMode={close}
+      onConnect={connect}
+    />
+  ));
+  expect(ui.queryByText("Connect provider")).toBeNull();
+  setLoading(false);
+  flush();
+  const button = ui.getByRole("button", { name: "Connect provider" });
+  fireEvent.click(button);
+  expect(connect).toHaveBeenCalledOnce();
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  fireEvent.keyDown(button, { key: "Escape", isComposing: true });
+  expect(close).not.toHaveBeenCalled();
+  expect(fireEvent.keyDown(button, { key: "Escape" })).toBe(false);
+  fireEvent.click(ui.getByRole("button", { name: "Close AI panel" }));
+  expect(close.mock.calls).toEqual([["shell"], ["shell"]]);
+  setVisible(false);
+  flush();
+  expect(
+    ui.container
+      .querySelector("[data-ai-input-bar]")
+      ?.getAttribute("data-state"),
+  ).toBe("closed");
+});
+
 it("keeps a block tab footer open and renders live OS, directory, branch and shell chips", async () => {
   const [branch, setBranch] = createSignal("main");
   const { getByText, getByTitle, container } = render(() => (

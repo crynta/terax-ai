@@ -223,16 +223,20 @@ export function App(props: {
   createEffect(
     () =>
       awaitingProvider() && providers.ready()
-        ? providers.configured()
+        ? {
+            configured: providers.configured(),
+            open: assistantVisible() || mini(),
+          }
         : undefined,
-    (configured) => {
-      if (configured === undefined) return;
+    (status) => {
+      if (!status) return;
       setAwaitingProvider(false);
-      if (!configured) {
-        setAssistantVisible(true);
-        setMini(false);
+      if (!status.configured) {
         setSelection(undefined);
         setAttachment(undefined);
+        if (!status.open) return;
+        setAssistantVisible(true);
+        setMini(false);
         settings("models");
       }
     },
@@ -261,13 +265,17 @@ export function App(props: {
   }
 
   const toggleAssistant = () => {
-    if (assistantVisible() && providers.configured())
-      setAssistantVisible(false);
+    if (assistantVisible() && (!blockTab() || providers.configured()))
+      setInputMode("shell");
     else openAssistant();
   };
   const setInputMode = (mode: InputMode) => {
-    if (mode === "ai") openAssistant();
-    else setAssistantVisible(false);
+    if (mode === "ai") return openAssistant();
+    setAssistantVisible(false);
+    if (blockTab()) return;
+    // Return to the editing surface without activating a search field.
+    const pane = paneRuntime.terminal() ?? paneRuntime.editor();
+    pane?.search?.focus();
   };
   const [visible, setVisible] = createSignal<{
     tab: number;
