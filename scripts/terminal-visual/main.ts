@@ -368,6 +368,19 @@ async function settle(): Promise<void> {
     const pending = (surface.diagnostics() as { pendingGlyphs?: number }).pendingGlyphs ?? 0;
     if (pending === 0) break;
   }
+  // The pane keeps its background over the canvas until the first GPU frame
+  // completes. Animation callbacks alone can run ahead of a software adapter.
+  if (surfaceKind === "webgpu" && readback.device) {
+    let timer: number | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => reject(new Error("WebGPU did not finish drawing within 10 seconds")), 10_000);
+    });
+    try {
+      await Promise.race([readback.device.queue.onSubmittedWorkDone(), timeout]);
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
   await frames(2);
 }
 
