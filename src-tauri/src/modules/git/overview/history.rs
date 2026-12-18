@@ -57,6 +57,8 @@ pub(super) fn metadata(
             &[
                 "log",
                 "--no-walk=unsorted",
+                // A missing detached tip must not discard the rest of the batch.
+                "--ignore-missing",
                 "--no-show-signature",
                 "--no-decorate",
                 "--format=%H %ct",

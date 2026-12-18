@@ -71,6 +71,36 @@ fn broken_remote_head_does_not_hide_checkout_dates_or_override_a_bad_choice() {
 }
 
 #[test]
+fn a_missing_detached_commit_keeps_the_other_checkout_dates() {
+    let repo = TestRepo::new();
+    let (_keep, base) = scratch();
+    let readable = base.join("readable");
+    let missing = base.join("missing");
+    for path in [&readable, &missing] {
+        repo.git(&["worktree", "add", "-q", "--detach", path.to_str().unwrap()]);
+    }
+    // Neither detached tip is available from the branch metadata.
+    commit(&readable, "local", "detached");
+    let head = git_in(&readable, &["rev-parse", "HEAD"]);
+    let date = git_in(&readable, &["log", "-1", "--format=%ct"]);
+    let absent = "a".repeat(head.trim().len());
+    let admin = git_in(&missing, &["rev-parse", "--absolute-git-dir"]);
+    fs::write(Path::new(admin.trim()).join("HEAD"), format!("{absent}\n")).unwrap();
+
+    let listing = overview(&repo.registry, &repo.path(), &repo.ws, None, None).unwrap();
+    let date_for = |oid: &str| {
+        listing
+            .worktrees
+            .iter()
+            .find(|row| row.entry.detached && row.entry.head.as_deref() == Some(oid))
+            .unwrap()
+            .last_commit
+    };
+    assert_eq!(date_for(&absent), None);
+    assert_eq!(date_for(head.trim()), Some(date.trim().parse().unwrap()));
+}
+
+#[test]
 fn unstaging_an_addition_during_the_diff_never_reports_partial_line_totals() {
     let repo = TestRepo::new();
     repo.write("README.md", "updated\n");
