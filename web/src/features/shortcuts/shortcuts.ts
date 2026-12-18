@@ -1,4 +1,7 @@
 import type { KeyBinding, ShortcutId, Tab } from "@/core/commands";
+import { IS_MAC } from "@/core/platform";
+import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { resolveShortcut } from "@/features/shortcuts/lib/resolveShortcut";
 import {
   shouldDisableAskSelection,
@@ -80,7 +83,33 @@ export function installShortcuts(options: {
       handlers[id]?.(event);
     };
     window.addEventListener("keydown", dispatch, true);
-    return () => window.removeEventListener("keydown", dispatch, true);
+    // A cross-origin preview owns its keyboard events. Route the native
+    // shortcut through the same overrides and disabled checks as keydown.
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    if (IS_MAC && isTauri()) {
+      void getCurrentWindow()
+        .listen("terax:close-shortcut", () => {
+          if (!disposed)
+            dispatch(
+              new KeyboardEvent("keydown", {
+                key: "w",
+                code: "KeyW",
+                metaKey: true,
+              }),
+            );
+        })
+        .then((stop) => {
+          if (disposed) stop();
+          else unlisten = stop;
+        })
+        .catch(console.error);
+    }
+    return () => {
+      disposed = true;
+      unlisten?.();
+      window.removeEventListener("keydown", dispatch, true);
+    };
   });
 }
 
