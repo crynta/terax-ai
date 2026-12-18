@@ -147,7 +147,13 @@ if [ -z "${__TERAX_HOOKS_LOADED-}" ]; then
     if _terax_pc_runs_arrays; then
       _terax_has_precmd=
       for _terax_command in "${PROMPT_COMMAND[@]}"; do
-        [ "$_terax_command" = _terax_precmd ] && _terax_has_precmd=1
+        # A prompt framework may wrap our old scalar in one array entry.
+        case "$_terax_command" in
+          _terax_precmd|'_terax_precmd;'*|_terax_precmd$'\n'*)
+            _terax_has_precmd=1
+            break
+            ;;
+        esac
       done
       if [ -z "$_terax_has_precmd" ]; then
         PROMPT_COMMAND=(_terax_precmd "${PROMPT_COMMAND[@]}")
