@@ -88,6 +88,15 @@ fn is_false(value: &bool) -> bool {
 }
 
 pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
+    load_workspace_with_local_dirs(bytes, Some)
+}
+
+/// Resolve saved local directories before deriving titles and the active pane's cwd.
+/// WSL paths belong to their distribution and must never be probed on the host.
+pub fn load_workspace_with_local_dirs(
+    bytes: &[u8],
+    mut resolve: impl FnMut(String) -> Option<String>,
+) -> Result<Workspace, PersistenceError> {
     let mut store: Map<String, Value> = serde_json::from_slice(bytes)?;
     if store.is_empty() {
         return Ok(Workspace::default());
@@ -107,10 +116,15 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
         return Err(PersistenceError::InvalidSpaces);
     }
     let mut workspace = Workspace::default();
-    for meta in spaces {
+    for mut meta in spaces {
         if meta.id.is_empty() || workspace.spaces.iter().any(|s| s.meta.id == meta.id) {
             return Err(PersistenceError::InvalidSpaces);
         }
+        let mut restore_dir = |cwd: String| match &meta.env {
+            WorkspaceEnv::Local => resolve(cwd),
+            WorkspaceEnv::Wsl { .. } => Some(cwd),
+        };
+        meta.root = meta.root.and_then(&mut restore_dir);
         let mut state = store
             .remove(&format!("state:{}", meta.id))
             .unwrap_or_default();
@@ -123,7 +137,7 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
         if let Some(Value::Array(values)) = tab_values {
             for value in values {
                 if let Ok(tab) = serde_json::from_value(value) {
-                    tabs.push(hydrate_tab(&mut workspace, tab)?);
+                    tabs.push(hydrate_tab(&mut workspace, tab, &mut restore_dir)?);
                 }
             }
         }
@@ -182,6 +196,7 @@ fn hydrate_pane(
     workspace: &mut Workspace,
     node: DiskPane,
     active_leaf_id: &mut Option<u32>,
+    restore_dir: &mut impl FnMut(String) -> Option<String>,
 ) -> Result<PaneNode, WorkspaceError> {
     match node {
         DiskPane::Leaf { cwd, active } => {
@@ -189,7 +204,7 @@ fn hydrate_pane(
             if active {
                 active_leaf_id.get_or_insert(id);
             }
-            Ok(PaneNode::leaf(id, cwd))
+            Ok(PaneNode::leaf(id, cwd.and_then(restore_dir)))
         }
         DiskPane::Split {
             dir,
@@ -198,7 +213,7 @@ fn hydrate_pane(
         } => {
             let mut children = children
                 .into_iter()
-                .map(|node| hydrate_pane(workspace, node, active_leaf_id))
+                .map(|node| hydrate_pane(workspace, node, active_leaf_id, restore_dir))
                 .collect::<Result<Vec<_>, _>>()?;
             match children.len() {
                 0 => Ok(PaneNode::leaf(workspace.alloc_leaf_id()?, None)),
@@ -229,7 +244,11 @@ fn visit_leaves(node: &PaneNode, visit: &mut impl FnMut(u32, Option<&str>)) {
     }
 }
 
-fn hydrate_tab(workspace: &mut Workspace, tab: DiskTab) -> Result<Tab, WorkspaceError> {
+fn hydrate_tab(
+    workspace: &mut Workspace,
+    tab: DiskTab,
+    restore_dir: &mut impl FnMut(String) -> Option<String>,
+) -> Result<Tab, WorkspaceError> {
     let (title, kind) = match tab {
         DiskTab::Terminal {
             tree,
@@ -237,23 +256,9 @@ fn hydrate_tab(workspace: &mut Workspace, tab: DiskTab) -> Result<Tab, Workspace
             custom_title,
         } => {
             let mut marked_leaf_id = None;
-            let tree = hydrate_pane(workspace, tree, &mut marked_leaf_id)?;
-            let mut first_leaf_id = None;
-            let mut first_cwd = None;
-            let mut marked_cwd = None;
-            visit_leaves(&tree, &mut |id, cwd| {
-                if first_leaf_id.is_none() {
-                    first_leaf_id = Some(id);
-                    first_cwd = cwd.map(str::to_owned);
-                }
-                if marked_leaf_id == Some(id) {
-                    marked_cwd = cwd.map(str::to_owned);
-                }
-            });
-            let active_leaf_id = marked_leaf_id
-                .or(first_leaf_id)
-                .expect("hydrated pane has a leaf");
-            let cwd = marked_cwd.or(first_cwd);
+            let tree = hydrate_pane(workspace, tree, &mut marked_leaf_id, restore_dir)?;
+            let active_leaf_id = marked_leaf_id.unwrap_or_else(|| tree.first_leaf_slot_id());
+            let cwd = tree.leaf_cwd(active_leaf_id).map(str::to_owned);
             let title = custom_title.clone().unwrap_or_else(|| {
                 match cwd.as_deref().filter(|cwd| !cwd.is_empty()) {
                     Some(cwd) => super::basename(cwd).to_owned(),

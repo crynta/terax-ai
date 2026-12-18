@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -316,6 +316,101 @@ fn open_files(model: &mut Workspace, files: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn volume_available(path: &Path, nearest: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    // A disconnected volume can leave an empty mount directory behind. Only
+    // repair a missing subdirectory when an ancestor is on the mounted device.
+    let Some(root) = ["/Volumes", "/media", "/run/media", "/mnt"]
+        .into_iter()
+        .map(Path::new)
+        .find(|root| path.starts_with(root))
+    else {
+        return true;
+    };
+    root.metadata()
+        .is_ok_and(|container| nearest.dev() != container.dev())
+}
+
+#[cfg(windows)]
+fn local_drive(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_RAMDISK};
+
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let Prefix::Disk(letter) = prefix.kind() else {
+        return false;
+    };
+    // Mapped drives and removable media can return with the same letter.
+    let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+    // SAFETY: root is a NUL-terminated drive root, alive for this call.
+    matches!(
+        unsafe { GetDriveTypeW(root.as_ptr()) },
+        DRIVE_FIXED | DRIVE_RAMDISK
+    )
+}
+
+fn missing_local_directory(saved: &str) -> bool {
+    let path = Path::new(saved);
+    // An unavailable share or disconnected drive can come back on the next launch.
+    if !path.is_absolute() || saved.starts_with("//") || saved.starts_with(r"\\") {
+        return false;
+    }
+    #[cfg(windows)]
+    if !local_drive(path) {
+        return false;
+    }
+
+    // Stop at the first entry that still exists. A dangling symlink or
+    // junction can point to a disconnected volume, so keep its saved path.
+    for entry in path.ancestors() {
+        let meta = match entry.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                continue
+            }
+            Err(_) => return false,
+        };
+        if entry == path && meta.is_dir() {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            return meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0;
+        }
+        #[cfg(unix)]
+        return !meta.is_symlink() && volume_available(path, &meta);
+    }
+    false
+}
+
+fn local_directory(path: &Path) -> Option<String> {
+    (path.is_absolute() && path.to_str().is_some() && path.is_dir()).then(|| fs::to_canon(path))
+}
+
+fn restore_workspace(
+    bytes: &[u8],
+    home: Option<&str>,
+) -> Result<Workspace, persistence::PersistenceError> {
+    let mut missing = HashMap::new();
+    persistence::load_workspace_with_local_dirs(bytes, |dir| {
+        let deleted = *missing
+            .entry(dir.clone())
+            .or_insert_with(|| missing_local_directory(&dir));
+        if deleted {
+            home.map(str::to_owned)
+        } else {
+            Some(dir)
+        }
+    })
+}
+
 fn boot(app: &AppHandle) -> Result<(), String> {
     let service = app.state::<WorkspaceService>();
     let mut slot = service.0.session.lock().unwrap();
@@ -324,8 +419,9 @@ fn boot(app: &AppHandle) -> Result<(), String> {
     }
     let path = tauri_plugin_store::resolve_store_path(app, WORKSPACE_STORE_NAME)
         .map_err(|e| e.to_string())?;
+    let home = dirs::home_dir().as_deref().and_then(local_directory);
     let mut model = match std::fs::read(&path) {
-        Ok(bytes) => persistence::load_workspace(&bytes).map_err(|e| e.to_string())?,
+        Ok(bytes) => restore_workspace(&bytes, home.as_deref()).map_err(|e| e.to_string())?,
         Err(e) if e.kind() == ErrorKind::NotFound => Workspace::default(),
         Err(e) => return Err(e.to_string()),
     };
@@ -344,7 +440,6 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         .iter()
         .find(|s| Some(s.meta.id.as_str()) == model.active_id())
         .map_or(&default_env, |s| &s.meta.env);
-    let home = dirs::home_dir().as_deref().map(fs::to_canon);
     let restored_home = match env {
         WorkspaceEnv::Local => home.clone(),
         WorkspaceEnv::Wsl { distro } => workspace::wsl_home(distro.clone()).ok(),
@@ -353,7 +448,7 @@ fn boot(app: &AppHandle) -> Result<(), String> {
     if let Some(restored_home) = &restored_home {
         let _ = registry.authorize(workspace::resolve_path(restored_home, env));
     }
-    let launch_dir = Some(fs::to_canon(workspace::resolve_launch_dir()));
+    let launch_dir = local_directory(&workspace::resolve_launch_dir());
     {
         let inbox = app.state::<Mutex<LaunchInbox>>();
         let mut inbox = inbox.lock().unwrap();
@@ -474,8 +569,8 @@ pub(crate) async fn workspace_switch_environment(
         let home = match &env {
             WorkspaceEnv::Local => dirs::home_dir()
                 .as_deref()
-                .map(fs::to_canon)
-                .ok_or("could not resolve home directory")?,
+                .and_then(local_directory)
+                .ok_or("Home directory is unavailable. Check that it exists and is accessible.")?,
             WorkspaceEnv::Wsl { distro } => workspace::wsl_home(distro.clone())?,
         };
         service.with_session(|s| {

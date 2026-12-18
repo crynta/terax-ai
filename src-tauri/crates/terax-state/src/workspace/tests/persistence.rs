@@ -119,6 +119,108 @@ fn restore_derives_titles_and_regenerates_ids() {
 }
 
 #[test]
+fn missing_local_paths_are_repaired_before_the_active_pane_is_restored() {
+    let mut disk: Value = serde_json::from_slice(MAIN).unwrap();
+    let local = &mut disk["state:default"]["tabs"];
+    local[0]["tree"] = json!({
+        "kind": "split", "dir": "row",
+        "children": [
+            {"kind": "leaf", "cwd": "C:/kept"},
+            {"kind": "leaf", "cwd": "C:/Users/example", "active": true}
+        ]
+    });
+    let bytes = serde_json::to_vec(&disk).unwrap();
+    let restored = load_workspace_with_local_dirs(&bytes, |dir| {
+        assert!(dir.starts_with("C:/"), "only local directories are probed");
+        Some(if dir == "C:/kept" {
+            dir
+        } else {
+            "C:/home".into()
+        })
+    })
+    .unwrap();
+    let space = &restored.spaces[0];
+    assert_eq!(space.meta.root.as_deref(), Some("C:/home"));
+    let tab = &space.tabs[0];
+    let term = terminal(tab);
+    assert_eq!(term.cwd.as_deref(), Some("C:/home"));
+    assert_eq!(term.tree.leaf_cwd(term.active_leaf_id), Some("C:/home"));
+    assert_eq!(tab.title, "home");
+    let saved = disk_value(&restored);
+    assert_eq!(
+        saved["state:default"]["tabs"][0]["tree"]["children"][0]["cwd"],
+        "C:/kept"
+    );
+    assert_eq!(
+        saved["state:default"]["tabs"][1],
+        disk["state:default"]["tabs"][1]
+    );
+    assert_eq!(saved["state:sp-example"], disk["state:sp-example"]);
+    assert_eq!(saved["spaces"][1]["root"], disk["spaces"][1]["root"]);
+    assert_eq!(
+        disk_value(&load_workspace(&save_workspace(&restored).unwrap()).unwrap()),
+        saved
+    );
+}
+
+#[test]
+fn a_missing_active_directory_never_inherits_a_siblings_path() {
+    let mut disk: Value = serde_json::from_slice(MAIN).unwrap();
+    let tree = &mut disk["state:default"]["tabs"][0]["tree"];
+    *tree = json!({
+        "kind": "split", "dir": "row",
+        "children": [
+            {"kind": "leaf", "cwd": "C:/kept"},
+            {"kind": "leaf", "cwd": "C:/gone", "active": true}
+        ]
+    });
+    let bytes = serde_json::to_vec(&disk).unwrap();
+    let restored =
+        load_workspace_with_local_dirs(&bytes, |dir| (dir != "C:/gone").then_some(dir)).unwrap();
+    let tab = &restored.spaces[0].tabs[0];
+    let term = terminal(tab);
+    assert_eq!(term.active_leaf_id, term.tree.leaf_ids()[1]);
+    assert!(term.cwd.is_none());
+    assert_eq!(tab.title, "shell");
+
+    let mut saved = disk_value(&restored);
+    let reopened = from_json(saved.clone());
+    assert!(terminal(&reopened.spaces[0].tabs[0]).cwd.is_none());
+
+    saved["state:default"]["tabs"][0]["tree"]["children"][1]["active"] = json!(false);
+    let unmarked = from_json(saved);
+    assert_eq!(
+        terminal(&unmarked.spaces[0].tabs[0]).cwd.as_deref(),
+        Some("C:/kept")
+    );
+}
+
+#[test]
+fn recovery_without_a_home_keeps_custom_titles_and_clears_stale_paths() {
+    let mut disk: Value = serde_json::from_slice(MAIN).unwrap();
+    disk["state:default"]["tabs"][0]["customTitle"] = json!("Build");
+    let mut restored =
+        load_workspace_with_local_dirs(&serde_json::to_vec(&disk).unwrap(), |_| None).unwrap();
+    let space = &restored.spaces[0];
+    assert!(space.meta.root.is_none());
+    let tab = &space.tabs[0];
+    assert_eq!(tab.title, "Build");
+    assert!(terminal(tab).cwd.is_none());
+    assert!(restored_cwds(&restored)
+        .iter()
+        .all(|(env, _)| *env != WorkspaceEnv::Local));
+
+    boot_workspace(&mut restored, launch("C:/new")).unwrap();
+    let local = &restored.spaces[0];
+    let selected = local
+        .tabs
+        .iter()
+        .find(|tab| Some(tab.id) == local.active_tab_id)
+        .unwrap();
+    assert_eq!(terminal(selected).cwd.as_deref(), Some("C:/new"));
+}
+
+#[test]
 fn restored_cwds_keep_environment_context() {
     let workspace = load_workspace(MAIN).unwrap();
     assert_eq!(
