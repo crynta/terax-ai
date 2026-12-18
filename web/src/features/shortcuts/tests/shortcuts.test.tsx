@@ -91,6 +91,85 @@ it("uses Windows/Linux Ctrl+Shift defaults and shifted tab digits by physical co
   expect(tab).toHaveLastReturnedWith(2);
 });
 
+it("keeps Ctrl+F in terminal prompts and Vim but routes find from other text views and the bar", () => {
+  const find = vi.fn();
+  const custom = vi.fn();
+  let textPane = false;
+  const [settings, setSettings] = createStore<{
+    shortcuts: Partial<Record<ShortcutId, KeyBinding[]>>;
+  }>({ shortcuts: {} });
+  const ui = render(() => {
+    installShortcuts({
+      shortcuts: buildShortcuts(false),
+      user: () => settings.shortcuts,
+      handlers: () => ({ "search.focus": find, "tab.new": custom }),
+      allowCtrlF: () => textPane,
+      isDisabled: (id, event) =>
+        shellShortcutDisabled(id, event, { activeTab: null }),
+    });
+    return (
+      <>
+        <span data-terax-terminal-surface="">Terminal</span>
+        <span class="cm-vimMode">Vim</span>
+        <div data-find-bar="">
+          <input aria-label="Find" />
+        </div>
+        <dialog open aria-modal="true">
+          Modal
+        </dialog>
+      </>
+    );
+  });
+  const chord = { key: "f", ctrlKey: true };
+  const terminal = ui.getByText("Terminal");
+  expect(key(terminal, chord).defaultPrevented).toBe(false);
+  expect(key(terminal, { ...chord, shiftKey: true }).defaultPrevented).toBe(
+    true,
+  );
+  expect(key(ui.getByLabelText("Find"), chord).defaultPrevented).toBe(true);
+  textPane = true;
+  expect(key(ui.getByText("Vim"), chord).defaultPrevented).toBe(false);
+  expect(key(ui.getByText("Modal"), chord).defaultPrevented).toBe(false);
+  expect(key(window, { ...chord, isComposing: true }).defaultPrevented).toBe(
+    false,
+  );
+  expect(key(window, chord).defaultPrevented).toBe(true);
+  expect(find).toHaveBeenCalledTimes(3);
+
+  setSettings(
+    reconcile({ shortcuts: { "tab.new": [{ key: "f", ctrl: true }] } }),
+  );
+  flush();
+  key(window, chord);
+  expect(custom).toHaveBeenCalledOnce();
+  setSettings(reconcile({ shortcuts: { "search.focus": [] } }));
+  flush();
+  expect(key(window, chord).defaultPrevented).toBe(false);
+  expect(find).toHaveBeenCalledTimes(3);
+});
+
+it("leaves text editing shortcuts inside the search fields", () => {
+  const pane = document.createElement("div");
+  pane.setAttribute("data-find-bar", "");
+  const input = pane.appendChild(document.createElement("input"));
+  const event = key(input, { key: "z", ctrlKey: true });
+  const activeTab = {
+    kind: "editor",
+    id: 2,
+    title: "File",
+    cold: false,
+    path: "/file",
+    dirty: false,
+    preview: false,
+    overrideLanguage: null,
+  } as const;
+  expect(shellShortcutDisabled("editor.undo", event, { activeTab })).toBe(true);
+  expect(shellShortcutDisabled("editor.redo", event, { activeTab })).toBe(true);
+  expect(shellShortcutDisabled("editor.save", event, { activeTab })).toBe(
+    false,
+  );
+});
+
 it("reads replacement overrides and gives a recorded logical key priority", () => {
   const [settings, setSettings] = createStore<{
     shortcuts: Partial<Record<ShortcutId, KeyBinding[]>>;

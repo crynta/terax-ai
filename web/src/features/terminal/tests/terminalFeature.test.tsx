@@ -5,6 +5,7 @@ import { ghosttyPtyIdForLeaf } from "@/features/terminal/ghostty/ghosttySession"
 import { cleanup, render } from "@solidjs/testing-library";
 import { type ComponentProps, createSignal, flush, onSettled } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import type { TerminalSearchController } from "../search/TerminalSearchController";
 import type { TerminalPane } from "../TerminalPane";
 import { createTerminalFeature } from "../terminalFeature";
 
@@ -15,6 +16,8 @@ const { handle, search, drop, shell, blocks } = vi.hoisted(() => ({
     getSelection: vi.fn(),
   },
   search: {
+    onMatches: undefined as TerminalSearchController["onMatches"],
+    snapshot: () => ({ query: "" }),
     findNext: vi.fn(),
     findPrevious: vi.fn(),
     clearDecorations: vi.fn(),
@@ -38,11 +41,13 @@ vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
 vi.mock("@/features/terminal/ghostty/blockSessionRegistry", () => ({
   ghosttyBlocks: blocks,
 }));
+let searchReady: (controller: TerminalSearchController) => void;
 vi.mock("../TerminalPane", () => ({
   TerminalPane(props: ComponentProps<typeof TerminalPane>) {
     onSettled(() => {
       props.registerHandle?.(props.leafId, handle);
-      props.onSearchReady?.(props.leafId, search);
+      searchReady = (controller) =>
+        props.onSearchReady?.(props.leafId, controller);
       props.onCwd?.(props.leafId, "/work");
       return () => props.registerHandle?.(props.leafId, null);
     });
@@ -101,12 +106,16 @@ it("routes shell actions to the registered leaf and rechecks focus after looking
     );
   });
   flush();
+  searchReady(search);
   capabilities.search?.setQuery("abc");
-  expect(search.findNext).toHaveBeenCalledWith(
-    "abc",
-    expect.objectContaining({ incremental: true }),
-  );
+  const count = { query: "abc", current: 1, total: 4 };
+  search.onMatches?.(count);
+  flush();
+  expect(capabilities.search?.matches?.()).toEqual(count);
+  expect(search.findNext).toHaveBeenCalledExactlyOnceWith("abc");
   capabilities.search?.setQuery("");
+  flush();
+  expect(capabilities.search?.matches?.()).toBeUndefined();
   expect(search.clearDecorations).toHaveBeenCalledOnce();
   expect(commands.workspacePane).toHaveBeenCalledWith(4, {
     kind: "setCwd",
@@ -127,6 +136,8 @@ it("routes shell actions to the registered leaf and rechecks focus after looking
   expect(handle.writeAtPrompt).toHaveBeenCalledTimes(1);
   view.getByRole("button", { name: "Exit" }).click();
   expect(close).toHaveBeenCalledWith({ kind: "exitedLeaf", leafId: 12 });
+  view.unmount();
+  expect(search.onMatches).toBeUndefined();
 });
 
 function renderTerminal() {
@@ -171,9 +182,62 @@ function renderTerminal() {
   return {
     view,
     setFocused,
+    searchTarget: capabilities.search,
     insert: (text: string) => capabilities.insertCommand?.(text),
   };
 }
+
+it("opens during terminal startup and replays only the latest live query once", () => {
+  const { searchTarget, view } = renderTerminal();
+  expect(searchTarget).toBeDefined();
+  searchTarget?.setQuery("ab");
+  searchTarget?.setQuery("abc");
+  expect(search.findNext).not.toHaveBeenCalled();
+  searchReady(search);
+  expect(search.findNext).toHaveBeenCalledExactlyOnceWith("abc");
+  const replacement = {
+    ...search,
+    snapshot: () => ({ query: "abc" }),
+    findNext: vi.fn(),
+  };
+  searchReady(replacement);
+  expect(search.onMatches).toBeUndefined();
+  expect(replacement.findNext).not.toHaveBeenCalled();
+  searchTarget?.navigate?.(false);
+  expect(replacement.findNext).toHaveBeenCalledExactlyOnceWith("abc");
+  searchTarget?.navigate?.(true);
+  expect(replacement.findPrevious).toHaveBeenCalledExactlyOnceWith("abc");
+  view.unmount();
+  expect(replacement.onMatches).toBeUndefined();
+});
+
+it("restarts the active query and clears the old count when the terminal starts over", () => {
+  const { searchTarget } = renderTerminal();
+  searchReady(search);
+  searchTarget?.setQuery("ready");
+  search.onMatches?.({ query: "ready", current: 2, total: 4 });
+  flush();
+  expect(searchTarget?.matches?.()).toMatchObject({ current: 2, total: 4 });
+
+  const restarted = { ...search, findNext: vi.fn() };
+  searchReady(restarted);
+  flush();
+  expect(restarted.findNext).toHaveBeenCalledExactlyOnceWith("ready");
+  expect(searchTarget?.matches?.()).toBeUndefined();
+  expect(search.onMatches).toBeUndefined();
+  const fresh = { query: "ready", current: 1, total: 1 };
+  restarted.onMatches?.(fresh);
+  flush();
+  expect(searchTarget?.matches?.()).toEqual(fresh);
+});
+
+it("drops a query cleared before the terminal is ready", () => {
+  const { searchTarget } = renderTerminal();
+  searchTarget?.setQuery("abc");
+  searchTarget?.setQuery("");
+  searchReady(search);
+  expect(search.findNext).not.toHaveBeenCalled();
+});
 
 it("recalls plain history at the guarded prompt without appending Enter", async () => {
   const { insert } = renderTerminal();

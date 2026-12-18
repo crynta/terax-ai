@@ -62,6 +62,67 @@ describe("GhosttySearchController (loads its engine on first use)", () => {
     search.dispose();
   });
 
+  it("publishes the latest count after lazy loading and clears it with the query", async () => {
+    const result = { ...status, totalMatches: 4, selectedIndex: 1 };
+    const stub = model({
+      stepSearch: () => result,
+      selectSearchMatch: () => result,
+    });
+    const search = new GhosttySearchController(stub, vi.fn());
+    const report = vi.fn();
+    search.onMatches = report;
+    search.findNext("first");
+    search.findNext("second");
+    expect(report).not.toHaveBeenCalled();
+    await vi.dynamicImportSettled();
+    expect(report).toHaveBeenCalledExactlyOnceWith({
+      query: "second",
+      current: 2,
+      total: 4,
+    });
+    const matches = report.mock.calls[0][0];
+    search.findNext("second");
+    expect(report.mock.calls[1][0]).toBe(matches);
+    search.clearDecorations();
+    expect(report).toHaveBeenLastCalledWith(undefined);
+    search.dispose();
+  });
+
+  it("reports a load failure once and retries only on a user request", async () => {
+    const stub = model({ blockSearchActive: () => true });
+    const search = new GhosttySearchController(stub, vi.fn());
+    const report = vi.fn();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    search.onMatches = report;
+    vi.doMock("../../../ghostty/search/GhosttySearchEngine", () => {
+      throw new Error("offline");
+    });
+    try {
+      search.findNext("first");
+      search.findPrevious("last");
+      await vi.dynamicImportSettled();
+      search.refreshOverlay();
+      await vi.dynamicImportSettled();
+      expect(report).toHaveBeenCalledExactlyOnceWith({
+        query: "last",
+        failed: true,
+      });
+      expect(log).toHaveBeenCalledOnce();
+    } finally {
+      vi.doUnmock("../../../ghostty/search/GhosttySearchEngine");
+      log.mockRestore();
+    }
+    search.findNext("last");
+    await vi.dynamicImportSettled();
+    expect(stub.setSearchQuery).toHaveBeenCalledExactlyOnceWith("last");
+    expect(report).toHaveBeenLastCalledWith({
+      query: "last",
+      current: 0,
+      total: 0,
+    });
+    search.dispose();
+  });
+
   it("replays only the latest request made while loading", async () => {
     const stub = model();
     const onChange = vi.fn();
@@ -77,17 +138,22 @@ describe("GhosttySearchController (loads its engine on first use)", () => {
   it.each(["findNext", "findPrevious"] as const)(
     "preserves an unstarted %s through repeated surface replacements",
     async (find) => {
+      const result = { ...status, totalMatches: 2, selectedIndex: 1 };
       const stub = model({
-        stepSearch: vi.fn(() => ({ ...status, totalMatches: 2 })),
+        stepSearch: vi.fn(() => result),
+        selectSearchMatch: vi.fn(() => result),
       });
+      const report = vi.fn();
       const create = () => {
         const search = new GhosttySearchController(stub, vi.fn());
+        search.onMatches = report;
         return {
           searchController: () => search,
           dispose: () => search.dispose(),
         };
       };
       const state = { surface: create(), input: { dispose: vi.fn() } };
+      state.surface.searchController().findNext("old");
       state.surface.searchController()[find]("agent");
       for (let replacement = 0; replacement < 2; replacement++) {
         replaceSessionSurface(state, create, vi.fn(), () => ({
@@ -101,6 +167,11 @@ describe("GhosttySearchController (loads its engine on first use)", () => {
       expect(stub.selectSearchMatch).toHaveBeenCalledExactlyOnceWith(
         find === "findNext" ? "next" : "previous",
       );
+      expect(report).toHaveBeenCalledExactlyOnceWith({
+        query: "agent",
+        current: 2,
+        total: 2,
+      });
       state.surface.dispose();
     },
   );
@@ -118,9 +189,16 @@ describe("GhosttySearchController (loads its engine on first use)", () => {
       for (let frame = 0; frame < 3; frame++) search.refreshOverlay();
       expect(search.snapshot().query).toBe("agent");
       await vi.dynamicImportSettled();
-      expect(stub.setSearchQuery).toHaveBeenCalledTimes(request === "find" ? 1 : 0);
-      expect(stub.selectSearchMatch).toHaveBeenCalledExactlyOnceWith("previous");
-      expect(search.snapshot()).toEqual({ query: "agent", pendingDirection: null });
+      expect(stub.setSearchQuery).toHaveBeenCalledTimes(
+        request === "find" ? 1 : 0,
+      );
+      expect(stub.selectSearchMatch).toHaveBeenCalledExactlyOnceWith(
+        "previous",
+      );
+      expect(search.snapshot()).toEqual({
+        query: "agent",
+        pendingDirection: null,
+      });
       search.dispose();
     },
   );

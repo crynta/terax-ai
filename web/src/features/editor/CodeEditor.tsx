@@ -1,6 +1,23 @@
-import { acceptCompletion } from "@codemirror/autocomplete";
-import { indentWithTab } from "@codemirror/commands";
-import { gotoLine } from "@codemirror/search";
+import {
+  acceptCompletion,
+  autocompletion,
+  closeBrackets,
+  closeBracketsKeymap,
+  completionKeymap,
+} from "@codemirror/autocomplete";
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+} from "@codemirror/commands";
+import {
+  bracketMatching,
+  foldKeymap,
+  indentOnInput,
+} from "@codemirror/language";
+import { lintKeymap } from "@codemirror/lint";
+import { gotoLine, highlightSelectionMatches } from "@codemirror/search";
 import {
   Annotation,
   Compartment,
@@ -9,7 +26,14 @@ import {
   Prec,
   Transaction,
 } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import {
+  dropCursor,
+  EditorView,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  rectangularSelection,
+} from "@codemirror/view";
 import { vim } from "@replit/codemirror-vim";
 import {
   buildSharedExtensions,
@@ -20,6 +44,7 @@ import {
   wordWrapExtension,
   wrapCompartment,
 } from "@/core/editor/extensions";
+import { editorSearch } from "@/features/editor/EditorSearchPanel";
 import { detectIndentUnit } from "@/features/editor/lib/indent";
 import {
   resolveLanguage,
@@ -29,7 +54,6 @@ import {
   initVimGlobals,
   vimHandlersExtension,
 } from "@/features/editor/lib/vim";
-import { basicSetup } from "@uiw/codemirror-extensions-basic-setup";
 import { createEffect, createSignal, untrack } from "solid-js";
 import {
   defaultEditorPreferences,
@@ -43,13 +67,31 @@ const externalContent = Annotation.define<boolean>();
 const supplemental = new Compartment();
 const theme = new Compartment();
 const readOnly = new Compartment();
-const editorSetup = [basicSetup(), keymap.of([indentWithTab])];
-const diffSetup = basicSetup({
-  highlightActiveLine: false,
-  highlightActiveLineGutter: false,
-});
+const editorSetup: Extension = [
+  history(),
+  dropCursor(),
+  EditorState.allowMultipleSelections.of(true),
+  indentOnInput(),
+  bracketMatching(),
+  closeBrackets(),
+  autocompletion(),
+  rectangularSelection(),
+  highlightSelectionMatches(),
+  keymap.of([
+    ...closeBracketsKeymap,
+    ...defaultKeymap,
+    ...historyKeymap,
+    ...foldKeymap,
+    ...completionKeymap,
+    ...lintKeymap,
+  ]),
+];
+const editing: Extension = [
+  highlightActiveLineGutter(),
+  highlightActiveLine(),
+  keymap.of([indentWithTab]),
+];
 const noExtension: Extension = [];
-const dimensions = EditorView.theme({ "&": { height: "100%" } });
 
 export type CodeEditorProps = EditorSource & {
   /** Initial text and subsequent externally supplied snapshots. */
@@ -72,9 +114,9 @@ function vimMode(enabled: boolean): Extension {
 
 function readOnlyMode(enabled: boolean): Extension {
   return [
-    enabled ? diffSetup : editorSetup,
     EditorState.readOnly.of(enabled),
     EditorView.editable.of(!enabled),
+    enabled ? EditorView.contentAttributes.of({ tabindex: "0" }) : editing,
   ];
 }
 
@@ -111,9 +153,9 @@ export function CodeEditor(props: CodeEditorProps) {
         state: EditorState.create({
           doc: content,
           extensions: [
+            editorSetup,
             readOnly.of(readOnlyMode(isReadOnly)),
             theme.of(prefs.theme),
-            dimensions,
             vimCompartment.of(vimMode(prefs.vimMode && !isReadOnly)),
             vimHandlersExtension(() => ({
               save,
@@ -123,6 +165,7 @@ export function CodeEditor(props: CodeEditorProps) {
               wordWrapExtension(isReadOnly ? null : prefs.wrapColumn),
             ),
             ...buildSharedExtensions(),
+            editorSearch,
             indentCompartment.of(
               isReadOnly
                 ? noExtension
