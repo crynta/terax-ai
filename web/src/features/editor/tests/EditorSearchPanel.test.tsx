@@ -198,8 +198,13 @@ test("validates regexes and replaces the current result or all captures through 
   flush();
   expect(view.state.doc.toString()).toBe("item-1 tip2 tip3");
   expect(status()).toBe("1 of 2");
-  fireEvent.click(button("Replace all"));
+  const replace = button("Replace all");
+  replace.focus();
+  fireEvent.click(replace);
   flush();
+  expect(replace.disabled).toBe(true);
+  fireEvent.focusOut(replace);
+  expect(document.activeElement).toBe(replacement);
   expect(view.state.doc.toString()).toBe("item-1 item-2 item-3");
   expect(status()).toBe("No matches");
   expect(onChange).toHaveBeenCalledTimes(2);
@@ -279,19 +284,35 @@ test.each([
 );
 
 test("retries selection after a document edit brings it within the limit", () => {
-  const { open, view, button } = findSetup("x ".repeat(1001));
+  const { open, view, button, status, setReadOnly } = findSetup(
+    "x ".repeat(1001),
+  );
   const input = open();
   fireEvent.input(input, { target: { value: "x" } });
   flush();
   const all = button("Select all matches");
+  all.focus();
   fireEvent.click(all);
   flush();
   expect(all.disabled).toBe(true);
+  // jsdom does not blur a focused button when it becomes disabled.
+  fireEvent.focusOut(all);
+  expect(document.activeElement).toBe(input);
+  expect(status()).toBe("1 of 1000+ · Select all is limited to 1000 matches");
   expect(button("Next match").disabled).toBe(false);
+  fireEvent.keyDown(input, { key: "Enter" });
+  flush();
+  expect(status()).toBe("2 of 1000+ · Select all is limited to 1000 matches");
+  setReadOnly(true);
+  flush();
+  expect(status()).toBe("2 of 1000+");
+  setReadOnly(false);
+  flush();
   view.dispatch({ changes: { from: 2000, to: 2002 } });
   flush();
-  expect(all.disabled).toBe(false);
-  fireEvent.click(all);
+  expect(status()).toBe("2 of 1000");
+  expect(button("Select all matches").disabled).toBe(false);
+  fireEvent.click(button("Select all matches"));
   flush();
   expect(view.state.selection.ranges).toHaveLength(1000);
   expect(searchPanelOpen(view.state)).toBe(false);
@@ -307,14 +328,20 @@ test("reports large selections that are empty or above the limit without closing
     fireEvent.input(input, { target: { value } });
     flush();
     expect(select().disabled).toBe(false);
-    fireEvent.click(select());
+    const all = select();
+    all.focus();
+    fireEvent.click(all);
     flush();
+    if (all.disabled) fireEvent.focusOut(all);
   }
   selectAll("missing");
   expect(status()).toBe("No matches");
+  expect(document.activeElement).toBe(input);
   expect(select().disabled).toBe(true);
   selectAll("line");
-  expect(status()).toBe("1000+ matches");
+  expect(status()).toBe(
+    "1000+ matches · Select all is limited to 1000 matches",
+  );
   expect(select().disabled).toBe(true);
   expect(button("Next match").disabled).toBe(false);
   expect(document.activeElement).toBe(input);

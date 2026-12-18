@@ -20,6 +20,8 @@ import {
 
 type Option = "caseSensitive" | "wholeWord" | "regexp";
 
+const selectionLimit = "Select all is limited to 1000 matches";
+
 type FindProps = {
   label: string;
   query: string;
@@ -94,15 +96,17 @@ export function FindBar(props: FindProps) {
   };
   const failed = () => !!result() && !matches();
   const editable = () => props.editor && !props.editor.readOnly();
+  const selectionLimited = () => editable() && props.editor?.selectionLimited();
   const invalid = () => !!props.query && props.editor?.query().valid === false;
   const disabled = () => !props.query || invalid() || matches()?.total === 0;
   const status = () => {
     if (invalid()) return "Invalid regex";
     const value = result();
-    if (value)
-      return "failed" in value
-        ? "Failed. Enter to retry"
-        : describeMatches(value);
+    if (value) {
+      if ("failed" in value) return "Failed. Enter to retry";
+      const count = describeMatches(value);
+      return selectionLimited() ? `${count} · ${selectionLimit}` : count;
+    }
     if (props.query && !props.onNavigate) return "Type 2 characters";
     if (props.query && props.onNavigate)
       return props.editor ? "Enter to find" : "Searching…";
@@ -178,6 +182,19 @@ export function FindBar(props: FindProps) {
       data-find-bar={props.editor ? "editor" : "pane"}
       aria-label={props.label}
       onKeyDown={keyDown}
+      onFocusOut={(event) => {
+        // Disabling a keyboard-activated button drops focus onto the page.
+        const button = event.target;
+        if (
+          button instanceof HTMLButtonElement &&
+          button.disabled &&
+          !event.relatedTarget
+        )
+          button
+            .closest(".find-row")
+            ?.querySelector("input")
+            ?.focus({ preventScroll: true });
+      }}
       onCompositionStart={() => {
         composing = true;
       }}
@@ -246,11 +263,12 @@ export function FindBar(props: FindProps) {
           aria-label="Search matches"
           aria-live="polite"
           aria-atomic="true"
-          class={
+          class={[
+            selectionLimited() && "order-last basis-full",
             invalid() || failed() || matches()?.total === 0
               ? "text-destructive"
-              : "text-muted-foreground"
-          }
+              : "text-muted-foreground",
+          ]}
         >
           {status()}
         </output>
@@ -277,13 +295,9 @@ export function FindBar(props: FindProps) {
               variant="ghost"
               size="icon-xs"
               class="text-[11px]"
-              title={
-                props.editor?.selectionLimited()
-                  ? "Too many matches to select (limit 1000)"
-                  : "Select all matches"
-              }
+              title={selectionLimited() ? selectionLimit : "Select all matches"}
               aria-label="Select all matches"
-              disabled={disabled() || props.editor?.selectionLimited()}
+              disabled={disabled() || selectionLimited()}
               onClick={() => props.editor?.selectAll()}
             >
               All
