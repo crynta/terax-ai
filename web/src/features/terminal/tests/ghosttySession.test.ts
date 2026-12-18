@@ -283,12 +283,10 @@ describe("shared terminal session", () => {
     expect(openPty).toHaveBeenCalledOnce();
   });
 
-  it("allows another retry if closing the previous PTY fails", async () => {
+  it("keeps a failed close visible across a remount until Retry succeeds", async () => {
     const onError = vi.fn();
-    mount(document.createElement("div"), { onError }).setPresentation(
-      true,
-      true,
-    );
+    const pane = mount(document.createElement("div"), { onError });
+    pane.setPresentation(true, true);
     expect(await whenGhosttySessionReady(leafId)).toBe(true);
     close.mockRejectedValueOnce(new Error("Cannot close PTY"));
     const actions = ghosttySessionActions(leafId);
@@ -299,8 +297,19 @@ describe("shared terminal session", () => {
     });
     expect(openPty).toHaveBeenCalledOnce();
 
+    pane.dispose();
+    const onRemount = vi.fn();
+    mount(document.createElement("div"), {
+      onError: onRemount,
+    }).setPresentation(true, true);
+    expect(onRemount).toHaveBeenLastCalledWith({
+      kind: "startup",
+      message: "Cannot close PTY",
+    });
     await actions.retry();
     expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    expect(onRemount).toHaveBeenLastCalledWith(null);
+    expect(close).toHaveBeenCalledTimes(2);
     expect(openPty).toHaveBeenCalledTimes(2);
   });
 

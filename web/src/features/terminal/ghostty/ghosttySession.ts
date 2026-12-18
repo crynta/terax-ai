@@ -323,10 +323,8 @@ export function ghosttySessionActions(leafId: number) {
         else await respawnGhosttySession(session);
       } catch (error) {
         if (session.disposed) return;
-        session.callbacks.onError?.({
-          kind: "startup",
-          message: toError(error).message,
-        });
+        session.startupError = toError(error).message;
+        session.callbacks.onError?.(sessionFailure(session));
       } finally {
         session.retrying = false;
       }
@@ -466,7 +464,9 @@ export function disposeGhosttySession(leafId: number): boolean {
   session.model?.dispose();
   session.ptyResize.reset();
   session.writer.dispose();
-  void session.pty?.close();
+  void session.pty?.close().catch((error: unknown) => {
+    console.error("[terax] Ghostty PTY close failed:", error);
+  });
   session.pty = null;
   sessions.delete(leafId);
   forgetLeafPresentation(leafId);
