@@ -3,6 +3,7 @@ export {
   DEFAULT_MODEL_ID,
   getAutocompleteEligibleModels,
   getCompatModelInfo,
+  getPickerModels,
   getProvider,
   isCompatModelId,
   KEYRING_SERVICE,

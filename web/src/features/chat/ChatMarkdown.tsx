@@ -1,4 +1,5 @@
 import type { HighlightedNode } from "@/core/codeHighlight";
+import { writeClipboardText } from "@/core/textClipboard";
 import { Button } from "@/ui/button";
 import { dynamic } from "@solidjs/web";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -388,8 +389,7 @@ function CodeActions(props: {
           size="xs"
           onClick={async () => {
             try {
-              if (!navigator.clipboard) return;
-              await navigator.clipboard.writeText(props.text);
+              await writeClipboardText(props.text);
               if (disposed) return;
               setCopied(true);
               clearTimeout(copyTimer);
