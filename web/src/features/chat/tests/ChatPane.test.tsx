@@ -496,6 +496,16 @@ it("reviews original and proposed content and reports the preserved version on c
   });
 });
 
+const todoResult = {
+  type: "toolResult",
+  value: {
+    type: "tool-todo_write",
+    toolCallId: "todo-call",
+    state: "output-available",
+    output: { ok: true },
+  },
+};
+
 it("restores native todos and refreshes after a successful todo tool result", async () => {
   let todos = [{ id: "write", title: "Write coverage", status: "pending" }];
   const loadTodos = vi.fn(async () => todos);
@@ -503,19 +513,89 @@ it("restores native todos and refreshes after a successful todo tool result", as
   await view.findByText("Write coverage");
   expect(view.getByText("0/1")).toBeDefined();
   todos = [{ ...todos[0], status: "completed" }];
-  const todoResult = {
-    type: "toolResult",
-    value: {
-      type: "tool-todo_write",
-      toolCallId: "todo-call",
-      state: "output-available",
-      output: { ok: true },
-    },
-  };
   view.publish([step, todoResult]);
   await view.findByText("1/1");
   view.publish([step, todoResult, delta("All done")]);
   expect(loadTodos).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the result of a todo write when the initial read finishes last", async () => {
+  let completeFirst!: (items: Value[]) => void;
+  const first = new Promise<Value[]>((resolve) => {
+    completeFirst = resolve;
+  });
+  const task = { id: "review", title: "Check changes", status: "completed" };
+  const load = vi
+    .fn<() => Promise<Value[]>>()
+    .mockReturnValueOnce(first)
+    .mockResolvedValue([task]);
+  const view = fixture({ aiTodosLoad: load });
+  await view.findByText("Ask Terax anything");
+  view.publish([step, todoResult]);
+  await view.findByText("1/1");
+  completeFirst([{ ...task, status: "pending" }]);
+  await first;
+  flush();
+  expect(view.getByText("1/1")).toBeDefined();
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the latest todo error when the initial read rejects last", async () => {
+  let rejectFirst!: (error: Error) => void;
+  const first = new Promise<Value[]>((_, reject) => {
+    rejectFirst = reject;
+  });
+  const load = vi
+    .fn<() => Promise<Value[]>>()
+    .mockReturnValueOnce(first)
+    .mockRejectedValueOnce(new Error("Could not reload tasks"));
+  const view = fixture({ aiTodosLoad: load });
+  await view.findByText("Ask Terax anything");
+  view.publish([step, todoResult]);
+  await view.findByText("Could not reload tasks");
+  rejectFirst(new Error("Initial read failed"));
+  await expect(first).rejects.toThrow("Initial read failed");
+  flush();
+  expect(view.queryByText("Initial read failed")).toBeNull();
+  expect(view.getByText("Could not reload tasks")).toBeDefined();
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("keeps native todos scoped to the visible session when a load arrives late", async () => {
+  let completeFirst!: (items: Value[]) => void;
+  const first = new Promise<Value[]>((resolve) => {
+    completeFirst = resolve;
+  });
+  const load = vi
+    .fn(
+      async (id: string): Promise<Value[]> => [
+        { id: "same", title: `Todo for ${id}`, status: "pending" },
+      ],
+    )
+    .mockReturnValueOnce(first);
+  const view = fixture({ aiTodosLoad: load });
+  await view.findByText("Ask Terax anything");
+  expect(load).toHaveBeenCalledExactlyOnceWith(TEST_SESSION);
+
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Earlier chat" }));
+  await view.findByText(`Todo for ${OTHER_SESSION}`);
+  completeFirst([{ id: "same", title: "Stale result", status: "completed" }]);
+  await first;
+  flush();
+  expect(view.queryByText("Stale result")).toBeNull();
+  expect(view.getByText(`Todo for ${OTHER_SESSION}`)).toBeDefined();
+  expect(view.getByText("0/1")).toBeDefined();
+
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Current chat" }));
+  await view.findByText(`Todo for ${TEST_SESSION}`);
+  expect(view.queryByText(`Todo for ${OTHER_SESSION}`)).toBeNull();
+  expect(load.mock.calls).toEqual([
+    [TEST_SESSION],
+    [OTHER_SESSION],
+    [TEST_SESSION],
+  ]);
 });
 
 it("restores a draft after a preparation error before the user message was saved", async () => {
