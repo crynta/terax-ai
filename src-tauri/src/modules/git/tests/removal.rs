@@ -213,6 +213,31 @@ fn same_name_same_length_edit_in_each_data_class_invalidates_consent() {
 }
 
 #[test]
+fn permission_changes_invalidate_both_the_preview_and_the_final_checkout_check() {
+    let f = Fixture::new();
+    f.write("local", "work");
+    let path = f.path.join("local");
+    let original = fs::metadata(&path).unwrap().permissions();
+    let mut changed = original.clone();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        changed.set_mode(original.mode() | 0o100);
+    }
+    #[cfg(windows)]
+    changed.set_readonly(true);
+
+    let request = f.request(false);
+    let backup = recovery::Backup::prepare(&f.path, &f.admin()).unwrap();
+    fs::set_permissions(&path, changed).unwrap();
+    let updated = f.request(false);
+    let unchanged = backup.unchanged(&f.path).unwrap();
+    fs::set_permissions(&path, original).unwrap();
+    assert_ne!(updated.expected.fingerprint, request.expected.fingerprint);
+    assert!(!unchanged);
+}
+
+#[test]
 fn a_reset_detached_commit_needs_consent_until_another_ref_preserves_it() {
     let f = Fixture::new();
     f.git(&["switch", "-q", "--detach"]);

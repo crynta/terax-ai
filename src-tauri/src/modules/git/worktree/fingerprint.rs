@@ -56,6 +56,7 @@ impl Fingerprint {
             }
             Err(e) => return Err(e.into()),
         };
+        self.bytes(&paths::permission_bits(&meta).to_le_bytes());
         if meta.file_type().is_symlink() {
             self.bytes(b"link");
             self.bytes(fs::read_link(path)?.as_os_str().as_encoded_bytes());

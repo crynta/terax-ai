@@ -9,6 +9,16 @@ use super::super::errors::{GitError, Result};
 use super::super::utils::plain_path;
 use super::WorktreeEntry;
 
+pub(super) fn permission_bits(meta: &Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o7777
+    }
+    #[cfg(not(unix))]
+    u32::from(meta.permissions().readonly())
+}
+
 pub(in crate::modules::git) fn is_link(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {

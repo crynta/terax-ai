@@ -402,6 +402,7 @@ pub(super) fn check_tree(
             let meta = item.metadata()?;
             path.strip_prefix(root).expect("child").hash(&mut stamp);
             meta.file_type().hash(&mut stamp);
+            paths::permission_bits(&meta).hash(&mut stamp);
             meta.len().hash(&mut stamp);
             meta.modified()?.hash(&mut stamp);
             if (item.file_name().eq_ignore_ascii_case(".git") && folder != root)
