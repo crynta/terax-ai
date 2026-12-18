@@ -1670,7 +1670,8 @@ fn target_for_model(
         ),
         _ => return Err(WireError("Unknown assistant provider".into())),
     };
-    if base_url.trim().is_empty() {
+    let base_url = base_url.trim().trim_end_matches('/');
+    if base_url.is_empty() {
         return Err(WireError(format!(
             "{} has no base URL configured",
             provider.label
@@ -1702,6 +1703,6 @@ fn target_for_model(
                 "openrouter" | "openai-compatible" | "lmstudio" | "mlx" | "ollama"
             ),
         supports_temperature: model.supports_temperature,
-        base_url: base_url.trim_end_matches('/').to_owned(),
+        base_url: base_url.to_owned(),
     })
 }
