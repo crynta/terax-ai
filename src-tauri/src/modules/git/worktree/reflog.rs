@@ -84,9 +84,10 @@ pub(super) fn delete_reviewed_branch(
                 "the branch reflog changed. Review it before deleting the branch.",
             ));
         }
-        if super::list_entries(main)?
-            .iter()
-            .any(|e| e.branch.as_deref() == Some(branch))
+        if super::reservations::reserved(&common, branch)?
+            || super::list_entries(main)?
+                .iter()
+                .any(|e| e.branch.as_deref() == Some(branch))
         {
             return Err(GitError::command(
                 "delete branch",

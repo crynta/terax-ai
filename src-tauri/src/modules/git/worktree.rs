@@ -29,6 +29,7 @@ pub(super) mod paths;
 mod recovery;
 mod reflog;
 pub(super) mod removal;
+mod reservations;
 use removal::{Removal, WorktreeRemovalReview};
 pub use removal::{WorktreeRemovalOptions, WorktreeRemoveRequest};
 

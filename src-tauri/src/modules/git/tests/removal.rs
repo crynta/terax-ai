@@ -756,6 +756,69 @@ fn a_truncated_private_reflog_cannot_be_approved() {
 }
 
 #[test]
+fn a_paused_rebase_reserves_the_branch_after_its_own_checkout_was_removed() {
+    let f = Fixture::new();
+    f.write("README.md", "conflict from topic\n");
+    f.git(&["commit", "-qam", "topic"]);
+    let repo = repository(&f.repo.registry, &f.repo.path(), &f.repo.ws).unwrap();
+    let entry = list_entries(&repo).unwrap().pop().unwrap();
+    let review = f.preview(true).review.unwrap();
+    assert!(f.confirm(&f.request(false)).removed);
+
+    let other = f.home.join("rebase");
+    f.repo
+        .git(&["worktree", "add", "-q", other.to_str().unwrap(), "topic"]);
+    f.repo.write("README.md", "conflict from main\n");
+    f.repo.commit_all("main");
+    assert!(!git_command(&other, &["rebase", "main"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(list_entries(&repo).unwrap().iter().any(|e| e.detached));
+    let before = f.repo.git(&["rev-parse", "refs/heads/topic"]);
+    assert!(removal::delete_branch(&repo, &entry, review.branch_log.as_ref()).is_err());
+    assert_eq!(f.repo.git(&["rev-parse", "refs/heads/topic"]), before);
+    git_in(&other, &["rebase", "--abort"]);
+    assert_eq!(git_in(&other, &["rev-parse", "HEAD"]), before);
+}
+
+#[test]
+fn preview_checks_other_worktrees_for_bisect_and_rebase_reservations() {
+    let f = Fixture::new();
+    let common = f.repo.root.join(".git");
+    let start = common.join("BISECT_START");
+    fs::write(&start, "topic\n").unwrap();
+    assert!(f
+        .preview(true)
+        .blockers
+        .contains(&RemoveBlocker::BranchInUse));
+    assert!(f.preview(false).review.unwrap().safe);
+    fs::remove_file(start).unwrap();
+
+    let rebase = common.join("rebase-merge");
+    fs::create_dir(&rebase).unwrap();
+    fs::write(rebase.join("head-name"), "refs/heads/main\n").unwrap();
+    let oid = f.repo.git(&["rev-parse", "main"]);
+    let updates = rebase.join("update-refs");
+    fs::write(
+        &updates,
+        format!("refs/heads/topic\n{oid}{}\n", "0".repeat(oid.trim().len())),
+    )
+    .unwrap();
+    assert!(f
+        .preview(true)
+        .blockers
+        .contains(&RemoveBlocker::BranchInUse));
+    fs::remove_file(updates).unwrap();
+    assert!(f.preview(true).review.unwrap().safe);
+    fs::remove_file(rebase.join("head-name")).unwrap();
+    let blocked = f.confirm(&f.request(true));
+    assert!(blocked.blockers.contains(&RemoveBlocker::Inconclusive));
+    assert!(!blocked.removed && f.path.exists());
+}
+
+#[test]
 fn branch_used_in_another_checkout_cannot_be_deleted() {
     let f = Fixture::new();
     f.repo.git(&[

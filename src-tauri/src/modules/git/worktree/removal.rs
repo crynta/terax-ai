@@ -225,8 +225,12 @@ impl Evidence {
             Ok(_) => {}
             Err(_) => report.inconclusive.push("task-store".into()),
         }
-        if options.delete_branch && !can_delete_branch(entry, entries, &review.default_branch) {
-            report.blockers.push(RemoveBlocker::BranchInUse);
+        if options.delete_branch {
+            match can_delete_branch(entry, entries, &review.default_branch, common) {
+                Ok(true) => {}
+                Ok(false) => report.blockers.push(RemoveBlocker::BranchInUse),
+                Err(error) => report.inconclusive.push(format!("branch use: {error}")),
+            }
         }
         if !entry.exists {
             report.blockers.push(RemoveBlocker::MissingFolder);
@@ -532,19 +536,24 @@ fn can_delete_branch(
     entry: &WorktreeEntry,
     entries: &[WorktreeEntry],
     default: &WorktreeDefault,
-) -> bool {
+    common: &Path,
+) -> Result<bool> {
     let Some(name) = entry
         .branch
         .as_deref()
         .filter(|s| refs::is_plausible_ref_name(s))
     else {
-        return false;
+        return Ok(false);
     };
     let other_checkout = entries
         .iter()
         .any(|e| e.path != entry.path && e.branch.as_deref() == Some(name));
     let selected = matches!(default, WorktreeDefault::Known { reference, .. } if *reference == format!("refs/heads/{name}"));
-    !other_checkout && !selected && !entry.detached && entry.head.is_some()
+    Ok(!other_checkout
+        && !selected
+        && !entry.detached
+        && entry.head.is_some()
+        && !super::reservations::reserved(common, name)?)
 }
 
 pub(super) fn delete_branch(
