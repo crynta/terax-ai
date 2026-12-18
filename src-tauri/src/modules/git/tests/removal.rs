@@ -828,6 +828,67 @@ fn a_save_between_inspection_and_rename_requires_a_new_review() {
 }
 
 #[test]
+fn preview_checks_the_number_of_distinct_recovery_objects_without_creating_refs() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let f = Fixture::new();
+    // Import one pack instead of creating thousands of working files and loose objects.
+    let mut import = git_command(&f.repo.root, &["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = std::io::BufWriter::new(import.stdin.take().unwrap());
+    write!(
+        input,
+        "commit refs/heads/batch\ncommitter A <a@example.org> 1000000000 +0000\ndata 4\ntest\n"
+    )
+    .unwrap();
+    for i in 0..4096 {
+        write!(input, "M 100644 inline staged-{i}\ndata 4\n{i:04}\n").unwrap();
+    }
+    write!(input, "\ndone\n").unwrap();
+    drop(input);
+    assert!(import.wait().unwrap().success());
+    f.git(&["read-tree", "batch"]);
+    fs::rename(&f.path, f.home.join("offline")).unwrap();
+    let preview = f.preview(false);
+    assert!(preview.blockers.contains(&RemoveBlocker::Inconclusive));
+    assert!(preview
+        .inconclusive
+        .iter()
+        .any(|message| message.contains("recovery objects")));
+    let blocked = f.confirm(&f.request(false));
+    assert_eq!(blocked.review.unwrap().outcome, RemovalOutcome::Blocked);
+    assert!(f
+        .repo
+        .git(&["for-each-ref", "refs/terax/recovery/"])
+        .is_empty());
+
+    // 4,095 distinct blobs plus HEAD fits, even with a repeated blob.
+    fs::rename(f.home.join("offline"), &f.path).unwrap();
+    let first = f.git(&["rev-parse", "batch:staged-0"]);
+    f.git(&[
+        "update-index",
+        "--cacheinfo",
+        "100644",
+        first.trim(),
+        "staged-1",
+    ]);
+    fs::rename(&f.path, f.home.join("offline")).unwrap();
+    let preview = f.preview(false);
+    assert!(
+        !preview.blockers.contains(&RemoveBlocker::Inconclusive),
+        "{:?}",
+        preview.inconclusive
+    );
+    assert!(f
+        .repo
+        .git(&["for-each-ref", "refs/terax/recovery/"])
+        .is_empty());
+}
+
+#[test]
 fn a_late_save_before_unregistration_requires_another_review() {
     use std::io::Write;
     let f = Fixture::new();
@@ -1194,6 +1255,76 @@ fn a_missing_checkout_can_recover_its_registration_without_recreating_the_folder
         .starts_with("terax-recovery-")));
 }
 
+fn saved_registration(common: &Path, admin: &Path) -> PathBuf {
+    let container = fs::read_dir(common)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("terax-recovery-")
+        })
+        .unwrap();
+    container.join(admin.file_name().unwrap())
+}
+
+#[test]
+fn failed_rollback_keeps_late_private_commits_even_when_the_index_did_not_change() {
+    let f = Fixture::new();
+    f.git(&["switch", "-q", "--detach"]);
+    let admin = f.admin();
+    let common = f.repo.root.join(".git");
+    let index = fs::read(admin.join("index")).unwrap();
+    let mut report = f.preview(false);
+    let mut backup = recovery::Backup::prepare(&f.path, &admin).unwrap();
+    assert!(backup
+        .persist(&common, report.review.as_ref().unwrap())
+        .unwrap());
+    let saved = saved_registration(&common, &admin);
+    let git_dir = format!("--git-dir={}", saved.display());
+    let commit = |message| {
+        f.repo
+            .git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", message])
+    };
+    // These updates leave the reviewed HEAD and index byte-for-byte unchanged.
+    let log = commit("late reset");
+    let private = commit("late ref");
+    f.repo.git(&[&git_dir, "update-ref", "HEAD", log.trim()]);
+    f.repo.git(&[&git_dir, "update-ref", "HEAD", "main"]);
+    f.repo.git(&[
+        &git_dir,
+        "-c",
+        "core.logAllRefUpdates=false",
+        "update-ref",
+        "refs/rewritten/late",
+        private.trim(),
+    ]);
+    assert_eq!(fs::read(saved.join("index")).unwrap(), index);
+    assert!(!saved.join("logs/refs/rewritten/late").exists());
+    // Another checkout took the original registration name. Do not replace it.
+    fs::create_dir(&admin).unwrap();
+    assert!(backup.finish(false, &f.path, &common, &mut report).is_err());
+    let review = report.review.unwrap();
+    assert!(paths::same(
+        Path::new(&review.metadata_path.unwrap()),
+        &saved
+    ));
+    let prefix = review.recovery_ref_prefix.unwrap();
+    assert!(fs::read_dir(&admin).unwrap().next().is_none());
+    f.repo.git(&["gc", "--prune=now"]);
+    let pinned = f
+        .repo
+        .git(&["for-each-ref", "--format=%(objectname)", &prefix]);
+    for oid in [log.trim(), private.trim()] {
+        assert!(
+            pinned.lines().any(|tip| tip == oid),
+            "lost {oid} in {pinned}"
+        );
+        assert_eq!(f.repo.git(&["cat-file", "-t", oid]).trim(), "commit");
+    }
+}
+
 #[test]
 fn changed_recovery_metadata_is_never_discarded_with_the_registration() {
     let f = Fixture::new();
@@ -1205,17 +1336,7 @@ fn changed_recovery_metadata_is_never_discarded_with_the_registration() {
         .persist(&common, report.review.as_ref().unwrap())
         .unwrap());
     let held = backup.hold(&f.path).unwrap();
-    let container = fs::read_dir(&common)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| {
-            p.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("terax-recovery-")
-        })
-        .unwrap();
-    let saved = container.join(admin.file_name().unwrap());
+    let saved = saved_registration(&common, &admin);
     let git_dir = format!("--git-dir={}", saved.display());
     let work_tree = format!("--work-tree={}", held.display());
     fs::write(held.join("README.md"), b"last staged edit\n").unwrap();

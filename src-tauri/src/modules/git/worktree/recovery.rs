@@ -18,6 +18,7 @@ use super::{
 
 mod objects;
 mod registration;
+pub(super) use objects::check_capacity;
 use registration::Registration;
 pub(super) use registration::{read_file, read_files};
 

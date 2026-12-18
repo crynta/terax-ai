@@ -2,7 +2,7 @@
 //! in HEAD nor on disk in the checkout. Hold the original registration intact
 //! until removal is confirmed, even when the checkout is already gone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ use same_file::Handle;
 use super::objects::RecoveryRefs;
 use super::WorktreeRemovalReview;
 use super::{paths, private_dir, rename_no_replace, require_absent, GitError, Result};
+use crate::modules::git::worktree::reflog;
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
@@ -212,8 +213,6 @@ impl Registration {
             return Ok(());
         };
         review.recovery_ref_prefix = Some(refs.prefix.clone());
-        // The index that won the rename may reference staged objects that
-        // did not exist when the original refs were created.
         if !paths::directory(path)? || Handle::from_path(path)? != self.identity {
             return Err(GitError::InvalidPath(path.display().to_string()));
         }
@@ -225,10 +224,26 @@ impl Registration {
         {
             return Err(GitError::command("worktree", "Git recovery paths changed"));
         }
-        if changed("index") {
-            refs.keep_late_index(path)?;
+        if current == self.files {
+            return Ok(());
         }
-        Ok(())
+        // A commit followed by a reset can change only the private reflog.
+        // Keep both ends of each new record, including rewritten logs.
+        let mut tips = BTreeSet::new();
+        for (name, data) in &current {
+            if !name.starts_with("logs") {
+                continue;
+            }
+            if let Some(log) = data {
+                let old = self
+                    .files
+                    .get(name)
+                    .and_then(Option::as_deref)
+                    .unwrap_or_default();
+                reflog::collect(log.strip_prefix(old).unwrap_or(log), &mut tips)?;
+            }
+        }
+        refs.keep_late_objects(path, tips)
     }
 
     fn discard(&self, path: &Path) -> Result<()> {

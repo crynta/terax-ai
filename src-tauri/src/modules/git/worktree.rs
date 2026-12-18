@@ -1599,6 +1599,11 @@ fn remove_inner(
         {
             report.inconclusive.push("worktree reflog".into());
         }
+        if report.inconclusive.is_empty() {
+            if let Err(error) = recovery::check_capacity(&main, &dir, &proof.review) {
+                report.inconclusive.push(format!("recovery: {error}"));
+            }
+        }
     }
     if let Some(worktree) = &target {
         inspect_changes(worktree, entry, evidence.as_mut(), excluded, &mut report)?;
