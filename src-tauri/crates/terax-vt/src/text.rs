@@ -32,6 +32,10 @@ impl Drop for TrackedCell {
 }
 
 impl TrackedCell {
+    fn has_value(&self) -> bool {
+        unsafe { sys::ghostty_tracked_grid_ref_has_value(self.0) }
+    }
+
     pub fn position(&self) -> Result<Option<Cell>, Error> {
         let mut out = MaybeUninit::uninit();
         unsafe {
@@ -102,7 +106,16 @@ impl Terminal {
         })
     }
 
-    pub fn current_selection(&self) -> Result<Option<(Cell, Cell, bool)>, Error> {
+    pub fn current_selection(&mut self) -> Result<Option<(Cell, Cell, bool)>, Error> {
+        // The snapshot clamps pruned endpoints to (0, 0). Only tracked
+        // references distinguish that from a real selection of the first cell.
+        if let Some([start, end]) = &self.selection_pins
+            && !start.has_value()
+            && !end.has_value()
+        {
+            self.select(None)?;
+            return Ok(None);
+        }
         let mut out = MaybeUninit::<sys::GhosttySelection>::uninit();
         let result = unsafe {
             sys::ghostty_terminal_get(
@@ -112,6 +125,7 @@ impl Terminal {
             )
         };
         if result == sys::GHOSTTY_NO_VALUE {
+            self.selection_pins = None;
             return Ok(None);
         }
         check(result)?;
@@ -176,6 +190,10 @@ impl Terminal {
         range: Option<(Cell, Cell)>,
         rectangle: bool,
     ) -> Result<(), Error> {
+        let pins = match range {
+            Some((start, end)) => Some([self.track(start)?, self.track(end)?]),
+            None => None,
+        };
         let selection = range
             .map(|(start, end)| {
                 self.selection(start, end)
@@ -191,8 +209,10 @@ impl Terminal {
                 selection
                     .as_ref()
                     .map_or(ptr::null(), |sel| ptr::from_ref(sel).cast()),
-            )
+            )?;
         }
+        self.selection_pins = pins;
+        Ok(())
     }
 
     pub fn text(&self, start: Cell, end: Cell) -> Result<Vec<u8>, Error> {

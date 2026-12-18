@@ -55,6 +55,40 @@ fn encoding_uses_live_terminal_modes() {
 }
 
 #[test]
+fn selection_ends_when_both_pins_leave_scrollback() {
+    for rectangular in [false, true] {
+        let mut term = Terminal::new(36, 9, 2_000).unwrap();
+        term.write(&b"log\r\n".repeat(45));
+        term.write(b"cat\r\nword\r\ndog");
+        let first = Cell { row: 0, col: 1 };
+        let last = Cell { row: 46, col: 3 };
+        term.select_rectangle(Some((last, first)), rectangular)
+            .unwrap();
+
+        // One end survives. Keep the remaining part, including its direction.
+        term.set_scrollback_limits(0, 0).unwrap();
+        let origin = Cell { row: 0, col: 0 };
+        assert_eq!(
+            term.current_selection().unwrap(),
+            Some((Cell { row: 7, col: 3 }, origin, rectangular))
+        );
+
+        term.set_scrollback_limits(8 * 1024 * 1024, 2_000).unwrap();
+        term.write(&b"\r\nz".repeat(50));
+        term.set_scrollback_limits(0, 0).unwrap();
+        assert_eq!(term.current_selection().unwrap(), None);
+
+        // A new one-cell selection at the origin is valid.
+        term.select_rectangle(Some((origin, origin)), rectangular)
+            .unwrap();
+        assert_eq!(
+            term.current_selection().unwrap(),
+            Some((origin, origin, rectangular))
+        );
+    }
+}
+
+#[test]
 fn rectangle_preserves_rows_across_scrollback_pages() {
     let mut term = Terminal::new(100, 8, 2_000).unwrap();
     term.write(&b"alpha xyz\r\n".repeat(1_000));
