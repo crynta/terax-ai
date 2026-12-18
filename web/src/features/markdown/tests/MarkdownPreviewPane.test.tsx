@@ -141,7 +141,7 @@ it("renders GFM, sanitized HTML and lazily highlighted fences", async () => {
       "| --- | ---: |",
       "| Cable | 2 |",
       "",
-      "~~old~~ and `inline`",
+      "~~old~~ and `inline`[^source]",
       "",
       "```js",
       "const qty = 2;",
@@ -149,6 +149,8 @@ it("renders GFM, sanitized HTML and lazily highlighted fences", async () => {
       "",
       "<details><summary>More</summary>Extra</details>",
       "<script>window.sideEffect = true</script>",
+      "",
+      "[^source]: See docs@example.com for details.",
     ].join("\n"),
   );
   const view = render(() => (
@@ -160,6 +162,12 @@ it("renders GFM, sanitized HTML and lazily highlighted fences", async () => {
   expect(view.getByRole("cell", { name: "Cable" })).toBeTruthy();
   expect(view.getByText("old").tagName).toBe("DEL");
   expect(view.getByText("inline").tagName).toBe("CODE");
+  expect(view.container.querySelector("sup a")?.getAttribute("href")).toMatch(
+    /^#.*fn-source$/,
+  );
+  expect(
+    view.getByRole("link", { name: "docs@example.com" }).getAttribute("href"),
+  ).toBe("mailto:docs@example.com");
   expect(view.getByText("More").tagName).toBe("SUMMARY");
   expect(view.container.querySelector("script")).toBeNull();
   await waitFor(() =>
