@@ -187,12 +187,14 @@ if [ -z "${__TERAX_HOOKS_LOADED-}" ]; then
   # on every command including inside PROMPT_COMMAND.
   if [ "${BASH_VERSINFO[0]:-0}" -gt 4 ] \
      || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 4 ]; }; then
+    # No \[ \] here: PS0 is printed after readline has read the line, so the
+    # markers would only leak raw SOH/STX bytes around the marker.
     if [ -n "${TERAX_BLOCKS-}" ]; then
       # PS0 only expands, never executes: the arithmetic inside the array
       # subscript sets the seen flag while the unset array expands to nothing.
-      PS0='\[\e]133;C\e\\\]${_terax_noop[$((_terax_block_seen=1))]-}'"${PS0:-}"
+      PS0='${_terax_noop[$((_terax_block_seen=1))]-}\e]133;C\e\\'"${PS0:-}"
     else
-      PS0='\[\e]133;C\e\\\]'"${PS0:-}"
+      PS0='\e]133;C\e\\'"${PS0:-}"
     fi
   fi
 
