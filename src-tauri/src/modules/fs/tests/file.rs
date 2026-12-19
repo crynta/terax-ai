@@ -210,6 +210,21 @@ fn read_file_detects_binary_via_invalid_utf8() {
 }
 
 #[test]
+fn read_file_treats_a_pdf_as_binary_even_when_it_is_valid_utf8() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("doc.pdf");
+    std::fs::write(
+        &f,
+        b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        read_file_sync(&f, false).unwrap(),
+        ReadResult::Binary { .. }
+    ));
+}
+
+#[test]
 fn force_lifts_the_default_size_limit() {
     let dir = tempfile::tempdir().unwrap();
     let f = dir.path().join("big.txt");
