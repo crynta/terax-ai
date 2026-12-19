@@ -371,6 +371,13 @@ export function renderMarkdown(tree: HastNode, options: RenderOptions) {
 
     const result = document.createElement(tag);
     if (Object.hasOwn(styles, tag)) result.className = styles[tag];
+    if (
+      tag === "li" &&
+      Array.isArray(props.className) &&
+      props.className.includes("task-list-item")
+    ) {
+      result.classList.add("list-none");
+    }
     for (const [property, attribute] of Object.entries(attributes)) {
       const value = props[property];
       if (value === true) result.setAttribute(attribute, "");
