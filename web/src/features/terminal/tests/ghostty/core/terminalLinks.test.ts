@@ -38,6 +38,14 @@ const found = (text: string) =>
     column: link.column,
   }));
 
+it("links bare file names but not host names", () => {
+  expect(found("edited terminalLinkActivation.ts and package.json")).toMatchObject([
+    { path: "terminalLinkActivation.ts" },
+    { path: "package.json" },
+  ]);
+  expect(found("see example.com or foo.io")).toEqual([]);
+});
+
 it("links file paths with line and column suffixes", () => {
   expect(found("error in src/app/main.ts:12:5 here")).toEqual([
     {
