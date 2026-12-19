@@ -106,7 +106,13 @@ async function runPlan(
           resolveLinkPath(candidate, { cwd: context.cwd, home }),
         )
         .filter((candidate): candidate is string => candidate !== null);
-      if (candidates.length === 0) return;
+      if (candidates.length === 0) {
+        deps.inform(
+          "Cannot resolve path",
+          `${truncate(plan.path)}: the terminal's working directory is unknown.`,
+        );
+        return;
+      }
       const opened = await openLocalPath(
         candidates,
         plan.line,
@@ -115,7 +121,10 @@ async function runPlan(
         context.isCurrent,
       );
       if (!opened && context.isCurrent())
-        deps.inform("File not found", truncate(plan.path));
+        deps.inform(
+          "File not found",
+          truncate(`${candidates.join(" | ")} (cwd: ${context.cwd ?? "unknown"})`),
+        );
       return;
     }
   }

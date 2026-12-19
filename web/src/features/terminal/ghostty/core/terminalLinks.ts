@@ -200,7 +200,6 @@ function isPathShape(path: string, hasLocation: boolean): boolean {
     if (/^[\d./\\-]+$/.test(path)) return false;
     return hasExtension(path);
   }
-  if (!hasLocation) return false;
   const extension = /\.([A-Za-z][A-Za-z0-9]{0,11})$/.exec(path);
   if (!extension || !/^[\w@+-][\w@.+-]*$/.test(path)) return false;
   return !TLD_LIKE_EXTENSIONS.has(extension[1].toLowerCase());
