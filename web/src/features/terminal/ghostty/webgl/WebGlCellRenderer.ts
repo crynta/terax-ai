@@ -761,10 +761,6 @@ export class WebGlCellRenderer {
       const flags = this.flags[index];
       const decoration = this.decorations[index];
       const underlineStyle = decoration & 7;
-      // A wide character's glyph spans two cells, but its tail carries no
-      // decoration of its own, so the lead draws them across the whole span
-      // (the shader patterns use the span width). The WebGPU shader does the
-      // same with its span_width.
       const span =
         this.widths[index] === 2 &&
         column + 1 < this.cols &&
