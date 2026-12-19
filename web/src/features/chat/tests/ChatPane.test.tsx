@@ -439,6 +439,82 @@ it("switches sessions while native work continues and restores its pending appro
   );
 });
 
+it("moves off a deleted session when a newer refresh supersedes the delete's list", async () => {
+  const remaining = {
+    activeId: TEST_SESSION,
+    sessions: [
+      { id: TEST_SESSION, title: "Current chat", createdAt: 1, updatedAt: 1 },
+    ],
+  };
+  let settleTurn!: () => void;
+  const turn = new Promise<never>((resolve) => {
+    settleTurn = () => resolve(undefined as never);
+  });
+  const pendingLists: Array<(value: typeof remaining) => void> = [];
+  let lists = 0;
+  const view = fixture({
+    aiStartTurn: vi.fn(() => turn),
+    aiSessionList: vi.fn(() => {
+      lists += 1;
+      if (lists === 1) {
+        return Promise.resolve({
+          activeId: TEST_SESSION,
+          sessions: [
+            {
+              id: TEST_SESSION,
+              title: "Current chat",
+              createdAt: 1,
+              updatedAt: 1,
+            },
+            {
+              id: OTHER_SESSION,
+              title: "Earlier chat",
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          ],
+        });
+      }
+      if (lists <= 3) {
+        return new Promise<typeof remaining>((resolve) => {
+          pendingLists.push(resolve);
+        });
+      }
+      return Promise.resolve(remaining);
+    }),
+  });
+  await view.findByText("Ask Terax anything");
+  fireEvent.input(view.getByRole("textbox", { name: "Message" }), {
+    target: { value: "Start a turn" },
+  });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Send" }));
+  await view.findByRole("button", { name: "Stop" });
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Earlier chat" }));
+  await view.findByText("From migrated history");
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Delete Earlier chat" }),
+  );
+  await waitFor(() => expect(pendingLists).toHaveLength(1));
+  settleTurn();
+  await waitFor(() => expect(pendingLists).toHaveLength(2));
+  pendingLists[0](remaining);
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Delete Earlier chat" }),
+    ).toBeNull(),
+  );
+  pendingLists[1](remaining);
+  flush();
+  await waitFor(() =>
+    expect(
+      view.getByRole("button", { name: "Switch session" }).textContent,
+    ).toContain("Current chat"),
+  );
+});
+
 it("persists a new session before mounting its history", async () => {
   const view = fixture();
   await view.findByText("Ask Terax anything");
