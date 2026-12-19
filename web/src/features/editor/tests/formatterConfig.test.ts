@@ -34,6 +34,8 @@ it("prefers a language override over the global formatter", () => {
 it("fills the custom template", () => {
   const custom = (template: string) =>
     buildFormatterCommand("custom", "a b.ts", template, false);
+  expect(custom('fmt "{file}"')).toBe("fmt 'a b.ts'");
+  expect(custom("fmt '{file}'")).toBe("fmt 'a b.ts'");
   expect(custom("  ")).toBeNull();
   expect(custom(" fmt ")).toBe("fmt 'a b.ts'");
   expect(custom("fmt {file} {file}")).toBe("fmt 'a b.ts' 'a b.ts'");

@@ -297,7 +297,6 @@ export function TextFilePane(props: TextFileProps) {
         overwrite,
         formatter && formatter !== "lsp"
           ? async () => {
-              // WSL runs the formatter through sh, not the Windows shell.
               const windows = IS_WINDOWS && environment?.kind !== "wsl";
               const command = buildFormatterCommand(
                 formatter,
