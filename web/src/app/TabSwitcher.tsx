@@ -74,14 +74,18 @@ export function TabSwitcherHud(props: {
   controller: ReturnType<typeof createTabSwitcher>;
 }) {
   let list: HTMLDivElement | undefined;
-  createEffect(() => {
-    const state = props.controller.state();
-    if (!state || !list) return;
-    const id = state.order[state.index];
-    list
-      .querySelector<HTMLElement>(`[data-tab-switcher-id="${id}"]`)
-      ?.scrollIntoView?.({ block: "nearest" });
-  });
+  createEffect(
+    () => {
+      const state = props.controller.state();
+      return state?.order[state.index];
+    },
+    (id) => {
+      if (id === undefined) return;
+      list
+        ?.querySelector<HTMLElement>(`[data-tab-switcher-id="${id}"]`)
+        ?.scrollIntoView?.({ block: "nearest" });
+    },
+  );
   return (
     <Show when={props.controller.state()}>
       {(s) => (
