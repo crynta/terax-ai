@@ -930,34 +930,35 @@ export function App(props: {
                   ]}
                 />
                 <For each={panels()} keyed={(tab) => tab.id}>
-                  {(tab) => (
-                    <Show
-                      when={!tab().cold || tab().id === space()?.activeTabId}
-                    >
-                      <div
-                        data-active-panel={String(
-                          tab().id === space()?.activeTabId,
-                        )}
-                        hidden={tab().id !== space()?.activeTabId}
-                        class={[
-                          "absolute inset-0",
-                          tab().kind === "terminal" && "px-3 pt-2 pb-2",
-                        ]}
-                      >
-                        <PaneTree
-                          tab={tab()}
-                          visible={tab().id === space()?.activeTabId}
-                          registry={registry}
-                          runtime={paneRuntime}
-                          onError={reportError}
-                          onVisibleLeavesChanged={(id, leaves) => {
-                            if (id === space()?.activeTabId)
-                              setVisible({ tab: id, leaves });
-                          }}
-                        />
-                      </div>
-                    </Show>
-                  )}
+                  {(tab) => {
+                    const active = () => tab().id === space()?.activeTabId;
+                    return (
+                      <Show when={!tab().cold || active()}>
+                        <div
+                          data-active-panel={String(active())}
+                          aria-hidden={!active() ? "true" : undefined}
+                          inert={!active()}
+                          class={[
+                            "absolute inset-0",
+                            tab().kind === "terminal" && "px-3 pt-2 pb-2",
+                            !active() && "pointer-events-none opacity-0",
+                          ]}
+                        >
+                          <PaneTree
+                            tab={tab()}
+                            visible={active()}
+                            registry={registry}
+                            runtime={paneRuntime}
+                            onError={reportError}
+                            onVisibleLeavesChanged={(id, leaves) => {
+                              if (id === space()?.activeTabId)
+                                setVisible({ tab: id, leaves });
+                            }}
+                          />
+                        </div>
+                      </Show>
+                    );
+                  }}
                 </For>
               </div>
               <WorkspaceInputBar
