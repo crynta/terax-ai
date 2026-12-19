@@ -105,6 +105,29 @@ fn refresh_restarts_the_stream_and_a_bridge_rejects_other_terminals() {
 }
 
 #[test]
+fn compacting_the_link_table_resends_the_rows_the_receiver_cleared() {
+    let mut terminal = Terminal::new(8, 3, 100).unwrap();
+    terminal.write(b"\x1b]8;;https://example.com\x1b\\abc\x1b]8;;\x1b\\");
+    let mut bridge = RenderBridge::new().unwrap();
+    let frame = bridge.capture(&mut terminal).unwrap();
+    assert_eq!(frame.link_ids[..4], [1, 1, 1, 0]);
+
+    // Cross the limit with no terminal change. The reset renumbers the table
+    // and the receiver drops its link ids, so every row must come back.
+    bridge.link_bytes = 1024 * 1024;
+    let frame = bridge.capture(&mut terminal).unwrap();
+    assert!(frame.links_reset);
+    assert!(!frame.full_damage);
+    assert_eq!(frame.damaged_rows, [0, 1, 2]);
+    assert_eq!(frame.link_ids[..4], [1, 1, 1, 0]);
+
+    // The rebuilt table is already compact, so it is not reset again.
+    let frame = bridge.capture(&mut terminal).unwrap();
+    assert!(!frame.links_reset);
+    assert!(frame.damaged_rows.is_empty());
+}
+
+#[test]
 fn moves_the_cursor_without_dirty_rows() {
     let mut terminal = Terminal::new(8, 3, 100).unwrap();
     let mut bridge = RenderBridge::new().unwrap();
