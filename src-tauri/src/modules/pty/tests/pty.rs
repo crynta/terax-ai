@@ -98,7 +98,6 @@ fn closing_all_ptys_spares_other_webviews_and_drops_only_the_callers_opens() {
         assert!(!pending.contains_key(&3));
         assert!(pending.contains_key(&4));
     }
-    // An open that was in flight for the closing page cannot publish after it.
     assert!(state
         .finish_open(3, &main, || panic!("published after close_all"))
         .is_err());

@@ -247,10 +247,6 @@ impl PtyState {
         }
     }
 
-    /// The webview's page is starting over: close every terminal it owned and
-    /// forget its in-flight opens, so an open from the previous page cannot
-    /// publish a session the new page never learns about. Other webviews keep
-    /// their terminals and their opens: a reload is local to one of them.
     pub fn close_all(&self, label: &str) -> usize {
         let drained: Vec<(u32, Arc<Session>)> = {
             self.pending_opens
