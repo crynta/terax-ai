@@ -253,7 +253,7 @@ impl DaFilter {
                                 // Keep following its fields: a set or reset
                                 // still has to reach the colour state later
                                 // queries are answered from.
-                                self.osc_tail = OscTail::start(&self.hold[2..], &self.colors);
+                                self.osc_tail = OscTail::start(&self.hold[2..]);
                                 out.extend_from_slice(&self.hold);
                                 self.hold.clear();
                                 self.sentinel = false;
@@ -430,12 +430,12 @@ impl DaFilter {
                 return;
             }
             if let Some(tail) = self.osc_tail.as_mut() {
-                tail.feed(b, &self.colors);
+                tail.feed(b);
             }
         }
     }
 
-    /// Ends a streamed colour OSC, applying the resets it held.
+    /// Ends a streamed colour OSC, applying its colour changes.
     fn end_osc_tail(&mut self) {
         if let Some(mut tail) = self.osc_tail.take() {
             tail.finish(&self.colors);
@@ -443,151 +443,88 @@ impl DaFilter {
     }
 }
 
-/// The fields of a colour OSC that outgrew `hold`, read as they stream past.
-///
-/// Once `HOLD_MAX` forces the sequence out of `OscQuery`, `answer_osc` never
-/// runs for it, so the colour state a set or reset changes has to be tracked
-/// here instead. Fields are delimited by `;` and may be split across reads.
-#[derive(Clone, Copy)]
+/// Track a streamed OSC without retaining the string. Only a query or a
+/// palette index needs exact text. A fourth byte rules out both.
 struct OscTail {
     kind: OscTailKind,
-    /// First dynamic slot, for `OSC 10/11/12` and their resets.
-    first: u8,
-    /// Fields after the OSC number that have started.
-    field: u32,
-    /// Bytes in the current field.
-    len: u32,
-    /// The current field is exactly `?`.
-    query: bool,
-    /// Palette index of the pair being read, once its index field ended.
-    pair: Option<u8>,
-    /// Digits of the field being read as an index.
-    digits: u16,
-    digits_ok: bool,
-    /// Resets that count only when the OSC really terminates.
-    clear: u8,
+    field: [u8; 4],
+    len: usize,
+    changed: u8,
 }
 
-#[derive(Clone, Copy)]
 enum OscTailKind {
-    /// `OSC 10/11/12`: every field is a slot, starting at `first`.
-    Dynamic,
-    /// `OSC 4`: index and spec fields alternate.
-    Palette,
-    /// `OSC 104`: every field is a palette index.
+    Dynamic(u8),
+    PaletteIndex,
+    PaletteSpec(Option<u8>),
     PaletteReset,
-    /// `OSC 110/111/112`: one dynamic slot is reset.
-    DynamicReset,
+    DynamicReset(u8),
 }
 
 impl OscTail {
-    /// Starts on the body (`<number>;<args>`) of a colour OSC too long to hold.
-    fn start(body: &[u8], colors: &ColorState) -> Option<Self> {
+    fn start(body: &[u8]) -> Option<Self> {
         let at = memchr(b';', body)?;
         let number = &body[..at];
-        let (kind, first) = match number {
-            b"10" | b"11" | b"12" => (OscTailKind::Dynamic, number[1] - b'0' + 10),
-            b"4" => (OscTailKind::Palette, 0),
-            b"104" => (OscTailKind::PaletteReset, 0),
-            b"110" | b"111" | b"112" => (OscTailKind::DynamicReset, number[2] - b'0' + 10),
+        let kind = match number {
+            b"10" | b"11" | b"12" => OscTailKind::Dynamic(number[1] - b'0' + 10),
+            b"4" => OscTailKind::PaletteIndex,
+            b"104" => OscTailKind::PaletteReset,
+            b"110" | b"111" | b"112" => OscTailKind::DynamicReset(number[2] - b'0' + 10),
             _ => return None,
         };
-        let mut tail = OscTail {
+        let mut tail = Self {
             kind,
-            first,
-            field: 0,
+            field: [0; 4],
             len: 0,
-            query: false,
-            pair: None,
-            digits: 0,
-            digits_ok: true,
-            clear: match kind {
-                OscTailKind::DynamicReset => diverged::dynamic(first),
-                _ => 0,
-            },
+            changed: 0,
         };
         for &b in &body[at + 1..] {
-            tail.feed(b, colors);
+            tail.feed(b);
         }
         Some(tail)
     }
 
-    fn feed(&mut self, b: u8, colors: &ColorState) {
+    fn feed(&mut self, b: u8) {
         if b == b';' {
-            self.end_field(colors);
-            self.field += 1;
-            self.len = 0;
-            self.query = false;
-            self.digits = 0;
-            self.digits_ok = true;
-            return;
-        }
-        if self.index_field() {
-            if self.len < 3 && b.is_ascii_digit() {
-                self.digits = self.digits * 10 + u16::from(b - b'0');
-            } else {
-                self.digits_ok = false;
-            }
-        }
-        self.query = self.len == 0 && b == b'?';
-        self.len += 1;
-    }
-
-    /// Whether the current field holds a palette index.
-    fn index_field(&self) -> bool {
-        match self.kind {
-            OscTailKind::Palette => self.field % 2 == 0,
-            OscTailKind::PaletteReset => true,
-            _ => false,
+            self.end_field();
+        } else if self.len < self.field.len() {
+            self.field[self.len] = b;
+            self.len += 1;
         }
     }
 
-    /// Ends the current field, applying what it changes.
-    fn end_field(&mut self, colors: &ColorState) {
+    fn end_field(&mut self) {
+        let text = &self.field[..self.len];
         match self.kind {
-            OscTailKind::Dynamic => {
-                if !self.query {
-                    let offset = u8::try_from(self.field).unwrap_or(u8::MAX);
-                    let slot = self.first.saturating_add(offset);
-                    colors.mark_diverged(diverged::dynamic(slot));
+            OscTailKind::Dynamic(slot) => {
+                if text != b"?" {
+                    self.changed |= diverged::dynamic(slot);
                 }
+                self.kind = OscTailKind::Dynamic(slot.saturating_add(1));
             }
-            OscTailKind::Palette => {
-                if self.field % 2 == 0 {
-                    self.pair = self.index();
-                } else {
-                    if !self.query {
-                        if let Some(index) = self.pair {
-                            colors.mark_diverged(diverged::palette(index));
-                        }
-                    }
-                    self.pair = None;
+            OscTailKind::PaletteIndex => self.kind = OscTailKind::PaletteSpec(parse_index(text)),
+            OscTailKind::PaletteSpec(index) => {
+                if text != b"?" {
+                    self.changed |= index.map_or(0, diverged::palette);
                 }
+                self.kind = OscTailKind::PaletteIndex;
             }
             OscTailKind::PaletteReset => {
-                if let Some(index) = self.index() {
-                    if index < 16 {
-                        colors.mark_diverged(diverged::PALETTE_THEMED);
-                    }
+                if matches!(parse_index(text), Some(0..=15)) {
+                    self.changed |= diverged::PALETTE_THEMED;
                 }
             }
-            OscTailKind::DynamicReset => {}
+            OscTailKind::DynamicReset(_) => {}
         }
+        self.len = 0;
     }
 
-    /// The palette index in the current field, when it is a valid one.
-    fn index(&self) -> Option<u8> {
-        if self.digits_ok && self.len > 0 && self.len <= 3 {
-            u8::try_from(self.digits).ok()
-        } else {
-            None
-        }
-    }
-
-    /// The OSC terminated: apply the resets it held.
+    // An abort discards the whole string, including fields before the overflow.
     fn finish(&mut self, colors: &ColorState) {
-        self.end_field(colors);
-        colors.clear_diverged(self.clear);
+        self.end_field();
+        if let OscTailKind::DynamicReset(slot) = self.kind {
+            colors.clear_diverged(diverged::dynamic(slot));
+        }
+        colors.mark_diverged(self.changed);
     }
 }
 
