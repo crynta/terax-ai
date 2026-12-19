@@ -197,6 +197,24 @@ fn move_refuses_to_replace_a_directory() {
 }
 
 #[test]
+fn move_allows_a_case_only_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("notes.md");
+    let to = dir.path().join("Notes.md");
+    std::fs::write(&from, b"payload").unwrap();
+
+    let result = move_path(dir.path(), &from, &to, None).unwrap();
+
+    assert_eq!(result, FsMoveResult::Moved);
+    assert_eq!(std::fs::read(&to).unwrap(), b"payload");
+    let names: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["Notes.md"]);
+}
+
+#[test]
 fn delete_removes_file_then_dir_recursively() {
     let dir = tempfile::tempdir().unwrap();
     let f = dir.path().join("x.txt");

@@ -111,6 +111,28 @@ fn conflict_token(metadata: &std::fs::Metadata) -> String {
     )
 }
 
+#[cfg(unix)]
+fn same_entry(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    left.dev() == right.dev() && left.ino() == right.ino()
+}
+
+#[cfg(target_os = "windows")]
+fn same_entry(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    match (left.volume_serial_number(), left.file_index()) {
+        (Some(volume), Some(index)) => {
+            right.volume_serial_number() == Some(volume) && right.file_index() == Some(index)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+fn same_entry(_left: &std::fs::Metadata, _right: &std::fs::Metadata) -> bool {
+    false
+}
+
 #[cfg(not(any(unix, target_os = "windows")))]
 fn conflict_token(metadata: &std::fs::Metadata) -> String {
     use std::time::UNIX_EPOCH;
@@ -382,7 +404,11 @@ pub(crate) fn fs_move_impl(
     if let Some(to_meta) = to_meta {
         let replaceable = !from_meta.is_dir() && !to_meta.is_dir();
         let token = conflict_token(&to_meta);
-        if !replaceable || expected_conflict != Some(token.as_str()) {
+        // A rename that only changes the case still targets the same entry on
+        // a case-insensitive filesystem, so there is nothing to confirm.
+        if !same_entry(&from_meta, &to_meta)
+            && (!replaceable || expected_conflict != Some(token.as_str()))
+        {
             return Ok(FsMoveResult::Conflict { replaceable, token });
         }
         replace_file(&from_p, &to_p).map_err(|error| {
