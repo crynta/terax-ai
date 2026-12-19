@@ -328,7 +328,7 @@ export const catppuccinMocha = build({
   selection: "#45475a",
   lineHighlight: "#313244",
   gutterFg: "#6c7086",
-  comment: "#6c7086",
+  comment: "#a6adc8",
   keyword: "#cba6f7",
   string: "#a6e3a1",
   number: "#fab387",
