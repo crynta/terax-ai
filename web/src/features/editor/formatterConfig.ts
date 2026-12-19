@@ -74,13 +74,14 @@ export function buildFormatterCommand(
   formatter: ExternalFormatter,
   path: string,
   customTemplate: string,
+  windows: boolean,
 ): string | null {
-  const quoted = quoteShellArg(path);
+  const quoted = quoteShellArg(path, windows);
   if (formatter === "custom") {
     const template = customTemplate.trim();
     if (!template) return null;
     return template.includes("{file}")
-      ? template.split("{file}").join(quoted)
+      ? template.replace(/(["'])\{file\}\1|\{file\}/g, () => quoted)
       : `${template} ${quoted}`;
   }
   return `${FORMATTERS[formatter].command} ${quoted}`;

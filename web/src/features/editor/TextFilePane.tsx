@@ -297,10 +297,12 @@ export function TextFilePane(props: TextFileProps) {
         overwrite,
         formatter && formatter !== "lsp"
           ? async () => {
+              const windows = IS_WINDOWS && environment?.kind !== "wsl";
               const command = buildFormatterCommand(
                 formatter,
                 source,
                 settings?.editorCustomFormatCommand ?? "",
+                windows,
               );
               try {
                 if (!command)
@@ -309,7 +311,7 @@ export function TextFilePane(props: TextFileProps) {
                   );
                 const result = await commands.shellRunCommand(
                   command,
-                  parentDir(source, IS_WINDOWS && environment?.kind !== "wsl"),
+                  parentDir(source, windows),
                   20,
                   environment,
                 );
