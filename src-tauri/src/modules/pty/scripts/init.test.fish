@@ -7,6 +7,13 @@ end
 
 source "$script_dir/init.fish"
 
+# The path is encoded as one string: a newline inside a directory name is
+# %0A, not a new path separator, and `/` stays as it is.
+set -l weird_path "/tmp/terax
+dir"
+test (__terax_urlencode_path "$weird_path") = '/tmp/terax%0Adir'; or exit 1
+test (__terax_urlencode_path '/tmp/a b') = '/tmp/a%20b'; or exit 1
+
 # Conda preserves the prompt installed from conf.d before wrapping it.
 functions -c fish_prompt __fish_prompt_orig
 function fish_prompt
