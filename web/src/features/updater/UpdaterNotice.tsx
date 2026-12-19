@@ -9,6 +9,7 @@ import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
 import { Progress } from "@/ui/progress";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { arch } from "@tauri-apps/plugin-os";
 import {
   createMemo,
   createSignal,
@@ -26,14 +27,30 @@ const distros = [
 ] as const;
 type Distro = (typeof distros)[number]["key"];
 
-function distroCommand(distro: Distro, version: string): string {
+const NATIVE_ARCH = (() => {
+  try {
+    return arch();
+  } catch {
+    return "";
+  }
+})();
+
+// Tauri names 64-bit ARM packages arm64 (deb) and aarch64 (rpm).
+export function distroCommand(
+  distro: Distro,
+  version: string,
+  nativeArch: string,
+): string {
+  const arm = nativeArch === "aarch64";
+  const debArch = arm ? "arm64" : "amd64";
+  const rpmArch = arm ? "aarch64" : "x86_64";
   switch (distro) {
     case "arch":
       return "yay -S terax-bin";
     case "debian":
-      return `sudo apt install ./Terax_${version}_amd64.deb`;
+      return `sudo apt install ./Terax_${version}_${debArch}.deb`;
     case "fedora":
-      return `sudo dnf install ./Terax-${version}-1.x86_64.rpm`;
+      return `sudo dnf install ./Terax-${version}-1.${rpmArch}.rpm`;
   }
 }
 
@@ -185,7 +202,8 @@ function ManualUpdate(props: {
 }) {
   const [distro, setDistro] = createSignal<Distro>("arch");
   const [copied, setCopied] = createSignal(false);
-  const command = () => distroCommand(distro(), props.info.version);
+  const command = () =>
+    distroCommand(distro(), props.info.version, NATIVE_ARCH);
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let active = true;
   onCleanup(() => {

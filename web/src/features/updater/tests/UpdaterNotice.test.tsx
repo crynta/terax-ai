@@ -1,5 +1,5 @@
 import type { UpdaterStatus_Serialize } from "@/core/commands";
-import { UpdaterNotice } from "@/features/updater/UpdaterNotice";
+import { distroCommand, UpdaterNotice } from "@/features/updater/UpdaterNotice";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -109,4 +109,20 @@ it("changes Linux distribution instructions and opens the release only on click"
   setStatus({ kind: "idle" });
   flush();
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("names the Linux package built for the running architecture", () => {
+  expect(distroCommand("debian", "0.10.1", "x86_64")).toBe(
+    "sudo apt install ./Terax_0.10.1_amd64.deb",
+  );
+  expect(distroCommand("debian", "0.10.1", "aarch64")).toBe(
+    "sudo apt install ./Terax_0.10.1_arm64.deb",
+  );
+  expect(distroCommand("fedora", "0.10.1", "x86_64")).toBe(
+    "sudo dnf install ./Terax-0.10.1-1.x86_64.rpm",
+  );
+  expect(distroCommand("fedora", "0.10.1", "aarch64")).toBe(
+    "sudo dnf install ./Terax-0.10.1-1.aarch64.rpm",
+  );
+  expect(distroCommand("arch", "0.10.1", "aarch64")).toBe("yay -S terax-bin");
 });
