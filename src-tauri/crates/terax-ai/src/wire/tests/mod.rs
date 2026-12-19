@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    Decoder, ModelSettings, Protocol, StepRequest, Usage, WireEvent, encode, resolve_model,
+    Decoder, ModelSettings, Protocol, StepRequest, Usage, WireEvent, encode,
+    resolve_completion_model, resolve_model,
 };
 
 fn transcript(protocol: Protocol, frames: &[Value]) -> (Vec<WireEvent>, Vec<Value>) {
@@ -351,6 +352,28 @@ fn gemini_round_trips_signatures_with_correlated_tool_responses() {
         .unwrap();
     assert!(generated_id.starts_with("gemini_"));
     assert_eq!(model_parts[3]["functionCall"]["id"], generated_id);
+}
+
+#[test]
+fn blank_completion_model_falls_back_to_the_configured_server_model() {
+    let settings = ModelSettings {
+        lmstudio_model_id: Some("loaded-model".into()),
+        mlx_model_id: Some("mlx-model".into()),
+        ollama_model_id: Some("ollama-model".into()),
+        ..Default::default()
+    };
+    for (provider, model) in [
+        ("lmstudio", "loaded-model"),
+        ("mlx", "mlx-model"),
+        ("ollama", "ollama-model"),
+    ] {
+        for requested in ["", "  "] {
+            let target = resolve_completion_model(provider, requested, &settings).unwrap();
+            assert_eq!(target.model_id, model, "{provider} {requested:?}");
+        }
+    }
+    let explicit = resolve_completion_model("ollama", "explicit-model", &settings).unwrap();
+    assert_eq!(explicit.model_id, "explicit-model");
 }
 
 #[test]
