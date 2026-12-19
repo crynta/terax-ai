@@ -19,18 +19,14 @@ pub fn demetafy(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-// zsh writes a multi-line command as physical lines joined by a trailing
-// backslash. Before the newline it escapes every embedded newline with one
-// backslash and appends a space when an entry really ends with a backslash, so
-// any line ending in a backslash continues (see readhistline in zsh's hist.c).
-// Counting the run would split a line that ends with a literal backslash.
 fn join_continuations(content: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let mut cur = String::new();
-    for line in content.split('\n') {
+    for part in content.split_inclusive('\n') {
+        let line = part.strip_suffix('\n').unwrap_or(part);
         let line = line.strip_suffix('\r').unwrap_or(line);
-        if line.ends_with('\\') {
-            cur.push_str(&line[..line.len() - 1]);
+        if let Some(prefix) = line.strip_suffix('\\').filter(|_| part.ends_with('\n')) {
+            cur.push_str(prefix);
             cur.push('\n');
         } else {
             cur.push_str(line);
@@ -161,9 +157,15 @@ mod tests {
     }
 
     #[test]
+    fn zsh_keeps_a_final_backslash_without_a_newline() {
+        assert_eq!(
+            parse_zsh(": 1:0;echo foo\\"),
+            vec![("echo foo\\".into(), 1)]
+        );
+    }
+
+    #[test]
     fn zsh_multiline_keeps_a_line_ending_in_a_literal_backslash() {
-        // A pasted heredoc whose line ends with a literal backslash: zsh
-        // writes that backslash and then one more for the newline.
         let c = ": 1:0;python3 - <<'EOF'\\\ntotal = 1 + \\\\\n    2\\\nEOF\n";
         let got = parse_zsh(c);
         assert_eq!(
