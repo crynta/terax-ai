@@ -339,7 +339,14 @@ pub fn unstage(
     if paths.is_empty() {
         return Ok(());
     }
-    let resolved = resolve_pathspecs(&repo_root.local_path, paths)?;
+    let mut resolved = Vec::with_capacity(paths.len());
+    for path in paths {
+        resolve_within_repo(&repo_root.local_path, path)?;
+        if path.starts_with(['/', '\\']) {
+            return Err(GitError::InvalidPath(path.clone()));
+        }
+        resolved.push(format!(":(literal){path}"));
+    }
     let mut reset_args: Vec<OsString> = vec!["reset".into(), "HEAD".into(), "--".into()];
     for p in &resolved {
         reset_args.push(p.clone().into());
@@ -1353,6 +1360,27 @@ mod history_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unstage_rename_keeps_other_index_entries() {
+        let repo = crate::modules::git::testutil::TestRepo::new();
+        repo.git(&["mv", "README.md", "new[1].md"]);
+        repo.write("new1.md", "other");
+        repo.git(&["add", "new1.md"]);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("new1.md", repo.root.join("README.md")).unwrap();
+        unstage(
+            &repo.registry,
+            &repo.path(),
+            &["new[1].md".into(), "README.md".into()],
+            &repo.ws,
+        )
+        .unwrap();
+        assert_eq!(
+            repo.git(&["diff", "--cached", "--name-only"]).trim(),
+            "new1.md"
+        );
+    }
 
     #[test]
     fn set_upstream_push_ends_option_parsing_before_the_names() {

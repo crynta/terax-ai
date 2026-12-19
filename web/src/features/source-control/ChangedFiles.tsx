@@ -66,6 +66,17 @@ function hasWorktreeChanges(file: ChangedFile) {
   return file.unstaged || file.untracked;
 }
 
+function unstagePaths(files: readonly ChangedFile[]): string[] {
+  const paths = new Set<string>();
+  for (const file of files) {
+    paths.add(file.path);
+    if (file.indexStatus === "R" && file.originalPath) {
+      paths.add(file.originalPath);
+    }
+  }
+  return [...paths];
+}
+
 type FileMenu = { path: string; anchor: MenuAnchor };
 
 export function ChangedFiles(props: Props) {
@@ -99,15 +110,17 @@ export function ChangedFiles(props: Props) {
   });
 
   function toggleFile(file: ChangedFile) {
-    props.onStage([file.path], stageState(file) === true);
+    const unstage = stageState(file) === true;
+    props.onStage(unstage ? unstagePaths([file]) : [file.path], unstage);
   }
 
   function toggleAll() {
     const unstage = stageAllState() === true;
+    const targets = props.files.filter(
+      unstage ? (file) => file.staged : hasWorktreeChanges,
+    );
     props.onStage(
-      props.files
-        .filter(unstage ? (file) => file.staged : hasWorktreeChanges)
-        .map((file) => file.path),
+      unstage ? unstagePaths(targets) : targets.map((file) => file.path),
       unstage,
     );
   }
@@ -155,7 +168,7 @@ export function ChangedFiles(props: Props) {
       items.push({
         label: "Unstage",
         disabled: props.busy,
-        select: () => props.onStage([file.path], true),
+        select: () => props.onStage(unstagePaths([file]), true),
       });
     if (available)
       items.push({
