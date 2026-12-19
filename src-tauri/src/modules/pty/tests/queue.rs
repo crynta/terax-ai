@@ -1,4 +1,5 @@
 use super::super::output::{MAX_IN_FLIGHT_BYTES, MAX_IN_FLIGHT_CHUNKS};
+use super::super::wire::MAX_FRAME_PAYLOAD;
 use super::*;
 use std::sync::mpsc;
 use std::thread;
@@ -293,6 +294,21 @@ fn partial_takes_compact_instead_of_growing_without_bound() {
         assert_eq!(queue.summary().pending_len, 5_000);
         assert!(queue.diagnostics().pending_capacity <= 4 * RETAINED_CAPACITY);
     }
+}
+
+#[test]
+fn a_taken_prefix_waits_until_it_dominates_the_backlog_before_compacting() {
+    let queue = OutputQueue::new(None);
+    assert!(queue.push(&vec![1; MAX_IN_FLIGHT_BYTES]));
+    let mut out = Vec::new();
+    let now = Instant::now();
+    assert!(queue.take_into(&mut out, MAX_FRAME_PAYLOAD, now).is_some());
+    assert!(queue.push(&[2; 16]));
+    assert_eq!(queue.state.lock().unwrap().head, MAX_FRAME_PAYLOAD);
+    out.clear();
+    assert!(queue.take_into(&mut out, MAX_IN_FLIGHT_BYTES / 2, now).is_some());
+    assert!(queue.push(&[3; 16]));
+    assert_eq!(queue.state.lock().unwrap().head, 0);
 }
 
 #[test]
