@@ -46,6 +46,7 @@
   "terminalShell": "",
   "terminalLetterSpacing": 0.0,
   "terminalFontSize": 14.0,
+  "terminalLineHeight": 1.2,
   "terminalScrollback": 2000,
   "terminalScrollSpeed": 1.0,
   "terminalMacOptionAsAlt": "off",

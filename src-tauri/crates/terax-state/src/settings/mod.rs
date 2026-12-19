@@ -244,6 +244,8 @@ settings! {
     terminal_shell: String = String::new() => "terminalShell", patch = trimmed;
     terminal_letter_spacing: f64 = 0.0 => "terminalLetterSpacing", patch = whole_number::<-10, 10>, wire = specta_typescript::Number;
     terminal_font_size: f64 = 14.0 => "terminalFontSize", patch = whole_number::<8, 32>, wire = specta_typescript::Number;
+    terminal_line_height: f64 = 1.2 => "terminalLineHeight",
+        patch = scaled_number::<100, 200, 100>, disk = clamp_number::<100, 200, 100>, wire = specta_typescript::Number;
     terminal_scrollback: i32 = 2000 => "terminalScrollback",
         patch = integer::<200, 50_000>, disk = clamp_integer::<200, 50_000>;
     terminal_scroll_speed: f64 = 1.0 => "terminalScrollSpeed",
