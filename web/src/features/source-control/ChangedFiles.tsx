@@ -66,9 +66,6 @@ function hasWorktreeChanges(file: ChangedFile) {
   return file.unstaged || file.untracked;
 }
 
-// A staged rename is one row backed by two index entries: the new path and
-// the deletion of the old one. Unstaging only the new path leaves the
-// deletion staged, so the row's original path is named as well.
 function unstagePaths(files: readonly ChangedFile[]): string[] {
   const paths = new Set<string>();
   for (const file of files) {
