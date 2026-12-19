@@ -228,6 +228,40 @@ pub(crate) fn with_terminal_leaf<T>(
     })
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn focus_terminal_pane(app: &AppHandle, leaf: u32) -> Result<(), String> {
+    let service = app.state::<WorkspaceService>();
+    service.with_session(|s| {
+        let (space_id, tab_id) = s
+            .model
+            .spaces()
+            .iter()
+            .find_map(|space| {
+                space
+                    .tabs
+                    .iter()
+                    .find(|tab| {
+                        matches!(
+                            &tab.kind,
+                            TabKind::Terminal(terminal) if terminal.tree.has_leaf(leaf)
+                        )
+                    })
+                    .map(|tab| (space.meta.id.clone(), tab.id))
+            })
+            .ok_or("focus link does not match an open pane")?;
+        s.model
+            .apply(WorkspaceCommand::FocusTab { tab_id }, now())
+            .map_err(|error| format!("{error:?}"))?;
+        s.model
+            .apply_pane(tab_id, PaneAction::Focus { leaf_id: leaf })
+            .map_err(|error| format!("{error:?}"))?;
+        if s.publish(&app.state::<StateStream>(), &[space_id]) {
+            service.changed(s);
+        }
+        Ok(())
+    })
+}
+
 #[derive(Clone, serde::Serialize)]
 pub(crate) struct ControlContext {
     window_id: &'static str,
