@@ -343,6 +343,9 @@ fn explicit_launch_reuses_terminal_by_active_leaf_in_the_active_space() {
     boot_workspace(&mut workspace, launch("/inactive")).unwrap();
     assert_eq!(workspace.spaces[0].tabs.len(), 3);
     assert_eq!(workspace.spaces[1].tabs.len(), 1);
+    open_live_directory(&mut workspace, "/matching".into(), 1.0).unwrap();
+    assert_eq!(workspace.spaces[0].tabs.len(), 4);
+    assert_ne!(workspace.spaces[0].active_tab_id, Some(matching_id));
 }
 
 #[test]

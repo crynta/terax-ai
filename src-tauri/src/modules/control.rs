@@ -20,9 +20,6 @@ use crate::modules::agent_events::{self, AgentHost, HookState, TauriAgentHost};
 use crate::modules::{fs, workspace};
 
 const CONTROL_EVENT: &str = "terax:control-request";
-/// Instance handoff: a second Terax process asks the running one to open a
-/// launch folder. Kept out of the protocol `METHODS` catalog on purpose, so
-/// shell pane tokens cannot call it; only the descriptor token reaches it.
 pub(crate) const METHOD_LAUNCH: &str = "launch";
 const LAUNCH_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const FRONTEND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -266,8 +263,6 @@ struct LaunchParams {
     path: String,
 }
 
-/// Hands an explicit launch folder to an already running Terax instance.
-/// Returns true when that instance accepted it, so this process can exit.
 pub(crate) fn forward_launch(dir: &str) -> bool {
     let Some(descriptor) = running_descriptor() else {
         return false;
@@ -299,7 +294,10 @@ fn live_descriptor(bytes: &[u8], is_alive: impl Fn(u32) -> bool) -> Option<Contr
     (descriptor.protocol == PROTOCOL_VERSION && is_alive(descriptor.pid)).then_some(descriptor)
 }
 
-fn send_control_request(address: &str, request: &ControlRequest) -> Result<ControlResponse, String> {
+fn send_control_request(
+    address: &str,
+    request: &ControlRequest,
+) -> Result<ControlResponse, String> {
     let address: std::net::SocketAddr = address
         .parse()
         .map_err(|error| format!("invalid control address: {error}"))?;
@@ -310,16 +308,20 @@ fn send_control_request(address: &str, request: &ControlRequest) -> Result<Contr
         .map_err(|error| format!("connect to Terax: {error}"))?;
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    let mut bytes = serde_json::to_vec(request)
-        .map_err(|error| format!("encode launch request: {error}"))?;
+    let mut bytes =
+        serde_json::to_vec(request).map_err(|error| format!("encode launch request: {error}"))?;
     bytes.push(b'\n');
     stream
         .write_all(&bytes)
         .map_err(|error| format!("send launch request: {error}"))?;
     let mut line = String::new();
     BufReader::new(stream)
+        .take((MAX_MESSAGE_BYTES + 1) as u64)
         .read_line(&mut line)
         .map_err(|error| format!("read launch response: {error}"))?;
+    if line.len() > MAX_MESSAGE_BYTES {
+        return Err("launch response exceeds the message limit".into());
+    }
     serde_json::from_str(&line).map_err(|error| format!("decode launch response: {error}"))
 }
 
@@ -643,8 +645,6 @@ fn route_request(
                     "workspace registry is unavailable",
                 );
             };
-            // The request carries the folder the user launched, so it is
-            // granted exactly like a command-line folder at startup.
             let path = match registry.authorize(&path) {
                 Ok(path) => fs::to_canon(path),
                 Err(error) => {
