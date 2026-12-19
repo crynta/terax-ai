@@ -70,12 +70,20 @@ export function ChatComposer(props: {
   const listId = `${id}-suggestions`;
   let fileInput!: HTMLInputElement;
   let textarea!: HTMLTextAreaElement;
-  let suggestions: HTMLDivElement | undefined;
   const picker = createComposerPicker(
     () => props.workspaceRoot,
     () => props.workspace,
   );
   const activeIndex = () => (picker.canAccept() ? picker.index() : -1);
+  createEffect(
+    activeIndex,
+    (index) => {
+      if (index >= 0)
+        document
+          .getElementById(`${listId}-${index}`)
+          ?.scrollIntoView?.({ block: "nearest" });
+    },
+  );
   let dismissed: ReturnType<typeof composerTrigger>;
   const updatePicker = () => {
     const trigger =
@@ -296,9 +304,6 @@ export function ChatComposer(props: {
       </Show>
       <Show when={picker.trigger()}>
         <div
-          ref={(element) => {
-            suggestions = element;
-          }}
           id={listId}
           role="listbox"
           aria-label="Prompt suggestions"
@@ -405,14 +410,10 @@ export function ChatComposer(props: {
             ) {
               event.preventDefault();
               if (picker.canAccept()) {
-                const next =
-                  (picker.index() +
-                    (event.key === "ArrowDown" ? 1 : count - 1)) %
-                  count;
-                picker.setIndex(next);
-                suggestions
-                  ?.querySelectorAll('[role="option"]')
-                  [next]?.scrollIntoView?.({ block: "nearest" });
+                picker.setIndex(
+                  (i) =>
+                    (i + (event.key === "ArrowDown" ? 1 : count - 1)) % count,
+                );
               }
               return;
             }
