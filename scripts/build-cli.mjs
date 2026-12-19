@@ -37,6 +37,27 @@ function hostTriple() {
   return match[1].trim();
 }
 
+function cargoTargetDir() {
+  const output = run(
+    "cargo",
+    [
+      "metadata",
+      "--format-version",
+      "1",
+      "--no-deps",
+      "--manifest-path",
+      join(tauriDir, "Cargo.toml"),
+    ],
+    { capture: true },
+  );
+  const { target_directory: targetDir } = JSON.parse(output);
+  if (!targetDir) {
+    process.stderr.write("cargo metadata did not report a target directory\n");
+    process.exit(1);
+  }
+  return targetDir;
+}
+
 function requireArtifact(path, label) {
   try {
     const artifact = statSync(path);
@@ -68,10 +89,7 @@ run("cargo", cargoArgs);
 
 const extension = target.includes("windows") ? ".exe" : "";
 const profile = release ? "release" : "debug";
-const targetDir = resolve(
-  root,
-  process.env.CARGO_TARGET_DIR || join(tauriDir, "target"),
-);
+const targetDir = cargoTargetDir();
 const source = join(
   targetDir,
   target,
