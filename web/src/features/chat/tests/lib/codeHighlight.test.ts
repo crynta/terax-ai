@@ -1,5 +1,28 @@
 import { highlight } from "@/core/codeHighlight";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+const streamCalls = vi.hoisted(() => {
+  const calls: Array<{ start: number; from: number }> = [];
+  const parser = {
+    startState: () => ({}),
+    token(stream: {
+      start: number;
+      pos: number;
+      eatWhile: (match: RegExp) => boolean;
+      next: () => string | void;
+    }) {
+      const from = stream.pos;
+      if (!stream.eatWhile(/\w/)) stream.next();
+      calls.push({ start: stream.start, from });
+      return "keyword";
+    },
+  };
+  return { calls, parser };
+});
+
+vi.mock("@codemirror/legacy-modes/mode/clike", () => ({
+  c: streamCalls.parser,
+}));
 
 describe("chat code highlighting", () => {
   it.each(["js", "javascript", "ts", "typescript", "jsx", "tsx"])(
@@ -23,4 +46,15 @@ describe("chat code highlighting", () => {
       ).toBe(code);
     },
   );
+});
+
+describe("stream code highlighting", () => {
+  it("starts every token at the stream position", async () => {
+    streamCalls.calls.length = 0;
+    await highlight("abc def", "c");
+    expect(streamCalls.calls.length).toBeGreaterThan(1);
+    expect(streamCalls.calls.map((call) => call.start)).toEqual(
+      streamCalls.calls.map((call) => call.from),
+    );
+  });
 });
