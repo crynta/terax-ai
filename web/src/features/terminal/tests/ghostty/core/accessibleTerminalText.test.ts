@@ -17,3 +17,9 @@ it("announces the newest appended output when an update exceeds the limit", () =
   const next = `prompt${"old output\n".repeat(500)}finished`;
   expect(changedTerminalText("prompt", next)).toBe(next.slice(-2048));
 });
+it("keeps announcements on whole code points", () => {
+  expect(changedTerminalText("a😀", "a😁")).toBe("😁");
+  expect(
+    changedTerminalText("", "x".repeat(5) + "😀" + "y".repeat(2047)),
+  ).toBe("y".repeat(2047));
+});
