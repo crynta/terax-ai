@@ -336,7 +336,15 @@ export function renderMarkdown(tree: HastNode, options: RenderOptions) {
       download.setAttribute("aria-label", download.title);
       download.hidden = true;
       const path = image.kind === "local" ? image.path : undefined;
-      download.addEventListener("click", () => {
+      download.addEventListener("auxclick", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+      download.addEventListener("click", (event) => {
+        // The button can sit inside a linked image; keep the anchor from
+        // opening the link as well.
+        event.preventDefault();
+        event.stopPropagation();
         void downloadImage(img, options.signal, path);
       });
       img.addEventListener("error", () => {
