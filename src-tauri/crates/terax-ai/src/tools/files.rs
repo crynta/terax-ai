@@ -234,8 +234,11 @@ fn replace(content: String, edits: Vec<Replacement>) -> Result<(String, usize), 
             )
         })?;
         if edit.replace_all {
-            replacements += 1 + matches.count();
+            // str::replace applies disjoint matches, so count them the same way:
+            // match_indices also reports overlapping ones and would overcount.
+            let occurrences = content.matches(&edit.old_string).count();
             content = content.replace(&edit.old_string, &edit.new_string);
+            replacements += occurrences;
         } else {
             let after_first = first
                 + edit

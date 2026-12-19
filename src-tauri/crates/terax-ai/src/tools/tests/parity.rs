@@ -516,6 +516,7 @@ async fn typescript_edit_cases_preserve_contents_counts_and_atomicity() {
     for (initial, old, new, replace_all, expected, count) in [
         ("hello world", "world", "there", false, "hello there", 1),
         ("a b a b a", "a", "z", true, "z b z b z", 3),
+        ("aaaa", "aa", "b", true, "bb", 2),
     ] {
         let host = RecordedHost::default();
         let ctx = context();
