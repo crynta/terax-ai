@@ -64,8 +64,10 @@ export function useTerminalSessionServices(
     return view?.spaces.find(({ id }) => id === view.activeId);
   };
   const owner = untrack(space);
-  const ownerId = owner?.id;
   const env = owner ? { ...owner.env } : LOCAL;
+  // The workspace topic may not have arrived when the pane was created, so a
+  // link click falls back to the space that is active now.
+  const ownerAtClick = () => owner ?? untrack(space);
   const openPty = createPtyBridge({
     ipc: {
       open: ({
@@ -124,6 +126,9 @@ export function useTerminalSessionServices(
           focus: () => void;
         },
       ) => {
+        const clickOwner = ownerAtClick();
+        const ownerId = clickOwner?.id;
+        const linkEnv = clickOwner ? { ...clickOwner.env } : env;
         if (ownerId === undefined || !context.isCurrent()) return;
         const navigation =
           hit.kind === "path" || /^file:/i.test(hit.uri)
@@ -134,7 +139,7 @@ export function useTerminalSessionServices(
           (navigation?.isCurrent() ?? true) &&
           untrack(() => {
             const active = space();
-            return active?.id === ownerId && sameEnvironment(active.env, env);
+            return active?.id === ownerId && sameEnvironment(active.env, linkEnv);
           });
         const focus = () => {
           if (isCurrent()) context.focus();
@@ -145,7 +150,7 @@ export function useTerminalSessionServices(
               hit,
               { ...context, isCurrent, focus },
               ownerId,
-              env,
+              linkEnv,
               navigation?.open,
             ),
           )

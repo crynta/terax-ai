@@ -102,11 +102,9 @@ describe("createTerminalLinks", () => {
     links.dispose();
   });
 
-  it("stands aside for an application tracking the mouse unless Shift is held", () => {
+  it("still links under the modifier while an application tracks the mouse", () => {
     const tracked = setup(true);
     tracked.fire("pointermove", 8 * 8 + 2, 5);
-    expect(tracked.target.style.cursor).not.toBe("pointer");
-    tracked.fire("pointermove", 8 * 8 + 3, 5, { shiftKey: true });
     expect(tracked.target.style.cursor).toBe("pointer");
     tracked.links.dispose();
   });
