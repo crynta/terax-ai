@@ -454,6 +454,195 @@ fn a_runaway_colour_sequence_is_forwarded_whole() {
 }
 
 #[test]
+fn a_set_before_the_overflow_is_still_tracked() {
+    let (mut f, state) = themed();
+    let mut input = b"\x1b]4;1;rgb:ff/00/00;".to_vec();
+    input.extend(std::iter::repeat_n(b'0', HOLD_MAX));
+    input.push(BEL);
+    let (out, replies) = run(&mut f, &input);
+    assert_eq!(out, input);
+    assert!(replies.is_empty());
+    assert_eq!(state.diverged(), diverged::PALETTE_THEMED);
+
+    let query = b"\x1b]4;1;?\x07";
+    let (out, replies) = run(&mut f, query);
+    assert_eq!(out, query);
+    assert!(replies.is_empty());
+}
+
+#[test]
+fn a_streamed_palette_set_is_not_answered_from_the_theme() {
+    let (mut f, state) = themed();
+    let mut input = b"\x1b]4;1;rgb:ff/00/00".to_vec();
+    input.extend(std::iter::repeat_n(b'0', HOLD_MAX));
+    input.push(BEL);
+    let (out, replies) = run(&mut f, &input);
+    assert_eq!(out, input);
+    assert!(replies.is_empty());
+    assert_eq!(state.diverged(), diverged::PALETTE_THEMED);
+
+    let (out, replies) = run(&mut f, b"\x1b]4;1;?\x07");
+    assert_eq!(out, b"\x1b]4;1;?\x07");
+    assert!(replies.is_empty());
+
+    let (out, replies) = run(&mut f, b"\x1b]4;0;?\x07");
+    assert!(out.is_empty());
+    assert_eq!(replies, vec![b"\x1b]4;0;rgb:0000/0000/0000\x07".to_vec()]);
+}
+
+#[test]
+fn a_streamed_dynamic_set_marks_its_slot() {
+    let (mut f, state) = themed();
+    let mut input = b"\x1b]10;?;#ff0000".to_vec();
+    input.extend(std::iter::repeat_n(b'0', HOLD_MAX));
+    input.push(BEL);
+    let (out, replies) = run(&mut f, &input);
+    assert_eq!(out, input);
+    assert!(replies.is_empty());
+    assert_eq!(state.diverged(), diverged::BACKGROUND);
+
+    let query = b"\x1b]11;?\x07";
+    let (out, replies) = run(&mut f, query);
+    assert_eq!(out, query);
+    assert!(replies.is_empty());
+}
+
+#[test]
+fn a_streamed_reset_clears_the_divergence_at_the_terminator() {
+    let (mut f, state) = themed();
+    run(&mut f, b"\x1b]11;rgb:ff/00/00\x07");
+    assert_eq!(state.diverged(), diverged::BACKGROUND);
+
+    let mut reset = b"\x1b]111;".to_vec();
+    reset.extend(std::iter::repeat_n(b'x', HOLD_MAX));
+    reset.push(BEL);
+    let (out, _) = run(&mut f, &reset);
+    assert_eq!(out, reset);
+    assert_eq!(state.diverged(), 0);
+
+    let (_, replies) = run(&mut f, b"\x1b]11;?\x07");
+    assert_eq!(replies, vec![b"\x1b]11;rgb:0909/0b0b/0c0c\x07".to_vec()]);
+}
+
+#[test]
+fn a_streamed_reset_ended_by_st_still_clears() {
+    let (mut f, state) = themed();
+    run(&mut f, b"\x1b]11;rgb:ff/00/00\x07");
+    let mut reset = b"\x1b]111;".to_vec();
+    reset.extend(std::iter::repeat_n(b'x', HOLD_MAX));
+    reset.extend_from_slice(b"\x1b\\");
+    run(&mut f, &reset);
+    assert_eq!(state.diverged(), 0);
+}
+
+#[test]
+fn an_aborted_streamed_reset_keeps_the_divergence() {
+    for end in [&b"\x18\x07"[..], &b"\x1b[1;31m"[..]] {
+        let (mut f, state) = themed();
+        run(&mut f, b"\x1b]11;rgb:ff/00/00\x07");
+        let mut reset = b"\x1b]111;".to_vec();
+        reset.extend(std::iter::repeat_n(b'x', HOLD_MAX));
+        reset.extend_from_slice(end);
+        run(&mut f, &reset);
+        assert_eq!(state.diverged(), diverged::BACKGROUND, "{end:?}");
+
+        let query = b"\x1b]11;?\x07";
+        let (out, replies) = run(&mut f, query);
+        assert_eq!(out, query, "{end:?}");
+        assert!(replies.is_empty(), "{end:?}");
+    }
+}
+
+#[test]
+fn an_incomplete_palette_pair_does_not_mark_a_set() {
+    let (mut f, state) = themed();
+    let mut input = b"\x1b]4;?;255".to_vec();
+    input.extend(std::iter::repeat_n(b'0', HOLD_MAX));
+    input.push(BEL);
+    let (out, replies) = run(&mut f, &input);
+    assert_eq!(out, input);
+    assert!(replies.is_empty());
+    assert_eq!(state.diverged(), 0);
+
+    let (out, replies) = run(&mut f, b"\x1b]4;255;?\x07");
+    assert!(out.is_empty());
+    assert_eq!(replies.len(), 1);
+}
+
+#[test]
+fn a_streamed_palette_reset_marks_themed_entries() {
+    let (mut f, state) = themed();
+    let mut input = b"\x1b]104;0;200;".to_vec();
+    input.extend(std::iter::repeat_n(b'9', HOLD_MAX));
+    input.push(BEL);
+    let (out, _) = run(&mut f, &input);
+    assert_eq!(out, input);
+    assert_eq!(state.diverged(), diverged::PALETTE_THEMED);
+}
+
+#[test]
+fn a_streamed_all_query_sequence_changes_nothing() {
+    let (mut f, state) = themed();
+    let mut input = b"\x1b]10;".to_vec();
+    for _ in 0..HOLD_MAX {
+        input.extend_from_slice(b"?;");
+    }
+    input.extend_from_slice(b"?");
+    input.push(BEL);
+    let (out, replies) = run_chunked(&mut f, &input, 13);
+    assert_eq!(out, input);
+    assert!(replies.is_empty());
+    assert_eq!(state.diverged(), 0);
+}
+
+#[test]
+fn streamed_colour_state_matches_at_every_chunk_size() {
+    let mut input = Vec::new();
+    input.extend_from_slice(b"\x1b]4;1;rgb:00/00/00;");
+    input.extend(std::iter::repeat_n(b'?', HOLD_MAX));
+    input.push(BEL);
+    input.extend_from_slice(b"\x1b]4;1;?\x07");
+    input.extend_from_slice(b"\x1b]10;?;#ff0000");
+    input.extend(std::iter::repeat_n(b'0', HOLD_MAX));
+    input.push(BEL);
+    input.extend_from_slice(b"\x1b]11;?\x07");
+    input.extend_from_slice(b"\x1b]111;");
+    input.extend(std::iter::repeat_n(b'x', HOLD_MAX));
+    input.push(BEL);
+    let query = b"\x1b]11;?\x07";
+    input.extend_from_slice(query);
+
+    let expected_reply = b"\x1b]11;rgb:0909/0b0b/0c0c\x07";
+    for size in [
+        input.len(),
+        1,
+        2,
+        3,
+        5,
+        7,
+        16,
+        37,
+        HOLD_MAX - 1,
+        HOLD_MAX,
+        HOLD_MAX + 1,
+    ] {
+        let (mut f, state) = themed();
+        let (out, replies) = run_chunked(&mut f, &input, size);
+        assert_eq!(
+            out,
+            &input[..input.len() - query.len()],
+            "chunk size {size}"
+        );
+        assert_eq!(replies, expected_reply, "chunk size {size}");
+        assert_eq!(
+            state.diverged(),
+            diverged::PALETTE_THEMED,
+            "chunk size {size}"
+        );
+    }
+}
+
+#[test]
 fn a_cancelled_colour_sequence_is_forwarded() {
     let (mut f, _) = themed();
     let (out, replies) = run(&mut f, b"\x1b]11;?\x18ok");
