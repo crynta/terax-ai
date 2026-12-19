@@ -1,17 +1,25 @@
 //! Phone access: a loopback-only HTTP server that serves a small web client
 //! and proxies a fixed set of terminal methods to the main window. Remote
-//! reach is a cloudflared quick tunnel. The link's URL fragment carries a one-time
-//! pairing key and every request is sealed end to end (`pairing.rs`), so the
-//! tunnel relays only ciphertext.
+//! reach is a supervised cloudflared quick tunnel (`quick.rs`) or an SSH
+//! reverse tunnel to the user's own server (`relay.rs`). The link's URL
+//! fragment carries a one-time pairing key, or a Telegram sign-in opens a
+//! short pairing window of its own (`telegram.rs`), and every request is
+//! sealed end to end (`pairing.rs`), so the tunnel relays only ciphertext.
 
 mod alarm;
 mod crypto;
 mod dedupe;
 mod http;
+#[cfg(test)]
+mod live_tests;
 pub(crate) mod mac;
+mod notify;
 mod pairing;
 pub(crate) mod process;
 mod push;
+mod quick;
+mod relay;
+mod telegram;
 mod tmux;
 mod tunnel;
 mod webpush;
@@ -21,16 +29,18 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::BufReader;
 use std::net::{TcpListener, TcpStream};
-use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::mpsc::{self, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use shared_child::SharedChild;
 use tauri::{Emitter, Manager};
+
+use crate::modules::secrets;
 
 use pairing::{Auth, Denied, DeviceInfo};
 
@@ -102,19 +112,21 @@ const IMAGES: &[(&str, &[u8])] = &[
     ("/agent-cursor.png", include_bytes!("page/agent-cursor.png")),
     ("/agent-agent.png", include_bytes!("page/agent-agent.png")),
 ];
-/// Every page file, so other methods on them get 405 rather than 404.
-const PAGE_PATHS: &[&str] = &[
-    "/",
-    "/app.js",
-    "/crypto.js",
-    "/screen.js",
-    "/chat.js",
-    "/orbit.js",
-    "/dials.js",
-    "/sw.js",
-    "/app.css",
-    "/manifest.webmanifest",
+/// The chat's JetBrains Mono (OFL-1.1, the Mac terminal's font; latin subset from
+/// @fontsource/jetbrains-mono). Fetched only when a phone picks it; a changed file needs a new name,
+/// since phones cache these.
+const FONTS: &[(&str, &[u8])] = &[
+    (
+        "/fonts/jetbrains-mono-400.woff2",
+        include_bytes!("page/fonts/jetbrains-mono-400.woff2"),
+    ),
+    (
+        "/fonts/jetbrains-mono-700.woff2",
+        include_bytes!("page/fonts/jetbrains-mono-700.woff2"),
+    ),
 ];
+/// The font's licence, which the OFL asks to travel with it.
+const FONT_LICENSE: &str = include_str!("page/fonts/OFL.txt");
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -127,12 +139,41 @@ enum TunnelState {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum TunnelKind {
+    #[default]
+    Quick,
+    Relay,
+}
+
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TunnelInfo {
     state: TunnelState,
+    kind: TunnelKind,
     public_url: Option<String>,
     error: Option<String>,
+    /// What the link is doing right now ("Connecting to Cloudflare", "Retrying in 6 s").
+    detail: Option<String>,
+}
+
+/// Telegram, as the panel shows it. The bot token itself never leaves the keychain.
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelegramView {
+    token_set: bool,
+    owner_set: bool,
+    sign_in: bool,
+    /// Alerts to Telegram are failing, since when and why.
+    alert_trouble: Option<notify::Trouble>,
+}
+
+/// Where agent alerts go: web push to paired phones, Telegram, or both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct AlertChannels {
+    app: bool,
+    telegram: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -147,6 +188,8 @@ pub struct MobileStatus {
     /// Paired phones alerts are not reaching, and why.
     alert_trouble: Vec<push::AlertTrouble>,
     last_client_ms: Option<u64>,
+    telegram: TelegramView,
+    alerts: AlertChannels,
 }
 
 /// The QR link for the open pairing code. Built once per code, shown only
@@ -185,7 +228,10 @@ struct Server {
     port: u16,
     last_client_ms: Arc<AtomicU64>,
     tunnel: TunnelInfo,
-    child: Option<Child>,
+    /// The cloudflared or ssh process the supervisor runs now.
+    tunnel_child: Option<Arc<SharedChild>>,
+    /// Dropped to end the supervisor; a message only cuts its current backoff pause short.
+    supervisor_stop: Option<Sender<()>>,
     auth: Arc<Mutex<Auth>>,
     push: Arc<Mutex<push::Push>>,
     dedupe: Arc<Mutex<dedupe::Dedupe>>,
@@ -265,6 +311,19 @@ struct Inner {
     mac_hidden: Arc<AtomicBool>,
     /// Panes of private tabs, as the window last reported them.
     private_panes: Mutex<HashSet<u32>>,
+    /// Set once QUIC to Cloudflare failed; later quick tunnels this run use HTTP/2.
+    quick_http2: AtomicBool,
+    /// Telegram sign-in may open pairing windows, and Telegram Web may frame the page.
+    tg_sign_in: AtomicBool,
+    tg_owner: Mutex<Option<i64>>,
+    /// The keychain's bot token, read once; the epoch keeps a read that raced a
+    /// change from caching the replaced value.
+    tg_token: Mutex<TokenSlot>,
+    tg_token_epoch: AtomicU64,
+    tg_gate: Mutex<telegram::PairGate>,
+    tg_alerts: Mutex<notify::TgAlerts>,
+    alerts_app: AtomicBool,
+    alerts_telegram: AtomicBool,
 }
 
 impl Default for Inner {
@@ -278,8 +337,27 @@ impl Default for Inner {
             // MenuTools data the user turned off.
             mac_hidden: Arc::new(AtomicBool::new(true)),
             private_panes: Mutex::default(),
+            quick_http2: AtomicBool::new(false),
+            // Off until the window reports the stored choices.
+            tg_sign_in: AtomicBool::new(false),
+            tg_owner: Mutex::default(),
+            tg_token: Mutex::default(),
+            tg_token_epoch: AtomicU64::default(),
+            tg_gate: Mutex::default(),
+            tg_alerts: Mutex::default(),
+            alerts_app: AtomicBool::new(true),
+            alerts_telegram: AtomicBool::new(false),
         }
     }
+}
+
+#[derive(Clone, Default)]
+enum TokenSlot {
+    /// Not read from the keychain yet, or a read failed.
+    #[default]
+    Unknown,
+    Absent,
+    Present(Arc<str>),
 }
 
 #[derive(Clone, Default)]
@@ -396,13 +474,75 @@ impl MobileState {
     }
 
     fn status(&self) -> MobileStatus {
-        status_of(
+        let mut status = status_of(
             self.0
                 .server
                 .lock()
                 .expect("mobile server poisoned")
                 .as_ref(),
-        )
+        );
+        status.telegram = self.telegram_view();
+        status.alerts = self.alert_channels();
+        status
+    }
+
+    fn telegram_view(&self) -> TelegramView {
+        let inner = &self.0;
+        TelegramView {
+            token_set: matches!(
+                *inner.tg_token.lock().expect("telegram token poisoned"),
+                TokenSlot::Present(_)
+            ),
+            owner_set: inner
+                .tg_owner
+                .lock()
+                .expect("telegram owner poisoned")
+                .is_some(),
+            sign_in: inner.tg_sign_in.load(Ordering::Acquire),
+            alert_trouble: inner
+                .tg_alerts
+                .lock()
+                .expect("telegram alerts poisoned")
+                .trouble(),
+        }
+    }
+
+    fn alert_channels(&self) -> AlertChannels {
+        AlertChannels {
+            app: self.0.alerts_app.load(Ordering::Acquire),
+            telegram: self.0.alerts_telegram.load(Ordering::Acquire),
+        }
+    }
+
+    fn framing(&self) -> http::Framing {
+        if self.0.tg_sign_in.load(Ordering::Acquire) {
+            http::Framing::Telegram
+        } else {
+            http::Framing::Deny
+        }
+    }
+
+    /// The public address while the link is ready, and the server's generation.
+    fn live_link(&self) -> Option<(u64, Option<String>)> {
+        let guard = self.0.server.lock().expect("mobile server poisoned");
+        let server = guard.as_ref()?;
+        let url = (server.tunnel.state == TunnelState::Ready)
+            .then(|| server.tunnel.public_url.clone())
+            .flatten();
+        Some((server.generation, url))
+    }
+
+    fn running(&self, generation: u64) -> bool {
+        self.0
+            .server
+            .lock()
+            .expect("mobile server poisoned")
+            .as_ref()
+            .is_some_and(|server| server.generation == generation)
+    }
+
+    fn with_tg_alerts<R>(&self, change: impl FnOnce(&mut notify::TgAlerts) -> R) -> R {
+        change(&mut self.0.tg_alerts.lock().expect("telegram alerts poisoned"))
     }
 }
 
@@ -416,6 +556,11 @@ fn status_of(server: Option<&Server>) -> MobileStatus {
             expired: Vec::new(),
             alert_trouble: Vec::new(),
             last_client_ms: None,
+            telegram: TelegramView::default(),
+            alerts: AlertChannels {
+                app: true,
+                telegram: false,
+            },
         };
     };
     let now = now_ms();
@@ -442,6 +587,11 @@ fn status_of(server: Option<&Server>) -> MobileStatus {
             0 => None,
             ms => Some(ms),
         },
+        telegram: TelegramView::default(),
+        alerts: AlertChannels {
+            app: true,
+            telegram: false,
+        },
     }
 }
 
@@ -453,9 +603,10 @@ fn stop_server(mut server: Server) {
         &([127, 0, 0, 1], server.port).into(),
         Duration::from_millis(200),
     );
-    if let Some(mut child) = server.child.take() {
+    drop(server.supervisor_stop.take());
+    // The supervisor reaps it; killing is enough to end it now, whichever kind it is.
+    if let Some(child) = server.tunnel_child.take() {
         let _ = child.kill();
-        let _ = child.wait();
     }
 }
 
@@ -480,14 +631,6 @@ fn qr_svg(text: &str) -> Option<String> {
     )
 }
 
-fn failed(error: String) -> TunnelInfo {
-    TunnelInfo {
-        state: TunnelState::Failed,
-        error: Some(error),
-        ..TunnelInfo::default()
-    }
-}
-
 /// One start's view of the shared state; every write is dropped once a newer
 /// start or a stop replaced that server.
 #[derive(Clone)]
@@ -500,132 +643,29 @@ struct Reach {
 
 impl Reach {
     fn current(&self) -> bool {
-        self.state
-            .0
-            .server
-            .lock()
-            .expect("mobile server poisoned")
-            .as_ref()
-            .is_some_and(|server| server.generation == self.generation)
+        self.state.running(self.generation)
     }
 
-    /// Shows the link once the tunnel's address resolves publicly and serves the page. If that
-    /// cannot be confirmed in time it is shown anyway, with a note, rather than never.
-    fn confirm(self, url: String) {
-        tauri::async_runtime::spawn(async move {
-            let outcome = tunnel::wait_reachable(&url, || self.current()).await;
-            if let Err(reason) = &outcome {
-                log::warn!("phone access: could not confirm the tunnel address works: {reason}");
-            }
-            self.update(|server| {
-                if server.tunnel.state != TunnelState::Starting
-                    || server.tunnel.public_url.as_deref() != Some(url.as_str())
-                {
-                    return;
-                }
-                server.tunnel.state = TunnelState::Ready;
-                server.tunnel.error = outcome.err().map(|reason| {
-                    format!("Terax could not confirm this address works yet ({reason}). If the phone cannot open it, turn phone access off and on for a new one.")
-                });
-                server.refresh_pairing(now_ms());
-            });
-        });
-    }
-
+    /// Applies `apply` and tells the window, unless this server was replaced.
     fn update(&self, apply: impl FnOnce(&mut Server)) -> bool {
-        {
-            let mut guard = self.state.0.server.lock().expect("mobile server poisoned");
-            let Some(server) = guard
-                .as_mut()
-                .filter(|server| server.generation == self.generation)
-            else {
-                return false;
-            };
-            apply(server);
+        let updated = self.update_quiet(apply);
+        if updated {
+            emit_status(&self.app, &self.state);
         }
-        emit_status(&self.app, &self.state);
-        true
+        updated
     }
 
-    fn establish(self) {
-        let Some(binary) = tunnel::find_cloudflared() else {
-            self.update(|server| {
-                server.tunnel = TunnelInfo {
-                    state: TunnelState::Missing,
-                    ..TunnelInfo::default()
-                };
-            });
-            return;
-        };
-        let last_error = Arc::new(Mutex::new(None::<String>));
-        let on_line = {
-            let (reach, last_error) = (self.clone(), last_error.clone());
-            move |line: &str| {
-                if line.contains(" ERR ") {
-                    *last_error.lock().expect("tunnel error poisoned") =
-                        Some(line.chars().take(300).collect());
-                }
-                let Some(url) = tunnel::parse_quick_tunnel_url(line) else {
-                    return;
-                };
-                let mut fresh = false;
-                {
-                    let mut guard = reach.state.0.server.lock().expect("mobile server poisoned");
-                    if let Some(server) = guard
-                        .as_mut()
-                        .filter(|server| server.generation == reach.generation)
-                        .filter(|server| server.tunnel.public_url.is_none())
-                    {
-                        // Still starting: the link is shown only once the address works.
-                        server.tunnel = TunnelInfo {
-                            state: TunnelState::Starting,
-                            public_url: Some(url.clone()),
-                            error: None,
-                        };
-                        fresh = true;
-                    }
-                }
-                if fresh {
-                    emit_status(&reach.app, &reach.state);
-                    reach.clone().confirm(url);
-                }
+    fn update_quiet(&self, apply: impl FnOnce(&mut Server)) -> bool {
+        let mut guard = self.state.0.server.lock().expect("mobile server poisoned");
+        match guard
+            .as_mut()
+            .filter(|server| server.generation == self.generation)
+        {
+            Some(server) => {
+                apply(server);
+                true
             }
-        };
-        let on_exit = {
-            let reach = self.clone();
-            move || {
-                let error = last_error.lock().expect("tunnel error poisoned").take();
-                reach.update(|server| {
-                    server.tunnel = failed(error.unwrap_or_else(|| "cloudflared exited".into()));
-                });
-            }
-        };
-        self.update(|server| {
-            server.tunnel = TunnelInfo {
-                state: TunnelState::Starting,
-                ..TunnelInfo::default()
-            };
-        });
-        match tunnel::spawn(&binary, self.port, on_line, on_exit) {
-            Ok(mut child) => {
-                let mut guard = self.state.0.server.lock().expect("mobile server poisoned");
-                match guard
-                    .as_mut()
-                    .filter(|server| server.generation == self.generation)
-                {
-                    Some(server) => server.child = Some(child),
-                    None => {
-                        drop(guard);
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    }
-                }
-            }
-            Err(error) => {
-                self.update(|server| {
-                    server.tunnel = failed(format!("start cloudflared: {error}"));
-                });
-            }
+            None => false,
         }
     }
 }
@@ -635,11 +675,62 @@ pub fn mobile_status(state: tauri::State<'_, MobileState>) -> MobileStatus {
     state.status()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Transport {
+    #[default]
+    Cloudflare,
+    Relay,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayOptions {
+    host: String,
+    #[serde(default)]
+    ssh_port: Option<u16>,
+    remote_port: u16,
+    public_url: String,
+}
+
+/// How phone access reaches the internet; absent means the quick tunnel.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartConfig {
+    #[serde(default)]
+    transport: Transport,
+    #[serde(default)]
+    relay: Option<RelayOptions>,
+}
+
+/// The relay to use, `None` for the quick tunnel; a relay start without valid
+/// settings is refused before anything starts.
+fn relay_config(config: Option<StartConfig>) -> Result<Option<relay::RelayConfig>, String> {
+    let config = config.unwrap_or_default();
+    match config.transport {
+        Transport::Cloudflare => Ok(None),
+        Transport::Relay => {
+            let options = config
+                .relay
+                .ok_or("Fill in the Own server settings first.")?;
+            relay::validate(
+                options.host.trim(),
+                options.ssh_port,
+                options.remote_port,
+                options.public_url.trim(),
+            )
+            .map(Some)
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn mobile_start(
     app: tauri::AppHandle,
     state: tauri::State<'_, MobileState>,
+    config: Option<StartConfig>,
 ) -> Result<MobileStatus, String> {
+    let relay = relay_config(config)?;
     let state = state.inner().clone();
     if state
         .0
@@ -705,16 +796,26 @@ pub async fn mobile_start(
             })?;
     }
 
+    let (supervisor_stop, stop_signal) = mpsc::channel::<()>();
+    let tunnel = match &relay {
+        None => quick::starting(quick::DETAIL_CONNECTING),
+        Some(config) => TunnelInfo {
+            state: TunnelState::Starting,
+            kind: TunnelKind::Relay,
+            public_url: Some(config.public_url.clone()),
+            error: None,
+            detail: None,
+        },
+    };
+    let kind = tunnel.kind;
     let server = Server {
         generation,
         stop,
         port,
         last_client_ms,
-        tunnel: TunnelInfo {
-            state: TunnelState::Starting,
-            ..TunnelInfo::default()
-        },
-        child: None,
+        tunnel,
+        tunnel_child: None,
+        supervisor_stop: Some(supervisor_stop),
         auth,
         push,
         dedupe,
@@ -738,17 +839,45 @@ pub async fn mobile_start(
         generation,
         port,
     };
+    // Finding the binary can read the login shell's environment, so it runs on
+    // the supervisor's thread too.
     let spawned = thread::Builder::new()
         .name("terax-mobile-reach".into())
         .stack_size(256 * 1024)
         .spawn({
             let reach = reach.clone();
-            move || reach.establish()
+            move || match relay {
+                None => quick::QuickRun {
+                    reach,
+                    stop: stop_signal,
+                }
+                .run(),
+                Some(config) => {
+                    let Some(ssh) = relay::find_ssh() else {
+                        reach.update(|server| {
+                            server.tunnel.state = TunnelState::Missing;
+                            server.tunnel.error = Some("ssh was not found on this Mac.".into());
+                        });
+                        return;
+                    };
+                    let run = relay::RelayRun {
+                        reach,
+                        ssh,
+                        config,
+                        stop: stop_signal,
+                    };
+                    let starting = run.starting();
+                    if run.reach.update(|server| server.tunnel = starting) {
+                        run.run();
+                    }
+                }
+            }
         });
     if let Err(error) = spawned {
         reach.update(|server| {
             server.tunnel = TunnelInfo {
                 state: TunnelState::Failed,
+                kind,
                 error: Some(format!("start phone access link: {error}")),
                 ..TunnelInfo::default()
             };
@@ -790,6 +919,28 @@ pub fn mobile_pair_new(
             .new_pairing(now)
             .ok_or("could not create a pairing code")?;
         server.refresh_pairing(now);
+    }
+    emit_status(&app, &state);
+    Ok(state.status())
+}
+
+/// Ends the supervisor's backoff pause after a failed link so it tries again now.
+/// The server, its pairings and its phones stay as they are; only a failed link
+/// is retried, so a press that lands while it is already starting does nothing.
+#[tauri::command]
+pub fn mobile_retry_tunnel(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, MobileState>,
+) -> Result<MobileStatus, String> {
+    let state = state.inner().clone();
+    {
+        let guard = state.0.server.lock().expect("mobile server poisoned");
+        let server = guard.as_ref().ok_or("Phone access is off")?;
+        if server.tunnel.state == TunnelState::Failed {
+            if let Some(signal) = &server.supervisor_stop {
+                let _ = signal.send(());
+            }
+        }
     }
     emit_status(&app, &state);
     Ok(state.status())
@@ -863,17 +1014,343 @@ pub fn mobile_set_private_panes(
     Ok(())
 }
 
+/// The keychain's bot token, read once and cached. `Err` is a keychain failure
+/// (its text never holds the token); a malformed stored value reads as none.
+async fn bot_token(
+    app: &tauri::AppHandle,
+    state: &MobileState,
+) -> Result<Option<Arc<str>>, String> {
+    let epoch = {
+        let slot = state.0.tg_token.lock().expect("telegram token poisoned");
+        match &*slot {
+            TokenSlot::Present(token) => return Ok(Some(token.clone())),
+            TokenSlot::Absent => return Ok(None),
+            TokenSlot::Unknown => state.0.tg_token_epoch.load(Ordering::Acquire),
+        }
+    };
+    let stored = secrets::secrets_get(
+        app.clone(),
+        telegram::TOKEN_SERVICE.into(),
+        telegram::TOKEN_ACCOUNT.into(),
+    )
+    .await?;
+    let token: Option<Arc<str>> = stored
+        .filter(|token| telegram::is_valid_bot_token(token))
+        .map(Arc::from);
+    let mut slot = state.0.tg_token.lock().expect("telegram token poisoned");
+    if state.0.tg_token_epoch.load(Ordering::Acquire) == epoch {
+        *slot = match &token {
+            Some(token) => TokenSlot::Present(token.clone()),
+            None => TokenSlot::Absent,
+        };
+    }
+    Ok(token)
+}
+
+fn set_token_slot(state: &MobileState, slot: TokenSlot) {
+    let mut current = state.0.tg_token.lock().expect("telegram token poisoned");
+    state.0.tg_token_epoch.fetch_add(1, Ordering::AcqRel);
+    *current = slot;
+}
+
+/// Stores or removes the Telegram bot token in the keychain. It is never sent back.
+#[tauri::command]
+pub async fn mobile_telegram_set_token(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, MobileState>,
+    token: Option<String>,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    let service = telegram::TOKEN_SERVICE.to_string();
+    let account = telegram::TOKEN_ACCOUNT.to_string();
+    let token = token
+        .map(|token| token.trim().to_string())
+        .filter(|token| !token.is_empty());
+    let result = match &token {
+        None => secrets::secrets_delete(app.clone(), service, account).await,
+        Some(token) => {
+            if !telegram::is_valid_bot_token(token) {
+                return Err(
+                    "That is not a Telegram bot token (it looks like 123456789:AA...).".into(),
+                );
+            }
+            secrets::secrets_set(app.clone(), service, account, token.clone()).await
+        }
+    };
+    // Read back what the keychain holds now: two saves racing may finish in
+    // either order, and the cache must match the one that landed last.
+    set_token_slot(&state, TokenSlot::Unknown);
+    if let Err(error) = bot_token(&app, &state).await {
+        log::warn!("phone access: read Telegram bot token back: {error}");
+    }
+    state.with_tg_alerts(notify::TgAlerts::clear_trouble);
+    emit_status(&app, &state);
+    result.map_err(|error| format!("Could not save the bot token in the Keychain: {error}"))
+}
+
+#[tauri::command]
+pub async fn mobile_telegram_has_token(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, MobileState>,
+) -> Result<bool, String> {
+    let state = state.inner().clone();
+    let token = bot_token(&app, &state).await;
+    emit_status(&app, &state);
+    token
+        .map(|token| token.is_some())
+        .map_err(|error| format!("Could not read the bot token from the Keychain: {error}"))
+}
+
+/// The owner's Telegram id and whether Telegram sign-in may open pairing
+/// windows. Set from the preferences at launch and on every change.
+#[tauri::command]
+pub fn mobile_set_telegram(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, MobileState>,
+    owner_id: Option<String>,
+    sign_in: bool,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    let owner = owner_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(telegram::parse_owner_id)
+        .transpose()?;
+    let changed = {
+        let mut current = state.0.tg_owner.lock().expect("telegram owner poisoned");
+        let changed = *current != owner;
+        *current = owner;
+        changed
+    };
+    if changed {
+        state.with_tg_alerts(notify::TgAlerts::clear_trouble);
+    }
+    state.0.tg_sign_in.store(sign_in, Ordering::Release);
+    if !sign_in {
+        if let Some(server) = state
+            .0
+            .server
+            .lock()
+            .expect("mobile server poisoned")
+            .as_ref()
+        {
+            lock(&server.auth).close_telegram_pairing();
+        }
+    }
+    if matches!(
+        *state.0.tg_token.lock().expect("telegram token poisoned"),
+        TokenSlot::Unknown
+    ) {
+        let (app, state) = (app.clone(), state.clone());
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = bot_token(&app, &state).await {
+                log::warn!("phone access: read Telegram bot token: {error}");
+            }
+            emit_status(&app, &state);
+        });
+    }
+    emit_status(&app, &state);
+    Ok(())
+}
+
+/// Where agent alerts go. Set from the preferences at launch and on every change.
+#[tauri::command]
+pub fn mobile_set_alert_channels(
+    handle: tauri::AppHandle,
+    state: tauri::State<'_, MobileState>,
+    app: bool,
+    telegram: bool,
+) {
+    let state = state.inner().clone();
+    state.0.alerts_app.store(app, Ordering::Release);
+    state.0.alerts_telegram.store(telegram, Ordering::Release);
+    if !telegram {
+        state.with_tg_alerts(notify::TgAlerts::clear_trouble);
+    }
+    emit_status(&handle, &state);
+}
+
+/// The owner and token, or why Telegram cannot be used yet.
+async fn telegram_target(
+    app: &tauri::AppHandle,
+    state: &MobileState,
+) -> Result<(i64, Arc<str>), String> {
+    let owner = state
+        .0
+        .tg_owner
+        .lock()
+        .expect("telegram owner poisoned")
+        .ok_or("Set your Telegram user ID first.")?;
+    let token = bot_token(app, state)
+        .await
+        .map_err(|error| format!("Could not read the bot token from the Keychain: {error}"))?
+        .ok_or("Set the bot token first.")?;
+    Ok((owner, token))
+}
+
+/// Sends "Terax is connected" to the owner, so the setup can be checked.
+#[tauri::command]
+pub async fn mobile_telegram_test(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, MobileState>,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    let (owner, token) = telegram_target(&app, &state).await?;
+    notify::send_once(
+        &token,
+        &notify::payload(owner, notify::TEST_TEXT, None, notify::Opens::Browser),
+    )
+    .await
+    .map_err(|failure| failure.message())?;
+    if state.with_tg_alerts(notify::TgAlerts::clear_trouble) {
+        emit_status(&app, &state);
+    }
+    Ok(())
+}
+
+/// Sends the owner a message whose button opens the page in Telegram, where
+/// it pairs through `/api/tg-pair`.
+#[tauri::command]
+pub async fn mobile_telegram_send_signin(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, MobileState>,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    if !state.0.tg_sign_in.load(Ordering::Acquire) {
+        return Err("Turn on Telegram sign-in first.".into());
+    }
+    let (_, url) = state.live_link().ok_or("Phone access is off.")?;
+    let url = url.ok_or("The phone access link is not ready yet.")?;
+    let button =
+        notify::signin_url(&url).ok_or("The phone access link is not an https address.")?;
+    let (owner, token) = telegram_target(&app, &state).await?;
+    let payload = notify::payload(
+        owner,
+        notify::SIGNIN_TEXT,
+        Some((notify::SIGNIN_BUTTON, &button)),
+        notify::Opens::MiniApp,
+    );
+    notify::send_once(&token, &payload)
+        .await
+        .map_err(|failure| failure.message())?;
+    if state.with_tg_alerts(notify::TgAlerts::clear_trouble) {
+        emit_status(&app, &state);
+    }
+    Ok(())
+}
+
+/// Sends an agent alert to the owner's Telegram chat, with a button that
+/// opens that terminal while the link is up. Not configured means not sent and
+/// nothing noted (the panel shows what is missing); a failed send is noted as
+/// trouble until a message goes through.
+fn telegram_alert(
+    app: &tauri::AppHandle,
+    state: &MobileState,
+    alert: &push::Alert,
+    generation: u64,
+    public_url: Option<String>,
+    now: u64,
+) {
+    // The window already leaves private tabs out; this keeps a stale or wrong
+    // caller from sending one to a third party in plain text.
+    if state
+        .0
+        .private_panes
+        .lock()
+        .expect("mobile private panes poisoned")
+        .contains(&alert.leaf)
+    {
+        return;
+    }
+    let Some(owner) = *state.0.tg_owner.lock().expect("telegram owner poisoned") else {
+        return;
+    };
+    let Some(text) = notify::alert_text(&alert.title, alert.body.as_deref()) else {
+        return;
+    };
+    let delay = match state.with_tg_alerts(|alerts| alerts.plan(alert.event.as_deref(), now)) {
+        notify::Plan::Duplicate => return,
+        notify::Plan::Dropped => {
+            log::warn!("phone access: Telegram alert dropped over the per-minute cap");
+            emit_status(app, state);
+            return;
+        }
+        notify::Plan::Send(delay) => delay,
+    };
+    let button = public_url.and_then(|url| notify::alert_url(&url, alert.leaf));
+    let opens = if state.0.tg_sign_in.load(Ordering::Acquire) {
+        notify::Opens::MiniApp
+    } else {
+        notify::Opens::Browser
+    };
+    let payload = notify::payload(
+        owner,
+        &text,
+        button.as_deref().map(|url| (notify::ALERT_BUTTON, url)),
+        opens,
+    );
+    let event = alert.event.clone();
+    let (app, state) = (app.clone(), state.clone());
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(delay).await;
+        let keep_going =
+            || state.running(generation) && state.0.alerts_telegram.load(Ordering::Acquire);
+        if !keep_going() {
+            return;
+        }
+        let token = match bot_token(&app, &state).await {
+            Ok(Some(token)) => token,
+            Ok(None) => return,
+            Err(error) => {
+                let message = format!("Could not read the bot token from the Keychain: {error}");
+                state.with_tg_alerts(|alerts| {
+                    alerts.forget_event(event.as_deref());
+                    alerts.note_failure(now_ms(), message)
+                });
+                emit_status(&app, &state);
+                return;
+            }
+        };
+        let outcome = notify::send(&token, &payload, keep_going).await;
+        let changed = match outcome {
+            Ok(()) => state.with_tg_alerts(notify::TgAlerts::clear_trouble),
+            Err(failure) => {
+                log::warn!("phone access: Telegram alert failed: {}", failure.message());
+                state.with_tg_alerts(|alerts| {
+                    alerts.forget_event(event.as_deref());
+                    alerts.note_failure(now_ms(), failure.message())
+                })
+            }
+        };
+        if changed {
+            emit_status(&app, &state);
+        }
+    });
+}
+
 /// An agent alert from the window. Sent to subscribed phones that are paired:
 /// at once to those away from the page; to those that seem to look it is
 /// offered in their replies (a waiting watch is answered at once) and pushed
-/// after a short grace unless their page proves it showed that alert. Nothing
-/// happens while phone access is off.
+/// after a short grace unless their page proves it showed that alert. With
+/// the Telegram channel on it also goes to the owner's chat. Nothing happens
+/// while phone access is off.
 #[tauri::command]
 pub async fn mobile_push(
+    app: tauri::AppHandle,
     state: tauri::State<'_, MobileState>,
     alert: push::Alert,
 ) -> Result<(), String> {
     let now = now_ms();
+    let Some((generation, public_url)) = state.live_link() else {
+        return Ok(());
+    };
+    if state.0.alerts_telegram.load(Ordering::Acquire) {
+        telegram_alert(&app, &state, &alert, generation, public_url, now);
+    }
+    if !state.0.alerts_app.load(Ordering::Acquire) {
+        return Ok(());
+    }
     // Only the handles are taken under the server lock; building the push
     // client, planning and any status the change emits happen outside it.
     let (auth, push) = {
@@ -965,7 +1442,8 @@ fn accept_loop(listener: TcpListener, ctx: ServeContext) {
         };
         if ctx.active.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
             ctx.active.fetch_sub(1, Ordering::AcqRel);
-            let _ = http::write_response(&mut stream, 503, "text/plain", b"busy");
+            let framing = ctx.state.framing();
+            let _ = http::write_response(&mut stream, 503, "text/plain", b"busy", framing);
             continue;
         }
         let slot = ConnectionSlot(ctx.active.clone());
@@ -991,51 +1469,84 @@ fn handle_connection(mut stream: TcpStream, ctx: &ServeContext) {
         Ok(request) => request,
         Err(http::HttpError::Closed | http::HttpError::TimedOut) => return,
         Err(error) => {
-            let _ = http::write_response(&mut stream, error.status(), "text/plain", b"bad request");
+            let framing = ctx.state.framing();
+            let _ = http::write_response(
+                &mut stream,
+                error.status(),
+                "text/plain",
+                b"bad request",
+                framing,
+            );
             return;
         }
     };
     let (status, content_type, body) = route(&request, ctx);
-    let _ = http::write_response(&mut stream, status, content_type, &body);
+    let framing = ctx.state.framing();
+    let _ = http::write_response(&mut stream, status, content_type, &body, framing);
 }
 
 type Reply = (u16, &'static str, Cow<'static, [u8]>);
 
 const TEXT: &str = "text/plain";
+const JSON: &str = "application/json";
 const SEALED: &str = "application/octet-stream";
 
 fn route(request: &http::Request, ctx: &ServeContext) -> Reply {
-    let html = "text/html; charset=utf-8";
-    let js = "text/javascript; charset=utf-8";
-    let image = page_image(&request.path);
-    if let (Some(bytes), "GET") = (image, request.method.as_str()) {
-        return (200, "image/png", Cow::Borrowed(bytes));
+    if let Some(reply) = page_reply(&request.method, &request.path) {
+        return reply;
     }
     match (request.method.as_str(), request.path.as_str()) {
-        ("GET", "/") => (200, html, INDEX_HTML.as_bytes().into()),
-        ("GET", "/app.js") => (200, js, APP_JS.as_bytes().into()),
-        ("GET", "/crypto.js") => (200, js, CRYPTO_JS.as_bytes().into()),
-        ("GET", "/screen.js") => (200, js, SCREEN_JS.as_bytes().into()),
-        ("GET", "/chat.js") => (200, js, CHAT_JS.as_bytes().into()),
-        ("GET", "/orbit.js") => (200, js, ORBIT_JS.as_bytes().into()),
-        ("GET", "/dials.js") => (200, js, DIALS_JS.as_bytes().into()),
-        ("GET", "/sw.js") => (200, js, SERVICE_WORKER_JS.as_bytes().into()),
-        ("GET", "/manifest.webmanifest") => {
-            (200, "application/manifest+json", MANIFEST.as_bytes().into())
-        }
-        ("GET", "/app.css") => (200, "text/css; charset=utf-8", APP_CSS.as_bytes().into()),
         ("POST", "/api/pair") => pair(request, ctx),
+        ("POST", "/api/tg-pair") => tg_pair(request, ctx),
         ("POST", "/api/session") => session(request, ctx),
         ("POST", "/api/rpc") => rpc(request, ctx),
-        (_, path) if path.starts_with("/api/") || PAGE_PATHS.contains(&path) || image.is_some() => {
+        (_, path) if path.starts_with("/api/") => {
             (405, TEXT, b"method not allowed".as_slice().into())
         }
         _ => (404, TEXT, b"not found".as_slice().into()),
     }
 }
 
+/// A page file: GET serves it, any other method gets 405. None when the path names no page file.
+fn page_reply(method: &str, path: &str) -> Option<Reply> {
+    let (content_type, bytes) = page_file(path)?;
+    Some(match method {
+        "GET" => (200, content_type, Cow::Borrowed(bytes)),
+        _ => (405, TEXT, b"method not allowed".as_slice().into()),
+    })
+}
+
+fn page_file(path: &str) -> Option<(&'static str, &'static [u8])> {
+    let js = "text/javascript; charset=utf-8";
+    Some(match path {
+        "/" => ("text/html; charset=utf-8", INDEX_HTML.as_bytes()),
+        "/app.js" => (js, APP_JS.as_bytes()),
+        "/crypto.js" => (js, CRYPTO_JS.as_bytes()),
+        "/screen.js" => (js, SCREEN_JS.as_bytes()),
+        "/chat.js" => (js, CHAT_JS.as_bytes()),
+        "/orbit.js" => (js, ORBIT_JS.as_bytes()),
+        "/dials.js" => (js, DIALS_JS.as_bytes()),
+        "/sw.js" => (js, SERVICE_WORKER_JS.as_bytes()),
+        "/manifest.webmanifest" => ("application/manifest+json", MANIFEST.as_bytes()),
+        "/app.css" => ("text/css; charset=utf-8", APP_CSS.as_bytes()),
+        "/fonts/OFL.txt" => ("text/plain; charset=utf-8", FONT_LICENSE.as_bytes()),
+        _ => {
+            return page_image(path)
+                .map(|bytes| ("image/png", bytes))
+                .or_else(|| page_font(path).map(|bytes| (http::WOFF2, bytes)));
+        }
+    })
+}
+
 fn page_image(path: &str) -> Option<&'static [u8]> {
     IMAGES
+        .iter()
+        .find(|(name, _)| *name == path)
+        .map(|(_, bytes)| *bytes)
+}
+
+fn page_font(path: &str) -> Option<&'static [u8]> {
+    FONTS
         .iter()
         .find(|(name, _)| *name == path)
         .map(|(_, bytes)| *bytes)
@@ -1091,6 +1602,93 @@ fn pair(request: &http::Request, ctx: &ServeContext) -> Reply {
         }
         Err(error) => denied(error),
     }
+}
+
+/// What `/api/tg-pair` needs to decide, gathered by the caller.
+struct TgPairInput<'a> {
+    sign_in: bool,
+    owner: Option<i64>,
+    token: Result<Option<Arc<str>>, String>,
+    authorization: Option<&'a str>,
+}
+
+fn json_error(status: u16, error: &str) -> Reply {
+    (
+        status,
+        JSON,
+        json!({ "error": error }).to_string().into_bytes().into(),
+    )
+}
+
+/// A Telegram Mini App asks for a pairing key with its signed init data. The
+/// key opens a short pairing window of its own, beside the QR code's.
+fn tg_pair_with(
+    input: TgPairInput<'_>,
+    gate: &Mutex<telegram::PairGate>,
+    auth: &Mutex<Auth>,
+    now: u64,
+) -> Reply {
+    if !input.sign_in {
+        return json_error(404, "Telegram sign-in is off in Terax.");
+    }
+    let Some(owner) = input.owner else {
+        return json_error(404, "No Telegram user ID is set in Terax.");
+    };
+    let token = match input.token {
+        Ok(Some(token)) => token,
+        Ok(None) => return json_error(404, "No Telegram bot token is set in Terax."),
+        Err(_) => return json_error(503, "Terax could not read the bot token."),
+    };
+    let secret = telegram::secret_key(&token);
+    let admitted = gate.lock().expect("telegram gate poisoned").admit(
+        now,
+        input.authorization,
+        &secret,
+        owner,
+    );
+    match admitted {
+        Err(telegram::TgDenied::RateLimited) => (429, TEXT, b"too many attempts".as_slice().into()),
+        Err(telegram::TgDenied::Unauthorized) => denied(Denied::Unauthorized),
+        Ok(_) => match lock(auth).new_telegram_pairing(now) {
+            Some(key) => (
+                200,
+                JSON,
+                json!({ "k": crypto::hex(&key), "ttl": pairing::TELEGRAM_PAIRING_TTL_MS })
+                    .to_string()
+                    .into_bytes()
+                    .into(),
+            ),
+            None => denied(Denied::Unavailable),
+        },
+    }
+}
+
+fn tg_pair(request: &http::Request, ctx: &ServeContext) -> Reply {
+    let inner = &ctx.state.0;
+    let sign_in = inner.tg_sign_in.load(Ordering::Acquire);
+    let owner = *inner.tg_owner.lock().expect("telegram owner poisoned");
+    // Read only when it can matter; this thread is not on the async runtime.
+    let token = if sign_in && owner.is_some() {
+        tauri::async_runtime::block_on(bot_token(&ctx.app, &ctx.state))
+    } else {
+        Ok(None)
+    };
+    let reply = tg_pair_with(
+        TgPairInput {
+            sign_in,
+            owner,
+            token,
+            authorization: request.header("authorization"),
+        },
+        &inner.tg_gate,
+        &ctx.auth,
+        now_ms(),
+    );
+    if reply.0 == 200 {
+        ctx.last_client_ms.store(now_ms(), Ordering::Release);
+        emit_status(&ctx.app, &ctx.state);
+    }
+    reply
 }
 
 fn session(request: &http::Request, ctx: &ServeContext) -> Reply {
@@ -1288,6 +1886,9 @@ fn answer(
     if mac::is_mac_method(method) && ctx.state.0.mac_hidden.load(Ordering::Acquire) {
         return Err((403, MAC_HIDDEN.into()));
     }
+    if method == "mac.action" && params.get("name").and_then(Value::as_str) == Some("seen") {
+        return mark_session_seen(ctx, &params);
+    }
     if let Some(result) = mac::handle(method, &params) {
         return result
             .map(|status| {
@@ -1354,7 +1955,10 @@ fn answer_push_with(
 /// Swaps each session's pid for the pane it runs in, when that is one of
 /// Terax's terminals, so the phone can open it, or else for the name of the
 /// app it runs in. Pids never reach the phone.
-fn link_sessions(ctx: &ServeContext, status: Value) -> Value {
+fn link_sessions(ctx: &ServeContext, mut status: Value) -> Value {
+    add_session_refs(&mut status, |pid| {
+        session_ref_key().map(|key| session_ref_with(key, pid))
+    });
     let shells = ctx
         .app
         .try_state::<crate::modules::pty::PtyState>()
@@ -1419,6 +2023,99 @@ fn link_sessions_with(
     status
 }
 
+/// The key behind `session_ref`, made once per run of Terax; `None` without randomness, and then no
+/// session carries a ref.
+fn session_ref_key() -> Option<&'static ring::hmac::Key> {
+    static KEY: std::sync::OnceLock<Option<ring::hmac::Key>> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &ring::rand::SystemRandom::new()).ok()
+    })
+    .as_ref()
+}
+
+/// An opaque name for the MenuTools session whose agent process is `pid`, so the phone can say it
+/// checked that session without ever holding the pid: 32 hex characters, stable for this run of
+/// Terax and meaningless to anyone without its key.
+fn session_ref_with(key: &ring::hmac::Key, pid: u32) -> String {
+    ring::hmac::sign(key, &pid.to_be_bytes()).as_ref()[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Gives every session that has a pid its `ref`, before `link_sessions_with` takes the pid away.
+fn add_session_refs(status: &mut Value, refer: impl Fn(u32) -> Option<String>) {
+    let Some(sessions) = status.get_mut("sessions").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for session in sessions.iter_mut().filter_map(Value::as_object_mut) {
+        let pid = session
+            .get("pid")
+            .and_then(Value::as_u64)
+            .and_then(|pid| u32::try_from(pid).ok());
+        if let Some(reference) = pid.and_then(&refer) {
+            session.insert("ref".into(), reference.into());
+        }
+    }
+}
+
+/// The `ref` of a `mac.action` `seen`: 32 lowercase hex characters.
+fn parse_session_ref(params: &Value) -> Option<&str> {
+    params
+        .get("ref")
+        .and_then(Value::as_str)
+        .filter(|reference| {
+            reference.len() == 32
+                && reference
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+}
+
+/// The agent pid of the session `wanted` names, only if that session is one the phone may see
+/// now (`linked` is the status as the phone gets it, `status` the same status with its pids).
+fn shown_session_pid(status: &Value, linked: &Value, wanted: &str) -> Option<u32> {
+    let listed = |value: &Value| -> Vec<Value> {
+        value
+            .get("sessions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let has_ref = |session: &Value| session.get("ref").and_then(Value::as_str) == Some(wanted);
+    if !listed(linked).iter().any(has_ref) {
+        return None;
+    }
+    listed(status)
+        .iter()
+        .find(|session| has_ref(session))
+        .and_then(|session| session.get("pid"))
+        .and_then(Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok())
+}
+
+/// `mac.action` `seen`: the phone checked a finished session that runs outside this Terax. Terax
+/// finds the session its ref names among those the phone may see now and tells MenuTools that its
+/// finish was seen, as it does for a pane (`paneSeen` names the agent itself, which counts as
+/// running under itself).
+fn mark_session_seen(ctx: &ServeContext, params: &Value) -> Result<Value, (u16, String)> {
+    let failed = |failure: mac::Failure| (failure.status(), failure.message());
+    let wanted = parse_session_ref(params).ok_or((400, "a session ref is required".to_string()))?;
+    let mut status = mac::status_now().map_err(failed)?;
+    add_session_refs(&mut status, |pid| {
+        session_ref_key().map(|key| session_ref_with(key, pid))
+    });
+    let linked = link_sessions(ctx, status.clone());
+    let pid = shown_session_pid(&status, &linked, wanted)
+        .ok_or((404, "That session is no longer shown".to_string()))?;
+    let path = mac::socket_path().ok_or((503, "MenuTools is not running".to_string()))?;
+    let request = json!({ "method": "action", "params": { "name": "paneSeen", "pid": pid } });
+    mac::call(&path, &request, SEEN_TIMEOUT).map_err(failed)?;
+    Ok(json!({ "ok": true }))
+}
+
+const SEEN_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// How long the window may take to answer: a `watch` waits for a change up
 /// to its own limit (capped), everything else answers at once.
 fn reply_timeout(method: &str, params: &Value) -> Duration {
@@ -1478,7 +2175,7 @@ fn forward(
                     .stack_size(128 * 1024)
                     .spawn(move || await_late_reply(&state, id, &receiver, ticket, LATE_REPLY));
                 if waiting.is_ok() {
-                    return Err((504, "Terax window did not respond yet".into()));
+                    return Err((504, "Terax is busy and did not answer. Try again.".into()));
                 }
                 // The ticket went down with the failed spawn, which left its id unconfirmed.
             }
@@ -1487,7 +2184,7 @@ fn forward(
                 .lock()
                 .expect("mobile pending poisoned")
                 .remove(&id);
-            Err((504, "Terax window did not respond".into()))
+            Err((504, "Terax is busy and did not answer. Try again.".into()))
         }
     }
 }
@@ -1565,6 +2262,50 @@ mod tests {
             );
         }
         assert!(page_image("/../icon-192.png").is_none());
+    }
+
+    #[test]
+    fn page_files_are_served_by_type_and_fonts_named_by_the_css_exist() {
+        let css_fonts: Vec<&str> = APP_CSS
+            .split("url(\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+        assert_eq!(css_fonts.len(), 2, "{css_fonts:?}");
+        for path in css_fonts {
+            let (status, content_type, body) = page_reply("GET", path).expect("served");
+            assert_eq!((status, content_type), (200, "font/woff2"), "{path}");
+            assert!(body.starts_with(b"wOF2"), "{path} is not WOFF2");
+            assert_eq!(page_reply("POST", path).map(|reply| reply.0), Some(405));
+        }
+        assert_eq!(
+            page_reply("GET", "/chat.js").map(|reply| reply.1),
+            Some("text/javascript; charset=utf-8")
+        );
+        assert_eq!(
+            page_reply("GET", "/").map(|reply| reply.1),
+            Some("text/html; charset=utf-8")
+        );
+        assert_eq!(
+            page_reply("GET", "/icon-192.png").map(|reply| reply.1),
+            Some("image/png")
+        );
+        assert_eq!(page_reply("HEAD", "/").map(|reply| reply.0), Some(405));
+        let license = page_reply("GET", "/fonts/OFL.txt").expect("licence served");
+        assert_eq!(license.1, "text/plain; charset=utf-8");
+        assert!(String::from_utf8_lossy(&license.2).contains("SIL Open Font License"));
+        assert!(APP_CSS.contains("/fonts/OFL.txt"));
+        for unknown in [
+            "/fonts/",
+            "/fonts/jetbrains-mono-500.woff2",
+            "/fonts/../app.js",
+            "/page/fonts/jetbrains-mono-400.woff2",
+            "/index.html",
+            "/api/rpc",
+            "/nope",
+        ] {
+            assert!(page_reply("GET", unknown).is_none(), "{unknown}");
+        }
     }
 
     #[test]
@@ -1664,6 +2405,60 @@ mod tests {
             70 => process::Place::Withheld,
             _ => process::Place::Unknown,
         })
+    }
+
+    #[test]
+    fn session_refs_are_opaque_stable_and_survive_linking_without_the_pid() {
+        let rng = ring::rand::SystemRandom::new();
+        let key = ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &rng).unwrap();
+        let other = ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &rng).unwrap();
+        let first = session_ref_with(&key, 30);
+        assert_eq!(first.len(), 32);
+        assert_eq!(first, session_ref_with(&key, 30));
+        assert_ne!(first, session_ref_with(&key, 31));
+        assert_ne!(first, session_ref_with(&other, 30));
+        assert_eq!(
+            parse_session_ref(&json!({ "ref": first })),
+            Some(first.as_str())
+        );
+
+        let mut status = sessions();
+        add_session_refs(&mut status, |pid| Some(session_ref_with(&key, pid)));
+        let linked = link_sessions_with(status.clone(), &HashSet::new(), |pid| match pid {
+            30 => process::Place::App("iTerm".into()),
+            50 => process::Place::Private,
+            _ => process::Place::Unknown,
+        });
+        let elsewhere = linked["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|session| session["name"] == "elsewhere")
+            .unwrap();
+        assert_eq!(elsewhere["ref"], first.as_str());
+        assert!(elsewhere.get("pid").is_none());
+        assert_eq!(shown_session_pid(&status, &linked, &first), Some(30));
+        // A session the phone may not see is never marked, even with its ref.
+        let private = session_ref_with(&key, 50);
+        assert_eq!(shown_session_pid(&status, &linked, &private), None);
+        assert_eq!(
+            shown_session_pid(&status, &linked, &session_ref_with(&key, 99)),
+            None
+        );
+    }
+
+    #[test]
+    fn session_refs_must_be_plain_lowercase_hex_of_the_right_length() {
+        for bad in [
+            json!({}),
+            json!({ "ref": 5 }),
+            json!({ "ref": "ab" }),
+            json!({ "ref": "A".repeat(32) }),
+            json!({ "ref": "g".repeat(32) }),
+            json!({ "ref": "a".repeat(33) }),
+        ] {
+            assert_eq!(parse_session_ref(&bad), None, "{bad}");
+        }
     }
 
     #[test]
@@ -2182,5 +2977,205 @@ mod tests {
             ),
             "a replayed request is refused"
         );
+    }
+
+    fn tg_input(authorization: Option<&str>) -> TgPairInput<'_> {
+        TgPairInput {
+            sign_in: true,
+            owner: Some(279058397),
+            token: Ok(Some(telegram::tests::TOKEN.into())),
+            authorization,
+        }
+    }
+
+    fn body(reply: &Reply) -> Value {
+        serde_json::from_slice(&reply.2).unwrap_or(Value::Null)
+    }
+
+    #[test]
+    fn telegram_sign_in_hands_out_a_one_time_key_beside_the_qr_code() {
+        let gate = Mutex::new(telegram::PairGate::default());
+        let auth = Mutex::new(Auth::default());
+        let now_secs = 1_790_000_000;
+        let now = now_secs * 1000;
+        let qr = lock(&auth).new_pairing(now).unwrap();
+        let header = format!("tma {}", telegram::tests::owner_init_data(now_secs - 3));
+
+        let reply = tg_pair_with(tg_input(Some(&header)), &gate, &auth, now);
+        assert_eq!(reply.0, 200);
+        assert_eq!(reply.1, JSON);
+        let answer = body(&reply);
+        assert_eq!(answer["ttl"], 120_000);
+        let hex = answer["k"].as_str().unwrap();
+        assert!(
+            hex.len() == 64
+                && hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        );
+        let key: Vec<u8> = (0..64)
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let key: crypto::Key = key.try_into().unwrap();
+        assert_ne!(key, qr);
+        let phone = pairing::tests::Phone::pair(&mut lock(&auth), now + 1, &key).unwrap();
+        assert!(lock(&auth).is_paired(&phone.device));
+        assert!(
+            lock(&auth).open_pairing(now + 1).is_some(),
+            "the QR code still works"
+        );
+
+        assert_eq!(
+            tg_pair_with(tg_input(Some(&header)), &gate, &auth, now + 2).0,
+            401,
+            "the same init data never pairs twice"
+        );
+    }
+
+    #[test]
+    fn telegram_sign_in_refusals_follow_the_contract() {
+        let gate = Mutex::new(telegram::PairGate::default());
+        let auth = Mutex::new(Auth::default());
+        let now = 1_790_000_000_000;
+        let off = TgPairInput {
+            sign_in: false,
+            ..tg_input(None)
+        };
+        let reply = tg_pair_with(off, &gate, &auth, now);
+        assert_eq!(reply.0, 404);
+        assert!(body(&reply)["error"].is_string());
+        let no_owner = TgPairInput {
+            owner: None,
+            ..tg_input(None)
+        };
+        assert_eq!(tg_pair_with(no_owner, &gate, &auth, now).0, 404);
+        let no_token = TgPairInput {
+            token: Ok(None),
+            ..tg_input(None)
+        };
+        assert_eq!(tg_pair_with(no_token, &gate, &auth, now).0, 404);
+        let keychain = TgPairInput {
+            token: Err("locked".into()),
+            ..tg_input(None)
+        };
+        let reply = tg_pair_with(keychain, &gate, &auth, now);
+        assert_eq!(reply.0, 503);
+        assert!(!body(&reply)["error"].as_str().unwrap().contains("locked"));
+
+        let stranger = TgPairInput {
+            owner: Some(1),
+            ..tg_input(None)
+        };
+        let header = format!("tma {}", telegram::tests::owner_init_data(now / 1000));
+        let refused = tg_pair_with(
+            TgPairInput {
+                authorization: Some(&header),
+                ..stranger
+            },
+            &gate,
+            &auth,
+            now,
+        );
+        assert_eq!((refused.0, &*refused.2), (401, b"unauthorized".as_slice()));
+        for _ in 1..telegram::MAX_ATTEMPTS_PER_MINUTE {
+            assert_eq!(
+                tg_pair_with(tg_input(Some("tma x")), &gate, &auth, now).0,
+                401
+            );
+        }
+        assert_eq!(
+            tg_pair_with(tg_input(Some("tma x")), &gate, &auth, now).0,
+            429,
+            "a stranger past the limit"
+        );
+        assert_eq!(lock(&auth).open_pairing(now), None, "no window was opened");
+        assert_eq!(
+            tg_pair_with(tg_input(Some(&header)), &gate, &auth, now).0,
+            200,
+            "strangers' failures never lock the owner out"
+        );
+    }
+
+    #[test]
+    fn a_start_without_settings_uses_the_quick_tunnel_and_a_bad_relay_is_refused() {
+        assert_eq!(relay_config(None), Ok(None));
+        let parse = |value: Value| relay_config(Some(serde_json::from_value(value).unwrap()));
+        assert_eq!(
+            parse(json!({ "transport": "cloudflare", "relay": null })),
+            Ok(None)
+        );
+        assert_eq!(
+            parse(
+                json!({ "transport": "cloudflare", "relay": { "host": "-x", "remotePort": 1, "publicUrl": "" } })
+            ),
+            Ok(None),
+            "relay settings are ignored for the quick tunnel"
+        );
+        assert!(parse(json!({ "transport": "relay", "relay": null })).is_err());
+        assert!(parse(json!({ "transport": "relay", "relay": {
+            "host": "-oProxyCommand=x", "sshPort": null, "remotePort": 18022, "publicUrl": "https://x.dev"
+        } })).is_err());
+        assert_eq!(
+            parse(json!({ "transport": "relay", "relay": {
+                "host": " oracle ", "sshPort": 2222, "remotePort": 18022, "publicUrl": "https://x.dev/"
+            } })),
+            Ok(Some(relay::RelayConfig {
+                host: "oracle".into(),
+                ssh_port: Some(2222),
+                remote_port: 18022,
+                public_url: "https://x.dev".into(),
+            }))
+        );
+        assert!(serde_json::from_value::<StartConfig>(json!({ "transport": "ftp" })).is_err());
+        assert!(
+            serde_json::from_value::<StartConfig>(json!({ "transport": "relay", "relay": {
+            "host": "a", "sshPort": 70000, "remotePort": 18022, "publicUrl": "https://x.dev"
+        } }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn status_reports_telegram_and_alert_channels_with_safe_defaults() {
+        let state = MobileState::default();
+        let status = serde_json::to_value(state.status()).unwrap();
+        assert_eq!(status["running"], false);
+        assert_eq!(status["tunnel"]["kind"], "quick");
+        assert_eq!(status["tunnel"]["detail"], Value::Null);
+        assert_eq!(
+            status["telegram"],
+            json!({ "tokenSet": false, "ownerSet": false, "signIn": false, "alertTrouble": null })
+        );
+        assert_eq!(status["alerts"], json!({ "app": true, "telegram": false }));
+        assert_eq!(state.framing(), http::Framing::Deny);
+
+        state.0.tg_sign_in.store(true, Ordering::Release);
+        *state.0.tg_owner.lock().unwrap() = Some(7);
+        set_token_slot(&state, TokenSlot::Present("1:x".into()));
+        state.with_tg_alerts(|alerts| alerts.note_failure(5, "Telegram refused".into()));
+        let status = serde_json::to_value(state.status()).unwrap();
+        assert_eq!(
+            status["telegram"],
+            json!({
+                "tokenSet": true,
+                "ownerSet": true,
+                "signIn": true,
+                "alertTrouble": { "sinceMs": 5, "error": "Telegram refused" }
+            })
+        );
+        assert_eq!(state.framing(), http::Framing::Telegram);
+        assert!(
+            !status.to_string().contains("1:x"),
+            "the token never leaves"
+        );
+    }
+
+    #[test]
+    fn a_token_read_that_raced_a_change_is_not_cached() {
+        let state = MobileState::default();
+        let epoch = state.0.tg_token_epoch.load(Ordering::Acquire);
+        set_token_slot(&state, TokenSlot::Absent);
+        assert_ne!(state.0.tg_token_epoch.load(Ordering::Acquire), epoch);
     }
 }

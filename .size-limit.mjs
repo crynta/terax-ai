@@ -16,7 +16,7 @@ export default [
   {
     name: "total client JS",
     path: ["dist/assets/*.js"],
-    limit: "1592 KB",
+    limit: "1600 KB",
     gzip: true,
   },
   {

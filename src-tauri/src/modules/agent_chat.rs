@@ -36,6 +36,9 @@ impl ChatAgent {
 pub enum ChatItem {
     User {
         text: String,
+        /// When the prompt was written, as the transcript's ISO 8601 timestamp.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
     },
     Assistant {
         text: String,
@@ -325,6 +328,7 @@ fn parse_inner(agent: ChatAgent, bytes: &[u8], partial_start: bool, limit: usize
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
+        builder.at = timestamp(&value);
         match agent {
             ChatAgent::Claude => claude_line(&mut builder, &value, false),
             ChatAgent::ClaudeSubagent => claude_line(&mut builder, &value, true),
@@ -373,6 +377,8 @@ struct Builder {
     tools: HashMap<String, usize>,
     open_assistant: Option<String>,
     shells: Vec<Shell>,
+    /// The timestamp of the transcript line being read.
+    at: Option<String>,
 }
 
 impl Builder {
@@ -382,7 +388,8 @@ impl Builder {
     }
 
     fn user(&mut self, text: String) {
-        self.push(ChatItem::User { text });
+        let at = self.at.clone();
+        self.push(ChatItem::User { text, at });
     }
 
     fn command(&mut self, text: &str) {
@@ -572,7 +579,9 @@ impl Builder {
             .items
             .into_iter()
             .filter_map(|item| match item {
-                ChatItem::User { text } => clip_text(&text).map(|text| ChatItem::User { text }),
+                ChatItem::User { text, at } => {
+                    clip_text(&text).map(|text| ChatItem::User { text, at })
+                }
                 ChatItem::Assistant { text } => {
                     clip_text(&text).map(|text| ChatItem::Assistant { text })
                 }
@@ -592,6 +601,20 @@ impl Builder {
         }
         (items, dropped)
     }
+}
+
+/// A line's own timestamp, kept only when it looks like ISO 8601 (`2026-12-18T14:02:11.120Z`).
+fn timestamp(entry: &Value) -> Option<String> {
+    let text = str_field(entry, "timestamp")?;
+    let bytes = text.as_bytes();
+    let shaped = (20..=40).contains(&bytes.len())
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[4] == b'-'
+        && bytes[10] == b'T'
+        && bytes
+            .iter()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'-' | b':' | b'.' | b'+' | b'T' | b'Z'));
+    shaped.then(|| text.to_string())
 }
 
 fn flag(value: &Value, key: &str) -> bool {
@@ -1380,7 +1403,8 @@ mod tests {
             parse(ChatAgent::ClaudeSubagent, &bytes, false, 10),
             vec![
                 ChatItem::User {
-                    text: "Audit the mouse feature".into()
+                    text: "Audit the mouse feature".into(),
+                    at: None,
                 },
                 ChatItem::Assistant {
                     text: "Reading it now".into()
@@ -1829,7 +1853,10 @@ mod tests {
     }
 
     fn user(text: &str) -> ChatItem {
-        ChatItem::User { text: text.into() }
+        ChatItem::User {
+            text: text.into(),
+            at: None,
+        }
     }
 
     fn assistant(text: &str) -> ChatItem {
@@ -2306,6 +2333,48 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&view).unwrap(),
             json!({"items": [], "version": view.version, "truncated": false})
+        );
+    }
+    #[test]
+    fn a_prompt_keeps_its_transcript_time_when_it_looks_like_iso_8601() {
+        let mut stamped = claude_user_line(json!("Run the tests"));
+        stamped["timestamp"] = json!("2026-12-18T14:02:11.120Z");
+        let mut odd = claude_user_line(json!("Again"));
+        odd["timestamp"] = json!("yesterday at noon, honestly");
+        let items = parse(
+            ChatAgent::Claude,
+            &jsonl(&[stamped, odd, claude_user_line(json!("Bare"))]),
+            false,
+            10,
+        );
+        assert_eq!(
+            items,
+            vec![
+                ChatItem::User {
+                    text: "Run the tests".into(),
+                    at: Some("2026-12-18T14:02:11.120Z".into()),
+                },
+                user("Again"),
+                user("Bare"),
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&items[0]).unwrap(),
+            json!({"role": "user", "text": "Run the tests", "at": "2026-12-18T14:02:11.120Z"})
+        );
+        assert_eq!(
+            serde_json::to_value(&items[2]).unwrap(),
+            json!({"role": "user", "text": "Bare"})
+        );
+        let codex = jsonl(&[
+            json!({"timestamp": "2026-12-18T09:15:00.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "List the files"}]}}),
+        ]);
+        assert_eq!(
+            parse(ChatAgent::Codex, &codex, false, 10),
+            vec![ChatItem::User {
+                text: "List the files".into(),
+                at: Some("2026-12-18T09:15:00.000Z".into()),
+            }]
         );
     }
 }

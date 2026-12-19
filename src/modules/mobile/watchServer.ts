@@ -1,4 +1,5 @@
 import {
+  getLeafBlockMode,
   leafProgramScroll,
   leafRevision,
   leafScreen,
@@ -96,7 +97,13 @@ function readScreen(terminal: MobileTerminal, lines: number): ScreenPart {
   const colours = { fg: styled.foreground, bg: styled.background };
   // A full-screen program keeps no scrollback; the phone scrolls it with wheel steps.
   const scroll = leafProgramScroll(terminal.leaf);
-  const extra = scroll ? { scroll } : {};
+  // At a block prompt typed text belongs to Terax's command editor, so the phone sends whole lines.
+  const prompt = getLeafBlockMode(terminal.leaf) === "prompt";
+  const extra = {
+    ...(scroll ? { scroll } : {}),
+    ...(prompt ? { prompt } : {}),
+  };
+  const modes = `${scroll}${prompt ? ",prompt" : ""}`;
   if (styled.screen) {
     const screen = styled.screen;
     const styles = screen.styles.map((style) => [
@@ -106,7 +113,7 @@ function readScreen(terminal: MobileTerminal, lines: number): ScreenPart {
     ]);
     return {
       version: screenHash(
-        `${screen.text}\u0000${screen.from},${screen.blank}${JSON.stringify(screen.lines)}${JSON.stringify(styles)}${colours.fg},${colours.bg}${scroll}`,
+        `${screen.text}\u0000${screen.from},${screen.blank}${JSON.stringify(screen.lines)}${JSON.stringify(styles)}${colours.fg},${colours.bg}${modes}`,
         styled.cols,
       ),
       text: screen.text,
@@ -123,7 +130,7 @@ function readScreen(terminal: MobileTerminal, lines: number): ScreenPart {
   if (!plain) return { version: "starting", starting: true };
   return {
     version: screenHash(
-      `${plain.text}\u0000${colours.fg},${colours.bg}${scroll}`,
+      `${plain.text}\u0000${colours.fg},${colours.bg}${modes}`,
       plain.cols,
     ),
     text: plain.text,

@@ -32,7 +32,7 @@
     <button type="button" class="rest bell" id="notify-button" aria-pressed="false" aria-label="Notifications"><span class="icon" data-icon="bellOff"></span></button>
     <nav class="seg" role="tablist" aria-label="View">
       <button type="button" role="tab" data-view="terminals" aria-selected="true" aria-label="Terminals"><span class="icon" data-icon="terminal"></span></button>
-      <button type="button" role="tab" data-view="sessions" aria-selected="false" aria-label="Agents"><span class="icon" data-icon="sessions"></span><span class="count" id="sessions-count" hidden></span></button>
+      <button type="button" role="tab" data-view="sessions" aria-selected="false" aria-label="Agents"><span class="icon" data-icon="sessions"></span><span class="count" id="sessions-count" hidden></span><span class="news" id="sessions-news" hidden></span></button>
       <button type="button" role="tab" data-view="mac" aria-selected="false" aria-label="Mac"><span class="icon" data-icon="mac"></span></button>
     </nav>
   </div>
@@ -61,7 +61,6 @@
       <button type="button" role="menuitemradio" data-hero="orbit" aria-checked="false"><span class="icon" data-icon="check"></span>Orbit</button>
       <button type="button" role="menuitemradio" data-hero="droplets" aria-checked="false"><span class="icon" data-icon="check"></span>Droplets</button>
       <button type="button" role="menuitemradio" data-hero="atom" aria-checked="false"><span class="icon" data-icon="check"></span>Atom</button>
-      <button type="button" role="menuitemradio" data-hero="mosaic" aria-checked="false"><span class="icon" data-icon="check"></span>Mosaic</button>
     </div>
   </div>
   <div id="orbit" class="orbit-host"></div>
@@ -139,6 +138,7 @@
     </div>
   </div>
   <div class="unsent" id="unsent" role="group" aria-label="Sends not confirmed" hidden></div>
+  <div class="unsent" id="live-note" role="status" hidden></div>
   <form id="send-form" class="capsule" autocomplete="off">
     <button type="button" class="round" id="keys-toggle" aria-pressed="false" aria-label="Keys"><span class="icon" data-icon="keyboard"></span></button>
     <textarea id="input" rows="1" placeholder="Reply or command" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send"></textarea>
@@ -158,7 +158,10 @@
 </div>
 <div class="sheet" id="settings" hidden>
   <div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-    <h3 id="settings-title">Terminal settings</h3>
+    <div class="sheet-head">
+      <h3 id="settings-title">Terminal settings</h3>
+      <button type="button" class="sheet-x" id="settings-x" aria-label="Close settings"><span class="icon" data-icon="close"></span></button>
+    </div>
     <div class="setting">
       <div class="setting-text"><span class="setting-name">Text size</span><span class="setting-sub" id="font-label">Fits the width</span></div>
       <div class="stepper">
@@ -168,14 +171,62 @@
       </div>
     </div>
     <p class="setting-hint">Pinch the terminal with two fingers to zoom.</p>
+    <div class="setting stack">
+      <div class="setting-text"><span class="setting-name" id="term-font-name">Terminal font</span><span class="setting-sub" id="term-font-sub"></span></div>
+      <div class="pick" role="radiogroup" aria-labelledby="term-font-name">
+        <button type="button" role="radio" data-term-font="system" aria-checked="true">System mono</button>
+        <button type="button" role="radio" data-term-font="jetbrains" aria-checked="false">JetBrains Mono</button>
+      </div>
+    </div>
+    <div class="setting stack">
+      <div class="setting-text"><span class="setting-name" id="chat-font-name">Chat font</span><span class="setting-sub" id="chat-font-sub"></span></div>
+      <div class="pick pick-5" role="radiogroup" aria-labelledby="chat-font-name">
+        <button type="button" role="radio" data-chat-font="terminal" aria-checked="true">Terminal</button>
+        <button type="button" role="radio" data-chat-font="jetbrains" aria-checked="false">JetBrains</button>
+        <button type="button" role="radio" data-chat-font="system" aria-checked="false">System</button>
+        <button type="button" role="radio" data-chat-font="rounded" aria-checked="false">Rounded</button>
+        <button type="button" role="radio" data-chat-font="serif" aria-checked="false">Serif</button>
+      </div>
+      <p class="chat-sample" id="chat-sample">Fixed the flaky retry in <code>send.test.ts</code>. All 4991 tests pass, and the build is 12 kB smaller.</p>
+    </div>
+    <div class="setting">
+      <div class="setting-text"><span class="setting-name" id="chat-size-name">Chat text size</span></div>
+      <div class="pick pick-3" role="radiogroup" aria-labelledby="chat-size-name">
+        <button type="button" role="radio" data-chat-size="s" aria-checked="false" aria-label="Small">S</button>
+        <button type="button" role="radio" data-chat-size="m" aria-checked="true" aria-label="Medium">M</button>
+        <button type="button" role="radio" data-chat-size="l" aria-checked="false" aria-label="Large">L</button>
+      </div>
+    </div>
     <label class="setting">
       <span class="setting-text"><span class="setting-name">Colours</span><span class="setting-sub">The terminal's own colours, as on the Mac</span></span>
       <input type="checkbox" class="switch" id="color-toggle">
     </label>
     <label class="setting">
+      <span class="setting-text"><span class="setting-name">Fit to phone width</span><span class="setting-sub">Removes box borders and wraps lines to the screen. Turns colours off.</span></span>
+      <input type="checkbox" class="switch" id="reflow-toggle">
+    </label>
+    <label class="setting">
       <span class="setting-text"><span class="setting-name">Question cards</span><span class="setting-sub">An agent's question as buttons over the input. Off: answer in the terminal with the keys</span></span>
       <input type="checkbox" class="switch" id="cards-toggle">
     </label>
+    <div class="setting sub stack" id="answer-style-row">
+      <div class="setting-text"><span class="setting-name" id="answer-style-name">Answer with</span><span class="setting-sub" id="answer-style-sub"></span></div>
+      <div class="pick" role="radiogroup" aria-labelledby="answer-style-name">
+        <button type="button" role="radio" data-answer-style="cards" aria-checked="true">Cards</button>
+        <button type="button" role="radio" data-answer-style="numbers" aria-checked="false">Number buttons</button>
+      </div>
+    </div>
+    <label class="setting">
+      <span class="setting-text"><span class="setting-name">Live typing</span><span class="setting-sub">Each letter goes to the terminal as you type, so suggestions show there. Off: type a line, then Send</span></span>
+      <input type="checkbox" class="switch" id="live-toggle">
+    </label>
+    <div class="setting stack">
+      <div class="setting-text"><span class="setting-name" id="keys-layout-name">Keys</span><span class="setting-sub" id="keys-layout-sub"></span></div>
+      <div class="pick" role="radiogroup" aria-labelledby="keys-layout-name">
+        <button type="button" role="radio" data-keys-layout="strip" aria-checked="true">Strip</button>
+        <button type="button" role="radio" data-keys-layout="pad" aria-checked="false">Arrow pad</button>
+      </div>
+    </div>
     <label class="setting">
       <span class="setting-text"><span class="setting-name">Notifications</span><span class="setting-sub" id="notify-sub">When an agent needs input or finishes, even with this page closed</span></span>
       <input type="checkbox" class="switch" id="notify-toggle">
@@ -195,7 +246,6 @@
     <button type="button" class="sheet-cancel" id="settings-close">Done</button>
   </div>
 </div>
-<div id="alerts" class="alerts" role="region" aria-label="Alerts" aria-live="polite" hidden></div>
 <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

@@ -1,6 +1,5 @@
 // More pictures for the Agents view, beside the orbit, ported from the agent picture concepts and
 // driven by the real agents and their real state changes.
-//   mosaic:   rows of simple tiles per project, the most urgent agent on the big one.
 //   atom:     an orbit per state, an electron per agent jumping orbits on a change.
 //   droplets: a card per project holding a liquid drop per agent, popping when its state changes.
 (function (root) {
@@ -22,28 +21,12 @@
   const SANS = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
   const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, monospace';
   const FRAME_MS = 33;
-  const KINDS = ["droplets", "atom", "mosaic"];
+  const KINDS = ["droplets", "atom"];
   // Canvas heights at 340 wide: the card designs are 340 by 300, the state pictures 340 by 400.
-  // Droplets and mosaic grow to what they hold.
+  // Droplets grow to what they hold.
   const HEIGHT = { atom: 400 };
   const NY = 172;
   // The pictures that fill their width start below the picture button in the view's top corner.
-  const MOSAIC_BOX = { x: 12, y: 36, w: 316 };
-  const MOSAIC = { cols: 4, unit: 46, gap: 4, label: 20, section: 10 };
-  // Band templates for 1 to 8 tiles, [col, row, w, h] on a grid 4 cells wide: the first tile is
-  // the biggest, so the most urgent agent gets it.
-  const MOSAIC_BANDS = [
-    null,
-    [[0, 0, 4, 1]],
-    [[0, 0, 2, 1], [2, 0, 2, 1]],
-    [[0, 0, 2, 2], [2, 0, 2, 1], [2, 1, 2, 1]],
-    [[0, 0, 2, 2], [2, 0, 2, 1], [2, 1, 1, 1], [3, 1, 1, 1]],
-    [[0, 0, 2, 2], [2, 0, 1, 1], [3, 0, 1, 1], [2, 1, 1, 1], [3, 1, 1, 1]],
-    [[0, 0, 2, 1], [2, 0, 1, 1], [3, 0, 1, 1], [0, 1, 1, 1], [1, 1, 1, 1], [2, 1, 2, 1]],
-    [[0, 0, 2, 1], [2, 0, 1, 1], [3, 0, 1, 1], [0, 1, 1, 1], [1, 1, 1, 1], [2, 1, 1, 1], [3, 1, 1, 1]],
-    [[0, 0, 1, 1], [1, 0, 1, 1], [2, 0, 1, 1], [3, 0, 1, 1], [0, 1, 1, 1], [1, 1, 1, 1], [2, 1, 1, 1], [3, 1, 1, 1]],
-  ];
-  const URGENCY = { needs: 0, work: 1, done: 2, idle: 3 };
   const DISC_BOX = { x: 12, y: 38, w: 316 };
   const DISC_CARD = { pad: 12, head: 36, gap: 8, minW: 112 };
   const DISC_RADII = [24, 20, 16, 13, 10];
@@ -51,7 +34,7 @@
   const DISC_FOOT = 34;
   const SUB_DROPS = 3;
   // Where sub-agent drops bud off their agent: up and to the right, in radians from the right.
-  const SUB_ANGLES = [64 * DEG, 32 * DEG, 0];
+  const SUB_ANGLES = [48 * DEG, 18 * DEG, -12 * DEG];
   const ORBIT_ROT = { needs: 90 * DEG, work: -30 * DEG, done: 30 * DEG };
   const ORBIT_SPD = { needs: 0.35, work: 1.6, done: 0.6 };
   const INITIALS = { claude: "CL", codex: "CX", antigravity: "AG", cursor: "CU", opencode: "OC", pi: "PI", grok: "GK" };
@@ -60,15 +43,6 @@
   const pulse = (t, speed = 4) => 0.5 + 0.5 * Math.sin(t * speed);
   const ease2 = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
   const sum = (list) => list.reduce((total, value) => total + value, 0);
-
-  /** A turn time as the designs print it: 45s, 12m, 1h05. */
-  function ft(secs) {
-    const s = Math.max(0, secs || 0);
-    if (s < 60) return `${Math.round(s)}s`;
-    if (s < 3600) return `${Math.round(s / 60)}m`;
-    if (s >= 86400) return `${Math.floor(s / 86400)}d${Math.floor((s % 86400) / 3600)}h`;
-    return `${Math.floor(s / 3600)}h${String(Math.round((s % 3600) / 60)).padStart(2, "0")}`;
-  }
 
   function rgba(hex, alpha) {
     const n = Number.parseInt(hex.slice(1), 16);
@@ -84,12 +58,6 @@
     if (status === "working") return "work";
     if (status === "done") return "done";
     return "idle";
-  }
-
-  /** How an agent is drawn: an idle one that exited is drawn as exited. */
-  function viewOf(st, exited) {
-    if (st === "idle") return exited ? "exit" : "idle";
-    return st;
   }
 
   /** Two letters for an agent's mark: the known agents' own, else its capitals or first letters. */
@@ -131,48 +99,6 @@
     return { lines, places };
   }
 
-  /** How many tiles each band of a project's n agents holds: bands as even as possible. */
-  function mosaicBands(n) {
-    if (!(n > 0)) return [];
-    const cap = n <= 8 ? 4 : n <= 20 ? 6 : 8;
-    const bands = Math.ceil(n / cap);
-    const base = Math.floor(n / bands);
-    return Array.from({ length: bands }, (_, index) => base + (index < n % bands ? 1 : 0));
-  }
-
-  /**
-   * Mosaic: per project, in order, a name row and then bands of simple tiles (a big square, wide
-   * bars and small squares) filling the full width with no holes, every other band mirrored so
-   * the rows interlock. Sizes say nothing about time: the picture's order puts the most urgent
-   * agent on a band's first, biggest tile.
-   */
-  function mosaicLayout(sizes, box = MOSAIC_BOX) {
-    const { cols, unit, gap, label, section } = MOSAIC;
-    const cw = (box.w - (cols - 1) * gap) / cols;
-    const sections = [];
-    let y = box.y;
-    let band = 0;
-    for (const n of sizes) {
-      const head = { x: box.x, y, w: box.w, h: label };
-      y += label;
-      const tiles = [];
-      for (const k of mosaicBands(n)) {
-        const tpl = MOSAIC_BANDS[k];
-        const rows = Math.max(...tpl.map(([, row, , h]) => row + h));
-        const mirror = band % 2 === 1;
-        for (const [col, row, w, h] of tpl) {
-          const at = mirror ? cols - col - w : col;
-          tiles.push({ x: box.x + at * (cw + gap), y: y + row * (unit + gap), w: w * cw + (w - 1) * gap, h: h * unit + (h - 1) * gap });
-        }
-        y += rows * (unit + gap);
-        band += 1;
-      }
-      sections.push({ head, tiles });
-      y += section - gap;
-    }
-    return { sections, bottom: sizes.length ? y - section : box.y };
-  }
-
   /**
    * Droplets: a card per project, in name order, holding a drop per agent with its name under
    * it. Cards flow into rows (a small project shares a row, a big one takes it whole) and stretch
@@ -190,15 +116,17 @@
 
   function discCardsAt(sizes, box, r) {
     const { pad, head, gap, minW } = DISC_CARD;
-    const px = 2 * r + 14;
+    // Room beside each drop for its sub-agent buds and shell badge.
+    const side = 24;
+    const px = 2 * r + side;
     const row = 2 * r + 16;
     const py = row + 8;
-    const colsFor = (w) => Math.max(1, Math.floor((w - 2 * pad + 14) / px));
+    const colsFor = (w) => Math.max(1, Math.floor((w - 2 * pad + side) / px));
     const heightFor = (n, w) => {
       const rows = Math.ceil(n / colsFor(w));
       return head + rows * row + (rows - 1) * 8 + pad;
     };
-    const natural = sizes.map((n) => clamp(2 * pad + n * px - 14, minW, box.w));
+    const natural = sizes.map((n) => clamp(2 * pad + n * px - side, minW, box.w));
     const lines = [];
     let current = null;
     natural.forEach((w, index) => {
@@ -292,19 +220,6 @@
     c.arcTo(x, y + h, x, y, k);
     c.arcTo(x, y, x + w, y, k);
     c.closePath();
-  }
-
-  function check(c, x, y, s, color) {
-    c.strokeStyle = color;
-    c.lineWidth = 1.8;
-    c.lineCap = "round";
-    c.lineJoin = "round";
-    c.beginPath();
-    c.moveTo(x - s, y);
-    c.lineTo(x - s * 0.25, y + s * 0.7);
-    c.lineTo(x + s, y - s * 0.7);
-    c.stroke();
-    c.lineCap = "butt";
   }
 
   function txt(c, s, x, y, color, size = 10, align = "center", font = SANS, weight = 600) {
@@ -410,7 +325,6 @@
 
     heightOf(kind) {
       if (kind === "droplets") return this.discsLayout().bottom + 6 + (this.counts.idle ? IDLE_ROW : 0) + DISC_FOOT;
-      if (kind === "mosaic") return Math.max(this.mosaicLay().bottom, 90) + 6 + (this.counts.idle ? IDLE_ROW : 0) + 4;
       return HEIGHT[kind] ?? SIZE;
     }
 
@@ -490,7 +404,7 @@
       }
       for (const key of [...this.agents.keys()]) if (!seen.has(key)) this.agents.delete(key);
       this.counts = counts;
-      this.canvas.setAttribute("aria-label", `${counts.needs} need you, ${counts.work} working, ${counts.done} done, ${counts.idle} idle`);
+      this.canvas.setAttribute("aria-label", `${counts.needs} ${counts.needs === 1 ? "needs" : "need"} you, ${counts.work} working, ${counts.done} done, ${counts.idle} idle`);
       this.draw(0);
       this.run();
     }
@@ -652,12 +566,6 @@
       return (focus && focus !== agent.key) || (project && project !== agent.project);
     }
 
-    /** Seconds of the agent's turn: live for a working agent, else what it reported. */
-    secs(agent) {
-      if (agent.st === "work" && agent.base) return Math.max(0, (Date.now() - agent.base) / 1000);
-      return (agent.worked || 0) / 1000;
-    }
-
     draw(dt) {
       if (!this.kind || !this.fit()) return;
       const c = this.c;
@@ -687,125 +595,6 @@
       c.fillRect(0, 0, SIZE, this.h);
     }
 
-    /** The mosaic's sections for the current projects, rebuilt only when their sizes change. */
-    mosaicLay() {
-      const sizes = this.groups().map((group) => group.agents.length);
-      const key = sizes.join(",");
-      if (this.mosaicKey !== key) {
-        this.mosaicKey = key;
-        this.mosaicCache = mosaicLayout(sizes);
-      }
-      return this.mosaicCache;
-    }
-
-    mosaic(c, s, t) {
-      this.paper(c);
-      const groups = this.groups();
-      const layout = this.mosaicLay();
-      const bottom = Math.max(layout.bottom, 90);
-      this.idleRow(c, bottom + 6 + IDLE_ROW / 2);
-      if (!groups.length) {
-        txt(c, this.counts.idle ? "No active agents" : "No agents", KX, bottom / 2 + 4, C.muted, 10, "center", SANS, 600);
-        return;
-      }
-      let order = 0;
-      groups.forEach((group, gi) => {
-        const { head, tiles } = layout.sections[gi];
-        c.globalAlpha = this.view.project && this.view.project !== group.project ? 0.35 : 1;
-        this.sectionHead(c, head, group);
-        c.globalAlpha = 1;
-        const agents = [...group.agents].sort((a, b) => URGENCY[a.st] - URGENCY[b.st] || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-        agents.forEach((a, j) => {
-          this.mosaicTile(c, t, a, tiles[j], order);
-          order += 1;
-        });
-      });
-    }
-
-    /** A project's name over its tiles, with how many of its agents are in each state. */
-    sectionHead(c, head, group) {
-      const y = head.y + head.h / 2 - 1;
-      const marks = S3.map((st) => [st, group.agents.filter((a) => a.st === st).length]).filter(([, n]) => n);
-      c.font = `700 8.5px ${MONO}`;
-      const widths = marks.map(([, n]) => c.measureText(String(n)).width + 11);
-      let x = head.x + head.w - 2 - sum(widths) - 6 * Math.max(0, marks.length - 1);
-      marks.forEach(([st, n], index) => {
-        this.dot(c, x + 3, y, 2.5, KCOL[st]);
-        txt(c, String(n), x + 8, y + 0.5, C.muted, 8.5, "left", MONO, 700);
-        x += widths[index] + 6;
-      });
-      const room = head.w - 14 - sum(widths) - 6 * marks.length;
-      const picked = this.view.project === group.project;
-      const w = txt(c, fit(c, group.project, room, `700 9.5px ${SANS}`), head.x + 2, y + 0.5, picked ? C.fg : "#b9bcc6", 9.5, "left", SANS, 700);
-      this.hits.push({ x: head.x, y: head.y, w: Math.max(w + 20, head.w / 2), h: head.h, r: 0, project: group.project });
-    }
-
-    /** One agent's tile: name, then its question, time and state as the tile's size allows. */
-    mosaicTile(c, t, a, tile, order) {
-      const { x, y, w: tw, h } = tile;
-      const v = viewOf(a.st, a.exited);
-      const k = C[v];
-      const secs = this.secs(a);
-      const focus = this.view.focus === a.key;
-      c.save();
-      c.globalAlpha = this.dimmed(a) ? 0.25 : 1;
-      rr(c, x, y, tw, h, 8);
-      c.fillStyle = rgba(k, v === "needs" ? 0.26 + 0.18 * pulse(t, 5) : v === "done" ? 0.13 : 0.2);
-      c.fill();
-      c.strokeStyle = focus ? "rgba(255,255,255,0.85)" : rgba(k, v === "done" ? 0.7 : 0.9);
-      c.lineWidth = focus ? 1.8 : 1.2;
-      c.stroke();
-      rr(c, x, y, tw, h, 8);
-      c.clip();
-      if (v === "work") {
-        const sx = x - 40 + ((t * 0.35 + order * 0.23) % 1) * (tw + 80);
-        c.beginPath();
-        c.moveTo(sx, y + h);
-        c.lineTo(sx + 18, y + h);
-        c.lineTo(sx + 18 + h * 0.5, y);
-        c.lineTo(sx + h * 0.5, y);
-        c.closePath();
-        c.fillStyle = "rgba(255,255,255,0.06)";
-        c.fill();
-      }
-      const state = v === "needs" ? "needs you" : v === "done" ? "finished" : "working";
-      const detail = v === "needs" && a.ask ? a.ask : v === "work" && a.files != null ? `${a.files} files` : state;
-      const subs = a.subagents ? ` +${a.subagents}` : "";
-      const markX = x + tw - 13;
-      if (v === "done") check(c, markX, y + 15, 3.5, k);
-      else if (v === "needs") this.dot(c, markX, y + 15, 3 + pulse(t, 5) * 1.5, k);
-      else this.spinner(c, markX, y + 15, 4.5, k, t, order);
-      // A small square has room for the name or the mark; the name wins.
-      const nameX = tw >= 72 ? x + 21 : x + 10;
-      if (tw >= 72) access(c, x + 14, y + 15.5, 4, a.control ? C.fg : C.muted, a.control);
-      txt(c, fit(c, a.name, x + tw - 22 - nameX, `700 10px ${SANS}`), nameX, y + 15.5, C.fg, 10, "left", SANS, 700);
-      const dfont = v === "needs" ? MONO : SANS;
-      if (h >= 80) {
-        if (secs > 0) txt(c, fit(c, ft(secs), tw - 20, `700 17px ${MONO}`), x + 10, y + 40, k, 17, "left", MONO, 700);
-        txt(c, fit(c, detail + subs, tw - 20, `600 8px ${dfont}`), x + 10, y + 61, v === "needs" ? k : C.muted, 8, "left", dfont, 600);
-        if (v === "needs" && a.ask) txt(c, fit(c, a.project, tw - 20, `500 8px ${SANS}`), x + 10, y + h - 13, C.muted, 8, "left", SANS, 500);
-      } else {
-        const time = secs > 0 ? ft(secs) : "";
-        const tail = time ? ` · ${time}` : "";
-        const line2 = v === "needs" ? detail : tw < 120 && time ? `${time}${subs}` : `${detail}${subs}${tail}`;
-        txt(c, fit(c, line2, tw - 20, `600 8px ${dfont}`), x + 10, y + 32, v === "needs" ? k : C.muted, 8, "left", dfont, 600);
-      }
-      c.restore();
-      this.hits.push({ x, y, w: tw, h, r: 0, key: a.key });
-    }
-
-    /** A small turning arc, the working mark. */
-    spinner(c, x, y, r, color, t, i) {
-      c.lineWidth = 1.6;
-      this.dot(c, x, y, r, null, rgba(color, 0.25));
-      c.strokeStyle = color;
-      c.lineCap = "round";
-      c.beginPath();
-      c.arc(x, y, r, t * 4 + i, t * 4 + i + 1.9);
-      c.stroke();
-      c.lineCap = "butt";
-    }
-
     /** The state pictures' navy ground. */
     navy(c) {
       const g = c.createRadialGradient(KX, 110, 10, KX, NY, 280);
@@ -833,7 +622,7 @@
     /** The counts under a state picture, each tappable to its lane; idle agents only when any. */
     caption(c, y, idle = true) {
       const items = [
-        ["needs", "need you"],
+        ["needs", this.counts.needs === 1 ? "needs you" : "need you"],
         ["work", "working"],
         ["done", "done"],
       ];
@@ -1004,29 +793,41 @@
     }
 
     /**
-     * Sub-agents: small drops of the agent's own liquid budding off its upper right, at most
-     * three; with more, the last one carries the count of the rest.
+     * Sub-agents: small drops of the agent's own liquid just beside its right side, apart from it,
+     * each wobbling on its own like the agent's drop, at most three; with more, the last one
+     * carries the count of the rest.
      */
     subDrops(c, t, a, x, y, r, h, i) {
       const n = Math.max(0, a.subagents | 0);
       if (!n) return;
       const shown = Math.min(n, SUB_DROPS);
-      const sr = Math.max(4.5, r * 0.3);
+      const sr = Math.max(4, r * 0.27);
+      // A gentler wobble than the parent's: its lobes on a shape this small would read as petals.
+      const wob = this.reduced ? 0 : (a.slot === "work" ? 0.7 : 0.4) * (sr / 31);
       for (let k = 0; k < shown; k += 1) {
         const th = SUB_ANGLES[k] + (this.reduced ? 0 : Math.sin(t * 1.6 + i + k * 2.1) * 0.06);
-        const d = r * 0.98 + (this.reduced ? 0 : Math.sin(t * 2.3 + k + i) * 0.6);
+        const d = r + sr + 4 + (this.reduced ? 0 : Math.sin(t * 2.3 + k + i) * 0.6);
         const sx = x + Math.cos(th) * d;
         const sy = y - Math.sin(th) * d;
+        const ph = t * 2.1 + k * 2.4 + i * 1.7;
         const g = c.createRadialGradient(sx - sr * 0.35, sy - sr * 0.4, sr * 0.1, sx, sy, sr * 1.1);
         g.addColorStop(0, hs(h, 1, 24));
-        g.addColorStop(1, hs(h, 1, -10));
-        c.lineWidth = 1.5;
-        this.dot(c, sx, sy, sr, g, C.bg);
-        c.lineWidth = 0.8;
-        this.dot(c, sx, sy, sr, null, "rgba(255,255,255,0.55)");
+        g.addColorStop(0.6, hs(h, 1));
+        g.addColorStop(1, hs(h, 1, -14));
+        this.blobPath(c, sx, sy, sr, wob, ph);
+        c.shadowColor = hs(h);
+        c.shadowBlur = 6 * this.scale * (sr / 10);
+        c.fillStyle = g;
+        c.fill();
+        c.shadowBlur = 0;
         const more = k === shown - 1 && n > SUB_DROPS ? n - SUB_DROPS + 1 : 0;
         if (more) txt(c, `+${more}`, sx, sy + 0.5, "#0b0f1a", Math.max(6, sr * 1.05), "center", SANS, 800);
-        else this.dot(c, sx - sr * 0.3, sy - sr * 0.35, sr * 0.28, "rgba(255,255,255,0.6)");
+        else {
+          c.beginPath();
+          c.ellipse(sx - sr * 0.3, sy - sr * 0.42, sr * 0.3, sr * 0.15, -0.5, 0, TAU);
+          c.fillStyle = "rgba(255,255,255,0.45)";
+          c.fill();
+        }
         this.hits.push({ x: sx, y: sy, r: Math.max(9, sr + 4), key: a.key, part: "subagents" });
       }
     }
@@ -1035,17 +836,17 @@
     shellBadge(c, a, x, y, r) {
       const n = Math.max(0, a.shells | 0);
       if (!n) return;
-      const size = Math.max(7, r * 0.34);
+      const size = Math.max(5.5, r * 0.24);
       c.font = `800 ${size}px ${MONO}`;
       const text = n > 1 ? `>_${n}` : ">_";
       const w = Math.max(size * 1.9, c.measureText(text).width + size * 0.7);
-      const bh = size * 1.45;
-      const bx = x - r * 0.72 - w / 2;
-      const by = y - r * 0.72 - bh / 2;
-      rr(c, bx, by, w, bh, size * 0.32);
+      const bh = size * 1.5;
+      const bx = x - r * 0.74 - w / 2;
+      const by = y - r * 0.74 - bh / 2;
+      rr(c, bx, by, w, bh, size * 0.35);
       c.fillStyle = "#0b1016";
       c.fill();
-      c.lineWidth = 1.2;
+      c.lineWidth = 1;
       c.strokeStyle = C.shell;
       c.stroke();
       txt(c, text, bx + w / 2, by + bh / 2 + 0.5, C.shell, size, "center", MONO, 800);
@@ -1209,13 +1010,9 @@
     KINDS,
     HEIGHT,
     stateOf,
-    viewOf,
     initialsOf,
-    ft,
     hmix,
-    mosaicLayout,
     discCards,
     orbitPoint,
-    mosaicBands,
   };
 })(globalThis);

@@ -253,8 +253,14 @@ pub fn run() {
             if let Some(main) = _app.get_webview_window("main") {
                 let handle = _app.handle().clone();
                 // tao applies trafficLightPosition only in drawRect of a view the
-                // webview covers; set_title is the public call that reapplies it.
-                let _ = main.set_title("Terax");
+                // webview covers; set_title is the public call that reapplies it. It sets the
+                // title the window already has, so the page's own title (`useWindowTitle`) stays.
+                let reapply = |window: &tauri::WebviewWindow| {
+                    if let Ok(title) = window.title() {
+                        let _ = window.set_title(&title);
+                    }
+                };
+                reapply(&main);
                 let titled = main.clone();
                 main.on_window_event(move |event| {
                     if matches!(
@@ -264,7 +270,7 @@ pub fn run() {
                             | WindowEvent::ScaleFactorChanged { .. }
                             | WindowEvent::ThemeChanged(_)
                     ) {
-                        let _ = titled.set_title("Terax");
+                        reapply(&titled);
                     }
                     // CloseRequested can be cancelled by the frontend guard.
                     if matches!(event, WindowEvent::Destroyed) {
@@ -430,6 +436,7 @@ pub fn run() {
             modules::mobile::mobile_stop,
             modules::mobile::mobile_status,
             modules::mobile::mobile_pair_new,
+            modules::mobile::mobile_retry_tunnel,
             modules::mobile::mobile_revoke,
             modules::mobile::mobile_respond,
             modules::mobile::mac_rest_active,
@@ -437,6 +444,12 @@ pub fn run() {
             modules::mobile::mobile_push,
             modules::mobile::mobile_set_mac_sharing,
             modules::mobile::mobile_set_private_panes,
+            modules::mobile::mobile_set_telegram,
+            modules::mobile::mobile_set_alert_channels,
+            modules::mobile::mobile_telegram_set_token,
+            modules::mobile::mobile_telegram_has_token,
+            modules::mobile::mobile_telegram_test,
+            modules::mobile::mobile_telegram_send_signin,
             modules::agent_events::agent_decisions_ready,
             modules::agent_events::agent_decision_respond,
             modules::agent_events::agent_chat,

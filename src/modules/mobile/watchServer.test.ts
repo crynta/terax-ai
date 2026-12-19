@@ -6,6 +6,7 @@ const terminal = {
   revision: 1,
   text: "hello",
   scroll: null as "report" | "arrows" | null,
+  blockMode: "plain" as "prompt" | "running" | "alt" | "plain",
   foreground: 1,
 };
 const theme = { key: "dark" };
@@ -15,6 +16,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => native.invoke(...args),
 }));
 vi.mock("@/modules/terminal/lib/terminalSessionApi", () => ({
+  getLeafBlockMode: () => terminal.blockMode,
   leafProgramScroll: () => terminal.scroll ?? null,
   leafRevision: () => terminal.revision,
   leafScreen: () => ({ text: terminal.text, cols: 80 }),
@@ -107,6 +109,7 @@ beforeEach(() => {
   terminal.revision = 1;
   terminal.text = "hello";
   terminal.scroll = null;
+  terminal.blockMode = "plain";
   terminal.foreground = 1;
   theme.key = "dark";
   native.invoke.mockReset();
@@ -136,6 +139,18 @@ describe("watch", () => {
       since: { screen: reply.screen.version },
     });
     expect(full.screen).toMatchObject({ text: "hello", scroll: "report" });
+    expect(full.screen.version).not.toBe(reply.screen.version);
+  });
+
+  it("tells the phone when the terminal waits at a block prompt, and when that changes", async () => {
+    const { reply } = await first({ wait: 20000 });
+    expect(reply.screen).not.toHaveProperty("prompt");
+    terminal.blockMode = "prompt";
+    const { reply: full } = await first({
+      wait: 20000,
+      since: { screen: reply.screen.version },
+    });
+    expect(full.screen).toMatchObject({ text: "hello", prompt: true });
     expect(full.screen.version).not.toBe(reply.screen.version);
   });
 

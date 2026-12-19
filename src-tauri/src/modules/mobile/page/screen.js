@@ -128,7 +128,7 @@
     if (options[selected].number === null && !MENU_HINT.test(lines.slice(lastLine + 1, end + 1).join("\n"))) {
       return null;
     }
-    return { options, selected };
+    return { options, selected, numbered: true };
   }
 
   /**
@@ -172,6 +172,8 @@
     return {
       options: rows.map((row, index) => ({ label: row.label, detail: "", number: index + 1, checked: null, typed: false })),
       selected: rows.findIndex((row) => row.line === pointer),
+      // The numbers are ours: the menu shows none, so its digits press nothing.
+      numbered: false,
     };
   }
 
@@ -498,9 +500,10 @@
     }
     guard.sending = false;
     guard.sentAt = io.now();
-    // Keys without Enter only move the pointer (to the free-text row): nothing was answered, so
-    // the menu stays open for the text typed next.
-    if (guard.keys[guard.keys.length - 1] !== "enter" && guards.get(leaf) === guard) guards.delete(leaf);
+    // Arrows without Enter only move the pointer (to the free-text row): nothing was answered, so
+    // the menu stays open for the text typed next. Enter or an option's digit answers it.
+    const last = guard.keys[guard.keys.length - 1];
+    if (last !== "enter" && !/^[1-9]$/.test(last) && guards.get(leaf) === guard) guards.delete(leaf);
     return "sent";
   }
 
@@ -812,6 +815,317 @@
     return session === "open" ? "drop" : "keep";
   }
 
+  /**
+   * The keys that answer option `index`. "numbers" presses the option's own digit, as the agent's
+   * menu takes it, when the menu shows real numbers 1 to 9 and the answer is one pick; a
+   * multi-select, the free-text row, an unnumbered row or a menu without numbers (whose numbers
+   * are ours) falls back to arrows and Enter, as "cards" always does.
+   */
+  // Agents whose menus take an option's number as the answer: one key straight to it, whatever
+  // the pointer shows, where arrows counted from a screen a moment old could land one off.
+  const DIGIT_AGENTS = ["claude"];
+
+  function answerKeys(found, index, agent) {
+    const option = found?.options?.[index];
+    if (!option) return [];
+    const multi = found.options.some((item) => item.checked !== null);
+    if (
+      DIGIT_AGENTS.includes(agent) &&
+      found.numbered === true &&
+      !multi &&
+      !option.typed &&
+      Number.isInteger(option.number) &&
+      option.number >= 1 &&
+      option.number <= 9
+    ) {
+      return [String(option.number)];
+    }
+    return keysFor(found.selected, index, !option.typed);
+  }
+
+  // Fit to phone width: box borders, rules and the padding that lines text up at the Mac's width
+  // only make sense there. Each kept line remembers the screen line it came from.
+  const SIDE_BORDER = /^(\s*)[│┃║]\s?(.*?)\s*[│┃║]$/;
+  const LEFT_BAR = /^(\s*)[▌▎┃]\s?/;
+  const RULE_ONLY = /^[\s─━═╌╍┄┅┈┉╭╮╰╯┌┐└┘├┤┬┴┼╔╗╚╝]+$/;
+  const INNER_GAP = /(\S) {4,}(?=\S)/g;
+  const SHORT_RULE = 16;
+
+  function stripBorders(line) {
+    const boxed = SIDE_BORDER.exec(line);
+    if (boxed) return `${boxed[1]}${boxed[2]}`;
+    return line.replace(LEFT_BAR, "$1");
+  }
+
+  /** `[{ text, line }]`: the screen's lines without borders, wide gaps or repeated blank lines. */
+  function reflowLines(lines) {
+    const out = [];
+    let blanks = 0;
+    lines.forEach((raw, index) => {
+      const line = stripBorders(String(raw).trimEnd()).trimEnd();
+      if (line === "") {
+        blanks += 1;
+        if (blanks === 1) out.push({ text: "", line: index });
+        return;
+      }
+      blanks = 0;
+      if (RULE_ONLY.test(line)) {
+        out.push({ text: line.length > SHORT_RULE ? "\u2500".repeat(SHORT_RULE) : line.trim(), line: index });
+        return;
+      }
+      out.push({ text: line.replace(INNER_GAP, "$1  "), line: index });
+    });
+    return out;
+  }
+
+  function reflowForPhone(text) {
+    return reflowLines(String(text).split("\n"))
+      .map((row) => row.text)
+      .join("\n");
+  }
+
+  // Live typing: the text box is mirrored into the terminal as it changes. Deletions are DEL bytes,
+  // one per code point, as a line editor's Backspace removes one character.
+  const DEL = "\x7f";
+  const LIVE_CHUNK = 4000;
+
+  /** What turns terminal text `from` into `to`: DELs back to the shared start, then the rest. */
+  function typedDelta(from, to) {
+    const a = Array.from(String(from));
+    const b = Array.from(String(to));
+    let same = 0;
+    while (same < a.length && same < b.length && a[same] === b[same]) same += 1;
+    return DEL.repeat(a.length - same) + b.slice(same).join("");
+  }
+
+  /** `text` in pieces of at most `max` UTF-16 units, never splitting a surrogate pair. */
+  function textChunks(text, max = LIVE_CHUNK) {
+    const out = [];
+    let piece = "";
+    for (const point of String(text)) {
+      if (piece.length + point.length > max && piece) {
+        out.push(piece);
+        piece = "";
+      }
+      piece += point;
+    }
+    if (piece) out.push(piece);
+    return out;
+  }
+
+  function sentOk(outcome) {
+    return outcome === true || (outcome != null && outcome.ok === true);
+  }
+
+  /**
+   * One terminal's live typing. `input(value)` follows the text box; `press(key)` ends the text
+   * typed so far with a key (Enter, an arrow) and starts afresh; `paste(value)` does the same with
+   * a paste for a box that now holds line breaks, which must never be typed as Enter. Requests go out one at a time in
+   * order, each with a new request id; text typed while one is out is sent as one delta when it
+   * returns. A request that fails stops everything: the terminal may hold any part of it, so
+   * nothing more is sent from a guess, and `io.failed` hears what was not confirmed.
+   * io: `send(method, params, rid)` (true, or `{ ok }`), `newId()`, `failed({ text, keys })`.
+   */
+  function liveTyper(io) {
+    // In order: the text a segment leaves in the terminal, then the key (or `{ paste }`) that ends
+    // it. The last one is open: it follows the box and has no key yet.
+    const segments = [{ want: "", key: null, waiters: [] }];
+    let sent = "";
+    let busy = false;
+    let dead = false;
+    let frozen = false;
+
+    function settle(segment, ok) {
+      for (const resolve of segment.waiters) resolve(ok);
+      segment.waiters = [];
+    }
+
+    function fail() {
+      dead = true;
+      const head = segments[0];
+      const pasted = (segment) => (segment.key !== null && typeof segment.key === "object" ? segment.key.paste : "");
+      const text = [
+        head && head.want !== sent ? head.want : "",
+        head ? pasted(head) : "",
+        ...segments.slice(1).flatMap((segment) => [segment.want, pasted(segment)]),
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const keys = segments.filter((segment) => typeof segment.key === "string").map((segment) => segment.key);
+      for (const segment of segments) settle(segment, false);
+      segments.length = 0;
+      io.failed({ text, keys });
+    }
+
+    async function attempt(method, params) {
+      try {
+        return sentOk(await io.send(method, params, io.newId()));
+      } catch {
+        return false;
+      }
+    }
+
+    async function pump() {
+      if (busy) return;
+      busy = true;
+      try {
+        while (!dead && segments.length > 0) {
+          const head = segments[0];
+          if (sent !== head.want) {
+            const target = head.want;
+            for (const piece of textChunks(typedDelta(sent, target))) {
+              if (!(await attempt("send", { text: piece, enter: false }))) {
+                fail();
+                return;
+              }
+            }
+            sent = target;
+            continue;
+          }
+          if (head.key === null) break;
+          const ended =
+            typeof head.key === "string"
+              ? await attempt("key", { key: head.key })
+              : await attempt("send", { text: head.key.paste, enter: false });
+          if (!ended) {
+            fail();
+            return;
+          }
+          segments.shift();
+          sent = "";
+          settle(head, true);
+        }
+      } finally {
+        busy = false;
+      }
+    }
+
+    return {
+      input(value) {
+        if (dead || frozen) return;
+        segments[segments.length - 1].want = String(value);
+        void pump();
+      },
+      /** Resolves true once the key went out, false when it did not. */
+      press(key) {
+        if (dead || frozen) return Promise.resolve(false);
+        const open = segments[segments.length - 1];
+        open.key = key;
+        segments.push({ want: "", key: null, waiters: [] });
+        const done = new Promise((resolve) => open.waiters.push(resolve));
+        void pump();
+        return done;
+      },
+      /**
+       * The box now holds `value`, with line breaks. What it shares with what was typed stays,
+       * the rest goes as one paste without Enter (Terax pastes text that has a line break), and
+       * the box starts afresh. Resolves true once the paste went out.
+       */
+      paste(value) {
+        if (dead || frozen) return Promise.resolve(false);
+        const open = segments[segments.length - 1];
+        const before = Array.from(open.want);
+        const after = Array.from(String(value).replace(/\r\n?/g, "\n"));
+        let same = 0;
+        while (same < before.length && same < after.length && before[same] === after[same]) same += 1;
+        open.want = after.slice(0, same).join("");
+        open.key = { paste: after.slice(same).join("") };
+        segments.push({ want: "", key: null, waiters: [] });
+        const done = new Promise((resolve) => open.waiters.push(resolve));
+        void pump();
+        return done;
+      },
+      /** No more input: what was typed still goes out, to this terminal. */
+      freeze() {
+        frozen = true;
+      },
+      idle() {
+        return !busy && (dead || (segments.length === 1 && segments[0].want === sent));
+      },
+      failed() {
+        return dead;
+      },
+    };
+  }
+
+  // The chat's typeface and size, and the terminal's mono (only monos keep its columns aligned).
+  const CHAT_FONTS = ["terminal", "jetbrains", "system", "rounded", "serif"];
+  const CHAT_SIZES = ["s", "m", "l"];
+
+  // Phone settings added beside the older ones, each defaulted on its own so a page saved before
+  // them (or by the earlier page that had only `liveTyping`) keeps what it had.
+  function phonePrefs(saved) {
+    const value = saved && typeof saved === "object" ? saved : {};
+    return {
+      answerStyle: value.answerStyle === "numbers" ? "numbers" : "cards",
+      reflow: value.reflow === true,
+      liveTyping: value.liveTyping !== false,
+      keysLayout: value.keysLayout === "pad" ? "pad" : "strip",
+      openIn: value.openIn === "terminal" ? "terminal" : "space",
+      chatFont: CHAT_FONTS.includes(value.chatFont) ? value.chatFont : "terminal",
+      chatSize: CHAT_SIZES.includes(value.chatSize) ? value.chatSize : "m",
+      termFont: value.termFont === "jetbrains" ? "jetbrains" : "system",
+    };
+  }
+
+  // How much of the terminal's history the page asks for: the screen's worth, more once the reader
+  // reaches the top of what it has and there may be more.
+  const DEPTHS = [400, 1000, 3000];
+
+  function deeperLines(depth, have) {
+    if (!Number.isSafeInteger(have) || have + 2 < depth) return depth;
+    return DEPTHS.find((step) => step > depth) ?? depth;
+  }
+
+  // Telegram puts its launch data in the address fragment; its initData goes to Terax as a header.
+  const INIT_DATA = /^[\x20-\x7e]{1,8192}$/;
+
+  /**
+   * What the page was opened with: a pairing code (`#k=`), a terminal (`#leaf=` or `?leaf=`, from a
+   * notification or a Telegram alert), the Mac view, Telegram's initData, and whether it came
+   * from Terax's Telegram sign-in message (`?tg=1`).
+   */
+  function readAddress(search, hash) {
+    const query = new URLSearchParams(String(search || "").replace(/^\?/, ""));
+    const fragment = new URLSearchParams(String(hash || "").replace(/^#/, ""));
+    const leafText = fragment.get("leaf") ?? query.get("leaf");
+    const key = fragment.get("k");
+    const initData = fragment.get("tgWebAppData");
+    return {
+      key: key && /^[0-9a-f]{64}$/.test(key) ? key : null,
+      leaf: leafText && /^\d{1,9}$/.test(leafText) ? Number(leafText) : null,
+      view: fragment.get("view") === "mac" ? "mac" : null,
+      telegram: initData && INIT_DATA.test(initData) ? initData : null,
+      fromTelegram: query.get("tg") === "1" || Boolean(initData),
+    };
+  }
+
+  /** The one-time pairing code in Terax's answer to a Telegram sign-in, or null. */
+  function telegramPairKey(text) {
+    try {
+      const reply = JSON.parse(text);
+      return reply && typeof reply.k === "string" && /^[0-9a-f]{64}$/.test(reply.k) ? reply.k : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** What the page says when Terax refused a Telegram sign-in, by status (0: not reached). */
+  function telegramProblem(status) {
+    switch (status) {
+      case 404:
+        return "Telegram sign-in is off in Terax. Turn it on in Phone access on the Mac, or scan the QR code shown there.";
+      case 401:
+        return "This Telegram sign-in expired or was already used. Close this window and open Terax again from the bot.";
+      case 429:
+        return "Too many sign-in attempts. Wait a minute, then open Terax again from the bot.";
+      case 0:
+        return "Could not reach Terax. Check the connection, then open Terax again from the bot.";
+      default:
+        return "Terax could not sign this phone in. Open Terax again from the bot, or scan the QR code shown in Terax.";
+    }
+  }
+
   root.TeraxScreen = {
     lineKinds,
     choices,
@@ -844,5 +1158,16 @@
     sessionKeys,
     sessionTasks,
     pairingPlan,
+    answerKeys,
+    reflowLines,
+    reflowForPhone,
+    typedDelta,
+    textChunks,
+    liveTyper,
+    phonePrefs,
+    deeperLines,
+    readAddress,
+    telegramPairKey,
+    telegramProblem,
   };
 })(globalThis);

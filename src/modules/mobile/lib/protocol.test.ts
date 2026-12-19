@@ -9,6 +9,7 @@ import {
   closeRefusal,
   failedReply,
   MobileRequestError,
+  openFromCwd,
   parseOpen,
   parseScreen,
   parseScroll,
@@ -81,6 +82,27 @@ describe("describeTerminals", () => {
     expect(list[0].agentKey).toBeNull();
     expect(list[2].active).toBe(false);
     expect(list[4].space).toBe("Default");
+    expect(list[0]).not.toHaveProperty("project");
+  });
+
+  it("names each pane's project folder, the pane's own before the tab's", () => {
+    const tabs = [
+      terminal(1, {
+        cwd: "/Users/me/projects/terax-ai",
+        paneTree: {
+          kind: "split",
+          id: 9,
+          dir: "row",
+          children: [
+            { kind: "leaf", id: 10, cwd: "C:\\work\\api\\" },
+            { kind: "leaf", id: 11 },
+          ],
+        },
+      }),
+      terminal(2, { cwd: "/" }),
+    ];
+    const list = describeTerminals(tabs, 1, {}, (a) => a, SPACES);
+    expect(list.map((t) => t.project)).toEqual(["api", "terax-ai", undefined]);
   });
 
   it("places the panes of a split tab and leaves lone panes plain", () => {
@@ -134,6 +156,8 @@ describe("request parsing", () => {
   });
 
   it("clamps screen lines", () => {
+    expect(MAX_SCREEN_LINES).toBe(3000);
+    expect(parseScreen({ lines: 3000 }).lines).toBe(3000);
     expect(parseScreen({ lines: 5000 }).lines).toBe(MAX_SCREEN_LINES);
     expect(parseScreen({ lines: 0 }).lines).toBe(1);
     expect(parseScreen({}).lines).toBe(200);
@@ -156,6 +180,15 @@ describe("request parsing", () => {
     expect(() => keySequence({ key: "toString" })).toThrow();
     expect(() => keySequence({ key: "__proto__" })).toThrow();
     expect(() => keySequence({ key: "f13" })).toThrow();
+  });
+
+  it("types the digits 1 to 9 for numbered answer buttons, and nothing else numeric", () => {
+    for (let digit = 1; digit <= 9; digit++) {
+      expect(keySequence({ key: String(digit) })).toBe(String(digit));
+    }
+    for (const key of ["0", "10", 1, "1\r", " 1"]) {
+      expect(() => keySequence({ key })).toThrow(MobileRequestError);
+    }
   });
 
   it("accepts only bounded nonzero whole scroll steps", () => {
@@ -189,10 +222,34 @@ describe("parseOpen", () => {
     expect(parseOpen({ space: "s2" }, spaces, launchers)).toEqual({
       spaceId: "s2",
       launcher: null,
+      from: null,
     });
     expect(
       parseOpen({ space: "s1", launcher: "codex" }, spaces, launchers),
-    ).toEqual({ spaceId: "s1", launcher: "codex" });
+    ).toEqual({ spaceId: "s1", launcher: "codex", from: null });
+  });
+
+  it("accepts `from` only for a listed terminal", () => {
+    const listed = describeTerminals([terminal(1)], 1, {}, (a) => a, SPACES);
+    expect(
+      parseOpen({ space: "s1", from: 10 }, spaces, launchers, listed),
+    ).toEqual({ spaceId: "s1", launcher: null, from: 10 });
+    expect(
+      parseOpen(
+        { space: "s1", launcher: "claude", from: 10 },
+        spaces,
+        launchers,
+        listed,
+      ).from,
+    ).toBe(10);
+    for (const from of [11, "10", 1.5, true]) {
+      expect(() =>
+        parseOpen({ space: "s1", from }, spaces, launchers, listed),
+      ).toThrow("terminal is not available");
+    }
+    expect(() =>
+      parseOpen({ space: "s1", from: 10 }, spaces, launchers),
+    ).toThrow(MobileRequestError);
   });
 
   it("refuses unknown spaces, unknown launchers and raw commands", () => {
@@ -205,6 +262,45 @@ describe("parseOpen", () => {
     expect(() => parseOpen("s1", spaces, launchers)).toThrow(
       MobileRequestError,
     );
+  });
+});
+
+describe("openFromCwd", () => {
+  const tabs = [
+    terminal(1, {
+      cwd: "/tab",
+      paneTree: { kind: "leaf", id: 10, cwd: "/pane" },
+    }),
+    terminal(2, { cwd: "/two", spaceId: "wsl" }),
+    terminal(4, { private: true, cwd: "/secret" }),
+    terminal(5),
+  ];
+  const sameEnv = (a: string, b: string) => a === b;
+  const none = () => null;
+
+  it("prefers the shell's live folder, then the pane's, then the tab's", () => {
+    expect(openFromCwd(tabs, 10, "a", () => "/live", sameEnv)).toBe("/live");
+    expect(openFromCwd(tabs, 10, "a", none, sameEnv)).toBe("/pane");
+    expect(openFromCwd(tabs, 20, "wsl", none, sameEnv)).toBe("/two");
+  });
+
+  it("refuses private, unknown and folderless terminals", () => {
+    expect(() => openFromCwd(tabs, 40, "a", none, sameEnv)).toThrow(
+      "terminal is not available",
+    );
+    expect(() => openFromCwd(tabs, 99, "a", none, sameEnv)).toThrow(
+      "terminal is not available",
+    );
+    expect(() => openFromCwd(tabs, 50, "a", none, sameEnv)).toThrow(
+      "folder yet",
+    );
+  });
+
+  it("refuses a folder from another kind of workspace", () => {
+    expect(() => openFromCwd(tabs, 20, "a", none, sameEnv)).toThrow(
+      "another kind of workspace",
+    );
+    expect(openFromCwd(tabs, 20, "a", none, () => true)).toBe("/two");
   });
 });
 

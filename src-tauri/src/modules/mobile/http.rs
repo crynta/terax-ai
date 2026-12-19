@@ -212,6 +212,7 @@ pub fn reason(status: u16) -> &'static str {
         204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
@@ -227,26 +228,57 @@ pub fn reason(status: u16) -> &'static str {
 }
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
-img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+img-src 'self' data:; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'";
+
+pub const WOFF2: &str = "font/woff2";
+
+/// Everything is fetched fresh except fonts, which never change under one name and are the only
+/// sizeable files a phone fetches more than once.
+fn cache_control(content_type: &str) -> &'static str {
+    if content_type == WOFF2 {
+        "private, max-age=604800, immutable"
+    } else {
+        "no-store"
+    }
+}
+
+/// Who may show the page in a frame. Telegram Web runs a Mini App in an
+/// iframe, so it may while Telegram sign-in is on; otherwise nobody may.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Framing {
+    #[default]
+    Deny,
+    Telegram,
+}
+
+/// The framing headers for `framing`, each line ending in CRLF.
+pub fn framing_headers(framing: Framing) -> &'static str {
+    match framing {
+        Framing::Deny => "Content-Security-Policy: CSP_PLACEHOLDER; frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\n",
+        Framing::Telegram => "Content-Security-Policy: CSP_PLACEHOLDER; frame-ancestors https://web.telegram.org\r\n",
+    }
+}
 
 pub fn write_response(
     writer: &mut impl Write,
     status: u16,
     content_type: &str,
     body: &[u8],
+    framing: Framing,
 ) -> std::io::Result<()> {
+    let framing = framing_headers(framing).replace("CSP_PLACEHOLDER", CSP);
     let head = format!(
         "HTTP/1.1 {status} {}\r\n\
 Content-Type: {content_type}\r\n\
 Content-Length: {}\r\n\
-Cache-Control: no-store\r\n\
-Content-Security-Policy: {CSP}\r\n\
+Cache-Control: {}\r\n\
+{framing}\
 X-Content-Type-Options: nosniff\r\n\
-X-Frame-Options: DENY\r\n\
 Referrer-Policy: no-referrer\r\n\
 Connection: close\r\n\r\n",
         reason(status),
         body.len(),
+        cache_control(content_type),
     );
     writer.write_all(head.as_bytes())?;
     writer.write_all(body)?;
@@ -399,5 +431,42 @@ mod tests {
                 .unwrap_err(),
             HttpError::Malformed
         );
+    }
+
+    fn head(framing: Framing) -> String {
+        let mut out = Vec::new();
+        write_response(&mut out, 200, "text/html", b"x", framing).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn framing_follows_telegram_sign_in() {
+        let denied = head(Framing::Deny);
+        assert!(denied.contains("frame-ancestors 'none'\r\n"));
+        assert!(denied.contains("X-Frame-Options: DENY\r\n"));
+        assert!(!denied.contains("telegram"));
+        let telegram = head(Framing::Telegram);
+        assert!(telegram.contains("frame-ancestors https://web.telegram.org\r\n"));
+        assert!(!telegram.contains("X-Frame-Options"));
+        assert!(!telegram.contains("'none'\r\n"));
+        for head in [&denied, &telegram] {
+            assert_eq!(head.matches("Content-Security-Policy:").count(), 1);
+            assert!(head.contains("default-src 'none'; script-src 'self'"));
+            assert!(head.contains("X-Content-Type-Options: nosniff\r\n"));
+            assert!(head.ends_with("\r\n\r\nx"));
+        }
+        assert_eq!(Framing::default(), Framing::Deny);
+    }
+
+    #[test]
+    fn only_fonts_are_cached_and_the_policy_allows_them() {
+        let mut out = Vec::new();
+        write_response(&mut out, 200, WOFF2, b"wOF2", Framing::Deny).unwrap();
+        let font = String::from_utf8(out).unwrap();
+        assert!(font.contains("Content-Type: font/woff2\r\n"));
+        assert!(font.contains("Cache-Control: private, max-age=604800, immutable\r\n"));
+        assert!(font.contains("font-src 'self'"));
+        let page = head(Framing::Deny);
+        assert!(page.contains("Cache-Control: no-store\r\n"));
     }
 }

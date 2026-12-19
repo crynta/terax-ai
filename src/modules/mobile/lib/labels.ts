@@ -45,5 +45,5 @@ export function alertTroubleNotice(
   if (trouble.kind === "unsent") {
     return `Terax has not been able to send alerts to ${trouble.label} since ${at(trouble.sinceMs)}: it could not set up sending. Turning phone access off and on again may help; this clears when an alert arrives.`;
   }
-  return `Alerts to ${trouble.label} have failed since ${at(trouble.sinceMs)}: Terax retried each for about ten minutes, then gave up on it. New alerts are still sent; this clears when one arrives.`;
+  return `Alerts to ${trouble.label} have failed since ${at(trouble.sinceMs)}. Each was retried for about ten minutes. This clears when one arrives.`;
 }

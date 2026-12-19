@@ -1,8 +1,8 @@
 import type { Tab } from "@/modules/tabs/lib/useTabs";
-import { leafIds } from "@/modules/terminal/lib/panes";
+import { findLeafCwd, leafIds } from "@/modules/terminal/lib/panes";
 import { type PaneBox, paneLayout } from "./paneLayout";
 
-export const MAX_SCREEN_LINES = 1000;
+export const MAX_SCREEN_LINES = 3000;
 export const MAX_SEND_CHARS = 16_000;
 /** Wheel steps one `scroll` request may carry, as one desktop wheel event at most. */
 export const MAX_SCROLL_STEPS = 10;
@@ -18,8 +18,15 @@ export type MobileSpace = { id: string; name: string };
 
 export type MobileLauncher = { id: string; label: string };
 
-/** What the phone may start: a shell, or one of the agent launchers. */
-export type MobileOpen = { spaceId: string; launcher: string | null };
+/**
+ * What the phone may start: a shell, or one of the agent launchers, in the space's folder or,
+ * with `from`, in the folder of that listed terminal.
+ */
+export type MobileOpen = {
+  spaceId: string;
+  launcher: string | null;
+  from: number | null;
+};
 
 export type MobileTerminal = {
   leaf: number;
@@ -33,6 +40,11 @@ export type MobileTerminal = {
   /** The agent's icon key on the phone (`claude`, `codex`, ...). */
   agentKey: string | null;
   agentStatus: MobileAgent["status"] | null;
+  /**
+   * The folder the pane works in, by name only (the pane's folder, else the tab's), so the phone
+   * groups agents by project as MenuTools does, not by space. Absent while the folder is unknown.
+   */
+  project?: string;
   /** Only for a pane of a split tab: its place in the tab, so the phone can group and draw it. */
   pane?: PaneBox;
   tabTitle?: string;
@@ -71,7 +83,21 @@ const KEYS: Record<string, string> = {
   backspace: "\x7f",
   "ctrl-c": "\x03",
   "ctrl-d": "\x04",
+  "1": "1",
+  "2": "2",
+  "3": "3",
+  "4": "4",
+  "5": "5",
+  "6": "6",
+  "7": "7",
+  "8": "8",
+  "9": "9",
 };
+
+/** The last part of a folder path, either separator; "" for none or a root. */
+export function folderName(path: string | undefined): string {
+  return (path ?? "").split(/[\\/]/).filter(Boolean).pop() ?? "";
+}
 
 /** Private tabs never leave the machine, matching the AI context rule. */
 export function describeTerminals(
@@ -99,6 +125,7 @@ export function describeTerminals(
       return leaves.map((leaf, index): MobileTerminal => {
         const agent = agents[leaf];
         const pane = boxes?.get(leaf);
+        const project = folderName(findLeafCwd(tab.paneTree, leaf) ?? tab.cwd);
         return {
           leaf,
           tab: tab.id,
@@ -110,6 +137,7 @@ export function describeTerminals(
           agent: agent ? labelAgent(agent.agent) : null,
           agentKey: agent ? keyAgent(agent.agent) || "agent" : null,
           agentStatus: agent?.status ?? null,
+          ...(project ? { project } : {}),
           ...(pane ? { pane, tabTitle: tab.title } : {}),
         };
       });
@@ -201,16 +229,55 @@ export function parseOpen(
   params: unknown,
   spaces: readonly MobileSpace[],
   launchers: readonly MobileLauncher[],
+  terminals: readonly MobileTerminal[] = [],
 ): MobileOpen {
   const value = record(params);
   const space = spaces.find((s) => s.id === value.space);
   if (!space) throw new MobileRequestError("space is not available");
+  let from: number | null = null;
+  if (value.from !== null && value.from !== undefined) {
+    from = requireTerminal({ leaf: value.from }, terminals).leaf;
+  }
   if (value.launcher === null || value.launcher === undefined) {
-    return { spaceId: space.id, launcher: null };
+    return { spaceId: space.id, launcher: null, from };
   }
   const launcher = launchers.find((l) => l.id === value.launcher);
   if (!launcher) throw new MobileRequestError("unknown agent");
-  return { spaceId: space.id, launcher: launcher.id };
+  return { spaceId: space.id, launcher: launcher.id, from };
+}
+
+/**
+ * The folder a terminal opened `from` another one starts in: where that pane's shell is now
+ * (`live`, from OSC 7), else the folder its pane or tab last reported. Its tab must still be a
+ * listed terminal tab in the same kind of workspace as the new one, since a WSL or remote path
+ * means nothing to a local shell.
+ */
+export function openFromCwd(
+  tabs: readonly Tab[],
+  from: number,
+  spaceId: string,
+  live: (leaf: number) => string | null,
+  sameEnv: (a: string, b: string) => boolean,
+): string {
+  const tab = tabs.find(
+    (t) =>
+      t.kind === "terminal" && !t.private && leafIds(t.paneTree).includes(from),
+  );
+  if (tab?.kind !== "terminal") {
+    throw new MobileRequestError("terminal is not available");
+  }
+  if (tab.spaceId !== spaceId && !sameEnv(tab.spaceId, spaceId)) {
+    throw new MobileRequestError(
+      "That terminal is in another kind of workspace; open the terminal in its own space.",
+    );
+  }
+  const cwd = live(from) ?? findLeafCwd(tab.paneTree, from) ?? tab.cwd;
+  if (!cwd) {
+    throw new MobileRequestError(
+      "Terax does not know that terminal's folder yet.",
+    );
+  }
+  return cwd;
 }
 
 /**

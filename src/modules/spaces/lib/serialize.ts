@@ -22,6 +22,7 @@ export type SerializedTab =
       tree: SerializedNode;
       blocks?: boolean;
       customTitle?: string;
+      agentLabel?: string;
     }
   | { kind: "editor"; path: string; docView?: DocView }
   | {
@@ -34,6 +35,14 @@ export type SerializedTab =
   | { kind: "markdown"; path: string };
 
 const SCRATCH_ID = /^[a-f0-9]{32}$/;
+const MAX_AGENT_LABEL = 64;
+
+/** A launcher label from disk: a short non-empty string, else nothing. */
+function agentLabelOf(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const label = value.trim();
+  return label && label.length <= MAX_AGENT_LABEL ? label : undefined;
+}
 
 function isDocView(v: unknown): v is DocView {
   return v === "code" || v === "split" || v === "preview";
@@ -89,6 +98,7 @@ function serializeTab(tab: Tab): SerializedTab | null {
         tree: serializeNode(tab.paneTree, tab.activeLeafId),
         ...(tab.blocks && { blocks: true }),
         ...(tab.customTitle !== undefined && { customTitle: tab.customTitle }),
+        ...(tab.agentLabel && { agentLabel: tab.agentLabel }),
       };
     case "editor":
       if (tab.untitled) {
@@ -174,8 +184,10 @@ function hydrateTab(
   switch (s.kind) {
     case "terminal": {
       const { tree, activeLeafId, firstLeafCwd } = hydrateTree(s.tree, allocId);
+      const agentLabel = agentLabelOf(s.agentLabel);
       const title =
         s.customTitle ??
+        agentLabel ??
         (firstLeafCwd ? basename(firstLeafCwd) : s.blocks ? "blocks" : "shell");
       return {
         id: allocId(),
@@ -188,6 +200,7 @@ function hydrateTab(
         activeLeafId,
         ...(s.blocks && { blocks: true }),
         ...(s.customTitle !== undefined && { customTitle: s.customTitle }),
+        ...(agentLabel && { agentLabel }),
       } satisfies TerminalTab;
     }
     case "editor":

@@ -8,15 +8,8 @@ type Dials = {
   KINDS: string[];
   HEIGHT: Record<string, number>;
   stateOf(status: string): string;
-  viewOf(st: string, exited: boolean): string;
   initialsOf(name: string): string;
-  ft(secs: number): string;
   hmix(a: number[], b: number[], p: number): number[];
-  mosaicBands(n: number): number[];
-  mosaicLayout(sizes: number[]): {
-    sections: { head: Box; tiles: Box[] }[];
-    bottom: number;
-  };
   discCards(sizes: number[]): {
     r: number;
     cards: Box[];
@@ -83,16 +76,9 @@ describe("dial states", () => {
     ]);
   });
 
-  it("draws an idle agent as idle, or exited when it went away", () => {
-    expect(dials.viewOf("idle", false)).toBe("idle");
-    expect(dials.viewOf("idle", true)).toBe("exit");
-    expect(dials.viewOf("needs", false)).toBe("needs");
-    expect(dials.viewOf("work", true)).toBe("work");
-  });
-
-  it("offers the three pictures, none of the retired ones", () => {
-    expect(Array.from(dials.KINDS)).toEqual(["droplets", "atom", "mosaic"]);
-    // Droplets and the mosaic grow to what they hold.
+  it("offers the two pictures, none of the retired ones (Tiles, Flip discs, Mosaic)", () => {
+    expect(Array.from(dials.KINDS)).toEqual(["droplets", "atom"]);
+    // Droplets grow to what they hold.
     expect(Object.keys(dials.HEIGHT)).toEqual(["atom"]);
   });
 
@@ -109,15 +95,7 @@ describe("dial states", () => {
   });
 });
 
-describe("turn time", () => {
-  it("prints times the way the concepts do", () => {
-    expect(dials.ft(45)).toBe("45s");
-    expect(dials.ft(754)).toBe("13m");
-    expect(dials.ft(5400)).toBe("1h30");
-    expect(dials.ft(3660)).toBe("1h01");
-    expect(dials.ft(3 * 86400 + 4 * 3600 + 120)).toBe("3d4h");
-  });
-
+describe("agent marks", () => {
   it("gives agents their two-letter mark", () => {
     expect(dials.initialsOf("Claude")).toBe("CL");
     expect(dials.initialsOf("OpenCode")).toBe("OC");
@@ -125,69 +103,6 @@ describe("turn time", () => {
     expect(dials.initialsOf("Gemini")).toBe("GE");
     expect(dials.initialsOf("Other agents")).toBe("OT");
     expect(dials.initialsOf("")).toBe("");
-  });
-});
-
-describe("mosaic", () => {
-  const area = (r: Box) => r.w * r.h;
-
-  it("splits a project's agents into even bands of at most four, six or eight", () => {
-    expect(dials.mosaicBands(0)).toEqual([]);
-    expect(dials.mosaicBands(3)).toEqual([3]);
-    expect(dials.mosaicBands(5)).toEqual([3, 2]);
-    expect(dials.mosaicBands(8)).toEqual([4, 4]);
-    expect(dials.mosaicBands(9)).toEqual([5, 4]);
-    expect(dials.mosaicBands(26)).toEqual([7, 7, 6, 6]);
-    for (let n = 1; n <= 40; n += 1) {
-      const bands = dials.mosaicBands(n);
-      expect(bands.reduce((a, b) => a + b, 0)).toBe(n);
-      expect(Math.max(...bands) - Math.min(...bands)).toBeLessThanOrEqual(1);
-      expect(Math.max(...bands)).toBeLessThanOrEqual(8);
-    }
-  });
-
-  it("puts the biggest tile first, whatever the agents' times", () => {
-    const { tiles } = dials.mosaicLayout([4]).sections[0];
-    for (const tile of tiles.slice(1)) {
-      expect(area(tiles[0])).toBeGreaterThan(area(tile));
-    }
-  });
-
-  it("fills every band edge to edge with no holes, tiles apart and readable", () => {
-    for (const sizes of SHAPES) {
-      const layout = dials.mosaicLayout(sizes);
-      expect(layout.sections.map((section) => section.tiles.length)).toEqual(
-        sizes,
-      );
-      const all = layout.sections.flatMap((section) => section.tiles);
-      expectApart(all);
-      for (const tile of all) {
-        expect(tile.x).toBeGreaterThanOrEqual(12 - EPS);
-        expect(tile.x + tile.w).toBeLessThanOrEqual(328 + EPS);
-        expect(tile.w).toBeGreaterThan(70);
-        expect(tile.h).toBeGreaterThanOrEqual(46 - EPS);
-      }
-      layout.sections.forEach((section) => {
-        // The tiles cover their rows: their grid cells add up to four per row.
-        const top = Math.min(...section.tiles.map((t) => t.y));
-        const bottom = Math.max(...section.tiles.map((t) => t.y + t.h));
-        expect(top).toBeCloseTo(section.head.y + section.head.h, 6);
-        const rows = Math.round((bottom - top + 4) / 50);
-        const cell = (316 - 12) / 4;
-        const cells = section.tiles.reduce(
-          (sum, t) =>
-            sum +
-            Math.round((t.w + 4) / (cell + 4)) * Math.round((t.h + 4) / 50),
-          0,
-        );
-        expect(cells).toBe(rows * 4);
-      });
-      expect(layout.bottom).toBeCloseTo(
-        Math.max(...all.map((t) => t.y + t.h)),
-        6,
-      );
-    }
-    expect(dials.mosaicLayout([]).sections).toHaveLength(0);
   });
 });
 

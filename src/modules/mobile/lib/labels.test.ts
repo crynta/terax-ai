@@ -71,13 +71,13 @@ describe("alertTroubleNotice", () => {
     );
   });
 
-  it("says since when alerts failed, and that Terax gave up retrying each", () => {
+  it("says since when alerts failed, and that each was retried", () => {
     const failing = alertTroubleNotice(
       { label: "Pixel", kind: "failing", sinceMs: 5 },
       at,
     );
     expect(failing).toContain("have failed since t5");
-    expect(failing).toContain("gave up");
+    expect(failing).toContain("Each was retried for about ten minutes.");
     expect(failing).not.toContain("keeps trying");
     expect(MOBILE_OFF.alertTrouble).toEqual([]);
   });

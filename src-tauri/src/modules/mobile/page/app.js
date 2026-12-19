@@ -9,6 +9,8 @@ const WATCH_WAIT_MS = 20000;
 const WATCH_SLACK_MS = 15000;
 const RETRY_MS = [1000, 2000, 4000, 8000, 15000];
 const SCREEN_LINES = 400;
+const LIVE_PLACEHOLDER = "Type into the terminal";
+const CLASSIC_PLACEHOLDER = "Reply or command";
 const MAC_INTERVAL_MS = 2500;
 const MAC_ALERT_INTERVAL_MS = 10000;
 // MenuTools decides a finish a few seconds after the agent stops (its idle hold plus a poll), so an
@@ -36,6 +38,7 @@ const ICONS = {
   arrowRight: '<path d="M5 12H19M19 12L13.5 6.5M19 12L13.5 17.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/>',
   backspace: '<path d="M8.6 5H19C20.1 5 21 5.9 21 7V17C21 18.1 20.1 19 19 19H8.6L3 12L8.6 5Z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.6"/><path d="M11.5 9.5L16.5 14.5M16.5 9.5L11.5 14.5" stroke="currentColor" stroke-linecap="round" stroke-width="1.6"/>',
   enter: '<path d="M19 5V11C19 12.7 17.7 14 16 14H5M5 14L9.5 9.5M5 14L9.5 18.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/>',
+  close: '<path d="M18 6L6 18M6 6L18 18" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/>',
   plus: '<path d="M12 4V20M20 12H4" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
   settings: '<path d="M3 7H13M17 7H21M3 17H7M11 17H21" stroke="currentColor" stroke-linecap="round" stroke-width="1.5"/><path d="M15 9C16.1046 9 17 8.10457 17 7C17 5.89543 16.1046 5 15 5C13.8954 5 13 5.89543 13 7C13 8.10457 13.8954 9 15 9Z" stroke="currentColor" stroke-width="1.5"/><path d="M9 19C10.1046 19 11 18.1046 11 17C11 15.8954 10.1046 15 9 15C7.89543 15 7 15.8954 7 17C7 18.1046 7.89543 19 9 19Z" stroke="currentColor" stroke-width="1.5"/>',
   check: '<path d="M5 14L8.5 17.5L19 6.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>',
@@ -130,7 +133,8 @@ const els = {
   sheetCancel: $("sheet-cancel"),
   choices: $("choices"),
   unsent: $("unsent"),
-  alerts: $("alerts"),
+  liveNote: $("live-note"),
+  sessionsNews: $("sessions-news"),
   decision: $("decision"),
   chat: $("chat"),
   mode: $("mode"),
@@ -138,9 +142,18 @@ const els = {
   settings: $("settings"),
   settingsOpen: $("settings-open"),
   settingsClose: $("settings-close"),
+  settingsX: $("settings-x"),
   fontLabel: $("font-label"),
   colorToggle: $("color-toggle"),
   cardsToggle: $("cards-toggle"),
+  reflowToggle: $("reflow-toggle"),
+  liveToggle: $("live-toggle"),
+  answerStyleRow: $("answer-style-row"),
+  answerStyleSub: $("answer-style-sub"),
+  keysLayoutSub: $("keys-layout-sub"),
+  termFontSub: $("term-font-sub"),
+  chatFontSub: $("chat-font-sub"),
+  chatSample: $("chat-sample"),
   notifyToggle: $("notify-toggle"),
   notifyButton: $("notify-button"),
   notifySub: $("notify-sub"),
@@ -172,11 +185,40 @@ function storageRemove(store, key) {
 
 // The pairing key leaves the address bar at once; it is kept for this tab only
 // until pairing settles, so a dropped connection can be retried by reloading.
-function takePairingKey() {
-  const match = /(?:^|[#&])k=([0-9a-f]{64})(?:&|$)/.exec(location.hash);
-  if (location.hash) history.replaceState(null, "", location.pathname);
-  if (match) storageSet(sessionStorage, PENDING_KEY, match[1]);
+function takePairingKey(key) {
+  if (key) storageSet(sessionStorage, PENDING_KEY, key);
   return storageGet(sessionStorage, PENDING_KEY);
+}
+
+// Opened inside Telegram (from Terax's bot): no Telegram script is loaded, so the page talks to
+// the app through its documented event bridge. Kept for the tab, since the address is cleared.
+const TELEGRAM_KEY = "terax-remote-telegram";
+let inTelegram = false;
+
+function telegramPost(eventType, eventData) {
+  const data = eventData === undefined ? "" : JSON.stringify(eventData);
+  try {
+    if (window.TelegramWebviewProxy?.postEvent) window.TelegramWebviewProxy.postEvent(eventType, data);
+    else if (typeof window.external?.notify === "function") window.external.notify(JSON.stringify({ eventType, eventData }));
+    else if (window.parent !== window) window.parent.postMessage(JSON.stringify({ eventType, eventData }), "https://web.telegram.org");
+  } catch {}
+}
+
+function enterTelegram(address) {
+  if (address.fromTelegram) storageSet(sessionStorage, TELEGRAM_KEY, "1");
+  inTelegram = storageGet(sessionStorage, TELEGRAM_KEY) === "1";
+  if (!inTelegram) return;
+  document.documentElement.classList.add("tg");
+  telegramPost("web_app_ready");
+  telegramPost("web_app_expand");
+  // A swipe down scrolls the terminal instead of closing the app.
+  telegramPost("web_app_setup_swipe_behavior", { allow_vertical_swipe: false });
+  telegramPost("web_app_set_header_color", { color: "#101114" });
+  telegramPost("web_app_set_background_color", { color: "#101114" });
+}
+
+function scanAgain() {
+  return inTelegram ? "Open Terax again from the Telegram bot, or scan the QR code in Terax." : "Open Phone access in Terax and scan the QR code again.";
 }
 
 function loadDevice() {
@@ -205,10 +247,10 @@ function loadAlerts(saved) {
 // The picture above the Agents lanes, picked from a dropdown and kept per phone. None shows the
 // lanes alone and runs no animation. A stored choice that is no longer offered (Tiles, Flip discs)
 // falls back to the orbit.
-const HEROES = ["none", "orbit", "droplets", "atom", "mosaic"];
+const HEROES = ["none", "orbit", "droplets", "atom"];
 
 function loadPrefs() {
-  const defaults = { fontSize: 0, wrap: false, view: "terminals", color: true, notify: false, keys: false, mode: "terminal", hero: "orbit", cards: true, alerts: loadAlerts(null) };
+  const defaults = { fontSize: 0, wrap: false, view: "terminals", color: true, notify: false, keys: false, mode: "terminal", hero: "orbit", cards: true, alerts: loadAlerts(null), ...TeraxScreen.phonePrefs(null) };
   try {
     const saved = JSON.parse(storageGet(localStorage, PREFS_KEY) || "{}");
     return {
@@ -222,6 +264,7 @@ function loadPrefs() {
       hero: HEROES.includes(saved.hero) ? saved.hero : "orbit",
       cards: saved.cards !== false,
       alerts: loadAlerts(saved.alerts),
+      ...TeraxScreen.phonePrefs(saved),
     };
   } catch {
     return defaults;
@@ -249,9 +292,15 @@ const state = {
   liveCols: 80,
   stopped: false,
   stickToBottom: true,
+  // Lines of history asked for: more once the reader reaches the top (`TeraxScreen.deeperLines`).
+  depth: SCREEN_LINES,
+  // The deeper screen asked for has not arrived yet; it keeps the reader's place when it does.
+  deepening: false,
   // A full-screen program keeps no scrollback: "report" (wheel notches) or "arrows" (lines) when
   // the phone scrolls it, null when the phone scrolls the text it has.
   scroll: null,
+  // The shown terminal waits at a block prompt: typing there goes as a whole line (`typingLive`).
+  blockPrompt: false,
   mac: null,
   macBusy: false,
   restPending: null,
@@ -310,9 +359,10 @@ function newRequestId() {
   return TeraxCrypto.hex(crypto.getRandomValues(new Uint8Array(16)));
 }
 
-// Alerts Terax offers in its replies while this phone seems to look at the page. Each shows as a
-// banner; one kept on screen a moment while the page is visible is proved by its id (`pa`), and
-// Terax skips the push only for that alert. Any other alert is pushed after a short grace.
+// Alerts Terax offers in its replies while this phone seems to look at the page. They light a dot on
+// the Agents tab, never a banner. One the user can see a moment while the page is visible (the
+// Agents view, or its own terminal, on screen) is proved by its id (`pa`), and Terax skips the push
+// only for that alert. Any other alert is pushed after a short grace.
 const inbox = TeraxScreen.alertInbox();
 const proof = TeraxScreen.alertProof();
 const SHOWN_DWELL_MS = 700;
@@ -327,13 +377,15 @@ function takeAlerts(list) {
   proveAlerts();
 }
 
-/** Whether this alert's banner can be seen now: shown, and no sheet over it. */
+/** Whether what this alert is about can be seen now: the Agents view or its terminal, no sheet over it. */
 function alertSeen(id) {
+  const alert = inbox.shown().find((item) => item.id === id);
   const covered = document.querySelector(".sheet:not([hidden])") !== null;
-  return TeraxScreen.alertOnScreen(inbox.showing(id), els.alerts.hidden, covered);
+  const watching = prefs.view === "sessions" || (prefs.view === "terminals" && alert !== undefined && alert.leaf === state.leaf);
+  return TeraxScreen.alertOnScreen(inbox.showing(id), !watching, covered);
 }
 
-/** Starts the dwell for every banner on screen that is not proved yet. */
+/** Starts the dwell for every alert that can be seen and is not proved yet; a proved one is done with. */
 function proveAlerts() {
   if (!pageVisible()) return;
   for (const alert of inbox.shown()) {
@@ -342,47 +394,27 @@ function proveAlerts() {
     requestAnimationFrame(() => {
       setTimeout(() => {
         // The next watch carries the proof; replacing the open one sends it now.
-        if (proof.settle(ticket, pageVisible(), alertSeen(alert.id), Date.now())) kick();
+        if (!proof.settle(ticket, pageVisible(), alertSeen(alert.id), Date.now())) return;
+        inbox.dismiss(alert.id);
+        renderAlerts();
+        kick();
       }, SHOWN_DWELL_MS);
     });
   }
 }
 
-// A sheet opened over the banners stops their dwell; closing it starts it again.
+// A sheet opened over the view stops the alerts' dwell; closing it starts it again.
 const sheetWatch = new MutationObserver(() => {
   if (document.querySelector(".sheet:not([hidden])")) proof.hidden();
   else proveAlerts();
 });
 for (const sheet of document.querySelectorAll(".sheet")) sheetWatch.observe(sheet, { attributes: true, attributeFilter: ["hidden"] });
 
-function dismissAlert(id) {
-  inbox.dismiss(id);
-  renderAlerts();
-}
-
-/** The alert banners over whatever view is shown: tap one to open its terminal. */
+/** The dot on the Agents tab: orange while an alert asks for the user, blue for a finish; none on that view. */
 function renderAlerts() {
   const shown = inbox.shown();
-  els.alerts.hidden = shown.length === 0;
-  els.alerts.replaceChildren(
-    ...shown.map((alert) => {
-      const row = el("div", `alert-row ${alert.kind === "attention" ? "asking" : "done"}`);
-      const open = el("button", "alert-open");
-      open.type = "button";
-      open.append(el("span", "alert-title", alert.title));
-      if (alert.body) open.append(el("span", "alert-body", alert.body));
-      open.addEventListener("click", () => {
-        dismissAlert(alert.id);
-        openLeaf(alert.leaf);
-      });
-      const close = el("button", "alert-close", "\u00d7");
-      close.type = "button";
-      close.setAttribute("aria-label", "Dismiss");
-      close.addEventListener("click", () => dismissAlert(alert.id));
-      row.append(open, close);
-      return row;
-    }),
-  );
+  els.sessionsNews.hidden = shown.length === 0 || prefs.view === "sessions";
+  els.sessionsNews.classList.toggle("asking", shown.some((alert) => alert.kind !== "finished"));
 }
 
 // Terax holds no push subscription for this phone (its push service dropped it, or the phone
@@ -647,6 +679,7 @@ function showEmpty(message) {
 
 function stop(message) {
   state.stopped = true;
+  document.body.classList.add("stopped");
   syncClock();
   els.linkBanner.hidden = true;
   stopRinger();
@@ -662,7 +695,7 @@ function stop(message) {
 function handleError(error) {
   if (error instanceof ApiError && error.unpaired) {
     storageRemove(localStorage, DEVICE_KEY);
-    stop("This phone is no longer paired with Terax. Open Phone access in Terax and scan the QR code again.");
+    stop(`This phone is no longer paired with Terax. ${scanAgain()}`);
   }
 }
 
@@ -873,10 +906,19 @@ function selectLeaf(leaf) {
   state.versions.screen = null;
   state.versions.chat = null;
   state.stickToBottom = true;
+  state.depth = SCREEN_LINES;
+  state.deepening = false;
+  // Live text belongs to the terminal it was typed into; it stays there and the box starts afresh.
+  if (typingLive()) {
+    releaseTyper();
+    els.input.value = "";
+    autosize();
+  }
   els.screen.textContent = "";
   els.chat.replaceChildren();
   renderChoices(null);
   renderUnsent();
+  renderLiveTrouble();
   renderTabs();
   renderMode();
   renderDecision();
@@ -953,13 +995,17 @@ function applyFont() {
   const width = els.wrap.clientWidth - 20;
   const fitted = width / (state.cols * 0.61);
   // Wrapped text needs no fitting to the Mac's width, only a size that reads well.
-  const automatic = prefs.wrap ? Math.max(12, Math.min(14, fitted)) : Math.max(6, Math.min(14, fitted));
+  const automatic = prefs.wrap || prefs.reflow ? Math.max(12, Math.min(14, fitted)) : Math.max(6, Math.min(14, fitted));
   const size = prefs.fontSize > 0 ? prefs.fontSize : automatic;
   els.screen.style.fontSize = `${size.toFixed(2)}px`;
-  els.screen.classList.toggle("wrap", prefs.wrap);
-  els.screen.classList.toggle("color", prefs.color);
+  els.screen.classList.toggle("wrap", prefs.wrap && !prefs.reflow);
+  els.screen.classList.toggle("reflow", prefs.reflow);
+  els.screen.classList.toggle("color", prefs.color && !prefs.reflow);
+  els.screen.classList.toggle("jb", prefs.termFont === "jetbrains");
+  // Fit to phone width always wraps, so the Wrap button has nothing to change then.
   els.wrapToggle.setAttribute("aria-pressed", String(prefs.wrap));
-  els.fontLabel.textContent = prefs.fontSize > 0 ? `${size.toFixed(1)} px` : prefs.wrap ? "Automatic" : "Fits the width";
+  els.wrapToggle.hidden = prefs.reflow;
+  els.fontLabel.textContent = prefs.fontSize > 0 ? `${size.toFixed(1)} px` : prefs.wrap || prefs.reflow ? "Automatic" : "Fits the width";
   if (state.text) fitScreenAnchor();
 }
 
@@ -1035,9 +1081,25 @@ function renderScreenText(text) {
   const lines = text.split("\n");
   applyTerminalColors();
   const colors = state.colors;
-  const scope = `${state.leaf}|${prefs.wrap ? `w${state.liveCols}` : "p"}|${prefs.color}|${colors ? `${colors.fg},${colors.bg}` : ""}`;
+  const scope = `${state.leaf}|${prefs.reflow ? "f" : prefs.wrap ? `w${state.liveCols}` : "p"}|${prefs.color}|${colors ? `${colors.fg},${colors.bg}` : ""}`;
   const items = [];
-  if (prefs.wrap) {
+  if (prefs.reflow) {
+    // Fit to phone width: plain text without borders or padding, wrapped by the page.
+    const rows = TeraxScreen.reflowLines(lines);
+    rows.forEach((row, index) => {
+      const text = index === rows.length - 1 ? row.text : `${row.text}\n`;
+      items.push({
+        key: text,
+        line: row.line,
+        build: () => {
+          const node = document.createElement("span");
+          node.className = "ln";
+          node.textContent = text;
+          return node;
+        },
+      });
+    });
+  } else if (prefs.wrap) {
     const keys = lines.map((_, index) => lineKey(lines, index));
     for (const row of TeraxScreen.wrapRows(lines, TeraxScreen.lineKinds(lines), state.liveCols)) {
       const spans = row.lead ? [row.src.lead, ...row.src.body] : row.src.body;
@@ -1160,10 +1222,17 @@ function wrappedLine(row, lines) {
 }
 
 let choicesKey = "";
-// The terminal and question whose card was folded away, so a tick keeps it folded and a new
-// question shows in full again.
+// The terminal whose answer card was folded away. It stays folded, through answers, new questions
+// and menus moved from the Mac, until the user opens it again by hand.
 let choicesFolded = "";
-const TYPE_HINT = "Type your answer below, then Send";
+// The terminal whose card the user opened again after it was folded, so landscape never folds it once more.
+let choicesOpened = "";
+function choicesFoldKey() {
+  return String(state.leaf);
+}
+function typeHint() {
+  return typingLive() ? "Type your answer below, then Enter" : "Type your answer below, then Send";
+}
 
 /**
  * The agent's menu as a card over the input: its question, then every option with its full
@@ -1180,8 +1249,9 @@ function renderChoices(found) {
   }
   const asked = state.text ? TeraxScreen.question(state.text) : "";
   const offer = menuOffer(state.leaf, TeraxScreen.menuKey(asked, found));
-  const folded = choicesFolded === `${state.leaf}\n${asked}`;
-  const key = JSON.stringify([asked, found.selected, found.options, offer, folded]);
+  const folded = choicesFolded === choicesFoldKey();
+  const compact = prefs.answerStyle === "numbers";
+  const key = JSON.stringify([asked, found.selected, found.options, offer, folded, compact]);
   if (key === choicesKey && !els.choices.hidden) return;
   // A tick or an answer in flight rebuilds the card; the same question keeps where the list was scrolled.
   const scrolled = !els.choices.hidden && els.choices.dataset.asked === asked ? (els.choices.querySelector(".choices-list")?.scrollTop ?? 0) : 0;
@@ -1191,6 +1261,7 @@ function renderChoices(found) {
   const typing = found.options[found.selected]?.typed === true;
   els.choices.dataset.asked = asked;
   els.choices.classList.toggle("folded", folded);
+  els.choices.classList.toggle("compact", compact);
   els.choices.hidden = false;
   if (folded) {
     const bar = el("button", "choices-bar");
@@ -1198,7 +1269,7 @@ function renderChoices(found) {
     bar.setAttribute("aria-expanded", "false");
     bar.append(el("span", "choices-bar-text", asked || "The agent is asking"), el("span", "choices-bar-show", "Show"), chevronIcon("up"));
     bar.addEventListener("click", () => foldChoices(""));
-    els.choices.replaceChildren(...[bar, typing ? el("span", "choices-typing", TYPE_HINT) : null, held].filter(Boolean));
+    els.choices.replaceChildren(...[bar, typing ? el("span", "choices-typing", typeHint()) : null, held].filter(Boolean));
     return;
   }
   const head = el("div", "choices-head");
@@ -1210,12 +1281,13 @@ function renderChoices(found) {
   hide.setAttribute("aria-label", "Hide the question");
   hide.setAttribute("aria-expanded", "true");
   hide.append(chevronIcon("down"));
-  hide.addEventListener("click", () => foldChoices(`${state.leaf}\n${asked}`));
+  hide.addEventListener("click", () => foldChoices(choicesFoldKey()));
   top.append(hide);
   head.append(top);
   const many = found.options.some((option) => option.checked !== null);
-  head.append(el("span", "choices-hint", many ? "Tap to tick, then Submit" : `${found.options.length} options`));
-  if (typing) head.append(el("span", "choices-typing", TYPE_HINT));
+  const digits = compact && !many && found.numbered === true;
+  head.append(el("span", "choices-hint", many ? "Tap to tick, then Submit" : digits ? "Tap an option" : `${found.options.length} options`));
+  if (typing) head.append(el("span", "choices-typing", typeHint()));
   if (held) head.append(held);
   const list = el("div", "choices-list");
   list.append(
@@ -1230,6 +1302,8 @@ function renderChoices(found) {
       const text = el("span", "choice-text");
       text.append(el("span", "choice-label", option.typed ? "Type an answer" : option.label));
       if (option.detail) text.append(el("span", "choice-detail", option.detail));
+      // Number buttons clamp both lines; the full text stays readable from the button's name.
+      if (compact) button.title = option.detail ? `${option.label}: ${option.detail}` : option.label;
       button.append(badge, text);
       button.disabled = offer !== "open";
       button.addEventListener("click", () => void answer(index));
@@ -1248,6 +1322,8 @@ function chevronIcon(direction) {
 
 /** Folds the menu card into a bar over the input, or opens it again ("" opens). */
 function foldChoices(fold) {
+  // Opened by hand: the card stays open even where it leaves the terminal a sliver.
+  if (!fold && choicesFolded) choicesOpened = choicesFolded;
   choicesFolded = fold;
   renderChoices(shownChoices());
   fitScreenAnchor();
@@ -1293,7 +1369,7 @@ function heldAnswer(leaf, key, offer, className) {
 /** Reads the terminal's live screen now for a held answer, and says what it found. */
 async function checkAgain(leaf) {
   const outcome = await recheckAnswer(leaf);
-  if (outcome === "held") toast("The terminal still shows this menu. It comes back once the answer's keys have surely settled.");
+  if (outcome === "held") toast("The terminal still shows this menu. Its buttons come back in a few seconds.");
   else if (outcome === "unknown") toast("Could not read the terminal; Terax tries again shortly.", true);
 }
 
@@ -1422,12 +1498,12 @@ async function answer(index) {
   // Focus inside the tap itself, or iOS will not open the keyboard. Any other answer needs no
   // typing, so the keyboard goes away.
   if (typed) {
-    els.input.placeholder = TYPE_HINT;
+    els.input.placeholder = typeHint();
     els.input.focus();
   } else {
     els.input.blur();
   }
-  await answerMenu(leaf, key, TeraxScreen.keysFor(found.selected, index, !typed));
+  await answerMenu(leaf, key, TeraxScreen.answerKeys(found, index, currentTerminal()?.agentKey));
 }
 
 // Agents whose conversation Terax can read (their hooks report a transcript).
@@ -1496,14 +1572,45 @@ function inlineNodes(pieces) {
   });
 }
 
+/** A "Show more" fold: the box shows its first lines until the button opens it. */
+function foldable(box, label) {
+  const wrap = el("div", "c-fold");
+  box.classList.add("c-folded");
+  const more = el("button", "c-more", label);
+  more.type = "button";
+  more.addEventListener("click", () => {
+    const open = box.classList.toggle("c-folded");
+    more.textContent = open ? label : "Show less";
+  });
+  wrap.append(box, more);
+  return wrap;
+}
+
+function copyButton(text, what) {
+  const button = el("button", "c-copy", "Copy");
+  button.type = "button";
+  button.addEventListener("click", () => void copyText(text, what));
+  return button;
+}
+
+/** A fenced block: its language and a copy button over text that scrolls sideways. */
+function codeBlock(block) {
+  const box = el("div", block.type === "table" ? "md-block md-table" : "md-block");
+  const head = el("div", "md-block-head");
+  head.append(el("span", "md-lang", block.type === "table" ? "table" : block.lang || "code"), copyButton(block.text, block.type === "table" ? "the table" : "the code"));
+  const pre = el("pre", "md-code");
+  pre.textContent = block.text;
+  const lines = block.text.split("\n").length;
+  box.append(head, TeraxChat.long(block.text, 16, 1e9) ? foldable(pre, `Show all ${lines} lines`) : pre);
+  return box;
+}
+
 /** An agent's Markdown as elements; text never becomes markup. */
 function markdown(text) {
   const fragment = document.createDocumentFragment();
   for (const block of TeraxChat.blocks(text)) {
     if (block.type === "code" || block.type === "table") {
-      const pre = el("pre", block.type === "table" ? "md-code md-table" : "md-code");
-      pre.textContent = block.text;
-      fragment.append(pre);
+      fragment.append(codeBlock(block));
     } else if (block.type === "heading") {
       const node = el("p", `md-h md-h${Math.min(block.level, 3)}`);
       node.append(...inlineNodes(block.inline));
@@ -1532,74 +1639,160 @@ function markdown(text) {
   return fragment;
 }
 
-// Tool rows stay open across updates, by position and content.
-const openTools = new Set();
+/** One transcript line: a mark in the gutter, as the terminal draws it, and the content beside it. */
+function chatRow(className, mark, ...content) {
+  const row = el("div", `c-row ${className}`);
+  const gutter = el("span", "c-mark", mark);
+  gutter.setAttribute("aria-hidden", "true");
+  const body = el("div", "c-body");
+  body.append(...content);
+  row.append(gutter, body);
+  return row;
+}
 
-function chatItem(item, index) {
-  if (item.role === "user") {
-    const row = el("div", "msg user");
-    row.append(el("div", "bubble", item.text));
+/** A prompt opens a turn: a rule with the time it was written, then the prompt. */
+function userItem(item) {
+  const turn = el("section", "c-turn");
+  const rule = el("div", "c-rule");
+  const time = TeraxChat.turnTime(item.at, new Date());
+  if (time) rule.append(el("span", "c-time", time));
+  const text = el("div", "c-user-text", item.text);
+  turn.append(rule, chatRow("c-user", "\u203a", TeraxChat.long(item.text, 8, 700) ? foldable(text, "Show more") : text));
+  return turn;
+}
+
+/**
+ * A tool call as the terminal shows it: name and argument, then its first lines of output under an
+ * elbow, each cut at the edge. Tapping the row shows all of it: prose wraps, other output scrolls
+ * sideways so columns stay lined up.
+ */
+function toolItem(item) {
+  const view = TeraxChat.toolView(item);
+  const status = item.error ? "c-err" : typeof item.result === "string" ? "c-done" : "c-wait";
+  const head = el("button", "c-tool-head");
+  head.type = "button";
+  head.append(el("span", "c-tool-name", view.name));
+  if (view.arg) head.append(el("span", "c-tool-arg", view.arg));
+  if (view.server) head.append(el("span", "c-tool-server", view.server));
+  const row = chatRow(`c-tool ${status}${view.wrap ? " c-prose" : ""}`, "", head);
+  if (view.lines === 0) {
+    head.addEventListener("click", () => row.classList.toggle("open"));
     return row;
   }
-  if (item.role === "assistant") {
-    const row = el("div", "msg assistant");
-    row.append(markdown(item.text));
-    return row;
+  const out = el("div", "c-out");
+  const elbow = el("span", "c-elbow", "\u23bf");
+  elbow.setAttribute("aria-hidden", "true");
+  const lines = el("div", "c-lines");
+  for (const line of view.preview) lines.append(el("div", "c-line", line || "\u00a0"));
+  out.append(elbow, lines);
+  const label = view.preview.length === 0 ? `${view.lines} lines` : `\u2026 +${view.more} lines`;
+  let more = null;
+  if (view.more > 0) {
+    more = el("button", "c-more c-more-tool", label);
+    more.type = "button";
+    out.append(more);
   }
-  if (item.role === "tool") {
-    const key = `${index}:${item.name}:${item.summary}`;
-    const row = el("div", `tool${item.error ? " error" : ""}${openTools.has(key) ? " open" : ""}`);
-    const head = el("button", "tool-head");
-    head.type = "button";
-    head.append(el("span", "tool-name", item.name), el("span", "tool-summary", item.summary || ""));
-    if (typeof item.result === "string" && item.result) {
-      const result = el("pre", "tool-result");
-      result.textContent = item.result;
-      head.setAttribute("aria-expanded", String(openTools.has(key)));
-      head.addEventListener("click", () => {
-        const open = !row.classList.contains("open");
-        row.classList.toggle("open", open);
-        head.setAttribute("aria-expanded", String(open));
-        if (open) openTools.add(key);
-        else openTools.delete(key);
-      });
-      row.append(head, result);
+  let full = null;
+  const toggle = () => {
+    const open = !row.classList.contains("open");
+    row.classList.toggle("open", open);
+    head.setAttribute("aria-expanded", String(open));
+    if (view.more <= 0) return;
+    if (open) {
+      full ??= el("pre", "c-full", item.result.replace(/\s+$/, ""));
+      lines.replaceWith(full);
     } else {
-      head.disabled = true;
-      row.append(head);
+      full.replaceWith(lines);
     }
-    return row;
+    more.textContent = open ? "Show less" : label;
+  };
+  head.setAttribute("aria-expanded", "false");
+  head.addEventListener("click", toggle);
+  more?.addEventListener("click", toggle);
+  row.querySelector(".c-body").append(out);
+  return row;
+}
+
+function chatItem(item) {
+  if (item.role === "user") return userItem(item);
+  if (item.role === "assistant") {
+    const body = el("div", "c-md");
+    body.append(markdown(item.text));
+    return chatRow("c-assistant", "", body);
   }
-  if (item.role === "command") return el("div", "msg command", item.text);
-  return el("div", "msg notice", item.text);
+  if (item.role === "tool") return toolItem(item);
+  if (item.role === "command") return chatRow("c-command", "\u203a", el("span", "c-command-text", item.text));
+  return chatRow("c-notice", "\u23bf", el("span", null, item.text));
+}
+
+// The chat keeps one element per transcript item while the item is unchanged, so an update
+// rebuilds only what changed: a selection, an open tool row or a fold above it survives.
+const chatView = { list: null, note: null, empty: null, keys: [], nodes: [] };
+
+/** The chat's font and size, from this phone's settings. */
+function applyChatType() {
+  const type = TeraxChat.chatType(prefs.chatFont, prefs.chatSize);
+  els.chat.dataset.font = prefs.chatFont;
+  els.chat.style.setProperty("--chat-size", `${type.size}px`);
+  els.chat.style.setProperty("--chat-code", `${type.code}px`);
+  els.chat.style.setProperty("--chat-line", String(type.line));
+}
+
+function chatMessage(...lines) {
+  chatView.list = null;
+  const note = el("div", "chat-empty");
+  note.append(...lines);
+  els.chat.replaceChildren(note);
+}
+
+/** The first item at least partly on screen and where it sits, to keep it there across an update. */
+function chatAnchor() {
+  const top = els.wrap.getBoundingClientRect().top;
+  const node = chatView.nodes.find((item) => item.getBoundingClientRect().bottom > top);
+  return node ? { node, y: node.getBoundingClientRect().top } : null;
 }
 
 function renderChat() {
   if (els.chat.hidden) return;
+  applyChatType();
   const chat = state.chat;
   if (!chat) {
-    els.chat.replaceChildren(el("p", "chat-empty", "Loading the conversation…"));
+    chatMessage(el("p", null, "Loading the conversation\u2026"));
     return;
   }
   if (chat.available !== true) {
-    const note = el("div", "chat-empty");
     const back = el("button", null, "Show the terminal");
     back.type = "button";
     back.addEventListener("click", () => setMode("terminal"));
-    note.append(
+    chatMessage(
       el("p", null, "No conversation to show yet."),
-      el("p", "chat-sub", "It appears once the agent's Terax hooks report it, after its next message."),
+      el("p", "chat-sub", "It appears after the agent's next message."),
       back,
     );
-    els.chat.replaceChildren(note);
     return;
   }
-  const items = Array.isArray(chat.items) ? chat.items : [];
-  const nodes = items.map(chatItem);
-  if (chat.truncated) nodes.unshift(el("p", "chat-note", "Earlier messages are not shown."));
-  if (nodes.length === 0) nodes.push(el("p", "chat-empty", "No messages yet."));
-  els.chat.replaceChildren(...nodes);
+  if (!chatView.list || !chatView.list.isConnected) {
+    chatView.list = el("div", "chat-list");
+    chatView.note = el("p", "chat-note", "Earlier messages are not shown");
+    chatView.empty = el("p", "chat-empty", "No messages yet.");
+    chatView.keys = [];
+    chatView.nodes = [];
+    els.chat.replaceChildren(chatView.note, chatView.list, chatView.empty);
+  }
+  const items = Array.isArray(chat.items) ? chat.items.filter((item) => item && typeof item === "object") : [];
+  const keys = items.map(TeraxChat.itemKey);
+  const anchor = state.stickToBottom ? null : chatAnchor();
+  const { drop, keep } = TeraxChat.reuse(chatView.keys, keys);
+  for (const node of chatView.nodes.slice(0, drop)) node.remove();
+  for (const node of chatView.nodes.slice(drop + keep)) node.remove();
+  const fresh = items.slice(keep).map(chatItem);
+  chatView.list.append(...fresh);
+  chatView.nodes = chatView.nodes.slice(drop, drop + keep).concat(fresh);
+  chatView.keys = keys;
+  chatView.note.hidden = !chat.truncated;
+  chatView.empty.hidden = items.length > 0;
   if (state.stickToBottom) els.wrap.scrollTop = els.wrap.scrollHeight;
+  else if (anchor?.node.isConnected) els.wrap.scrollTop += anchor.node.getBoundingClientRect().top - anchor.y;
 }
 
 /** The open permission request of the terminal on screen, answered with real decisions. */
@@ -1697,15 +1890,20 @@ function applyScreen(result) {
       : null;
   state.colors = Number.isSafeInteger(result.fg) && Number.isSafeInteger(result.bg) ? { fg: result.fg, bg: result.bg } : null;
   state.scroll = result.scroll === "report" || result.scroll === "arrows" ? result.scroll : null;
+  setBlockPrompt(result.prompt === true);
   if (prefs.mode === "terminal" || !chatAvailable()) {
     els.empty.hidden = true;
     els.screen.hidden = false;
   }
+  // Older lines arriving above keep what the reader is looking at in place.
+  const fromBottom = state.deepening && !state.stickToBottom ? els.wrap.scrollHeight - els.wrap.scrollTop : null;
+  state.deepening = false;
   renderScreenText(state.text);
   renderChoices(shownChoices());
   // The answer buttons change the terminal's height.
   fitScreenAnchor();
   if (state.stickToBottom) els.wrap.scrollTop = els.wrap.scrollHeight;
+  else if (fromBottom !== null) els.wrap.scrollTop = Math.max(0, els.wrap.scrollHeight - fromBottom);
 }
 
 // Terax answers a watch as soon as anything this page shows changes (the terminal list, open
@@ -1743,7 +1941,7 @@ function watchParams() {
   return {
     watcher: WATCHER,
     leaf: terminals ? state.leaf : null,
-    lines: SCREEN_LINES,
+    lines: state.depth,
     view: terminals && prefs.mode === "chat" && chatAvailable() ? "chat" : "terminal",
     dash: prefs.view === "sessions",
     // Finished agents checked here, so the Mac stops showing them as done too.
@@ -1950,14 +2148,155 @@ function renderUnsent() {
       const discard = el("button", "unsent-action", "Discard");
       discard.type = "button";
       discard.addEventListener("click", () => dropUnsent(item));
-      row.append(again, edit, discard);
+      const actions = el("div", "unsent-actions");
+      actions.append(again, edit, discard);
+      row.append(actions);
       return row;
     }),
   );
 }
 
+// Live typing (on by default): the text box is mirrored into the terminal as it changes, so a
+// shell's or an agent's suggestions show while typing. Enter and the keys go out after what was
+// typed, and the box starts afresh. One request at a time, in order; text typed meanwhile rides
+// the next one. A request Terax did not confirm stops it: the box is cleared and the page says so,
+// since the terminal may hold any part of it.
+let typer = null;
+let typerLeaf = null;
+// `{ leaf, text }`: live typing Terax did not confirm, shown above the input until dismissed.
+let liveTrouble = null;
+
+function currentTyper() {
+  const leaf = state.leaf;
+  if (leaf === null) return null;
+  if (typer && typerLeaf === leaf && !typer.failed()) return typer;
+  typer?.freeze();
+  const own = TeraxScreen.liveTyper({
+    send: (method, params, rid) => queued(() => sendNow(method, params, leaf, rid)),
+    newId: newRequestId,
+    failed: (lost) => typingFailed(own, leaf, lost),
+  });
+  typer = own;
+  typerLeaf = leaf;
+  return own;
+}
+
+/** What was typed so far still goes to its own terminal; the box starts empty for the next. */
+function releaseTyper() {
+  typer?.freeze();
+  typer = null;
+  typerLeaf = null;
+}
+
+function typingFailed(own, leaf, lost) {
+  if (typer === own) {
+    typer = null;
+    typerLeaf = null;
+    if (state.leaf === leaf) {
+      els.input.value = "";
+      autosize();
+    }
+  }
+  liveTrouble = { leaf, text: lost.text };
+  renderLiveTrouble();
+}
+
+function renderLiveTrouble() {
+  const shown = liveTrouble && liveTrouble.leaf === state.leaf ? liveTrouble : null;
+  els.liveNote.hidden = !shown;
+  if (!shown) {
+    els.liveNote.replaceChildren();
+    return;
+  }
+  const row = el("div", "unsent-row live-row");
+  row.append(el("span", "unsent-label", "Not confirmed"));
+  if (shown.text) row.append(el("span", "unsent-text", shown.text));
+  row.append(el("span", "unsent-warning", "Some typing may not have reached the terminal. Check it before you continue."));
+  const dismiss = el("button", "unsent-action", "Dismiss");
+  dismiss.type = "button";
+  dismiss.addEventListener("click", () => {
+    liveTrouble = null;
+    renderLiveTrouble();
+  });
+  row.append(dismiss);
+  els.liveNote.replaceChildren(row);
+}
+
+/**
+ * The box as it is now goes to the terminal. Text with a line break (a pasted script) goes as one
+ * paste without Enter, after what was typed before it, and the box starts afresh; a line break is
+ * never typed as Enter and never joined into one line.
+ */
+function liveInput() {
+  if (!typingLive()) return;
+  const own = currentTyper();
+  if (!own) return;
+  if (/[\r\n]/.test(els.input.value)) {
+    void own.paste(els.input.value);
+    els.input.value = "";
+    autosize();
+    return;
+  }
+  own.input(els.input.value);
+}
+
+/** A key (Enter, an arrow, Backspace on an empty box): in live typing it follows what was typed. */
+function pressKey(key) {
+  if (!typingLive()) return send("key", { key });
+  const own = currentTyper();
+  if (!own) return Promise.resolve(false);
+  own.input(els.input.value);
+  const pressed = own.press(key);
+  if (els.input.value) {
+    els.input.value = "";
+    autosize();
+  }
+  if (key === "enter") els.input.placeholder = LIVE_PLACEHOLDER;
+  return pressed;
+}
+
+/**
+ * Whether typing goes straight to the terminal now: live typing is on and the terminal is not at
+ * a block prompt, whose line belongs to Terax's command editor and is sent whole, then submitted.
+ */
+function typingLive() {
+  return prefs.liveTyping && !state.blockPrompt;
+}
+
+/** The terminal reached or left a block prompt: typing changes mode, and live text already typed stays there. */
+function setBlockPrompt(prompt) {
+  if (state.blockPrompt === prompt) return;
+  const wasLive = typingLive();
+  state.blockPrompt = prompt;
+  if (wasLive && !typingLive()) {
+    releaseTyper();
+    if (els.input.value) {
+      els.input.value = "";
+      autosize();
+    }
+  }
+  renderTyping();
+  choicesKey = "";
+}
+
+/** The input says how typing goes: straight to the terminal, or type then Send. */
+function renderTyping() {
+  const live = typingLive();
+  els.input.placeholder = live ? LIVE_PLACEHOLDER : CLASSIC_PLACEHOLDER;
+  els.send.setAttribute("aria-label", live ? "Enter" : "Send");
+  const glyph = el("span", "icon");
+  glyph.append(icon(live ? "enter" : "send"));
+  els.send.replaceChildren(glyph);
+  els.form.classList.toggle("live", live);
+  renderLiveTrouble();
+}
+
 els.form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (typingLive()) {
+    void pressKey("enter");
+    return;
+  }
   if (submitting) return;
   submitting = true;
   const text = els.input.value;
@@ -1965,15 +2304,26 @@ els.form.addEventListener("submit", async (event) => {
   els.input.value = "";
   autosize();
   try {
-    if (await freshSend(text, leaf)) els.input.placeholder = "Reply or command";
+    if (await freshSend(text, leaf)) els.input.placeholder = CLASSIC_PLACEHOLDER;
   } finally {
     submitting = false;
   }
 });
 
-els.input.addEventListener("input", autosize);
+els.input.addEventListener("input", () => {
+  autosize();
+  liveInput();
+});
+els.input.addEventListener("compositionend", liveInput);
 els.input.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+  // An empty box has nothing left to delete: Backspace goes to the terminal itself.
+  if (typingLive() && event.key === "Backspace" && !event.isComposing && els.input.value === "") {
+    event.preventDefault();
+    void pressKey("backspace");
+    return;
+  }
+  // Live typing has no line breaks in the box: Enter always goes to the terminal.
+  if (event.key === "Enter" && (typingLive() || !event.shiftKey) && !event.isComposing) {
     event.preventDefault();
     els.form.requestSubmit();
   }
@@ -2004,7 +2354,7 @@ for (const button of document.querySelectorAll("[data-key]")) {
           if (inFlight) return;
           repeated = true;
           inFlight = true;
-          void send("key", { key }).finally(() => {
+          void pressKey(key).finally(() => {
             inFlight = false;
           });
         }, REPEAT_EVERY_MS);
@@ -2017,7 +2367,7 @@ for (const button of document.querySelectorAll("[data-key]")) {
       repeated = false;
       return;
     }
-    void send("key", { key });
+    void pressKey(key);
   });
 }
 
@@ -2116,7 +2466,8 @@ function fingerDistance(touches) {
 els.wrap.addEventListener(
   "touchstart",
   (event) => {
-    if (event.touches.length === 2) pinch = { distance: fingerDistance(event.touches) || 1, size: currentFont() };
+    // The chat has its own size setting; a pinch there would resize the hidden terminal.
+    if (event.touches.length === 2 && els.chat.hidden) pinch = { distance: fingerDistance(event.touches) || 1, size: currentFont() };
     cancelAnimationFrame(programScroll.glide);
     programScroll.glide = 0;
     programScroll.v = 0;
@@ -2182,9 +2533,11 @@ els.copy.addEventListener("click", () => {
   ]);
 });
 
-async function openTerminal(space, launcher) {
+async function openTerminal(space, launcher, from = null) {
   try {
-    const result = await api("open", { space, launcher });
+    const params = { space, launcher };
+    if (from !== null) params.from = from;
+    const result = await api("open", params);
     toast(launcher ? "Starting the agent" : "New terminal");
     openLeaf(result.leaf);
   } catch (error) {
@@ -2193,15 +2546,50 @@ async function openTerminal(space, launcher) {
   }
 }
 
+/**
+ * A shell or an agent launcher, started in the space's folder or in the folder of the terminal on
+ * screen (Terax reads that terminal's folder itself; the phone names only the terminal).
+ */
 function openNewSheet(spaceId, spaceName) {
+  const here = currentTerminal();
   openSheet(`New in ${spaceName}`, [
-    ["Shell", () => void openTerminal(spaceId, null)],
-    ...state.launchers.map((launcher) => [launcher.label, () => void openTerminal(spaceId, launcher.id)]),
+    ["Shell", () => void openTerminal(spaceId, null, here && prefs.openIn === "terminal" ? here.leaf : null)],
+    ...state.launchers.map((launcher) => [
+      launcher.label,
+      () => void openTerminal(spaceId, launcher.id, here && prefs.openIn === "terminal" ? here.leaf : null),
+    ]),
   ]);
+  if (!here) return;
+  const pick = el("div", "pick sheet-pick");
+  pick.setAttribute("role", "radiogroup");
+  pick.setAttribute("aria-label", "Start in");
+  const options = [
+    ["space", "Space folder"],
+    ["terminal", "This terminal's folder"],
+  ].map(([value, label]) => {
+    const button = el("button", null, label);
+    button.type = "button";
+    button.setAttribute("role", "radio");
+    button.addEventListener("click", () => {
+      prefs.openIn = value;
+      storageSet(localStorage, PREFS_KEY, JSON.stringify(prefs));
+      openNewSheet(spaceId, spaceName);
+    });
+    button.setAttribute("aria-checked", String(prefs.openIn === value));
+    return button;
+  });
+  pick.append(...options);
+  if (prefs.openIn !== "terminal") {
+    els.sheetOptions.prepend(pick);
+    return;
+  }
+  const note = el("p", "sheet-message sheet-pick-note", `Starts where ${terminalName(here)} is.`);
+  els.sheetOptions.prepend(pick, note);
 }
 
 function renderKeys() {
   els.pad.hidden = !prefs.keys;
+  els.pad.classList.toggle("arrow-pad", prefs.keysLayout === "pad");
   els.keysToggle.setAttribute("aria-pressed", String(prefs.keys));
 }
 
@@ -2228,6 +2616,7 @@ els.paste.addEventListener("click", async () => {
     els.input.value = value.slice(0, selectionStart) + text + value.slice(selectionEnd);
     els.input.selectionStart = els.input.selectionEnd = selectionStart + text.length;
     autosize();
+    liveInput();
   } catch {
     toast("Pasting was blocked. Long-press the text box instead.", true);
   }
@@ -2253,7 +2642,42 @@ function fitViewport() {
 window.visualViewport?.addEventListener("resize", fitViewport);
 window.visualViewport?.addEventListener("scroll", fitViewport);
 fitViewport();
+
+// Under this height the terminal is a sliver: the Terminal/Chat switch would cover the answer card's
+// fold button, so it hides, and in landscape an open card folds itself.
+const SHORT_TERMINAL_PX = 120;
+// The terminal's height as last seen by its scroll and resize handlers.
+let wrapHeight = els.wrap.clientHeight;
+const phoneLandscape = window.matchMedia("(orientation: landscape) and (max-height: 520px)");
+let shortCheck = 0;
+
+function checkShortTerminal() {
+  shortCheck = 0;
+  const height = els.wrap.clientHeight;
+  if (height === 0) return;
+  const short = height < SHORT_TERMINAL_PX;
+  document.body.classList.toggle("term-short", short);
+  if (!short || !phoneLandscape.matches || els.choices.hidden) return;
+  const terminal = choicesFoldKey();
+  if (terminal !== choicesFolded && terminal !== choicesOpened) foldChoices(terminal);
+}
+
+if (typeof ResizeObserver === "function") {
+  const dock = document.querySelector("footer.dock");
+  // The dock grows when the keys, a held send or the answer card open: the terminal keeps its last
+  // lines in view while it was at the bottom, and toasts stay above the dock.
+  new ResizeObserver(() => {
+    wrapHeight = els.wrap.clientHeight;
+    if (state.stickToBottom) els.wrap.scrollTop = els.wrap.scrollHeight;
+    // Folding changes the layout again, so it waits for the next frame.
+    if (!shortCheck) shortCheck = requestAnimationFrame(checkShortTerminal);
+  }).observe(els.wrap);
+  new ResizeObserver(() => {
+    if (dock.offsetHeight > 0) document.documentElement.style.setProperty("--dock-h", `${dock.offsetHeight}px`);
+  }).observe(dock);
+}
 renderKeys();
+renderTyping();
 els.wrapToggle.addEventListener("click", () => {
   prefs.wrap = !prefs.wrap;
   savePrefs();
@@ -2268,9 +2692,54 @@ function notifyHint() {
       : "This browser cannot show notifications for this page";
 }
 
+const ANSWER_STYLE_SUBS = {
+  cards: "Full text of every option",
+  numbers: "One short line per option",
+};
+const KEYS_LAYOUT_SUBS = {
+  strip: "Keys in two rows, one in landscape",
+  pad: "Arrow keys laid out as on a keyboard",
+};
+const TERM_FONT_SUBS = {
+  system: "The phone's own monospace",
+  jetbrains: "The Mac terminal's font. Symbols it lacks come from the phone's",
+};
+const CHAT_FONT_SUBS = {
+  terminal: "The terminal view's monospace",
+  jetbrains: "The Mac terminal's font, loaded once when picked",
+  system: "The phone's reading font",
+  rounded: "The phone's rounded font, softer for long answers",
+  serif: "A book face for long answers. Code stays monospace",
+};
+
+/** A two-way choice in the settings sheet: the picked button is checked. */
+function renderPick(attribute, value) {
+  for (const button of els.settings.querySelectorAll(`[${attribute}]`)) {
+    button.setAttribute("aria-checked", String(button.getAttribute(attribute) === value));
+  }
+}
+
 function renderSettings() {
   els.colorToggle.checked = prefs.color;
+  els.colorToggle.disabled = prefs.reflow;
+  els.reflowToggle.checked = prefs.reflow;
   els.cardsToggle.checked = prefs.cards;
+  els.answerStyleRow.hidden = !prefs.cards;
+  els.answerStyleSub.textContent = ANSWER_STYLE_SUBS[prefs.answerStyle];
+  renderPick("data-answer-style", prefs.answerStyle);
+  els.liveToggle.checked = prefs.liveTyping;
+  els.keysLayoutSub.textContent = KEYS_LAYOUT_SUBS[prefs.keysLayout];
+  renderPick("data-keys-layout", prefs.keysLayout);
+  els.termFontSub.textContent = TERM_FONT_SUBS[prefs.termFont];
+  renderPick("data-term-font", prefs.termFont);
+  els.chatFontSub.textContent = CHAT_FONT_SUBS[prefs.chatFont];
+  renderPick("data-chat-font", prefs.chatFont);
+  renderPick("data-chat-size", prefs.chatSize);
+  const type = TeraxChat.chatType(prefs.chatFont, prefs.chatSize);
+  els.chatSample.dataset.font = prefs.chatFont;
+  els.chatSample.style.setProperty("--chat-size", `${type.size}px`);
+  els.chatSample.style.setProperty("--chat-code", `${type.code}px`);
+  els.chatSample.style.setProperty("--chat-line", String(type.line));
   els.notifyToggle.checked = notifyWant ?? prefs.notify;
   els.notifyToggle.disabled = !pushSupported();
   els.notifySub.textContent = notifyHint();
@@ -2401,9 +2870,11 @@ els.settingsOpen.addEventListener("click", () => {
   renderSettings();
   els.settings.hidden = false;
 });
-els.settingsClose.addEventListener("click", () => {
-  els.settings.hidden = true;
-});
+for (const button of [els.settingsClose, els.settingsX]) {
+  button.addEventListener("click", () => {
+    els.settings.hidden = true;
+  });
+}
 els.settings.addEventListener("click", (event) => {
   if (event.target === els.settings) els.settings.hidden = true;
 });
@@ -2415,12 +2886,94 @@ els.colorToggle.addEventListener("change", () => {
 els.cardsToggle.addEventListener("change", () => {
   prefs.cards = els.cardsToggle.checked;
   savePrefs();
+  renderSettings();
   if (!state.text) return;
   renderChoices(shownChoices());
   fitScreenAnchor();
   if (state.stickToBottom) els.wrap.scrollTop = els.wrap.scrollHeight;
 });
 els.notifyToggle.addEventListener("change", () => void requestNotifications(els.notifyToggle.checked));
+els.reflowToggle.addEventListener("change", () => {
+  prefs.reflow = els.reflowToggle.checked;
+  savePrefs();
+  renderSettings();
+  if (state.text) renderScreenText(state.text);
+  if (state.stickToBottom) els.wrap.scrollTop = els.wrap.scrollHeight;
+});
+for (const button of els.settings.querySelectorAll("[data-answer-style]")) {
+  button.addEventListener("click", () => {
+    prefs.answerStyle = button.dataset.answerStyle === "numbers" ? "numbers" : "cards";
+    savePrefs();
+    renderSettings();
+    if (!state.text) return;
+    renderChoices(shownChoices());
+    fitScreenAnchor();
+    if (state.stickToBottom) els.wrap.scrollTop = els.wrap.scrollHeight;
+  });
+}
+els.liveToggle.addEventListener("change", () => {
+  const wasLive = typingLive();
+  prefs.liveTyping = els.liveToggle.checked;
+  savePrefs();
+  // The note is about the live typing being switched; the terminal itself is the record now.
+  liveTrouble = null;
+  if (typingLive()) {
+    // What the box holds was never sent; it is typed into the terminal now, without Enter.
+    liveInput();
+  } else if (wasLive) {
+    // What the box holds is already in the terminal; sending it again would type it twice.
+    releaseTyper();
+    if (els.input.value) {
+      els.input.value = "";
+      autosize();
+      toast("What you typed stays in the terminal");
+    }
+  }
+  renderTyping();
+  renderSettings();
+  // The free-text hint names Enter or Send.
+  choicesKey = "";
+  if (state.text) renderChoices(shownChoices());
+});
+for (const button of els.settings.querySelectorAll("[data-keys-layout]")) {
+  button.addEventListener("click", () => {
+    prefs.keysLayout = button.dataset.keysLayout === "pad" ? "pad" : "strip";
+    savePrefs();
+    renderSettings();
+    renderKeys();
+  });
+}
+// Chat type changes keep the reader where they were, or at the bottom when they were there.
+function chatTypeChanged() {
+  savePrefs();
+  renderSettings();
+  if (els.chat.hidden) return;
+  const anchor = state.stickToBottom ? null : chatAnchor();
+  applyChatType();
+  if (state.stickToBottom) els.wrap.scrollTop = els.wrap.scrollHeight;
+  else if (anchor?.node.isConnected) els.wrap.scrollTop += anchor.node.getBoundingClientRect().top - anchor.y;
+}
+for (const button of els.settings.querySelectorAll("[data-chat-font]")) {
+  button.addEventListener("click", () => {
+    prefs.chatFont = TeraxScreen.phonePrefs({ chatFont: button.dataset.chatFont }).chatFont;
+    chatTypeChanged();
+  });
+}
+for (const button of els.settings.querySelectorAll("[data-chat-size]")) {
+  button.addEventListener("click", () => {
+    prefs.chatSize = TeraxScreen.phonePrefs({ chatSize: button.dataset.chatSize }).chatSize;
+    chatTypeChanged();
+  });
+}
+for (const button of els.settings.querySelectorAll("[data-term-font]")) {
+  button.addEventListener("click", () => {
+    prefs.termFont = button.dataset.termFont === "jetbrains" ? "jetbrains" : "system";
+    savePrefs();
+    renderSettings();
+    applyFont();
+    if (state.stickToBottom && els.chat.hidden) els.wrap.scrollTop = els.wrap.scrollHeight;
+  });
+}
 
 // Notifications: the page subscribes through a service worker and hands Terax the subscription.
 // Terax sends each alert encrypted for this browser, so the push service relays only ciphertext.
@@ -2544,14 +3097,46 @@ navigator.serviceWorker?.addEventListener("message", (event) => {
   if (event.data?.type === "open-view" && event.data.view === "mac") showView("mac");
 });
 
+// A scroll that comes with a new terminal height (`wrapHeight`) is the layout's, when the dock grew
+// or shrank: a view stuck to the bottom stays there.
 els.wrap.addEventListener("scroll", () => {
+  if (els.wrap.clientHeight !== wrapHeight) {
+    wrapHeight = els.wrap.clientHeight;
+    if (state.stickToBottom) {
+      els.wrap.scrollTop = els.wrap.scrollHeight;
+      return;
+    }
+  }
   state.stickToBottom = nearBottom();
   els.toBottom.hidden = state.stickToBottom;
+  if (state.stickToBottom) shallowHistory();
+  else if (els.wrap.scrollTop < els.wrap.clientHeight) deepenHistory();
 });
 els.toBottom.addEventListener("click", () => {
   state.stickToBottom = true;
   els.wrap.scrollTop = els.wrap.scrollHeight;
+  shallowHistory();
 });
+
+/** Near the top of the history it has, the page asks for more, up to 3000 lines. */
+function deepenHistory() {
+  if (state.deepening || state.scroll || state.leaf === null || !els.chat.hidden || !state.text) return;
+  const depth = TeraxScreen.deeperLines(state.depth, state.text.split("\n").length);
+  if (depth === state.depth) return;
+  state.depth = depth;
+  state.deepening = true;
+  state.versions.screen = null;
+  kick();
+}
+
+/** Back at the bottom, the screen's worth is enough again; the lines above go with the next screen. */
+function shallowHistory() {
+  if (state.depth === SCREEN_LINES) return;
+  state.depth = SCREEN_LINES;
+  state.deepening = false;
+  state.versions.screen = null;
+  kick();
+}
 
 window.addEventListener("resize", applyFont);
 document.addEventListener("visibilitychange", () => {
@@ -2617,7 +3202,7 @@ function num(value) {
 
 function percent(value) {
   const n = num(value);
-  return n == null ? "—" : `${Math.round(n)}%`;
+  return n == null ? "-" : `${Math.round(n)}%`;
 }
 
 function compactSpeed(kbps) {
@@ -2719,6 +3304,8 @@ function agentLanes() {
       agent: terminal.agent || "Agent",
       title: terminal.title,
       space: terminal.space,
+      // The project folder groups it in the pictures, as MenuTools' sessions are; the space names it on its card.
+      project: projectName(terminal.project),
       info: entry,
       decision,
       app: null,
@@ -2774,6 +3361,8 @@ function agentLanes() {
       app: outsideApp(session) ?? "another app",
       detail: typeof session.detail === "string" ? session.detail : null,
       tasks: TeraxScreen.sessionTasks(session),
+      // Terax's opaque name for the session, so checking it here can check it in MenuTools too.
+      ref: typeof session.ref === "string" && /^[0-9a-f]{32}$/.test(session.ref) ? session.ref : null,
       at: num(session.since) ?? 0,
     };
     if (status === "input") lanes.needs.push({ ...card, lane: "needs" });
@@ -2828,7 +3417,7 @@ function cardHead(card) {
   const text = el("div", "a-text");
   text.append(el("span", "a-title", card.title));
   const waiting = card.jobs ? (card.jobs === 1 ? "waiting on a background job" : `waiting on ${card.jobs} background jobs`) : null;
-  const sub = [card.agent, card.space, waiting].filter(Boolean).join(" · ");
+  const sub = [card.agent, card.project || card.space, waiting].filter(Boolean).join(" · ");
   text.append(el("span", "a-sub", sub));
   head.append(badge, text);
   if (card.lane === "working") head.append(liveTime("a-clock", card.at, "clock"));
@@ -2951,10 +3540,10 @@ async function answerFromCard(card, found, index) {
   // inside the tap itself, or iOS will not open the keyboard.
   if (option.typed) {
     openFromCard(card, "terminal");
-    els.input.placeholder = TYPE_HINT;
+    els.input.placeholder = typeHint();
     els.input.focus();
   }
-  await answerMenu(card.leaf, key, TeraxScreen.keysFor(found.selected, index, !option.typed));
+  await answerMenu(card.leaf, key, TeraxScreen.answerKeys(found, index, card.agentKey));
 }
 
 function needsCard(card) {
@@ -3190,10 +3779,28 @@ function renderAgentsCount(lanes = agentLanes()) {
 let orbit = null;
 let dial = null;
 
-/** Checks a finished agent here and, with the next watch, on the Mac. */
+/** A project folder name from Terax, if it is a plain one. */
+function projectName(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 120 && !/[\\/]/.test(value) ? value : null;
+}
+
+/** The group a card is drawn in: its project folder, else its space or app. */
+function groupOf(card) {
+  return card.project || card.space || card.app || "Other";
+}
+
+/**
+ * Checks a finished agent here and on the Mac: a Terax agent with the next watch, a session
+ * elsewhere through MenuTools, which then stops showing it as finished.
+ */
 function markSeen(card) {
   state.checked.add(checkKey(card));
   if (card.kind === "finished" && typeof card.leaf === "number") state.seenLeaves.add(card.leaf);
+  else if (card.kind === "done" && card.ref) {
+    api("mac.action", { name: "seen", ref: card.ref })
+      .then(() => refreshMac())
+      .catch(() => {});
+  }
 }
 
 function checkKey(card) {
@@ -3237,7 +3844,7 @@ function orbitBodies(lanes) {
     const words = { needs: "needs you", working: "working", done: "finished", belt: "resting" };
     bodies.push({
       key: card.key,
-      project: card.space || card.app || "Other",
+      project: groupOf(card),
       status,
       agentKey: card.agentKey,
       name: card.agent,
@@ -3363,7 +3970,7 @@ function pickProject(name) {
 
 function inProject(lanes, project) {
   if (!project) return lanes;
-  const keep = (card) => (card.space || card.app || "Other") === project;
+  const keep = (card) => groupOf(card) === project;
   return { needs: lanes.needs.filter(keep), working: lanes.working.filter(keep), ended: lanes.ended.filter(keep) };
 }
 
@@ -3432,10 +4039,10 @@ function renderStats(stats, battery) {
     cell("CPU", percent(s.cpu)),
     cell("GPU", percent(s.gpu)),
     cell("RAM", num(s.memoryUsedGB) == null ? percent(s.memory) : `${num(s.memoryUsedGB).toFixed(1)}G`),
-    cell("TEMP", temperature == null ? "\u2014" : `${Math.round(temperature)}\u00b0C`, { hot: temperature != null && temperature >= 85 }),
+    cell("TEMP", temperature == null ? "-" : `${Math.round(temperature)}\u00b0C`, { hot: temperature != null && temperature >= 85 }),
     cell("NET", `\u2193${compactSpeed(s.downKBps)}  \u2191${compactSpeed(s.upKBps)}`, { wide: true }),
   ];
-  if (battery != null) cells.push(cell("BAT", `${num(battery.percent) ?? "\u2014"}%${battery.charging ? " +" : ""}`));
+  if (battery != null) cells.push(cell("BAT", `${num(battery.percent) == null ? "-" : `${num(battery.percent)}%`}${battery.charging ? " +" : ""}`));
   const disk = s.disk;
   if (disk != null) {
     cells.push(cell("DISK", `${percent(disk.usedPercent)} \u00b7 ${gigabytes(disk.freeBytes)} free`, battery != null ? { wide: true } : { full: true }));
@@ -3754,6 +4361,8 @@ function showView(view, refresh = true) {
   else renderMac();
   renderAgents();
   syncClock();
+  renderAlerts();
+  proveAlerts();
   if (!refresh) return;
   kick();
   if (prefs.view !== "terminals") void refreshMac();
@@ -3886,7 +4495,8 @@ els.wakeDone.addEventListener("click", () => {
   return macAction({ name: "wakeWhenDone", on: after.wake !== true });
 });
 
-async function pairWith(pairingKey) {
+async function pairWith(pairingKey, viaTelegram = false) {
+  const again = viaTelegram ? "open Terax again from the Telegram bot" : "scan the code again";
   try {
     const paired = await TeraxCrypto.pair(TeraxCrypto.unhex(pairingKey), (body) => post("/api/pair", {}, body));
     device = { id: paired.id, secret: TeraxCrypto.hex(paired.secret) };
@@ -3896,10 +4506,30 @@ async function pairWith(pairingKey) {
   } catch (error) {
     if (!(error instanceof ApiError)) return "Could not reach Terax. Check the connection and reload this page.";
     storageRemove(sessionStorage, PENDING_KEY);
-    if (error.status === 409) return "Terax already has four phones paired. Remove one in Terax, then scan the code again.";
+    if (error.status === 409) return `Terax already has four phones paired. Remove one in Terax, then ${again}.`;
     device = loadDevice();
-    return device ? null : "This code was already used or has expired. In Terax, show a new code and scan it.";
+    if (device) return null;
+    return viaTelegram
+      ? "This sign-in was already used or has expired. Close this window and open Terax again from the bot."
+      : "This code was already used or has expired. In Terax, show a new code and scan it.";
   }
+}
+
+/**
+ * Pairing from inside Telegram: Terax checks Telegram's signed launch data and, for its owner,
+ * hands out a one-time pairing code, then the phone pairs with it exactly as from the QR code.
+ */
+async function pairByTelegram(initData) {
+  let reply;
+  try {
+    reply = await post("/api/tg-pair", { Authorization: `tma ${initData}` }, new Uint8Array(0));
+  } catch (error) {
+    return TeraxScreen.telegramProblem(error instanceof ApiError ? error.status : 0);
+  }
+  const key = TeraxScreen.telegramPairKey(new TextDecoder().decode(reply));
+  if (!key) return TeraxScreen.telegramProblem(-1);
+  storageSet(sessionStorage, PENDING_KEY, key);
+  return pairWith(key, true);
 }
 
 /** Whether the device this phone already holds still opens a session: "open", "unpaired" or "unreachable". */
@@ -3912,50 +4542,49 @@ async function trySavedDevice() {
   }
 }
 
-function takeLeafFromAddress() {
-  const match = /(?:^|[#&])leaf=(\d{1,9})(?:&|$)/.exec(location.hash);
-  if (!match) return null;
-  history.replaceState(null, "", location.pathname);
-  return Number(match[1]);
-}
-
-// An alarm notification opens the Mac view, where the ringing tile stops it.
-function takeViewFromAddress() {
-  const match = /(?:^|[#&])view=(mac)(?:&|$)/.exec(location.hash);
-  if (!match) return null;
-  history.replaceState(null, "", location.pathname);
-  return match[1];
-}
-
 async function start() {
-  const leafFromAddress = takeLeafFromAddress();
-  const viewFromAddress = takeViewFromAddress();
+  const address = TeraxScreen.readAddress(location.search, location.hash);
+  if (location.search || location.hash) history.replaceState(null, "", location.pathname);
+  enterTelegram(address);
   if (!globalThis.crypto?.subtle || !globalThis.TeraxCrypto || !globalThis.TeraxScreen) {
     stop("This browser cannot open a secure connection. Open the link in an up-to-date browser.");
     return;
   }
-  const pairingKey = takePairingKey();
+  const pairingKey = takePairingKey(address.key);
   device = loadDevice();
   const saved = pairingKey && device ? await trySavedDevice() : null;
   const plan = TeraxScreen.pairingPlan(Boolean(pairingKey), Boolean(device), saved);
   if (plan === "drop") storageRemove(sessionStorage, PENDING_KEY);
   if (plan === "pair") {
-    const problem = await pairWith(pairingKey);
+    const problem = await pairWith(pairingKey, inTelegram && !address.key);
     if (problem) {
       stop(problem);
       return;
     }
   }
+  // Telegram's launch data pairs this phone when it holds no device that still opens a session.
+  if (address.telegram && plan !== "pair") {
+    const held = device ? await trySavedDevice() : "unpaired";
+    if (held === "unpaired") {
+      storageRemove(localStorage, DEVICE_KEY);
+      device = null;
+      const problem = await pairByTelegram(address.telegram);
+      if (problem) {
+        stop(problem);
+        return;
+      }
+    }
+  }
   if (!device) {
-    stop("Open this page from the QR code shown in Terax.");
+    stop(inTelegram ? "Open Terax again from the Telegram bot to sign in." : "Open this page from the QR code shown in Terax.");
     return;
   }
-  if (leafFromAddress != null) {
+  if (address.leaf != null) {
     prefs.view = "terminals";
-    state.wantLeaf = leafFromAddress;
+    state.wantLeaf = address.leaf;
     state.wantUntil = Date.now() + 8000;
   }
-  if (viewFromAddress) prefs.view = viewFromAddress;
+  if (address.view) prefs.view = address.view;
   showView(prefs.view, false);
   renderNotifyButton();
   await refreshMac();

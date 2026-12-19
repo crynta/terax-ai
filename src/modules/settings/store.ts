@@ -40,6 +40,9 @@ export type BackgroundKind = "none" | "image";
 
 export type TerminalCursorStyle = "bar" | "block" | "underline";
 export type LaunchCommandFiles = "run" | "edit";
+export type MobileTransport = "cloudflare" | "relay";
+
+export const MOBILE_RELAY_REMOTE_PORT_DEFAULT = 18022;
 
 export const EDITOR_THEMES = [
   "kanagawa",
@@ -170,6 +173,24 @@ export type Preferences = {
   terminalRenderer: TerminalRendererSetting;
   /** Paired phones may see MenuTools' sessions, stats and power controls. */
   mobileShareMac: boolean;
+  /** How phones reach Terax: a Cloudflare quick tunnel, or the user's own server over `ssh -R`. */
+  mobileTransport: MobileTransport;
+  /** ssh destination for the relay: a ~/.ssh/config alias or user@host. */
+  mobileRelayHost: string;
+  /** ssh port, or null for the default (or the alias's own). */
+  mobileRelaySshPort: number | null;
+  /** Port on the server the tunnel listens on, behind the user's reverse proxy. */
+  mobileRelayRemotePort: number;
+  /** https origin the server serves the relay at. */
+  mobileRelayPublicUrl: string;
+  /** The user's Telegram id (digits), the only account the bot talks to. */
+  mobileTelegramOwnerId: string;
+  /** Pairing a phone from inside Telegram, beside the QR code. */
+  mobileTelegramSignIn: boolean;
+  /** Agent alerts as web push to paired phones. */
+  mobileAlertsApp: boolean;
+  /** Agent alerts as Telegram messages to the owner. */
+  mobileAlertsTelegram: boolean;
   /** Terminal panes are framed cards with a header (program, folder, status, actions). */
   paneFrames: boolean;
   /** Space between framed panes: one rounded sheet with 1 px dividers, or separate cards. */
@@ -283,6 +304,15 @@ const LEGACY_KEY_SHOW_HIDDEN_DIRS = "showHiddenDirectories";
 const KEY_EXPLORER_GIT_DECORATIONS = "explorerGitDecorations";
 const KEY_TERMINAL_RENDERER = "terminalRenderer";
 const KEY_MOBILE_SHARE_MAC = "mobileShareMac";
+const KEY_MOBILE_TRANSPORT = "mobileTransport";
+const KEY_MOBILE_RELAY_HOST = "mobileRelayHost";
+const KEY_MOBILE_RELAY_SSH_PORT = "mobileRelaySshPort";
+const KEY_MOBILE_RELAY_REMOTE_PORT = "mobileRelayRemotePort";
+const KEY_MOBILE_RELAY_PUBLIC_URL = "mobileRelayPublicUrl";
+const KEY_MOBILE_TELEGRAM_OWNER_ID = "mobileTelegramOwnerId";
+const KEY_MOBILE_TELEGRAM_SIGN_IN = "mobileTelegramSignIn";
+const KEY_MOBILE_ALERTS_APP = "mobileAlertsApp";
+const KEY_MOBILE_ALERTS_TELEGRAM = "mobileAlertsTelegram";
 const KEY_PANE_FRAMES = "paneFrames";
 const KEY_PANE_GAP = "paneGap";
 const KEY_TERMINAL_SCREEN_READER = "terminalScreenReader";
@@ -390,6 +420,15 @@ export const DEFAULT_PREFERENCES: Preferences = {
   explorerGitDecorations: true,
   terminalRenderer: "auto",
   mobileShareMac: true,
+  mobileTransport: "cloudflare",
+  mobileRelayHost: "",
+  mobileRelaySshPort: null,
+  mobileRelayRemotePort: MOBILE_RELAY_REMOTE_PORT_DEFAULT,
+  mobileRelayPublicUrl: "",
+  mobileTelegramOwnerId: "",
+  mobileTelegramSignIn: false,
+  mobileAlertsApp: true,
+  mobileAlertsTelegram: true,
   paneFrames: true,
   paneGap: "8",
   terminalScreenReader: false,
@@ -573,6 +612,23 @@ export async function loadPreferences(): Promise<Preferences> {
       get<string>(KEY_TERMINAL_RENDERER),
     ),
     mobileShareMac: get<boolean>(KEY_MOBILE_SHARE_MAC) !== false,
+    mobileTransport: coerceMobileTransport(get<unknown>(KEY_MOBILE_TRANSPORT)),
+    mobileRelayHost: coerceMobileText(get<unknown>(KEY_MOBILE_RELAY_HOST)),
+    mobileRelaySshPort: coerceMobileSshPort(
+      get<unknown>(KEY_MOBILE_RELAY_SSH_PORT),
+    ),
+    mobileRelayRemotePort: coerceMobileRemotePort(
+      get<unknown>(KEY_MOBILE_RELAY_REMOTE_PORT),
+    ),
+    mobileRelayPublicUrl: coerceMobileText(
+      get<unknown>(KEY_MOBILE_RELAY_PUBLIC_URL),
+    ),
+    mobileTelegramOwnerId: coerceTelegramOwnerId(
+      get<unknown>(KEY_MOBILE_TELEGRAM_OWNER_ID),
+    ),
+    mobileTelegramSignIn: get<boolean>(KEY_MOBILE_TELEGRAM_SIGN_IN) === true,
+    mobileAlertsApp: get<boolean>(KEY_MOBILE_ALERTS_APP) !== false,
+    mobileAlertsTelegram: get<boolean>(KEY_MOBILE_ALERTS_TELEGRAM) !== false,
     paneFrames: get<boolean>(KEY_PANE_FRAMES) !== false,
     paneGap: coercePaneGap(get<unknown>(KEY_PANE_GAP)),
     terminalScreenReader: get<boolean>(KEY_TERMINAL_SCREEN_READER) === true,
@@ -959,6 +1015,46 @@ export async function setMobileShareMac(value: boolean): Promise<void> {
   await writePref(KEY_MOBILE_SHARE_MAC, value);
 }
 
+export async function setMobileTransport(
+  value: MobileTransport,
+): Promise<void> {
+  await writePref(KEY_MOBILE_TRANSPORT, coerceMobileTransport(value));
+}
+
+export async function setMobileRelayHost(value: string): Promise<void> {
+  await writePref(KEY_MOBILE_RELAY_HOST, coerceMobileText(value));
+}
+
+export async function setMobileRelaySshPort(
+  value: number | null,
+): Promise<void> {
+  await writePref(KEY_MOBILE_RELAY_SSH_PORT, coerceMobileSshPort(value));
+}
+
+export async function setMobileRelayRemotePort(value: number): Promise<void> {
+  await writePref(KEY_MOBILE_RELAY_REMOTE_PORT, coerceMobileRemotePort(value));
+}
+
+export async function setMobileRelayPublicUrl(value: string): Promise<void> {
+  await writePref(KEY_MOBILE_RELAY_PUBLIC_URL, coerceMobileText(value));
+}
+
+export async function setMobileTelegramOwnerId(value: string): Promise<void> {
+  await writePref(KEY_MOBILE_TELEGRAM_OWNER_ID, coerceTelegramOwnerId(value));
+}
+
+export async function setMobileTelegramSignIn(value: boolean): Promise<void> {
+  await writePref(KEY_MOBILE_TELEGRAM_SIGN_IN, value);
+}
+
+export async function setMobileAlertsApp(value: boolean): Promise<void> {
+  await writePref(KEY_MOBILE_ALERTS_APP, value);
+}
+
+export async function setMobileAlertsTelegram(value: boolean): Promise<void> {
+  await writePref(KEY_MOBILE_ALERTS_TELEGRAM, value);
+}
+
 export async function setPaneFrames(value: boolean): Promise<void> {
   await writePref(KEY_PANE_FRAMES, value);
 }
@@ -993,6 +1089,44 @@ const TERMINAL_FONT_WEIGHT_VALUES = new Set(["normal", "500", "600", "bold"]);
 
 /** Renderer for new terminals: WebGPU with WebGL fallback, WebGPU, or WebGL. */
 export type TerminalRendererSetting = "auto" | "webgpu" | "webgl";
+
+const MOBILE_TEXT_MAX = 512;
+const TELEGRAM_OWNER_ID_MAX = 15;
+
+export function coerceMobileTransport(value: unknown): MobileTransport {
+  return value === "relay" ? "relay" : "cloudflare";
+}
+
+/** Relay host and URL as typed (trimmed, bounded); validation happens at start. */
+export function coerceMobileText(value: unknown): string {
+  return typeof value === "string"
+    ? value.trim().slice(0, MOBILE_TEXT_MAX)
+    : "";
+}
+
+function portNumber(value: unknown): number | null {
+  return typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= 65535
+    ? value
+    : null;
+}
+
+/** Kept even when out of range (0 while the field is cleared) so the form can say why. */
+export function coerceMobileSshPort(value: unknown): number | null {
+  return portNumber(value);
+}
+
+export function coerceMobileRemotePort(value: unknown): number {
+  return portNumber(value) ?? MOBILE_RELAY_REMOTE_PORT_DEFAULT;
+}
+
+/** Digits only; anything else typed into the field is dropped. */
+export function coerceTelegramOwnerId(value: unknown): string {
+  if (typeof value !== "string" && typeof value !== "number") return "";
+  return String(value).replace(/\D/g, "").slice(0, TELEGRAM_OWNER_ID_MAX);
+}
 
 export const PANE_GAPS = ["off", "4", "8", "12"] as const;
 export type PaneGap = (typeof PANE_GAPS)[number];
@@ -1195,6 +1329,15 @@ export async function onPreferencesChange(
     [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
     [KEY_TERMINAL_RENDERER]: "terminalRenderer",
     [KEY_MOBILE_SHARE_MAC]: "mobileShareMac",
+    [KEY_MOBILE_TRANSPORT]: "mobileTransport",
+    [KEY_MOBILE_RELAY_HOST]: "mobileRelayHost",
+    [KEY_MOBILE_RELAY_SSH_PORT]: "mobileRelaySshPort",
+    [KEY_MOBILE_RELAY_REMOTE_PORT]: "mobileRelayRemotePort",
+    [KEY_MOBILE_RELAY_PUBLIC_URL]: "mobileRelayPublicUrl",
+    [KEY_MOBILE_TELEGRAM_OWNER_ID]: "mobileTelegramOwnerId",
+    [KEY_MOBILE_TELEGRAM_SIGN_IN]: "mobileTelegramSignIn",
+    [KEY_MOBILE_ALERTS_APP]: "mobileAlertsApp",
+    [KEY_MOBILE_ALERTS_TELEGRAM]: "mobileAlertsTelegram",
     [KEY_PANE_FRAMES]: "paneFrames",
     [KEY_PANE_GAP]: "paneGap",
     [KEY_TERMINAL_SCREEN_READER]: "terminalScreenReader",

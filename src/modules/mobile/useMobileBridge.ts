@@ -15,6 +15,7 @@ import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { leafIds } from "@/modules/terminal/lib/panes";
 import {
   getLeafBlockMode,
+  leafCwd,
   leafScreen,
   pasteToLeaf,
   scrollLeafProgram,
@@ -41,6 +42,7 @@ import {
   MobileRequestError,
   type MobileTerminal,
   failedReply,
+  openFromCwd,
   parseOpen,
   parseScreen,
   parseScroll,
@@ -189,16 +191,30 @@ function handle(request: MobileRequest, options: Handlers): unknown {
       return { ok: true };
     }
     case "open": {
-      const { spaceId, launcher } = parseOpen(
+      const { spaceId, launcher, from } = parseOpen(
         request.params,
         spaces,
         LAUNCHERS,
+        terminals,
       );
-      const space = useSpaces.getState().spaces.find((s) => s.id === spaceId);
+      const allSpaces = useSpaces.getState().spaces;
+      const space = allSpaces.find((s) => s.id === spaceId);
+      const envKey = (id: string) =>
+        JSON.stringify(allSpaces.find((s) => s.id === id)?.env ?? null);
+      const cwd =
+        from === null
+          ? (space?.root ?? undefined)
+          : openFromCwd(
+              options.tabsRef.current ?? [],
+              from,
+              spaceId,
+              leafCwd,
+              (a, b) => envKey(a) === envKey(b),
+            );
       const title = launcher
         ? findAgentLauncher(launcher as AgentLauncherId).label
         : "shell";
-      const { leafIds } = options.openTab(space?.root ?? undefined, title, 1, {
+      const { leafIds } = options.openTab(cwd, title, 1, {
         spaceId,
         activate: false,
       });

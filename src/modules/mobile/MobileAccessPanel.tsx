@@ -1,17 +1,44 @@
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { setMobileShareMac } from "@/modules/settings/store";
+import {
+  setMobileAlertsApp,
+  setMobileAlertsTelegram,
+  setMobileShareMac,
+} from "@/modules/settings/store";
+import { Settings01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState } from "react";
+import { MobileAccessSettings } from "./MobileAccessSettings";
+import {
+  connectionChanged,
+  mobileStartArgs,
+  panelSubtitle,
+  startKey,
+  statusTone,
+  telegramGap,
+  tunnelProgress,
+} from "./lib/config";
 import {
   alertTroubleNotice,
   deviceActivity,
   expiredNotice,
   pairingExpiry,
 } from "./lib/labels";
-import { type MobileStatus, phoneConnected } from "./lib/status";
+import {
+  type MobileStatus,
+  normalizeStatus,
+  phoneConnected,
+} from "./lib/status";
 
 const CLOUDFLARED_INSTALL = "brew install cloudflared";
 
@@ -19,6 +46,63 @@ type Props = {
   status: MobileStatus;
   onStatus: (status: MobileStatus) => void;
 };
+
+/** The connection this window last started phone access with; survives closing the panel. */
+let startedWith: string | null = null;
+
+const DOT: Record<ReturnType<typeof statusTone>, string> = {
+  off: "bg-muted-foreground/40",
+  ready: "bg-emerald-500",
+  busy: "bg-amber-500",
+  failed: "bg-destructive",
+};
+
+/** A native message ends with its own full stop; text appended after it must not add another. */
+function sentence(text: string): string {
+  return text.trim().replace(/\.+$/, "");
+}
+
+function timeOf(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function SwitchRow({
+  title,
+  detail,
+  checked,
+  onChange,
+  children,
+}: {
+  title: string;
+  detail: string;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-start justify-between gap-3">
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="text-foreground">{title}</span>
+          <span className="text-muted-foreground leading-relaxed">
+            {detail}
+          </span>
+        </span>
+        <Switch
+          size="sm"
+          className="mt-0.5"
+          checked={checked}
+          onCheckedChange={onChange}
+          aria-label={title}
+        />
+      </div>
+      {children}
+    </div>
+  );
+}
 
 function useCopy(): [string | null, (key: string, text: string) => void] {
   const [copied, setCopied] = useState<string | null>(null);
@@ -40,14 +124,32 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [copied, copy] = useCopy();
-  const shareMac = usePreferencesStore((s) => s.mobileShareMac);
+  const prefs = usePreferencesStore();
+  const [editing, setEditing] = useState(false);
+  const [showAllErrors, setShowAllErrors] = useState(false);
+  const [tokenSet, setTokenSet] = useState<boolean | null>(null);
+  const startArgs = mobileStartArgs(prefs);
+
+  useEffect(() => {
+    let live = true;
+    void invoke<boolean>("mobile_telegram_has_token")
+      .then((set) => {
+        if (live) setTokenSet(set === true);
+      })
+      .catch(() => {
+        if (live) setTokenSet(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!status.running) return;
     const timer = setInterval(() => {
       setNow(Date.now());
-      void invoke<MobileStatus>("mobile_status")
-        .then(onStatus)
+      void invoke<unknown>("mobile_status")
+        .then((raw) => onStatus(normalizeStatus(raw)))
         .catch(() => {});
     }, 2000);
     return () => clearInterval(timer);
@@ -62,8 +164,22 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
     [qrSvg],
   );
 
-  const start = async () => {
-    onStatus(await invoke<MobileStatus>("mobile_start"));
+  /** A relay to fix opens the settings with every error shown instead of starting. */
+  const blocked = (): boolean => {
+    if (startArgs.ok) return false;
+    setShowAllErrors(true);
+    setEditing(true);
+    setError("Fill in the server fields first.");
+    return true;
+  };
+
+  const start = async (): Promise<void> => {
+    if (!startArgs.ok) return;
+    const status = normalizeStatus(
+      await invoke<unknown>("mobile_start", startArgs.args),
+    );
+    startedWith = startKey(startArgs.args);
+    onStatus(status);
   };
 
   const run = async (action: () => Promise<void>) => {
@@ -78,44 +194,79 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
     }
   };
 
-  const restart = () =>
-    run(async () => {
+  const turnOn = () => {
+    if (!blocked()) void run(start);
+  };
+
+  const restart = () => {
+    if (blocked()) return;
+    void run(async () => {
       await invoke("mobile_stop");
       await start();
+    });
+  };
+
+  const retryNow = () =>
+    run(async () => {
+      onStatus(normalizeStatus(await invoke<unknown>("mobile_retry_tunnel")));
     });
 
   const pairNew = () =>
     run(async () => {
-      onStatus(await invoke<MobileStatus>("mobile_pair_new"));
+      onStatus(normalizeStatus(await invoke<unknown>("mobile_pair_new")));
     });
 
   const revoke = (device: string) =>
     run(async () => {
-      onStatus(await invoke<MobileStatus>("mobile_revoke", { device }));
+      onStatus(
+        normalizeStatus(await invoke<unknown>("mobile_revoke", { device })),
+      );
     });
 
-  const { tunnel, pairing, devices, expired, alertTrouble } = status;
+  const { tunnel, pairing, devices, expired, alertTrouble, telegram } = status;
   const connected = phoneConnected(status, now);
+  const relay = tunnel.kind === "relay";
+  const restartNeeded =
+    startArgs.ok && connectionChanged(status, startArgs.args, startedWith);
+  const gap = prefs.mobileAlertsTelegram ? telegramGap(prefs, tokenSet) : null;
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex flex-col gap-0.5">
-          <span className="font-medium text-foreground">Phone access</span>
-          <span className="text-muted-foreground text-xs">
-            {!status.running
-              ? "Watch and control terminals from your phone"
-              : connected
-                ? "Phone connected"
-                : tunnel.state !== "ready"
-                  ? "Preparing secure link"
-                  : pairing
-                    ? "Scan the code with your phone camera"
-                    : devices.length > 0
-                      ? `${devices.length} paired ${devices.length === 1 ? "phone" : "phones"}`
-                      : "Show a new code to pair a phone"}
+      <div className="flex items-center gap-2.5">
+        <span
+          aria-hidden
+          className={cn(
+            "size-2 shrink-0 rounded-full",
+            DOT[statusTone(status)],
+          )}
+        />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="font-medium text-foreground text-sm">
+            Phone access
+          </span>
+          <span
+            className="truncate text-muted-foreground text-xs"
+            title={panelSubtitle(status, prefs, connected)}
+          >
+            {panelSubtitle(status, prefs, connected)}
           </span>
         </div>
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                size="icon-sm"
+                variant={editing ? "secondary" : "ghost"}
+                aria-label="Settings"
+                aria-expanded={editing}
+                onClick={() => setEditing((value) => !value)}
+              >
+                <HugeiconsIcon icon={Settings01Icon} size={16} />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Settings</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
         {status.running && (
           <Button
             size="sm"
@@ -128,16 +279,30 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
         )}
       </div>
 
+      {editing && (
+        <MobileAccessSettings
+          status={status}
+          tokenSet={tokenSet}
+          onTokenSet={setTokenSet}
+          showAllErrors={showAllErrors}
+          restartNeeded={restartNeeded}
+          busy={busy}
+          onRestart={restart}
+        />
+      )}
+
       {!status.running && (
         <>
           <p className="text-muted-foreground text-xs leading-relaxed">
-            Creates a link through a Cloudflare tunnel that works from any
-            network. Requests are encrypted between Terax and your phone, so
-            Cloudflare relays scrambled data. Each phone pairs once with a code,
-            and pairs again after phone access restarts. Private tabs stay
-            hidden.
+            {prefs.mobileTransport === "relay"
+              ? "Opens a link through your own server over SSH. "
+              : "Opens a private link through Cloudflare that works from any network. "}
+            Terminal traffic is encrypted end to end, so{" "}
+            {prefs.mobileTransport === "relay" ? "your server" : "Cloudflare"}{" "}
+            cannot read it. Each phone pairs once with a code, and again after
+            phone access restarts. Private tabs stay hidden.
           </p>
-          <Button disabled={busy} onClick={() => void run(start)}>
+          <Button disabled={busy} onClick={turnOn}>
             {busy ? <Spinner /> : null}
             Turn on
           </Button>
@@ -145,11 +310,9 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
       )}
 
       {status.running && tunnel.state === "starting" && (
-        <div className="flex h-40 items-center justify-center gap-2 text-muted-foreground text-xs">
-          <Spinner />{" "}
-          {tunnel.publicUrl
-            ? "Waiting for the address to go live"
-            : "Creating tunnel"}
+        <div className="flex h-32 flex-col items-center justify-center gap-2 text-center text-muted-foreground text-xs">
+          <Spinner />
+          <span className="break-words">{tunnelProgress(status)}</span>
         </div>
       )}
 
@@ -205,12 +368,7 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
                   key={`${trouble.label}-${trouble.kind}-${trouble.sinceMs}`}
                   className="rounded-lg bg-muted px-2.5 py-1.5 text-foreground text-xs leading-relaxed"
                 >
-                  {alertTroubleNotice(trouble, (ms) =>
-                    new Date(ms).toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    }),
-                  )}
+                  {alertTroubleNotice(trouble, timeOf)}
                 </li>
               ))}
             </ul>
@@ -268,17 +426,26 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
 
       {status.running && tunnel.state === "missing" && (
         <div className="flex flex-col gap-2 text-xs">
-          <p className="text-muted-foreground leading-relaxed">
-            The tunnel needs cloudflared. Install it, then try again.
-          </p>
-          <button
-            type="button"
-            onClick={() => copy("install", CLOUDFLARED_INSTALL)}
-            className="rounded-lg bg-muted px-2.5 py-2 text-left font-mono text-foreground hover:bg-accent"
-          >
-            {copied === "install" ? "Copied" : CLOUDFLARED_INSTALL}
-          </button>
-          <Button size="sm" disabled={busy} onClick={() => void restart()}>
+          {relay ? (
+            <p className="break-words text-muted-foreground leading-relaxed">
+              {tunnel.error ??
+                "Own server needs ssh, which was not found on this Mac."}
+            </p>
+          ) : (
+            <>
+              <p className="text-muted-foreground leading-relaxed">
+                The tunnel needs cloudflared. Install it, then try again.
+              </p>
+              <button
+                type="button"
+                onClick={() => copy("install", CLOUDFLARED_INSTALL)}
+                className="rounded-lg bg-muted px-2.5 py-2 text-left font-mono text-foreground hover:bg-accent"
+              >
+                {copied === "install" ? "Copied" : CLOUDFLARED_INSTALL}
+              </button>
+            </>
+          )}
+          <Button size="sm" disabled={busy} onClick={restart}>
             Try again
           </Button>
         </div>
@@ -289,26 +456,58 @@ export default function MobileAccessPanel({ status, onStatus }: Props) {
           <p className="break-words text-destructive leading-relaxed">
             {tunnel.error ?? "The link stopped."}
           </p>
-          <Button size="sm" disabled={busy} onClick={() => void restart()}>
-            Try again
+          {tunnel.detail && (
+            <p className="text-muted-foreground">{tunnel.detail}</p>
+          )}
+          <Button size="sm" disabled={busy} onClick={() => void retryNow()}>
+            Retry now
           </Button>
+          <p className="text-muted-foreground leading-relaxed">
+            {relay
+              ? "The address stays the same, so paired phones stay paired."
+              : "A new Cloudflare link has a new address, so phones pair again with a new code."}
+          </p>
         </div>
       )}
 
-      <div className="flex items-start justify-between gap-3 rounded-lg bg-muted px-2.5 py-2 text-xs">
-        <span className="flex min-w-0 flex-col gap-0.5">
-          <span className="text-foreground">Share MenuTools data</span>
-          <span className="text-muted-foreground leading-relaxed">
-            Agent sessions, Mac stats, Rest mode and power controls. Off keeps
-            the phone to terminals only.
-          </span>
-        </span>
-        <Switch
-          size="sm"
-          className="mt-0.5"
-          checked={shareMac}
-          onCheckedChange={(value) => void setMobileShareMac(value)}
-          aria-label="Share MenuTools data with phones"
+      <div className="flex flex-col gap-2.5 rounded-lg bg-muted px-2.5 py-2 text-xs">
+        <SwitchRow
+          title="App notifications"
+          detail="Alerts on paired phones when an agent needs you or finishes."
+          checked={prefs.mobileAlertsApp}
+          onChange={(value) => void setMobileAlertsApp(value)}
+        />
+        <SwitchRow
+          title="Telegram notifications"
+          detail="The same alerts as messages from your bot while phone access is on. Telegram can read their text."
+          checked={prefs.mobileAlertsTelegram}
+          onChange={(value) => void setMobileAlertsTelegram(value)}
+        >
+          {gap && (
+            <button
+              type="button"
+              className="self-start text-left text-amber-600 underline-offset-2 hover:underline dark:text-amber-500"
+              onClick={() => setEditing(true)}
+            >
+              {gap}
+            </button>
+          )}
+          {prefs.mobileAlertsTelegram && telegram.alertTrouble && (
+            <p className="break-words text-destructive leading-relaxed">
+              Telegram alerts have failed since{" "}
+              {timeOf(telegram.alertTrouble.sinceMs)}
+              {telegram.alertTrouble.error
+                ? `: ${sentence(telegram.alertTrouble.error)}`
+                : ""}
+              . This clears when one is delivered.
+            </p>
+          )}
+        </SwitchRow>
+        <SwitchRow
+          title="Share MenuTools data"
+          detail="Agent sessions, Mac stats, Rest mode and power controls. Off keeps the phone to terminals only."
+          checked={prefs.mobileShareMac}
+          onChange={(value) => void setMobileShareMac(value)}
         />
       </div>
 

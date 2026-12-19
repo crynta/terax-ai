@@ -61,12 +61,47 @@ describe("serializeTabs", () => {
     expect(out.map((t) => t.kind)).toEqual(["terminal", "editor"]);
   });
 
-  it("does not persist an agent tab's launcher label", () => {
+  it("persists an agent tab's launcher label apart from a custom title", () => {
     const [s] = serializeTabs([
       term({ title: "Claude", agentLabel: "Claude" }),
     ]);
     expect(s).not.toHaveProperty("customTitle");
-    expect(s).not.toHaveProperty("agentLabel");
+    expect(s).toMatchObject({ agentLabel: "Claude" });
+  });
+
+  it("restores an agent tab's launcher label and keeps a rename in front", () => {
+    const [agent, renamed] = hydrateTabs(
+      serializeTabs([
+        term({ title: "Claude", agentLabel: "Claude" }),
+        term({ title: "Codex", agentLabel: "Codex", customTitle: "review" }),
+      ]),
+      "s1",
+      counter(),
+    );
+    expect(agent).toMatchObject({ agentLabel: "Claude", title: "Claude" });
+    expect(agent).not.toHaveProperty("customTitle");
+    expect(renamed).toMatchObject({
+      agentLabel: "Codex",
+      customTitle: "review",
+      title: "review",
+    });
+  });
+
+  it("ignores a launcher label from disk that is not a short string", () => {
+    const tree = { kind: "leaf" as const, cwd: "/a" };
+    const restored = hydrateTabs(
+      [
+        { kind: "terminal", tree, agentLabel: 42 as unknown as string },
+        { kind: "terminal", tree, agentLabel: "  " },
+        { kind: "terminal", tree, agentLabel: "x".repeat(65) },
+      ],
+      "s1",
+      counter(),
+    );
+    for (const tab of restored) {
+      expect(tab).not.toHaveProperty("agentLabel");
+      expect(tab.title).toBe("a");
+    }
   });
 
   it("marks the active leaf in a split tree", () => {

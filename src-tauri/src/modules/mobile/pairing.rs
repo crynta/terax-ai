@@ -15,6 +15,8 @@ use serde_json::Value;
 use super::crypto::{self, Key};
 
 pub const PAIRING_TTL_MS: u64 = 10 * 60 * 1000;
+/// The pairing window a Telegram sign-in opens: short, for the page that asked.
+pub const TELEGRAM_PAIRING_TTL_MS: u64 = 2 * 60 * 1000;
 pub const DEVICE_IDLE_MS: u64 = 24 * 60 * 60 * 1000;
 pub const MAX_DEVICES: usize = 4;
 const MAX_SESSIONS_PER_DEVICE: usize = 4;
@@ -57,6 +59,14 @@ const MAX_PROVED: usize = 32;
 /// Notices kept for the panel about phones unpaired for idleness.
 const MAX_NOTICES: usize = MAX_DEVICES;
 
+/// Which pairing window a phone came through: the QR code's, or the one a
+/// Telegram sign-in opened. Each is used up by its own first phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Window {
+    Qr,
+    Telegram,
+}
+
 struct Pairing {
     key: Key,
     expires_ms: u64,
@@ -68,6 +78,7 @@ struct Device {
     id: String,
     secret: Key,
     label: String,
+    via: Window,
     paired_ms: u64,
     last_seen_ms: u64,
     confirmed: bool,
@@ -195,6 +206,8 @@ pub struct Request {
 #[derive(Default)]
 pub struct Auth {
     pairing: Option<Pairing>,
+    /// Opened by a Telegram sign-in, beside the QR code's window and never replacing it.
+    telegram: Option<Pairing>,
     devices: Vec<Device>,
     sessions: HashMap<String, Session>,
     /// Phones dropped for idleness that push has not been told about yet.
@@ -293,7 +306,8 @@ impl Auth {
     /// earlier unused code stops working.
     pub fn new_pairing(&mut self, now: u64) -> Option<Key> {
         let key = crypto::random::<{ crypto::KEY_LEN }>()?;
-        self.devices.retain(|device| device.confirmed);
+        self.devices
+            .retain(|device| device.confirmed || device.via != Window::Qr);
         self.notices.retain(|notice| notice.in_flight);
         self.pairing = Some(Pairing {
             key,
@@ -303,21 +317,70 @@ impl Auth {
         Some(key)
     }
 
-    /// The pairing key and its expiry while a phone may still use it.
-    pub fn open_pairing(&self, now: u64) -> Option<(Key, u64)> {
-        self.pairing
-            .as_ref()
-            .filter(|pairing| now < pairing.expires_ms)
-            .map(|pairing| (pairing.key, pairing.expires_ms))
+    /// Opens the pairing window of a Telegram sign-in and returns its key. It
+    /// replaces an earlier Telegram window, never the QR code's.
+    pub fn new_telegram_pairing(&mut self, now: u64) -> Option<Key> {
+        let key = crypto::random::<{ crypto::KEY_LEN }>()?;
+        self.devices
+            .retain(|device| device.confirmed || device.via != Window::Telegram);
+        self.telegram = Some(Pairing {
+            key,
+            expires_ms: now + TELEGRAM_PAIRING_TTL_MS,
+            seen_keys: HashSet::new(),
+        });
+        Some(key)
     }
 
+    /// Telegram sign-in was turned off: its window closes, and phones that had
+    /// not finished pairing through it are dropped.
+    pub fn close_telegram_pairing(&mut self) {
+        self.telegram = None;
+        self.devices
+            .retain(|device| device.confirmed || device.via != Window::Telegram);
+    }
+
+    /// The pairing key and its expiry while a phone may still use it.
+    pub fn open_pairing(&self, now: u64) -> Option<(Key, u64)> {
+        self.window(Window::Qr, now)
+    }
+
+    fn window(&self, window: Window, now: u64) -> Option<(Key, u64)> {
+        match window {
+            Window::Qr => self.pairing.as_ref(),
+            Window::Telegram => self.telegram.as_ref(),
+        }
+        .filter(|pairing| now < pairing.expires_ms)
+        .map(|pairing| (pairing.key, pairing.expires_ms))
+    }
+
+    fn window_mut(&mut self, window: Window) -> &mut Option<Pairing> {
+        match window {
+            Window::Qr => &mut self.pairing,
+            Window::Telegram => &mut self.telegram,
+        }
+    }
+
+    /// Pairs a phone through whichever open window's key sealed its handshake.
     pub fn pair(&mut self, now: u64, label: String, body: &[u8]) -> Result<Vec<u8>, Denied> {
-        let (key, _) = self.open_pairing(now).ok_or(Denied::Unauthorized)?;
-        let (client_public, counter) = open_handshake(&key, PAIR_CONTEXT, body)?;
+        let mut opened = None;
+        for window in [Window::Qr, Window::Telegram] {
+            let Some((key, _)) = self.window(window, now) else {
+                continue;
+            };
+            match open_handshake(&key, PAIR_CONTEXT, body) {
+                Ok(handshake) => {
+                    opened = Some((window, key, handshake));
+                    break;
+                }
+                Err(Denied::Unauthorized) => continue,
+                Err(other) => return Err(other),
+            }
+        }
+        let (window, key, (client_public, counter)) = opened.ok_or(Denied::Unauthorized)?;
         if counter.is_some() {
             return Err(Denied::Malformed);
         }
-        let Some(pairing) = self.pairing.as_mut() else {
+        let Some(pairing) = self.window_mut(window).as_mut() else {
             return Err(Denied::Unauthorized);
         };
         if pairing.seen_keys.len() >= MAX_PAIRING_ATTEMPTS
@@ -353,10 +416,15 @@ impl Auth {
                 self.devices.remove(oldest);
             }
         }
+        let label = match window {
+            Window::Qr => label,
+            Window::Telegram => format!("Telegram \u{b7} {label}"),
+        };
         self.devices.push(Device {
             id,
             secret,
             label,
+            via: window,
             paired_ms: now,
             last_seen_ms: now,
             confirmed: false,
@@ -395,8 +463,10 @@ impl Auth {
         if !device.confirmed {
             device.confirmed = true;
             device.last_seen_ms = now;
-            self.pairing = None;
-            self.devices.retain(|device| device.confirmed);
+            let via = device.via;
+            *self.window_mut(via) = None;
+            self.devices
+                .retain(|device| device.confirmed || device.via != via);
         }
         let mut own: Vec<(String, u64)> = self
             .sessions
@@ -602,7 +672,12 @@ impl Auth {
     }
 
     fn prune(&mut self, now: u64) {
-        let pairing_open = self.open_pairing(now).is_some();
+        let qr_open = self.window(Window::Qr, now).is_some();
+        let telegram_open = self.window(Window::Telegram, now).is_some();
+        let open = |via: Window| match via {
+            Window::Qr => qr_open,
+            Window::Telegram => telegram_open,
+        };
         let before = self.devices.len();
         for device in &self.devices {
             if device.confirmed && idle(device, now) {
@@ -620,7 +695,7 @@ impl Auth {
             }
         }
         self.devices
-            .retain(|device| !idle(device, now) && (device.confirmed || pairing_open));
+            .retain(|device| !idle(device, now) && (device.confirmed || open(device.via)));
         if self.devices.len() != before {
             let devices = &self.devices;
             self.sessions
@@ -1388,5 +1463,71 @@ pub(super) mod tests {
         assert_eq!(outcome["result"]["echo"], 7);
         assert_eq!(outcome["reopened"], true);
         assert_eq!(auth.devices(10_000_000).len(), 1);
+    }
+
+    #[test]
+    fn a_telegram_window_pairs_one_phone_without_burning_the_qr_code() {
+        let (mut auth, qr) = opened();
+        let telegram = auth.new_telegram_pairing(1_500).unwrap();
+        assert_ne!(telegram, qr);
+        let phone = Phone::pair(&mut auth, 2_000, &telegram).unwrap();
+        assert_eq!(
+            auth.devices(2_000)[0].label,
+            "Telegram \u{b7} Android \u{b7} Chrome"
+        );
+        assert!(auth.is_paired(&phone.device));
+        assert!(
+            auth.open_pairing(2_000).is_some(),
+            "the QR code still works"
+        );
+        assert_eq!(
+            Phone::pair(&mut auth, 2_100, &telegram).err(),
+            Some(Denied::Unauthorized),
+            "one phone per Telegram window"
+        );
+        let other = Phone::pair(&mut auth, 2_200, &qr).unwrap();
+        assert_eq!(auth.devices(2_200)[1].label, "Android \u{b7} Chrome");
+        assert!(auth.is_paired(&other.device));
+        assert_eq!(auth.open_pairing(2_200), None, "the QR code is now used up");
+    }
+
+    #[test]
+    fn a_telegram_window_is_short_and_replaced_by_the_next_sign_in() {
+        let mut auth = Auth::default();
+        let first = auth.new_telegram_pairing(1_000).unwrap();
+        assert_eq!(auth.open_pairing(1_000), None, "no QR code was made");
+        assert_eq!(
+            Phone::pair(&mut auth, 1_000 + TELEGRAM_PAIRING_TTL_MS, &first).err(),
+            Some(Denied::Unauthorized),
+            "two minutes only"
+        );
+        let first = auth.new_telegram_pairing(2_000).unwrap();
+        let second = auth.new_telegram_pairing(2_100).unwrap();
+        assert_eq!(
+            Phone::pair(&mut auth, 2_200, &first).err(),
+            Some(Denied::Unauthorized)
+        );
+        assert!(Phone::pair(&mut auth, 2_200, &second).is_ok());
+    }
+
+    #[test]
+    fn a_new_qr_code_keeps_a_phone_mid_way_through_telegram_pairing() {
+        let mut auth = Auth::default();
+        let telegram = auth.new_telegram_pairing(1_000).unwrap();
+        let (device, device_secret) = client_handshake(&telegram, PAIR_CONTEXT, |body| {
+            auth.pair(1_100, "iPhone \u{b7} Safari".into(), &body)
+        })
+        .unwrap();
+        auth.new_pairing(1_200).unwrap();
+        let context = session_context(&device);
+        assert!(
+            client_handshake_with(&device_secret, &context, Some(1), |body| {
+                auth.open_session(1_300, &device, &body)
+            })
+            .is_ok(),
+            "a new QR code drops only phones pairing through it"
+        );
+        assert!(auth.is_paired(&device));
+        assert!(auth.open_pairing(1_300).is_some());
     }
 }

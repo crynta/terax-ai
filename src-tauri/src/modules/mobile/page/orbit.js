@@ -16,6 +16,8 @@
   const BELT_LAP_S = 480;
   // Closest two planet centres may come before one makes room, and the most it moves to do so.
   const SPACE = 34;
+  /** How far a ring's name keeps from a stopped planet, whose tag sits beside it. */
+  const LABEL_CLEAR = 72;
   const LIFT = 22;
   const MOONS = 3;
   // Half the length of the subagent ring's ellipse (rx 27, ry 9), so its dashes meet where the halves join.
@@ -502,16 +504,30 @@
       );
       // Neighbouring rings put their names on opposite sides, so close rings never stack them.
       const sides = new Map([...radii].sort((a, b) => a[1] - b[1]).map(([key], index) => [key, index % 2 === 1]));
+      const stopped = [...this.bodies.values()].filter(
+        (body) => body.data.status !== "working" && body.data.status !== "belt" && body.angle != null && body.rad != null,
+      );
       for (const [key, ring] of this.rings) {
         const target = radii.get(key) ?? INNER;
         ring.r = ring.r == null ? target : ring.r + (target - ring.r) * settle(2.5);
         // Inner rings turn faster, like planets; the speed follows the radius without a jump.
         ring.phase = (ring.phase + (move * 360) / (22 + (ring.r - INNER) * 0.35)) % 360;
         ring.circle.setAttribute("r", ring.r.toFixed(1));
-        const right = sides.get(key) ?? false;
-        const corner = at(right ? 45 : -45, ring.r);
+        // A stopped planet keeps its tag beside it, on this ring or a neighbour, so the name takes a
+        // corner no stopped planet is near.
+        const corners = sides.get(key) ? [45, -45, 135, -135] : [-45, 45, -135, 135];
+        const clear = (d) => {
+          const spot = at(d, ring.r);
+          return !stopped.some((body) => {
+            const other = at(body.angle, body.rad);
+            return Math.hypot(spot.x - other.x, spot.y - other.y) < LABEL_CLEAR;
+          });
+        };
+        const deg = corners.find(clear) ?? corners[0];
+        const right = deg > 0;
+        const corner = at(deg, ring.r);
         ring.label.classList.toggle("right", right);
-        ring.label.style.transform = `translate(${corner.x.toFixed(1)}px, ${corner.y.toFixed(1)}px) translate(${right ? "0" : "-100%"}, -100%)`;
+        ring.label.style.transform = `translate(${corner.x.toFixed(1)}px, ${corner.y.toFixed(1)}px) translate(${right ? "0" : "-100%"}, ${Math.abs(deg) > 90 ? "0" : "-100%"})`;
       }
       this.beltLane.phase = (this.beltLane.phase + (move * 360) / BELT_LAP_S) % 360;
 
