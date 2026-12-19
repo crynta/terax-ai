@@ -469,7 +469,7 @@ impl OutputQueue {
         if before == 0 {
             state.clear_pending();
             state.pending_since = Some(now());
-        } else if state.head >= RETAINED_CAPACITY {
+        } else if state.head >= RETAINED_CAPACITY && state.head >= state.pending_len() {
             let head = state.head;
             state.pending.drain(..head);
             state.head = 0;
