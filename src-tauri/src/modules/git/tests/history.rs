@@ -139,3 +139,31 @@ fn history_page_cursor_advances_by_actual_rows_when_graph_page_shrinks() {
         whole.commits[1 + first.commits.len()].sha
     );
 }
+
+#[test]
+fn commit_files_lists_the_root_commit_and_a_merge_against_its_first_parent() {
+    let repo = TestRepo::new();
+    let files = |sha: &str| commit_files(&repo.registry, &repo.path(), sha, &repo.ws).unwrap();
+
+    // The root commit has no parent; its file list is the whole tree.
+    let root = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let root_files = files(&root);
+    assert_eq!(root_files.len(), 1);
+    assert_eq!(root_files[0].path, "README.md");
+    assert_eq!(root_files[0].status, "A");
+    assert_eq!(root_files[0].status_label, "Added");
+
+    repo.git(&["checkout", "-b", "side"]);
+    repo.write("side.txt", "side\n");
+    repo.commit_all("side");
+    repo.git(&["checkout", "main"]);
+    repo.write("main.txt", "main\n");
+    repo.commit_all("main");
+    repo.git(&["merge", "--no-ff", "--no-edit", "side"]);
+
+    // A merge has no diff of its own; the file list is what it brought in
+    // relative to its first parent, the same diff `commit_file_diff` shows.
+    let merge = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let paths: Vec<String> = files(&merge).into_iter().map(|file| file.path).collect();
+    assert_eq!(paths, ["side.txt"]);
+}
