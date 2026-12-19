@@ -111,6 +111,57 @@ fn conflict_token(metadata: &std::fs::Metadata) -> String {
     )
 }
 
+// Two names for the same inode can be separate hard links. Only allow
+// changing the spelling when the destination isn't a second directory entry.
+fn try_case_rename(from: &Path, to: &Path) -> bool {
+    if from.parent() != to.parent() || from == to {
+        return false;
+    }
+    let (Some(parent), Some(old), Some(new)) = (from.parent(), from.file_name(), to.file_name())
+    else {
+        return false;
+    };
+    if !old.eq_ignore_ascii_case(new) {
+        let (Some(old), Some(new)) = (old.to_str(), new.to_str()) else {
+            return false;
+        };
+        if old.to_lowercase() != new.to_lowercase() {
+            return false;
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return false;
+    };
+    let mut found = false;
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        let name = entry.file_name();
+        if name == new {
+            return false;
+        }
+        found |= name == old;
+    }
+    #[cfg(windows)]
+    {
+        found && rename_no_replace(from, to).is_ok()
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(a), Ok(b)) = (
+            std::fs::symlink_metadata(from),
+            std::fs::symlink_metadata(to),
+        ) else {
+            return false;
+        };
+        found && (a.dev(), a.ino()) == (b.dev(), b.ino()) && std::fs::rename(from, to).is_ok()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        false
+    }
+}
+
 #[cfg(not(any(unix, target_os = "windows")))]
 fn conflict_token(metadata: &std::fs::Metadata) -> String {
     use std::time::UNIX_EPOCH;
@@ -323,6 +374,9 @@ fn rename(from_p: &Path, to_p: &Path) -> Result<(), String> {
         return Err(format!("not found: {}", from_p.display()));
     }
     if to_p.exists() {
+        if try_case_rename(from_p, to_p) {
+            return Ok(());
+        }
         return Err(format!("already exists: {}", to_p.display()));
     }
     std::fs::rename(from_p, to_p).map_err(|e| {
@@ -382,6 +436,9 @@ pub(crate) fn fs_move_impl(
     if let Some(to_meta) = to_meta {
         let replaceable = !from_meta.is_dir() && !to_meta.is_dir();
         let token = conflict_token(&to_meta);
+        if try_case_rename(&from_p, &to_p) {
+            return Ok(FsMoveResult::Moved);
+        }
         if !replaceable || expected_conflict != Some(token.as_str()) {
             return Ok(FsMoveResult::Conflict { replaceable, token });
         }
