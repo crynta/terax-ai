@@ -40,7 +40,6 @@ type Props<T> = Omit<
   rowHeight: number | ((item: T, index: number) => number);
   measure?: boolean;
   overscan?: number;
-  /** Rows to keep mounted outside the window, such as a focused input. */
   keepMounted?: (item: T, index: number) => boolean;
   before?: JSX.Element;
   children: (item: T, index: number) => JSX.Element;
@@ -131,8 +130,6 @@ export function VirtualList<T>(props: Props<T>) {
     },
   };
 
-  // The rows kept alive stay out of the scroll path: this only recomputes when
-  // the items, their measurements, or the caller's predicate inputs change.
   const kept = createMemo<Row[]>(() => {
     const keep = props.keepMounted;
     if (!keep) return [];
