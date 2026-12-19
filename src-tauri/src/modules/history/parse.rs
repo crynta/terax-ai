@@ -20,14 +20,16 @@ pub fn demetafy(bytes: &[u8]) -> Vec<u8> {
 }
 
 // zsh writes a multi-line command as physical lines joined by a trailing
-// backslash; an even count of trailing backslashes is a literal, not a join.
+// backslash. Before the newline it escapes every embedded newline with one
+// backslash and appends a space when an entry really ends with a backslash, so
+// any line ending in a backslash continues (see readhistline in zsh's hist.c).
+// Counting the run would split a line that ends with a literal backslash.
 fn join_continuations(content: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let mut cur = String::new();
     for line in content.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
-        let trailing = line.bytes().rev().take_while(|&b| b == b'\\').count();
-        if trailing % 2 == 1 {
+        if line.ends_with('\\') {
             cur.push_str(&line[..line.len() - 1]);
             cur.push('\n');
         } else {
@@ -156,6 +158,18 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert!(got[0].0.contains("for i in 1 2"));
         assert!(got[0].0.contains("echo $i"));
+    }
+
+    #[test]
+    fn zsh_multiline_keeps_a_line_ending_in_a_literal_backslash() {
+        // A pasted heredoc whose line ends with a literal backslash: zsh
+        // writes that backslash and then one more for the newline.
+        let c = ": 1:0;python3 - <<'EOF'\\\ntotal = 1 + \\\\\n    2\\\nEOF\n";
+        let got = parse_zsh(c);
+        assert_eq!(
+            got,
+            vec![("python3 - <<'EOF'\ntotal = 1 + \\\n    2\nEOF".into(), 1)]
+        );
     }
 
     #[test]
