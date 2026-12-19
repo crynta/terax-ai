@@ -480,6 +480,16 @@ pub fn run() {
     let launch = parse_launch_target();
     let cli_dir = launch.dir.clone();
     workspace::init_launch_cwd(cli_dir.as_deref());
+    // Explorer's "Open in Terax" starts a second process while the app is
+    // running. Hand the folder to the live instance instead of restoring the
+    // same workspace in a second one. File targets keep the normal path.
+    if launch.files.is_empty() {
+        if let Some(dir) = cli_dir.as_deref() {
+            if control::forward_launch(dir) {
+                return;
+            }
+        }
+    }
     let control_state = control::ControlState::default();
     let control_for_setup = control_state.clone();
 

@@ -98,6 +98,48 @@ fn open_authorization_is_read_only() {
 }
 
 #[test]
+fn launch_target_validation_accepts_only_directories() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let dir = normalize_launch_target(&temp.path().to_string_lossy()).expect("accept directory");
+    assert_eq!(dir, std::fs::canonicalize(temp.path()).expect("canonical directory"));
+
+    let file = temp.path().join("launch.txt");
+    std::fs::write(&file, b"launch").expect("write launch file");
+    let error = normalize_launch_target(&file.to_string_lossy()).expect_err("reject file");
+    assert_eq!(error.0, "not_a_directory");
+
+    let error = normalize_launch_target("").expect_err("reject empty");
+    assert_eq!(error.0, "invalid_params");
+}
+
+#[test]
+fn launch_method_is_reserved_for_the_descriptor_token() {
+    assert!(!METHODS.contains(&METHOD_LAUNCH));
+}
+
+#[test]
+fn only_live_descriptors_of_this_protocol_are_contacted() {
+    let descriptor = ControlDescriptor {
+        protocol: PROTOCOL_VERSION,
+        address: "127.0.0.1:4312".into(),
+        token: "a".repeat(64),
+        pid: 7,
+        app_version: "0.1.0".into(),
+    };
+    let bytes = serde_json::to_vec(&descriptor).expect("encode descriptor");
+    assert!(live_descriptor(&bytes, |pid| pid == 7).is_some());
+    assert!(live_descriptor(&bytes, |_| false).is_none());
+    assert!(live_descriptor(b"not a descriptor", |_| true).is_none());
+
+    let stale = serde_json::to_vec(&ControlDescriptor {
+        protocol: PROTOCOL_VERSION + 1,
+        ..descriptor
+    })
+    .expect("encode stale descriptor");
+    assert!(live_descriptor(&stale, |_| true).is_none());
+}
+
+#[test]
 fn shutdown_stops_advertising_shell_credentials() {
     let state = ControlState::default();
     assert!(state

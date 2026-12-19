@@ -396,6 +396,36 @@ fn boot(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Opens an explicit launch folder in the live workspace. `boot_workspace`
+/// already encodes that transition (select a space that can host the folder,
+/// then select or create its terminal tab), so it runs again on the live model
+/// instead of a second copy of the matching rules.
+pub(crate) fn open_launch_dir(app: &AppHandle, dir: &str) -> Result<String, String> {
+    let service = app.state::<WorkspaceService>();
+    service.with_session(|session| {
+        persistence::boot_workspace(
+            &mut session.model,
+            BootOptions {
+                explicit_launch_dir: Some(dir.to_owned()),
+                now: now(),
+                ..BootOptions::default()
+            },
+        )
+        .map_err(|error| format!("{error:?}"))?;
+        let active = session.model.active_id().unwrap_or_default().to_owned();
+        let ids = session
+            .model
+            .spaces()
+            .iter()
+            .map(|space| space.meta.id.clone())
+            .collect::<Vec<_>>();
+        if session.publish(&app.state::<StateStream>(), &ids) {
+            service.changed(session);
+        }
+        Ok(active)
+    })
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn open_pending(app: &AppHandle) -> Result<(), String> {
     let service = app.state::<WorkspaceService>();
