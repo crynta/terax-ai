@@ -713,6 +713,22 @@ impl Decoder {
         Ok(())
     }
 
+    /// Gemini has no block index: one logical part arrives as several chunks.
+    /// Extend the open text or reasoning part instead of starting a new part
+    /// per chunk, but never extend a part its signature already closed.
+    fn gemini_part(&self, reasoning: bool) -> u64 {
+        let kind = if reasoning { "reasoning" } else { "text" };
+        match self.parts.last() {
+            Some(last)
+                if last["type"] == kind
+                    && last["providerMetadata"]["google"]["thoughtSignature"].is_null() =>
+            {
+                (self.parts.len() - 1) as u64
+            }
+            _ => self.parts.len() as u64,
+        }
+    }
+
     fn gemini(&mut self, value: &Value, events: &mut Vec<WireEvent>) -> Result<(), WireError> {
         if value["promptFeedback"]["blockReason"].is_string() {
             return Err(WireError("Provider blocked the prompt".into()));
@@ -734,9 +750,9 @@ impl Decoder {
         for part in array(&candidate["content"]["parts"]) {
             let signature = part["thoughtSignature"].as_str();
             let meta = signature.map(|signature| json!({"google":{"thoughtSignature":signature}}));
-            let index = self.parts.len() as u64;
             let call = &part["functionCall"];
             if call.is_object() {
+                let index = self.parts.len() as u64;
                 if call["willContinue"] == true || call["partialArgs"].is_array() {
                     return Err(malformed("Gemini partial arguments on GenerateContent"));
                 }
@@ -753,10 +769,12 @@ impl Decoder {
                 }
                 self.ready(index, events)?;
             } else if part["text"].is_string() || meta.is_some() {
+                let reasoning = part["thought"] == true || part["text"].is_null();
+                let index = self.gemini_part(reasoning);
                 self.text(
                     (index, 0),
                     part["text"].as_str().unwrap_or_default(),
-                    part["thought"] == true || part["text"].is_null(),
+                    reasoning,
                     meta,
                     events,
                 );

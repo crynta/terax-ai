@@ -354,6 +354,51 @@ fn gemini_round_trips_signatures_with_correlated_tool_responses() {
 }
 
 #[test]
+fn gemini_streamed_chunks_extend_one_part_and_keep_late_signatures() {
+    let (events, parts) = transcript(
+        Protocol::Gemini,
+        &[
+            json!({"candidates":[{"index":0,"content":{"parts":[{"text":"Let me ","thought":true}]}}]}),
+            json!({"candidates":[{"index":0,"content":{"parts":[{"text":"think.","thought":true}]}}]}),
+            json!({"candidates":[{"index":0,"content":{"parts":[{"text":"","thought":true,"thoughtSignature":"thought-secret"}]}}]}),
+            json!({"candidates":[{"index":0,"content":{"parts":[{"text":"More","thought":true}]}}]}),
+            json!({"candidates":[{"index":0,"content":{"parts":[{"text":"Answer"}]}}]}),
+            json!({"candidates":[{"index":0,"content":{"parts":[{"text":" in parts"}]}}]}),
+        ],
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|event| match event {
+                WireEvent::ReasoningDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        ["Let me ", "think.", "", "More"]
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|event| match event {
+                WireEvent::TextDelta(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        ["Answer", " in parts"]
+    );
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts[0]["text"], "Let me think.");
+    assert_eq!(
+        parts[0]["providerMetadata"]["google"]["thoughtSignature"],
+        "thought-secret"
+    );
+    // A signed part is closed: the next thought starts a new one.
+    assert_eq!(parts[1]["text"], "More");
+    assert!(parts[1]["providerMetadata"].is_null());
+    assert_eq!(parts[2]["text"], "Answer in parts");
+}
+
+#[test]
 fn local_providers_use_their_own_server_and_runtime_model() {
     let settings = ModelSettings {
         lmstudio_base_url: Some("  http://localhost:9001/studio%20dev/v1/ \r\n".into()),
