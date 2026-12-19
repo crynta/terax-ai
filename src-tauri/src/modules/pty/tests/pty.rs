@@ -144,6 +144,29 @@ fn provisional_pane_cleanup_disarms_only_its_own_pending_opens() {
 }
 
 #[test]
+fn reloading_a_page_invalidates_its_pending_opens_before_publication() {
+    let state = Arc::new(PtyState::default());
+    let session = open(&state, 1, "survivor");
+    state
+        .begin_open(2, Arc::from("main"), None, || true)
+        .unwrap();
+    state
+        .begin_open(3, Arc::from("survivor"), None, || true)
+        .unwrap();
+
+    state.reset_webview("main");
+    assert!(state
+        .finish_open(2, &session, || panic!("published after reload"))
+        .is_err());
+    assert!(state.pending_opens.lock().unwrap().contains_key(&3));
+
+    state.pending_opens.lock().unwrap().remove(&3);
+    if let Some(session) = state.take(1) {
+        reap(1, session, "test cleanup");
+    }
+}
+
+#[test]
 fn destroying_a_webview_invalidates_its_pending_opens_before_publication() {
     let state = Arc::new(PtyState::default());
     let session = open(&state, 1, "survivor");
