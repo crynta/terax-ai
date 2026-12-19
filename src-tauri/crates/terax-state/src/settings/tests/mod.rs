@@ -21,7 +21,7 @@ fn defaults_match_current_webview_preferences() {
     let mut actual = object(to_value(&defaults).unwrap());
     assert_eq!(actual.remove("schemaVersion"), Some(json!(SCHEMA_VERSION)));
     assert_eq!(actual, expected);
-    assert_eq!(Settings::KEYS.len(), 66);
+    assert_eq!(Settings::KEYS.len(), 67);
     assert_eq!(actual.len(), Settings::KEYS.len());
     assert_eq!(Settings::from_store(Map::new()), defaults);
 }

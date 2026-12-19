@@ -38,6 +38,7 @@ const APPEARANCE = [
 const FONT_SIZES = [10, 12, 13, 14, 15, 16, 18, 20, 22, 24];
 const SCROLLBACK = [500, 1000, 2000, 5000, 10000, 25000];
 const LETTER_SPACINGS = [-4, -3, -2, -1, 0, 1, 2, 3, 4];
+const LINE_HEIGHTS = [1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.8, 2];
 const SCROLL_SPEEDS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
 
 type NotificationTestState =
@@ -334,6 +335,20 @@ export function GeneralSection() {
             value={prefs().terminalFontSize ?? 14}
             choices={FONT_SIZES.map((size) => [size, `${size} px`])}
             onChange={(terminalFontSize) => update({ terminalFontSize })}
+          />
+        </SettingRow>
+        <SettingRow
+          label="Line spacing"
+          description="Line height as a multiple of the font size. Higher values spread rows apart; lower values fit more rows."
+        >
+          <PreferenceSelect
+            label="Line spacing"
+            value={prefs().terminalLineHeight ?? 1.2}
+            choices={LINE_HEIGHTS.map((value) => [
+              value,
+              `${value.toFixed(1)}x`,
+            ])}
+            onChange={(terminalLineHeight) => update({ terminalLineHeight })}
           />
         </SettingRow>
         <SettingRow
