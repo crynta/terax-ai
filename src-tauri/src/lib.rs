@@ -96,9 +96,14 @@ fn resolve_launch_target(entries: Vec<LaunchEntry>) -> LaunchTarget {
 }
 
 fn parse_launch_target() -> LaunchTarget {
-    let entries = std::env::args()
-        .skip(1)
-        .filter(|arg| !arg.starts_with('-'))
+    resolve_launch_target(launch_entries(std::env::args_os().skip(1)))
+}
+
+/// Arguments come in as OS strings: a file name on Unix need not be Unicode,
+/// and `std::env::args()` panics on one that is not. Only the leading `-`
+/// decides whether an argument is a flag.
+fn launch_entries(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<LaunchEntry> {
+    args.filter(|arg| !arg.to_string_lossy().starts_with('-'))
         .filter_map(|arg| std::fs::canonicalize(arg).ok())
         .filter_map(|path| {
             let meta = std::fs::metadata(&path).ok()?;
@@ -108,8 +113,7 @@ fn parse_launch_target() -> LaunchTarget {
                 LaunchEntry::File(path)
             })
         })
-        .collect();
-    resolve_launch_target(entries)
+        .collect()
 }
 
 #[tauri::command]
@@ -822,5 +826,24 @@ mod launch_target_tests {
         ]);
         assert_eq!(out.dir.as_deref(), Some("/workspace"));
         assert_eq!(out.files, vec!["/other/x.rs".to_string()]);
+    }
+
+    // macOS refuses to create a file name that is not valid UTF-8, so only
+    // Linux can exercise a real non-Unicode path.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn non_unicode_arguments_are_treated_as_paths() {
+        use super::launch_entries;
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(OsStr::from_bytes(b"notes-\xff.txt"));
+        std::fs::write(&path, b"x").expect("write file");
+        let canonical = std::fs::canonicalize(&path).expect("canonical path");
+
+        let entries = launch_entries(std::iter::once(path.into_os_string()));
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(&entries[0], LaunchEntry::File(entry) if *entry == canonical));
     }
 }
