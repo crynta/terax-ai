@@ -112,6 +112,61 @@ fn parse_launch_target() -> LaunchTarget {
     resolve_launch_target(entries)
 }
 
+#[cfg(any(test, target_os = "macos"))]
+const FOCUS_LINK_MAX_LEN: usize = 2048;
+
+#[cfg(any(test, target_os = "macos"))]
+fn normalize_tty(raw: &str) -> Option<String> {
+    let name = raw.strip_prefix("/dev/").unwrap_or(raw);
+    if name.is_empty() || name.len() > 32 {
+        return None;
+    }
+    let valid = match name.strip_prefix("pts/") {
+        Some(number) => !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()),
+        None => name.starts_with("tty") && name.bytes().all(|b| b.is_ascii_alphanumeric()),
+    };
+    valid.then(|| format!("/dev/{name}"))
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn parse_focus_link(url: &tauri::Url) -> Option<String> {
+    if url.as_str().len() > FOCUS_LINK_MAX_LEN
+        || url.scheme() != "terax"
+        || url.host_str() != Some("focus")
+        || !matches!(url.path(), "" | "/")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    url.query_pairs()
+        .find(|(key, _)| key.as_ref() == "tty")
+        .and_then(|(_, value)| normalize_tty(value.as_ref()))
+}
+
+#[cfg(target_os = "macos")]
+fn handle_focus_link(app: &tauri::AppHandle, url: &tauri::Url) {
+    let Some(tty) = parse_focus_link(url) else {
+        return;
+    };
+    let Some(state) = app.try_state::<pty::PtyState>() else {
+        return;
+    };
+    let Some(pane_id) = state.pane_for_tty(&tty) else {
+        return;
+    };
+    if let Err(error) = modules::workspace_state::focus_terminal_pane(app, pane_id) {
+        log::warn!("Could not focus the requested pane: {error}");
+        return;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Result<(), String> {
@@ -734,6 +789,11 @@ pub fn run() {
                 // defeat openFileTab's path dedupe against a CLI launch.
                 #[cfg(target_os = "macos")]
                 tauri::RunEvent::Opened { urls } => {
+                    for url in &urls {
+                        if url.scheme() == "terax" {
+                            handle_focus_link(app, url);
+                        }
+                    }
                     let entries = urls
                         .iter()
                         .filter_map(|u| u.to_file_path().ok())
@@ -822,5 +882,86 @@ mod launch_target_tests {
         ]);
         assert_eq!(out.dir.as_deref(), Some("/workspace"));
         assert_eq!(out.files, vec!["/other/x.rs".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod focus_link_tests {
+    use super::{normalize_tty, parse_focus_link};
+    use tauri::Url;
+
+    fn focus(raw: &str) -> Option<String> {
+        parse_focus_link(&Url::parse(raw).expect("test url parses"))
+    }
+
+    #[test]
+    fn accepts_absolute_bare_and_encoded_tty_names() {
+        assert_eq!(
+            focus("terax://focus?tty=/dev/ttys004").as_deref(),
+            Some("/dev/ttys004")
+        );
+        assert_eq!(
+            focus("terax://focus?tty=ttys004").as_deref(),
+            Some("/dev/ttys004")
+        );
+        assert_eq!(
+            focus("terax://focus/?tty=%2Fdev%2Fpts%2F3").as_deref(),
+            Some("/dev/pts/3")
+        );
+    }
+
+    #[test]
+    fn ignores_unknown_parameters() {
+        assert_eq!(
+            focus("terax://focus?pid=42&tty=ttys001&cmd=rm").as_deref(),
+            Some("/dev/ttys001")
+        );
+        assert_eq!(focus("terax://focus?pid=42"), None);
+    }
+
+    #[test]
+    fn rejects_other_actions_and_shapes() {
+        for raw in [
+            "terax://run?tty=ttys001",
+            "terax://open?tty=ttys001",
+            "terax://focus/extra?tty=ttys001",
+            "terax://user@focus?tty=ttys001",
+            "terax://focus:99?tty=ttys001",
+            "terax:focus?tty=ttys001",
+            "https://focus?tty=ttys001",
+        ] {
+            assert_eq!(focus(raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_or_missing_tty() {
+        for raw in [
+            "terax://focus",
+            "terax://focus?tty=",
+            "terax://focus?tty=../etc/passwd",
+            "terax://focus?tty=/dev/../etc/ttys1",
+            "terax://focus?tty=/dev/disk0",
+            "terax://focus?tty=ttys004%00",
+        ] {
+            assert_eq!(focus(raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn rejects_oversized_links() {
+        let raw = format!("terax://focus?tty=ttys001&pad={}", "a".repeat(2048));
+        assert_eq!(focus(&raw), None);
+    }
+
+    #[test]
+    fn normalizes_tty_names() {
+        assert_eq!(normalize_tty("ttys012"), Some("/dev/ttys012".into()));
+        assert_eq!(normalize_tty("/dev/ttys012"), Some("/dev/ttys012".into()));
+        assert_eq!(normalize_tty("/dev/pts/3"), Some("/dev/pts/3".into()));
+        assert_eq!(normalize_tty("pts/"), None);
+        assert_eq!(normalize_tty("/dev/tty/../x"), None);
+        assert_eq!(normalize_tty("/dev/"), None);
+        assert_eq!(normalize_tty(&format!("tty{}", "1".repeat(40))), None);
     }
 }
