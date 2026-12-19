@@ -13,6 +13,7 @@ import {
 import { classifyImage, classifyLink } from "./markdownContent";
 import { downloadImage } from "./markdownDownloads";
 import { codeIcon, previewIcon } from "./markdownIcons";
+import { mermaidBlock } from "./mermaidBlock";
 import { wrapMarkdownTable } from "./markdownTable";
 
 type Link = NonNullable<ReturnType<typeof classifyLink>>;
@@ -366,6 +367,11 @@ export function renderMarkdown(tree: HastNode, options: RenderOptions) {
       const lang = String(code?.properties?.className ?? "").match(
         /language-(\w+)/,
       )?.[1];
+      if (code && lang?.toLowerCase() === "mermaid")
+        return mermaidBlock(
+          nodeText(code).replace(/\n$/, ""),
+          options.signal,
+        );
       if (code && lang) return codeBlock(code, lang, options);
     }
 

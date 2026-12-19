@@ -17,6 +17,13 @@
       "assets/*.js"
     ],
     "limit": "1090 KB",
+    "gzip": true,
+    "except": "assets/mermaid.core-*.js"
+  },
+  {
+    "name": "Mermaid diagrams JS (loaded on first mermaid block)",
+    "only": "assets/mermaid.core-*.js",
+    "limit": "1600 KB",
     "gzip": true
   },
   {
