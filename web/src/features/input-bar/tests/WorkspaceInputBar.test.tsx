@@ -17,6 +17,46 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("dismisses the provider banner locally and keeps Escape available to the terminal", () => {
+  const close = vi.fn();
+  const connect = vi.fn();
+  const [visible, setVisible] = createSignal(true);
+  const [loading, setLoading] = createSignal(true);
+  const ui = render(() => (
+    <WorkspaceInputBar
+      native={false}
+      block={false}
+      terminal
+      cwd="/repo"
+      home="/home/dev"
+      assistantVisible={visible()}
+      providerConfigured={false}
+      providersLoading={loading()}
+      onMode={close}
+      onConnect={connect}
+    />
+  ));
+  expect(ui.queryByText("Connect provider")).toBeNull();
+  setLoading(false);
+  flush();
+  const button = ui.getByRole("button", { name: "Connect provider" });
+  fireEvent.click(button);
+  expect(connect).toHaveBeenCalledOnce();
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  fireEvent.keyDown(button, { key: "Escape", isComposing: true });
+  expect(close).not.toHaveBeenCalled();
+  expect(fireEvent.keyDown(button, { key: "Escape" })).toBe(false);
+  fireEvent.click(ui.getByRole("button", { name: "Close AI panel" }));
+  expect(close.mock.calls).toEqual([["shell"], ["shell"]]);
+  setVisible(false);
+  flush();
+  expect(
+    ui.container
+      .querySelector("[data-ai-input-bar]")
+      ?.getAttribute("data-state"),
+  ).toBe("closed");
+});
+
 it("keeps a block tab footer open and renders live OS, directory, branch and shell chips", async () => {
   const [branch, setBranch] = createSignal("main");
   const { getByText, getByTitle, container } = render(() => (
@@ -85,6 +125,39 @@ it("reveals a compact composer, focuses it, and keeps it mounted when closed", a
   expect(prompt.value).toBe("draft");
   expect(chat).toHaveBeenCalledOnce();
   expect(commands.ptyShellName).not.toHaveBeenCalled();
+});
+
+it("updates the shell component without remounting it for leaf changes", () => {
+  const [leaf, setLeaf] = createSignal(2);
+  const [ready, setReady] = createSignal(false);
+  const Pending = (p: { leafId: number }) => <span>Loading {p.leafId}</span>;
+  const Shell = (p: { leafId: number }) => (
+    <input aria-label="Shell" data-leaf={p.leafId} />
+  );
+  const ui = render(() => (
+    <WorkspaceInputBar
+      native={false}
+      block
+      terminal
+      leafId={leaf()}
+      prompt={ready() ? Shell : Pending}
+      cwd={null}
+      home={null}
+      assistantVisible={false}
+      onMode={vi.fn()}
+    />
+  ));
+  expect(ui.getByText("Loading 2")).toBeTruthy();
+  setReady(true);
+  flush();
+  expect(ui.queryByText("Loading 2")).toBeNull();
+  const input = ui.getByLabelText("Shell");
+  input.focus();
+  setLeaf(3);
+  flush();
+  expect(ui.getByLabelText("Shell")).toBe(input);
+  expect(input.getAttribute("data-leaf")).toBe("3");
+  expect(document.activeElement).toBe(input);
 });
 
 it("switches between Shell and AI in a block tab via visible controls", () => {

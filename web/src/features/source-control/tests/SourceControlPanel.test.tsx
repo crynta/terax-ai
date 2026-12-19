@@ -5,8 +5,9 @@ import {
   type ScmSummary_Serialize,
   type WorkspaceEnv,
 } from "@/core/commands";
-import { onRepositoryChanged } from "@/core/gitChanges";
+import { onFileRefresh, onRepositoryChanged } from "@/core/gitChanges";
 import { SourceControlPanel } from "@/features/source-control/SourceControlPanel";
+import { readTerminalClipboard } from "@/features/terminal/lib/terminalClipboard";
 import {
   cleanup,
   fireEvent,
@@ -16,9 +17,11 @@ import {
 } from "@solidjs/testing-library";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { createSignal, createStore, flush, untrack } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 const { topic } = vi.hoisted(() => ({ topic: vi.fn() }));
+const writeText = vi.hoisted(() => vi.fn(async (_text: string) => {}));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText }));
 vi.mock("@tauri-apps/plugin-opener", () => ({
   revealItemInDir: vi.fn(async () => undefined),
 }));
@@ -367,6 +370,8 @@ it("reports remote progress and failures and checks out a selected branch", asyn
 });
 
 it("sends Rust hunk IDs and scopes, shows refusal, and confirms hunk discard", async () => {
+  const discarded = vi.fn();
+  onTestFinished(onFileRefresh(discarded));
   const load = vi.spyOn(commands, "gitDiffFile").mockResolvedValue(diff);
   const apply = vi
     .spyOn(commands, "gitApplyHunks")
@@ -425,6 +430,10 @@ it("sends Rust hunk IDs and scopes, shows refusal, and confirms hunk discard", a
     null,
   );
   expect(screen.getByText("Hunk discarded.")).toBeTruthy();
+  expect(discarded).toHaveBeenCalledExactlyOnceWith(
+    null,
+    new Set(["/repo/src/file.ts"]),
+  );
 });
 
 it("unstages a single hunk from the index without exposing a worktree discard action", async () => {
@@ -514,43 +523,86 @@ it("retains the current repository draft and selection through opening a diff an
   expect(draft().value).toBe("");
 });
 
-it("discards all worktree changes in one confirmed command and preserves staged-only entries", async () => {
-  const discard = vi.spyOn(commands, "gitDiscard").mockResolvedValue(null);
-  const ui = panel();
-  ui.setModel((draft) => {
-    draft.files.value["untracked.txt"] = {
-      ...file,
-      path: "untracked.txt",
-      untracked: true,
-    };
-    draft.files.value["staged.ts"] = {
-      ...file,
-      path: "staged.ts",
-      staged: true,
-      unstaged: false,
-    };
-  });
+it.each([
+  ["a completed discard", null],
+  ["a failed clean after restore", "Cannot remove untracked.txt"],
+] as const)(
+  "refreshes only the requested worktree files after %s",
+  async (_, failure) => {
+    const discarded = vi.fn();
+    onTestFinished(onFileRefresh(discarded));
+    const discard = vi.spyOn(commands, "gitDiscard").mockResolvedValue(null);
+    if (failure) discard.mockRejectedValueOnce(failure);
+    const ui = panel();
+    ui.setModel((draft) => {
+      draft.files.value["untracked.txt"] = {
+        ...file,
+        path: "untracked.txt",
+        untracked: true,
+      };
+      draft.files.value["staged.ts"] = {
+        ...file,
+        path: "staged.ts",
+        staged: true,
+        unstaged: false,
+      };
+    });
+    flush();
+    fireEvent.click(
+      ui.getByRole("button", { name: "Discard all unstaged changes" }),
+    );
+    flush();
+    expect(discard).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText(
+        "Discard unstaged changes in 2 files? This cannot be undone.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
+    await settle();
+    expect(discard).toHaveBeenCalledWith(
+      "/repo",
+      [
+        { path: file.path, untracked: false },
+        { path: "untracked.txt", untracked: true },
+      ],
+      null,
+    );
+    if (failure) expect(ui.getByRole("alert").textContent).toBe(failure);
+    expect(discarded).toHaveBeenCalledExactlyOnceWith(
+      null,
+      new Set(["/repo/src/file.ts", "/repo/untracked.txt"]),
+    );
+  },
+);
+
+it("rechecks a collapsed untracked directory when clean stops partway through it", async () => {
+  const refresh = vi.fn();
+  onTestFinished(onFileRefresh(refresh));
+  vi.spyOn(commands, "gitDiscard").mockRejectedValueOnce("file locked");
+  const ui = panel({}, { ...file, path: "generated/", untracked: true });
+  fireEvent.click(ui.getByRole("button", { name: "Discard generated/" }));
   flush();
-  fireEvent.click(
-    ui.getByRole("button", { name: "Discard all unstaged changes" }),
-  );
-  flush();
-  expect(discard).not.toHaveBeenCalled();
-  expect(
-    await screen.findByText(
-      "Discard unstaged changes in 2 files? This cannot be undone.",
-    ),
-  ).toBeTruthy();
   fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
   await settle();
-  expect(discard).toHaveBeenCalledWith(
-    "/repo",
-    [
-      { path: file.path, untracked: false },
-      { path: "untracked.txt", untracked: true },
-    ],
+  expect(ui.getByRole("alert").textContent).toBe("file locked");
+  expect(refresh).toHaveBeenCalledExactlyOnceWith(
     null,
+    new Set(["/repo/generated/"]),
   );
+});
+
+it("does not invalidate open files when Git rejects a single file discard", async () => {
+  const discarded = vi.fn();
+  onTestFinished(onFileRefresh(discarded));
+  vi.spyOn(commands, "gitDiscard").mockRejectedValueOnce("index locked");
+  const ui = panel();
+  fireEvent.click(ui.getByRole("button", { name: `Discard ${file.path}` }));
+  flush();
+  fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
+  await settle();
+  expect(ui.getByRole("alert").textContent).toBe("index locked");
+  expect(discarded).not.toHaveBeenCalled();
 });
 
 it("preserves literal POSIX backslashes when opening a file from its context menu", async () => {
@@ -570,6 +622,23 @@ it("preserves literal POSIX backslashes when opening a file from its context men
   fireEvent.click(await screen.findByRole("menuitem", { name: "Open File" }));
   expect(ui.openFile).toHaveBeenCalledWith(`/repo/${path}`);
 });
+
+it.each([
+  ["Copy Relative Path", "src/a b.ts"],
+  ["Copy Absolute Path", "/repo/src/a b.ts"],
+])(
+  "waits for %s before an immediate terminal paste",
+  async (name, expected) => {
+    vi.stubGlobal("isTauri", true);
+    const path = "src/a b.ts";
+    const ui = panel({}, { ...file, path }, { kind: "wsl", distro: "Ubuntu" });
+    fireEvent.click(ui.getByRole("button", { name: `Actions for ${path}` }));
+    flush();
+    fireEvent.click(await screen.findByRole("menuitem", { name }));
+    await expect(readTerminalClipboard()).resolves.toBe(expected);
+    expect(writeText).toHaveBeenLastCalledWith(expected);
+  },
+);
 
 it("passes a host UNC path to the native opener for WSL reveal", async () => {
   const ui = panel({}, file, { kind: "wsl", distro: "Ubuntu" });

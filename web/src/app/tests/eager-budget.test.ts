@@ -74,6 +74,16 @@ describe("startup bundle budget", () => {
     expect(lock).not.toMatch(/(?:@xterm\/|xterm-addon-|\bxterm@)/);
   });
 
+  it.each(["web/src/app/main.tsx", "web/src/settings/main.tsx"])(
+    "loads background image storage on demand from %s",
+    (entry) => {
+      const { files } = traceEager(entry);
+      expect(
+        [...files].filter((file) => /[/\\]bgImageStore\.ts$/.test(file)),
+      ).toEqual([]);
+    },
+  );
+
   it("main window does not eagerly pull editor/AI/markdown stacks", () => {
     expect(heavyEagerHits("web/src/app/main.tsx")).toEqual([]);
   });

@@ -35,7 +35,8 @@ const requiredEditorPackages = [
 
 const markdownPackages = [
   "remark-parse",
-  "remark-gfm",
+  "mdast-util-gfm",
+  "micromark-extension-gfm",
   "rehype-raw",
   "rehype-sanitize",
 ];
@@ -150,6 +151,7 @@ test("ships the editor stack and detects a stray static edge to its bundle", () 
   for (const name of [...requiredEditorPackages, ...markdownPackages]) {
     expect(emitted, `missing lazy package ${name}`).toContain(name);
   }
+  expect(emitted).not.toContain("mdast-util-to-markdown");
 
   const lazyEditor = chunks.find(({ packages }) =>
     packages?.has("@codemirror/view"),

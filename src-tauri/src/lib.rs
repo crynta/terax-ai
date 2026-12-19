@@ -112,10 +112,6 @@ fn parse_launch_target() -> LaunchTarget {
     resolve_launch_target(entries)
 }
 
-const fn settings_always_on_top(is_macos: bool) -> bool {
-    !is_macos
-}
-
 #[tauri::command]
 #[specta::specta]
 async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Result<(), String> {
@@ -125,10 +121,14 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     };
 
     if let Some(window) = app.get_webview_window("settings") {
-        #[cfg(not(target_os = "macos"))]
-        let _ = window.set_always_on_top(true);
-        let _ = window.show();
-        let _ = window.set_focus();
+        #[cfg(windows)]
+        if window.is_minimized().map_err(|e| e.to_string())? {
+            window.unminimize().map_err(|e| e.to_string())?;
+        }
+        #[cfg(windows)]
+        let _ = modules::settings::window::fit_to_work_area(&window);
+        window.show().map_err(|e| e.to_string())?;
+        window.set_focus().map_err(|e| e.to_string())?;
         if let Some(t) = tab.as_deref().filter(|s| !s.is_empty()) {
             // emit() serializes via JSON — no string-escape footgun, unlike
             // eval() with format!(). Frontend listens via Tauri event API.
@@ -137,22 +137,22 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
         return Ok(());
     }
 
+    let minimum = modules::settings::MIN_WINDOW_SIZE;
     let builder = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App(url_path.into()))
         .title("Settings")
         .inner_size(900.0, 700.0)
-        .min_inner_size(820.0, 620.0)
+        .min_inner_size(minimum.width, minimum.height)
         .resizable(true)
-        .visible(false)
-        .always_on_top(settings_always_on_top(cfg!(target_os = "macos")));
+        .visible(false);
 
-    // A normal-level child stays above Terax but recedes with the app on macOS.
-    // Never combine the macOS parent with always_on_top; that breaks WebView
-    // compositing and can hide Settings behind the main window (#33, #957).
-    let builder = if let Some(main) = app.get_webview_window("main") {
-        builder.parent(&main).map_err(|e| e.to_string())?
-    } else {
-        builder
-    };
+    // The owner keeps Settings above Terax at the normal window level.
+    let main = app
+        .get_webview_window("main")
+        .ok_or("Terax window closed")?;
+    let builder = builder.parent(&main).map_err(|e| e.to_string())?;
+
+    #[cfg(windows)]
+    let builder = builder.prevent_overflow();
 
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -164,8 +164,10 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let builder = builder.decorations(false).transparent(true);
 
-    #[cfg_attr(windows, allow(unused_variables))]
     let window = builder.build().map_err(|e| e.to_string())?;
+
+    #[cfg(windows)]
+    let _ = modules::settings::window::fit_to_work_area(&window);
 
     // Some Linux compositors (GNOME/Mutter with CSD-by-default) ignore the
     // builder-time decorations flag — re-assert it after realize.
@@ -175,7 +177,7 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     }
 
     #[cfg(target_os = "macos")]
-    if let Some(main) = app.get_webview_window("main") {
+    {
         if let (Ok(main_pos), Ok(main_size), Ok(settings_size)) = (
             main.outer_position(),
             main.outer_size(),
@@ -194,10 +196,29 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     Ok(())
 }
 
-fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
-    let builder = tauri_specta::Builder::new()
-        .typ::<terax_state::settings_store::SettingsSnapshot<'static>>();
-    let tauri_specta::Commands(handle, collect) = tauri_specta::collect_commands![
+// Share command paths between Tauri dispatch and the test-only TypeScript exporter.
+// Only Specta needs the explicit runtime on generic commands.
+macro_rules! command_group {
+    ($handler:ident, $metadata:ident, [
+        $($head:ident $(:: $($part:ident)? $(<$runtime:path>)? )*),+ $(,)?
+    ]) => {
+        fn $handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
+            let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool =
+                tauri::generate_handler![$($head $($(::$part)?)*),+];
+            handler(invoke)
+        }
+
+        #[cfg(test)]
+        fn $metadata() -> tauri_specta::Commands<tauri::Wry> {
+            tauri_specta::collect_commands![$($head $($(::$part)? $(::<$runtime>)?)*),+]
+        }
+    };
+}
+
+command_group!(
+    main_handler,
+    main_commands,
+    [
         pty::pty_open,
         pty::pty_native_tick,
         pty::pty_native_intent,
@@ -392,79 +413,50 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         vibrancy::window_backdrop_kind,
         vibrancy::window_set_backdrop,
         modules::window_presentation::window_presentation_state,
-    ];
-    builder
-        .commands(tauri_specta::Commands(
-            std::sync::Arc::new(move |invoke| match invoke.message.command() {
-                "state_stream_open" => modules::state_stream::invoke_open(invoke),
-                "ai_start_turn" => modules::ai::invoke_start_turn(invoke),
-                _ => handle(invoke),
-            }),
-            std::sync::Arc::new(move |types| {
-                let mut commands = collect(types);
-                commands
-                    .functions
-                    .extend(specta::function::collect_functions![
-                        modules::state_stream::state_stream_open,
-                        modules::ai::ai_start_turn
-                    ](types));
-                commands
-            }),
-        ))
-        .typ::<terax_state::workspace::WorkspaceView>()
-        .typ::<terax_state::workspace::SpaceView<'static>>()
-        .typ::<terax_state::agents::AgentEntity>()
-        .typ::<terax_state::agents::AgentsSummary>()
-        .typ::<terax_state::agents::policy::NotificationEffect>()
-        .typ::<terax_state::explorer::Node>()
-        .typ::<terax_state::explorer::Meta>()
-        .typ::<terax_state::scm::ScmSummary>()
-        .typ::<terax_state::scm::ScmFile>()
-        .typ::<terax_state::updater::UpdaterSnapshot>()
-}
+    ]
+);
 
-fn chat_bindings() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
+command_group!(
+    chat_handler,
+    chat_commands,
+    [
         modules::ai::voice::ai_voice_status,
         modules::ai::voice::ai_transcribe_voice,
         modules::ai::integrations::ai_generate_commit_message,
         modules::ai::integrations::ai_complete_inline,
         modules::ai::integrations::ai_cancel_inline,
         modules::ai_sessions::ai_session_create,
-    ])
-}
+    ]
+);
 
-fn settings_window_bindings() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::new()
-        .typ::<modules::settings::library::AssistantLibrarySnapshot>()
-        .commands(tauri_specta::collect_commands![
-            modules::settings::library::settings_assistant_library,
-            modules::settings::settings_edit_endpoint,
-            modules::secrets::settings_key_masks::<tauri::Wry>,
-        ])
-}
+command_group!(
+    settings_handler,
+    settings_commands,
+    [
+        modules::settings::library::settings_assistant_library,
+        modules::settings::settings_edit_endpoint,
+        modules::secrets::settings_key_masks::<tauri::Wry>,
+    ]
+);
 
-fn editor_bindings() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
+command_group!(
+    editor_handler,
+    editor_commands,
+    [
         fs::file::fs_read_editor_file,
         fs::file::fs_save_editor_file,
         fs::file::fs_save_file_as,
         lsp::lsp_probe,
-    ])
-}
-
-#[cfg(feature = "bench")]
-fn bench_bindings() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
-        modules::bench::bench_config,
-        modules::bench::bench_window,
-        modules::bench::bench_exit,
-    ])
-}
+    ]
+);
 
 #[cfg(test)]
 #[path = "tests/bindings.rs"]
 mod bindings_tests;
+
+fn app_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -491,12 +483,12 @@ pub fn run() {
     let control_state = control::ControlState::default();
     let control_for_setup = control_state.clone();
 
-    let chat_handler = chat_bindings().invoke_handler();
-    let editor_handler = editor_bindings().invoke_handler();
-    let invoke_handler = command_bindings().invoke_handler();
-    let settings_handler = settings_window_bindings().invoke_handler();
     #[cfg(feature = "bench")]
-    let bench_handler = bench_bindings().invoke_handler();
+    let bench_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        modules::bench::bench_config,
+        modules::bench::bench_window,
+        modules::bench::bench_exit,
+    ];
     // Keep raw IPC bodies, headers, responses and channels on their existing handlers.
     let raw_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         pty::pty_write,
@@ -506,7 +498,7 @@ pub fn run() {
         modules::ai_sessions::ai_session_save,
     ];
 
-    let context = tauri::generate_context!();
+    let context = app_context();
     let secrets_state = secrets::SecretsState::new(&context.config().identifier);
     let builder = tauri::Builder::default();
     #[cfg(feature = "native-vt")]
@@ -671,7 +663,9 @@ pub fn run() {
                 "fs_read_editor_file" | "fs_save_editor_file" | "fs_save_file_as" | "lsp_probe" => {
                     editor_handler(invoke)
                 }
-                _ => invoke_handler(invoke),
+                "state_stream_open" => modules::state_stream::invoke_open(invoke),
+                "ai_start_turn" => modules::ai::invoke_start_turn(invoke),
+                _ => main_handler(invoke),
             }
         })
         .build(context)
@@ -777,9 +771,13 @@ pub fn run() {
         });
 }
 
+#[cfg(all(test, windows))]
+#[path = "tests/settings_window.rs"]
+mod settings_window_tests;
+
 #[cfg(test)]
 mod launch_target_tests {
-    use super::{resolve_launch_target, settings_always_on_top, LaunchEntry, LaunchTarget};
+    use super::{resolve_launch_target, LaunchEntry, LaunchTarget};
     use std::path::PathBuf;
 
     #[test]
@@ -824,11 +822,5 @@ mod launch_target_tests {
         ]);
         assert_eq!(out.dir.as_deref(), Some("/workspace"));
         assert_eq!(out.files, vec!["/other/x.rs".to_string()]);
-    }
-
-    #[test]
-    fn settings_float_only_outside_macos() {
-        assert!(!settings_always_on_top(true));
-        assert!(settings_always_on_top(false));
     }
 }

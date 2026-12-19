@@ -140,6 +140,7 @@ it("clears an override, restores one default, and resets all after confirmation"
   const reset = view.getByRole("button", { name: "Reset All" });
   await vi.waitFor(() => expect(reset.hasAttribute("disabled")).toBe(false));
   fireEvent.click(reset);
+  await vi.dynamicImportSettled();
   const dialog = await screen.findByRole("alertdialog", {
     name: "Reset all shortcuts?",
   });

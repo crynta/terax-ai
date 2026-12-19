@@ -1,12 +1,13 @@
 import { commands, type Tab } from "@/core/commands";
 import { commands as editorCommands } from "@/core/editorBindings";
+import { notifyRepositoryChanged, requestFileRefresh } from "@/core/gitChanges";
 import { FilePane } from "@/features/editor/FilePane";
 import type { PaneCapabilities } from "@/features/panes/paneRuntime";
 import { search } from "@codemirror/search";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
-import { createSignal, flush, onSettled } from "solid-js";
+import { createEffect, createSignal, flush, onSettled } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 
 const native = vi.hoisted(() => ({
@@ -79,6 +80,13 @@ vi.mock("@/features/editor/CodeEditor", () => ({
     onChange(value: string): void;
     onViewChange(view: EditorView | null): void;
   }) => {
+    const [value, setValue] = createSignal("");
+    createEffect(
+      () => props.content,
+      (content) => {
+        setValue(content);
+      },
+    );
     onSettled(() => {
       if (native.view) props.onViewChange(native.view);
       return () => props.onViewChange(null);
@@ -86,8 +94,12 @@ vi.mock("@/features/editor/CodeEditor", () => ({
     return (
       <textarea
         aria-label="File editor"
-        value={props.content}
-        onInput={(event) => props.onChange(event.currentTarget.value)}
+        value={value()}
+        onInput={(event) => {
+          const content = event.currentTarget.value;
+          setValue(content);
+          props.onChange(content);
+        }}
       />
     );
   },
@@ -180,6 +192,108 @@ it("publishes dirty state, blocks overwriting a reviewed write, and saves after 
   );
 });
 
+it("refreshes only discarded files even if native watching failed", async () => {
+  native.windows = true;
+  vi.mocked(commands.fsWatchAdd).mockRejectedValueOnce("watch unavailable");
+  const path = "C:\\repo\\src\\file.ts";
+  const ui = render(() => (
+    <FilePane
+      kind="editor"
+      tab={{ ...tab, path }}
+      visible
+      workspace={{ kind: "local" }}
+      registerCapabilities={() => () => {}}
+    />
+  ));
+  const editor = await ui.findByRole<HTMLTextAreaElement>("textbox");
+  const read = vi.mocked(editorCommands.fsReadEditorFile);
+  notifyRepositoryChanged("C:/repo", null);
+  requestFileRefresh("C:/other", null, ["src/file.ts"]);
+  requestFileRefresh("C:/repo", null, ["src/other.ts"]);
+  requestFileRefresh("C:/repo", { kind: "wsl", distro: "Debian" }, [
+    "src/file.ts",
+  ]);
+  expect(read).toHaveBeenCalledOnce();
+
+  read.mockResolvedValueOnce({
+    file: { kind: "text", content: "restored\n", mtime: 2, size: 9 },
+    version: { hash: "restored", size: 9 },
+  });
+  requestFileRefresh("C:/repo/", null, ["src/file.ts", "src/other.ts"]);
+  await vi.waitFor(() => {
+    flush();
+    expect(editor.value).toBe("restored\n");
+  });
+  ui.unmount();
+  requestFileRefresh("C:/repo", null, ["src/file.ts"]);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the draft of a removed file inside a collapsed untracked directory", async () => {
+  vi.mocked(commands.fsWatchAdd).mockRejectedValueOnce("watch unavailable");
+  vi.mocked(commands.fsCanonicalize).mockResolvedValueOnce(
+    "/repo/generated/deep/file.ts",
+  );
+  const ui = render(() => (
+    <FilePane
+      kind="editor"
+      tab={{ ...tab, path: "/link/deep/file.ts" }}
+      visible
+      registerCapabilities={() => () => {}}
+    />
+  ));
+  const editor = await ui.findByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.input(editor, { target: { value: "my draft" } });
+  flush();
+  const read = vi.mocked(editorCommands.fsReadEditorFile);
+  requestFileRefresh("/repo", null, ["gen/", "generated-more/", "generated"]);
+  expect(read).toHaveBeenCalledOnce();
+  read.withImplementation(
+    async () => {
+      throw new Error("file removed");
+    },
+    () => requestFileRefresh("/repo", null, ["generated/"]),
+  );
+  expect(read).toHaveBeenCalledTimes(2);
+  await ui.findByText("File is unavailable on disk");
+  expect(editor.value).toBe("my draft");
+  expect(editorCommands.fsSaveEditorFile).not.toHaveBeenCalled();
+});
+
+it("keeps a WSL draft on discard and only accepts a matching distro and path", async () => {
+  native.windows = true;
+  vi.mocked(commands.fsWatchAdd).mockRejectedValueOnce("watch unavailable");
+  const env = { kind: "wsl", distro: "Debian" } as const;
+  const ui = render(() => (
+    <FilePane
+      kind="editor"
+      tab={{ ...tab, path: "/repo/src/file.ts" }}
+      visible
+      workspace={env}
+      registerCapabilities={() => () => {}}
+    />
+  ));
+  const editor = await ui.findByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.input(editor, { target: { value: "my draft\n" } });
+  flush();
+  const read = vi.mocked(editorCommands.fsReadEditorFile);
+  requestFileRefresh("/repo", null, ["src/file.ts"]);
+  requestFileRefresh("/repo", { kind: "wsl", distro: "Ubuntu" }, [
+    "src/file.ts",
+  ]);
+  requestFileRefresh("/repo", env, ["src\\file.ts", "src/FILE.ts"]);
+  expect(read).toHaveBeenCalledOnce();
+
+  read.mockResolvedValueOnce({
+    file: { kind: "text", content: "restored\n", mtime: 2, size: 9 },
+    version: { hash: "restored", size: 9 },
+  });
+  requestFileRefresh("/repo", env, ["src/file.ts", "untracked.txt"]);
+  await ui.findByText("File changed on disk");
+  expect(editor.value).toBe("my draft\n");
+  expect(editorCommands.fsSaveEditorFile).not.toHaveBeenCalled();
+});
+
 it("moves a dirty buffer and filesystem observers with a retargeted tab", async () => {
   const [currentTab, setTab] = createSignal(tab);
   let capabilities: PaneCapabilities["editor"] | undefined;
@@ -235,6 +349,48 @@ it("moves a dirty buffer and filesystem observers with a retargeted tab", async 
     "my draft\n",
     native.version,
     env,
+  );
+});
+
+it("keeps a draft for equivalent workspace snapshots and resets it for another distro", async () => {
+  const env = { kind: "wsl" as const, distro: "Debian" };
+  const [workspace, setWorkspace] = createSignal(env);
+  const ui = render(() => (
+    <FilePane
+      kind="editor"
+      tab={tab}
+      visible
+      workspace={workspace()}
+      registerCapabilities={() => () => {}}
+    />
+  ));
+  const editor = await ui.findByRole("textbox", { name: "File editor" });
+  fireEvent.input(editor, { target: { value: "my draft\n" } });
+  setWorkspace({ ...env });
+  flush();
+  expect(ui.getByDisplayValue("my draft")).toBe(editor);
+  expect(commands.fsWatchAdd).toHaveBeenCalledOnce();
+  expect(commands.fsWatchRemove).not.toHaveBeenCalledWith(
+    ["/root"],
+    [tab.path],
+    env,
+  );
+
+  const next = { kind: "wsl", distro: "Ubuntu" } as const;
+  setWorkspace(next);
+  flush();
+  expect(await ui.findByDisplayValue("on disk")).toBeTruthy();
+  expect(commands.fsWatchAdd).toHaveBeenLastCalledWith(
+    ["/root"],
+    [tab.path],
+    next,
+  );
+  await vi.waitFor(() =>
+    expect(commands.fsWatchRemove).toHaveBeenCalledWith(
+      ["/root"],
+      [tab.path],
+      env,
+    ),
   );
 });
 

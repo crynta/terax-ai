@@ -155,6 +155,86 @@ it("deduplicates in-flight create requests and opens a pinned local theme tab", 
   ]);
 });
 
+it("round trips a newly written starter theme through an editor save", async () => {
+  const { errors } = mount();
+  emit(THEME_EDIT_EVENT, { action: "create" });
+  await vi.waitFor(() => expect(mocks.focus).toHaveBeenCalledOnce());
+  const [file, content] = commands.fsWriteFile.mock.calls[0];
+  const [starter] = commands.themesCustomSave.mock.calls[0];
+  expect(JSON.parse(content)).toEqual(starter);
+  commands.themesCustomGet.mockResolvedValueOnce(starter);
+  commands.fsReadFile.mockResolvedValueOnce({ kind: "text", content });
+  emit("fs:file-written", { source: "editor", path: file });
+  await vi.waitFor(() =>
+    expect(commands.themesCustomSave.mock.calls).toEqual([
+      [starter, true],
+      [starter, null],
+    ]),
+  );
+  expect(commands.fsWriteFile).toHaveBeenCalledOnce();
+  expect(commands.fsReadFile).toHaveBeenCalledExactlyOnceWith(file, null, null);
+  expect(errors).not.toHaveBeenCalled();
+});
+
+it("reads the next editor save after a pending theme update fails", async () => {
+  const { errors } = mount();
+  const failure = new Error("Could not save theme");
+  let reject!: (error: Error) => void;
+  commands.themesCustomSave.mockImplementationOnce(
+    () =>
+      new Promise<never>((_, fail) => {
+        reject = fail;
+      }),
+  );
+  for (const name of ["First", "Second"]) {
+    commands.fsReadFile.mockResolvedValueOnce({
+      kind: "text",
+      content: JSON.stringify({ ...custom, name }),
+    });
+    emit("fs:file-written", { source: "editor", path });
+  }
+
+  await vi.waitFor(() =>
+    expect(commands.themesCustomSave).toHaveBeenCalledOnce(),
+  );
+  expect(commands.fsReadFile).toHaveBeenCalledOnce();
+  reject(failure);
+  await vi.waitFor(() =>
+    expect(commands.themesCustomSave).toHaveBeenCalledTimes(2),
+  );
+  expect(errors).toHaveBeenCalledExactlyOnceWith(failure);
+  expect(
+    commands.themesCustomSave.mock.calls.map(([theme]) => theme.name),
+  ).toEqual(["First", "Second"]);
+});
+
+it.each([
+  ["a binary file", { kind: "binary", size: 15 }],
+  ["broken JSON", { kind: "text", content: "{" }],
+  [
+    "invalid variants",
+    { kind: "text", content: JSON.stringify({ ...custom, variants: {} }) },
+  ],
+])(
+  "keeps the previous theme and accepts the next save after %s",
+  async (_, file) => {
+    const { errors } = mount();
+    const fixed = { ...custom, name: "Repaired" };
+    commands.fsReadFile
+      .mockResolvedValueOnce(file)
+      .mockResolvedValueOnce({ kind: "text", content: JSON.stringify(fixed) });
+    emit("fs:file-written", { source: "editor", path });
+    emit("fs:file-written", { source: "editor", path });
+    await vi.waitFor(() =>
+      expect(commands.themesCustomSave).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: custom.id, name: fixed.name }),
+        null,
+      ),
+    );
+    expect(errors).toHaveBeenCalledOnce();
+  },
+);
+
 it("focuses an open edit without rewriting it and ignores an untrusted request ID", async () => {
   mount(localWorkspace, {
     activeTabId: 1,

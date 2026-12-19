@@ -174,7 +174,15 @@ export function App(props: {
     return tab?.kind === "terminal" ? tab : undefined;
   };
   const blockTab = () => !!activeTerminal()?.blocks;
-  const [home, setHome] = createSignal<string | null>(null);
+  const [resolvedHome, setHome] = createSignal<{
+    env: WorkspaceEnv;
+    path: string;
+  }>();
+  // The new workspace can render before effects for the previous one clean up.
+  const home = createMemo(() => {
+    const value = resolvedHome();
+    return value && value.env === environment() ? value.path : null;
+  });
   const [zen, setZen] = createSignal(false);
   const streamToken = native ? useStateStreamToken() : undefined;
   createAgentDecisionReadiness(
@@ -215,16 +223,20 @@ export function App(props: {
   createEffect(
     () =>
       awaitingProvider() && providers.ready()
-        ? providers.configured()
+        ? {
+            configured: providers.configured(),
+            open: assistantVisible() || mini(),
+          }
         : undefined,
-    (configured) => {
-      if (configured === undefined) return;
+    (status) => {
+      if (!status) return;
       setAwaitingProvider(false);
-      if (!configured) {
-        setAssistantVisible(true);
-        setMini(false);
+      if (!status.configured) {
         setSelection(undefined);
         setAttachment(undefined);
+        if (!status.open) return;
+        setAssistantVisible(true);
+        setMini(false);
         settings("models");
       }
     },
@@ -253,13 +265,17 @@ export function App(props: {
   }
 
   const toggleAssistant = () => {
-    if (assistantVisible() && providers.configured())
-      setAssistantVisible(false);
+    if (assistantVisible() && (!blockTab() || providers.configured()))
+      setInputMode("shell");
     else openAssistant();
   };
   const setInputMode = (mode: InputMode) => {
-    if (mode === "ai") openAssistant();
-    else setAssistantVisible(false);
+    if (mode === "ai") return openAssistant();
+    setAssistantVisible(false);
+    if (blockTab()) return;
+    // Return to the editing surface without activating a search field.
+    const pane = paneRuntime.terminal() ?? paneRuntime.editor();
+    pane?.search?.focus();
   };
   const [visible, setVisible] = createSignal<{
     tab: number;
@@ -329,15 +345,16 @@ export function App(props: {
   const repo = repository.summary;
   createEffect(environment, (env) => {
     let current = true;
-    setHome(null);
     if (native && env) {
       const read =
         env.kind === "wsl" ? commands.wslHome(env.distro) : homeDir();
       void read
         .then((path) => {
-          if (current) setHome(path.replaceAll("\\", "/"));
+          if (current) setHome({ env, path: path.replaceAll("\\", "/") });
         })
-        .catch(reportError);
+        .catch((error) => {
+          if (current) reportError(error);
+        });
     }
     return () => {
       current = false;
@@ -907,7 +924,10 @@ export function App(props: {
                 <div
                   data-terminal-area=""
                   aria-hidden="true"
-                  class="zoom-exempt pointer-events-none absolute inset-0 overflow-hidden"
+                  class={[
+                    "zoom-exempt pointer-events-none absolute inset-0 overflow-hidden",
+                    !activeTerminal() && "opacity-0",
+                  ]}
                 />
                 <For each={panels()} keyed={(tab) => tab.id}>
                   {(tab) => (

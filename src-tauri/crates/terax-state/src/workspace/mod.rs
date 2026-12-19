@@ -807,15 +807,7 @@ impl Workspace {
             }
             OpenTab::Editor { path, pin } => {
                 validate_name(&path)?;
-                let matches = tabs.iter().enumerate().filter(|(_, tab)| {
-                    matches!(&tab.kind, TabKind::Editor { path: candidate, .. } if *candidate == path)
-                });
-                let existing = if pin {
-                    matches.map(|(index, _)| index).next()
-                } else {
-                    preferred_match(matches)
-                };
-                if let Some(index) = existing {
+                if let Some(index) = editor_index(&self.spaces[space_index], &path, pin) {
                     let tab = &mut self.spaces[space_index].tabs[index];
                     if pin {
                         tab.pin();
@@ -1095,7 +1087,7 @@ impl Workspace {
                 self.spaces.iter().filter(|space| {
                     space.meta.env == *env && space.tabs.iter().any(|tab| {
                         matches!(&tab.kind, TabKind::Editor { path, .. } | TabKind::Markdown { path, .. }
-                            if suffix_under(&normalize_path(path), &from).is_some())
+                            if suffix_under(&normalize_path(path), &from, env).is_some())
                     })
                 }).map(|space| space.meta.id.clone()).collect()
             }
@@ -1318,7 +1310,7 @@ impl Workspace {
                         &mut tab.kind
                     {
                         let normalized = normalize_path(path);
-                        if let Some(suffix) = suffix_under(&normalized, &from) {
+                        if let Some(suffix) = suffix_under(&normalized, &from, &env) {
                             *path = format!("{to}{suffix}");
                             tab.title = path.rsplit('/').next().unwrap_or(path).to_owned();
                         }
@@ -1407,6 +1399,41 @@ impl Tab {
     }
 }
 
+fn editor_index(space: &Space, path: &str, pin: bool) -> Option<usize> {
+    // A restored workspace can already contain both spellings with different edits.
+    let exact = editor_match(&space.tabs, pin, |candidate| candidate == path);
+    if exact.is_some() || space.meta.env != WorkspaceEnv::Local {
+        return exact;
+    }
+    let (drive, tail) = drive_path(path)?;
+    editor_match(&space.tabs, pin, |candidate| {
+        drive_path(candidate).is_some_and(|(other, rest)| {
+            drive == other && tail.split(['/', '\\']).eq(rest.split(['/', '\\']))
+        })
+    })
+}
+
+fn drive_path(path: &str) -> Option<(u8, &str)> {
+    let [drive, b':', b'/' | b'\\', ..] = path.as_bytes() else {
+        return None;
+    };
+    drive
+        .is_ascii_alphabetic()
+        .then_some((drive.to_ascii_uppercase(), &path[3..]))
+}
+
+fn editor_match(tabs: &[Tab], pin: bool, accepts: impl Fn(&str) -> bool) -> Option<usize> {
+    let mut matches = tabs
+        .iter()
+        .enumerate()
+        .filter(|(_, tab)| matches!(&tab.kind, TabKind::Editor { path, .. } if accepts(path)));
+    if pin {
+        matches.next().map(|(index, _)| index)
+    } else {
+        preferred_match(matches)
+    }
+}
+
 fn preferred_match<'a>(matches: impl Iterator<Item = (usize, &'a Tab)>) -> Option<usize> {
     let mut preview = None;
     for (index, tab) in matches {
@@ -1449,7 +1476,11 @@ fn normalize_path(path: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-fn suffix_under<'a>(path: &'a str, root: &str) -> Option<&'a str> {
+fn suffix_under<'a>(path: &'a str, root: &str, env: &WorkspaceEnv) -> Option<&'a str> {
+    let (path, root) = match (env, drive_path(path), drive_path(root)) {
+        (WorkspaceEnv::Local, Some((a, path)), Some((b, root))) if a == b => (path, root),
+        _ => (path, root),
+    };
     path.strip_prefix(root)
         .filter(|suffix| suffix.is_empty() || suffix.starts_with('/'))
 }

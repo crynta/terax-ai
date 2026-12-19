@@ -42,6 +42,7 @@ vi.mock("@/core/commands", () => ({
     openSettingsWindow: vi.fn(async () => null),
     controlFrontendReady: vi.fn(async () => {}),
     workspaceCommand: vi.fn(async () => null),
+    wslHome: vi.fn(),
     scmGetTarget: vi.fn(async () => null),
     scmPlanContext: vi.fn(async () => ({
       live: true,
@@ -76,6 +77,85 @@ afterEach(() => {
   vi.clearAllMocks();
   pendingClose.mockReturnValue(null);
   vi.unstubAllGlobals();
+});
+
+it("only uses the home of the active environment for a space without a root", async () => {
+  const [id, switchSpace] = createSignal("local");
+  let finishDebian!: (path: string) => void;
+  vi.mocked(homeDir).mockResolvedValueOnce("C:\\Users\\dev");
+  vi.mocked(commands.wslHome)
+    .mockResolvedValueOnce("/home/ubuntu")
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishDebian = resolve;
+      }),
+    );
+  vi.mocked(useTopic).mockImplementation((name) => {
+    if (name === "workspace")
+      return {
+        get value() {
+          return {
+            activeId: id(),
+            spaces: [
+              {
+                id: "local",
+                name: "Desktop",
+                root: null,
+                env: { kind: "local" },
+              },
+              {
+                id: "project",
+                name: "Project",
+                root: "C:/work",
+                env: { kind: "local" },
+              },
+              ...["Ubuntu", "Debian"].map((distro) => ({
+                id: distro,
+                name: distro,
+                root: null,
+                env: { kind: "wsl", distro },
+              })),
+            ],
+          };
+        },
+      };
+    if (name.startsWith("space:"))
+      return { value: { tabs: [], tabMru: [], activeTabId: null } };
+    return {};
+  });
+  render(() => <App registry={{ explorer: () => null }} />);
+  const roots = (space: string) =>
+    vi
+      .mocked(commands.scmPlanContext)
+      .mock.calls.filter(([spaceId]) => spaceId === space)
+      .map(([, , input]) => input.explorerRoot);
+  await vi.waitFor(() => expect(roots("local")).toContain("C:/Users/dev"));
+  switchSpace("Ubuntu");
+  flush();
+  await vi.waitFor(() => expect(roots("Ubuntu")).toContain("/home/ubuntu"));
+  expect(roots("Ubuntu")).toEqual([null, "/home/ubuntu"]);
+  switchSpace("Debian");
+  flush();
+  expect(roots("Debian")).toEqual([null]);
+  expect(commands.wslHome).toHaveBeenLastCalledWith("Debian");
+  switchSpace("project");
+  flush();
+  finishDebian("/home/debian");
+  await Promise.resolve();
+  flush();
+  expect(roots("project")).toEqual(["C:/work"]);
+  switchSpace("local");
+  flush();
+  expect(roots("local").at(-1)).toBe("/home");
+  expect(homeDir).toHaveBeenCalledTimes(2);
+  fireEvent.keyDown(document.body, { key: "t", ctrlKey: true, shiftKey: true });
+  expect(commands.workspaceCommand).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "openTab",
+      spaceId: "local",
+      tab: expect.objectContaining({ kind: "terminal", cwd: "/home" }),
+    }),
+  );
 });
 
 it("renders Rust selection, commits the keyboard switcher on modifier release, and keeps repository demand stable across snapshots", async () => {
@@ -211,6 +291,69 @@ it("keeps the same editor and undo history when its owning space becomes inactiv
   expect(view.getByRole("textbox", { name: "Draft" })).toBe(input);
   expect(input.value).toBe("unsaved change");
   expect(mounts).toBe(1);
+});
+
+it("masks the shared terminal canvas in the same update that reveals the editor", () => {
+  const [selected, select] = createSignal(1);
+  const tabs = [
+    ...[1, 2].map((id) => ({
+      id,
+      kind: "terminal",
+      title: "Shell",
+      activeLeafId: id,
+      tree: { kind: "leaf", id, cwd: "/work", slotId: null },
+      cold: false,
+    })),
+    {
+      kind: "editor",
+      id: 3,
+      title: "file.ts",
+      path: "/work/file.ts",
+      cold: false,
+    },
+  ];
+  vi.mocked(useTopic).mockImplementation((name) => {
+    if (name === "workspace")
+      return {
+        value: {
+          activeId: "a",
+          spaces: [
+            { id: "a", name: "Project", root: "/work", env: { kind: "local" } },
+          ],
+        },
+      };
+    if (name === "space:a")
+      return {
+        get value() {
+          return { tabs, activeTabId: selected(), tabMru: [1, 2, 3] };
+        },
+      };
+    return {};
+  });
+  const ui = render(() => (
+    <App
+      registry={{
+        terminal: () => null,
+        editor: () => <textarea aria-label="File" />,
+      }}
+    />
+  ));
+  const area = ui.container.querySelector<HTMLElement>("[data-terminal-area]");
+  if (!area) throw new Error("Missing shared terminal layer");
+  const canvas = document.createElement("canvas");
+  canvas.style.visibility = "visible";
+  area.append(canvas);
+  for (const id of [2, 3, 1, 3, 2]) {
+    select(id);
+    flush();
+    expect(!!ui.queryByRole("textbox", { name: "File" })).toBe(id === 3);
+    expect(area.classList.contains("opacity-0")).toBe(id === 3);
+    expect(area.hidden).toBe(false);
+    expect(ui.container.querySelector("[data-terminal-area] canvas")).toBe(
+      canvas,
+    );
+    expect(canvas.style.visibility).toBe("visible");
+  }
 });
 
 it("routes real palette selections to the focused terminal and registered explorer", async () => {
@@ -486,6 +629,174 @@ it("attaches a terminal renderer to the Rust-provisioned managed agent tab", asy
   flush();
   expect(await view.findByText("PTY leaf 91")).toBeTruthy();
 });
+
+function renderWithPendingProviderCheck() {
+  vi.mocked(useTopic).mockImplementation((name) =>
+    name === "settings" ? { value: { lspActivation: {} } } : {},
+  );
+  let finish = () => {};
+  vi.mocked(keys.settingsKeyMasks).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve([]);
+      }),
+  );
+  const ui = render(() => <App registry={{ explorer: () => null }} />);
+  return { ui, finish };
+}
+
+it.each([true, false])(
+  "opens setup after a late check only if the conversation is still requested (open: %s)",
+  async (open) => {
+    const { ui, finish } = renderWithPendingProviderCheck();
+    const toggle = () => {
+      fireEvent.keyDown(document.body, {
+        key: "<",
+        code: "Comma",
+        ctrlKey: true,
+        shiftKey: true,
+      });
+      flush();
+    };
+    toggle();
+    if (!open) toggle();
+    expect(commands.openSettingsWindow).not.toHaveBeenCalled();
+    finish();
+    await Promise.resolve();
+    flush();
+    if (open) await ui.findByRole("button", { name: "Connect provider" });
+    expect(commands.openSettingsWindow).toHaveBeenCalledTimes(open ? 1 : 0);
+  },
+);
+
+it("closes provider setup with the assistant shortcut and ignores a late availability check", async () => {
+  const { ui, finish } = renderWithPendingProviderCheck();
+  const toggle = () => {
+    fireEvent.keyDown(document.body, {
+      key: "i",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    flush();
+  };
+  const state = () =>
+    ui.container
+      .querySelector("[data-ai-input-bar]")
+      ?.getAttribute("data-state");
+  fireEvent.click(await ui.findByTitle("Open AI agent"));
+  flush();
+  expect(state()).toBe("open");
+  toggle();
+  expect(state()).toBe("closed");
+  finish();
+  await Promise.resolve();
+  flush();
+  expect(commands.openSettingsWindow).not.toHaveBeenCalled();
+  toggle();
+  await ui.findByRole("button", { name: "Connect provider" });
+  expect(commands.openSettingsWindow).toHaveBeenCalledTimes(1);
+  toggle();
+  expect(state()).toBe("closed");
+  expect(commands.openSettingsWindow).toHaveBeenCalledTimes(1);
+  toggle();
+  fireEvent.click(await ui.findByRole("button", { name: "Close AI panel" }));
+  flush();
+  expect(state()).toBe("closed");
+});
+
+it.each(["editor", "terminal", "git-history"] as const)(
+  "dismisses provider setup in %s without opening find",
+  async (kind) => {
+    const tab = {
+      id: 8,
+      kind,
+      title: "Work",
+      cold: false,
+      ...(kind === "terminal"
+        ? {
+            activeLeafId: 9,
+            blocks: false,
+            private: false,
+            cwd: "/work",
+            customTitle: null,
+            tree: { kind: "leaf", id: 9, cwd: "/work", slotId: null },
+          }
+        : kind === "editor"
+          ? {
+              path: "/work/notes.txt",
+              dirty: false,
+              preview: false,
+              overrideLanguage: null,
+            }
+          : { repoRoot: "/work" }),
+    };
+    vi.mocked(useTopic).mockImplementation(
+      (name): ReturnType<typeof useTopic> => {
+        if (name === "workspace") {
+          return {
+            value: {
+              activeId: "a",
+              spaces: [
+                {
+                  id: "a",
+                  name: "Project",
+                  root: "/work",
+                  env: { kind: "local" },
+                },
+              ],
+            },
+          };
+        }
+        if (name === "space:a")
+          return { value: { tabs: [tab], tabMru: [8], activeTabId: 8 } };
+        if (name === "settings")
+          return { value: { lspActivation: {}, lspCustomServers: [] } };
+        return {};
+      },
+    );
+    const focus = vi.fn();
+    const openSearch = vi.fn();
+    const search = <K extends typeof kind>(kind: K) => ({
+      kind,
+      focus,
+      open: openSearch,
+      setQuery: vi.fn(),
+      clearQuery: vi.fn(),
+    });
+    const ui = render(() => (
+      <App
+        registry={{
+          explorer: () => null,
+          editor(props) {
+            const capabilities = { search: search("editor"), openSearch };
+            onSettled(() => props.registerCapabilities(capabilities));
+            return <span>Pane</span>;
+          },
+          terminal(props) {
+            onSettled(() =>
+              props.registerCapabilities({ search: search("terminal") }),
+            );
+            return <span>Pane</span>;
+          },
+          "git-history"(props) {
+            onSettled(() =>
+              props.registerCapabilities({ search: search("git-history") }),
+            );
+            return <span>Pane</span>;
+          },
+        }}
+      />
+    ));
+    await ui.findByText("Pane");
+    fireEvent.click(ui.getByTitle("Open AI agent"));
+    const close = await ui.findByRole("button", { name: "Close AI panel" });
+    expect(focus).not.toHaveBeenCalled();
+    fireEvent.click(close);
+    flush();
+    expect(focus).toHaveBeenCalledTimes(kind === "git-history" ? 0 : 1);
+    expect(openSearch).not.toHaveBeenCalled();
+  },
+);
 
 it("opens Models and shows Connect provider until a cloud key or a local model is configured", async () => {
   const [local, setLocal] = createSignal(false);

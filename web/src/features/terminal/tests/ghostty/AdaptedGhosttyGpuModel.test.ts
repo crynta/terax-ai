@@ -8,6 +8,7 @@ import {
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { AdaptedGhosttyTerminalModel } from "../../ghostty/AdaptedGhosttyTerminalModel";
 import { linkUriAt } from "../../ghostty/core/ViewportLinkResolver";
+import { GhosttySearchEngine } from "../../ghostty/search/GhosttySearchEngine";
 import type { GhosttyGpuFrame } from "../../ghostty/GhosttyTerminalModel";
 
 const encoder = new TextEncoder();
@@ -186,6 +187,75 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
       }
     });
 
+    it.each([
+      ["sync", "\x1b[?2026h", "\x1b[?2026l"],
+      ["prompt", "\x1b]133;A\x07", "\x1b]133;B\x07"],
+    ])(
+      "waits for the final %s boundary in a single PTY write",
+      (kind, start, end) => {
+        const { model, write, frame } = create();
+        try {
+          frame();
+          const damage = vi.fn();
+          model.subscribeDamage(damage);
+          write(`${start}one`);
+          write(`${end}${start}two`);
+          expect(model.presentationSuppressed()).toBe(true);
+          expect(damage).not.toHaveBeenCalled();
+          write(end);
+          expect(model.presentationSuppressed()).toBe(false);
+          expect(damage).toHaveBeenCalledOnce();
+          expect(model.readText(8)).toBe(
+            kind === "prompt" ? "one\ntwo" : "onetwo",
+          );
+        } finally {
+          model.dispose();
+        }
+      },
+    );
+
+    it("keeps the new deadline when a packet both resets and restarts a hold", () => {
+      vi.useFakeTimers();
+      const { model, write, frame } = create();
+      try {
+        frame();
+        const damage = vi.fn();
+        model.subscribeDamage(damage);
+        write("\x1b[?2026hfirst");
+        vi.advanceTimersByTime(900);
+        write("\x1b[?2026l\x1b[?2026hsecond");
+        vi.advanceTimersByTime(999);
+        expect(damage).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(damage).toHaveBeenCalledOnce();
+        expect(model.presentationSuppressed()).toBe(false);
+        frame();
+        write("third");
+        expect(damage).toHaveBeenCalledTimes(2);
+      } finally {
+        model.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it("finishes nested writes from a reply before notifying the renderer", () => {
+      const { model, write, frame } = create();
+      try {
+        frame();
+        const damage = vi.fn();
+        model.subscribeDamage(damage);
+        model.setReplySink(() => {
+          write("reply content");
+          expect(damage).not.toHaveBeenCalled();
+        });
+        write("\x1b[5n");
+        expect(damage).toHaveBeenCalledOnce();
+        expect(model.readText(8)).toContain("reply content");
+      } finally {
+        model.dispose();
+      }
+    });
+
     it("honors synchronized output through deferPresentation and then delivers every change", () => {
       const { model, write, frame: consume, reader } = create();
       try {
@@ -281,6 +351,90 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
         model.dispose();
       }
     });
+
+    it("includes output coalesced with a search jump before the next draw", () => {
+      const { model, write, frame } = create(20, 4);
+      const search = new GhosttySearchEngine(model, vi.fn());
+      const damage = vi.fn(() => search.invalidate());
+      try {
+        write("ready\r\n");
+        frame();
+        model.subscribeDamage(damage);
+        search.findNext("ready");
+        expect(search.matchAt(0, 0)).toBe(2);
+        write("ready\r\n");
+        expect(damage).toHaveBeenCalledOnce();
+        search.refreshOverlay();
+        expect(search.matchAt(1, 0)).toBe(1);
+        const step = vi.spyOn(model, "stepSearch");
+        frame();
+        search.refreshOverlay();
+        expect(step).not.toHaveBeenCalled();
+      } finally {
+        search.dispose();
+        model.dispose();
+      }
+    });
+
+    it("moves search highlights with a scroll coalesced into the same draw", () => {
+      const { model, write, frame } = create(20, 4);
+      const search = new GhosttySearchEngine(model, vi.fn());
+      try {
+        write(`ready\r\n${"other\r\n".repeat(12)}`);
+        frame();
+        model.subscribeDamage(() => search.invalidate());
+        search.findNext("ready");
+        expect(search.matchAt(0, 0)).toBe(2);
+        expect(model.scrollToBottom()).toBe(true);
+        search.refreshOverlay();
+        expect(search.viewportMaskBytes()).toBeNull();
+      } finally {
+        search.dispose();
+        model.dispose();
+      }
+    });
+
+    it("keeps the scrollbar and hit testing on the same row after a search jump", () => {
+      const { model, write } = create();
+      try {
+        write(`target\r\n${"other\r\n".repeat(90)}prompt`);
+        const bottom = model.scrollPosition();
+        expect(bottom.history).toBeGreaterThan(0);
+        model.setSearchQuery("target");
+        expect(model.stepSearch(4096).totalMatches).toBe(1);
+        model.selectSearchMatch("next");
+        expect(model.bufferLineAtViewportRow(0)).toBe(0);
+        expect(model.scrollPosition().offset).toBe(bottom.history);
+        expect(model.grapheme(0, 0)).toBe("t");
+
+        model.clearSearch();
+        expect(model.scrollToBottom()).toBe(true);
+        expect(model.viewportOriginLine()).toBe(bottom.history);
+        expect(model.scrollPosition()).toEqual(bottom);
+        expect(model.grapheme(model.rows - 1, 0)).toBe("p");
+      } finally {
+        model.dispose();
+      }
+    });
+
+    it.each(["primary", "alternate"])(
+      "does not jump to matches left over from the %s screen",
+      (screen) => {
+        const { model, write } = create();
+        try {
+          if (screen === "alternate") write("\x1b[?1049h");
+          write("before target\r\n".repeat(4));
+          model.setSearchQuery("target");
+          expect(model.stepSearch(4096).totalMatches).toBe(4);
+          write(screen === "alternate" ? "\x1b[?1049l" : "\x1b[?1049h");
+          const status = model.selectSearchMatch("next");
+          expect(status.selectedIndex).toBe(-1);
+          expect(model.stepSearch(4096).totalMatches).toBe(0);
+        } finally {
+          model.dispose();
+        }
+      },
+    );
 
     it("switches formats on demand and forces full damage each way", () => {
       const { model, write } = create(20, 4);
@@ -394,6 +548,112 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
         expect(reader.rowText(after, 0).codePointAt(0)).toBe(0xf0000 + 2400);
       } finally {
         model.dispose();
+      }
+    });
+
+    it("reuses empty glyph batches and restores borrowed views after growth", () => {
+      const terminal = core.createTerminal(40, 8);
+      try {
+        terminal.setRenderFormat("gpu");
+        const empty = terminal.updateGpuRenderState().newGlyphs;
+        expect(empty.isEmpty).toBe(true);
+        expect(terminal.pendingGpuGlyphs()).toBe(empty);
+        expect(terminal.gpuGlyphTable()).toBe(empty);
+
+        terminal.write(
+          encoder.encode(
+            "\x1b]8;;https://example.com\x07界e\u0301\x1b]8;;\x07",
+          ),
+        );
+        const frame = terminal.updateGpuRenderState();
+        const glyphs = frame.newGlyphs.toArray();
+        expect(glyphs.map((glyph) => glyph.text)).toEqual(["界", "e\u0301"]);
+        expect(new TextDecoder().decode(frame.linkBytes)).toContain(
+          "https://example.com",
+        );
+        terminal.acknowledgeGpuGlyphs();
+        expect(terminal.pendingGpuGlyphs()).toBe(empty);
+        terminal.wasmMemory.grow(1);
+        const refreshed = terminal.readGpuRenderState();
+        expect(refreshed.newGlyphs).toBe(empty);
+        expect(terminal.gpuGlyphTable().toArray()).toEqual(glyphs);
+        expect(refreshed.linkOffsets.length).toBeGreaterThan(0);
+        expect(refreshed.linkLengths.length).toBe(refreshed.linkOffsets.length);
+        expect(new TextDecoder().decode(refreshed.linkBytes)).toContain(
+          "https://example.com",
+        );
+
+        terminal.setRenderFormat("soa");
+        const soa = terminal.updateRenderState();
+        expect(soa.graphemeCodepoints).toContain(0x301);
+        expect(new TextDecoder().decode(soa.linkBytes)).toContain(
+          "https://example.com",
+        );
+      } finally {
+        terminal.dispose();
+      }
+    });
+
+    it("reads the same cursor in both formats after a memory change", () => {
+      const terminal = core.createTerminal(40, 8);
+      try {
+        terminal.write(encoder.encode("\x1b[2;4H界\x1b[2;5H"));
+        const wide = terminal.updateRenderState().cursor;
+        expect(wide).toMatchObject({ row: 1, column: 4, wideTail: true });
+        terminal.setRenderFormat("gpu");
+        expect(terminal.updateGpuRenderState().cursor).toEqual(wide);
+        terminal.wasmMemory.grow(1);
+        expect(terminal.readGpuRenderState().cursor).toEqual(wide);
+
+        terminal.write(encoder.encode("\x1b[?25l\x1b[6 q\x1b[3;4H"));
+        const hidden = terminal.updateGpuRenderState().cursor;
+        expect(hidden).toMatchObject({
+          row: 2,
+          column: 3,
+          visible: false,
+          style: "bar",
+          wideTail: false,
+        });
+        terminal.setRenderFormat("soa");
+        expect(terminal.updateRenderState().cursor).toEqual(hidden);
+      } finally {
+        terminal.dispose();
+      }
+    });
+
+    it("reads consecutive event payloads and search spans across memory growth", () => {
+      const terminal = core.createTerminal(40, 8);
+      try {
+        terminal.enableSemanticMarkers(true);
+        terminal.write(
+          encoder.encode(
+            "\x1b]2;Window 界\x07\x1b]133;A\x07prompt\x1b]133;B\x07echo test\x1b]133;C\x07\r\ntarget target\x1b]133;D;17\x07",
+          ),
+        );
+        expect(terminal.drainEvents()).toMatchObject([
+          { type: "title", title: "Window 界" },
+          { type: "prompt-start", marker: 1 },
+          { type: "prompt-end" },
+          { type: "end-of-input", marker: 2 },
+          { type: "end-of-command", marker: 3, exitCode: 17 },
+        ]);
+        terminal.setSearchQuery("target");
+        const status = terminal.stepSearch(4096);
+        expect(status.totalMatches).toBe(2);
+        const spans = terminal.searchViewportMatches();
+        expect(spans).toMatchObject([
+          { row: 1, startColumn: 0, endColumn: 6 },
+          { row: 1, startColumn: 7, endColumn: 13 },
+        ]);
+        terminal.wasmMemory.grow(1);
+        expect(terminal.searchStatus()).toEqual(status);
+        expect(terminal.searchViewportMatches()).toEqual(spans);
+        terminal.write(encoder.encode("\x1b]2;Updated\x07"));
+        expect(terminal.drainEvents()).toEqual([
+          { type: "title", title: "Updated" },
+        ]);
+      } finally {
+        terminal.dispose();
       }
     });
 

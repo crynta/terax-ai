@@ -1,4 +1,8 @@
-import type { QueuedEdit_Serialize, Value } from "@/core/commands";
+import type {
+  QueuedEdit_Serialize,
+  Settings_Serialize,
+  Value,
+} from "@/core/commands";
 import type { StateValue } from "@/core/stream";
 import {
   cleanup,
@@ -10,7 +14,7 @@ import {
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ChatPane, { type ChatPaneProps } from "../ChatPane";
-import type { ChatClient } from "../runtime";
+import { chatClient, type ChatClient } from "../runtime";
 
 const TEST_SESSION = "session";
 const OTHER_SESSION = "other";
@@ -304,6 +308,41 @@ it("loads migrated history and changes settings from the model picker", async ()
   expect(view.client.aiCancelTurn).toHaveBeenCalledWith(OTHER_SESSION);
 });
 
+it("shows a saved legacy model but only offers current models for new turns", async () => {
+  const view = fixture({ models: chatClient.models }, undefined, {
+    settings: {
+      defaultModelId: "grok-build-0.1",
+      recentModelIds: ["grok-build-0.1"],
+    } as Settings_Serialize,
+  });
+  await view.findByText("Ask Terax anything");
+  const trigger = view.getByRole("button", { name: "Model" });
+  expect(trigger.textContent).toContain("Grok Build 0.1");
+  fireEvent.click(trigger);
+  const search = await screen.findByRole("searchbox", { name: "Search models" });
+  expect(screen.queryByRole("button", { name: "Grok Build 0.1" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Recent" }));
+  flush();
+  expect(screen.queryByRole("button", { name: "Grok Build 0.1" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "All" }));
+  flush();
+  fireEvent.input(search, { target: { value: "gpt-6.3-astra" } });
+  flush();
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(view.client.settingsUpdate).toHaveBeenCalledWith(
+    expect.objectContaining({ defaultModelId: "gpt-6.3-astra" }),
+    true,
+  );
+  fireEvent.input(view.getByRole("textbox", { name: "Message" }), {
+    target: { value: "Review this change" },
+  });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Send" }));
+  expect(view.client.aiStartTurn).toHaveBeenCalledWith(
+    expect.objectContaining({ modelId: "gpt-6.3-astra" }),
+  );
+});
+
 it("filters models by provider, searches with keyboard selection, and persists favorites and recents", async () => {
   const view = fixture({
     models: () => [
@@ -457,6 +496,16 @@ it("reviews original and proposed content and reports the preserved version on c
   });
 });
 
+const todoResult = {
+  type: "toolResult",
+  value: {
+    type: "tool-todo_write",
+    toolCallId: "todo-call",
+    state: "output-available",
+    output: { ok: true },
+  },
+};
+
 it("restores native todos and refreshes after a successful todo tool result", async () => {
   let todos = [{ id: "write", title: "Write coverage", status: "pending" }];
   const loadTodos = vi.fn(async () => todos);
@@ -464,19 +513,89 @@ it("restores native todos and refreshes after a successful todo tool result", as
   await view.findByText("Write coverage");
   expect(view.getByText("0/1")).toBeDefined();
   todos = [{ ...todos[0], status: "completed" }];
-  const todoResult = {
-    type: "toolResult",
-    value: {
-      type: "tool-todo_write",
-      toolCallId: "todo-call",
-      state: "output-available",
-      output: { ok: true },
-    },
-  };
   view.publish([step, todoResult]);
   await view.findByText("1/1");
   view.publish([step, todoResult, delta("All done")]);
   expect(loadTodos).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the result of a todo write when the initial read finishes last", async () => {
+  let completeFirst!: (items: Value[]) => void;
+  const first = new Promise<Value[]>((resolve) => {
+    completeFirst = resolve;
+  });
+  const task = { id: "review", title: "Check changes", status: "completed" };
+  const load = vi
+    .fn<() => Promise<Value[]>>()
+    .mockReturnValueOnce(first)
+    .mockResolvedValue([task]);
+  const view = fixture({ aiTodosLoad: load });
+  await view.findByText("Ask Terax anything");
+  view.publish([step, todoResult]);
+  await view.findByText("1/1");
+  completeFirst([{ ...task, status: "pending" }]);
+  await first;
+  flush();
+  expect(view.getByText("1/1")).toBeDefined();
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the latest todo error when the initial read rejects last", async () => {
+  let rejectFirst!: (error: Error) => void;
+  const first = new Promise<Value[]>((_, reject) => {
+    rejectFirst = reject;
+  });
+  const load = vi
+    .fn<() => Promise<Value[]>>()
+    .mockReturnValueOnce(first)
+    .mockRejectedValueOnce(new Error("Could not reload tasks"));
+  const view = fixture({ aiTodosLoad: load });
+  await view.findByText("Ask Terax anything");
+  view.publish([step, todoResult]);
+  await view.findByText("Could not reload tasks");
+  rejectFirst(new Error("Initial read failed"));
+  await expect(first).rejects.toThrow("Initial read failed");
+  flush();
+  expect(view.queryByText("Initial read failed")).toBeNull();
+  expect(view.getByText("Could not reload tasks")).toBeDefined();
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("keeps native todos scoped to the visible session when a load arrives late", async () => {
+  let completeFirst!: (items: Value[]) => void;
+  const first = new Promise<Value[]>((resolve) => {
+    completeFirst = resolve;
+  });
+  const load = vi
+    .fn(
+      async (id: string): Promise<Value[]> => [
+        { id: "same", title: `Todo for ${id}`, status: "pending" },
+      ],
+    )
+    .mockReturnValueOnce(first);
+  const view = fixture({ aiTodosLoad: load });
+  await view.findByText("Ask Terax anything");
+  expect(load).toHaveBeenCalledExactlyOnceWith(TEST_SESSION);
+
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Earlier chat" }));
+  await view.findByText(`Todo for ${OTHER_SESSION}`);
+  completeFirst([{ id: "same", title: "Stale result", status: "completed" }]);
+  await first;
+  flush();
+  expect(view.queryByText("Stale result")).toBeNull();
+  expect(view.getByText(`Todo for ${OTHER_SESSION}`)).toBeDefined();
+  expect(view.getByText("0/1")).toBeDefined();
+
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Current chat" }));
+  await view.findByText(`Todo for ${TEST_SESSION}`);
+  expect(view.queryByText(`Todo for ${OTHER_SESSION}`)).toBeNull();
+  expect(load.mock.calls).toEqual([
+    [TEST_SESSION],
+    [OTHER_SESSION],
+    [TEST_SESSION],
+  ]);
 });
 
 it("restores a draft after a preparation error before the user message was saved", async () => {
@@ -661,6 +780,123 @@ it("submits from the external composer controls and refocuses the message", asyn
   } finally {
     host.remove();
   }
+});
+
+it.each(["/", "#"])(
+  "completes %s commands without duplicating text after the caret",
+  async (prefix) => {
+    const view = fixture();
+    await view.findByText("Ask Terax anything");
+    const input = view.getByRole("textbox", {
+      name: "Message",
+    }) as HTMLTextAreaElement;
+    input.focus();
+    const draft = `${prefix}plan later\n𠮷田`;
+    fireEvent.input(input, { target: { value: draft } });
+    input.setSelectionRange(3, 3);
+    fireEvent.keyUp(input, { key: "ArrowLeft" });
+    await view.findByRole("option", { name: `${prefix}plan · Plan mode` });
+    fireEvent.keyDown(input, { key: "Tab" });
+    flush();
+    expect(input.value).toBe(draft);
+    expect(input.selectionStart).toBe(5);
+    expect(input.selectionEnd).toBe(5);
+    fireEvent.select(input);
+    flush();
+    expect(view.queryByRole("listbox")).toBeNull();
+    expect(view.client.aiStartTurn).not.toHaveBeenCalled();
+  },
+);
+
+it.each([true, false])(
+  "keeps the submitted draft in sync with native completion (input event %s)",
+  async (dispatchInput) => {
+    const view = fixture();
+    await view.findByText("Ask Terax anything");
+    const input = view.getByRole("textbox", {
+      name: "Message",
+    }) as HTMLTextAreaElement;
+    input.focus();
+    fireEvent.input(input, { target: { value: "/clauzzz later" } });
+    input.setSelectionRange(5, 5);
+    fireEvent.keyUp(input, { key: "ArrowLeft" });
+    const choice = await view.findByRole("option", {
+      name: /Delegate to Claude Code/,
+    });
+    const insert = vi.fn((_command: string, _showUI: boolean, text: string) => {
+      expect(input.selectionStart).toBe(0);
+      expect(input.selectionEnd).toBe(8);
+      input.setRangeText(text, 0, 8, "end");
+      if (dispatchInput) fireEvent.input(input, { inputType: "insertText" });
+      return true;
+    });
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: insert,
+    });
+    try {
+      fireEvent.click(choice);
+      flush();
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
+    expect(insert).toHaveBeenCalledWith("insertText", false, "/claude-code");
+    expect(input.value).toBe("/claude-code later");
+    expect(view.queryByRole("listbox")).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(view.client.aiStartTurn).toHaveBeenCalledWith(
+        expect.objectContaining({ text: "/claude-code later" }),
+      ),
+    );
+  },
+);
+
+it("keeps a later focus change after accepting a command", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  const input = view.getByRole("textbox", {
+    name: "Message",
+  }) as HTMLTextAreaElement;
+  input.focus();
+  fireEvent.input(input, { target: { value: "/pl" } });
+  fireEvent.click(
+    await view.findByRole("option", { name: "/plan · Plan mode" }),
+  );
+  flush();
+  const next = view.getByRole("button", { name: "Attach files" });
+  next.focus();
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+  expect(document.activeElement).toBe(next);
+  expect(input.value).toBe("/plan ");
+});
+
+it("handles plan commands locally and forwards ordinary text once", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  const input = view.getByRole("textbox", {
+    name: "Message",
+  }) as HTMLTextAreaElement;
+  for (const [command, enabled] of [
+    ["/plan ", true],
+    ["#PLAN off", false],
+    ["#plan ", true],
+    ["/plan exit", false],
+  ] as const) {
+    fireEvent.input(input, { target: { value: command } });
+    flush();
+    fireEvent.keyDown(input, { key: "Enter" });
+    flush();
+    expect(input.value).toBe("");
+    expect(!!view.queryByText("Plan mode")).toBe(enabled);
+    expect(view.client.aiStartTurn).not.toHaveBeenCalled();
+  }
+  fireEvent.input(input, { target: { value: "explain /plan please" } });
+  flush();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(view.client.aiStartTurn).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ text: "explain /plan please", planMode: false }),
+  );
 });
 
 it("opens the slash and file pickers from the caret and removes an escaped file query", async () => {

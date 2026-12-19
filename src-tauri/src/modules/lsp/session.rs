@@ -346,23 +346,22 @@ mod tests {
 
     #[test]
     fn a_deadline_wait_returns_at_the_deadline_without_a_polling_loop() {
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args(["-c", "sleep 30"]);
-        let child = SharedChild::spawn(&mut cmd).expect("spawn");
+        // A shell may fork sleep, leaving a grandchild holding the test's output pipes.
+        let child = SharedChild::spawn(Command::new("sleep").arg("30")).expect("spawn");
         let started = Instant::now();
-        let waited = child
-            .wait_deadline(started + Duration::from_millis(150))
-            .expect("wait");
-        assert!(waited.is_none());
-        assert!(started.elapsed() >= Duration::from_millis(140));
-        let _ = child.kill();
-        let _ = child.wait();
+        let waited = child.wait_deadline(started + Duration::from_millis(150));
+        let elapsed = started.elapsed();
+        child.kill().expect("kill sleep");
+        child.wait().expect("reap sleep");
+
+        assert!(waited.expect("wait_deadline").is_none());
+        assert!(elapsed >= Duration::from_millis(140));
     }
 
     #[test]
     fn drop_kills_child() {
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args(["-c", "sleep 30"]).stdin(Stdio::piped());
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30").stdin(Stdio::piped());
         let child = Arc::new(SharedChild::spawn(&mut cmd).expect("spawn"));
         let stdin = child.take_stdin();
         let session = dummy_session(child.clone(), stdin);

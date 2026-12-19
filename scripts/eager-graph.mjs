@@ -6,10 +6,11 @@
 // the eager graph and the first local file that pulls each.
 //
 // CLI:  node scripts/eager-graph.mjs [entry] [comma,separated,watchlist]
-// Used as a library by src/app/eager-budget.test.ts to lock the startup budget.
-import { readFileSync, existsSync, statSync } from "node:fs";
-import { dirname, resolve, join } from "node:path";
+// Used by web/src/app/tests/eager-budget.test.ts to lock the startup budget.
+import { readFileSync, statSync } from "node:fs";
+import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseSync } from "vite";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const srcAlias = join(root, "web/src");
@@ -25,34 +26,42 @@ export const DEFAULT_WATCH = [
   "xterm",
 ];
 
-const exts = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs"];
+const exts = [".ts", ".tsx", ".js", ".jsx", ".mjs"];
+function isFile(path) {
+  return statSync(path, { throwIfNoEntry: false })?.isFile();
+}
+
 function resolveLocal(spec, fromFile) {
   let base;
   if (spec.startsWith("@/")) base = join(srcAlias, spec.slice(2));
   else if (spec.startsWith(".")) base = resolve(dirname(fromFile), spec);
   else return null; // bare package
-  for (const e of exts) {
-    const p = base + e;
-    if (e && existsSync(p) && statSync(p).isFile()) return p;
-  }
-  for (const e of exts.slice(1)) {
-    const p = join(base, "index" + e);
-    if (existsSync(p) && statSync(p).isFile()) return p;
+  if (exts.includes(extname(base)) && isFile(base)) return base;
+  for (const prefix of [base, join(base, "index")]) {
+    for (const ext of exts) {
+      const file = prefix + ext;
+      if (isFile(file)) return file;
+    }
   }
   return null;
 }
 
-const STATIC_IMPORT =
-  /(?:^|\n)\s*import\s+(?!type[\s{])(?:[^"';]*?from\s*)?["']([^"']+)["']/g;
-const STATIC_EXPORT_FROM =
-  /(?:^|\n)\s*export\s+(?!type[\s{])[^"';]*?from\s*["']([^"']+)["']/g;
+function isTypeOnly(node) {
+  return node.importKind === "type" || node.exportKind === "type";
+}
 
-function staticSpecs(code) {
+function staticSpecs(file) {
+  const { program, errors } = parseSync(file, readFileSync(file, "utf8"));
+  if (errors.length) throw new Error(`${file}: ${errors[0].message}`);
+
   const specs = new Set();
-  for (const re of [STATIC_IMPORT, STATIC_EXPORT_FROM]) {
-    re.lastIndex = 0;
-    let m;
-    while ((m = re.exec(code))) specs.add(m[1]);
+  for (const statement of program.body) {
+    // At module scope only imports and re-exports have a source. Empty
+    // specifier lists can still load a module for its side effects.
+    if (!statement.source || isTypeOnly(statement)) continue;
+    const { specifiers } = statement;
+    if (specifiers?.length && specifiers.every(isTypeOnly)) continue;
+    specs.add(statement.source.value);
   }
   return [...specs];
 }
@@ -71,13 +80,7 @@ export function traceEager(entry, watch = DEFAULT_WATCH) {
     const file = queue.shift();
     if (seen.has(file)) continue;
     seen.add(file);
-    let code;
-    try {
-      code = readFileSync(file, "utf8");
-    } catch {
-      continue;
-    }
-    for (const spec of staticSpecs(code)) {
+    for (const spec of staticSpecs(file)) {
       const local = resolveLocal(spec, file);
       if (local) {
         queue.push(local);
@@ -85,7 +88,7 @@ export function traceEager(entry, watch = DEFAULT_WATCH) {
       }
       const pkg = pkgOf(spec, watch);
       if (pkg && !hits.has(pkg)) {
-        hits.set(pkg, { spec, file: file.replace(root + "/", "") });
+        hits.set(pkg, { spec, file: relative(root, file).split(sep).join("/") });
       }
     }
   }
