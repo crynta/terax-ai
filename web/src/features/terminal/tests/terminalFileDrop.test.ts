@@ -32,6 +32,8 @@ it.each([
   ["\\\\wsl.localhost\\Ubuntu\\home\\me", "/home/me"],
   ["\\\\wsl$\\Ubuntu", "/"],
   ["/home/me", "/home/me"],
+  ["/home/me/a\\b", "/home/me/a\\b"],
+  ["\\\\wsl$\\Debian\\home\\me", "\\\\wsl$\\Debian\\home\\me"],
 ])("maps the dropped host path %s into the WSL namespace", (path, expected) => {
   expect(workspacePath(path, { kind: "wsl", distro: "Ubuntu" })).toBe(expected);
 });

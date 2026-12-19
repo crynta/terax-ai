@@ -31,6 +31,7 @@ export function workspacePath(
   if (share && share[1].toLowerCase() === workspace.distro.toLowerCase()) {
     return normalized.slice(share[0].length) || "/";
   }
+  if (!/^[a-z]:\//i.test(normalized)) return path;
   return normalized.replace(
     /^([a-z]):\//i,
     (_, drive: string) => `/mnt/${drive.toLowerCase()}/`,
@@ -70,6 +71,7 @@ export function createTerminalFileDrop(
       ghosttyPtyIdForLeaf(leaf) === id &&
       document.querySelector(`[data-terminal-drop-leaf="${leaf}"]`) !== null;
     // Callbacks on the same lookup run in drop order, independently per PTY.
+    const workspace = options.workspace?.();
     let lookup = pending.get(id);
     if (!lookup) {
       lookup = commands.ptySessionShell(id);
@@ -83,9 +85,7 @@ export function createTerminalFileDrop(
         const dialect = shellDialect(shell);
         if (dialect === null)
           throw new Error("File drops are unavailable for this shell.");
-        const converted = paths.map((path) =>
-          workspacePath(path, options.workspace?.()),
-        );
+        const converted = paths.map((path) => workspacePath(path, workspace));
         pasteIntoGhosttySession(leaf, formatDroppedPaths(converted, dialect));
       })
       .catch((error: unknown) => {
