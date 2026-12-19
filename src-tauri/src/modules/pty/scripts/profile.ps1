@@ -80,8 +80,6 @@ function global:__terax_install_readline {
 function global:prompt {
     $promptStatus = $?
     __terax_install_readline
-    # $LASTEXITCODE outlives the native command that set it, so it only
-    # explains a failure: a successful command is 0.
     if ($promptStatus) {
         $lec = 0
     } elseif ((Test-Path Variable:LASTEXITCODE) -and $null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {

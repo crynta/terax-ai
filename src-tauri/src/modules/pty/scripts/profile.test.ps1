@@ -23,8 +23,6 @@ if (-not $second.Contains(']133;D;17') -or $global:LASTEXITCODE -ne 17) {
     throw 'The prompt did not preserve the last native exit code'
 }
 
-# $LASTEXITCODE survives later commands: a successful one is 0, not the old
-# native code.
 Write-Output 'ok' | Out-Null
 $third = prompt
 if (-not $third.Contains(']133;D;0')) {
