@@ -109,6 +109,10 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
         return Ok(ReadResult::Binary { size });
     }
 
+    if bytes.starts_with(b"%PDF-") {
+        return Ok(ReadResult::Binary { size });
+    }
+
     match String::from_utf8(bytes) {
         Ok(content) => Ok(ReadResult::Text {
             content,
