@@ -197,6 +197,34 @@ fn move_refuses_to_replace_a_directory() {
 }
 
 #[test]
+fn rename_changes_directory_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("docs");
+    std::fs::create_dir(&from).unwrap();
+    rename(&from, &dir.path().join("Docs")).unwrap();
+    assert_eq!(
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .file_name(),
+        "Docs"
+    );
+}
+
+#[test]
+fn move_keeps_distinct_hard_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("original");
+    let to = dir.path().join("link");
+    std::fs::write(&from, b"payload").unwrap();
+    std::fs::hard_link(&from, &to).unwrap();
+    conflict(move_path(dir.path(), &from, &to, None).unwrap());
+    assert!(from.exists() && to.exists());
+}
+
+#[test]
 fn move_allows_a_case_only_rename() {
     let dir = tempfile::tempdir().unwrap();
     let from = dir.path().join("notes.md");
