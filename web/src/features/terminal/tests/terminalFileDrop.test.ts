@@ -1,7 +1,7 @@
 import { createExplorerDrag } from "@/features/explorer/drag";
 import { createRoot, flush } from "solid-js";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { createTerminalFileDrop } from "../terminalFileDrop";
+import { createTerminalFileDrop, workspacePath } from "../terminalFileDrop";
 
 const mocks = vi.hoisted(() => ({
   ptySessionShell: vi.fn(),
@@ -24,6 +24,23 @@ vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+it.each([
+  ["C:\\Users\\me\\a b.txt", "/mnt/c/Users/me/a b.txt"],
+  ["D:/work", "/mnt/d/work"],
+  ["\\\\wsl.localhost\\Ubuntu\\home\\me", "/home/me"],
+  ["\\\\wsl$\\Ubuntu", "/"],
+  ["/home/me", "/home/me"],
+])("maps the dropped host path %s into the WSL namespace", (path, expected) => {
+  expect(workspacePath(path, { kind: "wsl", distro: "Ubuntu" })).toBe(expected);
+});
+
+it("leaves dropped paths alone outside a WSL workspace", () => {
+  expect(workspacePath("C:\\Users\\me", { kind: "local" })).toBe(
+    "C:\\Users\\me",
+  );
+  expect(workspacePath("/home/me", undefined)).toBe("/home/me");
 });
 
 it("targets only terminal leaves, quotes paths for the live shell and drops obsolete results", async () => {
