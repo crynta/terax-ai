@@ -48,6 +48,17 @@ describe("segmentsFromCwd", () => {
     ]);
   });
 
+  it("keeps a UNC share as one root segment", () => {
+    expect(shape("\\\\server\\share\\project\\src", null)).toEqual([
+      { label: "//server/share", fullPath: "//server/share", isHome: false },
+      { label: "project", fullPath: "//server/share/project", isHome: false },
+      { label: "src", fullPath: "//server/share/project/src", isHome: false },
+    ]);
+    expect(shape("//server/share", null)).toEqual([
+      { label: "//server/share", fullPath: "//server/share", isHome: false },
+    ]);
+  });
+
   it("normalizes backslash separators", () => {
     expect(shape("C:\\Users\\me\\proj", null).map((s) => s.label)).toEqual([
       "C:",
