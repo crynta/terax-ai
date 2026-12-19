@@ -35,7 +35,6 @@ const NATIVE_ARCH = (() => {
   }
 })();
 
-// Tauri names 64-bit ARM packages arm64 (deb) and aarch64 (rpm).
 export function distroCommand(
   distro: Distro,
   version: string,
