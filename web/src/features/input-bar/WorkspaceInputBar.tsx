@@ -128,6 +128,8 @@ export function WorkspaceInputBar(props: {
   native: boolean;
   prompt?: Component<{ leafId: number; focused: boolean; shortcut: string }>;
   leafId?: number;
+  /** Shell program of the active terminal, when the host can resolve it. */
+  shellName?: (leafId: number) => Promise<string | null>;
   shortcut?: string;
   attachment?: string;
   consumeAttachment?(): void;
@@ -174,8 +176,12 @@ export function WorkspaceInputBar(props: {
       if (assistant) setChatLoaded(true);
       if (open && terminal && props.native && !shellRequested) {
         shellRequested = true;
-        void commands
-          .ptyShellName()
+        const lookup = props.shellName;
+        const request =
+          lookup && props.leafId !== undefined
+            ? lookup(props.leafId)
+            : commands.ptyShellName();
+        void request
           .then((value) => {
             if (!disposed) setShell(value || undefined);
           })
