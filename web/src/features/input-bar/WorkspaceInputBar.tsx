@@ -128,7 +128,6 @@ export function WorkspaceInputBar(props: {
   native: boolean;
   prompt?: Component<{ leafId: number; focused: boolean; shortcut: string }>;
   leafId?: number;
-  /** Shell program of the active terminal, when the host can resolve it. */
   shellName?: (leafId: number) => Promise<string | null>;
   shortcut?: string;
   attachment?: string;
