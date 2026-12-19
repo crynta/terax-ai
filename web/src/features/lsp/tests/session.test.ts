@@ -33,8 +33,10 @@ const range = {
 
 function fakeServer(
   definition = { uri: "file:///project/definition.ts", range },
+  options: { deferInitialize?: boolean } = {},
 ) {
   let receive: Channel<ArrayBuffer>;
+  let finishInitialize: (() => void) | undefined;
   const messages: Packet[] = [];
   const publish = (message: Packet) => {
     const frame = new TextEncoder().encode(
@@ -61,17 +63,20 @@ function fakeServer(
     const message: Packet = JSON.parse(text);
     messages.push(message);
     if (message.method === "initialize") {
-      publish({
-        id: message.id,
-        result: {
-          capabilities: {
-            documentFormattingProvider: true,
-            definitionProvider: true,
-            referencesProvider: true,
-            textDocumentSync: 2,
+      const respond = () =>
+        publish({
+          id: message.id,
+          result: {
+            capabilities: {
+              documentFormattingProvider: true,
+              definitionProvider: true,
+              referencesProvider: true,
+              textDocumentSync: 2,
+            },
           },
-        },
-      });
+        });
+      if (options.deferInitialize) finishInitialize = respond;
+      else respond();
     }
     if (message.method === "textDocument/formatting")
       publish({ id: message.id, result: [{ range, newText: "let" }] });
@@ -101,6 +106,7 @@ function fakeServer(
     kill,
     publish,
     messages,
+    finishInitialize: () => finishInitialize?.(),
   };
 }
 
@@ -255,6 +261,28 @@ describe("editor language server", () => {
       ]),
     );
     expect(server.kill).toHaveBeenCalledWith(42);
+  });
+
+  it("attaches a document only after the server finishes initializing", async () => {
+    const server = fakeServer(undefined, { deferInitialize: true });
+    const service = controller(server);
+    let settled = false;
+    const opening = service.acquireDocExtension(doc(file)).then((opened) => {
+      settled = true;
+      return opened;
+    });
+    await vi.waitFor(() =>
+      expect(
+        server.messages.some(({ method }) => method === "initialize"),
+      ).toBe(true),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+    server.finishInitialize();
+    const handle = await opening;
+    expect(handle).not.toBeNull();
+    handle?.release();
+    await service.restartPresetSessions("typescript");
   });
 
   it.each([

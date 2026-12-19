@@ -152,14 +152,23 @@ export function createLspSessionController(platform: Platform) {
     const existing =
       project.find((s) => s.refs.get(uri)?.tabId === tabId) ??
       project.find((s) => !s.refs.has(uri));
-    let managed = await acquireSession(preset, rootPath, existing?.slot ?? 0);
-    for (let slot = 1; managed && !managed.closing; slot++) {
+    // The lib captures didOpen text when the editor plugin attaches and drops
+    // didChange until the client is ready, so attaching early loses every
+    // edit typed during startup and leaves the server's copy behind for good.
+    const readySession = async (slot: number) => {
+      const session = await acquireSession(preset, rootPath, slot);
+      if (!session || session.closing) return null;
+      await session.client.initializePromise;
+      return session.closing || !session.client.ready ? null : session;
+    };
+    let managed = await readySession(existing?.slot ?? 0);
+    for (let slot = 1; managed; slot++) {
       const owner = managed.refs.get(uri);
       if (!owner || owner.tabId === tabId) break;
       if (slot >= MAX_SESSIONS_PER_PRESET) return null;
-      managed = await acquireSession(preset, rootPath, slot);
+      managed = await readySession(slot);
     }
-    if (!managed || managed.closing) return null;
+    if (!managed) return null;
     const extension: Extension = [
       mod.lspInteractions({
         client: managed.client,
