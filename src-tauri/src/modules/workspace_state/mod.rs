@@ -396,6 +396,25 @@ fn boot(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn open_launch_dir(app: &AppHandle, dir: &str) -> Result<String, String> {
+    let service = app.state::<WorkspaceService>();
+    service.with_session(|session| {
+        persistence::open_live_directory(&mut session.model, dir.to_owned(), now())
+            .map_err(|error| format!("{error:?}"))?;
+        let active = session.model.active_id().unwrap_or_default().to_owned();
+        let ids = session
+            .model
+            .spaces()
+            .iter()
+            .map(|space| space.meta.id.clone())
+            .collect::<Vec<_>>();
+        if session.publish(&app.state::<StateStream>(), &ids) {
+            service.changed(session);
+        }
+        Ok(active)
+    })
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn open_pending(app: &AppHandle) -> Result<(), String> {
     let service = app.state::<WorkspaceService>();

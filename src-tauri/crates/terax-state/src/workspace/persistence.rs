@@ -460,6 +460,30 @@ pub fn boot_workspace(
     workspace: &mut Workspace,
     options: BootOptions,
 ) -> Result<(), WorkspaceError> {
+    apply_launch(workspace, options, true)
+}
+
+pub fn open_live_directory(
+    workspace: &mut Workspace,
+    dir: String,
+    now: f64,
+) -> Result<(), WorkspaceError> {
+    apply_launch(
+        workspace,
+        BootOptions {
+            explicit_launch_dir: Some(dir),
+            now,
+            ..BootOptions::default()
+        },
+        false,
+    )
+}
+
+fn apply_launch(
+    workspace: &mut Workspace,
+    options: BootOptions,
+    reuse_terminal: bool,
+) -> Result<(), WorkspaceError> {
     let BootOptions {
         explicit_launch_dir,
         launch_dir,
@@ -532,13 +556,17 @@ pub fn boot_workspace(
     let explicit = explicit_launch_dir.is_some();
     let selected = if let Some(cwd) = explicit_launch_dir {
         let target = comparable_cwd(&cwd);
-        let matching_tab = space.tabs.iter().find(|tab| match &tab.kind {
-            TabKind::Terminal(terminal) => terminal
-                .tree
-                .leaf_cwd(terminal.active_leaf_id)
-                .is_some_and(|saved| comparable_cwd(saved) == target),
-            _ => false,
-        });
+        let matching_tab = if reuse_terminal {
+            space.tabs.iter().find(|tab| match &tab.kind {
+                TabKind::Terminal(terminal) => terminal
+                    .tree
+                    .leaf_cwd(terminal.active_leaf_id)
+                    .is_some_and(|saved| comparable_cwd(saved) == target),
+                _ => false,
+            })
+        } else {
+            None
+        };
         if let Some(tab) = matching_tab {
             Some(tab.id)
         } else {

@@ -480,6 +480,13 @@ pub fn run() {
     let launch = parse_launch_target();
     let cli_dir = launch.dir.clone();
     workspace::init_launch_cwd(cli_dir.as_deref());
+    if launch.files.is_empty() {
+        if let Some(dir) = cli_dir.as_deref() {
+            if control::forward_launch(dir) {
+                return;
+            }
+        }
+    }
     let control_state = control::ControlState::default();
     let control_for_setup = control_state.clone();
 

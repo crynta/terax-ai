@@ -11,15 +11,17 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
 use terax_control_protocol::{
-    ControlDescriptor, ControlRequest, ControlResponse, FrontendRequest, FrontendResponse,
-    OpenParams, MAX_MESSAGE_BYTES, METHODS, METHOD_CAPABILITIES, METHOD_HOOK, METHOD_IDENTIFY,
-    METHOD_OPEN, METHOD_PING, PROTOCOL_VERSION, SERVER_RESPONSE_ID,
+    CallerContext, ControlDescriptor, ControlRequest, ControlResponse, FrontendRequest,
+    FrontendResponse, OpenParams, MAX_MESSAGE_BYTES, METHODS, METHOD_CAPABILITIES, METHOD_HOOK,
+    METHOD_IDENTIFY, METHOD_OPEN, METHOD_PING, PROTOCOL_VERSION, SERVER_RESPONSE_ID,
 };
 
 use crate::modules::agent_events::{self, AgentHost, HookState, TauriAgentHost};
 use crate::modules::{fs, workspace};
 
 const CONTROL_EVENT: &str = "terax:control-request";
+pub(crate) const METHOD_LAUNCH: &str = "launch";
+const LAUNCH_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const FRONTEND_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_TIMEOUT: Duration = Duration::from_secs(7);
 const MAX_PENDING_REQUESTS: usize = 32;
@@ -254,6 +256,73 @@ pub fn start(app: tauri::AppHandle, state: ControlState) -> Result<(), String> {
         return Err(format!("spawn control listener: {error}"));
     }
     Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct LaunchParams {
+    path: String,
+}
+
+pub(crate) fn forward_launch(dir: &str) -> bool {
+    let Some(descriptor) = running_descriptor() else {
+        return false;
+    };
+    let request = ControlRequest {
+        protocol: PROTOCOL_VERSION,
+        id: format!("launch-{}", std::process::id()),
+        token: descriptor.token,
+        method: METHOD_LAUNCH.to_string(),
+        params: json!({ "path": dir }),
+        caller: CallerContext::default(),
+    };
+    match send_control_request(&descriptor.address, &request) {
+        Ok(response) => response.ok,
+        Err(error) => {
+            log::warn!("could not hand the launch folder to the running instance: {error}");
+            false
+        }
+    }
+}
+
+fn running_descriptor() -> Option<ControlDescriptor> {
+    let bytes = std::fs::read(descriptor_path().ok()?).ok()?;
+    live_descriptor(&bytes, process_is_alive)
+}
+
+fn live_descriptor(bytes: &[u8], is_alive: impl Fn(u32) -> bool) -> Option<ControlDescriptor> {
+    let descriptor: ControlDescriptor = serde_json::from_slice(bytes).ok()?;
+    (descriptor.protocol == PROTOCOL_VERSION && is_alive(descriptor.pid)).then_some(descriptor)
+}
+
+fn send_control_request(
+    address: &str,
+    request: &ControlRequest,
+) -> Result<ControlResponse, String> {
+    let address: std::net::SocketAddr = address
+        .parse()
+        .map_err(|error| format!("invalid control address: {error}"))?;
+    if !address.ip().is_loopback() {
+        return Err("control address is not loopback".to_string());
+    }
+    let mut stream = TcpStream::connect_timeout(&address, LAUNCH_CONNECT_TIMEOUT)
+        .map_err(|error| format!("connect to Terax: {error}"))?;
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let mut bytes =
+        serde_json::to_vec(request).map_err(|error| format!("encode launch request: {error}"))?;
+    bytes.push(b'\n');
+    stream
+        .write_all(&bytes)
+        .map_err(|error| format!("send launch request: {error}"))?;
+    let mut line = String::new();
+    BufReader::new(stream)
+        .take((MAX_MESSAGE_BYTES + 1) as u64)
+        .read_line(&mut line)
+        .map_err(|error| format!("read launch response: {error}"))?;
+    if line.len() > MAX_MESSAGE_BYTES {
+        return Err("launch response exceeds the message limit".into());
+    }
+    serde_json::from_str(&line).map_err(|error| format!("decode launch response: {error}"))
 }
 
 fn accept_loop(listener: TcpListener, app: tauri::AppHandle, state: ControlState) {
@@ -552,6 +621,51 @@ fn route_request(
                 Err((code, message)) => ControlResponse::failure(request.id, code, message),
             }
         }
+        METHOD_LAUNCH => {
+            let params: LaunchParams = match serde_json::from_value(request.params.clone()) {
+                Ok(params) => params,
+                Err(error) => {
+                    return ControlResponse::failure(
+                        request.id,
+                        "invalid_params",
+                        format!("invalid launch parameters: {error}"),
+                    );
+                }
+            };
+            let path = match normalize_launch_target(&params.path) {
+                Ok(path) => path,
+                Err((code, message)) => {
+                    return ControlResponse::failure(request.id, code, message);
+                }
+            };
+            let Some(registry) = app.try_state::<workspace::WorkspaceRegistry>() else {
+                return ControlResponse::failure(
+                    request.id,
+                    "internal_error",
+                    "workspace registry is unavailable",
+                );
+            };
+            let path = match registry.authorize(&path) {
+                Ok(path) => fs::to_canon(path),
+                Err(error) => {
+                    return ControlResponse::failure(
+                        request.id,
+                        "path_not_accessible",
+                        error.to_string(),
+                    );
+                }
+            };
+            match crate::modules::workspace_state::open_launch_dir(app, &path) {
+                Ok(space_id) => {
+                    focus_main_window(app);
+                    ControlResponse::success(
+                        request.id,
+                        json!({ "path": path, "space_id": space_id }),
+                    )
+                }
+                Err(error) => ControlResponse::failure(request.id, "launch_failed", error),
+            }
+        }
         _ => ControlResponse::failure(request.id, "unknown_method", "unknown control method"),
     }
 }
@@ -616,6 +730,37 @@ fn normalize_open_target(
         ));
     }
     Ok((params, canonical))
+}
+
+fn normalize_launch_target(path: &str) -> Result<PathBuf, (&'static str, String)> {
+    if path.is_empty() || path.len() > 16 * 1024 {
+        return Err((
+            "invalid_params",
+            "path must contain 1-16384 bytes".to_string(),
+        ));
+    }
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|error| ("path_not_found", format!("cannot open path: {error}")))?;
+    let metadata = std::fs::metadata(&canonical)
+        .map_err(|error| ("path_not_found", format!("cannot stat path: {error}")))?;
+    if !metadata.is_dir() {
+        return Err((
+            "not_a_directory",
+            format!("path is not a directory: {}", canonical.display()),
+        ));
+    }
+    Ok(canonical)
+}
+
+fn focus_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        #[cfg(windows)]
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 fn forward_to_frontend(
