@@ -761,6 +761,12 @@ export class WebGlCellRenderer {
       const flags = this.flags[index];
       const decoration = this.decorations[index];
       const underlineStyle = decoration & 7;
+      const span =
+        this.widths[index] === 2 &&
+        column + 1 < this.cols &&
+        this.widths[index + 1] === 0
+          ? 2
+          : 1;
       if (underlineStyle !== 0) {
         const pixelLine = 1 / this.profile.metrics.deviceCellHeight;
         const patterned = underlineStyle >= 2;
@@ -769,7 +775,7 @@ export class WebGlCellRenderer {
           count++,
           column,
           row + (patterned ? 0.78 : 0.88),
-          1,
+          span,
           Math.max(pixelLine, patterned ? 0.2 : 0.05),
           this.underlineColors[index],
           1,
@@ -782,7 +788,7 @@ export class WebGlCellRenderer {
           count++,
           column,
           row + 0.5,
-          1,
+          span,
           Math.max(1 / this.profile.metrics.deviceCellHeight, 0.05),
           this.foregrounds[index],
           1,
@@ -794,7 +800,7 @@ export class WebGlCellRenderer {
           count++,
           column,
           row + 0.08,
-          1,
+          span,
           Math.max(1 / this.profile.metrics.deviceCellHeight, 0.05),
           this.foregrounds[index],
           1,
