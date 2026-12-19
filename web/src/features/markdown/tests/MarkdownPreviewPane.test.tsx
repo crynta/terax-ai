@@ -159,6 +159,9 @@ it("renders GFM, sanitized HTML and lazily highlighted fences", async () => {
   expect(view.getByRole("heading", { name: "Overview" })).toBeTruthy();
   expect(view.getByRole<HTMLInputElement>("checkbox").checked).toBe(true);
   expect(view.getByRole<HTMLInputElement>("checkbox").disabled).toBe(true);
+  expect(
+    view.getByRole("checkbox").closest("li")?.classList.contains("list-none"),
+  ).toBe(true);
   expect(view.getByRole("cell", { name: "Cable" })).toBeTruthy();
   expect(view.getByText("old").tagName).toBe("DEL");
   expect(view.getByText("inline").tagName).toBe("CODE");
