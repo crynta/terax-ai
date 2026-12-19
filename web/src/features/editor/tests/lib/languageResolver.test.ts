@@ -41,6 +41,8 @@ describe("resolveDisplayName", () => {
     expect(resolveDisplayName("App.tsx")).toBe("TypeScript React");
     expect(resolveDisplayName("main.go")).toBe("Go");
     expect(resolveDisplayName("README.md")).toBe("Markdown");
+    expect(resolveDisplayName("page.xhtml")).toBe("HTML");
+    expect(resolveDisplayName("story.mdx")).toBe("Markdown");
     expect(resolveDisplayName("query.sql")).toBe("SQL");
     expect(resolveDisplayName("Component.svelte")).toBe("Svelte");
   });
