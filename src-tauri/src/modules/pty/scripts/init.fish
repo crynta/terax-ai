@@ -91,8 +91,9 @@ function __terax_install_prompt
             printf '\e]133;B\e\\'
             return
         end
-        __terax_restore_status $__terax_status
         if functions -q __terax_user_prompt
+            # The check above reset $status; the prompt may color itself from it.
+            __terax_restore_status $__terax_status
             __terax_user_prompt
         else
             printf '%s > ' (prompt_pwd)
