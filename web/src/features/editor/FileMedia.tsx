@@ -79,7 +79,7 @@ export function FileMedia(props: {
   workspace: WorkspaceEnv | null;
   active: boolean;
 }) {
-  const workspace = createMemo(() => props.workspace, undefined, {
+  const workspace = createMemo(() => props.workspace, {
     equals: sameWorkspace,
   });
   const grant = createAssetGrant(() => props.path, workspace);
