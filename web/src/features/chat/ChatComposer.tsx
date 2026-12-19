@@ -75,6 +75,15 @@ export function ChatComposer(props: {
     () => props.workspace,
   );
   const activeIndex = () => (picker.canAccept() ? picker.index() : -1);
+  createEffect(
+    activeIndex,
+    (index) => {
+      if (index >= 0)
+        document
+          .getElementById(`${listId}-${index}`)
+          ?.scrollIntoView?.({ block: "nearest" });
+    },
+  );
   let dismissed: ReturnType<typeof composerTrigger>;
   const updatePicker = () => {
     const trigger =
