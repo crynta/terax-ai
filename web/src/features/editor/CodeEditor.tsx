@@ -54,6 +54,8 @@ const dimensions = EditorView.theme({ "&": { height: "100%" } });
 export type CodeEditorProps = EditorSource & {
   /** Initial text and subsequent externally supplied snapshots. */
   content: string;
+  /** Accessible name for the editor textbox. */
+  ariaLabel?: string;
   readOnly?: boolean;
   preferences?: EditorPreferences;
   extension?: Extension | null;
@@ -114,6 +116,9 @@ export function CodeEditor(props: CodeEditorProps) {
             readOnly.of(readOnlyMode(isReadOnly)),
             theme.of(prefs.theme),
             dimensions,
+            EditorView.contentAttributes.of({
+              "aria-label": props.ariaLabel ?? "File editor",
+            }),
             vimCompartment.of(vimMode(prefs.vimMode && !isReadOnly)),
             vimHandlersExtension(() => ({
               save,
