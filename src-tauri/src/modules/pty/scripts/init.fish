@@ -28,17 +28,10 @@ end
 set -g __TERAX_HOST (uname -n 2>/dev/null; or echo localhost)
 
 # URL-encode a path keeping `/` intact so it stays valid inside file://.
+# Escape it whole: command substitution splits on newlines, so splitting the
+# path into parts first would turn a newline inside a part into a separator.
 function __terax_urlencode_path
-    set -l parts (string split '/' -- $argv[1])
-    set -l out
-    for p in $parts
-        if test -n "$p"
-            set out $out (string escape --style=url -- $p)
-        else
-            set out $out ""
-        end
-    end
-    string join '/' $out
+    string escape --style=url -- $argv[1]
 end
 
 function __terax_restore_status
