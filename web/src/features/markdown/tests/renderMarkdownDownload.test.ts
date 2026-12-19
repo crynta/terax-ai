@@ -38,3 +38,27 @@ it("downloads a linked image without opening the link", () => {
     undefined,
   );
 });
+
+it("keeps a middle click on Download out of the external link", () => {
+  const { fragment } = renderMarkdown(
+    parseMarkdown("[![chart](./chart.png)](https://example.com)"),
+    {
+      path: "/w/readme.md",
+      boundary: "/w",
+      signal: new AbortController().signal,
+    },
+  );
+  const anchor = fragment.querySelector("a");
+  const download = fragment.querySelector("button");
+  if (!anchor || !download) throw new Error("Missing linked download");
+  const activate = vi.fn();
+  anchor.addEventListener("auxclick", activate);
+  const event = new MouseEvent("auxclick", {
+    bubbles: true,
+    cancelable: true,
+    button: 1,
+  });
+  download.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(activate).not.toHaveBeenCalled();
+});
