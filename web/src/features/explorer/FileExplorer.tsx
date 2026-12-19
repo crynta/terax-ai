@@ -1116,6 +1116,10 @@ function Explorer(props: Props & { scope: Scope }) {
         getKey={rowKey}
         rowHeight={24}
         overscan={8}
+        keepMounted={(row) =>
+          row.kind === "create" ||
+          (edit()?.kind === "rename" && edit()?.path === row.path)
+        }
         role="tree"
         tabindex={0}
         onKeyDown={keyDown}

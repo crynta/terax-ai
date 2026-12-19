@@ -817,6 +817,31 @@ it("discards a late relative path after closing the source explorer", async () =
   expect(native.readText).not.toHaveBeenCalled();
 });
 
+it("keeps the inline rename mounted while scrolling", async () => {
+  const paths = Array.from(
+    { length: 100 },
+    (_, index) => `${root}/file-${index}.txt`,
+  );
+  setNodes({
+    ...Object.fromEntries(
+      paths.map((path, index) => [path, node(`file-${index}.txt`, "file")]),
+    ),
+    [root]: { ...empty, children: paths },
+  });
+  const view = mount();
+  const first = await view.findByRole("treeitem", { name: "file-0.txt" });
+  fireEvent.click(first);
+  flush();
+  const tree = view.getByRole("tree");
+  fireEvent.keyDown(tree, { key: "F2" });
+  flush();
+  expect(view.getByRole("textbox", { name: "Rename" })).toBeTruthy();
+  tree.scrollTop = 1000;
+  fireEvent.scroll(tree);
+  flush();
+  expect(view.getByRole("textbox", { name: "Rename" })).toBeTruthy();
+});
+
 it("requires a fresh Space press to confirm trash", async () => {
   const view = mount();
   const row = await view.findByRole("treeitem", { name: "index.ts" });

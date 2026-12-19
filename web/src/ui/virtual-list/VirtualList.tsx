@@ -40,6 +40,7 @@ type Props<T> = Omit<
   rowHeight: number | ((item: T, index: number) => number);
   measure?: boolean;
   overscan?: number;
+  keepMounted?: (item: T, index: number) => boolean;
   before?: JSX.Element;
   children: (item: T, index: number) => JSX.Element;
   elementRef?: (element: HTMLDivElement) => void;
@@ -54,6 +55,7 @@ export function VirtualList<T>(props: Props<T>) {
     "rowHeight",
     "measure",
     "overscan",
+    "keepMounted",
     "before",
     "children",
     "elementRef",
@@ -128,6 +130,14 @@ export function VirtualList<T>(props: Props<T>) {
     },
   };
 
+  const kept = createMemo<Row[]>(() => {
+    const keep = props.keepMounted;
+    if (!keep) return [];
+    return layout().rows.filter((row) =>
+      keep(props.items[row.index], row.index),
+    );
+  });
+
   const visible = createMemo(() => {
     const { rows } = layout();
     const viewportHeight = height();
@@ -137,9 +147,15 @@ export function VirtualList<T>(props: Props<T>) {
     const bottom = top + viewportHeight;
     const end = rowAt(rows, bottom);
     const partiallyVisible = rows[end]?.start < bottom ? 1 : 0;
-    return rows.slice(
+    const windowed = rows.slice(
       Math.max(0, rowAt(rows, top) - padding),
       end + partiallyVisible + padding,
+    );
+    const pinned = kept();
+    if (!pinned.length) return windowed;
+    const mounted = new Set(windowed.map((row) => row.key));
+    return [...windowed, ...pinned.filter((row) => !mounted.has(row.key))].sort(
+      (a, b) => a.index - b.index,
     );
   });
 
