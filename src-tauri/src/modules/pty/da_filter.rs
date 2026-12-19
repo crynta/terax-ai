@@ -78,6 +78,8 @@ pub struct DaFilter {
     saw_output: bool,
     /// The previous thing in the stream was a query answered here.
     sentinel: bool,
+    /// Divergence of a colour OSC that outgrew `hold` and streams to `out`.
+    osc_tail: Option<OscTail>,
 }
 
 impl DaFilter {
@@ -95,6 +97,7 @@ impl DaFilter {
             cpr_replied: false,
             saw_output: false,
             sentinel: false,
+            osc_tail: None,
         }
     }
 
@@ -246,6 +249,11 @@ impl DaFilter {
                         _ => {
                             self.hold.push(b);
                             if self.hold.len() >= HOLD_MAX {
+                                // Too long to answer, so the model gets it.
+                                // Keep following its fields: a set or reset
+                                // still has to reach the colour state later
+                                // queries are answered from.
+                                self.osc_tail = OscTail::start(&self.hold[2..]);
                                 out.extend_from_slice(&self.hold);
                                 self.hold.clear();
                                 self.sentinel = false;
@@ -280,13 +288,16 @@ impl DaFilter {
                     };
                     match end {
                         None => {
+                            self.feed_osc_tail(rest);
                             out.extend_from_slice(rest);
                             break;
                         }
                         Some(at) => {
+                            self.feed_osc_tail(&rest[..at]);
                             out.extend_from_slice(&rest[..at]);
                             i += at + 1;
                             if rest[at] == BEL {
+                                self.end_osc_tail();
                                 out.push(BEL);
                                 self.state = State::Idle;
                             } else {
@@ -300,12 +311,16 @@ impl DaFilter {
                     if b == b'\\' {
                         i += 1;
                         out.extend_from_slice(&[ESC, b'\\']);
+                        self.end_osc_tail();
                         self.state = State::Idle;
                     } else if b == ESC && kind == StringKind::Dcs {
                         i += 1;
                         out.extend_from_slice(&[ESC, ESC]);
                         self.state = State::InString(kind);
                     } else {
+                        // The escape aborts the string, so a reset streamed
+                        // so far must not be applied.
+                        self.osc_tail = None;
                         self.hold.clear();
                         self.hold.push(ESC);
                         self.state = State::AfterEsc;
@@ -400,6 +415,116 @@ impl DaFilter {
         self.hold.clear();
         self.sentinel = swallowed;
         swallowed
+    }
+
+    /// Streams the bytes of a colour OSC that is no longer held.
+    fn feed_osc_tail(&mut self, bytes: &[u8]) {
+        if self.osc_tail.is_none() {
+            return;
+        }
+        for &b in bytes {
+            if matches!(b, CAN | SUB) {
+                // The model cancels the string here, so nothing after it
+                // changes the colours this filter answers from.
+                self.osc_tail = None;
+                return;
+            }
+            if let Some(tail) = self.osc_tail.as_mut() {
+                tail.feed(b);
+            }
+        }
+    }
+
+    /// Ends a streamed colour OSC, applying its colour changes.
+    fn end_osc_tail(&mut self) {
+        if let Some(mut tail) = self.osc_tail.take() {
+            tail.finish(&self.colors);
+        }
+    }
+}
+
+/// Track a streamed OSC without retaining the string. Only a query or a
+/// palette index needs exact text. A fourth byte rules out both.
+struct OscTail {
+    kind: OscTailKind,
+    field: [u8; 4],
+    len: usize,
+    changed: u8,
+}
+
+enum OscTailKind {
+    Dynamic(u8),
+    PaletteIndex,
+    PaletteSpec(Option<u8>),
+    PaletteReset,
+    DynamicReset(u8),
+}
+
+impl OscTail {
+    fn start(body: &[u8]) -> Option<Self> {
+        let at = memchr(b';', body)?;
+        let number = &body[..at];
+        let kind = match number {
+            b"10" | b"11" | b"12" => OscTailKind::Dynamic(number[1] - b'0' + 10),
+            b"4" => OscTailKind::PaletteIndex,
+            b"104" => OscTailKind::PaletteReset,
+            b"110" | b"111" | b"112" => OscTailKind::DynamicReset(number[2] - b'0' + 10),
+            _ => return None,
+        };
+        let mut tail = Self {
+            kind,
+            field: [0; 4],
+            len: 0,
+            changed: 0,
+        };
+        for &b in &body[at + 1..] {
+            tail.feed(b);
+        }
+        Some(tail)
+    }
+
+    fn feed(&mut self, b: u8) {
+        if b == b';' {
+            self.end_field();
+        } else if self.len < self.field.len() {
+            self.field[self.len] = b;
+            self.len += 1;
+        }
+    }
+
+    fn end_field(&mut self) {
+        let text = &self.field[..self.len];
+        match self.kind {
+            OscTailKind::Dynamic(slot) => {
+                if text != b"?" {
+                    self.changed |= diverged::dynamic(slot);
+                }
+                self.kind = OscTailKind::Dynamic(slot.saturating_add(1));
+            }
+            OscTailKind::PaletteIndex => self.kind = OscTailKind::PaletteSpec(parse_index(text)),
+            OscTailKind::PaletteSpec(index) => {
+                if text != b"?" {
+                    self.changed |= index.map_or(0, diverged::palette);
+                }
+                self.kind = OscTailKind::PaletteIndex;
+            }
+            OscTailKind::PaletteReset => {
+                if matches!(parse_index(text), Some(0..=15)) {
+                    self.changed |= diverged::PALETTE_THEMED;
+                }
+            }
+            OscTailKind::DynamicReset(_) => {}
+        }
+        self.len = 0;
+    }
+
+    // An abort discards the whole string, including fields before the overflow.
+    fn finish(&mut self, colors: &ColorState) {
+        self.end_field();
+        if let OscTailKind::DynamicReset(slot) = self.kind {
+            colors.clear_diverged(diverged::dynamic(slot));
+        }
+        colors.mark_diverged(self.changed);
     }
 }
 
