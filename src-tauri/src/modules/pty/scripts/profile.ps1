@@ -80,8 +80,13 @@ function global:__terax_install_readline {
 function global:prompt {
     $promptStatus = $?
     __terax_install_readline
-    $lec = if (Test-Path Variable:LASTEXITCODE) { $LASTEXITCODE } else { $null }
-    if ($null -eq $lec) { $lec = if ($promptStatus) { 0 } else { 1 } }
+    if ($promptStatus) {
+        $lec = 0
+    } elseif ((Test-Path Variable:LASTEXITCODE) -and $null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+        $lec = $LASTEXITCODE
+    } else {
+        $lec = 1
+    }
     $esc = [char]27
 
     $oscD = "$esc]133;D;$lec$esc\"

@@ -17,10 +17,16 @@ if (-not $first.Contains('original prompt')) {
     throw 'The user prompt was replaced'
 }
 
-$global:LASTEXITCODE = 17
+if ($env:OS -eq 'Windows_NT') { cmd /c exit 17 } else { /bin/sh -c 'exit 17' }
 $second = prompt
 if (-not $second.Contains(']133;D;17') -or $global:LASTEXITCODE -ne 17) {
     throw 'The prompt did not preserve the last native exit code'
+}
+
+Write-Output 'ok' | Out-Null
+$third = prompt
+if (-not $third.Contains(']133;D;0')) {
+    throw 'The prompt reported a stale native exit code for a successful command'
 }
 
 $env:TERAX_BLOCKS = '1'
