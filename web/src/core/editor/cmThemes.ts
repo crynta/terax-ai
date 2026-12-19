@@ -5,7 +5,7 @@ import { createTheme } from "@uiw/codemirror-themes";
 // Syntax palette shared by every locally-defined theme. The editor renders as
 // glass over the app surface, so `background`/`selection`/`caret` here are
 // overridden by buildSharedExtensions() — only the syntax colors really land.
-type Palette = {
+export type Palette = {
   mode: "light" | "dark";
   bg: string;
   fg: string;
@@ -320,7 +320,7 @@ export const solarizedLight = build({
   invalid: "#dc322f",
 });
 
-export const catppuccinMocha = build({
+export const catppuccinMochaPalette: Palette = {
   mode: "dark",
   bg: "#1e1e2e",
   fg: "#cdd6f4",
@@ -328,7 +328,7 @@ export const catppuccinMocha = build({
   selection: "#45475a",
   lineHighlight: "#313244",
   gutterFg: "#6c7086",
-  comment: "#6c7086",
+  comment: "#a6adc8",
   keyword: "#cba6f7",
   string: "#a6e3a1",
   number: "#fab387",
@@ -342,7 +342,9 @@ export const catppuccinMocha = build({
   heading: "#f38ba8",
   link: "#89b4fa",
   invalid: "#f38ba8",
-});
+};
+
+export const catppuccinMocha = build(catppuccinMochaPalette);
 
 export const catppuccinLatte = build({
   mode: "light",
