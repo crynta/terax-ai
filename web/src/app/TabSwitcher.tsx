@@ -1,6 +1,6 @@
 import type { SpaceView_Serialize, Tab_Serialize } from "@/core/commands";
 import { TabIcon, tabLabel } from "@/features/tabs";
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 
 export function createTabSwitcher(
   view: () => SpaceView_Serialize | undefined,
@@ -73,6 +73,15 @@ export function TabSwitcherHud(props: {
   view?: SpaceView_Serialize;
   controller: ReturnType<typeof createTabSwitcher>;
 }) {
+  let list: HTMLDivElement | undefined;
+  createEffect(() => {
+    const state = props.controller.state();
+    if (!state || !list) return;
+    const id = state.order[state.index];
+    list
+      .querySelector<HTMLElement>(`[data-tab-switcher-id="${id}"]`)
+      ?.scrollIntoView?.({ block: "nearest" });
+  });
   return (
     <Show when={props.controller.state()}>
       {(s) => (
@@ -80,12 +89,16 @@ export function TabSwitcherHud(props: {
           aria-hidden="true"
           class="pointer-events-none fixed inset-0 z-[100] flex items-center justify-center"
         >
-          <div class="flex max-h-[60vh] w-72 flex-col gap-0.5 overflow-y-auto rounded-2xl border border-border bg-popover p-1.5 shadow-2xl ring-1 ring-foreground/5">
+          <div
+            ref={(element) => (list = element)}
+            class="flex max-h-[60vh] w-72 flex-col gap-0.5 overflow-y-auto rounded-2xl border border-border bg-popover p-1.5 shadow-2xl ring-1 ring-foreground/5"
+          >
             <For each={s().order}>
               {(id) => (
                 <Show when={props.view?.tabs.find((tab) => tab.id === id)}>
                   {(tab) => (
                     <div
+                      data-tab-switcher-id={id}
                       class={[
                         "flex items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs",
                         s().order[s().index] === id
