@@ -79,6 +79,34 @@ const SYMBOL_PAIRS: Readonly<Record<string, string>> = {
 const SHIFTED_DIGITS = ")!@#$%^&*(";
 
 /**
+ * With Num Lock off the numpad is a navigation cluster and the DOM names the
+ * key it stands for in `key` (Numpad1 is End, Numpad2 ArrowDown); the physical
+ * code alone would send the digit the user did not press. Shift inverts Num
+ * Lock, so a named digit still types the keypad key.
+ */
+const NUMPAD_FUNCTION_KEYS: Readonly<Record<string, Key>> = {
+  ArrowUp: Key.UP,
+  ArrowDown: Key.DOWN,
+  ArrowLeft: Key.LEFT,
+  ArrowRight: Key.RIGHT,
+  Home: Key.HOME,
+  End: Key.END,
+  PageUp: Key.PAGE_UP,
+  PageDown: Key.PAGE_DOWN,
+  Insert: Key.INSERT,
+  Delete: Key.DELETE,
+  Clear: Key.NUMPAD_BEGIN,
+  Begin: Key.NUMPAD_BEGIN,
+};
+
+export function numpadFunctionKey(
+  event: Pick<KeyboardEvent, "key" | "code">,
+): Key | null {
+  if (!event.code.startsWith("Numpad")) return null;
+  return NUMPAD_FUNCTION_KEYS[event.key] ?? null;
+}
+
+/**
  * Kitty's key code for a text key: the character the key types with no
  * modifier. Only `event.key` and the physical code are known here, so
  * punctuation and digits are recovered for US-layout pairs and everything else
