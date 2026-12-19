@@ -45,7 +45,7 @@ export function createTerminalFeature(options: {
   attach?(text: string): void;
   toggleAssistant(): void;
 }) {
-  const drop = createTerminalFileDrop();
+  const drop = createTerminalFileDrop({ workspace: options.environment });
   const launch = createAgentGroupLauncher(options.space, options.spaceId);
   const Terminal: NonNullable<PaneContentRegistry["terminal"]> = (props) => {
     const [search, setSearch] = createSignal<TerminalSearchController>();
