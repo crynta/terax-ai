@@ -969,6 +969,7 @@ export function App(props: {
                 branch={repo()?.branch}
                 prompt={terminalFeature?.Prompt}
                 leafId={activeTerminal()?.activeLeafId}
+                shellName={terminalFeature?.shellName}
                 shortcut={shortcut("terminal.toggleInput")}
                 attachment={attachment()}
                 consumeAttachment={() => setAttachment(undefined)}

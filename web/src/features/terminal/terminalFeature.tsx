@@ -177,6 +177,13 @@ export function createTerminalFeature(options: {
     Terminal,
     launch,
     pathDrop: drop,
+    async shellName(leafId: number): Promise<string | null> {
+      const pty = ghosttyPtyIdForLeaf(leafId);
+      if (pty === null) return null;
+      const program = await commands.ptySessionShell(pty).catch(() => null);
+      const name = program?.split(/[\\/]/).pop()?.replace(/\.exe$/i, "");
+      return name || null;
+    },
     dispose(leaves: readonly number[]) {
       for (const leaf of leaves) disposeGhosttySession(leaf);
     },
