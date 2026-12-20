@@ -20,9 +20,15 @@ function underRoot(path: string, root: string): boolean {
   )
     return false;
   const prefix = path.slice(0, root.length);
-  const windows = /^[A-Za-z]:(?:\/|$)/.test(root) || root.startsWith("//");
-  if (!windows) return prefix === root;
-  return prefix.toLowerCase() === root.toLowerCase();
+  if (prefix === root) return true;
+  if (/^[A-Za-z]:(?:\/|$)/.test(root))
+    return prefix.toLowerCase() === root.toLowerCase();
+  const share = /^\/\/[^/]+\/[^/]+/.exec(root)?.[0];
+  if (!share) return false;
+  return (
+    prefix.slice(0, share.length).toLowerCase() === share.toLowerCase() &&
+    prefix.slice(share.length) === root.slice(share.length)
+  );
 }
 
 export function segmentsFromCwd(cwd: string, home: string | null): Segment[] {
@@ -36,7 +42,11 @@ export function segmentsFromCwd(cwd: string, home: string | null): Segment[] {
   let tail: string;
 
   if (usingHome) {
-    rootSegment = { label: "~", fullPath: normHome, isHome: true };
+    rootSegment = {
+      label: "~",
+      fullPath: normCwd.slice(0, normHome.length),
+      isHome: true,
+    };
     tail = normCwd.slice(normHome.length).replace(/^\//, "");
   } else {
     const driveMatch = WINDOWS_DRIVE.exec(normCwd);
