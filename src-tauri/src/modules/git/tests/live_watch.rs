@@ -68,6 +68,11 @@ fn external_changes_reach_live_scm_and_working_diffs() {
     let stream = app.state::<StateStream>();
     let hub = stream.test_hub();
     hub.open_window("test");
+    let (send, receive) = mpsc::channel();
+    let listener = app.listen(EVENT, move |event| {
+        let payload = serde_json::from_str::<serde_json::Value>(event.payload()).unwrap();
+        let _ = send.send(payload);
+    });
     let id = scm::subscribe_decorations(handle, &repo.path(), &repo.ws, "test")
         .unwrap()
         .unwrap();
@@ -80,11 +85,13 @@ fn external_changes_reach_live_scm_and_working_diffs() {
         .unwrap();
     assert!(watch.watching && !watch.truncated);
     assert_eq!(watches.lock().counts.get(&watch.repo), Some(&2));
-    let (send, receive) = mpsc::channel();
-    let listener = app.listen(EVENT, move |event| {
-        let payload = serde_json::from_str::<serde_json::Value>(event.payload()).unwrap();
-        let _ = send.send(payload);
-    });
+    assert!(
+        matches!(
+            receive.recv_timeout(Duration::from_secs(1)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ),
+        "opening a clean checkout triggered a refresh"
+    );
     let changed = |kind: &str| {
         let deadline = Instant::now() + WAIT;
         loop {

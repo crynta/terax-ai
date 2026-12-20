@@ -552,6 +552,7 @@ pub struct ListingChange {
 /// directories.
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Batch {
+    pub recheck: bool,
     /// Watched directories where something changed.
     pub dirs: Vec<String>,
     pub listing: ListingChange,
@@ -659,7 +660,7 @@ pub fn owning_dir(entry: &str, dirs: &DirSet) -> Option<String> {
 /// A burst, merged until the debounce window closes.
 #[derive(Default)]
 pub struct Pending {
-    dirs: HashMap<String, ListingChange>,
+    dirs: HashMap<String, (ListingChange, bool)>,
     subtrees: Vec<String>,
 }
 
@@ -668,11 +669,12 @@ impl Pending {
         for dir in batch.dirs {
             self.dirs
                 .entry(dir)
-                .and_modify(|change| {
+                .and_modify(|(change, recheck)| {
                     change.content_only &= batch.listing.content_only;
                     change.forced |= batch.listing.forced;
+                    *recheck &= batch.recheck;
                 })
-                .or_insert(batch.listing);
+                .or_insert((batch.listing, batch.recheck));
         }
         for subtree in batch.subtrees {
             if !self.subtrees.contains(&subtree) {
@@ -688,7 +690,15 @@ impl Pending {
                 content_only: false,
             };
         }
-        self.dirs.get(dir).copied().unwrap_or_default()
+        self.dirs
+            .get(dir)
+            .map(|(change, _)| *change)
+            .unwrap_or_default()
+    }
+
+    pub fn recheck_only(&self, dir: &str) -> bool {
+        self.dirs.get(dir).is_some_and(|(_, recheck)| *recheck)
+            && !self.subtrees.iter().any(|root| is_within(dir, root))
     }
 
     /// The watched directories to report, sorted for stable payloads.

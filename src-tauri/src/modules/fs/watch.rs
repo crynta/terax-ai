@@ -261,20 +261,25 @@ fn resolve_changes_with(
     let stamp_of = |path: &str| FileStamp::of(std::path::Path::new(path));
     let mut report = Vec::new();
     let mut ignore_rules = Vec::new();
-    for (dir, snapshot) in touched.iter().zip(snapshots) {
+    let mut changed = Vec::with_capacity(touched.len());
+    for (dir, snapshot) in touched.into_iter().zip(snapshots) {
+        let before = (report.len(), ignore_rules.len());
         if let Some((snapshot, ignore_changed)) = snapshot {
             if ignore_changed {
                 ignore_rules.push(dir.clone());
             }
-            if set.listing_changed(dir, snapshot.signature) {
+            if set.listing_changed(&dir, snapshot.signature) {
                 report.push(dir.clone());
             }
-            set.record_listing_stamp(dir, snapshot.stamp);
+            set.record_listing_stamp(&dir, snapshot.stamp);
         }
-        report.extend(set.changed_files_in(dir, &stamp_of));
+        report.extend(set.changed_files_in(&dir, &stamp_of));
+        if before != (report.len(), ignore_rules.len()) || !pending.recheck_only(&dir) {
+            changed.push(dir);
+        }
     }
     Changes {
-        touched,
+        touched: changed,
         report,
         ignore_rules,
     }
@@ -420,6 +425,7 @@ impl Running {
         for (dirs, forced) in [(recheck, true), (file_recheck, false)] {
             if !dirs.is_empty() {
                 let _ = self.tx.send(Batch {
+                    recheck: true,
                     dirs: dirs.into_iter().collect(),
                     listing: plan::ListingChange {
                         forced,
