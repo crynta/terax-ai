@@ -303,6 +303,48 @@ describe("shared terminal session", () => {
     }
   });
 
+  it("does not restore a late surface after a newer pane refused focus", async () => {
+    const next = leafId + 1;
+    const pane = document.body.appendChild(document.createElement("div"));
+    pane.dataset.paneLeaf = String(leafId);
+    pane.tabIndex = -1;
+    const focus = vi.fn();
+    let finish!: () => void;
+    try {
+      pane.focus();
+      createRenderer.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve({ ...renderer, focus });
+        }),
+      );
+      mount(pane).setPresentation(true, true);
+      await vi.waitFor(() => expect(createRenderer).toHaveBeenCalledOnce());
+      mount(document.createElement("div"), {}, false, next).setPresentation(
+        true,
+        false,
+      );
+      expect(await whenGhosttySessionReady(next)).toBe(true);
+      ghosttySessionActions(next).focus();
+      expect(document.activeElement).toBe(pane);
+      finish();
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      expect(focus).not.toHaveBeenCalled();
+    } finally {
+      disposeGhosttySession(next);
+      pane.remove();
+    }
+  });
+
+  it("ignores an explicit request for a detached terminal", async () => {
+    const attached = mount(document.createElement("div"));
+    attached.setPresentation(true, true);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    attached.dispose();
+    renderer.focus.mockClear();
+    ghosttySessionActions(leafId).focus();
+    expect(renderer.focus).not.toHaveBeenCalled();
+  });
+
   it.each(["before", "during"])(
     "keeps Find focused if it opens %s PTY shutdown",
     async (when) => {
