@@ -1,0 +1,276 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
+
+use futures_util::{stream, StreamExt, TryStreamExt};
+use serde::Serialize;
+use tauri::{Manager, WebviewWindow};
+
+use super::errors::{GitError, Result};
+use super::utils::ResolvedGitDirectory;
+use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
+
+mod catalog;
+mod history;
+#[cfg(test)]
+mod history_tests;
+mod paths;
+mod request;
+mod size;
+mod state;
+#[cfg(test)]
+mod state_tests;
+#[cfg(test)]
+mod tests;
+
+use catalog::{Catalog, WorktreeIdentity, CHANGED};
+use history::{WorktreeComparison, WorktreeDefault};
+use request::{Job, Request, WORKERS};
+use size::WorktreeSize;
+use state::{WorktreeChanges, WorktreeOperation};
+
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeDetails {
+    pub path: String,
+    pub head: Option<String>,
+    pub comparison: WorktreeComparison,
+    pub changes: Option<WorktreeChanges>,
+    pub operations: Option<Vec<WorktreeOperation>>,
+    pub unavailable: Option<String>,
+}
+
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeDetailsResult {
+    pub default_branch: WorktreeDefault,
+    pub worktrees: Vec<WorktreeDetails>,
+}
+
+struct Batch {
+    catalog: Catalog,
+    selected: Option<String>,
+    default: WorktreeDefault,
+    shallow: bool,
+}
+
+impl Batch {
+    fn prepare(
+        job: &Job,
+        registry: &WorkspaceRegistry,
+        root: &str,
+        workspace: &WorkspaceEnv,
+        selected: Option<String>,
+    ) -> Result<Self> {
+        let catalog = Catalog::read(job, registry, root, workspace)?;
+        let shallow = match job
+            .git(&catalog.repo, &["rev-parse", "--is-shallow-repository"])?
+            .as_slice()
+        {
+            b"true\n" => true,
+            b"false\n" => false,
+            _ => {
+                return Err(GitError::Unsupported(
+                    "Git did not identify the history depth.",
+                ))
+            }
+        };
+        let default = history::default_branch(job, &catalog.repo, selected.as_deref());
+        Ok(Self {
+            catalog,
+            selected,
+            default,
+            shallow,
+        })
+    }
+
+    fn detail(
+        &self,
+        job: &Job,
+        registry: &WorkspaceRegistry,
+        path: String,
+        memo: &OnceLock<WorktreeComparison>,
+    ) -> Result<WorktreeDetails> {
+        let row = self.catalog.find(&path)?;
+        let comparison = *memo.get_or_init(|| {
+            history::compare(
+                job,
+                &self.catalog.repo,
+                row.head.as_deref(),
+                &self.default,
+                self.shallow,
+            )
+        });
+        job.check()?;
+        let mut detail = WorktreeDetails {
+            path,
+            head: row.head.clone(),
+            comparison,
+            changes: None,
+            operations: None,
+            unavailable: None,
+        };
+        let mut read = || -> Result<()> {
+            let (repo, dir) = self.catalog.checkout(registry, row)?;
+            let operations = state::operations(&dir)?;
+            detail.operations = Some(operations);
+            let changes = state::changes(job, &repo, row, self.shallow)?;
+            if self.catalog.checkout(registry, row)?.1 != dir
+                || detail.operations.as_ref() != Some(&state::operations(&dir)?)
+            {
+                return Err(GitError::Unsupported(CHANGED));
+            }
+            detail.changes = Some(changes);
+            Ok(())
+        };
+        if let Err(error) = read() {
+            job.check()?;
+            detail.unavailable = Some(error.to_string());
+        }
+        Ok(detail)
+    }
+
+    fn verify(
+        &self,
+        job: &Job,
+        registry: &WorkspaceRegistry,
+        rows: &[WorktreeDetails],
+    ) -> Result<()> {
+        let repo = &self.catalog.repo;
+        let current = Self::prepare(
+            job,
+            registry,
+            &repo.git_path,
+            &repo.workspace,
+            self.selected.clone(),
+        )?;
+        if self.default != current.default || self.shallow != current.shallow {
+            return Err(GitError::Unsupported(
+                "The comparison branch changed. Refresh the worktree list.",
+            ));
+        }
+        for detail in rows {
+            if current.catalog.find(&detail.path)? != self.catalog.find(&detail.path)? {
+                return Err(GitError::Unsupported(CHANGED));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn cancel_window(owner: &str) {
+    request::cancel(owner, None);
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn git_worktree_cancel(request_id: String, window: WebviewWindow) {
+    request::cancel(window.label(), Some(&request_id));
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn git_worktree_overview(
+    repo_root: String,
+    workspace: Option<WorkspaceEnv>,
+    request_id: String,
+    window: WebviewWindow,
+) -> std::result::Result<Vec<WorktreeIdentity>, String> {
+    let request = Request::start(window.label(), request_id)?;
+    request
+        .job
+        .run(move |job| {
+            let workspace = WorkspaceEnv::from_option(workspace);
+            let registry = window.state::<WorkspaceRegistry>();
+            Ok(Catalog::read(job, &registry, &repo_root, &workspace)?.rows)
+        })
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn git_worktree_details(
+    repo_root: String,
+    paths: Vec<String>,
+    default_ref: Option<String>,
+    workspace: Option<WorkspaceEnv>,
+    request_id: String,
+    window: WebviewWindow,
+) -> std::result::Result<WorktreeDetailsResult, String> {
+    if paths.is_empty()
+        || paths.len() > 64
+        || paths.iter().collect::<HashSet<_>>().len() != paths.len()
+    {
+        return Err("Choose between one and 64 distinct checkouts.".into());
+    }
+    let request = Request::start(window.label(), request_id)?;
+    let job = &request.job;
+    let app = window.app_handle().clone();
+    let batch = Arc::new(
+        job.run(move |job| {
+            let workspace = WorkspaceEnv::from_option(workspace);
+            Batch::prepare(
+                job,
+                &app.state::<WorkspaceRegistry>(),
+                &repo_root,
+                &workspace,
+                default_ref,
+            )
+        })
+        .await?,
+    );
+    let mut comparisons = HashMap::<_, Arc<OnceLock<WorktreeComparison>>>::new();
+    let mut pending = Vec::with_capacity(paths.len());
+    for path in paths {
+        let row = batch.catalog.find(&path)?;
+        let memo = comparisons.entry(row.head.clone()).or_default().clone();
+        pending.push((path, memo));
+    }
+    let worktrees: Vec<_> = stream::iter(pending)
+        .map(|(path, memo)| {
+            let batch = batch.clone();
+            let app = window.app_handle().clone();
+            job.run(move |job| batch.detail(job, &app.state::<WorkspaceRegistry>(), path, &memo))
+        })
+        .buffered(WORKERS)
+        .try_collect()
+        .await?;
+    job.run(move |job| {
+        batch.verify(job, &window.state::<WorkspaceRegistry>(), &worktrees)?;
+        Ok(WorktreeDetailsResult {
+            default_branch: batch.default.clone(),
+            worktrees,
+        })
+    })
+    .await
+    .map_err(Into::into)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn git_worktree_size(
+    repo_root: String,
+    path: String,
+    workspace: Option<WorkspaceEnv>,
+    request_id: String,
+    window: WebviewWindow,
+) -> std::result::Result<WorktreeSize, String> {
+    let request = Request::start(window.label(), request_id)?;
+    request
+        .job
+        .run(move |job| {
+            let workspace = WorkspaceEnv::from_option(workspace);
+            let registry = window.state::<WorkspaceRegistry>();
+            let catalog = Catalog::read(job, &registry, &repo_root, &workspace)?;
+            let row = catalog.find(&path)?;
+            let (repo, dir) = catalog.checkout(&registry, row)?;
+            let size = size::measure(job, &registry, &repo.local_path, size::ENTRY_LIMIT)?;
+            let current = Catalog::read(job, &registry, &repo_root, &workspace)?;
+            if current.find(&path)? != row || current.checkout(&registry, row)?.1 != dir {
+                return Err(GitError::Unsupported(CHANGED));
+            }
+            Ok(size)
+        })
+        .await
+        .map_err(Into::into)
+}

@@ -1,0 +1,230 @@
+use std::fs;
+use std::path::Path;
+
+use super::catalog::WorktreeAccess;
+use super::*;
+use crate::modules::git::testutil::{authorized, git_in, scratch, TestRepo};
+use crate::modules::git::utils::display_path;
+
+fn inspect(root: &Path) -> Request {
+    Request::start(&display_path(root), "test".into()).unwrap()
+}
+
+fn separate_checkout(base: &Path) -> (String, String, String) {
+    let main = display_path(&base.join("project é"));
+    let linked = display_path(&base.join("nested/project é"));
+    let admin = display_path(&base.join("admin.git"));
+    git_in(
+        base,
+        &["init", "-b", "main", "--separate-git-dir", &admin, &main],
+    );
+    fs::write(Path::new(&main).join("file"), b"abc").unwrap();
+    git_in(Path::new(&main), &["add", "--", "file"]);
+    git_in(Path::new(&main), &["commit", "-qm", "base"]);
+    git_in(
+        Path::new(&main),
+        &["worktree", "add", "-qb", "topic", &linked],
+    );
+    (main, linked, admin)
+}
+
+#[test]
+fn separate_git_dir_resolves_the_same_main_from_either_authorized_checkout() {
+    let (_dir, base) = scratch();
+    let (main, linked, admin) = separate_checkout(&base);
+    let registry = WorkspaceRegistry::default();
+    let request = inspect(&base);
+    let job = &request.job;
+    registry.authorize(&linked).unwrap();
+    let list = |path| Catalog::read(job, &registry, path, &WorkspaceEnv::Local).unwrap();
+    let limited = list(&linked);
+    assert_eq!(limited.rows[0].access, WorktreeAccess::UnknownMain);
+    assert!(limited.rows[0].path.is_none());
+    assert!(limited.find(&admin).is_err());
+    assert!(!authorized(&registry, Path::new(&main)));
+
+    registry.authorize(&main).unwrap();
+    for root in [&main, &linked] {
+        let catalog = list(root);
+        assert!(catalog.find(&admin).is_err());
+        assert_eq!(catalog.rows.len(), 2);
+        for path in [&main, &linked] {
+            let row = catalog.find(path).unwrap();
+            assert_eq!(row.is_main, *path == main);
+            assert_eq!(row.access, WorktreeAccess::Available);
+            let (repo, _) = catalog.checkout(&registry, row).unwrap();
+            assert_eq!(repo.git_path, *path);
+            assert_eq!(
+                size::measure(job, &registry, &repo.local_path, 32).unwrap(),
+                WorktreeSize { bytes: 3, files: 1 }
+            );
+        }
+        let batch = Batch::prepare(
+            job,
+            &registry,
+            root,
+            &WorkspaceEnv::Local,
+            Some("refs/heads/main".into()),
+        )
+        .unwrap();
+        let data = batch
+            .detail(job, &registry, main.clone(), &OnceLock::new())
+            .unwrap();
+        assert!(data.unavailable.is_none(), "{:?}", data.unavailable);
+        assert_eq!(data.changes.unwrap().staged, 0);
+    }
+    registry.authorize(&admin).unwrap();
+    assert!(Catalog::read(job, &registry, &admin, &WorkspaceEnv::Local).is_err());
+    let duplicate = base.join("another");
+    fs::create_dir(&duplicate).unwrap();
+    fs::copy(Path::new(&main).join(".git"), duplicate.join(".git")).unwrap();
+    registry.authorize(duplicate).unwrap();
+    assert_eq!(list(&linked).rows[0].access, WorktreeAccess::UnknownMain);
+}
+
+#[test]
+fn inspecting_a_linked_checkout_never_grants_access_to_another_folder() {
+    let repo = TestRepo::new();
+    let (_dir, other) = scratch();
+    let path = other.join("worktree with spaces");
+    let name = display_path(&path);
+    repo.git(&["worktree", "add", "--detach", &name]);
+    repo.git(&["worktree", "lock", "--reason", "external disk", &name]);
+    let request = inspect(&repo.root);
+    let list = || Catalog::read(&request.job, &repo.registry, &repo.path(), &repo.ws).unwrap();
+    let first = list();
+    let row = first.find(&name).unwrap();
+    assert!(row.locked && row.detached && row.branch.is_none() && row.head.is_some());
+    assert_eq!(row.access, WorktreeAccess::Restricted);
+    assert!(first.checkout(&repo.registry, row).is_err());
+    assert!(!authorized(&repo.registry, &path));
+    repo.registry.authorize(&path).unwrap();
+    let second = list();
+    assert!(second
+        .checkout(&repo.registry, second.find(&name).unwrap())
+        .is_ok());
+    fs::rename(&path, other.join("unmounted")).unwrap();
+    let third = list();
+    let row = third.find(&name).unwrap();
+    assert_eq!(row.access, WorktreeAccess::Missing);
+    assert!(row.locked);
+}
+
+#[test]
+fn bare_repository_has_no_local_status_or_size() {
+    let repo = TestRepo::new();
+    let (_dir, base) = scratch();
+    let bare = display_path(&base.join("source.git"));
+    let linked = display_path(&base.join("checkout"));
+    repo.git(&["clone", "-q", "--bare", ".", &bare]);
+    git_in(Path::new(&bare), &["worktree", "add", "--detach", &linked]);
+    repo.registry.authorize(&base).unwrap();
+    let request = inspect(&base);
+    for root in [&bare, &linked] {
+        let catalog = Catalog::read(&request.job, &repo.registry, root, &repo.ws).unwrap();
+        let row = catalog.find(&bare).unwrap();
+        assert!(row.bare && row.is_main);
+        assert_eq!(row.access, WorktreeAccess::MetadataOnly);
+        assert!(catalog.checkout(&repo.registry, row).is_err());
+        assert!(catalog
+            .checkout(&repo.registry, catalog.find(&linked).unwrap())
+            .is_ok());
+    }
+}
+
+#[test]
+fn stale_details_are_discarded_after_a_branch_or_comparison_change() {
+    let repo = TestRepo::new();
+    let path = display_path(&repo.root);
+    let request = inspect(&repo.root);
+    let job = &request.job;
+    repo.git(&["branch", "base"]);
+    let prepare = || {
+        Batch::prepare(
+            job,
+            &repo.registry,
+            &path,
+            &repo.ws,
+            Some("refs/heads/base".into()),
+        )
+        .unwrap()
+    };
+    let batch = prepare();
+    let read = |batch: &Batch| {
+        batch
+            .detail(job, &repo.registry, path.clone(), &OnceLock::new())
+            .unwrap()
+    };
+    let row = read(&batch);
+    repo.git(&["checkout", "-qb", "same-tip"]);
+    assert!(batch.verify(job, &repo.registry, &[row]).is_err());
+    let batch = prepare();
+    let row = read(&batch);
+    repo.git(&["branch", "-D", "base"]);
+    assert!(batch.verify(job, &repo.registry, &[row]).is_err());
+}
+
+#[test]
+fn size_checks_the_budget_and_never_counts_the_administrative_directory() {
+    let repo = TestRepo::new();
+    let root = fs::canonicalize(&repo.root).unwrap();
+    repo.write_bytes("sub/file", &[0; 301]);
+    let (_dir, other) = scratch();
+    fs::write(other.join("outside"), [0; 123]).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&other, root.join("linked")).unwrap();
+    #[cfg(windows)]
+    let _ = std::os::windows::fs::symlink_dir(&other, root.join("linked"));
+    let request = inspect(&repo.root);
+    let measure = |path, n| size::measure(&request.job, &repo.registry, path, n);
+    assert_eq!(
+        measure(&root, 32).unwrap(),
+        WorktreeSize {
+            bytes: 308,
+            files: 2
+        }
+    );
+    assert!(measure(&root, 1).is_err());
+    assert!(measure(&other, 32).is_err());
+    request::cancel(&display_path(&root), Some("test"));
+    assert!(measure(&root, 32).is_err());
+}
+
+#[test]
+fn cancellation_and_request_ids_are_scoped_to_the_owner() {
+    let first = Request::start("first", "test".into()).unwrap();
+    let second = Request::start("second", "test".into()).unwrap();
+    let other = Request::start("first", "another".into()).unwrap();
+    assert!(Request::start("first", "test".into()).is_err());
+    assert!(Request::start("first", "".into()).is_err());
+    request::cancel("first", Some("test"));
+    assert!(first.job.check().is_err());
+    assert!(second.job.check().is_ok());
+    assert!(other.job.check().is_ok());
+    cancel_window("first");
+    assert!(other.job.check().is_err());
+    assert!(second.job.check().is_ok());
+    let job = first.job.clone();
+    drop(first);
+    let next = Request::start("first", "test".into()).unwrap();
+    assert!(job.check().is_err());
+    assert!(next.job.check().is_ok());
+}
+
+#[test]
+fn a_subdirectory_and_a_foreign_guest_path_do_not_name_an_authorized_checkout() {
+    let repo = TestRepo::new();
+    let sub = repo.root.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let registry = WorkspaceRegistry::default();
+    registry.authorize(&sub).unwrap();
+    let request = inspect(&repo.root);
+    let run = |path, workspace| Catalog::read(&request.job, &registry, path, workspace);
+    assert!(run(&display_path(&sub), &repo.ws).is_err());
+    assert!(run(&repo.path(), &repo.ws).is_err());
+    let guest = WorkspaceEnv::Wsl {
+        distro: "fixture".into(),
+    };
+    assert!(run("//wsl.localhost/other/project", &guest).is_err());
+    assert!(run("/../other/project", &guest).is_err());
+}

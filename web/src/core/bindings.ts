@@ -189,6 +189,10 @@ export const commands = {
 	gitDiffFile: (repoRoot: string, scope: GitDiffScope_Deserialize, path: string, oldPath: string | null, includeContents: boolean | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitFileDiff_Serialize>("git_diff_file", { repoRoot, scope, path, oldPath, includeContents, workspace }, options),
 	gitApplyHunks: (repoRoot: string, request: ApplyHunksRequest_Deserialize, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<ApplyOutcome_Serialize>("git_apply_hunks", { repoRoot, request, workspace }, options),
 	gitWorktreeList: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeEntry_Serialize[]>("git_worktree_list", { repoRoot, workspace }, options),
+	gitWorktreeOverview: (repoRoot: string, workspace: WorkspaceEnv | null, requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeIdentity_Serialize[]>("git_worktree_overview", { repoRoot, workspace, requestId }, options),
+	gitWorktreeDetails: (repoRoot: string, paths: string[], defaultRef: string | null, workspace: WorkspaceEnv | null, requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeDetailsResult_Serialize>("git_worktree_details", { repoRoot, paths, defaultRef, workspace, requestId }, options),
+	gitWorktreeSize: (repoRoot: string, path: string, workspace: WorkspaceEnv | null, requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeSize>("git_worktree_size", { repoRoot, path, workspace, requestId }, options),
+	gitWorktreeCancel: (requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_worktree_cancel", { requestId }, options),
 	gitWorktreeAdd: (repoRoot: string, request: WorktreeAddRequest_Deserialize, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeAdded_Serialize>("git_worktree_add", { repoRoot, request, workspace }, options),
 	taskProjectConfig: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<ProjectConfig_Serialize>("task_project_config", { repoRoot, workspace }, options),
 	taskWorktreeList: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<TaskRecord_Serialize[]>("task_worktree_list", { repoRoot, workspace }, options),
@@ -3106,6 +3110,8 @@ export type WorkspaceView_Serialize = {
 	spaceMru: string[],
 };
 
+export type WorktreeAccess = "available" | "missing" | "restricted" | "inaccessible" | "metadataOnly" | "unknownMain";
+
 export type WorktreeAddRequest = WorktreeAddRequest_Serialize | WorktreeAddRequest_Deserialize;
 
 export type WorktreeAddRequest_Deserialize = {
@@ -3162,7 +3168,43 @@ export type WorktreeAdded_Serialize = {
 	includeTruncated: boolean,
 };
 
+export type WorktreeAncestry = "reachable" | "notReachable" | "unknown";
+
 export type WorktreeBranch = { mode: "newBranch"; name: string } | { mode: "existingBranch"; name: string } | { mode: "detach" };
+
+export type WorktreeChanges = WorktreeChanges_Serialize | WorktreeChanges_Deserialize;
+
+export type WorktreeChanges_Deserialize = {
+	staged: number,
+	unstaged: number,
+	untracked: number,
+	conflicted: number,
+	upstream?: string | null,
+	upstreamDivergence?: WorktreeDivergence | null,
+};
+
+export type WorktreeChanges_Serialize = {
+	staged: number,
+	unstaged: number,
+	untracked: number,
+	conflicted: number,
+	upstream: string | null,
+	upstreamDivergence: WorktreeDivergence | null,
+};
+
+export type WorktreeComparison = WorktreeComparison_Serialize | WorktreeComparison_Deserialize;
+
+export type WorktreeComparison_Deserialize = {
+	divergence?: WorktreeDivergence | null,
+	ancestry: WorktreeAncestry,
+	reason: WorktreeEvidence,
+};
+
+export type WorktreeComparison_Serialize = {
+	divergence: WorktreeDivergence | null,
+	ancestry: WorktreeAncestry,
+	reason: WorktreeEvidence,
+};
 
 export type WorktreeConfig = WorktreeConfig_Serialize | WorktreeConfig_Deserialize;
 
@@ -3178,6 +3220,45 @@ export type WorktreeConfig_Serialize = {
 	include: string[],
 	shared: string[],
 	branchPrefix: string,
+};
+
+export type WorktreeDefault = { kind: "known"; reference: string; commit: string } | { kind: "unknown"; reason: string; choices: string[] };
+
+export type WorktreeDetails = WorktreeDetails_Serialize | WorktreeDetails_Deserialize;
+
+export type WorktreeDetailsResult = WorktreeDetailsResult_Serialize | WorktreeDetailsResult_Deserialize;
+
+export type WorktreeDetailsResult_Deserialize = {
+	defaultBranch: WorktreeDefault,
+	worktrees: WorktreeDetails_Deserialize[],
+};
+
+export type WorktreeDetailsResult_Serialize = {
+	defaultBranch: WorktreeDefault,
+	worktrees: WorktreeDetails_Serialize[],
+};
+
+export type WorktreeDetails_Deserialize = {
+	path: string,
+	head?: string | null,
+	comparison: WorktreeComparison_Deserialize,
+	changes?: WorktreeChanges_Deserialize | null,
+	operations?: WorktreeOperation[] | null,
+	unavailable?: string | null,
+};
+
+export type WorktreeDetails_Serialize = {
+	path: string,
+	head: string | null,
+	comparison: WorktreeComparison_Serialize,
+	changes: WorktreeChanges_Serialize | null,
+	operations: WorktreeOperation[] | null,
+	unavailable: string | null,
+};
+
+export type WorktreeDivergence = {
+	ahead: number,
+	behind: number,
 };
 
 export type WorktreeEntry = WorktreeEntry_Serialize | WorktreeEntry_Deserialize;
@@ -3209,6 +3290,36 @@ export type WorktreeEntry_Serialize = {
 	isMain: boolean,
 	exists: boolean,
 };
+
+export type WorktreeEvidence = "sameCommit" | "ancestor" | "matchingChanges" | "partialMatch" | "branchOnlyChanges" | "overlappingChanges" | "emptyChange" | "noDefault" | "noCommit" | "shallowHistory" | "incompleteHistory";
+
+export type WorktreeIdentity = WorktreeIdentity_Serialize | WorktreeIdentity_Deserialize;
+
+export type WorktreeIdentity_Deserialize = {
+	path?: string | null,
+	branch?: string | null,
+	head?: string | null,
+	detached: boolean,
+	bare: boolean,
+	isMain: boolean,
+	locked: boolean,
+	prunable: boolean,
+	access: WorktreeAccess,
+};
+
+export type WorktreeIdentity_Serialize = {
+	path: string | null,
+	branch: string | null,
+	head: string | null,
+	detached: boolean,
+	bare: boolean,
+	isMain: boolean,
+	locked: boolean,
+	prunable: boolean,
+	access: WorktreeAccess,
+};
+
+export type WorktreeOperation = "merge" | "rebase" | "cherryPick" | "bisect" | "revert" | "sequencer" | "applyMailbox";
 
 export type WorktreeRemoveReport = WorktreeRemoveReport_Serialize | WorktreeRemoveReport_Deserialize;
 
@@ -3274,6 +3385,11 @@ export type WorktreeRemoveReport_Serialize = {
 	 */
 	inconclusive: string[],
 	lockReason: string | null,
+};
+
+export type WorktreeSize = {
+	bytes: number,
+	files: number,
 };
 
 export type WslDistro = {

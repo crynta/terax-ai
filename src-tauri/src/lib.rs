@@ -342,6 +342,10 @@ command_group!(
         git::commands_review::git_diff_file,
         git::commands_review::git_apply_hunks,
         git::commands_review::git_worktree_list,
+        git::overview::git_worktree_overview,
+        git::overview::git_worktree_details,
+        git::overview::git_worktree_size,
+        git::overview::git_worktree_cancel,
         git::commands_review::git_worktree_add,
         git::commands_tasks::task_project_config,
         git::commands_tasks::task_worktree_list,
@@ -551,6 +555,7 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("asset", fs::assets::serve)
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                git::overview::cancel_window(webview.label());
                 if let Some(state) = webview.try_state::<modules::state_stream::StateStream>() {
                     state.page_started(webview.label(), webview.app_handle());
                     modules::agent_state::reset_focus(webview.app_handle(), webview.label());
@@ -690,6 +695,7 @@ pub fn run() {
                     ..
                 } => {
                     app.state::<modules::palette::PaletteState>().close(&label);
+                    git::overview::cancel_window(&label);
                     if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
                         state.close(&label, app);
                         modules::agent_state::close_window(app, &label);

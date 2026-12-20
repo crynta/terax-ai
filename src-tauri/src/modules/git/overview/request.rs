@@ -1,0 +1,186 @@
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::process::Stdio;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use tokio::sync::{watch, Semaphore};
+
+use super::{GitError, ResolvedGitDirectory, Result};
+use crate::modules::git::{plumbing::os_args, process};
+use crate::modules::proc::capture;
+
+pub(super) const WORKERS: usize = 4;
+const MAX_REQUESTS: usize = 16;
+const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+const TIME_LIMIT: Duration = Duration::from_secs(30);
+const CANCELLED: &str = "Worktree inspection cancelled.";
+static SLOTS: Semaphore = Semaphore::const_new(WORKERS);
+type Key = (String, String);
+type Active = Mutex<HashMap<Key, watch::Sender<bool>>>;
+static ACTIVE: OnceLock<Active> = OnceLock::new();
+
+pub(super) struct Request {
+    key: Key,
+    pub job: Job,
+}
+
+#[derive(Clone)]
+pub(super) struct Job {
+    stop: watch::Receiver<bool>,
+    deadline: Instant,
+}
+
+impl Request {
+    pub fn start(owner: &str, id: String) -> Result<Self> {
+        if id.is_empty() || id.len() > 64 {
+            return Err(GitError::Unsupported("Use a short worktree request ID."));
+        }
+        let key = (owner.to_owned(), id);
+        let mut active = ACTIVE.get_or_init(Active::default).lock().unwrap();
+        if active.len() >= MAX_REQUESTS || active.contains_key(&key) {
+            return Err(GitError::Unsupported(
+                "Finish or cancel the pending worktree request.",
+            ));
+        }
+        let (send, stop) = watch::channel(false);
+        active.insert(key.clone(), send);
+        Ok(Self {
+            key,
+            job: Job {
+                stop,
+                deadline: Instant::now() + TIME_LIMIT,
+            },
+        })
+    }
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        if let Some(active) = ACTIVE.get() {
+            if let Some(stop) = active.lock().unwrap().remove(&self.key) {
+                stop.send_replace(true);
+            }
+        }
+    }
+}
+
+pub(super) fn cancel(owner: &str, id: Option<&str>) {
+    let Some(active) = ACTIVE.get() else { return };
+    for ((window, key), stop) in active.lock().unwrap().iter() {
+        if window == owner && id.is_none_or(|id| id == key) {
+            stop.send_replace(true);
+        }
+    }
+}
+
+impl Job {
+    pub fn check(&self) -> Result<()> {
+        if *self.stop.borrow() {
+            return Err(GitError::Unsupported(CANCELLED));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(GitError::TimedOut("worktree inspection"));
+        }
+        Ok(())
+    }
+
+    pub async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.check()?;
+        let mut stop = self.stop.clone();
+        let permit = tokio::select! {
+            biased;
+            _ = stop.wait_for(|cancelled| *cancelled) => return Err(GitError::Unsupported(CANCELLED)),
+            _ = tokio::time::sleep_until(self.deadline.into()) => return Err(GitError::TimedOut("worktree inspection")),
+            permit = SLOTS.acquire() => permit.expect("static semaphore"),
+        };
+        let job = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _permit = permit;
+            job.check()?;
+            let result = work(&job);
+            job.check()?;
+            result
+        })
+        .await
+        .map_err(|_| GitError::Unsupported("Could not finish worktree inspection."))?
+    }
+
+    pub fn git(&self, repo: &ResolvedGitDirectory, args: &[&str]) -> Result<Vec<u8>> {
+        self.with_input(repo, args, None)
+    }
+
+    pub fn with_input(
+        &self,
+        repo: &ResolvedGitDirectory,
+        args: &[&str],
+        input: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
+        self.check()?;
+        let mut cmd = process::workspace_command(
+            &repo.workspace,
+            Some(&repo.git_path),
+            OsStr::new("git"),
+            &[
+                ("GIT_OPTIONAL_LOCKS", "0"),
+                ("GIT_TERMINAL_PROMPT", "0"),
+                ("GIT_NO_LAZY_FETCH", "1"),
+                ("GIT_ALLOW_PROTOCOL", ""),
+                ("GIT_NO_REPLACE_OBJECTS", "1"),
+                ("LC_ALL", "C"),
+            ],
+        )?;
+        let mut args = os_args(args);
+        process::harden_inspection(&mut args);
+        cmd.args(["-c", "protocol.allow=never", "-c", "maintenance.auto=false"]);
+        #[cfg(windows)]
+        if !repo.workspace.is_wsl() {
+            cmd.args(["-c", "core.longpaths=true"]);
+        }
+        cmd.args(args)
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for name in process::inherited_git_env_to_strip(std::env::vars_os().map(|(key, _)| key)) {
+            cmd.env_remove(name);
+        }
+        crate::modules::proc::hide_console(&mut cmd);
+        let result = capture::run_with_cancellation(
+            &mut cmd,
+            self.deadline.saturating_duration_since(Instant::now()),
+            capture::Limits {
+                stdout: OUTPUT_LIMIT,
+                stderr: 16 * 1024,
+                stop_on_stdout_cap: true,
+            },
+            input,
+            Some(&|| *self.stop.borrow()),
+        );
+        self.check()?;
+        let output = result.map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => GitError::NotInstalled,
+            _ => GitError::Unsupported("Cannot run Git in this checkout."),
+        })?;
+        if output.timed_out {
+            return Err(GitError::TimedOut("worktree inspection"));
+        }
+        if output.stdout_truncated || output.stderr_truncated {
+            return Err(GitError::Unsupported(
+                "Git returned too much data to inspect this checkout.",
+            ));
+        }
+        if output.exit_code != Some(0) || !output.stderr.is_empty() {
+            return Err(GitError::Unsupported(
+                "Git could not inspect the checkout. Check its location and permissions.",
+            ));
+        }
+        Ok(output.stdout)
+    }
+}
