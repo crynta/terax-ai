@@ -24,7 +24,7 @@ pub(super) fn oid(text: &str) -> bool {
         && !text.bytes().all(|b| b == b'0')
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Upstream {
     reference: String,
     pub name: String,
@@ -37,8 +37,53 @@ pub(super) struct Branches {
 }
 
 impl Branches {
-    pub fn upstream(&self, branch: Option<&str>) -> Option<&Upstream> {
-        self.upstreams.get(branch?)
+    pub fn upstream(
+        &self,
+        job: &Job,
+        repo: &ResolvedGitDirectory,
+        branch: Option<&str>,
+        checkout_config: bool,
+    ) -> Result<Option<Upstream>> {
+        let Some(branch) = branch else {
+            return Ok(None);
+        };
+        let tracking = if checkout_config {
+            branches(job, repo, None)?.upstreams.remove(branch)
+        } else {
+            self.upstreams.get(branch).cloned()
+        };
+        let Some(mut upstream) = tracking else {
+            return Ok(None);
+        };
+        let reference = &upstream.reference;
+        if !reference.starts_with("refs/heads/") && !reference.starts_with("refs/remotes/") {
+            let invalid = || GitError::Unsupported("Git returned an invalid upstream.");
+            if !reference.starts_with("refs/") || !refs::is_plausible_ref_name(reference) {
+                return Err(invalid());
+            }
+            let output = job.git(
+                repo,
+                &[
+                    "for-each-ref",
+                    "--count=1",
+                    "--format=%(refname) %(objectname)",
+                    "--",
+                    reference,
+                ],
+            )?;
+            if !output.is_empty() {
+                let (name, id) = std::str::from_utf8(&output)
+                    .ok()
+                    .and_then(|s| s.strip_suffix('\n'))
+                    .and_then(|s| s.split_once(' '))
+                    .filter(|(_, id)| oid(id))
+                    .ok_or_else(invalid)?;
+                if name == reference.as_str() {
+                    upstream.commit = Some(id.to_owned());
+                }
+            }
+        }
+        Ok(Some(upstream))
     }
 }
 

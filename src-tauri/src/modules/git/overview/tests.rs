@@ -71,8 +71,12 @@ fn separate_git_dir_resolves_the_same_main_from_either_authorized_checkout() {
         let data = batch
             .detail(job, &registry, main.clone(), &OnceLock::new())
             .unwrap();
-        assert!(data.unavailable.is_none(), "{:?}", data.unavailable);
-        assert_eq!(data.changes.unwrap().staged, 0);
+        assert!(
+            data.detail.unavailable.is_none(),
+            "{:?}",
+            data.detail.unavailable
+        );
+        assert_eq!(data.detail.changes.unwrap().staged, 0);
     }
     registry.authorize(&admin).unwrap();
     assert!(Catalog::read(job, &registry, &admin, &WorkspaceEnv::Local).is_err());
@@ -172,9 +176,9 @@ fn stale_details_are_discarded_after_a_branch_or_comparison_change() {
     repo.git(&["checkout", "-qb", "same-tip"]);
     assert!(batch.verify(job, &repo.registry, &[row]).is_err());
     let stale = read(&batch);
-    assert!(stale.unavailable.is_some());
-    assert!(stale.changes.is_none());
-    assert!(stale.operations.is_none());
+    assert!(stale.detail.unavailable.is_some());
+    assert!(stale.detail.changes.is_none());
+    assert!(stale.detail.operations.is_none());
     let batch = prepare();
     let row = read(&batch);
     repo.git(&["branch", "-D", "base"]);
@@ -191,7 +195,7 @@ fn verification_detects_upstream_and_operation_changes_without_a_checkout() {
     let job = &request.job;
     let read = || {
         let batch = Batch::prepare(job, &repo.registry, &repo.path(), &repo.ws, None).unwrap();
-        let detail = batch
+        let row = batch
             .detail(
                 job,
                 &repo.registry,
@@ -199,8 +203,8 @@ fn verification_detects_upstream_and_operation_changes_without_a_checkout() {
                 &OnceLock::new(),
             )
             .unwrap();
-        assert!(detail.changes.is_some());
-        (batch, [detail])
+        assert!(row.detail.changes.is_some());
+        (batch, [row])
     };
     let (begin, rows) = read();
     repo.git(&["update-ref", "refs/remotes/origin/unrelated", "HEAD"]);
@@ -224,10 +228,10 @@ fn replacing_a_dirty_detached_checkout_at_the_same_commit_invalidates_its_detail
     let request = inspect(&repo.root);
     let job = &request.job;
     let batch = Batch::prepare(job, &repo.registry, &repo.path(), &repo.ws, None).unwrap();
-    let detail = batch
+    let row = batch
         .detail(job, &repo.registry, path.clone(), &OnceLock::new())
         .unwrap();
-    assert_eq!(detail.changes.as_ref().unwrap().untracked, 1);
+    assert_eq!(row.detail.changes.as_ref().unwrap().untracked, 1);
     repo.git(&[
         "worktree",
         "move",
@@ -235,7 +239,7 @@ fn replacing_a_dirty_detached_checkout_at_the_same_commit_invalidates_its_detail
         &display_path(&base.join("moved")),
     ]);
     repo.git(&["worktree", "add", "--detach", &path]);
-    assert!(batch.verify(job, &repo.registry, &[detail]).is_err());
+    assert!(batch.verify(job, &repo.registry, &[row]).is_err());
 }
 
 #[test]
@@ -256,17 +260,17 @@ fn linked_worktrees_can_have_their_own_upstream_settings() {
     let request = inspect(&repo.root);
     let job = &request.job;
     let batch = Batch::prepare(job, &repo.registry, &repo.path(), &repo.ws, None).unwrap();
-    let detail = batch
+    let row = batch
         .detail(job, &repo.registry, path, &OnceLock::new())
         .unwrap();
-    let changes = detail.changes.as_ref().unwrap();
+    let changes = row.detail.changes.as_ref().unwrap();
     assert_eq!(changes.upstream.as_deref(), Some("main"));
     assert_eq!(changes.untracked, 1);
     batch
-        .verify(job, &repo.registry, std::slice::from_ref(&detail))
+        .verify(job, &repo.registry, std::slice::from_ref(&row))
         .unwrap();
     set("branch.local.merge", "refs/heads/another");
-    assert!(batch.verify(job, &repo.registry, &[detail]).is_err());
+    assert!(batch.verify(job, &repo.registry, &[row]).is_err());
 }
 
 #[test]
@@ -282,7 +286,7 @@ fn tracking_outside_refs_remotes_keeps_divergence_and_rechecks_the_commit() {
     let request = inspect(&repo.root);
     let job = &request.job;
     let batch = Batch::prepare(job, &repo.registry, &repo.path(), &repo.ws, None).unwrap();
-    let detail = batch
+    let row = batch
         .detail(
             job,
             &repo.registry,
@@ -290,7 +294,7 @@ fn tracking_outside_refs_remotes_keeps_divergence_and_rechecks_the_commit() {
             &OnceLock::new(),
         )
         .unwrap();
-    let changes = detail.changes.as_ref().unwrap();
+    let changes = row.detail.changes.as_ref().unwrap();
     assert_eq!(changes.upstream.as_deref(), Some("team/trunk"));
     assert_eq!(
         changes.upstream_divergence,
@@ -300,10 +304,10 @@ fn tracking_outside_refs_remotes_keeps_divergence_and_rechecks_the_commit() {
         })
     );
     batch
-        .verify(job, &repo.registry, std::slice::from_ref(&detail))
+        .verify(job, &repo.registry, std::slice::from_ref(&row))
         .unwrap();
     repo.git(&["update-ref", "refs/team/trunk", "HEAD"]);
-    assert!(batch.verify(job, &repo.registry, &[detail]).is_err());
+    assert!(batch.verify(job, &repo.registry, &[row]).is_err());
 }
 
 #[test]
@@ -329,7 +333,7 @@ fn a_nested_checkout_does_not_imply_a_clean_submodule() {
             &OnceLock::new(),
         )
         .unwrap();
-    let changes = result.changes.unwrap();
+    let changes = result.detail.changes.unwrap();
     assert_eq!(changes.unstaged, 0);
     assert!(changes.submodule_contents_skipped);
 }

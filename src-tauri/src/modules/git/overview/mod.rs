@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use futures_util::{stream, StreamExt, TryStreamExt};
@@ -51,6 +52,12 @@ struct Batch {
     selected: Option<String>,
     branches: history::Branches,
     shallow: bool,
+    root_config: bool,
+}
+
+struct Inspection {
+    detail: WorktreeDetails,
+    checkout: Option<(PathBuf, Option<history::Upstream>)>,
 }
 
 impl Batch {
@@ -75,11 +82,19 @@ impl Batch {
             }
         };
         let branches = history::branches(job, &catalog.repo, selected.as_deref())?;
+        let current = catalog.find(&catalog.repo.git_path)?;
+        let root_config = current.access == catalog::WorktreeAccess::Available
+            && catalog
+                .checkout(registry, current)?
+                .1
+                .join("config.worktree")
+                .try_exists()?;
         Ok(Self {
             catalog,
             selected,
             branches,
             shallow,
+            root_config,
         })
     }
 
@@ -89,7 +104,7 @@ impl Batch {
         registry: &WorkspaceRegistry,
         path: String,
         memo: &OnceLock<WorktreeComparison>,
-    ) -> Result<WorktreeDetails> {
+    ) -> Result<Inspection> {
         let row = self.catalog.find(&path)?;
         let comparison = *memo.get_or_init(|| {
             history::compare(
@@ -109,15 +124,20 @@ impl Batch {
             operations: None,
             unavailable: None,
         };
-        let mut read = || -> Result<()> {
+        let mut read = || -> Result<_> {
             let (repo, dir) = self.catalog.checkout(registry, row)?;
             let operations = state::operations(&dir)?;
+            let upstream = self.branches.upstream(
+                job,
+                &repo,
+                row.branch.as_deref(),
+                self.root_config || dir.join("config.worktree").try_exists()?,
+            )?;
             let mut changes = state::changes(job, &repo, row, self.shallow)?;
-            let upstream = self.branches.upstream(row.branch.as_deref());
-            if changes.upstream.as_deref() != upstream.map(|u| u.name.as_str()) {
+            if changes.upstream.as_deref() != upstream.as_ref().map(|u| u.name.as_str()) {
                 return Err(GitError::Unsupported(CHANGED));
             }
-            if upstream.is_none_or(|u| u.commit.is_none()) {
+            if upstream.as_ref().is_none_or(|u| u.commit.is_none()) {
                 changes.upstream_divergence = None;
             }
             if self.catalog.checkout(registry, row)?.1 != dir
@@ -127,21 +147,20 @@ impl Batch {
             }
             detail.operations = Some(operations);
             detail.changes = Some(changes);
-            Ok(())
+            Ok((dir, upstream))
         };
-        if let Err(error) = read() {
-            job.check()?;
-            detail.unavailable = Some(error.to_string());
-        }
-        Ok(detail)
+        let checkout = match read() {
+            Ok(value) => Some(value),
+            Err(error) => {
+                job.check()?;
+                detail.unavailable = Some(error.to_string());
+                None
+            }
+        };
+        Ok(Inspection { detail, checkout })
     }
 
-    fn verify(
-        &self,
-        job: &Job,
-        registry: &WorkspaceRegistry,
-        rows: &[WorktreeDetails],
-    ) -> Result<()> {
+    fn verify(&self, job: &Job, registry: &WorkspaceRegistry, rows: &[Inspection]) -> Result<()> {
         let repo = &self.catalog.repo;
         let current = Self::prepare(
             job,
@@ -155,18 +174,23 @@ impl Batch {
                 "The comparison branch changed. Refresh the worktree list.",
             ));
         }
-        for detail in rows {
+        for Inspection { detail, checkout } in rows {
             job.check()?;
             let row = current.catalog.find(&detail.path)?;
-            let branch = row.branch.as_deref();
-            if row != self.catalog.find(&detail.path)?
-                || current.branches.upstream(branch) != self.branches.upstream(branch)
-            {
+            if row != self.catalog.find(&detail.path)? {
                 return Err(GitError::Unsupported(CHANGED));
             }
-            if let Some(operations) = &detail.operations {
-                let (_, dir) = current.catalog.checkout(registry, row)?;
-                if state::operations(&dir)? != *operations {
+            if let Some((original, upstream)) = checkout {
+                let (repo, dir) = current.catalog.checkout(registry, row)?;
+                if dir != *original
+                    || detail.operations.as_ref() != Some(&state::operations(&dir)?)
+                    || current.branches.upstream(
+                        job,
+                        &repo,
+                        row.branch.as_deref(),
+                        current.root_config || dir.join("config.worktree").try_exists()?,
+                    )? != *upstream
+                {
                     return Err(GitError::Unsupported(CHANGED));
                 }
             }
@@ -257,7 +281,7 @@ pub async fn git_worktree_details(
         batch.verify(job, &window.state::<WorkspaceRegistry>(), &worktrees)?;
         Ok(WorktreeDetailsResult {
             default_branch: batch.branches.default.clone(),
-            worktrees,
+            worktrees: worktrees.into_iter().map(|row| row.detail).collect(),
         })
     })
     .await

@@ -179,6 +179,9 @@ impl Job {
                 "Git returned too much data to inspect this checkout.",
             ));
         }
+        if output.exit_code == Some(129) && args == super::state::INDEX {
+            return self.git(repo, &["ls-files", "-z", "--stage", "--abbrev=4"]);
+        }
         if output.exit_code != Some(0) || !output.stderr.is_empty() {
             return Err(command_error(args, output.exit_code));
         }

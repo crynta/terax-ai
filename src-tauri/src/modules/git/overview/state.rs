@@ -63,8 +63,10 @@ pub struct WorktreeChanges {
     pub upstream_divergence: Option<WorktreeDivergence>,
 }
 
+pub(super) const INDEX: &[&str] = &["ls-files", "-z", "--format=%(objectmode)%x09%(path)"];
+
 fn check_filters(job: &Job, repo: &ResolvedGitDirectory) -> Result<bool> {
-    let index = job.git(repo, &["ls-files", "-z", "--stage"])?;
+    let index = job.git(repo, INDEX)?;
     if index.is_empty() {
         return Ok(false);
     }
@@ -84,7 +86,7 @@ fn check_filters(job: &Job, repo: &ResolvedGitDirectory) -> Result<bool> {
         if path.is_empty() {
             return Err(invalid());
         }
-        skipped |= record.starts_with(b"160000 ");
+        skipped |= record.starts_with(b"160000\t") || record.starts_with(b"160000 ");
         paths.extend_from_slice(path);
         paths.push(0);
     }

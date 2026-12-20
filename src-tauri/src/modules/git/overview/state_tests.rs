@@ -18,6 +18,7 @@ fn inspect(repo: &TestRepo) -> WorktreeDetails {
             &OnceLock::new(),
         )
         .unwrap()
+        .detail
 }
 
 #[test]
