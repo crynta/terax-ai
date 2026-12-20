@@ -48,6 +48,8 @@ export function createTerminalFeature(options: {
   attach?(text: string): void;
   toggleAssistant(): void;
 }) {
+  const drop = createTerminalFileDrop();
+  const launch = createAgentGroupLauncher(options.space, options.spaceId);
   if (IS_MAC) {
     onSettled(() => {
       let disposed = false;
@@ -60,8 +62,6 @@ export function createTerminalFeature(options: {
       };
     });
   }
-  const drop = createTerminalFileDrop();
-  const launch = createAgentGroupLauncher(options.space, options.spaceId);
   const Terminal: NonNullable<PaneContentRegistry["terminal"]> = (props) => {
     const [search, setSearch] = createSignal<TerminalSearchController>();
     let handle: TerminalPaneHandle | null = null;
