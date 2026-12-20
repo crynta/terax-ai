@@ -25,7 +25,10 @@ fn incomplete_stdout_never_reaches_git_as_an_empty_or_partial_diff() {
             ..Default::default()
         };
         let mut args = vec!["--literal-pathspecs".into(), "diff".into()];
-        assert!(super::git_output(captured, harden_inspection(&mut args)).is_err());
+        assert!(matches!(
+            super::git_output(captured, harden_inspection(&mut args)),
+            Err(GitError::Unsupported(_))
+        ));
     }
 }
 
@@ -107,7 +110,27 @@ fn a_small_patch_does_not_make_two_capped_blobs_complete() {
     for diff in [staged, committed] {
         assert!(diff.fallback_patch.contains("-before\n+after\n"));
         assert!(diff.truncated);
+        assert!(diff.original_content.is_empty() && diff.modified_content.is_empty());
     }
+
+    text.truncate(MAX_OUTPUT_BYTES);
+    repo.write_bytes(path, &text);
+    let working =
+        operations::diff_content(&repo.registry, &repo.path(), path, false, None, &repo.ws)
+            .unwrap();
+    assert!(working.truncated);
+    assert!(working.fallback_patch.contains("-after\n"));
+    assert_eq!(working.modified_content.len(), MAX_OUTPUT_BYTES);
+
+    repo.git(&["add", path]);
+    text[0] = b'y';
+    repo.write_bytes(path, &text);
+    let complete =
+        operations::diff_content(&repo.registry, &repo.path(), path, false, None, &repo.ws)
+            .unwrap();
+    assert!(!complete.truncated);
+    assert_eq!(complete.original_content.len(), MAX_OUTPUT_BYTES);
+    assert_ne!(complete.original_content, complete.modified_content);
 }
 
 #[test]

@@ -128,7 +128,11 @@ fn version_meets_minimum(found: &str, required: &str) -> bool {
     true
 }
 
-pub fn git_show_text(workspace: &WorkspaceEnv, repo_root: &str, spec: &str) -> Result<TextSource> {
+pub fn git_show_text(
+    workspace: &WorkspaceEnv,
+    repo_root: &str,
+    spec: &str,
+) -> Result<(TextSource, bool)> {
     let output = run_git(
         workspace,
         Some(repo_root),
@@ -139,13 +143,13 @@ pub fn git_show_text(workspace: &WorkspaceEnv, repo_root: &str, spec: &str) -> R
         ],
         DEFAULT_TIMEOUT_SECS,
     )?;
-    if output.timed_out {
-        return Err(GitError::TimedOut("git show"));
-    }
-    if output.exit_code != Some(0) {
-        return Ok(TextSource::Missing);
-    }
-    Ok(decode_text(output.stdout))
+    let source =
+        if output.exit_code != Some(0) || (output.truncated && !binary_prefix(&output.stdout)) {
+            TextSource::Missing
+        } else {
+            decode_text(output.stdout)
+        };
+    Ok((source, output.truncated))
 }
 
 pub fn git_stdout_line_opt<I, S>(
@@ -375,7 +379,17 @@ enum OutputUse {
     BestEffort,
 }
 
-fn git_output(captured: capture::Captured, _use: OutputUse) -> Result<GitOutput> {
+fn git_output(captured: capture::Captured, output_use: OutputUse) -> Result<GitOutput> {
+    if matches!(output_use, OutputUse::Read) {
+        if captured.timed_out {
+            return Err(GitError::TimedOut("git command"));
+        }
+        if !captured.stdout_eof {
+            return Err(GitError::Unsupported(
+                "Git output was incomplete. Refresh to try again.",
+            ));
+        }
+    }
     Ok(GitOutput {
         stdout: captured.stdout,
         stderr: captured.stderr,
@@ -519,9 +533,12 @@ fn classify_auth_error(stderr: &str) -> Option<GitError> {
     None
 }
 
+fn binary_prefix(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(8192)].contains(&0)
+}
+
 pub(crate) fn decode_text(bytes: Vec<u8>) -> TextSource {
-    let sniff_len = bytes.len().min(8192);
-    if bytes[..sniff_len].contains(&0) {
+    if binary_prefix(&bytes) {
         return TextSource::Binary;
     }
     match String::from_utf8(bytes) {

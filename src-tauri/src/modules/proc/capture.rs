@@ -37,6 +37,7 @@ pub struct Captured {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub stdout_truncated: bool,
+    pub(crate) stdout_eof: bool,
     pub stderr_truncated: bool,
     pub exit_code: Option<i32>,
     pub timed_out: bool,
@@ -285,6 +286,7 @@ pub(crate) fn run_with_cancellation(
         stdout: out.bytes,
         stderr: err.bytes,
         stdout_truncated: out.truncated,
+        stdout_eof: out.eof,
         stderr_truncated: err.truncated,
         exit_code,
         timed_out,
@@ -308,13 +310,15 @@ mod reader_tests {
         let out = collect(&reader, Duration::from_secs(2));
         assert_eq!(out.bytes, b"A\n");
         assert!(out.truncated);
+        assert!(!out.eof);
 
         let (_tx, done) = mpsc::channel();
         let pending = Reader {
             shared: Arc::default(),
             done,
         };
-        assert!(collect(&pending, Duration::ZERO).truncated);
+        let out = collect(&pending, Duration::ZERO);
+        assert!(out.truncated && !out.eof);
     }
 
     #[test]
@@ -324,6 +328,7 @@ mod reader_tests {
         let out = collect(&reader, Duration::ZERO);
         assert_eq!(out.bytes, b"A\n");
         assert!(!out.truncated);
+        assert!(out.eof);
     }
 }
 

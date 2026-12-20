@@ -970,6 +970,7 @@ mod tests {
                 exit_code,
                 timed_out,
                 stdout_truncated,
+                stdout_eof: true,
                 stderr_truncated,
             })
             .unwrap_err();

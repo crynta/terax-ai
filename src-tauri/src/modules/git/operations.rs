@@ -288,19 +288,30 @@ pub fn diff_content(
             &format!(":{rel_path}"),
         )?
     } else {
-        read_text_file(&worktree_path)?
+        (read_text_file(&worktree_path)?, false)
     };
     let patch = diff_inner(&repo_root, Some(&rel_path), staged)?;
-    let is_binary =
-        matches!(original, TextSource::Binary) || matches!(modified, TextSource::Binary);
+    Ok(diff_preview(
+        original,
+        modified,
+        patch.diff_text,
+        patch.truncated,
+    ))
+}
 
-    Ok(GitDiffContentResult {
+fn diff_preview(
+    (original, original_cut): (TextSource, bool),
+    (modified, modified_cut): (TextSource, bool),
+    fallback_patch: String,
+    patch_truncated: bool,
+) -> GitDiffContentResult {
+    GitDiffContentResult {
+        truncated: patch_truncated || original_cut || modified_cut,
+        is_binary: matches!(original, TextSource::Binary) || matches!(modified, TextSource::Binary),
         original_content: original.into_text(),
         modified_content: modified.into_text(),
-        is_binary,
-        fallback_patch: patch.diff_text,
-        truncated: patch.truncated,
-    })
+        fallback_patch,
+    }
 }
 
 pub fn stage(
@@ -934,7 +945,7 @@ pub fn commit_file_diff(
             &repo_root.git_path,
             &format!("{p}:{original_rel}"),
         )?,
-        None => TextSource::Missing,
+        None => (TextSource::Missing, false),
     };
     let modified = git_show_text(
         &repo_root.workspace,
@@ -968,16 +979,12 @@ pub fn commit_file_diff(
         Err(e) => String::from_utf8_lossy(&e.into_bytes()).into_owned(),
     };
 
-    let is_binary =
-        matches!(original, TextSource::Binary) || matches!(modified, TextSource::Binary);
-
-    Ok(GitDiffContentResult {
-        original_content: original.into_text(),
-        modified_content: modified.into_text(),
-        is_binary,
-        fallback_patch: patch_text,
-        truncated: patch_output.truncated,
-    })
+    Ok(diff_preview(
+        original,
+        modified,
+        patch_text,
+        patch_output.truncated,
+    ))
 }
 
 pub fn remote_url(
