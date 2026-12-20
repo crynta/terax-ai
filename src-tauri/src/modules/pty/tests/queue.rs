@@ -297,9 +297,31 @@ fn partial_takes_compact_instead_of_growing_without_bound() {
 }
 
 #[test]
+fn a_consumed_prefix_does_not_force_the_queue_to_grow() {
+    let queue = OutputQueue::new(None);
+    assert!(queue.push(&vec![1; MAX_IN_FLIGHT_BYTES]));
+    let capacity = queue.diagnostics().pending_capacity;
+    let mut out = Vec::new();
+    let mut offset = 0;
+    for _ in 0..32 {
+        out.clear();
+        let (start, count) = queue
+            .take_into(&mut out, MAX_FRAME_PAYLOAD, Instant::now())
+            .unwrap();
+        assert_eq!(start, offset);
+        offset += count as u64;
+        queue.acknowledge(offset).unwrap();
+        assert!(queue.push(&vec![2; count]));
+        assert_eq!(queue.diagnostics().pending_capacity, capacity);
+        assert_eq!(queue.summary().pending_len, MAX_IN_FLIGHT_BYTES);
+    }
+}
+
+#[test]
 fn a_taken_prefix_waits_until_it_dominates_the_backlog_before_compacting() {
     let queue = OutputQueue::new(None);
     assert!(queue.push(&vec![1; MAX_IN_FLIGHT_BYTES]));
+    queue.state.lock().unwrap().pending.reserve(MAX_FRAME_PAYLOAD);
     let mut out = Vec::new();
     let now = Instant::now();
     assert!(queue.take_into(&mut out, MAX_FRAME_PAYLOAD, now).is_some());
