@@ -37,3 +37,12 @@ test (string match -ra '133;D;' -- "$rendered" | count) -eq 1; or exit 1
 test (string match -ra '133;A' -- "$rendered" | count) -eq 1; or exit 1
 test (string match -ra '133;B' -- "$rendered" | count) -eq 1; or exit 1
 test (string match -ra '7;file://' -- "$rendered" | count) -eq 1; or exit 1
+
+functions -e __terax_user_prompt fish_prompt
+function fish_prompt
+    set -g seen_status $status
+end
+__terax_install_prompt
+false
+fish_prompt >/dev/null
+test "$seen_status" = 1; or exit 1
