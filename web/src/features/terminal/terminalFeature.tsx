@@ -1,5 +1,3 @@
-import { IS_MAC } from "@/core/platform";
-import { listen } from "@tauri-apps/api/event";
 import { reportError } from "@/app/close";
 import {
   type CloseTarget,
@@ -7,18 +5,22 @@ import {
   type SpaceView_Serialize,
   type WorkspaceEnv,
 } from "@/core/commands";
-import type { PaneContentRegistry } from "@/features/panes";
-import type { BeginEditorNavigation } from "@/features/panes";
-import { toast } from "@/ui/toast";
+import { IS_MAC } from "@/core/platform";
 import { quotePathArg, shellDialect } from "@/core/shellQuote";
+import type {
+  BeginEditorNavigation,
+  PaneContentRegistry,
+} from "@/features/panes";
 import { ghosttyBlocks } from "@/features/terminal/ghostty/blockSessionRegistry";
 import {
   clearGhosttySession,
-  focusGhosttySession,
   disposeGhosttySession,
+  focusGhosttySession,
   ghosttyPtyIdForLeaf,
 } from "@/features/terminal/ghostty/ghosttySession";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
+import { toast } from "@/ui/toast";
+import { listen } from "@tauri-apps/api/event";
 import {
   type Accessor,
   createSignal,

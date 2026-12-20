@@ -114,6 +114,8 @@ pub struct Session {
     pub shell_program: String,
     /// Frontend pane (leaf) this terminal belongs to, when it reported one.
     pub pane_id: Option<u32>,
+    #[cfg(all(unix, any(test, target_os = "macos")))]
+    pub(super) tty: Option<std::path::PathBuf>,
     /// Agent state shared with the control server's structured hooks.
     pub link: Arc<AgentLink>,
     close_agent: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -685,6 +687,8 @@ pub(super) fn spawn_with(
         owner,
         killer,
         input: input.clone(),
+        #[cfg(all(unix, any(test, target_os = "macos")))]
+        tty: pair.master.tty_name(),
         master: Arc::new(Mutex::new(Some(pair.master))),
         output: output.clone(),
         colors: color_state.clone(),

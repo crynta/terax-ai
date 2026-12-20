@@ -158,22 +158,20 @@ impl PtyState {
         Self::latest_pane(&self.sessions.read().unwrap(), pane_id, Some(owner)).map(|(id, _)| id)
     }
 
-    #[cfg(target_os = "macos")]
-    pub(crate) fn pane_for_tty(&self, tty: &str) -> Option<u32> {
+    #[cfg(all(unix, any(test, target_os = "macos")))]
+    pub(crate) fn pane_for_tty(&self, tty: &std::path::Path) -> Option<u32> {
         let sessions = self.sessions.read().unwrap();
-        sessions
+        let (id, session) = sessions
             .iter()
-            .filter_map(|(id, session)| {
-                if session.owner.as_ref() != "main" || session.finished.load(Ordering::Acquire) {
-                    return None;
-                }
-                let pane_id = session.pane_id?;
-                let master = session.master.lock().unwrap();
-                let name = master.as_ref()?.tty_name()?;
-                (name.to_str() == Some(tty)).then_some((*id, pane_id))
+            .filter(|(_, session)| {
+                session.owner.as_ref() == "main"
+                    && session.tty.as_deref() == Some(tty)
+                    && !session.finished.load(Ordering::Acquire)
             })
-            .max_by_key(|(id, _)| *id)
-            .map(|(_, pane_id)| pane_id)
+            .max_by_key(|(id, _)| **id)?;
+        let pane_id = session.pane_id?;
+        let (latest, _) = Self::latest_pane(&sessions, pane_id, Some("main"))?;
+        (latest == *id).then_some(pane_id)
     }
 
     pub(crate) fn owned_tail(

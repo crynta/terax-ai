@@ -153,7 +153,7 @@ fn handle_focus_link(app: &tauri::AppHandle, url: &tauri::Url) {
     let Some(state) = app.try_state::<pty::PtyState>() else {
         return;
     };
-    let Some(pane_id) = state.pane_for_tty(&tty) else {
+    let Some(pane_id) = state.pane_for_tty(tty.as_ref()) else {
         return;
     };
     if let Err(error) = modules::workspace_state::focus_terminal_pane(app, pane_id) {

@@ -100,6 +100,12 @@ async fn a_pane_resolves_to_its_newest_live_terminal_only() {
     assert_eq!(state.pane_pty("main", 7), Some(4));
     assert_eq!(state.pane_pty("second", 7), Some(5));
     assert_eq!(state.pane_pty("unknown", 7), None);
+    let lookup = |session: &Session| state.pane_for_tty(session.tty.as_deref().unwrap());
+    assert_eq!(lookup(&first), None);
+    assert_eq!(lookup(&respawn), Some(7));
+    assert_eq!(lookup(&other), Some(8));
+    assert_eq!(lookup(&unbound), None);
+    assert_eq!(lookup(&second_window), None);
     let (_stop, cancel) = tokio::sync::watch::channel(false);
     for (pane, pty) in [(7, 1), (7, 5), (8, 4)] {
         assert_eq!(
@@ -113,7 +119,9 @@ async fn a_pane_resolves_to_its_newest_live_terminal_only() {
     // A closed or finished terminal is no longer reachable.
     drop(state.take(4));
     assert_eq!(state.pane_target(7, Some(1)).map(|t| t.pty_id), Some(1));
+    assert_eq!(lookup(&first), Some(7));
     first.finished.store(true, Ordering::Release);
+    assert_eq!(lookup(&first), None);
     assert!(state.pane_target(7, Some(1)).is_none());
     let _ = (other, unbound, second_window);
     for id in [1, 2, 3, 5] {
