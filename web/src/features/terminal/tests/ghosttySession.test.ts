@@ -225,19 +225,23 @@ describe("shared terminal session", () => {
     }
   });
 
-  it("leaves search focused while a terminal loads and accepts an explicit focus request", async () => {
-    const find = document.body.appendChild(document.createElement("input"));
-    try {
-      mount(document.createElement("div")).setPresentation(true, true);
-      find.focus();
-      expect(await whenGhosttySessionReady(leafId)).toBe(true);
-      expect(renderer.focus).not.toHaveBeenCalled();
-      ghosttySessionActions(leafId).focus();
-      expect(renderer.focus).toHaveBeenCalledOnce();
-    } finally {
-      find.remove();
-    }
-  });
+  it.each(["before", "during"])(
+    "keeps Find focused when opened %s terminal setup until explicitly refocused",
+    async (when) => {
+      const find = document.body.appendChild(document.createElement("input"));
+      try {
+        if (when === "before") find.focus();
+        mount(document.createElement("div")).setPresentation(true, true);
+        if (when === "during") find.focus();
+        expect(await whenGhosttySessionReady(leafId)).toBe(true);
+        expect(renderer.focus).not.toHaveBeenCalled();
+        ghosttySessionActions(leafId).focus();
+        expect(renderer.focus).toHaveBeenCalledOnce();
+      } finally {
+        find.remove();
+      }
+    },
+  );
 
   it.each(["wrapper", "input"])(
     "does not send input back to the previous pane while a switch is pending (%s)",

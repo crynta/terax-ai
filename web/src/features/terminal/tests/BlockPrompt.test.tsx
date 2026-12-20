@@ -136,16 +136,23 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it.each(["ready", "wrapper", "unfocused", "running", "other", "unmounted"])(
-  "retries a refused prompt focus only while the same tab still needs it (%s)",
-  (next) => {
+it.each(
+  ["ready", "wrapper", "unfocused", "running", "other", "unmounted"].flatMap(
+    (next) => [
+      { next, reason: "activation" },
+      { next, reason: "explicit focus" },
+    ],
+  ),
+)(
+  "retries refused prompt focus after $reason only while the same tab needs it ($next)",
+  ({ next, reason }) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const outside = document.body.appendChild(document.createElement("button"));
     try {
       const leaf = mocks.leaf("prompt", "");
       mocks.states.set(3, leaf);
       settings();
-      const [focused, setFocused] = createSignal(false);
+      const [focused, setFocused] = createSignal(reason === "explicit focus");
       const ui = render(() => (
         <>
           <div
@@ -162,8 +169,10 @@ it.each(["ready", "wrapper", "unfocused", "running", "other", "unmounted"])(
       const target = handle.view.contentDOM;
       target.tabIndex = -1;
       handle.view.hasFocus = false;
+      handle.focus.mockClear();
       if (next === "wrapper") ui.getByTestId("pane").focus();
-      setFocused(true);
+      if (reason === "explicit focus") leaf.focus?.();
+      else setFocused(true);
       flush();
       expect(handle.focus).toHaveBeenCalled();
       expect(document.activeElement).not.toBe(target);
@@ -186,13 +195,17 @@ it.each(["ready", "wrapper", "unfocused", "running", "other", "unmounted"])(
   },
 );
 
-it.each(["running", "prompt"] as const)(
-  "returns focus to the prompt when Shell is selected while %s",
-  (mode) => {
+it.each([
+  { mode: "running", assistantVisible: true },
+  { mode: "running", assistantVisible: false },
+  { mode: "prompt", assistantVisible: true },
+] as const)(
+  "returns focus to the prompt after choosing Shell while $mode (AI visible: $assistantVisible)",
+  ({ mode, assistantVisible }) => {
     const state = mocks.leaf(mode, "");
     mocks.states.set(3, state);
     settings();
-    const [assistant, setAssistant] = createSignal(true);
+    const [assistant, setAssistant] = createSignal(assistantVisible);
     const ui = render(() => (
       <WorkspaceInputBar
         native={false}
