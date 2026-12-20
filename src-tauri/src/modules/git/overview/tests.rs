@@ -273,7 +273,9 @@ fn a_subdirectory_and_a_foreign_guest_path_do_not_name_an_authorized_checkout() 
     let registry = WorkspaceRegistry::default();
     registry.authorize(&sub).unwrap();
     let request = inspect(&repo.root);
-    let run = |path, workspace| Catalog::read(&request.job, &registry, path, workspace);
+    let run = |path: &str, workspace: &WorkspaceEnv| {
+        Catalog::read(&request.job, &registry, path, workspace)
+    };
     assert!(run(&display_path(&sub), &repo.ws).is_err());
     assert!(run(&repo.path(), &repo.ws).is_err());
     let guest = WorkspaceEnv::Wsl {
