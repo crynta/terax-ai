@@ -1,0 +1,157 @@
+use super::{checkpoint, git_in, scratch, Path, RestoreRefusal, TestRepo};
+use std::fs;
+
+#[derive(Debug, PartialEq, Eq)]
+struct Checkout {
+    refs: String,
+    index: Vec<u8>,
+    contents: Vec<Vec<u8>>,
+}
+
+fn capture(root: &Path, paths: &[&str]) -> Checkout {
+    let dir = git_in(root, &["rev-parse", "--absolute-git-dir"]);
+    let dir = Path::new(dir.trim());
+    assert!(!fs::read_dir(dir).unwrap().any(|entry| entry
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with("terax-snapshot-")));
+    Checkout {
+        refs: git_in(root, &["show-ref", "--head"]),
+        index: fs::read(dir.join("index")).unwrap(),
+        contents: paths
+            .iter()
+            .map(|p| fs::read(root.join(p)).unwrap())
+            .collect(),
+    }
+}
+
+fn first_turn(repo: &TestRepo) -> String {
+    checkpoint::create(&repo.registry, &repo.path(), "notes", 1, &repo.ws)
+        .unwrap()
+        .info
+        .ref_name
+}
+
+fn assert_changed(repo: &TestRepo, target: &str) -> checkpoint::RestoreReport {
+    let report =
+        checkpoint::restore(&repo.registry, &repo.path(), target, false, &repo.ws).unwrap();
+    assert_eq!(report.refusal, Some(RestoreRefusal::ChangedSinceLatest));
+    assert!(!report.restored);
+    assert_eq!((report.written, report.removed), (0, 0));
+    assert!(report.safety.is_none());
+    report
+}
+
+#[test]
+fn refusal_keeps_private_commits_staging_and_another_writers_files() {
+    let repo = TestRepo::new();
+    let target = first_turn(&repo);
+    repo.write("README.md", "committed locally\n");
+    let private = repo.commit_all("local commit");
+    checkpoint::create(&repo.registry, &repo.path(), "notes", 2, &repo.ws).unwrap();
+
+    let preview = checkpoint::list(&repo.registry, &repo.path(), "notes", &repo.ws).unwrap();
+    assert_eq!(preview.len(), 2);
+    assert_eq!(preview[0].ref_name, target);
+    let path = repo.root.join("README.md");
+    std::thread::spawn(move || fs::write(path, b"saved during review\n").unwrap())
+        .join()
+        .unwrap();
+    repo.write("index only.txt", "staged\n");
+    repo.git(&["add", "--", "index only.txt"]);
+    fs::remove_file(repo.root.join("index only.txt")).unwrap();
+    repo.write_bytes("elsewhere.bin", &[0, 1, 255]);
+    repo.write_bytes(".git/index.lock", b"interrupted write");
+
+    let files = ["README.md", "elsewhere.bin", ".git/index.lock"];
+    let before = capture(&repo.root, &files);
+    let report = assert_changed(&repo, &target);
+    assert!(report.head_moved);
+    assert!(report.dirty.iter().any(|path| path.path == "README.md"));
+    assert_eq!(capture(&repo.root, &files), before);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]).trim(), private);
+    assert_eq!(repo.staged("index only.txt"), "staged\n");
+    assert!(!repo.exists("index only.txt"));
+}
+
+#[test]
+fn a_linked_checkout_cannot_restore_another_checkouts_turn() {
+    let repo = TestRepo::new();
+    let target = first_turn(&repo);
+    let (_temp, base) = scratch();
+    let linked = base.join("linked tree");
+    let worktree = linked.to_str().unwrap();
+    repo.git(&["worktree", "add", "--detach", worktree, "HEAD"]);
+    repo.registry.authorize(&linked).unwrap();
+    checkpoint::create(&repo.registry, worktree, "other", 1, &repo.ws).unwrap();
+    fs::write(linked.join("README.md"), b"linked\n").unwrap();
+    git_in(&linked, &["add", "README.md"]);
+    repo.write("README.md", "primary\n");
+    let files = ["README.md"];
+    let primary_before = capture(&repo.root, &files);
+    let linked_before = capture(&linked, &files);
+    let result = checkpoint::restore(&repo.registry, worktree, &target, false, &repo.ws);
+    assert!(result.is_err());
+    assert_eq!(capture(&repo.root, &files), primary_before);
+    assert_eq!(capture(&linked, &files), linked_before);
+}
+
+#[test]
+fn refusal_preserves_the_submodule_index_and_dirty_files() {
+    let repo = TestRepo::new();
+    let source = TestRepo::new();
+    repo.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        &source.path(),
+        "child",
+    ]);
+    repo.commit_all("attach child");
+    let target = first_turn(&repo);
+    let child = repo.root.join("child");
+    repo.write("child/README.md", "staged in child\n");
+    git_in(&child, &["add", "README.md"]);
+    repo.write("child/README.md", "later in child\n");
+    repo.write("child/untracked", "to keep\n");
+    repo.write("README.md", "new parent edit\n");
+    let parent_before = capture(&repo.root, &["README.md"]);
+    let child_before = capture(&child, &["README.md", "untracked"]);
+    assert_changed(&repo, &target);
+    assert_eq!(capture(&repo.root, &["README.md"]), parent_before);
+    assert_eq!(capture(&child, &["README.md", "untracked"]), child_before);
+}
+
+#[test]
+fn an_incomplete_index_stops_restore_before_writes() {
+    let repo = TestRepo::new();
+    let target = first_turn(&repo);
+    repo.write("README.md", "later\n");
+    repo.write_bytes(".git/index", b"DIRC\x00\x00");
+    let before = capture(&repo.root, &["README.md"]);
+    assert!(checkpoint::restore(&repo.registry, &repo.path(), &target, false, &repo.ws).is_err());
+    assert_eq!(capture(&repo.root, &["README.md"]), before);
+}
+
+#[cfg(windows)]
+#[test]
+fn denied_index_access_stops_restore_before_writes() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let repo = TestRepo::new();
+    let target = first_turn(&repo);
+    repo.write("README.md", "staged\n");
+    repo.git(&["add", "README.md"]);
+    let before = capture(&repo.root, &["README.md"]);
+    let index = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(repo.root.join(".git/index"))
+        .unwrap();
+    let result = checkpoint::restore(&repo.registry, &repo.path(), &target, false, &repo.ws);
+    drop(index);
+    assert!(result.is_err());
+    assert_eq!(capture(&repo.root, &["README.md"]), before);
+}
