@@ -1074,10 +1074,15 @@ mod tests {
 
     #[test]
     fn ambiguous_output_depends_on_whether_wsl_launched_a_program() {
+        for sample in ["Тест", "Тест – Тест"] {
+            let bytes: Vec<_> = sample.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            assert_eq!(decode_listing(&bytes).unwrap(), sample);
+        }
         let bytes: Vec<_> = "Тест".encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let utf8 = std::str::from_utf8(&bytes).unwrap();
-        assert_eq!(decode_wsl_output(&bytes), "Тест");
-        assert_eq!(decode_command_output(&bytes), utf8);
+        assert_eq!(
+            decode_command_output(&bytes),
+            std::str::from_utf8(&bytes).unwrap()
+        );
     }
 
     #[test]
@@ -1088,6 +1093,7 @@ mod tests {
             "a\nb\n",
             "\x1b[0m",
             "a\x08",
+            "\0\x07",
             "\x07\x07",
             "left\u{85}right",
         ] {

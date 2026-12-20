@@ -283,6 +283,42 @@ pub(crate) fn run_with_cancellation(
     })
 }
 
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+
+    #[test]
+    fn incomplete_pipes_are_truncated_even_below_the_byte_cap() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("read failed"))
+            }
+        }
+
+        let reader = spawn_reader("partial", b"A\n".as_slice().chain(Broken), 32, None).unwrap();
+        let out = collect(&reader, Duration::from_secs(2));
+        assert_eq!(out.bytes, b"A\n");
+        assert!(out.truncated);
+
+        let (_tx, done) = mpsc::channel();
+        let pending = Reader {
+            shared: Arc::default(),
+            done,
+        };
+        assert!(collect(&pending, Duration::ZERO).truncated);
+    }
+
+    #[test]
+    fn collecting_after_observing_the_reader_signal_retains_eof() {
+        let reader = spawn_reader("complete", b"A\n".as_slice(), 32, None).unwrap();
+        reader.done.recv_timeout(Duration::from_secs(2)).unwrap();
+        let out = collect(&reader, Duration::ZERO);
+        assert_eq!(out.bytes, b"A\n");
+        assert!(!out.truncated);
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
