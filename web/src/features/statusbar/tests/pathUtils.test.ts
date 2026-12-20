@@ -30,6 +30,46 @@ describe("segmentsFromCwd", () => {
     expect(segments.map((s) => s.label)).toEqual(["/", "Users", "mefoo"]);
   });
 
+  it("preserves the cwd spelling for Windows and UNC home actions", () => {
+    expect(shape("c:\\users\\ME\\repo", "C:/Users/me")).toEqual([
+      { label: "~", fullPath: "c:/users/ME", isHome: true },
+      { label: "repo", fullPath: "c:/users/ME/repo", isHome: false },
+    ]);
+    expect(shape("//Server/Share/ME/repo", "//server/share/ME")).toEqual([
+      { label: "~", fullPath: "//Server/Share/ME", isHome: true },
+      { label: "repo", fullPath: "//Server/Share/ME/repo", isHome: false },
+    ]);
+    expect(shape("/Home/Me/repo", "/home/me").map((s) => s.label)).toEqual([
+      "/",
+      "Home",
+      "Me",
+      "repo",
+    ]);
+  });
+
+  it.each(["//wsl$/Ubuntu", "//wsl.localhost/Ubuntu", "//server/share"])(
+    "distinguishes case-sensitive directories below %s",
+    (share) => {
+      const home = `${share}/home/me`;
+      const cwd = `${share}/home/ME/repo`;
+      expect(shape(cwd, home)[0].isHome).toBe(false);
+      expect(shape(cwd, home).at(-1)?.fullPath).toBe(cwd);
+      expect(shape(`${home}/Repo`, home).at(-1)?.fullPath).toBe(`${home}/Repo`);
+    },
+  );
+
+  it("keeps a trailing home separator from hiding the home prefix", () => {
+    expect(
+      shape("C:/Users/Me/src", "c:\\users\\me\\").map((s) => s.label),
+    ).toEqual(["~", "src"]);
+    expect(shape("/usr/bin", "/").map((s) => s.label)).toEqual([
+      "~",
+      "usr",
+      "bin",
+    ]);
+    expect(shape("/usr/bin", "")[0].label).toBe("/");
+  });
+
   it("builds unix absolute paths from the / root", () => {
     expect(shape("/usr/local/bin", null)).toEqual([
       { label: "/", fullPath: "/", isHome: false },
