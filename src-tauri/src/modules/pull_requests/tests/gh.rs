@@ -57,6 +57,13 @@ fn main() {
     writeln!(log, "{command}").unwrap();
     fs::write(format!(".git/{command}.args"), args.join("\0")).unwrap();
     let response = fs::read_to_string(format!(".git/{command}.out")).unwrap();
+    if command == "list" && fs::rename(".git/hold-list", ".git/list-started").is_ok() {
+        let start = std::time::Instant::now();
+        while !std::path::Path::new(".git/release-list").exists() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
     if command == "auth" {
         if let Ok(next) = fs::read_to_string(".git/switch-after-auth") {
             assert!(!args.iter().any(|arg| arg == "--active"));

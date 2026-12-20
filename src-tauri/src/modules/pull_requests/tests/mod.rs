@@ -822,6 +822,139 @@ fn incomplete_run_identity_never_masks_a_failed_or_pending_check() {
 }
 
 #[test]
+fn a_partial_retry_cannot_clear_two_different_failed_jobs() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    let cli = f.cli();
+    let job = |id, attempt, conclusion| {
+        json!({
+            "name":"unit", "status":"COMPLETED","conclusion":conclusion,
+            "detailsUrl":format!("https://example.org/jobs/{id}"),
+            "checkSuite":{"app":{"id":"a"}, "workflowRun":{
+                "id":"run","workflow":{"id":"ci"},"event":"push","runNumber":5,"runAttempt":attempt
+            }}
+        })
+    };
+    let mut rows = vec![
+        job(1, 1, "FAILURE"),
+        job(2, 1, "FAILURE"),
+        job(3, 2, "SUCCESS"),
+    ];
+    for _ in 0..2 {
+        let service = PullRequestService::default();
+        let mut pr = row(9, "main", "OPEN");
+        pr["statusCheckRollup"] = json!(rows);
+        f.respond("list", json!([pr]));
+        f.respond("view", json!({"headRefOid":SHA,"statusCheckRollup":rows}));
+        f.respond("checks", json!([page(SHA, json!(rows), false)]));
+        let branches = pulls::for_branches(&cli, &service, None, vec!["main".into()]).unwrap();
+        let counts = &branches[0].pull_request.as_ref().unwrap().checks;
+        assert_eq!((counts.failed, counts.passed), (2, 1));
+        let details = checks::for_pull_request(&cli, &service, None, 9, Some(SHA.into())).unwrap();
+        assert_eq!(details.len(), 3);
+        for (detail, input) in details.iter().zip(&rows) {
+            assert_eq!(detail.link.as_deref(), input["detailsUrl"].as_str());
+        }
+        rows.reverse();
+    }
+}
+
+#[test]
+fn local_aliases_share_the_latest_remote_summary_across_different_tips() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    let sha = f.track("origin", "main");
+    f.repo.git(&["branch", "--track", "alias", "origin/main"]);
+    f.repo.git(&["commit", "--allow-empty", "-qm", "local"]);
+    let cli = f.cli();
+    let mut pr = row(9, "main", "OPEN");
+    pr["headRefOid"] = json!(sha);
+    pr["statusCheckRollup"] = json!([{"name":"tests","status":"SUCCESS"}]);
+    f.respond("list", json!([pr]));
+    let get = |names: &[&str]| {
+        pulls::for_branches(
+            &cli,
+            &f.service,
+            None,
+            names.iter().map(|n| n.to_string()).collect(),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        get(&["main"])[0]
+            .pull_request
+            .as_ref()
+            .unwrap()
+            .checks
+            .passed,
+        1
+    );
+    pr["statusCheckRollup"][0]["status"] = json!("QUEUED");
+    f.respond("list", json!([pr]));
+    for row in get(&["main", "alias"]).into_iter().chain(get(&["main"])) {
+        assert_eq!(row.pull_request.unwrap().checks.running, 1);
+    }
+    assert_eq!(f.calls().lines().filter(|s| *s == "list").count(), 2);
+}
+
+#[test]
+fn an_older_list_cannot_replace_a_newer_list_or_evict_an_explicit_refresh() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    let sha = f.track("origin", "main");
+    let cli = f.cli();
+    let mut pr = row(9, "main", "OPEN");
+    pr["headRefOid"] = json!(sha);
+    pr["statusCheckRollup"] = json!([{"name":"tests","status":"SUCCESS"}]);
+    f.respond("list", json!([pr]));
+    f.repo.write(".git/hold-list", "");
+    let read = || pulls::for_branches(&cli, &f.service, None, vec!["main".into()]);
+    std::thread::scope(|scope| {
+        let late = scope.spawn(read);
+        let start = Instant::now();
+        while !f.repo.exists(".git/list-started") {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        pr["statusCheckRollup"][0]["status"] = json!("QUEUED");
+        f.respond("list", json!([pr]));
+        assert_eq!(
+            read().unwrap()[0]
+                .pull_request
+                .as_ref()
+                .unwrap()
+                .checks
+                .running,
+            1
+        );
+        f.respond(
+            "view",
+            json!({"headRefOid":sha,"statusCheckRollup":pr["statusCheckRollup"]}),
+        );
+        let current = checks::for_pull_request(&cli, &f.service, None, 9, None).unwrap();
+        assert_eq!(current[0].state, CheckState::Running);
+        f.repo.write(".git/release-list", "");
+        match late.join().unwrap() {
+            Ok(rows) => assert_eq!(rows[0].pull_request.as_ref().unwrap().checks.running, 1),
+            Err(error) => assert_eq!(error.kind, Error::Cancelled),
+        }
+    });
+    f.respond("view", json!({}));
+    f.respond("list", json!({}));
+    assert_eq!(
+        read().unwrap()[0]
+            .pull_request
+            .as_ref()
+            .unwrap()
+            .checks
+            .running,
+        1
+    );
+    let cached = checks::for_pull_request(&cli, &f.service, None, 9, Some(sha)).unwrap();
+    assert_eq!(cached[0].state, CheckState::Running);
+}
+
+#[test]
 fn check_refresh_replaces_both_cached_views_of_the_same_commit() {
     let f = Fixture::new();
     f.remote("origin", "git@github.com:org/terax.git");
@@ -887,6 +1020,13 @@ fn check_pages_validate_the_live_pull_head_and_cursor_progress() {
     assert_eq!(fetch().unwrap_err().kind, Error::HeadChanged);
     let last = page(SHA, rows, false);
     f.respond("checks", json!([first, first, last]));
+    assert_eq!(fetch().unwrap_err().kind, Error::InvalidJson);
+    let mut repeated = last.clone();
+    repeated["data"]["repository"]["object"]["statusCheckRollup"]["contexts"]["pageInfo"]
+        ["endCursor"] = json!("next");
+    f.respond("checks", json!([first, repeated]));
+    assert_eq!(fetch().unwrap_err().kind, Error::InvalidJson);
+    f.respond("checks", json!([first, page(SHA, json!([]), false)]));
     assert_eq!(fetch().unwrap_err().kind, Error::InvalidJson);
     let mut incomplete = first;
     incomplete["data"]["repository"]["object"]["statusCheckRollup"]["contexts"]["pageInfo"]
