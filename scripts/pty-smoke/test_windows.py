@@ -27,6 +27,13 @@ def report():
         "resize": {"before": "100x30", "after": "132x42"},
         "oneFocusedNineHidden": {
             "complete": True, "streams": 10, "framesPerStream": 50, "deliveredBytes": 32000,
+            "opened": [
+                {"id": 15 - pane, "pane": pane, "class": "focused" if pane == 3 else "hidden"}
+                for pane in range(3, 13)
+            ],
+            "overlap": [
+                {"id": 15 - pane, "pane": pane, "frames": pane} for pane in range(12, 2, -1)
+            ],
         },
         "flood": [{
             "exact": True, "frames": 65536, "received": 4194304,
@@ -64,6 +71,29 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual(data["deliveredBytes"], 4500000)
         self.assertEqual(data["credit"]["activeSamples"], 3)
         self.assertEqual(data["childrenExited"], 15)
+
+    def test_ten_focused_terminals_cannot_pass_as_one_focused_and_nine_hidden(self):
+        data = report()
+        for opened in data["oneFocusedNineHidden"]["opened"]:
+            opened["class"] = "focused"
+        with self.assertRaises(RuntimeError):
+            windows.validate(data)
+
+    def test_classes_must_match_the_same_ten_terminals_during_delivery(self):
+        for field in ("opened", "overlap"):
+            data = report()
+            del data["oneFocusedNineHidden"][field]
+            with self.subTest(missing=field), self.assertRaises(RuntimeError):
+                windows.validate(data)
+        for field, key, value in (
+            ("opened", "class", "visible"), ("opened", "pane", 4), ("opened", "id", 1),
+            ("overlap", "id", 4), ("overlap", "pane", 11),
+            ("overlap", "frames", 0), ("overlap", "frames", 50),
+        ):
+            data = report()
+            data["oneFocusedNineHidden"][field][0][key] = value
+            with self.subTest(field=field, key=key, value=value), self.assertRaises(RuntimeError):
+                windows.validate(data)
 
     def test_exactness_and_admission_are_mandatory(self):
         self.assertEqual(windows.validate(report())["exactBytes"], 4194304)
