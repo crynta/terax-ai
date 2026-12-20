@@ -20,6 +20,6 @@ it("announces the newest appended output when an update exceeds the limit", () =
 it("keeps announcements on whole code points", () => {
   expect(changedTerminalText("a😀", "a😁")).toBe("😁");
   expect(
-    changedTerminalText("", "x".repeat(5) + "😀" + "y".repeat(2047)),
+    changedTerminalText("", `${"x".repeat(5)}😀${"y".repeat(2047)}`),
   ).toBe("y".repeat(2047));
 });
