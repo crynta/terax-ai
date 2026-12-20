@@ -53,6 +53,13 @@ impl<T: Clone> Field<T> {
             self.clone_from(other);
         }
     }
+
+    fn invalidate_from<U>(&mut self, other: &Field<U>) {
+        if other.at > self.at && other.value.is_none() {
+            self.at = other.at;
+            self.value = None;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -93,6 +100,8 @@ impl WindowChanges {
         self.usage.overlay(&other.usage, since);
         self.duration.overlay(&other.duration, since);
         self.reset.overlay(&other.reset, since);
+        self.reset.invalidate_from(&self.duration);
+        self.duration.invalidate_from(&self.reset);
     }
 
     fn apply(self, mut old: Option<Window>, same_read: bool) -> Option<Window> {
@@ -329,19 +338,23 @@ impl Limits {
             }
             next.by_id.entry(key).or_default().read(&raw, at_ms);
         }
+        if next.unambiguous_primary()
+            && (self.primary_id.is_none() || self.primary_id == next.primary_id)
+        {
+            next.anonymous.overlay(&self.anonymous, Some(at_ms));
+        }
         for (key, old) in &self.by_id {
-            if old.fields.latest() > Some(at_ms) {
+            let observed = old.fields.latest();
+            if observed > Some(at_ms) {
+                if next.primary_id.as_ref() != Some(key) && observed <= next.anonymous.latest() {
+                    next.anonymous = Changes::default();
+                }
                 next.by_id
                     .entry(key.clone())
                     .or_default()
                     .fields
                     .overlay(&old.fields, Some(at_ms));
             }
-        }
-        if next.unambiguous_primary()
-            && (self.primary_id.is_none() || self.primary_id == next.primary_id)
-        {
-            next.anonymous.overlay(&self.anonymous, Some(at_ms));
         }
         next.text_bytes += next.anonymous.text_bytes();
         for (key, bucket) in &mut next.by_id {
