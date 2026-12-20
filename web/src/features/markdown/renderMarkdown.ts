@@ -3,6 +3,7 @@ import { writeClipboardText } from "@/core/textClipboard";
 import { cn } from "@/core/utils";
 import type { HastNode } from "@/features/markdown/lib/assetPath";
 import { buttonVariants } from "@/ui/button";
+import { toast } from "@/ui/toast";
 import {
   ArrowRight01Icon,
   CheckmarkCircle01Icon,
@@ -252,14 +253,30 @@ function configureLink(
 ) {
   anchor.setAttribute("href", link.href);
   anchor.rel = "noreferrer";
-  anchor.target = "_blank";
-  anchor.addEventListener("auxclick", (event) => event.preventDefault());
-  anchor.addEventListener("click", (event) => {
+  const activate = (event: MouseEvent) => {
     if (event.defaultPrevented) return;
     event.preventDefault();
-    if (link.kind === "external") void openExternalUrl(link.href);
-    else options.openFile?.(link.path, true, link.fragment);
-  });
+    if (options.signal.aborted) return;
+    // Middle-click may open external links, but must never navigate the webview.
+    if (event.type === "auxclick") {
+      if (event.button !== 1 || link.kind !== "external") return;
+    } else if (event.button !== 0) return;
+    event.stopPropagation();
+    if (link.kind === "local") {
+      options.openFile?.(link.path, true, link.fragment);
+      return;
+    }
+    void openExternalUrl(link.href, (opened) => {
+      if (!opened && !options.signal.aborted) {
+        toast.error("Could not open link", {
+          id: "markdown-open-link",
+          description: "Copy the link address or check your default app.",
+        });
+      }
+    });
+  };
+  anchor.addEventListener("click", activate);
+  anchor.addEventListener("auxclick", activate);
 }
 
 export function renderMarkdown(tree: HastNode, options: RenderOptions) {
@@ -319,7 +336,13 @@ export function renderMarkdown(tree: HastNode, options: RenderOptions) {
       download.setAttribute("aria-label", download.title);
       download.hidden = true;
       const path = image.kind === "local" ? image.path : undefined;
-      download.addEventListener("click", () => {
+      download.addEventListener("auxclick", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+      download.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
         void downloadImage(img, options.signal, path);
       });
       img.addEventListener("error", () => {
@@ -347,13 +370,20 @@ export function renderMarkdown(tree: HastNode, options: RenderOptions) {
     if (tag === "pre") {
       const code = node.children?.find((child) => child.tagName === "code");
       const lang = String(code?.properties?.className ?? "").match(
-        /language-(\w+)/,
+        /language-([^\s,]+)/,
       )?.[1];
       if (code && lang) return codeBlock(code, lang, options);
     }
 
     const result = document.createElement(tag);
     if (Object.hasOwn(styles, tag)) result.className = styles[tag];
+    if (
+      tag === "li" &&
+      Array.isArray(props.className) &&
+      props.className.includes("task-list-item")
+    ) {
+      result.classList.add("list-none");
+    }
     for (const [property, attribute] of Object.entries(attributes)) {
       const value = props[property];
       if (value === true) result.setAttribute(attribute, "");

@@ -198,6 +198,72 @@ it("hands theme editing off before closing and removes an active custom theme", 
   );
 });
 
+it("keeps settings open for a retry if sending the edit request fails", async () => {
+  const view = mount();
+  const edit = view.getByRole("button", { name: "Edit My custom theme" });
+  ipc.emit.mockRejectedValueOnce(new Error("window unavailable"));
+  edit.click();
+  edit.click();
+  flush();
+  await vi.waitFor(() => expect(edit.hasAttribute("disabled")).toBe(false));
+  expect(ipc.emit).toHaveBeenCalledOnce();
+  expect(ipc.close).not.toHaveBeenCalled();
+  fireEvent.click(edit);
+  await vi.waitFor(() => expect(ipc.close).toHaveBeenCalledOnce());
+  expect(ipc.emit).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the local theme file when the native delete fails", async () => {
+  const view = mount({ themeId: "terax-default" });
+  const remove = view.getByRole("button", { name: "Remove My custom theme" });
+  ipc.themesCustomDelete.mockRejectedValueOnce(new Error("save failed"));
+  remove.click();
+  remove.click();
+  flush();
+  await vi.waitFor(() => expect(remove.hasAttribute("disabled")).toBe(false));
+  expect(ipc.themesCustomDelete).toHaveBeenCalledExactlyOnceWith(
+    customTheme.id,
+  );
+  expect(ipc.fsDelete).not.toHaveBeenCalled();
+
+  remove.click();
+  await vi.waitFor(() => expect(ipc.fsDelete).toHaveBeenCalledOnce());
+  expect(ipc.themesCustomDelete).toHaveBeenCalledTimes(2);
+});
+
+it("imports a theme once if a drop follows the file selection immediately", async () => {
+  const view = mount();
+  const file = new File([JSON.stringify(customTheme)], "custom.terax-theme");
+  const input = view.getByLabelText("Theme files");
+  Object.defineProperty(input, "files", { value: [file] });
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  fireEvent.drop(input, { dataTransfer: { files: [file] } });
+  await vi.waitFor(() => expect(ipc.settingsUpdate).toHaveBeenCalledOnce());
+  expect(ipc.themesCustomSave).toHaveBeenCalledOnce();
+});
+
+it.each(["missing", "a directory"])(
+  "removes an imported theme without deleting a path that is %s",
+  async (kind) => {
+    const view = mount({ themeId: "terax-default" });
+    const remove = view.getByRole("button", { name: "Remove My custom theme" });
+    ipc.fsStat.mockResolvedValueOnce({ kind: "dir" });
+    if (kind === "missing")
+      ipc.fsStat.mockRejectedValueOnce(new Error("missing"));
+    else ipc.fsStat.mockResolvedValueOnce({ kind: "dir" });
+    fireEvent.click(remove);
+    flush();
+    await vi.waitFor(() => expect(remove.hasAttribute("disabled")).toBe(false));
+    expect(ipc.themesCustomDelete).toHaveBeenCalledWith(customTheme.id);
+    expect(ipc.fsStat).toHaveBeenLastCalledWith(
+      "/terax/config/themes/my-custom.terax-theme",
+      null,
+      null,
+    );
+    expect(ipc.fsDelete).not.toHaveBeenCalled();
+  },
+);
+
 it("renders appearance preferences and updates image settings atomically", async () => {
   const view = mount({
     backgroundKind: "image",
@@ -212,6 +278,7 @@ it("renders appearance preferences and updates image settings atomically", async
   );
   const editor = view.getByRole("button", { name: /Editor theme/ });
   fireEvent.keyDown(editor, { key: "Enter" });
+  await vi.dynamicImportSettled();
   expect(
     (await screen.findByRole("option", { name: "GitHub Light" })).getAttribute(
       "aria-disabled",
@@ -244,4 +311,54 @@ it("renders appearance preferences and updates image settings atomically", async
     ),
   );
   expect(ipc.deleteBgImage).toHaveBeenCalledWith("old-image");
+});
+
+it("accepts another image after cleanup aborts and ignores overlapping changes", async () => {
+  const view = mount({
+    backgroundKind: "image",
+    backgroundImageId: "old-image",
+  });
+  let abort!: () => void;
+  ipc.deleteBgImage.mockReturnValueOnce(
+    new Promise<never>((_, reject) => {
+      abort = () => reject(new DOMException("cleanup", "AbortError"));
+    }),
+  );
+  const choose = view.getByRole<HTMLButtonElement>("button", {
+    name: "Replace image",
+  });
+  const input = view.getByLabelText("Background image");
+  const select = (name: string) =>
+    fireEvent.change(input, {
+      target: { files: [new File(["image"], name, { type: "image/png" })] },
+    });
+  select("first.png");
+  fireEvent.drop(input, {
+    dataTransfer: {
+      files: [new File(["other"], "duplicate.png", { type: "image/png" })],
+    },
+  });
+  await vi.waitFor(() =>
+    expect(ipc.deleteBgImage).toHaveBeenCalledWith("old-image"),
+  );
+  expect(ipc.importBgImageFromFile).toHaveBeenCalledTimes(1);
+  expect(choose.disabled).toBe(true);
+  view.setSnapshot((current) => ({
+    ...current,
+    backgroundImageId: "new-image",
+  }));
+  flush();
+  abort();
+  await vi.waitFor(() => expect(choose.disabled).toBe(false));
+  ipc.importBgImageFromFile.mockResolvedValueOnce({ id: "next-image" });
+  select("next.png");
+  await vi.waitFor(() =>
+    expect(ipc.deleteBgImage).toHaveBeenLastCalledWith("new-image"),
+  );
+  expect(ipc.settingsUpdate.mock.calls).toEqual([
+    [{ backgroundKind: "image", backgroundImageId: "new-image" }, true],
+    [{ backgroundKind: "image", backgroundImageId: "next-image" }, true],
+  ]);
+  expect(choose.disabled).toBe(false);
+  expect(view.queryByRole("alert")).toBeNull();
 });

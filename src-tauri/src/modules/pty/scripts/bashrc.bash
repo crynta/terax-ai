@@ -147,7 +147,13 @@ if [ -z "${__TERAX_HOOKS_LOADED-}" ]; then
     if _terax_pc_runs_arrays; then
       _terax_has_precmd=
       for _terax_command in "${PROMPT_COMMAND[@]}"; do
-        [ "$_terax_command" = _terax_precmd ] && _terax_has_precmd=1
+        # A prompt framework may wrap our old scalar in one array entry.
+        case "$_terax_command" in
+          _terax_precmd|'_terax_precmd;'*|_terax_precmd$'\n'*)
+            _terax_has_precmd=1
+            break
+            ;;
+        esac
       done
       if [ -z "$_terax_has_precmd" ]; then
         PROMPT_COMMAND=(_terax_precmd "${PROMPT_COMMAND[@]}")
@@ -184,9 +190,9 @@ if [ -z "${__TERAX_HOOKS_LOADED-}" ]; then
     if [ -n "${TERAX_BLOCKS-}" ]; then
       # PS0 only expands, never executes: the arithmetic inside the array
       # subscript sets the seen flag while the unset array expands to nothing.
-      PS0='\[\e]133;C\e\\\]${_terax_noop[$((_terax_block_seen=1))]-}'"${PS0:-}"
+      PS0='${_terax_noop[$((_terax_block_seen=1))]-}\e]133;C\e\\'"${PS0:-}"
     else
-      PS0='\[\e]133;C\e\\\]'"${PS0:-}"
+      PS0='\e]133;C\e\\'"${PS0:-}"
     fi
   fi
 

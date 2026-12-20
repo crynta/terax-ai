@@ -18,9 +18,11 @@ export function composerTrigger(
   if (!match) return;
   const query = match[1] ?? match[3];
   const kind = match[2] === "/" ? "/" : match[2] === "#" ? "#" : "@";
+  const suffix =
+    kind === "@" ? "" : (/^[a-z0-9-]*/i.exec(text.slice(caret))?.[0] ?? "");
   return {
     start: caret - query.length - 1,
-    end: caret,
+    end: caret + suffix.length,
     kind,
     query,
   };
@@ -59,6 +61,7 @@ export function createComposerPicker(
     ({ match, path, workspace }) => {
       let current = true;
       setIndex(0);
+      setFileResult(undefined);
       const distro = workspace?.kind === "wsl" ? workspace.distro : undefined;
       const reuseFiles =
         match?.kind === "@" && path === fileRoot && distro === fileDistro;
@@ -145,6 +148,7 @@ export function createComposerPicker(
       setTrigger((previous) =>
         previous?.kind === next?.kind &&
         previous?.start === next?.start &&
+        previous?.end === next?.end &&
         previous?.query === next?.query
           ? previous
           : next,

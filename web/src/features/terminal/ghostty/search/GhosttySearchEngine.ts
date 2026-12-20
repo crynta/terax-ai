@@ -3,6 +3,7 @@ import type {
   GhosttySearchStatus,
   GhosttyTerminalModelApi,
 } from "../GhosttyTerminalModel";
+import { requestTerminalFrame } from "../terminalAnimationFrame";
 
 const SEARCH_STEP_BUDGET = 256;
 
@@ -15,10 +16,7 @@ export type GhosttySearchSnapshot = {
   readonly unstarted?: boolean;
 };
 
-type Scheduler = {
-  readonly request: (callback: () => void) => number;
-  readonly cancel: (handle: number) => void;
-};
+type Scheduler = (step: () => void) => () => void;
 
 export class GhosttySearchEngine implements TerminalSearchController {
   private query = "";
@@ -28,14 +26,14 @@ export class GhosttySearchEngine implements TerminalSearchController {
   private maskCells = 0;
   private maskRevisionValue = 0;
   private pendingDirection: Direction | null = null;
-  private scheduledStep: number | null = null;
+  private cancelPendingStep?: () => void;
   private disposed = false;
   private suspended = false;
 
   constructor(
     private readonly model: GhosttyTerminalModelApi,
     private readonly onChange: () => void,
-    private readonly scheduler: Scheduler = browserScheduler(),
+    private readonly schedule: Scheduler = requestTerminalFrame,
   ) {}
 
   findNext(query: string): boolean {
@@ -83,7 +81,14 @@ export class GhosttySearchEngine implements TerminalSearchController {
   }
 
   refreshOverlay(): void {
-    if (this.disposed || this.suspended || this.query) return;
+    if (this.disposed || this.suspended) return;
+    if (this.query) {
+      // The adapted model coalesces damage until the draw. A write or scroll
+      // after the last search step can arrive without a second notification.
+      if (this.status.complete && this.model.searchNeedsRefresh?.())
+        this.step();
+      return;
+    }
     if (this.model.blockSearchActive?.()) this.rebuildViewportMask();
     else if (this.viewportMask.length) this.commitMask(new Uint8Array(0), 0);
   }
@@ -207,18 +212,16 @@ export class GhosttySearchEngine implements TerminalSearchController {
   }
 
   private scheduleStep(): void {
-    if (this.scheduledStep !== null) return;
-    this.scheduledStep = this.scheduler.request(() => {
-      this.scheduledStep = null;
+    if (this.cancelPendingStep) return;
+    this.cancelPendingStep = this.schedule(() => {
+      this.cancelPendingStep = undefined;
       this.step();
     });
   }
 
   private cancelStep(): void {
-    if (this.scheduledStep !== null) {
-      this.scheduler.cancel(this.scheduledStep);
-    }
-    this.scheduledStep = null;
+    this.cancelPendingStep?.();
+    this.cancelPendingStep = undefined;
   }
 }
 
@@ -230,12 +233,5 @@ function emptyStatus(): GhosttySearchStatus {
     generation: 0,
     totalMatches: 0,
     selectedIndex: -1,
-  };
-}
-
-function browserScheduler(): Scheduler {
-  return {
-    request: (callback) => requestAnimationFrame(callback),
-    cancel: (handle) => cancelAnimationFrame(handle),
   };
 }

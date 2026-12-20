@@ -73,6 +73,10 @@
   opacity: 0;
 }
 
+.terax-toast[data-closing="true"] {
+  transition-duration: 200ms;
+}
+
 .terax-toast[data-closing="true"],
 .terax-toast[data-visible="false"] {
   pointer-events: none;

@@ -87,6 +87,7 @@ it("renders conditional editor controls and patches their settings", async () =>
   fireEvent.keyDown(view.getByRole("button", { name: /Formatter for py/ }), {
     key: "Enter",
   });
+  await vi.dynamicImportSettled();
   fireEvent.click(await screen.findByRole("option", { name: "Ruff" }));
   expect(commands.settingsUpdate).toHaveBeenLastCalledWith(
     { editorFormatterByLang: { py: "ruff" } },
@@ -96,6 +97,9 @@ it("renders conditional editor controls and patches their settings", async () =>
 
 it("activates detected servers and saves custom servers and activation together", async () => {
   const { view } = mount();
+  // A prior settings visit can leave a different executable in the cache.
+  view.getByRole("button", { name: "Detect Rust again" }).click();
+  flush();
   await view.findByText("rust-analyzer (rs) - /opt/bin/rust-analyzer");
   view.getByRole("switch", { name: "Enable Rust language server" }).click();
   expect(commands.settingsSetLspActivation).toHaveBeenCalledWith(
@@ -105,6 +109,7 @@ it("activates detected servers and saves custom servers and activation together"
 
   view.getByRole("button", { name: "Add custom server" }).click();
   flush();
+  await vi.dynamicImportSettled();
   const dialog = within(
     await screen.findByRole("dialog", { name: "Custom language server" }),
   );
@@ -152,6 +157,7 @@ it("offers installation for an undetected preset and enables it when rediscovere
   view
     .getByRole("switch", { name: "Enable TypeScript language server" })
     .click();
+  await vi.dynamicImportSettled();
   const dialog = within(
     await screen.findByRole("dialog", {
       name: "Install TypeScript language server",

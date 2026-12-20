@@ -4,6 +4,7 @@ import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import {
   AiContentGenerator02Icon,
+  Cancel01Icon,
   CommandLineIcon,
   Folder01Icon,
   GitBranchIcon,
@@ -11,12 +12,11 @@ import {
 } from "@hugeicons/core-free-icons";
 import { homeRelativePath } from "@/core/homeRelativePath";
 import { IS_LINUX, IS_MAC, IS_WINDOWS } from "@/core/platform";
-import type { JSX } from "@solidjs/web";
+import { dynamic, type JSX } from "@solidjs/web";
 import {
   type Component,
   createEffect,
   createSignal,
-  onSettled,
   Show,
 } from "solid-js";
 import { OsIcon } from "./OsIcon";
@@ -127,6 +127,7 @@ export function WorkspaceInputBar(props: {
   native: boolean;
   prompt?: Component<{ leafId: number; focused: boolean; shortcut: string }>;
   leafId?: number;
+  ptyId?: number;
   shortcut?: string;
   attachment?: string;
   consumeAttachment?(): void;
@@ -155,31 +156,42 @@ export function WorkspaceInputBar(props: {
   const [mounted, setMounted] = createSignal(false);
   const [chatLoaded, setChatLoaded] = createSignal(false);
   let composer: HTMLDivElement | undefined;
-  let shellRequested = false;
-  let disposed = false;
-  onSettled(() => () => {
-    disposed = true;
-  });
   createEffect(
     () => ({
       open: open(),
-      terminal: props.terminal,
       assistant:
         props.providerConfigured !== false &&
         (props.assistantVisible || !!props.conversationVisible),
     }),
-    ({ open, terminal, assistant }) => {
+    ({ open, assistant }) => {
       if (open || assistant) setMounted(true);
       if (assistant) setChatLoaded(true);
-      if (open && terminal && props.native && !shellRequested) {
-        shellRequested = true;
-        void commands
-          .ptyShellName()
-          .then((value) => {
-            if (!disposed) setShell(value || undefined);
-          })
-          .catch(() => {});
-      }
+    },
+  );
+
+  createEffect(
+    () =>
+      open() && props.terminal && props.native
+        ? { leaf: props.leafId, pty: props.ptyId }
+        : null,
+    (target) => {
+      setShell(undefined);
+      if (!target || (target.leaf !== undefined && target.pty === undefined))
+        return;
+      let current = true;
+      const request =
+        target.pty !== undefined
+          ? commands.ptySessionShell(target.pty)
+          : commands.ptyShellName();
+      void request
+        .then((value) => {
+          if (current)
+            setShell(value?.split(/[\\/]/).pop()?.replace(/\.exe$/i, "") || undefined);
+        })
+        .catch(() => {});
+      return () => {
+        current = false;
+      };
     },
   );
 
@@ -215,14 +227,41 @@ export function WorkspaceInputBar(props: {
               !props.providersLoading
             }
           >
-            <div class="flex min-h-10 items-center justify-between gap-3 border-t border-border/60 px-3 py-2 text-xs">
-              <span class="text-muted-foreground">
+            <fieldset
+              aria-label="AI provider setup"
+              class="flex min-h-10 min-w-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-border/60 px-3 py-2 text-xs"
+              onKeyDown={(event) => {
+                if (
+                  event.key !== "Escape" ||
+                  event.isComposing ||
+                  event.keyCode === 229 ||
+                  event.defaultPrevented
+                )
+                  return;
+                event.preventDefault();
+                event.stopPropagation();
+                props.onMode("shell");
+              }}
+            >
+              <span class="min-w-0 flex-1 basis-36 text-muted-foreground">
                 Connect an AI provider or configure a local model.
               </span>
-              <Button size="xs" onClick={props.onConnect}>
-                Connect provider
-              </Button>
-            </div>
+              <div class="flex shrink-0 items-center gap-1">
+                <Button size="xs" onClick={props.onConnect}>
+                  Connect provider
+                </Button>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Close AI panel"
+                  title="Close AI panel (Esc)"
+                  onClick={() => props.onMode("shell")}
+                >
+                  <Icon icon={Cancel01Icon} size={12} />
+                </Button>
+              </div>
+            </fieldset>
           </Show>
           <div
             hidden={props.providerConfigured === false && !props.block}
@@ -263,7 +302,7 @@ export function WorkspaceInputBar(props: {
                 <div class="relative min-w-0 flex-1">
                   <Show when={shellPrompt()}>
                     {(prompt) => {
-                      const Shell = prompt().Shell;
+                      const Shell = dynamic(() => prompt().Shell);
                       return (
                         <div hidden={assistant()} inert={assistant()}>
                           <Shell

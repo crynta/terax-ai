@@ -92,7 +92,7 @@ reqwest = { version = "0.13", default-features = false, features = [
 ] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 bytes = "1"
-base64 = "0.22"
+base64 = "0.23"
 sha2 = "0.10"
 futures-util = "0.3"
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
@@ -158,6 +158,9 @@ windows-sys = { version = "0.101", features = [
 	"Win32_System_Diagnostics_ToolHelp",
 	"Win32_UI_Shell",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.101", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Already in the tree via tauri; used directly for the file clipboard.

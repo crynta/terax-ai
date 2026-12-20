@@ -78,6 +78,10 @@ fn resolve_launch_target(entries: Vec<LaunchEntry>) -> LaunchTarget {
     let mut dir = None;
     let mut files = Vec::new();
     for entry in entries {
+        let (LaunchEntry::Dir(path) | LaunchEntry::File(path)) = &entry;
+        if path.to_str().is_none() {
+            continue;
+        }
         match entry {
             LaunchEntry::Dir(path) => {
                 if dir.is_none() {
@@ -96,9 +100,11 @@ fn resolve_launch_target(entries: Vec<LaunchEntry>) -> LaunchTarget {
 }
 
 fn parse_launch_target() -> LaunchTarget {
-    let entries = std::env::args()
-        .skip(1)
-        .filter(|arg| !arg.starts_with('-'))
+    resolve_launch_target(launch_entries(std::env::args_os().skip(1)))
+}
+
+fn launch_entries(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<LaunchEntry> {
+    args.filter(|arg| !arg.as_encoded_bytes().starts_with(b"-"))
         .filter_map(|arg| std::fs::canonicalize(arg).ok())
         .filter_map(|path| {
             let meta = std::fs::metadata(&path).ok()?;
@@ -108,12 +114,7 @@ fn parse_launch_target() -> LaunchTarget {
                 LaunchEntry::File(path)
             })
         })
-        .collect();
-    resolve_launch_target(entries)
-}
-
-const fn settings_always_on_top(is_macos: bool) -> bool {
-    !is_macos
+        .collect()
 }
 
 #[tauri::command]
@@ -125,10 +126,14 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     };
 
     if let Some(window) = app.get_webview_window("settings") {
-        #[cfg(not(target_os = "macos"))]
-        let _ = window.set_always_on_top(true);
-        let _ = window.show();
-        let _ = window.set_focus();
+        #[cfg(windows)]
+        if window.is_minimized().map_err(|e| e.to_string())? {
+            window.unminimize().map_err(|e| e.to_string())?;
+        }
+        #[cfg(windows)]
+        let _ = modules::settings::window::fit_to_work_area(&window);
+        window.show().map_err(|e| e.to_string())?;
+        window.set_focus().map_err(|e| e.to_string())?;
         if let Some(t) = tab.as_deref().filter(|s| !s.is_empty()) {
             // emit() serializes via JSON — no string-escape footgun, unlike
             // eval() with format!(). Frontend listens via Tauri event API.
@@ -137,22 +142,22 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
         return Ok(());
     }
 
+    let minimum = modules::settings::MIN_WINDOW_SIZE;
     let builder = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App(url_path.into()))
         .title("Settings")
         .inner_size(900.0, 700.0)
-        .min_inner_size(820.0, 620.0)
+        .min_inner_size(minimum.width, minimum.height)
         .resizable(true)
-        .visible(false)
-        .always_on_top(settings_always_on_top(cfg!(target_os = "macos")));
+        .visible(false);
 
-    // A normal-level child stays above Terax but recedes with the app on macOS.
-    // Never combine the macOS parent with always_on_top; that breaks WebView
-    // compositing and can hide Settings behind the main window (#33, #957).
-    let builder = if let Some(main) = app.get_webview_window("main") {
-        builder.parent(&main).map_err(|e| e.to_string())?
-    } else {
-        builder
-    };
+    // The owner keeps Settings above Terax at the normal window level.
+    let main = app
+        .get_webview_window("main")
+        .ok_or("Terax window closed")?;
+    let builder = builder.parent(&main).map_err(|e| e.to_string())?;
+
+    #[cfg(windows)]
+    let builder = builder.prevent_overflow();
 
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -164,8 +169,10 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let builder = builder.decorations(false).transparent(true);
 
-    #[cfg_attr(windows, allow(unused_variables))]
     let window = builder.build().map_err(|e| e.to_string())?;
+
+    #[cfg(windows)]
+    let _ = modules::settings::window::fit_to_work_area(&window);
 
     // Some Linux compositors (GNOME/Mutter with CSD-by-default) ignore the
     // builder-time decorations flag — re-assert it after realize.
@@ -175,7 +182,7 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     }
 
     #[cfg(target_os = "macos")]
-    if let Some(main) = app.get_webview_window("main") {
+    {
         if let (Ok(main_pos), Ok(main_size), Ok(settings_size)) = (
             main.outer_position(),
             main.outer_size(),
@@ -465,10 +472,12 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 pub fn run() {
     #[cfg(windows)]
     {
-        let args: Vec<String> = std::env::args().collect();
-        if args.get(1).map(String::as_str) == Some("__terax_notify") {
-            if let (Some(agent), Some(event)) = (args.get(2), args.get(3)) {
-                agent::emit_conout_marker(agent, event);
+        let mut args = std::env::args_os().skip(1);
+        if args.next().as_deref() == Some(std::ffi::OsStr::new("__terax_notify")) {
+            if let (Some(agent), Some(event)) = (args.next(), args.next()) {
+                if let (Some(agent), Some(event)) = (agent.to_str(), event.to_str()) {
+                    agent::emit_conout_marker(agent, event);
+                }
             }
             use std::io::Write;
             let mut out = std::io::stdout();
@@ -785,9 +794,13 @@ pub fn run() {
         });
 }
 
+#[cfg(all(test, windows))]
+#[path = "tests/settings_window.rs"]
+mod settings_window_tests;
+
 #[cfg(test)]
 mod launch_target_tests {
-    use super::{resolve_launch_target, settings_always_on_top, LaunchEntry, LaunchTarget};
+    use super::{resolve_launch_target, LaunchEntry, LaunchTarget};
     use std::path::PathBuf;
 
     #[test]
@@ -834,9 +847,43 @@ mod launch_target_tests {
         assert_eq!(out.files, vec!["/other/x.rs".to_string()]);
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
-    fn settings_float_only_outside_macos() {
-        assert!(!settings_always_on_top(true));
-        assert!(settings_always_on_top(false));
+    fn unrepresentable_paths_do_not_open_a_different_file() {
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(vec![0xff])
+        };
+        #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0xd800])
+        };
+        let path = PathBuf::from("workspace").join(invalid);
+        let target = resolve_launch_target(vec![
+            LaunchEntry::Dir(path.clone()),
+            LaunchEntry::File(path),
+            LaunchEntry::File(PathBuf::from("other/valid.txt")),
+        ]);
+        assert_eq!(target.dir.as_deref(), Some("other"));
+        assert_eq!(target.files, ["other/valid.txt"]);
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn non_unicode_arguments_reach_the_resolver_without_panicking() {
+        use super::launch_entries;
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(OsStr::from_bytes(b"notes-\xff.txt"));
+        std::fs::write(&path, b"x").expect("write file");
+        let canonical = std::fs::canonicalize(&path).expect("canonical path");
+
+        let entries = launch_entries(std::iter::once(path.into_os_string()));
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(&entries[0], LaunchEntry::File(entry) if *entry == canonical));
+        assert_eq!(resolve_launch_target(entries), LaunchTarget::default());
     }
 }

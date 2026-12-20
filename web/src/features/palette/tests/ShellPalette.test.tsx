@@ -52,6 +52,7 @@ it("shows ranked commands, selects by keyboard, records use, and does not cancel
       onDismiss={onDismiss}
     />
   ));
+  await vi.dynamicImportSettled();
   await waitFor(() =>
     expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(
       ["Build", "Inspect"],
@@ -125,6 +126,7 @@ it("uses the native file and content modes and forwards the resolved line and co
     },
     expect.any(Number),
   );
+  await vi.dynamicImportSettled();
   await waitFor(() =>
     expect(screen.getByRole("option", { name: /a.*rs/ })).toBeDefined(),
   );
@@ -187,6 +189,7 @@ it("switches through help to history and inserts the selected command", async ()
       onDismiss={dismiss}
     />
   ));
+  await vi.dynamicImportSettled();
   const input = (await screen.findByRole("combobox")) as HTMLInputElement;
   fireEvent.input(input, { target: { value: "?" } });
   await waitFor(() =>
@@ -242,6 +245,7 @@ it("skips disabled actions, previews ranked themes, and clears the preview when 
       onDismiss={dismiss}
     />
   ));
+  await vi.dynamicImportSettled();
   await waitFor(() =>
     expect(
       screen
@@ -323,6 +327,7 @@ it("ignores a superseded response and marks native scalar indices in file names"
       onDismiss={vi.fn()}
     />
   ));
+  await vi.dynamicImportSettled();
   const input = await screen.findByRole("combobox");
   fireEvent.input(input, { target: { value: "x" } });
   const match = await screen.findByText("x👩‍💻");
@@ -382,6 +387,7 @@ it("keeps file results and option nodes while the next query is pending", async 
       onDismiss={vi.fn()}
     />
   ));
+  await vi.dynamicImportSettled();
   const option = await screen.findByRole("option", { name: /file.rs.*:1/ });
   const input = screen.getByRole<HTMLInputElement>("combobox");
   fireEvent.input(input, { target: { value: "file:12" } });
@@ -463,6 +469,7 @@ it("waits for the current file line before activating with Enter", async () => {
       onDismiss={dismiss}
     />
   ));
+  await vi.dynamicImportSettled();
   const option = await screen.findByRole("option", { name: /:12/ });
   const input = screen.getByRole("combobox");
   fireEvent.input(input, { target: { value: "alpha:21" } });

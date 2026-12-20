@@ -2,9 +2,16 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
-fn web_probe(input: Value) -> Value {
+#[derive(Deserialize)]
+struct IconUrls {
+    files: [String; 7],
+    folders: [String; 4],
+}
+
+fn web_probe(input: Value) -> IconUrls {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let root = manifest.join("../../..");
     let probe = manifest.join("src/explorer/tests/web_probe.mjs");
@@ -34,7 +41,7 @@ fn web_probe(input: Value) -> Value {
 #[test]
 #[ignore = "requires Node.js and installed frontend dependencies"]
 fn explorer_web_presentation_contract() {
-    let output = web_probe(json!({
+    let IconUrls { files, folders } = web_probe(json!({
         "files": [
             "file-with-no-known-extension",
             "a.ts",
@@ -52,35 +59,22 @@ fn explorer_web_presentation_contract() {
         ]
     }));
 
-    let files = output["files"].as_array().unwrap();
-    assert_eq!(files[1]["svg"], true, "file URL has inline SVG");
-    assert_eq!(
-        files[1]["id"], files[2]["id"],
-        "same extensions share an icon"
-    );
-    assert_ne!(files[1]["id"], files[0]["id"], "known extension");
-    assert_ne!(files[3]["id"], files[4]["id"], "compound extension");
-    assert_ne!(files[5]["id"], files[0]["id"], "known exact filename");
-    assert_eq!(files[6]["id"], files[0]["id"], "unknown file fallback");
+    for url in files.iter().chain(&folders) {
+        assert!(
+            url.starts_with("/assets/file-icons-") && url.ends_with(".svg"),
+            "expected an Explorer SVG asset, got {url}"
+        );
+    }
 
-    let folders = output["folders"].as_array().unwrap();
-    assert_eq!(folders[0]["svg"], true, "folder URL has inline SVG");
-    assert_eq!(
-        folders[1]["svg"], true,
-        "expanded folder URL has inline SVG"
-    );
-    assert_ne!(
-        folders[0]["id"], folders[1]["id"],
-        "mapped open and closed icons"
-    );
-    assert_eq!(folders[2]["svg"], true, "unknown folder fallback");
-    assert_eq!(folders[3]["svg"], true, "unknown expanded folder fallback");
-    assert_ne!(
-        folders[2]["id"], folders[3]["id"],
-        "fallback open and closed icons"
-    );
-    assert_ne!(
-        folders[0]["id"], folders[2]["id"],
-        "mapped folder differs from fallback"
-    );
+    let [file, ts_a, ts_b, test_tsx, tsx, dockerfile, unknown] = files;
+    assert_eq!(ts_a, ts_b, "same extensions share an icon");
+    assert_ne!(ts_a, file, "known extension");
+    assert_ne!(test_tsx, tsx, "compound extension");
+    assert_ne!(dockerfile, file, "known exact filename");
+    assert_eq!(unknown, file, "unknown file fallback");
+
+    let [src, src_open, folder, folder_open] = folders;
+    assert_ne!(src, src_open, "mapped open and closed icons");
+    assert_ne!(folder, folder_open, "fallback open and closed icons");
+    assert_ne!(src, folder, "mapped folder differs from fallback");
 }

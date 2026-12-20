@@ -439,6 +439,82 @@ it("switches sessions while native work continues and restores its pending appro
   );
 });
 
+it("moves off a deleted session when a newer refresh supersedes the delete's list", async () => {
+  const remaining = {
+    activeId: TEST_SESSION,
+    sessions: [
+      { id: TEST_SESSION, title: "Current chat", createdAt: 1, updatedAt: 1 },
+    ],
+  };
+  let settleTurn!: () => void;
+  const turn = new Promise<never>((resolve) => {
+    settleTurn = () => resolve(undefined as never);
+  });
+  const pendingLists: Array<(value: typeof remaining) => void> = [];
+  let lists = 0;
+  const view = fixture({
+    aiStartTurn: vi.fn(() => turn),
+    aiSessionList: vi.fn(() => {
+      lists += 1;
+      if (lists === 1) {
+        return Promise.resolve({
+          activeId: TEST_SESSION,
+          sessions: [
+            {
+              id: TEST_SESSION,
+              title: "Current chat",
+              createdAt: 1,
+              updatedAt: 1,
+            },
+            {
+              id: OTHER_SESSION,
+              title: "Earlier chat",
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          ],
+        });
+      }
+      if (lists <= 3) {
+        return new Promise<typeof remaining>((resolve) => {
+          pendingLists.push(resolve);
+        });
+      }
+      return Promise.resolve(remaining);
+    }),
+  });
+  await view.findByText("Ask Terax anything");
+  fireEvent.input(view.getByRole("textbox", { name: "Message" }), {
+    target: { value: "Start a turn" },
+  });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Send" }));
+  await view.findByRole("button", { name: "Stop" });
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Earlier chat" }));
+  await view.findByText("From migrated history");
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Delete Earlier chat" }),
+  );
+  await waitFor(() => expect(pendingLists).toHaveLength(1));
+  settleTurn();
+  await waitFor(() => expect(pendingLists).toHaveLength(2));
+  pendingLists[0](remaining);
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Delete Earlier chat" }),
+    ).toBeNull(),
+  );
+  pendingLists[1](remaining);
+  flush();
+  await waitFor(() =>
+    expect(
+      view.getByRole("button", { name: "Switch session" }).textContent,
+    ).toContain("Current chat"),
+  );
+});
+
 it("persists a new session before mounting its history", async () => {
   const view = fixture();
   await view.findByText("Ask Terax anything");
@@ -496,6 +572,16 @@ it("reviews original and proposed content and reports the preserved version on c
   });
 });
 
+const todoResult = {
+  type: "toolResult",
+  value: {
+    type: "tool-todo_write",
+    toolCallId: "todo-call",
+    state: "output-available",
+    output: { ok: true },
+  },
+};
+
 it("restores native todos and refreshes after a successful todo tool result", async () => {
   let todos = [{ id: "write", title: "Write coverage", status: "pending" }];
   const loadTodos = vi.fn(async () => todos);
@@ -503,19 +589,89 @@ it("restores native todos and refreshes after a successful todo tool result", as
   await view.findByText("Write coverage");
   expect(view.getByText("0/1")).toBeDefined();
   todos = [{ ...todos[0], status: "completed" }];
-  const todoResult = {
-    type: "toolResult",
-    value: {
-      type: "tool-todo_write",
-      toolCallId: "todo-call",
-      state: "output-available",
-      output: { ok: true },
-    },
-  };
   view.publish([step, todoResult]);
   await view.findByText("1/1");
   view.publish([step, todoResult, delta("All done")]);
   expect(loadTodos).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the result of a todo write when the initial read finishes last", async () => {
+  let completeFirst!: (items: Value[]) => void;
+  const first = new Promise<Value[]>((resolve) => {
+    completeFirst = resolve;
+  });
+  const task = { id: "review", title: "Check changes", status: "completed" };
+  const load = vi
+    .fn<() => Promise<Value[]>>()
+    .mockReturnValueOnce(first)
+    .mockResolvedValue([task]);
+  const view = fixture({ aiTodosLoad: load });
+  await view.findByText("Ask Terax anything");
+  view.publish([step, todoResult]);
+  await view.findByText("1/1");
+  completeFirst([{ ...task, status: "pending" }]);
+  await first;
+  flush();
+  expect(view.getByText("1/1")).toBeDefined();
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the latest todo error when the initial read rejects last", async () => {
+  let rejectFirst!: (error: Error) => void;
+  const first = new Promise<Value[]>((_, reject) => {
+    rejectFirst = reject;
+  });
+  const load = vi
+    .fn<() => Promise<Value[]>>()
+    .mockReturnValueOnce(first)
+    .mockRejectedValueOnce(new Error("Could not reload tasks"));
+  const view = fixture({ aiTodosLoad: load });
+  await view.findByText("Ask Terax anything");
+  view.publish([step, todoResult]);
+  await view.findByText("Could not reload tasks");
+  rejectFirst(new Error("Initial read failed"));
+  await expect(first).rejects.toThrow("Initial read failed");
+  flush();
+  expect(view.queryByText("Initial read failed")).toBeNull();
+  expect(view.getByText("Could not reload tasks")).toBeDefined();
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("keeps native todos scoped to the visible session when a load arrives late", async () => {
+  let completeFirst!: (items: Value[]) => void;
+  const first = new Promise<Value[]>((resolve) => {
+    completeFirst = resolve;
+  });
+  const load = vi
+    .fn(
+      async (id: string): Promise<Value[]> => [
+        { id: "same", title: `Todo for ${id}`, status: "pending" },
+      ],
+    )
+    .mockReturnValueOnce(first);
+  const view = fixture({ aiTodosLoad: load });
+  await view.findByText("Ask Terax anything");
+  expect(load).toHaveBeenCalledExactlyOnceWith(TEST_SESSION);
+
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Earlier chat" }));
+  await view.findByText(`Todo for ${OTHER_SESSION}`);
+  completeFirst([{ id: "same", title: "Stale result", status: "completed" }]);
+  await first;
+  flush();
+  expect(view.queryByText("Stale result")).toBeNull();
+  expect(view.getByText(`Todo for ${OTHER_SESSION}`)).toBeDefined();
+  expect(view.getByText("0/1")).toBeDefined();
+
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Current chat" }));
+  await view.findByText(`Todo for ${TEST_SESSION}`);
+  expect(view.queryByText(`Todo for ${OTHER_SESSION}`)).toBeNull();
+  expect(load.mock.calls).toEqual([
+    [TEST_SESSION],
+    [OTHER_SESSION],
+    [TEST_SESSION],
+  ]);
 });
 
 it("restores a draft after a preparation error before the user message was saved", async () => {
@@ -593,6 +749,49 @@ it("shows native usage and a priced session", async () => {
   expect(screen.getByText("Session cost")).toBeDefined();
   expect(screen.getByText("11K")).toBeDefined();
   expect(screen.getByText("$0.12")).toBeDefined();
+});
+
+it("sizes the meter with the endpoint's limit", async () => {
+  const view = fixture(
+    { models: () => [{ id: "compat-ep", name: "Custom endpoint" }] },
+    undefined,
+    {
+      settings: {
+        defaultModelId: "compat-ep",
+        customEndpoints: [
+          {
+            id: "ep",
+            name: "Custom endpoint",
+            baseURL: "https://api.example.com/v1",
+            modelId: "llama-3.3-70b",
+            contextLimit: 10_000,
+          },
+        ],
+      } as Settings_Serialize,
+    },
+  );
+  await view.findByText("Ask Terax anything");
+  fireEvent.input(view.getByRole("textbox", { name: "Message" }), {
+    target: { value: "Measure context" },
+  });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Send" }));
+  view.publish([
+    step,
+    delta("Done"),
+    {
+      type: "wire",
+      value: {
+        type: "usage",
+        data: { inputTokens: 5_000, outputTokens: 10, cachedInputTokens: 0 },
+      },
+    },
+  ]);
+  await waitFor(() =>
+    expect(
+      view.getByRole("button", { name: "Model context usage" }).textContent,
+    ).toContain("50%"),
+  );
 });
 
 it("offers the terminal action for a settled shell fence when a terminal is available", async () => {
@@ -700,6 +899,123 @@ it("submits from the external composer controls and refocuses the message", asyn
   } finally {
     host.remove();
   }
+});
+
+it.each(["/", "#"])(
+  "completes %s commands without duplicating text after the caret",
+  async (prefix) => {
+    const view = fixture();
+    await view.findByText("Ask Terax anything");
+    const input = view.getByRole("textbox", {
+      name: "Message",
+    }) as HTMLTextAreaElement;
+    input.focus();
+    const draft = `${prefix}plan later\n𠮷田`;
+    fireEvent.input(input, { target: { value: draft } });
+    input.setSelectionRange(3, 3);
+    fireEvent.keyUp(input, { key: "ArrowLeft" });
+    await view.findByRole("option", { name: `${prefix}plan · Plan mode` });
+    fireEvent.keyDown(input, { key: "Tab" });
+    flush();
+    expect(input.value).toBe(draft);
+    expect(input.selectionStart).toBe(5);
+    expect(input.selectionEnd).toBe(5);
+    fireEvent.select(input);
+    flush();
+    expect(view.queryByRole("listbox")).toBeNull();
+    expect(view.client.aiStartTurn).not.toHaveBeenCalled();
+  },
+);
+
+it.each([true, false])(
+  "keeps the submitted draft in sync with native completion (input event %s)",
+  async (dispatchInput) => {
+    const view = fixture();
+    await view.findByText("Ask Terax anything");
+    const input = view.getByRole("textbox", {
+      name: "Message",
+    }) as HTMLTextAreaElement;
+    input.focus();
+    fireEvent.input(input, { target: { value: "/clauzzz later" } });
+    input.setSelectionRange(5, 5);
+    fireEvent.keyUp(input, { key: "ArrowLeft" });
+    const choice = await view.findByRole("option", {
+      name: /Delegate to Claude Code/,
+    });
+    const insert = vi.fn((_command: string, _showUI: boolean, text: string) => {
+      expect(input.selectionStart).toBe(0);
+      expect(input.selectionEnd).toBe(8);
+      input.setRangeText(text, 0, 8, "end");
+      if (dispatchInput) fireEvent.input(input, { inputType: "insertText" });
+      return true;
+    });
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: insert,
+    });
+    try {
+      fireEvent.click(choice);
+      flush();
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
+    expect(insert).toHaveBeenCalledWith("insertText", false, "/claude-code");
+    expect(input.value).toBe("/claude-code later");
+    expect(view.queryByRole("listbox")).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(view.client.aiStartTurn).toHaveBeenCalledWith(
+        expect.objectContaining({ text: "/claude-code later" }),
+      ),
+    );
+  },
+);
+
+it("keeps a later focus change after accepting a command", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  const input = view.getByRole("textbox", {
+    name: "Message",
+  }) as HTMLTextAreaElement;
+  input.focus();
+  fireEvent.input(input, { target: { value: "/pl" } });
+  fireEvent.click(
+    await view.findByRole("option", { name: "/plan · Plan mode" }),
+  );
+  flush();
+  const next = view.getByRole("button", { name: "Attach files" });
+  next.focus();
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+  expect(document.activeElement).toBe(next);
+  expect(input.value).toBe("/plan ");
+});
+
+it("handles plan commands locally and forwards ordinary text once", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  const input = view.getByRole("textbox", {
+    name: "Message",
+  }) as HTMLTextAreaElement;
+  for (const [command, enabled] of [
+    ["/plan ", true],
+    ["#PLAN off", false],
+    ["#plan ", true],
+    ["/plan exit", false],
+  ] as const) {
+    fireEvent.input(input, { target: { value: command } });
+    flush();
+    fireEvent.keyDown(input, { key: "Enter" });
+    flush();
+    expect(input.value).toBe("");
+    expect(!!view.queryByText("Plan mode")).toBe(enabled);
+    expect(view.client.aiStartTurn).not.toHaveBeenCalled();
+  }
+  fireEvent.input(input, { target: { value: "explain /plan please" } });
+  flush();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(view.client.aiStartTurn).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ text: "explain /plan please", planMode: false }),
+  );
 });
 
 it("opens the slash and file pickers from the caret and removes an escaped file query", async () => {

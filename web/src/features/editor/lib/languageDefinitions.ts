@@ -141,7 +141,7 @@ export const LANGUAGES: LanguageDefinition[] = [
   },
   {
     name: "Markdown",
-    extensions: ["md", "markdown"],
+    extensions: ["md", "markdown", "mdx"],
     // markdownLanguage = GFM (tables, task lists, strikethrough, autolinks);
     // fenced code blocks highlight through the shared lazy language registry.
     loader: () =>
@@ -166,7 +166,7 @@ export const LANGUAGES: LanguageDefinition[] = [
   },
   {
     name: "HTML",
-    extensions: ["html", "htm", "twig"],
+    extensions: ["html", "htm", "xhtml", "twig"],
     loader: () => import("@codemirror/lang-html").then((m) => m.html()),
     userSelectable: true,
   },

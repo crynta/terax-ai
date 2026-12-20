@@ -1,4 +1,5 @@
 import { commands, type Tab } from "@/core/commands";
+import { sameEditorPath } from "@/core/desktopPaths";
 import type { SearchTarget } from "@/core/searchTarget";
 import {
   createEffect,
@@ -13,6 +14,7 @@ type PaneSearch<K extends SearchTarget["kind"]> = SearchTarget & { kind: K };
 
 export type PaneCapabilities = {
   terminal: {
+    readonly ptyId?: number;
     search?: PaneSearch<"terminal">;
     insertCommand?(text: string): boolean | Promise<boolean>;
     clear?(): void;
@@ -141,7 +143,7 @@ export function createPaneRuntime(
         arrival?.request === request ? arrival.tabId : undefined;
       if (
         request.path === undefined ||
-        path !== request.path ||
+        !sameEditorPath(path, request.path) ||
         (request.observedTarget !== undefined &&
           tabId !== request.observedTarget) ||
         (committed !== undefined && tabId !== committed)

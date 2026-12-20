@@ -10,6 +10,7 @@ import { validateTheme } from "@/features/theme";
 import {
   createMemo,
   createSignal,
+  flush,
   For,
   onCleanup,
   onSettled,
@@ -67,61 +68,53 @@ export function ThemesSection() {
   // Hover takes precedence over keyboard focus. Both are transient, so a
   // section switch or a failed save can always return to the topic selection.
   const preview = (id?: string) => theme?.previewThemeId(id ?? null);
-  const importFiles = (files: File[]) => {
-    if (!files.length || busy()) return;
-    setImportError("");
+  const submit = (
+    action: () => Promise<void>,
+    report?: (message: string) => void,
+  ) => {
+    // A second click or drop can arrive before Solid disables the controls.
+    flush();
+    if (busy()) return;
     setBusy(true);
     settings.submit(async () => {
       try {
-        for (const file of files) {
-          try {
-            const result = validateTheme(JSON.parse(await file.text()));
-            if (!result.ok) throw new Error(result.error);
-            await commands.themesCustomSave(result.theme, true);
-            await settings.update(
-              { themeId: result.theme.id },
-              undefined,
-              null,
-            );
-          } catch (error) {
-            throw new Error(
-              `${file.name}: ${error instanceof Error ? error.message : String(error)}`,
-            );
-          }
-        }
+        await action();
       } finally {
         setBusy(false);
+      }
+    }, report);
+  };
+
+  const importFiles = (files: File[]) => {
+    if (!files.length) return;
+    submit(async () => {
+      setImportError("");
+      for (const file of files) {
+        try {
+          const result = validateTheme(JSON.parse(await file.text()));
+          if (!result.ok) throw new Error(result.error);
+          await commands.themesCustomSave(result.theme, true);
+          await settings.update({ themeId: result.theme.id }, undefined, null);
+        } catch (error) {
+          throw new Error(
+            `${file.name}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
       }
     }, setImportError);
   };
 
-  const edit = (request: Parameters<typeof handOffThemeEdit>[0]) => {
-    if (busy()) return;
-    setBusy(true);
-    settings.submit(async () => {
-      try {
-        await handOffThemeEdit(request);
-      } finally {
-        setBusy(false);
-      }
-    });
-  };
+  const edit = (request: Parameters<typeof handOffThemeEdit>[0]) =>
+    submit(() => handOffThemeEdit(request));
 
-  const remove = (id: string) => {
-    if (busy()) return;
-    setBusy(true);
-    settings.submit(async () => {
-      try {
-        if (settings.prefs.themeId === id)
-          await settings.update({ themeId: DEFAULT_THEME_ID }, undefined, null);
-        preview();
-        await commands.themesCustomDelete(id);
-        await removeThemeFile(id);
-      } finally {
-        setBusy(false);
-      }
+  const remove = (id: string) =>
+    submit(async () => {
+      if (settings.prefs.themeId === id)
+        await settings.update({ themeId: DEFAULT_THEME_ID }, undefined, null);
+      preview();
+      await commands.themesCustomDelete(id);
+      await removeThemeFile(id);
     });
-  };
 
   return (
     <div class="flex flex-col gap-6">

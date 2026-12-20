@@ -3,7 +3,7 @@ import type { WorkspaceEnv } from "@/core/commands";
 import { createAssetGrant } from "@/core/assetGrant";
 import { previewBoundary } from "@/features/markdown/lib/assetPath";
 import { findMarkdownFragment } from "@/features/markdown/lib/headingAnchors";
-import { createEffect, createMemo, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import { type MarkdownView, MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
 import { parseMarkdown } from "./markdownContent";
 import {
@@ -64,7 +64,9 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
   let scroll!: HTMLDivElement;
   let body!: HTMLDivElement;
   let scrollTop = 0;
-  let localImages: ReturnType<typeof renderMarkdown>["localImages"] = [];
+  const [localImages, setLocalImages] = createSignal<
+    ReturnType<typeof renderMarkdown>["localImages"]
+  >([]);
 
   const renderInput = createMemo(() => ({
     tree: tree(),
@@ -83,7 +85,7 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
   createEffect(renderInput, (input) => {
     if (!input.tree) {
       body.replaceChildren();
-      localImages = [];
+      setLocalImages([]);
       return;
     }
 
@@ -96,16 +98,19 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
       signal: controller.signal,
     });
     body.replaceChildren(rendered.fragment);
-    localImages = rendered.localImages;
+    setLocalImages(rendered.localImages);
     if (scroll.scrollTop !== scrollTop) scroll.scrollTop = scrollTop;
     return () => controller.abort();
   });
 
   createEffect(
-    () => ({ input: renderInput(), url: grant.urlFor(boundary()) }),
-    ({ url }) => {
-      for (const { image, path } of localImages) {
-        const src = url ? grant.urlFor(path) : null;
+    () =>
+      localImages().map(({ image, path }) => ({
+        image,
+        src: grant.urlFor(path),
+      })),
+    (images) => {
+      for (const { image, src } of images) {
         if (src && image.getAttribute("src") !== src) image.src = src;
         if (!src && image.hasAttribute("src")) image.removeAttribute("src");
       }

@@ -55,6 +55,78 @@ fn encoding_uses_live_terminal_modes() {
 }
 
 #[test]
+fn selection_ends_when_both_pins_leave_scrollback() {
+    for rectangular in [false, true] {
+        let mut term = Terminal::new(36, 9, 2_000).unwrap();
+        term.write(&b"log\r\n".repeat(45));
+        term.write(b"cat\r\nword\r\ndog");
+        let first = Cell { row: 0, col: 1 };
+        let last = Cell { row: 46, col: 3 };
+        term.select_rectangle(Some((last, first)), rectangular)
+            .unwrap();
+
+        // One end survives. Keep the remaining part, including its direction.
+        term.set_scrollback_limits(0, 0).unwrap();
+        let origin = Cell { row: 0, col: 0 };
+        assert_eq!(
+            term.current_selection().unwrap(),
+            Some((Cell { row: 7, col: 3 }, origin, rectangular))
+        );
+
+        term.set_scrollback_limits(8 * 1024 * 1024, 2_000).unwrap();
+        term.write(&b"\r\nz".repeat(50));
+        term.set_scrollback_limits(0, 0).unwrap();
+        assert_eq!(term.current_selection().unwrap(), None);
+
+        // A new one-cell selection at the origin is valid.
+        term.select_rectangle(Some((origin, origin)), rectangular)
+            .unwrap();
+        assert_eq!(
+            term.current_selection().unwrap(),
+            Some((origin, origin, rectangular))
+        );
+    }
+}
+
+#[test]
+fn rectangle_preserves_rows_across_scrollback_pages() {
+    let mut term = Terminal::new(100, 8, 2_000).unwrap();
+    term.write(&b"alpha xyz\r\n".repeat(1_000));
+    let start = Cell { row: 0, col: 6 };
+    let end = Cell { row: 999, col: 8 };
+    term.select_rectangle(Some((start, end)), true).unwrap();
+    let text = term.text_rectangle(start, end, true).unwrap();
+    assert_eq!(text, ["xyz"; 1_000].join("\n").as_bytes());
+    assert_eq!(term.current_selection().unwrap(), Some((start, end, true)));
+}
+
+#[test]
+fn rectangle_keeps_combining_marks_and_an_empty_middle_row() {
+    let mut term = Terminal::new(6, 4, 0).unwrap();
+    term.write("e\u{301}\r\n\r\n𠮷".as_bytes());
+    let start = Cell { row: 0, col: 0 };
+    let end = Cell { row: 2, col: 1 };
+    let text = term.text_rectangle(start, end, true).unwrap();
+    assert_eq!(text, "e\u{301}\n\n𠮷".as_bytes());
+}
+
+#[test]
+fn rectangle_distinguishes_wrap_padding_from_the_tail_of_a_wide_glyph() {
+    let mut term = Terminal::new(6, 4, 0).unwrap();
+    term.write("abcde界ix y z  ".as_bytes());
+    let start = Cell { row: 0, col: 5 };
+    let end = Cell { row: 2, col: 5 };
+    assert_eq!(term.text_rectangle(start, end, true).unwrap(), b"\ny\n");
+
+    let mut term = Terminal::new(6, 4, 0).unwrap();
+    term.write("abcd界efgh語xyzw𠮷".as_bytes());
+    assert_eq!(
+        term.text_rectangle(start, end, true).unwrap(),
+        "界\n語\n𠮷".as_bytes()
+    );
+}
+
+#[test]
 fn ranges_search_and_pins_survive_reflow() {
     let mut t = Terminal::new(12, 3, 100).unwrap();
     t.write(b"ab NEEDLE cd\r\nneedle");

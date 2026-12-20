@@ -23,6 +23,7 @@ import {
   For,
   onSettled,
   Show,
+  untrack,
 } from "solid-js";
 import {
   PaneContent,
@@ -317,7 +318,10 @@ function TerminalTree(props: {
       };
     },
     (value) => {
-      if (value) props.onVisibleLeavesChanged?.(value.tabId, value.leaves);
+      if (value)
+        untrack(() =>
+          props.onVisibleLeavesChanged?.(value.tabId, value.leaves),
+        );
     },
   );
 

@@ -70,6 +70,7 @@ it("renders settings from the topic and sends typed patches for terminal and app
   );
 
   fireEvent.keyDown(shell, { key: "Enter" });
+  await vi.dynamicImportSettled();
   fireEvent.click(await screen.findByRole("option", { name: "Auto" }));
   await vi.waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   expect(commands.settingsUpdate).toHaveBeenLastCalledWith(
@@ -156,6 +157,7 @@ it("keeps the selection while saving and restores it if Rust rejects the change"
   const select = view.getByRole("button", { name: /Terminal renderer/ });
   expect(select.textContent).toBe("Automatic");
   fireEvent.keyDown(select, { key: "Enter" });
+  await vi.dynamicImportSettled();
   fireEvent.click(await screen.findByRole("option", { name: "WebGL" }));
   await vi.waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   flush();
