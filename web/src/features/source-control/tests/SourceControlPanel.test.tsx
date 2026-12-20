@@ -194,6 +194,30 @@ it("uses topic changes to update rows and opens the matching staged or unstaged 
   expect(ui.getByRole("alert").textContent).toBe("index locked");
 });
 
+it.each([
+  ["R", "Unstage src/file.ts"],
+  ["R", "Stage all changes"],
+  ["C", "Stage all changes"],
+])("unstages the right paths for %s via %s", async (indexStatus, label) => {
+  const unstage = vi.spyOn(commands, "gitUnstage").mockResolvedValue(null);
+  const originalPath = "src/old.ts";
+  const ui = panel(
+    { stagedCount: 1, unstagedCount: 0 },
+    {
+      ...file,
+      indexStatus,
+      originalPath,
+      worktreeStatus: " ",
+      staged: true,
+      unstaged: false,
+    },
+  );
+  fireEvent.click(ui.getByRole("checkbox", { name: label }));
+  const paths = indexStatus === "R" ? [file.path, originalPath] : [file.path];
+  expect(unstage).toHaveBeenCalledExactlyOnceWith("/repo", paths, null);
+  await settle();
+});
+
 it("generates a staged commit message in the repository workspace", async () => {
   const env: WorkspaceEnv = { kind: "wsl", distro: "Debian" };
   const generate = vi.fn(async () => "Update staged files");
