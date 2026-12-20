@@ -3179,6 +3179,7 @@ export type WorktreeChanges_Deserialize = {
 	unstaged: number,
 	untracked: number,
 	conflicted: number,
+	submoduleContentsSkipped: boolean,
 	upstream?: string | null,
 	upstreamDivergence?: WorktreeDivergence | null,
 };
@@ -3188,6 +3189,7 @@ export type WorktreeChanges_Serialize = {
 	unstaged: number,
 	untracked: number,
 	conflicted: number,
+	submoduleContentsSkipped: boolean,
 	upstream: string | null,
 	upstreamDivergence: WorktreeDivergence | null,
 };

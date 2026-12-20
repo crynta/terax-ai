@@ -18,7 +18,9 @@ fn inspect(repo: &TestRepo) -> (Request, ResolvedGitDirectory) {
 
 fn against_main(repo: &TestRepo, head: &str) -> WorktreeComparison {
     let (request, root) = inspect(repo);
-    let default = history::default_branch(&request.job, &root, Some(MAIN));
+    let default = history::branches(&request.job, &root, Some(MAIN))
+        .unwrap()
+        .default;
     history::compare(&request.job, &root, Some(head), &default, false)
 }
 
@@ -147,7 +149,11 @@ fn rebasing_changes_the_reachable_commit_even_when_the_patch_matches() {
 fn two_remote_defaults_on_the_same_commit_still_need_a_choice() {
     let repo = TestRepo::new();
     let (request, root) = inspect(&repo);
-    let default = |selected| history::default_branch(&request.job, &root, selected);
+    let default = |selected| {
+        history::branches(&request.job, &root, selected)
+            .unwrap()
+            .default
+    };
     let head = repo.git(&["rev-parse", "HEAD"]);
     let track = |name| {
         let target = format!("refs/remotes/{name}/trunk");
@@ -186,7 +192,9 @@ fn a_chosen_base_is_resolved_again_after_moving_or_deleting_the_ref() {
     let tip = repo.commit_all("advance");
     let (request, root) = inspect(&repo);
     let compare = |head| {
-        let base = history::default_branch(&request.job, &root, Some("refs/heads/base"));
+        let base = history::branches(&request.job, &root, Some("refs/heads/base"))
+            .unwrap()
+            .default;
         history::compare(&request.job, &root, head, &base, false)
     };
     check(compare(None), Ancestry::Unknown, Evidence::NoCommit, None);
@@ -241,7 +249,9 @@ fn shallow_clones_prove_identical_tips_but_not_missing_ancestry() {
     source.registry.authorize(&root).unwrap();
     let directory = authorized_repo_root(&source.registry, path, &source.ws).unwrap();
     let request = Request::start(path, "shallow".into()).unwrap();
-    let default = history::default_branch(&request.job, &directory, Some(MAIN));
+    let default = history::branches(&request.job, &directory, Some(MAIN))
+        .unwrap()
+        .default;
     let compare = |head| history::compare(&request.job, &directory, Some(head), &default, true);
     check(
         compare(earlier.trim()),

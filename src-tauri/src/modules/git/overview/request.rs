@@ -91,22 +91,25 @@ impl Job {
     ) -> Result<T> {
         self.check()?;
         let mut stop = self.stop.clone();
-        let permit = tokio::select! {
-            biased;
-            _ = stop.wait_for(|cancelled| *cancelled) => return Err(GitError::Unsupported(CANCELLED)),
-            _ = tokio::time::sleep_until(self.deadline.into()) => return Err(GitError::TimedOut("worktree inspection")),
-            permit = SLOTS.acquire() => permit.expect("static semaphore"),
+        let run = async {
+            let permit = SLOTS.acquire().await.expect("static semaphore");
+            let job = self.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let _permit = permit;
+                job.check()?;
+                let result = work(&job);
+                job.check()?;
+                result
+            })
+            .await
+            .map_err(|_| GitError::Unsupported("Could not finish worktree inspection."))?
         };
-        let job = self.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let _permit = permit;
-            job.check()?;
-            let result = work(&job);
-            job.check()?;
-            result
-        })
-        .await
-        .map_err(|_| GitError::Unsupported("Could not finish worktree inspection."))?
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|cancelled| *cancelled) => Err(GitError::Unsupported(CANCELLED)),
+            _ = tokio::time::sleep_until(self.deadline.into()) => Err(GitError::TimedOut("worktree inspection")),
+            result = run => result,
+        }
     }
 
     pub fn git(&self, repo: &ResolvedGitDirectory, args: &[&str]) -> Result<Vec<u8>> {
@@ -199,4 +202,58 @@ fn rejected_nul_worktree_format_explains_the_git_requirement() {
             .to_string()
             .contains("2.36"));
     }
+}
+
+#[cfg(test)]
+async fn interrupt_blocked_work(expire: bool) -> GitError {
+    use tokio::{sync::oneshot, time};
+
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = SERIAL.lock().await;
+    let request = Request::start("blocked", "read".into()).unwrap();
+    let (ready, started) = oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let work = request.job.run(move |_| {
+        ready.send(()).unwrap();
+        let _ = blocked.recv();
+        Ok(())
+    });
+    tokio::pin!(work);
+    let limit = Duration::from_secs(5);
+    tokio::select! {
+        started = started => started.unwrap(),
+        result = &mut work => panic!("worker finished before release: {result:?}"),
+        _ = time::sleep(limit) => panic!("worker did not start"),
+    }
+    if expire {
+        time::pause();
+        time::advance(TIME_LIMIT + Duration::from_secs(1)).await;
+        time::resume();
+    } else {
+        cancel("blocked", Some("read"));
+    }
+    let error = time::timeout(limit, work).await.unwrap().unwrap_err();
+    assert_eq!(SLOTS.available_permits(), WORKERS - 1);
+    release.send(()).unwrap();
+    let _all = time::timeout(limit, SLOTS.acquire_many(WORKERS as u32))
+        .await
+        .unwrap()
+        .unwrap();
+    error
+}
+
+#[tokio::test]
+async fn cancellation_returns_while_a_started_worker_is_blocked() {
+    assert!(matches!(
+        interrupt_blocked_work(false).await,
+        GitError::Unsupported(CANCELLED)
+    ));
+}
+
+#[tokio::test]
+async fn deadline_returns_while_a_started_worker_is_blocked() {
+    assert!(matches!(
+        interrupt_blocked_work(true).await,
+        GitError::TimedOut("worktree inspection")
+    ));
 }

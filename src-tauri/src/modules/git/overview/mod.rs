@@ -49,7 +49,7 @@ pub struct WorktreeDetailsResult {
 struct Batch {
     catalog: Catalog,
     selected: Option<String>,
-    default: WorktreeDefault,
+    branches: history::Branches,
     shallow: bool,
 }
 
@@ -74,11 +74,11 @@ impl Batch {
                 ))
             }
         };
-        let default = history::default_branch(job, &catalog.repo, selected.as_deref());
+        let branches = history::branches(job, &catalog.repo, selected.as_deref())?;
         Ok(Self {
             catalog,
             selected,
-            default,
+            branches,
             shallow,
         })
     }
@@ -96,7 +96,7 @@ impl Batch {
                 job,
                 &self.catalog.repo,
                 row.head.as_deref(),
-                &self.default,
+                &self.branches.default,
                 self.shallow,
             )
         });
@@ -112,7 +112,14 @@ impl Batch {
         let mut read = || -> Result<()> {
             let (repo, dir) = self.catalog.checkout(registry, row)?;
             let operations = state::operations(&dir)?;
-            let changes = state::changes(job, &repo, row, self.shallow)?;
+            let mut changes = state::changes(job, &repo, row, self.shallow)?;
+            let upstream = self.branches.upstream(row.branch.as_deref());
+            if changes.upstream.as_deref() != upstream.map(|u| u.name.as_str()) {
+                return Err(GitError::Unsupported(CHANGED));
+            }
+            if upstream.is_none_or(|u| u.commit.is_none()) {
+                changes.upstream_divergence = None;
+            }
             if self.catalog.checkout(registry, row)?.1 != dir
                 || operations != state::operations(&dir)?
             {
@@ -143,14 +150,25 @@ impl Batch {
             &repo.workspace,
             self.selected.clone(),
         )?;
-        if self.default != current.default || self.shallow != current.shallow {
+        if self.branches.default != current.branches.default || self.shallow != current.shallow {
             return Err(GitError::Unsupported(
                 "The comparison branch changed. Refresh the worktree list.",
             ));
         }
         for detail in rows {
-            if current.catalog.find(&detail.path)? != self.catalog.find(&detail.path)? {
+            job.check()?;
+            let row = current.catalog.find(&detail.path)?;
+            let branch = row.branch.as_deref();
+            if row != self.catalog.find(&detail.path)?
+                || current.branches.upstream(branch) != self.branches.upstream(branch)
+            {
                 return Err(GitError::Unsupported(CHANGED));
+            }
+            if let Some(operations) = &detail.operations {
+                let (_, dir) = current.catalog.checkout(registry, row)?;
+                if state::operations(&dir)? != *operations {
+                    return Err(GitError::Unsupported(CHANGED));
+                }
             }
         }
         Ok(())
@@ -238,7 +256,7 @@ pub async fn git_worktree_details(
     job.run(move |job| {
         batch.verify(job, &window.state::<WorkspaceRegistry>(), &worktrees)?;
         Ok(WorktreeDetailsResult {
-            default_branch: batch.default.clone(),
+            default_branch: batch.branches.default.clone(),
             worktrees,
         })
     })

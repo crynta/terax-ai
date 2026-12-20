@@ -24,45 +24,73 @@ pub(super) fn oid(text: &str) -> bool {
         && !text.bytes().all(|b| b == b'0')
 }
 
-pub(super) fn default_branch(
+#[derive(PartialEq, Eq)]
+pub(super) struct Upstream {
+    reference: String,
+    pub name: String,
+    pub commit: Option<String>,
+}
+
+pub(super) struct Branches {
+    pub default: WorktreeDefault,
+    upstreams: HashMap<String, Upstream>,
+}
+
+impl Branches {
+    pub fn upstream(&self, branch: Option<&str>) -> Option<&Upstream> {
+        self.upstreams.get(branch?)
+    }
+}
+
+pub(super) fn branches(
     job: &Job,
     repo: &ResolvedGitDirectory,
     selected: Option<&str>,
-) -> WorktreeDefault {
-    let unknown = |reason: &str, choices| WorktreeDefault::Unknown {
-        reason: reason.into(),
-        choices,
-    };
-    if selected.is_some_and(|name| {
-        !(name.starts_with("refs/heads/") || name.starts_with("refs/remotes/"))
-            || !refs::is_plausible_ref_name(name)
-    }) {
-        return unknown("Choose a local or remote-tracking branch.", vec![]);
-    }
-    let Ok(bytes) = job.git(
+) -> Result<Branches> {
+    let invalid = || GitError::Unsupported("Git returned incomplete branch references.");
+    let bytes = job.git(
         repo,
         &[
             "for-each-ref",
-            "--format=%(refname) %(objectname) %(symref)",
+            "--format=%(refname) %(objectname) %(symref) %(upstream) %(upstream:short)",
             "--",
-            selected.unwrap_or("refs/remotes/**/HEAD"),
+            "refs/heads",
+            "refs/remotes",
         ],
-    ) else {
-        return unknown("Could not read the default branch.", vec![]);
-    };
+    )?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+    if !text.is_empty() && !text.ends_with('\n') {
+        return Err(invalid());
+    }
+    let mut commits = HashMap::new();
+    let mut upstreams = HashMap::new();
     let mut candidates = BTreeMap::new();
-    for record in bytes.split(|b| *b == b'\n').filter(|r| !r.is_empty()) {
-        let Ok(line) = std::str::from_utf8(record) else {
-            return unknown("Could not read a branch reference.", vec![]);
+    for line in text.lines() {
+        let mut fields = line.split(' ');
+        let (Some(name), Some(commit), Some(target), Some(upstream), Some(short), None) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            return Err(invalid());
         };
-        let mut fields = line.trim_end_matches('\r').split(' ');
-        let (Some(name), Some(commit), Some(target)) =
-            (fields.next(), fields.next(), fields.next())
-        else {
-            return unknown("Incomplete branch reference.", vec![]);
-        };
-        if !oid(commit) {
-            return unknown("Incomplete branch reference.", vec![]);
+        if !oid(commit) || commits.insert(name, commit).is_some() {
+            return Err(invalid());
+        }
+        if let Some(branch) = name.strip_prefix("refs/heads/") {
+            if !upstream.is_empty() {
+                upstreams.insert(
+                    branch.to_owned(),
+                    Upstream {
+                        reference: upstream.to_owned(),
+                        name: short.to_owned(),
+                        commit: None,
+                    },
+                );
+            }
         }
         if selected == Some(name) && target.is_empty() {
             candidates.insert(name.to_owned(), commit.to_owned());
@@ -75,20 +103,26 @@ pub(super) fn default_branch(
             candidates.insert(target.to_owned(), commit.to_owned());
         }
     }
-    match candidates.len() {
-        0 => unknown(
-            "No default branch is known locally. Choose a branch.",
-            vec![],
-        ),
+    for upstream in upstreams.values_mut() {
+        upstream.commit = commits
+            .get(upstream.reference.as_str())
+            .map(|id| (*id).to_owned());
+    }
+    let default = match candidates.len() {
+        0 => WorktreeDefault::Unknown {
+            reason: "No default branch is known locally. Choose a branch.".into(),
+            choices: Vec::new(),
+        },
         1 => {
             let (reference, commit) = candidates.pop_first().expect("one candidate");
             WorktreeDefault::Known { reference, commit }
         }
-        _ => unknown(
-            "Several remote HEADs exist. Choose a branch.",
-            candidates.into_keys().collect(),
-        ),
-    }
+        _ => WorktreeDefault::Unknown {
+            reason: "Several remote HEADs exist. Choose a branch.".into(),
+            choices: candidates.into_keys().collect(),
+        },
+    };
+    Ok(Branches { default, upstreams })
 }
 
 #[derive(Debug, Clone, Copy, Serialize, specta::Type, PartialEq, Eq)]

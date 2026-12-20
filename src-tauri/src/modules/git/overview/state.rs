@@ -58,14 +58,35 @@ pub struct WorktreeChanges {
     pub unstaged: u32,
     pub untracked: u32,
     pub conflicted: u32,
+    pub submodule_contents_skipped: bool,
     pub upstream: Option<String>,
     pub upstream_divergence: Option<WorktreeDivergence>,
 }
 
-fn check_filters(job: &Job, repo: &ResolvedGitDirectory) -> Result<()> {
-    let paths = job.git(repo, &["ls-files", "-z", "--cached"])?;
-    if paths.is_empty() {
-        return Ok(());
+fn check_filters(job: &Job, repo: &ResolvedGitDirectory) -> Result<bool> {
+    let index = job.git(repo, &["ls-files", "-z", "--stage"])?;
+    if index.is_empty() {
+        return Ok(false);
+    }
+    let invalid = || GitError::Unsupported("Git returned an incomplete index.");
+    let mut skipped = false;
+    let mut paths = Vec::new();
+    for record in index
+        .strip_suffix(&[0])
+        .ok_or_else(invalid)?
+        .split(|b| *b == 0)
+    {
+        let tab = record
+            .iter()
+            .position(|b| *b == b'\t')
+            .ok_or_else(invalid)?;
+        let path = &record[tab + 1..];
+        if path.is_empty() {
+            return Err(invalid());
+        }
+        skipped |= record.starts_with(b"160000 ");
+        paths.extend_from_slice(path);
+        paths.push(0);
     }
     let attrs = job.with_input(repo, &["check-attr", "--stdin", "-z", "--all"], Some(paths))?;
     let invalid = || GitError::Unsupported("Git could not check the file attributes.");
@@ -91,7 +112,7 @@ fn check_filters(job: &Job, repo: &ResolvedGitDirectory) -> Result<()> {
             ));
         }
     }
-    Ok(())
+    Ok(skipped)
 }
 
 pub(super) fn changes(
@@ -100,7 +121,7 @@ pub(super) fn changes(
     row: &WorktreeIdentity,
     shallow: bool,
 ) -> Result<WorktreeChanges> {
-    check_filters(job, repo)?;
+    let submodule_contents_skipped = check_filters(job, repo)?;
     let bytes = job.git(
         repo,
         &[
@@ -145,6 +166,7 @@ pub(super) fn changes(
         unstaged,
         untracked,
         conflicted: status.conflicts.len() as u32,
+        submodule_contents_skipped,
         upstream: status.upstream,
         upstream_divergence: (status.divergence_known && !shallow).then_some(WorktreeDivergence {
             ahead: status.ahead,

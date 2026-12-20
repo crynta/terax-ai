@@ -48,6 +48,7 @@ fn a_merge_conflict_is_counted_separately_from_a_partially_staged_edit() {
     let detail = inspect(&repo);
     assert_eq!(detail.operations, Some(vec![WorktreeOperation::Merge]));
     let changes = detail.changes.unwrap();
+    assert!(!changes.submodule_contents_skipped);
     assert_eq!(
         (
             changes.staged,

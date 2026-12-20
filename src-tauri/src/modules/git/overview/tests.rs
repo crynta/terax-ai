@@ -182,6 +182,55 @@ fn stale_details_are_discarded_after_a_branch_or_comparison_change() {
 }
 
 #[test]
+fn verification_detects_upstream_and_operation_changes_without_a_checkout() {
+    let repo = TestRepo::new();
+    repo.git(&["remote", "add", "origin", "."]);
+    repo.git(&["update-ref", "refs/remotes/origin/demo", "HEAD"]);
+    repo.git(&["branch", "--set-upstream-to=origin/demo"]);
+    let request = inspect(&repo.root);
+    let job = &request.job;
+    let read = || {
+        let batch = Batch::prepare(job, &repo.registry, &repo.path(), &repo.ws, None).unwrap();
+        let detail = batch
+            .detail(job, &repo.registry, repo.path(), &OnceLock::new())
+            .unwrap();
+        assert!(detail.changes.is_some());
+        (batch, [detail])
+    };
+    let (begin, rows) = read();
+    repo.git(&["update-ref", "refs/remotes/origin/unrelated", "HEAD"]);
+    begin.verify(job, &repo.registry, &rows).unwrap();
+    repo.git(&["update-ref", "-d", "refs/remotes/origin/demo"]);
+    assert!(begin.verify(job, &repo.registry, &rows).is_err());
+    let (next, rows) = read();
+    repo.write(".git/BISECT_LOG", "synthetic\n");
+    assert!(next.verify(job, &repo.registry, &rows).is_err());
+}
+
+#[test]
+fn a_nested_checkout_does_not_imply_a_clean_submodule() {
+    let repo = TestRepo::new();
+    let nested = repo.root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    git_in(&nested, &["init", "-q", "-b", "main"]);
+    repo.write("nested/file", "before\n");
+    git_in(&nested, &["add", "file"]);
+    git_in(&nested, &["commit", "-qm", "base"]);
+    repo.git(&["add", "nested"]);
+    repo.git(&["commit", "-qm", "gitlink"]);
+    repo.write("nested/file", "after\n");
+    let request = inspect(&repo.root);
+    let job = &request.job;
+    let batch = Batch::prepare(job, &repo.registry, &repo.path(), &repo.ws, None).unwrap();
+    let result = batch
+        .detail(job, &repo.registry, repo.path(), &OnceLock::new())
+        .unwrap();
+    let changes = result.changes.unwrap();
+    assert_eq!(changes.unstaged, 0);
+    assert!(changes.submodule_contents_skipped);
+}
+
+#[test]
 fn size_excludes_nested_git_metadata_but_keeps_adjacent_files() {
     let repo = TestRepo::new();
     repo.write("data/visible", "keep");
