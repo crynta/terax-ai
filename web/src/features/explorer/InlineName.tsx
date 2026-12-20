@@ -33,6 +33,7 @@ export function InlineName(props: {
         event.stopPropagation();
         if (
           event.isComposing ||
+          event.keyCode === 229 ||
           (event.key !== "Enter" && event.key !== "Escape")
         )
           return;
