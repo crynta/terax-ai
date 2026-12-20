@@ -857,6 +857,17 @@ fn a_partial_retry_cannot_clear_two_different_failed_jobs() {
         }
         rows.reverse();
     }
+    let rows = json!([
+        job(1, 1, "SUCCESS"),
+        job(2, 1, "SUCCESS"),
+        job(3, 2, "FAILURE"),
+        job(4, 3, "SUCCESS")
+    ]);
+    f.respond("view", json!({"headRefOid":SHA,"statusCheckRollup":rows}));
+    f.respond("checks", json!([page(SHA, rows, false)]));
+    let details = checks::for_pull_request(&cli, &f.service, None, 9, None).unwrap();
+    assert_eq!(details.len(), 4);
+    assert_eq!(details[2].state, CheckState::Failed);
 }
 
 #[test]
@@ -955,6 +966,56 @@ fn an_older_list_cannot_replace_a_newer_list_or_evict_an_explicit_refresh() {
 }
 
 #[test]
+fn a_late_empty_list_or_a_cached_sibling_cannot_undo_a_refresh() {
+    for cached in [false, true] {
+        let f = Fixture::new();
+        f.remote("origin", "git@github.com:org/terax.git");
+        let sha = f.track("origin", "main");
+        let cli = f.cli();
+        let mut pr = row(9, "main", "OPEN");
+        pr["headRefOid"] = json!(sha);
+        pr["statusCheckRollup"] = json!([{"name":"tests","status":"SUCCESS"}]);
+        let prime = || {
+            f.respond("list", json!([pr]));
+            pulls::for_branches(&cli, &f.service, None, vec!["main".into()]).unwrap();
+        };
+        if cached {
+            prime();
+        }
+        f.respond("list", json!([]));
+        f.repo.write(".git/hold-list", "");
+        std::thread::scope(|scope| {
+            let late = scope.spawn(|| {
+                let mut names = vec!["main".into()];
+                if cached {
+                    names.push("other".into());
+                }
+                pulls::for_branches(&cli, &f.service, None, names)
+            });
+            let start = Instant::now();
+            while !f.repo.exists(".git/list-started") {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if !cached {
+                prime();
+            }
+            f.respond(
+                "view",
+                json!({"headRefOid":sha,"statusCheckRollup":[{"name":"tests","status":"QUEUED"}]}),
+            );
+            checks::for_pull_request(&cli, &f.service, None, 9, None).unwrap();
+            f.repo.write(".git/release-list", "");
+            assert_eq!(late.join().unwrap().unwrap_err().kind, Error::Cancelled);
+        });
+        pr["statusCheckRollup"][0]["status"] = json!("QUEUED");
+        f.respond("list", json!([pr]));
+        let branch = pulls::for_branches(&cli, &f.service, None, vec!["main".into()]).unwrap();
+        assert_eq!(branch[0].pull_request.as_ref().unwrap().checks.running, 1);
+    }
+}
+
+#[test]
 fn check_refresh_replaces_both_cached_views_of_the_same_commit() {
     let f = Fixture::new();
     f.remote("origin", "git@github.com:org/terax.git");
@@ -1013,6 +1074,8 @@ fn check_pages_validate_the_live_pull_head_and_cursor_progress() {
     let rows = json!([{"name":"unit","status":"SUCCESS"},{"name":"unit","status":"QUEUED"}]);
     f.respond("view", json!({"headRefOid":SHA,"statusCheckRollup":rows}));
     let fetch = || checks::fetch(&cli, &base, 7, Some(SHA));
+    f.respond("checks", json!([page(SHA, json!([]), false)]));
+    assert_eq!(fetch().unwrap_err().kind, Error::InvalidJson);
     let first = page(SHA, rows.clone(), true);
     let mut last = page(SHA, rows.clone(), false);
     last["data"]["repository"]["pullRequest"]["headRefOid"] = json!("c".repeat(40));
