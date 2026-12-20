@@ -112,8 +112,6 @@ fn compacting_the_link_table_resends_the_rows_the_receiver_cleared() {
     let frame = bridge.capture(&mut terminal).unwrap();
     assert_eq!(frame.link_ids[..4], [1, 1, 1, 0]);
 
-    // Cross the limit with no terminal change. The reset renumbers the table
-    // and the receiver drops its link ids, so every row must come back.
     bridge.link_bytes = 1024 * 1024;
     let frame = bridge.capture(&mut terminal).unwrap();
     assert!(frame.links_reset);
@@ -121,7 +119,6 @@ fn compacting_the_link_table_resends_the_rows_the_receiver_cleared() {
     assert_eq!(frame.damaged_rows, [0, 1, 2]);
     assert_eq!(frame.link_ids[..4], [1, 1, 1, 0]);
 
-    // The rebuilt table is already compact, so it is not reset again.
     let frame = bridge.capture(&mut terminal).unwrap();
     assert!(!frame.links_reset);
     assert!(frame.damaged_rows.is_empty());

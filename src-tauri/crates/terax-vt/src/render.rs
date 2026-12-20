@@ -182,7 +182,6 @@ pub struct RenderBridge {
     links: Vec<Arc<[u8]>>,
     link_map: HashMap<Arc<[u8]>, u32>,
     link_bytes: usize,
-    /// Link table size right after the last reset.
     link_compacted: (usize, usize),
     link_scratch: Vec<u8>,
     records: Vec<[u32; 4]>,
@@ -311,10 +310,6 @@ impl RenderBridge {
             self.blinking_cells = 0;
         }
         let mut glyph_start = self.glyphs.entries.len();
-        // A reset renumbers the table, so the receiver drops every per-cell
-        // link id: the same frame must carry every row back. Compact only once
-        // the table outgrew the last reset, or a viewport of links would reset
-        // and resend every row on each frame.
         let over_link_limit = self.link_bytes > 64 * 1024 || self.links.len() > 4 * 1024;
         let link_growth = self.link_bytes > self.link_compacted.0.saturating_add(64 * 1024)
             || self.links.len() > self.link_compacted.1.saturating_add(1024);
