@@ -288,7 +288,6 @@ export function createPtyBridge(deps: PtyBridgeServices) {
       },
       close: async () => {
         releaseHandlers();
-        // Share one close until it fails. Retry must still reach the old PTY.
         closing ??= ipc.close(sessionId).catch((error: unknown) => {
           closing = null;
           throw error;

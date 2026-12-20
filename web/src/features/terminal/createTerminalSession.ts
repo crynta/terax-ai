@@ -60,7 +60,6 @@ export function createTerminalSession(options: Options) {
       },
     });
     mounted = attachment;
-    // A reused surface can miss updates while it has no container.
     const { terminalCursorBlink, terminalCursorStyle } = untrack(settings);
     attachment.setCursorOptions(terminalCursorBlink, terminalCursorStyle);
     attachment.setPresentation(

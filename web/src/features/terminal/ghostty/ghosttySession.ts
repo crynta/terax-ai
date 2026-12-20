@@ -489,7 +489,6 @@ async function respawnGhosttySession(session: GhosttySession): Promise<void> {
   session.rendererError = null;
   session.callbacks.onError?.(null);
   session.initializing = null;
-  // Retry reuses the pane. It has no launcher to take focus back from.
   await initializeSession(session, null);
 }
 

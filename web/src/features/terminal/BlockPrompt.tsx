@@ -255,7 +255,6 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       if (!handle || !editable || !focused || !canRestoreTerminalFocus(leafId))
         return;
       handle.focus();
-      // The pane can still be hidden while the new tab is committing.
       if (handle.view.hasFocus) return;
       const target = handle.view.contentDOM;
       return focusUntilActive(target, handle.focus, () => target.isConnected);
