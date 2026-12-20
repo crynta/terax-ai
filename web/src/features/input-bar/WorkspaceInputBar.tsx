@@ -159,12 +159,11 @@ export function WorkspaceInputBar(props: {
   createEffect(
     () => ({
       open: open(),
-      terminal: props.terminal,
       assistant:
         props.providerConfigured !== false &&
         (props.assistantVisible || !!props.conversationVisible),
     }),
-    ({ open, terminal, assistant }) => {
+    ({ open, assistant }) => {
       if (open || assistant) setMounted(true);
       if (assistant) setChatLoaded(true);
     },
