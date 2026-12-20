@@ -688,7 +688,6 @@ export class TeraxGhosttyTerminal {
    * Reads buffer lines `firstLine..lastLine` (absolute, scrollback included)
    * straight from the screen: the viewport and the render state are left
    * untouched, in either render format. Lines past the end are omitted.
-   * Selection can exclude a final wrap spacer while retaining wide tails.
    */
   readLines(
     firstLine: number,
@@ -731,8 +730,6 @@ export class TeraxGhosttyTerminal {
       }
     }
     if (omitWrapPadding) {
-      // Only a wide tail resolves to the previous glyph. A wrap spacer
-      // resolves to the displaced glyph at the start of the next row.
       const lastCol = cols - 1;
       let line = firstLine;
       for (const { cells } of lines) {

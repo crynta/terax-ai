@@ -298,10 +298,10 @@ describe("terminal selection pointer ownership", () => {
       try {
         model.write(
           new TextEncoder().encode(
-            '日本語 de\u0301ja (src/my-file.ts:12:3),"a_b"|cmd',
+            '\u65e5\u672c\u8a9e de\u0301ja (src/my-file.ts:12:3),"a_b"|cmd',
           ),
         );
-        for (let col = 0; col < 6; col++) expect(select(col)).toBe("日本語");
+        for (let col = 0; col < 6; col++) expect(select(col)).toBe("\u65e5\u672c\u8a9e");
         expect(select(8)).toBe("de\u0301ja");
         expect(select(12)).toBe("(");
         expect(select(13)).toBe("src/my-file.ts:12:3");
@@ -382,14 +382,14 @@ describe("terminal selection pointer ownership", () => {
         expect(click(4)).toBe("\u3000");
         expect(click(5)).toBe("def");
 
-        write("abcdefg界");
+        write("abcdefg\u754c");
         expect(click(6)).toBe("abcdefg");
         expect(click(6, 3)).toBe("abcdefg");
         expect(controller.value?.focus.column).toBe(6);
 
-        write("abcdef界");
-        expect(click(7)).toBe("abcdef界");
-        expect(click(6, 3)).toBe("abcdef界");
+        write("abcdef\u754c");
+        expect(click(7)).toBe("abcdef\u754c");
+        expect(click(6, 3)).toBe("abcdef\u754c");
         expect(controller.value?.focus.column).toBe(7);
       } finally {
         controller.dispose();
@@ -417,8 +417,6 @@ describe("terminal selection pointer ownership", () => {
         mouseDown(clicks, 35);
         pointer("pointermove", 95, 30);
 
-        // Output prunes an older row. The original line survives in history
-        // while the native viewport no longer contains its cells.
         origin = 5;
         model.setSelection?.({
           anchor: { line: 3, column: start },
@@ -492,7 +490,6 @@ describe("terminal selection pointer ownership", () => {
           "     cat abcdefghijklm\nabcdefghijklmnopqrstuv",
         );
 
-        // The right edge wraps onto a new row. The original word doesn't.
         model.resize(12, 9);
         controller.reconcile();
         pointer("pointerup", 65, 110);
@@ -562,7 +559,6 @@ describe("terminal selection pointer ownership", () => {
           right: 13,
         });
 
-        // Prune one line above the two pins, just as Ghostty does.
         const pinned = model.trackedSelection?.();
         if (!pinned) throw new Error("Missing drag selection");
         lines.shift();

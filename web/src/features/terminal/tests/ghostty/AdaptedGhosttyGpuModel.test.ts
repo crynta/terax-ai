@@ -253,7 +253,7 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
       }
     });
 
-    it.each(["abc界", "abc 界", "ab  cd"])(
+    it.each(["abc\u754c", "abc \u754c", "ab  cd"])(
       "preserves real spaces and skips wrap padding in an unpinned range (%s)",
       (text) => {
         const { model, write } = create(4, 3);
@@ -282,11 +282,11 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
 
     it.each([
       ["abcdefghijklmnopqr", 1, 3, "bcd\nhij\nnop"],
-      ["abcdef  界KL𠮷2345", 1, 3, "bcd\n 界\n𠮷23"],
-      ["abcde界ix y z  ", 0, 5, "abcde\n界ix y\n z"],
-      ["abcde界ix y z  ", 5, 5, "\ny\n"],
-      ["abcd界efgh語xyzw𠮷", 5, 5, "界\n語\n𠮷"],
-      ["e\u0301\r\n\r\n𠮷", 0, 1, "e\u0301\n\n𠮷"],
+      ["abcdef  \u754cKL\u{20bb7}2345", 1, 3, "bcd\n \u754c\n\u{20bb7}23"],
+      ["abcde\u754cix y z  ", 0, 5, "abcde\n\u754cix y\n z"],
+      ["abcde\u754cix y z  ", 5, 5, "\ny\n"],
+      ["abcd\u754cefgh\u8a9exyzw\u{20bb7}", 5, 5, "\u754c\n\u8a9e\n\u{20bb7}"],
+      ["e\u0301\r\n\r\n\u{20bb7}", 0, 1, "e\u0301\n\n\u{20bb7}"],
       ["ab    \r\n      \r\n      ", 1, 3, "b\n\n"],
     ] as const)(
       "keeps physical rows when copying a rectangle from %s at columns %i to %i",
@@ -404,7 +404,7 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
       const read = vi.spyOn(TeraxGhosttyTerminal.prototype, "readLines");
       try {
         const lines = Array.from({ length: 130 }, (_, i) =>
-          i % 2 === 0 ? "abcdef界" : "abcdef語",
+          i % 2 === 0 ? "abcdef\u754c" : "abcdef\u8a9e",
         );
         write(lines.join("\r\n"));
         const range = {

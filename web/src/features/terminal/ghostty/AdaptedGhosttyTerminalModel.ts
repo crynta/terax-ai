@@ -630,7 +630,6 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
 
   readCellLine(line: number, omitWrapPadding?: boolean): readonly string[] {
     this.#assertLive();
-    // A vanished row must not resolve to the first or last surviving row.
     return (
       this.#terminal.readLines(line, line, omitWrapPadding)[0]?.cells ?? []
     );
@@ -648,17 +647,13 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
 
   selectionText(selection: TerminalBufferSelection): string {
     let { anchor: start, focus: end, rectangular } = selection;
-    // Ghostty handles both directions within a row.
     if (start.line > end.line) [start, end] = [end, start];
-    // Ghostty distinguishes typed spaces at a soft wrap from wide-cell padding.
     if (!rectangular)
       return this.readTextRange(start.line, end.line, start.column, end.column);
 
-    // A rectangle keeps physical rows, including empty ones and soft wraps.
     const left = Math.min(start.column, end.column);
     const right = Math.max(start.column, end.column);
     const rows: string[] = [];
-    // Bound temporary decoded cells even on wide grids. The core reads up to 64 rows.
     const batchRows = Math.max(
       1,
       Math.min(64, Math.floor(SELECTION_BATCH_CELLS / this.#colsValue)),
@@ -672,9 +667,7 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
       );
       if (!batch.length) break;
       for (const { cells } of batch) {
-        // Starting on a wide tail still selects its whole glyph.
         const first = left > 0 && cells[left] === "" ? left - 1 : left;
-        // Match Ghostty. Non-breaking and full-width spaces are text.
         let limit = Math.min(right + 1, cells.length);
         while (
           limit > first &&

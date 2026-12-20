@@ -108,8 +108,6 @@ export class TerminalSelectionController {
     if (tracked === undefined || selectionsEqual(this.selection, tracked)) {
       return false;
     }
-    // Pruning old rows shifts the pin without moving its column. Keep both
-    // edges even when that row is outside the native viewport.
     const keepRange =
       this.anchorRange &&
       this.selection &&
@@ -187,7 +185,6 @@ export class TerminalSelectionController {
 
     const point = this.pointFromEvent(event);
     if (!point) return;
-    // Output may move or prune the pinned anchor before the next render.
     if (event.shiftKey) this.reconcile();
     // Canceling mouse pointerdown would suppress the native click count.
     if (event.pointerType !== "mouse") event.preventDefault();
@@ -312,7 +309,6 @@ export class TerminalSelectionController {
       this.mode === "character"
         ? null
         : this.options.model.readCellLine(point.line, true);
-    // A native anchor may be pinned in scrollback outside the cached viewport.
     if (!cells?.length) return { start: point.column, end: point.column };
     return this.mode === "word"
       ? wordRange(cells, point.column)
@@ -432,9 +428,6 @@ export class TerminalSelectionController {
   }
 
   private commitSelection(): void {
-    // A longer word can extend a rectangle past both ends of the first word.
-    // Pin the first word during the drag. The outer corner can wrap to a
-    // different row during resize, so only pin that corner on release.
     this.#dragRight = null;
     if (
       this.selection &&
@@ -509,8 +502,6 @@ function selectionForRanges(
   focusRange: { readonly start: number; readonly end: number },
   rectangular: boolean,
 ): TerminalBufferSelection {
-  // A rectangle spans the outer edges of both words, even if one
-  // contains the other or the drag crosses rows from right to left.
   const forward = rectangular
     ? anchorRange.start <= focusRange.start
     : comparePoints(anchor, focus) <= 0;
