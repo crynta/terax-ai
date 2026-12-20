@@ -251,6 +251,25 @@ impl PtyState {
         }
     }
 
+    pub fn close_all(&self, label: &str) -> usize {
+        let drained: Vec<(u32, Arc<Session>)> = {
+            self.pending_opens
+                .lock()
+                .unwrap()
+                .retain(|_, open| open.owner.as_ref() != label);
+            let mut sessions = self.sessions.write().unwrap();
+            sessions
+                .extract_if(|_, session| &*session.owner == label)
+                .collect()
+        };
+        let count = drained.len();
+        for (id, session) in drained {
+            self.hub.submit(Command::Unregister { id });
+            reap(id, session, "close_all");
+        }
+        count
+    }
+
     /// The webview is gone: close every terminal it owned.
     pub fn destroy_webview(&self, label: &str) {
         let owned: Vec<(u32, Arc<Session>)> = {
@@ -705,16 +724,11 @@ pub fn pty_has_foreground_job(state: tauri::State<PtyState>, id: u32) -> Result<
 // running process; reap them on boot before any new tab spawns.
 #[tauri::command]
 #[specta::specta]
-pub fn pty_close_all(state: tauri::State<PtyState>) -> Result<usize, String> {
-    let drained: Vec<(u32, Arc<Session>)> = {
-        let mut sessions = state.sessions.write().unwrap();
-        sessions.drain().collect()
-    };
-    let count = drained.len();
-    for (id, session) in drained {
-        state.hub.submit(Command::Unregister { id });
-        reap(id, session, "close_all");
-    }
+pub fn pty_close_all(
+    webview: tauri::Webview,
+    state: tauri::State<PtyState>,
+) -> Result<usize, String> {
+    let count = state.close_all(webview.label());
     if count > 0 {
         log::info!("pty_close_all: reaped {count} orphaned session(s)");
     }
