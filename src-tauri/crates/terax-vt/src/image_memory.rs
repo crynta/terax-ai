@@ -45,7 +45,7 @@ fn layout(len: usize, alignment: u8) -> Option<Layout> {
 fn reserve(used: &AtomicUsize, len: usize) -> bool {
     len <= SINGLE
         && used
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n <= APP - len).then_some(n + len)
             })
             .is_ok()
