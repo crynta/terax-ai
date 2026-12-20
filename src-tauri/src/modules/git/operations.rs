@@ -215,7 +215,7 @@ fn diff_inner(
     repo_root: &ResolvedGitDirectory,
     path: Option<&str>,
     staged: bool,
-    renamed_from: Option<&str>,
+    source_path: Option<&str>,
 ) -> Result<GitDiffResult> {
     let mut args: Vec<OsString> = vec![
         "--literal-pathspecs".into(),
@@ -230,11 +230,12 @@ fn diff_inner(
         None => None,
     };
     if let Some(spec) = pathspec.as_ref() {
-        if renamed_from.is_some() {
-            args.push("--find-renames".into());
+        if source_path.is_some() {
+            args.push("--find-copies".into());
+            args.push("--diff-filter=RC".into());
         }
         args.push("--".into());
-        if let Some(previous) = renamed_from {
+        if let Some(previous) = source_path {
             args.push(previous.into());
         }
         args.push(spec.clone().into());
@@ -257,45 +258,32 @@ fn diff_inner(
     })
 }
 
-fn staged_rename(repo: &ResolvedGitDirectory, to: &str) -> Result<Option<String>> {
+fn staged_source(repo: &ResolvedGitDirectory, to: &str) -> Result<Option<String>> {
     let output = run_git_capped(
         &repo.workspace,
         Some(&repo.git_path),
-        [
-            "diff",
-            "--cached",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--name-status",
-            "-z",
-            "--find-renames",
-            "--diff-filter=R",
-        ],
+        ["status", "--porcelain=v2", "-z", "--untracked-files=no"],
         DEFAULT_TIMEOUT_SECS,
         crate::modules::git::types::MAX_OUTPUT_BYTES,
     )?;
     if output.truncated {
         return Err(GitError::command(
-            "git diff --cached",
-            "rename list too large",
+            "git status",
+            "staged change list too large",
         ));
     }
-    ensure_success(&output, "git diff --cached failed")?;
-    let invalid = || GitError::command("git diff --cached", "invalid rename entry");
-    let mut fields = output.stdout.split(|byte| *byte == 0);
-    while let Some(status) = fields.next().filter(|s| !s.is_empty()) {
-        if !status.starts_with(b"R") {
-            return Err(invalid());
-        }
-        let from = fields.next().ok_or_else(invalid)?;
-        let dest = fields.next().ok_or_else(invalid)?;
-        if dest == to.as_bytes() {
-            let from = std::str::from_utf8(from).map_err(|_| invalid())?;
-            resolve_within_repo(&repo.local_path, from)?;
-            return Ok(Some(from.to_owned()));
-        }
+    ensure_success(&output, "git status failed")?;
+    let status = std::str::from_utf8(&output.stdout)
+        .map_err(|_| GitError::Unsupported("The staged paths are not valid UTF-8."))?;
+    let previous = parse_porcelain_v2(status)
+        .files
+        .into_iter()
+        .find(|file| file.path == to && matches!(file.index_status.as_str(), "R" | "C"))
+        .and_then(|file| file.original_path);
+    if let Some(path) = previous.as_deref() {
+        resolve_within_repo(&repo.local_path, path)?;
     }
-    Ok(None)
+    Ok(previous)
 }
 
 pub fn diff_content(
@@ -322,7 +310,7 @@ pub fn diff_content(
             &format!(":{rel_path}"),
         )
     };
-    let mut renamed_from = None;
+    let mut source_path = None;
     let (original, modified) = if staged {
         let modified = index()?;
         let head = |path: &str| {
@@ -334,8 +322,8 @@ pub fn diff_content(
         };
         let mut original = head(&rel_path)?;
         if matches!(original, TextSource::Missing) && !matches!(modified, TextSource::Missing) {
-            renamed_from = staged_rename(&repo_root, &rel_path)?;
-            if let Some(previous) = renamed_from.as_deref() {
+            source_path = staged_source(&repo_root, &rel_path)?;
+            if let Some(previous) = source_path.as_deref() {
                 original = head(previous)?;
             }
         }
@@ -343,7 +331,7 @@ pub fn diff_content(
     } else {
         (index()?, read_text_file(&worktree_path)?)
     };
-    let patch = diff_inner(&repo_root, Some(&rel_path), staged, renamed_from.as_deref())?;
+    let patch = diff_inner(&repo_root, Some(&rel_path), staged, source_path.as_deref())?;
     let is_binary =
         matches!(original, TextSource::Binary) || matches!(modified, TextSource::Binary);
 

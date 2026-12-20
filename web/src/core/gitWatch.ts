@@ -83,11 +83,13 @@ function connect(root: string, env: WorkspaceEnv | null) {
       stop = unlisten;
       return refresh();
     }
+    const earlyTruncation = new Set<string>();
     const unlisten = await listen<{
       repo: string;
       kinds: string[];
       truncated?: boolean;
     }>("terax:git-changed", ({ payload }) => {
+      if (!key && payload.truncated) earlyTruncation.add(payload.repo);
       if (key && key === payload.repo) {
         if (payload.truncated) fallback = true;
         if (payload.kinds?.includes("head")) headChanges++;
@@ -100,7 +102,8 @@ function connect(root: string, env: WorkspaceEnv | null) {
     if (!info.watching) return unavailable();
     if (!readers.size) return release(info.repo);
     key = info.repo;
-    fallback = info.truncated;
+    fallback = info.truncated || earlyTruncation.has(key);
+    earlyTruncation.clear();
     refresh();
   }
 
