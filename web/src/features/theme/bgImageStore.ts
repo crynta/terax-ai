@@ -103,31 +103,28 @@ function formatBytes(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function chunkType(header: Uint8Array): string {
-  return String.fromCharCode(header[4], header[5], header[6], header[7]);
-}
-
 async function isAnimatedPng(blob: Blob): Promise<boolean> {
-  const signature = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
+  const blockSize = 4096;
+  let start = 0;
+  let view = new DataView(await blob.slice(0, blockSize).arrayBuffer());
   if (
-    signature.length < PNG_SIGNATURE.length ||
-    PNG_SIGNATURE.some((byte, i) => signature[i] !== byte)
+    view.byteLength < PNG_SIGNATURE.length ||
+    PNG_SIGNATURE.some((byte, i) => view.getUint8(i) !== byte)
   ) return false;
-  let offset = 8;
-  while (offset + 8 <= blob.size) {
-    const header = new Uint8Array(
-      await blob.slice(offset, offset + 8).arrayBuffer(),
-    );
-    if (header.length < 8) return false;
-    const length =
-      header[0] * 0x1000000 +
-      (header[1] << 16) +
-      (header[2] << 8) +
-      header[3];
-    const type = chunkType(header);
-    if (type === "acTL") return true;
+  let offset = PNG_SIGNATURE.length;
+  while (offset + 12 <= blob.size) {
+    if (offset + 8 > start + view.byteLength) {
+      start = offset;
+      view = new DataView(await blob.slice(start, start + blockSize).arrayBuffer());
+    }
+    const index = offset - start;
+    const length = view.getUint32(index);
+    const end = offset + length + 12;
+    if (end > blob.size) return false;
+    const type = String.fromCharCode(...new Uint8Array(view.buffer, index + 4, 4));
+    if (type === "acTL") return length === 8;
     if (type === "IDAT" || type === "IEND") return false;
-    offset += 12 + length;
+    offset = end;
   }
   return false;
 }
@@ -135,7 +132,7 @@ async function isAnimatedPng(blob: Blob): Promise<boolean> {
 async function isAnimated(blob: Blob): Promise<boolean> {
   const t = blob.type.toLowerCase();
   if (t === "image/gif" || t === "image/apng") return true;
-  if (t === "image/png") return isAnimatedPng(blob);
+  if (t === "image/png" && blob.size <= MAX_STATIC_BYTES) return isAnimatedPng(blob);
   if (t !== "image/webp") return false;
   const head = new Uint8Array(
     await blob.slice(0, WEBP_SNIFF_BYTES).arrayBuffer(),

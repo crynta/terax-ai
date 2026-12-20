@@ -90,3 +90,28 @@ it("closes a blocked connection that succeeds after rejection", async () => {
   open.mock.results[0].value.onsuccess?.();
   expect(db.close).toHaveBeenCalledOnce();
 });
+
+it("preserves an APNG after a large ancillary chunk", async () => {
+  const { put, tx } = imageStore();
+  const { importBgImageFromFile } = await import("../bgImageStore");
+  const { File } = await import("node:buffer");
+  const png = new File(
+    [
+      new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+      new Uint8Array([0, 0, 16, 0]),
+      "tEXt",
+      new Uint8Array(4100),
+      new Uint8Array([0, 0, 0, 8]),
+      "acTL",
+      new Uint8Array(12),
+    ],
+    "animated.png",
+    { type: "image/png" },
+  );
+  const result = importBgImageFromFile(png as unknown as globalThis.File);
+  await vi.waitFor(() => expect(put).toHaveBeenCalledOnce());
+  tx.oncomplete?.();
+  const { blob } = await result;
+  expect(blob.type).toBe("image/apng");
+  expect(blob.size).toBe(png.size);
+});
