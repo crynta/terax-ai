@@ -47,6 +47,18 @@ describe("segmentsFromCwd", () => {
     ]);
   });
 
+  it("keeps a trailing home separator from hiding the home prefix", () => {
+    expect(
+      shape("C:/Users/Me/src", "c:\\users\\me\\").map((s) => s.label),
+    ).toEqual(["~", "src"]);
+    expect(shape("/usr/bin", "/").map((s) => s.label)).toEqual([
+      "~",
+      "usr",
+      "bin",
+    ]);
+    expect(shape("/usr/bin", "")[0].label).toBe("/");
+  });
+
   it("builds unix absolute paths from the / root", () => {
     expect(shape("/usr/local/bin", null)).toEqual([
       { label: "/", fullPath: "/", isHome: false },

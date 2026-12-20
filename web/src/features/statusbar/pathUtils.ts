@@ -12,7 +12,13 @@ function normalize(p: string): string {
 
 function underRoot(path: string, root: string): boolean {
   if (path.length < root.length) return false;
-  if (path.length !== root.length && path[root.length] !== "/") return false;
+  if (!root) return false;
+  if (
+    path.length !== root.length &&
+    !root.endsWith("/") &&
+    path[root.length] !== "/"
+  )
+    return false;
   const prefix = path.slice(0, root.length);
   const windows = /^[A-Za-z]:(?:\/|$)/.test(root) || root.startsWith("//");
   if (!windows) return prefix === root;
@@ -21,7 +27,8 @@ function underRoot(path: string, root: string): boolean {
 
 export function segmentsFromCwd(cwd: string, home: string | null): Segment[] {
   const normCwd = normalize(cwd);
-  const normHome = home !== null ? normalize(home) : null;
+  const normHome =
+    home !== null ? normalize(home).replace(/([^/:])\/+$/, "$1") : null;
 
   const usingHome = normHome !== null && underRoot(normCwd, normHome);
 
