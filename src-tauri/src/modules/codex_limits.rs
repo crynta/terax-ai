@@ -34,32 +34,82 @@ pub(super) struct Window {
     pub observed_at_ms: u64,
 }
 
-impl Window {
-    fn parse(value: Option<&Value>, old: Option<Self>, observed_at_ms: u64) -> Option<Self> {
+#[derive(Clone, Copy, Default)]
+struct WindowChanges {
+    usage: u64,
+    duration: u64,
+    reset: u64,
+}
+
+impl WindowChanges {
+    fn apply(
+        &mut self,
+        value: Option<&Value>,
+        old: Option<Window>,
+        at: u64,
+        same_read: bool,
+    ) -> Option<Window> {
         let Some(value) = value else { return old };
-        let used = value.get("usedPercent")?.as_u64().filter(|n| *n <= 100)?;
+        self.usage = at;
+        let used = value
+            .get("usedPercent")
+            .and_then(Value::as_u64)
+            .filter(|n| *n <= 100);
         let duration = value.get("windowDurationMins");
         let reset = value.get("resetsAt");
-        let mut duration_mins = duration.and_then(Value::as_i64).filter(|n| *n > 0);
-        // The last second of year 9999 excludes contemporary millisecond timestamps.
-        let mut resets_at_secs = reset
-            .and_then(Value::as_u64)
-            .filter(|n| *n <= 253_402_300_799);
-        if let Some(old) = old.filter(|old| {
-            old.freshness(observed_at_ms) == Freshness::Current
-                && (reset.is_none() || resets_at_secs == old.resets_at_secs)
-                && (duration.is_none()
-                    || duration_mins.is_some() && duration_mins == old.duration_mins)
-        }) {
-            duration_mins = old.duration_mins;
-            resets_at_secs = old.resets_at_secs;
+        if used.is_none() || duration.is_some() {
+            self.duration = at;
         }
-        Some(Self {
-            used_percent: used as u8,
-            duration_mins,
-            resets_at_secs,
-            observed_at_ms,
-        })
+        if used.is_none() || reset.is_some() {
+            self.reset = at;
+        }
+        let next = Window {
+            used_percent: used? as u8,
+            duration_mins: duration.and_then(Value::as_i64).filter(|n| *n > 0),
+            resets_at_secs: reset
+                .and_then(Value::as_u64)
+                .filter(|n| *n <= 253_402_300_799),
+            observed_at_ms: at,
+        };
+        Some(next.complete(old, duration.is_some(), reset.is_some(), same_read))
+    }
+
+    fn replay(self, newer: Option<Window>, read: Option<Window>, at: u64) -> Option<Window> {
+        if self.usage <= at {
+            return read;
+        }
+        Some(newer?.complete(read, self.duration > at, self.reset > at, false))
+    }
+}
+
+impl Window {
+    fn complete(
+        mut self,
+        old: Option<Self>,
+        has_duration: bool,
+        has_reset: bool,
+        same_read: bool,
+    ) -> Self {
+        if !has_duration {
+            self.duration_mins = None;
+        }
+        if !has_reset {
+            self.resets_at_secs = None;
+        }
+        let Some(old) = old else { return self };
+        let compatible = if same_read {
+            self.used_percent == old.used_percent
+        } else {
+            old.freshness(self.observed_at_ms) == Freshness::Current
+        };
+        if compatible
+            && agrees(has_reset, self.resets_at_secs, old.resets_at_secs)
+            && agrees(has_duration, self.duration_mins, old.duration_mins)
+        {
+            self.duration_mins = self.duration_mins.or(old.duration_mins);
+            self.resets_at_secs = self.resets_at_secs.or(old.resets_at_secs);
+        }
+        self
     }
 
     pub fn remaining_percent(self) -> u8 {
@@ -76,13 +126,21 @@ impl Window {
     }
 }
 
-#[derive(Clone)]
+fn agrees<T: Eq>(present: bool, value: Option<T>, old: Option<T>) -> bool {
+    !present || value.is_some() && (old.is_none() || value == old)
+}
+
+#[derive(Clone, Default)]
 pub(super) struct Bucket {
     pub name: Option<String>,
     pub plan_type: Option<String>,
     pub primary: Option<Window>,
     pub secondary: Option<Window>,
     pub observed_at_ms: u64,
+    name_at: u64,
+    plan_at: u64,
+    primary_changes: WindowChanges,
+    secondary_changes: WindowChanges,
 }
 
 fn valid_text(text: &str) -> bool {
@@ -90,19 +148,42 @@ fn valid_text(text: &str) -> bool {
 }
 
 impl Bucket {
-    fn parse(raw: &Object, old: Option<&Self>, observed_at_ms: u64) -> Self {
-        let text = |key: &str, previous: Option<&String>| match raw.get(key) {
-            None | Some(Value::Null) => previous.cloned(),
-            Some(value) => value.as_str().filter(|s| valid_text(s)).map(str::to_owned),
-        };
-        let window = |key: &str, previous| Window::parse(raw.get(key), previous, observed_at_ms);
-        Self {
-            name: text("limitName", old.and_then(|b| b.name.as_ref())),
-            plan_type: text("planType", old.and_then(|b| b.plan_type.as_ref())),
-            primary: window("primary", old.and_then(|b| b.primary)),
-            secondary: window("secondary", old.and_then(|b| b.secondary)),
-            observed_at_ms,
+    fn parse(raw: &Object, old: Option<&Self>, at: u64, same_read: bool) -> Self {
+        let mut next = old.cloned().unwrap_or_default();
+        next.observed_at_ms = at;
+        for (key, field, changed) in [
+            ("limitName", &mut next.name, &mut next.name_at),
+            ("planType", &mut next.plan_type, &mut next.plan_at),
+        ] {
+            if let Some(value) = raw.get(key).filter(|v| !v.is_null()) {
+                *field = value.as_str().filter(|s| valid_text(s)).map(str::to_owned);
+                *changed = at;
+            }
         }
+        next.primary = next
+            .primary_changes
+            .apply(raw.get("primary"), next.primary, at, same_read);
+        next.secondary =
+            next.secondary_changes
+                .apply(raw.get("secondary"), next.secondary, at, same_read);
+        next
+    }
+
+    fn replay(&self, read: Option<&Self>, at: u64) -> Self {
+        let mut next = self.clone();
+        if self.name_at <= at {
+            next.name = read.and_then(|b| b.name.clone());
+        }
+        if self.plan_at <= at {
+            next.plan_type = read.and_then(|b| b.plan_type.clone());
+        }
+        next.primary = self
+            .primary_changes
+            .replay(self.primary, read.and_then(|b| b.primary), at);
+        next.secondary =
+            self.secondary_changes
+                .replay(self.secondary, read.and_then(|b| b.secondary), at);
+        next
     }
 
     fn text_bytes(&self) -> usize {
@@ -138,6 +219,10 @@ impl Limits {
         &self.by_id
     }
 
+    fn unambiguous_primary(&self) -> bool {
+        self.by_id.is_empty() || self.primary_id.is_some() && self.by_id.len() == 1
+    }
+
     fn get(&self, id: Option<&str>) -> Option<&Bucket> {
         match id {
             Some(id) => self.by_id.get(id),
@@ -164,6 +249,9 @@ impl Limits {
             _ => return false,
         };
         if method == UPDATED {
+            if id.is_none() && !self.unambiguous_primary() {
+                return false;
+            }
             let id = id.or_else(|| self.primary_id.clone());
             let old = self.get(id.as_deref());
             let changes_metadata = ["limitName", "planType"].iter().any(|key| {
@@ -178,7 +266,7 @@ impl Limits {
             {
                 return false;
             }
-            let bucket = Bucket::parse(raw, old, at_ms);
+            let bucket = Bucket::parse(raw, old, at_ms, false);
             return self.store(id, bucket);
         }
 
@@ -190,7 +278,7 @@ impl Limits {
             legacy: None,
             by_id: BTreeMap::new(),
         };
-        if !next.store(id, Bucket::parse(raw, None, at_ms)) {
+        if !next.store(id, Bucket::parse(raw, None, at_ms, true)) {
             return false;
         }
         for (key, raw) in payload.rate_limits_by_limit_id.unwrap_or_default() {
@@ -198,27 +286,23 @@ impl Limits {
             if !valid_text(&key) || id.is_some_and(|id| id.as_str() != Some(key.as_str())) {
                 return false;
             }
-            let bucket = Bucket::parse(&raw, next.by_id.get(&key), at_ms);
+            let bucket = Bucket::parse(&raw, next.by_id.get(&key), at_ms, true);
             if !next.store(Some(key), bucket) {
                 return false;
             }
         }
-        // A read may finish after a notification for just one of its buckets.
         let named = self.by_id.iter().map(|(key, b)| (Some(key), b));
         let legacy = self.legacy.iter().map(|b| (None, b));
         for (key, previous) in named.chain(legacy) {
-            if previous.observed_at_ms <= at_ms {
+            if previous.observed_at_ms <= at_ms || key.is_none() && !next.unambiguous_primary() {
                 continue;
             }
             let id = key.cloned().or_else(|| next.primary_id.clone());
-            let mut newer = previous.clone();
-            if let Some(read) = next.get(id.as_deref()) {
-                if read.observed_at_ms >= newer.observed_at_ms {
-                    continue;
-                }
-                newer.name = newer.name.or_else(|| read.name.clone());
-                newer.plan_type = newer.plan_type.or_else(|| read.plan_type.clone());
+            let read = next.get(id.as_deref());
+            if read.is_some_and(|b| b.observed_at_ms >= previous.observed_at_ms) {
+                continue;
             }
+            let newer = previous.replay(read, at_ms);
             if !next.store(id, newer) {
                 return false;
             }
