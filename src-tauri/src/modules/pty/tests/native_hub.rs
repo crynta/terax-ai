@@ -18,7 +18,10 @@ fn register_native(harness: &mut Harness, class: PresentationClass) -> Arc<Outpu
 #[test]
 fn eof_waits_for_the_last_split_glyph_to_be_captured_delivered_and_acknowledged() {
     use crate::modules::pty::native::NativeModel;
+    use bytes::Buf;
 
+    const TVT_COUNTS_OFFSET: usize = 28;
+    const WIDE_LEAD: u32 = 1 << 30;
     let mut h = Harness::new();
     let token = h.open();
     let queue = register_native(&mut h, PresentationClass::Focused);
@@ -63,8 +66,19 @@ fn eof_waits_for_the_last_split_glyph_to_be_captured_delivered_and_acknowledged(
         panic!("expected only the final native frame: {frames:?}");
     };
     assert_eq!(*offset, first);
-    // The first glyph follows the 42-byte header and its id, style and length.
-    assert_eq!(&payload[54..58], &u32::from('界').to_le_bytes());
+    let mut frame = &payload[TVT_COUNTS_OFFSET..];
+    assert_eq!(frame.get_u32_le(), 1, "new glyphs");
+    assert_eq!(frame.get_u32_le(), 0, "new links");
+    assert_eq!(frame.get_u16_le(), 1, "damaged rows");
+    frame.advance(4); // Blinking cell count.
+    let glyph = frame.get_u32_le();
+    assert_eq!(glyph, 1);
+    frame.advance(4); // Glyph style.
+    assert_eq!(frame.get_u32_le(), 1, "codepoint count");
+    assert_eq!(frame.get_u32_le(), u32::from('界'));
+    assert_eq!(frame.get_u16_le(), 0, "damaged row index");
+    frame.advance(6); // Row flags and selection bounds.
+    assert_eq!(frame.get_u32_le(), WIDE_LEAD | glyph, "first packed cell");
     h.poll(token, &[]);
     assert_eq!(h.frames(), [(1, "sync".into())]);
     h.poll(token, &[ack(1, first + payload.len() as u64)]);

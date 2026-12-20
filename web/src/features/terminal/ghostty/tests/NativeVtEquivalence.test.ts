@@ -65,6 +65,11 @@ const alternate = [
   "9l",
 ];
 const wrapped = ["abcde", "界e\u0301"];
+const wrapSelection = {
+  anchor: { line: 0, column: 0 },
+  focus: { line: 0, column: small.cols - 1 },
+  rectangular: false,
+};
 const bounded = [
   "0\r\n1\r\n2\r\n3\r\n4",
   "\r\n5",
@@ -185,14 +190,7 @@ function compareWith(artifact: string) {
       model.setReplySink((bytes) => replies.push(Buffer.from(bytes)));
       for (const tick of ticks) model.write(tick);
       const frame = model.consumeGpuFrame();
-      const words = new Uint32Array(
-        frame.cells.buffer,
-        frame.cells.byteOffset,
-        frame.cells.byteLength / 4,
-      );
-      const cells = Array.from({ length: 5 }, (_, i) =>
-        decodeGpuCell(words, i),
-      );
+      const cells = gpuCells(frame, 0, 5);
       expect(cells.map((cell) => cell.wideLead)).toEqual([
         false,
         true,
@@ -231,12 +229,42 @@ function compareWith(artifact: string) {
     }
   });
 
+  it("copies the wrapped glyph when a selection ends on the blank spacer", () => {
+    const model = adapted();
+    const rowBytes = small.cols * GPU_CELL_BYTES;
+    model.write(Buffer.from(wrapped[0]));
+    const firstRow = model.consumeGpuFrame().cells.slice(0, rowBytes);
+    model.write(Buffer.from(wrapped[1]));
+    const frame = model.consumeGpuFrame();
+    expect(frame.dirtyRanges).toEqual([{ start: 1, end: 1 }]);
+    expect(frame.cells.subarray(0, rowBytes)).toEqual(firstRow);
+    expect(gpuCells(frame, small.cols - 1, 1)[0].glyphId).toBe(0);
+    expect(Array.from(model.linkSource().rowWrapped, Boolean)).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    model.setSelection(wrapSelection);
+    expect(model.selectionText(wrapSelection)).toBe("abcde界");
+  });
+
   it("reflows a wide wrap without copying the padding", () => {
     const model = adapted();
     for (const tick of wrapped) model.write(Buffer.from(tick));
+    const glyphs = new Map<number, string>();
+    let epoch = 0;
     for (const cols of [6, 12, 6]) {
       model.resize(cols, 3);
-      expect(model.consumeGpuFrame().fullDamage).toBe(true);
+      const frame = model.consumeGpuFrame();
+      expect(frame).toMatchObject({ cols, rows: 3, fullDamage: true });
+      if (frame.epoch !== epoch) glyphs.clear();
+      epoch = frame.epoch;
+      for (const { id, text } of frame.newGlyphs) glyphs.set(id, text);
+      const [lead, tail, combined] = gpuCells(frame, cols === 6 ? cols : 5, 3);
+      expect(lead.wideLead).toBe(true);
+      expect(glyphs.get(lead.glyphId)).toBe("界");
+      expect(tail).toMatchObject({ glyphId: 0, wideLead: false });
+      expect(glyphs.get(combined.glyphId)).toBe("e\u0301");
       expect(Boolean(model.linkSource().rowWrapped[1])).toBe(cols === 6);
       expect(model.cursor()).toMatchObject(
         cols === 6 ? { x: 3, y: 1 } : { x: 8, y: 0 },
@@ -247,13 +275,23 @@ function compareWith(artifact: string) {
 
   it("clamps scrollback and retains the live rows through eviction and erase", () => {
     const model = adapted(120, 2);
+    const visibleDigits = () => {
+      const cells = model.renderCells();
+      return String.fromCodePoint(
+        ...[0, 1, 2].map((row) => cells.codepoint(row * model.cols)),
+      );
+    };
     model.write(Buffer.from(bounded[0]));
     model.scrollTo(999);
     expect(model.scrollPosition()).toEqual({ offset: 2, history: 2 });
+    expect(visibleDigits()).toBe("012");
     model.scrollToBottom();
     expect(model.scrollPosition()).toEqual({ offset: 0, history: 2 });
+    expect(visibleDigits()).toBe("234");
     for (const tick of bounded.slice(1, 3)) model.write(Buffer.from(tick));
-    expect(model.scrollPosition().history).toBeLessThan(512);
+    const { history } = model.scrollPosition();
+    expect(history).toBeGreaterThan(0);
+    expect(history).toBeLessThan(512);
     expect(model.readText(3)).toBe("a\nb\nc");
     model.write(Buffer.from(bounded[3]));
     expect(model.scrollPosition()).toEqual({ offset: 0, history: 0 });
@@ -304,7 +342,14 @@ function compareWith(artifact: string) {
       const expected = reference.consumeGpuFrame();
       const actual = model.consumeGpuFrame();
       compareCells(expected, actual.cells);
-      expect(actual.dirtyRanges).toEqual(expected.dirtyRanges);
+      if (ticks === wrapped && checkpoint === 1) {
+        // Native also sends row 0 for the spacer flag used when copying.
+        expect(actual.dirtyRanges).toEqual([{ start: 0, end: 1 }]);
+        expect(expected.dirtyRanges).toEqual([{ start: 1, end: 1 }]);
+        expect(model.selectionText(wrapSelection)).toBe("abcde界");
+      } else {
+        expect(actual.dirtyRanges).toEqual(expected.dirtyRanges);
+      }
       expect(actual.newGlyphs).toEqual(expected.newGlyphs);
       expect([
         actual.rows,
@@ -371,6 +416,17 @@ function compareWith(artifact: string) {
       nativeVT: { artifact, name, total: fixtures.length },
     });
   });
+}
+
+function gpuCells({ cells }: GhosttyGpuFrame, start: number, count: number) {
+  const words = new Uint32Array(
+    cells.buffer,
+    cells.byteOffset,
+    cells.byteLength / 4,
+  );
+  return Array.from({ length: count }, (_, i) =>
+    decodeGpuCell(words, start + i),
+  );
 }
 
 function copyToCursor(model: GhosttyTerminalModelApi) {
