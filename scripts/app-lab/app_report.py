@@ -554,6 +554,9 @@ def _smooth_metrics(metrics: dict, steps: list[dict]) -> None:
 
 
 def compute_metrics(report: dict) -> dict[str, float]:
+    if report.get("platform") == "Windows":
+        from windows_report import comparison_metrics
+        return comparison_metrics(report)
     full = report
     report = usable(report)
     scenario = scenario_of(report)
@@ -732,6 +735,9 @@ def smooth_table(steps: list[dict]) -> str:
 
 
 def summarize(report: dict) -> str:
+    if report.get("platform") == "Windows":
+        rows = [[key, _fmt(value)] for key, value in compute_metrics(report).items()]
+        return f"Windows app lab / {scenario_of(report)}\n" + table(["metric", "value"], rows)
     report = usable(report)
     scenario = scenario_of(report)
     samples = report["samples"]
@@ -825,6 +831,12 @@ def _metrics_interval(metrics: dict, prefix: str, roles: list[str]) -> dict | No
 def compare(baseline, candidate) -> str:
     baselines = baseline if isinstance(baseline, list) else [baseline]
     candidates = candidate if isinstance(candidate, list) else [candidate]
+    reports = baselines + candidates
+    if any(r.get("platform") == "Windows" for r in reports):
+        from windows_report import comparison_key
+        reference = comparison_key(reports[0])
+        if any(comparison_key(r) != reference for r in reports[1:]):
+            raise RuntimeError("The Windows environment or workload differs between runs")
     base_metrics, cand_metrics = _median(baselines), _median(candidates)
     names = list(base_metrics) + [n for n in cand_metrics if n not in base_metrics]
     first, second = baselines[0], candidates[0]
@@ -872,7 +884,11 @@ def write_json(path: Path, value) -> None:
 
 
 def experiment_row(report: dict) -> list[str]:
-    """One comparable line per report: where WebContent starts, ends, and what a forced GC returns."""
+    if report.get("platform") == "Windows":
+        m = compute_metrics(report)
+        return [report["sourceRevision"][:10], scenario_of(report), _fmt(m["cpuPercentOneCore"]),
+                _fmt(m["peakPrivateBytes"] / MIB), _fmt(m["endPrivateBytes"] / MIB),
+                str(m["peakHandles"]), str(m["peakProcesses"])]
     samples = report["samples"]
     by_phase = {phase_of(s): s for s in samples}
 
@@ -914,16 +930,19 @@ def experiment_row(report: dict) -> list[str]:
     ]
 
 
+WINDOWS_HEADERS = ["run", "scenario", "CPU %", "peak private MiB", "end private MiB", "peak handles", "peak processes"]
 EXPERIMENT_HEADERS = ["run", "cycles", "WC start", "WC +30s", "delta", "WC after GC", "delta", "malloc 0", "malloc +30s", "iosurf 0", "iosurf +30s", "resizes", "floor MiB/cycle"]
 
 
 if __name__ == "__main__":
     paths = [Path(p) for p in sys.argv[1:]]
     if not paths:
-        raise SystemExit("usage: app_report.py REPORT.json [...]  (one comparable line per report; WebContent MiB)")
-    rows = []
+        raise SystemExit("usage: app_report.py REPORT.json [...]")
+    groups = {}
     for path in paths:
-        row = experiment_row(load(path))
+        report = load(path)
+        row = experiment_row(report)
         row[0] = f"{path.stem.removeprefix('app-')}: {row[0]}"[:90]
-        rows.append(row)
-    print(table(EXPERIMENT_HEADERS, rows))
+        groups.setdefault(report.get("platform") == "Windows", []).append(row)
+    for windows, rows in groups.items():
+        print(table(WINDOWS_HEADERS if windows else EXPERIMENT_HEADERS, rows))

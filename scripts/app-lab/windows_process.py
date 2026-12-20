@@ -128,8 +128,8 @@ class WindowsRun:
                 image = c.create_unicode_buffer(32768)
                 length = w.DWORD(len(image))
                 _checked(api.QueryFullProcessImageNameW(handle, 0, image, c.byref(length)))
-                if Path(image.value).name.lower() == "msedgewebview2.exe":
-                    role = "webview2"
+                role = {"msedgewebview2.exe": "webview2", "node.exe": "node"}.get(
+                    Path(image.value).name.lower(), "other")
             memory = _Memory(size=c.sizeof(_Memory))
             handles = w.DWORD()
             _checked(api.K32GetProcessMemoryInfo(handle, c.byref(memory), memory.size))

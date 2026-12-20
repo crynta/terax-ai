@@ -9,7 +9,19 @@ export {
   readTerminalClipboard,
   writeTerminalClipboard,
 } from "./lib/terminalClipboard";
-export { terminalDebugStats } from "./terminalDiagnostics";
+
+import { terminalDebugStats as stats } from "./terminalDiagnostics";
+
+export function terminalDebugStats(...args: Parameters<typeof stats>) {
+  const backends = new Set(
+    Array.from(
+      ghosttySessionsForDiagnostics(),
+      (session) => session.surface?.backend,
+    ),
+  );
+  backends.delete(undefined);
+  return { ...stats(...args), surfaceBackends: [...backends] };
+}
 
 export async function waitForBenchSession(leafId: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;

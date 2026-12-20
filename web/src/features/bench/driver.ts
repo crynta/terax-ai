@@ -61,7 +61,8 @@ class ScenarioRun {
   private readonly driverStartMs = performance.now();
   private frames?: SmoothProbe;
   interrupted = false;
-  observingWindow = false;
+  minimize?: { blurred: boolean; hiddenAt: number; restoredAt: number };
+  keepShell?: { tabId: number; leafId: number };
 
   constructor(
     private readonly reportUrl: string,
@@ -87,6 +88,12 @@ class ScenarioRun {
       )
         await this.ensureFront();
       const app = this.app;
+      const first = this.keepShell;
+      if (first) {
+        const shell = app.tabs.find((tab) => tab.id === first.tabId);
+        if (shell?.kind !== "terminal" || shell.activeLeafId !== first.leafId)
+          throw new Error("Original shell was replaced");
+      }
       const layers = this.scenario.windows ? null : await this.layerTree(phase);
       const { retry } = await reportPhase(this.reportUrl, phase, {
         ...extra,
@@ -378,6 +385,9 @@ function tabKinds(variant: string | undefined): string {
 async function tabsScenario(run: ScenarioRun): Promise<void> {
   const { scenario } = run;
   const kinds = tabKinds(scenario.variant);
+  const manual = scenario.windows && scenario.manualLifecycle;
+  if (manual && kinds !== "saaaaaaaaa")
+    throw new Error("Manual lifecycle requires a shell and nine agents");
   const cycles = scenario.cycles ?? 40;
   const dwellMs = scenario.dwellMs ?? 3000;
   const first = await run.booted();
@@ -413,28 +423,32 @@ async function tabsScenario(run: ScenarioRun): Promise<void> {
   const home = order[scenario.holdTab ?? 0] ?? first.tabId;
   await run.select(home);
   await pause(5000);
+  if (manual) {
+    run.keepShell = first;
+    run.minimize = { blurred: false, hiddenAt: -1, restoredAt: -1 };
+  }
   await run.sync("setup", { variant: kinds, cycles, dwellMs, order, leaves });
-  if (scenario.windows && scenario.manualLifecycle) {
-    run.observingWindow = true;
-    await run.waitFor(() => document.hidden, "manual minimize", 60_000);
-    await pause(5000);
-    if (!document.hidden)
+  const cycle = run.minimize;
+  if (cycle) {
+    await run.waitFor(() => cycle.hiddenAt >= 0, "manual minimize", 60_000);
+    await pause(10_000);
+    const hiddenMs = performance.now() - cycle.hiddenAt;
+    if (hiddenMs < 10_000 || !document.hidden || cycle.restoredAt >= 0)
       throw new Error("Restored before the background sample");
-    await run.sync("minimized");
+    await run.sync("minimized", { hiddenMs });
     await run.waitFor(
-      () => !document.hidden && document.hasFocus(),
+      () => cycle.restoredAt >= 0 && !document.hidden && document.hasFocus(),
       "manual restore",
       60_000,
     );
+    run.minimize = undefined;
     await pause(1000);
-    await run.sync("restored");
-    await run.waitFor(
-      () => run.app.tabs.length === 1 && run.app.activeId === first.tabId,
-      "closing the synthetic agent tabs",
-      120_000,
-    );
-    run.observingWindow = false;
+    await run.sync("restored", { hiddenMs: cycle.restoredAt - cycle.hiddenAt });
+    const onlyShell = () =>
+      run.app.tabs.length === 1 && run.app.activeId === first.tabId;
+    await run.waitFor(onlyShell, "closing the synthetic agent tabs", 120_000);
     await pause(2000);
+    if (!onlyShell()) throw new Error("The remaining tab changed");
     await run.sync("closed");
     await run.settle();
     return;
@@ -697,6 +711,39 @@ async function dragWithPointer(
   }
 }
 
+function visibleRect(element: HTMLElement | null) {
+  if (
+    !element?.isConnected ||
+    element.hidden ||
+    element.checkVisibility?.({
+      checkVisibilityCSS: true,
+      checkOpacity: true,
+    }) === false
+  )
+    return null;
+  const rect = element.getBoundingClientRect();
+  return rect.width > 0 &&
+    rect.height > 0 &&
+    rect.right > 0 &&
+    rect.bottom > 0 &&
+    rect.left < innerWidth &&
+    rect.top < innerHeight
+    ? rect
+    : null;
+}
+
+function gridCells(run: ScenarioRun, layout: SplitLayout) {
+  const sessions = run.app.terminalDiagnostics().ghosttySessions;
+  if (!Array.isArray(sessions)) throw new Error("Missing terminal diagnostics");
+  return layout.leaves.map((id) => {
+    const model = sessions.find((session) => session.leafId === id)?.model;
+    const cells: unknown = layout.dir === "col" ? model?.rows : model?.cols;
+    if (typeof cells !== "number" || !Number.isSafeInteger(cells) || cells < 1)
+      throw new Error("Missing terminal grid size");
+    return cells;
+  });
+}
+
 /** Divider drags with real mouse events: the divider sweeps back and forth like a hand would. */
 async function splitDragScenario(run: ScenarioRun): Promise<void> {
   const { scenario } = run;
@@ -730,7 +777,10 @@ async function splitDragScenario(run: ScenarioRun): Promise<void> {
   for (let cycle = 1; cycle <= cycles; cycle++) {
     const el = handle();
     if (!el) throw new Error("pane divider disappeared");
-    const rect = el.getBoundingClientRect();
+    const rect = scenario.windows
+      ? visibleRect(el)
+      : el.getBoundingClientRect();
+    if (!rect) throw new Error("Pane divider is not visible");
     const vertical = layout.dir === "col";
     const x0 = rect.left + rect.width / 2;
     const y0 = rect.top + rect.height / 2;
@@ -750,9 +800,28 @@ async function splitDragScenario(run: ScenarioRun): Promise<void> {
         drift * swing * (index / events);
       return vertical ? { x: x0, y: y0 + offset } : { x: x0 + offset, y: y0 };
     };
+    const beforeCells = scenario.windows ? gridCells(run, layout) : null;
     const { result: drag, smooth } = await smoothly(() =>
       dragWithPointer(el, position, events, hz),
     );
+    if (beforeCells) {
+      const after = visibleRect(handle());
+      if (!after) throw new Error("Pane divider disappeared after drag");
+      const beforePx = vertical ? y0 : x0;
+      const afterPx = vertical
+        ? after.top + after.height / 2
+        : after.left + after.width / 2;
+      const afterCells = gridCells(run, layout);
+      if (
+        (afterPx - beforePx) * drift <= 0 ||
+        (afterCells[0] - beforeCells[0]) * drift <= 0 ||
+        (beforeCells[1] - afterCells[1]) * drift <= 0 ||
+        smooth.settleMs < 0 ||
+        installSmoothProbe().pending()
+      )
+        throw new Error("Divider movement did not settle on both grids");
+      Object.assign(drag, { beforePx, afterPx, beforeCells, afterCells });
+    }
     await run.sync(`drag-${cycle}`, {
       cycle,
       step: "drag",
@@ -879,18 +948,60 @@ async function idleScenario(run: ScenarioRun): Promise<void> {
 const DEV_SERVER =
   'i=0; while true; do i=$((i+1)); echo "[dev] $(date +%T) page reload /web/src/app/App.tsx"; if [ $((i%10)) = 0 ]; then for j in $(seq 1 30); do echo "  transform web/src/features/m$j.tsx"; done; fi; sleep 3; done';
 
+async function expandWindowsFixtures(run: ScenarioRun, suffixes: string[]) {
+  const rows = () =>
+    [
+      ...document.querySelectorAll<HTMLElement>(
+        '[role="treeitem"][data-fs-path]',
+      ),
+    ].filter(visibleRect);
+  const path = (row: HTMLElement) =>
+    (row.dataset.fsPath ?? "").replaceAll("\\", "/");
+  let root: string | undefined;
+  for (const suffix of suffixes) {
+    const find = () =>
+      rows().find((row) =>
+        root === undefined
+          ? path(row).endsWith(`/${suffix}`)
+          : path(row) === `${root}/${suffix}`,
+      );
+    await run.waitFor(() => !!find(), "fixture directory", 8000);
+    const row = find();
+    if (!row) throw new Error("Missing fixture directory");
+    const folder = path(row);
+    root ??= folder.slice(0, -suffix.length - 1);
+    if (row.getAttribute("aria-expanded") === "false") row.click();
+    await run.waitFor(
+      () => {
+        const current = rows();
+        return (
+          current.some(
+            (entry) =>
+              path(entry) === folder &&
+              entry.getAttribute("aria-expanded") === "true",
+          ) &&
+          current.some(
+            (entry) =>
+              path(entry) === `${folder}/fixture.ts` &&
+              !entry.hasAttribute("aria-expanded"),
+          )
+        );
+      },
+      "expanded fixture directory and file",
+      8000,
+    );
+  }
+  return suffixes;
+}
+
 /** Clicks explorer rows (by path suffix, shortest first) to expand them; absent rows are skipped. */
 async function expandExplorer(run: ScenarioRun, suffixes: string[]) {
+  if (run.scenario.windows) return expandWindowsFixtures(run, suffixes);
   const expanded: string[] = [];
   for (const suffix of suffixes) {
     const find = () =>
       [...document.querySelectorAll<HTMLElement>("[data-fs-path]")]
-        .filter(({ dataset }) => {
-          const path = dataset.fsPath ?? "";
-          return (
-            run.scenario.windows ? path.replaceAll("\\", "/") : path
-          ).endsWith(`/${suffix}`);
-        })
+        .filter(({ dataset }) => dataset.fsPath?.endsWith(`/${suffix}`))
         .sort(
           (a, b) =>
             (a.dataset.fsPath ?? "").length - (b.dataset.fsPath ?? "").length,
@@ -1160,8 +1271,25 @@ export async function startBenchDriver(app: BenchAppApi): Promise<void> {
   if (!config?.scenario || !config.reportUrl) return;
   started = true;
   const run = new ScenarioRun(config.reportUrl, config.scenario, app);
-  const interrupt = () => {
-    if (!run.observingWindow) run.interrupted = true;
+  const interrupt = (event: Event) => {
+    const cycle = run.minimize;
+    if (cycle && cycle.restoredAt < 0) {
+      if (event.type === "blur" && !cycle.blurred) {
+        cycle.blurred = true;
+        return;
+      }
+      if (event.type === "visibilitychange") {
+        if (document.hidden && cycle.hiddenAt < 0) {
+          cycle.hiddenAt = performance.now();
+          return;
+        }
+        if (!document.hidden && cycle.hiddenAt >= 0) {
+          cycle.restoredAt = performance.now();
+          return;
+        }
+      }
+    }
+    run.interrupted = true;
   };
   try {
     if (config.scenario.windows) {

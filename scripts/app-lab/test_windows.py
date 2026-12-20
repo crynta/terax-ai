@@ -19,6 +19,10 @@ from windows_report import metrics, phase, phases
 def event(label, count=1, active=1):
     return {
         "phase": label, "interrupted": False, "refronted": 0,
+        "hiddenMs": 11000,
+        "smooth": {"rafIntervalMs": {"n": 32, "p50": 16, "p95": 17},
+                   **{key: {"n": 0, "p50": 0, "p95": 0}
+                      for key in ("frameIntervalMs", "frameCostMs", "rectLagMs")}},
         "driverStartMs": 1, "sessionReadyMs": 10, "inputMs": 12, "observedMs": 20,
         "uptimeMs": 25, "bufferReads": 45, "tab": 1,
         "bufferMs": {"n": 30, "p50": 4, "p95": 7},
@@ -27,6 +31,7 @@ def event(label, count=1, active=1):
                    "minimized": False, "scale": 1.25, "width": 1500, "height": 1000, "webview2": "1.2.3"},
         "diag": {
             "visibility": "visible", "hasFocus": True, "devicePixelRatio": 1.25,
+            "surfaceBackends": ["ghostty-webgl"],
             "renderer": {"resolved": "ghostty-webgl"}, "tabs": [{"active": True, "id": 1}],
             "ghosttySessions": [
                 {"pty": i + 1, "visible": i < active, "backend": "ghostty-webgl",
@@ -37,12 +42,74 @@ def event(label, count=1, active=1):
     }
 
 
-def counters(second):
+def counters(second, agents=0):
     return {"elapsedS": second, "cpuSeconds": second * 0.125, "privateBytes": second * 1024,
-            "processCount": 8, "handles": 800 + second, "sampleMs": 1.5}
+            "processes": [{"pid": i + 1, "role": "node"} for i in range(agents)],
+            "processCount": 8 + agents, "handles": 800 + second, "sampleMs": 1.5}
 
 
 class Measurements(unittest.TestCase):
+    def test_surface_fallback_and_missing_frames(self):
+        config = windows.workload("idle")
+        data = event("echo")
+        data["diag"]["renderer"]["resolved"] = "ghostty-webgpu"
+        result = phase(data, 41, config)
+        self.assertEqual(result["renderer"], "ghostty-webgl")
+        self.assertIsNone(result["frames"]["frameIntervalMs"])
+        data["diag"]["surfaceBackends"] = ["ghostty-webgpu"]
+        with self.assertRaises(RuntimeError):
+            phase(data, 41, config)
+        data["diag"]["surfaceBackends"] = ["ghostty-webgl"]
+        data["smooth"]["rafIntervalMs"]["n"] = 0
+        with self.assertRaises(RuntimeError):
+            phase(data, 41, config)
+        del data["smooth"]
+        with self.assertRaises(RuntimeError):
+            phase(data, 41, config)
+
+    def test_peak_includes_intermediate_phases_and_separates_settling(self):
+        config = {**windows.workload("tabs"), "cycles": 1}
+        samples = [{**phase(event(name, 1 if name == "shell-ready" else 10), 41, config),
+                    **counters(when, 0 if name == "shell-ready" else 10)}
+                   for name, when in zip(phases(config), [1, 3, 5, 7, 9, 19, 39, 40], strict=True)]
+        samples[3].update(handles=12345, privateBytes=9876543, processCount=78)
+        rows = [counters(i) for i in range(2, 41)]
+        data = metrics(config, samples, rows)
+        self.assertEqual((data["peakHandles"], data["peakPrivateBytes"], data["peakProcesses"]),
+                         (12345, 9876543, 78))
+        self.assertEqual(data["cpuEndPhase"], "cycles-complete")
+        self.assertEqual(data["endPhase"], "end+30s")
+        samples[3]["ptyIds"] = [42]
+        with self.assertRaises(RuntimeError):
+            metrics(config, samples, rows)
+
+    def test_lost_simulators_and_windows_report_round_trip(self):
+        import app_report
+
+        scenario = windows.workload("agents-steady")
+        samples = [{**phase(event(name, 1 if name == "shell-ready" else 10), 41, scenario),
+                    **counters(when, 0 if name == "shell-ready" else 10)}
+                   for name, when in zip(phases(scenario), [1, 5, 6, 66, 67], strict=True)]
+        rows = [counters(i) for i in range(2, 67)]
+        report = {"schema": "terax-app-lab/1", "platform": "Windows", "sourceRevision": "fixture",
+                  "config": {"scenario": "agents-steady", "scenarioJson": scenario, "profile": "release"},
+                  "samples": samples, "series": rows, "startup": {"launchToBufferEstimateMs": 500},
+                  "qualification": {"qualified": True}, "environment": {}}
+        with tempfile.TemporaryDirectory() as base:
+            path = Path(base) / "report.json"
+            path.write_text(app_report.dump(report), encoding="utf-8")
+            loaded = app_report.load(path)
+            self.assertIn("cpuPercentOneCore", app_report.compare([loaded, loaded], [loaded]))
+            self.assertIn("Windows", app_report.summarize(loaded))
+            self.assertTrue(app_report.experiment_row(loaded))
+            for other in ({"platform": "Darwin"}, {"environment": {"windows": "other"}},
+                          {"qualification": {"qualified": False}}):
+                with self.assertRaises(RuntimeError):
+                    app_report.compare(loaded, {**loaded, **other})
+        samples[3]["processes"].pop()
+        with self.assertRaises(RuntimeError):
+            metrics(scenario, samples, rows)
+
     def test_manual_background_is_distinct_from_an_interrupted_benchmark(self):
         manual = windows.workload("lifecycle")
         background = event("minimized", 10, 0)
@@ -51,6 +118,9 @@ class Measurements(unittest.TestCase):
         background["native"].update(minimized=True, key=False)
         background["diag"].update(visibility="hidden", hasFocus=False)
         self.assertEqual(phase(background, 41, manual)["ptys"], 10)
+        background["hiddenMs"] = 5000
+        with self.assertRaises(RuntimeError):
+            phase(background, 41, manual)
         with self.assertRaises(RuntimeError):
             phase(background, 41, windows.workload("tabs"))
         with self.assertRaises(RuntimeError):

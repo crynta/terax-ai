@@ -27,9 +27,9 @@ python -B scripts/app-lab/windows.py --run --scenario idle
 The first invocation builds a release binary and CLI for the checked-out
 revision. Later runs use the same binary after checking its digest. Both
 the runner and the host check the Windows account and known folders. Each
-launch has new app data, a WebView2 folder and a generated project. The
-PowerShell history, shell integration and control files belong to the
-disposable account. Keep the VM dedicated to these runs, with no installed
+launch has new app data, a WebView2 folder, a control file and a generated
+project. PowerShell history and shell integration belong to the disposable
+account. Keep the VM dedicated to these runs, with no installed
 Terax, user profiles, credentials or other workloads. Discard it afterwards.
 
 | Scenario | Workload |
@@ -43,7 +43,8 @@ Terax, user profiles, credentials or other workloads. Discard it afterwards.
 
 Keep the window in front and leave input alone during automatic runs. For
 `lifecycle`, wait until all ten tabs have opened and the first shell has
-been active for ten seconds. Minimize the lab for ten seconds. Restore it,
+been active for ten seconds. Minimize the lab for 15 seconds to allow
+one uninterrupted ten-second sample. Restore it,
 wait three seconds, then close only the nine simulated agent tabs using
 the app's controls. Leave the first shell visible until the lab exits.
 Only the last 20 seconds of the 30-second idle tail count toward CPU in
@@ -55,9 +56,9 @@ when the page first read a computed PowerShell answer, using the two
 clocks reported at the phase boundary. This includes focus and readiness
 checks at up to 50 ms intervals. Report arrival is recorded separately.
 Echo samples run from submission through buffer observation and the next
-animation callback. The report includes read counts, frame intervals and
-process sampling cost. Physical presentation, energy and GPU use are
-unavailable.
+animation callback. The report includes read counts, animation intervals
+and process sampling cost. Only WebGPU reports renderer submissions.
+Physical presentation, energy and GPU use are unavailable.
 
 The runner verifies the browser PID and profile on every phase. It samples
 the job once per second and at each phase, including WebView2, PTYs and
@@ -71,6 +72,10 @@ for at least three runs each. Keep the window, scale, runtime, renderer
 and workload fixed. Compare medians, p95s and ranges across qualified
 runs. Discard interrupted runs and exclude build time. Keep raw reports
 local. The runner exits on missing samples or surviving processes.
+
+```cmd
+python -B scripts/app-lab/run.py --compare base1.json base2.json base3.json --candidate change1.json change2.json change3.json
+```
 
 ## Running on macOS
 

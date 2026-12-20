@@ -31,7 +31,6 @@ human summary); `--compare A.json [B.json ...]` prints deltas (medians when repe
 """
 
 import argparse
-import fcntl
 import hashlib
 import json
 import os
@@ -52,7 +51,6 @@ REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / "scripts/renderer-profile"))
 import app_report  # noqa: E402
-import procstats  # noqa: E402
 from report_server import ReportServer  # noqa: E402
 
 IDENTIFIER = "app.crynta.terax.app-lab"
@@ -65,9 +63,13 @@ SCOPE = (
     "webview itself. A synthetic coding-agent program runs in the PTYs. Single machine, "
     "single display; not packaged-app signing, other users' fonts/shell config or cross-platform."
 )
-procstats.ROLE_BY_NAME["terax"] = "host"
-procstats.ROLE_ORDER[:] = ["host", "web_content", "web_content_prewarmed", "gpu", "networking", "workload"]
-procstats.ROLE_LABEL["workload"] = "PTY-procs"
+if sys.platform == "darwin":
+    import fcntl
+    import procstats
+
+    procstats.ROLE_BY_NAME["terax"] = "host"
+    procstats.ROLE_ORDER[:] = ["host", "web_content", "web_content_prewarmed", "gpu", "networking", "workload"]
+    procstats.ROLE_LABEL["workload"] = "PTY-procs"
 
 
 def parse_args() -> argparse.Namespace:
@@ -264,7 +266,11 @@ def main() -> int:
     if args.recompute:
         for path in args.recompute:
             stored = app_report.load(path)
-            stored["metrics"] = app_report.round_metrics(app_report.compute_metrics(stored))
+            if stored.get("platform") == "Windows":
+                from windows_report import metrics
+                stored["metrics"] = metrics(stored["config"]["scenarioJson"], stored["samples"], stored["series"])
+            else:
+                stored["metrics"] = app_report.round_metrics(app_report.compute_metrics(stored))
             stored["humanSummary"] = app_report.summarize(stored)
             Path(path).write_text(app_report.dump(stored))
             print(f"Recomputed {path}")

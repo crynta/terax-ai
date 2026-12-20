@@ -57,11 +57,17 @@ def phase(event, app_pid, scenario):
                 "The requested tab was not active")
     if label == "setup-complete" and scenario["name"] == "fs-churn":
         require(event["expanded"] == scenario["fsSourceDirs"], "The fixture folders were not visible")
+    renderers = diag["surfaceBackends"]
+    require(len(renderers) == 1 and renderers[0] in ("ghostty-webgl", "ghostty-webgpu"),
+            "The active renderer could not be established")
     result = {
         "phase": label, "ptys": expected, "visible": visible, "scale": scale,
         "width": native["width"], "height": native["height"], "webview2": native["webview2"],
-        "renderer": diag["renderer"]["resolved"], "backends": sorted({s["backend"] for s in sessions}),
+        "renderer": renderers[0], "ptyIds": sorted(s["pty"] for s in sessions),
     }
+    if label in ("minimized", "restored"):
+        require(number(event["hiddenMs"]) and event["hiddenMs"] >= 10000, "Short background interval")
+        result["hiddenMs"] = event["hiddenMs"]
     if label == "shell-ready":
         points = [event[k] for k in ("driverStartMs", "sessionReadyMs", "inputMs", "observedMs", "uptimeMs")]
         require(all(number(t) for t in points) and points == sorted(points), "Invalid startup times")
@@ -73,10 +79,17 @@ def phase(event, app_pid, scenario):
             require(result[key]["n"] == 30, "Incomplete echo measurement")
         require(event["bufferReads"] >= 30, "Incomplete buffer observations")
         result["bufferReads"] = event["bufferReads"]
-    if event.get("smooth"):
-        frames = event["smooth"]
-        result["frames"] = {key: distribution(frames[key]) for key in
-                            ("frameIntervalMs", "rafIntervalMs", "frameCostMs", "rectLagMs")}
+    if label in ("echo", "cycles-complete") or label.startswith("drag-") or (
+            label == "measure-end" and scenario["name"] == "agents-steady"):
+        frames = event.get("smooth")
+        require(frames and frames["rafIntervalMs"]["n"] > 0, "Missing animation samples")
+        gpu = result["renderer"] == "ghostty-webgpu"
+        require(not gpu or frames["frameIntervalMs"]["n"] > 0, "Missing renderer frame samples")
+        result["frames"] = {"rafIntervalMs": distribution(frames["rafIntervalMs"])}
+        for key in ("frameIntervalMs", "frameCostMs", "rectLagMs"):
+            result["frames"][key] = distribution(frames[key]) if gpu and frames[key]["n"] else None
+    if label.startswith("drag-"):
+        result["drag"] = {key: event["drag"][key] for key in ("beforePx", "afterPx", "beforeCells", "afterCells")}
     return result
 
 
@@ -97,9 +110,23 @@ def phases(scenario):
     return ["shell-ready", *body, "done"]
 
 
+def nodes(sample):
+    return {p["pid"] for p in sample["processes"] if p["role"] == "node"}
+
+
 def metrics(scenario, samples, series):
     require([s["phase"] for s in samples] == phases(scenario), "Missing or out-of-order lab phases")
     by_name = {s["phase"]: s for s in samples}
+    loaded = samples[1]
+    require(samples[0]["ptyIds"][0] in loaded["ptyIds"], "The first terminal was replaced")
+    agents = nodes(loaded)
+    if loaded["ptys"] > 1:
+        require(len(agents) == loaded["ptys"] - int(scenario.get("manualLifecycle", False)),
+                "Incomplete simulated workload")
+    for row in samples:
+        expected = samples[0] if row["ptys"] == 1 else loaded
+        require(row["ptyIds"] == expected["ptyIds"], "A terminal was replaced")
+        require(nodes(row) == (agents if row["ptys"] > 1 else set()), "The simulated workload changed")
     if scenario.get("manualLifecycle"):
         first, last = by_name["end+10s"], by_name["end+30s"]
     else:
@@ -119,16 +146,40 @@ def metrics(scenario, samples, series):
     cpu = last["cpuSeconds"] - first["cpuSeconds"]
     require(cpu >= 0, "Invalid process CPU time")
     end = by_name.get("end+30s", last)
+    peak_start = loaded if scenario.get("manualLifecycle") else first
+    peak_points = [s for s in samples + series if peak_start["elapsedS"] <= s["elapsedS"] <= end["elapsedS"]]
     costs = [row["sampleMs"] for row in series] + [s["sampleMs"] for s in samples]
     active = {
         "elapsedS": round(duration, 3), "cpuPercentOneCore": round(100 * cpu / duration, 3),
-        "peakPrivateBytes": max(s["privateBytes"] for s in points),
-        "peakProcesses": max(s["processCount"] for s in points),
-        "peakHandles": max(s["handles"] for s in points),
-        "startPhase": first["phase"], "endPhase": end["phase"], "endPrivateBytes": end["privateBytes"],
+        "peakPrivateBytes": max(s["privateBytes"] for s in peak_points),
+        "peakProcesses": max(s["processCount"] for s in peak_points),
+        "peakHandles": max(s["handles"] for s in peak_points),
+        "cpuStartPhase": first["phase"], "cpuEndPhase": last["phase"],
+        "endPhase": end["phase"], "endPrivateBytes": end["privateBytes"],
         "endHandles": end["handles"], "endProcesses": end["processCount"],
         "sampleMs": {"n": len(costs), "p50": median(costs), "p95": sorted(costs)[math.ceil(.95 * len(costs)) - 1]},
     }
     if "echo" in by_name:
         active.update({key: by_name["echo"][key] for key in ("bufferMs", "nextRafMs", "bufferReads")})
     return active
+
+
+def comparison_metrics(report):
+    values = metrics(report["config"]["scenarioJson"], report["samples"], report["series"])
+    result = {k: v for k, v in {**report["startup"], **values}.items() if number(v)}
+    for row in report["samples"]:
+        for key, dist in row.get("frames", {}).items():
+            if dist:
+                values[f"{row['phase']}.{key}"] = dist
+    for key, dist in values.items():
+        if isinstance(dist, dict):
+            for percentile in ("p50", "p95"):
+                result[f"{key}.{percentile}"] = dist[percentile]
+    return result
+
+
+def comparison_key(report):
+    require(report.get("platform") == "Windows" and report.get("qualification", {}).get("qualified") is True,
+            "Compare qualified Windows runs only")
+    sample = report["samples"][0]
+    return report["config"], report["environment"], sample["scale"], sample["renderer"], sample["webview2"]

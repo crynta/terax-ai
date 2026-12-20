@@ -6,9 +6,13 @@ older lab revision (footprint samples only) can still be compared where metrics 
 
 import json
 import math
+import sys
 from pathlib import Path
 
-from procstats import ROLE_LABEL, ROLE_ORDER
+if sys.platform == "darwin":
+    from procstats import ROLE_LABEL, ROLE_ORDER
+else:
+    ROLE_LABEL, ROLE_ORDER = {}, []
 
 MIB = 1048576.0
 

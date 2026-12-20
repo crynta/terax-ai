@@ -772,6 +772,9 @@ fn generate_token() -> Result<String, String> {
 }
 
 fn descriptor_path() -> Result<PathBuf, String> {
+    #[cfg(all(windows, feature = "bench"))]
+    let cache = std::env::temp_dir();
+    #[cfg(not(all(windows, feature = "bench")))]
     let cache =
         dirs::cache_dir().ok_or_else(|| "could not resolve user cache directory".to_string())?;
     let dir = cache.join("terax");

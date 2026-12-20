@@ -1,5 +1,4 @@
-use super::{guard_environment, AppHandle, Value, WebviewWindow, WindowAction};
-use serde_json::json;
+use super::{guard_environment, json, AppHandle, Value, WebviewWindow, WindowAction};
 use std::io::Read;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf, Prefix};

@@ -106,7 +106,15 @@ async function runScenario(
     setWindowVibrancy: async () => undefined,
     readClipboard: async () => null,
     writeClipboard: async () => undefined,
-    terminalDiagnostics: () => ({}),
+    terminalDiagnostics: () => ({
+      ghosttySessions: Array.from(
+        document.querySelectorAll<HTMLElement>("[data-pane-leaf]"),
+        ({ dataset }) => ({
+          leafId: Number(dataset.paneLeaf),
+          model: { cols: Number(dataset.cols), rows: 20 },
+        }),
+      ),
+    }),
   };
   vi.stubGlobal("fetch", async (_url: string, options: RequestInit) => {
     events.push({
@@ -269,11 +277,21 @@ it.each(["agents-steady", "tabs"] as const)(
   },
 );
 
-it("observes the manual minimize and close sequence without issuing window commands", async () => {
+async function manualRun(failure?: string) {
   let hidden = false;
+  const visibility = (value: boolean) => {
+    hidden = value;
+    if (hidden) window.dispatchEvent(new Event("blur"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    if (!hidden) window.dispatchEvent(new Event("focus"));
+  };
+  const interrupt = () => {
+    window.dispatchEvent(new Event("blur"));
+    window.dispatchEvent(new Event("focus"));
+  };
   vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
   vi.spyOn(document, "hasFocus").mockImplementation(() => !hidden);
-  const { events, write } = await runScenario(
+  return runScenario(
     {
       name: "tabs",
       windows: true,
@@ -285,11 +303,29 @@ it("observes the manual minimize and close sequence without issuing window comma
     true,
     undefined,
     (phase, tabs) => {
-      if (phase === "setup") hidden = true;
-      if (phase === "minimized") hidden = false;
-      if (phase === "restored") tabs.splice(1);
+      if (phase === "setup") {
+        setTimeout(() => visibility(true), 100);
+        setTimeout(() => visibility(false), failure === "short" ? 7100 : 12100);
+        if (failure === "blink") {
+          setTimeout(() => visibility(false), 6100);
+          setTimeout(() => visibility(true), 6200);
+        }
+        if (failure === "return") setTimeout(interrupt, 12200);
+      }
+      if (phase === "restored") {
+        if (failure === "close") setTimeout(interrupt, 20);
+        if (failure === "replacement")
+          Object.assign(tabs[0], { activeLeafId: 99 });
+        setTimeout(() => tabs.splice(1), 100);
+      }
+      if (phase === "closed" && failure === "late replacement")
+        Object.assign(tabs[0], { activeLeafId: 99 });
     },
   );
+}
+
+it("observes the manual minimize and close sequence without issuing window commands", async () => {
+  const { events, write } = await manualRun();
   expect(events.map((e) => e.phase)).toEqual([
     "shell-ready",
     "setup",
@@ -300,7 +336,9 @@ it("observes the manual minimize and close sequence without issuing window comma
     "end+30s",
     "done",
   ]);
-  expect(events.at(-1)?.diag.tabs).toHaveLength(1);
+  expect(events[2]).toMatchObject({ hiddenMs: 10000 });
+  expect(events[3]).toMatchObject({ hiddenMs: 12000 });
+  expect(events.at(-1)?.diag.tabs).toMatchObject([{ id: 1, active: true }]);
   expect(write.mock.calls).toHaveLength(10);
   expect(
     invoke.mock.calls.every(
@@ -309,10 +347,20 @@ it("observes the manual minimize and close sequence without issuing window comma
   ).toBe(true);
 });
 
-const split =
-  '<div data-slot="resizable-panel-group"><div data-pane-leaf="10"></div><div data-slot="resizable-handle"></div></div>';
+it.each([
+  "short",
+  "blink",
+  "return",
+  "close",
+  "replacement",
+  "late replacement",
+])("rejects an invalid manual lifecycle (%s)", async (failure) => {
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const { events } = await manualRun(failure);
+  expect(events.at(-1)?.phase).toBe("error");
+});
 
-it("drags the Windows divider with two active agents", async () => {
+function divider(mode = "move") {
   vi.stubGlobal(
     "PointerEvent",
     class extends PointerEvent {
@@ -321,9 +369,38 @@ it("drags the Windows divider with two active agents", async () => {
       }
     },
   );
-  document.body.innerHTML = split;
+  document.body.innerHTML =
+    '<div data-slot="resizable-panel-group"><div data-pane-leaf="10" data-cols="50"></div><div data-slot="resizable-handle"></div><div data-pane-leaf="11" data-cols="50"></div></div>';
+  const el = document.querySelector<HTMLElement>(
+    "[data-slot=resizable-handle]",
+  );
+  if (!el || mode === "empty") return;
+  let x = 500;
+  Object.defineProperty(el.parentElement, "clientWidth", { value: 1000 });
+  vi.spyOn(el, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(x - 1, 0, 2, 400),
+  );
+  if (mode === "inert") return;
+  el.addEventListener("pointerdown", () =>
+    document.addEventListener(
+      "pointerup",
+      (event) => {
+        x = event.clientX;
+        if (mode === "stale") return;
+        const [left, right] =
+          document.querySelectorAll<HTMLElement>("[data-pane-leaf]");
+        left.dataset.cols = String(x / 10);
+        right.dataset.cols = String((1000 - x) / 10);
+      },
+      { once: true },
+    ),
+  );
+}
+
+it("drags the Windows divider with two active agents", async () => {
+  divider();
   const { events, writes, leaves } = await windowsRun("split-drag", {
-    cycles: 1,
+    cycles: 2,
     dragS: 0.1,
     mouseHz: 100,
   });
@@ -333,13 +410,43 @@ it("drags the Windows divider with two active agents", async () => {
     "node.exe .\\agent-sim.mjs --seed 2\r",
   ]);
   expect(events.find((e) => e.phase === "drag-1")).toMatchObject({
-    drag: { sent: 10 },
+    drag: {
+      sent: 10,
+      beforePx: 500,
+      afterPx: 600,
+      beforeCells: [50, 50],
+      afterCells: [60, 40],
+    },
+  });
+  expect(events.find((e) => e.phase === "drag-2")).toMatchObject({
+    drag: {
+      beforePx: 600,
+      afterPx: 500,
+      beforeCells: [60, 40],
+      afterCells: [50, 50],
+    },
   });
   expect(events.at(-1)?.phase).toBe("done");
 });
 
+it.each(["empty", "inert", "stale"])(
+  "rejects unverified divider movement (%s)",
+  async (mode) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    divider(mode);
+    const { events } = await windowsRun("split-drag", {
+      cycles: 1,
+      dragS: 0.1,
+      mouseHz: 100,
+    });
+    expect(events.at(-1)?.phase).toBe("error");
+    expect(events.some((e) => e.phase.startsWith("drag-"))).toBe(false);
+  },
+);
+
 it("stops the frame probe if a divider gesture fails", async () => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
+  divider("inert");
   vi.stubGlobal(
     "PointerEvent",
     class {
@@ -348,7 +455,6 @@ it("stops the frame probe if a divider gesture fails", async () => {
       }
     },
   );
-  document.body.innerHTML = split;
   const { events } = await windowsRun("split-drag");
   expect(events.at(-1)).toMatchObject({
     phase: "error",
@@ -387,15 +493,50 @@ it.each(["blur", "visibilitychange"])(
   },
 );
 
-it("leaves Windows file churn to the runner and opens the requested fixture", async () => {
+function explorerRow(path: string, expanded?: boolean) {
   const row = document.createElement("button");
-  row.dataset.fsPath = "C:\\lab\\fixture";
+  row.dataset.fsPath = `C:\\lab\\${path}`;
+  row.setAttribute("role", "treeitem");
+  if (expanded !== undefined)
+    row.setAttribute("aria-expanded", String(expanded));
+  vi.spyOn(row, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(10, 10, 200, 24),
+  );
   document.body.append(row);
+  return row;
+}
+
+it("keeps an open folder and verifies each Windows fixture before measuring churn", async () => {
+  const open = explorerRow("web", true);
+  const click = vi.spyOn(open, "click");
+  explorerRow("web\\fixture.ts");
+  const closed = explorerRow("web\\src", false);
+  closed.onclick = () => {
+    closed.setAttribute("aria-expanded", "true");
+    setTimeout(() => explorerRow("web\\src\\fixture.ts"), 200);
+  };
   const { events, writes } = await windowsRun("fs-churn", {
-    fsSourceDirs: ["fixture"],
+    fsSourceDirs: ["web", "web/src"],
   });
+  expect(click).not.toHaveBeenCalled();
   expect(writes).toHaveLength(1);
-  expect(events[1]).toMatchObject({ expanded: ["fixture"] });
+  expect(events[1]).toMatchObject({ expanded: ["web", "web/src"] });
   expect(events[2]).toMatchObject({ phase: "measure-start", churn: true });
   expect(events.at(-1)?.phase).toBe("done");
 });
+
+it.each(["inert", "wrong folder", "hidden", "directory"])(
+  "rejects an unverified churn directory (%s)",
+  async (mode) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    explorerRow("web", mode !== "inert");
+    const file = explorerRow(
+      mode === "wrong folder" ? "other\\fixture.ts" : "web\\fixture.ts",
+    );
+    if (mode === "hidden") file.hidden = true;
+    if (mode === "directory") file.setAttribute("aria-expanded", "false");
+    const { events } = await windowsRun("fs-churn", { fsSourceDirs: ["web"] });
+    expect(events.some((e) => e.phase === "measure-start")).toBe(false);
+    expect(events.at(-1)?.phase).toBe("error");
+  },
+);
