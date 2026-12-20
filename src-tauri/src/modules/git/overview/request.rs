@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::ffi::OsStr;
 use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -209,38 +208,15 @@ impl Job {
         input: Option<Vec<u8>>,
     ) -> Result<Vec<u8>> {
         self.check()?;
-        let mut cmd = process::workspace_command(
-            &repo.workspace,
-            Some(&repo.git_path),
-            OsStr::new("git"),
-            &[
-                ("GIT_OPTIONAL_LOCKS", "0"),
-                ("GIT_TERMINAL_PROMPT", "0"),
-                ("GIT_NO_LAZY_FETCH", "1"),
-                ("GIT_ALLOW_PROTOCOL", ""),
-                ("GIT_NO_REPLACE_OBJECTS", "1"),
-                ("LC_ALL", "C"),
-            ],
-        )?;
-        let mut git_args = os_args(args);
-        process::harden_inspection(&mut git_args);
-        cmd.args(["-c", "protocol.allow=never", "-c", "maintenance.auto=false"]);
-        #[cfg(windows)]
-        if !repo.workspace.is_wsl() {
-            cmd.args(["-c", "core.longpaths=true"]);
-        }
-        cmd.args(git_args)
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for name in process::inherited_git_env_to_strip(std::env::vars_os().map(|(key, _)| key)) {
-            cmd.env_remove(name);
-        }
-        crate::modules::proc::hide_console(&mut cmd);
+        let mut cmd =
+            process::worktree_inspection_command(&repo.workspace, &repo.git_path, os_args(args))?;
+        cmd.stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
         let result = capture::run_with_cancellation(
             &mut cmd,
             self.deadline.saturating_duration_since(Instant::now()),

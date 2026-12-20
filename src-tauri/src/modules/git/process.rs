@@ -378,7 +378,7 @@ where
 
 // Fsmonitor is an executable repository setting, even for status. User-requested
 // write hooks remain enabled; no passive diff surface needs external converters.
-pub(super) fn harden_inspection(args: &mut Vec<OsString>) {
+fn harden_inspection(args: &mut Vec<OsString>) {
     let mut command = 0;
     while command < args.len() {
         if args[command] == "-c" || args[command] == "-C" {
@@ -478,6 +478,38 @@ pub(crate) fn workspace_command(
     if let Some(dir) = cwd.filter(|s| !s.is_empty()) {
         cmd.current_dir(Path::new(dir));
     }
+    Ok(cmd)
+}
+
+pub(super) fn worktree_inspection_command(
+    workspace: &WorkspaceEnv,
+    cwd: &str,
+    mut args: Vec<OsString>,
+) -> Result<Command> {
+    let mut cmd = workspace_command(
+        workspace,
+        Some(cwd),
+        OsStr::new("git"),
+        &[
+            ("GIT_OPTIONAL_LOCKS", "0"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GIT_NO_LAZY_FETCH", "1"),
+            ("GIT_ALLOW_PROTOCOL", ""),
+            ("GIT_NO_REPLACE_OBJECTS", "1"),
+            ("LC_ALL", "C"),
+        ],
+    )?;
+    harden_inspection(&mut args);
+    cmd.args(["-c", "protocol.allow=never", "-c", "maintenance.auto=false"]);
+    #[cfg(windows)]
+    if !workspace.is_wsl() {
+        cmd.args(["-c", "core.longpaths=true"]);
+    }
+    cmd.args(args);
+    for name in inherited_git_env_to_strip(std::env::vars_os().map(|(key, _)| key)) {
+        cmd.env_remove(name);
+    }
+    crate::modules::proc::hide_console(&mut cmd);
     Ok(cmd)
 }
 

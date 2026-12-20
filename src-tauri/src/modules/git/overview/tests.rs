@@ -10,6 +10,48 @@ fn inspect(root: &Path) -> Request {
     Request::start(&display_path(root), "test".into()).unwrap()
 }
 
+#[cfg(windows)]
+#[test]
+fn guest_inspection_passes_read_only_options_to_git_inside_the_distro() {
+    let workspace = WorkspaceEnv::Wsl {
+        distro: "fixture".into(),
+    };
+    let cmd = crate::modules::git::process::worktree_inspection_command(
+        &workspace,
+        "/home/dev/project é",
+        vec!["status".into(), "--porcelain=v2".into()],
+    )
+    .unwrap();
+    assert_eq!(cmd.get_program(), "wsl.exe");
+    let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+    assert_eq!(
+        args,
+        [
+            "-d",
+            "fixture",
+            "--cd",
+            "/home/dev/project é",
+            "--exec",
+            "/usr/bin/env",
+            "GIT_OPTIONAL_LOCKS=0",
+            "GIT_TERMINAL_PROMPT=0",
+            "GIT_NO_LAZY_FETCH=1",
+            "GIT_ALLOW_PROTOCOL=",
+            "GIT_NO_REPLACE_OBJECTS=1",
+            "LC_ALL=C",
+            "git",
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "core.fsmonitor=",
+            "status",
+            "--porcelain=v2",
+        ]
+    );
+}
+
 fn separate_checkout(base: &Path) -> (String, String, String) {
     let main = display_path(&base.join("project é"));
     let linked = display_path(&base.join("nested/project é"));
