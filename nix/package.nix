@@ -17,11 +17,11 @@ let
       hash = sources.hashes.aarch64-linux;
     };
     x86_64-darwin = fetchurl {
-      url = "https://github.com/crynta/terax-ai/releases/download/v${version}/Terax_x64.app.tar.gz";
+      url = "https://github.com/crynta/terax-ai/releases/download/v${version}/Terax_${version}_x64.app.tar.gz";
       hash = sources.hashes.x86_64-darwin;
     };
     aarch64-darwin = fetchurl {
-      url = "https://github.com/crynta/terax-ai/releases/download/v${version}/Terax_aarch64.app.tar.gz";
+      url = "https://github.com/crynta/terax-ai/releases/download/v${version}/Terax_${version}_aarch64.app.tar.gz";
       hash = sources.hashes.aarch64-darwin;
     };
   };
