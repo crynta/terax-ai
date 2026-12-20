@@ -115,7 +115,7 @@ pub fn check_writable(path: &str) -> Result<(), String> {
 
 const SHELL_RULES: &[(&str, &str)] = &[
     (
-        r#"\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*|--recursive\s+--force|--force\s+--recursive)\s+(['"]?/['"]?\s*($|;|&|\|))"#,
+        r#"\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*|--recursive\s+--force|--force\s+--recursive)\s+(['"]?/+['"]?(?:\*|\.{1,2})?['"]?(?:\s|$|;|&|\|))"#,
         "command attempts to recursively delete the filesystem root.",
     ),
     (

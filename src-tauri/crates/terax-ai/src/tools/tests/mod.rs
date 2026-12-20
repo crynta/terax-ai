@@ -209,6 +209,9 @@ fn command_guard_handles_controls_destructive_operations_and_normal_commands() {
         "echo first\necho second",
         "echo first\r",
         "rm -rf /",
+        "rm -rf /*",
+        "rm -rf //",
+        "rm -rf /.",
         "rm -rf ${HOME}",
         "rm -rf ~/example",
         "rm -rf $HOME|tee file",
@@ -224,6 +227,7 @@ fn command_guard_handles_controls_destructive_operations_and_normal_commands() {
         "cargo test --locked",
         "pnpm check-types",
         "rm -rf /tmp/build-dir",
+        "rm -rf /tmp/*",
     ] {
         assert!(security::check_shell_command(cmd).is_ok(), "{cmd}");
     }
