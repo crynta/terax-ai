@@ -127,6 +127,14 @@ fn parses_ssh_urls_with_or_without_a_port() {
 }
 
 #[test]
+fn parses_the_git_protocol() {
+    assert_eq!(
+        parse_remote_web_url(Some("git://github.com/owner/repo.git")),
+        Some(expected_github())
+    );
+}
+
+#[test]
 fn keeps_the_full_gitlab_namespace() {
     let info = parse_remote_web_url(Some("git@gitlab.com:group/subgroup/project.git")).unwrap();
     assert_eq!(info.owner, "group/subgroup");
