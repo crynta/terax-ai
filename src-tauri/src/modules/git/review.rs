@@ -585,9 +585,9 @@ fn summarize_untracked(repo: &ResolvedGitDirectory, paths: &[String]) -> Vec<Dif
             ) {
                 UntrackedRead::Text(bytes) => entry.added = count_lines(&bytes),
                 UntrackedRead::Binary => entry.binary = true,
-                UntrackedRead::Symlink(_) => {
+                UntrackedRead::Symlink(target) => {
                     entry.symlink = true;
-                    entry.added = 1;
+                    entry.added = count_lines(target.as_bytes());
                 }
                 UntrackedRead::Directory | UntrackedRead::Large | UntrackedRead::Missing => {
                     entry.approximate = true
@@ -892,9 +892,11 @@ fn untracked_facts(
         UntrackedRead::Binary => summary.binary = true,
         UntrackedRead::Symlink(target) => {
             summary.symlink = true;
-            summary.added = 1;
             if review {
+                summary.added = count_lines(target.as_bytes());
                 untracked_text = Some(target.into_bytes());
+            } else {
+                summary.added = 1;
             }
         }
         UntrackedRead::Missing | UntrackedRead::Directory if review => {
@@ -970,8 +972,10 @@ fn review_patch(
         });
     }
     let (mut patch, cut) = fetch_parsed(repo, scope, facts, file.old_path.as_deref())?;
-    // A type change can be split into deletion and addition sections.
-    if !cut && file.status == FileStatus::TypeChanged && !patch.matches_counts(file) {
+    if !cut
+        && matches!(file.status, FileStatus::TypeChanged | FileStatus::Unmerged)
+        && !patch.matches_counts(file)
+    {
         patch.incomplete = true;
         return Ok((patch, true));
     }
