@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use crate::modules::git::errors::{GitError, Result};
-use crate::modules::git::parser::parse_porcelain_v2;
+use crate::modules::git::parser::{parse_porcelain_v2, PorcelainV2};
 use crate::modules::git::process::{
     ensure_git_available, ensure_success, git_show_text, git_stdout_line_opt, git_stdout_lines,
     read_text_file, run_git, run_git_capped,
@@ -147,8 +147,7 @@ fn status_inner(repo_root: &ResolvedGitDirectory) -> Result<GitStatusSnapshot> {
     )?;
     ensure_success(&output, "git status failed")?;
 
-    let stdout = std::str::from_utf8(&output.stdout).unwrap_or("");
-    let parsed = parse_porcelain_v2(stdout);
+    let parsed = status_listing(&output)?;
     let files = untracked::expand_untracked_dirs(parsed.files, |dir, budget| {
         list_untracked_in(repo_root, dir, budget)
     });
@@ -163,6 +162,11 @@ fn status_inner(repo_root: &ResolvedGitDirectory) -> Result<GitStatusSnapshot> {
         truncated: output.truncated,
         changed_files: files,
     })
+}
+
+fn status_listing(output: &GitOutput) -> Result<PorcelainV2> {
+    let stdout = std::str::from_utf8(&output.stdout).unwrap_or("");
+    Ok(parse_porcelain_v2(stdout))
 }
 
 /// Files git reports as untracked (and not ignored) under `dir`, or `None` when
@@ -874,6 +878,10 @@ pub fn commit_files(
     )?;
     ensure_success(&output, "git show <commit> failed")?;
 
+    commit_file_listing(&output)
+}
+
+fn commit_file_listing(output: &GitOutput) -> Result<Vec<GitCommitFileChange>> {
     let (name_status_bytes, numstat_bytes) = split_name_status_numstat(&output.stdout);
     let mut files = parse_diff_tree_name_status(name_status_bytes);
     apply_numstat(&mut files, numstat_bytes);
@@ -1363,6 +1371,48 @@ mod history_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn listing(bytes: &[u8], truncated: bool) -> GitOutput {
+        GitOutput {
+            stdout: bytes.to_vec(),
+            stderr: Vec::new(),
+            exit_code: Some(0),
+            timed_out: false,
+            truncated,
+        }
+    }
+
+    #[test]
+    fn status_keeps_only_complete_paths_at_the_byte_limit() {
+        for last in [
+            &b"? caf\xc3"[..],
+            b"? half",
+            b"2 R. N... 100644 100644 100644 abc def R100 new\0ol",
+        ] {
+            let mut stdout = b"# branch.head main\0? first\0".to_vec();
+            stdout.extend_from_slice(last);
+            let parsed = status_listing(&listing(&stdout, true)).unwrap();
+            assert_eq!(parsed.branch, "main");
+            assert_eq!(parsed.files.len(), 1);
+            assert_eq!(parsed.files[0].path, "first");
+        }
+        assert!(status_listing(&listing(b"# branch.head main\0? tail", true)).is_err());
+        assert!(status_listing(&listing(b"? bad\xff\0", false)).is_err());
+        assert!(status_listing(&listing(b"# branch.head main\0", false))
+            .unwrap()
+            .files
+            .is_empty());
+    }
+
+    #[test]
+    fn a_partial_commit_listing_cannot_claim_no_changes() {
+        for bytes in [&b"A\0first\0M\0caf\xc3"[..], b"A\0first\0"] {
+            assert!(commit_file_listing(&listing(bytes, true)).is_err());
+        }
+        assert!(commit_file_listing(&listing(b"M\0bad\xff\0", false)).is_err());
+        let files = commit_file_listing(&listing(b"M\0caf\xc3\xa9\0", false)).unwrap();
+        assert_eq!(files[0].path, "caf\u{e9}");
+    }
 
     #[test]
     fn set_upstream_push_ends_option_parsing_before_the_names() {
