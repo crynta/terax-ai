@@ -420,6 +420,50 @@ mod tests {
     }
 
     #[test]
+    fn restoring_a_cleared_duration_does_not_restore_the_previous_reset() {
+        let body = |primary| json!({"rateLimits": {"limitId": "a", "primary": primary}});
+        let result = body(json!({"usedPercent": 10, "windowDurationMins": 15, "resetsAt": 10}));
+        let clear = body(json!({"usedPercent": 20, "windowDurationMins": null}));
+        let restore = body(json!({"usedPercent": 21, "windowDurationMins": 15}));
+        for delayed in [false, true] {
+            let mut limits = Limits::default();
+            if !delayed {
+                assert!(feed(&mut limits, READ, 1000, &result));
+            }
+            assert!(feed(&mut limits, UPDATED, 2000, &clear));
+            assert!(feed(&mut limits, UPDATED, 3000, &restore));
+            if delayed {
+                assert!(feed(&mut limits, READ, 1000, &result));
+            }
+            let primary = limits.primary().unwrap().primary.unwrap();
+            assert_eq!(primary.used_percent, 21);
+            assert_eq!(primary.duration_mins, Some(15));
+            assert_eq!(primary.resets_at_secs, None);
+            assert_eq!(primary.freshness(3000), Freshness::Unknown);
+        }
+    }
+
+    #[test]
+    fn a_future_bucket_does_not_make_an_earlier_anonymous_clear_ambiguous() {
+        let result = json!({"rateLimits": {"limitId": "a", "primary": {"usedPercent": 10}}});
+        let clear = json!({"rateLimits": {"primary": null}});
+        let other = json!({"rateLimits": {"limitId": "b", "primary": {"usedPercent": 20}}});
+        for delayed in [false, true] {
+            let mut limits = read(&json!({"rateLimits": {"limitId": "a"}}));
+            if !delayed {
+                assert!(feed(&mut limits, READ, NOW + 2, &result));
+            }
+            assert!(feed(&mut limits, UPDATED, NOW + 3, &clear));
+            assert!(feed(&mut limits, UPDATED, NOW + 4, &other));
+            if delayed {
+                assert!(feed(&mut limits, READ, NOW + 2, &result));
+            }
+            assert!(limits.primary().unwrap().primary.is_none());
+            assert_eq!(limits.buckets()["b"].primary.unwrap().used_percent, 20);
+        }
+    }
+
+    #[test]
     fn a_delayed_read_can_make_a_previously_unambiguous_update_ambiguous() {
         let mut limits = read(&json!({"rateLimits": {"limitId": "a"}}));
         let update = json!({"rateLimits": {"primary": {"usedPercent": 90}}});
