@@ -44,6 +44,7 @@ pub(super) struct Launch {
 
 pub(super) struct Origin {
     pub(super) id: u32,
+    pub(super) token: u64,
     kind: LaunchKind,
 }
 
@@ -55,11 +56,12 @@ impl Launch {
         }
     }
 
-    pub(super) fn bind(self, id: u32) -> (CommandBuilder, Origin) {
+    pub(super) fn bind(self, id: u32, token: u64) -> (CommandBuilder, Origin) {
         (
             self.command,
             Origin {
                 id,
+                token,
                 kind: self.kind,
             },
         )
@@ -73,12 +75,14 @@ impl Origin {
         owner: &str,
         pane: u32,
     ) -> Option<PaneTarget> {
-        match self.kind {
-            LaunchKind::OpenSsh => None,
-            LaunchKind::LocalShell => state
-                .pane_target(pane, Some(self.id))
-                .filter(|target| target.owner.as_ref() == owner),
+        if matches!(self.kind, LaunchKind::OpenSsh)
+            || !state.hub.tokens().authorizes(owner, self.token)
+        {
+            return None;
         }
+        state
+            .pane_target(pane, Some(self.id))
+            .filter(|target| target.owner.as_ref() == owner)
     }
 }
 

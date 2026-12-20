@@ -52,7 +52,6 @@ struct Terminal {
     state: Arc<PtyState>,
     origin: Origin,
     owner: &'static str,
-    token: u64,
     deadline: Instant,
     output: Output,
     code: Option<i32>,
@@ -79,13 +78,13 @@ impl Terminal {
         let id = state
             .next_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (command, origin) = launch.bind(id);
         let (tx, rx) = mpsc::channel();
         state.hub.submit(Command::OpenStream {
             label: owner.into(),
             reply: Box::new(move |token| tx.send(token).unwrap()),
         });
         let token = rx.recv_timeout(TIMEOUT).unwrap().unwrap();
+        let (command, origin) = launch.bind(id, token);
         state
             .begin_open(id, owner.into(), Some(PANE), || true)
             .unwrap();
@@ -142,7 +141,6 @@ impl Terminal {
             origin,
             owner,
             state,
-            token,
             deadline: Instant::now() + TIMEOUT,
             output: Output::default(),
             code: None,
@@ -179,7 +177,7 @@ impl Terminal {
             label: self.owner.into(),
             endpoint: Endpoint::Poll,
             request: StreamRequest {
-                token: self.token,
+                token: self.origin.token,
                 acks: vec![Ack {
                     id: self.origin.id,
                     bytes: self.output.offset(),
@@ -333,7 +331,7 @@ async fn only_the_current_local_launch_can_target_the_workspace() {
         label: OWNER.into(),
         endpoint: Endpoint::Ack,
         request: StreamRequest {
-            token: shell.token,
+            token: shell.origin.token,
             acks: Vec::new(),
         },
         reply: Box::new(Response(tx)),
@@ -364,11 +362,13 @@ async fn only_the_current_local_launch_can_target_the_workspace() {
 async fn identical_terminal_metadata_does_not_make_an_ssh_launch_local() {
     use terax_vt::{RenderBridge, TerminalEvent};
 
-    let shell = Terminal::open("typed");
-    let mut guest = Terminal::start(shell.state.clone(), "other", "disconnect", false).unwrap();
-    guest.expect("guest-started");
-    for host in ["", "localhost", "guest"] {
-        let uri = format!("file://{host}/same/checkout");
+    struct Batch<'a> {
+        source: &'a Terminal,
+        events: Vec<TerminalEvent>,
+        file_link: Vec<u8>,
+    }
+
+    fn parse<'a>(source: &'a Terminal, uri: &str) -> Batch<'a> {
         let mut vt = terax_vt::Terminal::new(80, 4, 0).unwrap();
         vt.write(format!("\x1b]7;{uri}\x07\x1b]2;project\x07\x1b]133;A\x07").as_bytes());
         vt.write(format!("\x1b]8;;{uri}\x1b\\x\x1b]8;;\x1b\\").as_bytes());
@@ -382,13 +382,40 @@ async fn identical_terminal_metadata_does_not_make_an_ssh_launch_local() {
         let mut bridge = RenderBridge::new().unwrap();
         let frame = bridge.capture(&mut vt).unwrap();
         assert_eq!(&*frame.links[0], uri.as_bytes());
-        let mut recipients = Vec::new();
-        for pane in [&guest, &shell] {
-            if let Some(target) = pane.local_target() {
-                recipients.push((target.pty_id, &events, &frame.links[0]));
-            }
+        Batch {
+            source,
+            events,
+            file_link: frame.links[0].to_vec(),
         }
-        assert_eq!(recipients, [(shell.origin.id, &events, &frame.links[0])]);
+    }
+
+    fn dispatch(batch: Batch<'_>, apply: impl FnOnce(u32, &[TerminalEvent], &[u8])) {
+        if let Some(target) = batch.source.local_target() {
+            apply(target.pty_id, &batch.events, &batch.file_link);
+        }
+    }
+
+    let shell = Terminal::open("typed");
+    let mut guest = Terminal::start(shell.state.clone(), "other", "disconnect", false).unwrap();
+    guest.expect("guest-started");
+    for host in ["", "localhost", "guest"] {
+        let uri = format!("file://{host}/same/checkout");
+        let remote = parse(&guest, &uri);
+        let local = parse(&shell, &uri);
+        let mut updates = Vec::new();
+        let mut record = |id, events: &[TerminalEvent], file: &[u8]| {
+            for event in events {
+                if let TerminalEvent::Pwd(cwd) = event {
+                    updates.push((id, cwd.clone(), file.to_vec()));
+                }
+            }
+        };
+        dispatch(local, &mut record);
+        dispatch(remote, record);
+        assert_eq!(
+            updates,
+            [(shell.origin.id, uri.as_bytes().to_vec(), uri.into_bytes())]
+        );
     }
     guest.write(b"leave\r").await;
     guest.expect("disconnected");
