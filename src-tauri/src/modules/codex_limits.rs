@@ -35,83 +35,114 @@ pub(super) struct Window {
 }
 
 #[derive(Clone, Copy, Default)]
+struct Field<T> {
+    at: Option<u64>,
+    value: Option<T>,
+}
+
+impl<T: Clone> Field<T> {
+    fn new(at: u64, value: Option<T>) -> Self {
+        Self {
+            at: Some(at),
+            value,
+        }
+    }
+
+    fn overlay(&mut self, other: &Self, since: Option<u64>) {
+        if other.at > since && other.at >= self.at {
+            self.clone_from(other);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 struct WindowChanges {
-    usage: u64,
-    duration: u64,
-    reset: u64,
+    usage: Field<u8>,
+    duration: Field<i64>,
+    reset: Field<u64>,
 }
 
 impl WindowChanges {
-    fn apply(
-        &mut self,
-        value: Option<&Value>,
-        old: Option<Window>,
-        at: u64,
-        same_read: bool,
-    ) -> Option<Window> {
-        let Some(value) = value else { return old };
-        self.usage = at;
+    fn parse(value: Option<&Value>, at: u64) -> Self {
+        let Some(value) = value else {
+            return Self::default();
+        };
         let used = value
             .get("usedPercent")
             .and_then(Value::as_u64)
             .filter(|n| *n <= 100);
-        let duration = value.get("windowDurationMins");
-        let reset = value.get("resetsAt");
+        let mut next = Self {
+            usage: Field::new(at, used.map(|v| v as u8)),
+            ..Self::default()
+        };
+        let duration = used.and(value.get("windowDurationMins"));
+        let reset = used.and(value.get("resetsAt"));
         if used.is_none() || duration.is_some() {
-            self.duration = at;
+            next.duration = Field::new(at, duration.and_then(Value::as_i64).filter(|n| *n > 0));
         }
         if used.is_none() || reset.is_some() {
-            self.reset = at;
-        }
-        let next = Window {
-            used_percent: used? as u8,
-            duration_mins: duration.and_then(Value::as_i64).filter(|n| *n > 0),
-            resets_at_secs: reset
+            let seconds = reset
                 .and_then(Value::as_u64)
-                .filter(|n| *n <= 253_402_300_799),
-            observed_at_ms: at,
-        };
-        Some(next.complete(old, duration.is_some(), reset.is_some(), same_read))
+                .filter(|n| *n <= 253_402_300_799);
+            next.reset = Field::new(at, seconds);
+        }
+        next
     }
 
-    fn replay(self, newer: Option<Window>, read: Option<Window>, at: u64) -> Option<Window> {
-        if self.usage <= at {
-            return read;
+    fn overlay(&mut self, other: &Self, since: Option<u64>) {
+        self.usage.overlay(&other.usage, since);
+        self.duration.overlay(&other.duration, since);
+        self.reset.overlay(&other.reset, since);
+    }
+
+    fn apply(self, mut old: Option<Window>, same_read: bool) -> Option<Window> {
+        let Some(at) = self.usage.at else { return old };
+        let used_percent = self.usage.value?;
+        let mut times = [self.duration.at, self.reset.at, Some(at)];
+        times.sort_unstable();
+        let mut last = None;
+        for time in times.into_iter().flatten() {
+            let stamp = Some(time);
+            if stamp == last {
+                continue;
+            }
+            last = stamp;
+            let duration = self.duration.at == stamp;
+            let reset = self.reset.at == stamp;
+            let mut next = Window {
+                used_percent,
+                duration_mins: if duration { self.duration.value } else { None },
+                resets_at_secs: if reset { self.reset.value } else { None },
+                observed_at_ms: time,
+            };
+            if let Some(prior) = old {
+                let compatible = if same_read {
+                    prior.used_percent == used_percent
+                } else {
+                    prior.freshness(time) == Freshness::Current
+                };
+                if compatible
+                    && agrees(duration, next.duration_mins, prior.duration_mins, same_read)
+                    && agrees(reset, next.resets_at_secs, prior.resets_at_secs, same_read)
+                {
+                    next.duration_mins = next.duration_mins.or(prior.duration_mins);
+                    next.resets_at_secs = next.resets_at_secs.or(prior.resets_at_secs);
+                }
+            }
+            old = Some(next);
         }
-        Some(newer?.complete(read, self.duration > at, self.reset > at, false))
+        old
+    }
+}
+
+fn agrees<T: Eq>(present: bool, value: Option<T>, old: Option<T>, same_read: bool) -> bool {
+    match value {
+        Some(value) => old.is_none_or(|old| old == value),
+        None => !present || same_read && old.is_none(),
     }
 }
 
 impl Window {
-    fn complete(
-        mut self,
-        old: Option<Self>,
-        has_duration: bool,
-        has_reset: bool,
-        same_read: bool,
-    ) -> Self {
-        if !has_duration {
-            self.duration_mins = None;
-        }
-        if !has_reset {
-            self.resets_at_secs = None;
-        }
-        let Some(old) = old else { return self };
-        let compatible = if same_read {
-            self.used_percent == old.used_percent
-        } else {
-            old.freshness(self.observed_at_ms) == Freshness::Current
-        };
-        if compatible
-            && agrees(has_reset, self.resets_at_secs, old.resets_at_secs)
-            && agrees(has_duration, self.duration_mins, old.duration_mins)
-        {
-            self.duration_mins = self.duration_mins.or(old.duration_mins);
-            self.resets_at_secs = self.resets_at_secs.or(old.resets_at_secs);
-        }
-        self
-    }
-
     pub fn remaining_percent(self) -> u8 {
         100 - self.used_percent
     }
@@ -126,68 +157,92 @@ impl Window {
     }
 }
 
-fn agrees<T: Eq>(present: bool, value: Option<T>, old: Option<T>) -> bool {
-    !present || value.is_some() && (old.is_none() || value == old)
-}
-
 #[derive(Clone, Default)]
-pub(super) struct Bucket {
-    pub name: Option<String>,
-    pub plan_type: Option<String>,
-    pub primary: Option<Window>,
-    pub secondary: Option<Window>,
-    pub observed_at_ms: u64,
-    name_at: u64,
-    plan_at: u64,
-    primary_changes: WindowChanges,
-    secondary_changes: WindowChanges,
+struct Changes {
+    name: Field<Arc<str>>,
+    plan: Field<Arc<str>>,
+    primary: WindowChanges,
+    secondary: WindowChanges,
 }
 
 fn valid_text(text: &str) -> bool {
     !text.trim().is_empty() && !text.chars().any(char::is_control)
 }
 
-impl Bucket {
-    fn parse(raw: &Object, old: Option<&Self>, at: u64, same_read: bool) -> Self {
-        let mut next = old.cloned().unwrap_or_default();
-        next.observed_at_ms = at;
-        for (key, field, changed) in [
-            ("limitName", &mut next.name, &mut next.name_at),
-            ("planType", &mut next.plan_type, &mut next.plan_at),
-        ] {
-            if let Some(value) = raw.get(key).filter(|v| !v.is_null()) {
-                *field = value.as_str().filter(|s| valid_text(s)).map(str::to_owned);
-                *changed = at;
-            }
+impl Changes {
+    fn parse(raw: &Object, at: u64) -> Self {
+        let text = |key: &str| match raw.get(key).and_then(Value::as_str) {
+            Some(value) if valid_text(value) => Field::new(at, Some(Arc::<str>::from(value))),
+            _ => Field::default(),
+        };
+        Self {
+            name: text("limitName"),
+            plan: text("planType"),
+            primary: WindowChanges::parse(raw.get("primary"), at),
+            secondary: WindowChanges::parse(raw.get("secondary"), at),
         }
-        next.primary = next
-            .primary_changes
-            .apply(raw.get("primary"), next.primary, at, same_read);
-        next.secondary =
-            next.secondary_changes
-                .apply(raw.get("secondary"), next.secondary, at, same_read);
-        next
     }
 
-    fn replay(&self, read: Option<&Self>, at: u64) -> Self {
-        let mut next = self.clone();
-        if self.name_at <= at {
-            next.name = read.and_then(|b| b.name.clone());
-        }
-        if self.plan_at <= at {
-            next.plan_type = read.and_then(|b| b.plan_type.clone());
-        }
-        next.primary = self
-            .primary_changes
-            .replay(self.primary, read.and_then(|b| b.primary), at);
-        next.secondary =
-            self.secondary_changes
-                .replay(self.secondary, read.and_then(|b| b.secondary), at);
-        next
+    fn overlay(&mut self, other: &Self, since: Option<u64>) {
+        self.name.overlay(&other.name, since);
+        self.plan.overlay(&other.plan, since);
+        self.primary.overlay(&other.primary, since);
+        self.secondary.overlay(&other.secondary, since);
+    }
+
+    fn latest(&self) -> Option<u64> {
+        self.name
+            .at
+            .max(self.plan.at)
+            .max(self.primary.usage.at)
+            .max(self.secondary.usage.at)
     }
 
     fn text_bytes(&self) -> usize {
-        self.name.as_ref().map_or(0, String::len) + self.plan_type.as_ref().map_or(0, String::len)
+        self.name.value.as_deref().map_or(0, str::len)
+            + self.plan.value.as_deref().map_or(0, str::len)
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Bucket {
+    pub name: Option<Arc<str>>,
+    pub plan_type: Option<Arc<str>>,
+    pub primary: Option<Window>,
+    pub secondary: Option<Window>,
+    pub observed_at_ms: u64,
+    fields: Changes,
+}
+
+impl Bucket {
+    fn apply(&mut self, changes: &Changes, same_read: bool) {
+        if changes.name.at.is_some() {
+            self.name.clone_from(&changes.name.value);
+        }
+        if changes.plan.at.is_some() {
+            self.plan_type.clone_from(&changes.plan.value);
+        }
+        self.primary = changes.primary.apply(self.primary, same_read);
+        self.secondary = changes.secondary.apply(self.secondary, same_read);
+        self.observed_at_ms = self
+            .observed_at_ms
+            .max(changes.latest().unwrap_or_default());
+    }
+
+    fn read(&mut self, raw: &Object, at: u64) {
+        let fields = Changes::parse(raw, at);
+        self.observed_at_ms = at;
+        self.fields.overlay(&fields, None);
+        self.apply(&fields, true);
+    }
+
+    fn replay(&mut self, at: u64, anonymous: Option<&Changes>) {
+        let mut changes = Changes::default();
+        if let Some(fields) = anonymous {
+            changes.overlay(fields, Some(at));
+        }
+        changes.overlay(&self.fields, Some(at));
+        self.apply(&changes, false);
     }
 }
 
@@ -201,6 +256,7 @@ pub(super) struct Limits {
     primary_id: Option<String>,
     legacy: Option<Bucket>,
     by_id: BTreeMap<String, Bucket>,
+    anonymous: Changes,
     text_bytes: usize,
 }
 
@@ -249,79 +305,93 @@ impl Limits {
             _ => return false,
         };
         if method == UPDATED {
-            if id.is_none() && !self.unambiguous_primary() {
-                return false;
-            }
-            let id = id.or_else(|| self.primary_id.clone());
-            let old = self.get(id.as_deref());
-            let changes_metadata = ["limitName", "planType"].iter().any(|key| {
-                raw.get(*key)
-                    .and_then(Value::as_str)
-                    .is_some_and(valid_text)
-            });
-            if old.is_some_and(|b| b.observed_at_ms > at_ms)
-                || !(raw.contains_key("primary")
-                    || raw.contains_key("secondary")
-                    || changes_metadata)
-            {
-                return false;
-            }
-            let bucket = Bucket::parse(raw, old, at_ms, false);
-            return self.store(id, bucket);
+            return self.update(id, Changes::parse(raw, at_ms));
         }
 
         let mut next = Self {
             source: self.source.clone(),
             read_at_ms: Some(at_ms),
             primary_id: id.clone(),
-            text_bytes: id.as_ref().map_or(0, String::len),
             legacy: None,
             by_id: BTreeMap::new(),
+            anonymous: Changes::default(),
+            text_bytes: id.as_deref().map_or(0, str::len),
         };
-        if !next.store(id, Bucket::parse(raw, None, at_ms, true)) {
-            return false;
-        }
+        let primary = match id {
+            Some(key) => next.by_id.entry(key).or_default(),
+            None => next.legacy.get_or_insert_default(),
+        };
+        primary.read(raw, at_ms);
         for (key, raw) in payload.rate_limits_by_limit_id.unwrap_or_default() {
             let id = raw.get("limitId").filter(|v| !v.is_null());
             if !valid_text(&key) || id.is_some_and(|id| id.as_str() != Some(key.as_str())) {
                 return false;
             }
-            let bucket = Bucket::parse(&raw, next.by_id.get(&key), at_ms, true);
-            if !next.store(Some(key), bucket) {
-                return false;
+            next.by_id.entry(key).or_default().read(&raw, at_ms);
+        }
+        for (key, old) in &self.by_id {
+            if old.fields.latest() > Some(at_ms) {
+                next.by_id
+                    .entry(key.clone())
+                    .or_default()
+                    .fields
+                    .overlay(&old.fields, Some(at_ms));
             }
         }
-        let named = self.by_id.iter().map(|(key, b)| (Some(key), b));
-        let legacy = self.legacy.iter().map(|b| (None, b));
-        for (key, previous) in named.chain(legacy) {
-            if previous.observed_at_ms <= at_ms || key.is_none() && !next.unambiguous_primary() {
-                continue;
-            }
-            let id = key.cloned().or_else(|| next.primary_id.clone());
-            let read = next.get(id.as_deref());
-            if read.is_some_and(|b| b.observed_at_ms >= previous.observed_at_ms) {
-                continue;
-            }
-            let newer = previous.replay(read, at_ms);
-            if !next.store(id, newer) {
-                return false;
-            }
+        if next.unambiguous_primary()
+            && (self.primary_id.is_none() || self.primary_id == next.primary_id)
+        {
+            next.anonymous.overlay(&self.anonymous, Some(at_ms));
+        }
+        next.text_bytes += next.anonymous.text_bytes();
+        for (key, bucket) in &mut next.by_id {
+            let primary = next.primary_id.as_ref() == Some(key);
+            bucket.replay(at_ms, primary.then_some(&next.anonymous));
+            next.text_bytes += key.len() + bucket.fields.text_bytes();
+        }
+        if let Some(legacy) = &mut next.legacy {
+            legacy.replay(at_ms, Some(&next.anonymous));
+            next.text_bytes += legacy.fields.text_bytes();
+        }
+        if next.text_bytes > MAX_PAYLOAD_BYTES {
+            return false;
         }
         *self = next;
         true
     }
 
-    // Nonempty IDs charge each new bucket to the same budget as a read.
-    fn store(&mut self, id: Option<String>, bucket: Bucket) -> bool {
-        let bytes = self.text_bytes + bucket.text_bytes();
-        let bytes = match self.get(id.as_deref()) {
-            Some(old) => bytes - old.text_bytes(),
-            None => bytes + id.as_ref().map_or(0, String::len),
+    fn update(&mut self, id: Option<String>, patch: Changes) -> bool {
+        let Some(at) = patch.latest() else {
+            return false;
         };
+        let anonymous = id.is_none();
+        if anonymous && !self.unambiguous_primary() {
+            return false;
+        }
+        let id = id.or_else(|| self.primary_id.clone());
+        let old = self.get(id.as_deref());
+        if old.is_some_and(|bucket| bucket.observed_at_ms > at) {
+            return false;
+        }
+
+        let mut bucket = old.cloned().unwrap_or_default();
+        let mut pending = self.anonymous.clone();
+        let mut bytes = self.text_bytes - pending.text_bytes() - bucket.fields.text_bytes();
+        if old.is_none() {
+            bytes += id.as_deref().map_or(0, str::len);
+        }
+        if anonymous {
+            pending.overlay(&patch, None);
+        } else {
+            bucket.fields.overlay(&patch, None);
+        }
+        bytes += pending.text_bytes() + bucket.fields.text_bytes();
         if bytes > MAX_PAYLOAD_BYTES {
             return false;
         }
+        bucket.apply(&patch, false);
         self.text_bytes = bytes;
+        self.anonymous = pending;
         if let Some(key) = id {
             self.by_id.insert(key, bucket);
         } else {
