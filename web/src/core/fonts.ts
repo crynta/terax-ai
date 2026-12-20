@@ -115,7 +115,8 @@ export function resolveFontFamily(userInput: string): string {
 }
 
 function quoteFamily(name: string): string {
-  return `"${name.replace(/['"]/g, "")}"`;
+  const bare = name.replace(/^['"]+|['"]+$/g, "");
+  return `"${bare.replace(/"/g, "")}"`;
 }
 
 /**

@@ -223,6 +223,14 @@ describe("resolveFontFamily", () => {
     expect(resolveFontFamily('Foo"Bar')).toBe(`"FooBar", ${FALLBACK}`);
   });
 
+  it("keeps an apostrophe inside a family name", () => {
+    expect(resolveFontFamily("Foo's Mono")).toBe(`"Foo's Mono", ${FALLBACK}`);
+  });
+
+  it("strips quotes surrounding a pasted family name", () => {
+    expect(resolveFontFamily("'Fira Code'")).toBe(`"Fira Code", ${FALLBACK}`);
+  });
+
   it("trims surrounding whitespace before quoting", () => {
     expect(resolveFontFamily("  Hack Nerd Font  ")).toBe(
       `"Hack Nerd Font", ${FALLBACK}`,
