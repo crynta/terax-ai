@@ -309,8 +309,13 @@ export default function ChatPane(props: ChatPaneProps) {
     try {
       await client().aiSessionDeleteConversation(id);
       const result = await refreshSessions();
-      if (result && id === sessionId()) {
-        const next = result.activeId ?? result.sessions[0]?.id;
+      if (disposed) return;
+      if (id === sessionId()) {
+        const load = listLoad;
+        const latest = result ?? (await client().aiSessionList());
+        if (disposed) return;
+        if (!result && load === listLoad) setSessions(latest);
+        const next = latest.activeId ?? latest.sessions[0]?.id;
         if (next) setSessionId(next);
         else {
           const created = await client().aiSessionCreate(true);
