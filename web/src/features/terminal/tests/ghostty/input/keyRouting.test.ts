@@ -406,6 +406,40 @@ describe("routeKeyDown", () => {
       routeKeyDown(press({ key: "Unmapped", code: "Lang1" }), ctx()).kind,
     ).toBe("ignore");
   });
+
+  it.each([
+    ["End", "Numpad1"],
+    ["ArrowDown", "Numpad2"],
+    ["PageDown", "Numpad3"],
+    ["ArrowLeft", "Numpad4"],
+    ["ArrowRight", "Numpad6"],
+    ["Home", "Numpad7"],
+    ["ArrowUp", "Numpad8"],
+    ["PageUp", "Numpad9"],
+    ["Insert", "Numpad0"],
+    ["Delete", "NumpadDecimal"],
+  ])(
+    "routes %s on %s as the navigation key the numpad stands for",
+    (key, code) => {
+      expect(routeKeyDown(press({ key, code }), ctx())).toEqual(
+        routeKeyDown(press({ key, code: key }), ctx()),
+      );
+    },
+  );
+
+  it("sends Begin for the Clear key of the numpad", () => {
+    expect(
+      routeKeyDown(press({ key: "Clear", code: "Numpad5" }), ctx()),
+    ).toEqual({ kind: "key", key: Key.NUMPAD_BEGIN });
+  });
+
+  it("keeps the keypad key when the numpad types a character", () => {
+    expect(routeKeyDown(press({ key: "1", code: "Numpad1" }), ctx())).toEqual({
+      kind: "text",
+      text: "1",
+      key: Key.KP_1,
+    });
+  });
 });
 
 describe("routeKeyDown on a layout with AltGr", () => {
