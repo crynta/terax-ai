@@ -22,12 +22,20 @@ export function focusUntilActive(
     if (!canFocus()) return;
     const holder = document.activeElement;
     if (holder === target) return;
-    if (
-      holder &&
-      holder !== document.body &&
-      holder !== target.closest('[data-pane-leaf][data-pane-focused="true"]')
-    )
-      return;
+    if (holder && holder !== document.body) {
+      if (
+        !(holder instanceof HTMLElement) ||
+        !holder.matches('[data-pane-leaf][data-pane-focused="true"]')
+      )
+        return;
+      if (
+        !holder.contains(target) &&
+        holder.dataset.paneLeaf !==
+          target.closest<HTMLElement>("[data-shell-prompt]")?.dataset
+            .shellPrompt
+      )
+        return;
+    }
     focus();
     if (document.activeElement === target || attempt >= delays.length) return;
     timer = setTimeout(() => {

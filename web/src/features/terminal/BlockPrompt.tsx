@@ -27,7 +27,10 @@ import {
   submitToGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
 import { focusUntilActive } from "@/features/terminal/ghostty/input/focusRetry";
-import { canRestoreTerminalFocus } from "@/features/terminal/ghostty/input/terminalFocus";
+import {
+  beginTerminalFocus,
+  canRestoreTerminalFocus,
+} from "@/features/terminal/ghostty/input/terminalFocus";
 import {
   createEffect,
   createMemo,
@@ -250,14 +253,27 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
   });
   createEffect(
     () => [editor(), prompt(), props.focused, props.leafId] as const,
-    ([handle, editable, focused, leafId]) => {
+    ([handle, editable, focused, leafId], previous) => {
       handle?.setEditable(editable);
-      if (!handle || !editable || !focused || !canRestoreTerminalFocus(leafId))
-        return;
+      if (!handle || !editable || !focused) return;
+      const target = handle.view.contentDOM;
+      const active = document.activeElement;
+      if (
+        previous?.[2] === false &&
+        active instanceof HTMLButtonElement &&
+        active.getAttribute("aria-pressed") === "true" &&
+        target.closest("[data-ai-input-bar]")?.contains(active)
+      )
+        active.blur();
+      if (!canRestoreTerminalFocus(leafId)) return;
+      const current = beginTerminalFocus(leafId);
       handle.focus();
       if (handle.view.hasFocus) return;
-      const target = handle.view.contentDOM;
-      return focusUntilActive(target, handle.focus, () => target.isConnected);
+      return focusUntilActive(
+        target,
+        handle.focus,
+        () => current() && target.isConnected,
+      );
     },
   );
   createEffect(
