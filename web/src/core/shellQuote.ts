@@ -18,7 +18,7 @@ export function quoteShellArg(
   )
     return value;
   if (windows) {
-    return `'${value.replace(/['‘’]/g, "$&$&")}'`;
+    return `'${value.replace(/['\u2018-\u201b]/g, "$&$&")}'`;
   }
   // Fish also interprets backslashes inside single quotes. Keep both
   // apostrophes and backslashes in unquoted escaped segments.
@@ -36,7 +36,7 @@ export function escapeForShell(path: string, windows = IS_WINDOWS): string {
 }
 
 export function shellQuoteChar(c: string, windows: boolean): string {
-  if (c === "'" || (windows && /[‘’]/.test(c))) return "'";
+  if (c === "'" || (windows && /[\u2018-\u201b]/.test(c))) return "'";
   if (c === '"' || (windows && /[“”]/.test(c))) return '"';
   return "";
 }
