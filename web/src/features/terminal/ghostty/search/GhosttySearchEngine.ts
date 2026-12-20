@@ -3,7 +3,6 @@ import type {
   GhosttySearchStatus,
   GhosttyTerminalModelApi,
 } from "../GhosttyTerminalModel";
-import { requestTerminalFrame } from "../terminalAnimationFrame";
 
 const SEARCH_STEP_BUDGET = 256;
 
@@ -33,7 +32,7 @@ export class GhosttySearchEngine implements TerminalSearchController {
   constructor(
     private readonly model: GhosttyTerminalModelApi,
     private readonly onChange: () => void,
-    private readonly schedule: Scheduler = requestTerminalFrame,
+    private readonly schedule: Scheduler,
   ) {}
 
   findNext(query: string): boolean {
