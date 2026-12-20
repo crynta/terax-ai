@@ -92,7 +92,6 @@ function __terax_install_prompt
             return
         end
         if functions -q __terax_user_prompt
-            # The check above reset $status; the prompt may color itself from it.
             __terax_restore_status $__terax_status
             __terax_user_prompt
         else
