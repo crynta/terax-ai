@@ -307,7 +307,7 @@ pub(super) fn for_pull_request(
     } = match fetch(cli, &repos.base, number, head.as_deref()) {
         Ok(result) => result,
         Err(error) => {
-            query.publish(Snapshot::Checks(number, None))?;
+            query.publish(Snapshot::invalidate_checks(number))?;
             return Err(error);
         }
     };
@@ -316,12 +316,12 @@ pub(super) fn for_pull_request(
             .iter()
             .map(|c| c.name.len() + c.link.as_ref().map_or(0, String::len))
             .sum::<usize>();
-    let cached = (size <= 32 * 1024).then(|| View {
-        oid,
-        checks: checks.clone(),
+    let rows = (size <= 32 * 1024).then(|| (oid, checks.clone()));
+    query.publish(Snapshot::Checks {
+        number,
         source,
-    });
-    query.publish(Snapshot::Checks(number, cached))?;
+        rows,
+    })?;
     Ok(checks)
 }
 

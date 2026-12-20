@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use crate::modules::workspace::WorkspaceEnv;
 
-use super::checks::{detail_counts, View};
-use super::pulls::Head;
+use super::checks::detail_counts;
+use super::pulls::{Head, Source};
 use super::repository::RepositorySet;
 use super::types::{
     PullRequest, PullRequestCheck, PullRequestErrorKind as Error, PullRequestRepository, Result,
@@ -23,26 +23,34 @@ struct Scope {
 
 pub(super) enum Snapshot {
     Branch(Head, Option<PullRequest>),
-    Checks(u32, Option<View>),
+    Checks {
+        number: u32,
+        source: Option<Source>,
+        rows: Option<(String, Vec<PullRequestCheck>)>,
+    },
 }
 
 impl Snapshot {
+    pub fn invalidate_checks(number: u32) -> Self {
+        Self::Checks {
+            number,
+            source: None,
+            rows: None,
+        }
+    }
+
     fn affects(&self, head: &Head, number: Option<u32>) -> bool {
         match self {
             Self::Branch(other, _) => other.same_branch(head),
-            Self::Checks(n, view) => {
-                number == Some(*n)
-                    || match view.as_ref().and_then(|v| v.source.as_ref()) {
-                        Some(source) => head.matches(source),
-                        None => number.is_none(),
-                    }
-            }
+            Self::Checks {
+                number: n, source, ..
+            } => number == Some(*n) || source.as_ref().is_some_and(|s| head.matches(s)),
         }
     }
 
     fn overlaps(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Checks(a, _), Self::Checks(b, _)) => a == b,
+            (Self::Checks { number: a, .. }, Self::Checks { number: b, .. }) => a == b,
             (Self::Branch(head, pr), data) | (data, Self::Branch(head, pr)) => {
                 data.affects(head, pr.as_ref().map(|pr| pr.number))
             }
@@ -51,11 +59,14 @@ impl Snapshot {
 
     fn confirms(&self, summary: &Self) -> bool {
         match (self, summary) {
-            (Self::Checks(number, Some(view)), Self::Branch(_, Some(pr))) => {
-                *number == pr.number
-                    && view.oid == pr.head_commit
-                    && detail_counts(&view.checks) == pr.checks
-            }
+            (
+                Self::Checks {
+                    number,
+                    rows: Some((oid, rows)),
+                    ..
+                },
+                Self::Branch(_, Some(pr)),
+            ) => *number == pr.number && *oid == pr.head_commit && detail_counts(rows) == pr.checks,
             _ => false,
         }
     }
@@ -133,9 +144,11 @@ impl Query<'_> {
 
     pub fn checks(&self, number: u32, oid: &str) -> Option<Vec<PullRequestCheck>> {
         self.find(|data| match data {
-            Snapshot::Checks(n, Some(view)) if *n == number && view.oid == oid => {
-                Some(view.checks.clone())
-            }
+            Snapshot::Checks {
+                number: n,
+                rows: Some((commit, rows)),
+                ..
+            } if *n == number && commit == oid => Some(rows.clone()),
             _ => None,
         })
     }
@@ -222,14 +235,11 @@ mod tests {
     }
 
     fn checks(number: u32, oid: &str) -> Snapshot {
-        Snapshot::Checks(
+        Snapshot::Checks {
             number,
-            Some(View {
-                oid: oid.into(),
-                checks: Vec::new(),
-                source: None,
-            }),
-        )
+            source: None,
+            rows: Some((oid.into(), Vec::new())),
+        }
     }
 
     #[test]

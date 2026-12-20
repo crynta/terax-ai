@@ -987,7 +987,7 @@ fn a_late_empty_list_or_a_cached_sibling_cannot_undo_a_refresh() {
             let query = f.service.cache.query(&repos, &cli.repo.workspace);
             for number in numbers {
                 query
-                    .publish(cache::Snapshot::Checks(number, None))
+                    .publish(cache::Snapshot::invalidate_checks(number))
                     .unwrap();
             }
         };

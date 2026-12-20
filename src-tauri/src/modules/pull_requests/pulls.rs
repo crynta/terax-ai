@@ -250,7 +250,7 @@ pub(super) fn for_branches(
                 Some(row) => match row.summary(cli, &repos.base) {
                     Ok(pr) => Some(pr),
                     Err(error) => {
-                        query.publish(Snapshot::Checks(row.reference.number, None))?;
+                        query.publish(Snapshot::invalidate_checks(row.reference.number))?;
                         return Err(error);
                     }
                 },
