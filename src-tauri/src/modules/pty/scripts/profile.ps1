@@ -9,9 +9,9 @@ if ((Test-Path Variable:global:__TERAX_HOOKS_LOADED) -and
 $global:__TERAX_HOOKS_LOADED = $true
 $global:__terax_readline_done = $false
 $global:__terax_block_seen = $false
-$global:__terax_compound = $false
+$global:__terax_ambiguous = $false
 $global:__terax_last_error = [WeakReference]::new($null)
-$global:__terax_last_native = if (Test-Path Variable:global:LASTEXITCODE) { $global:LASTEXITCODE }
+$global:__terax_last_native = $ExecutionContext.SessionState.PSVariable.GetValue('global:LASTEXITCODE')
 
 if ($env:TERAX_CLI -and (Test-Path -LiteralPath $env:TERAX_CLI -PathType Leaf)) {
     function global:terax {
@@ -47,6 +47,34 @@ function global:__terax_urlencode {
     $sb.ToString()
 }
 
+function global:__terax_direct_command([string]$text) {
+    if ($text.Length -gt 1024) { return $false }
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errors)
+    if ($errors.Count -or -not $ast.EndBlock -or $ast.EndBlock.Statements.Count -ne 1) { return $false }
+    $pipeline = $ast.EndBlock.Statements[0]
+    if ($pipeline -isnot [System.Management.Automation.Language.PipelineAst] -or
+        $pipeline.PipelineElements.Count -ne 1) { return $false }
+    $command = $pipeline.PipelineElements[0]
+    if ($command -isnot [System.Management.Automation.Language.CommandAst] -or
+        $command.InvocationOperator -eq 'Dot') { return $false }
+    if ($text.IndexOfAny([char[]]'({') -ge 0 -and $command.Find({
+        $args[0] -is [System.Management.Automation.Language.CommandAst] -and $args[0] -ne $command
+    }, $true)) { return $false }
+
+    $name = $command.GetCommandName()
+    if (-not $name -and $command.CommandElements[0].Extent.Text -in '$env:ComSpec', '"$env:ComSpec"') {
+        $name = $env:ComSpec
+    }
+    if (-not $name) { return $false }
+    if ($name -match '[\\/]') {
+        return $name -match '\.(exe|com)$' -or ($name.StartsWith('/') -and $name -notmatch '\.ps1$')
+    }
+    $items = $ExecutionContext.SessionState.InvokeProvider.Item
+    return $name -match '^[\w.-]+$' -and $name -notmatch '\.ps1$' -and
+        -not $items.Exists("Function::$name") -and -not $items.Exists("Alias::$name")
+}
+
 # Wrap PSConsoleHostReadLine (defined by PSReadLine) to emit OSC 133 C with
 # the accepted command line just before execution. Installed lazily from
 # prompt: PSReadLine may finish loading only after this profile has run.
@@ -67,10 +95,10 @@ function global:__terax_install_readline {
             Copy-Item Function:__terax_user_readline Function:global:PSConsoleHostReadLine -Force
             return ''
         }
+        $global:__terax_ambiguous = $true
         try {
             if ($line -is [string] -and $line.Trim().Length -gt 0) {
                 $global:__terax_block_seen = $true
-                $global:__terax_compound = $line.IndexOfAny([char[]]";|&(){}`r`n") -ge 0
                 $esc = [char]27
                 $cmd = $line -replace '[\x00-\x1F\x7F]', ' '
                 if ($cmd.Length -gt 256) {
@@ -78,21 +106,24 @@ function global:__terax_install_readline {
                     $cmd = $cmd.Substring(0, $cut)
                 }
                 [Console]::Write("$esc]133;C;$cmd$esc\")
+                $global:__terax_ambiguous = -not (__terax_direct_command $line)
             }
         } catch {}
+        $global:__terax_last_error.Target = if ($Error.Count) { $Error[0] }
+        $global:__terax_last_native = $ExecutionContext.SessionState.PSVariable.GetValue('global:LASTEXITCODE')
         $line
     }
 }
 
 function global:prompt {
     $promptStatus = $?
-    $hadNativeStatus = Test-Path Variable:global:LASTEXITCODE
-    $nativeStatus = if ($hadNativeStatus) { $global:LASTEXITCODE } else { $null }
-    $teraxCurrentError = if ($Error.Count) { $Error[0] }
+    $private:hadNativeStatus = Test-Path Variable:global:LASTEXITCODE
+    $private:nativeStatus = if ($hadNativeStatus) { $global:LASTEXITCODE } else { $null }
+    $private:teraxCurrentError = if ($Error.Count) { $Error[0] }
     __terax_install_readline
     if ($promptStatus) {
         $lec = 0
-    } elseif (-not $global:__terax_compound -and $nativeStatus -is [int] -and $nativeStatus -ne 0 -and
+    } elseif (-not $global:__terax_ambiguous -and $nativeStatus -is [int] -and $nativeStatus -ne 0 -and
         $nativeStatus -ne $global:__terax_last_native -and
         [object]::ReferenceEquals($teraxCurrentError, $global:__terax_last_error.Target)) {
         $lec = $nativeStatus
@@ -100,7 +131,7 @@ function global:prompt {
         $lec = 1
     }
     $global:__terax_last_native = $nativeStatus
-    $global:__terax_compound = $false
+    $global:__terax_ambiguous = $false
     $esc = [char]27
 
     $oscD = "$esc]133;D;$lec$esc\"

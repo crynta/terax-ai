@@ -123,3 +123,86 @@ Assert-Status $ignored 1 34
 if ($env:OS -eq 'Windows_NT') { cmd.exe /d /c exit 38 } else { /bin/sh -c 'exit 38' }
 $next = prompt
 Assert-Status $next 38 38
+
+function global:__terax_user_readline {
+    if ($TestReaderStatus) {
+        if ($env:OS -eq 'Windows_NT') { cmd.exe /d /c exit 17 } else { /bin/sh -c 'exit 17' }
+    }
+    if ($TestReaderError) {
+        Get-Variable __terax_missing_reader_variable -ErrorAction SilentlyContinue
+    }
+    $TestInput
+}
+function Read-TestLine([string]$TestInput, [switch]$TestReaderStatus, [switch]$TestReaderError) {
+    [Console]::SetOut($captured)
+    try {
+        $submitted = PSConsoleHostReadLine
+    } finally {
+        [Console]::SetOut($previous)
+    }
+    if ($submitted -cne $TestInput) { throw 'The reader changed the accepted command' }
+}
+
+Read-TestLine 'Get-Variable __terax_missing_test_variable -ErrorAction Ignore' -TestReaderStatus
+Get-Variable __terax_missing_test_variable -ErrorAction Ignore
+$afterReader = prompt
+Assert-Status $afterReader 1 17
+
+if ($env:OS -eq 'Windows_NT') {
+    Read-TestLine '& "$env:ComSpec" /d /c exit 23'
+    & "$env:ComSpec" /d /c exit 23
+} else {
+    Read-TestLine "& '/bin/sh' -c 'exit 23'"
+    & '/bin/sh' -c 'exit 23'
+}
+$callOperator = prompt
+Assert-Status $callOperator 23 23
+
+if ($env:OS -eq 'Windows_NT') {
+    Read-TestLine 'cmd.exe /d /c exit 24 # comment (x)'
+    cmd.exe /d /c exit 24
+} else {
+    Read-TestLine "/bin/sh -c 'exit 24' # comment (x)"
+    /bin/sh -c 'exit 24'
+}
+$trailingComment = prompt
+Assert-Status $trailingComment 24 24
+
+function Invoke-TestFailure {
+    [CmdletBinding()]param()
+    if ($env:OS -eq 'Windows_NT') { cmd.exe /d /c exit 26 } else { /bin/sh -c 'exit 26' }
+    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new(
+        [InvalidOperationException]::new(), 'TestFailure', 'InvalidOperation', $null))
+}
+Read-TestLine 'Invoke-TestFailure -ErrorAction Ignore'
+Invoke-TestFailure -ErrorAction Ignore
+$wrapped = prompt
+Assert-Status $wrapped 1 26
+
+if ($env:OS -eq 'Windows_NT') {
+    Read-TestLine 'Get-Variable $(cmd.exe /d /c exit 30; "__terax_missing") -ErrorAction Ignore'
+    Get-Variable $(cmd.exe /d /c exit 30; "__terax_missing") -ErrorAction Ignore
+} else {
+    Read-TestLine "Get-Variable `$(/bin/sh -c 'exit 30'; '__terax_missing') -ErrorAction Ignore"
+    Get-Variable $(/bin/sh -c 'exit 30'; '__terax_missing') -ErrorAction Ignore
+}
+$nested = prompt
+Assert-Status $nested 1 30
+
+if ($env:OS -eq 'Windows_NT') {
+    Read-TestLine 'cmd.exe /d /c exit 27' -TestReaderError
+    cmd.exe /d /c exit 27
+} else {
+    Read-TestLine "/bin/sh -c 'exit 27'" -TestReaderError
+    /bin/sh -c 'exit 27'
+}
+$afterReaderError = prompt
+Assert-Status $afterReaderError 27 27
+
+$env:TERAX_BLOCKS = ''
+$global:nativeStatus = 'user'
+function global:__terax_user_prompt { "status $nativeStatus" }
+$custom = prompt
+if (-not $custom.Contains('status user')) {
+    throw 'The wrapper shadowed a user prompt variable'
+}
