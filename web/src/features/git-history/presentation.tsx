@@ -92,15 +92,32 @@ export function statusTone(code: string): string {
 
 export function highlight(text: string, query: string): JSX.Element {
   if (!query) return text;
-  const idx = text.toLowerCase().indexOf(query.toLowerCase());
-  if (idx === -1) return text;
+  const lower = text.toLowerCase();
+  const needle = query.toLowerCase();
+  const index = lower.indexOf(needle);
+  if (index < 0) return text;
+  let start = index;
+  let end = index + needle.length;
+  if (lower.length !== text.length) {
+    let offset = 0;
+    let original = 0;
+    for (const char of text) {
+      if (offset <= index) start = original;
+      offset += char.toLowerCase().length;
+      original += char.length;
+      if (offset >= end) {
+        end = original;
+        break;
+      }
+    }
+  }
   return (
     <>
-      {text.slice(0, idx)}
+      {text.slice(0, start)}
       <mark class="rounded-sm bg-primary/25 px-0.5 text-foreground">
-        {text.slice(idx, idx + query.length)}
+        {text.slice(start, end)}
       </mark>
-      {text.slice(idx + query.length)}
+      {text.slice(end)}
     </>
   );
 }

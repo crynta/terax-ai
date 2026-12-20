@@ -53,6 +53,7 @@ describe("segmentsFromCwd", () => {
       const home = `${share}/home/me`;
       const cwd = `${share}/home/ME/repo`;
       expect(shape(cwd, home)[0].isHome).toBe(false);
+      expect(shape(cwd, home).at(-1)?.fullPath).toBe(cwd);
       expect(shape(`${home}/Repo`, home).at(-1)?.fullPath).toBe(`${home}/Repo`);
     },
   );
@@ -84,6 +85,17 @@ describe("segmentsFromCwd", () => {
       { label: "Users", fullPath: "C:/Users", isHome: false },
       { label: "me", fullPath: "C:/Users/me", isHome: false },
       { label: "proj", fullPath: "C:/Users/me/proj", isHome: false },
+    ]);
+  });
+
+  it("keeps a UNC share as one root segment", () => {
+    expect(shape("\\\\server\\share\\project\\src", null)).toEqual([
+      { label: "//server/share", fullPath: "//server/share", isHome: false },
+      { label: "project", fullPath: "//server/share/project", isHome: false },
+      { label: "src", fullPath: "//server/share/project/src", isHome: false },
+    ]);
+    expect(shape("//server/share", null)).toEqual([
+      { label: "//server/share", fullPath: "//server/share", isHome: false },
     ]);
   });
 

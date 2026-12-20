@@ -100,6 +100,7 @@ export function SearchInline(props: {
               if (props.compact && !query()) setOpen(false);
             }}
             onKeyDown={(event) => {
+              if (event.isComposing || event.keyCode === 229) return;
               if (event.key === "Enter") {
                 event.preventDefault();
                 if (!event.currentTarget.value) return;

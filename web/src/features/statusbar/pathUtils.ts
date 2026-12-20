@@ -5,6 +5,7 @@ export type Segment = {
 };
 
 const WINDOWS_DRIVE = /^([A-Za-z]:)(.*)$/;
+const UNC_SHARE = /^\/\/([^/]+)\/([^/]+)(.*)$/;
 
 function normalize(p: string): string {
   return p.replace(/\\/g, "/");
@@ -49,8 +50,13 @@ export function segmentsFromCwd(cwd: string, home: string | null): Segment[] {
     };
     tail = normCwd.slice(normHome.length).replace(/^\//, "");
   } else {
+    const uncMatch = UNC_SHARE.exec(normCwd);
     const driveMatch = WINDOWS_DRIVE.exec(normCwd);
-    if (driveMatch) {
+    if (uncMatch) {
+      const share = `//${uncMatch[1]}/${uncMatch[2]}`;
+      rootSegment = { label: share, fullPath: share, isHome: false };
+      tail = uncMatch[3].replace(/^\//, "");
+    } else if (driveMatch) {
       const drive = driveMatch[1];
       rootSegment = { label: drive, fullPath: `${drive}/`, isHome: false };
       tail = driveMatch[2].replace(/^\//, "");
