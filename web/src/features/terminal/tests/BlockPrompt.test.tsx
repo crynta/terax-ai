@@ -186,35 +186,44 @@ it.each(["ready", "wrapper", "unfocused", "running", "other", "unmounted"])(
   },
 );
 
-it("returns focus to the prompt when the Shell button is activated", () => {
-  mocks.states.set(3, mocks.leaf("prompt", ""));
-  settings();
-  const [assistant, setAssistant] = createSignal(true);
-  const ui = render(() => (
-    <WorkspaceInputBar
-      native={false}
-      block
-      terminal
-      cwd={null}
-      home={null}
-      prompt={BlockPrompt}
-      leafId={3}
-      assistantVisible={assistant()}
-      onMode={(mode) => setAssistant(mode === "ai")}
-      registry={{ chat: () => <textarea /> }}
-    />
-  ));
-  flush();
-  const handle = lastEditor();
-  const target = handle.view.contentDOM;
-  target.tabIndex = -1;
-  handle.focus.mockClear().mockImplementation(() => target.focus());
-  const button = ui.getByRole("button", { name: "Shell" });
-  button.focus();
-  fireEvent.click(button);
-  flush();
-  expect(document.activeElement).toBe(target);
-});
+it.each(["running", "prompt"] as const)(
+  "returns focus to the prompt when Shell is selected while %s",
+  (mode) => {
+    const state = mocks.leaf(mode, "");
+    mocks.states.set(3, state);
+    settings();
+    const [assistant, setAssistant] = createSignal(true);
+    const ui = render(() => (
+      <WorkspaceInputBar
+        native={false}
+        block
+        terminal
+        cwd={null}
+        home={null}
+        prompt={BlockPrompt}
+        leafId={3}
+        assistantVisible={assistant()}
+        onMode={(mode) => setAssistant(mode === "ai")}
+        registry={{ chat: () => <textarea /> }}
+      />
+    ));
+    flush();
+    const handle = lastEditor();
+    const target = handle.view.contentDOM;
+    target.tabIndex = -1;
+    handle.focus.mockClear().mockImplementation(() => target.focus());
+    const button = ui.getByRole("button", { name: "Shell" });
+    button.focus();
+    fireEvent.click(button);
+    flush();
+    if (mode === "running") {
+      expect(handle.focus).not.toHaveBeenCalled();
+      state.changeMode("prompt");
+      flush();
+    }
+    expect(document.activeElement).toBe(target);
+  },
+);
 
 it("keeps the active search field when the shell prompt returns", () => {
   const state = mocks.leaf("running", "draft");
