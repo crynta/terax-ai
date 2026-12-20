@@ -1,3 +1,5 @@
+import { IS_MAC } from "@/core/platform";
+import { listen } from "@tauri-apps/api/event";
 import { reportError } from "@/app/close";
 import {
   type CloseTarget,
@@ -12,6 +14,7 @@ import { quotePathArg, shellDialect } from "@/core/shellQuote";
 import { ghosttyBlocks } from "@/features/terminal/ghostty/blockSessionRegistry";
 import {
   clearGhosttySession,
+  focusGhosttySession,
   disposeGhosttySession,
   ghosttyPtyIdForLeaf,
 } from "@/features/terminal/ghostty/ghosttySession";
@@ -45,6 +48,18 @@ export function createTerminalFeature(options: {
   attach?(text: string): void;
   toggleAssistant(): void;
 }) {
+  if (IS_MAC) {
+    onSettled(() => {
+      let disposed = false;
+      const subscription = listen<number>("terax:focus-pane", ({ payload }) => {
+        if (!disposed) focusGhosttySession(payload);
+      }).catch(() => undefined);
+      return () => {
+        disposed = true;
+        void subscription.then((stop) => stop?.());
+      };
+    });
+  }
   const drop = createTerminalFileDrop();
   const launch = createAgentGroupLauncher(options.space, options.spaceId);
   const Terminal: NonNullable<PaneContentRegistry["terminal"]> = (props) => {
