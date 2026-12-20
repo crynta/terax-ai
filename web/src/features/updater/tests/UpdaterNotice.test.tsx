@@ -74,6 +74,7 @@ it("only installs on confirmation and follows native download and restart states
   expect(
     screen.queryByRole("button", { name: "Install & restart" }),
   ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
 });
 
 it("changes Linux distribution instructions and opens the release only on click", async () => {

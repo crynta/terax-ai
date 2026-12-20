@@ -123,7 +123,9 @@ export function UpdaterNotice() {
         wide
         title={title()}
         onDismiss={dismiss}
-        showCloseButton={status()?.kind !== "downloading"}
+        showCloseButton={
+          status()?.kind !== "downloading" && status()?.kind !== "ready"
+        }
       >
         <Switch>
           <Match when={available()}>
