@@ -224,7 +224,9 @@ it("refreshes only the watched repository and releases the subscription", async 
   commands.gitWatch.mockResolvedValue({ watching: true, repo: "repo-key" });
   commands.gitDiffContent.mockResolvedValue(textDiff);
   const view = render(() => (
-    <GitDiffPane tab={working} env={null} editorTheme="auto" />
+    <ThemeProvider defaultMode="light">
+      <GitDiffPane tab={working} env={null} editorTheme="auto" />
+    </ThemeProvider>
   ));
   await waitFor(() => expect(commands.gitWatch).toHaveBeenCalledOnce());
   const changed = events.listen.mock.calls[0][1];
