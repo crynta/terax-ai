@@ -994,7 +994,14 @@ fn a_late_empty_list_or_a_cached_sibling_cannot_undo_a_refresh() {
         if cached && cold_or_evicted {
             insert(100..227);
         }
-        f.respond("list", json!([]));
+        f.respond(
+            "list",
+            if cached {
+                json!([row(10, "other", "OPEN")])
+            } else {
+                json!([])
+            },
+        );
         f.repo.write(".git/hold-list", "");
         std::thread::scope(|scope| {
             let late = scope.spawn(|| {
@@ -1026,6 +1033,69 @@ fn a_late_empty_list_or_a_cached_sibling_cannot_undo_a_refresh() {
         f.respond("list", json!([pr]));
         let branch = pulls::for_branches(&cli, &f.service, None, vec!["main".into()]).unwrap();
         assert_eq!(branch[0].pull_request.as_ref().unwrap().checks.running, 1);
+    }
+}
+
+#[test]
+fn an_unrelated_empty_branch_cannot_block_a_large_or_failed_check_refresh() {
+    for failed in [false, true] {
+        let f = Fixture::new();
+        f.remote("origin", "git@github.com:org/terax.git");
+        let sha = f.track("origin", "main");
+        let cli = f.cli();
+        let read =
+            |name: &str| pulls::for_branches(&cli, &f.service, None, vec![name.into()]).unwrap();
+        let mut pr = row(9, "main", "OPEN");
+        pr["headRefOid"] = json!(sha);
+        pr["statusCheckRollup"] = json!([{"name":"tests","status":"SUCCESS"}]);
+        f.respond("list", json!([pr]));
+        assert_eq!(
+            read("main")[0].pull_request.as_ref().unwrap().checks.passed,
+            1
+        );
+        f.respond("view", pr.clone());
+        checks::for_pull_request(&cli, &f.service, None, 9, None).unwrap();
+        f.respond("list", json!([]));
+        let link = format!("https://example.org/{}", "a".repeat(400));
+        let rows: Vec<_> = (0..90)
+            .map(|i| json!({"name":format!("job-{i}"),"status":"QUEUED","detailsUrl":link}))
+            .collect();
+        pr["statusCheckRollup"] = json!(rows);
+        f.respond("view", if failed { json!({}) } else { pr.clone() });
+        f.repo.write(".git/hold-view", "");
+        std::thread::scope(|scope| {
+            let refresh = scope.spawn(|| checks::for_pull_request(&cli, &f.service, None, 9, None));
+            let start = Instant::now();
+            while !f.repo.exists(".git/view-started") {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(read("other")[0].pull_request.is_none());
+            f.repo.write(".git/release-view", "");
+            let current = refresh.join().unwrap();
+            if failed {
+                assert_eq!(current.unwrap_err().kind, Error::InvalidJson);
+            } else {
+                assert_eq!(current.unwrap().len(), 90);
+            }
+        });
+        f.respond("view", json!({}));
+        assert_eq!(
+            checks::for_pull_request(&cli, &f.service, None, 9, Some(sha))
+                .unwrap_err()
+                .kind,
+            Error::InvalidJson
+        );
+        f.respond("list", json!([pr]));
+        assert_eq!(
+            read("main")[0]
+                .pull_request
+                .as_ref()
+                .unwrap()
+                .checks
+                .running,
+            90
+        );
     }
 }
 

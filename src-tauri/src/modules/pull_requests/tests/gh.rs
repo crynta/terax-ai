@@ -57,9 +57,16 @@ fn main() {
     writeln!(log, "{command}").unwrap();
     fs::write(format!(".git/{command}.args"), args.join("\0")).unwrap();
     let response = fs::read_to_string(format!(".git/{command}.out")).unwrap();
-    if command == "list" && fs::rename(".git/hold-list", ".git/list-started").is_ok() {
+    if matches!(command, "list" | "view")
+        && fs::rename(
+            format!(".git/hold-{command}"),
+            format!(".git/{command}-started"),
+        )
+        .is_ok()
+    {
+        let release = format!(".git/release-{command}");
         let start = std::time::Instant::now();
-        while !std::path::Path::new(".git/release-list").exists() {
+        while !std::path::Path::new(&release).exists() {
             assert!(start.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(10));
         }
