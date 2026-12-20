@@ -1156,11 +1156,6 @@ async function recoverGhosttyRenderer(
     return;
   try {
     if (!(await replaceGhosttySurface(session, generation, options))) return;
-    if (__TERAX_BENCH__ && failedSurface?.backend === "ghostty-webgpu") {
-      session.benchRendererFallback = "webgpu-recovery";
-      session.benchRendererFallbackMs =
-        performance.now() - session.startup.startedAt;
-    }
   } catch (error) {
     if (
       session.disposed ||
@@ -1178,6 +1173,11 @@ async function recoverGhosttyRenderer(
         : failure,
     );
     return;
+  }
+  if (__TERAX_BENCH__ && failedSurface?.backend === "ghostty-webgpu") {
+    session.benchRendererFallback = "webgpu-recovery";
+    session.benchRendererFallbackMs =
+      performance.now() - session.startup.startedAt;
   }
   if (cause)
     console.warn(
