@@ -168,6 +168,44 @@ def new_run(lab, scenario):
     return root
 
 
+class Adapter(ctypes.Structure):
+    """Prefix of IP_ADAPTER_ADDRESSES through OperStatus."""
+
+
+Adapter._fields_ = [
+    ("length", ctypes.c_uint32), ("index", ctypes.c_uint32),
+    ("next", ctypes.POINTER(Adapter)), ("unused", ctypes.c_void_p * 8),
+    ("physical", ctypes.c_ubyte * 8), ("physical_size", ctypes.c_uint32),
+    ("flags", ctypes.c_uint32), ("mtu", ctypes.c_uint32),
+    ("kind", ctypes.c_uint32), ("status", ctypes.c_uint32),
+]
+
+
+def require_loopback():
+    size = ctypes.c_uint32(15 * 1024)
+    query = ctypes.windll.iphlpapi.GetAdaptersAddresses
+    for _ in range(2):
+        buf = ctypes.create_string_buffer(size.value)
+        code = query(0, 0x100, None, buf, ctypes.byref(size))  # Include interfaces without addresses.
+        if code != 111 or size.value <= len(buf):  # ERROR_BUFFER_OVERFLOW
+            break
+    if code:
+        raise RuntimeError("Could not verify the VM network interfaces")
+    current = ctypes.cast(buf, ctypes.POINTER(Adapter))
+    loopback = False
+    while current:
+        row = current.contents
+        if row.length < ctypes.sizeof(Adapter):
+            raise RuntimeError("Incomplete VM network information")
+        if row.kind == 24:  # IF_TYPE_SOFTWARE_LOOPBACK
+            loopback |= row.status == 1
+        elif row.status not in (2, 7):  # Down or lower layer down.
+            raise RuntimeError("Use a disposable VM with its network disconnected")
+        current = row.next
+    if not loopback:
+        raise RuntimeError("The VM needs a loopback interface")
+
+
 def environment(root, node, git, scenario, url):
     home = root.parent.parent
     system = Path(os.environ["SystemRoot"])

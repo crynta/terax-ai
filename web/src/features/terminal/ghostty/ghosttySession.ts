@@ -81,6 +81,10 @@ export type GhosttySession = {
   services: GhosttySessionServices;
   tabId: number | undefined;
   nativeInitFailed: boolean;
+  benchCore?: TerminalCoreKind;
+  benchNativeFailureMs?: number;
+  benchRendererFallback?: "webgpu-init" | "webgpu-attach" | "webgpu-recovery";
+  benchRendererFallbackMs?: number;
   readonly blocksEnabled: boolean;
   initialCwd: string | undefined;
   lastCwd: string | null;
@@ -588,6 +592,9 @@ function initializeSession(session: GhosttySession): Promise<void> {
         (kind) => initializeSessionGeneration(session, generation, kind),
         () => !session.disposed && generation === session.generation,
         (error) => {
+          if (__TERAX_BENCH__)
+            session.benchNativeFailureMs =
+              performance.now() - session.startup.startedAt;
           session.nativeInitFailed = true;
           disposeSessionPresentation(session);
           session.rendererError = null;
@@ -737,6 +744,7 @@ async function initializeSessionGeneration(
   }
   mark("modelReadyMs");
   session.model = model;
+  if (__TERAX_BENCH__) session.benchCore = core;
   session.setPaneVisible = setPaneVisible;
   setPaneVisible?.(session.visible);
   session.callbacks.onModel?.(model);
@@ -830,6 +838,12 @@ async function initializeSessionGeneration(
   }
   mark("surfaceReadyMs");
   session.surface = surface;
+  if (__TERAX_BENCH__) {
+    session.benchRendererFallback = webGpuError ? "webgpu-init" : undefined;
+    session.benchRendererFallbackMs = webGpuError
+      ? (startup.surfaceReadyMs ?? undefined)
+      : undefined;
+  }
   session.input = createGhosttyInput(session, model, surface);
   const latest = session.services.getPreferences();
   if (
@@ -866,6 +880,10 @@ async function initializeSessionGeneration(
       }
       if (!surface) return;
       webGpuFallbackStarted = true;
+      if (__TERAX_BENCH__) {
+        session.benchRendererFallback = "webgpu-attach";
+        session.benchRendererFallbackMs = performance.now() - startup.startedAt;
+      }
       console.warn(
         "[terax] WebGPU surface attachment failed; preserved the Ghostty session with WebGL:",
         toError(error).message,
@@ -1128,6 +1146,11 @@ async function recoverGhosttyRenderer(
     return;
   try {
     if (!(await replaceGhosttySurface(session, generation, options))) return;
+    if (__TERAX_BENCH__ && failedSurface?.backend === "ghostty-webgpu") {
+      session.benchRendererFallback = "webgpu-recovery";
+      session.benchRendererFallbackMs =
+        performance.now() - session.startup.startedAt;
+    }
   } catch (error) {
     if (
       session.disposed ||

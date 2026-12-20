@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import ctypes
 import http.client
 import json
 import os
@@ -12,7 +13,7 @@ from urllib.parse import urlsplit
 
 import windows
 from report_server import ReportServer
-from windows_profile import environment, new_run, verify_profile
+from windows_profile import Adapter, environment, new_run, require_loopback, verify_profile
 from windows_report import metrics, phase, phases
 
 
@@ -52,6 +53,21 @@ def counters(second, agents=0):
 
 
 class Measurements(unittest.TestCase):
+    def test_explicit_control_and_actual_surface_are_distinct(self):
+        data = event("shell-ready")
+        observed = data["diag"]["ghosttySessions"][0]["origin"]
+        observed.update(core="adapted", rendererFallback="webgpu-init", rendererFallbackMs=4)
+        with self.assertRaises(RuntimeError):
+            phase(data, 41, windows.workload("idle"))
+        row = phase(data, 41, windows.workload("idle", "adapted"))
+        self.assertEqual(row["panes"][0], {"pty": 1, "leafId": 10, **observed})
+        observed.update(core="native")
+        with self.assertRaises(RuntimeError):
+            phase(data, 41, windows.workload("idle", "native-webgpu"))
+        observed.update(rendererFallback=None, rendererFallbackMs=None)
+        self.assertEqual(phase(data, 41, windows.workload("idle", "native-webgl"))["renderer"],
+                         "ghostty-webgl")
+
     def test_one_hidden_fallback_disqualifies_a_native_run(self):
         config = windows.workload("agents-steady")
         for change in (None, {"core": "adapted", "nativeFailureMs": 2},
@@ -115,7 +131,7 @@ class Measurements(unittest.TestCase):
                   "appBinarySha256": "3" * 64,
                   "config": {"scenario": "agents-steady", "scenarioJson": scenario, "profile": "release"},
                   "samples": samples, "series": rows, "startup": {"launchToBufferEstimateMs": 500},
-                  "qualification": {"qualified": True}, "environment": {}}
+                  "qualification": {"qualified": True, "loopbackChecks": len(samples) + 2}, "environment": {}}
         with tempfile.TemporaryDirectory() as base:
             path = Path(base) / "report.json"
             path.write_text(app_report.dump(report), encoding="utf-8")
@@ -123,12 +139,15 @@ class Measurements(unittest.TestCase):
             self.assertIn("cpuPercentOneCore", app_report.compare([loaded, loaded], [loaded]))
             self.assertIn("Windows", app_report.summarize(loaded))
             self.assertTrue(app_report.experiment_row(loaded))
+            different = {**loaded, "sourceRevision": "b" * 40, "appBinarySha256": "4" * 64}
+            self.assertIn("cpuPercentOneCore", app_report.compare([loaded], [different, different]))
             for other in ({"sourceRevision": "b" * 40}, {"appBinarySha256": "4" * 64}):
                 changed = {**loaded, **other}
                 for left, right in (([loaded, changed], [loaded]), ([loaded], [changed, loaded])):
                     with self.subTest(other=other), self.assertRaises(RuntimeError):
                         app_report.compare(left, right)
             for other in ({"platform": "Darwin"}, {"environment": {"windows": "other"}},
+                          {"qualification": {"qualified": True}}, {"appBinarySha256": ""},
                           {"qualification": {"qualified": False}}):
                 with self.assertRaises(RuntimeError):
                     app_report.compare(loaded, {**loaded, **other})
@@ -229,7 +248,8 @@ class Measurements(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             metrics(config, samples, rows)
 
-    def test_browser_restart_stops_capture_and_acknowledges_the_event(self):
+    @patch("windows.require_loopback")
+    def test_browser_restart_stops_capture_and_acknowledges_the_event(self, offline):
         class Fake:
             pid = 41
             log = []
@@ -256,9 +276,39 @@ class Measurements(unittest.TestCase):
             windows.capture(app, app, {"samples": [], "series": []}, windows.workload("idle"),
                             time.perf_counter() - 0.1, time.time_ns() / 1e6 - 100, None)
         self.assertEqual(app.seen, 2)
+        self.assertEqual(offline.call_count, 2)
 
 
 class Profiles(unittest.TestCase):
+    @patch("windows_profile.ctypes.windll", create=True)
+    def test_only_a_loopback_network_qualifies(self, dll):
+        other = Adapter(length=ctypes.sizeof(Adapter), kind=6, status=2)
+
+        def query(family, flags, reserved, buf, size):
+            self.assertEqual((family, flags), (0, 0x100))
+            row = Adapter.from_buffer(buf)
+            row.length, row.kind, row.status = ctypes.sizeof(Adapter), 24, 1
+            row.next = ctypes.pointer(other)
+            return 0
+
+        api = dll.iphlpapi.GetAdaptersAddresses
+        api.side_effect = query
+        require_loopback()
+        other.status = 1
+        with self.assertRaisesRegex(RuntimeError, "disconnected"):
+            require_loopback()
+        api.side_effect = None
+        api.return_value = 5
+        with self.assertRaisesRegex(RuntimeError, "verify"):
+            require_loopback()
+
+    def test_connected_vm_never_launches_the_app(self):
+        with patch("windows.require_loopback", side_effect=RuntimeError("connected")), \
+                patch("windows.WindowsRun") as launch:
+            with self.assertRaisesRegex(RuntimeError, "connected"):
+                windows.measure(None, None, None, None, None, {})
+            launch.assert_not_called()
+
     def test_known_folders_and_history_must_belong_to_a_disposable_user(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp).resolve() / "TeraxLab"

@@ -82,10 +82,13 @@ jobs:
 
       - name: Windows app lab fixtures
         if: runner.os == 'Windows'
+        env:
+          TERAX_BENCH: "1"
+          TERAX_BENCH_IDENTIFIER: app.crynta.terax.app-lab
         run: |
           python -B -m unittest discover -s scripts/app-lab -p "test_windows*.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pnpm exec vitest run --root web src/features/bench
+          pnpm exec vitest run --root web src/features/bench src/features/terminal/tests/ghosttySession.test.ts src/features/terminal/tests/bench.test.ts
 
       - uses: actions/cache@v6
         if: matrix.os == 'macos-latest'

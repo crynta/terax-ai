@@ -52,7 +52,7 @@ pub fn initialize(app: &AppHandle) {
 
 /// Check once after the main window supplies the migrated last-check time.
 pub fn start_after_migration(app: &AppHandle, last_check: Option<u64>) {
-    if begin_check(app, false, last_check) {
+    if !cfg!(all(windows, feature = "bench")) && begin_check(app, false, last_check) {
         tauri::async_runtime::spawn(run_check(app.clone()));
     }
 }

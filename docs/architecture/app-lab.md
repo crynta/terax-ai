@@ -18,10 +18,15 @@ Windows Sandbox. Start in `cmd.exe /d` so the account has no PowerShell
 history yet. Use a fresh clone on the profile drive, with Node 24, Python
 3.11+, WebView2, Git, the Windows build prerequisites and the provisioned
 native VT tools. Install the locked dependencies with pnpm. Leave enough
-room on the desktop for a 1200 by 800 logical pixel window.
+room on the desktop for a 1200 by 800 logical pixel window. Provision the
+toolchain and dependency caches before disconnecting the VM network.
+Keep only loopback available from launch through exit.
 
 ```cmd
 python -B scripts/app-lab/windows.py --run --scenario idle
+python -B scripts/app-lab/windows.py --run --scenario agents-steady --mode native-webgpu
+python -B scripts/app-lab/windows.py --run --scenario agents-steady --mode native-webgl
+python -B scripts/app-lab/windows.py --run --scenario agents-steady --mode adapted
 ```
 
 The first invocation builds a release binary and CLI for the checked-out
@@ -31,6 +36,21 @@ launch has new app data, a WebView2 folder, a control file and a generated
 project. PowerShell history and shell integration belong to the disposable
 account. Keep the VM dedicated to these runs, with no installed
 Terax, user profiles, credentials or other workloads. Discard it afterwards.
+
+The Windows lab build skips the startup updater check. The runner checks
+the VM interfaces before launch, at each phase and after exit. It rejects
+an active external adapter or an unknown state. The report keeps only the
+check count. These samples cannot rule out a brief network change between
+phases. Keep the VM disconnected at the hypervisor throughout the run.
+
+The default mode requires native models and records the actual renderer.
+Each phase pairs the live PTY and leaf with the core that created its
+model and the installed surface. Model and surface readiness are elapsed
+milliseconds from the start of that initialization attempt. A failed
+native attempt stops qualification and reports its duration. The adapted
+control must have started directly on WASM. The two explicit native modes
+also require the named renderer. A WebGL replacement records the stage
+and elapsed time when it succeeded. Hidden panes count too.
 
 | Scenario | Workload |
 |---|---|
@@ -70,7 +90,8 @@ For comparison, use the same lab patch on public main and the candidate.
 Keep the first launch of each separate, warm up, then alternate revisions
 for at least three runs each. Keep the window, scale, runtime, renderer
 and workload fixed. Compare medians, p95s and ranges across qualified
-runs. Discard interrupted runs and exclude build time. Keep raw reports
+runs. Each group must use one revision and one binary digest. Discard
+interrupted runs and exclude build time. Keep raw reports
 local. The runner exits on missing samples or surviving processes.
 
 ```cmd

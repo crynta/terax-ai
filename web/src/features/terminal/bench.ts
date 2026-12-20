@@ -13,14 +13,31 @@ export {
 import { terminalDebugStats as stats } from "./terminalDiagnostics";
 
 export function terminalDebugStats(...args: Parameters<typeof stats>) {
-  const backends = new Set(
-    Array.from(
-      ghosttySessionsForDiagnostics(),
-      (session) => session.surface?.backend,
-    ),
+  const result = stats(...args);
+  const live = new Map(
+    Array.from(ghosttySessionsForDiagnostics(), (s) => [s.leafId, s] as const),
   );
-  backends.delete(undefined);
-  return { ...stats(...args), surfaceBackends: [...backends] };
+  const backends = new Set<string>();
+  const ghosttySessions = result.ghosttySessions.map((row) => {
+    const session = live.get(row.leafId);
+    if (!session?.model || !session.surface || session.pty?.id !== row.pty)
+      return { ...row, origin: null };
+    const renderer = session.surface.backend;
+    backends.add(renderer);
+    return {
+      ...row,
+      origin: {
+        core: session.benchCore ?? null,
+        renderer,
+        nativeFailureMs: session.benchNativeFailureMs ?? null,
+        rendererFallback: session.benchRendererFallback ?? null,
+        rendererFallbackMs: session.benchRendererFallbackMs ?? null,
+        modelReadyMs: session.startup.modelReadyMs,
+        surfaceReadyMs: session.startup.surfaceReadyMs,
+      },
+    };
+  });
+  return { ...result, ghosttySessions, surfaceBackends: [...backends] };
 }
 
 export async function waitForBenchSession(leafId: number): Promise<void> {

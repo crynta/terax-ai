@@ -1,6 +1,7 @@
 """Qualify Windows app lab events. Keep only the measurements used in the report."""
 
 import math
+import re
 from statistics import median
 
 
@@ -18,6 +19,33 @@ def distribution(value):
     require(type(n) is int and n >= 0 and number(low) and number(high) and low <= high,
             "Invalid latency or frame distribution")
     return {"n": n, "p50": low, "p95": high}
+
+
+def pane_origin(session, scenario):
+    pty, leaf = session.get("pty"), session.get("leafId")
+    origin = session.get("origin")
+    require(type(pty) is int and pty > 0 and type(leaf) is int and leaf >= 0
+            and isinstance(origin, dict), "Missing terminal model observation")
+    core, renderer = origin.get("core"), origin.get("renderer")
+    model_ms, surface_ms = origin.get("modelReadyMs"), origin.get("surfaceReadyMs")
+    failure = origin.get("nativeFailureMs")
+    reason, at = origin.get("rendererFallback"), origin.get("rendererFallbackMs")
+    require(number(model_ms) and number(surface_ms) and model_ms <= surface_ms,
+            "Missing or inconsistent model and surface timings")
+    require(renderer in ("ghostty-webgl", "ghostty-webgpu") and core in ("native", "adapted"),
+            "Unknown terminal core or renderer")
+    if failure is not None:
+        require(core == "adapted" and number(failure), "Inconsistent native fallback")
+        raise RuntimeError(f"PTY {pty} used adapted after native initialization failed at {failure} ms")
+    require(core == scenario.get("expectedCore"), f"Unexpected terminal core on PTY {pty}")
+    require(scenario.get("expectedRenderer") in (None, renderer),
+            f"Unexpected renderer on PTY {pty}: {renderer}")
+    require((reason is None and at is None) or
+            (renderer == "ghostty-webgl" and reason in ("webgpu-init", "webgpu-attach", "webgpu-recovery")
+             and number(at) and at >= surface_ms), "Inconsistent renderer fallback")
+    return {"pty": pty, "leafId": leaf, "core": core, "renderer": renderer,
+            "modelReadyMs": model_ms, "surfaceReadyMs": surface_ms, "nativeFailureMs": failure,
+            "rendererFallback": reason, "rendererFallbackMs": at}
 
 
 def phase(event, app_pid, scenario):
@@ -58,12 +86,14 @@ def phase(event, app_pid, scenario):
     if label == "setup-complete" and scenario["name"] == "fs-churn":
         require(event["expanded"] == scenario["fsSourceDirs"], "The fixture folders were not visible")
     renderers = diag["surfaceBackends"]
-    require(len(renderers) == 1 and renderers[0] in ("ghostty-webgl", "ghostty-webgpu"),
+    panes = sorted((pane_origin(s, scenario) for s in sessions), key=lambda s: s["pty"])
+    require(len({pane["leafId"] for pane in panes}) == expected, "A live pane was counted twice")
+    require(len(renderers) == 1 and all(p["renderer"] == renderers[0] for p in panes),
             "The active renderer could not be established")
     result = {
         "phase": label, "ptys": expected, "visible": visible, "scale": scale,
         "width": native["width"], "height": native["height"], "webview2": native["webview2"],
-        "renderer": renderers[0], "ptyIds": sorted(s["pty"] for s in sessions),
+        "renderer": renderers[0], "ptyIds": [p["pty"] for p in panes], "panes": panes,
     }
     if label in ("minimized", "restored"):
         require(number(event["hiddenMs"]) and event["hiddenMs"] >= 10000, "Short background interval")
@@ -119,6 +149,7 @@ def metrics(scenario, samples, series):
     by_name = {s["phase"]: s for s in samples}
     loaded = samples[1]
     require(samples[0]["ptyIds"][0] in loaded["ptyIds"], "The first terminal was replaced")
+    require(samples[0]["panes"][0] in loaded["panes"], "The first model or surface was replaced")
     agents = nodes(loaded)
     if loaded["ptys"] > 1:
         require(len(agents) == loaded["ptys"] - int(scenario.get("manualLifecycle", False)),
@@ -126,6 +157,7 @@ def metrics(scenario, samples, series):
     for row in samples:
         expected = samples[0] if row["ptys"] == 1 else loaded
         require(row["ptyIds"] == expected["ptyIds"], "A terminal was replaced")
+        require(row["panes"] == expected["panes"], "A model or surface changed during the run")
         require(nodes(row) == (agents if row["ptys"] > 1 else set()), "The simulated workload changed")
     if scenario.get("manualLifecycle"):
         first, last = by_name["end+10s"], by_name["end+30s"]
@@ -186,8 +218,21 @@ def comparison_metrics(report):
     return result
 
 
+def check_arm(reports):
+    require(reports, "Missing Windows comparison samples")
+    first = reports[0]
+    revision, digest = first.get("sourceRevision"), first.get("appBinarySha256")
+    require(isinstance(revision, str) and re.fullmatch("[0-9a-f]{40}", revision)
+            and isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest),
+            "Missing Windows revision or binary digest")
+    require(all(run.get("sourceRevision") == revision and run.get("appBinarySha256") == digest
+                for run in reports), "Mixed revisions or binaries in a Windows comparison group")
+
+
 def comparison_key(report):
     require(report.get("platform") == "Windows" and report.get("qualification", {}).get("qualified") is True,
             "Compare qualified Windows runs only")
+    require(report["qualification"].get("loopbackChecks") == len(report["samples"]) + 2,
+            "Missing network isolation checks")
     sample = report["samples"][0]
     return report["config"], report["environment"], sample["scale"], sample["renderer"], sample["webview2"]

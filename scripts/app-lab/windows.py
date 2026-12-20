@@ -12,7 +12,7 @@ import time
 
 from report_server import ReportServer
 from windows_process import WindowsRun
-from windows_profile import HERE, build, digest, environment, exclusive_lab, executable, new_run, revision
+from windows_profile import HERE, build, digest, environment, exclusive_lab, executable, new_run, require_loopback, revision
 from windows_report import metrics, phase, phases, require
 
 SCENARIOS = {
@@ -25,9 +25,17 @@ SCENARIOS = {
 }
 
 
-def workload(name):
+MODES = {"native": None, "native-webgpu": "ghostty-webgpu",
+         "native-webgl": "ghostty-webgl", "adapted": "adapted"}
+
+
+def workload(name, mode="native"):
+    backend = MODES[mode]
     return {
         "name": "tabs" if name == "lifecycle" else name,
+        "expectedCore": "adapted" if mode == "adapted" else "native",
+        "expectedRenderer": backend if mode.startswith("native-") else None,
+        "localStorage": {"terax.experimental.terminal-backend": backend},
         "windows": True, "agentCommand": r"node.exe .\agent-sim.mjs",
         "window": {"width": 1200, "height": 800}, "warmupS": 5, **SCENARIOS[name],
     }
@@ -71,6 +79,7 @@ def capture(app, server, report, scenario, started, wall_ms, churn):
             try:
                 received = time.perf_counter() - started
                 row = phase(event, app.pid, scenario)
+                require_loopback()
                 label = row["phase"]
                 require(label == expected[len(samples)], "Unexpected phase or interrupted test")
                 if browser is None:
@@ -109,6 +118,7 @@ def machine():
 
 
 def measure(binary, head, root, node, git, scenario):
+    require_loopback()
     report = {
         "schema": "terax-app-lab/1", "sourceRevision": head, "appBinarySha256": digest(binary),
         "platform": "Windows", "environment": machine(),
@@ -128,12 +138,14 @@ def measure(binary, head, root, node, git, scenario):
     finally:
         server.httpd.shutdown()
         server.httpd.server_close()
+    require_loopback()
     require(any((root / "webview2").iterdir()) and any((root / "app").iterdir()),
             "The isolated profile was not used")
     if scenario["name"] == "fs-churn":
         require((project / "dist/assets/bundle-0.js").is_file(), "No fixture output was observed")
     report["metrics"] = metrics(scenario, report["samples"], report["series"])
-    report["qualification"] = {"qualified": True, "failures": [], "remainingJobProcesses": 0}
+    report["qualification"] = {"qualified": True, "failures": [], "remainingJobProcesses": 0,
+                               "loopbackChecks": len(report["samples"]) + 2}
     with (root / "report.json").open("x", encoding="utf-8") as file:
         json.dump(report, file, allow_nan=False)
     return report
@@ -143,6 +155,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true", required=True, help="Build and run the Windows lab")
     parser.add_argument("--scenario", choices=SCENARIOS, required=True)
+    parser.add_argument("--mode", choices=MODES, default="native")
     args = parser.parse_args()
     if sys.platform != "win32":
         raise SystemExit("Use the existing macOS runner on macOS.")
@@ -152,8 +165,9 @@ def main():
         binary = build(lab, head, node)
         require(revision(git) == head, "The checkout changed during the build")
         root = new_run(lab, args.scenario)
-        report = measure(binary, head, root, node, git, workload(args.scenario))
+        report = measure(binary, head, root, node, git, workload(args.scenario, args.mode))
         print(json.dumps({"revision": head, "scenario": args.scenario, "startup": report["startup"],
+                          "panes": report["samples"][1]["panes"],
                           "metrics": report["metrics"]}, indent=2))
         print("Local report", root / "report.json")
 

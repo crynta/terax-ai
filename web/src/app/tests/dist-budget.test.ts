@@ -471,6 +471,9 @@ describe("built startup graph", () => {
       "bench_window",
       "bench_exit",
       "__teraxBenchConfig",
+      "benchCore",
+      "benchNativeFailureMs",
+      "benchRendererFallback",
       // The smoothness probe's seam (src/bench/smoothHooks.ts): product code reports to it
       // only behind __TERAX_BENCH__, and the lookup itself is gated too.
       "__teraxSmooth",

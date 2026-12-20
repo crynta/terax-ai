@@ -833,7 +833,9 @@ def compare(baseline, candidate) -> str:
     candidates = candidate if isinstance(candidate, list) else [candidate]
     reports = baselines + candidates
     if any(r.get("platform") == "Windows" for r in reports):
-        from windows_report import comparison_key
+        from windows_report import check_arm, comparison_key
+        check_arm(baselines)
+        check_arm(candidates)
         reference = comparison_key(reports[0])
         if any(comparison_key(r) != reference for r in reports[1:]):
             raise RuntimeError("The Windows environment or workload differs between runs")
