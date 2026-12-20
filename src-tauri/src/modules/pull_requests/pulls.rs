@@ -16,12 +16,12 @@ const FIELDS: &str = "number,url,headRefName,headRefOid,headRepository,headRepos
 const CREATED_FIELDS: &str =
     "number,url,headRefName,headRefOid,headRepository,headRepositoryOwner,baseRefName";
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Owner {
     login: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct RepositoryName {
     name: String,
 }
@@ -33,13 +33,33 @@ struct Reference {
     url: String,
     base_ref_name: String,
     head_ref_oid: String,
+    #[serde(flatten)]
+    source: Source,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Source {
     head_ref_name: String,
     head_repository_owner: Option<Owner>,
     head_repository: Option<RepositoryName>,
 }
 
-impl Reference {
-    fn matches(&self, repo: &PullRequestRepository, branch: &str) -> bool {
+impl Source {
+    pub fn known(&self) -> bool {
+        !self.head_ref_name.is_empty()
+            && self.head_ref_name.len() <= 1024
+            && self
+                .head_repository_owner
+                .as_ref()
+                .is_some_and(|o| (1..=256).contains(&o.login.len()))
+            && self
+                .head_repository
+                .as_ref()
+                .is_some_and(|r| (1..=256).contains(&r.name.len()))
+    }
+
+    pub fn matches(&self, repo: &PullRequestRepository, branch: &str) -> bool {
         self.head_ref_name == branch
             && self
                 .head_repository_owner
@@ -50,7 +70,9 @@ impl Reference {
                 .as_ref()
                 .is_some_and(|r| r.name.eq_ignore_ascii_case(&repo.name))
     }
+}
 
+impl Reference {
     fn valid(&self, base: &PullRequestRepository) -> bool {
         self.number != 0
             && valid_commit(&self.head_ref_oid)
@@ -117,6 +139,10 @@ pub(super) struct Head {
 }
 
 impl Head {
+    pub fn matches(&self, source: &Source) -> bool {
+        source.matches(&self.repo, &self.branch)
+    }
+
     pub fn same_branch(&self, other: &Self) -> bool {
         self.repo == other.repo && self.branch == other.branch
     }
@@ -218,7 +244,7 @@ pub(super) fn for_branches(
         for &(head, aliases) in batch {
             let matching = rows
                 .iter()
-                .filter(|row| row.reference.matches(&head.repo, &head.branch))
+                .filter(|row| head.matches(&row.reference.source))
                 .max_by_key(|row| (row.state == PullRequestState::Open, row.reference.number));
             let value = match matching {
                 Some(row) => match row.summary(cli, &repos.base) {
@@ -236,7 +262,11 @@ pub(super) fn for_branches(
             query.publish(Snapshot::Branch(head.clone(), value))?;
         }
     }
-    query.finish(groups.iter().map(|(head, _)| head))?;
+    query.finish(
+        groups
+            .iter()
+            .map(|(head, aliases)| (head, found[aliases[0]].as_ref().map(|pr| pr.number))),
+    )?;
     Ok(names
         .into_iter()
         .map(|branch| BranchPullRequest {
@@ -327,7 +357,7 @@ pub(super) fn create(
     };
     let matches_request = |r: &Reference| {
         r.valid(&repos.base)
-            && r.matches(source, &branch.remote_branch)
+            && r.source.matches(source, &branch.remote_branch)
             && r.head_ref_oid == branch.commit
             && r.base_ref_name == request.base
     };

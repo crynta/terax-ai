@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crate::modules::workspace::WorkspaceEnv;
 
-use super::checks::detail_counts;
+use super::checks::{detail_counts, View};
 use super::pulls::Head;
 use super::repository::RepositorySet;
 use super::types::{
@@ -23,25 +23,38 @@ struct Scope {
 
 pub(super) enum Snapshot {
     Branch(Head, Option<PullRequest>),
-    Checks(u32, Option<(String, Vec<PullRequestCheck>)>),
+    Checks(u32, Option<View>),
 }
 
 impl Snapshot {
+    fn affects(&self, head: &Head, number: Option<u32>) -> bool {
+        match self {
+            Self::Branch(other, _) => other.same_branch(head),
+            Self::Checks(n, view) => {
+                number == Some(*n)
+                    || match view.as_ref().and_then(|v| v.source.as_ref()) {
+                        Some(source) => head.matches(source),
+                        None => number.is_none(),
+                    }
+            }
+        }
+    }
+
     fn overlaps(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Branch(a, _), Self::Branch(b, _)) => a.same_branch(b),
             (Self::Checks(a, _), Self::Checks(b, _)) => a == b,
-            (Self::Branch(_, pr), Self::Checks(n, _))
-            | (Self::Checks(n, _), Self::Branch(_, pr)) => {
-                pr.as_ref().is_some_and(|pr| pr.number == *n)
+            (Self::Branch(head, pr), data) | (data, Self::Branch(head, pr)) => {
+                data.affects(head, pr.as_ref().map(|pr| pr.number))
             }
         }
     }
 
     fn confirms(&self, summary: &Self) -> bool {
         match (self, summary) {
-            (Self::Checks(_, Some((oid, rows))), Self::Branch(_, Some(pr))) => {
-                *oid == pr.head_commit && detail_counts(rows) == pr.checks
+            (Self::Checks(number, Some(view)), Self::Branch(_, Some(pr))) => {
+                *number == pr.number
+                    && view.oid == pr.head_commit
+                    && detail_counts(&view.checks) == pr.checks
             }
             _ => false,
         }
@@ -120,21 +133,27 @@ impl Query<'_> {
 
     pub fn checks(&self, number: u32, oid: &str) -> Option<Vec<PullRequestCheck>> {
         self.find(|data| match data {
-            Snapshot::Checks(n, Some((commit, rows))) if *n == number && commit == oid => {
-                Some(rows.clone())
+            Snapshot::Checks(n, Some(view)) if *n == number && view.oid == oid => {
+                Some(view.checks.clone())
             }
             _ => None,
         })
     }
 
-    pub fn finish<'a>(&self, mut heads: impl Iterator<Item = &'a Head>) -> Result<()> {
+    pub fn finish<'a>(
+        &self,
+        mut heads: impl Iterator<Item = (&'a Head, Option<u32>)>,
+    ) -> Result<()> {
         let state = self.cache.0.lock().unwrap();
-        if state.discarded >= self.order || heads.any(|head| {
-            state.entries.iter().any(|entry| {
-                entry.order > self.order && entry.scope == self.scope
-                    && matches!(&entry.data, Snapshot::Branch(cached, _) if cached.same_branch(head))
+        if state.discarded >= self.order
+            || heads.any(|(head, number)| {
+                state.entries.iter().any(|entry| {
+                    entry.order > self.order
+                        && entry.scope == self.scope
+                        && entry.data.affects(head, number)
+                })
             })
-        }) {
+        {
             return Err(Error::Cancelled.into());
         }
         Ok(())
@@ -203,7 +222,14 @@ mod tests {
     }
 
     fn checks(number: u32, oid: &str) -> Snapshot {
-        Snapshot::Checks(number, Some((oid.into(), Vec::new())))
+        Snapshot::Checks(
+            number,
+            Some(View {
+                oid: oid.into(),
+                checks: Vec::new(),
+                source: None,
+            }),
+        )
     }
 
     #[test]

@@ -5,7 +5,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use super::cache::Snapshot;
 use super::process::Cli;
-use super::pulls::valid_commit;
+use super::pulls::{valid_commit, Source};
 use super::repository::RepositorySet;
 use super::types::{
     CheckCounts, CheckState, PullRequestCheck, PullRequestErrorKind as Error,
@@ -122,6 +122,15 @@ fn count_states(states: impl Iterator<Item = CheckState>) -> CheckCounts {
 struct Rollup {
     head_ref_oid: String,
     status_check_rollup: Option<Vec<Check>>,
+    #[serde(flatten)]
+    source: Option<Source>,
+}
+
+#[derive(Debug)]
+pub(super) struct View {
+    pub oid: String,
+    pub checks: Vec<PullRequestCheck>,
+    pub source: Option<Source>,
 }
 
 const CHECKS_QUERY: &str = r#"query=query($owner: String!, $name: String!, $oid: GitObjectID!, $number: Int!, $endCursor: String) {
@@ -291,7 +300,11 @@ pub(super) fn for_pull_request(
     if let Some(checks) = head.as_ref().and_then(|oid| query.checks(number, oid)) {
         return Ok(checks);
     }
-    let (oid, checks) = match fetch(cli, &repos.base, number, head.as_deref()) {
+    let View {
+        oid,
+        checks,
+        source,
+    } = match fetch(cli, &repos.base, number, head.as_deref()) {
         Ok(result) => result,
         Err(error) => {
             query.publish(Snapshot::Checks(number, None))?;
@@ -303,7 +316,11 @@ pub(super) fn for_pull_request(
             .iter()
             .map(|c| c.name.len() + c.link.as_ref().map_or(0, String::len))
             .sum::<usize>();
-    let cached = (size <= 32 * 1024).then(|| (oid, checks.clone()));
+    let cached = (size <= 32 * 1024).then(|| View {
+        oid,
+        checks: checks.clone(),
+        source,
+    });
     query.publish(Snapshot::Checks(number, cached))?;
     Ok(checks)
 }
@@ -313,10 +330,10 @@ pub(super) fn fetch(
     repo: &PullRequestRepository,
     number: u32,
     expected_head: Option<&str>,
-) -> Result<(String, Vec<PullRequestCheck>)> {
+) -> Result<View> {
     let view: Rollup = cli.json(
         &["pr", "view", &number.to_string(), "--repo", &repo.slug()],
-        "headRefOid,statusCheckRollup",
+        "headRefOid,headRefName,headRepositoryOwner,headRepository,statusCheckRollup",
     )?;
     if !valid_commit(&view.head_ref_oid) {
         return Err(Error::InvalidJson.into());
@@ -326,8 +343,9 @@ pub(super) fn fetch(
     }
     let checks = view.status_check_rollup.unwrap_or_default();
     let checks = complete_rollup(cli, repo, number, &view.head_ref_oid, &checks)?.unwrap_or(checks);
-    Ok((
-        view.head_ref_oid,
-        checks.into_iter().map(Check::detail).collect(),
-    ))
+    Ok(View {
+        oid: view.head_ref_oid,
+        checks: checks.into_iter().map(Check::detail).collect(),
+        source: view.source.filter(Source::known),
+    })
 }

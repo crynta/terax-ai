@@ -320,12 +320,12 @@ fn checks_preserve_status_links_and_nullable_durations() {
     let base = repository(HOST, "org");
     let fetch = || checks::fetch(&cli, &base, 7, Some(SHA));
     f.respond("view", json!({"headRefOid":SHA,"statusCheckRollup":[]}));
-    assert!(fetch().unwrap().1.is_empty());
+    assert!(fetch().unwrap().checks.is_empty());
     f.respond(
         "view",
         json!({"headRefOid":SHA,"statusCheckRollup":mixed()}),
     );
-    let checks = fetch().unwrap().1;
+    let checks = fetch().unwrap().checks;
     assert_eq!(checks[0].state, CheckState::Passed);
     assert_eq!(checks[0].duration_ms, Some(3500));
     assert_eq!(checks[1].name, "legacy");
@@ -344,7 +344,7 @@ fn checks_preserve_status_links_and_nullable_durations() {
             false
         )]),
     );
-    assert_eq!(fetch().unwrap().1[0].state, CheckState::Running);
+    assert_eq!(fetch().unwrap().checks[0].state, CheckState::Running);
     f.respond(
         "view",
         json!({"headRefOid":"b".repeat(40),"statusCheckRollup":[]}),
@@ -812,7 +812,7 @@ fn incomplete_run_identity_never_masks_a_failed_or_pending_check() {
     for _ in 0..2 {
         f.respond("view", json!({"headRefOid":SHA,"statusCheckRollup":rows}));
         f.respond("checks", json!([page(SHA, json!(rows), false)]));
-        let (_, checks) = checks::fetch(&cli, &base, 9, Some(SHA)).unwrap();
+        let checks = checks::fetch(&cli, &base, 9, Some(SHA)).unwrap().checks;
         let count = |state| checks.iter().filter(|check| check.state == state).count();
         assert_eq!(count(CheckState::Passed), 2);
         assert_eq!(count(CheckState::Failed), 5);
@@ -1027,6 +1027,37 @@ fn a_late_empty_list_or_a_cached_sibling_cannot_undo_a_refresh() {
         let branch = pulls::for_branches(&cli, &f.service, None, vec!["main".into()]).unwrap();
         assert_eq!(branch[0].pull_request.as_ref().unwrap().checks.running, 1);
     }
+}
+
+#[test]
+fn check_refresh_distinguishes_empty_results_for_same_named_fork_branches() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    let sha = f.track("origin", "main");
+    let cli = f.cli();
+    let read = || pulls::for_branches(&cli, &f.service, None, vec!["main".into()]).unwrap();
+    f.respond("list", json!([]));
+    assert!(read()[0].pull_request.is_none());
+
+    let mut pr = row(9, "main", "OPEN");
+    pr["headRefOid"] = json!(sha);
+    let mut fork = row(10, "main", "OPEN");
+    fork["headRepositoryOwner"]["login"] = json!("alice");
+    f.respond("view", fork);
+    checks::for_pull_request(&cli, &f.service, None, 10, None).unwrap();
+    let args = f.args("view");
+    let fields = args.windows(2).find(|a| a[0] == "--json").unwrap()[1]
+        .split(',')
+        .collect::<Vec<_>>();
+    for field in ["headRefName", "headRepositoryOwner", "headRepository"] {
+        assert!(fields.contains(&field));
+    }
+    f.respond("list", json!([pr]));
+    assert!(read()[0].pull_request.is_none());
+    f.respond("view", pr);
+    checks::for_pull_request(&cli, &f.service, None, 9, None).unwrap();
+    assert_eq!(read()[0].pull_request.as_ref().unwrap().number, 9);
+    assert_eq!(f.calls().lines().filter(|line| *line == "list").count(), 2);
 }
 
 #[test]
