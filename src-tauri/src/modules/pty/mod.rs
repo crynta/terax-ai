@@ -240,6 +240,10 @@ impl PtyState {
         self.hub.submit(Command::ResetWebview {
             label: Arc::from(label),
         });
+        self.pending_opens
+            .lock()
+            .unwrap()
+            .retain(|_, open| open.owner.as_ref() != label);
         for session in self.sessions.read().unwrap().values() {
             if &*session.owner == label {
                 session.close_output();
