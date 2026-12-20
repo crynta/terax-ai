@@ -48,6 +48,7 @@ fn separate_git_dir_resolves_the_same_main_from_either_authorized_checkout() {
         let catalog = list(root);
         assert!(catalog.find(&admin).is_err());
         assert_eq!(catalog.rows.len(), 2);
+        let common = catalog.common_dir().unwrap();
         for path in [&main, &linked] {
             let row = catalog.find(path).unwrap();
             assert_eq!(row.is_main, *path == main);
@@ -55,7 +56,7 @@ fn separate_git_dir_resolves_the_same_main_from_either_authorized_checkout() {
             let (repo, _) = catalog.checkout(&registry, row).unwrap();
             assert_eq!(repo.git_path, *path);
             assert_eq!(
-                size::measure(job, &registry, &repo.local_path, 32).unwrap(),
+                size::measure(job, &registry, &repo.local_path, common, 32).unwrap(),
                 WorktreeSize { bytes: 3, files: 1 }
             );
         }
@@ -108,6 +109,18 @@ fn inspecting_a_linked_checkout_never_grants_access_to_another_folder() {
     let row = third.find(&name).unwrap();
     assert_eq!(row.access, WorktreeAccess::Missing);
     assert!(row.locked);
+
+    fs::create_dir(&path).unwrap();
+    assert_eq!(
+        list().find(&name).unwrap().access,
+        WorktreeAccess::Inaccessible
+    );
+    let main_git = display_path(&repo.root.join(".git"));
+    fs::write(path.join(".git"), format!("gitdir: {main_git}\n")).unwrap();
+    assert_eq!(
+        list().find(&name).unwrap().access,
+        WorktreeAccess::Inaccessible
+    );
 }
 
 #[test]
@@ -158,10 +171,35 @@ fn stale_details_are_discarded_after_a_branch_or_comparison_change() {
     let row = read(&batch);
     repo.git(&["checkout", "-qb", "same-tip"]);
     assert!(batch.verify(job, &repo.registry, &[row]).is_err());
+    let stale = read(&batch);
+    assert!(stale.unavailable.is_some());
+    assert!(stale.changes.is_none());
+    assert!(stale.operations.is_none());
     let batch = prepare();
     let row = read(&batch);
     repo.git(&["branch", "-D", "base"]);
     assert!(batch.verify(job, &repo.registry, &[row]).is_err());
+}
+
+#[test]
+fn size_excludes_nested_git_metadata_but_keeps_adjacent_files() {
+    let repo = TestRepo::new();
+    repo.write("data/visible", "keep");
+    let admin = repo.root.join("data/store");
+    repo.git(&["init", "-q", "--separate-git-dir", &display_path(&admin)]);
+    let request = inspect(&repo.root);
+    let job = &request.job;
+    let catalog = Catalog::read(job, &repo.registry, &repo.path(), &repo.ws).unwrap();
+    let (root, _) = catalog.checkout(&repo.registry, &catalog.rows[0]).unwrap();
+    let common = catalog.common_dir().unwrap();
+    assert_eq!(common, fs::canonicalize(admin).unwrap());
+    assert_eq!(
+        size::measure(job, &repo.registry, &root.local_path, common, 8).unwrap(),
+        WorktreeSize {
+            bytes: 11,
+            files: 2
+        }
+    );
 }
 
 #[test]
@@ -176,7 +214,8 @@ fn size_checks_the_budget_and_never_counts_the_administrative_directory() {
     #[cfg(windows)]
     let _ = std::os::windows::fs::symlink_dir(&other, root.join("linked"));
     let request = inspect(&repo.root);
-    let measure = |path, n| size::measure(&request.job, &repo.registry, path, n);
+    let common = root.join(".git");
+    let measure = |path, n| size::measure(&request.job, &repo.registry, path, &common, n);
     assert_eq!(
         measure(&root, 32).unwrap(),
         WorktreeSize {
@@ -209,6 +248,21 @@ fn cancellation_and_request_ids_are_scoped_to_the_owner() {
     let next = Request::start("first", "test".into()).unwrap();
     assert!(job.check().is_err());
     assert!(next.job.check().is_ok());
+}
+
+#[test]
+fn guest_checkout_paths_require_one_separator_between_components() {
+    assert!(catalog::valid_guest("/"));
+    assert!(catalog::valid_guest("/home/project é"));
+    for path in [
+        "//home/repo",
+        "/home//repo",
+        "/home/repo/",
+        "/home/./repo",
+        "/home/../repo",
+    ] {
+        assert!(!catalog::valid_guest(path), "{path}");
+    }
 }
 
 #[test]

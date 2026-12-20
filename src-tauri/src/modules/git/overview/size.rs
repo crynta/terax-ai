@@ -21,6 +21,7 @@ pub(super) fn measure(
     job: &Job,
     registry: &WorkspaceRegistry,
     root: &Path,
+    common: &Path,
     limit: usize,
 ) -> Result<WorktreeSize> {
     let mut left = limit.min(ENTRY_LIMIT);
@@ -39,10 +40,11 @@ pub(super) fn measure(
             job.check()?;
             left = left.checked_sub(1).ok_or(GitError::Unsupported(LIMIT))?;
             let item = item?;
-            if item.file_name() == ".git" {
+            let path = item.path();
+            if item.file_name() == ".git" || path == common {
                 continue;
             }
-            let meta = fs::symlink_metadata(item.path())?;
+            let meta = fs::symlink_metadata(&path)?;
             if paths::is_link(&meta) {
                 continue;
             }
@@ -50,7 +52,7 @@ pub(super) fn measure(
                 if pending.len() >= MAX_PENDING || depth == MAX_DEPTH {
                     return Err(GitError::Unsupported(LIMIT));
                 }
-                pending.push((item.path(), depth + 1));
+                pending.push((path, depth + 1));
             } else if meta.is_file() {
                 total.files += 1;
                 total.bytes = total

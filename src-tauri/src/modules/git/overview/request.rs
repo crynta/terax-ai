@@ -133,14 +133,14 @@ impl Job {
                 ("LC_ALL", "C"),
             ],
         )?;
-        let mut args = os_args(args);
-        process::harden_inspection(&mut args);
+        let mut git_args = os_args(args);
+        process::harden_inspection(&mut git_args);
         cmd.args(["-c", "protocol.allow=never", "-c", "maintenance.auto=false"]);
         #[cfg(windows)]
         if !repo.workspace.is_wsl() {
             cmd.args(["-c", "core.longpaths=true"]);
         }
-        cmd.args(args)
+        cmd.args(git_args)
             .stdin(if input.is_some() {
                 Stdio::piped()
             } else {
@@ -177,10 +177,26 @@ impl Job {
             ));
         }
         if output.exit_code != Some(0) || !output.stderr.is_empty() {
-            return Err(GitError::Unsupported(
-                "Git could not inspect the checkout. Check its location and permissions.",
-            ));
+            return Err(command_error(args, output.exit_code));
         }
         Ok(output.stdout)
+    }
+}
+
+fn command_error(args: &[&str], code: Option<i32>) -> GitError {
+    if code == Some(129) && args == ["worktree", "list", "--porcelain", "-z"] {
+        return GitError::Unsupported("Use Git 2.36 or newer to inspect worktrees.");
+    }
+    GitError::Unsupported("Git could not inspect the checkout. Check its location and permissions.")
+}
+
+#[test]
+fn rejected_nul_worktree_format_explains_the_git_requirement() {
+    let args = ["worktree", "list", "--porcelain", "-z"];
+    assert!(command_error(&args, Some(129)).to_string().contains("2.36"));
+    for (command, code) in [(&args[..], 128), (&["status"][..], 129)] {
+        assert!(!command_error(command, Some(code))
+            .to_string()
+            .contains("2.36"));
     }
 }

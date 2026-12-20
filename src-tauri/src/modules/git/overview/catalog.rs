@@ -46,9 +46,10 @@ pub(super) struct Catalog {
     common: Option<PathBuf>,
 }
 
-fn valid_guest(path: &str) -> bool {
+pub(super) fn valid_guest(path: &str) -> bool {
     path.starts_with('/')
-        && !path.starts_with("//")
+        && (path == "/" || !path.ends_with('/'))
+        && !path.contains("//")
         && !path.contains(['\\', '\0'])
         && !path.split('/').any(|part| matches!(part, "." | ".."))
 }
@@ -145,16 +146,31 @@ fn entries(job: &Job, repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEntry>>
     Ok(rows)
 }
 
-fn local_access(registry: &WorkspaceRegistry, roots: &[PathBuf], path: &Path) -> WorktreeAccess {
+fn checkout_dir(root: &Path, common: &Path, is_main: bool) -> Result<PathBuf> {
+    if is_main {
+        paths::main_checkout(root, common)?;
+        Ok(common.to_owned())
+    } else {
+        paths::linked_dir(root, common)
+    }
+}
+
+fn local_access(
+    registry: &WorkspaceRegistry,
+    roots: &[PathBuf],
+    path: &Path,
+    common: &Path,
+    is_main: bool,
+) -> WorktreeAccess {
     use WorktreeAccess::*;
     if !roots.iter().any(|root| path.starts_with(plain_path(root))) {
         return Restricted;
     }
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() && !paths::is_link(&meta) => match fs::canonicalize(path) {
-            Ok(real) if registry.is_authorized(&real) && paths::same(path, &real) => Available,
-            Ok(_) => Restricted,
-            Err(_) => Inaccessible,
+            Ok(real) if !registry.is_authorized(&real) || !paths::same(path, &real) => Restricted,
+            Ok(real) if checkout_dir(&real, common, is_main).is_ok() => Available,
+            _ => Inaccessible,
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Missing,
         _ => Inaccessible,
@@ -186,10 +202,8 @@ impl Catalog {
                 if repo.local_path != common {
                     return Err(GitError::Unsupported(CHANGED));
                 }
-            } else if on_main {
-                paths::main_checkout(&repo.local_path, &common)?;
             } else {
-                paths::linked_dir(&repo.local_path, &common)?;
+                checkout_dir(&repo.local_path, &common, on_main)?;
             }
             (Some(common), registry.inspection_roots())
         };
@@ -217,10 +231,12 @@ impl Catalog {
                     path = None;
                 }
             }
-            let access = match &path {
-                None => WorktreeAccess::UnknownMain,
-                Some(_) if workspace.is_wsl() || entry.bare => WorktreeAccess::MetadataOnly,
-                Some(path) => local_access(registry, &roots, Path::new(path)),
+            let access = match (&path, &common) {
+                (None, _) => WorktreeAccess::UnknownMain,
+                (Some(path), Some(common)) if !entry.bare => {
+                    local_access(registry, &roots, Path::new(path), common, entry.is_main)
+                }
+                _ => WorktreeAccess::MetadataOnly,
             };
             rows.push(WorktreeIdentity {
                 path,
@@ -255,6 +271,10 @@ impl Catalog {
         Ok(row)
     }
 
+    pub fn common_dir(&self) -> Result<&Path> {
+        self.common.as_deref().ok_or(GitError::Unsupported(CHANGED))
+    }
+
     pub fn checkout(
         &self,
         registry: &WorkspaceRegistry,
@@ -265,15 +285,9 @@ impl Catalog {
                 "Open the checkout in an authorized local workspace.",
             ));
         }
-        let common = self.common.as_ref().ok_or(GitError::Unsupported(CHANGED))?;
         let path = row.path.as_deref().ok_or(GitError::Unsupported(CHANGED))?;
         let repo = root(registry, path, &self.repo.workspace)?;
-        let dir = if row.is_main {
-            paths::main_checkout(&repo.local_path, common)?;
-            common.to_owned()
-        } else {
-            paths::linked_dir(&repo.local_path, common)?
-        };
+        let dir = checkout_dir(&repo.local_path, self.common_dir()?, row.is_main)?;
         Ok((repo, dir))
     }
 }

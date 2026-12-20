@@ -112,13 +112,13 @@ impl Batch {
         let mut read = || -> Result<()> {
             let (repo, dir) = self.catalog.checkout(registry, row)?;
             let operations = state::operations(&dir)?;
-            detail.operations = Some(operations);
             let changes = state::changes(job, &repo, row, self.shallow)?;
             if self.catalog.checkout(registry, row)?.1 != dir
-                || detail.operations.as_ref() != Some(&state::operations(&dir)?)
+                || operations != state::operations(&dir)?
             {
                 return Err(GitError::Unsupported(CHANGED));
             }
+            detail.operations = Some(operations);
             detail.changes = Some(changes);
             Ok(())
         };
@@ -264,7 +264,13 @@ pub async fn git_worktree_size(
             let catalog = Catalog::read(job, &registry, &repo_root, &workspace)?;
             let row = catalog.find(&path)?;
             let (repo, dir) = catalog.checkout(&registry, row)?;
-            let size = size::measure(job, &registry, &repo.local_path, size::ENTRY_LIMIT)?;
+            let size = size::measure(
+                job,
+                &registry,
+                &repo.local_path,
+                catalog.common_dir()?,
+                size::ENTRY_LIMIT,
+            )?;
             let current = Catalog::read(job, &registry, &repo_root, &workspace)?;
             if current.find(&path)? != row || current.checkout(&registry, row)?.1 != dir {
                 return Err(GitError::Unsupported(CHANGED));
