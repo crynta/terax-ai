@@ -172,36 +172,39 @@ fn watch_setup_refreshes_a_staged_rename_after_commit_and_after_undo() {
     let repo = TestRepo::new();
     repo.write("before.txt", "original\n");
     repo.commit_all("before");
-    let read = || {
+    let read = |previous| {
         crate::modules::git::operations::diff_content(
             &repo.registry,
             &repo.path(),
             "after.txt",
             true,
-            Some("before.txt"),
+            previous,
             &repo.ws,
         )
         .unwrap()
     };
+    let hint = Some("before.txt");
     repo.git(&["mv", "before.txt", "after.txt"]);
-    let staged = read();
+    let staged = read(hint);
     assert_eq!(staged.original_content, "original\n");
     assert_eq!(staged.modified_content, staged.original_content);
     repo.git(&["restore", "--staged", "--", "before.txt"]);
-    let added = read();
+    let added = read(hint);
     assert!(added.original_content.is_empty());
     assert_eq!(added.modified_content, "original\n");
+    assert!(read(None).original_content.is_empty());
     repo.git(&["add", "-u", "--", "before.txt"]);
-    assert_eq!(read().original_content, "original\n");
+    assert_eq!(read(None).original_content, "original\n");
+    assert_eq!(read(hint).original_content, "original\n");
     repo.write("after.txt", "unrelated replacement\n");
     repo.git(&["add", "after.txt"]);
-    assert!(read().original_content.is_empty());
+    assert!(read(hint).original_content.is_empty());
     repo.commit_all("rename");
-    let clean = read();
+    let clean = read(hint);
     assert_eq!(clean.original_content, clean.modified_content);
     repo.git(&["mv", "after.txt", "before.txt"]);
     repo.commit_all("back");
-    let undone = read();
+    let undone = read(hint);
     assert_eq!(undone.original_content, undone.modified_content);
 }
 
