@@ -338,3 +338,20 @@ fn a_second_edit_invalidates_add_delete_and_rename_counts() {
         assert!(review_patch(&root, &scope, &facts).is_err(), "{path}");
     }
 }
+
+#[test]
+fn a_staged_type_change_with_one_of_two_sections_is_partial() {
+    let repo = TestRepo::new();
+    let path = "README.md";
+    repo.write("target", "destination");
+    let id = repo.git(&["hash-object", "-w", "target"]);
+    repo.git(&["update-index", "--cacheinfo", "120000", id.trim(), path]);
+    let file = crate::modules::git::review_tests::file_diff(&repo, &GitDiffScope::Staged, path);
+    assert_eq!(file.status, FileStatus::TypeChanged);
+    assert!(file.truncated && !file.unchanged);
+    assert_eq!((file.added, file.removed), (1, 1));
+    assert_eq!(file.hunks[0].lines[0].text, b"destination");
+    let text = file.contents.unwrap();
+    assert_eq!(text.original, "# demo\n");
+    assert_eq!(text.modified, "destination");
+}
