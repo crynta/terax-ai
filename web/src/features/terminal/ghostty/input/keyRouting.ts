@@ -204,6 +204,17 @@ export function routeKeyDown(
       return { kind: "key", key: mapped, utf8: text };
   }
 
+  if (
+    ctx.isMac &&
+    ((event.code === "Backspace" && key === "Delete") ||
+      (event.code === "ArrowLeft" && key === "Home") ||
+      (event.code === "ArrowRight" && key === "End") ||
+      (event.code === "ArrowUp" && key === "PageUp") ||
+      (event.code === "ArrowDown" && key === "PageDown"))
+  ) {
+    return { kind: "key", key: KEY_MAP[key] };
+  }
+
   const printable =
     key.length === 1 &&
     !event.metaKey &&
