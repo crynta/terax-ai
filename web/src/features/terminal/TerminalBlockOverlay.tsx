@@ -54,7 +54,8 @@ const EMPTY: VisibleBlocks = { blocks: [], sticky: null, generation: 0 };
 function formatDuration(ms: number): string | null {
   if (!Number.isFinite(ms) || ms <= 0) return null;
   if (ms < 1000) return `${ms}ms`;
-  if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
+  const tenths = Math.round(ms / 100);
+  if (tenths < 100) return `${(tenths / 10).toFixed(1)}s`;
   const seconds = Math.round(ms / 1000);
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);

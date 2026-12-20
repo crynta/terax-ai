@@ -39,7 +39,11 @@ const mocks = vi.hoisted(() => {
       focus: vi.fn(),
       watermark: () => "hidden",
       controller: {
-        visibleBlocks: () => ({ blocks: [block], sticky: null, generation: 0 }),
+        visibleBlocks: vi.fn(() => ({
+          blocks: [block],
+          sticky: null,
+          generation: 0,
+        })),
         readOutputById: vi.fn().mockResolvedValue("foo\nbar"),
         searchBlock: vi.fn(),
         revealMatch: vi.fn(),
@@ -80,6 +84,29 @@ async function chooseAction(label: string) {
   fireEvent.click(await screen.findByRole("menuitem", { name: label }));
   flush();
 }
+
+it.each([
+  [1_150, "1.2s"],
+  [9_950, "10s"],
+  [59_499, "59s"],
+  [59_500, "1m"],
+  [119_600, "2m"],
+  [3_599_499, "59m 59s"],
+  [3_599_500, "1h"],
+  [7_169_999, "1h 59m"],
+  [7_170_000, "2h"],
+])("shows a %i ms command as %s", (duration, label) => {
+  const { visibleBlocks } = mocks.state.controller;
+  const viewport = visibleBlocks();
+  const block = viewport.blocks[0];
+  visibleBlocks.mockReturnValueOnce({
+    ...viewport,
+    blocks: [{ ...block, finishedAt: block.startedAt + duration }],
+  });
+  render(() => <TerminalBlockOverlay leafId={7} visible />);
+  flush();
+  expect(screen.getByText(label)).toBeDefined();
+});
 
 it("copies command and native output, restores prompt focus, and forwards attachments", async () => {
   const onAttachToChat = vi.fn();
