@@ -105,6 +105,16 @@ fn refresh_restarts_the_stream_and_a_bridge_rejects_other_terminals() {
 }
 
 #[test]
+fn link_compaction_counts_only_growth_since_the_last_reset() {
+    let retained = (MAX_LINK_BYTES + 1, MAX_LINKS + 1);
+    let bytes = retained.0 + MAX_LINK_BYTES;
+    let count = retained.1 + MAX_LINKS;
+    assert!(!links_need_compaction(bytes, count, retained));
+    assert!(links_need_compaction(bytes + 1, retained.1, retained));
+    assert!(links_need_compaction(retained.0, count + 1, retained));
+}
+
+#[test]
 fn compacting_the_link_table_resends_the_rows_the_receiver_cleared() {
     let mut terminal = Terminal::new(8, 3, 100).unwrap();
     terminal.write(b"\x1b]8;;https://example.com\x1b\\abc\x1b]8;;\x1b\\");

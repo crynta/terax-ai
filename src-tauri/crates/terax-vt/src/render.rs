@@ -10,6 +10,8 @@ use terax_vt_sys::*;
 use crate::{Terminal, frame::RenderFrame};
 
 const MAX_GLYPHS: usize = 16 * 1024;
+const MAX_LINK_BYTES: usize = 64 * 1024;
+const MAX_LINKS: usize = 4 * 1024;
 const MAX_GLYPH_WORDS: usize = 256 * 1024;
 const MAX_CLUSTER: usize = 1024;
 const KITTY_PLACEHOLDER: u32 = 0x10eeee;
@@ -170,6 +172,15 @@ impl GlyphTable {
     }
 }
 
+fn links_need_compaction(
+    bytes: usize,
+    count: usize,
+    (retained_bytes, retained_count): (usize, usize),
+) -> bool {
+    bytes.saturating_sub(retained_bytes) > MAX_LINK_BYTES
+        || count.saturating_sub(retained_count) > MAX_LINKS
+}
+
 pub struct RenderBridge {
     native: NativeRender,
     cell_layout: &'static CellLayout,
@@ -275,7 +286,7 @@ impl RenderBridge {
         terminal: GhosttyTerminal,
     ) -> Result<(Cursor, usize, usize, bool, bool), RenderError> {
         let state = self.native.state;
-        let (mut rows, mut cols, mut dirty) = (0u16, 0u16, 0 as GhosttyRenderStateDirty);
+        let (mut rows, mut cols) = (0u16, 0u16);
         // All-zero values of the C structs are valid, including flags and color tags.
         let mut colors: GhosttyRenderStateColors = unsafe { zeroed() };
         colors.size = size_of::<GhosttyRenderStateColors>();
@@ -288,7 +299,6 @@ impl RenderBridge {
             for (key, value) in [
                 (GHOSTTY_RENDER_STATE_DATA_ROWS, out(&mut rows)),
                 (GHOSTTY_RENDER_STATE_DATA_COLS, out(&mut cols)),
-                (GHOSTTY_RENDER_STATE_DATA_DIRTY, out(&mut dirty)),
                 (GHOSTTY_RENDER_STATE_DATA_COLORS, out(&mut colors)),
                 (GHOSTTY_RENDER_STATE_DATA_CURSOR, out(&mut cursor)),
             ] {
@@ -310,31 +320,22 @@ impl RenderBridge {
             self.blinking_cells = 0;
         }
         let mut glyph_start = self.glyphs.entries.len();
-        let over_link_limit = self.link_bytes > 64 * 1024 || self.links.len() > 4 * 1024;
-        let link_growth = self.link_bytes > self.link_compacted.0.saturating_add(64 * 1024)
-            || self.links.len() > self.link_compacted.1.saturating_add(1024);
-        let mut links_reset = full_damage || (over_link_limit && link_growth);
+        let mut links_reset = full_damage
+            || links_need_compaction(self.link_bytes, self.links.len(), self.link_compacted);
         let mut link_start = self.links.len();
         if links_reset {
             self.reset_links();
             link_start = 0;
         }
 
-        let rewrite_all = full_damage || (links_reset && dirty != GHOSTTY_RENDER_STATE_DIRTY_FULL);
-        if !self.write_rows(
-            terminal,
-            &colors,
-            rewrite_all,
-            full_damage || links_reset,
-            false,
-        )? {
+        if !self.write_rows(terminal, &colors, links_reset, false)? {
             self.reset_glyphs();
             self.reset_links();
             glyph_start = 0;
             link_start = 0;
             full_damage = true;
             links_reset = true;
-            self.write_rows(terminal, &colors, true, true, true)?;
+            self.write_rows(terminal, &colors, true, true)?;
         }
         if links_reset {
             self.link_compacted = (self.link_bytes, self.links.len());
@@ -377,7 +378,6 @@ impl RenderBridge {
         terminal: GhosttyTerminal,
         colors: &GhosttyRenderStateColors,
         rewrite_all: bool,
-        invalidate_all: bool,
         allow_overflow: bool,
     ) -> Result<bool, RenderError> {
         self.damaged_rows.clear();
@@ -455,7 +455,7 @@ impl RenderBridge {
                     spaces: None,
                     selection,
                 };
-                let mut damaged = invalidate_all;
+                let mut damaged = rewrite_all;
 
                 let mut cells = cells;
                 check(ghostty_render_state_row_get(
