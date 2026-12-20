@@ -83,7 +83,14 @@ fn copy_batch(
     rename_on_conflict: bool,
 ) -> Result<CopyResult, String> {
     let dest = copy_destination(dest_dir, root, workspace, registry)?;
-    copy_to_directory(sources, dest_dir, &dest, index, rename_on_conflict)
+    copy_to_directory(
+        sources,
+        dest_dir,
+        &dest,
+        workspace,
+        index,
+        rename_on_conflict,
+    )
 }
 
 /// Copies into an already-authorized canonical destination while using the
@@ -92,6 +99,7 @@ pub(crate) fn copy_to_directory(
     sources: Vec<String>,
     dest_dir: &str,
     dest: &Path,
+    workspace: &WorkspaceEnv,
     index: &FileIndexState,
     rename_on_conflict: bool,
 ) -> Result<CopyResult, String> {
@@ -100,7 +108,13 @@ pub(crate) fn copy_to_directory(
     }
     let mut result = CopyResult::default();
     for source in sources {
-        match copy_item(Path::new(&source), dest, rename_on_conflict) {
+        let path = Path::new(&source);
+        let path = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            resolve_path(&source, workspace)
+        };
+        match copy_item(&path, dest, rename_on_conflict) {
             Ok(name) => result
                 .created
                 .push(to_canon(Path::new(dest_dir).join(name))),

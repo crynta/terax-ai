@@ -600,6 +600,7 @@ fn copy_into(
         sources,
         &dest_dir,
         &dest,
+        &root.workspace,
         &app.state::<FileIndexState>(),
         rename_on_conflict,
     )?;

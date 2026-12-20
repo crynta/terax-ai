@@ -282,3 +282,32 @@ fn wsl_drvfs_results_keep_workspace_paths() {
     assert!(result.failed.is_empty());
     assert_eq!(result.created, [format!("{wsl}/a")]);
 }
+
+#[cfg(windows)]
+#[test]
+fn wsl_drvfs_sources_are_resolved_before_copying() {
+    let src = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    std::fs::write(src.path().join("a"), b"a").unwrap();
+    let source = s(std::fs::canonicalize(src.path().join("a")).unwrap());
+    let source = format!("/mnt/{}{}", source[..1].to_ascii_lowercase(), &source[2..]);
+    let host = s(std::fs::canonicalize(dest.path()).unwrap());
+    let wsl = format!("/mnt/{}{}", host[..1].to_ascii_lowercase(), &host[2..]);
+    let registry = WorkspaceRegistry::default();
+    registry.authorize(dest.path()).unwrap();
+    let result = copy_batch(
+        vec![source],
+        &wsl,
+        &wsl,
+        &WorkspaceEnv::Wsl {
+            distro: "Ubuntu".into(),
+        },
+        &registry,
+        &FileIndexState::default(),
+        false,
+    )
+    .unwrap();
+    assert!(result.failed.is_empty(), "{:?}", result.failed);
+    assert_eq!(result.created, [format!("{wsl}/a")]);
+    assert_eq!(std::fs::read(dest.path().join("a")).unwrap(), b"a");
+}
