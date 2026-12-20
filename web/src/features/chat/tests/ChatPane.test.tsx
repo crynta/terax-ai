@@ -675,6 +675,49 @@ it("shows native usage and a priced session", async () => {
   expect(screen.getByText("$0.12")).toBeDefined();
 });
 
+it("sizes the meter with the endpoint's limit", async () => {
+  const view = fixture(
+    { models: () => [{ id: "compat-ep", name: "Custom endpoint" }] },
+    undefined,
+    {
+      settings: {
+        defaultModelId: "compat-ep",
+        customEndpoints: [
+          {
+            id: "ep",
+            name: "Custom endpoint",
+            baseURL: "https://api.example.com/v1",
+            modelId: "llama-3.3-70b",
+            contextLimit: 10_000,
+          },
+        ],
+      } as Settings_Serialize,
+    },
+  );
+  await view.findByText("Ask Terax anything");
+  fireEvent.input(view.getByRole("textbox", { name: "Message" }), {
+    target: { value: "Measure context" },
+  });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Send" }));
+  view.publish([
+    step,
+    delta("Done"),
+    {
+      type: "wire",
+      value: {
+        type: "usage",
+        data: { inputTokens: 5_000, outputTokens: 10, cachedInputTokens: 0 },
+      },
+    },
+  ]);
+  await waitFor(() =>
+    expect(
+      view.getByRole("button", { name: "Model context usage" }).textContent,
+    ).toContain("50%"),
+  );
+});
+
 it("offers the terminal action for a settled shell fence when a terminal is available", async () => {
   const run = vi.fn();
   const view = fixture({}, run);

@@ -9,7 +9,11 @@ import type {
   WorkspaceEnv,
 } from "@/core/commands";
 import { cn } from "@/core/utils";
-import { getModelContextLimit, type ProviderId } from "@/features/chat/config";
+import {
+  endpointContextLimit,
+  getModelContextLimit,
+  type ProviderId,
+} from "@/features/chat/config";
 import { Button } from "@/ui/button";
 import { Popover } from "@/ui/Popover";
 import { DropdownMenu } from "@/ui/menu-popup";
@@ -1134,7 +1138,9 @@ function ChatSession(
           }
           limit={getModelContextLimit(
             modelId(),
-            props.settings?.openaiCompatibleContextLimit ?? undefined,
+            endpointContextLimit(modelId(), props.settings?.customEndpoints) ??
+              props.settings?.openaiCompatibleContextLimit ??
+              undefined,
           )}
         />
       </Portal>
