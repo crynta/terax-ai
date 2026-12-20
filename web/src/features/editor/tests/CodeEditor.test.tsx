@@ -226,6 +226,41 @@ test("applies a lazy grammar and disables syntax for large files", async () => {
   });
 });
 
+test("names the editor textbox and honors a pane override", () => {
+  let current: EditorView | null = null;
+  const mounted = render(() => (
+    <CodeEditor
+      path="/tmp/notes.txt"
+      content="one"
+      size={3}
+      onViewChange={(view) => {
+        current = view;
+      }}
+    />
+  ));
+  flush();
+  const first = current as EditorView | null;
+  if (!first) throw new Error("Editor was not mounted");
+  expect(first.contentDOM.getAttribute("aria-label")).toBe("File editor");
+  mounted.unmount();
+
+  render(() => (
+    <CodeEditor
+      path="/tmp/notes.txt"
+      content="one"
+      size={3}
+      ariaLabel="File diff"
+      onViewChange={(view) => {
+        current = view;
+      }}
+    />
+  ));
+  flush();
+  const second = current as EditorView | null;
+  if (!second) throw new Error("Editor was not mounted");
+  expect(second.contentDOM.getAttribute("aria-label")).toBe("File diff");
+});
+
 test("updates font size without rebuilding the editor", () => {
   const [fontSize, setFontSize] = createSignal(13);
   const onViewChange = vi.fn();

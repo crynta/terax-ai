@@ -929,6 +929,18 @@ export function getModelContextLimit(
   return MODEL_CONTEXT_LIMITS[modelId] ?? 128_000;
 }
 
+type ContextLimitEndpoint = { id: string; contextLimit?: number | null };
+
+export function endpointContextLimit(
+  modelId: string | undefined,
+  endpoints: readonly ContextLimitEndpoint[] | undefined,
+): number | undefined {
+  if (!modelId || !isCompatModelId(modelId) || !endpoints) return undefined;
+  const id = endpointIdFromCompatModel(modelId);
+  const endpoint = endpoints.find((item) => item.id === id);
+  return endpoint?.contextLimit ?? undefined;
+}
+
 export type ModelPricing = {
   input: number;
   output: number;
