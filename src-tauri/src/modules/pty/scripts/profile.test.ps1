@@ -54,3 +54,25 @@ $global:__terax_block_seen = $true
 if (-not (prompt).Contains("`n`n")) {
     throw 'Reloading the profile reset the block prompt'
 }
+
+$global:__terax_readline_done = $false
+function global:PSConsoleHostReadLine {
+    ('a' * 255) + [char]::ConvertFromUtf32(0x1F600) + 'b'
+}
+__terax_install_readline
+$captured = [System.IO.StringWriter]::new()
+$previous = [Console]::Out
+[Console]::SetOut($captured)
+try {
+    $line = PSConsoleHostReadLine
+} finally {
+    [Console]::SetOut($previous)
+}
+$esc = [char]27
+$expected = "$esc]133;C;$('a' * 255)$esc\"
+if (-not [string]::Equals($captured.ToString(), $expected, [StringComparison]::Ordinal)) {
+    throw 'The command label was cut inside a surrogate pair'
+}
+if ($line -cne (('a' * 255) + [char]::ConvertFromUtf32(0x1F600) + 'b')) {
+    throw 'Truncating the label changed the submitted command'
+}
