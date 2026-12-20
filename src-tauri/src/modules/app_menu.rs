@@ -18,12 +18,7 @@ fn is_guarded_quit(id: &MenuId) -> bool {
     id == GUARDED_QUIT_MENU_ID
 }
 
-// Tauri installs Cmd+W twice, under File and Window. A focused iframe
-// cannot forward its keydown to the parent, so either native item can
-// otherwise close the whole window before the tab shortcut runs.
 fn install_close_items<R: Runtime>(app: &AppHandle<R>, menu: &Menu<R>) -> tauri::Result<()> {
-    // The File menu has no stable ID. Compare predefined actions with the
-    // platform's own title, which may lose its mnemonic when attached.
     let close_title = PredefinedMenuItem::close_window(app, None)?
         .text()?
         .replace('&', "");

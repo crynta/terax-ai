@@ -83,8 +83,6 @@ export function installShortcuts(options: {
       handlers[id]?.(event);
     };
     window.addEventListener("keydown", dispatch, true);
-    // A cross-origin preview owns its keyboard events. Route the native
-    // shortcut through the same overrides and disabled checks as keydown.
     let disposed = false;
     let unlisten: (() => void) | undefined;
     if (IS_MAC && isTauri()) {
