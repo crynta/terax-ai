@@ -46,13 +46,15 @@ $captured = [System.IO.StringWriter]::new()
 $previous = [Console]::Out
 [Console]::SetOut($captured)
 try {
-    $null = PSConsoleHostReadLine
+    $line = PSConsoleHostReadLine
 } finally {
     [Console]::SetOut($previous)
 }
-$payload = $captured.ToString()
-$label = $payload.Substring($payload.IndexOf(']133;C;') + 7)
-$label = $label.Substring(0, $label.IndexOf([string][char]27))
-if ($label -ne ('a' * 255)) {
+$esc = [char]27
+$expected = "$esc]133;C;$('a' * 255)$esc\"
+if (-not [string]::Equals($captured.ToString(), $expected, [StringComparison]::Ordinal)) {
     throw 'The command label was cut inside a surrogate pair'
+}
+if ($line -cne (('a' * 255) + [char]::ConvertFromUtf32(0x1F600) + 'b')) {
+    throw 'Truncating the label changed the submitted command'
 }
