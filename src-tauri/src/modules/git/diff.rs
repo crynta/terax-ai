@@ -383,7 +383,11 @@ struct RawRecord {
 /// `added\tremoved\t` followed by two path tokens for renames). Records are
 /// matched by new path, so the order of the two blocks never matters.
 pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
-    let mut tokens = input.split(|b| *b == 0).peekable();
+    let complete = input
+        .iter()
+        .rposition(|b| *b == 0)
+        .map_or(&[][..], |end| &input[..end]);
+    let mut tokens = complete.split(|b| *b == 0).peekable();
     let mut records: Vec<RawRecord> = Vec::new();
 
     while let Some(token) = tokens.peek().copied() {
@@ -409,6 +413,9 @@ pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
         } else {
             (None, first)
         };
+        if path.is_empty() || old_path.as_deref() == Some("") {
+            break;
+        }
         records.push(RawRecord {
             status,
             path,
@@ -418,8 +425,7 @@ pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
         });
     }
 
-    let mut counts: std::collections::HashMap<String, (Option<u32>, Option<u32>)> =
-        std::collections::HashMap::new();
+    let mut counts = std::collections::HashMap::new();
     while let Some(token) = tokens.next() {
         if token.is_empty() {
             continue;
@@ -427,7 +433,9 @@ pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
         let mut cols = token.splitn(3, |b| *b == b'\t');
         let added = cols.next().unwrap_or_default();
         let removed = cols.next().unwrap_or_default();
-        let inline_path = cols.next().unwrap_or_default();
+        let Some(inline_path) = cols.next() else {
+            break;
+        };
         let parse = |col: &[u8]| -> Option<u32> { std::str::from_utf8(col).ok()?.parse().ok() };
         let path = if inline_path.is_empty() {
             tokens.next();
@@ -435,21 +443,25 @@ pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
         } else {
             text(inline_path)
         };
-        counts.insert(path, (parse(added), parse(removed)));
+        let value = match (parse(added), parse(removed)) {
+            (Some(a), Some(r)) => (a, r, false),
+            _ if added == b"-" && removed == b"-" => (0, 0, true),
+            _ => continue,
+        };
+        counts.insert(path, value);
     }
 
     records
         .into_iter()
         .map(|record| {
             let known = counts.get(&record.path).copied();
-            let (added, removed) = known.unwrap_or((Some(0), Some(0)));
-            let binary = known.is_some_and(|(a, r)| a.is_none() && r.is_none());
+            let (added, removed, binary) = known.unwrap_or_default();
             DiffFileSummary {
                 path: record.path,
                 old_path: record.old_path,
                 status: record.status,
-                added: added.unwrap_or(0),
-                removed: removed.unwrap_or(0),
+                added,
+                removed,
                 binary,
                 submodule: record.submodule,
                 symlink: record.symlink,

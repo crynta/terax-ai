@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::io::Read;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -104,7 +105,22 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
             let parent = resolve_commit_opt(repo, &format!("{id}^1"))?;
             let base = match parent {
                 Some(parent) => parent,
-                None => empty_tree(repo)?,
+                None => {
+                    let object = run(repo, os_args(["cat-file", "commit", &id]))?;
+                    let mut lines = object.stdout.split(|b| *b == b'\n');
+                    if object.exit_code != Some(0)
+                        || object.timed_out
+                        || !lines.next().is_some_and(|line| line.starts_with(b"tree "))
+                        || !lines
+                            .next()
+                            .is_some_and(|line| line.starts_with(b"author "))
+                    {
+                        return Err(GitError::Unsupported(
+                            "The parent commit is unavailable. Check the repository history.",
+                        ));
+                    }
+                    empty_tree(repo)?
+                }
             };
             Ok(ResolvedScope {
                 diff_args: os_args([base.as_str(), id.as_str()]),
@@ -284,11 +300,10 @@ fn tracked_summary(
     } else if output.timed_out {
         return Err(GitError::TimedOut("git diff"));
     }
-    let mut files = parse_raw_numstat_z(&output.stdout);
-    if output.truncated {
-        files.pop();
-    }
-    Ok((files, output.truncated))
+    let files = parse_raw_numstat_z(&output.stdout);
+    let incomplete =
+        !output.stdout.is_empty() && (!output.stdout.ends_with(&[0]) || files.is_empty());
+    Ok((files, output.truncated || incomplete))
 }
 
 /// Untracked, non-ignored files from the top-level, and whether the list was cut.
@@ -300,19 +315,18 @@ fn list_untracked(repo: &ResolvedGitDirectory) -> Result<(Vec<String>, bool)> {
         DEFAULT_TIMEOUT_SECS,
         UNTRACKED_LIST_CAP_BYTES,
     )?;
-    if output.timed_out {
-        return Err(GitError::TimedOut("git ls-files"));
+    if output.timed_out || !output.truncated {
+        ensure_success(&output, "git ls-files failed")?;
     }
     let mut paths: Vec<String> = output
         .stdout
-        .split(|b| *b == 0)
+        .split_inclusive(|b| *b == 0)
+        .filter_map(|path| path.strip_suffix(&[0]))
         .filter(|p| !p.is_empty())
         .map(|p| String::from_utf8_lossy(p).into_owned())
         .collect();
-    let mut truncated = output.truncated;
-    if truncated {
-        paths.pop();
-    }
+    let mut truncated =
+        output.truncated || (!output.stdout.is_empty() && !output.stdout.ends_with(&[0]));
     if paths.len() > MAX_UNTRACKED_FILES {
         paths.truncate(MAX_UNTRACKED_FILES);
         truncated = true;
@@ -335,10 +349,10 @@ fn read_untracked(local_root: &Path, rel: &str, max: u64) -> UntrackedRead {
         return UntrackedRead::Missing;
     };
     if meta.file_type().is_symlink() {
-        let target = std::fs::read_link(&path)
-            .map(|t| t.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        return UntrackedRead::Symlink(target);
+        return match std::fs::read_link(&path) {
+            Ok(target) => UntrackedRead::Symlink(target.to_string_lossy().into_owned()),
+            Err(_) => UntrackedRead::Missing,
+        };
     }
     if meta.is_dir() {
         return UntrackedRead::Directory;
@@ -349,7 +363,6 @@ fn read_untracked(local_root: &Path, rel: &str, max: u64) -> UntrackedRead {
     if meta.len() > max {
         // Still sniff the head so a huge binary is reported as binary.
         if let Ok(mut file) = std::fs::File::open(&path) {
-            use std::io::Read;
             let mut head = vec![0u8; diff::BINARY_SNIFF_BYTES];
             if let Ok(n) = file.read(&mut head) {
                 if looks_binary(&head[..n]) {
@@ -359,9 +372,12 @@ fn read_untracked(local_root: &Path, rel: &str, max: u64) -> UntrackedRead {
         }
         return UntrackedRead::Large;
     }
-    match std::fs::read(&path) {
-        Ok(bytes) if looks_binary(&bytes) => UntrackedRead::Binary,
-        Ok(bytes) => UntrackedRead::Text(bytes),
+    let mut bytes = Vec::new();
+    match std::fs::File::open(&path).and_then(|file| file.take(max + 1).read_to_end(&mut bytes)) {
+        Ok(len) if len as u64 > max => UntrackedRead::Large,
+        Ok(len) if len as u64 != meta.len() => UntrackedRead::Missing,
+        Ok(_) if looks_binary(&bytes) => UntrackedRead::Binary,
+        Ok(_) => UntrackedRead::Text(bytes),
         Err(_) => UntrackedRead::Missing,
     }
 }
@@ -460,10 +476,13 @@ impl GitFileDiff {
 }
 
 enum SideContent {
-    Missing,
     Binary,
     TooLarge,
     Text(String),
+}
+
+fn incomplete_diff() -> GitError {
+    GitError::Unsupported("Git could not read the complete change. Refresh the diff.")
 }
 
 fn read_rev_side(repo: &ResolvedGitDirectory, spec: &str) -> Result<SideContent> {
@@ -471,21 +490,30 @@ fn read_rev_side(repo: &ResolvedGitDirectory, spec: &str) -> Result<SideContent>
     if size.timed_out {
         return Err(GitError::TimedOut("git cat-file"));
     }
-    if size.exit_code != Some(0) {
-        return Ok(SideContent::Missing);
+    if size.exit_code != Some(0) || size.truncated {
+        return Err(incomplete_diff());
     }
-    let bytes: u64 = stdout_text(&size).parse().unwrap_or(0);
+    let bytes: u64 = stdout_text(&size).parse().map_err(|_| incomplete_diff())?;
     if bytes > CONTENT_CAP_BYTES {
         return Ok(SideContent::TooLarge);
     }
-    let blob = run(repo, os_args(["cat-file", "blob", spec]))?;
-    if blob.exit_code != Some(0) || blob.truncated {
-        return Ok(SideContent::Missing);
+    let blob = run_git_capped(
+        &repo.workspace,
+        Some(&repo.git_path),
+        os_args(["cat-file", "blob", spec]),
+        DEFAULT_TIMEOUT_SECS,
+        CONTENT_CAP_BYTES as usize,
+    )?;
+    if blob.timed_out {
+        return Err(GitError::TimedOut("git cat-file"));
+    }
+    if blob.exit_code != Some(0) || blob.truncated || blob.stdout.len() as u64 != bytes {
+        return Err(incomplete_diff());
     }
     Ok(match decode_text(blob.stdout) {
         TextSource::Text(text) => SideContent::Text(text),
         TextSource::Binary => SideContent::Binary,
-        TextSource::Missing => SideContent::Missing,
+        TextSource::Missing => return Err(incomplete_diff()),
     })
 }
 
@@ -498,12 +526,13 @@ fn read_side(repo: &ResolvedGitDirectory, side: &DiffSide, path: &str) -> Result
             match read_untracked(&repo.local_path, path, CONTENT_CAP_BYTES) {
                 UntrackedRead::Text(bytes) => match decode_text(bytes) {
                     TextSource::Text(text) => SideContent::Text(text),
-                    _ => SideContent::Missing,
+                    TextSource::Binary => SideContent::Binary,
+                    TextSource::Missing => return Err(incomplete_diff()),
                 },
                 UntrackedRead::Symlink(target) => SideContent::Text(target),
                 UntrackedRead::Large => SideContent::TooLarge,
                 UntrackedRead::Binary => SideContent::Binary,
-                UntrackedRead::Missing | UntrackedRead::Directory => SideContent::Missing,
+                UntrackedRead::Missing | UntrackedRead::Directory => return Err(incomplete_diff()),
             },
         ),
     }
@@ -512,15 +541,28 @@ fn read_side(repo: &ResolvedGitDirectory, side: &DiffSide, path: &str) -> Result
 fn load_contents(
     repo: &ResolvedGitDirectory,
     scope: &ResolvedScope,
-    path: &str,
-    old_path: Option<&str>,
+    file: &DiffFileSummary,
+    untracked_text: Option<Vec<u8>>,
 ) -> Result<(Option<FileContents>, Option<ContentsOmitted>)> {
-    let original = read_side(repo, &scope.from, old_path.unwrap_or(path))?;
-    let modified = read_side(repo, &scope.to, path)?;
+    let original = match file.status {
+        FileStatus::Added | FileStatus::Untracked => SideContent::Text(String::new()),
+        _ => read_side(
+            repo,
+            &scope.from,
+            file.old_path.as_deref().unwrap_or(&file.path),
+        )?,
+    };
+    let modified = match file.status {
+        FileStatus::Deleted => SideContent::Text(String::new()),
+        FileStatus::Untracked => match untracked_text {
+            Some(bytes) => SideContent::Text(String::from_utf8_lossy(&bytes).into_owned()),
+            None => SideContent::TooLarge,
+        },
+        _ => read_side(repo, &scope.to, &file.path)?,
+    };
     let omitted = |reason| Ok((None, Some(reason)));
     let text = |side: SideContent| match side {
         SideContent::Text(text) => Ok(text),
-        SideContent::Missing => Ok(String::new()),
         SideContent::Binary => Err(ContentsOmitted::Binary),
         SideContent::TooLarge => Err(ContentsOmitted::TooLarge),
     };
@@ -530,10 +572,10 @@ fn load_contents(
     }
 }
 
-/// Everything about one file in a scope except its contents.
 struct FileFacts {
     summary: DiffFileSummary,
     untracked: bool,
+    untracked_text: Option<Vec<u8>>,
 }
 
 fn file_facts(
@@ -544,11 +586,18 @@ fn file_facts(
 ) -> Result<Option<FileFacts>> {
     let mut specs = vec![path.to_string()];
     specs.extend(old_path.map(str::to_string));
-    let (files, _) = tracked_summary(repo, scope, &specs)?;
+    let (files, truncated) = tracked_summary(repo, scope, &specs)?;
+    if truncated {
+        return Err(incomplete_diff());
+    }
     if let Some(summary) = files.into_iter().find(|f| f.path == path) {
+        if summary.approximate {
+            return Err(incomplete_diff());
+        }
         return Ok(Some(FileFacts {
             summary,
             untracked: false,
+            untracked_text: None,
         }));
     }
     if !scope.untracked {
@@ -567,6 +616,9 @@ fn file_facts(
         ]),
         "git ls-files failed",
     )?;
+    if listed.truncated || (!listed.stdout.is_empty() && !listed.stdout.ends_with(&[0])) {
+        return Err(incomplete_diff());
+    }
     // `ls-files` lists every untracked file under a directory pathspec, so a
     // directory would otherwise pass for an untracked file. Only an entry that
     // is exactly this path counts.
@@ -578,18 +630,25 @@ fn file_facts(
         return Ok(None);
     }
     let mut summary = untracked_entry(path);
-    match read_untracked(&repo.local_path, path, UNTRACKED_COUNT_FILE_MAX) {
-        UntrackedRead::Text(bytes) => summary.added = count_lines(&bytes),
+    let mut untracked_text = None;
+    match read_untracked(&repo.local_path, path, CONTENT_CAP_BYTES) {
+        UntrackedRead::Text(bytes) => {
+            summary.added = count_lines(&bytes);
+            untracked_text = Some(bytes);
+        }
         UntrackedRead::Binary => summary.binary = true,
-        UntrackedRead::Symlink(_) => {
+        UntrackedRead::Symlink(target) => {
             summary.symlink = true;
             summary.added = 1;
+            untracked_text = Some(target.into_bytes());
         }
-        _ => summary.approximate = true,
+        UntrackedRead::Large => summary.approximate = true,
+        UntrackedRead::Missing | UntrackedRead::Directory => return Err(incomplete_diff()),
     }
     Ok(Some(FileFacts {
         summary,
         untracked: true,
+        untracked_text,
     }))
 }
 
@@ -606,16 +665,10 @@ fn fetch_parsed(
     old_path: Option<&str>,
 ) -> Result<(ParsedFileDiff, bool)> {
     if facts.untracked {
-        return Ok(
-            match read_untracked(&repo.local_path, &facts.summary.path, CONTENT_CAP_BYTES) {
-                UntrackedRead::Text(bytes) => {
-                    let (parsed, cut) = diff::synthesize_added_file(&bytes, MAX_SYNTH_LINES);
-                    (parsed, cut)
-                }
-                UntrackedRead::Large => (ParsedFileDiff::default(), true),
-                _ => (ParsedFileDiff::default(), false),
-            },
-        );
+        return Ok(match &facts.untracked_text {
+            Some(bytes) => diff::synthesize_added_file(bytes, MAX_SYNTH_LINES),
+            None => (ParsedFileDiff::default(), facts.summary.approximate),
+        });
     }
     let mut specs = vec![facts.summary.path.clone()];
     specs.extend(old_path.map(str::to_string));
@@ -626,7 +679,7 @@ fn fetch_parsed(
         DEFAULT_TIMEOUT_SECS,
         PATCH_CAP_BYTES,
     )?;
-    if !output.truncated {
+    if output.timed_out || !output.truncated {
         ensure_success(&output, "git diff failed")?;
     }
     let mut parsed = parse_file_patch(&output, &facts.summary.path);
@@ -680,7 +733,7 @@ pub fn diff_file(
     let (parsed, cut) = if skip_patch {
         (ParsedFileDiff::default(), false)
     } else {
-        fetch_parsed(&repo, &resolved, &facts, old_rel.as_deref())?
+        fetch_parsed(&repo, &resolved, &facts, summary.old_path.as_deref())?
     };
     let binary = summary.binary || parsed.binary;
     let (contents, contents_omitted) = if !include_contents {
@@ -690,12 +743,7 @@ pub fn diff_file(
     } else if summary.submodule {
         (None, Some(ContentsOmitted::Submodule))
     } else {
-        load_contents(
-            &repo,
-            &resolved,
-            &summary.path,
-            summary.old_path.as_deref().or(old_rel.as_deref()),
-        )?
+        load_contents(&repo, &resolved, summary, facts.untracked_text)?
     };
     let (added, removed) = (summary.added, summary.removed);
     let fingerprint = diff::fingerprint(&parsed.hunks);
