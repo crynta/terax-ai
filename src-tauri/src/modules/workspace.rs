@@ -534,15 +534,10 @@ pub fn wsl_path_to_host(distro: &str, path: &str) -> PathBuf {
 #[cfg(windows)]
 pub fn decode_command_output(bytes: &[u8]) -> String {
     if let Ok(text) = std::str::from_utf8(bytes) {
-        if !text.contains('\0') {
+        if !bytes.chunks_exact(2).any(|pair| pair[1] == 0) {
             return text.to_owned();
         }
     }
-    decode_wsl_output(bytes)
-}
-
-#[cfg(windows)]
-fn decode_wsl_output(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xff, 0xfe]) || looks_utf16le(bytes) {
         let start = if bytes.starts_with(&[0xff, 0xfe]) {
             2
@@ -566,11 +561,11 @@ fn looks_utf16le(bytes: &[u8]) -> bool {
     if pairs.iter().filter(|pair| pair[1] == 0).count() * 2 >= pairs.len() {
         return true;
     }
-    if std::str::from_utf8(bytes).is_ok()
-        && pairs
-            .iter()
-            .any(|[_, high]| !high.is_ascii_control() || high.is_ascii_whitespace())
-    {
+    let control_high = pairs
+        .iter()
+        .filter(|pair| pair[1].is_ascii_control() && !pair[1].is_ascii_whitespace())
+        .count();
+    if std::str::from_utf8(bytes).is_ok() && control_high * 2 <= pairs.len() {
         return false;
     }
     char::decode_utf16(pairs.iter().copied().map(u16::from_le_bytes))

@@ -46,6 +46,7 @@ pub struct Captured {
 struct Drained {
     bytes: Vec<u8>,
     truncated: bool,
+    eof: bool,
 }
 
 struct Reader {
@@ -64,7 +65,12 @@ fn drain<R: Read>(
     let mut buf = [0u8; READ_CHUNK];
     loop {
         match reader.read(&mut buf) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => {
+                shared.lock().unwrap_or_else(|e| e.into_inner()).eof = true;
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
             Ok(n) => {
                 let mut out = shared.lock().unwrap_or_else(|e| e.into_inner());
                 let take = cap.saturating_sub(out.bytes.len()).min(n);
@@ -105,7 +111,9 @@ fn spawn_reader<R: Read + Send + 'static>(
 /// stays bounded by `cap` and exits on its own when the pipe finally closes.
 fn collect(reader: &Reader, grace: Duration) -> Drained {
     let _ = reader.done.recv_timeout(grace);
-    std::mem::take(&mut *reader.shared.lock().unwrap_or_else(|e| e.into_inner()))
+    let mut out = std::mem::take(&mut *reader.shared.lock().unwrap_or_else(|e| e.into_inner()));
+    out.truncated |= !out.eof;
+    out
 }
 
 /// `cmd` must already pipe stdout and stderr. Blocks the calling thread, so run
