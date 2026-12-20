@@ -1,5 +1,5 @@
 import { notifyRepositoryChanged, requestFileRefresh } from "@/core/gitChanges";
-import { watchRepository } from "@/core/gitWatch";
+import { observeRepositoryHead, watchRepository } from "@/core/gitWatch";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const commands = vi.hoisted(() => ({ gitWatch: vi.fn(), gitUnwatch: vi.fn() }));
@@ -130,6 +130,56 @@ it.each(["index", "refs"])(
     }
   },
 );
+
+it("only credits a native head change on the original complete checkout watch", async () => {
+  const stop = watchRepository("/repo", null, vi.fn());
+  await vi.advanceTimersByTimeAsync(100);
+  const changed = events.listen.mock.calls[0][1];
+  const observed = observeRepositoryHead("/repo", { kind: "local" });
+  changed({ payload: { repo: "elsewhere", kinds: ["head"] } });
+  changed({ payload: { repo: "canonical", kinds: ["refs"] } });
+  expect(observed?.()).toBe(false);
+  changed({ payload: { repo: "canonical", kinds: ["head"] } });
+  expect(observed?.()).toBe(true);
+  stop();
+  const close = watchRepository("/repo", null, vi.fn());
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    const current = observeRepositoryHead("/repo", null);
+    const notify = events.listen.mock.calls[1][1];
+    notify({ payload: { repo: "canonical", kinds: ["head"] } });
+    expect(observed?.()).toBe(false);
+    expect(current?.()).toBe(true);
+    notify({
+      payload: { repo: "canonical", kinds: ["worktree"], truncated: true },
+    });
+    expect(current?.()).toBe(false);
+  } finally {
+    close();
+  }
+});
+
+it("waits for a partial watch and still reads a silent mutation at its deadline", async () => {
+  commands.gitWatch.mockResolvedValueOnce({ ...info, truncated: true });
+  const read = vi.fn();
+  const close = watchRepository("/repo", null, read);
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    read.mockClear();
+    notifyRepositoryChanged("/repo", null, "head");
+    await vi.advanceTimersByTimeAsync(349);
+    expect(read).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledExactlyOnceWith(
+      expect.arrayContaining(["head"]),
+    );
+    window.dispatchEvent(new Event("focus"));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    close();
+  }
+});
 
 it("coalesces a discard with its native event and cancels pending work on close", async () => {
   const read = vi.fn();

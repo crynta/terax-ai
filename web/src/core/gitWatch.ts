@@ -13,6 +13,10 @@ function distro(env: WorkspaceEnv | null) {
   return env?.kind === "wsl" ? env.distro : null;
 }
 
+function watchId(root: string, env: WorkspaceEnv | null) {
+  return JSON.stringify([distro(env), root]);
+}
+
 function release(key: string) {
   void commands.gitUnwatch(key).catch(() => {});
 }
@@ -22,6 +26,7 @@ function connect(root: string, env: WorkspaceEnv | null) {
   let started = false;
   let mutation: ReturnType<typeof setTimeout> | undefined;
   let pendingKinds: readonly string[] = MUTATION_KINDS;
+  let headChanges = 0;
   let fallback = true;
   let key: string | undefined;
   let stop: (() => void) | undefined;
@@ -52,7 +57,7 @@ function connect(root: string, env: WorkspaceEnv | null) {
   const off = onRepositoryChanged((repo, source, reason) => {
     if (repo !== root || distro(env) !== distro(source)) return;
     if (reason === "refresh") refreshAll();
-    else if (fallback) refresh(reason === "head" ? ALL_KINDS : MUTATION_KINDS);
+    else if (!key) refresh(reason === "head" ? ALL_KINDS : MUTATION_KINDS);
     else {
       if (reason === "head") pendingKinds = ALL_KINDS;
       mutation ??= setTimeout(afterMutation, MUTATION_GRACE_MS);
@@ -85,6 +90,7 @@ function connect(root: string, env: WorkspaceEnv | null) {
     }>("terax:git-changed", ({ payload }) => {
       if (key && key === payload.repo) {
         if (payload.truncated) fallback = true;
+        if (payload.kinds?.includes("head")) headChanges++;
         refresh(payload.kinds);
       }
     });
@@ -106,6 +112,10 @@ function connect(root: string, env: WorkspaceEnv | null) {
 
   void start().catch(unavailable);
   return {
+    observeHead() {
+      const before = headChanges;
+      return () => readers.size > 0 && !fallback && before !== headChanges;
+    },
     add(read: Reader) {
       readers.add(read);
       if (started) read();
@@ -124,12 +134,16 @@ function connect(root: string, env: WorkspaceEnv | null) {
   };
 }
 
+export function observeRepositoryHead(root: string, env: WorkspaceEnv | null) {
+  return watches.get(watchId(root, env))?.observeHead();
+}
+
 export function watchRepository(
   root: string,
   env: WorkspaceEnv | null,
   read: Reader,
 ) {
-  const id = JSON.stringify([distro(env), root]);
+  const id = watchId(root, env);
   const watch = watches.get(id) ?? connect(root, env);
   watches.set(id, watch);
   const listener: Reader = (kinds) => read(kinds);

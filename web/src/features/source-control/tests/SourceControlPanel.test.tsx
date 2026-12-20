@@ -22,7 +22,8 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 const { topic } = vi.hoisted(() => ({ topic: vi.fn() }));
 const writeText = vi.hoisted(() => vi.fn(async (_text: string) => {}));
-vi.mock("@tauri-apps/api/event", () => ({ listen: async () => vi.fn() }));
+const events = vi.hoisted(() => ({ listen: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => events);
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText }));
 vi.mock("@tauri-apps/plugin-opener", () => ({
   revealItemInDir: vi.fn(async () => undefined),
@@ -103,6 +104,7 @@ const diff: GitFileDiff_Serialize = {
 };
 
 beforeEach(() => {
+  events.listen.mockReset().mockResolvedValue(vi.fn());
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   vi.stubGlobal(
     "ResizeObserver",
@@ -732,15 +734,89 @@ it("refreshes the captured WSL checkout even if the panel switches before comple
   expect(changed).toHaveBeenCalledExactlyOnceWith("/repo", env, "refresh");
 });
 
-it("refreshes WSL history on commit, pull and checkout but not stage or discard", async () => {
-  const workspace = { kind: "wsl", distro: "Demo" } as const;
-  vi.spyOn(commands, "gitHistoryRemoteWeb").mockResolvedValue(null);
+function mountHistory(workspace: WorkspaceEnv | null) {
+  const remote = vi
+    .spyOn(commands, "gitHistoryRemoteWeb")
+    .mockResolvedValue(null);
   const history = vi.spyOn(commands, "gitHistoryPage").mockResolvedValue({
     commits: [],
     rows: [],
     railWidth: 22,
     nextCursor: null,
   });
+  const log = render(() => (
+    <GitHistoryPane
+      repoRoot="/repo"
+      workspace={workspace}
+      active
+      onOpenFile={vi.fn()}
+    />
+  ));
+  return { log, history, remote };
+}
+
+it.each([
+  { truncated: false, early: "head", reads: 2 },
+  { truncated: false, early: "refs", reads: 3 },
+  { truncated: true, early: "head", reads: 3 },
+  { truncated: false, early: null, reads: 2 },
+  { truncated: true, early: null, reads: 2 },
+])(
+  "reconciles a pull in its original checkout with truncated=$truncated and early=$early",
+  async ({ truncated, early, reads }) => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(commands, "gitWatch").mockResolvedValue({
+        watching: true,
+        repo: "watch",
+        watchedDirs: 3,
+        truncated,
+        reason: null,
+      });
+      vi.spyOn(commands, "gitUnwatch").mockResolvedValue(null);
+      let finish!: (value: null) => void;
+      vi.spyOn(commands, "gitPullFfOnly").mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+      const ui = panel({ behind: 1 });
+      const { history, remote } = mountHistory(null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(history).toHaveBeenCalledOnce();
+      expect(remote).toHaveBeenCalledOnce();
+      const changed = (kind: string) =>
+        events.listen.mock.calls[0][1]({
+          payload: { repo: "watch", kinds: [kind] },
+        });
+      fireEvent.click(ui.getByRole("button", { name: "Pull (fast-forward)" }));
+      ui.setRepo({ ...topics, repoId: "2", repoRoot: "/other" });
+      flush();
+      await vi.advanceTimersByTimeAsync(330);
+      if (early) changed(early);
+      await vi.advanceTimersByTimeAsync(770);
+      if (early) expect(history).toHaveBeenCalledTimes(2);
+      finish(null);
+      await vi.advanceTimersByTimeAsync(230);
+      expect(history).toHaveBeenCalledTimes(early ? 2 : 1);
+      if (!early) changed("head");
+      await vi.advanceTimersByTimeAsync(120);
+      expect(history).toHaveBeenCalledTimes(reads);
+      expect(remote).toHaveBeenCalledTimes(reads);
+      expect(history).toHaveBeenLastCalledWith("/repo", 30, null, null);
+      changed("head");
+      await vi.advanceTimersByTimeAsync(500);
+      expect(history).toHaveBeenCalledTimes(reads + 1);
+      expect(remote).toHaveBeenCalledTimes(reads + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("refreshes WSL history on commit, pull and checkout but not stage or discard", async () => {
+  const workspace = { kind: "wsl", distro: "Demo" } as const;
   const stage = vi.spyOn(commands, "gitStage").mockResolvedValue(null);
   const discard = vi.spyOn(commands, "gitDiscard").mockResolvedValue(null);
   vi.spyOn(commands, "gitCommit").mockResolvedValue({
@@ -761,14 +837,7 @@ it("refreshes WSL history on commit, pull and checkout but not stage or discard"
   });
   vi.spyOn(commands, "gitCheckoutBranch").mockResolvedValue(null);
   const ui = panel({ stagedCount: 1, behind: 1 }, file, workspace);
-  const log = render(() => (
-    <GitHistoryPane
-      repoRoot="/repo"
-      workspace={workspace}
-      active
-      onOpenFile={vi.fn()}
-    />
-  ));
+  const { log, history } = mountHistory(workspace);
   await log.findByText("No commits yet");
   fireEvent.click(ui.getByRole("checkbox", { name: "Stage src/file.ts" }));
   await settle();

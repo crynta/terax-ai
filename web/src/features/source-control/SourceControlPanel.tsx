@@ -12,6 +12,7 @@ import {
   type RepositoryChangeReason,
   requestFileRefresh,
 } from "@/core/gitChanges";
+import { observeRepositoryHead } from "@/core/gitWatch";
 import { IS_MAC, IS_WINDOWS } from "@/core/platform";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import { ScmTooltip } from "@/features/source-control/ScmTooltip";
@@ -284,10 +285,13 @@ function RepositoryPanel(props: {
   ) {
     const root = repo();
     const env = workspace();
+    const observed =
+      reason === "head" ? observeRepositoryHead(root, env) : undefined;
     return props.run(
       label,
       () => perform(root, env),
-      () => notifyRepositoryChanged(root, env, reason),
+      () =>
+        notifyRepositoryChanged(root, env, observed?.() ? "mutation" : reason),
     );
   }
 
