@@ -61,9 +61,6 @@ fn history_file(
     use std::io::ErrorKind;
 
     if let Some(path) = configured {
-        // A missing file or directory collision can use the default. A device
-        // such as /dev/null, a pipe or an inaccessible override must not cause
-        // completion to read an unrelated history.
         match path.metadata() {
             Ok(meta) if meta.is_dir() => {}
             Ok(meta) => return meta.is_file().then_some(path),
@@ -76,7 +73,6 @@ fn history_file(
 }
 
 fn zsh_histfile(home: Option<&Path>, histfile: Option<PathBuf>) -> Option<PathBuf> {
-    // A Unix shell can pass this spelling to the Windows process unchanged.
     if histfile.as_deref() == Some(Path::new("/dev/null")) {
         return None;
     }
@@ -84,7 +80,6 @@ fn zsh_histfile(home: Option<&Path>, histfile: Option<PathBuf>) -> Option<PathBu
 }
 
 fn fish_histfile(home: Option<&Path>, data_home: Option<PathBuf>) -> Option<PathBuf> {
-    // Relative XDG paths would search the launch directory.
     let configured = data_home
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join("fish/fish_history"));
