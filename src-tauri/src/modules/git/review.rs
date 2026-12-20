@@ -275,7 +275,14 @@ struct FileStamp {
 fn file_stamp(path: &Path) -> Result<Option<FileStamp>> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None)
+        }
         Err(e) => return Err(e.into()),
     };
     Ok(Some(FileStamp {
@@ -380,11 +387,11 @@ pub fn diff_summary(
     })
 }
 
-fn tracked_summary(
+fn tracked_output(
     repo: &ResolvedGitDirectory,
     scope: &ResolvedScope,
     pathspecs: &[String],
-) -> Result<(Vec<DiffFileSummary>, bool)> {
+) -> Result<GitOutput> {
     let output = run_git_capped(
         &repo.workspace,
         Some(&repo.git_path),
@@ -397,7 +404,16 @@ fn tracked_summary(
     } else if output.timed_out {
         return Err(GitError::TimedOut("git diff"));
     }
-    let files = parse_raw_numstat_z(&output.stdout);
+    Ok(output)
+}
+
+fn tracked_summary(
+    repo: &ResolvedGitDirectory,
+    scope: &ResolvedScope,
+    pathspecs: &[String],
+) -> Result<(Vec<DiffFileSummary>, bool)> {
+    let output = tracked_output(repo, scope, pathspecs)?;
+    let files = diff::parse_review_numstat_z(&output.stdout);
     let incomplete =
         !output.stdout.is_empty() && (!output.stdout.ends_with(&[0]) || files.is_empty());
     Ok((files, output.truncated || incomplete))
@@ -713,7 +729,39 @@ struct FileFacts {
     untracked_text: Option<Vec<u8>>,
 }
 
+impl FileFacts {
+    fn tracked(summary: DiffFileSummary) -> Self {
+        Self {
+            summary,
+            untracked: false,
+            untracked_text: None,
+        }
+    }
+}
+
 fn file_facts(
+    repo: &ResolvedGitDirectory,
+    scope: &ResolvedScope,
+    path: &str,
+    old_path: Option<&str>,
+) -> Result<Option<FileFacts>> {
+    let mut specs = vec![path.to_string()];
+    specs.extend(old_path.map(str::to_string));
+    let output = tracked_output(repo, scope, &specs)?;
+    let mut files = parse_raw_numstat_z(&output.stdout);
+    if output.truncated {
+        files.pop();
+    }
+    if let Some(summary) = files.into_iter().find(|f| f.path == path) {
+        return Ok(Some(FileFacts::tracked(summary)));
+    }
+    if !scope.untracked {
+        return Ok(None);
+    }
+    untracked_facts(repo, path, false)
+}
+
+fn review_facts(
     repo: &ResolvedGitDirectory,
     scope: &ResolvedScope,
     path: &str,
@@ -729,15 +777,39 @@ fn file_facts(
         if summary.approximate {
             return Err(incomplete_diff());
         }
-        return Ok(Some(FileFacts {
-            summary,
-            untracked: false,
-            untracked_text: None,
-        }));
+        if scope.untracked
+            && matches!(scope.from, DiffSide::Rev { .. })
+            && summary.status == FileStatus::Deleted
+            && std::fs::symlink_metadata(repo.local_path.join(path)).is_ok_and(|m| !m.is_dir())
+        {
+            let Some(replacement) = untracked_facts(repo, path, true)? else {
+                return Ok(Some(FileFacts::tracked(summary)));
+            };
+            let (all, cut) = tracked_summary(repo, scope, &[])?;
+            if cut {
+                return Err(incomplete_diff());
+            }
+            if all
+                .iter()
+                .any(|f| f.status == FileStatus::Renamed && f.old_path.as_deref() == Some(path))
+            {
+                return Ok(Some(replacement));
+            }
+            return Err(separate_scopes());
+        }
+        return Ok(Some(FileFacts::tracked(summary)));
     }
     if !scope.untracked {
         return Ok(None);
     }
+    untracked_facts(repo, path, true)
+}
+
+fn untracked_facts(
+    repo: &ResolvedGitDirectory,
+    path: &str,
+    review: bool,
+) -> Result<Option<FileFacts>> {
     let listed = run_ok(
         repo,
         os_args([
@@ -751,7 +823,8 @@ fn file_facts(
         ]),
         "git ls-files failed",
     )?;
-    if listed.truncated || (!listed.stdout.is_empty() && !listed.stdout.ends_with(&[0])) {
+    if review && (listed.truncated || (!listed.stdout.is_empty() && !listed.stdout.ends_with(&[0])))
+    {
         return Err(incomplete_diff());
     }
     // `ls-files` lists every untracked file under a directory pathspec, so a
@@ -766,19 +839,30 @@ fn file_facts(
     }
     let mut summary = untracked_entry(path);
     let mut untracked_text = None;
-    match read_untracked(&repo.local_path, path, CONTENT_CAP_BYTES) {
+    let cap = if review {
+        CONTENT_CAP_BYTES
+    } else {
+        UNTRACKED_COUNT_FILE_MAX
+    };
+    match read_untracked(&repo.local_path, path, cap) {
         UntrackedRead::Text(bytes) => {
             summary.added = count_lines(&bytes);
-            untracked_text = Some(bytes);
+            if review {
+                untracked_text = Some(bytes);
+            }
         }
         UntrackedRead::Binary => summary.binary = true,
         UntrackedRead::Symlink(target) => {
             summary.symlink = true;
             summary.added = 1;
-            untracked_text = Some(target.into_bytes());
+            if review {
+                untracked_text = Some(target.into_bytes());
+            }
         }
-        UntrackedRead::Large => summary.approximate = true,
-        UntrackedRead::Missing | UntrackedRead::Directory => return Err(incomplete_diff()),
+        UntrackedRead::Missing | UntrackedRead::Directory if review => {
+            return Err(incomplete_diff())
+        }
+        _ => summary.approximate = true,
     }
     Ok(Some(FileFacts {
         summary,
@@ -800,10 +884,16 @@ fn fetch_parsed(
     old_path: Option<&str>,
 ) -> Result<(ParsedFileDiff, bool)> {
     if facts.untracked {
-        return Ok(match &facts.untracked_text {
-            Some(bytes) => diff::synthesize_added_file(bytes, MAX_SYNTH_LINES),
-            None => (ParsedFileDiff::default(), facts.summary.approximate),
-        });
+        return Ok(
+            match read_untracked(&repo.local_path, &facts.summary.path, CONTENT_CAP_BYTES) {
+                UntrackedRead::Text(bytes) => {
+                    let (parsed, cut) = diff::synthesize_added_file(&bytes, MAX_SYNTH_LINES);
+                    (parsed, cut)
+                }
+                UntrackedRead::Large => (ParsedFileDiff::default(), true),
+                _ => (ParsedFileDiff::default(), false),
+            },
+        );
     }
     let mut specs = vec![facts.summary.path.clone()];
     specs.extend(old_path.map(str::to_string));
@@ -814,7 +904,7 @@ fn fetch_parsed(
         DEFAULT_TIMEOUT_SECS,
         PATCH_CAP_BYTES,
     )?;
-    if output.timed_out || !output.truncated {
+    if !output.truncated {
         ensure_success(&output, "git diff failed")?;
     }
     let mut parsed = parse_file_patch(&output, &facts.summary.path);
@@ -822,9 +912,6 @@ fn fetch_parsed(
     let cut = output.truncated || parsed.incomplete || capped;
     if cut {
         parsed.incomplete = true;
-    } else if facts.summary.status == FileStatus::Modified && !parsed.matches_counts(&facts.summary)
-    {
-        return Err(incomplete_diff());
     }
     Ok((parsed, cut))
 }
@@ -838,6 +925,12 @@ fn review_patch(
     if file.binary || file.submodule {
         return Ok((ParsedFileDiff::default(), false));
     }
+    if facts.untracked {
+        return Ok(match &facts.untracked_text {
+            Some(bytes) => diff::synthesize_added_file(bytes, MAX_SYNTH_LINES),
+            None => (ParsedFileDiff::default(), file.approximate),
+        });
+    }
     let (mut patch, cut) = fetch_parsed(repo, scope, facts, file.old_path.as_deref())?;
     // A type change can be split into deletion and addition sections.
     if !cut && file.status == FileStatus::TypeChanged && !patch.matches_counts(file) {
@@ -847,7 +940,11 @@ fn review_patch(
     if !cut
         && matches!(
             file.status,
-            FileStatus::Added | FileStatus::Deleted | FileStatus::Renamed | FileStatus::Copied
+            FileStatus::Modified
+                | FileStatus::Added
+                | FileStatus::Deleted
+                | FileStatus::Renamed
+                | FileStatus::Copied
         )
         && !patch.matches_counts(file)
     {
@@ -873,7 +970,7 @@ pub fn diff_file(
         .transpose()?;
     let resolved = resolve_scope(&repo, scope)?;
     let read = ReviewRead::start(&repo, &resolved, Some(&rel))?;
-    let Some(facts) = file_facts(&repo, &resolved, &rel, old_rel.as_deref())? else {
+    let Some(facts) = review_facts(&repo, &resolved, &rel, old_rel.as_deref())? else {
         return read.finish(GitFileDiff {
             path: rel,
             old_path: old_rel,
@@ -895,12 +992,6 @@ pub fn diff_file(
     };
 
     let summary = &facts.summary;
-    if matches!(scope, GitDiffScope::Uncommitted)
-        && summary.status == FileStatus::Deleted
-        && std::fs::symlink_metadata(repo.local_path.join(&rel)).is_ok_and(|m| !m.is_dir())
-    {
-        return Err(separate_scopes());
-    }
     let (parsed, cut) = review_patch(&repo, &resolved, &facts)?;
     let binary = summary.binary || parsed.binary;
     let (contents, contents_omitted) = if !include_contents {

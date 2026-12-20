@@ -427,12 +427,21 @@ struct RawRecord {
 /// `added\tremoved\t` followed by two path tokens for renames). Records are
 /// matched by new path, so the order of the two blocks never matters.
 pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
+    parse_numstat(input, false)
+}
+
+pub(super) fn parse_review_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
     let complete = input
         .iter()
         .rposition(|b| *b == 0)
         .map_or(&[][..], |end| &input[..end]);
-    let mut tokens = complete.split(|b| *b == 0).peekable();
+    parse_numstat(complete, true)
+}
+
+fn parse_numstat(input: &[u8], review: bool) -> Vec<DiffFileSummary> {
+    let mut tokens = input.split(|b| *b == 0).peekable();
     let mut records: Vec<RawRecord> = Vec::new();
+    let mut conflicts = std::collections::HashSet::new();
 
     while let Some(token) = tokens.peek().copied() {
         if token.first() != Some(&b':') {
@@ -457,15 +466,16 @@ pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
         } else {
             (None, first)
         };
-        if path.is_empty() || old_path.as_deref() == Some("") {
+        if review && (path.is_empty() || old_path.as_deref() == Some("")) {
             break;
         }
-        // A conflict emits U then M for one path. The final numstat holds the edit.
-        if status == FileStatus::Modified
+        if review
+            && matches!(status, FileStatus::Modified | FileStatus::Deleted)
             && records
                 .last()
                 .is_some_and(|r| r.status == FileStatus::Unmerged && r.path == path)
         {
+            conflicts.insert(path);
             continue;
         }
         records.push(RawRecord {
@@ -485,9 +495,7 @@ pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
         let mut cols = token.splitn(3, |b| *b == b'\t');
         let added = cols.next().unwrap_or_default();
         let removed = cols.next().unwrap_or_default();
-        let Some(inline_path) = cols.next() else {
-            break;
-        };
+        let inline_path = cols.next().unwrap_or_default();
         let parse = |col: &[u8]| -> Option<u32> { std::str::from_utf8(col).ok()?.parse().ok() };
         let path = if inline_path.is_empty() {
             tokens.next();
@@ -495,25 +503,30 @@ pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
         } else {
             text(inline_path)
         };
-        let value = match (parse(added), parse(removed)) {
-            (Some(a), Some(r)) => (a, r, false),
-            _ if added == b"-" && removed == b"-" => (0, 0, true),
-            _ => continue,
-        };
-        counts.insert(path, value);
+        let pair = (parse(added), parse(removed));
+        if review {
+            if conflicts.remove(&path) {
+                continue;
+            }
+            if (pair.0.is_none() || pair.1.is_none()) && (added != b"-" || removed != b"-") {
+                continue;
+            }
+        }
+        counts.insert(path, pair);
     }
 
     records
         .into_iter()
         .map(|record| {
             let known = counts.get(&record.path).copied();
-            let (added, removed, binary) = known.unwrap_or_default();
+            let (added, removed) = known.unwrap_or((Some(0), Some(0)));
+            let binary = known.is_some_and(|(a, r)| a.is_none() && r.is_none());
             DiffFileSummary {
                 path: record.path,
                 old_path: record.old_path,
                 status: record.status,
-                added,
-                removed,
+                added: added.unwrap_or(0),
+                removed: removed.unwrap_or(0),
                 binary,
                 submodule: record.submodule,
                 symlink: record.symlink,

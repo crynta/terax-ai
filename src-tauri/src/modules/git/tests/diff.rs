@@ -364,9 +364,9 @@ fn a_deleted_conflict_needs_both_numstats() {
         "file",
         "0\t0\tfile",
     ]);
-    assert!(parse_raw_numstat_z(&input)[0].approximate);
+    assert!(parse_review_numstat_z(&input)[0].approximate);
     input.extend_from_slice(b"0\t1\tfile\0");
-    let files = parse_raw_numstat_z(&input);
+    let files = parse_review_numstat_z(&input);
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].status, FileStatus::Unmerged);
     assert!(!files[0].approximate);
@@ -375,7 +375,7 @@ fn a_deleted_conflict_needs_both_numstats() {
 
 #[test]
 fn a_conflict_and_its_worktree_edit_count_once() {
-    let files = parse_raw_numstat_z(&raw(&[
+    let files = parse_review_numstat_z(&raw(&[
         ":000000 100644 0000000 0000000 U",
         "file",
         ":100644 100644 4804f74 0000000 M",
@@ -397,14 +397,14 @@ fn incomplete_counts_do_not_mean_binary_or_zero_changes() {
         "2\tinvalid\tfile",
         "99999999999\t0\tfile",
     ] {
-        let files = parse_raw_numstat_z(&raw(&[record, "file", fields]));
+        let files = parse_review_numstat_z(&raw(&[record, "file", fields]));
         assert_eq!(files.len(), 1);
         assert!(files[0].approximate && !files[0].binary);
     }
     let mut cut = raw(&[record, "file", "2\t1\tfile"]);
     cut.pop();
-    assert!(parse_raw_numstat_z(&cut)[0].approximate);
-    let binary = parse_raw_numstat_z(&raw(&[record, "file", "-\t-\tfile"]));
+    assert!(parse_review_numstat_z(&cut)[0].approximate);
+    let binary = parse_review_numstat_z(&raw(&[record, "file", "-\t-\tfile"]));
     assert!(binary[0].binary && !binary[0].approximate);
 }
 

@@ -89,10 +89,10 @@ fn an_untracked_writer_cannot_change_the_text_after_its_count_was_read() {
     repo.write(path, "first\n");
     let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
     let scope = resolve_scope(&root, &GitDiffScope::Unstaged).unwrap();
-    let facts = file_facts(&root, &scope, path, None).unwrap().unwrap();
+    let facts = review_facts(&root, &scope, path, None).unwrap().unwrap();
     assert_eq!(facts.summary.added, 1);
     repo.write(path, "second\nthird\n");
-    let (patch, cut) = fetch_parsed(&root, &scope, &facts, None).unwrap();
+    let (patch, cut) = review_patch(&root, &scope, &facts).unwrap();
     assert!(!cut);
     assert_eq!(patch.added(), facts.summary.added);
     assert_eq!(patch.hunks[0].lines[0].text, b"first");
@@ -125,10 +125,10 @@ fn a_tracked_writer_cannot_leave_an_old_count_on_new_hunks() {
     repo.write(path, "first\n");
     let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
     let scope = resolve_scope(&root, &GitDiffScope::Unstaged).unwrap();
-    let facts = file_facts(&root, &scope, path, None).unwrap().unwrap();
+    let facts = review_facts(&root, &scope, path, None).unwrap().unwrap();
     assert_eq!(facts.summary.added, 1);
     repo.write(path, "second\nthird\n");
-    assert!(fetch_parsed(&root, &scope, &facts, None).is_err());
+    assert!(review_patch(&root, &scope, &facts).is_err());
 }
 
 #[test]
@@ -150,11 +150,11 @@ fn text_from_a_later_write_is_not_attached_to_the_previous_patch() {
     let scope = resolve_scope(&root, &GitDiffScope::Unstaged).unwrap();
     repo.write(path, "first\n");
     let read = ReviewRead::start(&root, &scope, Some(path)).unwrap();
-    let facts = file_facts(&root, &scope, path, None).unwrap().unwrap();
-    let (patch, cut) = fetch_parsed(&root, &scope, &facts, None).unwrap();
+    let facts = review_facts(&root, &scope, path, None).unwrap().unwrap();
+    let (patch, cut) = review_patch(&root, &scope, &facts).unwrap();
     assert!(!cut);
     repo.write(path, "later\n");
-    let next = file_facts(&root, &scope, path, None).unwrap().unwrap();
+    let next = review_facts(&root, &scope, path, None).unwrap().unwrap();
     assert_eq!(next.summary.added, patch.added());
     assert_eq!(next.summary.removed, patch.removed());
     let contents = load_contents(&root, &scope, &facts.summary, None, &patch).unwrap();
@@ -239,9 +239,11 @@ fn reviewing_a_symlink_does_not_offer_its_target_as_an_apply_hunk() {
     std::os::unix::fs::symlink("README.md", repo.root.join("link")).unwrap();
     let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
     let scope = resolve_scope(&root, &GitDiffScope::Unstaged).unwrap();
-    let facts = file_facts(&root, &scope, "link", None).unwrap().unwrap();
+    let facts = review_facts(&root, &scope, "link", None).unwrap().unwrap();
     let (review, _) = review_patch(&root, &scope, &facts).unwrap();
     assert_eq!(review.hunks[0].lines[0].text, b"README.md");
+    let facts = file_facts(&root, &scope, "link", None).unwrap().unwrap();
+    assert!(facts.untracked_text.is_none());
     assert!(fetch_parsed(&root, &scope, &facts, None)
         .unwrap()
         .0
@@ -393,7 +395,7 @@ fn a_second_edit_invalidates_add_delete_and_rename_counts() {
             "# demo\nx\n",
         ),
     ] {
-        let facts = file_facts(&root, &scope, path, old).unwrap().unwrap();
+        let facts = review_facts(&root, &scope, path, old).unwrap().unwrap();
         assert_eq!(facts.summary.status, status);
         let (_, cut) = review_patch(&root, &scope, &facts).unwrap();
         assert!(!cut);
