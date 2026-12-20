@@ -350,6 +350,62 @@ mod tests {
     }
 
     #[test]
+    fn a_delayed_read_can_make_a_previously_unambiguous_update_ambiguous() {
+        let mut limits = read(&json!({"rateLimits": {"limitId": "a"}}));
+        let update = json!({"rateLimits": {"primary": {"usedPercent": 90}}});
+        let result = json!({
+            "rateLimits": {"limitId": "a", "primary": {"usedPercent": 10}},
+            "rateLimitsByLimitId": {"a": {}, "b": {}}
+        });
+        assert!(feed(&mut limits, UPDATED, NOW + 3, &update));
+        assert!(feed(&mut limits, READ, NOW + 2, &result));
+        assert_eq!(limits.primary().unwrap().primary.unwrap().used_percent, 10);
+    }
+
+    #[test]
+    fn two_sparse_updates_keep_supplied_metadata_when_the_read_arrives_last() {
+        let mut limits = Limits::default();
+        let body = |primary| json!({"rateLimits": {"limitId": "a", "primary": primary}});
+        let duration = body(json!({"usedPercent": 20, "windowDurationMins": 15}));
+        let usage = body(json!({"usedPercent": 21}));
+        let result = body(json!({"usedPercent": 10, "resetsAt": 10}));
+        assert!(feed(&mut limits, UPDATED, 2000, &duration));
+        assert!(feed(&mut limits, UPDATED, 3000, &usage));
+        assert!(feed(&mut limits, READ, 1000, &result));
+        let primary = limits.primary().unwrap().primary.unwrap();
+        assert_eq!(primary.used_percent, 21);
+        assert_eq!(primary.duration_mins, Some(15));
+        assert_eq!(primary.resets_at_secs, Some(10));
+    }
+
+    #[test]
+    fn a_later_named_window_does_not_replace_an_unnamed_label() {
+        let mut limits = Limits::default();
+        let label = json!({"rateLimits": {"limitName": "Standard"}});
+        let usage = json!({"rateLimits": {"limitId": "a", "primary": {"usedPercent": 20}}});
+        let result = json!({"rateLimits": {"limitId": "a"}});
+        assert!(feed(&mut limits, UPDATED, 3, &label));
+        assert!(feed(&mut limits, UPDATED, 4, &usage));
+        assert!(feed(&mut limits, READ, 2, &result));
+        let bucket = limits.primary().unwrap();
+        assert_eq!(bucket.name.as_deref(), Some("Standard"));
+        assert_eq!(bucket.primary.unwrap().used_percent, 20);
+    }
+
+    #[test]
+    fn matching_null_resets_allow_complementary_duration_in_one_read() {
+        let limits = read(&json!({
+            "rateLimits": {"limitId": "a", "primary": {
+                "usedPercent": 5, "windowDurationMins": 15, "resetsAt": null
+            }},
+            "rateLimitsByLimitId": {"a": {"primary": {"usedPercent": 5, "resetsAt": null}}}
+        }));
+        let primary = limits.primary().unwrap().primary.unwrap();
+        assert_eq!(primary.duration_mins, Some(15));
+        assert_eq!(primary.resets_at_secs, None);
+    }
+
+    #[test]
     fn late_reads_fill_untouched_fields_without_reviving_clears() {
         let mut limits = Limits::default();
         let result = json!({"rateLimits": {
