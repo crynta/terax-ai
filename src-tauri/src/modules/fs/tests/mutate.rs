@@ -93,21 +93,24 @@ fn move_reports_conflict_without_changing_either_file() {
 
 #[cfg(unix)]
 #[test]
-fn move_treats_a_broken_destination_symlink_as_a_conflict() {
+fn rename_and_move_treat_a_broken_destination_symlink_as_a_conflict() {
     let dir = tempfile::tempdir().unwrap();
     let from = dir.path().join("from.txt");
     let to = dir.path().join("to.txt");
     std::fs::write(&from, b"from").unwrap();
     std::os::unix::fs::symlink(dir.path().join("missing"), &to).unwrap();
 
+    assert!(rename(&from, &to).unwrap_err().contains("already exists"));
     let result = move_path(dir.path(), &from, &to, None).unwrap();
 
     assert!(conflict(result).0);
     assert_eq!(std::fs::read(from).unwrap(), b"from");
-    assert!(std::fs::symlink_metadata(to)
-        .unwrap()
-        .file_type()
-        .is_symlink());
+    let renamed = dir.path().join("To.txt");
+    rename(&to, &renamed).unwrap();
+    assert_eq!(
+        std::fs::read_link(renamed).unwrap(),
+        dir.path().join("missing")
+    );
 }
 
 #[test]

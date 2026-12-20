@@ -368,16 +368,22 @@ pub async fn fs_rename(
 }
 
 fn rename(from_p: &Path, to_p: &Path) -> Result<(), String> {
-    if !from_p.exists() {
+    if metadata_if_exists(from_p)
+        .map_err(|error| error.to_string())?
+        .is_none()
+    {
         return Err(format!("not found: {}", from_p.display()));
     }
-    if to_p.exists() {
+    if metadata_if_exists(to_p)
+        .map_err(|error| error.to_string())?
+        .is_some()
+    {
         if try_case_rename(from_p, to_p) {
             return Ok(());
         }
         return Err(format!("already exists: {}", to_p.display()));
     }
-    std::fs::rename(from_p, to_p).map_err(|e| {
+    rename_no_replace(from_p, to_p).map_err(|e| {
         log::debug!(
             "fs_rename({} -> {}) failed: {e}",
             from_p.display(),
