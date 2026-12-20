@@ -232,6 +232,8 @@ fn pdf_detection_requires_a_matching_extension_and_header() {
         ("example.txt", header),
         ("README", header),
         ("notes.pdf", "plain text"),
+        ("header-only.pdf", header),
+        ("example.pdf", "%PDF-1.7 is the header\n%%EOF\n"),
         ("notes.pdf", "%PDF-example"),
     ] {
         let path = dir.path().join(name);
@@ -242,7 +244,7 @@ fn pdf_detection_requires_a_matching_extension_and_header() {
         ));
     }
     let path = dir.path().join("report.PdF");
-    std::fs::write(&path, header).unwrap();
+    std::fs::write(&path, b"%PDF-1.7\r\n1 0 obj\n<< >>\nendobj\n%%EOF\r\n").unwrap();
     assert!(matches!(
         read_file_sync(&path, false).unwrap(),
         ReadResult::Binary { .. }
