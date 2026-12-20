@@ -316,7 +316,8 @@ impl DaFilter {
                         out.extend_from_slice(&[ESC, ESC]);
                         self.state = State::InString(kind);
                     } else {
-                        self.interrupted_osc = self.osc_tail.take().is_some() && b == b']';
+                        self.interrupted_osc =
+                            self.osc_tail.take().is_some() && matches!(b, b']' | LBRACKET);
                         self.hold.clear();
                         self.hold.push(ESC);
                         self.state = State::AfterEsc;
@@ -360,6 +361,9 @@ impl DaFilter {
                     self.cpr_replied = true;
                 } else if self.hold == COLOR_SCHEME_QUERY {
                     if let Some(colors) = self.colors.snapshot() {
+                        if self.interrupted_osc {
+                            out.push(CAN);
+                        }
                         respond(colors.scheme().report());
                         self.sentinel = true;
                     } else {
@@ -417,17 +421,15 @@ impl DaFilter {
     }
 
     fn feed_osc_tail(&mut self, bytes: &[u8]) {
-        if self.osc_tail.is_none() {
+        let Some(tail) = self.osc_tail.as_mut() else {
             return;
-        }
+        };
         for &b in bytes {
             if matches!(b, CAN | SUB) {
                 self.osc_tail = None;
                 return;
             }
-            if let Some(tail) = self.osc_tail.as_mut() {
-                tail.feed(b);
-            }
+            tail.feed(b);
         }
     }
 

@@ -504,16 +504,24 @@ fn cancelled_streamed_sets_leave_the_theme_unchanged() {
 
 #[test]
 fn a_swallowed_query_cancels_the_streamed_string_in_the_model() {
-    let mut input = b"\x1b]4;1;".to_vec();
-    input.extend(std::iter::repeat_n(b'x', HOLD_MAX));
-    let mut expected = input.clone();
-    expected.extend_from_slice(b"\x18text");
-    input.extend_from_slice(b"\x1b]11;?\x07text");
-    for size in [1, 7, HOLD_MAX, input.len()] {
-        let (mut filter, _) = themed();
-        let (out, replies) = run_chunked(&mut filter, &input, size);
-        assert_eq!(out, expected);
-        assert_eq!(replies, b"\x1b]11;rgb:0909/0b0b/0c0c\x07");
+    let mut prefix = b"\x1b]4;1;".to_vec();
+    prefix.extend(std::iter::repeat_n(b'x', HOLD_MAX));
+    let expected = [prefix.as_slice(), b"\x18text"].concat();
+    for (query, reply) in [
+        (
+            b"\x1b]11;?\x07".as_slice(),
+            b"\x1b]11;rgb:0909/0b0b/0c0c\x07".as_slice(),
+        ),
+        (COLOR_SCHEME_QUERY, b"\x1b[?997;1n"),
+    ] {
+        let input = [prefix.as_slice(), query, b"text"].concat();
+        for size in [1, 7, HOLD_MAX, input.len()] {
+            let (mut filter, state) = themed();
+            let (out, replies) = run_chunked(&mut filter, &input, size);
+            assert_eq!(out, expected);
+            assert_eq!(replies, reply);
+            assert_eq!(state.diverged(), 0);
+        }
     }
 }
 
@@ -570,7 +578,9 @@ fn an_aborted_streamed_reset_keeps_the_divergence() {
         let mut reset = b"\x1b]111;".to_vec();
         reset.extend(std::iter::repeat_n(b'x', HOLD_MAX));
         reset.extend_from_slice(end);
-        run(&mut f, &reset);
+        let (out, replies) = run(&mut f, &reset);
+        assert_eq!(out, reset);
+        assert!(replies.is_empty());
         assert_eq!(state.diverged(), diverged::BACKGROUND, "{end:?}");
 
         let query = b"\x1b]11;?\x07";
