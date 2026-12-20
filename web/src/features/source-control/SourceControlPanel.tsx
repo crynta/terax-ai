@@ -276,13 +276,14 @@ function RepositoryPanel(props: {
       root: string,
       env: WorkspaceEnv | null,
     ) => Promise<string> | Promise<void>,
+    reason: "mutation" | "refresh" = "mutation",
   ) {
     const root = repo();
     const env = workspace();
     return props.run(
       label,
       () => perform(root, env),
-      () => notifyRepositoryChanged(root, env),
+      () => notifyRepositoryChanged(root, env, reason),
     );
   }
 
@@ -429,9 +430,13 @@ function RepositoryPanel(props: {
   function refresh() {
     const session = token();
     if (!session) return;
-    void runMutation("Refreshing…", async () => {
-      await commands.scmRefresh(topics.repoId, "auto", session);
-    });
+    void runMutation(
+      "Refreshing…",
+      async () => {
+        await commands.scmRefresh(topics.repoId, "auto", session);
+      },
+      "refresh",
+    );
   }
 
   function reportOpenError(error: unknown) {

@@ -92,6 +92,32 @@ fn first_watch_precedes_the_initial_read_and_does_not_duplicate_it() {
 }
 
 #[test]
+fn an_editor_save_wakes_only_the_live_wsl_checkout_containing_the_path() {
+    let mut repo = active_repo();
+    let workspace = WorkspaceEnv::Wsl {
+        distro: "Ubuntu".into(),
+    };
+    repo.workspace = workspace.clone();
+    let other = WorkspaceEnv::Wsl {
+        distro: "Debian".into(),
+    };
+    assert!(!request_editor_save(&repo, &other, "/repo/file"));
+    assert!(!request_editor_save(&repo, &workspace, "/repo-old/file"));
+    assert!(!request_editor_save(&repo, &workspace, "/other/repo/file"));
+    assert!(matches!(
+        next_work(&repo, 1, Duration::ZERO),
+        Some(Work::Wait(None))
+    ));
+    assert!(request_editor_save(&repo, &workspace, "/repo/src/file"));
+    assert!(matches!(
+        next_work(&repo, 1, Duration::from_secs(5)),
+        Some(Work::Status(1, RefreshMode::Local))
+    ));
+    lock(&repo.live).topics.clear();
+    assert!(!request_editor_save(&repo, &workspace, "/repo/file"));
+}
+
+#[test]
 fn wsl_reads_on_activation_and_focus_without_a_local_watch() {
     let mut repo = active_repo();
     repo.workspace = WorkspaceEnv::Wsl {

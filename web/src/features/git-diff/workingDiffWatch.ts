@@ -30,18 +30,44 @@ function connect(root: string, env: WorkspaceEnv | null) {
     if (fallback) refresh();
   }
   const initial = setTimeout(refresh, SETUP_GRACE_MS);
-  const off = onRepositoryChanged((repo, source) => {
-    if (repo === root && distro(env) === distro(source)) refresh();
+  const off = onRepositoryChanged((repo, source, reason) => {
+    if (
+      repo === root &&
+      distro(env) === distro(source) &&
+      (fallback || reason === "refresh")
+    )
+      refresh();
   });
   window.addEventListener("focus", onFocus);
 
   async function start() {
-    const unlisten = await listen<{ repo: string; kinds: string[] }>(
-      "terax:git-changed",
-      ({ payload }) => {
-        if (key && key === payload.repo) refresh(payload.kinds);
-      },
-    );
+    if (env?.kind === "wsl") {
+      const prefix = root.replace(/\/$/, "") + "/";
+      const unlisten = await listen<{ path: string; workspace?: WorkspaceEnv }>(
+        "fs:file-written",
+        ({ payload }) => {
+          if (
+            payload.workspace?.kind === "wsl" &&
+            payload.workspace.distro === env.distro &&
+            payload.path.startsWith(prefix)
+          )
+            refresh(["worktree"]);
+        },
+      );
+      if (!readers.size) return unlisten();
+      stop = unlisten;
+      return refresh();
+    }
+    const unlisten = await listen<{
+      repo: string;
+      kinds: string[];
+      truncated?: boolean;
+    }>("terax:git-changed", ({ payload }) => {
+      if (key && key === payload.repo) {
+        if (payload.truncated) fallback = true;
+        refresh(payload.kinds);
+      }
+    });
     if (!readers.size) return unlisten();
     stop = unlisten;
     const info = await commands.gitWatch(root, env);

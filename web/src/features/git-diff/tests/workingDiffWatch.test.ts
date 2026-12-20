@@ -75,6 +75,50 @@ it("releases a listener that finishes opening after close without registering a 
   expect(read).not.toHaveBeenCalled();
 });
 
+it("uses the native index event once and still accepts a manual refresh", async () => {
+  const read = vi.fn();
+  const close = watchWorkingDiff("/changes", null, read);
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    notifyRepositoryChanged("/changes", null);
+    const changed = events.listen.mock.calls[0][1];
+    changed({ payload: { repo: "canonical", kinds: ["index"] } });
+    expect(read).toHaveBeenCalledTimes(2);
+    notifyRepositoryChanged("/changes", null, "refresh");
+    expect(read).toHaveBeenCalledTimes(3);
+    changed({
+      payload: { repo: "canonical", kinds: ["worktree"], truncated: true },
+    });
+    window.dispatchEvent(new Event("focus"));
+    expect(read).toHaveBeenCalledTimes(5);
+  } finally {
+    close();
+  }
+});
+
+it("routes an editor write only to the same WSL checkout", async () => {
+  const env = { kind: "wsl", distro: "A" } as const;
+  const read = vi.fn();
+  const close = watchWorkingDiff("/work/repo", env, read);
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    const saved = events.listen.mock.calls.find(
+      ([event]) => event === "fs:file-written",
+    )?.[1];
+    expect(saved).toBeTypeOf("function");
+    const send = (path: string, distro: string) =>
+      saved({ payload: { path, workspace: { kind: "wsl", distro } } });
+    send("/work/repo-old/a.txt", "A");
+    send("/work/repo/a.txt", "B");
+    expect(read).toHaveBeenCalledOnce();
+    send("/work/repo/a.txt", "A");
+    expect(read).toHaveBeenLastCalledWith(["worktree"]);
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    close();
+  }
+});
+
 it("releases a pending shared registration exactly once, even when the path reopens", async () => {
   let finish!: () => void;
   commands.gitWatch.mockImplementationOnce(
@@ -103,17 +147,14 @@ it("routes explicit changes by distribution without pretending WSL has a native 
   const b = { kind: "wsl", distro: "Ubuntu" } as const;
   const one = vi.fn(),
     two = vi.fn();
-  commands.gitWatch.mockResolvedValue({
-    watching: false,
-    repo: "/repo",
-    watchedDirs: 0,
-    truncated: false,
-    reason: "wsl-unsupported",
-  });
   const closeA = watchWorkingDiff("/repo", a, one);
   const closeB = watchWorkingDiff("/repo", b, two);
   await vi.advanceTimersByTimeAsync(100);
-  expect(commands.gitWatch).toHaveBeenCalledTimes(2);
+  expect(commands.gitWatch).not.toHaveBeenCalled();
+  expect(events.listen.mock.calls.map(([name]) => name)).toEqual([
+    "fs:file-written",
+    "fs:file-written",
+  ]);
   notifyRepositoryChanged("/repo", null);
   notifyRepositoryChanged("/repo", a);
   window.dispatchEvent(new Event("focus"));

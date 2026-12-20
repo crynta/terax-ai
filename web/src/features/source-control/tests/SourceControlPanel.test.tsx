@@ -727,7 +727,7 @@ it("refreshes the captured WSL checkout even if the panel switches before comple
   flush();
   finish(null);
   await settle();
-  expect(changed).toHaveBeenCalledExactlyOnceWith("/repo", env);
+  expect(changed).toHaveBeenCalledExactlyOnceWith("/repo", env, "refresh");
 });
 
 it("invalidates working diffs after stage completes in the captured workspace", async () => {
@@ -749,7 +749,7 @@ it("invalidates working diffs after stage completes in the captured workspace", 
     flush();
     finish(null);
     await settle();
-    expect(listener).toHaveBeenCalledExactlyOnceWith("/repo", env);
+    expect(listener).toHaveBeenCalledExactlyOnceWith("/repo", env, "mutation");
   } finally {
     unsubscribe();
   }

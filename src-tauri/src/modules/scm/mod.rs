@@ -453,6 +453,24 @@ pub fn window_focused(app: &AppHandle, label: &str) {
     });
 }
 
+fn request_editor_save(repo: &Repository, workspace: &WorkspaceEnv, path: &str) -> bool {
+    &repo.workspace == workspace
+        && path
+            .strip_prefix(repo.topics.repo_root.trim_end_matches('/'))
+            .is_some_and(|tail| tail.starts_with('/'))
+        && request(repo, RefreshMode::Local, true, false)
+}
+
+pub(super) fn wsl_editor_saved(app: &AppHandle, workspace: &WorkspaceEnv, path: &str) {
+    let Some(state) = app.try_state::<ScmState>() else {
+        return;
+    };
+    let repos: Vec<_> = lock(&state.inner).repos.values().cloned().collect();
+    for repo in repos {
+        request_editor_save(&repo, workspace, path);
+    }
+}
+
 pub fn watched(app: &AppHandle, repo_root: &str, kinds: &[&'static str]) {
     let Some(state) = app.try_state::<ScmState>() else {
         return;

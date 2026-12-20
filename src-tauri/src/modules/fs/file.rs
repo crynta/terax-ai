@@ -349,6 +349,26 @@ fn save_editor_file(
     Ok((EditorSaveResult::Saved { version, mtime }, created))
 }
 
+fn editor_saved(app: &tauri::AppHandle, workspace: &WorkspaceEnv, path: &str) {
+    #[derive(Serialize, Clone)]
+    struct Saved<'a> {
+        path: &'a str,
+        workspace: &'a WorkspaceEnv,
+        source: &'static str,
+    }
+    if workspace.is_wsl() {
+        crate::modules::scm::wsl_editor_saved(app, workspace, path);
+    }
+    let _ = app.emit(
+        "fs:file-written",
+        Saved {
+            path,
+            workspace,
+            source: "editor",
+        },
+    );
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn fs_save_editor_file(
@@ -359,24 +379,19 @@ pub async fn fs_save_editor_file(
     app: tauri::AppHandle,
 ) -> Result<EditorSaveResult, String> {
     let handle = app.clone();
-    let (path, result) = blocking(move || {
-        let target = resolve_path(&path, &WorkspaceEnv::from_option(workspace));
+    let (path, workspace, result) = blocking(move || {
+        let workspace = WorkspaceEnv::from_option(workspace);
+        let target = resolve_path(&path, &workspace);
         let (result, created) = save_editor_file(&target, content.as_bytes(), expected.as_ref())
             .map_err(|error| error.to_string())?;
         if created {
             note_changed(&handle.state::<FileIndexState>(), &target);
         }
-        Ok((path, result))
+        Ok((path, workspace, result))
     })
     .await?;
     if matches!(&result, EditorSaveResult::Saved { .. }) {
-        let _ = app.emit(
-            "fs:file-written",
-            FileWrittenEvent {
-                path,
-                source: Some("editor".to_owned()),
-            },
-        );
+        editor_saved(&app, &workspace, &path);
     }
     Ok(result)
 }
@@ -397,6 +412,9 @@ pub async fn fs_save_file_as(
         let target = resolve_path(&path, &workspace);
         let target = write_new_file(&target, &root, content.as_bytes())?;
         note_changed(&app.state::<FileIndexState>(), &target);
+        if workspace.is_wsl() {
+            editor_saved(&app, &workspace, &path);
+        }
         Ok(())
     })
     .await
