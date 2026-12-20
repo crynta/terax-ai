@@ -533,6 +533,16 @@ pub fn wsl_path_to_host(distro: &str, path: &str) -> PathBuf {
 
 #[cfg(windows)]
 pub fn decode_command_output(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        if !text.contains('\0') {
+            return text.to_owned();
+        }
+    }
+    decode_wsl_output(bytes)
+}
+
+#[cfg(windows)]
+fn decode_wsl_output(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xff, 0xfe]) || looks_utf16le(bytes) {
         let start = if bytes.starts_with(&[0xff, 0xfe]) {
             2
@@ -574,10 +584,10 @@ fn run_wsl(args: &[&str]) -> Result<String, String> {
     crate::modules::proc::hide_console(&mut cmd);
     let out = cmd.output().map_err(|e| e.to_string())?;
     if !out.status.success() {
-        let stderr = decode_command_output(&out.stderr);
+        let stderr = decode_wsl_output(&out.stderr);
         return Err(stderr.trim().to_string());
     }
-    Ok(decode_command_output(&out.stdout))
+    Ok(decode_wsl_output(&out.stdout))
 }
 
 #[cfg(windows)]
@@ -782,8 +792,23 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_output_depends_on_whether_wsl_launched_a_program() {
+        let bytes: Vec<_> = "Тест".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let utf8 = std::str::from_utf8(&bytes).unwrap();
+        assert_eq!(decode_wsl_output(&bytes), "Тест");
+        assert_eq!(decode_command_output(&bytes), utf8);
+    }
+
+    #[test]
     fn decode_command_output_keeps_utf8_text_and_terminal_controls() {
-        for text in ["Δοκιμή", "Тест\r\n", "a\nb\n", "\x1b[0m"] {
+        for text in [
+            "Δοκιμή",
+            "Тест\r\n",
+            "a\nb\n",
+            "\x1b[0m",
+            "a\x08",
+            "\x07\x07",
+        ] {
             assert_eq!(decode_command_output(text.as_bytes()), text);
         }
     }
