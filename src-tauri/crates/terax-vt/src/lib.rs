@@ -1,6 +1,9 @@
 mod controls;
 mod effects;
 pub mod frame;
+mod image_hint;
+mod image_memory;
+mod image_png;
 pub mod render;
 mod shell_markers;
 mod text;
@@ -40,6 +43,9 @@ fn check(result: sys::GhosttyResult) -> Result<(), Error> {
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct Terminal {
+    hints: Option<Box<image_hint::Hints>>,
+    in_apc: bool,
+    saw_apc: bool,
     identity: u64,
     selection_pins: Option<[TrackedCell; 2]>,
     shell_prefix: Vec<u8>,
@@ -58,16 +64,28 @@ impl Drop for Terminal {
 
 impl Terminal {
     pub fn new(cols: u16, rows: u16, scrollback_lines: usize) -> Result<Self, Error> {
+        image_png::install()?;
         let mut raw = ptr::null_mut();
-        unsafe { check(sys::ghostty_terminal_new(ptr::null(), &mut raw, cols, rows))? };
+        unsafe {
+            check(sys::ghostty_terminal_new(
+                image_memory::allocator(),
+                &mut raw,
+                cols,
+                rows,
+            ))?
+        };
         let mut terminal = Self {
             raw,
+            hints: None,
+            in_apc: false,
+            saw_apc: false,
             selection_pins: None,
             shell_prefix: Vec::new(),
             escaped_keys: [false; sys::GHOSTTY_KEY_PASTE as usize + 1],
             effects: Box::default(),
             identity: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         };
+        terminal.configure_images()?;
         terminal.set_scrollback_limits(8 * 1024 * 1024, scrollback_lines)?;
         terminal.set_colors([255; 3], [0; 3], [255; 3])?;
         terminal.install_effects()?;
@@ -146,15 +164,20 @@ impl Terminal {
         Ok(rows)
     }
 
-    pub fn write(&mut self, bytes: &[u8]) {
-        if self.effects.get_mut().markers_enabled() {
-            self.write_block_bytes(bytes);
-        } else {
-            self.write_raw(bytes);
+    pub fn write(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            bytes = &bytes[self.write_step(bytes)..];
         }
     }
-    fn write_raw(&mut self, bytes: &[u8]) {
-        unsafe { sys::ghostty_terminal_vt_write(self.raw, bytes.as_ptr(), bytes.len()) };
+
+    /// Consume through at most one APC end. The caller can release its
+    /// terminal lock here before parsing any more images in the same read.
+    pub fn write_step(&mut self, bytes: &[u8]) -> usize {
+        if self.effects.get_mut().markers_enabled() || !self.footprints().is_empty() {
+            self.write_block_bytes(bytes)
+        } else {
+            self.write_raw(bytes)
+        }
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), Error> {

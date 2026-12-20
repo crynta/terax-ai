@@ -4971,7 +4971,9 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "parking_lot",
  "percent-encoding",
+ "png 0.18.1",
  "portable-pty",
  "proptest",
  "regex",
@@ -5072,10 +5074,13 @@ dependencies = [
 name = "terax-vt"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "libc",
  "memchr",
+ "png 0.18.1",
  "serde_json",
  "terax-vt-sys",
+ "unicode-segmentation",
 ]
 
 [[package]]

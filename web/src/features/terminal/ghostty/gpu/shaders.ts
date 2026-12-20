@@ -44,6 +44,7 @@ export const SCREEN_FLAG_SELECTION_ACTIVE = 4;
 export const SCREEN_FLAG_SELECTION_RECTANGULAR = 8;
 /** A block cursor is drawn: the character under it takes `cursor_text`. */
 export const SCREEN_FLAG_CURSOR_BLOCK = 16;
+export const SCREEN_FLAG_BELOW_BACKGROUND = 32;
 
 /*
  * Notes on the shader source below (kept out of the WGSL strings: they ship in the bundle):
@@ -55,7 +56,7 @@ export const SCREEN_FLAG_CURSOR_BLOCK = 16;
  *   so it cannot paint over a selection or a coloured cell.
  * - Cell-exact shapes (box drawing, shades) keep their coverage as drawn, without contrast.
  */
-const COMMON = /* wgsl */ `
+export const COMMON = /* wgsl */ `
 struct Screen {
   viewport_size: vec2f,
   cell_size: vec2u,
@@ -119,6 +120,20 @@ fn cursor_columns(cell: vec2u) -> vec2u {
   return vec2u(cell.x, 1u);
 }
 
+fn cursor_contains(local_position: vec2f, row: u32) -> bool {
+  var cursor_min = screen.cursor_origin;
+  var cursor_max = screen.cursor_origin + screen.cursor_size;
+  if ((screen.flags & FLAG_CURSOR_BLOCK) != 0u) {
+    let cursor_at = cursor_cell();
+    if (row == cursor_at.y) {
+      let span = cursor_columns(cursor_at);
+      cursor_min.x = f32(span.x * screen.cell_size.x);
+      cursor_max.x = f32((span.x + span.y) * screen.cell_size.x);
+    }
+  }
+  return all(local_position >= cursor_min) && all(local_position < cursor_max);
+}
+
 fn selection_contains(row: i32, col: i32) -> bool {
   if ((screen.flags & FLAG_SELECTION_ACTIVE) == 0u) { return false; }
   let start_line = screen.selection_lines.x;
@@ -129,16 +144,20 @@ fn selection_contains(row: i32, col: i32) -> bool {
   if ((screen.flags & FLAG_SELECTION_RECTANGULAR) != 0u) {
     return col >= screen.selection_columns.x && col <= screen.selection_columns.y;
   }
-  if (start_line == end_line) { return col >= start_col && col <= end_col; }
-  if (row == start_line) { return col >= start_col; }
-  if (row == end_line) { return col <= end_col; }
-  return true;
+  return (row > start_line || col >= start_col) && (row < end_line || col <= end_col);
 }
 
 fn search_state(cell_index: u32) -> u32 {
   if ((screen.flags & FLAG_SEARCH_ACTIVE) == 0u) { return 0u; }
   let word = search_mask[cell_index >> 2u];
   return (word >> ((cell_index & 3u) * 8u)) & 3u;
+}
+
+fn select_color(color: vec3f, row: u32, lead_col: u32) -> vec3f {
+  if (selection_contains(i32(row), i32(lead_col))) {
+    return mix(color, screen.selection_color.rgb, screen.selection_color.a);
+  }
+  return color;
 }
 
 fn cell_background(index: u32, row: u32, col: u32) -> vec3f {
@@ -148,10 +167,7 @@ fn cell_background(index: u32, row: u32, col: u32) -> vec3f {
   let match_state = search_state(row * screen.dims.x + lead_col);
   if (match_state == 1u) { background = SEARCH_MATCH; }
   if (match_state == 2u) { background = SEARCH_ACTIVE_MATCH; }
-  if (selection_contains(i32(row), i32(lead_col))) {
-    background = mix(background, screen.selection_color.rgb, screen.selection_color.a);
-  }
-  return background;
+  return select_color(background, row, lead_col);
 }
 `;
 
@@ -224,20 +240,7 @@ fn fragment_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let record = cells[index];
   let background = cell_background(index, cell.y, cell.x);
 
-  var cursor_min = screen.cursor_origin;
-  var cursor_max = screen.cursor_origin + screen.cursor_size;
-  if ((screen.flags & FLAG_CURSOR_BLOCK) != 0u) {
-    let cursor_at = cursor_cell();
-    if (cell.y == cursor_at.y) {
-      let span = cursor_columns(cursor_at);
-      cursor_min.x = f32(span.x * screen.cell_size.x);
-      cursor_max.x = f32((span.x + span.y) * screen.cell_size.x);
-    }
-  }
-  if (local_position.x >= cursor_min.x && local_position.y >= cursor_min.y &&
-      local_position.x < cursor_max.x && local_position.y < cursor_max.y) {
-    return vec4f(screen.cursor_color.rgb, 1.0);
-  }
+  if (cursor_contains(local_position, cell.y)) { return vec4f(screen.cursor_color.rgb, 1.0); }
 
   var local = pixel - cell * screen.cell_size;
   var span_width = screen.cell_size.x;
@@ -247,10 +250,13 @@ fn fragment_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     local.x = local.x + screen.cell_size.x;
     span_width = 2u * screen.cell_size.x;
   }
-  return vec4f(decoration_color(record, background, local, span_width), 1.0);
+  let color = decoration_color(record, background, local, span_width);
+  if ((screen.flags & ${SCREEN_FLAG_BELOW_BACKGROUND}u) != 0u && all(abs(color - screen.theme_background.rgb) < vec3f(0.001))) { discard; }
+  return vec4f(color, 1.0);
 }
 `;
 
+// Recolour only ink inside the block cursor so overhanging glyphs keep their own colour.
 export const GLYPH_SHADER = /* wgsl */ `
 ${COMMON}
 
@@ -362,8 +368,6 @@ fn vertex_main(
     if (row == cursor_at.y) {
       let span = cursor_columns(cursor_at);
       if (col >= span.x && col < span.x + span.y) {
-        // The fragment stage recolours only the ink inside the block: a roomy glyph that
-        // reaches past it keeps its own colour there.
         output.cursor_box = vec4f(
           f32(span.x * screen.cell_size.x),
           screen.cursor_origin.y,

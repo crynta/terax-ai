@@ -28,7 +28,7 @@ import { DevicePixelRatioMonitor } from "./DevicePixelRatioMonitor";
 import { TerminalGlyphMap, type RasterBudget } from "./GlyphMap";
 import { type DeviceRect, deviceRectsEqual } from "./PaneRects";
 import { ScreenUniform, type ScreenUniformState } from "./ScreenUniform";
-import { SCREEN_UNIFORM_BYTES } from "./shaders";
+import { COMMON, SCREEN_UNIFORM_BYTES } from "./shaders";
 import {
   fitTerminalViewport,
   TERMINAL_RIGHT_GUTTER_CSS_PX,
@@ -197,6 +197,9 @@ export class WebGpuTerminalSurface
   #revealed = false;
   /** A frame was prepared and its bind group is ready, so the window canvas can draw the pane. */
   #hasFrame = false;
+  #pictures?: ReturnType<typeof import("../ImageRenderer").gpuImages>;
+  #imageFrame?: GhosttyTerminalModelApi["images"];
+  #loadingPictures = false;
   /** Glyph instances of the last prepared frame. */
   #drawCells = 0;
   /** What the uniform last held, kept to repack it when only the pane's rectangle moves. */
@@ -552,10 +555,17 @@ export class WebGpuTerminalSurface
   encode(pass: GPURenderPassEncoder, resources: WebGpuSharedResources): void {
     if (!this.#bindGroup) return;
     pass.setBindGroup(0, this.#bindGroup);
+    const pictures = this.#pictures;
+    if (pictures && this.#lastScreenState) {
+      pictures.update(this.#imageFrame, this.#lastScreenState);
+      pictures.draw(pass, 0);
+    }
     pass.setPipeline(resources.backgroundPipeline);
     pass.draw(3);
+    pictures?.draw(pass, 1);
     pass.setPipeline(resources.glyphPipeline);
     pass.draw(6, this.#drawCells);
+    pictures?.draw(pass, 2);
   }
 
   handleCanvasRevealed(): void {
@@ -594,6 +604,22 @@ export class WebGpuTerminalSurface
     if (model.deferPresentation()) {
       // The previous frame stays on screen (a synchronized update, or a prompt being redrawn
       // after a resize); only the pane's rectangle may still have moved under it.
+      return this.#refreshHeldViewport(resources.device);
+    }
+    if (model.images && !this.#pictures) {
+      if (!this.#loadingPictures) {
+        this.#loadingPictures = true;
+        void import("../ImageRenderer")
+          .then(({ gpuImages }) => {
+            this.#loadingPictures = false;
+            if (!model.images || !this.#uniformBuffer) return;
+            this.#pictures = gpuImages(this.runtime.resources(), COMMON);
+            this.runtime.schedule(this);
+          })
+          .catch((error) => {
+            if (!this.#disposed) this.options.onError(toError(error));
+          });
+      }
       return this.#refreshHeldViewport(resources.device);
     }
     const revision = model.revision();
@@ -643,7 +669,10 @@ export class WebGpuTerminalSurface
     );
     const bindingsChanged = this.#updateBindGroup(resources);
 
+    const imagesChanged = this.#imageFrame !== model.images;
+    this.#imageFrame = model.images;
     const redraw =
+      imagesChanged ||
       frame.damage.kind !== "none" ||
       cellsUploaded ||
       glyphsChanged ||
@@ -900,6 +929,9 @@ export class WebGpuTerminalSurface
   }
 
   #releaseGpuResources(): void {
+    this.#pictures?.dispose();
+    this.#pictures = undefined;
+    this.#imageFrame = undefined;
     this.#cellsBuffer?.destroy();
     this.#uniformBuffer?.destroy();
     this.#glyphMapBuffer?.destroy();
@@ -1368,6 +1400,8 @@ export class WebGpuTerminalSurface
       shiftY: 0,
       textBlinkVisible: this.#textBlinkVisible,
       searchActive: this.#searchBuffer !== null,
+      // The native snapshot is sorted by layer, then signed z.
+      belowBackground: this.options.model.images?.placements[0]?.[1] === 0,
       cursor: showCursor
         ? cursorRect(cursor, cursor.style, this.#metrics)
         : null,

@@ -61,6 +61,84 @@ function withSpaces(bytes: Uint8Array, first: number, end: number) {
 }
 
 describe("native terminal model", () => {
+  it("owns bitmap pixels across placement changes and clears them on presentation reset", () => {
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 1, rows: 1 },
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+    );
+    const packet = (words: number[]) => {
+      const frame = wireFrame(0, true, "A");
+      const bytes = new Uint8Array(frame.length + words.length * 4);
+      bytes.set(frame);
+      const view = new DataView(bytes.buffer);
+      view.setUint32(0, bytes.length, true);
+      bytes[8] |= 4;
+      for (const [i, value] of words.entries())
+        view.setUint32(frame.length + 4 * i, value, true);
+      return bytes;
+    };
+    const bytes = packet([
+      1, 7, 1, 1, 4, 1, 7, 1, 7, 2, 0, -1, 0, 0, 10, 20, 0, 0, 1, 1,
+    ]);
+    const receiver = new NativeFrameReceiver((next) => model.apply(next));
+    expect(receiver.receive(bytes)).toBe(false);
+    bytes.fill(0);
+    expect(receiver.receive(Uint8Array.of(153, 102))).toBe(false);
+    expect(model.images).toBeUndefined();
+    expect(receiver.receive(Uint8Array.of(51, 255))).toBe(true);
+    expect(model.images?.placements[0][3]).toBe(-1);
+    const image = model.images?.bitmaps.get(7);
+    expect(image?.pixels[0]).toBe(153);
+    model.apply(decodeNativeFrame(packet([0, 1, 7, 0])));
+    expect(model.images?.bitmaps.get(7)).toBe(image);
+    expect(model.images?.placements).toEqual([]);
+    model.resetPresentation();
+    expect(model.images).toBeUndefined();
+    expect(() => decodeNativeFrame(packet([1, 1, 0, 1, 4]))).toThrow();
+    expect(() => decodeNativeFrame(packet([65537]))).toThrow();
+    expect(() =>
+      decodeNativeFrame(packet([1, 7, 8192, 8192, 8192 ** 2])),
+    ).toThrow();
+    expect(() =>
+      decodeNativeFrame(packet([2, 7, 1, 1, 4, 7, 1, 1, 4])),
+    ).toThrow();
+    const header = packet([
+      2,
+      1,
+      2660,
+      1520,
+      2660 * 1520 * 4,
+      2,
+      1,
+      1,
+      3,
+      2,
+      1,
+      2,
+      0,
+    ]);
+    expect(receiver.receive(header)).toBe(false);
+    expect(receiver.receive(new Uint8Array(65536))).toBe(false);
+    receiver.setPaneVisible(false);
+    receiver.setPaneVisible(true);
+    expect(receiver.receive(header)).toBe(false);
+    const total = 2660 * 1520 * 4;
+    const chunk = new Uint8Array(65536);
+    for (let i = 0; i < Math.floor(total / chunk.length); i++)
+      expect(receiver.receive(chunk)).toBe(false);
+    expect(receiver.receive(new Uint8Array((total % chunk.length) - 1))).toBe(
+      false,
+    );
+    expect(model.images).toBeUndefined();
+    expect(receiver.receive(Uint8Array.of(12, 4, 5, 6))).toBe(true);
+    expect(model.images?.bitmaps.get(1)?.pixels.at(-1)).toBe(12);
+    expect(model.images?.bitmaps.get(2)?.pixels).toEqual(
+      Uint8Array.of(4, 5, 6),
+    );
+  });
   it("uses a cancelled read only after the shell exits", async () => {
     const writer = new BoundedPtyWriter(vi.fn());
     const session = {
@@ -638,14 +716,20 @@ describe("native terminal model", () => {
     expect(data(0, prefix)).toBe(prefix.length);
     expect(cursor.received).toBe(prefix.length);
     expect(receiver).toMatchObject({
-      packet: expect.any(Uint8Array),
+      packet: { byteLength: maxFrame },
       length: maxFrame,
+      used: prefix.length,
     });
 
     output.setPaneVisible(false);
     receiver.setPaneVisible(false);
     model.setPaneVisible(false);
-    expect(receiver).toMatchObject({ packet: null, length: 0, used: 0 });
+    // Only the four-byte header remains after dropping the partial frame.
+    expect(receiver).toMatchObject({
+      packet: { byteLength: 4 },
+      length: 0,
+      used: 0,
+    });
     const stale = Uint8Array.of(0, 0, 0, 0);
     expect(data(prefix.length, stale)).toBe(0);
     reset(prefix.length + stale.length);

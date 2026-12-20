@@ -8,7 +8,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("keeps unchanged WebGL frames idle, retains cursor buffers, and presents cached data on request", () => {
+function setup() {
   const methods = new Map<string, ReturnType<typeof vi.fn>>();
   const gl = new Proxy(
     {},
@@ -104,6 +104,29 @@ it("keeps unchanged WebGL frames idle, retains cursor buffers, and presents cach
       selection: null,
       searchMatchAt: () => 0 as const,
     };
+    return {
+      renderer,
+      frame,
+      model,
+      cursor,
+      methods,
+      setBackground: (value: number) => {
+        background = value;
+      },
+      setGrid: (count: number, glyph: number) => {
+        cellCount = count;
+        glyphCell = glyph;
+      },
+    };
+  } catch (error) {
+    renderer.dispose();
+    throw error;
+  }
+}
+
+it("keeps unchanged WebGL frames idle, retains cursor buffers, and presents cached data on request", () => {
+  const { renderer, frame, cursor, methods, setBackground, setGrid } = setup();
+  try {
     expect(renderer.render(frame)).toBe(true);
     const upload = methods.get("bufferData");
     const glyphUpload = methods.get("bufferSubData");
@@ -142,7 +165,7 @@ it("keeps unchanged WebGL frames idle, retains cursor buffers, and presents cach
     expect(upload).not.toHaveBeenCalled();
     expect(glyphUpload).toHaveBeenCalledOnce();
     expect(glyphUpload?.mock.calls[0][2].byteLength).toBe(80 * 15 * 4);
-    background = 0x112233;
+    setBackground(0x112233);
     expect(renderer.render(rowDamage)).toBe(true);
     expect(upload).toHaveBeenCalledOnce();
     expect(upload?.mock.calls[0][1].length).toBe(9);
@@ -150,7 +173,7 @@ it("keeps unchanged WebGL frames idle, retains cursor buffers, and presents cach
     const rectangleBytes = renderer.diagnostics().uploadedRectangleBytes;
     upload?.mockClear();
     glyphUpload?.mockClear();
-    background = 0x223344;
+    setBackground(0x223344);
     renderer.render(rowDamage);
     expect(upload).not.toHaveBeenCalled();
     expect(renderer.diagnostics().uploadedRectangleBytes - rectangleBytes).toBe(
@@ -161,7 +184,7 @@ it("keeps unchanged WebGL frames idle, retains cursor buffers, and presents cach
         (call) => call[1] === 3 * 36 && call[2].byteLength === 36,
       ),
     ).toBe(true);
-    background = 0;
+    setBackground(0);
     upload?.mockClear();
     expect(renderer.render(rowDamage)).toBe(true);
     expect(upload).not.toHaveBeenCalled();
@@ -179,8 +202,9 @@ it("keeps unchanged WebGL frames idle, retains cursor buffers, and presents cach
     // Shrink without replacing the backing store. The bottom row and cursor
     // must still be drawn within the visible 79-by-23 grid.
     cursor.y = 22;
-    cellCount = 79 * 23;
-    glyphCell = 22 * 79 + cursor.x;
+    const cellCount = 79 * 23;
+    const glyphCell = 22 * 79 + cursor.x;
+    setGrid(cellCount, glyphCell);
     vi.spyOn(WebGlGlyphAtlas.prototype, "glyph").mockReturnValue({
       originOffsetX: 0,
       originOffsetY: 0,
@@ -219,6 +243,128 @@ it("keeps unchanged WebGL frames idle, retains cursor buffers, and presents cach
     )?.[2];
     expect(attributes?.[glyphCell * 15 + 2]).toBeCloseTo(7 / 632, 7);
     expect(attributes?.[glyphCell * 15 + 3]).toBeCloseTo(13 / 368, 7);
+  } finally {
+    renderer.dispose();
+  }
+});
+
+it("tints only below-text pictures and paints the cursor before the glyphs", async () => {
+  const { renderer, frame, model, methods, setBackground, setGrid } = setup();
+  setBackground(0x040608);
+  setGrid(80 * 24, 8);
+  vi.spyOn(WebGlGlyphAtlas.prototype, "glyph").mockReturnValue({
+    originOffsetX: -2,
+    originOffsetY: 0,
+    width: 9,
+    height: 13,
+    uvMinX: 0,
+    uvMinY: 0,
+    uvMaxX: 1,
+    uvMaxY: 1,
+    intrinsicColor: false,
+    exact: false,
+  });
+  const cells = model.renderCells();
+  // Columns six and seven form one wide cell on the first selected row.
+  Object.assign(model, {
+    renderCells: () => ({
+      ...cells,
+      width: (index: number) => (index === 6 ? 2 : index === 7 ? 0 : 1),
+    }),
+  });
+  const bitmap = { width: 1, height: 1, pixels: Uint8Array.of(0, 0, 0, 255) };
+  Object.assign(model, {
+    viewportOriginLine: () => 10,
+    images: {
+      bitmaps: new Map([[1, bitmap]]),
+      placements: [0, 1, 2].map((layer) => [
+        1,
+        layer,
+        0,
+        0,
+        0,
+        0,
+        20,
+        20,
+        0,
+        0,
+        1,
+        1,
+      ]),
+    },
+  });
+  const selected = {
+    ...frame,
+    damage: { kind: "full" as const },
+    selection: {
+      startColumn: 7,
+      startLine: 10,
+      endColumn: 2,
+      endLine: 12,
+      left: 2,
+      right: 7,
+      rectangular: false,
+    },
+  };
+  try {
+    expect(renderer.render(selected)).toBe(false);
+    await vi.dynamicImportSettled();
+    expect(renderer.render(selected)).toBe(true);
+    const overlay = () =>
+      methods.get("bufferData")?.mock.calls.at(-1)?.[1] as Float32Array;
+    const rects = overlay();
+    expect(rects).toHaveLength(4 * 9);
+    expect(rects[0]).toBeCloseTo(8 / 80);
+    expect(rects[2]).toBeCloseTo(72 / 80);
+    expect(rects[4]).toBeCloseTo(50 / 255);
+    expect(rects[7]).toBeCloseTo(0.5);
+    expect(rects[9 + 2]).toBe(1);
+    expect(rects[18 + 2]).toBeCloseTo(3 / 80);
+    expect(rects[27 + 7]).toBe(1);
+    const images = methods.get("drawArrays")?.mock.invocationCallOrder ?? [];
+    const text =
+      methods.get("drawElementsInstanced")?.mock.invocationCallOrder ?? [];
+    expect(images).toHaveLength(3);
+    expect(text).toHaveLength(3);
+    const [below, middle, above] = images;
+    const [background, cursor, glyphs] = text;
+    const order = [below, background, middle, cursor, glyphs, above];
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    const glyphsData = () =>
+      methods
+        .get("bufferSubData")
+        ?.mock.calls.filter(
+          ([, , data]) =>
+            data instanceof Float32Array && data.length === 80 * 24 * 15,
+        )
+        .at(-1)?.[2];
+    // The following glyph cannot overhang a selection boundary.
+    expect(glyphsData()[8 * 15]).toBe(0);
+    const uploads = methods.get("bufferData");
+    uploads?.mockClear();
+    for (let i = 0; i < 10; i++) {
+      expect(
+        renderer.render({
+          ...selected,
+          damage: { kind: "none" },
+          cursorVisible: i % 2 !== 0,
+        }),
+      ).toBe(true);
+    }
+    expect(uploads).not.toHaveBeenCalled();
+    selected.selection.rectangular = true;
+    renderer.render(selected);
+    expect(overlay()[0]).toBeCloseTo(2 / 80);
+    expect(overlay()[2]).toBeCloseTo(6 / 80);
+    selected.selection.right = 6;
+    renderer.render({ ...selected, cursorVisible: false });
+    expect(overlay()).toHaveLength(3 * 9);
+    expect(overlay()[2]).toBeCloseTo(6 / 80);
+    expect(overlay()[9 + 2]).toBeCloseTo(5 / 80);
+    Object.assign(model, { images: undefined });
+    renderer.render({ ...frame, damage: { kind: "full" } });
+    expect(glyphsData()[8 * 15]).toBe(-2);
+    expect(overlay()).toHaveLength(9);
   } finally {
     renderer.dispose();
   }

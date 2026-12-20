@@ -36,6 +36,7 @@ pub(in crate::modules::pty) struct NativeModel {
     search: Option<Search>,
     pub terminal: Terminal,
     render: RenderBridge,
+    uploads: terax_vt::render::ImageTransfer,
     size: (u16, u16),
     held_until: Option<Instant>,
     events: VecDeque<(usize, Value)>,
@@ -68,6 +69,7 @@ impl NativeModel {
             search: None,
             terminal,
             render: RenderBridge::new().map_err(error)?,
+            uploads: Default::default(),
             size: (cols, rows),
             held_until: None,
             events: VecDeque::new(),
@@ -122,17 +124,28 @@ impl NativeModel {
         Ok(())
     }
 
-    pub fn feed(&mut self, bytes: &[u8], output: &OutputQueue) -> Vec<u8> {
-        self.terminal.write(bytes);
+    #[cfg(test)]
+    pub fn feed(&mut self, mut bytes: &[u8], output: &OutputQueue) -> Vec<u8> {
+        let mut all = Vec::new();
+        while !bytes.is_empty() {
+            let (n, reply) = self.feed_step(bytes, output);
+            all.extend(reply);
+            bytes = &bytes[n..];
+        }
+        all
+    }
+
+    pub fn feed_step(&mut self, bytes: &[u8], output: &OutputQueue) -> (usize, Vec<u8>) {
+        let consumed = self.terminal.write_step(bytes);
         let now = Instant::now();
         let was_held = self.held_until.is_some();
         let replies = self.take_effects(output, now);
         if was_held || self.held_until.is_some() {
             self.dirty(output, now);
         } else {
-            output.dirty_native_output(now, bytes.len());
+            output.dirty_native_output(now, consumed);
         }
-        replies
+        (consumed, replies)
     }
 
     pub fn collect_effects(&mut self, output: &OutputQueue) -> Vec<u8> {
@@ -466,6 +479,24 @@ impl NativeModel {
         let Some(ticket) = output.begin_native_capture(refresh, now) else {
             return Ok(());
         };
+        if ticket.full {
+            self.uploads = Default::default();
+        } else if self.uploads.remaining() != 0 {
+            let mut bytes = output.take_native_buffer(&ticket);
+            let limit = crate::modules::pty::output::MAX_IN_FLIGHT_BYTES;
+            if !self
+                .uploads
+                .read(&self.terminal, &mut bytes, limit)
+                .map_err(error)?
+            {
+                output.cancel_native_capture(ticket, now);
+            } else if output.commit_native(ticket, bytes, now).is_some() {
+                // Capture again after the last batch too. Writes and intents
+                // received during this transfer can have changed the viewport.
+                output.dirty_native(now);
+            }
+            return Ok(());
+        }
         if let Some(until) = self.held_until.filter(|until| *until > now) {
             output.defer_native(until);
             return Ok(());
@@ -491,6 +522,7 @@ impl NativeModel {
                 .as_ref()
                 .is_none_or(|(_, previous)| *previous != metadata);
         let render_changed = frame.full_damage
+            || !frame.images.is_empty()
             || !frame.damaged_rows.is_empty()
             || frame.glyph_start != frame.glyphs.len()
             || frame.links_reset
@@ -524,11 +556,15 @@ impl NativeModel {
             bytes[..4].copy_from_slice(&frame_len.to_le_bytes());
         }
         if let Some(end) = output.commit_native(ticket, bytes, now) {
+            self.uploads = frame.uploads;
             self.presented = Some((cursor, metadata));
             if metadata_changed && !self.events.is_empty() {
-                self.event_delivery = Some((end, self.events.len()));
+                self.event_delivery =
+                    Some((end + self.uploads.remaining() as u64, self.events.len()));
             }
-            if search_pending {
+            if self.uploads.remaining() != 0 {
+                output.dirty_native(now);
+            } else if search_pending {
                 output.dirty_native(now + SEARCH_STEP);
             }
         } else {

@@ -86,6 +86,49 @@ describe("WebGPU surface data path", () => {
     ]);
   });
 
+  it("holds the previous grid until pictures can be drawn in the same pass", async () => {
+    const pictures = await import("@/features/terminal/ghostty/ImageRenderer");
+    const steps: string[] = [];
+    const dispose = vi.fn();
+    const create = vi.spyOn(pictures, "gpuImages").mockReturnValue({
+      update: vi.fn(),
+      draw: (_pass, layer) => {
+        steps.push(`image${layer}`);
+      },
+      dispose,
+    });
+    try {
+      const h = await harness();
+      expect(h.render()).toBe(true);
+      expect(create).not.toHaveBeenCalled();
+      Object.assign(h.model, {
+        images: { bitmaps: new Map(), placements: [[0, 1]] },
+      });
+      h.gpu.dirty([{ start: 5, end: 5 }]);
+      h.writeBuffer.mockClear();
+      expect(h.render()).toBe(false);
+      expect(h.writeBuffer).not.toHaveBeenCalled();
+      await vi.dynamicImportSettled();
+      expect(create).toHaveBeenCalledOnce();
+      expect(h.render()).toBe(true);
+      h.draw.mockImplementation((vertices) => {
+        steps.push(vertices === 3 ? "background" : "glyphs");
+      });
+      h.encode();
+      expect(steps).toEqual([
+        "image0",
+        "background",
+        "image1",
+        "glyphs",
+        "image2",
+      ]);
+      h.surface.dispose();
+      expect(dispose).toHaveBeenCalledOnce();
+    } finally {
+      create.mockRestore();
+    }
+  });
+
   it("does not upload, draw or touch the DOM for unchanged output", async () => {
     const h = await harness();
     expect(h.render()).toBe(true);

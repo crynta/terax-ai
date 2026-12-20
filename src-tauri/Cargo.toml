@@ -31,7 +31,7 @@ default = ["native-vt"]
 # Real-application benchmark ("app lab", scripts/app-lab). Never part of a shipped build: it adds
 # the bench-only commands in modules/bench.rs and refuses to run under the product identifier.
 bench = ["native-vt"]
-native-vt = ["dep:terax-vt"]
+native-vt = ["dep:terax-vt", "dep:parking_lot"]
 
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary
@@ -65,6 +65,7 @@ terax-ai = { path = "crates/terax-ai" }
 terax-control-protocol = { path = "crates/terax-control-protocol", features = ["specta"] }
 terax-state = { path = "crates/terax-state" }
 terax-vt = { path = "crates/terax-vt", optional = true }
+parking_lot = { version = "0.12", optional = true }
 portable-pty = "0.9"
 dirs = "7"
 log = "0.4"
@@ -100,6 +101,7 @@ trash = { version = "5.4", default-features = false, features = ["coinit_apartme
 which = "8.0.4"
 
 [dev-dependencies]
+png = "0.18"
 tauri = { version = "2", default-features = false, features = ["test"] }
 specta-typescript = "=0.0.15"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["typescript"] }

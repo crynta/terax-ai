@@ -152,6 +152,9 @@ impl Terminal {
                 return Ok(String::from(char::REPLACEMENT_CHARACTER));
             }
             check(result)?;
+            if points.first() == Some(&0x10eeee) {
+                return Ok(String::new());
+            }
             return Ok(points[..len]
                 .iter()
                 .filter_map(|&cp| char::from_u32(cp))
@@ -159,6 +162,9 @@ impl Terminal {
         }
         check(result)?;
         if len > 0 {
+            if points.first() == Some(&0x10eeee) {
+                return Ok(String::new());
+            }
             return Ok(points[..len]
                 .iter()
                 .filter_map(|&cp| char::from_u32(cp))
@@ -270,12 +276,28 @@ impl Terminal {
                 Ok(text)
             })();
             sys::ghostty_formatter_free(formatter);
-            result
+            result.map(|text| {
+                use unicode_segmentation::UnicodeSegmentation;
+                if memchr::memchr(0xf4, &text).is_some() {
+                    String::from_utf8_lossy(&text)
+                        .graphemes(true)
+                        .filter(|s| !s.contains('\u{10eeee}'))
+                        .collect::<String>()
+                        .into_bytes()
+                } else {
+                    text
+                }
+            })
         }
     }
 
     pub fn count_matches(&mut self, needle: &str) -> Result<usize, Error> {
         let mut search = ptr::null_mut();
+        let needle = if needle.contains('\u{10eeee}') {
+            ""
+        } else {
+            needle
+        };
         let needle = byte_string(needle.as_bytes());
         unsafe {
             check(sys::ghostty_search_new(ptr::null(), &mut search, self.raw))?;
@@ -329,6 +351,11 @@ impl Search {
     }
 
     pub fn set_needle(&mut self, needle: &str) -> Result<(), Error> {
+        let needle = if needle.contains('\u{10eeee}') {
+            ""
+        } else {
+            needle
+        };
         let needle = byte_string(needle.as_bytes());
         unsafe {
             check(sys::ghostty_search_set(

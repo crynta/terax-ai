@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, ffi::c_void, mem, ptr, slice};
 use terax_vt_sys as sys;
 
-use crate::{controls::cursor, Cell, Error, Terminal, TrackedCell};
+use crate::{Cell, Error, Terminal, TrackedCell, controls::cursor};
 
 const REPLY_LIMIT: usize = 256 * 1024;
 const EVENT_PAYLOAD_LIMIT: usize = 256 * 1024;
@@ -37,6 +37,7 @@ struct Markers {
 
 pub(super) struct Effects {
     pub(super) size: sys::GhosttySizeReportSize,
+    pub(super) footprints: crate::image_hint::Footprints,
     markers: Markers,
     clipboard_writer: Option<ClipboardWriter>,
     pub(super) light: bool,
@@ -58,6 +59,7 @@ impl Default for Effects {
                 cell_width: 1,
                 cell_height: 1,
             },
+            footprints: Default::default(),
             markers: Markers::default(),
             clipboard_writer: None,
             light: false,
@@ -310,6 +312,7 @@ unsafe extern "C" fn reset(_: sys::GhosttyTerminal, userdata: *mut c_void) {
     unsafe {
         run_callback(userdata, |effects| {
             effects.clear_markers();
+            effects.footprints.0.clear();
             effects.enqueue(0, || TerminalEvent::Reset);
         })
     };
