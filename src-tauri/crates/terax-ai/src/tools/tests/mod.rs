@@ -213,6 +213,8 @@ fn command_guard_handles_controls_destructive_operations_and_normal_commands() {
         "rm -rf //",
         "rm -rf /.",
         "rm -rf /..",
+        "rm -rf /./*",
+        "rm -rf '/..//./'*",
         "rm -rf '/*'",
         "rm -rf \"/\" extra",
         "rm -rf ${HOME}",
@@ -231,6 +233,7 @@ fn command_guard_handles_controls_destructive_operations_and_normal_commands() {
         "pnpm check-types",
         "rm -rf /tmp/build-dir",
         "rm -rf /tmp/*",
+        "rm -rf /./tmp/*",
         "rm -rf ./build",
     ] {
         assert!(security::check_shell_command(cmd).is_ok(), "{cmd}");
