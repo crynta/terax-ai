@@ -243,3 +243,32 @@ it("keeps the block shell prompt active when an AI action opens provider setting
   ).toBe(false);
   expect(ui.queryByRole("button", { name: "AI" })).toBeNull();
 });
+
+it("ignores a late shell name from the previous pane", async () => {
+  const [leaf, setLeaf] = createSignal(1);
+  let finish!: (name: string) => void;
+  const first = new Promise<string>((resolve) => {
+    finish = resolve;
+  });
+  const view = render(() => (
+    <WorkspaceInputBar
+      native
+      terminal
+      block
+      leafId={leaf()}
+      shellName={(id) => (id === 1 ? first : Promise.resolve("fish"))}
+      cwd={null}
+      home={null}
+      assistantVisible={false}
+      onMode={vi.fn()}
+    />
+  ));
+  setLeaf(2);
+  flush();
+  await view.findByText("fish");
+  finish("bash");
+  await first;
+  flush();
+  expect(view.queryByText("bash")).toBeNull();
+  expect(view.getByText("fish")).toBeDefined();
+});

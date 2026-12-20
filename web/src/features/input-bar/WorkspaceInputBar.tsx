@@ -17,7 +17,6 @@ import {
   type Component,
   createEffect,
   createSignal,
-  onSettled,
   Show,
 } from "solid-js";
 import { OsIcon } from "./OsIcon";
@@ -157,11 +156,6 @@ export function WorkspaceInputBar(props: {
   const [mounted, setMounted] = createSignal(false);
   const [chatLoaded, setChatLoaded] = createSignal(false);
   let composer: HTMLDivElement | undefined;
-  let shellRequested = false;
-  let disposed = false;
-  onSettled(() => () => {
-    disposed = true;
-  });
   createEffect(
     () => ({
       open: open(),
@@ -173,19 +167,30 @@ export function WorkspaceInputBar(props: {
     ({ open, terminal, assistant }) => {
       if (open || assistant) setMounted(true);
       if (assistant) setChatLoaded(true);
-      if (open && terminal && props.native && !shellRequested) {
-        shellRequested = true;
-        const lookup = props.shellName;
-        const request =
-          lookup && props.leafId !== undefined
-            ? lookup(props.leafId)
-            : commands.ptyShellName();
-        void request
-          .then((value) => {
-            if (!disposed) setShell(value || undefined);
-          })
-          .catch(() => {});
-      }
+    },
+  );
+
+  createEffect(
+    () =>
+      open() && props.terminal && props.native
+        ? { leaf: props.leafId, lookup: props.shellName }
+        : null,
+    (target) => {
+      setShell(undefined);
+      if (!target) return;
+      let current = true;
+      const request =
+        target.lookup && target.leaf !== undefined
+          ? target.lookup(target.leaf)
+          : commands.ptyShellName();
+      void request
+        .then((value) => {
+          if (current) setShell(value || undefined);
+        })
+        .catch(() => {});
+      return () => {
+        current = false;
+      };
     },
   );
 
