@@ -145,6 +145,15 @@ fn client() {
         }
         "changed" => emit("host-refused"),
         "failed" => emit("authentication-refused"),
+        "stream" => {
+            emit("stream-start");
+            let chunk = [b'.'; 4096];
+            for _ in 0..1024 {
+                if io::stdout().write_all(&chunk).is_err() {
+                    return;
+                }
+            }
+        }
         "typed" | "disconnect" => {
             emit("guest-started");
             let mut input = String::new();

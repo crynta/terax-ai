@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 const OWNER: &str = "test-window";
 const PANE: u32 = 7;
-const ID: u32 = 1;
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 struct Response(mpsc::Sender<(u16, Vec<u8>)>);
@@ -25,6 +24,8 @@ impl Reply for Response {
 
 struct Terminal {
     state: Arc<PtyState>,
+    id: u32,
+    owner: &'static str,
     token: u64,
     deadline: Instant,
     output: Vec<u8>,
@@ -35,28 +36,39 @@ struct Terminal {
 
 impl Terminal {
     fn open(scenario: &str) -> Self {
+        Self::start(Arc::new(PtyState::default()), OWNER, scenario, false).unwrap()
+    }
+
+    fn start(
+        state: Arc<PtyState>,
+        owner: &'static str,
+        scenario: &str,
+        cancel_during_open: bool,
+    ) -> Result<Self, String> {
         let dir = tempfile::Builder::new()
             .prefix("test shell é ")
             .tempdir()
             .unwrap();
         let command = fixture::command(dir.path(), scenario);
-        let state = Arc::new(PtyState::default());
+        let id = state
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         state.hub.submit(Command::OpenStream {
-            label: OWNER.into(),
+            label: owner.into(),
             reply: Box::new(move |token| tx.send(token).unwrap()),
         });
         let token = rx.recv_timeout(TIMEOUT).unwrap().unwrap();
         state
-            .begin_open(ID, OWNER.into(), Some(PANE), || true)
+            .begin_open(id, owner.into(), Some(PANE), || true)
             .unwrap();
         let registrar = state.clone();
         let reaper = Arc::downgrade(&state);
         let (done, reaped) = mpsc::channel();
-        session::spawn_with(
+        let result = session::spawn_with(
             Host {
-                id: ID,
-                owner: OWNER.into(),
+                id,
+                owner: owner.into(),
                 hub: state.hub.clone(),
                 class: PresentationClass::Focused,
                 signal: Arc::new(|_| {}),
@@ -64,9 +76,14 @@ impl Terminal {
                 pane_id: Some(PANE),
                 link: AgentLink::new(),
                 close_agent: None,
-                commit_open: Some(Box::new(move |s| registrar.finish_open(ID, s, || {}))),
+                commit_open: Some(Box::new(move |s| {
+                    if cancel_during_open {
+                        registrar.close_owned_pane(owner, PANE);
+                    }
+                    registrar.finish_open(id, s, || {})
+                })),
                 reap: Box::new(move || {
-                    if let Some(s) = reaper.upgrade().and_then(|state| state.take(ID)) {
+                    if let Some(s) = reaper.upgrade().and_then(|state| state.take(id)) {
                         session::drop_session(s);
                     }
                     let _ = done.send(());
@@ -81,10 +98,15 @@ impl Terminal {
                 ..Default::default()
             },
             || Ok(command),
-        )
-        .unwrap();
-        assert_eq!(state.pane_pty(OWNER, PANE), Some(ID));
-        Self {
+        );
+        if cancel_during_open {
+            reaped.recv_timeout(TIMEOUT).unwrap();
+        }
+        result?;
+        assert_eq!(state.pane_pty(owner, PANE), Some(id));
+        Ok(Self {
+            id,
+            owner,
             state,
             token,
             deadline: Instant::now() + TIMEOUT,
@@ -92,11 +114,11 @@ impl Terminal {
             code: None,
             reaped,
             _dir: dir,
-        }
+        })
     }
 
     fn session(&self) -> Arc<Session> {
-        self.state.sessions.read().unwrap()[&ID].clone()
+        self.state.sessions.read().unwrap()[&self.id].clone()
     }
 
     fn remaining(&self) -> Duration {
@@ -116,12 +138,12 @@ impl Terminal {
         assert!(self.code.is_none(), "test client exited early");
         let (tx, rx) = mpsc::channel();
         self.state.hub.submit(Command::Request {
-            label: OWNER.into(),
+            label: self.owner.into(),
             endpoint: Endpoint::Poll,
             request: StreamRequest {
                 token: self.token,
                 acks: vec![Ack {
-                    id: ID,
+                    id: self.id,
                     bytes: self.output.len() as u64,
                 }],
             },
@@ -133,16 +155,16 @@ impl Terminal {
             assert!(self.code.is_none(), "output after exit");
             match frame {
                 Frame::Data {
-                    id: ID,
+                    id,
                     offset,
                     payload,
-                } => {
+                } if id == self.id => {
                     assert_eq!(offset, self.output.len() as u64);
                     assert!(self.output.len() + payload.len() <= 128 * 1024);
                     self.output.extend_from_slice(payload);
                 }
-                Frame::Exit { id: ID, code } => self.code = Some(code),
-                Frame::Sync { id: ID } => {}
+                Frame::Exit { id, code } if id == self.id => self.code = Some(code),
+                Frame::Sync { id } if id == self.id => {}
                 _ => panic!("unexpected PTY frame"),
             }
         }
@@ -160,8 +182,13 @@ impl Terminal {
 
     fn assert_reaped(&self) {
         self.reaped.recv_timeout(self.remaining()).unwrap();
-        assert!(self.state.sessions.read().unwrap().is_empty());
-        assert!(self.state.pending_opens.lock().unwrap().is_empty());
+        assert!(!self.state.sessions.read().unwrap().contains_key(&self.id));
+        assert!(!self
+            .state
+            .pending_opens
+            .lock()
+            .unwrap()
+            .contains_key(&self.id));
     }
 
     fn finish(mut self, code: i32) {
@@ -185,6 +212,50 @@ async fn first_contact_can_be_declined_or_cancelled_at_the_prompt() {
     cancelled.expect("trust-request");
     cancelled.state.close_owned_pane(OWNER, PANE);
     cancelled.assert_reaped();
+}
+
+#[test]
+fn closing_while_the_client_starts_never_publishes_the_session() {
+    let state = Arc::new(PtyState::default());
+    let result = Terminal::start(state.clone(), OWNER, "first", true);
+    assert_eq!(
+        result.err().as_deref(),
+        Some("PTY owner was destroyed during open")
+    );
+    assert!(state.sessions.read().unwrap().is_empty());
+    assert!(state.pending_opens.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn closing_a_busy_client_cannot_retarget_input_to_a_reused_pane() {
+    let local = Terminal::open("typed");
+    let state = local.state.clone();
+    let other = "other-window";
+    let mut busy = Terminal::start(state.clone(), other, "stream", false).unwrap();
+    busy.expect("stream-start");
+    state.close_owned_pane(other, PANE);
+    busy.assert_reaped();
+    let mut next = Terminal::start(state.clone(), other, "first", false).unwrap();
+    next.expect("trust-request");
+    assert_eq!(state.pane_pty(OWNER, PANE), Some(local.id));
+    assert_eq!(state.pane_pty(other, PANE), Some(next.id));
+    assert!(state.pane_target(PANE, Some(busy.id)).is_none());
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
+    for (owner, target) in [(other, busy.id), (OWNER, next.id), (other, local.id)] {
+        assert!(state
+            .write_owned(owner, PANE, target, b"wrong\r".to_vec(), cancel.clone())
+            .await
+            .is_err());
+    }
+    state
+        .write_owned(other, PANE, next.id, b"no\r".to_vec(), cancel)
+        .await
+        .unwrap();
+    next.expect("declined");
+    next.finish(255);
+    local.write(b"exit 0\r").await;
+    local.finish(0);
+    assert!(state.sessions.read().unwrap().is_empty());
 }
 
 #[test]
