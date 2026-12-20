@@ -109,7 +109,12 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
         return Ok(ReadResult::Binary { size });
     }
 
-    if bytes.starts_with(b"%PDF-") {
+    if bytes.starts_with(b"%PDF-")
+        && matches!(bytes.get(5..8), Some([b'0'..=b'9', b'.', b'0'..=b'9']))
+        && p.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+    {
         return Ok(ReadResult::Binary { size });
     }
 

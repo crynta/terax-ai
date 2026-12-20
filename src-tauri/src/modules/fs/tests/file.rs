@@ -225,6 +225,31 @@ fn read_file_treats_a_pdf_as_binary_even_when_it_is_valid_utf8() {
 }
 
 #[test]
+fn pdf_detection_requires_a_matching_extension_and_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let header = "%PDF-1.7\nexample\n";
+    for (name, text) in [
+        ("example.txt", header),
+        ("README", header),
+        ("notes.pdf", "plain text"),
+        ("notes.pdf", "%PDF-example"),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        assert!(matches!(
+            read_file_sync(&path, false).unwrap(),
+            ReadResult::Text { content, .. } if content == text
+        ));
+    }
+    let path = dir.path().join("report.PdF");
+    std::fs::write(&path, header).unwrap();
+    assert!(matches!(
+        read_file_sync(&path, false).unwrap(),
+        ReadResult::Binary { .. }
+    ));
+}
+
+#[test]
 fn force_lifts_the_default_size_limit() {
     let dir = tempfile::tempdir().unwrap();
     let f = dir.path().join("big.txt");
