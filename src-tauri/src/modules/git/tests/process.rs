@@ -24,8 +24,60 @@ fn incomplete_stdout_never_reaches_git_as_an_empty_or_partial_diff() {
             stdout_truncated: true,
             ..Default::default()
         };
-        assert!(super::git_output(captured).is_err());
+        let mut args = vec!["--literal-pathspecs".into(), "diff".into()];
+        assert!(super::git_output(captured, harden_inspection(&mut args)).is_err());
     }
+}
+
+#[test]
+fn incomplete_stdout_does_not_turn_a_successful_write_into_a_failure() {
+    use crate::modules::proc::capture::Captured;
+
+    for command in ["rm", "restore", "fetch"] {
+        let mut args = vec!["--literal-pathspecs".into(), command.into()];
+        let output = super::git_output(
+            Captured {
+                stdout_truncated: true,
+                exit_code: Some(0),
+                ..Default::default()
+            },
+            harden_inspection(&mut args),
+        )
+        .unwrap();
+        super::ensure_success(&output, "write").unwrap();
+    }
+}
+
+#[test]
+fn a_timed_out_patch_is_not_a_capped_result() {
+    use crate::modules::proc::capture::Captured;
+
+    let mut args = vec!["-c".into(), "core.quotepath=false".into(), "diff".into()];
+    let result = super::git_output(
+        Captured {
+            stdout_truncated: true,
+            timed_out: true,
+            ..Default::default()
+        },
+        harden_inspection(&mut args),
+    );
+    assert!(matches!(result, Err(GitError::TimedOut(_))));
+}
+
+#[test]
+fn a_capped_binary_addition_keeps_its_file_type() {
+    use crate::modules::git::{operations, testutil::TestRepo, types::MAX_OUTPUT_BYTES};
+
+    let repo = TestRepo::new();
+    repo.write_bytes("base", b"before\n");
+    repo.commit_all("base");
+    let path = "data.bin";
+    repo.write_bytes(path, &vec![0; MAX_OUTPUT_BYTES + 1]);
+    repo.git(&["add", path]);
+    let staged =
+        operations::diff_content(&repo.registry, &repo.path(), path, true, None, &repo.ws).unwrap();
+    assert!(staged.is_binary);
+    assert!(staged.truncated);
 }
 
 #[test]

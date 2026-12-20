@@ -323,7 +323,7 @@ where
         .into_iter()
         .map(|arg| arg.as_ref().to_os_string())
         .collect();
-    harden_inspection(&mut args);
+    let output_use = harden_inspection(&mut args);
     let mut cmd = build_git_command(workspace, cwd, &args)?;
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
@@ -367,10 +367,15 @@ where
         _ => GitError::Io(e),
     })?;
 
-    git_output(captured)
+    git_output(captured, output_use)
 }
 
-fn git_output(captured: capture::Captured) -> Result<GitOutput> {
+enum OutputUse {
+    Read,
+    BestEffort,
+}
+
+fn git_output(captured: capture::Captured, _use: OutputUse) -> Result<GitOutput> {
     Ok(GitOutput {
         stdout: captured.stdout,
         stderr: captured.stderr,
@@ -382,7 +387,7 @@ fn git_output(captured: capture::Captured) -> Result<GitOutput> {
 
 // Fsmonitor is an executable repository setting, even for status. User-requested
 // write hooks remain enabled; no passive diff surface needs external converters.
-fn harden_inspection(args: &mut Vec<OsString>) {
+fn harden_inspection(args: &mut Vec<OsString>) -> OutputUse {
     let mut command = 0;
     while command < args.len() {
         if args[command] == "-c" || args[command] == "-C" {
@@ -393,22 +398,26 @@ fn harden_inspection(args: &mut Vec<OsString>) {
             break;
         }
     }
-    if command < args.len() {
-        if matches!(
-            args[command].to_str(),
-            Some("diff" | "show" | "log" | "diff-tree" | "diff-index" | "diff-files")
-        ) {
+    if command >= args.len() {
+        return OutputUse::BestEffort;
+    }
+    let output_use = match args[command].to_str() {
+        Some("diff" | "show" | "log" | "diff-tree" | "diff-index" | "diff-files") => {
             args.splice(
                 command + 1..command + 1,
                 ["--no-ext-diff".into(), "--no-textconv".into()],
             );
+            OutputUse::Read
         }
-        args.splice(
-            command..command,
-            // Git 2.23 treats "false" as a hook filename; an empty path disables it.
-            ["-c".into(), "core.fsmonitor=".into()],
-        );
-    }
+        Some("cat-file" | "ls-files" | "rev-parse" | "status") => OutputUse::Read,
+        _ => OutputUse::BestEffort,
+    };
+    args.splice(
+        command..command,
+        // Git 2.23 treats "false" as a hook filename; an empty path disables it.
+        ["-c".into(), "core.fsmonitor=".into()],
+    );
+    output_use
 }
 
 /// Variables that redirect git to another repository, object store, namespace
