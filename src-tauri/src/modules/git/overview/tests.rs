@@ -243,6 +243,62 @@ fn replacing_a_dirty_detached_checkout_at_the_same_commit_invalidates_its_detail
 }
 
 #[test]
+fn recreating_a_checkout_can_reuse_the_same_administrative_path() {
+    let repo = TestRepo::new();
+    let (_dir, base) = scratch();
+    let linked = base.join("linked");
+    let path = display_path(&linked);
+    repo.git(&["worktree", "add", "--detach", &path]);
+    repo.registry.authorize(&base).unwrap();
+    let request = inspect(&repo.root);
+    let job = &request.job;
+    let batch = Batch::prepare(job, &repo.registry, &repo.path(), &repo.ws, None).unwrap();
+    let row = batch
+        .detail(job, &repo.registry, path.clone(), &OnceLock::new())
+        .unwrap();
+    assert_eq!(row.detail.changes.as_ref().unwrap().untracked, 0);
+    repo.git(&["worktree", "remove", &path]);
+    repo.git(&["worktree", "add", "--detach", &path]);
+    fs::write(linked.join("new"), b"untracked").unwrap();
+    assert!(batch.verify(job, &repo.registry, &[row]).is_err());
+}
+
+#[test]
+fn conditional_includes_are_resolved_in_the_selected_checkout() {
+    let repo = TestRepo::new();
+    let (_dir, base) = scratch();
+    let path = display_path(&base.join("linked"));
+    let include = base.join("config");
+    fs::write(
+        &include,
+        "[branch \"topic\"]\nremote = .\nmerge = refs/heads/main\n",
+    )
+    .unwrap();
+    repo.git(&["worktree", "add", "-b", "topic", &path]);
+    repo.git(&[
+        "config",
+        "includeIf.onbranch:topic.path",
+        &display_path(&include),
+    ]);
+    repo.registry.authorize(&base).unwrap();
+    let request = inspect(&repo.root);
+    let job = &request.job;
+    let batch = Batch::prepare(job, &repo.registry, &repo.path(), &repo.ws, None).unwrap();
+    let row = batch
+        .detail(job, &repo.registry, path, &OnceLock::new())
+        .unwrap();
+    assert_eq!(
+        row.detail.changes.as_ref().unwrap().upstream.as_deref(),
+        Some("main")
+    );
+    batch
+        .verify(job, &repo.registry, std::slice::from_ref(&row))
+        .unwrap();
+    fs::write(include, "").unwrap();
+    assert!(batch.verify(job, &repo.registry, &[row]).is_err());
+}
+
+#[test]
 fn linked_worktrees_can_have_their_own_upstream_settings() {
     let repo = TestRepo::new();
     let (_dir, base) = scratch();
@@ -384,6 +440,21 @@ fn size_checks_the_budget_and_never_counts_the_administrative_directory() {
     assert!(measure(&other, 32).is_err());
     request::cancel(&display_path(&root), Some("test"));
     assert!(measure(&root, 32).is_err());
+}
+
+#[test]
+fn a_cancel_can_arrive_before_the_first_async_poll() {
+    request::cancel("pending", Some("early"));
+    let other = Request::start("unrelated", "early".into()).unwrap();
+    assert!(other.job.check().is_ok());
+    assert!(matches!(
+        Request::start("pending", "early".into()),
+        Err(GitError::Unsupported("Worktree inspection cancelled."))
+    ));
+    assert!(Request::start("pending", "early".into()).is_ok());
+    request::cancel("pending", Some("old-page"));
+    cancel_window("pending");
+    assert!(Request::start("pending", "old-page".into()).is_ok());
 }
 
 #[test]
