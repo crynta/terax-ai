@@ -62,6 +62,7 @@ stdenv.mkDerivation {
     mkdir -p $out/bin $out/share
     cp -r usr/share/* $out/share/
     install -Dm755 usr/bin/terax $out/bin/terax
+    install -Dm755 usr/bin/terax-cli $out/bin/terax-cli
 
     wrapProgram $out/bin/terax \
       "''${gappsWrapperArgs[@]}" \
