@@ -164,7 +164,7 @@ impl PtyState {
         sessions
             .iter()
             .filter_map(|(id, session)| {
-                if session.finished.load(Ordering::Acquire) {
+                if session.owner.as_ref() != "main" || session.finished.load(Ordering::Acquire) {
                     return None;
                 }
                 let pane_id = session.pane_id?;
