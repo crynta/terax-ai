@@ -549,20 +549,22 @@ pub fn decode_command_output(bytes: &[u8]) -> String {
 
 #[cfg(windows)]
 fn looks_utf16le(bytes: &[u8]) -> bool {
-    if bytes.len() < 4 || !bytes.len().is_multiple_of(2) {
+    let (pairs, tail) = bytes.as_chunks::<2>();
+    if pairs.is_empty() || !tail.is_empty() {
         return false;
     }
-    let nul_odd = bytes.iter().skip(1).step_by(2).filter(|b| **b == 0).count();
-    if nul_odd * 2 >= bytes.len() / 2 {
+    if pairs.iter().filter(|pair| pair[1] == 0).count() * 2 >= pairs.len() {
         return true;
     }
-    if std::str::from_utf8(bytes).is_ok() {
+    if std::str::from_utf8(bytes).is_ok()
+        && pairs
+            .iter()
+            .any(|[_, high]| !high.is_ascii_control() || high.is_ascii_whitespace())
+    {
         return false;
     }
-    let (pairs, _) = bytes.as_chunks::<2>();
-    char::decode_utf16(pairs.iter().copied().map(u16::from_le_bytes)).all(|unit| {
-        unit.is_ok_and(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t'))
-    })
+    char::decode_utf16(pairs.iter().copied().map(u16::from_le_bytes))
+        .all(|unit| unit.is_ok_and(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t')))
 }
 
 #[cfg(windows)]
@@ -773,15 +775,23 @@ mod tests {
 
     #[test]
     fn decode_command_output_detects_bomless_non_ascii_utf16le() {
-        let text = "\u{6d4b}\u{8bd5}\u{7edf}\u{7cfb}";
-        let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        assert_eq!(decode_command_output(&bytes), text);
+        for text in ["Δοκιμή", "Тест\r\n", "Ω"] {
+            let bytes: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            assert_eq!(decode_command_output(&bytes), text);
+        }
     }
 
     #[test]
-    fn decode_command_output_keeps_non_ascii_utf8() {
-        let text = "\u{6d4b}\u{8bd5}";
-        assert_eq!(decode_command_output(text.as_bytes()), text);
+    fn decode_command_output_keeps_utf8_text_and_terminal_controls() {
+        for text in ["Δοκιμή", "Тест\r\n", "a\nb\n", "\x1b[0m"] {
+            assert_eq!(decode_command_output(text.as_bytes()), text);
+        }
+    }
+
+    #[test]
+    fn incomplete_utf16_and_unpaired_surrogates_do_not_match() {
+        assert!(!looks_utf16le(&[0x41, 0, 0x42]));
+        assert!(!looks_utf16le(&[0x00, 0xd8, 0xa9, 0x03]));
     }
 
     #[test]
