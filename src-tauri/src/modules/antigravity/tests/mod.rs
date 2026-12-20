@@ -74,6 +74,28 @@ fn absent_quota_is_not_a_failed_or_incomplete_response() {
 }
 
 #[test]
+fn positional_arrays_cannot_invent_a_balance() {
+    let valid = group(json!([{"id":"a","remaining_amount":42}]));
+    for (field, array) in [
+        ("", json!(["SUCCESS", 0, valid["command"]])),
+        ("/command", json!(["usage", valid["command"]["data"]])),
+        ("/command/data", json!([valid["command"]["data"]["groups"]])),
+        ("/command/data/groups/0", json!(["Shared", []])),
+        (
+            "/command/data/groups/0/buckets/0",
+            json!(["a", null, 42, null, null, null]),
+        ),
+    ] {
+        let mut malformed = valid.clone();
+        *malformed.pointer_mut(field).unwrap() = array;
+        assert_eq!(
+            parse(malformed.to_string().as_bytes()),
+            Err(Error::Malformed)
+        );
+    }
+}
+
+#[test]
 fn invalid_units_and_dates_are_not_reported_as_balances() {
     for bucket in [
         json!({"id":"a","remaining_fraction":25}),
@@ -149,7 +171,9 @@ fn dedicated_command_limits_output_and_reaps_its_workers() {
     let ready = profile.join("ready");
     for cancel in [true, false] {
         let timeout = Duration::from_secs(if cancel { 10 } else { 2 });
+        let started = Instant::now();
         let result = run(&cli, &profile, &|| cancel && ready.exists(), timeout);
+        assert!(started.elapsed() < timeout + Duration::from_secs(5));
         assert_eq!(
             result,
             Err(if cancel {

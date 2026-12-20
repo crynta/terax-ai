@@ -22,14 +22,13 @@ pub struct Quotas {
     pub groups: Vec<Group>,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Group {
     pub name: String,
     pub buckets: Vec<Bucket>,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
-#[serde(try_from = "WireBucket")]
+#[derive(Debug, PartialEq)]
 pub struct Bucket {
     pub id: String,
     pub window: Option<String>,
@@ -56,6 +55,12 @@ pub enum Error {
 }
 
 #[derive(Deserialize)]
+struct Object<T> {
+    #[serde(flatten)]
+    fields: T,
+}
+
+#[derive(Deserialize)]
 struct WireBucket {
     id: String,
     window: Option<String>,
@@ -70,23 +75,23 @@ fn invalid_label(label: &str) -> bool {
 }
 
 impl TryFrom<WireBucket> for Bucket {
-    type Error = &'static str;
+    type Error = Error;
 
     fn try_from(raw: WireBucket) -> Result<Self, Self::Error> {
         if invalid_label(&raw.id) || raw.window.as_deref().is_some_and(invalid_label) {
-            return Err("invalid bucket");
+            return Err(Error::Malformed);
         }
         let remaining = match (raw.remaining_amount, raw.remaining_fraction) {
             (Some(count), None) => Some(Remaining::Count(count)),
             (None, Some(f)) if (0.0..=1.0).contains(&f) => Some(Remaining::Percent(f * 100.0)),
             (None, None) => None,
-            _ => return Err("invalid balance"),
+            _ => return Err(Error::Malformed),
         };
         let reset_at = raw
             .reset_time
             .map(|s| OffsetDateTime::parse(&s, &Rfc3339))
             .transpose()
-            .map_err(|_| "invalid reset time")?;
+            .map_err(|_| Error::Malformed)?;
         Ok(Self {
             id: raw.id,
             window: raw.window,
@@ -102,28 +107,46 @@ fn parse(bytes: &[u8]) -> Result<Quotas, Error> {
     struct Response {
         status: String,
         num_turns: u64,
-        command: Usage,
+        command: Object<Usage>,
     }
 
     #[derive(Deserialize)]
     struct Usage {
         name: String,
-        data: Data,
+        data: Object<Data>,
     }
 
     #[derive(Deserialize)]
     struct Data {
-        groups: Vec<Group>,
+        groups: Vec<Object<WireGroup>>,
     }
 
-    let response: Response = serde_json::from_slice(bytes).map_err(|_| Error::Malformed)?;
-    let groups = response.command.data.groups;
-    if response.status != "SUCCESS"
-        || response.num_turns != 0
-        || response.command.name != "usage"
-        || groups.iter().any(|g| invalid_label(&g.name))
-    {
+    #[derive(Deserialize)]
+    struct WireGroup {
+        name: String,
+        buckets: Vec<Object<WireBucket>>,
+    }
+
+    let Object { fields: response }: Object<Response> =
+        serde_json::from_slice(bytes).map_err(|_| Error::Malformed)?;
+    let command = response.command.fields;
+    if response.status != "SUCCESS" || response.num_turns != 0 || command.name != "usage" {
         return Err(Error::Malformed);
+    }
+    let mut groups = Vec::new();
+    for Object { fields: group } in command.data.fields.groups {
+        if invalid_label(&group.name) {
+            return Err(Error::Malformed);
+        }
+        let buckets = group
+            .buckets
+            .into_iter()
+            .map(|bucket| Bucket::try_from(bucket.fields))
+            .collect::<Result<_, _>>()?;
+        groups.push(Group {
+            name: group.name,
+            buckets,
+        });
     }
     Ok(Quotas {
         observed_at: SystemTime::now(),
