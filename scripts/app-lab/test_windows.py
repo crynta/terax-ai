@@ -34,7 +34,10 @@ def event(label, count=1, active=1):
             "surfaceBackends": ["ghostty-webgl"],
             "renderer": {"resolved": "ghostty-webgl"}, "tabs": [{"active": True, "id": 1}],
             "ghosttySessions": [
-                {"pty": i + 1, "visible": i < active, "backend": "ghostty-webgl",
+                {"pty": i + 1, "leafId": i + 10, "visible": i < active, "backend": "ghostty-webgl",
+                 "origin": {"core": "native", "renderer": "ghostty-webgl",
+                            "nativeFailureMs": None, "rendererFallback": None,
+                            "modelReadyMs": 2, "surfaceReadyMs": 4},
                  "shellExited": False, "rendererError": None, "startupError": None}
                 for i in range(count)
             ],
@@ -49,6 +52,21 @@ def counters(second, agents=0):
 
 
 class Measurements(unittest.TestCase):
+    def test_one_hidden_fallback_disqualifies_a_native_run(self):
+        config = windows.workload("agents-steady")
+        for change in (None, {"core": "adapted", "nativeFailureMs": 2},
+                       {"core": None}, {"renderer": None}, {"renderer": "ghostty-webgpu"},
+                       {"modelReadyMs": 6}, {"nativeFailureMs": 2}):
+            with self.subTest(change=change):
+                data = event("setup-complete", 10)
+                pane = data["diag"]["ghosttySessions"][7]
+                if change is None:
+                    del pane["origin"]
+                else:
+                    pane["origin"].update(change)
+                with self.assertRaises(RuntimeError):
+                    phase(data, 41, config)
+
     def test_surface_fallback_and_missing_frames(self):
         config = windows.workload("idle")
         data = event("echo")
@@ -93,7 +111,8 @@ class Measurements(unittest.TestCase):
                     **counters(when, 0 if name == "shell-ready" else 10)}
                    for name, when in zip(phases(scenario), [1, 5, 6, 66, 67], strict=True)]
         rows = [counters(i, 10) for i in range(2, 67)]
-        report = {"schema": "terax-app-lab/1", "platform": "Windows", "sourceRevision": "fixture",
+        report = {"schema": "terax-app-lab/1", "platform": "Windows", "sourceRevision": "a" * 40,
+                  "appBinarySha256": "3" * 64,
                   "config": {"scenario": "agents-steady", "scenarioJson": scenario, "profile": "release"},
                   "samples": samples, "series": rows, "startup": {"launchToBufferEstimateMs": 500},
                   "qualification": {"qualified": True}, "environment": {}}
@@ -104,6 +123,11 @@ class Measurements(unittest.TestCase):
             self.assertIn("cpuPercentOneCore", app_report.compare([loaded, loaded], [loaded]))
             self.assertIn("Windows", app_report.summarize(loaded))
             self.assertTrue(app_report.experiment_row(loaded))
+            for other in ({"sourceRevision": "b" * 40}, {"appBinarySha256": "4" * 64}):
+                changed = {**loaded, **other}
+                for left, right in (([loaded, changed], [loaded]), ([loaded], [changed, loaded])):
+                    with self.subTest(other=other), self.assertRaises(RuntimeError):
+                        app_report.compare(left, right)
             for other in ({"platform": "Darwin"}, {"environment": {"windows": "other"}},
                           {"qualification": {"qualified": False}}):
                 with self.assertRaises(RuntimeError):

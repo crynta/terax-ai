@@ -276,6 +276,11 @@ describe("shared terminal session", () => {
 
     expect(await whenGhosttySessionReady(leafId)).toBe(true);
     expect(native).toHaveBeenCalledTimes(1);
+    if (__TERAX_BENCH__) {
+      expect([...ghosttySessionsForDiagnostics()][0]).toMatchObject({
+        benchCore: "native",
+      });
+    }
     expect(openPty).toHaveBeenCalledOnce();
     expect(openPty.mock.calls[0][6]).toEqual({ leafId, tabId });
     expect(renderer.attach).toHaveBeenLastCalledWith(firstHost);
@@ -315,6 +320,12 @@ describe("shared terminal session", () => {
       expect(await whenGhosttySessionReady(leafId)).toBe(true);
       expect(native).toHaveBeenCalledOnce();
       expect(adapted).toHaveBeenCalledOnce();
+      if (__TERAX_BENCH__) {
+        expect([...ghosttySessionsForDiagnostics()][0]).toMatchObject({
+          benchCore: "adapted",
+          benchNativeFailureMs: expect.any(Number),
+        });
+      }
       expect(openPty).toHaveBeenCalledOnce();
     } finally {
       warn.mockRestore();
