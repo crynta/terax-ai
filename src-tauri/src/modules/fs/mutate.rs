@@ -111,8 +111,6 @@ fn conflict_token(metadata: &std::fs::Metadata) -> String {
     )
 }
 
-// Two names for the same inode can be separate hard links. Only allow
-// changing the spelling when the destination isn't a second directory entry.
 fn try_case_rename(from: &Path, to: &Path) -> bool {
     if from.parent() != to.parent() || from == to {
         return false;
