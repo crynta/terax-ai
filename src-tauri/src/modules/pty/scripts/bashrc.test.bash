@@ -127,9 +127,6 @@ expect_contains "the skipped ble.sh entry preserves the status" "|status=5" "$sh
 array="$(integration "" 'printf "%s" "${PROMPT_COMMAND[*]}"' 'echo user;')"
 expect_contains "scalar PROMPT_COMMAND is kept after the hook" "_terax_precmd;echo user;" "$array"
 
-# --- PS0 --------------------------------------------------------------------
-# PS0 is printed after readline has read the line, so \[ and \] there are not
-# consumed as ignore markers: they are decoded into raw SOH/STX bytes.
 ps0_hex() {
   printf 'true\n' | HOME="$empty_home" bash --rcfile "$rcfile" -i 2>&1 \
     | od -An -tx1 | tr -d ' \n'
