@@ -3,10 +3,6 @@ use std::{borrow::Cow, sync::OnceLock};
 
 const PATTERNS: &[(&str, &str)] = &[
     (
-        r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)",
-        "<REDACTED:private-key>",
-    ),
-    (
         r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b",
         "<REDACTED:openai-key>",
     ),
@@ -33,6 +29,57 @@ const PATTERNS: &[(&str, &str)] = &[
     (r"\bBearer\s+[A-Za-z0-9._-]{20,}", "<REDACTED:bearer>"),
 ];
 
+fn private_keys(text: &str) -> Cow<'_, str> {
+    const MASK: &str = "<REDACTED:private-key>";
+    static BOUNDARY: OnceLock<Regex> = OnceLock::new();
+    if !text.contains("PRIVATE KEY") {
+        return Cow::Borrowed(text);
+    }
+    let boundary = BOUNDARY.get_or_init(|| {
+        Regex::new(r"-----(BEGIN|END) ((?:[A-Z0-9]+[ -])*PRIVATE KEY(?: BLOCK)?)-----").unwrap()
+    });
+    let mut out = String::new();
+    let mut cursor = 0;
+    let mut open = None;
+    for captures in boundary.captures_iter(text) {
+        let marker = captures.get(0).unwrap();
+        let (_, [kind, label]) = captures.extract();
+        let before = text[..marker.start()].trim_end_matches([' ', '\t', '+', '-']);
+        let after = text[marker.end()..].trim_start_matches([' ', '\t']);
+        let starts_line = before.is_empty()
+            || before.ends_with(['\r', '\n'])
+            || before.ends_with(r"\n")
+            || before.ends_with(r"\r");
+        let ends_line = after.is_empty()
+            || after.starts_with(['\r', '\n'])
+            || after.starts_with(r"\n")
+            || after.starts_with(r"\r");
+        match (kind, open) {
+            ("BEGIN", None) if ends_line => {
+                out.push_str(&text[cursor..marker.start()]);
+                out.push_str(MASK);
+                open = Some(label);
+            }
+            ("END", Some(expected)) if label == expected && starts_line => {
+                cursor = marker.end();
+                open = None;
+            }
+            ("END", None) if starts_line || ends_line => {
+                out.push_str(MASK);
+                cursor = marker.end();
+            }
+            _ => {}
+        }
+    }
+    if out.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    if open.is_none() {
+        out.push_str(&text[cursor..]);
+    }
+    Cow::Owned(out)
+}
+
 pub fn sensitive(text: &str) -> Cow<'_, str> {
     static REDACTIONS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     static ASSIGNMENT: OnceLock<Regex> = OnceLock::new();
@@ -45,7 +92,7 @@ pub fn sensitive(text: &str) -> Cow<'_, str> {
     let assignment = ASSIGNMENT.get_or_init(|| Regex::new(
         r#"(?i)\b((?:[A-Z][A-Z0-9_]*)?(?:API[_-]?KEY|SECRET(?:[_-]?KEY)?|ACCESS[_-]?TOKEN|AUTH[_-]?TOKEN|PASSWORD|PASSWD|PRIVATE[_-]?KEY|CLIENT[_-]?SECRET)[A-Z0-9_]*)\s*[:=]\s*(?:"((?:[^"\\]|\\(?s:.))*)"|'((?:[^'\\]|\\(?s:.))*)'|[^\s"';|&]+)"#
     ).unwrap());
-    let mut out = Cow::Borrowed(text);
+    let mut out = private_keys(text);
     for (re, mask) in rules {
         if let Cow::Owned(next) = re.replace_all(&out, *mask) {
             out = Cow::Owned(next);
