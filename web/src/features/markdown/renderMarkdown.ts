@@ -370,7 +370,7 @@ export function renderMarkdown(tree: HastNode, options: RenderOptions) {
     if (tag === "pre") {
       const code = node.children?.find((child) => child.tagName === "code");
       const lang = String(code?.properties?.className ?? "").match(
-        /language-(\w+)/,
+        /language-([^\s,]+)/,
       )?.[1];
       if (code && lang) return codeBlock(code, lang, options);
     }
