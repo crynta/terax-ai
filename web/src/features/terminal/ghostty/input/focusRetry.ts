@@ -21,7 +21,12 @@ export function focusUntilActive(
   const run = (): void => {
     if (!canFocus()) return;
     const holder = document.activeElement;
-    if (holder === target || (holder !== null && holder !== document.body))
+    if (holder === target) return;
+    if (
+      holder &&
+      holder !== document.body &&
+      holder !== target.closest('[data-pane-leaf][data-pane-focused="true"]')
+    )
       return;
     focus();
     if (document.activeElement === target || attempt >= delays.length) return;

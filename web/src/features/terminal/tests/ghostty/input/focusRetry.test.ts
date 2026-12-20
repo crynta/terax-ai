@@ -125,7 +125,7 @@ describe("focusUntilActive", () => {
   });
 
   it("abandons the old pane when both panes initially refuse focus", () => {
-    const other = {} as Element;
+    const other = target.ownerDocument.createElement("textarea");
     let activePane = target;
     let refusesFocus = true;
     const focusOld = vi.fn(() => {
