@@ -152,9 +152,6 @@ export function createLspSessionController(platform: Platform) {
     const existing =
       project.find((s) => s.refs.get(uri)?.tabId === tabId) ??
       project.find((s) => !s.refs.has(uri));
-    // The lib captures didOpen text when the editor plugin attaches and drops
-    // didChange until the client is ready, so attaching early loses every
-    // edit typed during startup and leaves the server's copy behind for good.
     const readySession = async (slot: number) => {
       const session = await acquireSession(preset, rootPath, slot);
       if (!session || session.closing) return null;
