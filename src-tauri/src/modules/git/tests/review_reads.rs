@@ -141,3 +141,44 @@ fn a_missing_index_entry_is_not_an_empty_blob() {
     repo.git(&["rm", "--cached", "empty"]);
     assert!(read_rev_side(&root, ":empty").is_err());
 }
+
+#[test]
+fn text_from_a_later_write_is_not_attached_to_the_previous_patch() {
+    let repo = TestRepo::new();
+    let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let path = "README.md";
+    let scope = resolve_scope(&root, &GitDiffScope::Unstaged).unwrap();
+    repo.write(path, "first\n");
+    let facts = file_facts(&root, &scope, path, None).unwrap().unwrap();
+    let (patch, cut) = fetch_parsed(&root, &scope, &facts, None).unwrap();
+    assert!(!cut);
+    repo.write(path, "later\n");
+    let next = file_facts(&root, &scope, path, None).unwrap().unwrap();
+    assert_eq!(next.summary.added, patch.added());
+    assert_eq!(next.summary.removed, patch.removed());
+    assert!(load_contents(&root, &scope, &facts.summary, None).is_err());
+}
+
+#[test]
+fn a_deleted_base_is_not_a_clean_comparison() {
+    let repo = TestRepo::new();
+    repo.git(&["branch", "review-base"]);
+    let scope = GitDiffScope::Range {
+        base: "review-base".into(),
+        head: "HEAD".into(),
+    };
+    let read = || diff_summary(&repo.registry, &repo.path(), &scope, &repo.ws);
+    assert!(read().unwrap().files.is_empty());
+    repo.git(&["branch", "-d", "review-base"]);
+    assert!(read().is_err());
+    assert!(diff_file(
+        &repo.registry,
+        &repo.path(),
+        &scope,
+        "README.md",
+        None,
+        true,
+        &repo.ws
+    )
+    .is_err());
+}
