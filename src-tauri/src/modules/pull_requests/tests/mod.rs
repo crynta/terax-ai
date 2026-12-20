@@ -967,7 +967,7 @@ fn an_older_list_cannot_replace_a_newer_list_or_evict_an_explicit_refresh() {
 
 #[test]
 fn a_late_empty_list_or_a_cached_sibling_cannot_undo_a_refresh() {
-    for cached in [false, true] {
+    for (cached, cold_or_evicted) in [(false, true), (true, true), (false, false), (true, false)] {
         let f = Fixture::new();
         f.remote("origin", "git@github.com:org/terax.git");
         let sha = f.track("origin", "main");
@@ -981,6 +981,18 @@ fn a_late_empty_list_or_a_cached_sibling_cannot_undo_a_refresh() {
         };
         if cached {
             prime();
+        }
+        let repos = RepositorySet::resolve(&cli, None).unwrap();
+        let insert = |numbers: std::ops::Range<u32>| {
+            let query = f.service.cache.query(&repos, &cli.repo.workspace);
+            for number in numbers {
+                query
+                    .publish(cache::Snapshot::Checks(number, None))
+                    .unwrap();
+            }
+        };
+        if cached && cold_or_evicted {
+            insert(100..227);
         }
         f.respond("list", json!([]));
         f.repo.write(".git/hold-list", "");
@@ -997,13 +1009,15 @@ fn a_late_empty_list_or_a_cached_sibling_cannot_undo_a_refresh() {
                 assert!(start.elapsed() < Duration::from_secs(10));
                 std::thread::sleep(Duration::from_millis(10));
             }
-            if !cached {
+            if cached && cold_or_evicted {
+                insert(227..228);
+            }
+            if !cached && !cold_or_evicted {
                 prime();
             }
-            f.respond(
-                "view",
-                json!({"headRefOid":sha,"statusCheckRollup":[{"name":"tests","status":"QUEUED"}]}),
-            );
+            let mut view = pr.clone();
+            view["statusCheckRollup"][0]["status"] = json!("QUEUED");
+            f.respond("view", view);
             checks::for_pull_request(&cli, &f.service, None, 9, None).unwrap();
             f.repo.write(".git/release-list", "");
             assert_eq!(late.join().unwrap().unwrap_err().kind, Error::Cancelled);
