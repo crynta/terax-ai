@@ -115,10 +115,10 @@ export function CodeEditor(props: CodeEditorProps) {
             readOnly.of(readOnlyMode(isReadOnly)),
             theme.of(prefs.theme),
             dimensions,
+            vimCompartment.of(vimMode(prefs.vimMode && !isReadOnly)),
             EditorView.contentAttributes.of({
               "aria-label": props.ariaLabel ?? "File editor",
             }),
-            vimCompartment.of(vimMode(prefs.vimMode && !isReadOnly)),
             vimHandlersExtension(() => ({
               save,
               close: () => props.onClose?.(),
