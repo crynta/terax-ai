@@ -4,6 +4,7 @@ use tauri::http::Method;
 #[derive(Default)]
 struct Demand {
     changes: std::cell::RefCell<Vec<(String, bool)>>,
+    released: std::cell::RefCell<Vec<String>>,
 }
 
 impl TopicDemand for Demand {
@@ -18,6 +19,35 @@ impl TopicDemand for Demand {
     }
 
     fn close_window(&self, _: &str) {}
+
+    fn release_git_watch(&self, repo: &str) {
+        self.released.borrow_mut().push(repo.to_owned());
+    }
+}
+
+#[test]
+fn git_watches_follow_documents_even_when_registration_finishes_after_reload() {
+    let state = StateStream::default();
+    let demand = Demand::default();
+    state.page_started("main", &demand);
+    state.page_started("other", &demand);
+    let old = state.admit_open("main").unwrap();
+    let other = state.admit_open("other").unwrap();
+    for doc in [&old, &old, &other] {
+        state.track_git_watch(doc, "root", &demand).unwrap();
+    }
+    open(&state, "main", &demand);
+    state.untrack_git_watch("unknown", "root", &demand);
+    assert!(demand.released.borrow().is_empty());
+    state.untrack_git_watch("main", "root", &demand);
+    state.page_started("main", &demand);
+    assert_eq!(*demand.released.borrow(), ["root", "root"]);
+    assert!(state.track_git_watch(&old, "late", &demand).is_err());
+    state.untrack_git_watch("main", "root", &demand);
+    state.close("main", &demand);
+    assert_eq!(*demand.released.borrow(), ["root", "root", "late"]);
+    state.close("other", &demand);
+    assert_eq!(*demand.released.borrow(), ["root", "root", "late", "root"]);
 }
 
 fn open(state: &StateStream, label: &str, demand: &Demand) -> String {

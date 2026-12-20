@@ -80,9 +80,14 @@ fn external_changes_reach_live_scm_and_working_diffs() {
         .unwrap();
     expect_status(&stream, "main", 0, 0);
     let watches = app.state::<GitWatchState>();
-    let watch = watches
-        .subscribe(handle, &registry, &repo.path(), &repo.ws)
-        .unwrap();
+    stream.page_started("diff", handle);
+    let watch = tauri::async_runtime::block_on(crate::modules::git::commands_review::git_watch(
+        repo.path(),
+        None,
+        handle.clone(),
+        stream.admit_open("diff").unwrap(),
+    ))
+    .unwrap();
     assert!(watch.watching && !watch.truncated);
     assert_eq!(watches.lock().counts.get(&watch.repo), Some(&2));
     assert!(
@@ -155,7 +160,7 @@ fn external_changes_reach_live_scm_and_working_diffs() {
     assert_eq!(diff(false).modified_content, "write 99\n");
     let extra = receive.try_iter().count();
     assert!(receive.recv_timeout(Duration::from_secs(2)).is_err());
-    watches.unsubscribe(&watch.repo);
+    stream.page_started("diff", handle);
     assert_eq!(watches.lock().counts.get(&watch.repo), Some(&1));
     scm::unsubscribe_decorations(handle, &id, "test");
     assert!(watches.lock().link.is_none());

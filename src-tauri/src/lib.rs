@@ -359,7 +359,6 @@ command_group!(
         git::commands_review::git_branch_create,
         git::commands_review::git_branch_rename,
         git::commands_review::git_upstream_info,
-        git::commands_review::git_watch,
         git::commands_review::git_unwatch,
         shell::shell_run_command,
         shell::shell_session_open,
@@ -671,6 +670,7 @@ pub fn run() {
                     editor_handler(invoke)
                 }
                 "state_stream_open" => modules::state_stream::invoke_open(invoke),
+                "git_watch" => git::commands_review::invoke_watch(invoke),
                 "ai_start_turn" => modules::ai::invoke_start_turn(invoke),
                 _ => main_handler(invoke),
             }

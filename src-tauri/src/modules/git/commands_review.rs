@@ -1,6 +1,7 @@
 //! Tauri commands for the review view, tasks and worktrees. Thin on purpose:
 //! decode, hop to the blocking pool, call the operation, encode.
 
+use tauri::ipc::{CommandArg, CommandItem, Invoke};
 use tauri::{AppHandle, Manager};
 
 use super::commands::mutation;
@@ -14,6 +15,7 @@ use crate::modules::git::watch::{GitWatchInfo, GitWatchState};
 use crate::modules::git::worktree::{
     self, PruneReport, WorktreeAddRequest, WorktreeAdded, WorktreeEntry, WorktreeRemoveReport,
 };
+use crate::modules::state_stream::{Document, StateStream};
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
 async fn blocking<F, T>(app: AppHandle, f: F) -> Result<T, String>
@@ -317,20 +319,53 @@ pub async fn git_upstream_info(
     .await
 }
 
-#[tauri::command]
+pub(crate) fn invoke_watch(invoke: Invoke<tauri::Wry>) -> bool {
+    let Invoke {
+        message,
+        resolver,
+        acl,
+    } = invoke;
+    let webview = message.webview_ref();
+    let document = webview.state::<StateStream>().admit_open(webview.label());
+    let app = webview.app_handle().clone();
+    resolver.respond_async(async move {
+        let document = document?;
+        let item = |key| CommandItem {
+            plugin: None,
+            name: "git_watch",
+            key,
+            message: &message,
+            acl: &acl,
+        };
+        let root = String::from_command(item("repoRoot"))?;
+        let workspace = Option::<WorkspaceEnv>::from_command(item("workspace"))?;
+        git_watch(root, workspace, app, document)
+            .await
+            .map_err(Into::into)
+    });
+    true
+}
+
 #[specta::specta]
-pub async fn git_watch(
+pub(crate) async fn git_watch(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
+    document: Document,
 ) -> Result<GitWatchInfo, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let handle = app.clone();
     blocking(app, move |r| {
-        handle
+        let info = handle
             .state::<GitWatchState>()
             .subscribe(&handle, r, &repo_root, &workspace)
-            .map_err(Into::into)
+            .map_err(String::from)?;
+        if info.watching {
+            handle
+                .state::<StateStream>()
+                .track_git_watch(&document, &info.repo, &handle)?;
+        }
+        Ok(info)
     })
     .await
 }
@@ -339,7 +374,9 @@ pub async fn git_watch(
 /// the worktree may already be gone, and its watch must still be released.
 #[tauri::command]
 #[specta::specta]
-pub async fn git_unwatch(repo: String, app: AppHandle) -> Result<(), String> {
-    app.state::<GitWatchState>().unsubscribe(&repo);
+pub fn git_unwatch(repo: String, webview: tauri::Webview) -> Result<(), String> {
+    webview
+        .state::<StateStream>()
+        .untrack_git_watch(webview.label(), &repo, webview.app_handle());
     Ok(())
 }

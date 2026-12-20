@@ -206,7 +206,6 @@ export const commands = {
 	gitBranchCreate: (repoRoot: string, name: string, base: string | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<BranchCreated>("git_branch_create", { repoRoot, name, base, workspace }, options),
 	gitBranchRename: (repoRoot: string, oldName: string, newName: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_branch_rename", { repoRoot, oldName, newName, workspace }, options),
 	gitUpstreamInfo: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<UpstreamInfo_Serialize>("git_upstream_info", { repoRoot, workspace }, options),
-	gitWatch: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitWatchInfo_Serialize>("git_watch", { repoRoot, workspace }, options),
 	/**
 	 *  `repo` is the `repo` key `git_watch` returned. Nothing is resolved or run:
 	 *  the worktree may already be gone, and its watch must still be released.
@@ -298,6 +297,7 @@ export const commands = {
 	windowSetBackdrop: (enabled: boolean, dark: boolean, background: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("window_set_backdrop", { enabled, dark, background }, options),
 	windowPresentationState: (options?: InvokeOptions) => __TAURI_INVOKE<PresentationSnapshot>("window_presentation_state", undefined, options),
 	stateStreamOpen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("state_stream_open", undefined, options),
+	gitWatch: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitWatchInfo_Serialize>("git_watch", { repoRoot, workspace }, options),
 	aiStartTurn: (request: StartTurn_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Outcome>("ai_start_turn", { request }, options),
 };
 
