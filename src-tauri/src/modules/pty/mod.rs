@@ -13,6 +13,8 @@ mod protocol;
 mod queue;
 mod session;
 pub(crate) mod shell_init;
+#[cfg(test)]
+mod ssh;
 mod terminal_colors;
 #[cfg(unix)]
 mod unix_reader;
