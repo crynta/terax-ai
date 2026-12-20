@@ -82,6 +82,28 @@ const IME_SAFE_KEY =
   /^(Arrow(Up|Down|Left|Right)|Home|End|Page(Up|Down)|Insert|Delete|F([1-9]|1\d|2[0-4]))$/;
 
 /**
+ * macOS fn chords keep the code of the base key and name the key they stand
+ * for: fn+Backspace reports Delete, fn+Left reports Home. The named key is
+ * the one that was pressed.
+ */
+const FN_CHORD_KEY: Readonly<Record<string, Key>> = {
+  Delete: Key.DELETE,
+  Home: Key.HOME,
+  End: Key.END,
+  PageUp: Key.PAGE_UP,
+  PageDown: Key.PAGE_DOWN,
+};
+
+/** The physical keys an fn chord is built on. */
+const FN_BASE_CODE: ReadonlySet<string> = new Set([
+  "Backspace",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+]);
+
+/**
  * AltGr types a character through Ctrl+Alt on Windows. Chromium reports it as
  * `AltGraph`, and that report decides. Where a WebView2 build reports nothing,
  * a Ctrl+Alt press is still AltGr when it types a symbol or an accented letter
@@ -214,7 +236,10 @@ export function routeKeyDown(
     };
   }
 
-  const mapped = KEY_MAP[event.code];
+  const fnChord = FN_BASE_CODE.has(event.code)
+    ? FN_CHORD_KEY[event.key]
+    : undefined;
+  const mapped = fnChord ?? KEY_MAP[event.code];
   return mapped === undefined ? IGNORE : { kind: "key", key: mapped };
 }
 

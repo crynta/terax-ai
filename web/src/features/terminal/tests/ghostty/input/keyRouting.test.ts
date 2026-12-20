@@ -406,6 +406,21 @@ describe("routeKeyDown", () => {
       routeKeyDown(press({ key: "Unmapped", code: "Lang1" }), ctx()).kind,
     ).toBe("ignore");
   });
+
+  it("maps the named key of a macOS fn chord over the physical code", () => {
+    expect(
+      routeKeyDown(
+        press({ key: "Delete", code: "Backspace" }),
+        ctx({ isMac: true }),
+      ),
+    ).toEqual({ kind: "key", key: Key.DELETE });
+    expect(
+      routeKeyDown(
+        press({ key: "Home", code: "ArrowLeft" }),
+        ctx({ isMac: true }),
+      ),
+    ).toEqual({ kind: "key", key: Key.HOME });
+  });
 });
 
 describe("routeKeyDown on a layout with AltGr", () => {
