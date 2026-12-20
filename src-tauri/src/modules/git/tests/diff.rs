@@ -322,6 +322,26 @@ fn raw(parts: &[&str]) -> Vec<u8> {
 }
 
 #[test]
+fn incomplete_counts_do_not_mean_binary_or_zero_changes() {
+    let record = ":100644 100644 aaa bbb M";
+    for fields in [
+        "?\t?\tfile",
+        "1\t-\tfile",
+        "2\tinvalid\tfile",
+        "99999999999\t0\tfile",
+    ] {
+        let files = parse_raw_numstat_z(&raw(&[record, "file", fields]));
+        assert_eq!(files.len(), 1);
+        assert!(files[0].approximate && !files[0].binary);
+    }
+    let mut cut = raw(&[record, "file", "2\t1\tfile"]);
+    cut.pop();
+    assert!(parse_raw_numstat_z(&cut)[0].approximate);
+    let binary = parse_raw_numstat_z(&raw(&[record, "file", "-\t-\tfile"]));
+    assert!(binary[0].binary && !binary[0].approximate);
+}
+
+#[test]
 fn parses_raw_and_numstat_blocks() {
     let input = raw(&[
         ":100644 100644 aaa bbb M",

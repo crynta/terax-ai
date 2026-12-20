@@ -1201,3 +1201,7 @@ fn whole_file(
 #[cfg(test)]
 #[path = "tests/hunk_eligibility.rs"]
 mod hunk_eligibility;
+
+#[cfg(test)]
+#[path = "tests/review_reads.rs"]
+mod review_reads;
