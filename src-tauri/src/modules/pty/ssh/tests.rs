@@ -1,4 +1,5 @@
 use super::fixture;
+use super::launch::Origin;
 use crate::modules::pty::{
     agent_detect::AgentLink,
     hub::{Command, Endpoint, Reply},
@@ -49,7 +50,7 @@ impl Output {
 
 struct Terminal {
     state: Arc<PtyState>,
-    id: u32,
+    origin: Origin,
     owner: &'static str,
     token: u64,
     deadline: Instant,
@@ -74,10 +75,11 @@ impl Terminal {
             .prefix("test shell é ")
             .tempdir()
             .unwrap();
-        let command = fixture::command(dir.path(), scenario);
+        let launch = fixture::command(dir.path(), scenario);
         let id = state
             .next_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (command, origin) = launch.bind(id);
         let (tx, rx) = mpsc::channel();
         state.hub.submit(Command::OpenStream {
             label: owner.into(),
@@ -137,7 +139,7 @@ impl Terminal {
         result?;
         assert_eq!(state.pane_pty(owner, PANE), Some(id));
         Ok(Self {
-            id,
+            origin,
             owner,
             state,
             token,
@@ -150,11 +152,11 @@ impl Terminal {
     }
 
     fn session(&self) -> Arc<Session> {
-        self.state.sessions.read().unwrap()[&self.id].clone()
+        self.state.sessions.read().unwrap()[&self.origin.id].clone()
     }
 
     fn local_target(&self) -> Option<PaneTarget> {
-        self.state.pane_target(PANE, Some(self.id))
+        self.origin.local_target(&self.state, self.owner, PANE)
     }
 
     fn remaining(&self) -> Duration {
@@ -179,7 +181,7 @@ impl Terminal {
             request: StreamRequest {
                 token: self.token,
                 acks: vec![Ack {
-                    id: self.id,
+                    id: self.origin.id,
                     bytes: self.output.offset(),
                 }],
             },
@@ -195,11 +197,11 @@ impl Terminal {
                     id,
                     offset,
                     payload,
-                } if id == self.id => {
+                } if id == self.origin.id => {
                     found |= self.output.push(offset, payload, marker);
                 }
-                Frame::Exit { id, code } if id == self.id => self.code = Some(code),
-                Frame::Sync { id } if id == self.id => {}
+                Frame::Exit { id, code } if id == self.origin.id => self.code = Some(code),
+                Frame::Sync { id } if id == self.origin.id => {}
                 _ => panic!("unexpected PTY frame"),
             }
         }
@@ -213,13 +215,18 @@ impl Terminal {
 
     fn assert_reaped(&self) {
         self.reaped.recv_timeout(self.remaining()).unwrap();
-        assert!(!self.state.sessions.read().unwrap().contains_key(&self.id));
+        assert!(!self
+            .state
+            .sessions
+            .read()
+            .unwrap()
+            .contains_key(&self.origin.id));
         assert!(!self
             .state
             .pending_opens
             .lock()
             .unwrap()
-            .contains_key(&self.id));
+            .contains_key(&self.origin.id));
     }
 
     fn finish(mut self, code: i32) {
@@ -267,7 +274,7 @@ fn every_direct_client_uses_the_same_pty_only_authentication_policy() {
         "disconnect",
         "slow",
     ] {
-        let cmd = fixture::command(dir.path(), scenario);
+        let cmd = fixture::command(dir.path(), scenario).command;
         assert!(cmd
             .get_argv()
             .windows(2)
@@ -313,14 +320,19 @@ async fn only_the_current_local_launch_can_target_the_workspace() {
     let state = shell.state.clone();
     let mut guest = Terminal::start(state.clone(), "other", "first", false).unwrap();
     guest.expect("trust-request");
-    assert_eq!(shell.local_target().unwrap().pty_id, shell.id);
-    assert_eq!(state.pane_pty("other", PANE), Some(guest.id));
+    assert_eq!(shell.local_target().unwrap().pty_id, shell.origin.id);
+    assert_eq!(state.pane_pty("other", PANE), Some(guest.origin.id));
+    assert!(shell.origin.local_target(&state, "other", PANE).is_none());
+    assert!(shell.origin.local_target(&state, OWNER, PANE + 1).is_none());
     let guest_before = guest.local_target();
     state.close_owned_pane(OWNER, PANE);
     shell.assert_reaped();
     let replacement = Terminal::start(state, OWNER, "typed", false).unwrap();
     assert!(shell.local_target().is_none());
-    assert_eq!(replacement.local_target().unwrap().pty_id, replacement.id);
+    assert_eq!(
+        replacement.local_target().unwrap().pty_id,
+        replacement.origin.id
+    );
     let guest_after = guest.local_target();
     guest.write(b"no\r").await;
     guest.expect("declined");
@@ -328,6 +340,44 @@ async fn only_the_current_local_launch_can_target_the_workspace() {
     replacement.write(b"exit 0\r").await;
     replacement.finish(0);
     assert!(guest_before.is_none() && guest_after.is_none());
+}
+
+#[cfg(feature = "native-vt")]
+#[tokio::test]
+async fn identical_terminal_metadata_does_not_make_an_ssh_launch_local() {
+    use terax_vt::{RenderBridge, TerminalEvent};
+
+    let shell = Terminal::open("typed");
+    let mut guest = Terminal::start(shell.state.clone(), "other", "disconnect", false).unwrap();
+    guest.expect("guest-started");
+    for host in ["", "localhost", "guest"] {
+        let uri = format!("file://{host}/same/checkout");
+        let mut vt = terax_vt::Terminal::new(80, 4, 0).unwrap();
+        vt.write(format!("\x1b]7;{uri}\x07\x1b]2;project\x07\x1b]133;A\x07").as_bytes());
+        vt.write(format!("\x1b]8;;{uri}\x1b\\x\x1b]8;;\x1b\\").as_bytes());
+        let (events, dropped) = vt.take_events();
+        assert_eq!(dropped, 0);
+        assert!(events.contains(&TerminalEvent::Pwd(uri.as_bytes().to_vec())));
+        assert!(events.contains(&TerminalEvent::Title(b"project".to_vec())));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, TerminalEvent::SemanticPrompt { .. })));
+        let mut bridge = RenderBridge::new().unwrap();
+        let frame = bridge.capture(&mut vt).unwrap();
+        assert_eq!(&*frame.links[0], uri.as_bytes());
+        let mut recipients = Vec::new();
+        for pane in [&guest, &shell] {
+            if let Some(target) = pane.local_target() {
+                recipients.push((target.pty_id, &events, &frame.links[0]));
+            }
+        }
+        assert_eq!(recipients, [(shell.origin.id, &events, &frame.links[0])]);
+    }
+    guest.write(b"leave\r").await;
+    guest.expect("disconnected");
+    guest.finish(255);
+    shell.write(b"exit 0\r").await;
+    shell.finish(0);
 }
 
 #[tokio::test]
@@ -341,18 +391,22 @@ async fn closing_a_busy_client_cannot_retarget_input_to_a_reused_pane() {
     busy.assert_reaped();
     let mut next = Terminal::start(state.clone(), other, "first", false).unwrap();
     next.expect("trust-request");
-    assert_eq!(state.pane_pty(OWNER, PANE), Some(local.id));
-    assert_eq!(state.pane_pty(other, PANE), Some(next.id));
-    assert!(state.pane_target(PANE, Some(busy.id)).is_none());
+    assert_eq!(state.pane_pty(OWNER, PANE), Some(local.origin.id));
+    assert_eq!(state.pane_pty(other, PANE), Some(next.origin.id));
+    assert!(state.pane_target(PANE, Some(busy.origin.id)).is_none());
     let (_tx, cancel) = tokio::sync::watch::channel(false);
-    for (owner, target) in [(other, busy.id), (OWNER, next.id), (other, local.id)] {
+    for (owner, target) in [
+        (other, busy.origin.id),
+        (OWNER, next.origin.id),
+        (other, local.origin.id),
+    ] {
         assert!(state
             .write_owned(owner, PANE, target, b"wrong\r".to_vec(), cancel.clone())
             .await
             .is_err());
     }
     state
-        .write_owned(other, PANE, next.id, b"no\r".to_vec(), cancel)
+        .write_owned(other, PANE, next.origin.id, b"no\r".to_vec(), cancel)
         .await
         .unwrap();
     next.expect("declined");
@@ -419,7 +473,7 @@ async fn only_a_client_started_inside_a_shell_returns_to_that_shell() {
     let mut shell = Terminal::open("typed");
     shell.write(fixture::TYPED).await;
     shell.expect("guest-started");
-    assert_eq!(shell.local_target().unwrap().pty_id, shell.id);
+    assert_eq!(shell.local_target().unwrap().pty_id, shell.origin.id);
     shell.write(b"leave\r").await;
     shell.expect("disconnected");
     #[cfg(windows)]
@@ -427,7 +481,7 @@ async fn only_a_client_started_inside_a_shell_returns_to_that_shell() {
     #[cfg(unix)]
     shell.write(b"echo shell-$SHELL_PROOF\r").await;
     shell.expect("shell-retained");
-    assert_eq!(shell.local_target().unwrap().pty_id, shell.id);
+    assert_eq!(shell.local_target().unwrap().pty_id, shell.origin.id);
     shell.write(b"exit 0\r").await;
     shell.finish(0);
 }

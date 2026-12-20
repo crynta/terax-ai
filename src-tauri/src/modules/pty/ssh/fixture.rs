@@ -1,3 +1,4 @@
+use super::launch::Launch;
 use portable_pty::CommandBuilder;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::Path;
@@ -5,7 +6,7 @@ use std::path::Path;
 pub(super) const TYPED: &[u8] =
     b"ssh-fixture --exact modules::pty::ssh::fixture::client --ignored --nocapture\r";
 
-pub(super) fn command(dir: &Path, scenario: &str) -> CommandBuilder {
+pub(super) fn command(dir: &Path, scenario: &str) -> Launch {
     if scenario != "typed" {
         return super::launch::tests::direct_command(dir, scenario);
     }
@@ -47,7 +48,7 @@ pub(super) fn command(dir: &Path, scenario: &str) -> CommandBuilder {
         cmd.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
         cmd.env("USERPROFILE", dir);
     }
-    cmd
+    Launch::shell(cmd)
 }
 
 fn emit(message: &str) {

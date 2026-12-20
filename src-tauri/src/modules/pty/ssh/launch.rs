@@ -1,3 +1,4 @@
+use crate::modules::pty::{PaneTarget, PtyState};
 use crate::modules::workspace::{authorize_spawn_cwd, WorkspaceEnv, WorkspaceRegistry};
 use portable_pty::CommandBuilder;
 use std::net::IpAddr;
@@ -29,6 +30,56 @@ pub(super) struct Destination<'a> {
     host: &'a str,
     username: Option<&'a str>,
     port: Option<NonZeroU16>,
+}
+
+enum LaunchKind {
+    LocalShell,
+    OpenSsh,
+}
+
+pub(super) struct Launch {
+    pub(super) command: CommandBuilder,
+    kind: LaunchKind,
+}
+
+pub(super) struct Origin {
+    pub(super) id: u32,
+    kind: LaunchKind,
+}
+
+impl Launch {
+    pub(super) fn shell(command: CommandBuilder) -> Self {
+        Self {
+            command,
+            kind: LaunchKind::LocalShell,
+        }
+    }
+
+    pub(super) fn bind(self, id: u32) -> (CommandBuilder, Origin) {
+        (
+            self.command,
+            Origin {
+                id,
+                kind: self.kind,
+            },
+        )
+    }
+}
+
+impl Origin {
+    pub(super) fn local_target(
+        &self,
+        state: &PtyState,
+        owner: &str,
+        pane: u32,
+    ) -> Option<PaneTarget> {
+        match self.kind {
+            LaunchKind::OpenSsh => None,
+            LaunchKind::LocalShell => state
+                .pane_target(pane, Some(self.id))
+                .filter(|target| target.owner.as_ref() == owner),
+        }
+    }
 }
 
 fn valid_name(name: &str) -> bool {
@@ -85,7 +136,7 @@ impl<'a> Destination<'a> {
         &self,
         registry: &WorkspaceRegistry,
         cwd: &Path,
-    ) -> Result<CommandBuilder, LaunchError> {
+    ) -> Result<Launch, LaunchError> {
         #[cfg(windows)]
         let client = system_directory()?.join("OpenSSH").join("ssh.exe");
         #[cfg(unix)]
@@ -98,7 +149,7 @@ impl<'a> Destination<'a> {
         registry: &WorkspaceRegistry,
         cwd: &Path,
         client: &Path,
-    ) -> Result<CommandBuilder, LaunchError> {
+    ) -> Result<Launch, LaunchError> {
         if !client.is_absolute() || !client.is_file() {
             return Err(LaunchError::MissingClient);
         }
@@ -152,7 +203,10 @@ impl<'a> Destination<'a> {
             cmd.arg(port.to_string());
         }
         cmd.args(["--", self.host]);
-        Ok(cmd)
+        Ok(Launch {
+            command: cmd,
+            kind: LaunchKind::OpenSsh,
+        })
     }
 }
 
