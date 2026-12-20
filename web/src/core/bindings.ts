@@ -189,10 +189,10 @@ export const commands = {
 	gitDiffFile: (repoRoot: string, scope: GitDiffScope_Deserialize, path: string, oldPath: string | null, includeContents: boolean | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitFileDiff_Serialize>("git_diff_file", { repoRoot, scope, path, oldPath, includeContents, workspace }, options),
 	gitApplyHunks: (repoRoot: string, request: ApplyHunksRequest_Deserialize, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<ApplyOutcome_Serialize>("git_apply_hunks", { repoRoot, request, workspace }, options),
 	gitWorktreeList: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeEntry_Serialize[]>("git_worktree_list", { repoRoot, workspace }, options),
-	gitWorktreeOverview: (repoRoot: string, workspace: WorkspaceEnv | null, requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeIdentity_Serialize[]>("git_worktree_overview", { repoRoot, workspace, requestId }, options),
-	gitWorktreeDetails: (repoRoot: string, paths: string[], defaultRef: string | null, workspace: WorkspaceEnv | null, requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeDetailsResult_Serialize>("git_worktree_details", { repoRoot, paths, defaultRef, workspace, requestId }, options),
-	gitWorktreeSize: (repoRoot: string, path: string, workspace: WorkspaceEnv | null, requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeSize>("git_worktree_size", { repoRoot, path, workspace, requestId }, options),
-	gitWorktreeCancel: (requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("git_worktree_cancel", { requestId }, options),
+	gitWorktreeOverview: (repoRoot: string, workspace: WorkspaceEnv | null, requestId: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeIdentity_Serialize[]>("git_worktree_overview", { repoRoot, workspace, requestId, token }, options),
+	gitWorktreeDetails: (repoRoot: string, paths: string[], defaultRef: string | null, workspace: WorkspaceEnv | null, requestId: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeDetailsResult_Serialize>("git_worktree_details", { repoRoot, paths, defaultRef, workspace, requestId, token }, options),
+	gitWorktreeSize: (repoRoot: string, path: string, workspace: WorkspaceEnv | null, requestId: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeSize>("git_worktree_size", { repoRoot, path, workspace, requestId, token }, options),
+	gitWorktreeCancel: (requestId: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("git_worktree_cancel", { requestId, token }, options),
 	gitWorktreeAdd: (repoRoot: string, request: WorktreeAddRequest_Deserialize, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeAdded_Serialize>("git_worktree_add", { repoRoot, request, workspace }, options),
 	taskProjectConfig: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<ProjectConfig_Serialize>("task_project_config", { repoRoot, workspace }, options),
 	taskWorktreeList: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<TaskRecord_Serialize[]>("task_worktree_list", { repoRoot, workspace }, options),
@@ -3244,7 +3244,7 @@ export type WorktreeDetails_Deserialize = {
 	path: string,
 	head?: string | null,
 	comparison: WorktreeComparison_Deserialize,
-	changes?: WorktreeChanges_Deserialize | null,
+	statusSnapshot?: WorktreeStatusSnapshot_Deserialize | null,
 	operations?: WorktreeOperation[] | null,
 	unavailable?: string | null,
 };
@@ -3253,7 +3253,7 @@ export type WorktreeDetails_Serialize = {
 	path: string,
 	head: string | null,
 	comparison: WorktreeComparison_Serialize,
-	changes: WorktreeChanges_Serialize | null,
+	statusSnapshot: WorktreeStatusSnapshot_Serialize | null,
 	operations: WorktreeOperation[] | null,
 	unavailable: string | null,
 };
@@ -3392,6 +3392,20 @@ export type WorktreeRemoveReport_Serialize = {
 export type WorktreeSize = {
 	bytes: number,
 	files: number,
+};
+
+export type WorktreeStatusSnapshot = WorktreeStatusSnapshot_Serialize | WorktreeStatusSnapshot_Deserialize;
+
+export type WorktreeStatusSnapshot_Deserialize = {
+	startedAtMs: number,
+	finishedAtMs: number,
+	changes: WorktreeChanges_Deserialize,
+};
+
+export type WorktreeStatusSnapshot_Serialize = {
+	startedAtMs: number,
+	finishedAtMs: number,
+	changes: WorktreeChanges_Serialize,
 };
 
 export type WslDistro = {

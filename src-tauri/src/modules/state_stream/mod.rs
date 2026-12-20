@@ -32,6 +32,7 @@ impl TopicDemand for tauri::AppHandle {
     }
 
     fn close_window(&self, label: &str) {
+        super::git::overview::cancel_window(label);
         explorer::close_window(self, label);
         scm::close_window(self, label);
     }
@@ -134,6 +135,11 @@ impl StateStream {
             label: label.to_owned(),
             generation,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_for_test(&self, label: &str, demand: &impl TopicDemand) -> String {
+        self.open(self.admit_open(label).unwrap(), demand).unwrap()
     }
 
     fn open(&self, document: Document, demand: &impl TopicDemand) -> Result<String, &'static str> {

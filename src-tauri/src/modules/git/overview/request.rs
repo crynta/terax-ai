@@ -9,6 +9,7 @@ use tokio::sync::{watch, Semaphore};
 use super::{GitError, ResolvedGitDirectory, Result};
 use crate::modules::git::{plumbing::os_args, process};
 use crate::modules::proc::capture;
+use crate::modules::state_stream::StateStream;
 
 pub(super) const WORKERS: usize = 4;
 const MAX_REQUESTS: usize = 16;
@@ -72,6 +73,27 @@ pub(super) struct Job {
 }
 
 impl Request {
+    pub fn admit(
+        stream: &StateStream,
+        owner: &str,
+        token: &str,
+        id: String,
+    ) -> std::result::Result<Self, String> {
+        stream
+            .with_open_window(owner, token, || Self::start(owner, id))?
+            .map_err(Into::into)
+    }
+
+    pub fn finish<T>(
+        &self,
+        stream: &StateStream,
+        token: &str,
+        value: T,
+    ) -> std::result::Result<T, String> {
+        stream.with_open_window(&self.key.0, token, || self.job.check())??;
+        Ok(value)
+    }
+
     pub fn start(owner: &str, id: String) -> Result<Self> {
         if id.is_empty() || id.len() > 64 {
             return Err(GitError::Unsupported("Use a short worktree request ID."));
@@ -100,21 +122,32 @@ impl Request {
 
 impl Drop for Request {
     fn drop(&mut self) {
-        if let Some(stop) = requests().lock().unwrap().running.remove(&self.key) {
+        let mut active = requests().lock().unwrap();
+        let Some(stop) = active.running.get(&self.key) else {
+            return;
+        };
+        if self.job.stop.same_channel(&stop.subscribe()) {
             stop.send_replace(true);
+            active.running.remove(&self.key);
         }
     }
+}
+
+pub(super) fn cancel_current(stream: &StateStream, owner: &str, token: &str, id: &str) {
+    let _ = stream.with_open_window(owner, token, || cancel(owner, Some(id)));
 }
 
 pub(super) fn cancel(owner: &str, id: Option<&str>) {
     let mut active = requests().lock().unwrap();
     let Some(id) = id else {
         active.cancelled.remove(owner);
-        for ((window, _), stop) in &active.running {
+        active.running.retain(|(window, _), stop| {
             if window == owner {
                 stop.send_replace(true);
+                return false;
             }
-        }
+            true
+        });
         return;
     };
     if !id.is_empty() && id.len() <= 64 {

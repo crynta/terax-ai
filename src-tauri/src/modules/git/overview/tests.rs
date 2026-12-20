@@ -76,7 +76,7 @@ fn separate_git_dir_resolves_the_same_main_from_either_authorized_checkout() {
             "{:?}",
             data.detail.unavailable
         );
-        assert_eq!(data.detail.changes.unwrap().staged, 0);
+        assert_eq!(data.detail.status_snapshot.unwrap().changes.staged, 0);
     }
     registry.authorize(&admin).unwrap();
     assert!(Catalog::read(job, &registry, &admin, &WorkspaceEnv::Local).is_err());
@@ -177,7 +177,7 @@ fn stale_details_are_discarded_after_a_branch_or_comparison_change() {
     assert!(batch.verify(job, &repo.registry, &[row]).is_err());
     let stale = read(&batch);
     assert!(stale.detail.unavailable.is_some());
-    assert!(stale.detail.changes.is_none());
+    assert!(stale.detail.status_snapshot.is_none());
     assert!(stale.detail.operations.is_none());
     let batch = prepare();
     let row = read(&batch);
@@ -261,7 +261,7 @@ fn verification_detects_upstream_and_operation_changes_without_a_checkout() {
                 &OnceLock::new(),
             )
             .unwrap();
-        assert!(row.detail.changes.is_some());
+        assert!(row.detail.status_snapshot.is_some());
         (batch, [row])
     };
     let (begin, rows) = read();
@@ -289,7 +289,15 @@ fn replacing_a_dirty_detached_checkout_at_the_same_commit_invalidates_its_detail
     let row = batch
         .detail(job, &repo.registry, path.clone(), &OnceLock::new())
         .unwrap();
-    assert_eq!(row.detail.changes.as_ref().unwrap().untracked, 1);
+    assert_eq!(
+        row.detail
+            .status_snapshot
+            .as_ref()
+            .unwrap()
+            .changes
+            .untracked,
+        1
+    );
     repo.git(&[
         "worktree",
         "move",
@@ -314,7 +322,15 @@ fn recreating_a_checkout_can_reuse_the_same_administrative_path() {
     let row = batch
         .detail(job, &repo.registry, path.clone(), &OnceLock::new())
         .unwrap();
-    assert_eq!(row.detail.changes.as_ref().unwrap().untracked, 0);
+    assert_eq!(
+        row.detail
+            .status_snapshot
+            .as_ref()
+            .unwrap()
+            .changes
+            .untracked,
+        0
+    );
     repo.git(&["worktree", "remove", &path]);
     repo.git(&["worktree", "add", "--detach", &path]);
     fs::write(linked.join("new"), b"untracked").unwrap();
@@ -335,7 +351,15 @@ fn replacing_the_folder_while_keeping_its_git_pointer_invalidates_the_result() {
     let row = batch
         .detail(job, &repo.registry, path, &OnceLock::new())
         .unwrap();
-    assert_eq!(row.detail.changes.as_ref().unwrap().unstaged, 0);
+    assert_eq!(
+        row.detail
+            .status_snapshot
+            .as_ref()
+            .unwrap()
+            .changes
+            .unstaged,
+        0
+    );
     let previous = base.join("original");
     fs::rename(&linked, &previous).unwrap();
     fs::create_dir(&linked).unwrap();
@@ -368,7 +392,13 @@ fn conditional_includes_are_resolved_in_the_selected_checkout() {
         .detail(job, &repo.registry, path, &OnceLock::new())
         .unwrap();
     assert_eq!(
-        row.detail.changes.as_ref().unwrap().upstream.as_deref(),
+        row.detail
+            .status_snapshot
+            .as_ref()
+            .unwrap()
+            .changes
+            .upstream
+            .as_deref(),
         Some("main")
     );
     batch
@@ -399,7 +429,7 @@ fn linked_worktrees_can_have_their_own_upstream_settings() {
     let row = batch
         .detail(job, &repo.registry, path, &OnceLock::new())
         .unwrap();
-    let changes = row.detail.changes.as_ref().unwrap();
+    let changes = &row.detail.status_snapshot.as_ref().unwrap().changes;
     assert_eq!(changes.upstream.as_deref(), Some("main"));
     assert_eq!(changes.untracked, 1);
     batch
@@ -430,7 +460,7 @@ fn tracking_outside_refs_remotes_keeps_divergence_and_rechecks_the_commit() {
             &OnceLock::new(),
         )
         .unwrap();
-    let changes = row.detail.changes.as_ref().unwrap();
+    let changes = &row.detail.status_snapshot.as_ref().unwrap().changes;
     assert_eq!(changes.upstream.as_deref(), Some("team/trunk"));
     assert_eq!(
         changes.upstream_divergence,
@@ -469,7 +499,7 @@ fn a_nested_checkout_does_not_imply_a_clean_submodule() {
             &OnceLock::new(),
         )
         .unwrap();
-    let changes = result.detail.changes.unwrap();
+    let changes = result.detail.status_snapshot.unwrap().changes;
     assert_eq!(changes.unstaged, 0);
     assert!(changes.submodule_contents_skipped);
 }
@@ -533,6 +563,40 @@ fn cancelled_requests_do_not_displace_another_windows_cancellation() {
     assert!(Request::start("other-page", "valid".into()).is_ok());
     cancel_window("full");
     assert!(Request::start("full", "valid".into()).is_ok());
+}
+
+#[test]
+fn delayed_calls_from_a_retired_document_do_not_touch_reused_ids() {
+    use crate::modules::state_stream::TopicDemand;
+    struct Demand;
+    impl TopicDemand for Demand {
+        fn set_demand(&self, _: &str, _: &str, _: bool) -> bool {
+            false
+        }
+        fn close_window(&self, label: &str) {
+            cancel_window(label);
+        }
+    }
+    let stream = StateStream::default();
+    let label = "reloaded";
+    stream.page_started(label, &Demand);
+    let retired = stream.open_for_test(label, &Demand);
+    let old = Request::admit(&stream, label, &retired, "read".into()).unwrap();
+    stream.page_started(label, &Demand);
+    let token = stream.open_for_test(label, &Demand);
+    assert!(old.finish(&stream, &retired, 42).is_err());
+    assert!(Request::admit(&stream, label, &retired, "read".into()).is_err());
+    request::cancel_current(&stream, label, &retired, "read");
+    let current = Request::admit(&stream, label, &token, "read".into()).unwrap();
+    request::cancel_current(&stream, label, &retired, "read");
+    current.job.check().unwrap();
+    drop(old);
+    assert_eq!(current.finish(&stream, &token, 7).unwrap(), 7);
+    let reopened = stream.open_for_test(label, &Demand);
+    assert!(current.finish(&stream, &token, 8).is_err());
+    let active = Request::admit(&stream, label, &reopened, "read".into()).unwrap();
+    request::cancel_current(&stream, label, &reopened, "read");
+    assert!(active.job.check().is_err());
 }
 
 #[test]

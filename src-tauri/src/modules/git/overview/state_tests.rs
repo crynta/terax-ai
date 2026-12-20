@@ -48,7 +48,7 @@ fn a_merge_conflict_is_counted_separately_from_a_partially_staged_edit() {
 
     let detail = inspect(&repo);
     assert_eq!(detail.operations, Some(vec![WorktreeOperation::Merge]));
-    let changes = detail.changes.unwrap();
+    let changes = detail.status_snapshot.unwrap().changes;
     assert!(!changes.submodule_contents_skipped);
     assert_eq!(
         (
@@ -69,7 +69,7 @@ fn a_merge_conflict_is_counted_separately_from_a_partially_staged_edit() {
     );
 
     repo.git(&["update-ref", "-d", "refs/remotes/origin/peer"]);
-    let gone = inspect(&repo).changes.unwrap();
+    let gone = inspect(&repo).status_snapshot.unwrap().changes;
     assert_eq!(gone.upstream.as_deref(), Some("origin/peer"));
     assert_eq!(gone.upstream_divergence, None);
     assert!(!repo.exists(".git/FETCH_HEAD"));
@@ -82,14 +82,14 @@ fn unborn_and_detached_checkouts_keep_their_own_state() {
     repo.git(&["add", "first"]);
     let unborn = inspect(&repo);
     assert_eq!(unborn.head, None);
-    assert_eq!(unborn.changes.unwrap().staged, 1);
+    assert_eq!(unborn.status_snapshot.unwrap().changes.staged, 1);
 
     let commit = repo.commit_all("initial");
     repo.git(&["checkout", "-q", "--detach"]);
     fs::remove_file(repo.root.join("first")).unwrap();
     let detached = inspect(&repo);
     assert_eq!(detached.head, Some(commit));
-    let changes = detached.changes.unwrap();
+    let changes = detached.status_snapshot.unwrap().changes;
     assert_eq!(changes.unstaged, 1);
     assert_eq!(changes.upstream, None);
     assert_eq!(changes.upstream_divergence, None);
@@ -158,7 +158,7 @@ fn inspection_does_not_refresh_the_index_or_run_the_filesystem_monitor() {
     };
     let before = snapshot();
     let detail = inspect(&repo);
-    assert_eq!(detail.changes.unwrap().unstaged, 0);
+    assert_eq!(detail.status_snapshot.unwrap().changes.unstaged, 0);
     assert_eq!(detail.operations, Some(Vec::new()));
     assert_eq!(snapshot(), before);
     for name in [
@@ -188,7 +188,7 @@ fn filtered_paths_are_declined_even_when_the_driver_name_looks_like_an_attribute
     for driver in ["fixture", "unset", "unspecified"] {
         repo.write(".gitattributes", &format!("README.md filter={driver}\n"));
         let detail = inspect(&repo);
-        assert!(detail.changes.is_none(), "{driver}");
+        assert!(detail.status_snapshot.is_none(), "{driver}");
         assert!(
             detail
                 .unavailable

@@ -555,7 +555,6 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("asset", fs::assets::serve)
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                git::overview::cancel_window(webview.label());
                 if let Some(state) = webview.try_state::<modules::state_stream::StateStream>() {
                     state.page_started(webview.label(), webview.app_handle());
                     modules::agent_state::reset_focus(webview.app_handle(), webview.label());
@@ -695,7 +694,6 @@ pub fn run() {
                     ..
                 } => {
                     app.state::<modules::palette::PaletteState>().close(&label);
-                    git::overview::cancel_window(&label);
                     if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
                         state.close(&label, app);
                         modules::agent_state::close_window(app, &label);

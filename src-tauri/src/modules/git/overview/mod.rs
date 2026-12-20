@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 
 use futures_util::{stream, StreamExt, TryStreamExt};
 use serde::Serialize;
@@ -8,6 +9,7 @@ use tauri::{Manager, WebviewWindow};
 
 use super::errors::{GitError, Result};
 use super::utils::ResolvedGitDirectory;
+use crate::modules::state_stream::StateStream;
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
 mod catalog;
@@ -31,11 +33,19 @@ use state::{WorktreeChanges, WorktreeOperation};
 
 #[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
+pub struct WorktreeStatusSnapshot {
+    pub started_at_ms: u64,
+    pub finished_at_ms: u64,
+    pub changes: WorktreeChanges,
+}
+
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct WorktreeDetails {
     pub path: String,
     pub head: Option<String>,
     pub comparison: WorktreeComparison,
-    pub changes: Option<WorktreeChanges>,
+    pub status_snapshot: Option<WorktreeStatusSnapshot>,
     pub operations: Option<Vec<WorktreeOperation>>,
     pub unavailable: Option<String>,
 }
@@ -63,7 +73,53 @@ struct Inspection {
 struct CheckedCheckout {
     dir: PathBuf,
     id: paths::CheckoutId,
+    inputs: StatusInputs,
     upstream: Option<history::Upstream>,
+}
+
+#[derive(PartialEq, Eq)]
+struct StatusInputs {
+    index: Option<FileStamp>,
+    config: Option<FileStamp>,
+    worktree_config: Option<FileStamp>,
+}
+
+#[derive(PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: SystemTime,
+    created: Option<SystemTime>,
+}
+
+fn stamp(path: PathBuf) -> Result<Option<FileStamp>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && !paths::is_link(&meta) => Ok(Some(FileStamp {
+            len: meta.len(),
+            modified: meta.modified()?,
+            created: meta.created().ok(),
+        })),
+        Ok(_) => Err(GitError::Unsupported(CHANGED)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+impl StatusInputs {
+    fn read(common: &Path, dir: &Path) -> Result<Self> {
+        Ok(Self {
+            index: stamp(dir.join("index"))?,
+            config: stamp(common.join("config"))?,
+            worktree_config: stamp(dir.join("config.worktree"))?,
+        })
+    }
+}
+
+fn now_ms() -> Result<u64> {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+        .ok_or(GitError::Unsupported("Check the system clock and retry."))
 }
 
 impl Batch {
@@ -121,13 +177,14 @@ impl Batch {
             path,
             head: row.head.clone(),
             comparison,
-            changes: None,
+            status_snapshot: None,
             operations: None,
             unavailable: None,
         };
         let mut read = || -> Result<_> {
             let (repo, dir) = self.catalog.checkout(registry, row)?;
             let id = paths::checkout_id(&repo.local_path, &dir)?;
+            let inputs = StatusInputs::read(self.catalog.common_dir()?, &dir)?;
             let operations = state::operations(&dir)?;
             let upstream = self.branches.upstream(
                 job,
@@ -135,7 +192,9 @@ impl Batch {
                 row.branch.as_deref(),
                 self.checkout_config && self.catalog.repo.git_path != repo.git_path,
             )?;
+            let started_at_ms = now_ms()?;
             let mut changes = state::changes(job, &repo, row, self.shallow)?;
+            let finished_at_ms = now_ms()?;
             if changes.upstream.as_deref() != upstream.as_ref().map(|u| u.name.as_str()) {
                 return Err(GitError::Unsupported(CHANGED));
             }
@@ -145,12 +204,23 @@ impl Batch {
             if self.catalog.checkout(registry, row)?.1 != dir
                 || paths::checkout_id(&repo.local_path, &dir)? != id
                 || operations != state::operations(&dir)?
+                || finished_at_ms < started_at_ms
+                || inputs != StatusInputs::read(self.catalog.common_dir()?, &dir)?
             {
                 return Err(GitError::Unsupported(CHANGED));
             }
             detail.operations = Some(operations);
-            detail.changes = Some(changes);
-            Ok(CheckedCheckout { dir, id, upstream })
+            detail.status_snapshot = Some(WorktreeStatusSnapshot {
+                started_at_ms,
+                finished_at_ms,
+                changes,
+            });
+            Ok(CheckedCheckout {
+                dir,
+                id,
+                inputs,
+                upstream,
+            })
         };
         let checkout = match read() {
             Ok(value) => Some(value),
@@ -172,7 +242,10 @@ impl Batch {
             &repo.workspace,
             self.selected.clone(),
         )?;
-        if self.branches.default != current.branches.default || self.shallow != current.shallow {
+        if self.branches.default != current.branches.default
+            || self.shallow != current.shallow
+            || self.checkout_config != current.checkout_config
+        {
             return Err(GitError::Unsupported(
                 "The comparison branch changed. Refresh the worktree list.",
             ));
@@ -187,6 +260,7 @@ impl Batch {
                 let (repo, dir) = current.catalog.checkout(registry, row)?;
                 if dir != original.dir
                     || paths::checkout_id(&repo.local_path, &dir)? != original.id
+                    || StatusInputs::read(current.catalog.common_dir()?, &dir)? != original.inputs
                     || detail.operations.as_ref() != Some(&state::operations(&dir)?)
                     || current.branches.upstream(
                         job,
@@ -209,8 +283,13 @@ pub(crate) fn cancel_window(owner: &str) {
 
 #[tauri::command]
 #[specta::specta]
-pub fn git_worktree_cancel(request_id: String, window: WebviewWindow) {
-    request::cancel(window.label(), Some(&request_id));
+pub fn git_worktree_cancel(request_id: String, token: String, window: WebviewWindow) {
+    request::cancel_current(
+        &window.state::<StateStream>(),
+        window.label(),
+        &token,
+        &request_id,
+    );
 }
 
 #[tauri::command]
@@ -219,18 +298,21 @@ pub async fn git_worktree_overview(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
     request_id: String,
+    token: String,
     window: WebviewWindow,
 ) -> std::result::Result<Vec<WorktreeIdentity>, String> {
-    let request = Request::start(window.label(), request_id)?;
-    request
+    let stream = window.state::<StateStream>();
+    let request = Request::admit(&stream, window.label(), &token, request_id)?;
+    let app = window.app_handle().clone();
+    let rows = request
         .job
         .run(move |job| {
             let workspace = WorkspaceEnv::from_option(workspace);
-            let registry = window.state::<WorkspaceRegistry>();
+            let registry = app.state::<WorkspaceRegistry>();
             Ok(Catalog::read(job, &registry, &repo_root, &workspace)?.rows)
         })
-        .await
-        .map_err(Into::into)
+        .await?;
+    request.finish(&stream, &token, rows)
 }
 
 #[tauri::command]
@@ -241,6 +323,7 @@ pub async fn git_worktree_details(
     default_ref: Option<String>,
     workspace: Option<WorkspaceEnv>,
     request_id: String,
+    token: String,
     window: WebviewWindow,
 ) -> std::result::Result<WorktreeDetailsResult, String> {
     if paths.is_empty()
@@ -249,7 +332,8 @@ pub async fn git_worktree_details(
     {
         return Err("Choose between one and 64 distinct checkouts.".into());
     }
-    let request = Request::start(window.label(), request_id)?;
+    let stream = window.state::<StateStream>();
+    let request = Request::admit(&stream, window.label(), &token, request_id)?;
     let job = &request.job;
     let app = window.app_handle().clone();
     let batch = Arc::new(
@@ -281,15 +365,17 @@ pub async fn git_worktree_details(
         .buffered(WORKERS)
         .try_collect()
         .await?;
-    job.run(move |job| {
-        batch.verify(job, &window.state::<WorkspaceRegistry>(), &worktrees)?;
-        Ok(WorktreeDetailsResult {
-            default_branch: batch.branches.default.clone(),
-            worktrees: worktrees.into_iter().map(|row| row.detail).collect(),
+    let app = window.app_handle().clone();
+    let result = job
+        .run(move |job| {
+            batch.verify(job, &app.state::<WorkspaceRegistry>(), &worktrees)?;
+            Ok(WorktreeDetailsResult {
+                default_branch: batch.branches.default.clone(),
+                worktrees: worktrees.into_iter().map(|row| row.detail).collect(),
+            })
         })
-    })
-    .await
-    .map_err(Into::into)
+        .await?;
+    request.finish(&stream, &token, result)
 }
 
 #[tauri::command]
@@ -299,14 +385,17 @@ pub async fn git_worktree_size(
     path: String,
     workspace: Option<WorkspaceEnv>,
     request_id: String,
+    token: String,
     window: WebviewWindow,
 ) -> std::result::Result<WorktreeSize, String> {
-    let request = Request::start(window.label(), request_id)?;
-    request
+    let stream = window.state::<StateStream>();
+    let request = Request::admit(&stream, window.label(), &token, request_id)?;
+    let app = window.app_handle().clone();
+    let result = request
         .job
         .run(move |job| {
             let workspace = WorkspaceEnv::from_option(workspace);
-            let registry = window.state::<WorkspaceRegistry>();
+            let registry = app.state::<WorkspaceRegistry>();
             let catalog = Catalog::read(job, &registry, &repo_root, &workspace)?;
             let row = catalog.find(&path)?;
             let (repo, dir) = catalog.checkout(&registry, row)?;
@@ -327,6 +416,6 @@ pub async fn git_worktree_size(
             }
             Ok(size)
         })
-        .await
-        .map_err(Into::into)
+        .await?;
+    request.finish(&stream, &token, result)
 }
