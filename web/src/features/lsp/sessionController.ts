@@ -1,10 +1,10 @@
 import type { LspCustomServer } from "@/core/commands";
 import { drivePathKey } from "@/core/desktopPaths";
+import { type LspPreset, serverForLanguage } from "@/core/lspPresets";
+import type { TeraxLspClient } from "@/features/lsp/lib/client";
+import { pathToFileUri } from "@/features/lsp/lib/uri";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import type { TeraxLspClient } from "@/features/lsp/lib/client";
-import { type LspPreset, serverForLanguage } from "@/core/lspPresets";
-import { pathToFileUri } from "@/features/lsp/lib/uri";
 import type { Transport } from "codemirror-languageserver";
 
 export type LspSpawnConfig = {
@@ -242,6 +242,7 @@ export function createLspSessionController(platform: Platform) {
       for (const m of sessions.values()) {
         if (
           m.preset.id === preset.id &&
+          m.client.ready &&
           m.refs.size === 0 &&
           !m.closing &&
           now - m.bornAt > EVICTION_MIN_AGE_MS

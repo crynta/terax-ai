@@ -263,9 +263,17 @@ describe("editor language server", () => {
     expect(server.kill).toHaveBeenCalledWith(42);
   });
 
-  it("attaches a document only after the server finishes initializing", async () => {
+  it("keeps a pending document alive while another project opens", async () => {
     const server = fakeServer(undefined, { deferInitialize: true });
-    const service = controller(server);
+    const other = fakeServer();
+    const service = controller(
+      server,
+      async (path) => (path === file ? "/project" : "/other"),
+      vi
+        .fn()
+        .mockResolvedValueOnce(server.transport)
+        .mockResolvedValueOnce(other.transport),
+    );
     let settled = false;
     const opening = service.acquireDocExtension(doc(file)).then((opened) => {
       settled = true;
@@ -276,13 +284,26 @@ describe("editor language server", () => {
         server.messages.some(({ method }) => method === "initialize"),
       ).toBe(true),
     );
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(settled).toBe(false);
-    server.finishInitialize();
-    const handle = await opening;
-    expect(handle).not.toBeNull();
-    handle?.release();
-    await service.restartPresetSessions("typescript");
+    const now = Date.now;
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => now() + 11_000);
+    try {
+      const second = await service.acquireDocExtension(
+        doc("/other/file.ts", 2),
+      );
+      expect(second).not.toBeNull();
+      expect(settled).toBe(false);
+      expect(server.kill).not.toHaveBeenCalled();
+      server.finishInitialize();
+      const handle = await opening;
+      expect(handle).not.toBeNull();
+      handle?.release();
+      second?.release();
+    } finally {
+      clock.mockRestore();
+      await service.dispose();
+    }
   });
 
   it.each([
