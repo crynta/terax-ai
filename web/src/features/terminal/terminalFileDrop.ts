@@ -40,6 +40,7 @@ type DropFocus = {
 
 type DropQueue = {
   input: Element | null;
+  focusedLeaf?: number;
   jobs: Array<{
     current(): boolean;
     deliver(dialect: ShellDialect): void | Promise<void>;
@@ -104,6 +105,15 @@ export function createTerminalFileDrop(
     if (!validPaths(paths)) return true;
 
     const workspace = origin && { ...origin };
+    let plan: ReturnType<typeof prepareWslDrop> | undefined;
+    if (workspace?.kind === "wsl") {
+      try {
+        plan = prepareWslDrop(paths, workspace.distro);
+      } catch (error) {
+        toast.error(String(error));
+        return true;
+      }
+    }
     const input = document.activeElement;
     const previous = pending.get(id);
     const queue: DropQueue =
@@ -127,7 +137,8 @@ export function createTerminalFileDrop(
       return (
         focus?.spaceId === next?.spaceId &&
         focus?.tabId === next?.tabId &&
-        focus?.activeLeafId === next?.activeLeafId &&
+        (focus?.activeLeafId === next?.activeLeafId ||
+          (queue.focusedLeaf === leaf && next?.activeLeafId === leaf)) &&
         workspace?.kind === env?.kind &&
         (workspace?.kind !== "wsl" ||
           (env?.kind === "wsl" && workspace.distro === env.distro))
@@ -142,11 +153,12 @@ export function createTerminalFileDrop(
             leaf,
             formatDroppedPaths(values, dialect),
           );
-          if (pasted && element.contains(document.activeElement))
+          if (pasted && element.contains(document.activeElement)) {
             queue.input = document.activeElement;
+            queue.focusedLeaf = leaf;
+          }
         };
-        if (workspace?.kind !== "wsl") return paste(paths);
-        const plan = prepareWslDrop(paths, workspace.distro);
+        if (!plan || workspace?.kind !== "wsl") return paste(paths);
         if (!plan.drives.length) return paste(plan.paths([]));
         if (!focus) throw new Error("Choose an active WSL terminal.");
         return commands

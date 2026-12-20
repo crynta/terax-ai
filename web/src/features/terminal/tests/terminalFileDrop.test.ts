@@ -133,6 +133,47 @@ function setupGuest() {
   };
 }
 
+it.each([7, 9])(
+  "keeps a second drive drop only after the pane's own focus transfer to %i",
+  async (active) => {
+    let activeLeafId = 8;
+    const drop = setupPanes({
+      workspace: () => ({ kind: "wsl", distro: "Ubuntu" }),
+      focus: () => ({ spaceId: "work", tabId: 4, activeLeafId }),
+    });
+    drop.left.tabIndex = drop.right.tabIndex = 0;
+    drop.right.focus();
+    mocks.ptySessionShell.mockResolvedValue("bash");
+    mocks.paste.mockImplementationOnce(() => {
+      drop.left.focus();
+      return true;
+    });
+    let resolve!: (roots: string[]) => void;
+    const second = new Promise<string[]>((done) => {
+      resolve = done;
+    });
+    mocks.terminalDriveRoots
+      .mockResolvedValueOnce(["/data/c"])
+      .mockReturnValueOnce(second);
+    drop.dropPath(["C:/one"], 1, 2);
+    drop.dropPath(["D:/two"], 1, 2);
+    await vi.waitFor(() =>
+      expect(mocks.terminalDriveRoots).toHaveBeenCalledTimes(2),
+    );
+    activeLeafId = active;
+    resolve(["/data/d"]);
+    await new Promise((done) => setTimeout(done, 0));
+    expect(mocks.paste.mock.calls).toEqual(
+      active === 7
+        ? [
+            [7, "/data/c/one "],
+            [7, "/data/d/two "],
+          ]
+        : [[7, "/data/c/one "]],
+    );
+  },
+);
+
 it.each(["stable", "focus", "distro", "pty", "disposed"])(
   "resolves each drive once and checks the target after a slow WSL lookup (%s)",
   async (change) => {
@@ -188,6 +229,7 @@ it.each([
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(mocks.paste).not.toHaveBeenCalled();
     expect(mocks.terminalDriveRoots).not.toHaveBeenCalled();
+    expect(mocks.ptySessionShell).not.toHaveBeenCalled();
     expect(mocks.error).toHaveBeenCalledOnce();
   },
 );
