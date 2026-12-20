@@ -46,25 +46,25 @@ fn private_keys(text: &str) -> Cow<'_, str> {
         let (_, [kind, label]) = captures.extract();
         let before = text[..marker.start()].trim_end_matches([' ', '\t', '+', '-']);
         let after = text[marker.end()..].trim_start_matches([' ', '\t']);
-        let starts_line = before.is_empty()
-            || before.ends_with(['\r', '\n'])
-            || before.ends_with(r"\n")
-            || before.ends_with(r"\r");
-        let ends_line = after.is_empty()
-            || after.starts_with(['\r', '\n'])
-            || after.starts_with(r"\n")
-            || after.starts_with(r"\r");
+        let escaped_start = before.strip_suffix(['r', 'n']).is_some_and(|prefix| {
+            prefix.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
+        });
+        let starts_line = escaped_start || before.is_empty() || before.ends_with(['\r', '\n']);
+        let escaped_end = after.starts_with(r"\n") || after.starts_with(r"\r");
+        let ends_line = after.is_empty() || after.starts_with(['\r', '\n']) || escaped_end;
         match (kind, open) {
             ("BEGIN", None) if ends_line => {
                 out.push_str(&text[cursor..marker.start()]);
                 out.push_str(MASK);
-                open = Some(label);
+                open = Some((label, escaped_end));
             }
-            ("END", Some(expected)) if label == expected && starts_line => {
+            ("END", Some((expected, escaped)))
+                if label == expected && starts_line && escaped == escaped_start =>
+            {
                 cursor = marker.end();
                 open = None;
             }
-            ("END", None) if starts_line || ends_line => {
+            ("END", None) if starts_line => {
                 out.push_str(MASK);
                 cursor = marker.end();
             }

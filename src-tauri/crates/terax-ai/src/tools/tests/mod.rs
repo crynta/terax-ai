@@ -927,10 +927,13 @@ fn private_key_blocks_preserve_surrounding_context() {
 fn private_key_blocks_end_only_at_the_matching_label() {
     let text = concat!(
         "-----BEGIN PGP PRIVATE KEY BLOCK-----\n",
-        "Comment: -----END PGP PRIVATE KEY BLOCK-----\n\n",
+        "Comment: -----END PGP PRIVATE KEY BLOCK-----\n",
+        "Comment: x\\n-----END PGP PRIVATE KEY BLOCK-----\n\n",
         "-----END RSA PRIVATE KEY-----\nsample",
     );
     assert_eq!(redact::sensitive(text), "<REDACTED:private-key>");
+    let escaped = serde_json::to_string(text).unwrap();
+    assert_eq!(redact::sensitive(&escaped), "\"<REDACTED:private-key>");
     let text = format!(
         "{text}\n-----END PGP PRIVATE KEY BLOCK-----\nkeep\n\
          -----BEGIN EC PRIVATE KEY-----\nsample\n-----END EC PRIVATE KEY-----"
@@ -947,6 +950,7 @@ fn private_key_literals_and_public_blocks_leave_context_intact() {
         "+let header = \"-----BEGIN PRIVATE KEY-----\";\n+keep",
         "PREFIX:\n<<<\n'-----END PRIVATE KEY-----'\n>>>\nSUFFIX:\n<<<\nkeep\n>>>",
         "Look for -----BEGIN PRIVATE KEY----- in the file.\nkeep",
+        "build failed\nExpected footer: -----END PRIVATE KEY-----\nready",
         "-----BEGIN CERTIFICATE-----\nsample\n-----END CERTIFICATE-----",
         "-----BEGIN PUBLIC KEY-----\nsample\n-----END PUBLIC KEY-----",
     ] {
