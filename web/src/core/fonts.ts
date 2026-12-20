@@ -108,15 +108,14 @@ export function extendedSymbolsPending(): boolean {
 export function resolveFontFamily(userInput: string): string {
   const name = userInput.trim();
   if (!name) return detectMonoFontFamily();
-  // A comma means the user gave a full stack; otherwise quote the single family.
-  // Strip any quotes first so a stray quote can't produce a malformed token.
   const head = name.includes(",") ? name : quoteFamily(name);
   return `${head}, ${FALLBACK_CHAIN}`;
 }
 
 function quoteFamily(name: string): string {
-  const bare = name.replace(/^['"]+|['"]+$/g, "");
-  return `"${bare.replace(/"/g, "")}"`;
+  const family =
+    name.startsWith("'") && name.endsWith("'") ? name.slice(1, -1) : name;
+  return `"${family.replaceAll('"', "")}"`;
 }
 
 /**
