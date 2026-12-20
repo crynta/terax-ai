@@ -14,6 +14,36 @@ use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
 #[test]
+fn a_small_patch_does_not_make_two_capped_blobs_complete() {
+    use crate::modules::git::{operations, testutil::TestRepo, types::MAX_OUTPUT_BYTES};
+
+    let repo = TestRepo::new();
+    let path = "large.txt";
+    let mut prefix = vec![b'x'; MAX_OUTPUT_BYTES];
+    for line in prefix.chunks_exact_mut(64) {
+        line[63] = b'\n';
+    }
+    let mut text = prefix.clone();
+    text.extend_from_slice(b"before\n");
+    repo.write_bytes(path, &text);
+    repo.commit_all("base");
+    prefix.extend_from_slice(b"after\n");
+    repo.write_bytes(path, &prefix);
+    repo.git(&["add", path]);
+
+    let staged =
+        operations::diff_content(&repo.registry, &repo.path(), path, true, None, &repo.ws).unwrap();
+    let sha = repo.commit_all("edit");
+    let committed =
+        operations::commit_file_diff(&repo.registry, &repo.path(), &sha, path, None, &repo.ws)
+            .unwrap();
+    for diff in [staged, committed] {
+        assert!(diff.fallback_patch.contains("-before\n+after\n"));
+        assert!(diff.truncated);
+    }
+}
+
+#[test]
 fn inspection_disables_fsmonitor_as_an_empty_hook_path_for_git_2_23() {
     let mut args: Vec<OsString> = ["-c", "core.fsmonitor=false", "status", "--porcelain"]
         .into_iter()
