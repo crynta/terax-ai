@@ -1063,7 +1063,8 @@ fn a_retry_replaces_the_old_attempt_and_keeps_each_same_named_job() {
     let cli = f.cli();
     let branches = pulls::for_branches(&cli, &f.service, None, vec!["main".into()]).unwrap();
     let counts = &branches[0].pull_request.as_ref().unwrap().checks;
-    assert_eq!((counts.running, counts.passed), (1, 0));
+    assert_eq!((counts.failed, counts.skipped), (0, 0));
+    assert_eq!((counts.running, counts.passed), (1, 2));
     let passed = job(2, Some("2026-01-01T10:04:00Z"), Some("SUCCESS"));
     let failed = job(2, Some("2026-01-01T10:03:00Z"), Some("FAILURE"));
     let cancelled = job(1, Some("2026-01-01T10:02:00Z"), Some("CANCELLED"));

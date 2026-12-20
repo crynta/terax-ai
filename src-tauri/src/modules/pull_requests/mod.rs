@@ -29,8 +29,7 @@ type Active = Arc<Mutex<HashMap<RequestKey, watch::Sender<bool>>>>;
 #[derive(Default)]
 pub struct PullRequestService {
     active: Active,
-    branches: Cache<pulls::Head, Option<PullRequest>>,
-    checks: Cache<(u32, String), Vec<PullRequestCheck>>,
+    cache: Cache,
 }
 
 struct Request {

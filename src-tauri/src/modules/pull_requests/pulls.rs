@@ -1,10 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::modules::git::refs::is_plausible_ref_name;
 
+use super::cache::Snapshot;
 use super::checks::{self, Check};
 use super::process::Cli;
 use super::repository::{branches, Branch, RepositorySet};
@@ -112,7 +113,21 @@ impl Row {
 pub(super) struct Head {
     repo: PullRequestRepository,
     branch: String,
-    commit: String,
+    commits: Vec<String>,
+}
+
+impl Head {
+    pub fn same_branch(&self, other: &Self) -> bool {
+        self.repo == other.repo && self.branch == other.branch
+    }
+
+    pub fn covers(&self, other: &Self) -> bool {
+        self.same_branch(other)
+            && other
+                .commits
+                .iter()
+                .all(|oid| !oid.is_empty() && self.commits.contains(oid))
+    }
 }
 
 fn list(cli: &Cli<'_>, base: &PullRequestRepository, heads: &[&Head]) -> Result<Vec<Row>> {
@@ -148,14 +163,13 @@ pub(super) fn for_branches(
         return Err(PullRequestErrorKind::InvalidInput.into());
     }
     let repos = RepositorySet::resolve(cli, selected)?;
-    let scope = service.branches.scope(&repos, &cli.repo.workspace);
-    let mut check_scope = service.checks.scope(&repos, &cli.repo.workspace);
+    let query = service.cache.query(&repos, &cli.repo.workspace);
     let local: HashMap<_, _> = branches(cli, &names)?
         .into_iter()
         .map(|b| (b.name.clone(), b))
         .collect();
     let mut found = HashMap::new();
-    let mut missing = Vec::new();
+    let mut groups: Vec<(Head, Vec<&String>)> = Vec::new();
     for name in &names {
         if found.contains_key(name) {
             continue;
@@ -169,50 +183,62 @@ pub(super) fn for_branches(
             },
             None => (&repos.base, name),
         };
-        let head = Head {
-            repo: repo.clone(),
-            branch: remote_name.clone(),
-            commit: branch.map(|b| b.commit.clone()).unwrap_or_default(),
-        };
-        if let Some(value) = service.branches.get(&scope, &head) {
-            found.insert(name.clone(), value);
+        let commit = branch.map(|b| b.commit.clone()).unwrap_or_default();
+        if let Some((head, aliases)) = groups
+            .iter_mut()
+            .find(|(head, _)| &head.repo == repo && head.branch == *remote_name)
+        {
+            head.commits.push(commit);
+            aliases.push(name);
         } else {
-            missing.push((name, head));
+            groups.push((
+                Head {
+                    repo: repo.clone(),
+                    branch: remote_name.clone(),
+                    commits: vec![commit],
+                },
+                vec![name],
+            ));
         }
     }
 
-    for batch in missing.chunks(6) {
-        let heads: Vec<_> = batch.iter().map(|(_, head)| head).collect();
-        let rows = list(cli, &repos.base, &heads)?;
-        let numbers: HashSet<_> = rows
-            .iter()
-            .filter(|row| {
-                heads
-                    .iter()
-                    .any(|head| row.reference.matches(&head.repo, &head.branch))
-            })
-            .map(|row| row.reference.number)
-            .collect();
-        if !numbers.is_empty() {
-            service
-                .checks
-                .invalidate(&mut check_scope, |(number, _), _| numbers.contains(number));
+    let mut missing = Vec::new();
+    for (head, aliases) in groups {
+        if let Some(value) = query.branch(&head) {
+            for name in aliases {
+                found.insert(name.clone(), value.clone());
+            }
+        } else {
+            missing.push((head, aliases));
         }
-        for (name, head) in batch {
-            let value = rows
+    }
+    for batch in missing.chunks(6) {
+        let heads: Vec<_> = batch.iter().map(|(head, _)| head).collect();
+        let rows = list(cli, &repos.base, &heads)?;
+        for (head, aliases) in batch {
+            let matching = rows
                 .iter()
                 .filter(|row| row.reference.matches(&head.repo, &head.branch))
-                .max_by_key(|row| (row.state == PullRequestState::Open, row.reference.number))
-                .map(|row| row.summary(cli, &repos.base))
-                .transpose()?;
-            if !head.commit.is_empty()
-                && value
-                    .as_ref()
-                    .is_none_or(|pr| pr.title.len() + pr.base.len() < 4096)
+                .max_by_key(|row| (row.state == PullRequestState::Open, row.reference.number));
+            let value = match matching {
+                Some(row) => match row.summary(cli, &repos.base) {
+                    Ok(pr) => Some(pr),
+                    Err(error) => {
+                        query.publish(Snapshot::Checks(row.reference.number, None))?;
+                        return Err(error);
+                    }
+                },
+                None => None,
+            };
+            if value
+                .as_ref()
+                .is_none_or(|pr| pr.title.len() + pr.base.len() < 4096)
             {
-                service.branches.insert(&scope, head.clone(), value.clone());
+                query.publish(Snapshot::Branch(head.clone(), value.clone()))?;
             }
-            found.insert((*name).clone(), value);
+            for &name in aliases {
+                found.insert(name.clone(), value.clone());
+            }
         }
     }
     Ok(names
@@ -327,7 +353,7 @@ pub(super) fn create(
                 }}
             })),
         );
-        service.branches.clear();
+        service.cache.clear();
         let mut response = response.map_err(creation_error)?;
         let pr = response
             .pointer_mut("/data/createPullRequest/pullRequest")
@@ -356,7 +382,7 @@ pub(super) fn create(
         args.push("--draft");
     }
     let result = cli.create(&args, request.body);
-    service.branches.clear();
+    service.cache.clear();
     result.map_err(creation_error)?;
 
     let rows: Vec<Reference> = cli

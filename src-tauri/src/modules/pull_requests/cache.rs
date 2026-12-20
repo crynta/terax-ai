@@ -1,107 +1,157 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::modules::workspace::WorkspaceEnv;
 
+use super::checks::detail_counts;
+use super::pulls::Head;
 use super::repository::RepositorySet;
-use super::types::PullRequestRepository;
+use super::types::{
+    PullRequest, PullRequestCheck, PullRequestErrorKind as Error, PullRequestRepository, Result,
+};
 
 const TTL: Duration = Duration::from_secs(15);
 const MAX_ENTRIES: usize = 128;
 
 #[derive(Clone, PartialEq)]
-pub(super) struct Scope {
+struct Scope {
     repo: PullRequestRepository,
     login: String,
     workspace: WorkspaceEnv,
-    generation: usize,
 }
 
-struct Entry<K, V> {
-    scope: Scope,
-    key: K,
-    value: V,
-    at: Instant,
+pub(super) enum Snapshot {
+    Branch(Head, Option<PullRequest>),
+    Checks(u32, Option<(String, Vec<PullRequestCheck>)>),
 }
 
-pub(super) struct Cache<K, V> {
-    entries: Mutex<VecDeque<Entry<K, V>>>,
-    generation: AtomicUsize,
-}
+impl Snapshot {
+    fn overlaps(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Branch(a, _), Self::Branch(b, _)) => a.same_branch(b),
+            (Self::Checks(a, _), Self::Checks(b, _)) => a == b,
+            (Self::Branch(_, pr), Self::Checks(n, _))
+            | (Self::Checks(n, _), Self::Branch(_, pr)) => {
+                pr.as_ref().is_some_and(|pr| pr.number == *n)
+            }
+        }
+    }
 
-impl<K, V> Default for Cache<K, V> {
-    fn default() -> Self {
-        Self {
-            entries: Mutex::default(),
-            generation: AtomicUsize::default(),
+    fn confirms(&self, summary: &Self) -> bool {
+        match (self, summary) {
+            (Self::Checks(_, Some((oid, rows))), Self::Branch(_, Some(pr))) => {
+                *oid == pr.head_commit && detail_counts(rows) == pr.checks
+            }
+            _ => false,
         }
     }
 }
 
-impl<K: PartialEq, V: Clone> Cache<K, V> {
-    pub fn scope(&self, repos: &RepositorySet, workspace: &WorkspaceEnv) -> Scope {
-        Scope {
+struct Entry {
+    scope: Scope,
+    order: u64,
+    at: Instant,
+    data: Snapshot,
+}
+
+#[derive(Default)]
+struct State {
+    issued: u64,
+    discarded: u64,
+    entries: VecDeque<Entry>,
+}
+
+#[derive(Default)]
+pub(super) struct Cache(Mutex<State>);
+
+pub(super) struct Query<'a> {
+    cache: &'a Cache,
+    scope: Scope,
+    order: u64,
+}
+
+impl Cache {
+    pub fn query(&self, repos: &RepositorySet, workspace: &WorkspaceEnv) -> Query<'_> {
+        self.begin(Scope {
             repo: repos.base.clone(),
             login: repos.login.clone(),
             workspace: workspace.clone(),
-            generation: self.generation.load(Ordering::Acquire),
-        }
+        })
     }
 
-    pub fn get(&self, scope: &Scope, key: &K) -> Option<V> {
-        let mut entries = self.entries.lock().unwrap();
-        while entries.front().is_some_and(|e| e.at.elapsed() >= TTL) {
-            entries.pop_front();
-        }
-        entries
-            .iter()
-            .rev()
-            .find(|e| e.scope == *scope && e.key == *key)
-            .map(|e| e.value.clone())
-    }
-
-    pub fn insert(&self, scope: &Scope, key: K, value: V) {
-        let mut entries = self.entries.lock().unwrap();
-        if scope.generation != self.generation.load(Ordering::Acquire) {
-            return;
-        }
-        if entries.len() >= MAX_ENTRIES {
-            entries.pop_front();
-        }
-        entries.push_back(Entry {
-            scope: scope.clone(),
-            key,
-            value,
-            at: Instant::now(),
-        });
-    }
-
-    pub fn invalidate(&self, scope: &mut Scope, matches: impl Fn(&K, &V) -> bool) {
-        let mut entries = self.entries.lock().unwrap();
-        let previous = self.generation.fetch_add(1, Ordering::Release);
-        let next = previous.wrapping_add(1);
-        entries.retain_mut(|entry| {
-            if entry.scope.repo == scope.repo
-                && entry.scope.login == scope.login
-                && entry.scope.workspace == scope.workspace
-                && matches(&entry.key, &entry.value)
-            {
-                return false;
-            }
-            entry.scope.generation = next;
-            true
-        });
-        if scope.generation == previous {
-            scope.generation = next;
+    fn begin(&self, scope: Scope) -> Query<'_> {
+        let mut state = self.0.lock().unwrap();
+        state.issued += 1;
+        Query {
+            cache: self,
+            scope,
+            order: state.issued,
         }
     }
 
     pub fn clear(&self) {
-        let mut entries = self.entries.lock().unwrap();
-        self.generation.fetch_add(1, Ordering::Release);
-        entries.clear();
+        let mut state = self.0.lock().unwrap();
+        state.discarded = state.issued;
+        state.entries.clear();
+    }
+}
+
+impl Query<'_> {
+    fn find<T>(&self, select: impl Fn(&Snapshot) -> Option<T>) -> Option<T> {
+        self.cache
+            .0
+            .lock()
+            .unwrap()
+            .entries
+            .iter()
+            .rev()
+            .filter(|entry| entry.scope == self.scope && entry.at.elapsed() < TTL)
+            .find_map(|entry| select(&entry.data))
+    }
+
+    pub fn branch(&self, head: &Head) -> Option<Option<PullRequest>> {
+        self.find(|data| match data {
+            Snapshot::Branch(cached, pr) if cached.covers(head) => Some(pr.clone()),
+            _ => None,
+        })
+    }
+
+    pub fn checks(&self, number: u32, oid: &str) -> Option<Vec<PullRequestCheck>> {
+        self.find(|data| match data {
+            Snapshot::Checks(n, Some((commit, rows))) if *n == number && commit == oid => {
+                Some(rows.clone())
+            }
+            _ => None,
+        })
+    }
+
+    pub fn publish(&self, data: Snapshot) -> Result<()> {
+        let mut state = self.cache.0.lock().unwrap();
+        let related = |entry: &Entry| entry.scope == self.scope && data.overlaps(&entry.data);
+        if state.discarded >= self.order
+            || state
+                .entries
+                .iter()
+                .any(|entry| entry.order > self.order && related(entry))
+        {
+            return Err(Error::Cancelled.into());
+        }
+        state
+            .entries
+            .retain(|entry| !related(entry) || data.confirms(&entry.data));
+        if state.entries.len() >= MAX_ENTRIES {
+            if let Some(old) = state.entries.pop_front() {
+                state.discarded = state.discarded.max(old.order);
+            }
+        }
+        state.entries.push_back(Entry {
+            scope: self.scope.clone(),
+            order: self.order,
+            data,
+            at: Instant::now(),
+        });
+        Ok(())
     }
 }
 
@@ -109,61 +159,61 @@ impl<K: PartialEq, V: Clone> Cache<K, V> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn refresh_retains_other_accounts_and_rejects_late_writes() {
-        let mut scope = Scope {
+    fn scope(login: &str) -> Scope {
+        Scope {
             repo: PullRequestRepository {
                 host: "github.com".into(),
                 owner: "org".into(),
                 name: "test".into(),
             },
             workspace: WorkspaceEnv::Local,
-            login: "alice".into(),
-            generation: 0,
-        };
-        let other = Scope {
-            login: "bob".into(),
-            ..scope.clone()
-        };
-        let late = scope.clone();
+            login: login.into(),
+        }
+    }
+
+    fn checks(number: u32, oid: &str) -> Snapshot {
+        Snapshot::Checks(number, Some((oid.into(), Vec::new())))
+    }
+
+    #[test]
+    fn refresh_retains_other_accounts_and_rejects_late_writes() {
         let cache = Cache::default();
-        cache.insert(&scope, 1, "old");
-        cache.insert(&scope, 2, "other");
-        cache.insert(&other, 1, "bob");
-        cache.invalidate(&mut scope, |key, _| *key == 1);
-        cache.insert(&late, 1, "late");
-        assert_eq!(cache.get(&scope, &1), None);
-        assert_eq!(cache.get(&scope, &2), Some("other"));
-        let other = Scope {
-            generation: scope.generation,
-            ..other
-        };
-        assert_eq!(cache.get(&other, &1), Some("bob"));
+        let late = cache.begin(scope("alice"));
+        cache.begin(scope("bob")).publish(checks(1, "bob")).unwrap();
+        let current = cache.begin(scope("alice"));
+        current.publish(checks(1, "new")).unwrap();
+        late.publish(checks(2, "other")).unwrap();
+        assert_eq!(
+            late.publish(checks(1, "old")).unwrap_err().kind,
+            Error::Cancelled
+        );
+        assert!(current.checks(1, "old").is_none());
+        assert!(current.checks(1, "new").is_some());
+        assert!(current.checks(2, "other").is_some());
+        assert!(cache.begin(scope("bob")).checks(1, "bob").is_some());
     }
 
     #[test]
     fn expired_entries_and_late_results_after_creation_are_ignored() {
-        let scope = Scope {
-            repo: PullRequestRepository {
-                host: "github.com".into(),
-                owner: "org".into(),
-                name: "test".into(),
-            },
-            workspace: WorkspaceEnv::Local,
-            login: "alice".into(),
-            generation: 0,
-        };
         let cache = Cache::default();
-        cache.insert(&scope, 1, "old");
-        cache.entries.lock().unwrap()[0].at -= TTL;
-        assert_eq!(cache.get(&scope, &1), None);
+        let first = cache.begin(scope("alice"));
+        first.publish(checks(1, "old")).unwrap();
+        cache.0.lock().unwrap().entries[0].at -= TTL;
+        assert!(first.checks(1, "old").is_none());
         for i in 0..=MAX_ENTRIES {
-            cache.insert(&scope, i, "current");
+            cache
+                .begin(scope("alice"))
+                .publish(checks(i as u32, "current"))
+                .unwrap();
         }
-        assert_eq!(cache.get(&scope, &0), None);
-        assert_eq!(cache.get(&scope, &1), Some("current"));
+        assert!(first.checks(0, "current").is_none());
+        assert!(first.checks(1, "current").is_some());
+        let late = cache.begin(scope("alice"));
         cache.clear();
-        cache.insert(&scope, 1, "late");
-        assert_eq!(cache.get(&scope, &1), None);
+        assert_eq!(
+            late.publish(checks(1, "late")).unwrap_err().kind,
+            Error::Cancelled
+        );
+        assert!(cache.begin(scope("alice")).checks(1, "late").is_none());
     }
 }

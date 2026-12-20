@@ -1,8 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Deserialize;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
+use super::cache::Snapshot;
 use super::process::Cli;
 use super::pulls::valid_commit;
 use super::repository::RepositorySet;
@@ -99,7 +100,7 @@ pub(super) fn counts(checks: &[Check]) -> CheckCounts {
     count_states(checks.iter().map(Check::state))
 }
 
-fn detail_counts(checks: &[PullRequestCheck]) -> CheckCounts {
+pub(super) fn detail_counts(checks: &[PullRequestCheck]) -> CheckCounts {
     count_states(checks.iter().map(|check| check.state))
 }
 
@@ -174,14 +175,19 @@ fn attempt(check: &Check) -> Option<(Job<'_>, u64)> {
 }
 
 fn latest_runs(mut checks: Vec<Check>) -> Vec<Check> {
-    let mut latest = HashMap::new();
+    let mut runs: HashMap<Job<'_>, BTreeMap<u64, usize>> = HashMap::new();
     for (job, number) in checks.iter().filter_map(attempt) {
-        let current = latest.entry(job).or_insert(number);
-        *current = (*current).max(number);
+        *runs.entry(job).or_default().entry(number).or_default() += 1;
     }
     let keep: Vec<_> = checks
         .iter()
-        .map(|check| attempt(check).is_none_or(|(job, n)| latest[&job] == n))
+        .map(|check| {
+            attempt(check).is_none_or(|(job, n)| {
+                let attempts = &runs[&job];
+                let (&latest, &siblings) = attempts.last_key_value().unwrap();
+                n == latest || attempts[&n] > siblings
+            })
+        })
         .collect();
     let mut keep = keep.into_iter();
     checks.retain(|_| keep.next().unwrap());
@@ -255,15 +261,15 @@ pub(super) fn complete_rollup(
         if info["hasNextPage"] != more {
             return Err(Error::InvalidJson.into());
         }
-        if more {
-            let cursor = info["endCursor"].as_str().ok_or(Error::InvalidJson)?;
-            if cursor.trim().is_empty() || !cursors.insert(cursor.to_owned()) {
-                return Err(Error::InvalidJson.into());
-            }
+        match &info["endCursor"] {
+            serde_json::Value::String(cursor)
+                if !cursor.trim().is_empty() && cursors.insert(cursor.clone()) => {}
+            serde_json::Value::Null if !more => {}
+            _ => return Err(Error::InvalidJson.into()),
         }
         let nodes = contexts.get_mut("nodes").ok_or(Error::InvalidJson)?.take();
         let rows: Vec<Check> = serde_json::from_value(nodes).map_err(|_| Error::InvalidJson)?;
-        if rows.len() > 100 || (more && rows.is_empty()) {
+        if rows.len() > 100 || (count > 1 && rows.is_empty()) {
             return Err(Error::InvalidJson.into());
         }
         checks.extend(rows);
@@ -282,38 +288,24 @@ pub(super) fn for_pull_request(
         return Err(Error::InvalidInput.into());
     }
     let repos = RepositorySet::resolve(cli, selected)?;
-    let mut scope = service.checks.scope(&repos, &cli.repo.workspace);
-    let mut branches = service.branches.scope(&repos, &cli.repo.workspace);
-    if let Some(head) = &head {
-        if let Some(checks) = service.checks.get(&scope, &(number, head.clone())) {
-            return Ok(checks);
-        }
+    let query = service.cache.query(&repos, &cli.repo.workspace);
+    if let Some(checks) = head.as_ref().and_then(|oid| query.checks(number, oid)) {
+        return Ok(checks);
     }
-    service
-        .checks
-        .invalidate(&mut scope, |(n, _), _| *n == number);
-    let result = fetch(cli, &repos.base, number, head.as_deref());
-    let current = result
-        .as_ref()
-        .ok()
-        .map(|(oid, rows)| (oid.as_str(), detail_counts(rows)));
-    service.branches.invalidate(&mut branches, |_, value| {
-        value.as_ref().is_some_and(|pr| {
-            pr.number == number
-                && current
-                    .as_ref()
-                    .is_none_or(|(oid, counts)| pr.head_commit != *oid || pr.checks != *counts)
-        })
-    });
-    let (oid, checks) = result?;
+    let (oid, checks) = match fetch(cli, &repos.base, number, head.as_deref()) {
+        Ok(result) => result,
+        Err(error) => {
+            query.publish(Snapshot::Checks(number, None))?;
+            return Err(error);
+        }
+    };
     let size = std::mem::size_of_val(checks.as_slice())
         + checks
             .iter()
             .map(|c| c.name.len() + c.link.as_ref().map_or(0, String::len))
             .sum::<usize>();
-    if size <= 32 * 1024 {
-        service.checks.insert(&scope, (number, oid), checks.clone());
-    }
+    let cached = (size <= 32 * 1024).then(|| (oid, checks.clone()));
+    query.publish(Snapshot::Checks(number, cached))?;
     Ok(checks)
 }
 
