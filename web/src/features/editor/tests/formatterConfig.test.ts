@@ -28,6 +28,8 @@ it("quotes file names for the shell that will run the formatter", () => {
 it("handles an empty template, repeated placeholders and an implicit final argument", () => {
   const custom = (template: string) =>
     buildFormatterCommand("custom", "my file.ts", template, false);
+  expect(custom('fmt "{file}"')).toBe("fmt 'my file.ts'");
+  expect(custom("fmt '{file}'")).toBe("fmt 'my file.ts'");
   expect(custom("  ")).toBeNull();
   expect(custom(" fmt --write ")).toBe("fmt --write 'my file.ts'");
   expect(custom("fmt --name {file} {file}")).toBe(
