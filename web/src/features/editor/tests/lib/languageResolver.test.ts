@@ -164,3 +164,8 @@ describe("JavaScript and TypeScript highlighting", () => {
     );
   }
 });
+
+it.each(["mdx", "xhtml"])("preserves the %s server id", async (extension) => {
+  const language = await resolveLanguage("example." + extension);
+  expect(language?.id).toBe(extension);
+});
