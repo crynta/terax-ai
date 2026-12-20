@@ -1,15 +1,16 @@
 import { commands, type WorkspaceEnv } from "@/core/commands";
-import { toast } from "@/ui/toast";
+import { workspacePath } from "@/core/desktopPaths";
 import { nativeDropClientPoint } from "@/core/nativeDropPoint";
 import { IS_WINDOWS } from "@/core/platform";
 import { shellDialect } from "@/core/shellQuote";
+import { listenWindowFileDrop } from "@/core/windowFileDrop";
 import {
   ghosttyPtyIdForLeaf,
   pasteIntoGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
 import { formatDroppedPaths } from "@/features/terminal/lib/quoteShellPath";
+import { toast } from "@/ui/toast";
 import { isTauri } from "@tauri-apps/api/core";
-import { listenWindowFileDrop } from "@/core/windowFileDrop";
 import { createSignal, onCleanup, onSettled } from "solid-js";
 
 function leafAt(x: number, y: number) {
@@ -19,23 +20,6 @@ function leafAt(x: number, y: number) {
   if (!leaf) return null;
   const id = Number(leaf.dataset.terminalDropLeaf);
   return Number.isSafeInteger(id) ? id : null;
-}
-
-export function workspacePath(
-  path: string,
-  workspace: WorkspaceEnv | undefined,
-): string {
-  if (workspace?.kind !== "wsl") return path;
-  const normalized = path.replace(/\\/g, "/");
-  const share = /^\/\/(?:wsl\.localhost|wsl\$)\/([^/]+)/i.exec(normalized);
-  if (share && share[1].toLowerCase() === workspace.distro.toLowerCase()) {
-    return normalized.slice(share[0].length) || "/";
-  }
-  if (!/^[a-z]:\//i.test(normalized)) return path;
-  return normalized.replace(
-    /^([a-z]):\//i,
-    (_, drive: string) => `/mnt/${drive.toLowerCase()}/`,
-  );
 }
 
 export function createTerminalFileDrop(

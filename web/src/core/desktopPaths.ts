@@ -26,6 +26,23 @@ export const revealLabel = IS_MAC
     ? "Reveal in File Explorer"
     : "Reveal in File Manager";
 
+export function workspacePath(
+  path: string,
+  workspace: WorkspaceEnv | null | undefined,
+): string {
+  if (workspace?.kind !== "wsl") return path;
+  const normalized = path.replaceAll("\\", "/");
+  const share = /^\/\/(?:\?\/UNC\/)?(?:wsl\.localhost|wsl\$)\/([^/]+)/i.exec(
+    normalized,
+  );
+  if (share && share[1].toLowerCase() === workspace.distro.toLowerCase()) {
+    return normalized.slice(share[0].length) || "/";
+  }
+  const drive = /^(?:\/\/\?\/)?([a-z]):\//i.exec(normalized);
+  if (!drive) return path;
+  return `/mnt/${drive[1].toLowerCase()}/${normalized.slice(drive[0].length)}`;
+}
+
 export function hostRevealPath(path: string, workspace: WorkspaceEnv | null) {
   if (workspace?.kind !== "wsl") return path;
   const { distro } = workspace;

@@ -1,7 +1,8 @@
+import { workspacePath } from "@/core/desktopPaths";
 import { createExplorerDrag } from "@/features/explorer/drag";
 import { createRoot, flush } from "solid-js";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { createTerminalFileDrop, workspacePath } from "../terminalFileDrop";
+import { createTerminalFileDrop } from "../terminalFileDrop";
 
 const mocks = vi.hoisted(() => ({
   ptySessionShell: vi.fn(),
@@ -29,6 +30,9 @@ beforeEach(() => {
 it.each([
   ["C:\\Users\\me\\a b.txt", "/mnt/c/Users/me/a b.txt"],
   ["D:/work", "/mnt/d/work"],
+  ["\\\\?\\E:\\long path\\file", "/mnt/e/long path/file"],
+  ["\\\\?\\UNC\\wsl$\\UBUNTU\\home\\me", "/home/me"],
+  ["\\\\?\\UNC\\elsewhere\\share", "\\\\?\\UNC\\elsewhere\\share"],
   ["\\\\wsl.localhost\\Ubuntu\\home\\me", "/home/me"],
   ["\\\\wsl$\\Ubuntu", "/"],
   ["/home/me", "/home/me"],
@@ -170,7 +174,9 @@ it("routes one native subscription to the terminal or explorer underneath the dr
   mocks.ptySessionShell.mockResolvedValue("/bin/zsh");
   const copy = vi.fn();
   const dispose = createRoot((dispose) => {
-    createTerminalFileDrop();
+    createTerminalFileDrop({
+      workspace: () => ({ kind: "wsl", distro: "Ubuntu" }),
+    });
     createExplorerDrag({
       enabled: () => true,
       viewport: () => explorer,
@@ -188,9 +194,18 @@ it("routes one native subscription to the terminal or explorer underneath the dr
   try {
     flush();
     expect(mocks.listen).toHaveBeenCalledOnce();
-    send({ payload: { type: "drop", paths: ["/tmp/path"], position } });
+    send({
+      payload: {
+        type: "drop",
+        paths: ["/tmp/path", "C:\\a b", "\\\\wsl$\\UBUNTU\\home\\me"],
+        position,
+      },
+    });
     await vi.waitFor(() =>
-      expect(mocks.paste).toHaveBeenCalledExactlyOnceWith(7, "/tmp/path "),
+      expect(mocks.paste).toHaveBeenCalledExactlyOnceWith(
+        7,
+        "/tmp/path '/mnt/c/a b' /home/me ",
+      ),
     );
     expect(copy).not.toHaveBeenCalled();
 
