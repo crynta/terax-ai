@@ -31,6 +31,42 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("keeps a single keyed item mounted across the viewport in either direction", () => {
+  const [key, setKey] = createSignal<string | undefined>("Row 0");
+  let list!: VirtualListHandle;
+  const ui = render(() => (
+    <VirtualList
+      items={rows}
+      getKey={(row) => row}
+      rowHeight={10}
+      overscan={0}
+      keepMountedKey={key()}
+      listRef={(handle) => {
+        list = handle;
+      }}
+    >
+      {(row) => row}
+    </VirtualList>
+  ));
+  flush();
+  const original = ui.getByText("Row 0");
+  list.scrollToIndex(50, { align: "start" });
+  flush();
+  expect(ui.getByText("Row 0")).toBe(original);
+  expect(ui.queryByText("Row 1")).toBeNull();
+  setKey("Row 99");
+  flush();
+  expect(ui.queryByText("Row 0")).toBeNull();
+  const last = ui.getByText("Row 99");
+  list.scrollToIndex(99);
+  flush();
+  expect(ui.getByText("Row 99")).toBe(last);
+  setKey(undefined);
+  list.scrollToIndex(0);
+  flush();
+  expect(ui.queryByText("Row 99")).toBeNull();
+});
+
 it("windows fixed rows, overscans, and scrolls to an index on demand", () => {
   let list!: VirtualListHandle;
   const { getByText, queryByText, getByTestId } = render(() => (

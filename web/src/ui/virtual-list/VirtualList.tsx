@@ -40,6 +40,7 @@ type Props<T> = Omit<
   rowHeight: number | ((item: T, index: number) => number);
   measure?: boolean;
   overscan?: number;
+  keepMountedKey?: RowKey;
   before?: JSX.Element;
   children: (item: T, index: number) => JSX.Element;
   elementRef?: (element: HTMLDivElement) => void;
@@ -54,6 +55,7 @@ export function VirtualList<T>(props: Props<T>) {
     "rowHeight",
     "measure",
     "overscan",
+    "keepMountedKey",
     "before",
     "children",
     "elementRef",
@@ -137,10 +139,16 @@ export function VirtualList<T>(props: Props<T>) {
     const bottom = top + viewportHeight;
     const end = rowAt(rows, bottom);
     const partiallyVisible = rows[end]?.start < bottom ? 1 : 0;
-    return rows.slice(
-      Math.max(0, rowAt(rows, top) - padding),
-      end + partiallyVisible + padding,
-    );
+    const start = Math.max(0, rowAt(rows, top) - padding);
+    const stop = end + partiallyVisible + padding;
+    const windowed = rows.slice(start, stop);
+    const key = props.keepMountedKey;
+    if (key !== undefined) {
+      const row = layout().byKey.get(key);
+      if (row && row.index < start) windowed.unshift(row);
+      else if (row && row.index >= stop) windowed.push(row);
+    }
+    return windowed;
   });
 
   function readScroll() {
