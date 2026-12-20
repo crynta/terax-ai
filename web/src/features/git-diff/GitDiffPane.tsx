@@ -6,12 +6,12 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { onRepositoryChanged } from "@/core/gitChanges";
+import { resolveLanguage } from "@/features/editor";
 import { Badge } from "@/ui/badge";
 import { ScrollArea } from "@/ui/scroll-area";
 import { Spinner } from "@/ui/spinner";
 import type { Extension } from "@codemirror/state";
 import { listen } from "@tauri-apps/api/event";
-import { resolveLanguage } from "@/features/editor";
 import {
   createEffect,
   createMemo,
@@ -82,9 +82,20 @@ export function GitDiffPane(props: {
       let disposed = false;
       let unlisten: (() => void) | undefined;
       let watchKey: string | undefined;
+      let watchFallback = true;
+      const refresh = () => {
+        if (!disposed) setRepoRevision((revision) => revision + 1);
+      };
+      const onFocus = () => {
+        if (watchFallback) refresh();
+      };
+      const releaseListener = () => {
+        unlisten?.();
+        unlisten = undefined;
+      };
+      window.addEventListener("focus", onFocus);
       void listen<GitChange>("terax:git-changed", ({ payload }) => {
-        if (payload.repo === watchKey)
-          setRepoRevision((revision) => revision + 1);
+        if (payload.repo === watchKey) refresh();
       })
         .then(async (stop) => {
           if (disposed) {
@@ -93,17 +104,19 @@ export function GitDiffPane(props: {
           }
           unlisten = stop;
           const watch = await commands.gitWatch(repo, env);
-          if (!watch.watching) return;
+          watchFallback = !watch.watching || watch.truncated;
+          if (!watch.watching) return releaseListener();
           if (disposed) {
             await commands.gitUnwatch(watch.repo);
             return;
           }
           watchKey = watch.repo;
         })
-        .catch(() => {});
+        .catch(releaseListener);
       return () => {
         disposed = true;
-        unlisten?.();
+        window.removeEventListener("focus", onFocus);
+        releaseListener();
         if (watchKey) void commands.gitUnwatch(watchKey).catch(() => {});
       };
     },
