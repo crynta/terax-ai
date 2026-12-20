@@ -108,7 +108,21 @@ fn inspecting_a_linked_checkout_never_grants_access_to_another_folder() {
     assert!(second
         .checkout(&repo.registry, second.find(&name).unwrap())
         .is_ok());
+    let job = &request.job;
+    let prepare = || Batch::prepare(job, &repo.registry, &repo.path(), &repo.ws, None).unwrap();
+    let read = |batch: &Batch| {
+        batch
+            .detail(job, &repo.registry, name.clone(), &OnceLock::new())
+            .unwrap()
+    };
+    let batch = prepare();
+    let pending = read(&batch);
+    assert!(pending.detail.status_snapshot.is_some());
     fs::rename(&path, other.join("unmounted")).unwrap();
+    assert!(batch.verify(job, &repo.registry, &[pending]).is_err());
+    let missing = read(&prepare());
+    assert!(missing.detail.status_snapshot.is_none());
+    assert!(missing.detail.unavailable.is_some());
     let third = list();
     let row = third.find(&name).unwrap();
     assert_eq!(row.access, WorktreeAccess::Missing);
@@ -220,10 +234,10 @@ fn nested_edits_after_status_preserve_the_read_window_of_the_old_snapshot() {
 
 #[test]
 fn index_or_config_replacement_invalidates_a_pending_status() {
-    let repo = TestRepo::new();
-    let request = inspect(&repo.root);
-    let job = &request.job;
-    for edit_index in [true, false] {
+    for (edit_index, edit_config) in [(true, false), (false, true), (true, true)] {
+        let repo = TestRepo::new();
+        let request = inspect(&repo.root);
+        let job = &request.job;
         let batch = Batch::prepare(job, &repo.registry, &repo.path(), &repo.ws, None).unwrap();
         let row = batch
             .detail(
@@ -236,7 +250,8 @@ fn index_or_config_replacement_invalidates_a_pending_status() {
         assert!(row.detail.unavailable.is_none());
         if edit_index {
             repo.git(&["rm", "--cached", "README.md"]);
-        } else {
+        }
+        if edit_config {
             repo.git(&["config", "status.showUntrackedFiles", "normal"]);
         }
         assert!(batch.verify(job, &repo.registry, &[row]).is_err());
