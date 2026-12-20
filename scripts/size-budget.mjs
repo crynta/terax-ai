@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join, matchesGlob, resolve } from "node:path";
+import { join, matchesGlob, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeDist, traceStartup } from "./dist-graph.mjs";
 
@@ -12,6 +12,12 @@ const assets = readdirSync(join(dist, "assets")).map((name) => "assets/" + name)
 function readChunk(file) {
   const path = join(dist, file);
   return existsSync(path) ? readFileSync(path, "utf8") : null;
+}
+
+// Size Limit expands each filename as a glob, including its parent directories.
+function assetPattern(file) {
+  const absolute = join(dist, file).replaceAll(sep, "/");
+  return absolute.replace(/[\\()[\]{}*?|]/g, "\\$&");
 }
 
 export default budgets.map(({ window, incremental, path, ...check }) => {
@@ -33,5 +39,5 @@ export default budgets.map(({ window, incremental, path, ...check }) => {
       files = [...trace.files.keys()].filter((file) => !windows["index.html"].trace.files.has(file));
     }
   }
-  return { ...check, path: files.map((file) => join(dist, file)) };
+  return { ...check, path: files.map(assetPattern) };
 });

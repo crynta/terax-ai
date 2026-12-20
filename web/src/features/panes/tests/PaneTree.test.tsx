@@ -75,6 +75,52 @@ it("renders topic splits and moves focus via typed commands and topic updates", 
   expect(document.activeElement).toBe(second);
 });
 
+it("reports visible leaves without tracking the active tab read by the host", () => {
+  const [active, setActive] = createSignal(terminal.id);
+  const [sibling, setSibling] = createSignal<Tab>({
+    ...terminal,
+    id: 21,
+    tree: right,
+    activeLeafId: 2,
+  });
+  const seen = vi.fn();
+  const warn = vi.spyOn(console, "warn");
+  function report(id: number, leaves: readonly number[]) {
+    if (id === active()) seen(id, leaves);
+  }
+  render(() => (
+    <>
+      <PaneTree
+        tab={terminal}
+        visible={terminal.id === active()}
+        onVisibleLeavesChanged={report}
+      />
+      <PaneTree
+        tab={sibling()}
+        visible={sibling().id === active()}
+        onVisibleLeavesChanged={report}
+      />
+    </>
+  ));
+  expect(seen).toHaveBeenCalledExactlyOnceWith(20, [1, 2]);
+  setSibling({ ...terminal, id: 21 });
+  flush();
+  expect(seen).toHaveBeenCalledOnce();
+  setActive(21);
+  flush();
+  expect(seen).toHaveBeenLastCalledWith(21, [1, 2]);
+  setActive(20);
+  flush();
+  expect(seen.mock.calls).toEqual([
+    [20, [1, 2]],
+    [21, [1, 2]],
+    [20, [1, 2]],
+  ]);
+  expect(warn.mock.calls.flat().map(String).join(" ")).not.toMatch(
+    /STRICT_READ_UNTRACKED|untracked reactive read/i,
+  );
+});
+
 it("uses persisted split ratios, commits keyboard changes, and responds to replacements", async () => {
   const [tab, setTab] = createSignal<Tab>(terminal);
   const { getByRole } = render(() => <PaneTree tab={tab()} />);

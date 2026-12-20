@@ -88,8 +88,9 @@ function build(view: EditorView): DecorationSet {
   for (const { from, to } of view.visibleRanges) {
     const text = view.state.sliceDoc(from, to);
     COLOR_RE.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = COLOR_RE.exec(text)) !== null) {
+    for (;;) {
+      const m = COLOR_RE.exec(text);
+      if (!m) break;
       const start = from + m.index;
       const end = start + m[0].length;
       builder.add(

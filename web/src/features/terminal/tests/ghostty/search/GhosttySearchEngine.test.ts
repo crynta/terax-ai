@@ -95,7 +95,7 @@ describe("GhosttySearchEngine", () => {
         ]),
         clearSearch: vi.fn(),
       } as unknown as GhosttyTerminalModelApi;
-      const scheduler = { request: vi.fn(() => 42), cancel: vi.fn() };
+      const scheduler = () => vi.fn();
       const previous = new GhosttySearchEngine(model, vi.fn(), scheduler);
       previous.findNext("x");
       const snapshot = previous.snapshot();
@@ -115,8 +115,7 @@ describe("GhosttySearchEngine", () => {
   );
 
   it("steps incrementally and retains only viewport match cells", () => {
-    const callbacks = new Map<number, () => void>();
-    let nextHandle = 1;
+    const callbacks = new Set<() => void>();
     let selected = false;
     const model = {
       cols: 5,
@@ -136,13 +135,9 @@ describe("GhosttySearchEngine", () => {
       clearSearch: vi.fn(),
     } as unknown as GhosttyTerminalModelApi;
     const onChange = vi.fn();
-    const controller = new GhosttySearchEngine(model, onChange, {
-      request: (callback) => {
-        const handle = nextHandle++;
-        callbacks.set(handle, callback);
-        return handle;
-      },
-      cancel: (handle) => callbacks.delete(handle),
+    const controller = new GhosttySearchEngine(model, onChange, (step) => {
+      callbacks.add(step);
+      return () => callbacks.delete(step);
     });
 
     expect(controller.findNext("agent")).toBe(true);
@@ -162,15 +157,12 @@ describe("GhosttySearchEngine", () => {
 
   it("coalesces streaming invalidations and cancels work when hidden or disposed", () => {
     let callback: (() => void) | null = null;
-    const scheduler = {
-      request: vi.fn((next: () => void) => {
-        callback = next;
-        return 1;
-      }),
-      cancel: vi.fn(() => {
+    const scheduler = vi.fn((next: () => void) => {
+      callback = next;
+      return () => {
         callback = null;
-      }),
-    };
+      };
+    });
     const model = {
       cols: 2,
       rows: 1,
@@ -181,12 +173,12 @@ describe("GhosttySearchEngine", () => {
     } as unknown as GhosttyTerminalModelApi;
     const controller = new GhosttySearchEngine(model, vi.fn(), scheduler);
     controller.invalidate();
-    expect(scheduler.request).not.toHaveBeenCalled();
+    expect(scheduler).not.toHaveBeenCalled();
     controller.findNext("agent");
     vi.mocked(model.stepSearch).mockClear();
     vi.mocked(model.searchViewportMatches).mockClear();
     for (let index = 0; index < 1_000; index++) controller.invalidate();
-    expect(scheduler.request).toHaveBeenCalledOnce();
+    expect(scheduler).toHaveBeenCalledOnce();
     expect(model.stepSearch).not.toHaveBeenCalled();
     expect(model.searchViewportMatches).not.toHaveBeenCalled();
     const run = callback as (() => void) | null;
@@ -196,13 +188,51 @@ describe("GhosttySearchEngine", () => {
     controller.invalidate();
     controller.suspend();
     expect(callback).toBeNull();
-    scheduler.request.mockClear();
+    scheduler.mockClear();
     controller.invalidate();
-    expect(scheduler.request).not.toHaveBeenCalled();
+    expect(scheduler).not.toHaveBeenCalled();
     controller.resume();
     controller.invalidate();
     controller.dispose();
     expect(callback).toBeNull();
+  });
+
+  it("selects the result when the native reply arrives without an animation frame", () => {
+    vi.useFakeTimers();
+    const request = vi.fn((_callback: FrameRequestCallback) => 12);
+    vi.stubGlobal("requestAnimationFrame", request);
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const model = {
+      cols: 5,
+      rows: 1,
+      setSearchQuery: () => pendingStatus,
+      stepSearch: vi
+        .fn()
+        .mockReturnValueOnce(pendingStatus)
+        .mockReturnValue(completeStatus),
+      selectSearchMatch: vi.fn(() => ({ ...completeStatus, selectedIndex: 0 })),
+      searchViewportMatches: () => [],
+    } as unknown as GhosttyTerminalModelApi;
+    const search = new GhosttySearchEngine(model, vi.fn());
+    try {
+      search.findNext("ready");
+      search.invalidate();
+      expect(request).toHaveBeenCalledOnce();
+      expect(model.selectSearchMatch).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(250);
+      expect(model.selectSearchMatch).toHaveBeenCalledExactlyOnceWith("next");
+      request.mock.calls[0][0](310);
+      vi.advanceTimersByTime(1000);
+      expect(model.stepSearch).toHaveBeenCalledTimes(2);
+      search.invalidate();
+      search.suspend();
+      vi.advanceTimersByTime(1000);
+      expect(model.stepSearch).toHaveBeenCalledTimes(2);
+    } finally {
+      search.dispose();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 
   it("cancels pending work and clears Ghostty search state", () => {
@@ -215,15 +245,12 @@ describe("GhosttySearchEngine", () => {
       searchViewportMatches: vi.fn(() => []),
       clearSearch: vi.fn(),
     } as unknown as GhosttyTerminalModelApi;
-    const controller = new GhosttySearchEngine(model, vi.fn(), {
-      request: () => 42,
-      cancel,
-    });
+    const controller = new GhosttySearchEngine(model, vi.fn(), () => cancel);
 
     controller.findPrevious("x");
     controller.clearDecorations();
 
-    expect(cancel).toHaveBeenCalledWith(42);
+    expect(cancel).toHaveBeenCalledOnce();
     expect(model.clearSearch).toHaveBeenCalledOnce();
   });
 });
