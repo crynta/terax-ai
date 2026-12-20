@@ -485,7 +485,6 @@ fn a_streamed_palette_set_is_not_answered_from_the_theme() {
     assert_eq!(out, b"\x1b]4;1;?\x07");
     assert!(replies.is_empty());
 
-    // The theme's first 16 entries share a flag. Extended colours do not.
     let (out, replies) = run(&mut f, b"\x1b]4;16;?\x07");
     assert!(out.is_empty());
     assert_eq!(replies, vec![b"\x1b]4;16;rgb:0000/0000/0000\x07".to_vec()]);

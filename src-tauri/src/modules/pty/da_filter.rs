@@ -78,7 +78,6 @@ pub struct DaFilter {
     saw_output: bool,
     /// The previous thing in the stream was a query answered here.
     sentinel: bool,
-    /// Divergence of a colour OSC that outgrew `hold` and streams to `out`.
     osc_tail: Option<OscTail>,
 }
 
@@ -249,10 +248,6 @@ impl DaFilter {
                         _ => {
                             self.hold.push(b);
                             if self.hold.len() >= HOLD_MAX {
-                                // Too long to answer, so the model gets it.
-                                // Keep following its fields: a set or reset
-                                // still has to reach the colour state later
-                                // queries are answered from.
                                 self.osc_tail = OscTail::start(&self.hold[2..]);
                                 out.extend_from_slice(&self.hold);
                                 self.hold.clear();
@@ -318,8 +313,6 @@ impl DaFilter {
                         out.extend_from_slice(&[ESC, ESC]);
                         self.state = State::InString(kind);
                     } else {
-                        // The escape aborts the string, so a reset streamed
-                        // so far must not be applied.
                         self.osc_tail = None;
                         self.hold.clear();
                         self.hold.push(ESC);
@@ -417,15 +410,12 @@ impl DaFilter {
         swallowed
     }
 
-    /// Streams the bytes of a colour OSC that is no longer held.
     fn feed_osc_tail(&mut self, bytes: &[u8]) {
         if self.osc_tail.is_none() {
             return;
         }
         for &b in bytes {
             if matches!(b, CAN | SUB) {
-                // The model cancels the string here, so nothing after it
-                // changes the colours this filter answers from.
                 self.osc_tail = None;
                 return;
             }
@@ -435,7 +425,6 @@ impl DaFilter {
         }
     }
 
-    /// Ends a streamed colour OSC, applying its colour changes.
     fn end_osc_tail(&mut self) {
         if let Some(mut tail) = self.osc_tail.take() {
             tail.finish(&self.colors);
@@ -443,8 +432,6 @@ impl DaFilter {
     }
 }
 
-/// Track a streamed OSC without retaining the string. Only a query or a
-/// palette index needs exact text. A fourth byte rules out both.
 struct OscTail {
     kind: OscTailKind,
     field: [u8; 4],
@@ -518,7 +505,6 @@ impl OscTail {
         self.len = 0;
     }
 
-    // An abort discards the whole string, including fields before the overflow.
     fn finish(&mut self, colors: &ColorState) {
         self.end_field();
         if let OscTailKind::DynamicReset(slot) = self.kind {
