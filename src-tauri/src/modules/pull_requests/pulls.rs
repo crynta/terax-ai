@@ -180,7 +180,6 @@ pub(super) fn for_branches(
         }
     }
 
-    // GitHub search allows five boolean operators per query.
     for batch in missing.chunks(6) {
         let heads: Vec<_> = batch.iter().map(|(_, head)| head).collect();
         let rows = list(cli, &repos.base, &heads)?;
@@ -210,8 +209,6 @@ pub(super) fn for_branches(
         .collect())
 }
 
-// A qualified --head identifies a user, but cannot select one of several
-// repositories owned by the same organization.
 fn organization_fork(
     cli: &Cli<'_>,
     repos: &RepositorySet,
@@ -279,7 +276,6 @@ pub(super) fn create(
     let repos = RepositorySet::resolve(cli, selected)?;
     let source = repos.head(&branch.remote)?;
     let fork = organization_fork(cli, &repos, source)?;
-    // Authentication can take long enough for a checkout or commit to intervene.
     if Branch::current(cli)?.as_ref() != Some(&branch) {
         return Err(Error::HeadChanged.into());
     }

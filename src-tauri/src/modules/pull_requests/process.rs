@@ -185,8 +185,6 @@ impl<'a> Cli<'a> {
     }
 
     pub fn has_config(&self, key: &str, value: &str) -> Result<bool> {
-        // Legacy Git always prints matching keys, even when they contain
-        // credentials. Keep that stream out of the parent process.
         let mut cmd = self.git_command(&["config", "--get-regexp", key, value])?;
         match self.run(&mut cmd, None, Error::Git, STATUS_ONLY)?.exit_code {
             Some(0) => Ok(true),
@@ -241,7 +239,6 @@ impl<'a> Cli<'a> {
         }
     }
 
-    // gh pr create has no JSON mode. Discard its output at the source.
     pub fn create(&self, args: &[&str], body: String) -> Result<()> {
         let mut cmd = self.command(&self.gh.binary)?;
         cmd.args(["pr", "create"])

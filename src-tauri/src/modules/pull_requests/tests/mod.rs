@@ -10,8 +10,8 @@ use super::*;
 
 const HOST: &str = "github.com";
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const TITLE: &str = "--draft \"quoted\" 'one'\nDeuxième ligne 日本語 $(echo ignored)";
-const BODY: &str = "First line\r\n\n\"quoted\" body\nRésumé 日本語\n";
+const TITLE: &str = "--draft \"quoted\" 'one'\nDeuxième ligne \u{65e5}\u{672c}\u{8a9e} $(echo ignored)";
+const BODY: &str = "First line\r\n\n\"quoted\" body\nRésumé \u{65e5}\u{672c}\u{8a9e}\n";
 
 struct Fixture {
     repo: TestRepo,
@@ -424,8 +424,6 @@ fn create_uses_the_pushed_fork_ref_and_only_confirms_the_matching_pr() {
     assert!(!args.iter().any(|a| a == BODY || a == "--body"));
     assert_eq!(f.repo.read(".git/body"), BODY);
     assert_eq!(f.repo.git(&["rev-parse", "@{upstream}"]).trim(), sha);
-    // Even output beyond the JSON budget must go directly to the null
-    // device. Only the subsequent JSON lookup can confirm this mutation.
     f.repo.write(".git/create.out", "huge");
     f.respond("list", json!([]));
     assert_eq!(create().unwrap_err().kind, Error::CreateUnconfirmed);
@@ -454,7 +452,6 @@ fn create_never_substitutes_a_branch_with_a_shorter_name() {
     let f = Fixture::new();
     f.remote("origin", "git@github.com:org/terax.git");
     f.track("origin", "main");
-    // Git accepts a trailing non-breaking space, but Terax rejects whitespace in refs.
     f.repo.git(&["checkout", "-qb", "main\u{a0}"]);
 
     let error = pulls::create(&f.cli(), &f.service, None, create_request()).unwrap_err();
@@ -834,8 +831,6 @@ fn a_hidden_rewrite_cannot_fall_back_to_a_shorter_github_url() {
     );
     assert!(!f.repo.exists(".git/calls"));
 
-    // A longer public rule may still win. An unrelated private rule must
-    // not make all other remotes unusable.
     f.repo.git(&[
         "config",
         "url.git@github.com:org/tera.insteadOf",
@@ -1193,7 +1188,6 @@ fn gui_launch_finds_gh_and_passes_the_login_path_to_git() {
         assert_eq!(marker["number"], 42);
         return;
     }
-    // A child gives the login environment cache and PATH their own lifetime.
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().canonicalize().unwrap().join("brew bin");
     fs::create_dir(&dir).unwrap();

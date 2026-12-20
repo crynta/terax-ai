@@ -152,9 +152,6 @@ fn latest_runs(mut checks: Vec<Check>) -> Vec<Check> {
             run.and_then(|r| r.workflow.as_ref())
                 .map(|workflow| &workflow.id),
         );
-        // Different jobs in one attempt can share a name. Keep the whole
-        // latest attempt, including queued jobs that have no start time.
-        // Other providers may expose only dates.
         let attempt = run.and_then(|r| r.run_number.zip(r.run_attempt));
         let fallback = if attempt.is_none() {
             timestamp(check.started_at.as_deref())
@@ -182,8 +179,6 @@ fn latest_runs(mut checks: Vec<Check>) -> Vec<Check> {
     checks
 }
 
-// The list projection stops at 100 and omits the workflow event. Resolve only
-// ambiguous or truncated rollups, using the immutable commit for every page.
 pub(super) fn complete_rollup(
     cli: &Cli<'_>,
     repo: &PullRequestRepository,

@@ -38,8 +38,6 @@ impl Account {
     }
 
     fn needs_refresh(&self, now: OffsetDateTime) -> bool {
-        // gh can rotate its shared credential ten minutes early. Keep the whole
-        // request outside that window so even a hard cancellation is safe.
         self.refreshable
             && self
                 .expires_at
@@ -115,12 +113,7 @@ impl Repository {
     }
 }
 
-// Exclude private rewrite targets before Git writes any config keys. Git
-// can negate its value filter but not its key filter. Of the targets with
-// userinfo, only git@ and ssh://git@ are public SSH addresses.
 fn private_rewrites() -> String {
-    // All lengths except those of "git" and "ssh://git", then names of
-    // either length differing in at least one position.
     let mut names = vec![String::from(".{0,2}|.{4,8}|.{10,}")];
     for public in ["git", "ssh://git"] {
         for (i, c) in public.char_indices() {
@@ -135,9 +128,6 @@ fn private_rewrites() -> String {
 }
 
 fn shadowed(cli: &Cli<'_>, keys: &str, url: &str, winner: &str) -> Result<bool> {
-    // A private rule can only win if its prefix extends or ties the best
-    // public one. Match all those prefixes in one query, e.g. ^x(y(z)?)?$.
-    // Bound the expression even for malformed or unusually long URLs.
     if url.len() > 1024 {
         return Err(Error::TooLarge.into());
     }
@@ -160,13 +150,9 @@ fn remote_urls(cli: &Cli<'_>) -> Result<Vec<(String, Option<Repository>)>> {
         r"^(remote\..*\.url|url\.(git@|ssh://git@)?[^@?#]*\.insteadof)$",
         r"^(git@|ssh://git@)?[^@?#]*$",
     ])?;
-    // Git rejects a bare "url" key. Don't silently fall through to a
-    // second URL when the fetch configuration itself is invalid.
     let entries = config
         .split_terminator('\0')
         .map(|entry| entry.split_once('\n').ok_or(Error::Git));
-    // Git groups rules by target even across includes. The first target
-    // in the config wins if two groups have the same longest prefix.
     let mut order = BTreeMap::new();
     let mut rewrites = Vec::new();
     for entry in entries.clone() {
@@ -190,7 +176,6 @@ fn remote_urls(cli: &Cli<'_>) -> Result<Vec<(String, Option<Repository>)>> {
         else {
             continue;
         };
-        // Git applies the longest matching insteadOf prefix once.
         let (prefix, base, _) = rewrites
             .iter()
             .filter(|(prefix, ..)| url.starts_with(prefix))
@@ -204,7 +189,6 @@ fn remote_urls(cli: &Cli<'_>) -> Result<Vec<(String, Option<Repository>)>> {
         urls.push((remote.to_owned(), repo));
     }
 
-    // Only the name may cross the process boundary for a private URL.
     let filtered = cli.git(&[
         "config",
         "--null",
@@ -290,8 +274,6 @@ impl RepositorySet {
         };
         let accounts = auth.hosts.get(&base.host).ok_or(Error::SignedOut)?;
         let account = accounts.iter().find(|a| a.active).ok_or(Error::SignedOut)?;
-        // Another terminal can switch accounts between gh processes, except
-        // when an environment variable pins the account for this host.
         let pinned = account.uses_environment();
         let now = OffsetDateTime::now_utc();
         match account.state.as_str() {

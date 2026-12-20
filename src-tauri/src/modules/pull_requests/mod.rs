@@ -84,8 +84,6 @@ async fn login_path(
     resolve: impl FnOnce() -> Gh + Send + 'static,
 ) -> Result<Gh> {
     let mut cancelled = request.cancelled.clone();
-    // Dropping a JoinHandle does not stop a blocking task. Keep its permit
-    // until the shared login-shell lookup really finishes, even on cancel.
     static RESOLVER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     tokio::select! {
         biased;

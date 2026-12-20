@@ -59,8 +59,6 @@ fn read_env(
     use crate::modules::proc::capture::{self, Limits};
     use std::process::Stdio;
 
-    // A login profile may close stdout long before it exits. Bound the
-    // process lifetime as well as the bytes read from its pipes.
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

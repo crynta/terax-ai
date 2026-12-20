@@ -466,7 +466,6 @@ pub(crate) fn workspace_command(
         }
         cmd.arg("--exec");
         if !env.is_empty() {
-            // wsl.exe does not forward per-command overrides from Windows.
             cmd.arg("/usr/bin/env");
             cmd.args(env.iter().map(|(key, value)| format!("{key}={value}")));
         }

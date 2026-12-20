@@ -80,7 +80,6 @@ impl<K: PartialEq, V: Clone> Cache<K, V> {
 
     pub fn clear(&self) {
         let mut entries = self.entries.lock().unwrap();
-        // A list started before creation must not put a cached miss back.
         self.generation.fetch_add(1, Ordering::Release);
         entries.clear();
     }

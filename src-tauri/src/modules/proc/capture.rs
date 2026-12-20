@@ -94,7 +94,6 @@ fn spawn_reader<R: Read + Send + 'static>(
         if cap != 0 || on_cap.is_some() {
             return Err(io::Error::other("missing capture pipe"));
         }
-        // The stream was redirected to null. Dropping tx signals EOF.
         return Ok(Reader { shared, done });
     };
     let writer = shared.clone();
@@ -115,8 +114,6 @@ fn collect(reader: &Reader, grace: Duration) -> Drained {
     std::mem::take(&mut *reader.shared.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// Pipe each stream, or redirect it to null with a zero limit when its
-/// output is not needed. Run on the blocking pool.
 pub fn run(cmd: &mut Command, timeout: Duration, limits: Limits) -> io::Result<Captured> {
     run_with_input(cmd, timeout, limits, None)
 }
