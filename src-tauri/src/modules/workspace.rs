@@ -553,7 +553,16 @@ fn looks_utf16le(bytes: &[u8]) -> bool {
         return false;
     }
     let nul_odd = bytes.iter().skip(1).step_by(2).filter(|b| **b == 0).count();
-    nul_odd * 2 >= bytes.len() / 2
+    if nul_odd * 2 >= bytes.len() / 2 {
+        return true;
+    }
+    if std::str::from_utf8(bytes).is_ok() {
+        return false;
+    }
+    let (pairs, _) = bytes.as_chunks::<2>();
+    char::decode_utf16(pairs.iter().copied().map(u16::from_le_bytes)).all(|unit| {
+        unit.is_ok_and(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t'))
+    })
 }
 
 #[cfg(windows)]
@@ -760,6 +769,19 @@ mod tests {
     #[test]
     fn decode_command_output_keeps_ascii_without_nuls_as_utf8() {
         assert_eq!(decode_command_output(b"C:\\Users"), "C:\\Users");
+    }
+
+    #[test]
+    fn decode_command_output_detects_bomless_non_ascii_utf16le() {
+        let text = "\u{6d4b}\u{8bd5}\u{7edf}\u{7cfb}";
+        let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(decode_command_output(&bytes), text);
+    }
+
+    #[test]
+    fn decode_command_output_keeps_non_ascii_utf8() {
+        let text = "\u{6d4b}\u{8bd5}";
+        assert_eq!(decode_command_output(text.as_bytes()), text);
     }
 
     #[test]
