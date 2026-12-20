@@ -78,8 +78,6 @@ fn resolve_launch_target(entries: Vec<LaunchEntry>) -> LaunchTarget {
     let mut dir = None;
     let mut files = Vec::new();
     for entry in entries {
-        // The webview accepts only Unicode. A lossy path could open a different
-        // file whose name actually contains the replacement character.
         let (LaunchEntry::Dir(path) | LaunchEntry::File(path)) = &entry;
         if path.to_str().is_none() {
             continue;
@@ -105,9 +103,6 @@ fn parse_launch_target() -> LaunchTarget {
     resolve_launch_target(launch_entries(std::env::args_os().skip(1)))
 }
 
-/// Arguments come in as OS strings: a file name on Unix need not be Unicode,
-/// and `std::env::args()` panics on one that is not. Only the leading `-`
-/// decides whether an argument is a flag.
 fn launch_entries(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<LaunchEntry> {
     args.filter(|arg| !arg.as_encoded_bytes().starts_with(b"-"))
         .filter_map(|arg| std::fs::canonicalize(arg).ok())
