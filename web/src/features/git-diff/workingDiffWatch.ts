@@ -42,7 +42,7 @@ function connect(root: string, env: WorkspaceEnv | null) {
 
   async function start() {
     if (env?.kind === "wsl") {
-      const prefix = root.replace(/\/$/, "") + "/";
+      const prefix = `${root.replace(/\/$/, "")}/`;
       const unlisten = await listen<{ path: string; workspace?: WorkspaceEnv }>(
         "fs:file-written",
         ({ payload }) => {
