@@ -29,16 +29,7 @@ set -g __TERAX_HOST (uname -n 2>/dev/null; or echo localhost)
 
 # URL-encode a path keeping `/` intact so it stays valid inside file://.
 function __terax_urlencode_path
-    set -l parts (string split '/' -- $argv[1])
-    set -l out
-    for p in $parts
-        if test -n "$p"
-            set out $out (string escape --style=url -- $p)
-        else
-            set out $out ""
-        end
-    end
-    string join '/' $out
+    string escape --style=url -- $argv[1]
 end
 
 function __terax_restore_status
