@@ -308,8 +308,8 @@ fn one_list_handles_drafts_history_forks_and_reused_branch_names() {
 }
 
 fn page(sha: &str, nodes: Value, more: bool) -> Value {
-    json!({"data":{"repository":{"object":{"oid":sha,"statusCheckRollup":{
-        "contexts":{"nodes":nodes, "pageInfo":{"hasNextPage":more}}
+    json!({"data":{"repository":{"pullRequest":{"headRefOid":sha},"object":{"oid":sha,"statusCheckRollup":{
+        "contexts":{"nodes":nodes, "pageInfo":{"hasNextPage":more,"endCursor":more.then_some("next")}}
     }}}}})
 }
 
@@ -380,6 +380,49 @@ fn counts_every_page_and_rejects_checks_from_a_different_commit() {
     assert_eq!(counts.failed, 1);
     assert_eq!(counts.running, 0);
     assert!(f.args("checks").contains(&format!("oid={SHA}")));
+    assert!(f.args("checks").contains(&"number=17".to_string()));
+}
+
+#[test]
+fn retry_across_pages_keeps_pending_and_unrelated_status_contexts() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    let cli = f.cli();
+    let mut first: Vec<_> = (0..99)
+        .map(|i| json!({"context":format!("ci {i}"),"state":"SUCCESS"}))
+        .collect();
+    let old = json!({
+        "name":"unit","status":"COMPLETED","conclusion":"SUCCESS",
+        "checkSuite":{"app":{"id":"a"}, "workflowRun":{
+            "id":"run","workflow":{"id":"ci"},"event":"push","runNumber":5,"runAttempt":1
+        }}
+    });
+    let mut new = old.clone();
+    new["status"] = json!("QUEUED");
+    new["checkSuite"]["workflowRun"]["runAttempt"] = json!(2);
+    first.push(old);
+    let mut pr = row(9, "main", "OPEN");
+    pr["statusCheckRollup"] = json!(first);
+    f.respond("list", json!([pr]));
+    f.respond("view", json!({"headRefOid":SHA,"statusCheckRollup":first}));
+    f.respond(
+        "checks",
+        json!([
+            page(SHA, json!(first), true),
+            page(
+                SHA,
+                json!([new,{"context":"unit","state":"FAILURE"}]),
+                false
+            )
+        ]),
+    );
+    let branches = pulls::for_branches(&cli, &f.service, None, vec!["main".into()]).unwrap();
+    let counts = &branches[0].pull_request.as_ref().unwrap().checks;
+    assert_eq!((counts.passed, counts.failed, counts.running), (99, 1, 1));
+    let details = checks::for_pull_request(&cli, &f.service, None, 9, Some(SHA.into())).unwrap();
+    assert_eq!(details.len(), 101);
+    assert_eq!(details[99].state, CheckState::Running);
+    assert_eq!(details[100].state, CheckState::Failed);
 }
 
 #[test]
@@ -656,11 +699,12 @@ fn refuses_bad_input_and_unrelated_hosts_before_creating() {
 fn superseded_runs_do_not_hide_distinct_workflows_or_events() {
     let f = Fixture::new();
     f.remote("origin", "git@github.com:org/terax.git");
-    let run = |workflow, event, minute, conclusion| {
+    let run = |workflow, event, attempt, conclusion| {
         json!({
             "name":"test","workflowName":"ci","status":"COMPLETED","conclusion":conclusion,
-            "startedAt":format!("2026-01-01T10:{minute:02}:00Z"),
-            "checkSuite":{"app":{"id":"app"},"workflowRun":{"event":event,"workflow":{"id":workflow}}}
+            "checkSuite":{"app":{"id":"app"},"workflowRun":{
+                "event":event,"workflow":{"id":workflow},"runNumber":5,"runAttempt":attempt
+            }}
         })
     };
     let rows = json!([
@@ -723,6 +767,136 @@ fn suite_creation_cannot_order_an_unstarted_retry() {
         assert_eq!((counts.passed, counts.running, details.len()), (1, 1, 2));
         assert!(details.iter().any(|c| c.state == CheckState::Running));
     }
+}
+
+#[test]
+fn incomplete_run_identity_never_masks_a_failed_or_pending_check() {
+    let f = Fixture::new();
+    let cli = f.cli();
+    let base = repository(HOST, "org");
+    let passed = json!({
+        "name":"unit", "status":"COMPLETED", "conclusion":"SUCCESS",
+        "checkSuite":{"app":{"id":"a"}, "workflowRun":{
+            "id":"run","workflow":{"id":"ci"},"event":"push","runNumber":5,"runAttempt":2
+        }}
+    });
+    let mut previous = passed.clone();
+    previous["conclusion"] = json!("FAILURE");
+    previous["checkSuite"]["workflowRun"]["runAttempt"] = json!(1);
+    let mut ambiguous = previous.clone();
+    ambiguous["checkSuite"]["workflowRun"]["runAttempt"] = Value::Null;
+    let mut other_run = previous.clone();
+    other_run["checkSuite"]["workflowRun"]["id"] = json!("different");
+    let mut other_number = previous.clone();
+    other_number["checkSuite"]["workflowRun"]["runNumber"] = json!(4);
+    let mut other_app = previous.clone();
+    other_app["checkSuite"]["app"]["id"] = json!("b");
+    let mut missing_workflow = previous.clone();
+    missing_workflow["checkSuite"]["workflowRun"]["workflow"] = Value::Null;
+    let mut queued = previous.clone();
+    queued["status"] = json!("QUEUED");
+    queued["conclusion"] = Value::Null;
+    queued["checkSuite"]["workflowRun"] = Value::Null;
+    let mut rows = vec![
+        passed,
+        previous,
+        ambiguous,
+        other_run,
+        other_number,
+        other_app,
+        missing_workflow,
+        queued,
+        json!({"context":"unit","state":"PENDING","createdAt":"2026-01-01T10:00:00Z"}),
+        json!({"context":"unit","state":"SUCCESS","createdAt":"2026-01-01T10:15:00Z"}),
+    ];
+    for _ in 0..2 {
+        f.respond("view", json!({"headRefOid":SHA,"statusCheckRollup":rows}));
+        f.respond("checks", json!([page(SHA, json!(rows), false)]));
+        let (_, checks) = checks::fetch(&cli, &base, 9, Some(SHA)).unwrap();
+        let count = |state| checks.iter().filter(|check| check.state == state).count();
+        assert_eq!(count(CheckState::Passed), 2);
+        assert_eq!(count(CheckState::Failed), 5);
+        assert_eq!(count(CheckState::Running), 2);
+        rows.reverse();
+    }
+}
+
+#[test]
+fn check_refresh_replaces_both_cached_views_of_the_same_commit() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    let sha = f.track("origin", "main");
+    let cli = f.cli();
+    let prepare = |state: &str| {
+        let rows = json!([{"name":"tests","status":state}]);
+        let mut pr = row(9, "main", "OPEN");
+        pr["headRefOid"] = json!(sha);
+        pr["statusCheckRollup"] = rows.clone();
+        f.respond("list", json!([pr]));
+        f.respond("view", json!({"headRefOid":sha,"statusCheckRollup":rows}));
+    };
+    let summary = || {
+        let branches = pulls::for_branches(&cli, &f.service, None, vec!["main".into()]).unwrap();
+        branches[0].pull_request.as_ref().unwrap().checks.clone()
+    };
+    let details = |head| checks::for_pull_request(&cli, &f.service, None, 9, head);
+    prepare("SUCCESS");
+    assert_eq!(summary().passed, 1);
+    assert_eq!(
+        details(Some(sha.clone())).unwrap()[0].state,
+        CheckState::Passed
+    );
+    prepare("QUEUED");
+    assert_eq!(details(None).unwrap()[0].state, CheckState::Running);
+    assert_eq!(summary().running, 1);
+    assert_eq!(
+        details(Some(sha.clone())).unwrap()[0].state,
+        CheckState::Running
+    );
+    f.respond("view", json!({}));
+    assert_eq!(details(None).unwrap_err().kind, Error::InvalidJson);
+    assert_eq!(
+        details(Some(sha.clone())).unwrap_err().kind,
+        Error::InvalidJson
+    );
+    prepare("FAILURE");
+    assert_eq!(
+        details(Some(sha.clone())).unwrap()[0].state,
+        CheckState::Failed
+    );
+    prepare("QUEUED");
+    assert_eq!(summary().running, 1);
+    assert_eq!(
+        details(Some(sha.clone())).unwrap()[0].state,
+        CheckState::Running
+    );
+}
+
+#[test]
+fn check_pages_validate_the_live_pull_head_and_cursor_progress() {
+    let f = Fixture::new();
+    let cli = f.cli();
+    let base = repository(HOST, "org");
+    let rows = json!([{"name":"unit","status":"SUCCESS"},{"name":"unit","status":"QUEUED"}]);
+    f.respond("view", json!({"headRefOid":SHA,"statusCheckRollup":rows}));
+    let fetch = || checks::fetch(&cli, &base, 7, Some(SHA));
+    let first = page(SHA, rows.clone(), true);
+    let mut last = page(SHA, rows.clone(), false);
+    last["data"]["repository"]["pullRequest"]["headRefOid"] = json!("c".repeat(40));
+    f.respond("checks", json!([first, last]));
+    assert_eq!(fetch().unwrap_err().kind, Error::HeadChanged);
+    let last = page(SHA, rows, false);
+    f.respond("checks", json!([first, first, last]));
+    assert_eq!(fetch().unwrap_err().kind, Error::InvalidJson);
+    let mut incomplete = first;
+    incomplete["data"]["repository"]["object"]["statusCheckRollup"]["contexts"]["pageInfo"]
+        ["endCursor"] = Value::Null;
+    f.respond("checks", json!([incomplete, last]));
+    assert_eq!(fetch().unwrap_err().kind, Error::InvalidJson);
+    let mut partial = last;
+    partial["errors"] = json!([{"type":"NOT_FOUND"}]);
+    f.respond("checks", json!([partial]));
+    assert_eq!(fetch().unwrap_err().kind, Error::InvalidJson);
 }
 
 #[test]

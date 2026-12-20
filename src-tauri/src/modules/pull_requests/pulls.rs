@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -92,7 +92,7 @@ impl Row {
             _ => return Err(PullRequestErrorKind::InvalidJson.into()),
         };
         let checks = self.status_check_rollup.as_deref().unwrap_or_default();
-        let complete = checks::complete_rollup(cli, base, &r.head_ref_oid, checks)?;
+        let complete = checks::complete_rollup(cli, base, r.number, &r.head_ref_oid, checks)?;
         Ok(PullRequest {
             number: r.number,
             url: r.url.clone(),
@@ -149,6 +149,7 @@ pub(super) fn for_branches(
     }
     let repos = RepositorySet::resolve(cli, selected)?;
     let scope = service.branches.scope(&repos, &cli.repo.workspace);
+    let mut check_scope = service.checks.scope(&repos, &cli.repo.workspace);
     let local: HashMap<_, _> = branches(cli, &names)?
         .into_iter()
         .map(|b| (b.name.clone(), b))
@@ -183,6 +184,20 @@ pub(super) fn for_branches(
     for batch in missing.chunks(6) {
         let heads: Vec<_> = batch.iter().map(|(_, head)| head).collect();
         let rows = list(cli, &repos.base, &heads)?;
+        let numbers: HashSet<_> = rows
+            .iter()
+            .filter(|row| {
+                heads
+                    .iter()
+                    .any(|head| row.reference.matches(&head.repo, &head.branch))
+            })
+            .map(|row| row.reference.number)
+            .collect();
+        if !numbers.is_empty() {
+            service
+                .checks
+                .invalidate(&mut check_scope, |(number, _), _| numbers.contains(number));
+        }
         for (name, head) in batch {
             let value = rows
                 .iter()

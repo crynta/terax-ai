@@ -12,6 +12,12 @@ fn main() {
         ("api", "graphql") if args.iter().any(|a| a == "--paginate") => {
             assert!(args.iter().any(|a| a == "--slurp"));
             assert!(args.iter().any(|a| a.contains("object(oid: $oid)")));
+            assert!(args
+                .iter()
+                .any(|a| a.contains("pullRequest(number: $number) { headRefOid }")));
+            assert!(args
+                .windows(2)
+                .any(|p| p[0] == "-F" && p[1].starts_with("number=")));
             "checks"
         }
         ("api", "graphql") => {

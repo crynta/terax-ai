@@ -32,7 +32,6 @@ pub(super) struct Check {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CheckSuite {
-    created_at: Option<String>,
     app: Option<Node>,
     workflow_run: Option<WorkflowRun>,
 }
@@ -40,7 +39,8 @@ struct CheckSuite {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WorkflowRun {
-    event: String,
+    id: Option<String>,
+    event: Option<String>,
     workflow: Option<Node>,
     run_number: Option<u64>,
     run_attempt: Option<u64>,
@@ -67,11 +67,10 @@ fn web_link(link: &str) -> bool {
 
 impl Check {
     fn state(&self) -> CheckState {
-        let state = self
-            .conclusion
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&self.state);
+        let state = match self.state.as_str() {
+            "COMPLETED" => self.conclusion.as_deref().unwrap_or_default(),
+            state => state,
+        };
         match state {
             "SUCCESS" => CheckState::Passed,
             "NEUTRAL" | "SKIPPED" => CheckState::Skipped,
@@ -97,9 +96,17 @@ impl Check {
 }
 
 pub(super) fn counts(checks: &[Check]) -> CheckCounts {
+    count_states(checks.iter().map(Check::state))
+}
+
+fn detail_counts(checks: &[PullRequestCheck]) -> CheckCounts {
+    count_states(checks.iter().map(|check| check.state))
+}
+
+fn count_states(states: impl Iterator<Item = CheckState>) -> CheckCounts {
     let mut counts = CheckCounts::default();
-    for check in checks {
-        match check.state() {
+    for state in states {
+        match state {
             CheckState::Passed => counts.passed += 1,
             CheckState::Failed => counts.failed += 1,
             CheckState::Running => counts.running += 1,
@@ -116,8 +123,9 @@ struct Rollup {
     status_check_rollup: Option<Vec<Check>>,
 }
 
-const CHECKS_QUERY: &str = r#"query=query($owner: String!, $name: String!, $oid: GitObjectID!, $endCursor: String) {
+const CHECKS_QUERY: &str = r#"query=query($owner: String!, $name: String!, $oid: GitObjectID!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { headRefOid }
     object(oid: $oid) {
       ... on Commit {
         oid
@@ -128,7 +136,7 @@ const CHECKS_QUERY: &str = r#"query=query($owner: String!, $name: String!, $oid:
               ... on StatusContext { context state targetUrl createdAt }
               ... on CheckRun {
                 name status conclusion startedAt completedAt detailsUrl
-                checkSuite { createdAt app { id } workflowRun { event runNumber runAttempt workflow { id } } }
+                checkSuite { app { id } workflowRun { id event runNumber runAttempt workflow { id } } }
               }
             }
           }
@@ -138,42 +146,43 @@ const CHECKS_QUERY: &str = r#"query=query($owner: String!, $name: String!, $oid:
   }
 }"#;
 
+#[derive(Eq, Hash, PartialEq)]
+struct Job<'a> {
+    app: &'a str,
+    workflow: &'a str,
+    event: &'a str,
+    run: Option<&'a str>,
+    number: u64,
+    name: &'a str,
+}
+
+fn attempt(check: &Check) -> Option<(Job<'_>, u64)> {
+    let suite = check.check_suite.as_ref()?;
+    let run = suite.workflow_run.as_ref()?;
+    let job = Job {
+        app: &suite.app.as_ref()?.id,
+        workflow: &run.workflow.as_ref()?.id,
+        event: run.event.as_deref()?,
+        run: run.id.as_deref(),
+        number: run.run_number.filter(|n| *n != 0)?,
+        name: &check.name,
+    };
+    if [job.app, job.workflow, job.event, job.name].contains(&"") || job.run == Some("") {
+        return None;
+    }
+    Some((job, run.run_attempt.filter(|a| *a != 0)?))
+}
+
 fn latest_runs(mut checks: Vec<Check>) -> Vec<Check> {
     let mut latest = HashMap::new();
-    let mut keep = vec![false; checks.len()];
-    for (i, check) in checks.iter().enumerate() {
-        let suite = check.check_suite.as_ref();
-        let run = suite.and_then(|s| s.workflow_run.as_ref());
-        let key = (
-            &check.name,
-            suite.is_some(),
-            suite.and_then(|s| s.app.as_ref()).map(|app| &app.id),
-            run.map(|r| &r.event),
-            run.and_then(|r| r.workflow.as_ref())
-                .map(|workflow| &workflow.id),
-        );
-        let attempt = run.and_then(|r| r.run_number.zip(r.run_attempt));
-        let fallback = if attempt.is_none() {
-            timestamp(check.started_at.as_deref())
-                .or_else(|| timestamp(suite?.created_at.as_deref()))
-        } else {
-            None
-        };
-        let order = (attempt, fallback);
-        let (previous, indices) = latest.entry(key).or_insert_with(|| (order, Vec::new()));
-        if order > *previous {
-            *previous = order;
-            indices.clear();
-        }
-        if order == *previous {
-            indices.push(i);
-        }
+    for (job, number) in checks.iter().filter_map(attempt) {
+        let current = latest.entry(job).or_insert(number);
+        *current = (*current).max(number);
     }
-    for (_, indices) in latest.into_values() {
-        for i in indices {
-            keep[i] = true;
-        }
-    }
+    let keep: Vec<_> = checks
+        .iter()
+        .map(|check| attempt(check).is_none_or(|(job, n)| latest[&job] == n))
+        .collect();
     let mut keep = keep.into_iter();
     checks.retain(|_| keep.next().unwrap());
     checks
@@ -182,6 +191,7 @@ fn latest_runs(mut checks: Vec<Check>) -> Vec<Check> {
 pub(super) fn complete_rollup(
     cli: &Cli<'_>,
     repo: &PullRequestRepository,
+    number: u32,
     head: &str,
     first_page: &[Check],
 ) -> Result<Option<Vec<Check>>> {
@@ -206,6 +216,8 @@ pub(super) fn complete_rollup(
             &format!("name={}", repo.name),
             "-f",
             &format!("oid={head}"),
+            "-F",
+            &format!("number={number}"),
         ],
         None,
     )?;
@@ -214,21 +226,46 @@ pub(super) fn complete_rollup(
     if count == 0 {
         return Err(Error::InvalidJson.into());
     }
+    if count > 100 {
+        return Err(Error::TooLarge.into());
+    }
+    let mut cursors = HashSet::new();
     for (i, mut page) in pages.into_iter().enumerate() {
-        let commit = page
-            .pointer_mut("/data/repository/object")
+        if page.get("errors").is_some() {
+            return Err(Error::InvalidJson.into());
+        }
+        let repo = page
+            .pointer_mut("/data/repository")
             .ok_or(Error::InvalidJson)?;
-        if commit["oid"] != head {
+        let current = repo["pullRequest"]["headRefOid"]
+            .as_str()
+            .ok_or(Error::InvalidJson)?;
+        if current != head {
+            return Err(Error::HeadChanged.into());
+        }
+        let commit = repo.get_mut("object").ok_or(Error::InvalidJson)?;
+        if commit["oid"].as_str().ok_or(Error::InvalidJson)? != head {
             return Err(Error::HeadChanged.into());
         }
         let contexts = commit
             .pointer_mut("/statusCheckRollup/contexts")
             .ok_or(Error::InvalidJson)?;
-        if contexts["pageInfo"]["hasNextPage"] != (i + 1 < count) {
+        let info = &contexts["pageInfo"];
+        let more = i + 1 < count;
+        if info["hasNextPage"] != more {
             return Err(Error::InvalidJson.into());
+        }
+        if more {
+            let cursor = info["endCursor"].as_str().ok_or(Error::InvalidJson)?;
+            if cursor.trim().is_empty() || !cursors.insert(cursor.to_owned()) {
+                return Err(Error::InvalidJson.into());
+            }
         }
         let nodes = contexts.get_mut("nodes").ok_or(Error::InvalidJson)?.take();
         let rows: Vec<Check> = serde_json::from_value(nodes).map_err(|_| Error::InvalidJson)?;
+        if rows.len() > 100 || (more && rows.is_empty()) {
+            return Err(Error::InvalidJson.into());
+        }
         checks.extend(rows);
     }
     Ok(Some(latest_runs(checks)))
@@ -245,13 +282,30 @@ pub(super) fn for_pull_request(
         return Err(Error::InvalidInput.into());
     }
     let repos = RepositorySet::resolve(cli, selected)?;
-    let scope = service.checks.scope(&repos, &cli.repo.workspace);
+    let mut scope = service.checks.scope(&repos, &cli.repo.workspace);
+    let mut branches = service.branches.scope(&repos, &cli.repo.workspace);
     if let Some(head) = &head {
         if let Some(checks) = service.checks.get(&scope, &(number, head.clone())) {
             return Ok(checks);
         }
     }
-    let (oid, checks) = fetch(cli, &repos.base, number, head.as_deref())?;
+    service
+        .checks
+        .invalidate(&mut scope, |(n, _), _| *n == number);
+    let result = fetch(cli, &repos.base, number, head.as_deref());
+    let current = result
+        .as_ref()
+        .ok()
+        .map(|(oid, rows)| (oid.as_str(), detail_counts(rows)));
+    service.branches.invalidate(&mut branches, |_, value| {
+        value.as_ref().is_some_and(|pr| {
+            pr.number == number
+                && current
+                    .as_ref()
+                    .is_none_or(|(oid, counts)| pr.head_commit != *oid || pr.checks != *counts)
+        })
+    });
+    let (oid, checks) = result?;
     let size = std::mem::size_of_val(checks.as_slice())
         + checks
             .iter()
@@ -280,7 +334,7 @@ pub(super) fn fetch(
         return Err(Error::HeadChanged.into());
     }
     let checks = view.status_check_rollup.unwrap_or_default();
-    let checks = complete_rollup(cli, repo, &view.head_ref_oid, &checks)?.unwrap_or(checks);
+    let checks = complete_rollup(cli, repo, number, &view.head_ref_oid, &checks)?.unwrap_or(checks);
     Ok((
         view.head_ref_oid,
         checks.into_iter().map(Check::detail).collect(),
