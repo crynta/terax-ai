@@ -320,8 +320,6 @@ fn open_files(model: &mut Workspace, files: &[String]) -> Result<(), String> {
 fn volume_available(path: &Path, nearest: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
 
-    // A disconnected volume can leave an empty mount directory behind. Only
-    // repair a missing subdirectory when an ancestor is on the mounted device.
     let Some(root) = ["/Volumes", "/media", "/run/media", "/mnt"]
         .into_iter()
         .map(Path::new)
@@ -345,9 +343,7 @@ fn local_drive(path: &Path) -> bool {
     let Prefix::Disk(letter) = prefix.kind() else {
         return false;
     };
-    // Mapped drives and removable media can return with the same letter.
     let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
-    // SAFETY: root is a NUL-terminated drive root, alive for this call.
     matches!(
         unsafe { GetDriveTypeW(root.as_ptr()) },
         DRIVE_FIXED | DRIVE_RAMDISK
@@ -356,7 +352,6 @@ fn local_drive(path: &Path) -> bool {
 
 fn missing_local_directory(saved: &str) -> bool {
     let path = Path::new(saved);
-    // An unavailable share or disconnected drive can come back on the next launch.
     if !path.is_absolute() || saved.starts_with("//") || saved.starts_with(r"\\") {
         return false;
     }
@@ -365,8 +360,6 @@ fn missing_local_directory(saved: &str) -> bool {
         return false;
     }
 
-    // Stop at the first entry that still exists. A dangling symlink or
-    // junction can point to a disconnected volume, so keep its saved path.
     for entry in path.ancestors() {
         let meta = match entry.symlink_metadata() {
             Ok(meta) => meta,

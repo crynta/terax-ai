@@ -41,7 +41,6 @@ fn only_missing_local_directories_and_files_need_recovery() {
     let dir = tempfile::tempdir().unwrap();
     let saved = dir.path().join("saved");
     let path = fs::to_canon(&saved);
-    // A temp directory may be canonicalized to a verbatim Windows path.
     assert!(missing_local_directory(&path));
     std::fs::create_dir(&saved).unwrap();
     assert!(!missing_local_directory(&path));

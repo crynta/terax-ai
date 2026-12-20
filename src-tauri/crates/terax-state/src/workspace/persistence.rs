@@ -91,8 +91,6 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
     load_workspace_with_local_dirs(bytes, Some)
 }
 
-/// Resolve saved local directories before deriving titles and the active pane's cwd.
-/// WSL paths belong to their distribution and must never be probed on the host.
 pub fn load_workspace_with_local_dirs(
     bytes: &[u8],
     mut resolve: impl FnMut(String) -> Option<String>,
