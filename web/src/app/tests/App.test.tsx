@@ -53,6 +53,14 @@ vi.mock("@/core/commands", () => ({
     paletteQuery: vi.fn(),
     paletteRecordUse: vi.fn(async () => null),
     scmOpen: vi.fn(async () => ({ summaryTopic: "git:1", repoRoot: "/work" })),
+    gitWatch: vi.fn(async (root: string) => ({
+      watching: true,
+      repo: root,
+      watchedDirs: 1,
+      truncated: false,
+      reason: null,
+    })),
+    gitUnwatch: vi.fn(async () => null),
     ptyShellName: vi.fn(async () => "sh"),
   },
 }));
