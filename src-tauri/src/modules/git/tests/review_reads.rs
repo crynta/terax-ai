@@ -156,7 +156,7 @@ fn text_from_a_later_write_is_not_attached_to_the_previous_patch() {
     let next = file_facts(&root, &scope, path, None).unwrap().unwrap();
     assert_eq!(next.summary.added, patch.added());
     assert_eq!(next.summary.removed, patch.removed());
-    assert!(load_contents(&root, &scope, &facts.summary, None).is_err());
+    assert!(load_contents(&root, &scope, &facts.summary, None, &patch).is_err());
 }
 
 #[test]

@@ -322,6 +322,18 @@ fn raw(parts: &[&str]) -> Vec<u8> {
 }
 
 #[test]
+fn matching_live_text_keeps_line_numbers_and_final_newlines() {
+    let patch =
+        parse_unified(b"@@ -2,2 +2,2 @@\n second\n-old\n+new\n\\ No newline at end of file\n")
+            .remove(0);
+    let original = "first\nsecond\nold\n";
+    assert!(patch.matches_contents(original, "first\r\nsecond\r\nnew"));
+    assert!(!patch.matches_contents(original, "first\nsecond\nnew\n"));
+    assert!(!patch.matches_contents(original, "second\nnew"));
+    assert!(!patch.matches_contents("first\nsecond\nother\n", "first\nsecond\nnew"));
+}
+
+#[test]
 fn incomplete_counts_do_not_mean_binary_or_zero_changes() {
     let record = ":100644 100644 aaa bbb M";
     for fields in [

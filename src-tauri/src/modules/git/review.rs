@@ -543,6 +543,7 @@ fn load_contents(
     scope: &ResolvedScope,
     file: &DiffFileSummary,
     untracked_text: Option<Vec<u8>>,
+    patch: &ParsedFileDiff,
 ) -> Result<(Option<FileContents>, Option<ContentsOmitted>)> {
     let original = match file.status {
         FileStatus::Added | FileStatus::Untracked => SideContent::Text(String::new()),
@@ -567,7 +568,18 @@ fn load_contents(
         SideContent::TooLarge => Err(ContentsOmitted::TooLarge),
     };
     match (text(original), text(modified)) {
-        (Ok(original), Ok(modified)) => Ok((Some(FileContents { original, modified }), None)),
+        (Ok(original), Ok(modified)) => {
+            if file.status != FileStatus::Untracked
+                && matches!(
+                    scope.to,
+                    DiffSide::Index | DiffSide::Worktree { tree: None }
+                )
+                && !patch.matches_contents(&original, &modified)
+            {
+                return Err(incomplete_diff());
+            }
+            Ok((Some(FileContents { original, modified }), None))
+        }
         (Err(reason), _) | (_, Err(reason)) => omitted(reason),
     }
 }
@@ -749,7 +761,7 @@ pub fn diff_file(
     } else if summary.submodule {
         (None, Some(ContentsOmitted::Submodule))
     } else {
-        load_contents(&repo, &resolved, summary, facts.untracked_text)?
+        load_contents(&repo, &resolved, summary, facts.untracked_text, &parsed)?
     };
     let (added, removed) = (summary.added, summary.removed);
     let fingerprint = diff::fingerprint(&parsed.hunks);

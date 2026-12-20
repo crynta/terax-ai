@@ -28,6 +28,27 @@ impl ParsedFileDiff {
     pub fn removed(&self) -> u32 {
         self.hunks.iter().map(|h| h.removed).sum()
     }
+
+    pub(super) fn matches_contents(&self, original: &str, modified: &str) -> bool {
+        let mut old = original.split_inclusive('\n').enumerate();
+        let mut new = modified.split_inclusive('\n').enumerate();
+        self.hunks.iter().flat_map(|h| &h.lines).all(|line| {
+            let expected = String::from_utf8_lossy(&line.text);
+            let matches = |(_, actual): (usize, &str)| {
+                if line.no_newline {
+                    return actual == expected.as_ref();
+                }
+                actual.strip_suffix('\n').is_some_and(|text| {
+                    text == expected.as_ref() || text.strip_suffix('\r') == Some(expected.as_ref())
+                })
+            };
+            line.old_line
+                .is_none_or(|n| old.find(|(i, _)| *i + 1 == n as usize).is_some_and(matches))
+                && line
+                    .new_line
+                    .is_none_or(|n| new.find(|(i, _)| *i + 1 == n as usize).is_some_and(matches))
+        })
+    }
 }
 
 struct HunkHeader {
