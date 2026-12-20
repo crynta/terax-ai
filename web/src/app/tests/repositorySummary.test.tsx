@@ -80,7 +80,9 @@ it("drops a late repository resolution and scopes pinning to the new workspace",
   await Promise.resolve();
   flush();
   expect(repo.topics()?.repoId).toBe("/new");
-  await waitFor(() => expect(native.gitWatch).toHaveBeenCalledWith("/new", wsl));
+  await waitFor(() =>
+    expect(native.gitWatch).toHaveBeenCalledWith("/new", wsl),
+  );
   await repo.setTarget("/new");
   expect(native.scmSetTarget).toHaveBeenCalledExactlyOnceWith(
     "new",
@@ -92,4 +94,30 @@ it("drops a late repository resolution and scopes pinning to the new workspace",
   flush();
   await waitFor(() => expect(repo.topics()).toBeUndefined());
   await waitFor(() => expect(native.gitUnwatch).toHaveBeenCalledWith("/new"));
+
+  let finishWatch!: () => void;
+  native.gitWatch.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishWatch = () =>
+          resolve({
+            watching: true,
+            repo: "late-watch-key",
+            watchedDirs: 1,
+            truncated: false,
+            reason: null,
+          });
+      }),
+  );
+  hide(false);
+  flush();
+  await waitFor(() => expect(finishWatch).toBeTypeOf("function"));
+  hide(true);
+  flush();
+  await waitFor(() => expect(repo.graphPath()).toBe("/new"));
+  expect(repo.topics()).toBeUndefined();
+  finishWatch();
+  await waitFor(() =>
+    expect(native.gitUnwatch).toHaveBeenCalledWith("late-watch-key"),
+  );
 });
