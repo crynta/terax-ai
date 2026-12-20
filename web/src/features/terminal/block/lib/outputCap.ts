@@ -2,6 +2,13 @@ const MAX_LINES = 300;
 const MAX_CHARS = 24_000;
 const HEAD_LINES = 60;
 
+// A cut between the halves of a surrogate pair leaves a lone code unit, which
+// is not valid UTF-16 and cannot cross the IPC boundary as a JSON string.
+function codePointCut(text: string, index: number): number {
+  const code = text.charCodeAt(index);
+  return index > 0 && code >= 0xdc00 && code <= 0xdfff ? index - 1 : index;
+}
+
 // Keeps head + tail so the AI sees both the command start (errors often print
 // early) and the final result, without flooding the context with build noise.
 export function capAttachOutput(
@@ -18,8 +25,10 @@ export function capAttachOutput(
     out = [...head, `[... ${dropped} lines truncated ...]`, ...tail].join("\n");
   }
   if (out.length > maxChars) {
-    const head = out.slice(0, Math.floor(maxChars * 0.25));
-    const tail = out.slice(out.length - Math.floor(maxChars * 0.75));
+    const head = out.slice(0, codePointCut(out, Math.floor(maxChars * 0.25)));
+    const tail = out.slice(
+      codePointCut(out, out.length - Math.floor(maxChars * 0.75)),
+    );
     out = `${head}\n[... output truncated ...]\n${tail}`;
   }
   return out;
