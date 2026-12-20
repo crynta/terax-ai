@@ -422,8 +422,6 @@ fn an_osc_ended_by_an_escape_that_is_not_st_still_answers() {
 
 #[test]
 fn an_aborted_unanswered_colour_osc_forwards_its_escape_once() {
-    // No theme: the query is forwarded, and the ESC that aborts it starts the
-    // next sequence, so it must not also be written before it.
     let input = b"\x1b]11;?\x1b[c";
     for size in 1..=input.len() {
         let mut f = DaFilter::new();
