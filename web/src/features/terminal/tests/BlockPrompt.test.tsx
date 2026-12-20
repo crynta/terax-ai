@@ -1,3 +1,4 @@
+import { WorkspaceInputBar } from "@/features/input-bar/WorkspaceInputBar";
 import type { BlockMode } from "@/features/terminal/block/lib/modeMachine";
 import type { createShellEditor } from "@/features/terminal/block/lib/shellEditorCore";
 import type { GhosttyBlockSession } from "@/features/terminal/ghostty/ghosttyBlockSessions";
@@ -135,7 +136,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it.each(["ready", "unfocused", "running", "other", "unmounted"])(
+it.each(["ready", "wrapper", "unfocused", "running", "other", "unmounted"])(
   "retries a refused prompt focus only while the same tab still needs it (%s)",
   (next) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -146,13 +147,22 @@ it.each(["ready", "unfocused", "running", "other", "unmounted"])(
       settings();
       const [focused, setFocused] = createSignal(false);
       const ui = render(() => (
-        <BlockPrompt leafId={3} focused={focused()} shortcut="Ctrl U" />
+        <>
+          <div
+            data-pane-leaf="3"
+            data-pane-focused="true"
+            tabindex="-1"
+            data-testid="pane"
+          />
+          <BlockPrompt leafId={3} focused={focused()} shortcut="Ctrl U" />
+        </>
       ));
       flush();
       const handle = lastEditor();
       const target = handle.view.contentDOM;
       target.tabIndex = -1;
       handle.view.hasFocus = false;
+      if (next === "wrapper") ui.getByTestId("pane").focus();
       setFocused(true);
       flush();
       expect(handle.focus).toHaveBeenCalled();
@@ -165,8 +175,9 @@ it.each(["ready", "unfocused", "running", "other", "unmounted"])(
       flush();
       handle.focus.mockClear().mockImplementation(() => target.focus());
       vi.advanceTimersByTime(600);
-      expect(handle.focus).toHaveBeenCalledTimes(next === "ready" ? 1 : 0);
-      if (next === "ready") expect(document.activeElement).toBe(target);
+      const retry = next === "ready" || next === "wrapper";
+      expect(handle.focus).toHaveBeenCalledTimes(retry ? 1 : 0);
+      if (retry) expect(document.activeElement).toBe(target);
       if (next === "other") expect(document.activeElement).toBe(outside);
     } finally {
       outside.remove();
@@ -174,6 +185,36 @@ it.each(["ready", "unfocused", "running", "other", "unmounted"])(
     }
   },
 );
+
+it("returns focus to the prompt when the Shell button is activated", () => {
+  mocks.states.set(3, mocks.leaf("prompt", ""));
+  settings();
+  const [assistant, setAssistant] = createSignal(true);
+  const ui = render(() => (
+    <WorkspaceInputBar
+      native={false}
+      block
+      terminal
+      cwd={null}
+      home={null}
+      prompt={BlockPrompt}
+      leafId={3}
+      assistantVisible={assistant()}
+      onMode={(mode) => setAssistant(mode === "ai")}
+      registry={{ chat: () => <textarea /> }}
+    />
+  ));
+  flush();
+  const handle = lastEditor();
+  const target = handle.view.contentDOM;
+  target.tabIndex = -1;
+  handle.focus.mockClear().mockImplementation(() => target.focus());
+  const button = ui.getByRole("button", { name: "Shell" });
+  button.focus();
+  fireEvent.click(button);
+  flush();
+  expect(document.activeElement).toBe(target);
+});
 
 it("keeps the active search field when the shell prompt returns", () => {
   const state = mocks.leaf("running", "draft");

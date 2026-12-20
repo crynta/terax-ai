@@ -147,9 +147,10 @@ function mount(
   container: HTMLDivElement,
   callbacks: Parameters<typeof mountGhosttySession>[0]["callbacks"] = {},
   blocks = false,
+  id = leafId,
 ) {
   return mountGhosttySession({
-    leafId,
+    leafId: id,
     tabId,
     backend: "ghostty-webgpu",
     container,
@@ -235,6 +236,70 @@ describe("shared terminal session", () => {
       expect(renderer.focus).toHaveBeenCalledOnce();
     } finally {
       find.remove();
+    }
+  });
+
+  it.each(["wrapper", "input"])(
+    "does not send input back to the previous pane while a switch is pending (%s)",
+    async (holder) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const next = leafId + 1;
+      const pane = document.body.appendChild(document.createElement("div"));
+      pane.dataset.paneLeaf = String(leafId);
+      pane.dataset.paneFocused = "true";
+      pane.tabIndex = -1;
+      const surface = pane.appendChild(document.createElement("div"));
+      surface.dataset.teraxGhosttySurface = "webgpu";
+      const input = surface.appendChild(document.createElement("textarea"));
+      const received = vi.fn();
+      input.addEventListener("keydown", received);
+      let blocked = holder === "wrapper";
+      const focus = vi.fn(() => {
+        if (!blocked) input.focus();
+      });
+      try {
+        pane.focus();
+        createRenderer.mockResolvedValueOnce({
+          ...renderer,
+          focus,
+          inputElement: () => input,
+        });
+        mount(pane).setPresentation(true, true);
+        expect(await whenGhosttySessionReady(leafId)).toBe(true);
+        mount(document.createElement("div"), {}, false, next).setPresentation(
+          true,
+          false,
+        );
+        expect(await whenGhosttySessionReady(next)).toBe(true);
+        await vi.dynamicImportSettled();
+        expect(document.activeElement).toBe(blocked ? pane : input);
+        ghosttySessionActions(next).focus();
+        blocked = false;
+        await vi.advanceTimersByTimeAsync(500);
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "x" }),
+        );
+        expect(received).not.toHaveBeenCalled();
+        expect(document.activeElement).not.toBe(input);
+      } finally {
+        disposeGhosttySession(next);
+        pane.remove();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("leaves a focused pane control alone when the renderer becomes ready", async () => {
+    const pane = document.body.appendChild(document.createElement("div"));
+    pane.dataset.paneLeaf = String(leafId);
+    const control = pane.appendChild(document.createElement("button"));
+    try {
+      mount(pane).setPresentation(true, true);
+      control.focus();
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      expect(renderer.focus).not.toHaveBeenCalled();
+    } finally {
+      pane.remove();
     }
   });
 
