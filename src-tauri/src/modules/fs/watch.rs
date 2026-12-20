@@ -14,7 +14,7 @@ mod macos;
 mod portable;
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -378,6 +378,14 @@ impl FsWatchState {
             running.backend.covers(&dirs)
         })
         .map(|complete| complete.unwrap_or(false))
+    }
+
+    pub(crate) fn covers_dir(&self, dir: &Path) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|running| running.backend.covers(&[dir.to_owned()]))
     }
 
     pub(crate) fn unwatch_dirs(&self, app: &AppHandle, dirs: &[PathBuf]) {

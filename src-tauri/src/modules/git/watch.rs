@@ -450,6 +450,7 @@ pub struct GitWatchState {
 /// test without an application.
 trait Host: Send + 'static {
     fn watch(&self, dirs: Vec<PathBuf>) -> std::result::Result<bool, String>;
+    fn covers(&self, dir: &Path) -> bool;
     fn unwatch(&self, dirs: &[PathBuf]);
     fn emit(&self, payload: ChangedPayload);
 }
@@ -457,6 +458,10 @@ trait Host: Send + 'static {
 struct AppHost(AppHandle);
 
 impl Host for AppHost {
+    fn covers(&self, dir: &Path) -> bool {
+        self.0.state::<FsWatchState>().covers_dir(dir)
+    }
+
     fn watch(&self, dirs: Vec<PathBuf>) -> std::result::Result<bool, String> {
         self.0.state::<FsWatchState>().watch_dirs(&self.0, dirs)
     }
@@ -661,10 +666,12 @@ impl<H: Host> Engine<H> {
             return false;
         };
         let dir = to_canon(parent);
+        let path = Path::new(&dir);
         let mut changed = false;
         for watch in self.repos.values_mut() {
             if classify(&watch.layout, &dir) == Some(DirKind::Worktree)
-                && (watch.truncated || !watch.worktree_dirs.contains(Path::new(&dir)))
+                && (!watch.worktree_dirs.contains(path)
+                    || (watch.truncated && !self.host.covers(path)))
             {
                 watch.editor_dirty = true;
                 changed = true;

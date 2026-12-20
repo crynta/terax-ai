@@ -208,15 +208,20 @@ pub fn diff(
 ) -> Result<GitDiffResult> {
     let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
     ensure_git_available(&repo_root.workspace)?;
-    diff_inner(&repo_root, path, staged)
+    diff_inner(&repo_root, path, staged, None)
 }
 
 fn diff_inner(
     repo_root: &ResolvedGitDirectory,
     path: Option<&str>,
     staged: bool,
+    renamed_from: Option<&str>,
 ) -> Result<GitDiffResult> {
-    let mut args: Vec<OsString> = vec!["diff".into(), "--no-ext-diff".into()];
+    let mut args: Vec<OsString> = vec![
+        "--literal-pathspecs".into(),
+        "diff".into(),
+        "--no-ext-diff".into(),
+    ];
     if staged {
         args.push("--cached".into());
     }
@@ -225,7 +230,13 @@ fn diff_inner(
         None => None,
     };
     if let Some(spec) = pathspec.as_ref() {
+        if renamed_from.is_some() {
+            args.push("--find-renames".into());
+        }
         args.push("--".into());
+        if let Some(previous) = renamed_from {
+            args.push(previous.into());
+        }
         args.push(spec.clone().into());
     }
     let output = run_git(
@@ -311,6 +322,7 @@ pub fn diff_content(
             &format!(":{rel_path}"),
         )
     };
+    let mut renamed_from = None;
     let (original, modified) = if staged {
         let modified = index()?;
         let head = |path: &str| {
@@ -322,15 +334,16 @@ pub fn diff_content(
         };
         let mut original = head(&rel_path)?;
         if matches!(original, TextSource::Missing) && !matches!(modified, TextSource::Missing) {
-            if let Some(previous) = staged_rename(&repo_root, &rel_path)? {
-                original = head(&previous)?;
+            renamed_from = staged_rename(&repo_root, &rel_path)?;
+            if let Some(previous) = renamed_from.as_deref() {
+                original = head(previous)?;
             }
         }
         (original, modified)
     } else {
         (index()?, read_text_file(&worktree_path)?)
     };
-    let patch = diff_inner(&repo_root, Some(&rel_path), staged)?;
+    let patch = diff_inner(&repo_root, Some(&rel_path), staged, renamed_from.as_deref())?;
     let is_binary =
         matches!(original, TextSource::Binary) || matches!(modified, TextSource::Binary);
 

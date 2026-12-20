@@ -13,6 +13,10 @@ pub(super) struct FakeHost {
 }
 
 impl Host for FakeHost {
+    fn covers(&self, dir: &Path) -> bool {
+        self.watched.lock().unwrap().contains(dir)
+    }
+
     fn watch(&self, dirs: Vec<PathBuf>) -> std::result::Result<bool, String> {
         if self.refuse.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("unavailable".into());
