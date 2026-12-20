@@ -109,12 +109,13 @@ pub(crate) fn copy_to_directory(
     let mut result = CopyResult::default();
     for source in sources {
         let path = Path::new(&source);
-        let path = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            resolve_path(&source, workspace)
-        };
-        match copy_item(&path, dest, rename_on_conflict) {
+        let resolved = (source.starts_with('/') && !path.is_absolute())
+            .then(|| resolve_path(&source, workspace));
+        match copy_item(
+            resolved.as_deref().unwrap_or(path),
+            dest,
+            rename_on_conflict,
+        ) {
             Ok(name) => result
                 .created
                 .push(to_canon(Path::new(dest_dir).join(name))),

@@ -259,16 +259,23 @@ fn unsupported_nested_entries_leave_no_partial_directory() {
 
 #[cfg(windows)]
 #[test]
-fn wsl_drvfs_results_keep_workspace_paths() {
+fn wsl_copy_preserves_host_paths_and_requires_absolute_sources() {
+    fn drvfs(path: &Path) -> String {
+        let host = s(std::fs::canonicalize(path).unwrap());
+        format!("/mnt/{}{}", host[..1].to_ascii_lowercase(), &host[2..])
+    }
+
     let src = tempfile::tempdir().unwrap();
     let dest = tempfile::tempdir().unwrap();
-    std::fs::write(src.path().join("a"), b"a").unwrap();
-    let host = s(std::fs::canonicalize(dest.path()).unwrap());
-    let wsl = format!("/mnt/{}{}", host[..1].to_ascii_lowercase(), &host[2..]);
+    let host = src.path().join("host.txt");
+    let linux = src.path().join("workspace.txt");
+    std::fs::write(&host, b"host").unwrap();
+    std::fs::write(&linux, b"workspace").unwrap();
+    let wsl = drvfs(dest.path());
     let registry = WorkspaceRegistry::default();
     registry.authorize(dest.path()).unwrap();
     let result = copy_batch(
-        vec![s(src.path().join("a"))],
+        vec![s(host), "relative.txt".into(), drvfs(&linux)],
         &wsl,
         &wsl,
         &WorkspaceEnv::Wsl {
@@ -279,35 +286,19 @@ fn wsl_drvfs_results_keep_workspace_paths() {
         true,
     )
     .unwrap();
-    assert!(result.failed.is_empty());
-    assert_eq!(result.created, [format!("{wsl}/a")]);
-}
-
-#[cfg(windows)]
-#[test]
-fn wsl_drvfs_sources_are_resolved_before_copying() {
-    let src = tempfile::tempdir().unwrap();
-    let dest = tempfile::tempdir().unwrap();
-    std::fs::write(src.path().join("a"), b"a").unwrap();
-    let source = s(std::fs::canonicalize(src.path().join("a")).unwrap());
-    let source = format!("/mnt/{}{}", source[..1].to_ascii_lowercase(), &source[2..]);
-    let host = s(std::fs::canonicalize(dest.path()).unwrap());
-    let wsl = format!("/mnt/{}{}", host[..1].to_ascii_lowercase(), &host[2..]);
-    let registry = WorkspaceRegistry::default();
-    registry.authorize(dest.path()).unwrap();
-    let result = copy_batch(
-        vec![source],
-        &wsl,
-        &wsl,
-        &WorkspaceEnv::Wsl {
-            distro: "Ubuntu".into(),
-        },
-        &registry,
-        &FileIndexState::default(),
-        false,
-    )
-    .unwrap();
-    assert!(result.failed.is_empty(), "{:?}", result.failed);
-    assert_eq!(result.created, [format!("{wsl}/a")]);
-    assert_eq!(std::fs::read(dest.path().join("a")).unwrap(), b"a");
+    assert_eq!(result.failed.len(), 1);
+    assert_eq!(result.failed[0].source, "relative.txt");
+    assert_eq!(result.failed[0].message, "copy source must be absolute");
+    assert_eq!(
+        result.created,
+        [format!("{wsl}/host.txt"), format!("{wsl}/workspace.txt")]
+    );
+    assert_eq!(
+        std::fs::read(dest.path().join("host.txt")).unwrap(),
+        b"host"
+    );
+    assert_eq!(
+        std::fs::read(dest.path().join("workspace.txt")).unwrap(),
+        b"workspace"
+    );
 }
