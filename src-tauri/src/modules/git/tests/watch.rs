@@ -110,6 +110,21 @@ fn committing_reports_head_index_and_refs_once() {
 }
 
 #[test]
+fn a_refs_only_change_can_move_the_checked_out_branch_tip() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("second");
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    engine.subscribe(key, layout.clone());
+    let heads = format!("{}/refs/heads", layout.common_dir);
+    repo.git(&["update-ref", "HEAD", "HEAD^"]);
+    engine.flush(touched(&[&heads]));
+    assert_eq!(events(&host), vec![vec!["head", "refs"]]);
+    engine.flush(touched(&[&layout.git_dir]));
+    assert!(events(&host).is_empty());
+}
+
+#[test]
 fn staging_alone_reports_only_the_index_and_noise_in_git_reports_nothing() {
     let repo = TestRepo::new();
     let (mut engine, host, key, layout) = engine_for(&repo);

@@ -665,7 +665,7 @@ impl<H: Host> Engine<H> {
                     }
                 }
             }
-            if check_git_files {
+            if check_git_files || refs_touched {
                 if let Some(watch) = self.repos.get_mut(&repo) {
                     let now = Stamps::read(&watch.layout);
                     let moved = now.diff(&watch.stamps);
