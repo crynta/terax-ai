@@ -234,6 +234,21 @@ fn a_reused_rename_source_opens_the_untracked_file() {
 
 #[cfg(unix)]
 #[test]
+fn a_multiline_symlink_target_has_the_same_count_in_the_summary_and_patch() {
+    let repo = TestRepo::new();
+    std::os::unix::fs::symlink("first\nsecond", repo.root.join("link")).unwrap();
+    let scope = GitDiffScope::Unstaged;
+    let list = diff_summary(&repo.registry, &repo.path(), &scope, &repo.ws).unwrap();
+    let file = crate::modules::git::review_tests::file_diff(&repo, &scope, "link");
+    assert_eq!(list.files.len(), 1);
+    assert!(list.files[0].symlink && file.symlink);
+    assert_eq!(file.hunks[0].added, 2);
+    assert_eq!(file.added, file.hunks[0].added);
+    assert_eq!(list.files[0].added, file.added);
+}
+
+#[cfg(unix)]
+#[test]
 fn reviewing_a_symlink_does_not_offer_its_target_as_an_apply_hunk() {
     let repo = TestRepo::new();
     std::os::unix::fs::symlink("README.md", repo.root.join("link")).unwrap();
@@ -402,6 +417,32 @@ fn a_second_edit_invalidates_add_delete_and_rename_counts() {
         repo.write(path, later);
         assert!(review_patch(&root, &scope, &facts).is_err(), "{path}");
     }
+}
+
+#[test]
+fn a_combined_conflict_patch_cannot_look_complete_without_its_lines() {
+    let repo = TestRepo::new();
+    let path = "README.md";
+    repo.write(path, "left\n");
+    repo.commit_all("left");
+    repo.write(path, "right\n");
+    repo.commit_all("right");
+    repo.git(&["read-tree", "-m", "HEAD~2", "HEAD", "HEAD~1"]);
+    repo.write(path, "changed\nagain\n");
+    let scope = GitDiffScope::Unstaged;
+    let file = diff_file(
+        &repo.registry,
+        &repo.path(),
+        &scope,
+        path,
+        None,
+        false,
+        &repo.ws,
+    )
+    .unwrap();
+    assert_eq!(file.status, FileStatus::Unmerged);
+    assert_eq!((file.added, file.removed), (2, 1));
+    assert!(file.truncated && !file.unchanged);
 }
 
 #[test]
