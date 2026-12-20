@@ -10,7 +10,8 @@ use super::*;
 
 const HOST: &str = "github.com";
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const TITLE: &str = "--draft \"quoted\" 'one'\nDeuxième ligne \u{65e5}\u{672c}\u{8a9e} $(echo ignored)";
+const TITLE: &str =
+    "--draft \"quoted\" 'one'\nDeuxième ligne \u{65e5}\u{672c}\u{8a9e} $(echo ignored)";
 const BODY: &str = "First line\r\n\n\"quoted\" body\nRésumé \u{65e5}\u{672c}\u{8a9e}\n";
 
 struct Fixture {
@@ -694,6 +695,34 @@ fn superseded_runs_do_not_hide_distinct_workflows_or_events() {
         checks.iter().map(|c| c.state).collect::<Vec<_>>(),
         [CheckState::Passed, CheckState::Skipped, CheckState::Failed]
     );
+}
+
+#[test]
+fn suite_creation_cannot_order_an_unstarted_retry() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    let cli = f.cli();
+    let suite = json!({"app":{"id":"app"}, "createdAt":"2026-01-01T10:00:00Z"});
+    let old = json!({
+        "name":"unit", "status":"COMPLETED", "conclusion":"SUCCESS",
+        "startedAt":"2026-01-01T10:05:00Z", "checkSuite":suite
+    });
+    let pending = json!({
+        "name":"unit", "status":"QUEUED", "startedAt":null, "checkSuite":suite
+    });
+    for rows in [json!([old, pending]), json!([pending, old])] {
+        let service = PullRequestService::default();
+        let mut pr = row(9, "main", "OPEN");
+        pr["statusCheckRollup"] = rows.clone();
+        f.respond("list", json!([pr]));
+        f.respond("view", json!({"headRefOid":SHA,"statusCheckRollup":rows}));
+        f.respond("checks", json!([page(SHA, rows, false)]));
+        let branches = pulls::for_branches(&cli, &service, None, vec!["main".into()]).unwrap();
+        let counts = &branches[0].pull_request.as_ref().unwrap().checks;
+        let details = checks::for_pull_request(&cli, &service, None, 9, Some(SHA.into())).unwrap();
+        assert_eq!((counts.passed, counts.running, details.len()), (1, 1, 2));
+        assert!(details.iter().any(|c| c.state == CheckState::Running));
+    }
 }
 
 #[test]
