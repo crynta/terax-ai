@@ -182,3 +182,99 @@ fn a_deleted_base_is_not_a_clean_comparison() {
     )
     .is_err());
 }
+
+#[test]
+fn a_skipped_worktree_path_cannot_make_a_checkpoint_comparison_clean() {
+    let repo = TestRepo::new();
+    repo.git(&["init", "-q", "nested"]);
+    let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let snapshot = checkpoint::snapshot_tree(&root, false).unwrap();
+    assert_eq!(
+        snapshot.tree,
+        repo.git(&["rev-parse", "HEAD^{tree}"]).trim()
+    );
+    assert!(!snapshot.unstable_paths.is_empty());
+    let error = resolve_endpoint(&root, &CheckpointEndpoint::Worktree { tree: None }).unwrap_err();
+    assert!(error.to_string().contains("unreadable-files"));
+}
+
+#[test]
+fn a_staged_deletion_and_its_replacement_need_separate_scopes() {
+    let repo = TestRepo::new();
+    let path = "README.md";
+    repo.git(&["rm", "--cached", path]);
+    repo.write(path, "replacement\n");
+    let read = |scope| {
+        diff_file(
+            &repo.registry,
+            &repo.path(),
+            &scope,
+            path,
+            None,
+            true,
+            &repo.ws,
+        )
+    };
+    let all = GitDiffScope::Uncommitted;
+    assert!(diff_summary(&repo.registry, &repo.path(), &all, &repo.ws).is_err());
+    assert!(read(all).is_err());
+    let deletion = read(GitDiffScope::Staged).unwrap();
+    assert_eq!(deletion.status, FileStatus::Deleted);
+    assert_eq!(deletion.contents.unwrap().original, "# demo\n");
+    let replacement = read(GitDiffScope::Unstaged).unwrap();
+    assert_eq!(replacement.status, FileStatus::Untracked);
+    assert_eq!(replacement.contents.unwrap().modified, "replacement\n");
+    assert_eq!(repo.read(path), "replacement\n");
+    assert!(repo.git(&["ls-files", "--", path]).is_empty());
+}
+
+#[test]
+fn stable_ident_and_crlf_conversions_keep_the_git_patch_available() {
+    let repo = TestRepo::new();
+    let path = "README.md";
+    repo.write(".gitattributes", "README.md ident text eol=crlf\n");
+    repo.write(path, "$Id$\r\nold\r\n");
+    repo.commit_all("attributes");
+    let id = repo.git(&["rev-parse", ":README.md"]);
+    let raw = format!("$Id: {} $\r\nnew\r\n", id.trim());
+    repo.write(path, &raw);
+    let file = diff_file(
+        &repo.registry,
+        &repo.path(),
+        &GitDiffScope::Unstaged,
+        path,
+        None,
+        true,
+        &repo.ws,
+    )
+    .unwrap();
+    assert!(!file.unchanged && !file.truncated);
+    assert_eq!((file.added, file.removed), (1, 1));
+    assert_eq!(file.hunks[0].lines[0].text, b"$Id$");
+    if let Some(contents) = file.contents {
+        assert_eq!(contents.modified, raw);
+    } else {
+        assert!(file.contents_omitted.is_some());
+    }
+}
+
+#[test]
+fn binary_reads_and_large_file_probes_use_both_untracked_budgets() {
+    let repo = TestRepo::new();
+    let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let limit = UNTRACKED_COUNT_FILE_MAX as usize;
+    repo.write_bytes("full", &vec![0; limit]);
+    repo.write_bytes("part", &vec![0; limit - diff::BINARY_SNIFF_BYTES]);
+    repo.write_bytes("large", &vec![0; limit + 1]);
+    repo.write("later", "later\n");
+    let mut paths = vec!["full".to_string(); (UNTRACKED_COUNT_TOTAL_BYTES as usize / limit) - 1];
+    paths.extend(["part", "large", "later"].map(str::to_string));
+    let files = summarize_untracked(&root, &paths);
+    assert!(files[..files.len() - 1].iter().all(|f| f.binary));
+    assert!(files.last().unwrap().approximate);
+
+    let paths = vec!["large".to_string(); UNTRACKED_COUNT_FILES + 1];
+    let files = summarize_untracked(&root, &paths);
+    assert!(files[..UNTRACKED_COUNT_FILES].iter().all(|f| f.binary));
+    assert!(files[UNTRACKED_COUNT_FILES].approximate);
+}

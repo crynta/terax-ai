@@ -334,6 +334,34 @@ fn matching_live_text_keeps_line_numbers_and_final_newlines() {
 }
 
 #[test]
+fn complete_patches_also_cover_unchanged_lines_and_pure_renames() {
+    let patch = parse_unified(b"@@ -2 +2 @@\n-b\n+B\n@@ -4 +4 @@\n-d\n+D\n").remove(0);
+    let original = "a\nb\nc\nd\ne\n";
+    assert!(patch.matches_contents(original, "a\r\nB\r\nc\r\nD\r\ne\r\n"));
+    for changed in ["x\nB\nc\nD\ne\n", "a\nB\nx\nD\ne\n", "a\nB\nc\nD\ne"] {
+        assert!(!patch.matches_contents(original, changed), "{changed:?}");
+    }
+    let rename = parse_unified(b"diff --git a/x b/y\nrename from x\nrename to y\n").remove(0);
+    assert!(rename.matches_contents(original, original));
+    assert!(!rename.matches_contents(original, "later\n"));
+}
+
+#[test]
+fn a_conflict_and_its_worktree_edit_count_once() {
+    let files = parse_raw_numstat_z(&raw(&[
+        ":000000 100644 0000000 0000000 U",
+        "file",
+        ":100644 100644 4804f74 0000000 M",
+        "file",
+        "0\t0\tfile",
+        "4\t0\tfile",
+    ]));
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].status, FileStatus::Unmerged);
+    assert_eq!((totals(&files).added, totals(&files).removed), (4, 0));
+}
+
+#[test]
 fn incomplete_counts_do_not_mean_binary_or_zero_changes() {
     let record = ":100644 100644 aaa bbb M";
     for fields in [
