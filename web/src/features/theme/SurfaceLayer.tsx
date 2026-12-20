@@ -102,7 +102,7 @@ export function SurfaceLayer(props: {
             style={{
               position: "fixed",
               inset: "0",
-              "z-index": 30,
+              "z-index": 45,
               "pointer-events": "none",
               "background-image":
                 frame() === "hidden"
