@@ -90,17 +90,23 @@ export function statusTone(code: string): string {
   }
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export function highlight(text: string, query: string): JSX.Element {
   if (!query) return text;
-  const idx = text.toLowerCase().indexOf(query.toLowerCase());
-  if (idx === -1) return text;
+  const match = new RegExp(escapeRegExp(query), "i").exec(text);
+  if (!match) return text;
+  const start = match.index;
+  const end = start + match[0].length;
   return (
     <>
-      {text.slice(0, idx)}
+      {text.slice(0, start)}
       <mark class="rounded-sm bg-primary/25 px-0.5 text-foreground">
-        {text.slice(idx, idx + query.length)}
+        {text.slice(start, end)}
       </mark>
-      {text.slice(idx + query.length)}
+      {text.slice(end)}
     </>
   );
 }
