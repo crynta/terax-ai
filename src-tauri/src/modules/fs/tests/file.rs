@@ -233,6 +233,8 @@ fn pdf_detection_requires_a_matching_extension_and_header() {
         ("README", header),
         ("notes.pdf", "plain text"),
         ("header-only.pdf", header),
+        ("example.pdf", "%PDF-1.7\nThe trailer ends with %%EOF\n"),
+        ("markers.pdf", "%PDF-1.7\nNo document here\n%%EOF\n"),
         ("example.pdf", "%PDF-1.7 is the header\n%%EOF\n"),
         ("notes.pdf", "%PDF-example"),
     ] {
