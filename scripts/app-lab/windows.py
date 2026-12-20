@@ -78,6 +78,7 @@ def capture(app, server, report, scenario, started, wall_ms, churn):
                 continue
             try:
                 received = time.perf_counter() - started
+                received_wall_ms = time.time_ns() / 1e6
                 row = phase(event, app.pid, scenario)
                 require_loopback()
                 label = row["phase"]
@@ -87,7 +88,7 @@ def capture(app, server, report, scenario, started, wall_ms, churn):
                     next_sample = time.perf_counter() + 1
                     startup = event["tWall"] - wall_ms - (event["uptimeMs"] - event["observedMs"])
                     require(0 < startup <= received * 1000 + 20
-                            and abs(time.time_ns() / 1e6 - wall_ms - received * 1000) < 100,
+                            and abs(received_wall_ms - wall_ms - received * 1000) < 100,
                             "Wall and monotonic clocks disagree")
                     report["startup"] = {
                         "launchToBufferEstimateMs": round(startup, 2),

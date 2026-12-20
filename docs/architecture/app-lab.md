@@ -49,8 +49,10 @@ model and the installed surface. Model and surface readiness are elapsed
 milliseconds from the start of that initialization attempt. A failed
 native attempt stops qualification and reports its duration. The adapted
 control must have started directly on WASM. The two explicit native modes
-also require the named renderer. A WebGL replacement records the stage
-and elapsed time when it succeeded. Hidden panes count too.
+also require the named renderer. If WebGPU is unavailable at selection,
+fails to initialize or fails later, the report records the stage and the
+time when WebGL was ready. The comparison rechecks every saved pane,
+including hidden panes, against the requested mode and PTY IDs.
 
 | Scenario | Workload |
 |---|---|

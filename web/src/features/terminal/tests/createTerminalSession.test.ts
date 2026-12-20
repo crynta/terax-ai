@@ -57,6 +57,8 @@ describe("Solid terminal session adapter", () => {
     it("records an unavailable WebGPU backend when the leaf is created", () => {
       vi.stubGlobal("navigator", { userAgent: "Windows" });
       setSettings({ ...defaults, terminalRenderer: "webgpu" });
+      flush();
+      expect(getSettings().terminalRenderer).toBe("webgpu");
       const [container, setContainer] = createSignal<HTMLDivElement>();
       const dispose = createRoot((dispose) => {
         createTerminalSession({

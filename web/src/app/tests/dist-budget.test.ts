@@ -474,6 +474,7 @@ describe("built startup graph", () => {
       "benchCore",
       "benchNativeFailureMs",
       "benchRendererFallback",
+      "benchWebGpuUnavailable",
       // The smoothness probe's seam (src/bench/smoothHooks.ts): product code reports to it
       // only behind __TERAX_BENCH__, and the lookup itself is gated too.
       "__teraxSmooth",

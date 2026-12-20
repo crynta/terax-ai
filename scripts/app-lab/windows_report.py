@@ -21,9 +21,9 @@ def distribution(value):
     return {"n": n, "p50": low, "p95": high}
 
 
-def pane_origin(session, scenario):
+def pane_origin(session, scenario, *, saved=False):
     pty, leaf = session.get("pty"), session.get("leafId")
-    origin = session.get("origin")
+    origin = session if saved else session.get("origin")
     require(type(pty) is int and pty > 0 and type(leaf) is int and leaf >= 0
             and isinstance(origin, dict), "Missing terminal model observation")
     core, renderer = origin.get("core"), origin.get("renderer")
@@ -38,14 +38,31 @@ def pane_origin(session, scenario):
         require(core == "adapted" and number(failure), "Inconsistent native fallback")
         raise RuntimeError(f"PTY {pty} used adapted after native initialization failed at {failure} ms")
     require(core == scenario.get("expectedCore"), f"Unexpected terminal core on PTY {pty}")
-    require(scenario.get("expectedRenderer") in (None, renderer),
-            f"Unexpected renderer on PTY {pty}: {renderer}")
     require((reason is None and at is None) or
-            (renderer == "ghostty-webgl" and reason in ("webgpu-init", "webgpu-attach", "webgpu-recovery")
+            (renderer == "ghostty-webgl" and reason in
+             ("webgpu-unavailable", "webgpu-init", "webgpu-attach", "webgpu-recovery")
              and number(at) and at >= surface_ms), "Inconsistent renderer fallback")
+    detail = f" ({reason} at {at} ms)" if reason else ""
+    require(scenario.get("expectedRenderer") in (None, renderer),
+            f"Unexpected renderer on PTY {pty}: {renderer}{detail}")
     return {"pty": pty, "leafId": leaf, "core": core, "renderer": renderer,
             "modelReadyMs": model_ms, "surfaceReadyMs": surface_ms, "nativeFailureMs": failure,
             "rendererFallback": reason, "rendererFallbackMs": at}
+
+
+def pane_count(scenario, label):
+    closed = scenario.get("manualLifecycle") and label in ("closed", "end+10s", "end+30s", "done")
+    if label == "shell-ready" or closed:
+        return 1
+    return {"tabs": 10, "agents-steady": 10, "split-drag": 2}.get(scenario["name"], 1)
+
+
+def check_panes(panes, expected, renderer):
+    ids = [pane["pty"] for pane in panes]
+    require(len(panes) == len(set(ids)) == len({p["leafId"] for p in panes}) == expected,
+            "Missing or duplicate terminal observation")
+    require(all(p["renderer"] == renderer for p in panes), "The active renderer could not be established")
+    return ids
 
 
 def phase(event, app_pid, scenario):
@@ -70,15 +87,10 @@ def phase(event, app_pid, scenario):
         require(abs(native["width"] - 1200 * scale) <= 1 and abs(native["height"] - 800 * scale) <= 1,
                 "The window did not keep its requested size")
     sessions = diag["ghosttySessions"]
-    closed = manual and label in ("closed", "end+10s", "end+30s", "done")
-    expected = 1 if label == "shell-ready" or closed else {
-        "tabs": 10, "agents-steady": 10, "split-drag": 2,
-    }.get(scenario["name"], 1)
+    expected = pane_count(scenario, label)
     visible = sum(s["visible"] for s in sessions)
     require(len(sessions) == expected
-            and len({s["pty"] for s in sessions}) == expected
-            and all(type(s["pty"]) is int and s["pty"] > 0 and not s["shellExited"]
-                    and not s["startupError"] and not s["rendererError"] for s in sessions)
+            and all(not s["shellExited"] and not s["startupError"] and not s["rendererError"] for s in sessions)
             and (background or visible == (2 if expected == 2 else 1)), "The live PTY layout changed")
     if label.startswith("switch-"):
         require(any(tab["active"] and tab["id"] == event["tab"] for tab in diag["tabs"]),
@@ -87,13 +99,12 @@ def phase(event, app_pid, scenario):
         require(event["expanded"] == scenario["fsSourceDirs"], "The fixture folders were not visible")
     renderers = diag["surfaceBackends"]
     panes = sorted((pane_origin(s, scenario) for s in sessions), key=lambda s: s["pty"])
-    require(len({pane["leafId"] for pane in panes}) == expected, "A live pane was counted twice")
-    require(len(renderers) == 1 and all(p["renderer"] == renderers[0] for p in panes),
-            "The active renderer could not be established")
+    require(len(renderers) == 1, "The active renderer could not be established")
+    ids = check_panes(panes, expected, renderers[0])
     result = {
         "phase": label, "ptys": expected, "visible": visible, "scale": scale,
         "width": native["width"], "height": native["height"], "webview2": native["webview2"],
-        "renderer": renderers[0], "ptyIds": [p["pty"] for p in panes], "panes": panes,
+        "renderer": renderers[0], "ptyIds": ids, "panes": panes,
     }
     if label in ("minimized", "restored"):
         require(number(event["hiddenMs"]) and event["hiddenMs"] >= 10000, "Short background interval")
@@ -146,6 +157,13 @@ def nodes(sample):
 
 def metrics(scenario, samples, series):
     require([s["phase"] for s in samples] == phases(scenario), "Missing or out-of-order lab phases")
+    for row in samples:
+        count = pane_count(scenario, row["phase"])
+        panes = row.get("panes")
+        require(row.get("ptys") == count and isinstance(panes, list) and len(panes) == count
+                and all(isinstance(pane, dict) for pane in panes), "Incomplete saved terminal layout")
+        checked = [pane_origin(pane, scenario, saved=True) for pane in panes]
+        require(check_panes(checked, count, row["renderer"]) == row.get("ptyIds"), "Terminal IDs do not match")
     by_name = {s["phase"]: s for s in samples}
     loaded = samples[1]
     require(samples[0]["ptyIds"][0] in loaded["ptyIds"], "The first terminal was replaced")

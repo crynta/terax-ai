@@ -83,7 +83,11 @@ export type GhosttySession = {
   nativeInitFailed: boolean;
   benchCore?: TerminalCoreKind;
   benchNativeFailureMs?: number;
-  benchRendererFallback?: "webgpu-init" | "webgpu-attach" | "webgpu-recovery";
+  benchRendererFallback?:
+    | "webgpu-unavailable"
+    | "webgpu-init"
+    | "webgpu-attach"
+    | "webgpu-recovery";
   benchRendererFallbackMs?: number;
   readonly blocksEnabled: boolean;
   initialCwd: string | undefined;
@@ -162,6 +166,7 @@ type Attachment = {
   leafId: number;
   tabId?: number;
   backend: GhosttyBackend;
+  benchWebGpuUnavailable?: boolean;
   container: HTMLDivElement | null;
   initialCwd?: string;
   blocks: boolean;
@@ -190,6 +195,9 @@ export function mountGhosttySession(options: Attachment) {
     blocks,
   );
   session.services = services;
+  if (__TERAX_BENCH__ && options.benchWebGpuUnavailable) {
+    session.benchRendererFallback = "webgpu-unavailable";
+  }
   session.tabId = options.tabId;
   session.container = container;
   session.callbacks = callbacks;
@@ -839,8 +847,10 @@ async function initializeSessionGeneration(
   mark("surfaceReadyMs");
   session.surface = surface;
   if (__TERAX_BENCH__) {
-    session.benchRendererFallback = webGpuError ? "webgpu-init" : undefined;
-    session.benchRendererFallbackMs = webGpuError
+    if (session.benchRendererFallback !== "webgpu-unavailable") {
+      session.benchRendererFallback = webGpuError ? "webgpu-init" : undefined;
+    }
+    session.benchRendererFallbackMs = session.benchRendererFallback
       ? (startup.surfaceReadyMs ?? undefined)
       : undefined;
   }
