@@ -339,22 +339,16 @@ pub fn unstage(
     if paths.is_empty() {
         return Ok(());
     }
-    let mut resolved = Vec::with_capacity(paths.len());
     for path in paths {
         resolve_within_repo(&repo_root.local_path, path)?;
         if path.starts_with(['/', '\\']) {
             return Err(GitError::InvalidPath(path.clone()));
         }
-        resolved.push(format!(":(literal){path}"));
-    }
-    let mut reset_args: Vec<OsString> = vec!["reset".into(), "HEAD".into(), "--".into()];
-    for p in &resolved {
-        reset_args.push(p.clone().into());
     }
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
-        reset_args,
+        unstage_args(&["reset", "HEAD"], paths),
         DEFAULT_TIMEOUT_SECS,
     )?;
     if output.exit_code == Some(0) {
@@ -363,17 +357,21 @@ pub fn unstage(
     if !looks_like_no_head(&output) {
         return ensure_success(&output, "git reset failed");
     }
-    let mut rm_args: Vec<OsString> = vec!["rm".into(), "--cached".into(), "-r".into(), "--".into()];
-    for p in &resolved {
-        rm_args.push(p.clone().into());
-    }
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
-        rm_args,
+        unstage_args(&["rm", "--cached", "-r"], paths),
         DEFAULT_TIMEOUT_SECS,
     )?;
     ensure_success(&output, "git rm --cached failed")
+}
+
+fn unstage_args(command: &[&str], paths: &[String]) -> Vec<String> {
+    let mut args = vec!["--no-literal-pathspecs".to_owned()];
+    args.extend(command.iter().copied().map(str::to_owned));
+    args.push("--".into());
+    args.extend(paths.iter().map(|path| format!(":(literal){path}")));
+    args
 }
 
 fn looks_like_no_head(output: &GitOutput) -> bool {
@@ -1380,6 +1378,30 @@ mod tests {
             repo.git(&["diff", "--cached", "--name-only"]).trim(),
             "new1.md"
         );
+    }
+
+    #[test]
+    fn unstage_handles_inherited_literal_pathspecs() {
+        let repo = crate::modules::git::testutil::TestRepo::new();
+        repo.write("new[1].md", "target");
+        repo.write("new1.md", "other");
+        for command in [&["reset", "HEAD"][..], &["rm", "--cached", "-r"]] {
+            repo.git(&["add", "--", "."]);
+            let output = crate::modules::git::testutil::git_command(&repo.root, &[])
+                .env("GIT_LITERAL_PATHSPECS", "1")
+                .args(unstage_args(command, &["new[1].md".into()]))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                repo.git(&["diff", "--cached", "--name-only"]).trim(),
+                "new1.md"
+            );
+        }
     }
 
     #[test]
