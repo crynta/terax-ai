@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from copy import deepcopy
 import ctypes
 import http.client
 import json
@@ -62,8 +63,13 @@ class Measurements(unittest.TestCase):
         row = phase(data, 41, windows.workload("idle", "adapted"))
         self.assertEqual(row["panes"][0], {"pty": 1, "leafId": 10, **observed})
         observed.update(core="native")
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, "webgpu-init at 4 ms"):
             phase(data, 41, windows.workload("idle", "native-webgpu"))
+        observed.update(rendererFallback="webgpu-unavailable")
+        with self.assertRaisesRegex(RuntimeError, "webgpu-unavailable at 4 ms"):
+            phase(data, 41, windows.workload("idle", "native-webgpu"))
+        self.assertEqual(phase(data, 41, windows.workload("idle"))["panes"][0]["rendererFallback"],
+                         "webgpu-unavailable")
         observed.update(rendererFallback=None, rendererFallbackMs=None)
         self.assertEqual(phase(data, 41, windows.workload("idle", "native-webgl"))["renderer"],
                          "ghostty-webgl")
@@ -139,6 +145,16 @@ class Measurements(unittest.TestCase):
             self.assertIn("cpuPercentOneCore", app_report.compare([loaded, loaded], [loaded]))
             self.assertIn("Windows", app_report.summarize(loaded))
             self.assertTrue(app_report.experiment_row(loaded))
+            for change in ({"core": "adapted"}, {"renderer": "ghostty-webgpu"}, {"pty": 99},
+                           {"leafId": 10}, {"nativeFailureMs": 1}, None):
+                changed = deepcopy(loaded)
+                for sample in changed["samples"][1:]:
+                    if change is None:
+                        sample["panes"].pop()
+                    else:
+                        sample["panes"][-1].update(change)
+                with self.subTest(change=change), self.assertRaises(RuntimeError):
+                    app_report.compare([loaded], [changed])
             different = {**loaded, "sourceRevision": "b" * 40, "appBinarySha256": "4" * 64}
             self.assertIn("cpuPercentOneCore", app_report.compare([loaded], [different, different]))
             for other in ({"sourceRevision": "b" * 40}, {"appBinarySha256": "4" * 64}):
@@ -264,7 +280,7 @@ class Measurements(unittest.TestCase):
             def get(self, timeout):
                 data = event(["shell-ready", "setup-complete"][self.seen])
                 data["native"]["browserPid"] += self.seen
-                data["tWall"] = time.time_ns() / 1e6
+                data["tWall"] = clock.time_ns() / 1e6
                 return data, self, {}
 
             def set(self):
@@ -272,9 +288,17 @@ class Measurements(unittest.TestCase):
 
         app = Fake()
         app.events = app
-        with self.assertRaisesRegex(RuntimeError, "browser restarted"):
+        with patch("windows.time") as clock, self.assertRaisesRegex(RuntimeError, "browser restarted"):
+            clock.perf_counter.return_value = 10.0
+            clock.time_ns.return_value = 10_000_000_000
+
+            def slow_probe():
+                clock.time_ns.return_value += 200_000_000
+                clock.perf_counter.return_value += 0.2
+
+            offline.side_effect = slow_probe
             windows.capture(app, app, {"samples": [], "series": []}, windows.workload("idle"),
-                            time.perf_counter() - 0.1, time.time_ns() / 1e6 - 100, None)
+                            clock.perf_counter() - 0.1, clock.time_ns() / 1e6 - 100, None)
         self.assertEqual(app.seen, 2)
         self.assertEqual(offline.call_count, 2)
 

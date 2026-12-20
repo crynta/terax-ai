@@ -53,6 +53,38 @@ afterEach(() => {
 });
 
 describe("Solid terminal session adapter", () => {
+  if (__TERAX_BENCH__) {
+    it("records an unavailable WebGPU backend when the leaf is created", () => {
+      vi.stubGlobal("navigator", { userAgent: "Windows" });
+      setSettings({ ...defaults, terminalRenderer: "webgpu" });
+      const [container, setContainer] = createSignal<HTMLDivElement>();
+      const dispose = createRoot((dispose) => {
+        createTerminalSession({
+          container,
+          leafId: 12,
+          tabId: 9,
+          visible: () => true,
+          focused: () => true,
+          blocks: false,
+        });
+        return dispose;
+      });
+      try {
+        setSettings(defaults);
+        setContainer(document.createElement("div"));
+        flush();
+        expect(session.mount).toHaveBeenCalledWith(
+          expect.objectContaining({
+            backend: "ghostty-webgl",
+            benchWebGpuUnavailable: true,
+          }),
+        );
+      } finally {
+        dispose();
+      }
+    });
+  }
+
   it("updates a single session as focus, visibility and settings change", () => {
     const frame = vi.fn((apply: FrameRequestCallback) => {
       apply(0);
