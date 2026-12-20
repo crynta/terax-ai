@@ -14,6 +14,7 @@ import {
   clearGhosttySession,
   disposeGhosttySession,
   ghosttyPtyIdForLeaf,
+  whenGhosttySessionReady,
 } from "@/features/terminal/ghostty/ghosttySession";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import {
@@ -178,9 +179,11 @@ export function createTerminalFeature(options: {
     launch,
     pathDrop: drop,
     async shellName(leafId: number): Promise<string | null> {
+      if (!(await whenGhosttySessionReady(leafId))) return null;
       const pty = ghosttyPtyIdForLeaf(leafId);
       if (pty === null) return null;
       const program = await commands.ptySessionShell(pty).catch(() => null);
+      if (ghosttyPtyIdForLeaf(leafId) !== pty) return null;
       const name = program?.split(/[\\/]/).pop()?.replace(/\.exe$/i, "");
       return name || null;
     },
