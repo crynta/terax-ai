@@ -4,7 +4,7 @@ use crate::modules::pty::{
     hub::{Command, Endpoint, Reply},
     session::{self, Host, Session},
     wire::{decode_frames, Ack, Frame, StreamRequest},
-    PresentationClass, PtyState,
+    PaneTarget, PresentationClass, PtyState,
 };
 use portable_pty::PtySize;
 use std::sync::{mpsc, Arc};
@@ -151,6 +151,10 @@ impl Terminal {
 
     fn session(&self) -> Arc<Session> {
         self.state.sessions.read().unwrap()[&self.id].clone()
+    }
+
+    fn local_target(&self) -> Option<PaneTarget> {
+        self.state.pane_target(PANE, Some(self.id))
     }
 
     fn remaining(&self) -> Duration {
@@ -304,6 +308,29 @@ fn closing_while_the_client_starts_never_publishes_the_session() {
 }
 
 #[tokio::test]
+async fn only_the_current_local_launch_can_target_the_workspace() {
+    let shell = Terminal::open("typed");
+    let state = shell.state.clone();
+    let mut guest = Terminal::start(state.clone(), "other", "first", false).unwrap();
+    guest.expect("trust-request");
+    assert_eq!(shell.local_target().unwrap().pty_id, shell.id);
+    assert_eq!(state.pane_pty("other", PANE), Some(guest.id));
+    let guest_before = guest.local_target();
+    state.close_owned_pane(OWNER, PANE);
+    shell.assert_reaped();
+    let replacement = Terminal::start(state, OWNER, "typed", false).unwrap();
+    assert!(shell.local_target().is_none());
+    assert_eq!(replacement.local_target().unwrap().pty_id, replacement.id);
+    let guest_after = guest.local_target();
+    guest.write(b"no\r").await;
+    guest.expect("declined");
+    guest.finish(255);
+    replacement.write(b"exit 0\r").await;
+    replacement.finish(0);
+    assert!(guest_before.is_none() && guest_after.is_none());
+}
+
+#[tokio::test]
 async fn closing_a_busy_client_cannot_retarget_input_to_a_reused_pane() {
     let local = Terminal::open("typed");
     let state = local.state.clone();
@@ -383,13 +410,16 @@ async fn a_slow_reader_receives_input_in_order() {
 async fn only_a_client_started_inside_a_shell_returns_to_that_shell() {
     let mut direct = Terminal::open("disconnect");
     direct.expect("guest-started");
+    let target = direct.local_target();
     direct.write(b"leave\r").await;
     direct.expect("disconnected");
     direct.finish(255);
+    assert!(target.is_none());
 
     let mut shell = Terminal::open("typed");
     shell.write(fixture::TYPED).await;
     shell.expect("guest-started");
+    assert_eq!(shell.local_target().unwrap().pty_id, shell.id);
     shell.write(b"leave\r").await;
     shell.expect("disconnected");
     #[cfg(windows)]
@@ -397,6 +427,7 @@ async fn only_a_client_started_inside_a_shell_returns_to_that_shell() {
     #[cfg(unix)]
     shell.write(b"echo shell-$SHELL_PROOF\r").await;
     shell.expect("shell-retained");
+    assert_eq!(shell.local_target().unwrap().pty_id, shell.id);
     shell.write(b"exit 0\r").await;
     shell.finish(0);
 }
