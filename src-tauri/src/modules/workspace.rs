@@ -534,7 +534,7 @@ pub fn wsl_path_to_host(distro: &str, path: &str) -> PathBuf {
 #[cfg(windows)]
 pub fn decode_command_output(bytes: &[u8]) -> String {
     if let Ok(text) = std::str::from_utf8(bytes) {
-        if !bytes.chunks_exact(2).any(|pair| pair[1] == 0) {
+        if !bytes.as_chunks::<2>().0.iter().any(|pair| pair[1] == 0) {
             return text.to_owned();
         }
     }
@@ -703,7 +703,7 @@ fn distro_names(bytes: &[u8]) -> Result<Vec<String>, String> {
 fn distro_catalog(
     run: &impl Fn(&[&str]) -> Result<Vec<u8>, String>,
 ) -> Result<(Vec<String>, Option<String>), String> {
-    let names = distro_names(&run(&["--list", "--quiet"])?)?;
+    let names = distro_names(&run(&["--list", "--all", "--quiet"])?)?;
     if names.is_empty() {
         return Ok((names, None));
     }
@@ -868,7 +868,7 @@ mod tests {
     ) -> impl Fn(&[&str]) -> Result<Vec<u8>, String> + 'a {
         move |args| {
             let bytes = match args {
-                ["--list", "--quiet"] => names,
+                ["--list", "--all", "--quiet"] => names,
                 ["--list", "--running", "--quiet"] => running,
                 ["--list", "--verbose"] => verbose,
                 _ => panic!("unexpected WSL invocation"),
@@ -944,7 +944,7 @@ mod tests {
     fn default_lookup_accepts_boms_and_skips_the_running_query() {
         let table = "\u{feff}NOM ÉTAT VERSION\r\n* Dev  Team    En cours    2    \r\n";
         let result = default_distro(|args| match args {
-            ["--list", "--quiet"] => Ok(b"\xef\xbb\xbfDev  Team\r\n".to_vec()),
+            ["--list", "--all", "--quiet"] => Ok(b"\xef\xbb\xbfDev  Team\r\n".to_vec()),
             ["--list", "--verbose"] => {
                 Ok(table.encode_utf16().flat_map(u16::to_le_bytes).collect())
             }
@@ -1030,7 +1030,7 @@ mod tests {
     #[test]
     fn a_successful_empty_list_needs_no_more_queries() {
         let query = |args: &[&str]| match args {
-            ["--list", "--quiet"] => Ok(Vec::new()),
+            ["--list", "--all", "--quiet"] => Ok(Vec::new()),
             _ => Err("unexpected query".into()),
         };
         assert!(list_distros(query).unwrap().is_empty());
