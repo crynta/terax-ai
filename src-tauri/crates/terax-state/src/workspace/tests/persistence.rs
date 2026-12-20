@@ -349,6 +349,28 @@ fn explicit_launch_reuses_terminal_by_active_leaf_in_the_active_space() {
 }
 
 #[test]
+fn live_launch_creates_only_one_terminal_in_the_first_local_space() {
+    let mut workspace = Workspace::new();
+    boot_workspace(
+        &mut workspace,
+        BootOptions {
+            default_env: WorkspaceEnv::Wsl {
+                distro: "Ubuntu".into(),
+            },
+            ..BootOptions::default()
+        },
+    )
+    .unwrap();
+    open_live_directory(&mut workspace, "D:/work".into(), 1.0).unwrap();
+    let local = &workspace.spaces[1];
+    assert_eq!(local.meta.env, WorkspaceEnv::Local);
+    assert_eq!(workspace.active_id(), Some(local.meta.id.as_str()));
+    assert_eq!(local.tabs.len(), 1);
+    assert_eq!(terminal(&local.tabs[0]).cwd.as_deref(), Some("D:/work"));
+    assert_eq!(local.active_tab_id, Some(local.tabs[0].id));
+}
+
+#[test]
 fn launch_matching_preserves_literal_posix_backslashes_and_drive_roots() {
     for (saved, target, same) in [
         (r"D:\work\", "D:/work", true),

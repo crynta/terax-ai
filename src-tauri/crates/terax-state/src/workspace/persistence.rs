@@ -542,6 +542,7 @@ fn apply_launch(
                     WorkspaceEnv::Local,
                     now,
                 )?;
+                return Ok(());
             }
         }
     }
@@ -555,8 +556,8 @@ fn apply_launch(
     let space = &workspace.spaces[index];
     let explicit = explicit_launch_dir.is_some();
     let selected = if let Some(cwd) = explicit_launch_dir {
-        let target = comparable_cwd(&cwd);
         let matching_tab = if reuse_terminal {
+            let target = comparable_cwd(&cwd);
             space.tabs.iter().find(|tab| match &tab.kind {
                 TabKind::Terminal(terminal) => terminal
                     .tree
