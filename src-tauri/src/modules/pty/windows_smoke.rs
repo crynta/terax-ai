@@ -186,10 +186,13 @@ async fn smoke_diagnostics(webview: tauri::Webview) -> Result<SmokeDiagnostics, 
             .map_err(|_| "Smoke presentation snapshot timed out")?
             .map_err(|_| "Smoke presentation snapshot unavailable")?;
         for row in &diagnostics.sessions {
-            let class = snapshot
+            let &(current, delivered) = snapshot
                 .get(&row.id)
                 .ok_or("Missing attached smoke terminal")?;
-            classes.insert(row.id, class_name(*class));
+            if delivered != Some(current) {
+                return Err("Smoke delivery did not use the reported class".into());
+            }
+            classes.insert(row.id, class_name(current));
         }
     }
     Ok(SmokeDiagnostics {

@@ -57,6 +57,9 @@ pub(super) enum Endpoint {
     Ack,
 }
 
+#[cfg(all(test, windows))]
+type SmokeClasses = HashMap<u32, (PresentationClass, Option<PresentationClass>)>;
+
 pub(super) enum Command {
     /// A page (re)attaches: new token, previous held poll released, and every
     /// PTY of the webview detached until the new page acknowledges it. When no
@@ -99,7 +102,7 @@ pub(super) enum Command {
     SmokePresentation {
         label: Arc<str>,
         ids: [u32; 10],
-        reply: tokio::sync::oneshot::Sender<HashMap<u32, PresentationClass>>,
+        reply: tokio::sync::oneshot::Sender<SmokeClasses>,
     },
     Request {
         label: Arc<str>,
@@ -184,6 +187,8 @@ struct Entry {
     label: Arc<str>,
     queue: Arc<OutputQueue>,
     reported: PresentationClass,
+    #[cfg(all(test, windows))]
+    last_delivery: Option<PresentationClass>,
     /// Sequence number of the report behind `reported`; 0 until one arrives.
     reported_seq: u64,
     /// The frontend registered a receiver for this PTY on the current stream.
@@ -258,6 +263,8 @@ impl HubCore {
                         label,
                         queue,
                         reported: class,
+                        #[cfg(all(test, windows))]
+                        last_delivery: None,
                         reported_seq: 0,
                         attached: false,
                         failure: None,
@@ -325,7 +332,7 @@ impl HubCore {
                         } else {
                             entry.reported
                         };
-                        Some((id, class))
+                        Some((id, (class, entry.last_delivery)))
                     })
                     .collect();
                 let _ = reply.send(classes);
@@ -351,6 +358,10 @@ impl HubCore {
     fn detach(&mut self, label: &Arc<str>, now: Instant) {
         for entry in self.entries.values_mut().filter(|e| &e.label == label) {
             entry.attached = false;
+            #[cfg(all(test, windows))]
+            {
+                entry.last_delivery = None;
+            }
             entry.nudged = None;
             entry.queue.restart_native(now);
         }
@@ -518,6 +529,11 @@ impl HubCore {
                         body.push_data_with(candidate.id, max, take)
                     };
                     if let Some(bytes) = taken {
+                        #[cfg(all(test, windows))]
+                        {
+                            let entry = self.entries.get_mut(&candidate.id).expect("listed entry");
+                            entry.last_delivery = Some(candidate.class);
+                        }
                         *served += bytes;
                         stats.data_frames += 1;
                         stats.data_bytes += bytes as u64;

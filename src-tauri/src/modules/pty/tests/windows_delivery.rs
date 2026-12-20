@@ -135,7 +135,7 @@ fn native_delivery(focus: &[u32]) {
         } else {
             PresentationClass::Hidden
         };
-        assert_eq!(snapshot.get(id), Some(&expected));
+        assert_eq!(snapshot.get(id), Some(&(expected, None)));
         let text = format!("pty-{id}");
         model.feed(text.as_bytes(), queue);
         let tail = model.intent(NativeIntent::Tail { lines: 4 }).unwrap();
@@ -153,10 +153,16 @@ fn native_delivery(focus: &[u32]) {
     poll(&mut hub, Vec::new(), sent);
     let starts: Vec<_> = focus.iter().map(|&id| Ack { id, bytes: 0 }).collect();
     let initial = native_acks(&rx.try_recv().unwrap(), &starts);
+    let delivered = classes(&mut hub, sent);
+    for id in IDS {
+        let expected = focus.contains(&id).then_some(PresentationClass::Focused);
+        assert_eq!(delivered[&id].1, expected);
+    }
     poll(&mut hub, initial.clone(), sent);
     assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
 
     // Showing a queue schedules its own dirty notice. Only fresh output can trigger this one.
+    let before_feed = Instant::now();
     for (id, queue, model) in &mut panes {
         let state = queue.summary();
         assert_eq!(queue.native_acknowledged(), state.sent);
@@ -166,6 +172,9 @@ fn native_delivery(focus: &[u32]) {
         assert_eq!(tail, Some(format!("pty-{id}-next-{id}")));
     }
     let dirty: Vec<_> = focus.iter().map(|&id| Frame::NativeDirty { id }).collect();
+    let earliest = hub.step(before_feed).expect("small markers must coalesce");
+    assert!(earliest >= before_feed + INTERACTIVE_COALESCE);
+    assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
     let due = Instant::now() + SUSTAINED_COALESCE;
     hub.step(due);
     assert_eq!(decode_frames(&rx.try_recv().unwrap()).unwrap(), dirty);
@@ -223,7 +232,7 @@ fn native_delivery(focus: &[u32]) {
     );
     let snapshot = classes(&mut hub, due);
     for id in IDS {
-        assert_eq!(snapshot[&id], PresentationClass::Occluded);
+        assert_eq!(snapshot[&id].0, PresentationClass::Occluded);
     }
 }
 
