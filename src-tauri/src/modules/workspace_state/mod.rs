@@ -603,3 +603,4 @@ pub(crate) async fn workspace_flush(webview: Webview) -> Result<(), String> {
 mod tests;
 
 pub(crate) mod assistant;
+pub(crate) mod terminal_drop;

@@ -239,6 +239,7 @@ command_group!(
         modules::workspace_state::workspace_command,
         modules::workspace_state::workspace_switch_environment,
         modules::workspace_state::workspace_pane,
+        modules::workspace_state::terminal_drop::terminal_drive_roots,
         modules::workspace_state::workspace_close_plan,
         modules::workspace_state::workspace_close,
         modules::workspace_state::workspace_flush,

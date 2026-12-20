@@ -1,10 +1,22 @@
 import { commands, type WorkspaceEnv } from "@/core/commands";
-import { workspacePath } from "@/core/desktopPaths";
-import { touchesPath } from "@/core/fileReload";
 import { onFileRefresh, worktreePathKey } from "@/core/gitChanges";
-import { parentDir } from "@/core/pathParent";
 import { IS_WINDOWS } from "@/core/platform";
+import { parentDir } from "@/core/pathParent";
+import { touchesPath } from "@/core/fileReload";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+
+function toWorkspacePath(path: string, workspace: WorkspaceEnv | null): string {
+  if (workspace?.kind !== "wsl") return path;
+  const normalized = path.replace(/\\/g, "/");
+  const share = /^\/\/(?:wsl\.localhost|wsl\$)\/([^/]+)/i.exec(normalized);
+  if (share && share[1].toLowerCase() === workspace.distro.toLowerCase()) {
+    return normalized.slice(share[0].length) || "/";
+  }
+  return normalized.replace(
+    /^([a-z]):\//i,
+    (_, drive: string) => `/mnt/${drive.toLowerCase()}/`,
+  );
+}
 
 // Git can report an entire untracked directory as one path ending in "/".
 // Probe the parents of this open file instead of scanning the discard list.
@@ -59,7 +71,7 @@ export function watchPreviewFile(
     track(
       win.listen<{ paths: string[] }>("fs:changed", ({ payload }) => {
         onTouched(
-          payload.paths.map((value) => workspacePath(value, workspace)),
+          payload.paths.map((value) => toWorkspacePath(value, workspace)),
         );
       }),
     ),

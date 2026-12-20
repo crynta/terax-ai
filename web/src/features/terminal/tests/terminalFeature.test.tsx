@@ -1,14 +1,23 @@
-import { commands } from "@/core/commands";
+import { commands, type SpaceView_Serialize } from "@/core/commands";
 import type { PaneContentRegistry } from "@/features/panes/PaneContent";
 import type { PaneCapabilities } from "@/features/panes/paneRuntime";
-import { ghosttyPtyIdForLeaf } from "@/features/terminal/ghostty/ghosttySession";
+import {
+  ghosttyPtyIdForLeaf,
+  pasteIntoGhosttySession,
+} from "@/features/terminal/ghostty/ghosttySession";
 import { cleanup, render } from "@solidjs/testing-library";
-import { type ComponentProps, createSignal, flush, onSettled } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import {
+  type ComponentProps,
+  createRoot,
+  createSignal,
+  flush,
+  onSettled,
+} from "solid-js";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { TerminalPane } from "../TerminalPane";
 import { createTerminalFeature } from "../terminalFeature";
 
-const { handle, search, drop, shell, blocks } = vi.hoisted(() => ({
+const { handle, search, shell, blocks } = vi.hoisted(() => ({
   handle: {
     focus: vi.fn(),
     writeAtPrompt: vi.fn(),
@@ -21,17 +30,16 @@ const { handle, search, drop, shell, blocks } = vi.hoisted(() => ({
   },
   shell: vi.fn(),
   blocks: vi.fn(),
-  drop: { target: () => null },
 }));
 vi.mock("../launchAgentGroup", () => ({
   createAgentGroupLauncher: () => vi.fn(),
 }));
-vi.mock("../terminalFileDrop", () => ({ createTerminalFileDrop: () => drop }));
 vi.mock("@/core/commands", () => ({
   commands: { ptySessionShell: shell, workspacePane: vi.fn(async () => null) },
 }));
 vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
   ghosttyPtyIdForLeaf: vi.fn(),
+  pasteIntoGhosttySession: vi.fn(),
   clearGhosttySession: vi.fn(),
   disposeGhosttySession: vi.fn(),
 }));
@@ -130,6 +138,79 @@ it("routes shell actions to the registered leaf and rechecks focus after looking
   view.getByRole("button", { name: "Exit" }).click();
   expect(close).toHaveBeenCalledWith({ kind: "exitedLeaf", leafId: 12 });
 });
+
+it.each(["stable", "focus", "tab", "space", "distro"])(
+  "delivers a drop to an unfocused split only while its context stays stable (%s)",
+  async (change) => {
+    let spaceId = "work";
+    let distro = "Team A";
+    const tab: Extract<
+      SpaceView_Serialize["tabs"][number],
+      { kind: "terminal" }
+    > = {
+      kind: "terminal",
+      id: 4,
+      title: "Shell",
+      activeLeafId: 12,
+      tree: {
+        kind: "split",
+        id: 11,
+        dir: "row",
+        ratios: [0.5, 0.5],
+        children: [
+          { kind: "leaf", id: 12, slotId: null, cwd: null },
+          { kind: "leaf", id: 13, slotId: null, cwd: null },
+        ],
+      },
+      cwd: null,
+      blocks: false,
+      cold: false,
+      private: false,
+      customTitle: null,
+    };
+    const space: SpaceView_Serialize = {
+      activeTabId: 4,
+      tabs: [tab],
+      tabMru: [4],
+    };
+    const pane = document.body.appendChild(document.createElement("div"));
+    pane.dataset.terminalDropLeaf = "13";
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: () => pane,
+    });
+    const drop = createRoot((dispose) => {
+      onTestFinished(() => {
+        dispose();
+        pane.remove();
+        Reflect.deleteProperty(document, "elementFromPoint");
+      });
+      return createTerminalFeature({
+        space: () => space,
+        spaceId: () => spaceId,
+        environment: () => ({ kind: "wsl", distro }),
+        close: vi.fn(),
+        beginEditorNavigation: vi.fn(),
+        toggleAssistant: vi.fn(),
+      }).pathDrop;
+    });
+    vi.mocked(ghosttyPtyIdForLeaf).mockReturnValue(88);
+    shell.mockResolvedValue("bash");
+    expect(drop.dropPath(["/tmp/file"], 1, 2)).toBe(true);
+    if (change === "focus") tab.activeLeafId = 13;
+    if (change === "tab") space.activeTabId = 5;
+    if (change === "space") spaceId = "second";
+    if (change === "distro") distro = "Team B";
+    await Promise.resolve();
+    expect(shell).toHaveBeenCalledExactlyOnceWith(88);
+    if (change === "stable")
+      expect(pasteIntoGhosttySession).toHaveBeenCalledExactlyOnceWith(
+        13,
+        "/tmp/file ",
+      );
+    else expect(pasteIntoGhosttySession).not.toHaveBeenCalled();
+  },
+);
 
 function renderTerminal() {
   const [focused, setFocused] = createSignal(true);

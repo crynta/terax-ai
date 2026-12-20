@@ -28,6 +28,7 @@ export const commands = {
 	workspaceCommand: (command: WorkspaceCommand_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("workspace_command", { command }, options),
 	workspaceSwitchEnvironment: (spaceId: string, env: WorkspaceEnv, options?: InvokeOptions) => __TAURI_INVOKE<number[]>("workspace_switch_environment", { spaceId, env }, options),
 	workspacePane: (tabId: number, action: PaneAction_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("workspace_pane", { tabId, action }, options),
+	terminalDriveRoots: (tabId: number, leafId: number, ptyId: number, distro: string, drives: string[], options?: InvokeOptions) => __TAURI_INVOKE<string[]>("terminal_drive_roots", { tabId, leafId, ptyId, distro, drives }, options),
 	workspaceClosePlan: (target: CloseTarget, options?: InvokeOptions) => __TAURI_INVOKE<ClosePlan>("workspace_close_plan", { target }, options),
 	workspaceClose: (confirmed: ClosePlan, options?: InvokeOptions) => __TAURI_INVOKE<CloseOutcome>("workspace_close", { confirmed }, options),
 	workspaceFlush: (options?: InvokeOptions) => __TAURI_INVOKE<null>("workspace_flush", undefined, options),

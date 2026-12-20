@@ -1,14 +1,14 @@
 import { commands, type WorkspaceEnv } from "@/core/commands";
-import { workspacePath } from "@/core/desktopPaths";
 import { nativeDropClientPoint } from "@/core/nativeDropPoint";
 import { IS_WINDOWS } from "@/core/platform";
-import { shellDialect } from "@/core/shellQuote";
+import { type ShellDialect, shellDialect } from "@/core/shellQuote";
 import { listenWindowFileDrop } from "@/core/windowFileDrop";
 import {
   ghosttyPtyIdForLeaf,
   pasteIntoGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
 import { formatDroppedPaths } from "@/features/terminal/lib/quoteShellPath";
+import { prepareWslDrop } from "@/features/terminal/lib/wslDrop";
 import { toast } from "@/ui/toast";
 import { isTauri } from "@tauri-apps/api/core";
 import { createSignal, onCleanup, onSettled } from "solid-js";
@@ -19,14 +19,41 @@ function leafAt(x: number, y: number) {
     ?.closest<HTMLElement>("[data-terminal-drop-leaf]");
   if (!leaf) return null;
   const id = Number(leaf.dataset.terminalDropLeaf);
-  return Number.isSafeInteger(id) ? id : null;
+  return Number.isSafeInteger(id) ? { id, element: leaf } : null;
 }
 
+function validPaths(paths: readonly string[]) {
+  if (
+    paths.length &&
+    paths.every((path) => path && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(path))
+  )
+    return true;
+  toast.error("Cannot paste empty paths or paths with control characters.");
+  return false;
+}
+
+type DropFocus = {
+  spaceId: string;
+  tabId: number;
+  activeLeafId: number;
+};
+
+type DropQueue = {
+  input: Element | null;
+  jobs: Array<{
+    current(): boolean;
+    deliver(dialect: ShellDialect): void | Promise<void>;
+  }>;
+};
+
 export function createTerminalFileDrop(
-  options: { workspace?: () => WorkspaceEnv | undefined } = {},
+  options: {
+    workspace?: () => WorkspaceEnv | undefined;
+    focus?: (leaf: number) => DropFocus | undefined;
+  } = {},
 ) {
   const [target, setTarget] = createSignal<number | null>(null);
-  const pending = new Map<number, Promise<string>>();
+  const pending = new Map<number, DropQueue>();
   let active = true;
   onCleanup(() => {
     active = false;
@@ -35,7 +62,7 @@ export function createTerminalFileDrop(
 
   function updateTarget(x: number, y: number) {
     const leaf = leafAt(x, y);
-    setTarget(leaf);
+    setTarget(leaf?.id ?? null);
     return leaf !== null;
   }
 
@@ -43,38 +70,97 @@ export function createTerminalFileDrop(
     setTarget(null);
   }
 
+  async function deliver(id: number, queue: DropQueue) {
+    try {
+      const dialect = shellDialect(await commands.ptySessionShell(id));
+      if (!dialect)
+        throw new Error("File drops are unavailable for this shell.");
+      for (const job of queue.jobs) {
+        if (!job.current()) continue;
+        try {
+          const result = job.deliver(dialect);
+          if (result) await result;
+        } catch (error) {
+          if (job.current()) toast.error(String(error));
+        }
+      }
+    } catch (error) {
+      if (queue.jobs.some((job) => job.current())) toast.error(String(error));
+    } finally {
+      if (pending.get(id) === queue) pending.delete(id);
+    }
+  }
+
   function dropPath(paths: string[], x: number, y: number) {
     clearTarget();
-    const leaf = leafAt(x, y);
-    if (!active || leaf === null || !paths.length) return false;
+    const hit = leafAt(x, y);
+    if (!active || !hit || !paths.length) return false;
+    const { id: leaf, element } = hit;
     const id = ghosttyPtyIdForLeaf(leaf);
     if (id === null) return false;
-    // The shell name lookup can finish after a restart or a tab switch.
-    const isCurrent = () =>
-      active &&
-      ghosttyPtyIdForLeaf(leaf) === id &&
-      document.querySelector(`[data-terminal-drop-leaf="${leaf}"]`) !== null;
-    // Callbacks on the same lookup run in drop order, independently per PTY.
-    const workspace = options.workspace?.();
-    let lookup = pending.get(id);
-    if (!lookup) {
-      lookup = commands.ptySessionShell(id);
-      pending.set(id, lookup);
-      const clear = () => pending.delete(id);
-      void lookup.then(clear, clear);
-    }
-    void lookup
-      .then((shell) => {
-        if (!isCurrent()) return;
-        const dialect = shellDialect(shell);
-        if (dialect === null)
-          throw new Error("File drops are unavailable for this shell.");
-        const converted = paths.map((path) => workspacePath(path, workspace));
-        pasteIntoGhosttySession(leaf, formatDroppedPaths(converted, dialect));
-      })
-      .catch((error: unknown) => {
-        if (isCurrent()) toast.error(String(error));
-      });
+    const focus = options.focus?.(leaf);
+    const origin = options.workspace?.();
+    if (options.focus && (!focus || !origin)) return false;
+    if (!validPaths(paths)) return true;
+
+    const workspace = origin && { ...origin };
+    const input = document.activeElement;
+    const previous = pending.get(id);
+    const queue: DropQueue =
+      previous?.input === input ? previous : { input, jobs: [] };
+    pending.set(id, queue);
+    const focused = document.hasFocus();
+    const isCurrent = () => {
+      if (
+        !active ||
+        !element.isConnected ||
+        element.dataset.terminalDropLeaf !== String(leaf) ||
+        element.closest('[hidden], [inert], [data-pane-hidden="true"]') ||
+        pending.get(id) !== queue ||
+        queue.input !== document.activeElement ||
+        (focused && !document.hasFocus()) ||
+        ghosttyPtyIdForLeaf(leaf) !== id
+      )
+        return false;
+      const next = options.focus?.(leaf);
+      const env = options.workspace?.();
+      return (
+        focus?.spaceId === next?.spaceId &&
+        focus?.tabId === next?.tabId &&
+        focus?.activeLeafId === next?.activeLeafId &&
+        workspace?.kind === env?.kind &&
+        (workspace?.kind !== "wsl" ||
+          (env?.kind === "wsl" && workspace.distro === env.distro))
+      );
+    };
+    queue.jobs.push({
+      current: isCurrent,
+      deliver(dialect) {
+        const paste = (values: string[]) => {
+          if (!isCurrent() || !validPaths(values)) return;
+          const pasted = pasteIntoGhosttySession(
+            leaf,
+            formatDroppedPaths(values, dialect),
+          );
+          if (pasted && element.contains(document.activeElement))
+            queue.input = document.activeElement;
+        };
+        if (workspace?.kind !== "wsl") return paste(paths);
+        const plan = prepareWslDrop(paths, workspace.distro);
+        if (!plan.drives.length) return paste(plan.paths([]));
+        if (!focus) throw new Error("Choose an active WSL terminal.");
+        return commands
+          .terminalDriveRoots(
+            focus.tabId,
+            leaf,
+            id,
+            workspace.distro,
+            plan.drives,
+          )
+          .then((roots) => paste(plan.paths(roots)));
+      },
+    });
+    if (queue.jobs.length === 1) void deliver(id, queue);
     return true;
   }
 

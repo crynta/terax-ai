@@ -1,11 +1,12 @@
-import { workspacePath } from "@/core/desktopPaths";
 import { createExplorerDrag } from "@/features/explorer/drag";
 import { createRoot, flush } from "solid-js";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { prepareWslDrop } from "../lib/wslDrop";
 import { createTerminalFileDrop } from "../terminalFileDrop";
 
 const mocks = vi.hoisted(() => ({
   ptySessionShell: vi.fn(),
+  terminalDriveRoots: vi.fn(),
   ptyForLeaf: vi.fn(),
   paste: vi.fn(),
   error: vi.fn(),
@@ -28,25 +29,30 @@ beforeEach(() => {
 });
 
 it.each([
-  ["C:\\Users\\me\\a b.txt", "/mnt/c/Users/me/a b.txt"],
-  ["D:/work", "/mnt/d/work"],
-  ["\\\\?\\E:\\long path\\file", "/mnt/e/long path/file"],
+  ["C:\\Users\\me\\a b.txt", "/data/c/Users/me/a b.txt"],
+  ["D:/work", "/data/d/work"],
+  ["\\\\?\\E:\\long path\\file", "/data/e/long path/file"],
   ["\\\\?\\UNC\\wsl$\\UBUNTU\\home\\me", "/home/me"],
-  ["\\\\?\\UNC\\elsewhere\\share", "\\\\?\\UNC\\elsewhere\\share"],
   ["\\\\wsl.localhost\\Ubuntu\\home\\me", "/home/me"],
   ["\\\\wsl$\\Ubuntu", "/"],
   ["/home/me", "/home/me"],
   ["/home/me/a\\b", "/home/me/a\\b"],
-  ["\\\\wsl$\\Debian\\home\\me", "\\\\wsl$\\Debian\\home\\me"],
-])("maps the dropped host path %s into the WSL namespace", (path, expected) => {
-  expect(workspacePath(path, { kind: "wsl", distro: "Ubuntu" })).toBe(expected);
+])("maps %s into the selected WSL distribution", (path, expected) => {
+  const drop = prepareWslDrop([path], "Ubuntu");
+  const roots = drop.drives.map((letter) => `/data/${letter.toLowerCase()}`);
+  expect(drop.paths(roots)).toEqual([expected]);
 });
 
-it("leaves dropped paths alone outside a WSL workspace", () => {
-  expect(workspacePath("C:\\Users\\me", { kind: "local" })).toBe(
-    "C:\\Users\\me",
+it("keeps local Windows paths out of the WSL resolver", async () => {
+  const drop = setupPanes({ workspace: () => ({ kind: "local" }) });
+  mocks.ptySessionShell.mockResolvedValue("pwsh.exe");
+  drop.dropPath(["C:\\Users\\me", "\\\\server\\share\\my folder"], 1, 2);
+  await Promise.resolve();
+  expect(mocks.paste).toHaveBeenCalledExactlyOnceWith(
+    7,
+    "C:\\Users\\me '\\\\server\\share\\my folder' ",
   );
-  expect(workspacePath("/home/me", undefined)).toBe("/home/me");
+  expect(mocks.terminalDriveRoots).not.toHaveBeenCalled();
 });
 
 it("targets only terminal leaves, quotes paths for the live shell and drops obsolete results", async () => {
@@ -89,7 +95,7 @@ it("targets only terminal leaves, quotes paths for the live shell and drops obso
   }
 });
 
-function setupPanes() {
+function setupPanes(options?: Parameters<typeof createTerminalFileDrop>[0]) {
   const left = document.body.appendChild(document.createElement("div"));
   const right = document.body.appendChild(document.createElement("div"));
   left.dataset.terminalDropLeaf = "7";
@@ -101,7 +107,7 @@ function setupPanes() {
   mocks.ptyForLeaf.mockImplementation((leaf: number) => leaf + 10);
   const drop = createRoot((dispose) => ({
     dispose,
-    ...createTerminalFileDrop(),
+    ...createTerminalFileDrop(options),
   }));
   onTestFinished(() => {
     drop.dispose();
@@ -109,8 +115,164 @@ function setupPanes() {
     right.remove();
     Reflect.deleteProperty(document, "elementFromPoint");
   });
-  return drop;
+  return { ...drop, left, right };
 }
+
+function setupGuest() {
+  let distro = "Ubuntu";
+  mocks.ptySessionShell.mockResolvedValue("/bin/bash");
+  const drop = setupPanes({
+    workspace: () => ({ kind: "wsl", distro }),
+    focus: () => ({ spaceId: "work", tabId: 4, activeLeafId: 7 }),
+  });
+  return {
+    ...drop,
+    switchDistro() {
+      distro = "Debian";
+    },
+  };
+}
+
+it.each(["stable", "focus", "distro", "pty", "disposed"])(
+  "resolves each drive once and checks the target after a slow WSL lookup (%s)",
+  async (change) => {
+    const drop = setupGuest();
+    let resolve!: (roots: string[]) => void;
+    const pending = new Promise<string[]>((done) => {
+      resolve = done;
+    });
+    mocks.terminalDriveRoots.mockReturnValueOnce(pending);
+    drop.dropPath(["C:\\work\\a b", "d:/résumé", "c:/two"], 1, 2);
+    drop.dropPath(["/home/me"], 1, 2);
+    await vi.waitFor(() =>
+      expect(mocks.terminalDriveRoots).toHaveBeenCalledExactlyOnceWith(
+        4,
+        7,
+        17,
+        "Ubuntu",
+        ["C", "D"],
+      ),
+    );
+    expect(mocks.paste).not.toHaveBeenCalled();
+    if (change === "focus") {
+      drop.right.tabIndex = 0;
+      drop.right.focus();
+    }
+    if (change === "distro") drop.switchDistro();
+    if (change === "pty") mocks.ptyForLeaf.mockReturnValue(18);
+    if (change === "disposed") drop.dispose();
+    resolve(["/media/c", "/disk/D"]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (change === "stable")
+      expect(mocks.paste.mock.calls).toEqual([
+        [7, "'/media/c/work/a b' '/disk/D/résumé' /media/c/two "],
+        [7, "/home/me "],
+      ]);
+    else expect(mocks.paste).not.toHaveBeenCalled();
+    expect(mocks.error).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  "\\\\wsl$\\Debian\\home\\me",
+  "\\\\server\\share",
+  "C:relative",
+  "\\\\?\\UNC\\other\\share",
+  "\\\\.\\C:\\temp",
+  "C:\\..\\outside",
+])(
+  "refuses a mixed drop with an ambiguous WSL source %s before looking up drives",
+  async (path) => {
+    const drop = setupGuest();
+    drop.dropPath(["C:/valid", path], 1, 2);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.paste).not.toHaveBeenCalled();
+    expect(mocks.terminalDriveRoots).not.toHaveBeenCalled();
+    expect(mocks.error).toHaveBeenCalledOnce();
+  },
+);
+
+it("does not substitute a guessed mount after WSL fails", async () => {
+  const drop = setupGuest();
+  mocks.terminalDriveRoots.mockRejectedValueOnce("Drive unavailable");
+  drop.dropPath(["C:/notes", "/tmp/file"], 1, 2);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(mocks.paste).not.toHaveBeenCalled();
+  expect(mocks.error).toHaveBeenCalledOnce();
+});
+
+it.each(["replaced", "hidden", "focus moved"])(
+  "discards a pending drop when the destination changes (%s)",
+  async (change) => {
+    const { left, right, dropPath } = setupPanes();
+    mocks.ptySessionShell.mockResolvedValue("bash");
+    expect(dropPath(["/tmp/file"], 1, 2)).toBe(true);
+    if (change === "replaced") {
+      const replacement = left.cloneNode(true) as HTMLElement;
+      left.replaceWith(replacement);
+      onTestFinished(() => replacement.remove());
+    } else if (change === "hidden") {
+      const tab = document.body.appendChild(document.createElement("div"));
+      tab.append(left);
+      tab.hidden = true;
+      onTestFinished(() => tab.remove());
+    } else {
+      right.tabIndex = 0;
+      right.focus();
+      expect(document.activeElement).toBe(right);
+    }
+    await Promise.resolve();
+    expect(mocks.paste).not.toHaveBeenCalled();
+    expect(mocks.error).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ["NUL", "\x00"],
+  ["line feed", "\n"],
+  ["carriage return", "\r"],
+  ["tab", "\t"],
+  ["escape", "\x1b"],
+  ["delete", "\x7f"],
+  ["C1", "\u0085"],
+])("rejects the entire drop when a path contains %s", async (_, control) => {
+  const { dropPath } = setupPanes();
+  mocks.ptySessionShell.mockResolvedValue("bash");
+  dropPath(["/tmp/valid", `/tmp/a${control}b`], 1, 2);
+  await Promise.resolve();
+  expect(mocks.ptySessionShell).not.toHaveBeenCalled();
+  expect(mocks.paste).not.toHaveBeenCalled();
+});
+
+it("ignores a late shell error when the split is hidden", async () => {
+  const { left, dropPath } = setupPanes();
+  mocks.ptySessionShell.mockRejectedValueOnce("busy");
+  dropPath(["first"], 1, 2);
+  left.dataset.paneHidden = "true";
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(mocks.paste).not.toHaveBeenCalled();
+  expect(mocks.error).not.toHaveBeenCalled();
+});
+
+it("keeps queued paths when the first paste focuses the destination", async () => {
+  const { dropPath, left, right } = setupPanes();
+  left.tabIndex = 0;
+  right.tabIndex = 0;
+  right.focus();
+  mocks.ptySessionShell.mockResolvedValue("bash");
+  mocks.paste.mockImplementationOnce(() => {
+    left.focus();
+    return true;
+  });
+  dropPath(["first"], 1, 2);
+  dropPath(["second"], 1, 2);
+  await Promise.resolve();
+  expect(mocks.paste.mock.calls).toEqual([
+    [7, "first "],
+    [7, "second "],
+  ]);
+});
 
 it("keeps drops ordered in a pane without blocking other sessions", async () => {
   const drop = setupPanes();
@@ -172,10 +334,12 @@ it("routes one native subscription to the terminal or explorer underneath the dr
   });
   mocks.ptyForLeaf.mockReturnValue(13);
   mocks.ptySessionShell.mockResolvedValue("/bin/zsh");
+  mocks.terminalDriveRoots.mockResolvedValue(["/windows/c"]);
   const copy = vi.fn();
   const dispose = createRoot((dispose) => {
     createTerminalFileDrop({
       workspace: () => ({ kind: "wsl", distro: "Ubuntu" }),
+      focus: () => ({ spaceId: "work", tabId: 4, activeLeafId: 7 }),
     });
     createExplorerDrag({
       enabled: () => true,
@@ -204,7 +368,7 @@ it("routes one native subscription to the terminal or explorer underneath the dr
     await vi.waitFor(() =>
       expect(mocks.paste).toHaveBeenCalledExactlyOnceWith(
         7,
-        "/tmp/path '/mnt/c/a b' /home/me ",
+        "/tmp/path '/windows/c/a b' /home/me ",
       ),
     );
     expect(copy).not.toHaveBeenCalled();
