@@ -219,6 +219,7 @@ it("resolves cwd from a focused nested leaf and falls back to tab cwd", () => {
   };
   expect(activeTerminalCwd(terminal)).toBe("/repo/src");
   expect(activeTerminalCwd({ ...terminal, activeLeafId: 6 })).toBe("/repo");
+  expect(activeTerminalCwd({ ...terminal, activeLeafId: 4 })).toBe("/repo");
   expect(activeTerminalCwd(undefined)).toBeNull();
 });
 

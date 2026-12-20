@@ -32,10 +32,11 @@ const OS = IS_MAC
 export type InputMode = "shell" | "ai";
 
 function leafCwd(node: PaneNode, leafId: number): string | null | undefined {
-  if (node.kind === "leaf") return node.id === leafId ? node.cwd : undefined;
+  if (node.kind === "leaf")
+    return node.id === leafId ? (node.cwd ?? null) : undefined;
   for (const child of node.children) {
     const cwd = leafCwd(child, leafId);
-    if (cwd != null) return cwd;
+    if (cwd !== undefined) return cwd;
   }
 }
 
