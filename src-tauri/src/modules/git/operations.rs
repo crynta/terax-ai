@@ -165,8 +165,43 @@ fn status_inner(repo_root: &ResolvedGitDirectory) -> Result<GitStatusSnapshot> {
 }
 
 fn status_listing(output: &GitOutput) -> Result<PorcelainV2> {
-    let stdout = std::str::from_utf8(&output.stdout).unwrap_or("");
-    Ok(parse_porcelain_v2(stdout))
+    let bytes = if output.truncated {
+        let end = output
+            .stdout
+            .iter()
+            .rposition(|byte| *byte == 0)
+            .ok_or_else(incomplete_listing)?;
+        &output.stdout[..=end]
+    } else {
+        &output.stdout
+    };
+    let mut status = parse_porcelain_v2(listing_text(bytes)?);
+    if output.truncated {
+        if status
+            .files
+            .last()
+            .is_some_and(|file| file.original_path.as_deref() == Some(""))
+        {
+            status.files.pop();
+        }
+        if status.files.is_empty() {
+            return Err(incomplete_listing());
+        }
+    }
+    Ok(status)
+}
+
+fn incomplete_listing() -> GitError {
+    GitError::Unsupported("The Git file list is incomplete. Check the changes in the terminal.")
+}
+
+fn listing_text(bytes: &[u8]) -> Result<&str> {
+    if !bytes.is_empty() && !bytes.ends_with(&[0]) {
+        return Err(incomplete_listing());
+    }
+    std::str::from_utf8(bytes).map_err(|_| {
+        GitError::Unsupported("Git returned a non-UTF-8 path. Check the changes in the terminal.")
+    })
 }
 
 /// Files git reports as untracked (and not ignored) under `dir`, or `None` when
@@ -882,14 +917,16 @@ pub fn commit_files(
 }
 
 fn commit_file_listing(output: &GitOutput) -> Result<Vec<GitCommitFileChange>> {
-    let (name_status_bytes, numstat_bytes) = split_name_status_numstat(&output.stdout);
-    let mut files = parse_diff_tree_name_status(name_status_bytes);
-    apply_numstat(&mut files, numstat_bytes);
+    if output.truncated {
+        return Err(incomplete_listing());
+    }
+    let (names, counts) = split_name_status_numstat(listing_text(&output.stdout)?);
+    let mut files = parse_diff_tree_name_status(names);
+    apply_numstat(&mut files, counts);
     Ok(files)
 }
 
-fn split_name_status_numstat(bytes: &[u8]) -> (&[u8], &[u8]) {
-    let s = std::str::from_utf8(bytes).unwrap_or("");
+fn split_name_status_numstat(s: &str) -> (&str, &str) {
     let tokens: Vec<(usize, &str)> = s
         .split('\0')
         .scan(0usize, |off, t| {
@@ -898,7 +935,7 @@ fn split_name_status_numstat(bytes: &[u8]) -> (&[u8], &[u8]) {
             Some((start, t))
         })
         .collect();
-    let mut split_at = bytes.len();
+    let mut split_at = s.len();
     for (idx, tok) in tokens.iter().enumerate() {
         if tok.1.contains('\t') {
             split_at = tok.0;
@@ -909,7 +946,7 @@ fn split_name_status_numstat(bytes: &[u8]) -> (&[u8], &[u8]) {
             break;
         }
     }
-    (&bytes[..split_at], &bytes[split_at..])
+    s.split_at(split_at)
 }
 
 pub fn commit_file_diff(
@@ -1017,8 +1054,7 @@ fn is_remote_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'
 }
 
-fn parse_diff_tree_name_status(bytes: &[u8]) -> Vec<GitCommitFileChange> {
-    let s = std::str::from_utf8(bytes).unwrap_or("");
+fn parse_diff_tree_name_status(s: &str) -> Vec<GitCommitFileChange> {
     let mut tokens = s.split('\0').filter(|t| !t.is_empty());
     let mut files: Vec<GitCommitFileChange> = Vec::new();
     while let Some(status_tok) = tokens.next() {
@@ -1060,8 +1096,7 @@ fn parse_diff_tree_name_status(bytes: &[u8]) -> Vec<GitCommitFileChange> {
     files
 }
 
-fn apply_numstat(files: &mut [GitCommitFileChange], bytes: &[u8]) {
-    let s = std::str::from_utf8(bytes).unwrap_or("");
+fn apply_numstat(files: &mut [GitCommitFileChange], s: &str) {
     let tokens: Vec<&str> = s.split('\0').filter(|t| !t.is_empty()).collect();
     let mut idx = 0;
     while idx < tokens.len() {
