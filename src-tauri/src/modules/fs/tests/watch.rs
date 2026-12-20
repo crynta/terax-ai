@@ -3,6 +3,10 @@ use super::*;
 struct RegistrationBackend(Box<dyn FnMut() + Send>);
 
 impl Backend for RegistrationBackend {
+    fn covers(&self, _: &[PathBuf]) -> bool {
+        true
+    }
+
     fn sync(&mut self, _: &WatchSet) {
         (self.0)();
     }

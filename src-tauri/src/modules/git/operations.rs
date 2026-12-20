@@ -267,28 +267,31 @@ pub fn diff_content(
         _ => None,
     };
 
-    let original = if staged {
-        let spec = original_rel.as_deref().unwrap_or(&rel_path);
-        git_show_text(
-            &repo_root.workspace,
-            &repo_root.git_path,
-            &format!("HEAD:{spec}"),
-        )?
-    } else {
+    let index = || {
         git_show_text(
             &repo_root.workspace,
             &repo_root.git_path,
             &format!(":{rel_path}"),
-        )?
+        )
     };
-    let modified = if staged {
-        git_show_text(
-            &repo_root.workspace,
-            &repo_root.git_path,
-            &format!(":{rel_path}"),
-        )?
+    let (original, modified) = if staged {
+        let modified = index()?;
+        let head = |path: &str| {
+            git_show_text(
+                &repo_root.workspace,
+                &repo_root.git_path,
+                &format!("HEAD:{path}"),
+            )
+        };
+        let mut original = head(&rel_path)?;
+        if matches!(original, TextSource::Missing) && !matches!(modified, TextSource::Missing) {
+            if let Some(previous) = original_rel {
+                original = head(&previous)?;
+            }
+        }
+        (original, modified)
     } else {
-        read_text_file(&worktree_path)?
+        (index()?, read_text_file(&worktree_path)?)
     };
     let patch = diff_inner(&repo_root, Some(&rel_path), staged)?;
     let is_binary =

@@ -72,6 +72,10 @@ impl Notify {
 }
 
 impl Backend for Notify {
+    fn covers(&self, dirs: &[PathBuf]) -> bool {
+        dirs.iter().all(|dir| self.watched.contains(dir))
+    }
+
     fn sync(&mut self, set: &WatchSet) {
         let wanted: HashSet<PathBuf> = set.dir_paths().map(PathBuf::from).collect();
         for gone in self.watched.difference(&wanted) {

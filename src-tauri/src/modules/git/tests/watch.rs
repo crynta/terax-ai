@@ -2,17 +2,26 @@ use super::*;
 use crate::modules::git::testutil::TestRepo;
 
 type Event = (String, Vec<&'static str>);
+type WatchAction = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone, Default)]
 pub(super) struct FakeHost {
     watched: Arc<Mutex<BTreeSet<PathBuf>>>,
     events: Arc<Mutex<Vec<Event>>>,
+    before_watch: Arc<Mutex<Option<WatchAction>>>,
+    refuse: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Host for FakeHost {
-    fn watch(&self, dirs: Vec<PathBuf>) -> std::result::Result<(), String> {
+    fn watch(&self, dirs: Vec<PathBuf>) -> std::result::Result<bool, String> {
+        if self.refuse.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("unavailable".into());
+        }
+        if let Some(action) = self.before_watch.lock().unwrap().take() {
+            action();
+        }
         self.watched.lock().unwrap().extend(dirs);
-        Ok(())
+        Ok(true)
     }
 
     fn unwatch(&self, dirs: &[PathBuf]) {
@@ -88,6 +97,82 @@ fn subscribing_watches_the_tree_git_dirs_and_refs_and_unsubscribing_releases_eve
         host.watched.lock().unwrap().is_empty(),
         "no subscribers, no OS watches"
     );
+}
+
+#[test]
+fn watch_setup_includes_folders_created_before_the_backend_is_ready() {
+    let repo = TestRepo::new();
+    repo.write("src/a.txt", "a\n");
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    let path = repo.root.join("src/new");
+    let added = path.clone();
+    *host.before_watch.lock().unwrap() =
+        Some(Box::new(move || std::fs::create_dir(added).unwrap()));
+    assert!(engine.subscribe(key.clone(), layout).watching);
+    assert!(host.watched.lock().unwrap().contains(&path));
+    assert!(events(&host).is_empty());
+    repo.write("src/new/b.txt", "b\n");
+    engine.flush(touched(&[&to_canon(path)]));
+    assert_eq!(events(&host), vec![vec!["worktree"]]);
+    engine.unsubscribe(&key);
+    assert!(host.watched.lock().unwrap().is_empty());
+}
+
+#[test]
+fn watch_setup_uses_the_tip_visible_at_registration_completion() {
+    let repo = Arc::new(TestRepo::new());
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    let tip = repo.git(&["rev-parse", "HEAD"]);
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    let during = repo.clone();
+    *host.before_watch.lock().unwrap() = Some(Box::new(move || {
+        during.git(&["update-ref", "HEAD", "HEAD^"]);
+    }));
+    assert!(engine.subscribe(key, layout.clone()).watching);
+    repo.git(&["update-ref", "HEAD", tip.trim()]);
+    engine.flush(touched(&[&format!("{}/refs/heads", layout.common_dir)]));
+    assert_eq!(events(&host), vec![vec!["head", "refs"]]);
+}
+
+#[test]
+fn watch_setup_reports_coverage_lost_after_a_new_folder_appears() {
+    let repo = TestRepo::new();
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    assert!(!engine.subscribe(key.clone(), layout.clone()).truncated);
+    repo.write("new/a", "a\n");
+    host.refuse
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    engine.flush(touched(&[&layout.root]));
+    assert!(engine.subscribe(key, layout).truncated);
+}
+
+#[test]
+fn watch_setup_refreshes_a_staged_rename_after_commit_and_after_undo() {
+    let repo = TestRepo::new();
+    repo.write("before.txt", "original\n");
+    repo.commit_all("before");
+    let read = || {
+        crate::modules::git::operations::diff_content(
+            &repo.registry,
+            &repo.path(),
+            "after.txt",
+            true,
+            Some("before.txt"),
+            &repo.ws,
+        )
+        .unwrap()
+    };
+    repo.git(&["mv", "before.txt", "after.txt"]);
+    let staged = read();
+    assert_eq!(staged.original_content, "original\n");
+    assert_eq!(staged.modified_content, staged.original_content);
+    repo.commit_all("rename");
+    let clean = read();
+    assert_eq!(clean.original_content, clean.modified_content);
+    repo.git(&["mv", "after.txt", "before.txt"]);
+    repo.commit_all("back");
+    let undone = read();
+    assert_eq!(undone.original_content, undone.modified_content);
 }
 
 #[test]

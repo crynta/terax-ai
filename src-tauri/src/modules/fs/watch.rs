@@ -40,6 +40,7 @@ trait Backend: Send {
     /// Brings the OS watches in line with `set`. Called after every change to
     /// the set; implementations must be a no-op when nothing relevant moved.
     fn sync(&mut self, set: &WatchSet);
+    fn covers(&self, dirs: &[PathBuf]) -> bool;
 }
 
 /// What a backend callback needs: the live set of watched directories to
@@ -364,18 +365,19 @@ impl FsWatchState {
 
     /// Watches already-canonical, already-vetted directories for an internal
     /// consumer. Reference counted with the explorer's own registrations.
-    pub(crate) fn watch_dirs(&self, app: &AppHandle, dirs: Vec<PathBuf>) -> Result<(), String> {
+    pub(crate) fn watch_dirs(&self, app: &AppHandle, dirs: Vec<PathBuf>) -> Result<bool, String> {
         if dirs.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         let baselines: Vec<ListingSnapshot> = dirs
             .iter()
             .map(|dir| ListingSnapshot::read(dir, &plan::listing_signature))
             .collect();
         self.with_running(app, true, |running| {
-            running.add(dirs.into_iter().zip(baselines), []);
-        })?;
-        Ok(())
+            running.add(dirs.iter().cloned().zip(baselines), []);
+            running.backend.covers(&dirs)
+        })
+        .map(|complete| complete.unwrap_or(false))
     }
 
     pub(crate) fn unwatch_dirs(&self, app: &AppHandle, dirs: &[PathBuf]) {

@@ -226,6 +226,10 @@ fn is_dir(path: &str) -> bool {
 }
 
 impl Backend for FsEvents {
+    fn covers(&self, _: &[std::path::PathBuf]) -> bool {
+        self.stream.is_some()
+    }
+
     fn sync(&mut self, set: &WatchSet) {
         let roots = set.covering_roots();
         let wanted = (!roots.is_empty()).then(|| StreamSpec {

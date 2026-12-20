@@ -150,7 +150,7 @@ fn head_state(layout: &Layout) -> HeadState {
     Some((content, resolved))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Stamps {
     head: HeadState,
     index: Stamp,
@@ -277,6 +277,7 @@ pub struct GitWatchInfo {
 struct ChangedPayload {
     repo: String,
     kinds: Vec<&'static str>,
+    truncated: bool,
 }
 
 pub(crate) fn matching_kinds<'a>(
@@ -431,7 +432,7 @@ pub struct GitWatchState {
 /// Everything the engine does to the outside world, so its logic runs under
 /// test without an application.
 trait Host: Send + 'static {
-    fn watch(&self, dirs: Vec<PathBuf>) -> std::result::Result<(), String>;
+    fn watch(&self, dirs: Vec<PathBuf>) -> std::result::Result<bool, String>;
     fn unwatch(&self, dirs: &[PathBuf]);
     fn emit(&self, payload: ChangedPayload);
 }
@@ -439,7 +440,7 @@ trait Host: Send + 'static {
 struct AppHost(AppHandle);
 
 impl Host for AppHost {
-    fn watch(&self, dirs: Vec<PathBuf>) -> std::result::Result<(), String> {
+    fn watch(&self, dirs: Vec<PathBuf>) -> std::result::Result<bool, String> {
         self.0.state::<FsWatchState>().watch_dirs(&self.0, dirs)
     }
 
@@ -477,8 +478,8 @@ impl<H: Host> Engine<H> {
         if layout.common_dir != layout.git_dir {
             git_dirs.push(PathBuf::from(&layout.common_dir));
         }
-        let watch = RepoWatch {
-            stamps: Stamps::read(&layout),
+        let mut watch = RepoWatch {
+            stamps: Stamps::default(),
             layout,
             subscribers: 1,
             worktree_dirs: worktree.into_iter().collect(),
@@ -487,13 +488,20 @@ impl<H: Host> Engine<H> {
             ignored: HashSet::new(),
             truncated,
         };
-        let outcome = self.host.watch(watch.all_dirs());
-        let mut info = info_of(&repo, &watch);
-        if let Err(reason) = outcome {
-            info.watching = false;
-            info.reason = Some(reason);
-            return info;
+        match self.host.watch(watch.all_dirs()) {
+            Ok(complete) => watch.truncated |= !complete,
+            Err(reason) => {
+                let mut info = info_of(&repo, &watch);
+                info.watching = false;
+                info.reason = Some(reason);
+                return info;
+            }
         }
+        if !watch.truncated {
+            Self::reconcile_tree(&self.host, &mut watch);
+        }
+        watch.stamps = Stamps::read(&watch.layout);
+        let info = info_of(&repo, &watch);
         self.repos.insert(repo, watch);
         info
     }
@@ -521,22 +529,18 @@ impl<H: Host> Engine<H> {
     /// Rebuilds the registered set from the tree in one walk: the answer to a
     /// burst too wide to look at directory by directory (a checkout, a
     /// `git clean`, a branch switch).
-    fn resync(&mut self, repo: &str) {
-        self.resyncs += 1;
-        let Some(watch) = self.repos.get_mut(repo) else {
-            return;
-        };
+    fn reconcile_tree(host: &H, watch: &mut RepoWatch) {
         let (found, truncated) =
             collect_worktree_dirs(Path::new(&watch.layout.root), MAX_WORKTREE_DIRS);
         let now: BTreeSet<PathBuf> = found.into_iter().collect();
         let added: Vec<PathBuf> = now.difference(&watch.worktree_dirs).cloned().collect();
         let gone: Vec<PathBuf> = watch.worktree_dirs.difference(&now).cloned().collect();
         watch.worktree_dirs = now;
-        watch.truncated = truncated;
+        watch.truncated |= truncated;
         watch.ignored.clear();
-        self.host.unwatch(&gone);
-        if let Err(reason) = self.host.watch(added) {
-            log::debug!("git watch: could not watch new directories: {reason}");
+        host.unwatch(&gone);
+        if !added.is_empty() {
+            watch.truncated |= !matches!(host.watch(added), Ok(true));
         }
     }
 
@@ -616,8 +620,8 @@ impl<H: Host> Engine<H> {
             watch.ignored.clear();
         }
         self.host.unwatch(&gone);
-        if let Err(reason) = self.host.watch(added) {
-            log::debug!("git watch: could not watch new directories: {reason}");
+        if !added.is_empty() {
+            watch.truncated |= !matches!(self.host.watch(added), Ok(true));
         }
     }
 
@@ -633,7 +637,9 @@ impl<H: Host> Engine<H> {
         let gone: Vec<PathBuf> = watch.ref_dirs.difference(&now).cloned().collect();
         watch.ref_dirs = now;
         self.host.unwatch(&gone);
-        let _ = self.host.watch(added);
+        if !added.is_empty() {
+            watch.truncated |= !matches!(self.host.watch(added), Ok(true));
+        }
     }
 
     fn flush(&mut self, touched: HashSet<String>) {
@@ -679,7 +685,10 @@ impl<H: Host> Engine<H> {
                 self.rescan_refs(&repo);
             }
             if worktree_dirs.len() > MAX_RESCANS_PER_FLUSH {
-                self.resync(&repo);
+                self.resyncs += 1;
+                if let Some(watch) = self.repos.get_mut(&repo) {
+                    Self::reconcile_tree(&self.host, watch);
+                }
             } else {
                 for dir in worktree_dirs {
                     self.rescan(&repo, Path::new(&dir));
@@ -689,6 +698,7 @@ impl<H: Host> Engine<H> {
                 self.host.emit(ChangedPayload {
                     repo: repo.clone(),
                     kinds: kinds.names(),
+                    truncated: self.repos[&repo].truncated,
                 });
             }
         }
