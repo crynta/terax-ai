@@ -264,6 +264,28 @@ fn recreating_a_checkout_can_reuse_the_same_administrative_path() {
 }
 
 #[test]
+fn replacing_the_folder_while_keeping_its_git_pointer_invalidates_the_result() {
+    let repo = TestRepo::new();
+    let (_dir, base) = scratch();
+    let linked = base.join("linked");
+    let path = display_path(&linked);
+    repo.git(&["worktree", "add", "--detach", &path]);
+    repo.registry.authorize(&base).unwrap();
+    let request = inspect(&repo.root);
+    let job = &request.job;
+    let batch = Batch::prepare(job, &repo.registry, &repo.path(), &repo.ws, None).unwrap();
+    let row = batch
+        .detail(job, &repo.registry, path, &OnceLock::new())
+        .unwrap();
+    assert_eq!(row.detail.changes.as_ref().unwrap().unstaged, 0);
+    let previous = base.join("original");
+    fs::rename(&linked, &previous).unwrap();
+    fs::create_dir(&linked).unwrap();
+    fs::copy(previous.join(".git"), linked.join(".git")).unwrap();
+    assert!(batch.verify(job, &repo.registry, &[row]).is_err());
+}
+
+#[test]
 fn conditional_includes_are_resolved_in_the_selected_checkout() {
     let repo = TestRepo::new();
     let (_dir, base) = scratch();
@@ -440,6 +462,19 @@ fn size_checks_the_budget_and_never_counts_the_administrative_directory() {
     assert!(measure(&other, 32).is_err());
     request::cancel(&display_path(&root), Some("test"));
     assert!(measure(&root, 32).is_err());
+}
+
+#[test]
+fn cancelled_requests_do_not_displace_another_windows_cancellation() {
+    for i in 0..256 {
+        request::cancel("full", Some(&i.to_string()));
+    }
+    request::cancel("other-page", Some("next"));
+    assert!(Request::start("other-page", "next".into()).is_err());
+    assert!(Request::start("full", "255".into()).is_err());
+    assert!(Request::start("other-page", "valid".into()).is_ok());
+    cancel_window("full");
+    assert!(Request::start("full", "valid".into()).is_ok());
 }
 
 #[test]
