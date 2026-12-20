@@ -21,7 +21,38 @@ type Key = (String, String);
 #[derive(Default)]
 struct Requests {
     running: HashMap<Key, watch::Sender<bool>>,
-    cancelled: HashMap<Key, Instant>,
+    cancelled: HashMap<String, EarlyCancellations>,
+}
+
+#[derive(Default)]
+struct EarlyCancellations {
+    pending: HashMap<String, Instant>,
+    saturated_until: Option<Instant>,
+}
+
+impl EarlyCancellations {
+    fn record(&mut self, id: String) {
+        let now = Instant::now();
+        self.pending.retain(|_, until| *until > now);
+        if self.pending.len() < MAX_REQUESTS * 4 || self.pending.contains_key(&id) {
+            self.pending.insert(id, now + TIME_LIMIT);
+        } else {
+            self.saturated_until = Some(now + TIME_LIMIT);
+        }
+    }
+
+    fn admit(&mut self, id: &str) -> Result<()> {
+        let now = Instant::now();
+        if self.pending.remove(id).is_some_and(|until| until > now) {
+            return Err(GitError::Unsupported(CANCELLED));
+        }
+        if self.saturated_until.is_some_and(|until| until > now) {
+            return Err(GitError::Unsupported(
+                "Too many cancelled inspections. Retry in 30 seconds.",
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn requests() -> &'static Mutex<Requests> {
@@ -47,12 +78,8 @@ impl Request {
         }
         let key = (owner.to_owned(), id);
         let mut active = requests().lock().unwrap();
-        if active
-            .cancelled
-            .remove(&key)
-            .is_some_and(|until| until > Instant::now())
-        {
-            return Err(GitError::Unsupported(CANCELLED));
+        if let Some(early) = active.cancelled.get_mut(owner) {
+            early.admit(&key.1)?;
         }
         if active.running.len() >= MAX_REQUESTS || active.running.contains_key(&key) {
             return Err(GitError::Unsupported(
@@ -82,7 +109,7 @@ impl Drop for Request {
 pub(super) fn cancel(owner: &str, id: Option<&str>) {
     let mut active = requests().lock().unwrap();
     let Some(id) = id else {
-        active.cancelled.retain(|(window, _), _| window != owner);
+        active.cancelled.remove(owner);
         for ((window, _), stop) in &active.running {
             if window == owner {
                 stop.send_replace(true);
@@ -95,11 +122,7 @@ pub(super) fn cancel(owner: &str, id: Option<&str>) {
         if let Some(stop) = active.running.get(&key) {
             stop.send_replace(true);
         } else {
-            let now = Instant::now();
-            active.cancelled.retain(|_, until| *until > now);
-            if active.cancelled.len() < MAX_REQUESTS {
-                active.cancelled.insert(key, now + TIME_LIMIT);
-            }
+            active.cancelled.entry(key.0).or_default().record(key.1);
         }
     }
 }
@@ -231,6 +254,17 @@ fn command_error(args: &[&str], code: Option<i32>) -> GitError {
         return GitError::Unsupported("Use Git 2.36 or newer to inspect worktrees.");
     }
     GitError::Unsupported("Git could not inspect the checkout. Check its location and permissions.")
+}
+
+#[test]
+fn early_cancellations_expire_without_a_timer() {
+    let mut early = EarlyCancellations::default();
+    early.record("old".into());
+    let past = Instant::now() - Duration::from_secs(1);
+    early.pending.insert("old".into(), past);
+    early.saturated_until = Some(past);
+    early.admit("old").unwrap();
+    assert!(early.pending.is_empty());
 }
 
 #[test]

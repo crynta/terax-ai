@@ -5,11 +5,24 @@ use std::path::{Component, Path, PathBuf};
 use super::{GitError, Result};
 use crate::modules::git::utils::plain_path;
 
-#[cfg(unix)]
-pub(super) type DirectoryId = (u64, u64, i64, i64);
+#[derive(PartialEq, Eq)]
+pub(super) struct CheckoutId {
+    root: DirectoryId,
+    admin: DirectoryId,
+}
+
+pub(super) fn checkout_id(root: &Path, admin: &Path) -> Result<CheckoutId> {
+    Ok(CheckoutId {
+        root: directory_id(root)?,
+        admin: directory_id(admin)?,
+    })
+}
 
 #[cfg(unix)]
-pub(super) fn directory_id(path: &Path) -> Result<DirectoryId> {
+type DirectoryId = (u64, u64, i64, i64);
+
+#[cfg(unix)]
+fn directory_id(path: &Path) -> Result<DirectoryId> {
     use std::os::unix::fs::MetadataExt;
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_dir() {
@@ -19,10 +32,10 @@ pub(super) fn directory_id(path: &Path) -> Result<DirectoryId> {
 }
 
 #[cfg(windows)]
-pub(super) type DirectoryId = (u64, [u8; 16]);
+type DirectoryId = (u64, [u8; 16]);
 
 #[cfg(windows)]
-pub(super) fn directory_id(path: &Path) -> Result<DirectoryId> {
+fn directory_id(path: &Path) -> Result<DirectoryId> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
         FileIdInfo, GetFileInformationByHandleEx, FILE_FLAG_BACKUP_SEMANTICS,

@@ -62,7 +62,7 @@ struct Inspection {
 
 struct CheckedCheckout {
     dir: PathBuf,
-    id: paths::DirectoryId,
+    id: paths::CheckoutId,
     upstream: Option<history::Upstream>,
 }
 
@@ -127,7 +127,7 @@ impl Batch {
         };
         let mut read = || -> Result<_> {
             let (repo, dir) = self.catalog.checkout(registry, row)?;
-            let id = paths::directory_id(&dir)?;
+            let id = paths::checkout_id(&repo.local_path, &dir)?;
             let operations = state::operations(&dir)?;
             let upstream = self.branches.upstream(
                 job,
@@ -143,7 +143,7 @@ impl Batch {
                 changes.upstream_divergence = None;
             }
             if self.catalog.checkout(registry, row)?.1 != dir
-                || paths::directory_id(&dir)? != id
+                || paths::checkout_id(&repo.local_path, &dir)? != id
                 || operations != state::operations(&dir)?
             {
                 return Err(GitError::Unsupported(CHANGED));
@@ -186,7 +186,7 @@ impl Batch {
             if let Some(original) = checkout {
                 let (repo, dir) = current.catalog.checkout(registry, row)?;
                 if dir != original.dir
-                    || paths::directory_id(&dir)? != original.id
+                    || paths::checkout_id(&repo.local_path, &dir)? != original.id
                     || detail.operations.as_ref() != Some(&state::operations(&dir)?)
                     || current.branches.upstream(
                         job,
@@ -310,7 +310,7 @@ pub async fn git_worktree_size(
             let catalog = Catalog::read(job, &registry, &repo_root, &workspace)?;
             let row = catalog.find(&path)?;
             let (repo, dir) = catalog.checkout(&registry, row)?;
-            let id = paths::directory_id(&dir)?;
+            let id = paths::checkout_id(&repo.local_path, &dir)?;
             let size = size::measure(
                 job,
                 &registry,
@@ -321,7 +321,7 @@ pub async fn git_worktree_size(
             let current = Catalog::read(job, &registry, &repo_root, &workspace)?;
             if current.find(&path)? != row
                 || current.checkout(&registry, row)?.1 != dir
-                || paths::directory_id(&dir)? != id
+                || paths::checkout_id(&repo.local_path, &dir)? != id
             {
                 return Err(GitError::Unsupported(CHANGED));
             }
