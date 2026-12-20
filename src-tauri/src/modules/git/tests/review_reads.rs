@@ -149,6 +149,7 @@ fn text_from_a_later_write_is_not_attached_to_the_previous_patch() {
     let path = "README.md";
     let scope = resolve_scope(&root, &GitDiffScope::Unstaged).unwrap();
     repo.write(path, "first\n");
+    let read = ReviewRead::start(&root, &scope, Some(path)).unwrap();
     let facts = file_facts(&root, &scope, path, None).unwrap().unwrap();
     let (patch, cut) = fetch_parsed(&root, &scope, &facts, None).unwrap();
     assert!(!cut);
@@ -156,7 +157,9 @@ fn text_from_a_later_write_is_not_attached_to_the_previous_patch() {
     let next = file_facts(&root, &scope, path, None).unwrap().unwrap();
     assert_eq!(next.summary.added, patch.added());
     assert_eq!(next.summary.removed, patch.removed());
-    assert!(load_contents(&root, &scope, &facts.summary, None, &patch).is_err());
+    let contents = load_contents(&root, &scope, &facts.summary, None, &patch).unwrap();
+    assert!(contents.0.is_none());
+    assert!(read.finish(contents).is_err());
 }
 
 #[test]
@@ -277,4 +280,61 @@ fn binary_reads_and_large_file_probes_use_both_untracked_budgets() {
     let files = summarize_untracked(&root, &paths);
     assert!(files[..UNTRACKED_COUNT_FILES].iter().all(|f| f.binary));
     assert!(files[UNTRACKED_COUNT_FILES].approximate);
+}
+
+#[test]
+fn staging_between_listings_invalidates_only_the_checkout_being_read() {
+    let repo = TestRepo::new();
+    let (_dir, base) = scratch();
+    let linked = base.join("linked");
+    let path = display_path(&linked);
+    repo.git(&["worktree", "add", "-q", "--detach", &path, "HEAD"]);
+    repo.registry.authorize(&linked).unwrap();
+    std::fs::write(linked.join("new"), "first\n").unwrap();
+    let main = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let root = open_worktree(&repo.registry, &path, &repo.ws).unwrap();
+    let scope = resolve_scope(&root, &GitDiffScope::Uncommitted).unwrap();
+    let other = ReviewRead::start(&main, &scope, None).unwrap();
+    let summary = ReviewRead::start(&root, &scope, None).unwrap();
+    let file = ReviewRead::start(&root, &scope, Some("new")).unwrap();
+    let (tracked, cut) = tracked_summary(&root, &scope, &[]).unwrap();
+    assert!(!cut && tracked.is_empty());
+    git_in(&linked, &["add", "new"]);
+    let (untracked, cut) = list_untracked(&root).unwrap();
+    assert!(!cut && untracked.is_empty());
+    assert!(summary.finish(()).is_err());
+    assert!(file.finish(()).is_err());
+    other.finish(()).unwrap();
+    let next = diff_summary(&repo.registry, &path, &GitDiffScope::Uncommitted, &repo.ws).unwrap();
+    assert_eq!(next.files[0].status, FileStatus::Added);
+}
+
+#[test]
+fn a_second_edit_invalidates_add_delete_and_rename_counts() {
+    let repo = TestRepo::new();
+    repo.write("gone", "gone\n");
+    repo.commit_all("base");
+    repo.git(&["mv", "README.md", "renamed"]);
+    repo.write("added", "a\n");
+    repo.git(&["add", "added"]);
+    std::fs::remove_file(repo.root.join("gone")).unwrap();
+    let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let scope = resolve_scope(&root, &GitDiffScope::Uncommitted).unwrap();
+    for (path, old, status, later) in [
+        ("added", None, FileStatus::Added, "a\nextra\n"),
+        ("gone", None, FileStatus::Deleted, "gone\n"),
+        (
+            "renamed",
+            Some("README.md"),
+            FileStatus::Renamed,
+            "# demo\nx\n",
+        ),
+    ] {
+        let facts = file_facts(&root, &scope, path, old).unwrap().unwrap();
+        assert_eq!(facts.summary.status, status);
+        let (_, cut) = review_patch(&root, &scope, &facts).unwrap();
+        assert!(!cut);
+        repo.write(path, later);
+        assert!(review_patch(&root, &scope, &facts).is_err(), "{path}");
+    }
 }

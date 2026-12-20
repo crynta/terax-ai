@@ -6,7 +6,8 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +19,7 @@ use crate::modules::git::diff::{
 use crate::modules::git::errors::{GitError, Result};
 use crate::modules::git::patch::{build_patch, Anchor, HunkPick, PatchError};
 use crate::modules::git::plumbing::{
-    empty_tree, head_commit_opt, lock_for_repo, open_worktree, os_args, relative_spec,
+    empty_tree, git_dir, head_commit_opt, lock_for_repo, open_worktree, os_args, relative_spec,
     resolve_commit, resolve_commit_opt, run, run_ok, stdout_text, verify_tree,
 };
 use crate::modules::git::process::{
@@ -26,7 +27,7 @@ use crate::modules::git::process::{
 };
 use crate::modules::git::types::{GitOutput, TextSource, DEFAULT_TIMEOUT_SECS, MAX_OUTPUT_BYTES};
 use crate::modules::git::utils::ResolvedGitDirectory;
-use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
+use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
 
 const SUMMARY_CAP_BYTES: usize = 4 * 1024 * 1024;
 const PATCH_CAP_BYTES: usize = MAX_OUTPUT_BYTES;
@@ -167,7 +168,16 @@ fn resolve_endpoint(
                     verify_tree(repo, pinned)?;
                     pinned.clone()
                 }
-                None => checkpoint::snapshot_tree(repo, false)?.tree,
+                None => {
+                    let snapshot = checkpoint::snapshot_tree(repo, false)?;
+                    if !snapshot.warnings.is_empty() || !snapshot.unstable_paths.is_empty() {
+                        return Err(GitError::command(
+                            "Git could not capture a complete working tree snapshot",
+                            snapshot.warnings.join(", "),
+                        ));
+                    }
+                    snapshot.tree
+                }
             };
             Ok((tree.clone(), DiffSide::Worktree { tree: Some(tree) }))
         }
@@ -254,6 +264,83 @@ pub struct GitDiffSummary {
     pub merge_base: Option<String>,
 }
 
+#[derive(PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+fn file_stamp(path: &Path) -> Result<Option<FileStamp>> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(Some(FileStamp {
+        len: meta.len(),
+        modified: meta.modified()?,
+        #[cfg(unix)]
+        inode: std::os::unix::fs::MetadataExt::ino(&meta),
+    }))
+}
+
+fn index_path(repo: &ResolvedGitDirectory) -> Result<PathBuf> {
+    let dot_git = repo.local_path.join(".git");
+    let dir = if dot_git.is_dir() {
+        dot_git
+    } else if repo.workspace.is_wsl() {
+        // A linked worktree's git directory is printed in the distro's namespace.
+        let output = run_ok(
+            repo,
+            os_args(["rev-parse", "--absolute-git-dir"]),
+            "git rev-parse failed",
+        )?;
+        resolve_path(&stdout_text(&output), &repo.workspace)
+    } else {
+        git_dir(repo)?
+    };
+    Ok(dir.join("index"))
+}
+
+// Staging between diff and ls-files can otherwise hide a path from both.
+struct ReviewRead(Vec<(PathBuf, Option<FileStamp>)>);
+
+impl ReviewRead {
+    fn start(
+        repo: &ResolvedGitDirectory,
+        scope: &ResolvedScope,
+        path: Option<&str>,
+    ) -> Result<Self> {
+        let mut files = Vec::new();
+        if scope.untracked || scope.to == DiffSide::Index {
+            let index = index_path(repo)?;
+            let before = file_stamp(&index)?;
+            files.push((index, before));
+        }
+        if let Some(path) = path.filter(|_| scope.untracked) {
+            let file = repo.local_path.join(path);
+            let before = file_stamp(&file)?;
+            files.push((file, before));
+        }
+        Ok(Self(files))
+    }
+
+    fn finish<T>(self, result: T) -> Result<T> {
+        for (path, before) in self.0 {
+            if file_stamp(&path)? != before {
+                return Err(incomplete_diff());
+            }
+        }
+        Ok(result)
+    }
+}
+
+fn separate_scopes() -> GitError {
+    GitError::Unsupported("A staged deletion has an untracked replacement. Review staged and unstaged changes separately.")
+}
+
 pub fn diff_summary(
     registry: &WorkspaceRegistry,
     repo_root: &str,
@@ -262,6 +349,7 @@ pub fn diff_summary(
 ) -> Result<GitDiffSummary> {
     let repo = open_worktree(registry, repo_root, workspace)?;
     let resolved = resolve_scope(&repo, scope)?;
+    let read = ReviewRead::start(&repo, &resolved, None)?;
     let (mut files, truncated) = tracked_summary(&repo, &resolved, &[])?;
 
     let mut untracked_truncated = false;
@@ -271,8 +359,17 @@ pub fn diff_summary(
         files.extend(summarize_untracked(&repo, &paths));
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
+    if matches!(scope, GitDiffScope::Uncommitted)
+        && files.windows(2).any(|pair| {
+            pair[0].status == FileStatus::Deleted
+                && pair[1].status == FileStatus::Untracked
+                && pair[0].path == pair[1].path
+        })
+    {
+        return Err(separate_scopes());
+    }
     let totals = diff::totals(&files);
-    Ok(GitDiffSummary {
+    read.finish(GitDiffSummary {
         files,
         totals,
         truncated,
@@ -344,13 +441,24 @@ enum UntrackedRead {
 }
 
 fn read_untracked(local_root: &Path, rel: &str, max: u64) -> UntrackedRead {
+    let mut remaining = max + 1;
+    read_with_budget(local_root, rel, max, &mut remaining)
+}
+
+fn read_with_budget(local_root: &Path, rel: &str, max: u64, remaining: &mut u64) -> UntrackedRead {
     let path = local_root.join(rel.trim_end_matches('/'));
     let Ok(meta) = std::fs::symlink_metadata(&path) else {
         return UntrackedRead::Missing;
     };
     if meta.file_type().is_symlink() {
+        if meta.len() > *remaining {
+            return UntrackedRead::Large;
+        }
         return match std::fs::read_link(&path) {
-            Ok(target) => UntrackedRead::Symlink(target.to_string_lossy().into_owned()),
+            Ok(target) => {
+                *remaining = remaining.saturating_sub(target.as_os_str().len() as u64);
+                UntrackedRead::Symlink(target.to_string_lossy().into_owned())
+            }
             Err(_) => UntrackedRead::Missing,
         };
     }
@@ -360,20 +468,28 @@ fn read_untracked(local_root: &Path, rel: &str, max: u64) -> UntrackedRead {
     if !meta.is_file() {
         return UntrackedRead::Missing;
     }
+    let max = max.min(*remaining);
     if meta.len() > max {
-        // Still sniff the head so a huge binary is reported as binary.
-        if let Ok(mut file) = std::fs::File::open(&path) {
-            let mut head = vec![0u8; diff::BINARY_SNIFF_BYTES];
-            if let Ok(n) = file.read(&mut head) {
-                if looks_binary(&head[..n]) {
-                    return UntrackedRead::Binary;
-                }
-            }
-        }
-        return UntrackedRead::Large;
+        let mut head = vec![0; diff::BINARY_SNIFF_BYTES.min(max as usize)];
+        *remaining -= head.len() as u64;
+        return match std::fs::File::open(&path).and_then(|mut file| file.read(&mut head)) {
+            Ok(n) if looks_binary(&head[..n]) => UntrackedRead::Binary,
+            _ => UntrackedRead::Large,
+        };
     }
+    let limit = (max + 1).min(*remaining);
     let mut bytes = Vec::new();
-    match std::fs::File::open(&path).and_then(|file| file.take(max + 1).read_to_end(&mut bytes)) {
+    let result =
+        std::fs::File::open(&path).and_then(|file| file.take(limit).read_to_end(&mut bytes));
+    *remaining -= bytes.len() as u64;
+    // At the budget boundary a growing file can fill the buffer without EOF.
+    if *remaining == 0
+        && limit == meta.len()
+        && !std::fs::symlink_metadata(&path).is_ok_and(|after| after.len() == meta.len())
+    {
+        return UntrackedRead::Missing;
+    }
+    match result {
         Ok(len) if len as u64 > max => UntrackedRead::Large,
         Ok(len) if len as u64 != meta.len() => UntrackedRead::Missing,
         Ok(_) if looks_binary(&bytes) => UntrackedRead::Binary,
@@ -398,28 +514,30 @@ fn untracked_entry(path: &str) -> DiffFileSummary {
 
 fn summarize_untracked(repo: &ResolvedGitDirectory, paths: &[String]) -> Vec<DiffFileSummary> {
     let mut budget = UNTRACKED_COUNT_TOTAL_BYTES;
-    let mut counted = 0usize;
     paths
         .iter()
-        .map(|path| {
+        .enumerate()
+        .map(|(index, path)| {
             let mut entry = untracked_entry(path);
-            if counted >= UNTRACKED_COUNT_FILES || budget == 0 {
+            if index >= UNTRACKED_COUNT_FILES || budget == 0 {
                 entry.approximate = true;
                 return entry;
             }
-            match read_untracked(&repo.local_path, path, UNTRACKED_COUNT_FILE_MAX.min(budget)) {
-                UntrackedRead::Text(bytes) => {
-                    counted += 1;
-                    budget = budget.saturating_sub(bytes.len() as u64);
-                    entry.added = count_lines(&bytes);
-                }
+            match read_with_budget(
+                &repo.local_path,
+                path,
+                UNTRACKED_COUNT_FILE_MAX,
+                &mut budget,
+            ) {
+                UntrackedRead::Text(bytes) => entry.added = count_lines(&bytes),
                 UntrackedRead::Binary => entry.binary = true,
                 UntrackedRead::Symlink(_) => {
                     entry.symlink = true;
                     entry.added = 1;
                 }
-                UntrackedRead::Directory | UntrackedRead::Large => entry.approximate = true,
-                UntrackedRead::Missing => entry.approximate = true,
+                UntrackedRead::Directory | UntrackedRead::Large | UntrackedRead::Missing => {
+                    entry.approximate = true
+                }
             }
             entry
         })
@@ -576,6 +694,11 @@ fn load_contents(
                 )
                 && !patch.matches_contents(&original, &modified)
             {
+                // Git attributes can change the bytes in the patch. Never pair
+                // them with different text or run a converter to make them fit.
+                if matches!(scope.to, DiffSide::Worktree { tree: None }) {
+                    return omitted(ContentsOmitted::Disabled);
+                }
                 return Err(incomplete_diff());
             }
             Ok((Some(FileContents { original, modified }), None))
@@ -699,14 +822,33 @@ fn fetch_parsed(
     let cut = output.truncated || parsed.incomplete || capped;
     if cut {
         parsed.incomplete = true;
-    } else if facts.summary.status == FileStatus::Modified
-        && (parsed.binary != facts.summary.binary
-            || parsed.added() != facts.summary.added
-            || parsed.removed() != facts.summary.removed)
+    } else if facts.summary.status == FileStatus::Modified && !parsed.matches_counts(&facts.summary)
     {
         return Err(incomplete_diff());
     }
     Ok((parsed, cut))
+}
+
+fn review_patch(
+    repo: &ResolvedGitDirectory,
+    scope: &ResolvedScope,
+    facts: &FileFacts,
+) -> Result<(ParsedFileDiff, bool)> {
+    let file = &facts.summary;
+    if file.binary || file.submodule {
+        return Ok((ParsedFileDiff::default(), false));
+    }
+    let (patch, cut) = fetch_parsed(repo, scope, facts, file.old_path.as_deref())?;
+    if !cut
+        && matches!(
+            file.status,
+            FileStatus::Added | FileStatus::Deleted | FileStatus::Renamed | FileStatus::Copied
+        )
+        && !patch.matches_counts(file)
+    {
+        return Err(incomplete_diff());
+    }
+    Ok((patch, cut))
 }
 
 pub fn diff_file(
@@ -725,8 +867,9 @@ pub fn diff_file(
         .map(|p| relative_spec(&repo, p))
         .transpose()?;
     let resolved = resolve_scope(&repo, scope)?;
+    let read = ReviewRead::start(&repo, &resolved, Some(&rel))?;
     let Some(facts) = file_facts(&repo, &resolved, &rel, old_rel.as_deref())? else {
-        return Ok(GitFileDiff {
+        return read.finish(GitFileDiff {
             path: rel,
             old_path: old_rel,
             status: FileStatus::Modified,
@@ -747,12 +890,13 @@ pub fn diff_file(
     };
 
     let summary = &facts.summary;
-    let skip_patch = summary.binary || summary.submodule;
-    let (parsed, cut) = if skip_patch {
-        (ParsedFileDiff::default(), false)
-    } else {
-        fetch_parsed(&repo, &resolved, &facts, summary.old_path.as_deref())?
-    };
+    if matches!(scope, GitDiffScope::Uncommitted)
+        && summary.status == FileStatus::Deleted
+        && std::fs::symlink_metadata(repo.local_path.join(&rel)).is_ok_and(|m| !m.is_dir())
+    {
+        return Err(separate_scopes());
+    }
+    let (parsed, cut) = review_patch(&repo, &resolved, &facts)?;
     let binary = summary.binary || parsed.binary;
     let (contents, contents_omitted) = if !include_contents {
         (None, Some(ContentsOmitted::Disabled))
@@ -765,7 +909,7 @@ pub fn diff_file(
     };
     let (added, removed) = (summary.added, summary.removed);
     let fingerprint = diff::fingerprint(&parsed.hunks);
-    Ok(GitFileDiff {
+    read.finish(GitFileDiff {
         path: summary.path.clone(),
         old_path: summary.old_path.clone(),
         status: summary.status,

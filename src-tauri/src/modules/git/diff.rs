@@ -29,25 +29,48 @@ impl ParsedFileDiff {
         self.hunks.iter().map(|h| h.removed).sum()
     }
 
+    pub(super) fn matches_counts(&self, file: &DiffFileSummary) -> bool {
+        self.binary == file.binary && self.added() == file.added && self.removed() == file.removed
+    }
+
     pub(super) fn matches_contents(&self, original: &str, modified: &str) -> bool {
-        let mut old = original.split_inclusive('\n').enumerate();
-        let mut new = modified.split_inclusive('\n').enumerate();
-        self.hunks.iter().flat_map(|h| &h.lines).all(|line| {
-            let expected = String::from_utf8_lossy(&line.text);
-            let matches = |(_, actual): (usize, &str)| {
-                if line.no_newline {
-                    return actual == expected.as_ref();
+        fn comparable((text, newline): (&[u8], bool)) -> (&[u8], bool) {
+            if newline {
+                (text.strip_suffix(b"\r").unwrap_or(text), true)
+            } else {
+                (text, false)
+            }
+        }
+
+        let mut old = lines_of(original.as_bytes()).map(comparable);
+        let mut new = lines_of(modified.as_bytes()).map(comparable);
+        let (mut i, mut j) = (1, 1);
+        for line in self.hunks.iter().flat_map(|h| &h.lines) {
+            while line.old_line.is_some_and(|n| n > i) || line.new_line.is_some_and(|n| n > j) {
+                let Some(context) = old.next() else {
+                    return false;
+                };
+                if new.next() != Some(context) {
+                    return false;
                 }
-                actual.strip_suffix('\n').is_some_and(|text| {
-                    text == expected.as_ref() || text.strip_suffix('\r') == Some(expected.as_ref())
-                })
-            };
-            line.old_line
-                .is_none_or(|n| old.find(|(i, _)| *i + 1 == n as usize).is_some_and(matches))
-                && line
+                i += 1;
+                j += 1;
+            }
+            let text = String::from_utf8_lossy(&line.text);
+            let expected = Some(comparable((text.as_bytes(), !line.no_newline)));
+            if line
+                .old_line
+                .is_some_and(|n| n != i || old.next() != expected)
+                || line
                     .new_line
-                    .is_none_or(|n| new.find(|(i, _)| *i + 1 == n as usize).is_some_and(matches))
-        })
+                    .is_some_and(|n| n != j || new.next() != expected)
+            {
+                return false;
+            }
+            i += u32::from(line.old_line.is_some());
+            j += u32::from(line.new_line.is_some());
+        }
+        self.incomplete || old.eq(new)
     }
 }
 
@@ -436,6 +459,14 @@ pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
         };
         if path.is_empty() || old_path.as_deref() == Some("") {
             break;
+        }
+        // A conflict emits U then M for one path. The final numstat holds the edit.
+        if status == FileStatus::Modified
+            && records
+                .last()
+                .is_some_and(|r| r.status == FileStatus::Unmerged && r.path == path)
+        {
+            continue;
         }
         records.push(RawRecord {
             status,
