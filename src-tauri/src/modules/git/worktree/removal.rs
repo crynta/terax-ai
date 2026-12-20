@@ -1,5 +1,3 @@
-//! Evidence for the interactive path through worktree::remove. The archive
-//! path already has a checkpoint and a separate policy for its shared files.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
@@ -26,7 +24,6 @@ use super::{recovery, reflog};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorktreeRemovalOptions {
-    /// Fully qualified branch chosen by the caller when remote HEAD is ambiguous.
     pub default_ref: Option<String>,
     #[serde(default)]
     pub delete_branch: bool,
@@ -56,7 +53,6 @@ pub enum WorktreeLoss {
     Commit {
         oid: String,
     },
-    /// A reminder to account for a branch stash. Removal never drops it.
     Stash {
         oid: String,
     },
@@ -87,8 +83,6 @@ pub(in crate::modules::git) enum Removal<'a> {
     },
 }
 
-// Only task_worktree's internal archive/recovery calls take this form. It is
-// deliberately not deserializable by the worktree command.
 impl From<bool> for Removal<'_> {
     fn from(force: bool) -> Self {
         Self::Archive { force }
@@ -129,16 +123,12 @@ pub struct WorktreeRemovalReview {
     pub operations: Vec<WorktreeOperation>,
     pub submodules: Vec<String>,
     pub nested_repositories: Vec<String>,
-    /// None if the checkout was removed but Git could not verify the branch.
     pub branch_deleted: Option<bool>,
     #[serde(skip)]
     #[specta(skip)]
     pub(super) branch_log: Option<reflog::BranchLog>,
-    /// Full checkout kept on disk if recovery or moving it to Trash failed.
     pub recovery_path: Option<String>,
-    /// Private Git directory retained if restoring the index or cleanup failed.
     pub metadata_path: Option<String>,
-    /// Local refs keeping the saved index usable even after garbage collection.
     pub recovery_ref_prefix: Option<String>,
     pub remainder: Option<RemovalRemainder>,
 }
@@ -315,8 +305,6 @@ impl Evidence {
             .push(WorktreeLoss::Changed { path, from });
     }
 
-    // When the folder is gone the private index may still be the only record
-    // of staged work. Read that index, never the main checkout's index.
     pub(super) fn missing_checkout(
         &mut self,
         main: &ResolvedGitDirectory,
@@ -372,8 +360,6 @@ impl Evidence {
         Ok(())
     }
 
-    // A force removal could silently discard a populated submodule or changes
-    // hidden by assume-unchanged / skip-worktree, even with a clean status.
     fn check_index(&mut self, repo: &ResolvedGitDirectory) -> Result<()> {
         let files = read_git(repo, &["ls-files", "-v", "--stage", "-z"], None)?;
         self.fingerprint.bytes(&files);
@@ -419,16 +405,11 @@ impl Evidence {
             "--git-dir={}",
             crate::modules::git::utils::display_path(dir)
         );
-        // These namespaces and their reflogs disappear with the registration.
-        // HEAD and a branch selected for deletion can also have reset commits.
         let private = [
             "--glob=refs/worktree",
             "--glob=refs/rewritten",
             "--glob=refs/bisect",
         ];
-        // File-backed reflogs expose both endpoints, including entries
-        // separated by gaps after expiration. Never assume a different ref
-        // backend has empty logs just because it has no logs/ directory.
         let format = read_git(repo, &[&admin, "rev-parse", "--show-ref-format"], None)?;
         match format.trim_ascii() {
             b"files" => {}
@@ -459,8 +440,6 @@ impl Evidence {
         if let Some(head) = &entry.head {
             tips.remove(head);
         }
-        // --all includes private refs of this checkout. Count them as sources
-        // instead, even without a reflog. The current HEAD is reviewed separately.
         let mut args = vec![
             admin.as_str(),
             "rev-list",
@@ -494,8 +473,6 @@ impl Evidence {
             self.review.unique_commits.push(oid.into());
         }
         report.unmerged_commits = self.review.unique_commits.len() as u32;
-        // A squash keeps content, not the original commits. They stop being
-        // reachable if the branch also goes, or if this is a detached HEAD.
         let at_risk = reflog
             || self.review.comparison.merged != WorktreeMerged::Yes
             || self.review.state.options.delete_branch
@@ -572,8 +549,6 @@ pub(super) fn delete_branch(
 }
 
 fn branch_stashes(repo: &ResolvedGitDirectory, branch: &str) -> Result<Vec<String>> {
-    // A bare repository can have stashes from its linked checkouts. Git
-    // refuses "stash list" there, but the reflog is shared by all of them.
     let exists = super::inspect_local(
         repo,
         super::os_args(["show-ref", "--verify", "--quiet", "refs/stash"]),

@@ -68,7 +68,6 @@ pub(crate) struct Store {
     state: State,
 }
 
-// The writer persists atomically. Listing tasks must not create the store or a lock.
 pub(super) fn read_tasks(home: &Path) -> Result<Vec<TaskRecord>> {
     Ok(read_state(&home.join(".terax/task-worktrees.json"))?.tasks)
 }

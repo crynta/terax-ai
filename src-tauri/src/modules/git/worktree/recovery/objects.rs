@@ -1,6 +1,3 @@
-//! A saved index stores object IDs, not the contents of staged files. Protect
-//! its base and the objects outside that tree until the index is restored or
-//! deliberately discarded. A retained index keeps the refs for recovery.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -76,8 +73,6 @@ impl RecoveryRefs {
         review: &WorktreeRemovalReview,
     ) -> Result<Option<BTreeSet<String>>> {
         let mut objects = Self::index_objects(repo, dir)?;
-        // A symbolic HEAD can stay byte-for-byte identical while its branch
-        // advances. rev-list included the current commit with the staged objects.
         if !review
             .state
             .head
@@ -86,8 +81,6 @@ impl RecoveryRefs {
         {
             return Ok(None);
         }
-        // A private ref or either side of a reflog record can be the last
-        // reference to a commit. Keep these recoverable along with the index.
         objects.extend(review.unique_commits.iter().cloned());
         check_count(objects.len())?;
         Ok(Some(objects))
@@ -95,8 +88,6 @@ impl RecoveryRefs {
 
     fn index_objects(repo: &ResolvedGitDirectory, dir: &Path) -> Result<BTreeSet<String>> {
         let admin = format!("--git-dir={}", display_path(dir));
-        // Limit traversal to HEAD and the indexed objects outside its tree.
-        // Putting --no-walk before a negative revision still walks ancestors.
         let raw = read_git(
             repo,
             &[
@@ -170,8 +161,6 @@ impl RecoveryRefs {
         for (i, oid) in self.objects.iter().enumerate() {
             writeln!(input, "{action} {}{i} {oid}", self.prefix).expect("write ref command");
         }
-        // Like checkpoints, these internal refs should not run project hooks.
-        // Compare every oid on deletion so a changed ref is never overwritten.
         let hooks = tempfile::tempdir()?;
         let mut args = checkpoint::plumbing_config(hooks.path());
         args.extend(os_args(["update-ref", "--stdin", "--no-deref"]));

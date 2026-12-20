@@ -13,7 +13,6 @@ static ENV: Once = Once::new();
 
 fn pin_environment() {
     ENV.call_once(|| {
-        // Git also recognizes /dev/null on Windows.
         std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
         std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
         std::env::set_var("GIT_AUTHOR_NAME", "Test");

@@ -1,6 +1,3 @@
-//! A linked checkout's private index can contain a version that exists neither
-//! in HEAD nor on disk in the checkout. Hold the original registration intact
-//! until removal is confirmed, even when the checkout is already gone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -17,7 +14,6 @@ use crate::modules::git::worktree::reflog;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
 
-// Relative paths sort parents before their children. None is a directory.
 type Files = BTreeMap<PathBuf, Option<Vec<u8>>>;
 
 pub(super) struct Registration {
@@ -115,8 +111,6 @@ impl Registration {
     }
 
     pub fn persist(&mut self, common: &Path, review: &WorktreeRemovalReview) -> Result<bool> {
-        // Preserve the depth of worktrees/<id> so a relative commondir
-        // still resolves. Never put a backup in Git's worktree list.
         let container = private_dir(common, "terax-recovery-")?;
         let path = container
             .path()
@@ -137,9 +131,6 @@ impl Registration {
     }
 
     fn detach(&mut self, container: tempfile::TempDir, path: PathBuf) -> Result<bool> {
-        // The rename is the point at which the entry disappears from Git's
-        // list. A writer that won the race travels with the directory. A
-        // writer that starts later cannot update it through the old gitfile.
         let parent = container.keep();
         if let Err(e) = rename_no_replace(&self.dir, &path) {
             let _ = fs::remove_dir(parent);
@@ -162,7 +153,6 @@ impl Registration {
     }
 
     pub fn restore(&mut self) -> Result<()> {
-        // If a preflight check failed, leave the live registration alone.
         let Some(path) = &self.saved else {
             return Ok(());
         };
@@ -176,15 +166,12 @@ impl Registration {
         if !paths::directory(parent)? {
             fs::create_dir(parent)?;
         }
-        // Restore the original directory, including any edit that arrived
-        // just before the rename. Never recreate the index from stale bytes.
         rename_no_replace(path, &self.dir)?;
         let _ = fs::remove_dir(path.parent().expect("recovery folder"));
         self.saved = None;
         Ok(())
     }
 
-    // Discard only the reviewed files. Keep any changed registration intact.
     pub fn finish(self, complete: bool, review: &mut WorktreeRemovalReview) -> Result<()> {
         if let Some(path) = &self.saved {
             if !complete {
@@ -227,8 +214,6 @@ impl Registration {
         if current == self.files {
             return Ok(());
         }
-        // A commit followed by a reset can change only the private reflog.
-        // Keep both ends of each new record, including rewritten logs.
         let mut tips = BTreeSet::new();
         for (name, data) in &current {
             if !name.starts_with("logs") {
@@ -295,7 +280,6 @@ fn an_index_update_that_wins_the_rename_is_restored_intact() {
     let container = private_dir(&common, "terax-recovery-").unwrap();
     let saved = container.path().join(dir.file_name().unwrap());
 
-    // Complete a real Git write in the gap between verification and rename.
     registration.verify().unwrap();
     fs::write(root.join("README.md"), "last staged version\n").unwrap();
     git_in(&root, &["add", "--", "README.md"]);

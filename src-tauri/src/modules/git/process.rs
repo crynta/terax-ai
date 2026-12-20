@@ -311,8 +311,6 @@ fn inspection_command(
     cwd: Option<&str>,
     args: &[OsString],
 ) -> Result<Command> {
-    // Older Git ignores GIT_NO_LAZY_FETCH but still enforces the empty
-    // protocol allowlist. Pass both inside WSL through env, without a shell.
     let mut cmd = workspace_command(workspace, cwd, OsStr::new("git"), &LOCAL_ENV)?;
     cmd.args(["-c", "protocol.allow=never"]);
     #[cfg(windows)]
@@ -323,9 +321,6 @@ fn inspection_command(
     Ok(cmd)
 }
 
-/// Worktree inspection must stay local even when a partial clone is missing
-/// objects. Stop the process at the cap: a partial answer is never evidence
-/// that a checkout is clean or that a branch has merged.
 pub(super) fn inspect_local(
     repo: &super::utils::ResolvedGitDirectory,
     args: Vec<OsString>,
@@ -344,8 +339,6 @@ pub(super) fn inspect_local(
             ..Default::default()
         },
     );
-    // core.longpaths covers files inside the checkout. Windows can still
-    // reject CreateProcess's working directory before Git starts.
     #[cfg(windows)]
     if !repo.workspace.is_wsl()
         && repo.git_path.encode_utf16().count() >= 260
@@ -391,9 +384,6 @@ fn configured_command(
         .env("LC_ALL", "C")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // A repository or configuration redirect inherited from the launching shell
-    // must never steer an invocation; callers that want one pass it in
-    // `options.env`.
     for name in inherited_git_env_to_strip(std::env::vars_os().map(|(key, _)| key)) {
         cmd.env_remove(name);
     }
@@ -551,7 +541,6 @@ pub(crate) fn workspace_command(
         }
         cmd.arg("--exec");
         if !env.is_empty() {
-            // wsl.exe does not forward per-command overrides from Windows.
             cmd.arg("/usr/bin/env");
             cmd.args(env.iter().map(|(key, value)| format!("{key}={value}")));
         }

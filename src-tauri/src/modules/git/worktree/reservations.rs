@@ -1,5 +1,3 @@
-//! Git reports a detached HEAD while rebasing or bisecting. Those operations
-//! still own their original branch, and rebase --update-refs can own others.
 
 use std::{fs, io, path::Path};
 
@@ -73,7 +71,6 @@ fn reserved_in(dir: &Path, branch: &str) -> Result<bool> {
             return Err(GitError::Unsupported(UNKNOWN));
         }
         if let Some(updates) = marker(&rebase, "update-refs")? {
-            // Each record is a full ref name followed by its before and after OIDs.
             let mut lines = updates.lines();
             while let Some(reference) = lines.next() {
                 if reference == full {

@@ -248,7 +248,6 @@ fn a_git_clean_permission_change_requires_a_new_review() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        // Git tracks the executable bit but not group read access.
         changed.set_mode(original.mode() ^ 0o040);
     }
     #[cfg(windows)]
@@ -387,8 +386,6 @@ fn old_reflog_tip(f: &Fixture, name: &str) -> String {
 fn the_old_side_of_a_first_reflog_entry_can_be_the_only_copy() {
     let f = Fixture::new();
     let local = old_reflog_tip(&f, "refs/worktree/private");
-    // Make the first branch log entry before attaching the checkout. Its
-    // private HEAD log must not supply a second copy of this commit.
     f.git(&["switch", "-q", "--detach"]);
     f.repo.git(&["branch", "-D", "topic"]);
     let branch = old_reflog_tip(&f, "refs/heads/topic");
@@ -968,7 +965,6 @@ fn preview_checks_the_number_of_distinct_recovery_objects_without_creating_refs(
     use std::process::Stdio;
 
     let f = Fixture::new();
-    // Import one pack instead of creating thousands of working files and loose objects.
     let mut import = git_command(&f.repo.root, &["fast-import", "--quiet"])
         .stdin(Stdio::piped())
         .spawn()
@@ -1000,7 +996,6 @@ fn preview_checks_the_number_of_distinct_recovery_objects_without_creating_refs(
         .git(&["for-each-ref", "refs/terax/recovery/"])
         .is_empty());
 
-    // 4,095 distinct blobs plus HEAD fits, even with a repeated blob.
     fs::rename(f.home.join("offline"), &f.path).unwrap();
     let first = f.git(&["rev-parse", "batch:staged-0"]);
     f.git(&[
@@ -1094,7 +1089,6 @@ fn a_late_save_survives_unregistration() {
         fs::rename(folder, &trash).is_ok()
     });
     assert!(result.review.unwrap().recovery_path.is_none());
-    // A restore must work without recreating a deleted temporary directory.
     fs::rename(&trash, path.parent().unwrap()).unwrap();
     assert_eq!(
         fs::read_to_string(path.join("approved")).unwrap(),
@@ -1331,7 +1325,6 @@ fn failed_index_rollback_keeps_the_staged_version_outside_the_checkout() {
         .persist(&common, report.review.as_ref().unwrap())
         .unwrap());
     backup.hold(&f.path).unwrap();
-    // A concurrent Git operation has reused the registration path.
     assert!(!admin.exists());
     fs::create_dir(&admin).unwrap();
     let other = fs::read(common.join("index")).unwrap();
@@ -1422,7 +1415,6 @@ fn failed_rollback_keeps_late_private_commits_even_when_the_index_did_not_change
         f.repo
             .git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", message])
     };
-    // These updates leave the reviewed HEAD and index byte-for-byte unchanged.
     let log = commit("late reset");
     let private = commit("late ref");
     f.repo.git(&[&git_dir, "update-ref", "HEAD", log.trim()]);
@@ -1437,7 +1429,6 @@ fn failed_rollback_keeps_late_private_commits_even_when_the_index_did_not_change
     ]);
     assert_eq!(fs::read(saved.join("index")).unwrap(), index);
     assert!(!saved.join("logs/refs/rewritten/late").exists());
-    // Another checkout took the original registration name. Do not replace it.
     fs::create_dir(&admin).unwrap();
     assert!(backup.finish(false, &f.path, &common, &mut report).is_err());
     let review = report.review.unwrap();
@@ -1504,7 +1495,6 @@ fn prune_cannot_drop_the_index_while_the_checkout_is_being_moved() {
     assert!(backup
         .persist(&common, report.review.as_ref().unwrap())
         .unwrap());
-    // Simulate an interrupted move. No file in the checkout was moved.
     assert!(f.path.join("README.md").is_file());
     f.repo.git(&["worktree", "prune", "--expire=now"]);
     f.repo.git(&["gc", "--prune=now"]);
@@ -1533,7 +1523,6 @@ fn rollback_can_recreate_the_parent_of_the_last_registration() {
         .persist(&common, report.review.as_ref().unwrap())
         .unwrap());
     backup.hold(&f.path).unwrap();
-    // Git can remove the empty worktrees/ directory when pruning.
     fs::remove_dir(admin.parent().unwrap()).unwrap();
     backup.finish(false, &f.path, &common, &mut report).unwrap();
     assert_eq!(f.admin(), admin);
@@ -1755,8 +1744,6 @@ fn wsl_removal_never_resolves_a_linux_path_as_a_local_checkout() {
 fn non_utf8_sibling_does_not_block_inspection_or_missing_checkout_removal() {
     use std::os::unix::ffi::OsStrExt;
     let f = Fixture::new();
-    // A registration can come from another filesystem. APFS itself cannot
-    // create the non-UTF-8 directory, but Git still lists its backlink.
     let other = f.home.join("other");
     f.repo
         .git(&["worktree", "add", "-q", "--detach", other.to_str().unwrap()]);

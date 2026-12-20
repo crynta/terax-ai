@@ -1,5 +1,3 @@
-//! Git's worktree list is a set of candidates, not a grant to follow arbitrary
-//! paths. Check the checkout and both administrative pointers before deriving one.
 
 use std::fs::{self, Metadata};
 use std::io::{self, Read};
@@ -30,8 +28,6 @@ pub(in crate::modules::git) fn is_link(meta: &Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
-/// Compare the names themselves. Canonicalizing a caller's path would also
-/// accept a symlink to a different worktree.
 pub(in crate::modules::git) fn same(a: &Path, b: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -69,8 +65,6 @@ pub(in crate::modules::git) fn directory(path: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// Git removes the whole directory, including ignored subdirectories. Protect
-/// even a nested registration whose checkout is temporarily offline.
 pub(super) fn removal_target<'a>(
     entries: &'a [WorktreeEntry],
     path: &Path,
@@ -110,8 +104,6 @@ pub(super) fn removal_target<'a>(
     Ok(entry)
 }
 
-/// A Git path may have a symlink at the leaf. Its parents must be directories
-/// in this checkout, including for a file which has since been deleted.
 pub(in crate::modules::git) fn child(root: &Path, name: &str) -> Result<PathBuf> {
     let relative = Path::new(name);
     if name.is_empty()
@@ -162,14 +154,11 @@ fn read_pointer(file: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-// Git can store relative pointers. Resolve '..' without walking through a link.
 fn pointer(base: &Path, target: &[u8]) -> Result<PathBuf> {
     let invalid = || GitError::InvalidPath(base.display().to_string());
     if target.is_empty() || target.contains(&0) {
         return Err(invalid());
     }
-    // Another checkout's backlink can contain arbitrary Unix filename bytes.
-    // A lossy conversion can alias a different, valid UTF-8 checkout.
     #[cfg(unix)]
     let target = {
         use std::os::unix::ffi::OsStrExt;
@@ -237,8 +226,6 @@ pub(in crate::modules::git) fn linked_dir(root: &Path, common: &Path) -> Result<
     Ok(dir)
 }
 
-/// A missing checkout has no .git file. Still verify the *one* private Git
-/// directory that points to it, and inspect its operation/lock markers.
 pub(super) fn missing_dir(root: &Path, common: &Path) -> Result<PathBuf> {
     let area = common.join("worktrees");
     if !directory(&area)? || directory(root)? {

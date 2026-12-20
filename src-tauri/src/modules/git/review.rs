@@ -355,8 +355,6 @@ fn read_with_budget(local_root: &Path, rel: &str, max: u64, budget: &mut u64) ->
     let Ok(file) = std::fs::File::open(&path) else {
         return UntrackedRead::Missing;
     };
-    // Bound the read even if the file grows. Charge the bytes consumed by
-    // binary probes and by reads that end in an I/O error.
     let limit = max.min(*budget);
     let mut input = file.take(limit);
     let result = read_regular(&mut input, meta.len());

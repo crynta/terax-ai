@@ -1,5 +1,3 @@
-//! Git's reflog walk displays the destination of each update. The source of
-//! the first retained entry can be the last reference to a different commit.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -44,7 +42,6 @@ pub(super) fn collect(bytes: &[u8], tips: &mut BTreeSet<String>) -> Result<()> {
         return Err(GitError::Unsupported(BAD_LOG));
     }
     for line in bytes.split_inclusive(|b| *b == b'\n') {
-        // Reflog messages and names need not be UTF-8. Only parse the two IDs.
         let mut fields = line[..line.len() - 1].splitn(3, |b| *b == b' ');
         for _ in 0..2 {
             let oid = fields
@@ -70,8 +67,6 @@ pub(super) fn delete_reviewed_branch(
     head: &str,
     reviewed: &BranchLog,
 ) -> Result<()> {
-    // Deleting a ref also deletes its reflog. An old-OID comparison alone
-    // misses an intervening update that returned to the original tip.
     let common = super::common_dir(main)?;
     let args = super::os_args(["update-ref", "--stdin", "--no-deref"]);
     let mut cmd = crate::modules::git::process::local_command(main, args)?;
@@ -133,8 +128,6 @@ pub(super) fn branch_present(main: &super::ResolvedGitDirectory, branch: &str) -
 
 const UNKNOWN_BRANCH: &str = "cannot verify the local branch. Refresh Git status.";
 
-// Older Git has no --exists. --verify alone can report a broken loose
-// ref as missing, so check the pathname too. Removal requires file-backed refs.
 fn legacy_branch_present(main: &super::ResolvedGitDirectory, full: &str) -> Result<bool> {
     let check = super::inspect_local(
         main,
@@ -165,8 +158,6 @@ fn confirm_delete(
     head: &str,
     result: Result<()>,
 ) -> Result<()> {
-    // The branch lock does not lock another checkout's HEAD. A concurrent
-    // switch can finish after prepare. Never replace a ref someone recreated.
     if let Err(reason) = check_unused(main, common, branch) {
         if matches!(branch_present(main, branch), Ok(true)) {
             return Err(reason);
@@ -194,8 +185,6 @@ fn confirm_delete(
             ),
         ));
     }
-    // A reference-transaction hook can delay the commit acknowledgement
-    // even after the ref has gone. The exact ref is authoritative.
     if !branch_present(main, branch)? {
         return Ok(());
     }
@@ -206,8 +195,6 @@ fn confirm_delete(
     ))
 }
 
-// Git holds the ref lock from prepare to commit. Closing stdin on any error
-// aborts this explicit transaction. Older Git without prepare fails closed.
 fn prepared_delete(
     cmd: &mut Command,
     request: &str,
@@ -227,8 +214,6 @@ fn prepared_delete(
             .take_stdout()
             .ok_or_else(|| io::Error::other("no Git stdout"))?;
         let (send, receive) = mpsc::channel();
-        // Only two fixed-size acknowledgements are expected. Never block
-        // removal on a stalled prepare, hook, or an inherited output pipe.
         std::thread::Builder::new()
             .name("terax-ref-delete".into())
             .spawn(move || {
@@ -324,8 +309,6 @@ fn a_switch_after_prepare_never_leaves_a_checkout_without_its_branch() {
     let request = format!("start\ndelete refs/heads/topic {head}\nprepare\n");
     prepared_delete(&mut cmd, &request, || {
         check_unused(&main, &common, "topic")?;
-        // Closing the window between the scan and commit requires a second
-        // check. Git can switch by updating HEAD while topic.lock exists.
         repo.git(&["-c", "core.packedRefsTimeout=0", "switch", "-q", "topic"]);
         Ok(())
     })

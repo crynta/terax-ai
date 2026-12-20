@@ -31,8 +31,6 @@ pub(in crate::modules::git) fn default_branch(
     metadata(repo, selected, &[]).0
 }
 
-/// Read the default and checkout dates in one go. Avoid opening every object
-/// in a large repository just to display a handful of worktrees.
 pub(super) fn metadata(
     repo: &ResolvedGitDirectory,
     selected: Option<&str>,
@@ -40,8 +38,6 @@ pub(super) fn metadata(
 ) -> (WorktreeDefault, HashMap<String, i64>) {
     let mut dates = HashMap::new();
     let default = collect_refs(repo, selected, entries, &mut dates);
-    // Detached heads, moved refs, invalid overrides and unreadable remote
-    // names must not prevent a date lookup by the listed commit IDs.
     let mut input = Vec::new();
     for head in entries
         .iter()
@@ -57,7 +53,6 @@ pub(super) fn metadata(
             &[
                 "log",
                 "--no-walk=unsorted",
-                // A missing detached tip must not discard the rest of the batch.
                 "--ignore-missing",
                 "--no-show-signature",
                 "--no-decorate",
@@ -103,8 +98,6 @@ fn collect_refs(
         "--",
         selected.unwrap_or("refs/remotes/**/HEAD"),
     ];
-    // Keep well below CreateProcess's argument limit. The stdin fallback
-    // also covers detached heads and a ref moved during the listing.
     if names.iter().map(|name| name.len() + 1).sum::<usize>() < 12 * 1024 {
         args.extend(names.iter().map(String::as_str));
     }
@@ -188,8 +181,6 @@ pub enum WorktreeMerged {
 pub enum WorktreeMergeReason {
     SameCommit,
     Ancestor,
-    /// All changes since the common ancestor match, including modes and
-    /// deletions. Git does not record whether this was a squash or a rebase.
     EquivalentChanges,
     BranchOnlyChanges,
     OverlappingChanges,
@@ -286,8 +277,6 @@ fn divergence(
     })
 }
 
-// Compare raw tree changes from the same base. Patch IDs can discard whitespace
-// and cherry-pick detection alone misses a series squashed into one commit.
 fn delta(repo: &ResolvedGitDirectory, base: &str, tip: &str) -> Result<HashMap<Vec<u8>, Vec<u8>>> {
     let bytes = read_git(
         repo,
@@ -331,7 +320,7 @@ fn equivalence(
     let base = std::str::from_utf8(&bytes).ok()?.trim();
     if !oid(base) {
         return None;
-    } // Includes multiple possible merge bases.
+    }
     let branch = delta(repo, base, head).ok()?;
     if branch.is_empty() {
         return Some((Unknown, EmptyChange));

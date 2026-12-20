@@ -3196,12 +3196,7 @@ export type WorktreeChanges_Deserialize = {
 	unstaged: number,
 	untracked: number,
 	conflicted: number,
-	/**
-	 *  Net text changes against HEAD, including untracked files. None when
-	 *  conflicted or the bounded diff / untracked scan could not finish.
-	 */
 	lines?: DiffTotals | null,
-	/**  Unix seconds. Git does not record an edit time for deleted files. */
 	lastLocalChange?: number | null,
 	upstream?: string | null,
 	upstreamDivergence?: WorktreeDivergence | null,
@@ -3213,12 +3208,7 @@ export type WorktreeChanges_Serialize = {
 	unstaged: number,
 	untracked: number,
 	conflicted: number,
-	/**
-	 *  Net text changes against HEAD, including untracked files. None when
-	 *  conflicted or the bounded diff / untracked scan could not finish.
-	 */
 	lines: DiffTotals | null,
-	/**  Unix seconds. Git does not record an edit time for deleted files. */
 	lastLocalChange: number | null,
 	upstream: string | null,
 	upstreamDivergence: WorktreeDivergence | null,
@@ -3308,7 +3298,6 @@ export type WorktreeEntry_Deserialize = {
 	prunableReason?: string | null,
 	isMain: boolean,
 	exists: boolean,
-	/**  If set, the checkout could not be inspected. It is not known to be missing. */
 	accessError?: string | null,
 };
 
@@ -3324,25 +3313,18 @@ export type WorktreeEntry_Serialize = {
 	prunableReason: string | null,
 	isMain: boolean,
 	exists: boolean,
-	/**  If set, the checkout could not be inspected. It is not known to be missing. */
 	accessError?: string,
 };
 
 export type WorktreeLoss = WorktreeLoss_Serialize | WorktreeLoss_Deserialize;
 
 export type WorktreeLoss_Deserialize = { kind: "changed"; path: string; from?: string | null } | { kind: "untracked"; path: string } | { kind: "ignored"; path: string } | { kind: "commit"; oid: string } |
-/**  A reminder to account for a branch stash. Removal never drops it. */
 { kind: "stash"; oid: string } | { kind: "missingFolder"; path: string };
 
 export type WorktreeLoss_Serialize = { kind: "changed"; path: string; from: string | null } | { kind: "untracked"; path: string } | { kind: "ignored"; path: string } | { kind: "commit"; oid: string } |
-/**  A reminder to account for a branch stash. Removal never drops it. */
 { kind: "stash"; oid: string } | { kind: "missingFolder"; path: string };
 
 export type WorktreeMergeReason = "sameCommit" | "ancestor" |
-/**
- *  All changes since the common ancestor match, including modes and
- *  deletions. Git does not record whether this was a squash or a rebase.
- */
 "equivalentChanges" | "branchOnlyChanges" | "overlappingChanges" | "emptyChange" | "noDefault" | "noCommit" | "shallowHistory" | "incompleteHistory";
 
 export type WorktreeMerged = "yes" | "no" | "unknown";
@@ -3364,13 +3346,11 @@ export type WorktreeOverview_Serialize = {
 export type WorktreeRemovalOptions = WorktreeRemovalOptions_Serialize | WorktreeRemovalOptions_Deserialize;
 
 export type WorktreeRemovalOptions_Deserialize = {
-	/**  Fully qualified branch chosen by the caller when remote HEAD is ambiguous. */
 	defaultRef?: string | null,
 	deleteBranch?: boolean,
 };
 
 export type WorktreeRemovalOptions_Serialize = {
-	/**  Fully qualified branch chosen by the caller when remote HEAD is ambiguous. */
 	defaultRef: string | null,
 	deleteBranch: boolean,
 };
@@ -3388,13 +3368,9 @@ export type WorktreeRemovalReview_Deserialize = {
 	operations: WorktreeOperation[],
 	submodules: string[],
 	nestedRepositories: string[],
-	/**  None if the checkout was removed but Git could not verify the branch. */
 	branchDeleted?: boolean | null,
-	/**  Full checkout kept on disk if recovery or moving it to Trash failed. */
 	recoveryPath?: string | null,
-	/**  Private Git directory retained if restoring the index or cleanup failed. */
 	metadataPath?: string | null,
-	/**  Local refs keeping the saved index usable even after garbage collection. */
 	recoveryRefPrefix?: string | null,
 	remainder?: RemovalRemainder_Deserialize | null,
 };
@@ -3410,13 +3386,9 @@ export type WorktreeRemovalReview_Serialize = {
 	operations: WorktreeOperation[],
 	submodules: string[],
 	nestedRepositories: string[],
-	/**  None if the checkout was removed but Git could not verify the branch. */
 	branchDeleted: boolean | null,
-	/**  Full checkout kept on disk if recovery or moving it to Trash failed. */
 	recoveryPath: string | null,
-	/**  Private Git directory retained if restoring the index or cleanup failed. */
 	metadataPath: string | null,
-	/**  Local refs keeping the saved index usable even after garbage collection. */
 	recoveryRefPrefix: string | null,
 	remainder: RemovalRemainder_Serialize | null,
 };
@@ -3439,10 +3411,6 @@ export type WorktreeRemoveReport = WorktreeRemoveReport_Serialize | WorktreeRemo
 
 export type WorktreeRemoveReport_Deserialize = {
 	removed: boolean,
-	/**
-	 *  Only interactive removal needs a confirmation. Task archives have
-	 *  their own snapshot, shared paths and recovery protocol.
-	 */
 	review?: WorktreeRemovalReview_Deserialize | null,
 	path: string,
 	branch?: string | null,
@@ -3451,7 +3419,6 @@ export type WorktreeRemoveReport_Deserialize = {
 	dirtyFiles: ChangedPath[],
 	dirtyTotal: number,
 	untrackedCount: number,
-	/**  Commits unique to this checkout, including its private HEAD reflog. */
 	unmergedCommits: number,
 	/**  Ignored files that are not regenerable (a sample, and the count). */
 	ignoredFiles: string[],
@@ -3473,10 +3440,6 @@ export type WorktreeRemoveReport_Deserialize = {
 
 export type WorktreeRemoveReport_Serialize = {
 	removed: boolean,
-	/**
-	 *  Only interactive removal needs a confirmation. Task archives have
-	 *  their own snapshot, shared paths and recovery protocol.
-	 */
 	review?: WorktreeRemovalReview_Serialize,
 	path: string,
 	branch: string | null,
@@ -3485,7 +3448,6 @@ export type WorktreeRemoveReport_Serialize = {
 	dirtyFiles: ChangedPath[],
 	dirtyTotal: number,
 	untrackedCount: number,
-	/**  Commits unique to this checkout, including its private HEAD reflog. */
 	unmergedCommits: number,
 	/**  Ignored files that are not regenerable (a sample, and the count). */
 	ignoredFiles: string[],
@@ -3521,17 +3483,13 @@ export type WorktreeRow = WorktreeRow_Serialize | WorktreeRow_Deserialize;
 
 export type WorktreeRow_Deserialize = {
 	entry: WorktreeEntry_Deserialize,
-	/**  Committer date in Unix seconds. */
 	lastCommit?: number | null,
-	/**  None if the task store could not be read. */
 	managedByTerax?: boolean | null,
 };
 
 export type WorktreeRow_Serialize = {
 	entry: WorktreeEntry_Serialize,
-	/**  Committer date in Unix seconds. */
 	lastCommit: number | null,
-	/**  None if the task store could not be read. */
 	managedByTerax: boolean | null,
 };
 

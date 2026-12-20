@@ -60,10 +60,7 @@ pub struct WorktreeChanges {
     pub unstaged: u32,
     pub untracked: u32,
     pub conflicted: u32,
-    /// Net text changes against HEAD, including untracked files. None when
-    /// conflicted or the bounded diff / untracked scan could not finish.
     pub lines: Option<diff::DiffTotals>,
-    /// Unix seconds. Git does not record an edit time for deleted files.
     pub last_local_change: Option<i64>,
     pub upstream: Option<String>,
     pub upstream_divergence: Option<WorktreeDivergence>,
@@ -107,8 +104,6 @@ pub(in crate::modules::git) fn status(
             "worktree changed or status was incomplete. Refresh the list.",
         ));
     }
-    // Git for Windows can enumerate files behind a directory junction as
-    // ordinary untracked files. Do not count them or pass them on to diff.
     #[cfg(windows)]
     for file in &parsed.files {
         let path = paths::child(&repo.local_path, &file.path)?;
@@ -190,11 +185,6 @@ pub(super) fn line_totals(
     } else {
         Vec::new()
     };
-    // A file can be staged between status and diff. Count the newer diff
-    // once. With rm --cached we can't infer the net edit from a deletion
-    // and an untracked line count at the same path.
-    // Resetting an addition can remove its diff row before status lists it
-    // as untracked. Intent-to-add reports A in the working tree column.
     let mut additions: HashSet<_> = status
         .files
         .iter()
@@ -209,8 +199,6 @@ pub(super) fn line_totals(
         additions.remove(file.path.as_str());
         let was_untracked = additional.remove(&file.path);
         if file.status == diff::FileStatus::Deleted {
-            // rm --cached can run after status. Only a missing path proves
-            // the deletion in the diff also happened in the checkout.
             let path = paths::child(&repo.local_path, &file.path).ok()?;
             if was_untracked
                 || !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)

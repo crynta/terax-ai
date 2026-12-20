@@ -1,5 +1,3 @@
-//! Read-only worktree queries. The list never runs status or walks files.
-//! Details can be requested for just the visible rows. Disk usage is opt-in.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -54,8 +52,6 @@ pub(super) fn read_git(
     Ok(output.stdout)
 }
 
-// Keep the permit in the blocking task. A dropped IPC future cannot free a
-// slot while Git is still running on a network drive.
 pub(super) async fn bounded<T: Send + 'static>(
     job: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
@@ -72,9 +68,7 @@ pub(super) async fn bounded<T: Send + 'static>(
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeRow {
     pub entry: WorktreeEntry,
-    /// Committer date in Unix seconds.
     pub last_commit: Option<i64>,
-    /// None if the task store could not be read.
     pub managed_by_terax: Option<bool>,
 }
 
@@ -94,8 +88,6 @@ pub(super) fn managed(
         if t.status == TaskStatus::Archived {
             return false;
         }
-        // A manual worktree move leaves the task store pointing at the old
-        // location. Only match the branch within the same repository.
         let matches =
             |name: &str, e: &WorktreeEntry| paths::same(Path::new(name), Path::new(&e.path));
         matches(&t.path, entry)
@@ -112,8 +104,6 @@ fn overview(
     selected: Option<&str>,
     home: Option<&Path>,
 ) -> Result<WorktreeOverview> {
-    // The existing list grants access by opening each linked checkout's
-    // .git file. Defer those reads until a caller actually asks for a row.
     let (repo, entries) = worktree::listed_repository(registry, root, workspace)?;
     let (default_branch, dates) = history::metadata(&repo, selected, &entries);
     let tasks = home
@@ -202,8 +192,6 @@ impl Batch {
         paths: &[String],
     ) -> Result<Self> {
         let (repo, entries) = worktree::listed_repository(registry, root, workspace)?;
-        // The authorized WSL repository can answer history queries by OID.
-        // Never feed its Linux gitdir or a linked checkout to host filesystem APIs.
         let (common, shallow) = if workspace.is_wsl() {
             let shallow =
                 match read_git(&repo, &["rev-parse", "--is-shallow-repository"], None).as_deref() {

@@ -1,5 +1,3 @@
-//! Keep the checkout recoverable while dropping its registration. An editor
-//! may save through an already open handle even after the last status check.
 
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -22,7 +20,6 @@ pub(super) use objects::check_capacity;
 use registration::Registration;
 pub(super) use registration::{read_file, read_files};
 
-// Includes tracked files, unlike the smaller ignored-entry budget.
 const MAX_CHECKOUT_ENTRIES: usize = 250_000;
 
 pub(super) struct Backup {
@@ -45,14 +42,10 @@ pub(super) struct SavedCheckout {
 }
 
 impl SavedCheckout {
-    // Trash restores an item to its original parent. Keep the private folder
-    // with the checkout so that parent still exists when the user restores it.
     fn recycle_target(&self) -> Result<Option<PathBuf>> {
         let Some(container) = self.path.parent() else {
             return Ok(None);
         };
-        // Windows may permanently delete items on a share or removable drive.
-        // Leave the recovery folder in place on those volumes.
         #[cfg(windows)]
         if !on_fixed_drive(container) {
             return Ok(None);
@@ -88,9 +81,7 @@ fn on_fixed_drive(path: &Path) -> bool {
     let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else {
         return false;
     };
-    // A mapped network share also has a drive letter.
     let root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
-    // SAFETY: root is a NUL-terminated drive root, valid for the call.
     unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
 }
 
@@ -172,7 +163,6 @@ impl Backup {
         let prefix = format!("Terax recovery - {:.32} - ", name.to_string_lossy());
         let folder = private_dir(parent, &prefix)?;
         let identity = Handle::from_path(folder.path())?;
-        // Disarm TempDir before it contains any user data.
         let container = folder.keep();
         let saved = container.join(name);
         if let Err(e) = rename_no_replace(root, &saved) {
@@ -198,8 +188,6 @@ impl Backup {
         Ok(check_tree(saved, &mut EntryBudget(MAX_CHECKOUT_ENTRIES))? == checkout.tree)
     }
 
-    /// Unregister only the reviewed checkout. A changed registration goes
-    /// back in place before the caller obtains a fresh preview.
     pub fn unregister(
         mut self,
         root: &Path,
@@ -208,14 +196,11 @@ impl Backup {
     ) -> Result<bool> {
         let review = report.review.as_ref().expect("confirmed removal");
         let result = (|| {
-            // Keep the checkout in place until the index is safe. Otherwise
-            // a concurrent worktree prune can remove a missing checkout's index.
             if !self.persist(common, review)? {
                 return Ok(false);
             }
             if self.checkout.is_some() {
                 let saved = self.hold(root)?;
-                // Editors can still save through a handle opened before the move.
                 if !self.unchanged(&saved)? {
                     return Ok(false);
                 }
@@ -253,8 +238,6 @@ impl Backup {
         self.registration.restore()
     }
 
-    // On failure try to restore both halves. Report them independently:
-    // the checkout may be back in place while the index still needs recovery.
     pub fn finish(
         mut self,
         removed: bool,
@@ -324,8 +307,6 @@ fn record_saved(report: &mut WorktreeRemoveReport, saved: &Path) {
 }
 
 impl WorktreeRemoveReport {
-    /// The desktop owns the Trash integration. A full or unavailable Trash
-    /// leaves the original files at the returned recovery location.
     pub(in crate::modules::git) fn recycle_checkout(
         &mut self,
         recycle: impl FnOnce(&Path) -> bool,
@@ -347,8 +328,6 @@ impl WorktreeRemoveReport {
         let Ok(Some(folder)) = saved.recycle_target() else {
             return;
         };
-        // Windows cannot move the parent while a child handle is open.
-        // After this one attempt a failure leaves the path for manual recovery.
         self.saved_checkout = None;
         if recycle(&folder) && require_absent(&folder).is_ok() {
             review.recovery_path = None;
@@ -357,7 +336,6 @@ impl WorktreeRemoveReport {
 }
 
 pub(super) fn bare_repository(folder: &Path) -> Result<bool> {
-    // A bare repository (even a freshly initialized one) has no .git child.
     for name in ["HEAD", "objects", "refs"] {
         match fs::symlink_metadata(folder.join(name)) {
             Ok(_) => {}
@@ -379,8 +357,6 @@ impl EntryBudget {
     }
 }
 
-/// Git skips empty directories and most permission changes. A preview needs
-/// the same metadata as confirmation, without requesting Windows delete access.
 pub(super) fn checkout_stamp(root: &Path, prepared: Option<&Backup>) -> Result<u64> {
     match prepared.and_then(|backup| backup.checkout.as_ref()) {
         Some(checkout) => Ok(checkout.tree),
@@ -412,8 +388,6 @@ fn inspect_tree(
         items.sort_by_cached_key(|item| item.file_name());
         for item in items {
             let path = item.path();
-            // Directory listings on NTFS can lag a save. Read the current
-            // attributes without following a symlink.
             let meta = metadata(&path)?;
             path.strip_prefix(root).expect("child").hash(&mut stamp);
             meta.file_type().hash(&mut stamp);
@@ -430,8 +404,6 @@ fn inspect_tree(
                 ));
             }
             if paths::is_link(&meta) {
-                // Git unlinks genuine symlinks. Junctions and other reparse
-                // points cannot be assumed to have the same behavior.
                 if !meta.file_type().is_symlink() {
                     return Err(GitError::SymlinkRejected(path));
                 }
@@ -473,8 +445,6 @@ fn check_sharing(path: &Path) -> Result<fs::Metadata> {
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
-    // Request DELETE access, never FILE_FLAG_DELETE_ON_CLOSE. A conflicting
-    // handle then fails here, while the worktree is still intact.
     let file = fs::OpenOptions::new()
         .access_mode(DELETE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)

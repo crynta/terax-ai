@@ -54,10 +54,8 @@ pub struct WorktreeEntry {
     pub prunable_reason: Option<String>,
     pub is_main: bool,
     pub exists: bool,
-    /// If set, the checkout could not be inspected. It is not known to be missing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_error: Option<String>,
-    // A quoted display name must never identify a filesystem operation.
     #[serde(skip)]
     native_path: Option<PathBuf>,
 }
@@ -71,8 +69,6 @@ impl WorktreeEntry {
     }
 }
 
-/// With -z each field (including a multi-line lock reason) is NUL terminated.
-/// Older Git versions only support the line-oriented format.
 pub fn parse_worktree_list(text: impl AsRef<[u8]>) -> Vec<WorktreeEntry> {
     let mut entries: Vec<WorktreeEntry> = Vec::new();
     let mut current: Option<WorktreeEntry> = None;
@@ -187,8 +183,6 @@ pub(super) fn list_entries(repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEn
     Ok(entries)
 }
 
-// A Linux filename can contain characters that change its meaning when
-// passed to Windows or converted to a UNC path.
 fn check_wsl_path(path: &str) -> Result<()> {
     if !path.starts_with('/')
         || path.starts_with("//")
@@ -246,7 +240,6 @@ fn authorize_linked(
     }
 }
 
-// A bare repository can own linked checkouts even though it has no top level.
 pub(super) fn repository(
     registry: &WorkspaceRegistry,
     repo_root: &str,
@@ -269,9 +262,6 @@ pub(super) fn repository(
     }
 }
 
-/// For the common case of an authorized checkout root the worktree listing
-/// already identifies the top level, including the main entry of a bare repo.
-/// A grant for a subdirectory must never turn into a grant for its parent.
 pub(super) fn listed_repository(
     registry: &WorkspaceRegistry,
     repo_root: &str,
@@ -294,8 +284,6 @@ pub(super) fn listed_repository(
             .any(|e| same_checkout(workspace, &e.path, &repo.git_path))
     {
         repo = repository(registry, repo_root, workspace)?;
-        // With --separate-git-dir the first row can name the admin
-        // directory. Only replace it with an authorized, verified top level.
         if !workspace.is_wsl()
             && !entries
                 .iter()
@@ -322,9 +310,6 @@ fn resolve_separate_main(
     repo: &ResolvedGitDirectory,
     main: &mut WorktreeEntry,
 ) {
-    // From a linked checkout, Git can list the common directory in place
-    // of the main checkout. Recognize it by the linked checkout's own
-    // pointers before consulting any other grants.
     if paths::same(main.location(), &repo.local_path)
         || paths::linked_dir(&repo.local_path, main.location()).is_err()
     {
@@ -1214,8 +1199,6 @@ pub struct WorktreeRemoveReport {
     #[serde(skip)]
     #[specta(skip)]
     saved_checkout: Option<recovery::SavedCheckout>,
-    /// Only interactive removal needs a confirmation. Task archives have
-    /// their own snapshot, shared paths and recovery protocol.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<WorktreeRemovalReview>,
     pub path: String,
@@ -1225,7 +1208,6 @@ pub struct WorktreeRemoveReport {
     pub dirty_files: Vec<ChangedPath>,
     pub dirty_total: u32,
     pub untracked_count: u32,
-    /// Commits unique to this checkout, including its private HEAD reflog.
     pub unmerged_commits: u32,
     /// Ignored files that are not regenerable (a sample, and the count).
     pub ignored_files: Vec<String>,
@@ -1453,7 +1435,6 @@ fn inspect_changes(
     Ok(())
 }
 
-// Ignored files disappear even when Git considers the checkout clean.
 fn inspect_ignored(
     main: Option<&Path>,
     worktree: &ResolvedGitDirectory,
@@ -1516,8 +1497,6 @@ fn remove_inner(
     let common = common_dir(&repo)?;
     let entry = paths::removal_target(&entries, Path::new(path), &common)?;
     let root = Path::new(&entry.path);
-    // Repository operations need a cwd that survives removing the caller's
-    // own linked checkout. This grants no access to the main checkout's files.
     let main = if paths::same(&repo.local_path, root) {
         ResolvedGitDirectory {
             workspace: WorkspaceEnv::Local,
@@ -1527,8 +1506,6 @@ fn remove_inner(
     } else {
         repo.clone()
     };
-    // Match the order of the task archive locks. The archive owns both when
-    // it calls back into this function. A preview never creates a lock file.
     let _operation = confirming
         .then(|| super::task_state::lock_operation(&repo))
         .transpose()?;
@@ -1707,8 +1684,6 @@ fn execute_removal(
     held: Option<recovery::Backup>,
     force: bool,
 ) -> Result<WorktreeRemoveReport> {
-    // The reviewed path unregisters by moving the private directory intact.
-    // The task archive owns its own checkpoint and Git removal policy.
     let root = Path::new(&entry.path);
     if let Some(backup) = held {
         match backup.unregister(root, common, &mut report) {

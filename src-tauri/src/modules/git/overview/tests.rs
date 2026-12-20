@@ -79,7 +79,6 @@ fn a_missing_detached_commit_keeps_the_other_checkout_dates() {
     for path in [&readable, &missing] {
         repo.git(&["worktree", "add", "-q", "--detach", path.to_str().unwrap()]);
     }
-    // Neither detached tip is available from the branch metadata.
     commit(&readable, "local", "detached");
     let head = git_in(&readable, &["rev-parse", "HEAD"]);
     let date = git_in(&readable, &["log", "-1", "--format=%ct"]);
@@ -611,7 +610,6 @@ async fn inspection_does_not_fetch_a_missing_blob_from_even_a_local_promisor() {
     let blob = repo.git(&["rev-parse", "HEAD:README.md"]);
     let blob = blob.trim();
     assert!(history::oid(blob));
-    // Both temporary repositories contain the same initial README.
     assert_eq!(source.git(&["rev-parse", "HEAD:README.md"]).trim(), blob);
     let objects = repo.root.join(".git/objects");
     let missing = objects.join(&blob[..2]).join(&blob[2..]);
@@ -667,8 +665,6 @@ async fn incomplete_history_and_a_disappearing_default_do_not_look_merged() {
         .all(|w| w.comparison.reason == WorktreeMergeReason::NoDefault));
 }
 
-// Run this test in isolation. Set GIT_TRACE2_EVENT to a new absolute file to
-// measure process counts, including the initial Git availability probe.
 #[tokio::test]
 #[ignore = "read-only measurement on a local repository"]
 async fn measure_worktree_overview() {

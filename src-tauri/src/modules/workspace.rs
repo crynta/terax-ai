@@ -105,8 +105,6 @@ impl WorkspaceRegistry {
         covered(target, &set, &derived, 0)
     }
 
-    /// Snapshot explicit grants so callers can verify a candidate on disk
-    /// without holding the registry lock or considering derived checkouts.
     pub(super) fn explicit_roots(&self) -> Vec<PathBuf> {
         self.roots
             .lock()

@@ -66,7 +66,6 @@ fn measure(path: &Path, cancel: &watch::Receiver<bool>) -> Result<WorktreeSize> 
             if *cancel.borrow() {
                 return Ok(WorktreeSize::Cancelled);
             }
-            // NTFS can cache an old length here after a write through another hard link.
             let path = item?.path();
             let meta = fs::symlink_metadata(&path)?;
             if paths::is_link(&meta) {
@@ -85,8 +84,6 @@ fn measure(path: &Path, cancel: &watch::Receiver<bool>) -> Result<WorktreeSize> 
     Ok(WorktreeSize::Measured { bytes, files })
 }
 
-// Stop waiting even if the worker is in an OS call to an unresponsive drive.
-// It retains its permit and stops at the next directory entry.
 async fn scan(
     id: ScanId,
     resolve: impl FnOnce() -> Result<std::path::PathBuf> + Send + 'static,

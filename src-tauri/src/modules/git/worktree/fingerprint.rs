@@ -1,5 +1,3 @@
-//! Status alone cannot tell two edits to the same path apart. Bind the
-//! confirmation to the bytes at risk without storing them in the IPC result.
 
 use std::fs::{self, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -37,8 +35,6 @@ impl Fingerprint {
         self.hash.update(data);
     }
 
-    // A replacement can have the same path, branch and contents. The handle
-    // identifies the directory by device/inode or volume/file ID.
     pub fn directory(&mut self, path: &Path) -> Result<()> {
         let mut identity = DefaultHasher::new();
         same_file::Handle::from_path(path)?.hash(&mut identity);
@@ -65,8 +61,6 @@ impl Fingerprint {
         if paths::is_link(&meta) || !meta.is_file() || meta.len() > MAX_BYTES - self.read {
             return Err(GitError::command("cannot verify file", name));
         }
-        // Protected paths always require explicit consent. Bind them to
-        // filesystem metadata without opening the file or reading its contents.
         if !crate::modules::fs::can_read_contents(&path) {
             self.bytes(b"protected");
             #[cfg(unix)]
@@ -110,8 +104,6 @@ impl Fingerprint {
 }
 
 impl Evidence {
-    // ls-files --directory collapses ignored trees. Expand data directories
-    // into named files, retaining the existing cache and identical-copy rules.
     pub(super) fn ignored(
         &mut self,
         main: Option<&Path>,
@@ -140,8 +132,6 @@ impl Evidence {
                     continue;
                 }
                 if is_regenerable(&name) {
-                    // A cache name is not a guarantee that every descendant
-                    // is disposable. Stop on nested repositories or junctions.
                     let stamp = super::recovery::check_tree(&path, &mut budget)?;
                     self.fingerprint.bytes(&stamp.to_le_bytes());
                     summary.regenerable += 1;
