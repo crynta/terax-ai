@@ -844,9 +844,6 @@ pub fn commit_files(
         return Err(GitError::command("git show", "invalid commit sha"));
     }
 
-    // `show` rather than `diff-tree`: it prints the root commit's creation
-    // diff and, with `--first-parent`, a merge's diff against its first
-    // parent, where `diff-tree` prints nothing for either.
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
