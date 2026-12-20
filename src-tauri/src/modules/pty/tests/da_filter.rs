@@ -503,6 +503,21 @@ fn cancelled_streamed_sets_leave_the_theme_unchanged() {
 }
 
 #[test]
+fn a_swallowed_query_cancels_the_streamed_string_in_the_model() {
+    let mut input = b"\x1b]4;1;".to_vec();
+    input.extend(std::iter::repeat_n(b'x', HOLD_MAX));
+    let mut expected = input.clone();
+    expected.extend_from_slice(b"\x18text");
+    input.extend_from_slice(b"\x1b]11;?\x07text");
+    for size in [1, 7, HOLD_MAX, input.len()] {
+        let (mut filter, _) = themed();
+        let (out, replies) = run_chunked(&mut filter, &input, size);
+        assert_eq!(out, expected);
+        assert_eq!(replies, b"\x1b]11;rgb:0909/0b0b/0c0c\x07");
+    }
+}
+
+#[test]
 fn a_streamed_dynamic_set_marks_its_slot() {
     let (mut f, state) = themed();
     let mut input = b"\x1b]10;?;#ff0000".to_vec();

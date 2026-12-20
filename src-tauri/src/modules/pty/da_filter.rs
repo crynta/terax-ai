@@ -79,6 +79,7 @@ pub struct DaFilter {
     /// The previous thing in the stream was a query answered here.
     sentinel: bool,
     osc_tail: Option<OscTail>,
+    interrupted_osc: bool,
 }
 
 impl DaFilter {
@@ -97,6 +98,7 @@ impl DaFilter {
             saw_output: false,
             sentinel: false,
             osc_tail: None,
+            interrupted_osc: false,
         }
     }
 
@@ -119,6 +121,7 @@ impl DaFilter {
         while i < input.len() {
             match self.state {
                 State::Idle => {
+                    self.interrupted_osc = false;
                     // Plain text is copied in one run up to the next ESC.
                     let Some(run) = memchr(ESC, &input[i..]) else {
                         out.extend_from_slice(&input[i..]);
@@ -313,7 +316,7 @@ impl DaFilter {
                         out.extend_from_slice(&[ESC, ESC]);
                         self.state = State::InString(kind);
                     } else {
-                        self.osc_tail = None;
+                        self.interrupted_osc = self.osc_tail.take().is_some() && b == b']';
                         self.hold.clear();
                         self.hold.push(ESC);
                         self.state = State::AfterEsc;
@@ -402,6 +405,9 @@ impl DaFilter {
             terminator,
             respond,
         );
+        if std::mem::take(&mut self.interrupted_osc) && swallowed {
+            out.push(CAN);
+        }
         if !swallowed {
             out.extend_from_slice(&self.hold);
         }
