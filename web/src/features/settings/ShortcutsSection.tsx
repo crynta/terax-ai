@@ -151,17 +151,12 @@ export function ShortcutsSection() {
                     <For each={items()}>
                       {(item) => {
                         const isRecording = () => recording() === item.id;
-                        const labels = createMemo(() => {
-                          const bindings =
+                        const bindings = createMemo(() =>
+                          (
                             settings.prefs.shortcuts[item.id] ??
-                            SHORTCUTS.find(
-                              (shortcut) => shortcut.id === item.id,
-                            )?.defaultBindings ??
-                            [];
-                          return bindings.map((binding) =>
-                            getBindingTokens(binding).join(" "),
-                          );
-                        });
+                            item.defaultBindings
+                          ).map(getBindingTokens),
+                        );
                         const modified = () =>
                           settings.prefs.shortcuts[item.id] !== undefined;
                         return (
@@ -176,7 +171,11 @@ export function ShortcutsSection() {
                                 aria-label={
                                   isRecording()
                                     ? `Recording shortcut for ${item.label}. Press Escape to cancel.`
-                                    : `Change shortcut for ${item.label} (${labels().join(" or ") || "Unassigned"})`
+                                    : `Change shortcut for ${item.label} (${
+                                        bindings()
+                                          .map((tokens) => tokens.join(" "))
+                                          .join(" or ") || "Unassigned"
+                                      })`
                                 }
                                 onClick={(event) => {
                                   event.currentTarget.focus();
@@ -194,15 +193,15 @@ export function ShortcutsSection() {
                                   when={isRecording()}
                                   fallback={
                                     <Show
-                                      when={labels().length}
+                                      when={bindings().length}
                                       fallback={
                                         <span class="text-[11px] text-muted-foreground italic">
                                           Unassigned
                                         </span>
                                       }
                                     >
-                                      <For each={labels()}>
-                                        {(label, index) => (
+                                      <For each={bindings()}>
+                                        {(tokens, index) => (
                                           <>
                                             <Show when={index() > 0}>
                                               <span class="text-[10px] text-muted-foreground">
@@ -210,7 +209,7 @@ export function ShortcutsSection() {
                                               </span>
                                             </Show>
                                             <KbdGroup>
-                                              <For each={label.split(" ")}>
+                                              <For each={tokens}>
                                                 {(token) => (
                                                   <Kbd class="transition-colors group-hover:bg-accent group-hover:text-accent-foreground">
                                                     {token}
