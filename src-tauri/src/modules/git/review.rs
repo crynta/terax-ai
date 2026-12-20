@@ -5,7 +5,6 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -457,11 +456,50 @@ enum UntrackedRead {
 }
 
 fn read_untracked(local_root: &Path, rel: &str, max: u64) -> UntrackedRead {
+    let path = local_root.join(rel.trim_end_matches('/'));
+    let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        return UntrackedRead::Missing;
+    };
+    if meta.file_type().is_symlink() {
+        let target = std::fs::read_link(&path)
+            .map(|t| t.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        return UntrackedRead::Symlink(target);
+    }
+    if meta.is_dir() {
+        return UntrackedRead::Directory;
+    }
+    if !meta.is_file() {
+        return UntrackedRead::Missing;
+    }
+    if meta.len() > max {
+        // Still sniff the head so a huge binary is reported as binary.
+        if let Ok(mut file) = std::fs::File::open(&path) {
+            use std::io::Read;
+            let mut head = vec![0u8; diff::BINARY_SNIFF_BYTES];
+            if let Ok(n) = file.read(&mut head) {
+                if looks_binary(&head[..n]) {
+                    return UntrackedRead::Binary;
+                }
+            }
+        }
+        return UntrackedRead::Large;
+    }
+    match std::fs::read(&path) {
+        Ok(bytes) if looks_binary(&bytes) => UntrackedRead::Binary,
+        Ok(bytes) => UntrackedRead::Text(bytes),
+        Err(_) => UntrackedRead::Missing,
+    }
+}
+
+fn read_review_file(local_root: &Path, rel: &str, max: u64) -> UntrackedRead {
     let mut remaining = max + 1;
     read_with_budget(local_root, rel, max, &mut remaining)
 }
 
 fn read_with_budget(local_root: &Path, rel: &str, max: u64, remaining: &mut u64) -> UntrackedRead {
+    use std::io::Read;
+
     let path = local_root.join(rel.trim_end_matches('/'));
     let Ok(meta) = std::fs::symlink_metadata(&path) else {
         return UntrackedRead::Missing;
@@ -657,7 +695,7 @@ fn read_side(repo: &ResolvedGitDirectory, side: &DiffSide, path: &str) -> Result
         DiffSide::Index => read_rev_side(repo, &format!(":{path}")),
         DiffSide::Worktree { tree: Some(id) } => read_rev_side(repo, &format!("{id}:{path}")),
         DiffSide::Worktree { tree: None } => Ok(
-            match read_untracked(&repo.local_path, path, CONTENT_CAP_BYTES) {
+            match read_review_file(&repo.local_path, path, CONTENT_CAP_BYTES) {
                 UntrackedRead::Text(bytes) => match decode_text(bytes) {
                     TextSource::Text(text) => SideContent::Text(text),
                     TextSource::Binary => SideContent::Binary,
@@ -839,12 +877,12 @@ fn untracked_facts(
     }
     let mut summary = untracked_entry(path);
     let mut untracked_text = None;
-    let cap = if review {
-        CONTENT_CAP_BYTES
+    let content = if review {
+        read_review_file(&repo.local_path, path, CONTENT_CAP_BYTES)
     } else {
-        UNTRACKED_COUNT_FILE_MAX
+        read_untracked(&repo.local_path, path, UNTRACKED_COUNT_FILE_MAX)
     };
-    match read_untracked(&repo.local_path, path, cap) {
+    match content {
         UntrackedRead::Text(bytes) => {
             summary.added = count_lines(&bytes);
             if review {

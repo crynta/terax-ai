@@ -470,7 +470,10 @@ fn parse_numstat(input: &[u8], review: bool) -> Vec<DiffFileSummary> {
             break;
         }
         if review
-            && matches!(status, FileStatus::Modified | FileStatus::Deleted)
+            && matches!(
+                status,
+                FileStatus::Modified | FileStatus::Deleted | FileStatus::TypeChanged
+            )
             && records
                 .last()
                 .is_some_and(|r| r.status == FileStatus::Unmerged && r.path == path)
