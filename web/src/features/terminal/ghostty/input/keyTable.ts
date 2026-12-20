@@ -78,12 +78,6 @@ const SYMBOL_PAIRS: Readonly<Record<string, string>> = {
 
 const SHIFTED_DIGITS = ")!@#$%^&*(";
 
-/**
- * With Num Lock off the numpad is a navigation cluster and the DOM names the
- * key it stands for in `key` (Numpad1 is End, Numpad2 ArrowDown); the physical
- * code alone would send the digit the user did not press. Shift inverts Num
- * Lock, so a named digit still types the keypad key.
- */
 const NUMPAD_FUNCTION_KEYS: Readonly<Record<string, Key>> = {
   ArrowUp: Key.UP,
   ArrowDown: Key.DOWN,

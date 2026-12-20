@@ -54,7 +54,6 @@ type Row = {
   alt?: true;
   /** The layout's AltGr key is down (Windows reports it as Ctrl+Alt). */
   altGr?: true;
-  /** Num Lock state; on by default for numpad codes. */
   numLock?: boolean;
   /** Bytes for the press, per mode; "" when nothing is sent. */
   press: Expected;
