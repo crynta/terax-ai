@@ -30,6 +30,23 @@ describe("segmentsFromCwd", () => {
     expect(segments.map((s) => s.label)).toEqual(["/", "Users", "mefoo"]);
   });
 
+  it("matches a Windows or UNC home path case-insensitively", () => {
+    expect(shape("c:\\users\\ME\\repo", "C:/Users/me")).toEqual([
+      { label: "~", fullPath: "C:/Users/me", isHome: true },
+      { label: "repo", fullPath: "C:/Users/me/repo", isHome: false },
+    ]);
+    expect(shape("//Server/Share/ME/repo", "//server/share/me")).toEqual([
+      { label: "~", fullPath: "//server/share/me", isHome: true },
+      { label: "repo", fullPath: "//server/share/me/repo", isHome: false },
+    ]);
+    expect(shape("/Home/Me/repo", "/home/me").map((s) => s.label)).toEqual([
+      "/",
+      "Home",
+      "Me",
+      "repo",
+    ]);
+  });
+
   it("builds unix absolute paths from the / root", () => {
     expect(shape("/usr/local/bin", null)).toEqual([
       { label: "/", fullPath: "/", isHome: false },
