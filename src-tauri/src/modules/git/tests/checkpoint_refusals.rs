@@ -44,7 +44,7 @@ fn assert_changed(repo: &TestRepo, target: &str) -> checkpoint::RestoreReport {
 }
 
 #[test]
-fn refusal_keeps_private_commits_staging_and_another_writers_files() {
+fn refusal_keeps_private_commits_staging_and_unrelated_files() {
     let repo = TestRepo::new();
     let target = first_turn(&repo);
     repo.write("README.md", "committed locally\n");
@@ -54,10 +54,7 @@ fn refusal_keeps_private_commits_staging_and_another_writers_files() {
     let preview = checkpoint::list(&repo.registry, &repo.path(), "notes", &repo.ws).unwrap();
     assert_eq!(preview.len(), 2);
     assert_eq!(preview[0].ref_name, target);
-    let path = repo.root.join("README.md");
-    std::thread::spawn(move || fs::write(path, b"saved during review\n").unwrap())
-        .join()
-        .unwrap();
+    repo.write("README.md", "saved during review\n");
     repo.write("index only.txt", "staged\n");
     repo.git(&["add", "--", "index only.txt"]);
     fs::remove_file(repo.root.join("index only.txt")).unwrap();
@@ -73,6 +70,40 @@ fn refusal_keeps_private_commits_staging_and_another_writers_files() {
     assert_eq!(repo.git(&["rev-parse", "HEAD"]).trim(), private);
     assert_eq!(repo.staged("index only.txt"), "staged\n");
     assert!(!repo.exists("index only.txt"));
+}
+
+#[test]
+fn a_save_while_restore_waits_for_the_worktree_lock_is_enough_to_refuse() {
+    use crate::modules::git::plumbing::{lock_for_repo, open_worktree};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let repo = TestRepo::new();
+    let target = first_turn(&repo);
+    repo.write("README.md", "latest checkpoint\n");
+    checkpoint::create(&repo.registry, &repo.path(), "notes", 2, &repo.ws).unwrap();
+    let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let lock = lock_for_repo(&root);
+    let owners = Arc::strong_count(&lock);
+    std::thread::scope(|scope| {
+        let guard = lock.lock().unwrap();
+        let restore = scope.spawn(|| assert_changed(&repo, &target));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Arc::strong_count(&lock) == owners {
+            assert!(
+                !restore.is_finished() && Instant::now() < deadline,
+                "restore never reached the lock"
+            );
+            std::thread::park_timeout(Duration::from_millis(5));
+        }
+        repo.write("README.md", "saved after review\n");
+        let before = capture(&repo.root, &["README.md"]);
+        drop(guard);
+        let report = restore.join().unwrap();
+        assert_eq!(report.dirty_total, 1);
+        assert_eq!(report.dirty[0].path, "README.md");
+        assert_eq!(capture(&repo.root, &["README.md"]), before);
+    });
 }
 
 #[test]
