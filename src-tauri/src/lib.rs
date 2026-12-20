@@ -78,6 +78,10 @@ fn resolve_launch_target(entries: Vec<LaunchEntry>) -> LaunchTarget {
     let mut dir = None;
     let mut files = Vec::new();
     for entry in entries {
+        let (LaunchEntry::Dir(path) | LaunchEntry::File(path)) = &entry;
+        if path.to_str().is_none() {
+            continue;
+        }
         match entry {
             LaunchEntry::Dir(path) => {
                 if dir.is_none() {
@@ -96,9 +100,11 @@ fn resolve_launch_target(entries: Vec<LaunchEntry>) -> LaunchTarget {
 }
 
 fn parse_launch_target() -> LaunchTarget {
-    let entries = std::env::args()
-        .skip(1)
-        .filter(|arg| !arg.starts_with('-'))
+    resolve_launch_target(launch_entries(std::env::args_os().skip(1)))
+}
+
+fn launch_entries(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<LaunchEntry> {
+    args.filter(|arg| !arg.as_encoded_bytes().starts_with(b"-"))
         .filter_map(|arg| std::fs::canonicalize(arg).ok())
         .filter_map(|path| {
             let meta = std::fs::metadata(&path).ok()?;
@@ -108,8 +114,7 @@ fn parse_launch_target() -> LaunchTarget {
                 LaunchEntry::File(path)
             })
         })
-        .collect();
-    resolve_launch_target(entries)
+        .collect()
 }
 
 #[tauri::command]
@@ -462,10 +467,12 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 pub fn run() {
     #[cfg(windows)]
     {
-        let args: Vec<String> = std::env::args().collect();
-        if args.get(1).map(String::as_str) == Some("__terax_notify") {
-            if let (Some(agent), Some(event)) = (args.get(2), args.get(3)) {
-                agent::emit_conout_marker(agent, event);
+        let mut args = std::env::args_os().skip(1);
+        if args.next().as_deref() == Some(std::ffi::OsStr::new("__terax_notify")) {
+            if let (Some(agent), Some(event)) = (args.next(), args.next()) {
+                if let (Some(agent), Some(event)) = (agent.to_str(), event.to_str()) {
+                    agent::emit_conout_marker(agent, event);
+                }
             }
             use std::io::Write;
             let mut out = std::io::stdout();
@@ -822,5 +829,45 @@ mod launch_target_tests {
         ]);
         assert_eq!(out.dir.as_deref(), Some("/workspace"));
         assert_eq!(out.files, vec!["/other/x.rs".to_string()]);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn unrepresentable_paths_do_not_open_a_different_file() {
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(vec![0xff])
+        };
+        #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0xd800])
+        };
+        let path = PathBuf::from("workspace").join(invalid);
+        let target = resolve_launch_target(vec![
+            LaunchEntry::Dir(path.clone()),
+            LaunchEntry::File(path),
+            LaunchEntry::File(PathBuf::from("other/valid.txt")),
+        ]);
+        assert_eq!(target.dir.as_deref(), Some("other"));
+        assert_eq!(target.files, ["other/valid.txt"]);
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn non_unicode_arguments_reach_the_resolver_without_panicking() {
+        use super::launch_entries;
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(OsStr::from_bytes(b"notes-\xff.txt"));
+        std::fs::write(&path, b"x").expect("write file");
+        let canonical = std::fs::canonicalize(&path).expect("canonical path");
+
+        let entries = launch_entries(std::iter::once(path.into_os_string()));
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(&entries[0], LaunchEntry::File(entry) if *entry == canonical));
+        assert_eq!(resolve_launch_target(entries), LaunchTarget::default());
     }
 }

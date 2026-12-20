@@ -146,7 +146,7 @@ retains Terax's application identifier and settings, so quit the existing Terax
 before switching to it for manual testing.
 
 The identified lifecycle defects are fixed and regression-tested. This audit
-does **not** close the [packaged release gates](ghostty-release-readiness.md#release-gates-still-open):
+does **not** close the [packaged release gates](ghostty-release-readiness.md#open-gates):
 minimum-platform installation, real shell/input/accessibility behavior, GPU fault
 recovery, end-to-end bulk transport, desktop-transition attribution, and multi-hour
 RAM/CPU/GPU/energy timelines. Those are required before describing the migration
