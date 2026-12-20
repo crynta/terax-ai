@@ -217,6 +217,8 @@ impl Job {
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+        #[cfg(all(test, windows))]
+        let _call = super::tests::commands::track(&repo.local_path);
         let result = capture::run_with_cancellation(
             &mut cmd,
             self.deadline.saturating_duration_since(Instant::now()),

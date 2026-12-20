@@ -215,6 +215,11 @@ jobs:
         working-directory: src-tauri
         run: cargo nextest run --locked --retries 2
 
+      - name: Exercise worktree inspection on Windows
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        working-directory: src-tauri
+        run: cargo nextest run --locked -p terax --no-capture --no-tests fail --run-ignored ignored-only -E 'test(worktree_command_measurement)'
+
       - uses: pnpm/action-setup@v6
         if: runner.os == 'macOS'
 

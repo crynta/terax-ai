@@ -6,6 +6,9 @@ use super::*;
 use crate::modules::git::testutil::{authorized, git_in, scratch, TestRepo};
 use crate::modules::git::utils::display_path;
 
+#[cfg(windows)]
+pub(super) mod commands;
+
 fn inspect(root: &Path) -> Request {
     Request::start(&display_path(root), "test".into()).unwrap()
 }
@@ -622,18 +625,20 @@ fn cancelled_requests_do_not_displace_another_windows_cancellation() {
     assert!(Request::start("full", "valid".into()).is_ok());
 }
 
+struct Demand;
+
+impl crate::modules::state_stream::TopicDemand for Demand {
+    fn set_demand(&self, _: &str, _: &str, _: bool) -> bool {
+        false
+    }
+
+    fn close_window(&self, label: &str) {
+        cancel_window(label);
+    }
+}
+
 #[test]
 fn delayed_calls_from_a_retired_document_do_not_touch_reused_ids() {
-    use crate::modules::state_stream::TopicDemand;
-    struct Demand;
-    impl TopicDemand for Demand {
-        fn set_demand(&self, _: &str, _: &str, _: bool) -> bool {
-            false
-        }
-        fn close_window(&self, label: &str) {
-            cancel_window(label);
-        }
-    }
     let stream = StateStream::default();
     let label = "reloaded";
     stream.page_started(label, &Demand);
