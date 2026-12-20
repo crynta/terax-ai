@@ -203,9 +203,9 @@ pub(super) fn for_branches(
     }
 
     let mut missing = Vec::new();
-    for (head, aliases) in groups {
-        if let Some(value) = query.branch(&head) {
-            for name in aliases {
+    for (head, aliases) in &groups {
+        if let Some(value) = query.branch(head) {
+            for &name in aliases {
                 found.insert(name.clone(), value.clone());
             }
         } else {
@@ -213,9 +213,9 @@ pub(super) fn for_branches(
         }
     }
     for batch in missing.chunks(6) {
-        let heads: Vec<_> = batch.iter().map(|(head, _)| head).collect();
+        let heads: Vec<_> = batch.iter().map(|(head, _)| *head).collect();
         let rows = list(cli, &repos.base, &heads)?;
-        for (head, aliases) in batch {
+        for &(head, aliases) in batch {
             let matching = rows
                 .iter()
                 .filter(|row| row.reference.matches(&head.repo, &head.branch))
@@ -230,17 +230,13 @@ pub(super) fn for_branches(
                 },
                 None => None,
             };
-            if value
-                .as_ref()
-                .is_none_or(|pr| pr.title.len() + pr.base.len() < 4096)
-            {
-                query.publish(Snapshot::Branch(head.clone(), value.clone()))?;
-            }
             for &name in aliases {
                 found.insert(name.clone(), value.clone());
             }
+            query.publish(Snapshot::Branch(head.clone(), value))?;
         }
     }
+    query.finish(groups.iter().map(|(head, _)| head))?;
     Ok(names
         .into_iter()
         .map(|branch| BranchPullRequest {

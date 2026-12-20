@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -175,19 +175,18 @@ fn attempt(check: &Check) -> Option<(Job<'_>, u64)> {
 }
 
 fn latest_runs(mut checks: Vec<Check>) -> Vec<Check> {
-    let mut runs: HashMap<Job<'_>, BTreeMap<u64, usize>> = HashMap::new();
-    for (job, number) in checks.iter().filter_map(attempt) {
-        *runs.entry(job).or_default().entry(number).or_default() += 1;
+    let mut widths = HashMap::new();
+    for key in checks.iter().filter_map(attempt) {
+        *widths.entry(key).or_insert(0usize) += 1;
+    }
+    let mut latest_full = HashMap::<Job<'_>, (usize, u64)>::new();
+    for ((job, number), width) in widths {
+        let best = latest_full.entry(job).or_default();
+        *best = (*best).max((width, number));
     }
     let keep: Vec<_> = checks
         .iter()
-        .map(|check| {
-            attempt(check).is_none_or(|(job, n)| {
-                let attempts = &runs[&job];
-                let (&latest, &siblings) = attempts.last_key_value().unwrap();
-                n == latest || attempts[&n] > siblings
-            })
-        })
+        .map(|check| attempt(check).is_none_or(|(job, n)| n >= latest_full[&job].1))
         .collect();
     let mut keep = keep.into_iter();
     checks.retain(|_| keep.next().unwrap());
@@ -269,7 +268,7 @@ pub(super) fn complete_rollup(
         }
         let nodes = contexts.get_mut("nodes").ok_or(Error::InvalidJson)?.take();
         let rows: Vec<Check> = serde_json::from_value(nodes).map_err(|_| Error::InvalidJson)?;
-        if rows.len() > 100 || (count > 1 && rows.is_empty()) {
+        if rows.is_empty() || rows.len() > 100 {
             return Err(Error::InvalidJson.into());
         }
         checks.extend(rows);

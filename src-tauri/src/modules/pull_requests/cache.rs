@@ -52,6 +52,7 @@ struct Entry {
     scope: Scope,
     order: u64,
     at: Instant,
+    valid: bool,
     data: Snapshot,
 }
 
@@ -106,7 +107,7 @@ impl Query<'_> {
             .entries
             .iter()
             .rev()
-            .filter(|entry| entry.scope == self.scope && entry.at.elapsed() < TTL)
+            .filter(|entry| entry.valid && entry.scope == self.scope && entry.at.elapsed() < TTL)
             .find_map(|entry| select(&entry.data))
     }
 
@@ -126,7 +127,20 @@ impl Query<'_> {
         })
     }
 
-    pub fn publish(&self, data: Snapshot) -> Result<()> {
+    pub fn finish<'a>(&self, mut heads: impl Iterator<Item = &'a Head>) -> Result<()> {
+        let state = self.cache.0.lock().unwrap();
+        if state.discarded >= self.order || heads.any(|head| {
+            state.entries.iter().any(|entry| {
+                entry.order > self.order && entry.scope == self.scope
+                    && matches!(&entry.data, Snapshot::Branch(cached, _) if cached.same_branch(head))
+            })
+        }) {
+            return Err(Error::Cancelled.into());
+        }
+        Ok(())
+    }
+
+    pub fn publish(&self, mut data: Snapshot) -> Result<()> {
         let mut state = self.cache.0.lock().unwrap();
         let related = |entry: &Entry| entry.scope == self.scope && data.overlaps(&entry.data);
         if state.discarded >= self.order
@@ -137,17 +151,34 @@ impl Query<'_> {
         {
             return Err(Error::Cancelled.into());
         }
-        state
-            .entries
-            .retain(|entry| !related(entry) || data.confirms(&entry.data));
+        state.entries.retain_mut(|entry| {
+            if !related(entry) {
+                return true;
+            }
+            if std::mem::discriminant(&entry.data) == std::mem::discriminant(&data) {
+                return false;
+            }
+            entry.valid &= data.confirms(&entry.data);
+            entry.order = self.order;
+            true
+        });
         if state.entries.len() >= MAX_ENTRIES {
             if let Some(old) = state.entries.pop_front() {
-                state.discarded = state.discarded.max(old.order);
+                state.discarded = state.discarded.max(old.order.saturating_sub(1));
+            }
+        }
+        let mut valid = true;
+        if let Snapshot::Branch(_, Some(pr)) = &mut data {
+            if pr.title.len() + pr.base.len() >= 4096 {
+                pr.title = String::new();
+                pr.base = String::new();
+                valid = false;
             }
         }
         state.entries.push_back(Entry {
             scope: self.scope.clone(),
             order: self.order,
+            valid,
             data,
             at: Instant::now(),
         });
