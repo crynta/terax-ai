@@ -133,7 +133,7 @@ fn parse_focus_link(url: &tauri::Url) -> Option<String> {
     if url.as_str().len() > FOCUS_LINK_MAX_LEN
         || url.scheme() != "terax"
         || url.host_str() != Some("focus")
-        || !matches!(url.path(), "" | "/")
+        || !url.path().is_empty()
         || url.port().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -906,7 +906,7 @@ mod focus_link_tests {
             Some("/dev/ttys004")
         );
         assert_eq!(
-            focus("terax://focus/?tty=%2Fdev%2Fpts%2F3").as_deref(),
+            focus("terax://focus?tty=%2Fdev%2Fpts%2F3").as_deref(),
             Some("/dev/pts/3")
         );
     }
@@ -926,6 +926,11 @@ mod focus_link_tests {
             "terax://run?tty=ttys001",
             "terax://open?tty=ttys001",
             "terax://focus/extra?tty=ttys001",
+            "terax://focus/?tty=ttys001",
+            "terax://focus/.?tty=ttys001",
+            "terax://focus/..?tty=ttys001",
+            "terax://focus/%2e?tty=ttys001",
+            "terax://focus/a/..?tty=ttys001",
             "terax://user@focus?tty=ttys001",
             "terax://focus:99?tty=ttys001",
             "terax:focus?tty=ttys001",
