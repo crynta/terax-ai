@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 
 from admission import check_gate
@@ -21,6 +22,23 @@ TAURI = REPO / "src-tauri"
 ORIGIN = "http://tauri.localhost"
 TEST = "modules::pty::windows_smoke::webview_transport"
 MAX_REPORT = 64 * 1024
+
+
+@contextmanager
+def temporary_root():
+    directory = tempfile.TemporaryDirectory(prefix="terax-pty-")
+    try:
+        yield Path(directory.name).resolve()
+    finally:
+        end = time.monotonic() + 3
+        while True:
+            try:
+                directory.cleanup()
+                break
+            except PermissionError as error:
+                if getattr(error, "winerror", None) not in (5, 32) or time.monotonic() >= end:
+                    raise
+                time.sleep(0.05)
 
 
 def executable(name):
@@ -84,12 +102,16 @@ def build(root, node, url):
         [node, REPO / "node_modules/vite/bin/vite.js", "build", "--config", HERE / "vite.config.ts"],
         cwd=REPO, env=env, timeout=120, check=True, stdout=subprocess.DEVNULL,
     )
-    env.update(TAURI_CONFIG=json.dumps(config(root, dist)), CARGO_TARGET_DIR=str(target))
+    cargo_env = dict(env, TAURI_CONFIG=json.dumps(config(root, dist)), CARGO_TARGET_DIR=str(target))
+    for key in ("TERAX_VT_TOOLS", "TERAX_VT_ARCHIVE_DIR", "TERAX_GHOSTTY_SRC",
+                "TERAX_GHOSTTY_DEPS", "TERAX_ZIG"):
+        if key in os.environ:
+            cargo_env[key] = os.environ[key]
     with tempfile.TemporaryFile() as messages:
         subprocess.run(
-            [executable("cargo.exe"), "test", "--lib", "--locked", "--no-run",
+            [executable("cargo.exe"), "test", "-p", "terax", "--lib", "--locked", "--no-run",
              "--features", "tauri/custom-protocol", "--message-format=json"],
-            cwd=TAURI, env=env, timeout=2700, check=True, stdout=messages,
+            cwd=TAURI, env=cargo_env, timeout=2700, check=True, stdout=messages,
         )
         messages.seek(0)
         return test_binary(messages, target)
@@ -101,6 +123,8 @@ def reports(run_id):
     report = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
+        timeout = 5
+
         def log_message(self, *args):
             pass
 
@@ -156,6 +180,7 @@ def validate(report):
     idle = report["idle"]
     streams = report["oneFocusedNineHidden"]
     flood, = report["flood"]
+    credit = flood["credit"]
     timings = [echo["p50"], echo["p95"], echo["max"], idle["resumedMs"], flood["seconds"]]
     if not (
         report["gate"]["originIsAppOrigin"] == ORIGIN
@@ -169,7 +194,11 @@ def validate(report):
         and streams["framesPerStream"] == 50 and streams["deliveredBytes"] == 500 * 64
         and flood["exact"] is True and flood["frames"] == 65_536
         and flood["received"] == flood["expected"] == 4_194_304
-        and flood["deliveredBytes"] >= flood["received"]
+        and type(flood["deliveredBytes"]) is int and flood["deliveredBytes"] >= flood["received"]
+        and all(type(credit[key]) is int for key in ("activeSamples", "peakBytes", "peakInFlight", "peakChunks"))
+        and credit["activeSamples"] > 0 and 0 < credit["peakBytes"] <= 2 * 1024 * 1024
+        and 0 <= credit["peakInFlight"] <= min(1024 * 1024, credit["peakBytes"])
+        and 0 <= credit["peakChunks"] <= 128 and report["childrenExited"] == 15
         and report["failedFrames"] == report["sessionsLeftOpen"] == report["sessionsAtEnd"] == 0
         and report["reload"] == {"orphansReaped": 1, "echoAfterReload": True}
     ):
@@ -180,6 +209,8 @@ def validate(report):
         "idleMs": idle["idleMs"], "resumeMs": idle["resumedMs"], "keepalives": idle["keepalives"],
         "streams": streams["streams"], "framesPerStream": streams["framesPerStream"],
         "exactBytes": flood["received"], "floodSeconds": flood["seconds"],
+        "deliveredBytes": flood["deliveredBytes"], "childrenExited": report["childrenExited"],
+        "credit": {key: credit[key] for key in ("activeSamples", "peakBytes", "peakInFlight", "peakChunks")},
         "exitCode": report["exitCode"], "resize": report["resize"],
         "orphansReaped": report["reload"]["orphansReaped"], "sessionsAtEnd": 0,
     }
@@ -193,8 +224,8 @@ def main():
     if os.name != "nt":
         raise SystemExit("The WebView2 and ConPTY smoke requires Windows.")
     node = executable("node.exe")
-    with tempfile.TemporaryDirectory(prefix="terax-pty-") as directory:
-        root = Path(directory).resolve() / uuid.uuid4().hex
+    with temporary_root() as directory:
+        root = directory / uuid.uuid4().hex
         root.mkdir()
         with reports(root.name) as (url, report):
             binary = build(root, node, url)

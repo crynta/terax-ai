@@ -14,7 +14,7 @@ This opt-in command builds an isolated Rust library test with embedded assets. I
 
 The report measures 60 writes from JavaScript to the matching output record in the WebView, including IPC and the child. It does not measure rendered frames. The test also checks an idle keepalive and subsequent echo, resize, one focused stream alongside nine hidden streams, exit after final output, the existing admission checks, reload and cleanup.
 
-The flood requires all 65,536 numbered records, 64 ASCII bytes each, in order. ConPTY can add cursor and screen updates. Those bytes are outside the 4 MiB payload and included in a separate hub-to-WebView byte count. There is no throughput-only pass.
+The flood requires all 65,536 numbered records, 64 ASCII bytes each, in order. ConPTY can add cursor and screen updates. Those bytes are outside the 4 MiB payload and included in a separate hub-to-WebView byte count. The report includes the peak observed queue and in-flight counts. A run without a sample during active delivery fails. The host waits on the original child handles after every batch, including the terminal left open across reload. All 15 children must exit before the host shuts down.
 
 ## Fixture checks
 

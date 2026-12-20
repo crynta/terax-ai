@@ -2,12 +2,17 @@ use super::{agent_detect::AgentLink, session, PresentationClass, PtyState};
 use portable_pty::{CommandBuilder, PtySize};
 use std::io::Read;
 use std::os::windows::fs::MetadataExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{atomic::Ordering, Arc, Mutex};
 use std::{env, fs};
 use tauri::utils::config::{AppDirectoriesOverride, Config, FrontendDist};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, FILE_ATTRIBUTE_REPARSE_POINT};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, WaitForMultipleObjects, PROCESS_SYNCHRONIZE,
+};
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
 const PROFILE: &[(&str, &str)] = &[
@@ -133,6 +138,59 @@ impl Fixture {
     }
 }
 
+#[derive(Default)]
+struct Children(Mutex<Vec<OwnedHandle>>);
+
+impl Children {
+    fn track(&self, pid: u32) -> Result<(), String> {
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if handle.is_null() {
+            return Err("Could not observe the smoke child".into());
+        }
+        let process = unsafe { OwnedHandle::from_raw_handle(handle) };
+        self.0.lock().unwrap().push(process);
+        Ok(())
+    }
+}
+
+fn wait_children(processes: Vec<OwnedHandle>, timeout: u32) -> Result<usize, String> {
+    if processes.is_empty() {
+        return Err("Missing smoke children".into());
+    }
+    let handles: Vec<_> = processes.iter().map(AsRawHandle::as_raw_handle).collect();
+    let result =
+        unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 1, timeout) };
+    if result != WAIT_OBJECT_0 {
+        return Err("Smoke children did not exit after close".into());
+    }
+    Ok(handles.len())
+}
+
+#[tauri::command]
+async fn smoke_wait_children(children: tauri::State<'_, Children>) -> Result<usize, String> {
+    let processes = std::mem::take(&mut *children.0.lock().unwrap());
+    tauri::async_runtime::spawn_blocking(move || wait_children(processes, 5000))
+        .await
+        .map_err(|_| "Could not wait for smoke children".to_string())?
+}
+
+#[test]
+fn distinguishes_a_live_process_from_a_reaped_child() {
+    let children = Children::default();
+    children.track(std::process::id()).unwrap();
+    assert!(wait_children(children.0.into_inner().unwrap(), 0).is_err());
+    let mut child = std::process::Command::new(env::current_exe().unwrap())
+        .arg("--list")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let children = Children::default();
+    children.track(child.id()).unwrap();
+    assert!(child.wait().unwrap().success());
+    drop(child);
+    assert_eq!(wait_children(children.0.into_inner().unwrap(), 0), Ok(1));
+}
+
 #[tauri::command(rename = "pty_open")]
 async fn smoke_open(
     webview: tauri::Webview,
@@ -167,6 +225,7 @@ async fn smoke_open(
         link: AgentLink::new(),
         close_agent: None,
         commit_open: Some(Box::new(move |session| {
+            registrar.state::<Children>().track(session.shell_pid)?;
             registrar
                 .state::<PtyState>()
                 .finish_open(id, session, || {})
@@ -215,10 +274,12 @@ fn webview_transport() {
     let app = tauri::Builder::default()
         .any_thread()
         .manage(fixture)
+        .manage(Children::default())
         .manage(PtyState::default())
         .register_asynchronous_uri_scheme_protocol("terax-pty", super::stream_protocol)
         .invoke_handler(tauri::generate_handler![
             smoke_open,
+            smoke_wait_children,
             super::pty_stream_open,
             super::pty_diagnostics,
             super::pty_close,

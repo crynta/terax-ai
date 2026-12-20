@@ -204,12 +204,21 @@ function client(session: Session, output: Output) {
 
 type Client = ReturnType<typeof client>;
 
+type Host = { driver: Driver; childrenExited: number };
+
+async function waitChildren(host: Host, expected: number) {
+  const count = await bounded(invoke<number>("smoke_wait_children"), 7500, "Child exit");
+  check(count === expected, "Unexpected child count after close");
+  host.childrenExited += count;
+}
+
 async function usingPtys<T>(
-  driver: Driver,
+  host: Host,
   first: number,
   count: number,
   run: (terminals: Client[]) => Promise<T>,
 ) {
+  const { driver } = host;
   const owned = new Map<Session, Output>();
   let closed = false;
   try {
@@ -235,6 +244,7 @@ async function usingPtys<T>(
       await session.close();
     });
     await bounded(Promise.all(closing), 10_000, "Closing terminals");
+    if (owned.size) await waitChildren(host, owned.size);
   }
 }
 
@@ -272,50 +282,100 @@ async function interactive(driver: Driver, terminal: Client) {
   };
 }
 
-async function flood(driver: Driver, terminal: Client) {
-  const transfer = terminal.stream("F");
-  const inspect = async () => {
-    await sleep(100);
-    const sessions = (await native(driver)).sessions as Array<{
-      id: number;
-      pendingBytes: number;
-      inFlightBytes: number;
-      inFlightChunks: number;
-      readerFailed: boolean;
-      drainTimedOut: boolean;
-    }>;
-    const sample = sessions.find((row) => row.id === terminal.session.id);
+type Queue = {
+  pendingBytes: number;
+  inFlightBytes: number;
+  inFlightChunks: number;
+  sentBytes: number;
+};
+
+export class Credit {
+  private readonly start: number;
+  private activeSamples = 0;
+  private peakBytes = 0;
+  private peakInFlight = 0;
+  private peakChunks = 0;
+
+  constructor(start: number) {
+    this.start = start;
+  }
+
+  observe({ pendingBytes, inFlightBytes, inFlightChunks, sentBytes }: Queue) {
+    const total = pendingBytes + inFlightBytes;
     check(
-      sample && sample.readerFailed === false && sample.drainTimedOut === false,
+      [pendingBytes, inFlightBytes, inFlightChunks, sentBytes].every(
+        (n) => Number.isSafeInteger(n) && n >= 0,
+      ) &&
+        total <= 2 * 1024 * 1024 &&
+        inFlightBytes <= 1024 * 1024 &&
+        inFlightChunks <= 128,
+      "Invalid output credit",
+    );
+    if (sentBytes > this.start && total > 0) this.activeSamples++;
+    this.peakBytes = Math.max(this.peakBytes, total);
+    this.peakInFlight = Math.max(this.peakInFlight, inFlightBytes);
+    this.peakChunks = Math.max(this.peakChunks, inFlightChunks);
+  }
+
+  report() {
+    check(this.activeSamples, "Could not observe credit during active delivery");
+    const { activeSamples, peakBytes, peakInFlight, peakChunks } = this;
+    return { activeSamples, peakBytes, peakInFlight, peakChunks };
+  }
+}
+
+async function flood(driver: Driver, terminal: Client) {
+  const sample = async () => {
+    const sessions = (await native(driver)).sessions as Array<
+      Queue & { id: number; readerFailed: boolean; drainTimedOut: boolean }
+    >;
+    const row = sessions.find((item) => item.id === terminal.session.id);
+    check(
+      row && row.readerFailed === false && row.drainTimedOut === false,
       "Missing or failed flood terminal",
     );
-    check(
-      sample.pendingBytes + sample.inFlightBytes <= 2 * 1024 * 1024 &&
-        sample.inFlightBytes <= 1024 * 1024 &&
-        sample.inFlightChunks <= 128,
-      "Exceeded output credit",
-    );
+    return row;
+  };
+  const credit = new Credit((await sample()).sentBytes);
+  let running = true;
+  const transfer = terminal.stream("F").finally(() => {
+    running = false;
+  });
+  const inspect = async () => {
+    while (running) {
+      credit.observe(await sample());
+      if (running) await sleep(20);
+    }
   };
   const [result] = await Promise.all([transfer, inspect()]);
   await terminal.quit();
-  return [{ ...result, deliveredBytes: terminal.output.bytes }];
+  return [{ ...result, deliveredBytes: terminal.output.bytes, credit: credit.report() }];
 }
 
 export async function run(driver: Driver, resumed: Record<string, unknown> | null) {
   const probeGate = driver.probeGate;
   check(driver.setPresentation && probeGate, "Windows smoke requires the multiplexed driver");
+  const host = { driver, childrenExited: 0 };
   if (resumed) {
+    check(resumed.childrenExited === 13, "Missing child exit evidence before reload");
+    host.childrenExited = resumed.childrenExited;
     const orphansReaped = await bounded(invoke<number>("pty_close_all"), 10_000, "Reaping orphans");
     check(orphansReaped === 1, "Expected one orphan after reload");
-    await usingPtys(driver, 15, 1, ([fresh]) => fresh.echo(81));
+    await waitChildren(host, orphansReaped);
+    await usingPtys(host, 15, 1, ([fresh]) => fresh.echo(81));
     const sessionsAtEnd = (await native(driver)).sessions.length;
     check(sessionsAtEnd === 0, "Sessions still open after reload");
-    return { ...resumed, reload: { orphansReaped, echoAfterReload: true }, sessionsAtEnd };
+    return {
+      ...resumed,
+      reload: { orphansReaped, echoAfterReload: true },
+      childrenExited: host.childrenExited,
+      sessionsAtEnd,
+    };
   }
 
-  const echo = await usingPtys(driver, 1, 1, ([terminal]) => interactive(driver, terminal));
-  const resize = await usingPtys(driver, 2, 1, ([terminal]) => terminal.resize());
-  const streams = await usingPtys(driver, 3, 10, async (terminals) => {
+  const echo = await usingPtys(host, 1, 1, ([terminal]) => interactive(driver, terminal));
+  const resize = await usingPtys(host, 2, 1, ([terminal]) => terminal.resize());
+  const streams = await usingPtys(host, 3, 10, async (terminals) => {
     const results = await Promise.all(terminals.map((terminal) => terminal.stream("S")));
     await Promise.all(terminals.map((terminal) => terminal.quit()));
     return {
@@ -326,7 +386,7 @@ export async function run(driver: Driver, resumed: Record<string, unknown> | nul
     };
   });
   const before = (await native(driver)).hub?.dataBytes;
-  const runs = await usingPtys(driver, 13, 1, ([terminal]) => flood(driver, terminal));
+  const runs = await usingPtys(host, 13, 1, ([terminal]) => flood(driver, terminal));
   const end = await native(driver);
   check(
     end.sessions.length === 0 && end.hub?.failedFrames === 0,
@@ -337,10 +397,11 @@ export async function run(driver: Driver, resumed: Record<string, unknown> | nul
     "Hub byte count mismatch",
   );
 
-  return usingPtys(driver, 14, 1, async () => {
+  return usingPtys(host, 14, 1, async () => {
     const gate = await bounded(probeGate(), 30_000, "Transport admission");
     const result = {
       transport: driver.name,
+      childrenExited: host.childrenExited,
       ...echo,
       resize,
       oneFocusedNineHidden: streams,

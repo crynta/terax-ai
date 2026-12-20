@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Output, streamRecords } from "./windows.ts";
+import { Credit, Output, streamRecords } from "./windows.ts";
 
 const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const rows = Array.from({ length: 50 }, (_, index) => {
@@ -39,4 +39,34 @@ test("one changed byte, a different terminal, or a duplicate cannot pass", async
 test("out of order or incomplete records cannot pass", async () => {
   await assert.rejects(parse([rows[1], rows[0], ...rows.slice(2)], 17), /Wrong stream bytes/);
   await assert.rejects(parse(rows.slice(0, -1), 17), /Incomplete stream/);
+});
+
+test("flood limits require evidence from active delivery", () => {
+  const credit = new Credit(128);
+  const row = { pendingBytes: 0, inFlightBytes: 0, inFlightChunks: 0, sentBytes: 128 };
+  credit.observe(row);
+  credit.observe({ ...row, sentBytes: 8192 });
+  assert.throws(() => credit.report(), /active delivery/);
+  credit.observe({ ...row, sentBytes: 8192, inFlightBytes: 4096, inFlightChunks: 2 });
+  credit.observe({
+    ...row,
+    sentBytes: 9216,
+    pendingBytes: 8192,
+    inFlightBytes: 1024,
+    inFlightChunks: 1,
+  });
+  assert.deepEqual(credit.report(), {
+    activeSamples: 2,
+    peakBytes: 9216,
+    peakInFlight: 4096,
+    peakChunks: 2,
+  });
+  for (const bad of [
+    { pendingBytes: 1048577, inFlightBytes: 1048576 },
+    { inFlightBytes: 1048577 },
+    { inFlightChunks: 129 },
+    { pendingBytes: -1 },
+  ]) {
+    assert.throws(() => credit.observe({ ...row, ...bad }), /credit/);
+  }
 });

@@ -31,24 +31,55 @@ def report():
         "flood": [{
             "exact": True, "frames": 65536, "received": 4194304,
             "expected": 4194304, "deliveredBytes": 4500000, "seconds": 2,
+            "credit": {"activeSamples": 3, "peakBytes": 131072, "peakInFlight": 65536, "peakChunks": 8},
         }],
-        "sessionsAtEnd": 0, "sessionsLeftOpen": 0, "failedFrames": 0,
+        "sessionsAtEnd": 0, "sessionsLeftOpen": 0, "failedFrames": 0, "childrenExited": 15,
         "reload": {"orphansReaped": 1, "echoAfterReload": True},
     }
 
 
 class SmokeTests(unittest.TestCase):
+    def test_only_the_build_inherits_native_vt_paths(self):
+        variables = {"TERAX_VT_TOOLS": "tools", "TERAX_VT_ARCHIVE_DIR": "archive",
+                     "TERAX_GHOSTTY_SRC": "src", "TERAX_GHOSTTY_DEPS": "deps", "TERAX_ZIG": "zig"}
+        with (tempfile.TemporaryDirectory() as temp,
+              patch.object(windows, "TAURI", Path(temp).resolve()),
+              patch.dict(os.environ, {**variables, "TERAX_OTHER": "ignored"}),
+              patch.object(windows, "executable", return_value="cargo.exe"),
+              patch.object(windows, "test_binary"),
+              patch.object(windows.subprocess, "run") as process):
+            root = Path(temp).resolve()
+            windows.build(root, Path("node.exe"), "http://127.0.0.1:1234/test")
+            vite_env = process.call_args_list[0].kwargs["env"]
+            cargo_env = process.call_args.kwargs["env"]
+            app_env = windows.profile(root, Path("node.exe"))
+            self.assertNotIn("TERAX_OTHER", cargo_env)
+            for name, value in variables.items():
+                self.assertEqual(cargo_env.get(name), value)
+                self.assertNotIn(name, vite_env)
+                self.assertNotIn(name, app_env)
+
+    def test_delivery_credit_and_child_exits_are_evidence(self):
+        data = windows.validate(report())
+        self.assertEqual(data["deliveredBytes"], 4500000)
+        self.assertEqual(data["credit"]["activeSamples"], 3)
+        self.assertEqual(data["childrenExited"], 15)
+
     def test_exactness_and_admission_are_mandatory(self):
         self.assertEqual(windows.validate(report())["exactBytes"], 4194304)
         for key, value in (
             ("gate", None), ("sessionsAtEnd", 1), ("sessionsLeftOpen", 1),
             ("exitCode", 0), ("failedFrames", 1), ("exitAfterOutput", False),
-            ("resize", {}), ("reload", {}),
+            ("resize", {}), ("reload", {}), ("childrenExited", 14),
         ):
             with self.subTest(key=key), self.assertRaises(RuntimeError):
                 windows.validate({**report(), key: value})
         for path, key, value in (
             (["flood", 0], "exact", False), (["flood", 0], "received", 4194303),
+            (["flood", 0, "credit"], "activeSamples", 0),
+            (["flood", 0, "credit"], "peakBytes", 2097153),
+            (["flood", 0, "credit"], "peakInFlight", 1048577),
+            (["flood", 0, "credit"], "peakChunks", 129),
             (["gate", "foreignOrigin"], "attempts", 9), (["gate"], "wrongToken", [200]),
             (["keystrokeEchoMs"], "skippedWhileHidden", 1), (["idle"], "keepalives", 0),
             (["oneFocusedNineHidden"], "streams", 9),
@@ -116,8 +147,7 @@ class SmokeTests(unittest.TestCase):
 class JobTests(unittest.TestCase):
     def test_the_host_waits_for_assignment_and_cannot_leave_children_behind(self):
         start = "import sys; assert sys.stdin.buffer.read(1) == b'G'; "
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp).resolve()
+        with windows.temporary_root() as root:
             env = windows.profile(root, Path(sys.executable))
             python = [sys.executable, "-I", "-S", "-B", "-c"]
             run_host([*python, start + "sys.exit(0)"], root, env, 5)
