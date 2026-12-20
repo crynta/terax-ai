@@ -1,0 +1,826 @@
+pub mod modules;
+
+#[cfg(target_os = "macos")]
+use modules::app_menu;
+use modules::{
+    agent, control, fs, git, history, lsp, net, pty, secrets, shell, vibrancy, workspace,
+};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+#[cfg(target_os = "macos")]
+use tauri::{PhysicalPosition, WindowEvent};
+use tauri_plugin_window_state::StateFlags;
+use terax_state::settings_store::SettingsStore;
+
+#[derive(Default)]
+struct LaunchInbox {
+    pending: LaunchTarget,
+    owner: LaunchOwner,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum LaunchOwner {
+    #[default]
+    Pending,
+    Legacy,
+    Native,
+}
+
+impl LaunchInbox {
+    #[cfg(target_os = "macos")]
+    fn opened(&mut self, target: &LaunchTarget) {
+        self.pending.dir.clone_from(&target.dir);
+        if self.owner == LaunchOwner::Legacy {
+            self.pending.files.clone_from(&target.files);
+        } else {
+            self.pending.files.extend_from_slice(&target.files);
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+fn get_launch_dir(state: State<'_, Mutex<LaunchInbox>>) -> Option<String> {
+    let mut inbox = state.lock().unwrap();
+    if inbox.owner == LaunchOwner::Native {
+        return None;
+    }
+    inbox.owner = LaunchOwner::Legacy;
+    inbox.pending.dir.take()
+}
+
+#[tauri::command]
+#[specta::specta]
+fn get_launch_files(state: State<'_, Mutex<LaunchInbox>>) -> Vec<String> {
+    let mut inbox = state.lock().unwrap();
+    if inbox.owner == LaunchOwner::Native {
+        return Vec::new();
+    }
+    inbox.owner = LaunchOwner::Legacy;
+    std::mem::take(&mut inbox.pending.files)
+}
+
+enum LaunchEntry {
+    Dir(PathBuf),
+    File(PathBuf),
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct LaunchTarget {
+    dir: Option<String>,
+    files: Vec<String>,
+}
+
+/// First dir arg (else the first file's parent) becomes the workspace; every
+/// file arg is opened. Kept free of fs/env access so it stays unit-testable.
+fn resolve_launch_target(entries: Vec<LaunchEntry>) -> LaunchTarget {
+    let mut dir = None;
+    let mut files = Vec::new();
+    for entry in entries {
+        match entry {
+            LaunchEntry::Dir(path) => {
+                if dir.is_none() {
+                    dir = Some(fs::to_canon(&path));
+                }
+            }
+            LaunchEntry::File(path) => {
+                if dir.is_none() {
+                    dir = path.parent().map(fs::to_canon);
+                }
+                files.push(fs::to_canon(&path));
+            }
+        }
+    }
+    LaunchTarget { dir, files }
+}
+
+fn parse_launch_target() -> LaunchTarget {
+    let entries = std::env::args()
+        .skip(1)
+        .filter(|arg| !arg.starts_with('-'))
+        .filter_map(|arg| std::fs::canonicalize(arg).ok())
+        .filter_map(|path| {
+            let meta = std::fs::metadata(&path).ok()?;
+            Some(if meta.is_dir() {
+                LaunchEntry::Dir(path)
+            } else {
+                LaunchEntry::File(path)
+            })
+        })
+        .collect();
+    resolve_launch_target(entries)
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Result<(), String> {
+    let url_path = match tab.as_deref() {
+        Some(t) if !t.is_empty() => format!("settings.html?tab={}", t),
+        _ => "settings.html".to_string(),
+    };
+
+    if let Some(window) = app.get_webview_window("settings") {
+        #[cfg(windows)]
+        if window.is_minimized().map_err(|e| e.to_string())? {
+            window.unminimize().map_err(|e| e.to_string())?;
+        }
+        #[cfg(windows)]
+        let _ = modules::settings::window::fit_to_work_area(&window);
+        window.show().map_err(|e| e.to_string())?;
+        window.set_focus().map_err(|e| e.to_string())?;
+        if let Some(t) = tab.as_deref().filter(|s| !s.is_empty()) {
+            // emit() serializes via JSON — no string-escape footgun, unlike
+            // eval() with format!(). Frontend listens via Tauri event API.
+            let _ = window.emit("terax:settings-tab", t);
+        }
+        return Ok(());
+    }
+
+    let minimum = modules::settings::MIN_WINDOW_SIZE;
+    let builder = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App(url_path.into()))
+        .title("Settings")
+        .inner_size(900.0, 700.0)
+        .min_inner_size(minimum.width, minimum.height)
+        .resizable(true)
+        .visible(false);
+
+    // The owner keeps Settings above Terax at the normal window level.
+    let main = app
+        .get_webview_window("main")
+        .ok_or("Terax window closed")?;
+    let builder = builder.parent(&main).map_err(|e| e.to_string())?;
+
+    #[cfg(windows)]
+    let builder = builder.prevent_overflow();
+
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+
+    // On Linux/Windows we render our own titlebar, so drop native chrome
+    // and make the window transparent.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let builder = builder.decorations(false).transparent(true);
+
+    let window = builder.build().map_err(|e| e.to_string())?;
+
+    #[cfg(windows)]
+    let _ = modules::settings::window::fit_to_work_area(&window);
+
+    // Some Linux compositors (GNOME/Mutter with CSD-by-default) ignore the
+    // builder-time decorations flag — re-assert it after realize.
+    #[cfg(target_os = "linux")]
+    {
+        let _ = window.set_decorations(false);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let (Ok(main_pos), Ok(main_size), Ok(settings_size)) = (
+            main.outer_position(),
+            main.outer_size(),
+            window.outer_size(),
+        ) {
+            let x = main_pos.x
+                + ((main_size.width as i32).saturating_sub(settings_size.width as i32)) / 2;
+            let y = main_pos.y
+                + ((main_size.height as i32).saturating_sub(settings_size.height as i32)) / 2;
+            let _ = window.set_position(PhysicalPosition::new(x, y));
+        } else {
+            let _ = window.center();
+        }
+    }
+
+    Ok(())
+}
+
+// Share command paths between Tauri dispatch and the test-only TypeScript exporter.
+// Only Specta needs the explicit runtime on generic commands.
+macro_rules! command_group {
+    ($handler:ident, $metadata:ident, [
+        $($head:ident $(:: $($part:ident)? $(<$runtime:path>)? )*),+ $(,)?
+    ]) => {
+        fn $handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
+            let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool =
+                tauri::generate_handler![$($head $($(::$part)?)*),+];
+            handler(invoke)
+        }
+
+        #[cfg(test)]
+        fn $metadata() -> tauri_specta::Commands<tauri::Wry> {
+            tauri_specta::collect_commands![$($head $($(::$part)? $(::<$runtime>)?)*),+]
+        }
+    };
+}
+
+command_group!(
+    main_handler,
+    main_commands,
+    [
+        pty::pty_open,
+        pty::pty_native_tick,
+        pty::pty_native_intent,
+        pty::pty_native_input,
+        pty::pty_stream_open,
+        modules::settings::settings_update::<tauri::Wry>,
+        modules::settings::settings_reset,
+        modules::settings::settings_set_lsp_activation,
+        modules::settings::themes_custom_save,
+        modules::settings::themes_custom_get,
+        modules::settings::themes_custom_delete,
+        modules::workspace_state::workspace_boot,
+        modules::workspace_state::workspace_command,
+        modules::workspace_state::workspace_switch_environment,
+        modules::workspace_state::workspace_pane,
+        modules::workspace_state::workspace_close_plan,
+        modules::workspace_state::workspace_close,
+        modules::workspace_state::workspace_flush,
+        modules::agent_state::agent_focus,
+        modules::agent_state::agent_acknowledge,
+        modules::explorer::explorer_open,
+        modules::explorer::explorer_set_expanded,
+        modules::explorer::explorer_refresh,
+        modules::explorer::explorer_set_preferences,
+        modules::explorer::explorer_create,
+        modules::explorer::explorer_rename,
+        modules::explorer::explorer_plan_move,
+        modules::explorer::explorer_relative_path,
+        modules::explorer::explorer_move,
+        modules::explorer::explorer_delete,
+        modules::explorer::explorer_copy,
+        modules::explorer::explorer_clipboard_set,
+        modules::explorer::explorer_paste,
+        modules::scm::scm_open,
+        modules::scm::scm_plan_context,
+        modules::scm::scm_refresh,
+        modules::scm::scm_get_target,
+        modules::scm::scm_set_target,
+        modules::palette::palette_query,
+        modules::palette::palette_record_use,
+        modules::palette::palette_record_recent_file,
+        modules::palette::palette_migrate_legacy,
+        modules::updater::updater_check_now,
+        modules::updater::updater_download_and_install,
+        modules::updater::updater_dismiss,
+        modules::state_stream::state_subscribe,
+        modules::state_stream::state_unsubscribe,
+        pty::pty_set_presentation,
+        pty::pty_set_colors,
+        pty::pty_diagnostics,
+        pty::pty_resize,
+        pty::pty_close,
+        pty::pty_close_all,
+        pty::pty_has_foreground_process,
+        pty::pty_has_foreground_job,
+        pty::pty_shell_name,
+        pty::pty_session_shell,
+        pty::pty_list_shells,
+        fs::tree::list_subdirs,
+        fs::tree::fs_read_dir,
+        fs::file::fs_read_file,
+        fs::ai::ai_read_file,
+        fs::ai::ai_read_dir,
+        fs::ai::ai_grep,
+        fs::ai::ai_glob,
+        fs::assets::asset_grant,
+        fs::assets::asset_revoke,
+        fs::project_memory::fs_read_project_memory,
+        fs::file::fs_write_file,
+        fs::file::fs_stat,
+        fs::file::fs_canonicalize,
+        fs::mutate::fs_create_file,
+        fs::mutate::fs_create_dir,
+        fs::mutate::fs_rename,
+        fs::mutate::fs_move,
+        fs::mutate::fs_delete,
+        fs::mutate::fs_delete_batch,
+        fs::copy::fs_copy,
+        fs::clipboard::fs_clipboard_paths,
+        fs::watch::fs_watch_add,
+        fs::watch::fs_watch_remove,
+        lsp::lsp_detect,
+        lsp::lsp_host_pid,
+        lsp::lsp_resolve_root,
+        lsp::lsp_send,
+        lsp::lsp_kill,
+        fs::search::fs_search,
+        fs::search::fs_warm_index,
+        fs::search::fs_list_files,
+        fs::grep::fs_grep,
+        fs::grep::fs_grep_interactive,
+        fs::grep::fs_glob,
+        git::commands::git_resolve_repo,
+        git::commands::git_panel_snapshot,
+        git::commands::git_status,
+        git::commands::git_diff,
+        git::commands::git_diff_content,
+        git::commands::git_stage,
+        git::commands::git_unstage,
+        git::commands::git_discard,
+        git::commands::git_commit,
+        git::commands::git_fetch,
+        git::commands::git_pull_ff_only,
+        git::commands::git_push,
+        git::commands::git_history_page,
+        git::commands::git_history_remote_web,
+        git::commands::git_log,
+        git::commands::git_show_commit,
+        git::commands::git_commit_files,
+        git::commands::git_commit_file_diff,
+        git::commands::git_remote_url,
+        git::commands::git_list_branches,
+        git::commands::git_checkout_branch,
+        git::commands_review::git_merge_base,
+        git::commands_review::git_diff_summary,
+        git::commands_review::git_diff_file,
+        git::commands_review::git_apply_hunks,
+        git::commands_review::git_worktree_list,
+        git::commands_review::git_worktree_add,
+        git::commands_tasks::task_project_config,
+        git::commands_tasks::task_worktree_list,
+        git::commands_tasks::task_worktree_create,
+        git::commands_tasks::task_worktree_prepare_archive,
+        git::commands_tasks::task_worktree_archive,
+        git::commands_tasks::task_worktree_restore,
+        git::commands_tasks::task_worktree_disk_usage,
+        git::commands_review::git_worktree_remove,
+        git::commands_review::git_worktree_prune,
+        git::commands_review::git_checkpoint_create,
+        git::commands_review::git_checkpoint_list,
+        git::commands_review::git_checkpoint_restore,
+        git::commands_review::git_checkpoint_prune,
+        git::commands_review::git_branch_create,
+        git::commands_review::git_branch_rename,
+        git::commands_review::git_upstream_info,
+        git::commands_review::git_watch,
+        git::commands_review::git_unwatch,
+        shell::shell_run_command,
+        shell::shell_session_open,
+        shell::shell_session_run,
+        shell::shell_session_close,
+        shell::shell_bg_spawn,
+        shell::shell_bg_logs,
+        shell::shell_bg_kill,
+        shell::shell_bg_list,
+        workspace::wsl_list_distros,
+        workspace::wsl_default_distro,
+        workspace::ipc::wsl_home,
+        workspace::workspace_authorize,
+        workspace::workspace_current_dir,
+        control::control_frontend_ready,
+        control::control_respond,
+        modules::agent_events::agent_decisions_ready,
+        modules::agent_events::agent_decision_respond,
+        get_launch_dir,
+        get_launch_files,
+        open_settings_window,
+        agent::agent_enable_hooks,
+        agent::agent_disable_hooks,
+        agent::agent_hooks_plan,
+        agent::agent_hooks_apply,
+        agent::agent_hooks_status,
+        secrets::secrets_get::<tauri::Wry>,
+        secrets::secrets_set::<tauri::Wry>,
+        secrets::secrets_delete::<tauri::Wry>,
+        secrets::secrets_get_all::<tauri::Wry>,
+        net::lm_ping,
+        net::ai_http_cancel,
+        net::ai_http_ack,
+        modules::ai::ai_approval_decision,
+        modules::ai::ai_cancel_turn,
+        modules::ai::ai_pending_plan,
+        modules::ai::ai_plan_decision,
+        modules::ai::ai_session_delete_conversation,
+        modules::ai_sessions::ai_session_list,
+        modules::ai_sessions::ai_session_load_conversation,
+        modules::ai_sessions::ai_session_rename,
+        modules::ai_sessions::ai_session_set_active,
+        modules::ai::storage::ai_todos_load,
+        modules::ai::storage::ai_todos_save,
+        modules::ai::storage::ai_snippets_load,
+        modules::ai::storage::ai_snippets_save,
+        modules::ai::storage::ai_profiles_load,
+        modules::ai::storage::ai_profiles_save,
+        modules::ai_sessions::ai_session_delete,
+        modules::ai_sessions::ai_session_finish_migration,
+        modules::ai_sessions::ai_session_prune_backup,
+        history::history_suggest,
+        history::history_commands,
+        history::history_record,
+        history::history_list,
+        vibrancy::window_backdrop_kind,
+        vibrancy::window_set_backdrop,
+        modules::window_presentation::window_presentation_state,
+    ]
+);
+
+command_group!(
+    chat_handler,
+    chat_commands,
+    [
+        modules::ai::voice::ai_voice_status,
+        modules::ai::voice::ai_transcribe_voice,
+        modules::ai::integrations::ai_generate_commit_message,
+        modules::ai::integrations::ai_complete_inline,
+        modules::ai::integrations::ai_cancel_inline,
+        modules::ai_sessions::ai_session_create,
+    ]
+);
+
+command_group!(
+    settings_handler,
+    settings_commands,
+    [
+        modules::settings::library::settings_assistant_library,
+        modules::settings::settings_edit_endpoint,
+        modules::secrets::settings_key_masks::<tauri::Wry>,
+    ]
+);
+
+command_group!(
+    editor_handler,
+    editor_commands,
+    [
+        fs::file::fs_read_editor_file,
+        fs::file::fs_save_editor_file,
+        fs::file::fs_save_file_as,
+        lsp::lsp_probe,
+    ]
+);
+
+#[cfg(test)]
+#[path = "tests/bindings.rs"]
+mod bindings_tests;
+
+fn app_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    #[cfg(windows)]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(String::as_str) == Some("__terax_notify") {
+            if let (Some(agent), Some(event)) = (args.get(2), args.get(3)) {
+                agent::emit_conout_marker(agent, event);
+            }
+            use std::io::Write;
+            let mut out = std::io::stdout();
+            let _ = out.write_all(b"{}");
+            let _ = out.flush();
+            std::process::exit(0);
+        }
+    }
+
+    modules::runtime::install();
+
+    let launch = parse_launch_target();
+    let cli_dir = launch.dir.clone();
+    workspace::init_launch_cwd(cli_dir.as_deref());
+    let control_state = control::ControlState::default();
+    let control_for_setup = control_state.clone();
+
+    #[cfg(feature = "bench")]
+    let bench_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        modules::bench::bench_config,
+        modules::bench::bench_window,
+        modules::bench::bench_exit,
+    ];
+    // Keep raw IPC bodies, headers, responses and channels on their existing handlers.
+    let raw_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        pty::pty_write,
+        lsp::lsp_spawn,
+        net::ai_http_stream,
+        modules::ai_sessions::ai_session_load,
+        modules::ai_sessions::ai_session_save,
+    ];
+
+    let context = app_context();
+    let secrets_state = secrets::SecretsState::new(&context.config().identifier);
+    let builder = tauri::Builder::default();
+    #[cfg(feature = "native-vt")]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("terminal-clipboard")
+            .on_event(|_, event| {
+                if matches!(event, tauri::RunEvent::Exit) {
+                    pty::stop_clipboard_writes();
+                }
+            })
+            .build(),
+    );
+    // The terminal clipboard guard runs before this plugin drops its handle.
+    let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .menu(app_menu::build)
+        .on_menu_event(app_menu::handle_event);
+    builder
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        // Skip restoring VISIBLE — frontend calls window.show() after first
+        // paint so the user never sees a transparent window-shadow flash on
+        // Windows/Linux.
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(StateFlags::all() & !StateFlags::VISIBLE)
+                .build(),
+        )
+        .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(modules::legacy_store::LegacyStore::default())
+        .plugin(tauri_plugin_os::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .level(tauri_plugin_log::log::LevelFilter::Info)
+                .build(),
+        )
+        .plugin(tauri_plugin_opener::init())
+        // One async scheme multiplexes every terminal's output; see pty/hub.rs.
+        .register_asynchronous_uri_scheme_protocol("terax-pty", pty::stream_protocol)
+        .register_asynchronous_uri_scheme_protocol("terax-state", modules::state_stream::protocol)
+        .register_asynchronous_uri_scheme_protocol("asset", fs::assets::serve)
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                if let Some(state) = webview.try_state::<modules::state_stream::StateStream>() {
+                    state.page_started(webview.label(), webview.app_handle());
+                    modules::agent_state::reset_focus(webview.app_handle(), webview.label());
+                }
+                if let Some(grants) = webview.try_state::<fs::assets::AssetGrants>() {
+                    grants.revoke_owner(webview.label());
+                }
+                if let Some(resources) =
+                    webview.try_state::<modules::ai::tool_host::NativeToolResources>()
+                {
+                    resources.close_window(webview.label());
+                }
+                if let Some(state) = webview.try_state::<net::AiStreamState>() {
+                    state.cancel_window(webview.window().label());
+                }
+                if let Some(state) = webview.try_state::<lsp::LspState>() {
+                    state.close_window(webview.label());
+                }
+                if let Some(state) = webview.try_state::<pty::PtyState>() {
+                    state.reset_webview(webview.label());
+                }
+                webview
+                    .state::<modules::palette::PaletteState>()
+                    .close(webview.label());
+                // The reloaded page has no decision UI until it announces one.
+                if let Some(state) = webview.try_state::<control::ControlState>() {
+                    state
+                        .hooks()
+                        .broker
+                        .set_window_ready(webview.label(), false);
+                }
+            }
+        })
+        .setup(move |_app| {
+            #[cfg(feature = "bench")]
+            modules::bench::guard(_app.handle())?;
+            let publish = _app
+                .state::<modules::state_stream::StateStream>()
+                .publisher();
+            _app.manage(SettingsStore::load(&_app.path().app_data_dir()?, publish)?);
+            #[cfg(target_os = "macos")]
+            modules::window_presentation::macos::install(_app.handle());
+            modules::updater::initialize(_app.handle());
+            modules::agent_state::initialize(&_app.state::<modules::state_stream::StateStream>());
+            if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
+                log::warn!("could not start Terax control server: {error}");
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(main) = _app.get_webview_window("main") {
+                let handle = _app.handle().clone();
+                main.on_window_event(move |event| {
+                    // CloseRequested can be cancelled by the frontend guard.
+                    if matches!(event, WindowEvent::Destroyed) {
+                        if let Some(settings) = handle.get_webview_window("settings") {
+                            let _ = settings.destroy();
+                        }
+                    }
+                });
+            }
+            Ok(())
+        })
+        .manage(modules::updater::Updater::default())
+        .manage(modules::palette::PaletteState::default())
+        .manage(modules::agent_state::AgentService::default())
+        .manage(pty::PtyState::default())
+        .manage(modules::explorer::ExplorerState::default())
+        .manage(modules::scm::ScmState::default())
+        .manage(modules::state_stream::StateStream::default())
+        .manage(net::AiStreamState::default())
+        .manage(modules::ai::RuntimeState::default())
+        .manage(modules::ai::tool_host::NativeToolResources::default())
+        .manage(modules::ai_sessions::SessionFilesState::default())
+        .manage(modules::window_presentation::WindowPresentationState::default())
+        .manage(control_state)
+        .manage(shell::ShellState::default())
+        .manage(secrets_state)
+        .manage(fs::watch::FsWatchState::default())
+        .manage(fs::assets::AssetGrants::default())
+        .manage(git::watch::GitWatchState::default())
+        .manage(history::HistoryState::default())
+        .manage(lsp::LspState::default())
+        .manage(fs::supersede::Supersede::default())
+        .manage(fs::index::FileIndexState::default())
+        .manage({
+            let registry = workspace::WorkspaceRegistry::default();
+            workspace::bootstrap_registry(&registry);
+            if let Some(ref launch_dir) = cli_dir {
+                let _ = registry.authorize(launch_dir);
+            }
+            registry
+        })
+        .manage(Mutex::new(LaunchInbox {
+            pending: launch,
+            ..Default::default()
+        }))
+        .manage(modules::workspace_state::WorkspaceService::default())
+        .invoke_handler(move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+            #[cfg(feature = "bench")]
+            if matches!(
+                invoke.message.command(),
+                "bench_config" | "bench_window" | "bench_exit"
+            ) {
+                return bench_handler(invoke);
+            }
+            match invoke.message.command() {
+                "ai_session_load" | "ai_session_save" | "ai_http_stream" | "lsp_spawn"
+                | "pty_write" => raw_handler(invoke),
+                "ai_session_create"
+                | "ai_generate_commit_message"
+                | "ai_cancel_inline"
+                | "ai_complete_inline"
+                | "ai_voice_status"
+                | "ai_transcribe_voice" => chat_handler(invoke),
+                "settings_assistant_library" | "settings_edit_endpoint" | "settings_key_masks" => {
+                    settings_handler(invoke)
+                }
+                "fs_read_editor_file" | "fs_save_editor_file" | "fs_save_file_as" | "lsp_probe" => {
+                    editor_handler(invoke)
+                }
+                "state_stream_open" => modules::state_stream::invoke_open(invoke),
+                "ai_start_turn" => modules::ai::invoke_start_turn(invoke),
+                _ => main_handler(invoke),
+            }
+        })
+        .build(context)
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            match event {
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::Focused(true),
+                    ..
+                } => modules::scm::window_focused(app, &label),
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::Destroyed,
+                    ..
+                } => {
+                    app.state::<modules::palette::PaletteState>().close(&label);
+                    if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
+                        state.close(&label, app);
+                        modules::agent_state::close_window(app, &label);
+                    }
+                    if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() {
+                        grants.revoke_owner(&label);
+                    }
+                    if let Some(resources) =
+                        app.try_state::<modules::ai::tool_host::NativeToolResources>()
+                    {
+                        resources.close_window(&label);
+                    }
+                    if let Some(state) = app.try_state::<net::AiStreamState>() {
+                        state.cancel_window(&label);
+                    }
+                    if let Some(state) = app.try_state::<lsp::LspState>() {
+                        state.close_window(&label);
+                    }
+                    if let Some(state) = app.try_state::<pty::PtyState>() {
+                        state.destroy_webview(&label);
+                    }
+                }
+                // Servers exit on stdin EOF, but destructors are not guaranteed
+                // on process exit; kill explicitly.
+                tauri::RunEvent::Exit => {
+                    if let Err(e) = app
+                        .state::<modules::workspace_state::WorkspaceService>()
+                        .flush()
+                    {
+                        log::error!("Could not save workspace on exit: {e}");
+                    }
+                    if let Some(store) = app.try_state::<SettingsStore>() {
+                        if let Err(error) = store.close() {
+                            log::error!("Could not flush settings on exit: {error}");
+                        }
+                    }
+                    #[cfg(target_os = "macos")]
+                    modules::window_presentation::macos::uninstall();
+                    if let Some(state) = app.try_state::<lsp::LspState>() {
+                        state.kill_all();
+                    }
+                    if let Some(state) = app.try_state::<control::ControlState>() {
+                        state.shutdown();
+                    }
+                }
+                // macOS delivers "Open With" files here, not as argv (cold and
+                // warm start, several at once). Seed the drain-once state and
+                // emit; canonicalize so the /tmp -> /private/tmp symlink can't
+                // defeat openFileTab's path dedupe against a CLI launch.
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Opened { urls } => {
+                    let entries = urls
+                        .iter()
+                        .filter_map(|u| u.to_file_path().ok())
+                        .filter_map(|p| std::fs::canonicalize(p).ok())
+                        .filter(|p| p.is_file())
+                        .map(LaunchEntry::File)
+                        .collect();
+                    let target = resolve_launch_target(entries);
+                    if target.files.is_empty() {
+                        return;
+                    }
+                    if let Some(dir) = &target.dir {
+                        if let Some(registry) = app.try_state::<workspace::WorkspaceRegistry>() {
+                            let _ = registry.authorize(dir);
+                        }
+                    }
+                    let native_owner = {
+                        let state = app.state::<Mutex<LaunchInbox>>();
+                        let mut inbox = state.lock().unwrap();
+                        inbox.opened(&target);
+                        inbox.owner == LaunchOwner::Native
+                    };
+                    if native_owner {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            if let Err(e) = modules::workspace_state::open_pending(&app) {
+                                log::warn!("Could not open requested files: {e}");
+                            }
+                        });
+                    }
+                    let _ = app.emit("terax:open-file", target.files);
+                }
+                _ => {}
+            }
+        });
+}
+
+#[cfg(all(test, windows))]
+#[path = "tests/settings_window.rs"]
+mod settings_window_tests;
+
+#[cfg(test)]
+mod launch_target_tests {
+    use super::{resolve_launch_target, LaunchEntry, LaunchTarget};
+    use std::path::PathBuf;
+
+    #[test]
+    fn no_entries_resolves_to_empty() {
+        assert_eq!(resolve_launch_target(vec![]), LaunchTarget::default());
+    }
+
+    #[test]
+    fn dir_arg_sets_workspace_and_opens_nothing() {
+        let out = resolve_launch_target(vec![LaunchEntry::Dir(PathBuf::from("/home/u/proj"))]);
+        assert_eq!(out.dir.as_deref(), Some("/home/u/proj"));
+        assert!(out.files.is_empty());
+    }
+
+    #[test]
+    fn file_arg_opens_file_and_uses_parent_as_workspace() {
+        let out = resolve_launch_target(vec![LaunchEntry::File(PathBuf::from(
+            "/home/u/proj/main.rs",
+        ))]);
+        assert_eq!(out.dir.as_deref(), Some("/home/u/proj"));
+        assert_eq!(out.files, vec!["/home/u/proj/main.rs".to_string()]);
+    }
+
+    #[test]
+    fn multiple_files_all_open_and_first_parent_wins() {
+        let out = resolve_launch_target(vec![
+            LaunchEntry::File(PathBuf::from("/a/one.txt")),
+            LaunchEntry::File(PathBuf::from("/b/two.txt")),
+        ]);
+        assert_eq!(out.dir.as_deref(), Some("/a"));
+        assert_eq!(
+            out.files,
+            vec!["/a/one.txt".to_string(), "/b/two.txt".to_string()]
+        );
+    }
+
+    #[test]
+    fn explicit_dir_takes_precedence_over_file_parent() {
+        let out = resolve_launch_target(vec![
+            LaunchEntry::Dir(PathBuf::from("/workspace")),
+            LaunchEntry::File(PathBuf::from("/other/x.rs")),
+        ]);
+        assert_eq!(out.dir.as_deref(), Some("/workspace"));
+        assert_eq!(out.files, vec!["/other/x.rs".to_string()]);
+    }
+}
