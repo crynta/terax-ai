@@ -69,6 +69,10 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Codex retry and loopback fixtures
+        if: runner.os == 'Windows'
+        run: node --test scripts/provider-compat/codex.test.mjs
+
       - name: Terminal models, input, blocks, transport, and renderer lifecycle
         run: pnpm exec vitest run --root web src/features/terminal
 

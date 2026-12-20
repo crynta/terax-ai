@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { request } from "node:http";
+import { join } from "node:path";
 import test from "node:test";
 import { codexTrace } from "./codex.mjs";
+import { withCodexFixture } from "./fixture.mjs";
 import { responseStream } from "./responses.mjs";
 
 const threadId = "synthetic-thread";
@@ -206,8 +210,9 @@ test("malformed, ambiguous and over-budget input fails without echoing payloads"
 });
 
 test("the fixed Responses SSE body contains only text and a terminal frame", () => {
-  assert.ok(Buffer.byteLength(responseStream) < 512);
-  const records = responseStream.split("\n\n");
+  const body = responseStream(1);
+  assert.ok(Buffer.byteLength(body) < 512);
+  const records = body.split("\n\n");
   assert.equal(records.pop(), "");
   const frames = records.map((record) => {
     assert.ok(record.startsWith("data: "));
@@ -219,4 +224,60 @@ test("the fixed Responses SSE body contains only text and a terminal frame", () 
   assert.equal(frames[0].item.role, "assistant");
   assert.equal(frames[0].item.type, "message");
   assert.deepEqual(frames[0].item.content, [{ type: "output_text", text: "answer" }]);
+});
+
+function post(base, route = "/responses") {
+  return new Promise((resolve, reject) => {
+    const req = request(base + route, {
+      method: "POST", agent: false, signal: AbortSignal.timeout(3000),
+    }, resolve);
+    req.on("error", reject);
+    req.end('{"input":"synthetic"}');
+  });
+}
+
+async function expectText(base, index) {
+  const reply = await post(base);
+  assert.equal(reply.statusCode, 200);
+  assert.equal(reply.headers["content-type"], "text/event-stream");
+  let body = "";
+  for await (const chunk of reply) body += chunk;
+  assert.equal(body, responseStream(index));
+}
+
+test("the private fixture serves a finite script and cleans up interrupted streams", async () => {
+  let project, profile;
+  const result = await withCodexFixture(["complete", "fail", "hold", "complete"],
+    async ({ cwd, env, baseUrl }) => {
+      project = cwd;
+      profile = env.CODEX_HOME;
+      assert.equal(new URL(baseUrl).hostname, "127.0.0.1");
+      assert.ok(profile === join(env.USERPROFILE, ".codex"));
+      assert.ok(existsSync(project) && existsSync(profile));
+      assert.deepEqual(Object.keys(env).filter((key) => key !== "SystemRoot").sort(),
+        ["APPDATA", "CODEX_HOME", "HOME", "LOCALAPPDATA", "TEMP", "TMP", "USERPROFILE"]);
+      assert.equal((await post(baseUrl, "/other")).statusCode, 404);
+      await expectText(baseUrl, 1);
+      assert.equal((await post(baseUrl)).statusCode, 400);
+      const held = await post(baseUrl);
+      assert.equal(held.complete, false);
+      held.destroy();
+      await expectText(baseUrl, 4);
+      assert.equal((await post(baseUrl)).statusCode, 400);
+    });
+  assert.deepEqual(result, { served: 4, remaining: 0 });
+  assert.ok(!existsSync(project) && !existsSync(profile));
+});
+
+test("a failed fixture closes a held request and drops its profile", async () => {
+  let profile, closed;
+  await assert.rejects(withCodexFixture(["hold"], async ({ env, baseUrl }) => {
+    profile = env.CODEX_HOME;
+    const stream = await post(baseUrl);
+    closed = new Promise((resolve) => stream.once("close", resolve));
+    throw new Error("synthetic stop");
+  }), /synthetic stop/);
+  await closed;
+  assert.ok(!existsSync(profile));
+  await assert.rejects(withCodexFixture(["invalid"], () => assert.fail()), /Invalid response/);
 });

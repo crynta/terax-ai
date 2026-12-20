@@ -1,0 +1,76 @@
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { responseStream } from "./responses.mjs";
+
+export async function withCodexFixture(script, run) {
+  const steps = [...script];
+  if (!steps.length || steps.length > 128 ||
+      steps.some((s) => !["complete", "fail", "hold"].includes(s))) {
+    throw new Error("Invalid response script");
+  }
+
+  const prefix = "/" + randomUUID() + "/v1";
+  let consumed = 0;
+  const server = createServer((req, res) => {
+    res.setHeader("Connection", "close");
+    if (req.method !== "POST" || req.url !== prefix + "/responses" || req.headers.origin) {
+      res.writeHead(404).end();
+      return;
+    }
+    let bytes = 0;
+    req.on("data", (chunk) => {
+      bytes += chunk.length;
+      if (bytes > 128 * 1024) req.destroy();
+    });
+    req.on("end", () => {
+      if (!bytes || bytes > 128 * 1024 || consumed === steps.length) {
+        res.writeHead(400).end();
+        return;
+      }
+      const step = steps[consumed++];
+      if (step === "fail") {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end('{"error":{"message":"fixture failure","type":"invalid_request_error"}}');
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (step === "hold") res.flushHeaders();
+      else res.end(responseStream(consumed));
+    });
+  });
+  server.maxConnections = 4;
+  server.setTimeout(5000, (socket) => socket.destroy());
+  server.on("clientError", (_, socket) => socket.destroy());
+
+  const root = await mkdtemp(join(tmpdir(), "terax-codex-"));
+  try {
+    const cwd = join(root, "synthetic project");
+    const home = join(root, "home");
+    const env = {
+      HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"),
+      APPDATA: join(home, "roaming"), LOCALAPPDATA: join(home, "local"),
+      TEMP: join(root, "temp"), TMP: join(root, "temp"),
+    };
+    for (const dir of new Set([cwd, ...Object.values(env)])) {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+    }
+    if (process.platform === "win32") env.SystemRoot = process.env.SystemRoot;
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const baseUrl = "http://127.0.0.1:" + server.address().port + prefix;
+    await run({ cwd, env, baseUrl });
+    return { served: consumed, remaining: steps.length - consumed };
+  } finally {
+    if (server.listening) {
+      const closed = once(server, "close");
+      server.close();
+      server.closeAllConnections();
+      await closed;
+    }
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
