@@ -32,7 +32,9 @@ def report():
                 for pane in range(3, 13)
             ],
             "overlap": [
-                {"id": 15 - pane, "pane": pane, "frames": 25} for pane in range(12, 2, -1)
+                {"id": 15 - pane, "pane": pane, "frames": 25,
+                 "class": "focused" if pane == 3 else "hidden"}
+                for pane in range(12, 2, -1)
             ],
         },
         "flood": [{
@@ -85,6 +87,26 @@ class SmokeTests(unittest.TestCase):
             opened["class"] = "focused"
         with self.assertRaises(RuntimeError):
             windows.validate(data)
+
+    def test_correct_admission_cannot_hide_ten_focused_queues_at_the_midpoint(self):
+        data = report()
+        for sample in data["oneFocusedNineHidden"]["overlap"]:
+            sample["class"] = "focused"
+        with self.assertRaises(RuntimeError):
+            windows.validate(data)
+
+    def test_midpoint_classes_are_required_on_the_correct_queues(self):
+        for change in ("missing", "occluded", "swapped"):
+            data = report()
+            hidden, *_, focused = data["oneFocusedNineHidden"]["overlap"]
+            if change == "missing":
+                del hidden["class"]
+            elif change == "occluded":
+                focused["class"] = "occluded"
+            else:
+                hidden["class"], focused["class"] = focused["class"], hidden["class"]
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                windows.validate(data)
 
     def test_classes_must_match_the_same_ten_terminals_during_delivery(self):
         for field in ("opened", "overlap"):
