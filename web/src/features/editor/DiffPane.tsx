@@ -60,7 +60,6 @@ function MergeEditor(props: {
         size={props.modified.length}
         syntax={false}
         preferences={preferences()}
-        ariaLabel="File diff"
         readOnly
         extension={extensions()}
       />
