@@ -1,0 +1,138 @@
+import http.client
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+import windows
+from windows_job import run_host
+
+
+def report():
+    return {
+        "gate": {
+            "originIsAppOrigin": windows.ORIGIN, "positiveControl": 200, "wrongToken": [403],
+            "oversized": 413, "malformed": 400, "wrongMethod": 405,
+            "hubUntouchedByPageRefusals": True,
+            "foreignOrigin": {"attempts": 10, "anyReadable": False, "hubUntouched": True},
+        },
+        "echo": True, "exitCode": 3, "exitAfterOutput": True,
+        "keystrokeEchoMs": {"n": 60, "p50": 2, "p95": 7, "max": 8, "skippedWhileHidden": 0},
+        "idle": {"idleMs": 35000, "resumedMs": 5, "keepalives": 1},
+        "resize": {"before": "100x30", "after": "132x42"},
+        "oneFocusedNineHidden": {
+            "complete": True, "streams": 10, "framesPerStream": 50, "deliveredBytes": 32000,
+        },
+        "flood": [{
+            "exact": True, "frames": 65536, "received": 4194304,
+            "expected": 4194304, "deliveredBytes": 4500000, "seconds": 2,
+        }],
+        "sessionsAtEnd": 0, "sessionsLeftOpen": 0, "failedFrames": 0,
+        "reload": {"orphansReaped": 1, "echoAfterReload": True},
+    }
+
+
+class SmokeTests(unittest.TestCase):
+    def test_exactness_and_admission_are_mandatory(self):
+        self.assertEqual(windows.validate(report())["exactBytes"], 4194304)
+        for key, value in (
+            ("gate", None), ("sessionsAtEnd", 1), ("sessionsLeftOpen", 1),
+            ("exitCode", 0), ("failedFrames", 1), ("exitAfterOutput", False),
+            ("resize", {}), ("reload", {}),
+        ):
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                windows.validate({**report(), key: value})
+        for path, key, value in (
+            (["flood", 0], "exact", False), (["flood", 0], "received", 4194303),
+            (["gate", "foreignOrigin"], "attempts", 9), (["gate"], "wrongToken", [200]),
+            (["keystrokeEchoMs"], "skippedWhileHidden", 1), (["idle"], "keepalives", 0),
+            (["oneFocusedNineHidden"], "streams", 9),
+        ):
+            data = report()
+            target = data
+            for part in path:
+                target = target[part]
+            target[key] = value
+            with self.subTest(field=key), self.assertRaises(RuntimeError):
+                windows.validate(data)
+
+    def test_only_the_current_page_can_submit_a_bounded_report(self):
+        with windows.reports("fixture") as (url, received):
+            server = urlsplit(url)
+
+            def send(body, origin=windows.ORIGIN, path="/fixture/report"):
+                conn = http.client.HTTPConnection(server.hostname, server.port, timeout=3)
+                try:
+                    conn.request("POST", path, body=body, headers={"Origin": origin})
+                    return conn.getresponse().status
+                finally:
+                    conn.close()
+
+            self.assertEqual(send(b"{}", path="/previous/report"), 403)
+            self.assertEqual(send(b"{}", origin="http://example.invalid"), 403)
+            self.assertEqual(send(b"x" * (windows.MAX_REPORT + 1)), 413)
+            self.assertEqual(send(b"{"), 400)
+            self.assertEqual(received, {})
+            self.assertEqual(send(json.dumps(report())), 200)
+            self.assertEqual(send(b"{}"), 403)
+            self.assertEqual(received, report())
+
+    def test_fresh_layout_and_test_host_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            config = windows.config(root, windows.TAURI / "test-dist")
+            self.assertEqual(config["app"]["windows"], [])
+            self.assertEqual(config["app"]["appDirectoriesOverride"], str(root / "app"))
+            self.assertNotEqual(config["identifier"], "app.crynta.terax")
+            self.assertIsNone(config["build"]["devUrl"])
+            with patch.dict(os.environ, {"SystemRoot": str(root), "NODE_OPTIONS": "untrusted"}):
+                env = windows.profile(root, root / "node.exe")
+                self.assertNotIn("NODE_OPTIONS", env)
+                self.assertEqual(env["WEBVIEW2_USER_DATA_FOLDER"], str(root / "webview2"))
+                self.assertEqual(env["USERPROFILE"], str(root / "home"))
+                with self.assertRaises(FileExistsError):
+                    windows.profile(root, root / "node.exe")
+            target = root / "target"
+            target.mkdir()
+            binary = target / "fixture.exe"
+            binary.touch()
+            data = {
+                "reason": "compiler-artifact", "profile": {"test": True},
+                "target": {"name": "terax_lib"}, "executable": str(binary),
+            }
+            self.assertEqual(windows.test_binary([json.dumps(data)], target), binary)
+            for bad in [{"profile": {"test": False}}, {"target": {"name": "terax"}},
+                        {"executable": sys.executable}]:
+                with self.assertRaises(RuntimeError):
+                    windows.test_binary([json.dumps({**data, **bad})], target)
+
+
+@unittest.skipUnless(os.name == "nt", "requires Windows Job Objects")
+class JobTests(unittest.TestCase):
+    def test_the_host_waits_for_assignment_and_cannot_leave_children_behind(self):
+        start = "import sys; assert sys.stdin.buffer.read(1) == b'G'; "
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            env = windows.profile(root, Path(sys.executable))
+            python = [sys.executable, "-I", "-S", "-B", "-c"]
+            run_host([*python, start + "sys.exit(0)"], root, env, 5)
+            with self.assertRaises(RuntimeError):
+                run_host([*python, start + "sys.exit(2)"], root, env, 5)
+            hang = (
+                "import subprocess, time; "
+                "subprocess.Popen([sys.executable,'-I','-S','-B','-c',"
+                "'import time; time.sleep(20)']); "
+                "open('ready', 'xb').close(); time.sleep(20)"
+            )
+            with self.assertRaises(subprocess.TimeoutExpired):
+                run_host([*python, start + hang], root, env, 2)
+            self.assertTrue((root / "ready").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,274 @@
+use super::{agent_detect::AgentLink, session, PresentationClass, PtyState};
+use portable_pty::{CommandBuilder, PtySize};
+use std::io::Read;
+use std::os::windows::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::{atomic::Ordering, Arc};
+use std::{env, fs};
+use tauri::utils::config::{AppDirectoriesOverride, Config, FrontendDist};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, FILE_ATTRIBUTE_REPARSE_POINT};
+use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
+
+const PROFILE: &[(&str, &str)] = &[
+    ("HOME", "home"),
+    ("USERPROFILE", "home"),
+    ("APPDATA", "roaming"),
+    ("LOCALAPPDATA", "local"),
+    ("TEMP", "tmp"),
+    ("TMP", "tmp"),
+];
+
+fn isolated_config(config: &Config, root: &Path) -> bool {
+    let Some(id) = root.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    root.is_absolute()
+        && id.len() == 32
+        && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+        && config.identifier == format!("app.crynta.terax.pty-smoke-{id}")
+        && config.app.windows.is_empty()
+        && config.build.dev_url.is_none()
+        && matches!(config.build.frontend_dist, Some(FrontendDist::Directory(_)))
+        && config.app.app_directories_override
+            == Some(AppDirectoriesOverride::Root(root.join("app")))
+}
+
+fn plain_path(path: &Path) -> bool {
+    let mut current = PathBuf::new();
+    path.is_absolute()
+        && path.components().all(|part| {
+            current.push(part.as_os_str());
+            match part {
+                Component::Prefix(prefix) => {
+                    let Prefix::Disk(letter) = prefix.kind() else {
+                        return false;
+                    };
+                    let drive = [letter as u16, b':' as u16, b'\\' as u16, 0];
+                    unsafe { GetDriveTypeW(drive.as_ptr()) == DRIVE_FIXED }
+                }
+                Component::RootDir => true,
+                Component::Normal(_) => fs::symlink_metadata(&current)
+                    .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0),
+                _ => false,
+            }
+        })
+}
+
+#[derive(Clone)]
+struct Fixture {
+    root: PathBuf,
+    windows: PathBuf,
+    node: PathBuf,
+    script: PathBuf,
+}
+
+impl Fixture {
+    fn load(config: &Config) -> Option<Self> {
+        let path = |name: &str| env::var_os(name).map(PathBuf::from);
+        let root = path("TERAX_SMOKE_ROOT")?;
+        if !isolated_config(config, &root) || !plain_path(&root) || env::current_dir().ok()? != root
+        {
+            return None;
+        }
+        for dir in ["app", "home", "roaming", "local", "tmp", "webview2"] {
+            let folder = root.join(dir);
+            if !plain_path(&folder) || fs::read_dir(folder).ok()?.next().is_some() {
+                return None;
+            }
+        }
+        for &(name, dir) in PROFILE {
+            if path(name)? != root.join(dir) {
+                return None;
+            }
+        }
+        if path("WEBVIEW2_USER_DATA_FOLDER")? != root.join("webview2")
+            || env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_some()
+            || env::var_os("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER").is_some()
+        {
+            return None;
+        }
+
+        let windows = path("SystemRoot")?;
+        let node = path("TERAX_SMOKE_NODE")?;
+        let project = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?;
+        let script = project.join("scripts/pty-smoke/windows-child.mjs");
+        if !plain_path(&windows)
+            || path("WINDIR")? != windows
+            || !plain_path(&node)
+            || !node.is_file()
+            || !node.file_name()?.to_str()?.eq_ignore_ascii_case("node.exe")
+            || !plain_path(&script)
+            || !script.is_file()
+        {
+            return None;
+        }
+        let executable = node.canonicalize().ok()?;
+        if executable.starts_with(project.canonicalize().ok()?)
+            || executable.starts_with(root.canonicalize().ok()?)
+        {
+            return None;
+        }
+        Some(Self {
+            root,
+            windows,
+            node,
+            script,
+        })
+    }
+
+    fn command(&self, leaf: u32) -> CommandBuilder {
+        let mut cmd = CommandBuilder::new(&self.node);
+        cmd.env_clear();
+        cmd.cwd(&self.root);
+        cmd.env("SystemRoot", &self.windows);
+        cmd.env("WINDIR", &self.windows);
+        for &(name, dir) in PROFILE {
+            cmd.env(name, self.root.join(dir));
+        }
+        cmd.arg("--no-warnings");
+        cmd.arg(&self.script);
+        cmd.arg(leaf.to_string());
+        cmd
+    }
+}
+
+#[tauri::command(rename = "pty_open")]
+async fn smoke_open(
+    webview: tauri::Webview,
+    cols: u16,
+    rows: u16,
+    pane_id: u32,
+    presentation: Option<PresentationClass>,
+) -> Result<u32, String> {
+    if webview.label() != "main" || (cols, rows) != (100, 30) || !(1..=15).contains(&pane_id) {
+        return Err("Invalid smoke terminal".into());
+    }
+    let fixture = webview.state::<Fixture>().inner().clone();
+    let state = webview.state::<PtyState>();
+    let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+    if id > 15 {
+        return Err("Too many smoke terminals".into());
+    }
+    let app = webview.app_handle().clone();
+    let owner: Arc<str> = Arc::from(webview.label());
+    state.begin_open(id, owner.clone(), Some(pane_id), || {
+        app.get_webview_window(&owner).is_some()
+    })?;
+    let registrar = app.clone();
+    let host = session::Host {
+        id,
+        owner,
+        hub: state.hub.clone(),
+        class: presentation.unwrap_or_default(),
+        signal: Arc::new(|_| {}),
+        notify: Arc::new(|_| {}),
+        pane_id: Some(pane_id),
+        link: AgentLink::new(),
+        close_agent: None,
+        commit_open: Some(Box::new(move |session| {
+            registrar
+                .state::<PtyState>()
+                .finish_open(id, session, || {})
+        })),
+        reap: Box::new(move || {
+            if let Some(session) = app.try_state::<PtyState>().and_then(|state| state.take(id)) {
+                session::drop_session(session);
+            }
+        }),
+        colors: None,
+        #[cfg(feature = "native-vt")]
+        native: None,
+    };
+    let size = PtySize {
+        cols,
+        rows,
+        ..PtySize::default()
+    };
+    let opened = tauri::async_runtime::spawn_blocking(move || {
+        session::spawn_with(host, size, || Ok(fixture.command(pane_id)))
+    })
+    .await;
+    state.cancel_open(id);
+    match opened {
+        Ok(Ok(_)) => Ok(id),
+        _ => Err("Could not start the smoke terminal".into()),
+    }
+}
+
+#[test]
+#[ignore = "requires the isolated Windows PTY smoke runner"]
+fn webview_transport() {
+    assert!(
+        env::var_os("TERAX_SMOKE_ROOT").is_some() && !tauri::is_dev(),
+        "Expected an isolated build with embedded assets"
+    );
+    let mut gate = [0];
+    std::io::stdin()
+        .read_exact(&mut gate)
+        .expect("Missing runner signal");
+    assert!(gate == *b"G", "Invalid runner signal");
+    let context = crate::app_context();
+    let fixture =
+        Fixture::load(context.config()).expect("Expected an isolated Windows smoke profile");
+    let data = fixture.root.join("webview2");
+    let app = tauri::Builder::default()
+        .any_thread()
+        .manage(fixture)
+        .manage(PtyState::default())
+        .register_asynchronous_uri_scheme_protocol("terax-pty", super::stream_protocol)
+        .invoke_handler(tauri::generate_handler![
+            smoke_open,
+            super::pty_stream_open,
+            super::pty_diagnostics,
+            super::pty_close,
+            super::pty_close_all,
+            super::pty_set_presentation,
+            super::pty_resize,
+            super::pty_write,
+        ])
+        .on_page_load(|webview, page| {
+            if matches!(page.event(), tauri::webview::PageLoadEvent::Started) {
+                webview.state::<PtyState>().reset_webview(webview.label());
+            }
+        })
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<PtyState>().destroy_webview(window.label());
+            }
+        })
+        .setup(move |app| {
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("Terax PTY Smoke")
+                .inner_size(900.0, 600.0)
+                .visible(true)
+                .data_directory(data)
+                .build()
+                .map_err(|_| "Could not create the isolated webview")?;
+            Ok(())
+        })
+        .build(context)
+        .unwrap_or_else(|_| panic!("Could not build the smoke host"));
+    assert_eq!(app.run_return(|_, _| {}), 0);
+}
+
+#[test]
+fn rejects_default_and_mismatched_profiles() {
+    let root = Path::new(r"C:\lab\0123456789abcdef0123456789abcdef");
+    let mut config = Config::default();
+    assert!(!isolated_config(&config, root));
+    config.build.frontend_dist = Some(FrontendDist::Directory(root.join("dist")));
+    config.app.app_directories_override = Some(AppDirectoriesOverride::Root(root.join("app")));
+    config.identifier = "app.crynta.terax".into();
+    assert!(!isolated_config(&config, root));
+    config.identifier = "app.crynta.terax.pty-smoke-0123456789abcdef0123456789abcdef".into();
+    assert!(isolated_config(&config, root));
+    config.app.windows.push(Default::default());
+    assert!(!isolated_config(&config, root));
+    config.app.windows.clear();
+    config.build.dev_url = Some("http://127.0.0.1/".parse().unwrap());
+    assert!(!isolated_config(&config, root));
+    config.build.dev_url = None;
+    config.app.app_directories_override = Some(AppDirectoriesOverride::Root(root.join("home")));
+    assert!(!isolated_config(&config, root));
+}

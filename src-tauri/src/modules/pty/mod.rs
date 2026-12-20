@@ -860,3 +860,6 @@ pub fn pty_list_shells() -> Vec<shell_init::ShellInfo> {
 #[cfg(all(test, unix))]
 #[path = "tests/pty.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+mod windows_smoke;

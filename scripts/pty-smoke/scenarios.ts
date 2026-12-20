@@ -18,6 +18,7 @@ type OpenPty = (
 ) => Promise<{
   id: number;
   write: (data: string | Uint8Array) => Promise<void>;
+  resize: (cols: number, rows: number) => Promise<void>;
   close: () => Promise<void>;
 }>;
 

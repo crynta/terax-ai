@@ -72,6 +72,13 @@ jobs:
       - name: Terminal models, input, blocks, transport, and renderer lifecycle
         run: pnpm exec vitest run --root web src/features/terminal
 
+      - name: Windows PTY smoke fixtures
+        if: runner.os == 'Windows'
+        run: |
+          node --test scripts/pty-smoke/windows.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B scripts/pty-smoke/test_windows.py
+
       - name: PowerShell profile under StrictMode
         if: runner.os == 'Windows'
         run: |
