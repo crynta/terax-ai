@@ -295,7 +295,6 @@ export function TextFilePane(props: TextFileProps) {
         overwrite,
         formatter && formatter !== "lsp"
           ? async () => {
-              // WSL runs the formatter through sh even when Terax runs on Windows.
               const windows = IS_WINDOWS && environment?.kind !== "wsl";
               const command = buildFormatterCommand(
                 formatter,
