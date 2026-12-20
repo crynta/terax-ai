@@ -469,8 +469,8 @@ impl OutputQueue {
         if before == 0 {
             state.clear_pending();
             state.pending_since = Some(now());
-        } else if state.head >= RETAINED_CAPACITY
-            && (state.head >= before || bytes.len() > state.pending.capacity() - state.pending.len())
+        } else if (state.head >= RETAINED_CAPACITY && state.head >= before)
+            || (state.head > 0 && bytes.len() > state.pending.capacity() - state.pending.len())
         {
             let head = state.head;
             state.pending.drain(..head);

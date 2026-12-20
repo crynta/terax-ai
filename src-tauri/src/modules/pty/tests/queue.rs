@@ -318,6 +318,26 @@ fn a_consumed_prefix_does_not_force_the_queue_to_grow() {
 }
 
 #[test]
+fn partial_frames_reuse_the_consumed_prefix_before_growing() {
+    let queue = OutputQueue::new(None);
+    let half = MAX_IN_FLIGHT_BYTES / 2;
+    let step = MAX_FRAME_PAYLOAD / 2;
+    assert!(queue.push(&vec![1; half]));
+    assert!(queue.push(&vec![2; half - step]));
+    let capacity = queue.diagnostics().pending_capacity;
+    let mut out = Vec::new();
+    for size in [2 * step, step, step] {
+        let (offset, n) = queue.take_into(&mut out, size, Instant::now()).unwrap();
+        assert_eq!(n, size);
+        queue.acknowledge(offset + n as u64).unwrap();
+        assert!(queue.push(&vec![3; step]));
+    }
+    assert!(queue.push(&vec![4; 2 * step]));
+    assert_eq!(queue.summary().pending_len, MAX_IN_FLIGHT_BYTES);
+    assert_eq!(queue.diagnostics().pending_capacity, capacity);
+}
+
+#[test]
 fn a_taken_prefix_waits_until_it_dominates_the_backlog_before_compacting() {
     let queue = OutputQueue::new(None);
     assert!(queue.push(&vec![1; MAX_IN_FLIGHT_BYTES]));
