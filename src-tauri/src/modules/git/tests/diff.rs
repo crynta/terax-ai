@@ -374,6 +374,21 @@ fn a_deleted_conflict_needs_both_numstats() {
 }
 
 #[test]
+fn a_conflict_with_a_type_change_has_one_set_of_counts() {
+    let files = parse_review_numstat_z(&raw(&[
+        ":000000 100644 0000000 0000000 U",
+        "file",
+        ":120000 100644 eb5a316 0000000 T",
+        "file",
+        "0\t0\tfile",
+        "2\t1\tfile",
+    ]));
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].status, FileStatus::Unmerged);
+    assert_eq!((totals(&files).added, totals(&files).removed), (2, 1));
+}
+
+#[test]
 fn a_conflict_and_its_worktree_edit_count_once() {
     let files = parse_review_numstat_z(&raw(&[
         ":000000 100644 0000000 0000000 U",
