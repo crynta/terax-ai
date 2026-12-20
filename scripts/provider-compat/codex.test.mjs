@@ -44,7 +44,7 @@ test("a missing reply and a repeated message ID can accompany two distinct start
   trace.received(ended("second", "interrupted"));
   assert.deepEqual(trace.stop(), {
     startRequests: 2, repeatedClientIds: 1, missingStartReplies: 1, unmatchedReplies: 0,
-    acceptedTurns: 2, duplicateStarts: 0, unmappedTurns: 0, mappedWithoutStart: 0,
+    acceptedTurns: 2, linkedEarlierTurns: 0, duplicateStarts: 0, unmappedTurns: 0, mappedWithoutStart: 0,
     unfinishedTurns: 0, completionsWithoutStart: 0,
     outcomes: ["completed", "interrupted"],
     order: [

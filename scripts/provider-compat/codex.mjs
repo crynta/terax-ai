@@ -18,9 +18,9 @@ function checkTurn(turn) {
 export function codexTrace(threadId) {
   requireFrame(identifier(threadId));
   const requests = new Map();
-  const messages = new Set();
-  const mapped = new Set();
-  const started = new Set();
+  const messages = new Map();
+  const mapped = new Map();
+  const started = new Map();
   const finished = new Map();
   const order = [];
   let repeatedClientIds = 0;
@@ -52,28 +52,32 @@ export function codexTrace(threadId) {
       requireFrame(Array.isArray(params.input) && (clientId == null || identifier(clientId)));
       if (clientId != null) {
         if (messages.has(clientId)) repeatedClientIds++;
-        messages.add(clientId);
+        else messages.set(clientId, frames);
       }
     } else {
       requireFrame(identifier(params.turnId));
     }
-    requests.set(id, method);
+    requests.set(id, { method, sentAt: frames });
     order.push(method);
+  }
+
+  function link(turnId, sentAt) {
+    mapped.set(turnId, Math.min(sentAt, mapped.get(turnId) ?? sentAt));
   }
 
   function reply({ id, result, error }) {
     requireFrame(requestId(id) && (result === undefined) !== (error === undefined));
-    const method = requests.get(id);
-    if (!method) {
+    const request = requests.get(id);
+    if (!request) {
       unmatchedReplies++;
       return;
     }
     if (error !== undefined) {
       requireFrame(Number.isSafeInteger(error?.code) && typeof error.message === "string");
       order.push("JSONRPCError");
-    } else if (method === "turn/start") {
+    } else if (request.method === "turn/start") {
       checkTurn(result?.turn);
-      mapped.add(result.turn.id);
+      link(result.turn.id, request.sentAt);
       order.push("TurnStartResponse");
     } else {
       requireFrame(result && typeof result === "object" && !Array.isArray(result));
@@ -86,7 +90,7 @@ export function codexTrace(threadId) {
     requireFrame(identifier(item?.type) && identifier(item.id));
     if (item.type !== "userMessage") return false;
     requireFrame(Array.isArray(item.content) && (item.clientId == null || identifier(item.clientId)));
-    if (messages.has(item.clientId)) mapped.add(turnId);
+    if (messages.has(item.clientId)) link(turnId, messages.get(item.clientId));
     return true;
   }
 
@@ -105,7 +109,7 @@ export function codexTrace(threadId) {
         requireFrame(turn.status === "inProgress");
         requireFrame(!finished.has(turn.id) || started.has(turn.id));
         if (started.has(turn.id)) duplicateStarts++;
-        started.add(turn.id);
+        else started.set(turn.id, frames);
       } else {
         requireFrame(terminal.has(turn.status) && !finished.has(turn.id));
         finished.set(turn.id, turn.status);
@@ -129,17 +133,19 @@ export function codexTrace(threadId) {
   function stop() {
     if (closed) throw new Error("Codex trace closed");
     closed = true;
-    const acceptedTurns = [...started].filter((id) => mapped.has(id)).length;
+    const linked = [...started].filter(([id]) => mapped.has(id));
+    const acceptedTurns = linked.filter(([id, first]) => mapped.get(id) < first).length;
     const ended = [...finished.keys()].filter((id) => started.has(id)).length;
     return {
       startRequests: order.filter((event) => event === "turn/start").length,
       repeatedClientIds,
-      missingStartReplies: [...requests.values()].filter((method) => method === "turn/start").length,
+      missingStartReplies: [...requests.values()].filter((r) => r?.method === "turn/start").length,
       unmatchedReplies,
       acceptedTurns,
+      linkedEarlierTurns: linked.length - acceptedTurns,
       duplicateStarts,
-      unmappedTurns: started.size - acceptedTurns,
-      mappedWithoutStart: mapped.size - acceptedTurns,
+      unmappedTurns: started.size - linked.length,
+      mappedWithoutStart: mapped.size - linked.length,
       unfinishedTurns: started.size - ended,
       completionsWithoutStart: finished.size - ended,
       outcomes: [...finished.values()],

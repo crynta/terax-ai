@@ -17,9 +17,12 @@ The observer uses the Codex 0.179.0 generated app-server v2 schemas. Create one
 approval requests to `received`. Call `stop()` at disconnect and use a fresh
 observer after restart. A stop or interrupt request implies no terminal outcome.
 
-`acceptedTurns` counts distinct `turn/started` IDs linked to a sent start by a
+`acceptedTurns` counts distinct `turn/started` IDs first seen after a linked
+start request. A link needs a
 matching JSON-RPC `TurnStartResponse` or a `userMessage.clientId` matching
 `TurnStartParams.clientUserMessageId`. Each attempt uses a fresh RPC ID.
+A message can also steer a running turn. `linkedEarlierTurns` counts starts
+seen before their first linked request and keeps them out of the acceptance count.
 Unlinked starts, repeated starts, missing replies and incomplete turns stay
 separate. A missing reply alone cannot explain why it was absent. Only
 `turn/completed` supplies an outcome.
