@@ -224,12 +224,13 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - name: Install equivalence test dependencies
+        if: runner.os == 'macOS' || runner.arch == 'X64'
+        run: pnpm install --frozen-lockfile
+
       - name: Compare native VT and shipped WASM frames
         if: runner.os == 'macOS' || runner.arch == 'X64'
-        shell: bash
-        run: |
-          pnpm install --frozen-lockfile
-          node scripts/vt-spike/run.mjs --equivalence
+        run: node scripts/vt-spike/run.mjs --equivalence
 
   coverage:
     runs-on: ubuntu-22.04
