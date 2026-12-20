@@ -99,6 +99,38 @@ it("uses the native index event once and still accepts a manual refresh", async 
   }
 });
 
+it.each(["index", "refs"])(
+  "keeps a pending head change through a native %s event or no notification",
+  async (kind) => {
+    const read = vi.fn();
+    const close = watchRepository("/repo", null, read);
+    try {
+      await vi.advanceTimersByTimeAsync(100);
+      read.mockClear();
+      notifyRepositoryChanged("/repo", null, "head");
+      notifyRepositoryChanged("/repo", null);
+      expect(read).not.toHaveBeenCalled();
+      events.listen.mock.calls[0][1]({
+        payload: { repo: "canonical", kinds: [kind] },
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(read).toHaveBeenCalledExactlyOnceWith(
+        expect.arrayContaining(["index", "worktree", "head"]),
+      );
+      notifyRepositoryChanged("/repo", null, "head");
+      await vi.advanceTimersByTimeAsync(500);
+      expect(read).toHaveBeenLastCalledWith(expect.arrayContaining(["head"]));
+      notifyRepositoryChanged("/repo", null);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(read).toHaveBeenLastCalledWith(["index", "worktree"]);
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      close();
+    }
+  },
+);
+
 it("coalesces a discard with its native event and cancels pending work on close", async () => {
   const read = vi.fn();
   const close = watchRepository("/repo", null, read);

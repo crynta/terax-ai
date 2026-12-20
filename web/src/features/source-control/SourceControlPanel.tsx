@@ -7,7 +7,11 @@ import {
   type ScmTopics,
   type WorkspaceEnv,
 } from "@/core/commands";
-import { notifyRepositoryChanged, requestFileRefresh } from "@/core/gitChanges";
+import {
+  notifyRepositoryChanged,
+  type RepositoryChangeReason,
+  requestFileRefresh,
+} from "@/core/gitChanges";
 import { IS_MAC, IS_WINDOWS } from "@/core/platform";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import { ScmTooltip } from "@/features/source-control/ScmTooltip";
@@ -276,7 +280,7 @@ function RepositoryPanel(props: {
       root: string,
       env: WorkspaceEnv | null,
     ) => Promise<string> | Promise<void>,
-    reason: "mutation" | "refresh" = "mutation",
+    reason: RepositoryChangeReason = "mutation",
   ) {
     const root = repo();
     const env = workspace();
@@ -379,6 +383,7 @@ function RepositoryPanel(props: {
         );
         return `${isAmend ? "Amended" : "Committed"} ${result.commitSha.slice(0, 7)} ${result.summary}`;
       },
+      "head",
     );
   }
 
@@ -411,10 +416,14 @@ function RepositoryPanel(props: {
     });
   }
   function pull() {
-    void runMutation("Pulling…", async (root, env) => {
-      await commands.gitPullFfOnly(root, env);
-      return "Pull completed";
-    });
+    void runMutation(
+      "Pulling…",
+      async (root, env) => {
+        await commands.gitPullFfOnly(root, env);
+        return "Pull completed";
+      },
+      "head",
+    );
   }
   function push() {
     const upstream = summary()?.upstream;
@@ -592,6 +601,7 @@ function RepositoryPanel(props: {
                                     );
                                     return `Checked out ${name}`;
                                   },
+                                  "head",
                                 );
                               }}
                             >

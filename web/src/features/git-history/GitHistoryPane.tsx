@@ -84,10 +84,9 @@ export function GitHistoryPane(props: {
   });
   let viewport: HTMLDivElement | undefined;
   let cursor: GitHistoryCursor | null = null;
-  let generation = 0;
-  let requestPending = false;
+  let pageRead: { dirty: boolean } | undefined;
+  let remoteRead: { dirty: boolean } | undefined;
   let filesGeneration = 0;
-  let remoteGeneration = 0;
   const requestedFiles = new Map<string, CommitFilesState>();
 
   async function loadPage(
@@ -95,10 +94,14 @@ export function GitHistoryPane(props: {
     keepMatchingHead = false,
     [repo, workspace] = scope(),
   ) {
+    if (pageRead) {
+      if (!more) pageRead.dirty = true;
+      return;
+    }
     const next = more ? cursor : null;
-    if (more && (requestPending || !next)) return;
-    const request = ++generation;
-    requestPending = true;
+    if (more && !next) return;
+    const request = { dirty: false };
+    pageRead = request;
     setStatus(more ? "more" : "initial");
     setError(undefined);
     try {
@@ -108,7 +111,7 @@ export function GitHistoryPane(props: {
         next,
         workspace,
       );
-      if (request !== generation) return;
+      if (request !== pageRead || request.dirty) return;
       if (
         keepMatchingHead &&
         rows()[0]?.commit.sha === page.commits[0]?.sha &&
@@ -126,12 +129,13 @@ export function GitHistoryPane(props: {
       setRows((previous) => (more ? [...previous, ...incoming] : incoming));
       if (!more) setSelection(undefined);
     } catch (failure) {
-      if (request === generation)
+      if (request === pageRead && !request.dirty)
         setError({ message: normalizeError(failure), more });
     } finally {
-      if (request === generation) {
-        requestPending = false;
-        setStatus("idle");
+      if (request === pageRead) {
+        pageRead = undefined;
+        if (request.dirty) void loadPage(false, true, [repo, workspace]);
+        else setStatus("idle");
       }
     }
   }
@@ -144,16 +148,20 @@ export function GitHistoryPane(props: {
       void loadPage(true);
   }
 
-  function refreshRemote([repo, workspace]: ReturnType<typeof scope>) {
-    const request = ++remoteGeneration;
-    void commands.gitHistoryRemoteWeb(repo, workspace).then(
-      (info) => {
-        if (request === remoteGeneration) setRemote(info);
-      },
-      () => {
-        if (request === remoteGeneration) setRemote(null);
-      },
-    );
+  async function refreshRemote(repository: ReturnType<typeof scope>) {
+    if (remoteRead) {
+      remoteRead.dirty = true;
+      return;
+    }
+    const request = { dirty: false };
+    remoteRead = request;
+    const info = await commands
+      .gitHistoryRemoteWeb(...repository)
+      .catch(() => null);
+    if (request !== remoteRead) return;
+    remoteRead = undefined;
+    if (request.dirty) void refreshRemote(repository);
+    else setRemote(info);
   }
 
   createEffect(scope, () => {
@@ -166,10 +174,7 @@ export function GitHistoryPane(props: {
     setFileStates(new Map());
     filesGeneration++;
     return () => {
-      generation++;
       filesGeneration++;
-      remoteGeneration++;
-      requestPending = false;
     };
   });
 
@@ -181,18 +186,17 @@ export function GitHistoryPane(props: {
         setSelection(undefined);
         return;
       }
-      refreshRemote(repository);
+      void refreshRemote(repository);
       const release = watchRepository(repo, workspace, (kinds) => {
         if (kinds && !kinds.some((kind) => kind === "head" || kind === "refs"))
           return;
         void loadPage(false, true, repository);
-        if (kinds) refreshRemote(repository);
+        if (kinds) void refreshRemote(repository);
       });
       window.addEventListener("resize", loadNearBottom);
       return () => {
-        generation++;
-        remoteGeneration++;
-        requestPending = false;
+        pageRead = undefined;
+        remoteRead = undefined;
         window.removeEventListener("resize", loadNearBottom);
         release();
       };

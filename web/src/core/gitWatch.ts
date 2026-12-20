@@ -6,6 +6,7 @@ const watches = new Map<string, ReturnType<typeof connect>>();
 const SETUP_GRACE_MS = 80;
 const MUTATION_GRACE_MS = 350;
 const MUTATION_KINDS = ["index", "worktree"] as const;
+const ALL_KINDS = ["head", "refs", ...MUTATION_KINDS] as const;
 type Reader = (kinds?: readonly string[]) => void;
 
 function distro(env: WorkspaceEnv | null) {
@@ -20,6 +21,7 @@ function connect(root: string, env: WorkspaceEnv | null) {
   const readers = new Set<Reader>();
   let started = false;
   let mutation: ReturnType<typeof setTimeout> | undefined;
+  let pendingKinds: readonly string[] = MUTATION_KINDS;
   let fallback = true;
   let key: string | undefined;
   let stop: (() => void) | undefined;
@@ -30,28 +32,31 @@ function connect(root: string, env: WorkspaceEnv | null) {
     if (
       mutation !== undefined &&
       (!kinds ||
-        kinds.some(
-          (kind) => kind === "index" || kind === "worktree" || kind === "head",
-        ))
+        kinds.some((kind) => kind === "head" || pendingKinds.includes(kind)))
     ) {
-      if (kinds) kinds = [...new Set([...kinds, ...MUTATION_KINDS])];
+      if (kinds && kinds !== pendingKinds)
+        kinds = [...new Set([...kinds, ...pendingKinds])];
       clearTimeout(mutation);
       mutation = undefined;
+      pendingKinds = MUTATION_KINDS;
     }
     started = true;
     for (const read of readers) read(kinds);
   }
-  const refreshAll = () => refresh(["head", "refs", ...MUTATION_KINDS]);
+  const refreshAll = () => refresh(ALL_KINDS);
   function onFocus() {
     if (fallback) refreshAll();
   }
   const initial = setTimeout(refresh, SETUP_GRACE_MS);
-  const afterMutation = () => refresh(MUTATION_KINDS);
+  const afterMutation = () => refresh(pendingKinds);
   const off = onRepositoryChanged((repo, source, reason) => {
     if (repo !== root || distro(env) !== distro(source)) return;
     if (reason === "refresh") refreshAll();
-    else if (fallback) afterMutation();
-    else mutation ??= setTimeout(afterMutation, MUTATION_GRACE_MS);
+    else if (fallback) refresh(reason === "head" ? ALL_KINDS : MUTATION_KINDS);
+    else {
+      if (reason === "head") pendingKinds = ALL_KINDS;
+      mutation ??= setTimeout(afterMutation, MUTATION_GRACE_MS);
+    }
   });
   window.addEventListener("focus", onFocus);
 

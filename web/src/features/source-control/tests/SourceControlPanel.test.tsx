@@ -6,6 +6,7 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { onFileRefresh, onRepositoryChanged } from "@/core/gitChanges";
+import { GitHistoryPane } from "@/features/git-history";
 import { SourceControlPanel } from "@/features/source-control/SourceControlPanel";
 import { readTerminalClipboard } from "@/features/terminal/lib/terminalClipboard";
 import {
@@ -21,6 +22,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 const { topic } = vi.hoisted(() => ({ topic: vi.fn() }));
 const writeText = vi.hoisted(() => vi.fn(async (_text: string) => {}));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => vi.fn() }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText }));
 vi.mock("@tauri-apps/plugin-opener", () => ({
   revealItemInDir: vi.fn(async () => undefined),
@@ -728,6 +730,73 @@ it("refreshes the captured WSL checkout even if the panel switches before comple
   finish(null);
   await settle();
   expect(changed).toHaveBeenCalledExactlyOnceWith("/repo", env, "refresh");
+});
+
+it("refreshes WSL history on commit, pull and checkout but not stage or discard", async () => {
+  const workspace = { kind: "wsl", distro: "Demo" } as const;
+  vi.spyOn(commands, "gitHistoryRemoteWeb").mockResolvedValue(null);
+  const history = vi.spyOn(commands, "gitHistoryPage").mockResolvedValue({
+    commits: [],
+    rows: [],
+    railWidth: 22,
+    nextCursor: null,
+  });
+  const stage = vi.spyOn(commands, "gitStage").mockResolvedValue(null);
+  const discard = vi.spyOn(commands, "gitDiscard").mockResolvedValue(null);
+  vi.spyOn(commands, "gitCommit").mockResolvedValue({
+    commitSha: "123456789",
+    summary: "Updated",
+  });
+  vi.spyOn(commands, "gitPullFfOnly").mockResolvedValue(null);
+  vi.spyOn(commands, "gitListBranches").mockResolvedValue({
+    branches: [
+      {
+        name: "feature",
+        kind: "local",
+        worktreePath: null,
+        isHead: false,
+        isDetached: false,
+      },
+    ],
+  });
+  vi.spyOn(commands, "gitCheckoutBranch").mockResolvedValue(null);
+  const ui = panel({ stagedCount: 1, behind: 1 }, file, workspace);
+  const log = render(() => (
+    <GitHistoryPane
+      repoRoot="/repo"
+      workspace={workspace}
+      active
+      onOpenFile={vi.fn()}
+    />
+  ));
+  await log.findByText("No commits yet");
+  fireEvent.click(ui.getByRole("checkbox", { name: "Stage src/file.ts" }));
+  await settle();
+  expect(stage).toHaveBeenCalledOnce();
+  fireEvent.click(ui.getByRole("button", { name: `Discard ${file.path}` }));
+  fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
+  await settle();
+  expect(discard).toHaveBeenCalledOnce();
+  expect(history).toHaveBeenCalledExactlyOnceWith("/repo", 30, null, workspace);
+
+  const message = ui.getByRole("textbox", { name: "Commit message" });
+  fireEvent.input(message, { target: { value: "Updated" } });
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "Commit" }));
+  await settle();
+  expect(commands.gitCommit).toHaveBeenCalledOnce();
+  expect.soft(history).toHaveBeenCalledTimes(2);
+  fireEvent.click(ui.getByRole("button", { name: "Pull (fast-forward)" }));
+  await settle();
+  expect(commands.gitPullFfOnly).toHaveBeenCalledOnce();
+  expect.soft(history).toHaveBeenCalledTimes(3);
+  fireEvent.click(ui.getByRole("button", { name: "Switch branch" }));
+  fireEvent.click(
+    await screen.findByRole("menuitemradio", { name: "feature" }),
+  );
+  await settle();
+  expect(commands.gitCheckoutBranch).toHaveBeenCalledOnce();
+  expect(history).toHaveBeenCalledTimes(4);
 });
 
 it("invalidates working diffs after stage completes in the captured workspace", async () => {
