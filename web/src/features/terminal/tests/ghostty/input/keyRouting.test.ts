@@ -284,6 +284,24 @@ describe("routeKeyDown", () => {
       ...over,
     }) as KeyboardLike;
 
+  it.each([
+    ["Backspace", "Delete", Key.DELETE],
+    ["ArrowLeft", "Home", Key.HOME],
+    ["ArrowRight", "End", Key.END],
+    ["ArrowUp", "PageUp", Key.PAGE_UP],
+    ["ArrowDown", "PageDown", Key.PAGE_DOWN],
+  ])("routes macOS fn+%s as %s", (code, key, expected) => {
+    const event = press({ key, code });
+    expect(routeKeyDown(event, ctx({ isMac: true }))).toEqual({
+      kind: "key",
+      key: expected,
+    });
+    expect(routeKeyDown(event, ctx())).not.toEqual({
+      kind: "key",
+      key: expected,
+    });
+  });
+
   it("forwards Windows Ctrl+V as a key when there is no text to paste", () => {
     const route = routeKeyDown(
       press({ key: "v", code: "KeyV", ctrlKey: true }),
@@ -405,21 +423,6 @@ describe("routeKeyDown", () => {
     expect(
       routeKeyDown(press({ key: "Unmapped", code: "Lang1" }), ctx()).kind,
     ).toBe("ignore");
-  });
-
-  it("maps the named key of a macOS fn chord over the physical code", () => {
-    expect(
-      routeKeyDown(
-        press({ key: "Delete", code: "Backspace" }),
-        ctx({ isMac: true }),
-      ),
-    ).toEqual({ kind: "key", key: Key.DELETE });
-    expect(
-      routeKeyDown(
-        press({ key: "Home", code: "ArrowLeft" }),
-        ctx({ isMac: true }),
-      ),
-    ).toEqual({ kind: "key", key: Key.HOME });
   });
 });
 
