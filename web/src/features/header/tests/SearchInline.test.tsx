@@ -15,11 +15,17 @@ it("leaves Enter and Escape to the input method during composition", () => {
   const view = render(() => <SearchInline compact={false} target={target} />);
   const input = view.getByLabelText("Search");
   fireEvent.input(input, { target: { value: "query" } });
-  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
-  fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    for (const key of ["Enter", "Escape"]) {
+      expect(fireEvent.keyDown(input, { key, ...composition })).toBe(true);
+    }
+  }
   expect(target.findNext).not.toHaveBeenCalled();
   expect(target.clearQuery).not.toHaveBeenCalled();
   expect(target.focus).not.toHaveBeenCalled();
-  fireEvent.keyDown(input, { key: "Enter" });
+  expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(false);
   expect(target.findNext).toHaveBeenCalledExactlyOnceWith("query");
+  expect(fireEvent.keyDown(input, { key: "Escape" })).toBe(false);
+  expect(target.clearQuery).toHaveBeenCalledTimes(1);
+  expect(target.focus).toHaveBeenCalledTimes(1);
 });
