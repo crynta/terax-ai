@@ -578,7 +578,7 @@ fn looks_utf16le(bytes: &[u8]) -> bool {
 }
 
 #[cfg(windows)]
-fn run_wsl(args: &[&str]) -> Result<String, String> {
+fn run_wsl(args: &[&str]) -> Result<Vec<u8>, String> {
     let mut cmd = std::process::Command::new("wsl.exe");
     cmd.args(args);
     crate::modules::proc::hide_console(&mut cmd);
@@ -587,7 +587,7 @@ fn run_wsl(args: &[&str]) -> Result<String, String> {
         let stderr = decode_wsl_output(&out.stderr);
         return Err(stderr.trim().to_string());
     }
-    Ok(decode_wsl_output(&out.stdout))
+    Ok(out.stdout)
 }
 
 #[cfg(windows)]
@@ -635,8 +635,10 @@ pub(crate) fn normalize_wsl_value(output: String, fallback: &str) -> String {
 }
 
 #[cfg(windows)]
-fn list_distros_blocking() -> Result<Vec<WslDistro>, String> {
-    let out = run_wsl(&["--list", "--verbose"])?;
+fn list_distros(
+    run: impl Fn(&[&str]) -> Result<Vec<u8>, String>,
+) -> Result<Vec<WslDistro>, String> {
+    let out = decode_wsl_output(&run(&["--list", "--verbose"])?);
     let mut distros = Vec::new();
     for raw in out.lines().skip(1) {
         let line = raw.trim();
@@ -670,10 +672,22 @@ pub async fn wsl_list_distros() -> Result<Vec<WslDistro>, String> {
     }
     #[cfg(windows)]
     {
-        tauri::async_runtime::spawn_blocking(list_distros_blocking)
+        tauri::async_runtime::spawn_blocking(|| list_distros(run_wsl))
             .await
             .map_err(|e| e.to_string())?
     }
+}
+
+#[cfg(windows)]
+fn default_distro(
+    run: impl Fn(&[&str]) -> Result<Vec<u8>, String>,
+) -> Result<Option<String>, String> {
+    let distros = list_distros(run)?;
+    Ok(distros
+        .iter()
+        .find(|d| d.default)
+        .map(|d| d.name.clone())
+        .or_else(|| distros.first().map(|d| d.name.clone())))
 }
 
 #[tauri::command]
@@ -685,16 +699,9 @@ pub async fn wsl_default_distro() -> Result<Option<String>, String> {
     }
     #[cfg(windows)]
     {
-        tauri::async_runtime::spawn_blocking(|| {
-            let distros = list_distros_blocking()?;
-            Ok(distros
-                .iter()
-                .find(|d| d.default)
-                .map(|d| d.name.clone())
-                .or_else(|| distros.first().map(|d| d.name.clone())))
-        })
-        .await
-        .map_err(|e| e.to_string())?
+        tauri::async_runtime::spawn_blocking(|| default_distro(run_wsl))
+            .await
+            .map_err(|e| e.to_string())?
     }
 }
 
@@ -757,6 +764,137 @@ printf %s "$shell""#;
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    fn listing<'a>(
+        names: &'a [u8],
+        running: &'a [u8],
+        verbose: &'a [u8],
+    ) -> impl Fn(&[&str]) -> Result<Vec<u8>, String> + 'a {
+        move |args| {
+            let bytes = match args {
+                ["--list", "--quiet"] => names,
+                ["--list", "--running", "--quiet"] => running,
+                ["--list", "--verbose"] => verbose,
+                _ => panic!("unexpected WSL invocation"),
+            };
+            Ok(bytes.to_vec())
+        }
+    }
+
+    #[test]
+    fn localized_listings_keep_exact_names_and_independent_running_state() {
+        let verbose = "  NOM             ÉTAT               VERSION\r\n\
+                       * Dev  Team       En cours           2\r\n\
+                         Dev             Arrêté             1\r\n\
+                         Dev Team        Non démarré        2\r\n";
+        let utf16 = |s: &str| {
+            s.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        let names = "Dev\r\nDev Team\r\nDev  Team\r\n";
+        let running = "Dev  Team\r\n";
+        for (all, active, table) in [
+            (utf16(names), utf16(running), utf16(verbose)),
+            (
+                names.as_bytes().to_vec(),
+                running.as_bytes().to_vec(),
+                verbose.as_bytes().to_vec(),
+            ),
+        ] {
+            let distros = list_distros(listing(&all, &active, &table)).unwrap();
+            let rows: Vec<_> = distros
+                .iter()
+                .map(|d| (d.name.as_str(), d.running, d.default))
+                .collect();
+            assert_eq!(
+                rows,
+                [
+                    ("Dev", false, false),
+                    ("Dev Team", false, false),
+                    ("Dev  Team", true, true)
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_default_marker_does_not_select_the_first_distro() {
+        let query = listing(
+            b"Dev\n",
+            b"",
+            b"NAME STATE VERSION\n  Dev    Stopped    2\n",
+        );
+        assert_eq!(default_distro(query).unwrap(), None);
+    }
+
+    #[test]
+    fn inconsistent_or_unsafe_listings_do_not_publish_guesses() {
+        let header = "NAME STATE VERSION\n";
+        for (names, running, table) in [
+            ("Dev\n", "Other\n", "* Dev   Running  2\n"),
+            ("Dev\n", "", "* Other  Stopped  2\n"),
+            (
+                "Dev\nDev Team\n",
+                "",
+                "* Dev  Stopped  2\n* Dev Team  Stopped  2\n",
+            ),
+            (
+                "Dev\nDev Team\n",
+                "",
+                "* Dev Team  Stopped  2\n  Dev Team  Stopped  2\n",
+            ),
+            ("Dev\nDev Team\n", "", "* Dev Team  Stopped  2\n"),
+            ("Dev\ndev\n", "", "* Dev  Stopped  1\n  dev  Stopped  2\n"),
+            ("Dev\tTeam\n", "", "* Dev\tTeam  Stopped  2\n"),
+            ("Dev\n", "", "* Dev  Stopped\n"),
+        ] {
+            let table = format!("{header}{table}");
+            assert!(list_distros(listing(
+                names.as_bytes(),
+                running.as_bytes(),
+                table.as_bytes()
+            ))
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn failed_running_query_is_not_a_stopped_distribution() {
+        let query = listing(
+            b"Dev\n",
+            b"",
+            b"NAME STATE VERSION\n* Dev    Stopped    2\n",
+        );
+        let result = list_distros(|args| match args {
+            ["--list", "--running", "--quiet"] => Err("unavailable".into()),
+            _ => query(args),
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_successful_empty_list_needs_no_more_queries() {
+        let query = |args: &[&str]| match args {
+            ["--list", "--quiet"] => Ok(Vec::new()),
+            _ => Err("unexpected query".into()),
+        };
+        assert!(list_distros(query).unwrap().is_empty());
+        assert_eq!(default_distro(query).unwrap(), None);
+    }
+
+    #[test]
+    fn truncated_or_invalid_native_list_output_is_rejected() {
+        let table = b"NAME STATE VERSION\n* Dev    Stopped    2\n";
+        for bad in [
+            b"\xff\xfeD\x00e\x00v".as_slice(),
+            b"\xff\xfe\x00\xd8",
+            b"\xff\xff",
+        ] {
+            assert!(list_distros(listing(bad, b"", table)).is_err());
+            assert!(list_distros(listing(b"Dev\n", b"", bad)).is_err());
+        }
+    }
 
     #[test]
     fn decode_command_output_reads_plain_utf8() {
