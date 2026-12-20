@@ -117,3 +117,27 @@ fn a_failed_untracked_listing_is_not_an_empty_directory() {
     repo.write(".git/index", "incomplete index");
     assert!(list_untracked(&root).is_err());
 }
+
+#[test]
+fn a_tracked_writer_cannot_leave_an_old_count_on_new_hunks() {
+    let repo = TestRepo::new();
+    let path = "README.md";
+    repo.write(path, "first\n");
+    let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let scope = resolve_scope(&root, &GitDiffScope::Unstaged).unwrap();
+    let facts = file_facts(&root, &scope, path, None).unwrap().unwrap();
+    assert_eq!(facts.summary.added, 1);
+    repo.write(path, "second\nthird\n");
+    assert!(fetch_parsed(&root, &scope, &facts, None).is_err());
+}
+
+#[test]
+fn a_missing_index_entry_is_not_an_empty_blob() {
+    let repo = TestRepo::new();
+    let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    repo.write("empty", "");
+    repo.git(&["add", "empty"]);
+    assert!(matches!(read_rev_side(&root, ":empty"), Ok(SideContent::Text(s)) if s.is_empty()));
+    repo.git(&["rm", "--cached", "empty"]);
+    assert!(read_rev_side(&root, ":empty").is_err());
+}
