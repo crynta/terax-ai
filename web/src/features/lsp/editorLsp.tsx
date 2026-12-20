@@ -70,7 +70,6 @@ function createLspRuntime(
     if (current && (!refresh || current.refresh))
       return force ? current.promise : current.promise.catch(() => null);
     if (!refresh) {
-      // The command triggers detection. A cache write must not trigger another probe.
       const cached = untrack(() =>
         Object.hasOwn(status.detected, command)
           ? status.detected[command]
@@ -104,8 +103,6 @@ function createLspRuntime(
     });
   };
 
-  // Settings can discover a binary after the editor has cached a miss.
-  // Refresh it on demand, leaving running sessions and unopened files alone.
   const refreshMissing = (id: string) =>
     untrack(() => {
       const server = serverById(id, preferences().lspCustomServers);
@@ -130,7 +127,6 @@ function createLspRuntime(
     if (!command) return;
     const probe = pending.get(command);
     if (probe?.refresh) {
-      // Settings may have found the binary after this probe checked the disk.
       probe.notified ??= new Set();
       if (probe.notified.has(id)) return;
       probe.notified.add(id);

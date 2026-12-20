@@ -80,7 +80,6 @@ export function LspServersGroup() {
 
   const recheck = async (server: LspPreset) => {
     const path = await detect(server.command, true);
-    // Re-enabling a preset that was already enabled won't change its settings.
     if (path && settings.prefs.lspActivation[server.id] === "enabled")
       await emit(LSP_SERVER_FOUND, server.id);
     return path;
