@@ -2,10 +2,6 @@
 const DOM_DELTA_LINE = 1;
 const DOM_DELTA_PAGE = 2;
 
-/**
- * Alternate scroll sends one cursor key per line. Bound the burst so an
- * inertial flick cannot flood the PTY.
- */
 export const MAX_ALTERNATE_SCROLL_KEYS_PER_EVENT = 10;
 
 /**
@@ -100,8 +96,6 @@ export class WheelAccumulator {
     if (!Number.isFinite(lines) || lines === 0) return 0;
     if (Math.sign(lines) !== Math.sign(this.remainder)) this.remainder = 0;
     this.remainder += lines;
-    // Six 10 px steps can add up to 0.9999999999999999 notches.
-    // Snap only to a nonzero boundary so tiny deltas still accumulate.
     const nearest = Math.round(this.remainder);
     if (nearest && Math.abs(nearest - this.remainder) < 1e-12)
       this.remainder = nearest;

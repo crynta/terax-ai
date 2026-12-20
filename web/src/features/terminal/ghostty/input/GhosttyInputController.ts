@@ -705,7 +705,6 @@ export class GhosttyInputController {
     const count = this.wheel.push(
       route,
       wheelUnits(route, lines),
-      // A TUI can scroll several rows for a single mouse notch.
       route === "report" ? 1 : MAX_ALTERNATE_SCROLL_KEYS_PER_EVENT,
     );
     if (count === 0) return;
