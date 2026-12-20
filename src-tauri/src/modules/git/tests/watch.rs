@@ -786,7 +786,8 @@ fn ref_dirs_include_namespaces() {
     let common = dir.path();
     std::fs::create_dir_all(common.join("refs/heads/feature")).unwrap();
     std::fs::create_dir_all(common.join("refs/remotes/origin")).unwrap();
-    let dirs = collect_ref_dirs(common, 100);
+    let (dirs, truncated) = collect_ref_dirs(common, 100);
+    assert!(!truncated);
     let rel: BTreeSet<_> = dirs
         .iter()
         .map(|d| {
@@ -805,5 +806,8 @@ fn ref_dirs_include_namespaces() {
     ] {
         assert!(rel.contains(expected), "{expected}");
     }
-    assert_eq!(collect_ref_dirs(common, 2).len(), 2);
+    let (limited, truncated) = collect_ref_dirs(common, 2);
+    assert_eq!(limited.len(), 2);
+    assert!(truncated);
+    assert!(!collect_ref_dirs(common, dirs.len()).1);
 }

@@ -246,6 +246,33 @@ fn diff_inner(
     })
 }
 
+fn staged_rename(repo: &ResolvedGitDirectory, from: &str, to: &str) -> Result<bool> {
+    let output = run_git(
+        &repo.workspace,
+        Some(&repo.git_path),
+        [
+            "--literal-pathspecs",
+            "diff",
+            "--cached",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--name-status",
+            "-z",
+            "--find-renames",
+            "--diff-filter=R",
+            "--",
+            from,
+            to,
+        ],
+        DEFAULT_TIMEOUT_SECS,
+    )?;
+    ensure_success(&output, "git diff --cached failed")?;
+    let mut fields = output.stdout.split(|byte| *byte == 0);
+    Ok(fields.next().is_some_and(|status| status.starts_with(b"R"))
+        && fields.next() == Some(from.as_bytes())
+        && fields.next() == Some(to.as_bytes()))
+}
+
 pub fn diff_content(
     registry: &WorkspaceRegistry,
     repo_root: &str,
@@ -286,7 +313,9 @@ pub fn diff_content(
         let mut original = head(&rel_path)?;
         if matches!(original, TextSource::Missing) && !matches!(modified, TextSource::Missing) {
             if let Some(previous) = original_rel {
-                original = head(&previous)?;
+                if staged_rename(&repo_root, &previous, &rel_path)? {
+                    original = head(&previous)?;
+                }
             }
         }
         (original, modified)

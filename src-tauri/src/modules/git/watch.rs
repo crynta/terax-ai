@@ -218,24 +218,39 @@ pub fn collect_worktree_dirs(root: &Path, budget: usize) -> (Vec<PathBuf>, bool)
 }
 
 /// `refs` and every directory below it (branch namespaces like `feature/`).
-pub fn collect_ref_dirs(common: &Path, budget: usize) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::new();
+pub fn collect_ref_dirs(common: &Path, budget: usize) -> (BTreeSet<PathBuf>, bool) {
+    let mut found = BTreeSet::new();
     let mut stack = vec![common.join("refs")];
+    let mut truncated = false;
     while let Some(dir) = stack.pop() {
-        if out.len() >= budget {
+        if found.len() >= budget {
+            truncated = true;
             break;
         }
         let Ok(read) = std::fs::read_dir(&dir) else {
+            truncated = true;
             continue;
         };
-        for entry in read.flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+        found.insert(dir);
+        for entry in read {
+            let Ok(entry) = entry else {
+                truncated = true;
+                continue;
+            };
+            let Ok(kind) = entry.file_type() else {
+                truncated = true;
+                continue;
+            };
+            if kind.is_dir() {
+                if found.len() + stack.len() >= budget {
+                    truncated = true;
+                    break;
+                }
                 stack.push(entry.path());
             }
         }
-        out.push(dir);
     }
-    out
+    (found, truncated)
 }
 
 struct RepoWatch {
@@ -470,10 +485,8 @@ impl<H: Host> Engine<H> {
         }
         let (worktree, truncated) =
             collect_worktree_dirs(Path::new(&layout.root), MAX_WORKTREE_DIRS);
-        let ref_dirs: BTreeSet<PathBuf> =
-            collect_ref_dirs(Path::new(&layout.common_dir), MAX_REF_DIRS)
-                .into_iter()
-                .collect();
+        let (ref_dirs, refs_truncated) =
+            collect_ref_dirs(Path::new(&layout.common_dir), MAX_REF_DIRS);
         let mut git_dirs = vec![PathBuf::from(&layout.git_dir)];
         if layout.common_dir != layout.git_dir {
             git_dirs.push(PathBuf::from(&layout.common_dir));
@@ -486,7 +499,7 @@ impl<H: Host> Engine<H> {
             ref_dirs,
             git_dirs,
             ignored: HashSet::new(),
-            truncated,
+            truncated: truncated || refs_truncated,
         };
         match self.host.watch(watch.all_dirs()) {
             Ok(complete) => watch.truncated |= !complete,
@@ -497,8 +510,11 @@ impl<H: Host> Engine<H> {
                 return info;
             }
         }
-        if !watch.truncated {
+        if !truncated {
             Self::reconcile_tree(&self.host, &mut watch);
+        }
+        if !refs_truncated {
+            Self::reconcile_refs(&self.host, &mut watch);
         }
         watch.stamps = Stamps::read(&watch.layout);
         let info = info_of(&repo, &watch);
@@ -625,20 +641,15 @@ impl<H: Host> Engine<H> {
         }
     }
 
-    fn rescan_refs(&mut self, repo: &str) {
-        let Some(watch) = self.repos.get_mut(repo) else {
-            return;
-        };
-        let now: BTreeSet<PathBuf> =
-            collect_ref_dirs(Path::new(&watch.layout.common_dir), MAX_REF_DIRS)
-                .into_iter()
-                .collect();
+    fn reconcile_refs(host: &H, watch: &mut RepoWatch) {
+        let (now, truncated) = collect_ref_dirs(Path::new(&watch.layout.common_dir), MAX_REF_DIRS);
+        watch.truncated |= truncated;
         let added: Vec<PathBuf> = now.difference(&watch.ref_dirs).cloned().collect();
         let gone: Vec<PathBuf> = watch.ref_dirs.difference(&now).cloned().collect();
         watch.ref_dirs = now;
-        self.host.unwatch(&gone);
+        host.unwatch(&gone);
         if !added.is_empty() {
-            watch.truncated |= !matches!(self.host.watch(added), Ok(true));
+            watch.truncated |= !matches!(host.watch(added), Ok(true));
         }
     }
 
@@ -679,10 +690,10 @@ impl<H: Host> Engine<H> {
                     kinds.head |= moved.head;
                     kinds.index |= moved.index;
                     kinds.refs |= moved.refs;
+                    if refs_touched {
+                        Self::reconcile_refs(&self.host, watch);
+                    }
                 }
-            }
-            if refs_touched {
-                self.rescan_refs(&repo);
             }
             if worktree_dirs.len() > MAX_RESCANS_PER_FLUSH {
                 self.resyncs += 1;

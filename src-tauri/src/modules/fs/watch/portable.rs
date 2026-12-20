@@ -73,7 +73,13 @@ impl Notify {
 
 impl Backend for Notify {
     fn covers(&self, dirs: &[PathBuf]) -> bool {
-        dirs.iter().all(|dir| self.watched.contains(dir))
+        let complete = dirs.iter().all(|dir| self.watched.contains(dir));
+        #[cfg(windows)]
+        if !complete {
+            let keys: HashSet<_> = self.watched.iter().map(to_canon).collect();
+            return dirs.iter().all(|dir| keys.contains(&to_canon(dir)));
+        }
+        complete
     }
 
     fn sync(&mut self, set: &WatchSet) {
