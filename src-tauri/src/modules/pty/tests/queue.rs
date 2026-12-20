@@ -338,19 +338,33 @@ fn partial_frames_reuse_the_consumed_prefix_before_growing() {
 }
 
 #[test]
-fn a_taken_prefix_waits_until_it_dominates_the_backlog_before_compacting() {
+fn small_frames_reuse_the_ring_without_moving_the_backlog() {
     let queue = OutputQueue::new(None);
-    assert!(queue.push(&vec![1; MAX_IN_FLIGHT_BYTES]));
-    queue.state.lock().unwrap().pending.reserve(MAX_FRAME_PAYLOAD);
+    let initial: Vec<u8> = (0..MAX_IN_FLIGHT_BYTES).map(|i| (i % 251) as u8).collect();
+    assert!(queue.push(&initial));
+    let capacity = queue.diagnostics().pending_capacity;
     let mut out = Vec::new();
-    let now = Instant::now();
-    assert!(queue.take_into(&mut out, MAX_FRAME_PAYLOAD, now).is_some());
-    assert!(queue.push(&[2; 16]));
-    assert_eq!(queue.state.lock().unwrap().head, MAX_FRAME_PAYLOAD);
+    let mut consumed = 0;
+    for size in [4096, 4096, 5001, 4096, 8192] {
+        let start = queue.state.lock().unwrap().pending.as_slices().0.as_ptr();
+        let (offset, n) = queue.take_into(&mut out, size, Instant::now()).unwrap();
+        assert_eq!(offset, consumed as u64);
+        queue.acknowledge(offset + n as u64).unwrap();
+        assert!(queue.push(&initial[consumed..consumed + n]));
+        consumed += n;
+        let state = queue.state.lock().unwrap();
+        assert_eq!(state.pending.capacity(), capacity);
+        assert_eq!(state.pending.as_slices().0.as_ptr(), start.wrapping_add(n));
+    }
+    assert_eq!(out, initial[..consumed]);
     out.clear();
-    assert!(queue.take_into(&mut out, MAX_IN_FLIGHT_BYTES / 2, now).is_some());
-    assert!(queue.push(&[3; 16]));
-    assert_eq!(queue.state.lock().unwrap().head, 0);
+    let (_, n) = queue
+        .take_into(&mut out, MAX_IN_FLIGHT_BYTES, Instant::now())
+        .unwrap();
+    assert_eq!(n, initial.len());
+    assert_eq!(out[..n - consumed], initial[consumed..]);
+    assert_eq!(out[n - consumed..], initial[..consumed]);
+    assert_eq!(queue.diagnostics().pending_capacity, 0);
 }
 
 #[test]

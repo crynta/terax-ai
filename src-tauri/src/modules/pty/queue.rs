@@ -8,6 +8,7 @@
 //! a queue never takes another lock while holding its own; it pokes the hub's
 //! [`Wake`] only after releasing it.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -21,9 +22,7 @@ const RETAINED_CAPACITY: usize = 64 * 1024;
 
 struct QueueState {
     native: Option<NativeOutput>,
-    pending: Vec<u8>,
-    /// Bytes at the front of `pending` that were already taken.
-    head: usize,
+    pending: VecDeque<u8>,
     pending_since: Option<Instant>,
     credit: OutputCredit,
     last_sent_at: Option<Instant>,
@@ -63,14 +62,10 @@ pub(super) struct NativeCapture {
 }
 
 impl QueueState {
-    fn pending_len(&self) -> usize {
-        self.pending.len() - self.head
-    }
-
     /// Something still has to cross the transport. The exit deadline bounds
     /// this so a stalled frontend can never pin a finished shell forever.
     fn undelivered(&self) -> bool {
-        self.pending_len() > 0
+        !self.pending.is_empty()
             || self.credit.in_flight_chunks() > 0
             || self.native_needs_frame()
             || (self.exit_code.is_some() && !self.finished)
@@ -85,7 +80,7 @@ impl QueueState {
     fn reset_native(&mut self, visible: bool, now: Instant) {
         self.clear_pending();
         if !visible {
-            self.pending = Vec::new();
+            self.pending = VecDeque::new();
         }
         self.credit.discard_in_flight();
         let native = self.native.as_mut().expect("native output");
@@ -109,10 +104,9 @@ impl QueueState {
 
     fn clear_pending(&mut self) {
         self.pending.clear();
-        self.head = 0;
         self.pending_since = None;
         if self.pending.capacity() > RETAINED_CAPACITY {
-            self.pending = Vec::new();
+            self.pending = VecDeque::new();
         }
     }
 }
@@ -194,8 +188,7 @@ impl OutputQueue {
         Self {
             state: Mutex::new(QueueState {
                 native: None,
-                pending: Vec::new(),
-                head: 0,
+                pending: VecDeque::new(),
                 pending_since: None,
                 credit: OutputCredit::default(),
                 last_sent_at: None,
@@ -238,7 +231,7 @@ impl OutputQueue {
         Summary {
             native: state.native.is_some(),
             native_needs_frame: state.native_needs_frame(),
-            pending_len: state.pending_len(),
+            pending_len: state.pending.len(),
             pending_since: state.pending_since,
             last_sent_at: state.last_sent_at,
             room: state.credit.room(),
@@ -351,7 +344,7 @@ impl OutputQueue {
         mut push: impl FnMut(NativeControl) -> bool,
     ) -> Option<Instant> {
         let mut state = self.lock();
-        let pending = state.pending_len();
+        let pending = state.pending.len();
         let last_sent_at = state.last_sent_at;
         let native = state.native.as_mut()?;
         if self.is_closed() || !native.visible {
@@ -388,7 +381,7 @@ impl OutputQueue {
         if refresh {
             state.reset_native(true, now);
         }
-        let pending = state.pending_len();
+        let pending = state.pending.len();
         let native = state.native.as_mut()?;
         if pending != 0 || native.dirty_at.is_none_or(|due| due > now) {
             native.signaled = false;
@@ -408,13 +401,13 @@ impl OutputQueue {
     #[cfg(feature = "native-vt")]
     pub fn take_native_buffer(&self, capture: &NativeCapture) -> Vec<u8> {
         let mut state = self.lock();
-        if state.pending_len() == 0
+        if state.pending.is_empty()
             && state
                 .native
                 .as_ref()
                 .is_some_and(|native| native.generation == capture.generation)
         {
-            return std::mem::take(&mut state.pending);
+            return std::mem::take(&mut state.pending).into();
         }
         Vec::new()
     }
@@ -437,8 +430,7 @@ impl OutputQueue {
         native.full = false;
         let end = state.credit.sent_bytes() + bytes.len() as u64;
         if !bytes.is_empty() {
-            state.pending = bytes;
-            state.head = 0;
+            state.pending = bytes.into();
             state.pending_since = Some(now);
         }
         drop(state);
@@ -457,7 +449,7 @@ impl OutputQueue {
     pub fn push_with(&self, bytes: &[u8], now: impl FnOnce() -> Instant) -> bool {
         let mut state = self.lock();
         while !self.is_closed()
-            && state.pending_len() + state.credit.in_flight_bytes() + bytes.len()
+            && state.pending.len() + state.credit.in_flight_bytes() + bytes.len()
                 > MAX_BUFFERED_BYTES + state.overdraft
         {
             state = self.wait_change(state);
@@ -465,19 +457,13 @@ impl OutputQueue {
         if self.is_closed() {
             return false;
         }
-        let before = state.pending_len();
+        let before = state.pending.len();
         if before == 0 {
             state.clear_pending();
             state.pending_since = Some(now());
-        } else if (state.head >= RETAINED_CAPACITY && state.head >= before)
-            || (state.head > 0 && bytes.len() > state.pending.capacity() - state.pending.len())
-        {
-            let head = state.head;
-            state.pending.drain(..head);
-            state.head = 0;
         }
-        state.pending.extend_from_slice(bytes);
-        let crossed = before < IMMEDIATE_BYTES && state.pending_len() >= IMMEDIATE_BYTES;
+        state.pending.extend(bytes);
+        let crossed = before < IMMEDIATE_BYTES && state.pending.len() >= IMMEDIATE_BYTES;
         drop(state);
         // The hub already knows about a non-empty queue; it only needs to
         // hear about the first bytes and about the immediate threshold.
@@ -509,7 +495,7 @@ impl OutputQueue {
         if state.native.as_ref().is_some_and(|n| n.reset.is_some()) {
             return None;
         }
-        let n = state.pending_len().min(max).min(state.credit.room());
+        let n = state.pending.len().min(max).min(state.credit.room());
         if n == 0 {
             return None;
         }
@@ -517,10 +503,14 @@ impl OutputQueue {
             state.renew_deadline();
         }
         let offset = state.credit.sent_bytes();
-        let start = state.head;
-        out.extend_from_slice(&state.pending[start..start + n]);
-        state.head += n;
-        if state.head == state.pending.len() {
+        let (first, second) = state.pending.as_slices();
+        let split = n.min(first.len());
+        out.extend_from_slice(&first[..split]);
+        if split < n {
+            out.extend_from_slice(&second[..n - split]);
+        }
+        state.pending.drain(..n);
+        if state.pending.is_empty() {
             state.clear_pending();
         } else {
             // The remainder starts a fresh coalescing window.
@@ -618,7 +608,7 @@ impl OutputQueue {
             log::error!(
                 "PTY output drain timed out after shell exit: {} bytes unacknowledged, {} bytes pending",
                 state.credit.in_flight_bytes(),
-                state.pending_len()
+                state.pending.len()
             );
         }
         state.drain_timed_out = true;
@@ -655,7 +645,7 @@ impl OutputQueue {
         QueueDiagnostics {
             sent_bytes: state.credit.sent_bytes(),
             acknowledged_bytes: state.credit.acknowledged_bytes(),
-            pending_bytes: state.pending_len(),
+            pending_bytes: state.pending.len(),
             pending_capacity: state.pending.capacity(),
             in_flight_bytes: state.credit.in_flight_bytes(),
             in_flight_chunks: state.credit.in_flight_chunks(),
