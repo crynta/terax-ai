@@ -95,6 +95,7 @@ const JPEG_QUALITY = 0.88;
 const MAX_STATIC_BYTES = 30 * 1024 * 1024;
 const MAX_ANIMATED_BYTES = 10 * 1024 * 1024;
 const WEBP_SNIFF_BYTES = 64;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -102,12 +103,42 @@ function formatBytes(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-async function isAnimated(file: File): Promise<boolean> {
-  const t = file.type.toLowerCase();
+function chunkType(header: Uint8Array): string {
+  return String.fromCharCode(header[4], header[5], header[6], header[7]);
+}
+
+async function isAnimatedPng(blob: Blob): Promise<boolean> {
+  const signature = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
+  if (
+    signature.length < PNG_SIGNATURE.length ||
+    PNG_SIGNATURE.some((byte, i) => signature[i] !== byte)
+  ) return false;
+  let offset = 8;
+  while (offset + 8 <= blob.size) {
+    const header = new Uint8Array(
+      await blob.slice(offset, offset + 8).arrayBuffer(),
+    );
+    if (header.length < 8) return false;
+    const length =
+      header[0] * 0x1000000 +
+      (header[1] << 16) +
+      (header[2] << 8) +
+      header[3];
+    const type = chunkType(header);
+    if (type === "acTL") return true;
+    if (type === "IDAT" || type === "IEND") return false;
+    offset += 12 + length;
+  }
+  return false;
+}
+
+async function isAnimated(blob: Blob): Promise<boolean> {
+  const t = blob.type.toLowerCase();
   if (t === "image/gif" || t === "image/apng") return true;
+  if (t === "image/png") return isAnimatedPng(blob);
   if (t !== "image/webp") return false;
   const head = new Uint8Array(
-    await file.slice(0, WEBP_SNIFF_BYTES).arrayBuffer(),
+    await blob.slice(0, WEBP_SNIFF_BYTES).arrayBuffer(),
   );
   if (
     head.length < 30 ||
@@ -138,7 +169,11 @@ export async function importBgImageFromFile(file: File): Promise<{ id: string; b
     );
   }
   if (animated) {
-    const blob = file.slice(0, file.size, file.type);
+    const blob = file.slice(
+      0,
+      file.size,
+      file.type.toLowerCase() === "image/png" ? "image/apng" : file.type,
+    );
     await putBgImage(id, blob);
     return { id, blob };
   }
