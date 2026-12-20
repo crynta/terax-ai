@@ -6,6 +6,9 @@ pub(super) const TYPED: &[u8] =
     b"ssh-fixture --exact modules::pty::ssh::fixture::client --ignored --nocapture\r";
 
 pub(super) fn command(dir: &Path, scenario: &str) -> CommandBuilder {
+    if scenario == "trusted" {
+        return super::launch::tests::trusted_command(dir);
+    }
     let binary = std::env::current_exe().unwrap();
     let mut cmd = if scenario == "typed" {
         let local = dir.join(format!("ssh-fixture{}", std::env::consts::EXE_SUFFIX));
