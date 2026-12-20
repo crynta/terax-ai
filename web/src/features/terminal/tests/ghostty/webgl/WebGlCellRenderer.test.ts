@@ -4,6 +4,7 @@ import type { TerminalGpuTheme } from "../../../ghostty/gpu/terminalVisuals";
 import {
   COLOR_FRAGMENT_SHADER,
   COLOR_VERTEX_SHADER,
+  decorationSpan,
   GLYPH_FRAGMENT_SHADER,
   GLYPH_VERTEX_SHADER,
   nextWebGlCellCapacity,
@@ -44,6 +45,14 @@ function profile(scale = 2): WebGlRendererProfile {
     contrast: { enhancedContrast: 0, alphaCorrection: 0 },
   };
 }
+
+it("spans both cells only when the wide glyph has a tail in the same row", () => {
+  const widths = new Uint8Array([2, 0, 1, 2, 0, 2, 1]);
+  expect(decorationSpan(widths, 0, 4)).toBe(2);
+  expect(decorationSpan(widths, 2, 2)).toBe(1);
+  expect(decorationSpan(widths, 3, 1)).toBe(1);
+  expect(decorationSpan(widths, 5, 2)).toBe(1);
+});
 
 describe("rendererProfileKey", () => {
   it("reuses monochrome atlases across terminal color themes", () => {
@@ -147,7 +156,9 @@ describe("WebGL shaders", () => {
   });
 
   it("passes the text colour through unquantised and blends it by glyph coverage", () => {
-    expect(GLYPH_FRAGMENT_SHADER).toMatch(/outColor = vec4\(rgb, alpha \* coverage\);/);
+    expect(GLYPH_FRAGMENT_SHADER).toMatch(
+      /outColor = vec4\(rgb, alpha \* coverage\);/,
+    );
     expect(GLYPH_FRAGMENT_SHADER).toMatch(/vec3 rgb = v_color\.rgb;/);
   });
 
