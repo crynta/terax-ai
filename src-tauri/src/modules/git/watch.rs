@@ -262,6 +262,7 @@ struct RepoWatch {
     git_dirs: Vec<PathBuf>,
     ignored: HashSet<PathBuf>,
     truncated: bool,
+    editor_dirty: bool,
 }
 
 impl RepoWatch {
@@ -320,6 +321,7 @@ enum Msg {
         repo: String,
     },
     Touched(Vec<String>),
+    EditorSaved(PathBuf),
     Shutdown,
 }
 
@@ -500,6 +502,7 @@ impl<H: Host> Engine<H> {
             git_dirs,
             ignored: HashSet::new(),
             truncated: truncated || refs_truncated,
+            editor_dirty: false,
         };
         match self.host.watch(watch.all_dirs()) {
             Ok(complete) => watch.truncated |= !complete,
@@ -653,6 +656,23 @@ impl<H: Host> Engine<H> {
         }
     }
 
+    fn editor_saved(&mut self, parent: &Path) -> bool {
+        let Ok(parent) = std::fs::canonicalize(parent) else {
+            return false;
+        };
+        let dir = to_canon(parent);
+        let mut changed = false;
+        for watch in self.repos.values_mut() {
+            if classify(&watch.layout, &dir) == Some(DirKind::Worktree)
+                && (watch.truncated || !watch.worktree_dirs.contains(Path::new(&dir)))
+            {
+                watch.editor_dirty = true;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn flush(&mut self, touched: HashSet<String>) {
         let repos: Vec<String> = self.repos.keys().cloned().collect();
         for repo in repos {
@@ -660,7 +680,8 @@ impl<H: Host> Engine<H> {
             let mut check_git_files = false;
             let mut worktree_dirs: Vec<String> = Vec::new();
             let mut refs_touched = false;
-            if let Some(watch) = self.repos.get(&repo) {
+            if let Some(watch) = self.repos.get_mut(&repo) {
+                kinds.worktree = std::mem::take(&mut watch.editor_dirty);
                 for dir in &touched {
                     match classify(&watch.layout, dir) {
                         Some(DirKind::GitDir | DirKind::CommonDir) => check_git_files = true,
@@ -754,9 +775,10 @@ fn run_worker(app: AppHandle, rx: mpsc::Receiver<Msg>) {
             Ok(Msg::Touched(dirs)) => {
                 window_start.get_or_insert_with(Instant::now);
                 pending.extend(dirs);
-                if window_start.is_some_and(|s| s.elapsed() >= MAX_WINDOW) {
-                    engine.flush(std::mem::take(&mut pending));
-                    window_start = None;
+            }
+            Ok(Msg::EditorSaved(parent)) => {
+                if engine.editor_saved(&parent) {
+                    window_start.get_or_insert_with(Instant::now);
                 }
             }
             Ok(Msg::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
@@ -769,11 +791,14 @@ fn run_worker(app: AppHandle, rx: mpsc::Receiver<Msg>) {
                 return;
             }
             Err(RecvTimeoutError::Timeout) => {
-                if !pending.is_empty() {
+                if window_start.take().is_some() {
                     engine.flush(std::mem::take(&mut pending));
                 }
-                window_start = None;
             }
+        }
+        if window_start.is_some_and(|s| s.elapsed() >= MAX_WINDOW) {
+            engine.flush(std::mem::take(&mut pending));
+            window_start = None;
         }
     }
 }
@@ -790,6 +815,12 @@ fn layout_for(repo: &crate::modules::git::utils::ResolvedGitDirectory) -> Result
 }
 
 impl GitWatchState {
+    pub(crate) fn editor_saved(&self, path: &Path) {
+        if let (Some(parent), Some(link)) = (path.parent(), self.lock().link.as_ref()) {
+            let _ = link.send(Msg::EditorSaved(parent.to_owned()));
+        }
+    }
+
     fn start_worker(app: &AppHandle) -> Result<WorkerLink> {
         let (tx, rx) = mpsc::channel::<Msg>();
         let tap_tx = Mutex::new(tx.clone());

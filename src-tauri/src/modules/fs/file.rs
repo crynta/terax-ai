@@ -349,6 +349,12 @@ fn save_editor_file(
     Ok((EditorSaveResult::Saved { version, mtime }, created))
 }
 
+fn local_editor_saved(app: &tauri::AppHandle, path: &str) {
+    if let Some(watch) = app.try_state::<crate::modules::git::watch::GitWatchState>() {
+        watch.editor_saved(Path::new(path));
+    }
+}
+
 fn editor_saved(app: &tauri::AppHandle, workspace: &WorkspaceEnv, path: &str) {
     #[derive(Serialize, Clone)]
     struct Saved<'a> {
@@ -358,6 +364,8 @@ fn editor_saved(app: &tauri::AppHandle, workspace: &WorkspaceEnv, path: &str) {
     }
     if workspace.is_wsl() {
         crate::modules::scm::wsl_editor_saved(app, workspace, path);
+    } else {
+        local_editor_saved(app, path);
     }
     let _ = app.emit(
         "fs:file-written",
@@ -414,6 +422,8 @@ pub async fn fs_save_file_as(
         note_changed(&app.state::<FileIndexState>(), &target);
         if workspace.is_wsl() {
             editor_saved(&app, &workspace, &path);
+        } else {
+            local_editor_saved(&app, &path);
         }
         Ok(())
     })

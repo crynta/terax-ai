@@ -246,12 +246,11 @@ fn diff_inner(
     })
 }
 
-fn staged_rename(repo: &ResolvedGitDirectory, from: &str, to: &str) -> Result<bool> {
-    let output = run_git(
+fn staged_rename(repo: &ResolvedGitDirectory, to: &str) -> Result<Option<String>> {
+    let output = run_git_capped(
         &repo.workspace,
         Some(&repo.git_path),
         [
-            "--literal-pathspecs",
             "diff",
             "--cached",
             "--no-ext-diff",
@@ -260,17 +259,32 @@ fn staged_rename(repo: &ResolvedGitDirectory, from: &str, to: &str) -> Result<bo
             "-z",
             "--find-renames",
             "--diff-filter=R",
-            "--",
-            from,
-            to,
         ],
         DEFAULT_TIMEOUT_SECS,
+        crate::modules::git::types::MAX_OUTPUT_BYTES,
     )?;
+    if output.truncated {
+        return Err(GitError::command(
+            "git diff --cached",
+            "rename list too large",
+        ));
+    }
     ensure_success(&output, "git diff --cached failed")?;
+    let invalid = || GitError::command("git diff --cached", "invalid rename entry");
     let mut fields = output.stdout.split(|byte| *byte == 0);
-    Ok(fields.next().is_some_and(|status| status.starts_with(b"R"))
-        && fields.next() == Some(from.as_bytes())
-        && fields.next() == Some(to.as_bytes()))
+    while let Some(status) = fields.next().filter(|s| !s.is_empty()) {
+        if !status.starts_with(b"R") {
+            return Err(invalid());
+        }
+        let from = fields.next().ok_or_else(invalid)?;
+        let dest = fields.next().ok_or_else(invalid)?;
+        if dest == to.as_bytes() {
+            let from = std::str::from_utf8(from).map_err(|_| invalid())?;
+            resolve_within_repo(&repo.local_path, from)?;
+            return Ok(Some(from.to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 pub fn diff_content(
@@ -286,13 +300,9 @@ pub fn diff_content(
     let worktree_path = resolve_within_repo(&repo_root.local_path, path)?;
     let rel_path = pathspec(&repo_root.local_path, &worktree_path);
 
-    let original_rel = match original_path {
-        Some(orig) if !orig.is_empty() => {
-            let resolved = resolve_within_repo(&repo_root.local_path, orig)?;
-            Some(pathspec(&repo_root.local_path, &resolved))
-        }
-        _ => None,
-    };
+    if let Some(previous) = original_path.filter(|value| !value.is_empty()) {
+        resolve_within_repo(&repo_root.local_path, previous)?;
+    }
 
     let index = || {
         git_show_text(
@@ -312,10 +322,8 @@ pub fn diff_content(
         };
         let mut original = head(&rel_path)?;
         if matches!(original, TextSource::Missing) && !matches!(modified, TextSource::Missing) {
-            if let Some(previous) = original_rel {
-                if staged_rename(&repo_root, &previous, &rel_path)? {
-                    original = head(&previous)?;
-                }
+            if let Some(previous) = staged_rename(&repo_root, &rel_path)? {
+                original = head(&previous)?;
             }
         }
         (original, modified)

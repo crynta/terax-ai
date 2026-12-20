@@ -209,6 +209,46 @@ fn watch_setup_refreshes_a_staged_rename_after_commit_and_after_undo() {
 }
 
 #[test]
+fn editor_saves_cover_ignored_tracked_files_without_watching_build_output() {
+    let repo = TestRepo::new();
+    repo.write("build/tracked.ts", "old\n");
+    repo.write("src/app.ts", "old\n");
+    repo.commit_all("tracked");
+    repo.write(".gitignore", "build/\n");
+    repo.commit_all("ignore generated output");
+    let other = TestRepo::new();
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    let (_, _, other_key, other_layout) = engine_for(&other);
+    assert!(!engine.subscribe(key.clone(), layout).truncated);
+    engine.subscribe(other_key, other_layout);
+
+    let build = repo.root.join("build");
+    assert!(!host.watched.lock().unwrap().contains(&build));
+    engine.flush(touched(&[&to_canon(&build)]));
+    assert!(events(&host).is_empty());
+    repo.write("build/tracked.ts", "new\n");
+    assert!(engine.editor_saved(&build));
+    assert!(engine.editor_saved(&build));
+    engine.flush(HashSet::new());
+    assert_eq!(
+        *host.events.lock().unwrap(),
+        vec![(key.clone(), vec!["worktree"])]
+    );
+    events(&host);
+    assert_eq!(engine.rescans, 0);
+    assert!(!engine.editor_saved(&repo.root.join("src")));
+    assert!(!engine.editor_saved(&repo.root.join(".git")));
+    engine.flush(HashSet::new());
+    assert!(events(&host).is_empty());
+    engine.repos.get_mut(&key).unwrap().truncated = true;
+    assert!(engine.editor_saved(&repo.root.join("src")));
+    engine.flush(touched(&[&to_canon(repo.root.join("src"))]));
+    assert_eq!(events(&host), vec![vec!["worktree"]]);
+    engine.unsubscribe(&key);
+    assert!(!engine.editor_saved(&build));
+}
+
+#[test]
 fn committing_reports_head_index_and_refs_once() {
     let repo = TestRepo::new();
     let (mut engine, host, key, layout) = engine_for(&repo);
@@ -355,6 +395,7 @@ impl Link for FakeLink {
             Msg::Subscribe { repo, .. } => format!("subscribe {repo}"),
             Msg::Unsubscribe { repo } => format!("unsubscribe {repo}"),
             Msg::Touched(_) => "touched".to_string(),
+            Msg::EditorSaved(_) => "editor save".to_string(),
             Msg::Shutdown => "shutdown".to_string(),
         };
         self.0.messages.lock().unwrap().push(text);
