@@ -84,6 +84,29 @@ fn copies_files_and_directories_without_removing_sources() {
 }
 
 #[test]
+fn protected_sources_fail_without_publishing_partial_folders() {
+    let src = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let direct = src.path().join(".env");
+    let folder = src.path().join("project");
+    let ordinary = src.path().join("notes.txt");
+    std::fs::write(&direct, b"example").unwrap();
+    std::fs::create_dir_all(folder.join(".ssh")).unwrap();
+    std::fs::write(folder.join(".ssh/config"), b"example").unwrap();
+    std::fs::write(folder.join("readme.txt"), b"example").unwrap();
+    std::fs::write(&ordinary, b"keep").unwrap();
+
+    let result = copy(&[direct, folder, ordinary], dest.path(), false);
+    assert_eq!(result.failed.len(), 2);
+    assert!(result
+        .failed
+        .iter()
+        .all(|item| item.message == "copy source is protected"));
+    assert_eq!(result.created, [s(dest.path().join("notes.txt"))]);
+    assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn names_files_dotfiles_and_dotted_directories() {
     assert_eq!(copy_name(OsStr::new("a.txt"), 1, false), "a copy.txt");
     assert_eq!(copy_name(OsStr::new("a.txt"), 2, false), "a copy 2.txt");

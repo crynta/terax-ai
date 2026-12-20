@@ -148,11 +148,15 @@ fn copy_item(src: &Path, dest: &Path, rename_on_conflict: bool) -> io::Result<Os
             "destination already exists",
         ));
     }
-    if metadata.is_dir() && dest.starts_with(std::fs::canonicalize(src)?) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "cannot copy a folder into itself",
-        ));
+    if !metadata.is_symlink() {
+        let actual = std::fs::canonicalize(src)?;
+        check_copy_source(&actual)?;
+        if metadata.is_dir() && dest.starts_with(actual) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot copy a folder into itself",
+            ));
+        }
     }
 
     // Publish only complete items; the same-filesystem rename is no-replace.
@@ -200,6 +204,11 @@ fn publish_copy(
     ))
 }
 
+fn check_copy_source(src: &Path) -> io::Result<()> {
+    super::read_policy::readable(src)
+        .map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, "copy source is protected"))
+}
+
 fn copy_recursive(src: &Path, dst: &Path, depth: usize) -> io::Result<()> {
     if depth > MAX_COPY_DEPTH {
         return Err(io::Error::new(
@@ -207,6 +216,7 @@ fn copy_recursive(src: &Path, dst: &Path, depth: usize) -> io::Result<()> {
             "folder nesting exceeds the copy limit",
         ));
     }
+    check_copy_source(src)?;
     let metadata = std::fs::symlink_metadata(src)?;
     let kind = metadata.file_type();
     if kind.is_symlink() {
