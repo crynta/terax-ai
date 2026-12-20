@@ -166,29 +166,30 @@ export function repositorySummary(options: {
       };
     },
   );
-  createEffect(() => {
-    const path = demand();
-    const repository = path ? topics() : undefined;
-    if (!repository) return;
-    const env = options.env() ?? null;
-    let disposed = false;
-    let watchKey: string | undefined;
-    void commands
-      .gitWatch(repository.repoRoot, env)
-      .then(async (watch) => {
-        if (!watch.watching) return;
-        if (disposed) {
-          await commands.gitUnwatch(watch.repo);
-          return;
-        }
-        watchKey = watch.repo;
-      })
-      .catch(() => {});
-    return () => {
-      disposed = true;
-      if (watchKey) void commands.gitUnwatch(watchKey).catch(() => {});
-    };
+  const watchedRoot = createMemo(() => {
+    const current = opened();
+    return current?.path === demand() ? current?.value?.repoRoot : undefined;
   });
+  createEffect(
+    () => [watchedRoot(), options.env()] as const,
+    ([root, env]) => {
+      if (!root) return;
+      let disposed = false;
+      let watchKey: string | undefined;
+      void commands
+        .gitWatch(root, env ?? null)
+        .then((watch) => {
+          if (!watch.watching) return;
+          if (disposed) return commands.gitUnwatch(watch.repo);
+          watchKey = watch.repo;
+        })
+        .catch(() => {});
+      return () => {
+        disposed = true;
+        if (watchKey) void commands.gitUnwatch(watchKey).catch(() => {});
+      };
+    },
+  );
   const summaryTopic = createMemo(() => opened()?.value?.summaryTopic);
   const store = createMemo(() => {
     const topic = summaryTopic();
