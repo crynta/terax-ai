@@ -24,6 +24,16 @@ it("keeps the mark aligned when lowercasing changes the text length", () => {
   });
 });
 
+it.each([
+  ["\u212Aernel update", "kernel", "\u212Aernel"],
+  ["\u{10400} test", "\u{10428}", "\u{10400}"],
+  ["\u0130stanbul", "i\u0307", "\u0130"],
+  ["\u0130stanbul", "\u0307s", "\u0130s"],
+  ["prefix [.*]", "[.*]", "[.*]"],
+])("marks the same literal match as the filter in %s", (text, query, mark) => {
+  expect(marked(text, query)).toEqual({ mark, text });
+});
+
 it("leaves text without a match unmarked", () => {
   expect(marked("plain text", "zzz")).toEqual({
     mark: null,
