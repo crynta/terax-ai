@@ -414,8 +414,6 @@ function groupParts(parts: ChatPart[]) {
       last.parts.push(part);
     else groups.push({ index, parts: [part] });
   }
-  // Keep the disclosure mounted as interleaved deltas arrive. The original
-  // indices still identify the streamed answer and tools, and history stays intact.
   if (reasoning.length) {
     groups.unshift({
       index: -1,
