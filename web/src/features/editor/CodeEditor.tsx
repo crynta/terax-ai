@@ -54,7 +54,6 @@ const dimensions = EditorView.theme({ "&": { height: "100%" } });
 export type CodeEditorProps = EditorSource & {
   /** Initial text and subsequent externally supplied snapshots. */
   content: string;
-  /** Accessible name for the editor textbox. */
   ariaLabel?: string;
   readOnly?: boolean;
   preferences?: EditorPreferences;
