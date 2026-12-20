@@ -210,6 +210,23 @@ Get-Variable ($lookup.Invoke()) -ErrorAction Ignore
 $methodCall = prompt
 Assert-Status $methodCall 1 41
 
+function Test-InterruptedArgument {
+    try {
+        if ($env:OS -eq 'Windows_NT') {
+            Read-TestLine 'cmd.exe /d /c echo outer $(cmd.exe /d /c exit 42; Get-Variable __terax_missing -ErrorAction Ignore; return)'
+            cmd.exe /d /c echo outer $(cmd.exe /d /c exit 42; Get-Variable __terax_missing -ErrorAction Ignore; return)
+        } else {
+            Read-TestLine '/bin/sh -c "exit 0" $(/bin/sh -c "exit 42"; Get-Variable __terax_missing -ErrorAction Ignore; return)'
+            /bin/sh -c 'exit 0' $(/bin/sh -c 'exit 42'; Get-Variable __terax_missing -ErrorAction Ignore; return)
+        }
+        throw 'The outer command should not run'
+    } finally {
+        $stopped = prompt
+        Assert-Status $stopped 1 42
+    }
+}
+Test-InterruptedArgument
+
 if ($env:OS -eq 'Windows_NT') {
     Read-TestLine 'cmd.exe /d /c exit 27' -TestReaderError
     cmd.exe /d /c exit 27

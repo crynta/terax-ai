@@ -57,7 +57,17 @@ function global:__terax_direct_name([string]$text) {
         $pipeline.PipelineElements.Count -ne 1) { return }
     $command = $pipeline.PipelineElements[0]
     if ($command -isnot [System.Management.Automation.Language.CommandAst] -or
-        $command.InvocationOperator -eq 'Dot') { return }
+        $command.InvocationOperator -eq 'Dot' -or $command.Redirections.Count) { return }
+    foreach ($part in $command.CommandElements) {
+        if ($part -is [System.Management.Automation.Language.ConstantExpressionAst] -or
+            $part -is [System.Management.Automation.Language.VariableExpressionAst]) { continue }
+        if ($part -is [System.Management.Automation.Language.CommandParameterAst] -and
+            $null -eq $part.Argument) { continue }
+        if ($part -isnot [System.Management.Automation.Language.ExpandableStringExpressionAst]) { return }
+        foreach ($expression in $part.NestedExpressions) {
+            if ($expression -isnot [System.Management.Automation.Language.VariableExpressionAst]) { return }
+        }
+    }
     $name = $command.GetCommandName()
     if (-not $name -and $command.CommandElements[0].Extent.Text -in '$env:ComSpec', '"$env:ComSpec"') {
         $name = $env:ComSpec
