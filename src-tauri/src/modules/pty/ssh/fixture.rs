@@ -11,6 +11,9 @@ pub(super) fn command(dir: &Path, scenario: &str) -> CommandBuilder {
     }
     let binary = std::env::current_exe().unwrap();
     let local = dir.join(format!("ssh-fixture{}", std::env::consts::EXE_SUFFIX));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&binary, &local).unwrap();
+    #[cfg(windows)]
     if std::fs::hard_link(&binary, &local).is_err() {
         std::fs::copy(&binary, local).unwrap();
     }
@@ -122,6 +125,10 @@ fn client() {
         return;
     };
     assert!(io::stdin().is_terminal() && io::stdout().is_terminal());
+    #[cfg(unix)]
+    assert_eq!(unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) }, unsafe {
+        libc::getpgrp()
+    });
     if scenario != "typed" {
         assert!(std::env::var_os("SSH_AUTH_SOCK").is_none());
         assert!(std::env::var_os("SSH_ASKPASS").is_none());
