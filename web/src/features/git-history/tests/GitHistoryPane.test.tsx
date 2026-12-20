@@ -3,6 +3,8 @@ import type {
   GitHistoryPage_Serialize,
   GitLogEntry,
 } from "@/core/commands";
+import { notifyRepositoryChanged } from "@/core/gitChanges";
+import { watchRepository } from "@/core/gitWatch";
 import type { PaneCapabilities } from "@/features/panes/paneRuntime";
 import {
   cleanup,
@@ -199,6 +201,119 @@ it("filters from the shell and opens a selected commit's file with its original 
     originalPath: "src/old.ts",
   });
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("shows a commit made after the first page but before the watch key is known", async () => {
+  let registered!: (info: unknown) => void;
+  commands.gitWatch.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        registered = resolve;
+      }),
+  );
+  commands.gitHistoryPage
+    .mockResolvedValueOnce(page([commit(1)]))
+    .mockResolvedValue(page([commit(2), commit(1)]));
+  const view = render(() => (
+    <GitHistoryPane
+      repoRoot="/repo"
+      workspace={null}
+      active
+      onOpenFile={vi.fn()}
+    />
+  ));
+  await view.findByText("Commit subject 1");
+  expect(commands.gitHistoryPage).toHaveBeenCalledOnce();
+  registered({ watching: true, repo: "canonical-key", truncated: false });
+  await view.findByText("Commit subject 2");
+  expect(commands.gitHistoryPage).toHaveBeenCalledTimes(2);
+  expect(commands.gitHistoryRemoteWeb).toHaveBeenCalledOnce();
+  view.unmount();
+  expect(commands.gitUnwatch).toHaveBeenCalledExactlyOnceWith("canonical-key");
+});
+
+it("shares a diff watch and keeps the selected commit when only refs change", async () => {
+  commands.gitHistoryPage.mockResolvedValue(page([commit(1), commit(2)]));
+  commands.gitCommitFiles.mockResolvedValue([]);
+  commands.gitHistoryRemoteWeb
+    .mockResolvedValueOnce({
+      host: "github",
+      baseUrl: "https://github.com/team/old",
+    })
+    .mockResolvedValueOnce({
+      host: "gitlab",
+      baseUrl: "https://gitlab.com/team/new",
+    });
+  external.openUrl.mockResolvedValue(null);
+  const stop = watchRepository("/repo", null, vi.fn());
+  try {
+    const view = render(() => (
+      <GitHistoryPane
+        repoRoot="/repo"
+        workspace={null}
+        active
+        onOpenFile={vi.fn()}
+      />
+    ));
+    const row = await view.findByRole("button", { name: /Commit subject 1/ });
+    fireEvent.click(row);
+    const dialog = await screen.findByRole("dialog");
+    await screen.findByRole("button", { name: "View on GitHub" });
+    expect(commands.gitWatch).toHaveBeenCalledOnce();
+    const changed = events.listen.mock.calls[0][1];
+    changed({ payload: { repo: "watch", kinds: ["index", "worktree"] } });
+    expect(commands.gitHistoryPage).toHaveBeenCalledOnce();
+    changed({ payload: { repo: "watch", kinds: ["refs"] } });
+    await waitFor(() =>
+      expect(commands.gitHistoryPage).toHaveBeenCalledTimes(2),
+    );
+    flush();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "View on GitLab" }),
+    );
+    expect(external.openUrl).toHaveBeenCalledWith(
+      "https://gitlab.com/team/new/-/commit/sha-1",
+    );
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    expect(commands.gitCommitFiles).toHaveBeenCalledOnce();
+    view.unmount();
+    expect(commands.gitUnwatch).not.toHaveBeenCalled();
+  } finally {
+    stop();
+  }
+  expect(commands.gitUnwatch).toHaveBeenCalledExactlyOnceWith("watch");
+});
+
+it("ignores WSL file mutations and only refreshes active history on focus", async () => {
+  const workspace = { kind: "wsl", distro: "Demo" } as const;
+  const [active, setActive] = createSignal(true);
+  const stop = vi.fn();
+  events.listen.mockResolvedValue(stop);
+  commands.gitHistoryPage.mockResolvedValue(page([commit(1)]));
+  const view = render(() => (
+    <GitHistoryPane
+      repoRoot="/repo"
+      workspace={workspace}
+      active={active()}
+      onOpenFile={vi.fn()}
+    />
+  ));
+  await view.findByText("Commit subject 1");
+  expect(commands.gitWatch).not.toHaveBeenCalled();
+  notifyRepositoryChanged("/repo", workspace);
+  events.listen.mock.calls[0][1]({
+    payload: { path: "/repo/file", workspace },
+  });
+  expect(commands.gitHistoryPage).toHaveBeenCalledOnce();
+  window.dispatchEvent(new Event("focus"));
+  expect(commands.gitHistoryPage).toHaveBeenCalledTimes(2);
+  expect(commands.gitHistoryRemoteWeb).toHaveBeenCalledTimes(2);
+  setActive(false);
+  flush();
+  window.dispatchEvent(new Event("focus"));
+  expect(commands.gitHistoryPage).toHaveBeenCalledTimes(2);
+  expect(stop).toHaveBeenCalledOnce();
 });
 
 it("ignores an earlier repository response and refreshes watched HEAD changes", async () => {

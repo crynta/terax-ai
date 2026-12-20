@@ -5,6 +5,7 @@ import {
   type Tab,
   type WorkspaceEnv,
 } from "@/core/commands";
+import { watchRepository } from "@/core/gitWatch";
 import { resolveLanguage } from "@/features/editor";
 import { Badge } from "@/ui/badge";
 import { ScrollArea } from "@/ui/scroll-area";
@@ -19,7 +20,6 @@ import {
   Switch,
 } from "solid-js";
 import { MergeEditor } from "./MergeEditor";
-import { watchWorkingDiff } from "./workingDiffWatch";
 
 type GitTab = Extract<Tab, { kind: "git-diff" | "git-commit-file" }>;
 type LoadedDiff = GitDiffContentResult & { language: Extension | null };
@@ -172,7 +172,7 @@ export function GitDiffPane(props: {
       }
 
       const release =
-        kind === "git-diff" ? watchWorkingDiff(repoRoot, env, read) : undefined;
+        kind === "git-diff" ? watchRepository(repoRoot, env, read) : undefined;
       if (!release) void read();
       return () => {
         current = false;

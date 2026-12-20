@@ -1,5 +1,5 @@
 import type { GitDiffContentResult, Tab } from "@/core/commands";
-import { notifyRepositoryChanged } from "@/core/gitChanges";
+import { notifyRepositoryChanged, requestFileRefresh } from "@/core/gitChanges";
 import { ThemeProvider } from "@/features/theme/ThemeProvider";
 import { EditorView } from "@codemirror/view";
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
@@ -219,6 +219,32 @@ it("refreshes visible working diffs for matching repository changes and on react
   expect(commands.gitDiffContent).toHaveBeenCalledTimes(3);
 });
 
+it("updates a tracked file under an ignored directory after a hunk discard without a watch event", async () => {
+  const tab = { ...working, path: "build/tracked.ts", mode: "-" } as const;
+  commands.gitWatch.mockResolvedValue({
+    watching: true,
+    repo: "repo-key",
+    truncated: false,
+  });
+  const patch = (fallbackPatch: string) => ({
+    ...textDiff,
+    isBinary: true,
+    fallbackPatch,
+  });
+  commands.gitDiffContent
+    .mockResolvedValueOnce(patch("Before discard"))
+    .mockResolvedValue(patch("Remaining changes"));
+  const view = render(() => (
+    <GitDiffPane tab={tab} env={null} editorTheme="auto" />
+  ));
+  await view.findByText("Before discard");
+  requestFileRefresh("/repo", null, [tab.path]);
+  notifyRepositoryChanged("/repo", null);
+  await view.findByText("Remaining changes");
+  expect(view.queryByText("Before discard")).toBeNull();
+  expect(commands.gitDiffContent).toHaveBeenCalledTimes(2);
+});
+
 it("refreshes only the watched repository and releases the subscription", async () => {
   const stop = vi.fn();
   events.listen.mockResolvedValue(stop);
@@ -286,6 +312,32 @@ it("leaves a staged diff alone on worktree-only writes", async () => {
   expect(commands.gitDiffContent).toHaveBeenCalledOnce();
   changed({ payload: { repo: "key", kinds: ["worktree", "index"] } });
   await waitFor(() => expect(commands.gitDiffContent).toHaveBeenCalledTimes(2));
+});
+
+it("does not lose an index mutation when a worktree event arrives first", async () => {
+  commands.gitWatch.mockResolvedValue({
+    watching: true,
+    repo: "key",
+    truncated: false,
+  });
+  const patch = (fallbackPatch: string) => ({
+    ...textDiff,
+    isBinary: true,
+    fallbackPatch,
+  });
+  commands.gitDiffContent
+    .mockResolvedValueOnce(patch("Old index"))
+    .mockResolvedValue(patch("New index"));
+  const view = render(() => (
+    <GitDiffPane tab={working} env={null} editorTheme="auto" />
+  ));
+  await view.findByText("Old index");
+  notifyRepositoryChanged("/repo", null);
+  events.listen.mock.calls[0][1]({
+    payload: { repo: "key", kinds: ["worktree"] },
+  });
+  await view.findByText("New index");
+  expect(commands.gitDiffContent).toHaveBeenCalledTimes(2);
 });
 
 it("catches up when the file changed before the watch key arrived", async () => {

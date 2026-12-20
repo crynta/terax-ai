@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 
 const watches = new Map<string, ReturnType<typeof connect>>();
 const SETUP_GRACE_MS = 80;
+const MUTATION_GRACE_MS = 350;
+const MUTATION_KINDS = ["index", "worktree"] as const;
 type Reader = (kinds?: readonly string[]) => void;
 
 function distro(env: WorkspaceEnv | null) {
@@ -17,26 +19,39 @@ function release(key: string) {
 function connect(root: string, env: WorkspaceEnv | null) {
   const readers = new Set<Reader>();
   let started = false;
+  let mutation: ReturnType<typeof setTimeout> | undefined;
   let fallback = true;
   let key: string | undefined;
   let stop: (() => void) | undefined;
 
   function refresh(kinds?: readonly string[]) {
     clearTimeout(initial);
+    if (!started) kinds = undefined;
+    if (
+      mutation !== undefined &&
+      (!kinds ||
+        kinds.some(
+          (kind) => kind === "index" || kind === "worktree" || kind === "head",
+        ))
+    ) {
+      if (kinds) kinds = [...new Set([...kinds, ...MUTATION_KINDS])];
+      clearTimeout(mutation);
+      mutation = undefined;
+    }
     started = true;
     for (const read of readers) read(kinds);
   }
+  const refreshAll = () => refresh(["head", "refs", ...MUTATION_KINDS]);
   function onFocus() {
-    if (fallback) refresh();
+    if (fallback) refreshAll();
   }
   const initial = setTimeout(refresh, SETUP_GRACE_MS);
+  const afterMutation = () => refresh(MUTATION_KINDS);
   const off = onRepositoryChanged((repo, source, reason) => {
-    if (
-      repo === root &&
-      distro(env) === distro(source) &&
-      (fallback || reason === "refresh")
-    )
-      refresh();
+    if (repo !== root || distro(env) !== distro(source)) return;
+    if (reason === "refresh") refreshAll();
+    else if (fallback) afterMutation();
+    else mutation ??= setTimeout(afterMutation, MUTATION_GRACE_MS);
   });
   window.addEventListener("focus", onFocus);
 
@@ -93,6 +108,7 @@ function connect(root: string, env: WorkspaceEnv | null) {
     remove(read: Reader) {
       if (!readers.delete(read) || readers.size) return false;
       clearTimeout(initial);
+      clearTimeout(mutation);
       off();
       window.removeEventListener("focus", onFocus);
       stop?.();
@@ -103,7 +119,7 @@ function connect(root: string, env: WorkspaceEnv | null) {
   };
 }
 
-export function watchWorkingDiff(
+export function watchRepository(
   root: string,
   env: WorkspaceEnv | null,
   read: Reader,

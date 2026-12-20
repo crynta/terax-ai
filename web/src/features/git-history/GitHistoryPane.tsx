@@ -7,11 +7,11 @@ import {
   type RemoteWebInfo,
   type WorkspaceEnv,
 } from "@/core/commands";
+import { watchRepository } from "@/core/gitWatch";
 import type { PaneCapabilities } from "@/features/panes";
 import { Button } from "@/ui/button";
 import { Spinner } from "@/ui/spinner";
 import { VirtualList } from "@/ui/virtual-list/VirtualList";
-import { listen } from "@tauri-apps/api/event";
 import {
   createEffect,
   createMemo,
@@ -41,10 +41,6 @@ type Selection = {
 };
 type PageStatus = "initial" | "more" | "idle";
 type PageError = { message: string; more: boolean };
-type GitChange = {
-  repo: string;
-  kinds: ("head" | "refs" | "index" | "worktree")[];
-};
 
 export function GitHistoryPane(props: {
   repoRoot: string;
@@ -185,54 +181,20 @@ export function GitHistoryPane(props: {
         setSelection(undefined);
         return;
       }
-      void loadPage(false, true, repository);
       refreshRemote(repository);
-      let disposed = false;
-      let unlisten: (() => void) | undefined;
-      let watchKey: string | undefined;
-      let watchFallback = true;
-      const refresh = (keepMatchingHead = false) => {
-        if (disposed) return;
-        void loadPage(false, keepMatchingHead, repository);
-        refreshRemote(repository);
-      };
-      const onFocus = () => {
-        if (watchFallback) refresh(true);
-      };
-      window.addEventListener("focus", onFocus);
+      const release = watchRepository(repo, workspace, (kinds) => {
+        if (kinds && !kinds.some((kind) => kind === "head" || kind === "refs"))
+          return;
+        void loadPage(false, true, repository);
+        if (kinds) refreshRemote(repository);
+      });
       window.addEventListener("resize", loadNearBottom);
-      void listen<GitChange>("terax:git-changed", ({ payload }) => {
-        if (
-          payload.repo === watchKey &&
-          payload.kinds.some((kind) => kind === "head" || kind === "refs")
-        )
-          refresh();
-      })
-        .then(async (stop) => {
-          if (disposed) {
-            stop();
-            return;
-          }
-          unlisten = stop;
-          const watch = await commands.gitWatch(repo, workspace);
-          watchFallback = !watch.watching || watch.truncated;
-          if (!watch.watching) return;
-          if (disposed) {
-            await commands.gitUnwatch(watch.repo);
-            return;
-          }
-          watchKey = watch.repo;
-        })
-        .catch(() => {});
       return () => {
-        disposed = true;
         generation++;
         remoteGeneration++;
         requestPending = false;
-        window.removeEventListener("focus", onFocus);
         window.removeEventListener("resize", loadNearBottom);
-        unlisten?.();
-        if (watchKey) void commands.gitUnwatch(watchKey).catch(() => {});
+        release();
       };
     },
   );

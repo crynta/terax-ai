@@ -1,5 +1,5 @@
-import { notifyRepositoryChanged } from "@/core/gitChanges";
-import { watchWorkingDiff } from "../workingDiffWatch";
+import { notifyRepositoryChanged, requestFileRefresh } from "@/core/gitChanges";
+import { watchRepository } from "@/core/gitWatch";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const commands = vi.hoisted(() => ({ gitWatch: vi.fn(), gitUnwatch: vi.fn() }));
@@ -29,9 +29,9 @@ it("shares one registration across diffs, routes by the native key and stops wit
   commands.gitWatch
     .mockResolvedValueOnce(info)
     .mockResolvedValueOnce({ ...info, repo: "another-key" });
-  const a = watchWorkingDiff("/a/repo", null, secondDiff);
-  const b = watchWorkingDiff("/a/repo", { kind: "local" }, diff);
-  const c = watchWorkingDiff("/b/repo", null, other);
+  const a = watchRepository("/a/repo", null, secondDiff);
+  const b = watchRepository("/a/repo", { kind: "local" }, diff);
+  const c = watchRepository("/b/repo", null, other);
   await vi.advanceTimersByTimeAsync(100);
   expect(commands.gitWatch.mock.calls).toEqual([
     ["/a/repo", null],
@@ -66,7 +66,7 @@ it("releases a listener that finishes opening after close without registering a 
       }),
   );
   const read = vi.fn();
-  const close = watchWorkingDiff("/repo", null, read);
+  const close = watchRepository("/repo", null, read);
   close();
   finish();
   await vi.advanceTimersByTimeAsync(1000);
@@ -77,13 +77,16 @@ it("releases a listener that finishes opening after close without registering a 
 
 it("uses the native index event once and still accepts a manual refresh", async () => {
   const read = vi.fn();
-  const close = watchWorkingDiff("/changes", null, read);
+  const close = watchRepository("/changes", null, read);
   try {
     await vi.advanceTimersByTimeAsync(100);
     notifyRepositoryChanged("/changes", null);
     const changed = events.listen.mock.calls[0][1];
     changed({ payload: { repo: "canonical", kinds: ["index"] } });
     expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenLastCalledWith(
+      expect.arrayContaining(["index", "worktree"]),
+    );
     notifyRepositoryChanged("/changes", null, "refresh");
     expect(read).toHaveBeenCalledTimes(3);
     changed({
@@ -96,10 +99,74 @@ it("uses the native index event once and still accepts a manual refresh", async 
   }
 });
 
+it("coalesces a discard with its native event and cancels pending work on close", async () => {
+  const read = vi.fn();
+  const close = watchRepository("/repo", null, read);
+  const discard = () => {
+    requestFileRefresh("/repo", null, ["build/tracked.ts"]);
+    notifyRepositoryChanged("/repo", null);
+  };
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    discard();
+    await vi.advanceTimersByTimeAsync(230);
+    events.listen.mock.calls[0][1]({
+      payload: { repo: "canonical", kinds: ["worktree"] },
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(read).toHaveBeenCalledTimes(2);
+    discard();
+  } finally {
+    close();
+  }
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("does not postpone a mutation indefinitely or lose it to unrelated events", async () => {
+  const read = vi.fn();
+  const close = watchRepository("/repo", null, read);
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    read.mockClear();
+    const changed = events.listen.mock.calls[0][1];
+    notifyRepositoryChanged("/repo", null);
+    await vi.advanceTimersByTimeAsync(200);
+    notifyRepositoryChanged("/repo", null);
+    changed({ payload: { repo: "elsewhere", kinds: ["index"] } });
+    changed({ payload: { repo: "canonical", kinds: ["refs"] } });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenLastCalledWith(["index", "worktree"]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    close();
+  }
+});
+
+it("does not suppress the initial history read when a file changes during setup", async () => {
+  commands.gitWatch.mockImplementationOnce(() => new Promise(() => {}));
+  const history = vi.fn();
+  const close = watchRepository("/repo", null, (kinds) => {
+    if (!kinds || kinds.includes("head") || kinds.includes("refs")) history();
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    notifyRepositoryChanged("/repo", null);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(history).toHaveBeenCalledOnce();
+  } finally {
+    close();
+  }
+});
+
 it("routes an editor write only to the same WSL checkout", async () => {
   const env = { kind: "wsl", distro: "A" } as const;
   const read = vi.fn();
-  const close = watchWorkingDiff("/work/repo", env, read);
+  const close = watchRepository("/work/repo", env, read);
   try {
     await vi.advanceTimersByTimeAsync(100);
     const saved = events.listen.mock.calls.find(
@@ -128,12 +195,12 @@ it("releases a pending shared registration exactly once, even when the path reop
       }),
   );
   const read = vi.fn();
-  const a = watchWorkingDiff("/repo", null, () => read());
-  const b = watchWorkingDiff("/repo", null, read);
+  const a = watchRepository("/repo", null, () => read());
+  const b = watchRepository("/repo", null, read);
   await vi.advanceTimersByTimeAsync(0);
   a();
   b();
-  const c = watchWorkingDiff("/repo", null, read);
+  const c = watchRepository("/repo", null, read);
   finish();
   await vi.advanceTimersByTimeAsync(1000);
   expect(commands.gitUnwatch).toHaveBeenCalledExactlyOnceWith("old-key");
@@ -147,8 +214,8 @@ it("routes explicit changes by distribution without pretending WSL has a native 
   const b = { kind: "wsl", distro: "Ubuntu" } as const;
   const one = vi.fn(),
     two = vi.fn();
-  const closeA = watchWorkingDiff("/repo", a, one);
-  const closeB = watchWorkingDiff("/repo", b, two);
+  const closeA = watchRepository("/repo", a, one);
+  const closeB = watchRepository("/repo", b, two);
   await vi.advanceTimersByTimeAsync(100);
   expect(commands.gitWatch).not.toHaveBeenCalled();
   expect(events.listen.mock.calls.map(([name]) => name)).toEqual([
@@ -174,7 +241,7 @@ it.each(["listen", "register"])(
       ? events.listen
       : commands.gitWatch
     ).mockRejectedValueOnce(new Error("unavailable"));
-    const close = watchWorkingDiff("/repo", null, read);
+    const close = watchRepository("/repo", null, read);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(read).toHaveBeenCalledOnce();
     window.dispatchEvent(new Event("focus"));
@@ -194,7 +261,7 @@ it.each(["rejected", "unavailable"])(
       if (failure === "rejected") throw new Error("unavailable");
       return { ...info, watching: false };
     });
-    const close = watchWorkingDiff("/slow", null, read);
+    const close = watchRepository("/slow", null, read);
     try {
       await vi.advanceTimersByTimeAsync(150);
       expect(read).toHaveBeenCalledOnce();
@@ -209,13 +276,13 @@ it.each(["rejected", "unavailable"])(
 );
 
 it("ignores a stale disposer after the checkout reopens", async () => {
-  const first = watchWorkingDiff("/repeat", null, vi.fn());
+  const first = watchRepository("/repeat", null, vi.fn());
   await vi.advanceTimersByTimeAsync(100);
   first();
-  const close = watchWorkingDiff("/repeat", null, vi.fn());
+  const close = watchRepository("/repeat", null, vi.fn());
   await vi.advanceTimersByTimeAsync(100);
   first();
-  const last = watchWorkingDiff("/repeat", null, vi.fn());
+  const last = watchRepository("/repeat", null, vi.fn());
   try {
     await vi.advanceTimersByTimeAsync(100);
     expect(commands.gitUnwatch).toHaveBeenCalledOnce();
