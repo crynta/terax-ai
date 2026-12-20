@@ -38,8 +38,13 @@ export function enqueueTerminalInput(
     const sequence = new TextDecoder().decode(bytes);
     const kitty =
       /\x1b\[(?:13|57414)(?::[\d:]*)?(?:;\d*(?::([123]))?)?(?:;[\d:]+)?u/g;
-    submitted =
-      Array.from(sequence.matchAll(kitty)).some((match) => match[1] !== "3") || /\x1b\[27;\d+;13~/.test(sequence);
+    submitted = /\x1b\[27;\d+;13~/.test(sequence);
+    for (const match of sequence.matchAll(kitty)) {
+      if (match[1] !== "3") {
+        submitted = true;
+        break;
+      }
+    }
   }
   if (submitted) session.commandTracked = false;
   return accepted;
