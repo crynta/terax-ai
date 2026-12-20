@@ -68,8 +68,11 @@ function spinner(pane: number, restart = false) {
 
 test("the midpoint requires ten live queues before all ten sequences resume", async () => {
   const terminals = Array.from({ length: 10 }, (_, index) => spinner(index + 3));
-  const observe = (sessions: unknown[]) =>
-    observeOverlap({ native: async () => ({ sessions }) }, terminals);
+  const classes = Object.fromEntries(
+    terminals.map(({ session, output }) => [session.id, output.pane === 3 ? "focused" : "hidden"]),
+  );
+  const observe = (sessions: unknown[], snapshot: Record<number, string> | null = classes) =>
+    observeOverlap({ native: async () => ({ sessions, classes: snapshot }) }, terminals);
   await assert.rejects(observe([]), /midpoint/);
   const finish = await Promise.all(terminals.map((terminal) => terminal.firstHalf()));
   const live = terminals
@@ -84,8 +87,17 @@ test("the midpoint requires ten live queues before all ten sequences resume", as
     .reverse();
   const overlap = await observe(live);
   assert.equal(overlap.length, 10);
-  assert.deepEqual(overlap[0], { id: 12, pane: 3, frames: 25 });
+  assert.deepEqual(overlap[0], { id: 12, pane: 3, frames: 25, class: "focused" });
+  assert.deepEqual(overlap[9], { id: 3, pane: 12, frames: 25, class: "hidden" });
   await assert.rejects(observe(live.slice(1)), /concurrent/);
+  for (const snapshot of [
+    null,
+    { ...classes, 3: "focused", 12: "hidden" },
+    { ...classes, 12: "occluded" },
+    Object.fromEntries(live.map(({ id }) => [id, "focused"])),
+  ]) {
+    await assert.rejects(observe(live, snapshot), /class/);
+  }
   for (const bad of [
     { id: live[1].id },
     { closed: true },

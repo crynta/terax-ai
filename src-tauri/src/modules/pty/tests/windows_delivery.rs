@@ -1,8 +1,12 @@
+use super::OVERLAP_IDS as IDS;
 use crate::modules::pty::{
     hub::{Command, Endpoint, HubCore, Reply, STATUS_OK},
     native::{NativeIntent, NativeModel},
     output::MAX_IN_FLIGHT_BYTES,
-    presentation::{PresentationClass, IMMEDIATE_BYTES, INTERACTIVE_COALESCE, SUSTAINED_WINDOW},
+    presentation::{
+        PresentationClass, IMMEDIATE_BYTES, INTERACTIVE_COALESCE, SUSTAINED_COALESCE,
+        SUSTAINED_WINDOW,
+    },
     queue::OutputQueue,
     wire::{decode_frames, Ack, Frame, StreamRequest, MAX_FRAME_PAYLOAD},
 };
@@ -18,9 +22,49 @@ impl Reply for Capture {
     }
 }
 
-const IDS: [u32; 10] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+fn show_notices(ids: &[u32]) -> Vec<Frame<'static>> {
+    ids.iter()
+        .flat_map(|&id| {
+            [
+                Frame::NativeReset { id, offset: 0 },
+                Frame::NativeDirty { id },
+            ]
+        })
+        .collect()
+}
 
-fn native_delivery(focus: &[u32]) -> Vec<u32> {
+fn native_acks(body: &[u8], starts: &[Ack]) -> Vec<Ack> {
+    let frames = decode_frames(body).unwrap();
+    assert_eq!(frames.len(), starts.len());
+    let mut acks = Vec::new();
+    for (frame, start) in frames.into_iter().zip(starts) {
+        let Frame::Native {
+            id,
+            offset,
+            payload,
+        } = frame
+        else {
+            panic!("expected a native payload");
+        };
+        assert_eq!((id, offset), (start.id, start.bytes));
+        assert_eq!(&payload[4..7], b"TVT");
+        assert_eq!(
+            u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize,
+            payload.len()
+        );
+        if offset != 0 {
+            // The second marker changes one row of the previously acknowledged grid.
+            assert_eq!(u16::from_le_bytes(payload[36..38].try_into().unwrap()), 1);
+        }
+        acks.push(Ack {
+            id,
+            bytes: offset + payload.len() as u64,
+        });
+    }
+    acks
+}
+
+fn native_delivery(focus: &[u32]) {
     let mut hub = HubCore::new(Box::new(|| Ok(1)), Arc::default(), Arc::default());
     let label: Arc<str> = Arc::from("main");
     let start = Instant::now();
@@ -45,6 +89,19 @@ fn native_delivery(focus: &[u32]) -> Vec<u32> {
         );
         (id, queue, NativeModel::new(32, 4, None, false).unwrap())
     });
+    let classes = |hub: &mut HubCore, now| {
+        let (reply, mut snapshot) = tokio::sync::oneshot::channel();
+        hub.apply(
+            Command::SmokePresentation {
+                label: label.clone(),
+                ids: IDS,
+                reply,
+            },
+            now,
+        );
+        snapshot.try_recv().unwrap()
+    };
+    assert!(classes(&mut hub, start).is_empty());
     let (tx, rx) = mpsc::channel();
     let poll = |hub: &mut HubCore, acks, now| {
         hub.apply(
@@ -71,48 +128,53 @@ fn native_delivery(focus: &[u32]) -> Vec<u32> {
         },
         start,
     );
+    let snapshot = classes(&mut hub, start);
     for (id, queue, model) in &mut panes {
+        let expected = if focus.contains(id) {
+            PresentationClass::Focused
+        } else {
+            PresentationClass::Hidden
+        };
+        assert_eq!(snapshot.get(id), Some(&expected));
         let text = format!("pty-{id}");
         model.feed(text.as_bytes(), queue);
         let tail = model.intent(NativeIntent::Tail { lines: 4 }).unwrap();
         assert_eq!(tail.as_deref(), Some(text.as_str()));
     }
     hub.step(Instant::now());
-    let notices = rx.try_recv().unwrap();
+    assert_eq!(
+        decode_frames(&rx.try_recv().unwrap()).unwrap(),
+        show_notices(focus)
+    );
     for (_, queue, model) in &mut panes {
         model.capture(queue, false).unwrap();
     }
     let sent = Instant::now();
     poll(&mut hub, Vec::new(), sent);
-    let body = rx.try_recv().unwrap();
-    let mut delivered = Vec::new();
-    let mut acks = Vec::new();
-    for frame in decode_frames(&body).unwrap() {
-        let Frame::Native {
-            id,
-            offset: 0,
-            payload,
-        } = frame
-        else {
-            panic!("expected an initial native payload");
-        };
-        assert_eq!(&payload[4..7], b"TVT");
-        delivered.push(id);
-        acks.push(Ack {
-            id,
-            bytes: payload.len() as u64,
-        });
+    let starts: Vec<_> = focus.iter().map(|&id| Ack { id, bytes: 0 }).collect();
+    let initial = native_acks(&rx.try_recv().unwrap(), &starts);
+    poll(&mut hub, initial.clone(), sent);
+    assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+    // Showing a queue schedules its own dirty notice. Only fresh output can trigger this one.
+    for (id, queue, model) in &mut panes {
+        let state = queue.summary();
+        assert_eq!(queue.native_acknowledged(), state.sent);
+        assert!(!state.native_needs_frame);
+        model.feed(format!("-next-{id}").as_bytes(), queue);
+        let tail = model.intent(NativeIntent::Tail { lines: 4 }).unwrap();
+        assert_eq!(tail, Some(format!("pty-{id}-next-{id}")));
     }
-    let expected: Vec<_> = delivered
-        .iter()
-        .flat_map(|&id| {
-            [
-                Frame::NativeReset { id, offset: 0 },
-                Frame::NativeDirty { id },
-            ]
-        })
-        .collect();
-    assert_eq!(decode_frames(&notices).unwrap(), expected);
+    let dirty: Vec<_> = focus.iter().map(|&id| Frame::NativeDirty { id }).collect();
+    let due = Instant::now() + SUSTAINED_COALESCE;
+    hub.step(due);
+    assert_eq!(decode_frames(&rx.try_recv().unwrap()).unwrap(), dirty);
+    for (_, queue, model) in &mut panes {
+        model.capture(queue, false).unwrap();
+    }
+    let sent = due.max(Instant::now());
+    poll(&mut hub, Vec::new(), sent);
+    let acks = native_acks(&rx.try_recv().unwrap(), &initial);
 
     // A visible but unfocused pane would miss the interactive deadline.
     let burst = sent + SUSTAINED_WINDOW + Duration::from_millis(1);
@@ -123,10 +185,6 @@ fn native_delivery(focus: &[u32]) -> Vec<u32> {
     assert_eq!(poll(&mut hub, acks, burst), Some(due));
     assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
     hub.step(due);
-    let dirty: Vec<_> = delivered
-        .iter()
-        .map(|&id| Frame::NativeDirty { id })
-        .collect();
     assert_eq!(decode_frames(&rx.try_recv().unwrap()).unwrap(), dirty);
 
     for (_, queue, _) in &panes {
@@ -137,13 +195,42 @@ fn native_delivery(focus: &[u32]) -> Vec<u32> {
     }
     poll(&mut hub, Vec::new(), due);
     assert_eq!(decode_frames(&rx.try_recv().unwrap()).unwrap(), dirty);
-    delivered
+
+    // No new attachment ACKs. All nine previously hidden queues must answer on this stream.
+    let hidden: Vec<_> = IDS.into_iter().filter(|id| !focus.contains(id)).collect();
+    if !hidden.is_empty() {
+        hub.apply(
+            Command::SetPresentation {
+                label: label.clone(),
+                ids: hidden.clone(),
+                class: PresentationClass::Focused,
+                seq: 2,
+            },
+            due,
+        );
+        poll(&mut hub, Vec::new(), due);
+        assert_eq!(
+            decode_frames(&rx.try_recv().unwrap()).unwrap(),
+            show_notices(&hidden)
+        );
+    }
+    hub.apply(
+        Command::WindowHidden {
+            label: label.clone(),
+            hidden: true,
+        },
+        due,
+    );
+    let snapshot = classes(&mut hub, due);
+    for id in IDS {
+        assert_eq!(snapshot[&id], PresentationClass::Occluded);
+    }
 }
 
 #[test]
 fn native_delivery_distinguishes_one_focused_pane_from_ten_after_attachment() {
-    assert_eq!(native_delivery(&[7]), [7]);
-    assert_eq!(native_delivery(&IDS), IDS);
+    native_delivery(&[7]);
+    native_delivery(&IDS);
 }
 
 #[test]

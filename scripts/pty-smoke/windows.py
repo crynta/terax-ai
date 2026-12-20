@@ -194,12 +194,18 @@ def check_streams(streams):
     for pane, row in opened.items():
         sample = overlap[pane]
         if (row.get("class") != ("focused" if pane == 3 else "hidden")
+                or sample.get("class") != row["class"]
                 or sample["id"] != row["id"]
                 or type(sample.get("frames")) is not int or sample["frames"] != 25):
-            raise RuntimeError("Wrong initial PTY class or missing simultaneous delivery.")
+            raise RuntimeError("Wrong initial or midpoint PTY class or missing simultaneous delivery.")
+
+    def counts(rows):
+        return {name: sum(row["class"] == name for row in rows.values())
+                for name in ("focused", "hidden")}
+
     return {
-        "initialHostClasses": {name: sum(row["class"] == name for row in opened.values())
-                               for name in ("focused", "hidden")},
+        "initialHostClasses": counts(opened),
+        "midpointHubClasses": counts(overlap),
         "overlapFramesPerStream": overlap[3]["frames"],
     }
 

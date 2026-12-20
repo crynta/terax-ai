@@ -78,6 +78,7 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual(data["credit"]["activeSamples"], 3)
         self.assertEqual(data["childrenExited"], 15)
         self.assertEqual(data["initialHostClasses"], {"focused": 1, "hidden": 9})
+        self.assertEqual(data["midpointHubClasses"], {"focused": 1, "hidden": 9})
         self.assertEqual(data["overlapFramesPerStream"], 25)
         self.assertEqual(data["reusedPane"], 14)
 

@@ -1,10 +1,12 @@
 use super::{agent_detect::AgentLink, session, PresentationClass, PtyState};
 use portable_pty::{CommandBuilder, PtySize};
+use std::collections::HashMap;
 use std::io::Read;
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::{atomic::Ordering, Arc, Mutex};
+use std::time::Duration;
 use std::{env, fs};
 use tauri::utils::config::{AppDirectoriesOverride, Config, FrontendDist};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -18,6 +20,8 @@ use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 #[cfg(feature = "native-vt")]
 #[path = "tests/windows_delivery.rs"]
 mod delivery;
+
+const OVERLAP_IDS: [u32; 10] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
 const PROFILE: &[(&str, &str)] = &[
     ("HOME", "home"),
@@ -142,6 +146,58 @@ impl Fixture {
     }
 }
 
+fn class_name(class: PresentationClass) -> &'static str {
+    match class {
+        PresentationClass::Focused => "focused",
+        PresentationClass::Visible => "visible",
+        PresentationClass::Hidden => "hidden",
+        PresentationClass::Occluded => "occluded",
+    }
+}
+
+#[derive(serde::Serialize)]
+struct SmokeDiagnostics {
+    #[serde(flatten)]
+    diagnostics: super::PtyDiagnostics,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    classes: HashMap<u32, &'static str>,
+}
+
+#[tauri::command(rename = "pty_diagnostics")]
+async fn smoke_diagnostics(webview: tauri::Webview) -> Result<SmokeDiagnostics, String> {
+    if webview.label() != "main" {
+        return Err("Invalid smoke webview".into());
+    }
+    let diagnostics = super::pty_diagnostics(webview.state());
+    let mut classes = HashMap::new();
+    // Only the paused ten-child batch needs a trip to the hub thread.
+    if diagnostics.sessions.len() == OVERLAP_IDS.len() {
+        let (reply, snapshot) = tokio::sync::oneshot::channel();
+        webview
+            .state::<PtyState>()
+            .hub
+            .submit(super::Command::SmokePresentation {
+                label: Arc::from(webview.label()),
+                ids: OVERLAP_IDS,
+                reply,
+            });
+        let snapshot = tokio::time::timeout(Duration::from_secs(2), snapshot)
+            .await
+            .map_err(|_| "Smoke presentation snapshot timed out")?
+            .map_err(|_| "Smoke presentation snapshot unavailable")?;
+        for row in &diagnostics.sessions {
+            let class = snapshot
+                .get(&row.id)
+                .ok_or("Missing attached smoke terminal")?;
+            classes.insert(row.id, class_name(*class));
+        }
+    }
+    Ok(SmokeDiagnostics {
+        diagnostics,
+        classes,
+    })
+}
+
 #[derive(serde::Serialize)]
 struct Opened {
     id: u32,
@@ -243,12 +299,7 @@ async fn smoke_open(
         native: None,
     };
     // This is the class submitted to Register. Later presentation reports can change it.
-    let class = match host.class {
-        PresentationClass::Focused => "focused",
-        PresentationClass::Visible => "visible",
-        PresentationClass::Hidden => "hidden",
-        PresentationClass::Occluded => "occluded",
-    };
+    let class = class_name(host.class);
     host.commit_open = Some(Box::new(move |session| {
         let process = child_handle(session.shell_pid)?;
         let pane = session.pane_id.ok_or("Missing smoke pane")?;
@@ -303,7 +354,7 @@ fn webview_transport() {
             smoke_open,
             smoke_wait_children,
             super::pty_stream_open,
-            super::pty_diagnostics,
+            smoke_diagnostics,
             super::pty_close,
             super::pty_close_all,
             super::pty_set_presentation,

@@ -95,6 +95,12 @@ pub(super) enum Command {
         label: Arc<str>,
         hidden: bool,
     },
+    #[cfg(all(test, windows))]
+    SmokePresentation {
+        label: Arc<str>,
+        ids: [u32; 10],
+        reply: tokio::sync::oneshot::Sender<HashMap<u32, PresentationClass>>,
+    },
     Request {
         label: Arc<str>,
         endpoint: Endpoint,
@@ -298,6 +304,31 @@ impl HubCore {
                         .queue
                         .set_native_visible(!hidden && entry.reported.is_visible(), now);
                 }
+            }
+            #[cfg(all(test, windows))]
+            Command::SmokePresentation { label, ids, reply } => {
+                let stream = self.streams.get(&label).filter(|s| s.token.is_some());
+                let classes = ids
+                    .into_iter()
+                    .filter_map(|id| {
+                        let entry = self.entries.get(&id)?;
+                        if entry.label != label
+                            || !entry.attached
+                            || entry.failed
+                            || entry.failure.is_some()
+                            || entry.queue.is_closed()
+                        {
+                            return None;
+                        }
+                        let class = if stream?.window_hidden {
+                            PresentationClass::Occluded
+                        } else {
+                            entry.reported
+                        };
+                        Some((id, class))
+                    })
+                    .collect();
+                let _ = reply.send(classes);
             }
             Command::Request {
                 label,

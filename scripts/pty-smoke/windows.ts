@@ -273,9 +273,11 @@ export async function observeOverlap(driver: Pick<Driver, "native">, terminals: 
     check(output.last === "MID:S" && frames === 25, "Expected the stream midpoint");
     return { id: session.id, pane: output.pane, frames, bytes: output.bytes };
   });
-  const { sessions } = await native(driver);
+  const { sessions, classes }: { sessions: unknown[]; classes?: Record<number, string> } =
+    await native(driver);
   const live = new Map((sessions as LiveQueue[]).map((row) => [row.id, row]));
   check(terminals.length === 10 && sessions.length === 10, "Expected ten concurrent terminals");
+  check(classes && Object.keys(classes).length === 10, "Missing midpoint hub classes");
   return progress.map(({ id, pane, frames, bytes }) => {
     const row = live.get(id);
     live.delete(id);
@@ -289,7 +291,9 @@ export async function observeOverlap(driver: Pick<Driver, "native">, terminals: 
         row.sentBytes >= bytes,
       "Missing live terminal at the stream midpoint",
     );
-    return { id, pane, frames };
+    const effective = classes[id];
+    check(effective === (pane === 3 ? "focused" : "hidden"), "Wrong hub class at the midpoint");
+    return { id, pane, frames, class: effective };
   });
 }
 
