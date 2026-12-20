@@ -218,6 +218,46 @@ fn watch_setup_refreshes_a_staged_rename_after_commit_and_after_undo() {
 }
 
 #[test]
+fn staged_previews_follow_the_copy_and_rename_policy_of_status() {
+    let repo = TestRepo::new();
+    let preview = |name, hint| {
+        crate::modules::git::operations::diff_content(
+            &repo.registry,
+            &repo.path(),
+            name,
+            true,
+            hint,
+            &repo.ws,
+        )
+        .unwrap()
+    };
+    repo.git(&["config", "status.renames", "copies"]);
+    repo.write("before", "original\n");
+    repo.commit_all("before copy");
+    repo.write("after", "original\n");
+    repo.write("before", "different\n");
+    repo.git(&["add", "--", "before", "after"]);
+    let copied = preview("after", Some("before"));
+    assert_eq!(copied.original_content, "original\n");
+    assert!(copied.fallback_patch.contains("copy from before"));
+    assert!(!copied.fallback_patch.contains("different"));
+    for i in 0..3 {
+        repo.write(&format!("old{i}"), &format!("{i}\n").repeat(100));
+    }
+    repo.commit_all("before renames");
+    repo.git(&["config", "diff.renameLimit", "1"]);
+    repo.git(&["config", "status.renameLimit", "100"]);
+    for i in 0..3 {
+        repo.git(&["mv", &format!("old{i}"), &format!("new{i}")]);
+        repo.write(&format!("new{i}"), &(format!("{i}\n").repeat(100) + "x\n"));
+    }
+    repo.git(&["add", "-u"]);
+    let renamed = preview("new0", None);
+    assert_eq!(renamed.original_content, "0\n".repeat(100));
+    assert!(renamed.fallback_patch.contains("rename from old0"));
+}
+
+#[test]
 fn editor_saves_cover_ignored_tracked_files_without_watching_build_output() {
     let repo = TestRepo::new();
     repo.write("build/tracked.ts", "old\n");

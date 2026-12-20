@@ -22,6 +22,33 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it.each(["canonical", "other"])(
+  "keeps an early coverage loss for %s scoped to the watch key",
+  async (repo) => {
+    let resolve!: (value: typeof info) => void;
+    commands.gitWatch.mockReturnValueOnce(
+      new Promise<typeof info>((done) => {
+        resolve = done;
+      }),
+    );
+    const read = vi.fn();
+    const release = watchRepository("/pending", null, read);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      events.listen.mock.calls[0][1]({
+        payload: { repo, truncated: true, kinds: ["worktree"] },
+      });
+      resolve(info);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledOnce();
+      window.dispatchEvent(new Event("focus"));
+      expect(read).toHaveBeenCalledTimes(repo === "canonical" ? 2 : 1);
+    } finally {
+      release();
+    }
+  },
+);
+
 it("shares one registration across diffs, routes by the native key and stops with the last reader", async () => {
   const secondDiff = vi.fn(),
     diff = vi.fn(),
