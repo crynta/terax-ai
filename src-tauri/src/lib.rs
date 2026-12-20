@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 #[cfg(target_os = "macos")]
 use tauri::{PhysicalPosition, WindowEvent};
-use tauri_plugin_window_state::StateFlags;
+use tauri_plugin_window_state::{StateFlags, WindowExt};
 use terax_state::settings_store::SettingsStore;
 
 #[derive(Default)]
@@ -500,6 +500,7 @@ pub fn run() {
 
     let context = app_context();
     let secrets_state = secrets::SecretsState::new(&context.config().identifier);
+    let window_state_flags = StateFlags::all() & !StateFlags::VISIBLE;
     let builder = tauri::Builder::default();
     #[cfg(feature = "native-vt")]
     let builder = builder.plugin(
@@ -525,7 +526,8 @@ pub fn run() {
         // Windows/Linux.
         .plugin(
             tauri_plugin_window_state::Builder::new()
-                .with_state_flags(StateFlags::all() & !StateFlags::VISIBLE)
+                .with_state_flags(window_state_flags)
+                .skip_initial_state("main")
                 .build(),
         )
         .plugin(tauri_plugin_autostart::Builder::new().build())
@@ -584,6 +586,14 @@ pub fn run() {
                 .state::<modules::state_stream::StateStream>()
                 .publisher();
             _app.manage(SettingsStore::load(&_app.path().app_data_dir()?, publish)?);
+            if _app
+                .state::<SettingsStore>()
+                .read_settings(|settings| settings.restore_window_state)
+            {
+                if let Some(main) = _app.get_webview_window("main") {
+                    let _ = main.restore_state(window_state_flags);
+                }
+            }
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
             modules::updater::initialize(_app.handle());
