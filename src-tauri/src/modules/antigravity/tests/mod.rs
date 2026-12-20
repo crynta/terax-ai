@@ -173,7 +173,7 @@ fn dedicated_command_limits_output_and_reaps_its_workers() {
         let timeout = Duration::from_secs(if cancel { 10 } else { 2 });
         let started = Instant::now();
         let result = run(&cli, &profile, &|| cancel && ready.exists(), timeout);
-        assert!(started.elapsed() < timeout + Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(7));
         assert_eq!(
             result,
             Err(if cancel {
