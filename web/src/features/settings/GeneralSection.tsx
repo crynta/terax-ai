@@ -38,7 +38,7 @@ const APPEARANCE = [
 const FONT_SIZES = [10, 12, 13, 14, 15, 16, 18, 20, 22, 24];
 const SCROLLBACK = [500, 1000, 2000, 5000, 10000, 25000];
 const LETTER_SPACINGS = [-4, -3, -2, -1, 0, 1, 2, 3, 4];
-const LINE_HEIGHTS = [1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.8, 2];
+const LINE_HEIGHTS = [1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2];
 const SCROLL_SPEEDS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
 
 type NotificationTestState =

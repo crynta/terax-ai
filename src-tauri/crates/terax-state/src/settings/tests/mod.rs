@@ -259,6 +259,15 @@ fn rejected_patch_reports_range_choice_and_domain_errors_atomically() {
 }
 
 #[test]
+fn line_height_matches_disk_precision() {
+    let mut settings = Settings::default();
+    settings
+        .apply_patch(object(json!({"terminalLineHeight": 1.734})))
+        .unwrap();
+    assert_eq!(settings.terminal_line_height, 1.73);
+}
+
+#[test]
 fn patches_keep_null_distinct_from_absence() {
     let mut settings = Settings::from_store(object(json!({
         "backgroundImageId": "image-a",
