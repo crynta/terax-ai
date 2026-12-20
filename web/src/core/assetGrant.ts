@@ -14,8 +14,6 @@ export function createAssetGrant(
   workspace: Accessor<WorkspaceEnv | null>,
 ) {
   const [attempt, setAttempt] = createSignal(0);
-  // A caller accessor can also read state that does not change the path;
-  // memoize the value so the request key only moves when the path does.
   const stablePath = createMemo(path);
   const request = createMemo(() => ({
     path: stablePath(),
