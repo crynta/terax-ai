@@ -1,13 +1,7 @@
 let focusRequest: { leafId: number } | undefined;
 
-export function pendingTerminalFocus(
-  leafId: number,
-  launcher: Element | null = null,
-) {
-  const previous = focusRequest;
-  return () =>
-    (previous === focusRequest || focusRequest?.leafId === leafId) &&
-    (document.activeElement === launcher || canRestoreTerminalFocus(leafId));
+export function releaseTerminalFocus(leafId: number): void {
+  if (focusRequest?.leafId === leafId) focusRequest = undefined;
 }
 
 export function beginTerminalFocus(leafId: number): () => boolean {
@@ -25,11 +19,16 @@ export function beginTerminalFocus(leafId: number): () => boolean {
   return () => request === focusRequest;
 }
 
-export function canRestoreTerminalFocus(leafId: number): boolean {
+export function canRestoreTerminalFocus(
+  leafId: number,
+  launcher: Element | null = null,
+): boolean {
+  if (focusRequest && focusRequest.leafId !== leafId) return false;
   const active = document.activeElement;
   const pane = `[data-pane-leaf="${leafId}"]`;
   return (
     !active ||
+    active === launcher ||
     active === document.body ||
     active.matches(
       `${pane}, ${pane} [data-terax-ghostty-surface] > textarea`,
