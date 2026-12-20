@@ -5,6 +5,8 @@ mod agent_notification;
 pub mod agent_state;
 pub mod ai;
 pub mod ai_sessions;
+#[cfg(test)]
+mod antigravity;
 #[cfg(target_os = "macos")]
 pub mod app_menu;
 #[cfg(feature = "bench")]
