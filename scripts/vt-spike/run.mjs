@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -36,8 +37,12 @@ run("rustup", [
 ], { stdio: "inherit" });
 
 if (equivalence) {
+  if (!statSync(native, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`Missing native VT example after build: ${native}`);
+  }
   run(process.execPath, [
     "node_modules/vitest/vitest.mjs", "run", "--root", "web", "--configLoader", "runner",
+    "--reporter=default", `--reporter=${resolve(root, "scripts/vt-spike/require-equivalence.mjs")}`,
     "web/src/features/terminal/ghostty/tests/NativeVtEquivalence.test.ts",
   ], {
     env: { ...process.env, TERAX_VT_SPIKE_BIN: native },

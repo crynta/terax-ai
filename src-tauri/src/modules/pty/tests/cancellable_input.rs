@@ -52,6 +52,47 @@ fn stop_preserves_the_actual_outcome_of_a_started_write() {
 }
 
 #[test]
+fn short_writes_preserve_utf8_bytes_and_report_a_stalled_writer() {
+    struct ShortWriter {
+        bytes: Vec<u8>,
+        limit: usize,
+    }
+
+    impl Write for ShortWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let n = bytes.len().min(2).min(self.limit - self.bytes.len());
+            self.bytes.extend_from_slice(&bytes[..n]);
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let input = "界e\u{301}\r".as_bytes();
+    for limit in [2, input.len()] {
+        let (done, mut result) = oneshot::channel();
+        let mut writer = ShortWriter {
+            bytes: Vec::new(),
+            limit,
+        };
+        InputMessage {
+            payload: InputPayload::Bytes(input.to_vec()),
+            cancel: None,
+            done: Some(done),
+        }
+        .deliver(
+            &mut writer,
+            #[cfg(feature = "native-vt")]
+            None,
+        );
+        assert_eq!(writer.bytes, &input[..limit]);
+        assert_eq!(result.try_recv().unwrap().is_ok(), limit == input.len());
+    }
+}
+
+#[test]
 fn large_input_is_written_in_order_in_bounded_chunks() {
     struct RecordingWriter(Vec<Vec<u8>>);
 

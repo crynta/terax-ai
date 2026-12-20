@@ -16,6 +16,63 @@ fn register_native(harness: &mut Harness, class: PresentationClass) -> Arc<Outpu
 }
 
 #[test]
+fn eof_waits_for_the_last_split_glyph_to_be_captured_delivered_and_acknowledged() {
+    use crate::modules::pty::native::NativeModel;
+
+    let mut h = Harness::new();
+    let token = h.open();
+    let queue = register_native(&mut h, PresentationClass::Focused);
+    let mut model = NativeModel::new(8, 2, None, false).unwrap();
+    h.attach(token, &[1]);
+    assert_eq!(h.frames(), [(1, "reset@0".into()), (1, "dirty".into())]);
+    model.capture(&queue, false).unwrap();
+    h.now = queue.summary().pending_since.unwrap();
+    h.poll(token, &[]);
+    let first = queue.summary().sent;
+    assert_eq!(h.frames(), [(1, format!("native@0+{first}"))]);
+    h.poll(token, &[ack(1, first)]);
+
+    // Closing ConPTY can supply the last bytes after the child has exited.
+    let (prefix, tail) = "界".as_bytes().split_at(2);
+    assert!(model.feed(prefix, &queue).is_empty());
+    assert_eq!(model.terminal.cursor_position().unwrap(), (0, 0));
+    queue.begin_exit(Duration::from_secs(30));
+    assert!(model.feed(tail, &queue).is_empty());
+    queue.finish_reading();
+    queue.set_exit_code(7);
+    h.now = h.step().expect("final capture deadline");
+    h.step();
+    assert_eq!(h.frames(), [(1, "dirty".into())]);
+    h.poll(token, &[]);
+    assert!(h.responses().is_empty(), "exit cannot overtake capture");
+
+    model.capture(&queue, false).unwrap();
+    h.now = h.now.max(queue.summary().pending_since.unwrap());
+    h.step();
+    let responses = h.responses();
+    let [(200, body)] = responses.as_slice() else {
+        panic!("expected one final response");
+    };
+    let frames = decode_frames(body).unwrap();
+    let [Frame::Native {
+        id: 1,
+        offset,
+        payload,
+    }] = frames.as_slice()
+    else {
+        panic!("expected only the final native frame: {frames:?}");
+    };
+    assert_eq!(*offset, first);
+    // The first glyph follows the 42-byte header and its id, style and length.
+    assert_eq!(&payload[54..58], &u32::from('界').to_le_bytes());
+    h.poll(token, &[]);
+    assert_eq!(h.frames(), [(1, "sync".into())]);
+    h.poll(token, &[ack(1, first + payload.len() as u64)]);
+    assert_eq!(h.frames(), [(1, "exit 7".into())]);
+    assert!(queue.summary().finished);
+}
+
+#[test]
 fn a_lost_final_native_response_recovers_at_a_reset_boundary_without_new_shell_output() {
     let mut harness = Harness::new();
     let token = harness.open();

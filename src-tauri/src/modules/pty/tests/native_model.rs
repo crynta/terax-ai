@@ -54,6 +54,65 @@ fn selection_frames_keep_the_drag_anchor_and_copy_in_reading_order() {
 }
 
 #[test]
+fn resize_reflows_wide_and_combining_text_without_changing_copy_or_losing_replies() {
+    use super::super::BufferPoint;
+
+    let mut model = NativeModel::new(6, 3, None, false).unwrap();
+    let queue = OutputQueue::new(None);
+    queue.enable_native();
+    let text = "abcde界e\u{301}";
+    for chunk in text.as_bytes().chunks(3) {
+        assert!(model.feed(chunk, &queue).is_empty());
+    }
+    for (cols, line, column, reply) in [
+        (6, 1, 2, b"\x1b[2;4R"),
+        (12, 0, 7, b"\x1b[1;9R"),
+        (6, 1, 2, b"\x1b[2;4R"),
+    ] {
+        model.resize(cols, 3, 0, 0).unwrap();
+        let frame = model.render.capture(&mut model.terminal).unwrap();
+        assert_eq!((frame.cols, frame.rows), (cols, 3));
+        assert!(frame.full_damage);
+        assert_eq!(frame.row_metadata[0].spacer_head, line == 1);
+        assert_eq!(frame.row_metadata[1].wrapped, line == 1);
+        assert_eq!(u32::from(frame.cursor.row), line);
+        assert_eq!(frame.cursor.col, column + 1);
+        let copied = model
+            .intent(NativeIntent::Text {
+                anchor: BufferPoint { line, column },
+                focus: BufferPoint { line: 0, column: 0 },
+                rectangular: Some(false),
+            })
+            .unwrap();
+        assert_eq!(copied.as_deref(), Some(text));
+        assert!(model.feed(b"\x1b[6", &queue).is_empty());
+        assert_eq!(model.feed(b"n", &queue), reply);
+    }
+}
+
+#[test]
+fn scrollback_clamps_to_both_ends_and_pruning_preserves_the_live_rows() {
+    let mut model = NativeModel::new(120, 3, None, false).unwrap();
+    model.intent(NativeIntent::Scrollback { lines: 2 }).unwrap();
+    model.terminal.write(b"0\r\n1\r\n2\r\n3\r\n4");
+    for (offset, expected) in [(u32::MAX, 2), (0, 0)] {
+        model.intent(NativeIntent::ScrollTo { offset }).unwrap();
+        assert_eq!(model.terminal.scroll_position().unwrap(), (expected, 2));
+    }
+
+    // Ghostty reclaims whole pages, so the exact retained count depends on the page layout.
+    model.terminal.write(b"\r\n5");
+    model.terminal.write(&b"\r\nx".repeat(512));
+    model.terminal.write(b"\r\na\r\nb\r\nc");
+    assert!(model.terminal.scrollback_rows().unwrap() < 512);
+    let tail = || NativeIntent::Tail { lines: 3 };
+    assert_eq!(model.intent(tail()).unwrap().as_deref(), Some("a\nb\nc"));
+    model.terminal.write(b"\x1b[3J");
+    assert_eq!(model.terminal.scroll_position().unwrap(), (0, 0));
+    assert_eq!(model.intent(tail()).unwrap().as_deref(), Some("a\nb\nc"));
+}
+
+#[test]
 fn semantic_events_survive_partial_delivery_and_retire_after_final_ack() {
     let mut model = NativeModel::new(12, 4, None, false).unwrap();
     let queue = OutputQueue::new(None);

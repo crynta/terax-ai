@@ -1,10 +1,16 @@
 // @vitest-environment node
-import { URL as FileURL } from "node:url";
+
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { TeraxGhostty } from "@terax/ghostty-core/adapted";
-import { beforeAll, describe, expect, it } from "vitest";
+import { URL as FileURL } from "node:url";
+import { ghosttyWasmPath } from "@/features/terminal/tests/ghosttyWasmPath";
+import {
+  decodeGpuCell,
+  GPU_CELL_BYTES,
+  TeraxGhostty,
+} from "@terax/ghostty-core/adapted";
+import { beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import {
   COLS,
   packTicks,
@@ -14,11 +20,57 @@ import {
   workload,
 } from "../../../../../../scripts/vt-spike/workloads.mjs";
 import { decodeFrames } from "../../lib/ptyWire";
+import { AdaptedGhosttyTerminalModel } from "../AdaptedGhosttyTerminalModel";
 import { NativeTerminalModel } from "../core/NativeTerminalModel";
 import { NativeFrameReceiver } from "../core/nativeFrame";
-import { AdaptedGhosttyTerminalModel } from "../AdaptedGhosttyTerminalModel";
+import type {
+  GhosttyGpuFrame,
+  GhosttyTerminalModelApi,
+} from "../GhosttyTerminalModel";
 
 const native = process.env.TERAX_VT_SPIKE_BIN;
+const artifacts = ["ghostty-vt.wasm", "ghostty-vt-scalar.wasm"];
+type Tick = string | Uint8Array;
+type Fixture = readonly [
+  name: string,
+  ticks: readonly Tick[],
+  options?: {
+    cols: number;
+    rows: number;
+    scrollbackLimit?: number;
+    copy?: string;
+  },
+];
+
+const styled = "e\u0301界\u{1f642}";
+const stream = Buffer.from(`\x1b[1;3;4;38;2;1;2;3m${styled}\x1b[0m\x1b[6n`);
+const small = { cols: 6, rows: 3 };
+const splits = [1, 3, 7, stream.length].map(
+  (size) =>
+    [
+      `UTF-8 and CSI in ${size}-byte writes`,
+      Array.from({ length: Math.ceil(stream.length / size) }, (_, i) =>
+        stream.subarray(i * size, (i + 1) * size),
+      ),
+      { ...small, copy: styled },
+    ] as const,
+);
+const alternate = [
+  "base",
+  "\x1b[?10",
+  "49h\x1b[Halt",
+  "\ralt",
+  "\ralt",
+  "\x1b[?104",
+  "9l",
+];
+const wrapped = ["abcde", "界e\u0301"];
+const bounded = [
+  "0\r\n1\r\n2\r\n3\r\n4",
+  "\r\n5",
+  `\r\n${"x\r\n".repeat(512)}a\r\nb\r\nc`,
+  "\x1b[3J",
+];
 const editors = ["vim", "nvim"].map(
   (name) =>
     [
@@ -34,10 +86,27 @@ const editors = ["vim", "nvim"].map(
           ),
         ),
       ],
+      { cols: 40, rows: 8 },
     ] as const,
 );
-const fixtures = [
+const fixtures: Fixture[] = [
   ...editors,
+  ...splits,
+  [
+    "alternate screen and identical redraws",
+    alternate,
+    { ...small, copy: "base" },
+  ],
+  [
+    "wide character at the wrap boundary",
+    wrapped,
+    { ...small, copy: wrapped.join("") },
+  ],
+  [
+    "scrollback page eviction and erase",
+    bounded,
+    { cols: 120, rows: 3, scrollbackLimit: 2, copy: "a\nb\nc" },
+  ],
   [
     "tmux DCS passthrough",
     ["shell$ ", "\x1bPtmux;\x1b\x1b]11;?\x07\x1b\\", "after"],
@@ -86,35 +155,123 @@ const fixtures = [
       "",
     ],
   ],
-] as const;
+];
 
-describe.skipIf(!native).each(["ghostty-vt.wasm", "ghostty-vt-scalar.wasm"])(
-  "native VT and %s",
-  compareWith,
-);
+describe.each(artifacts)("%s", compareWith);
 
 function compareWith(artifact: string) {
   let ghostty: TeraxGhostty;
   beforeAll(async () => {
-    const bytes = await readFile(
-      new FileURL(
-        `../../../../../../packages/ghostty-core/adapted/${artifact}`,
-        import.meta.url,
-      ),
-    );
+    const bytes = await readFile(ghosttyWasmPath(artifact));
     ghostty = await TeraxGhostty.loadBytes(Uint8Array.from(bytes).buffer);
   });
 
-  it.each(fixtures)("%s produces equivalent GPU frames", (name, ticks) => {
+  function adapted(cols = small.cols, scrollbackLimit = SCROLLBACK_LINES) {
+    const model = new AdaptedGhosttyTerminalModel(ghostty, {
+      backend: "ghostty-webgpu",
+      cols,
+      rows: small.rows,
+      config: { scrollbackLimit },
+    });
+    onTestFinished(() => model.dispose());
+    return model;
+  }
+
+  it.each(splits)(
+    "%s preserves text, style and the cursor reply",
+    (_, ticks) => {
+      const replies: Buffer[] = [];
+      const model = adapted();
+      model.setReplySink((bytes) => replies.push(Buffer.from(bytes)));
+      for (const tick of ticks) model.write(tick);
+      const frame = model.consumeGpuFrame();
+      const words = new Uint32Array(
+        frame.cells.buffer,
+        frame.cells.byteOffset,
+        frame.cells.byteLength / 4,
+      );
+      const cells = Array.from({ length: 5 }, (_, i) =>
+        decodeGpuCell(words, i),
+      );
+      expect(cells.map((cell) => cell.wideLead)).toEqual([
+        false,
+        true,
+        false,
+        true,
+        false,
+      ]);
+      expect(cells.map((cell) => cell.glyphId)).toEqual([1, 2, 0, 3, 0]);
+      expect(cells[0]).toMatchObject({
+        foreground: [1, 2, 3, 255],
+        underlineStyle: 1,
+      });
+      expect(frame.newGlyphs.map(({ text, style }) => [text, style])).toEqual([
+        ["e\u0301", 3],
+        ["界", 3],
+        ["\u{1f642}", 3],
+      ]);
+      expect(model.cursor()).toMatchObject({ x: 5, y: 0 });
+      expect(Buffer.concat(replies).toString()).toBe("\x1b[1;6R");
+      expect(copyToCursor(model)).toBe(styled);
+    },
+  );
+
+  it("only damages changed rows on alternate-screen redraw and restores the primary", () => {
+    const model = adapted();
+    for (const [i, tick] of alternate.entries()) {
+      model.write(Buffer.from(tick));
+      const frame = model.consumeGpuFrame();
+      const active = i >= 2 && i < 6;
+      expect(model.modes().alternateScreen).toBe(active);
+      expect(copyToCursor(model)).toBe(active ? "alt" : "base");
+      if (i === 3 || i === 4) {
+        expect(frame.dirtyRanges).toEqual([]);
+        expect(frame.newGlyphs).toEqual([]);
+      }
+    }
+  });
+
+  it("reflows a wide wrap without copying the padding", () => {
+    const model = adapted();
+    for (const tick of wrapped) model.write(Buffer.from(tick));
+    for (const cols of [6, 12, 6]) {
+      model.resize(cols, 3);
+      expect(model.consumeGpuFrame().fullDamage).toBe(true);
+      expect(Boolean(model.linkSource().rowWrapped[1])).toBe(cols === 6);
+      expect(model.cursor()).toMatchObject(
+        cols === 6 ? { x: 3, y: 1 } : { x: 8, y: 0 },
+      );
+      expect(copyToCursor(model)).toBe(wrapped.join(""));
+    }
+  });
+
+  it("clamps scrollback and retains the live rows through eviction and erase", () => {
+    const model = adapted(120, 2);
+    model.write(Buffer.from(bounded[0]));
+    model.scrollTo(999);
+    expect(model.scrollPosition()).toEqual({ offset: 2, history: 2 });
+    model.scrollToBottom();
+    expect(model.scrollPosition()).toEqual({ offset: 0, history: 2 });
+    for (const tick of bounded.slice(1, 3)) model.write(Buffer.from(tick));
+    expect(model.scrollPosition().history).toBeLessThan(512);
+    expect(model.readText(3)).toBe("a\nb\nc");
+    model.write(Buffer.from(bounded[3]));
+    expect(model.scrollPosition()).toEqual({ offset: 0, history: 0 });
+    expect(copyToCursor(model)).toBe("a\nb\nc");
+  });
+
+  const compare = it.skipIf(!native).for(fixtures);
+  compare("native VT matches %s", (fixture, { task }) => {
+    const [name, ticks, grid] = fixture;
+    const {
+      cols = COLS,
+      rows = ROWS,
+      scrollbackLimit = SCROLLBACK_LINES,
+    } = grid ?? {};
     if (!native) throw new Error("Set TERAX_VT_SPIKE_BIN to the built example");
-    const editor = name === "vim" || name === "nvim";
-    const cols = editor ? 40 : COLS;
-    const rows = editor ? 8 : ROWS;
     const run = spawnSync(
       native,
-      ["wire", 1, cols, rows, SCROLLBACK_LINES, SCROLLBACK_BYTES, 0].map(
-        String,
-      ),
+      ["wire", 1, cols, rows, scrollbackLimit, SCROLLBACK_BYTES, 0].map(String),
       { input: packTicks([...ticks]), maxBuffer: 16 * 1024 * 1024 },
     );
     if (run.error) throw run.error;
@@ -123,7 +280,7 @@ function compareWith(artifact: string) {
       backend: "ghostty-webgpu",
       cols,
       rows,
-      config: { scrollbackLimit: SCROLLBACK_LINES },
+      config: { scrollbackLimit },
     } as const;
     const reference = new AdaptedGhosttyTerminalModel(ghostty, options);
     const model = new NativeTerminalModel(
@@ -135,30 +292,32 @@ function compareWith(artifact: string) {
     );
     let checkpoint = 0;
     const epochs = new Set<number>();
+    let consumed = 0;
     const receiver = new NativeFrameReceiver((frame) => {
+      const tick = ticks[checkpoint];
+      if (tick === undefined) throw new Error("Unexpected extra frame");
+      consumed += frame.bytes.length;
       model.apply(frame);
-      const tick = ticks[checkpoint++];
       reference.write(
         typeof tick === "string" ? new TextEncoder().encode(tick) : tick,
       );
       const expected = reference.consumeGpuFrame();
       const actual = model.consumeGpuFrame();
-      expect(
-        Buffer.compare(Buffer.from(expected.cells), Buffer.from(actual.cells)),
-        `cell bytes at checkpoint ${checkpoint}`,
-      ).toBe(0);
+      compareCells(expected, actual.cells);
       expect(actual.dirtyRanges).toEqual(expected.dirtyRanges);
       expect(actual.newGlyphs).toEqual(expected.newGlyphs);
       expect([
         actual.rows,
         actual.cols,
         actual.epoch,
+        actual.glyphCount,
         actual.fullDamage,
         actual.blinkingCells,
       ]).toEqual([
         expected.rows,
         expected.cols,
         expected.epoch,
+        expected.glyphCount,
         expected.fullDamage,
         expected.blinkingCells,
       ]);
@@ -172,28 +331,86 @@ function compareWith(artifact: string) {
         if (links.linkIds[i] || refLinks.linkIds[i])
           expect(links.hyperlinkAt(i)).toBe(refLinks.hyperlinkAt(i));
       }
+      if (grid?.copy !== undefined && checkpoint === ticks.length - 1) {
+        expect(copyToCursor(model)).toBe(grid.copy);
+        expect(copyToCursor(reference)).toBe(grid.copy);
+      }
       epochs.add(actual.epoch);
+      checkpoint++;
     });
     let offset = 0;
     try {
       for (let pos = 0; pos < run.stdout.length; ) {
         const length = run.stdout.readUInt32LE(pos);
         pos += 4;
+        if (!length || length > run.stdout.length - pos)
+          throw new Error("Invalid PTY response length");
         const envelope = decodeFrames(run.stdout.subarray(pos, pos + length));
         pos += length;
         for (const part of envelope) {
-          if (part.kind !== "native")
+          if (part.kind !== "native" || part.id !== 1)
             throw new Error("Expected a native PTY frame");
           expect(part.offset).toBe(offset);
           offset += part.bytes.length;
           receiver.receive(part.bytes);
         }
       }
-      expect(checkpoint).toBe(ticks.length);
+      if (checkpoint !== ticks.length)
+        throw new Error(
+          `Received ${checkpoint} of ${ticks.length} native frames`,
+        );
+      expect(consumed, "trailing partial frame").toBe(offset);
       if (name === "glyph epoch rollover") expect(epochs.size).toBe(2);
+    } catch (cause) {
+      throw new Error(frameContext(name, ticks, checkpoint), { cause });
     } finally {
       reference.dispose();
       model.dispose();
     }
+    Object.assign(task.meta, {
+      nativeVT: { artifact, name, total: fixtures.length },
+    });
   });
 }
+
+function copyToCursor(model: GhosttyTerminalModelApi) {
+  const { x, y } = model.cursor();
+  return model.selectionText({
+    anchor: { line: 0, column: 0 },
+    focus: { line: y, column: x - 1 },
+    rectangular: false,
+  });
+}
+
+function frameContext(name: string, ticks: readonly Tick[], index: number) {
+  const label = `${name}, frame ${index + 1}`;
+  if (index >= ticks.length) return `${label} after EOF`;
+  const prefix = ticks.slice(0, index + 1);
+  if (prefix.reduce((size, tick) => size + Buffer.byteLength(tick), 0) <= 96)
+    return `${label}, input chunks (hex) ${prefix.map((tick) => Buffer.from(tick).toString("hex")).join("|")}`;
+  const input = Buffer.from(ticks[index]);
+  return `${label}, ${input.length} bytes starting with ${input.subarray(0, 32).toString("hex")}`;
+}
+
+function compareCells(
+  expected: Pick<GhosttyGpuFrame, "cols" | "cells">,
+  actual: Uint8Array,
+) {
+  const { cells, cols } = expected;
+  expect(actual.byteLength).toBe(cells.byteLength);
+  if (Buffer.compare(cells, actual) === 0) return;
+  const byte = cells.findIndex((value, i) => value !== actual[i]);
+  const cell = Math.floor(byte / GPU_CELL_BYTES);
+  throw new Error(
+    `row ${Math.floor(cell / cols)}, column ${cell % cols}, byte ${byte % GPU_CELL_BYTES}: expected ${cells[byte]}, got ${actual[byte]}`,
+  );
+}
+
+it("rejects a wrong cell at its first differing byte", () => {
+  const cells = new Uint8Array(4 * GPU_CELL_BYTES);
+  const wrong = cells.slice();
+  wrong[3 * GPU_CELL_BYTES + 4] = 9;
+  expect(() => compareCells({ cells, cols: 2 }, wrong)).toThrow(
+    "row 1, column 1, byte 4: expected 0, got 9",
+  );
+});
