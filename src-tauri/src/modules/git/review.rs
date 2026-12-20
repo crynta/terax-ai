@@ -687,6 +687,12 @@ fn fetch_parsed(
     let cut = output.truncated || parsed.incomplete || capped;
     if cut {
         parsed.incomplete = true;
+    } else if facts.summary.status == FileStatus::Modified
+        && (parsed.binary != facts.summary.binary
+            || parsed.added() != facts.summary.added
+            || parsed.removed() != facts.summary.removed)
+    {
+        return Err(incomplete_diff());
     }
     Ok((parsed, cut))
 }
