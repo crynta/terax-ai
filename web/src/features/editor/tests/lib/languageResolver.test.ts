@@ -2,7 +2,10 @@ import { ensureSyntaxTree, highlightingFor } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { highlightTree } from "@lezer/highlight";
 import { describe, expect, it } from "vitest";
-import { resolveDisplayName, resolveLanguage } from "../../lib/languageResolver";
+import {
+  resolveDisplayName,
+  resolveLanguage,
+} from "../../lib/languageResolver";
 import { EDITOR_THEME_EXT } from "@/core/editor/themes";
 
 function completeTree(state: EditorState) {
@@ -166,6 +169,6 @@ describe("JavaScript and TypeScript highlighting", () => {
 });
 
 it.each(["mdx", "xhtml"])("preserves the %s server id", async (extension) => {
-  const language = await resolveLanguage("example." + extension);
+  const language = await resolveLanguage(`example.${extension}`);
   expect(language?.id).toBe(extension);
 });
