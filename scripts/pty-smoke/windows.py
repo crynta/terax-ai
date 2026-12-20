@@ -172,13 +172,46 @@ def reports(run_id):
             thread.join(timeout=2)
 
 
+def check_streams(streams):
+    if not isinstance(streams, dict):
+        raise RuntimeError("Missing simultaneous delivery evidence.")
+
+    def by_pane(key):
+        rows = streams.get(key)
+        expected = set(range(3, 13))
+        if not (
+            isinstance(rows, list) and len(rows) == 10
+            and all(isinstance(row, dict) and type(row.get("id")) is int
+                    and type(row.get("pane")) is int for row in rows)
+            and {row["id"] for row in rows} == expected
+            and {row["pane"] for row in rows} == expected
+        ):
+            raise RuntimeError(f"Missing or invalid {key} evidence for the ten PTYs.")
+        return {row["pane"]: row for row in rows}
+
+    opened = by_pane("opened")
+    overlap = by_pane("overlap")
+    for pane, row in opened.items():
+        sample = overlap[pane]
+        if (row.get("class") != ("focused" if pane == 3 else "hidden")
+                or sample["id"] != row["id"]
+                or type(sample.get("frames")) is not int or sample["frames"] != 25):
+            raise RuntimeError("Wrong initial PTY class or missing simultaneous delivery.")
+    return {
+        "initialHostClasses": {name: sum(row["class"] == name for row in opened.values())
+                               for name in ("focused", "hidden")},
+        "overlapFramesPerStream": overlap[3]["frames"],
+    }
+
+
 def validate(report):
     if not report or "error" in report or not report.get("gate"):
         raise RuntimeError("The smoke page did not complete every required scenario.")
     check_gate(report["gate"])
     echo = report["keystrokeEchoMs"]
     idle = report["idle"]
-    streams = report["oneFocusedNineHidden"]
+    streams = report.get("oneFocusedNineHidden")
+    presentation = check_streams(streams)
     flood, = report["flood"]
     credit = flood["credit"]
     timings = [echo["p50"], echo["p95"], echo["max"], idle["resumedMs"], flood["seconds"]]
@@ -200,19 +233,24 @@ def validate(report):
         and 0 <= credit["peakInFlight"] <= min(1024 * 1024, credit["peakBytes"])
         and 0 <= credit["peakChunks"] <= 128 and report["childrenExited"] == 15
         and report["failedFrames"] == report["sessionsLeftOpen"] == report["sessionsAtEnd"] == 0
-        and report["reload"] == {"orphansReaped": 1, "echoAfterReload": True}
+        and report["reload"] == {
+            "orphansReaped": 1, "queueClosed": True, "echoAfterReload": True,
+            "orphan": {"id": 14, "pane": 14, "class": "focused"},
+            "fresh": {"id": 15, "pane": 14, "class": "focused"},
+        }
     ):
         raise RuntimeError("Incomplete, interrupted or incorrect PTY smoke run.")
     return {
         "scope": "Windows WebView2 and ConPTY, synthetic Node child, adapted terminal transport",
         "echoSamples": echo["n"], "echoMs": {"p50": echo["p50"], "p95": echo["p95"]},
         "idleMs": idle["idleMs"], "resumeMs": idle["resumedMs"], "keepalives": idle["keepalives"],
-        "streams": streams["streams"], "framesPerStream": streams["framesPerStream"],
+        "streams": streams["streams"], "framesPerStream": streams["framesPerStream"], **presentation,
         "exactBytes": flood["received"], "floodSeconds": flood["seconds"],
         "deliveredBytes": flood["deliveredBytes"], "childrenExited": report["childrenExited"],
         "credit": {key: credit[key] for key in ("activeSamples", "peakBytes", "peakInFlight", "peakChunks")},
         "exitCode": report["exitCode"], "resize": report["resize"],
-        "orphansReaped": report["reload"]["orphansReaped"], "sessionsAtEnd": 0,
+        "orphansReaped": report["reload"]["orphansReaped"],
+        "reusedPane": report["reload"]["fresh"]["pane"], "sessionsAtEnd": 0,
     }
 
 

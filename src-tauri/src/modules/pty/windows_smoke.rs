@@ -15,6 +15,10 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
+#[cfg(feature = "native-vt")]
+#[path = "tests/windows_delivery.rs"]
+mod delivery;
+
 const PROFILE: &[(&str, &str)] = &[
     ("HOME", "home"),
     ("USERPROFILE", "home"),
@@ -138,19 +142,22 @@ impl Fixture {
     }
 }
 
-#[derive(Default)]
-struct Children(Mutex<Vec<OwnedHandle>>);
+#[derive(serde::Serialize)]
+struct Opened {
+    id: u32,
+    pane: u32,
+    class: &'static str,
+}
 
-impl Children {
-    fn track(&self, pid: u32) -> Result<(), String> {
-        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-        if handle.is_null() {
-            return Err("Could not observe the smoke child".into());
-        }
-        let process = unsafe { OwnedHandle::from_raw_handle(handle) };
-        self.0.lock().unwrap().push(process);
-        Ok(())
+#[derive(Default)]
+struct Children(Mutex<Vec<(OwnedHandle, Opened)>>);
+
+fn child_handle(pid: u32) -> Result<OwnedHandle, String> {
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        return Err("Could not observe the smoke child".into());
     }
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
 fn wait_children(processes: Vec<OwnedHandle>, timeout: u32) -> Result<usize, String> {
@@ -167,28 +174,29 @@ fn wait_children(processes: Vec<OwnedHandle>, timeout: u32) -> Result<usize, Str
 }
 
 #[tauri::command]
-async fn smoke_wait_children(children: tauri::State<'_, Children>) -> Result<usize, String> {
-    let processes = std::mem::take(&mut *children.0.lock().unwrap());
+async fn smoke_wait_children(children: tauri::State<'_, Children>) -> Result<Vec<Opened>, String> {
+    let (processes, opened) = std::mem::take(&mut *children.0.lock().unwrap())
+        .into_iter()
+        .unzip();
     tauri::async_runtime::spawn_blocking(move || wait_children(processes, 5000))
         .await
-        .map_err(|_| "Could not wait for smoke children".to_string())?
+        .map_err(|_| "Could not wait for smoke children".to_string())??;
+    Ok(opened)
 }
 
 #[test]
 fn distinguishes_a_live_process_from_a_reaped_child() {
-    let children = Children::default();
-    children.track(std::process::id()).unwrap();
-    assert!(wait_children(children.0.into_inner().unwrap(), 0).is_err());
+    let live = child_handle(std::process::id()).unwrap();
+    assert!(wait_children(vec![live], 0).is_err());
     let mut child = std::process::Command::new(env::current_exe().unwrap())
         .arg("--list")
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let children = Children::default();
-    children.track(child.id()).unwrap();
+    let handle = child_handle(child.id()).unwrap();
     assert!(child.wait().unwrap().success());
     drop(child);
-    assert_eq!(wait_children(children.0.into_inner().unwrap(), 0), Ok(1));
+    assert_eq!(wait_children(vec![handle], 0), Ok(1));
 }
 
 #[tauri::command(rename = "pty_open")]
@@ -197,7 +205,7 @@ async fn smoke_open(
     cols: u16,
     rows: u16,
     pane_id: u32,
-    presentation: Option<PresentationClass>,
+    presentation: PresentationClass,
 ) -> Result<u32, String> {
     if webview.label() != "main" || (cols, rows) != (100, 30) || !(1..=15).contains(&pane_id) {
         return Err("Invalid smoke terminal".into());
@@ -214,22 +222,17 @@ async fn smoke_open(
         app.get_webview_window(&owner).is_some()
     })?;
     let registrar = app.clone();
-    let host = session::Host {
+    let mut host = session::Host {
         id,
         owner,
         hub: state.hub.clone(),
-        class: presentation.unwrap_or_default(),
+        class: presentation,
         signal: Arc::new(|_| {}),
         notify: Arc::new(|_| {}),
         pane_id: Some(pane_id),
         link: AgentLink::new(),
         close_agent: None,
-        commit_open: Some(Box::new(move |session| {
-            registrar.state::<Children>().track(session.shell_pid)?;
-            registrar
-                .state::<PtyState>()
-                .finish_open(id, session, || {})
-        })),
+        commit_open: None,
         reap: Box::new(move || {
             if let Some(session) = app.try_state::<PtyState>().and_then(|state| state.take(id)) {
                 session::drop_session(session);
@@ -239,6 +242,25 @@ async fn smoke_open(
         #[cfg(feature = "native-vt")]
         native: None,
     };
+    // This is the class submitted to Register. Later presentation reports can change it.
+    let class = match host.class {
+        PresentationClass::Focused => "focused",
+        PresentationClass::Visible => "visible",
+        PresentationClass::Hidden => "hidden",
+        PresentationClass::Occluded => "occluded",
+    };
+    host.commit_open = Some(Box::new(move |session| {
+        let process = child_handle(session.shell_pid)?;
+        let pane = session.pane_id.ok_or("Missing smoke pane")?;
+        let children = registrar.state::<Children>();
+        registrar.state::<PtyState>().finish_open(id, session, || {
+            children
+                .0
+                .lock()
+                .unwrap()
+                .push((process, Opened { id, pane, class }));
+        })
+    }));
     let size = PtySize {
         cols,
         rows,

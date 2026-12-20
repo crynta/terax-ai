@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Credit, Output, streamRecords } from "./windows.ts";
+import { client, Credit, observeOverlap, Output, streamRecords } from "./windows.ts";
 
 const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const rows = Array.from({ length: 50 }, (_, index) => {
@@ -39,6 +39,71 @@ test("one changed byte, a different terminal, or a duplicate cannot pass", async
 test("out of order or incomplete records cannot pass", async () => {
   await assert.rejects(parse([rows[1], rows[0], ...rows.slice(2)], 17), /Wrong stream bytes/);
   await assert.rejects(parse(rows.slice(0, -1), 17), /Incomplete stream/);
+});
+
+function spinner(pane: number, restart = false) {
+  const output = new Output(pane);
+  const feed = (text: string) => {
+    const tag = `:${String(pane).padStart(2, "0")}:`;
+    output.onData(new TextEncoder().encode(text.replaceAll(":03:", tag)));
+  };
+  feed("~TX1:03:READY~\r\n");
+  let first = true;
+  return client(
+    {
+      id: 15 - pane,
+      async write(command) {
+        assert.equal(command, "s\r");
+        const start = first || restart ? 0 : 25;
+        feed(rows.slice(start, start + 25).join(""));
+        feed(first ? "~TX1:03:MID:S~\r\n" : "~TX1:03:END:S~\r\n");
+        first = false;
+      },
+      async resize() {},
+      async close() {},
+    },
+    output,
+  );
+}
+
+test("the midpoint requires ten live queues before all ten sequences resume", async () => {
+  const terminals = Array.from({ length: 10 }, (_, index) => spinner(index + 3));
+  const observe = (sessions: unknown[]) =>
+    observeOverlap({ native: async () => ({ sessions }) }, terminals);
+  await assert.rejects(observe([]), /midpoint/);
+  const finish = await Promise.all(terminals.map((terminal) => terminal.firstHalf()));
+  const live = terminals
+    .map(({ session, output }) => ({
+      id: session.id,
+      sentBytes: output.bytes,
+      closed: false,
+      readerDone: false,
+      readerFailed: false,
+      drainTimedOut: false,
+    }))
+    .reverse();
+  const overlap = await observe(live);
+  assert.equal(overlap.length, 10);
+  assert.deepEqual(overlap[0], { id: 12, pane: 3, frames: 25 });
+  await assert.rejects(observe(live.slice(1)), /concurrent/);
+  for (const bad of [
+    { id: live[1].id },
+    { closed: true },
+    { readerDone: true },
+    { readerFailed: true },
+    { drainTimedOut: true },
+    { sentBytes: live[0].sentBytes - 1 },
+  ]) {
+    await assert.rejects(observe([{ ...live[0], ...bad }, ...live.slice(1)]), /midpoint/);
+  }
+  const results = await Promise.all(finish.map((resume) => resume()));
+  assert.equal(results.reduce((sum, item) => sum + item.received, 0), 32_000);
+  await assert.rejects(observe(live), /midpoint/);
+});
+
+test("restarting the sequence at the midpoint fails", async () => {
+  const resume = await spinner(3, true).firstHalf();
+  await assert.rejects(resume(), /Wrong stream bytes/);
 });
 
 test("flood limits require evidence from active delivery", () => {

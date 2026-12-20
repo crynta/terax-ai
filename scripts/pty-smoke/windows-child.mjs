@@ -16,11 +16,10 @@ async function send(data) {
   if (!stdout.write(data)) await once(stdout, "drain");
 }
 
-async function stream(kind) {
+async function stream(kind, first, end) {
   const flood = kind === "F";
   const batch = flood ? 16 : 1;
-  const count = flood ? 65_536 : 50;
-  for (let i = 0; i < count; i += batch) {
+  for (let i = first; i < end; i += batch) {
     let output = "";
     for (let j = i; j < i + batch; j++) {
       const start = j % alphabet.length;
@@ -31,14 +30,14 @@ async function stream(kind) {
     if (flood) await setImmediate();
     else await setTimeout(20);
   }
-  await send(frame(`END:${kind}`));
+  await send(frame(end === 25 ? "MID:S" : `END:${kind}`));
 }
 
 async function run() {
   let command = "";
   let remaining = 80;
   let sizes = 0;
-  let streamed = false;
+  let sent = 0;
   stdin.setRawMode(true);
   await send(frame("READY"));
   for await (const input of stdin) {
@@ -53,9 +52,12 @@ async function run() {
         await send(frame(`E:${command.slice(1)}`));
       } else if (command === "z") {
         await send(frame(`Z:${sizes++}:${stdout.getWindowSize().join("x")}`));
-      } else if (!streamed && (command === "s" || command === "f")) {
-        streamed = true;
-        await stream(command.toUpperCase());
+      } else if (command === "s" && sent < 50) {
+        await stream("S", sent, sent + 25);
+        sent += 25;
+      } else if (command === "f" && !sent) {
+        sent = 65_536;
+        await stream("F", 0, sent);
       } else if (command === "q") {
         await send(frame("BYE"));
         return 3;

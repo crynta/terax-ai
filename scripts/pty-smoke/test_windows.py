@@ -32,7 +32,7 @@ def report():
                 for pane in range(3, 13)
             ],
             "overlap": [
-                {"id": 15 - pane, "pane": pane, "frames": pane} for pane in range(12, 2, -1)
+                {"id": 15 - pane, "pane": pane, "frames": 25} for pane in range(12, 2, -1)
             ],
         },
         "flood": [{
@@ -41,7 +41,11 @@ def report():
             "credit": {"activeSamples": 3, "peakBytes": 131072, "peakInFlight": 65536, "peakChunks": 8},
         }],
         "sessionsAtEnd": 0, "sessionsLeftOpen": 0, "failedFrames": 0, "childrenExited": 15,
-        "reload": {"orphansReaped": 1, "echoAfterReload": True},
+        "reload": {
+            "orphansReaped": 1, "queueClosed": True, "echoAfterReload": True,
+            "orphan": {"id": 14, "pane": 14, "class": "focused"},
+            "fresh": {"id": 15, "pane": 14, "class": "focused"},
+        },
     }
 
 
@@ -71,6 +75,9 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual(data["deliveredBytes"], 4500000)
         self.assertEqual(data["credit"]["activeSamples"], 3)
         self.assertEqual(data["childrenExited"], 15)
+        self.assertEqual(data["initialHostClasses"], {"focused": 1, "hidden": 9})
+        self.assertEqual(data["overlapFramesPerStream"], 25)
+        self.assertEqual(data["reusedPane"], 14)
 
     def test_ten_focused_terminals_cannot_pass_as_one_focused_and_nine_hidden(self):
         data = report()
@@ -88,11 +95,19 @@ class SmokeTests(unittest.TestCase):
         for field, key, value in (
             ("opened", "class", "visible"), ("opened", "pane", 4), ("opened", "id", 1),
             ("overlap", "id", 4), ("overlap", "pane", 11),
-            ("overlap", "frames", 0), ("overlap", "frames", 50),
+            ("overlap", "frames", 0), ("overlap", "frames", 50), ("overlap", "frames", 25.0),
         ):
             data = report()
             data["oneFocusedNineHidden"][field][0][key] = value
             with self.subTest(field=field, key=key, value=value), self.assertRaises(RuntimeError):
+                windows.validate(data)
+
+    def test_correct_totals_with_the_wrong_identities_are_rejected(self):
+        for field, key in (("opened", "class"), ("overlap", "id")):
+            data = report()
+            first, second, *_ = data["oneFocusedNineHidden"][field]
+            first[key], second[key] = second[key], first[key]
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
                 windows.validate(data)
 
     def test_exactness_and_admission_are_mandatory(self):
@@ -100,6 +115,7 @@ class SmokeTests(unittest.TestCase):
         for key, value in (
             ("gate", None), ("sessionsAtEnd", 1), ("sessionsLeftOpen", 1),
             ("exitCode", 0), ("failedFrames", 1), ("exitAfterOutput", False),
+            ("oneFocusedNineHidden", None),
             ("resize", {}), ("reload", {}), ("childrenExited", 14),
         ):
             with self.subTest(key=key), self.assertRaises(RuntimeError):
@@ -113,6 +129,8 @@ class SmokeTests(unittest.TestCase):
             (["gate", "foreignOrigin"], "attempts", 9), (["gate"], "wrongToken", [200]),
             (["keystrokeEchoMs"], "skippedWhileHidden", 1), (["idle"], "keepalives", 0),
             (["oneFocusedNineHidden"], "streams", 9),
+            (["reload"], "queueClosed", False),
+            (["reload", "fresh"], "id", 14), (["reload", "fresh"], "pane", 15),
         ):
             data = report()
             target = data

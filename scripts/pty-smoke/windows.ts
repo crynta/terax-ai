@@ -53,6 +53,7 @@ export function streamRecords(kind: "S" | "F"): Match {
 }
 
 export class Output {
+  readonly pane: number;
   private readonly decoder = new TextDecoder("latin1");
   private readonly prefix: string;
   private tail = "";
@@ -67,6 +68,7 @@ export class Output {
   last = "";
 
   constructor(leaf: number) {
+    this.pane = leaf;
     this.prefix = `~TX1:${String(leaf).padStart(2, "0")}:`;
   }
 
@@ -144,7 +146,7 @@ export class Output {
   }
 }
 
-function client(session: Session, output: Output) {
+export function client(session: Session, output: Output) {
   async function request(input: string, match: Match, ms = 10_000) {
     output.expect(match);
     const start = performance.now();
@@ -152,17 +154,18 @@ function client(session: Session, output: Output) {
     return (await output.wait("Response", ms, input === "q")) - start;
   }
 
-  async function stream(kind: "S" | "F") {
-    const before = output.recordBytes;
-    const elapsed = await request(
-      kind.toLowerCase(),
-      streamRecords(kind),
-      kind === "S" ? 30_000 : 90_000,
-    );
-    const received = output.recordBytes - before;
+  async function stream(kind: "S" | "F", match = streamRecords(kind)) {
+    const elapsed = await request(kind.toLowerCase(), match, kind === "S" ? 30_000 : 90_000);
+    const received = output.recordBytes;
     const expected = frameCount(kind) * 64;
     check(received === expected, "Wrong record byte count");
     return { frames: received / 64, seconds: elapsed / 1000, received, expected, exact: true };
+  }
+
+  async function firstHalf() {
+    const match = streamRecords("S");
+    await request("s", (message) => message === "MID:S" || match(message), 30_000);
+    return () => stream("S", match);
   }
 
   async function resize() {
@@ -194,6 +197,7 @@ function client(session: Session, output: Output) {
     output,
     resize,
     stream,
+    firstHalf,
     echo: (index: number) => {
       const token = String(index).padStart(3, "0");
       return request(`e${token}`, exact(`E:${token}`));
@@ -205,11 +209,13 @@ function client(session: Session, output: Output) {
 type Client = ReturnType<typeof client>;
 
 type Host = { driver: Driver; childrenExited: number };
+type Opened = { id: number; pane: number; class: string };
 
 async function waitChildren(host: Host, expected: number) {
-  const count = await bounded(invoke<number>("smoke_wait_children"), 7500, "Child exit");
-  check(count === expected, "Unexpected child count after close");
-  host.childrenExited += count;
+  const opened = await bounded(invoke<Opened[]>("smoke_wait_children"), 7500, "Child exit");
+  check(Array.isArray(opened) && opened.length === expected, "Unexpected child count after close");
+  host.childrenExited += opened.length;
+  return opened;
 }
 
 async function usingPtys<T>(
@@ -221,6 +227,8 @@ async function usingPtys<T>(
   const { driver } = host;
   const owned = new Map<Session, Output>();
   let closed = false;
+  let result: T;
+  let opened: Opened[] = [];
   try {
     const opening = Array.from({ length: count }, async (_, index) => {
       const leaf = first + index;
@@ -236,7 +244,7 @@ async function usingPtys<T>(
       return client(session, output);
     });
     const terminals = await bounded(Promise.all(opening), 45_000, "Opening terminals");
-    return await run(terminals);
+    result = await run(terminals);
   } finally {
     closed = true;
     const closing = Array.from(owned, async ([session, output]) => {
@@ -244,11 +252,46 @@ async function usingPtys<T>(
       await session.close();
     });
     await bounded(Promise.all(closing), 10_000, "Closing terminals");
-    if (owned.size) await waitChildren(host, owned.size);
+    if (owned.size) opened = await waitChildren(host, owned.size);
   }
+  return { result, opened };
 }
 
-const native = (driver: Driver) => bounded(driver.native(), 5000, "Diagnostics");
+const native = (driver: Pick<Driver, "native">) => bounded(driver.native(), 5000, "Diagnostics");
+
+type LiveQueue = Queue & {
+  id: number;
+  readerDone: boolean;
+  readerFailed: boolean;
+  drainTimedOut: boolean;
+  closed: boolean;
+};
+
+export async function observeOverlap(driver: Pick<Driver, "native">, terminals: Client[]) {
+  const progress = terminals.map(({ session, output }) => {
+    const frames = output.recordBytes / 64;
+    check(output.last === "MID:S" && frames === 25, "Expected the stream midpoint");
+    return { id: session.id, pane: output.pane, frames, bytes: output.bytes };
+  });
+  const { sessions } = await native(driver);
+  const live = new Map((sessions as LiveQueue[]).map((row) => [row.id, row]));
+  check(terminals.length === 10 && sessions.length === 10, "Expected ten concurrent terminals");
+  return progress.map(({ id, pane, frames, bytes }) => {
+    const row = live.get(id);
+    live.delete(id);
+    check(
+      row &&
+        row.closed === false &&
+        row.readerDone === false &&
+        row.readerFailed === false &&
+        row.drainTimedOut === false &&
+        Number.isSafeInteger(row.sentBytes) &&
+        row.sentBytes >= bytes,
+      "Missing live terminal at the stream midpoint",
+    );
+    return { id, pane, frames };
+  });
+}
 
 async function interactive(driver: Driver, terminal: Client) {
   const samples: number[] = [];
@@ -326,9 +369,7 @@ export class Credit {
 
 async function flood(driver: Driver, terminal: Client) {
   const sample = async () => {
-    const sessions = (await native(driver)).sessions as Array<
-      Queue & { id: number; readerFailed: boolean; drainTimedOut: boolean }
-    >;
+    const sessions = (await native(driver)).sessions as LiveQueue[];
     const row = sessions.find((item) => item.id === terminal.session.id);
     check(
       row && row.readerFailed === false && row.drainTimedOut === false,
@@ -359,26 +400,44 @@ export async function run(driver: Driver, resumed: Record<string, unknown> | nul
   if (resumed) {
     check(resumed.childrenExited === 13, "Missing child exit evidence before reload");
     host.childrenExited = resumed.childrenExited;
+    const detached = (await native(driver)).sessions as LiveQueue[];
+    check(detached.length === 1 && detached[0].closed === true, "Reload left the old queue open");
     const orphansReaped = await bounded(invoke<number>("pty_close_all"), 10_000, "Reaping orphans");
     check(orphansReaped === 1, "Expected one orphan after reload");
-    await waitChildren(host, orphansReaped);
-    await usingPtys(host, 15, 1, ([fresh]) => fresh.echo(81));
-    const sessionsAtEnd = (await native(driver)).sessions.length;
-    check(sessionsAtEnd === 0, "Sessions still open after reload");
+    const [orphan] = await waitChildren(host, orphansReaped);
+    check(orphan.id === detached[0].id && orphan.pane === 14, "Reaped the wrong PTY");
+    const { opened } = await usingPtys(host, orphan.pane, 1, async ([terminal]) => {
+      check(terminal.session.id !== orphan.id, "Reused the old PTY ID");
+      await bounded(invoke("pty_close", { id: orphan.id }), 5000, "Late close of the old PTY");
+      await terminal.echo(81);
+    });
+    const end = await native(driver);
+    const sessionsAtEnd = end.sessions.length;
+    check(sessionsAtEnd === 0 && end.hub?.failedFrames === 0, "Transport failed after reload");
     return {
       ...resumed,
-      reload: { orphansReaped, echoAfterReload: true },
+      reload: {
+        orphansReaped,
+        queueClosed: detached[0].closed,
+        echoAfterReload: true,
+        orphan,
+        fresh: opened[0],
+      },
       childrenExited: host.childrenExited,
       sessionsAtEnd,
     };
   }
 
-  const echo = await usingPtys(host, 1, 1, ([terminal]) => interactive(driver, terminal));
-  const resize = await usingPtys(host, 2, 1, ([terminal]) => terminal.resize());
-  const streams = await usingPtys(host, 3, 10, async (terminals) => {
-    const results = await Promise.all(terminals.map((terminal) => terminal.stream("S")));
+  const { result: echo } = await usingPtys(host, 1, 1, ([terminal]) => interactive(driver, terminal));
+  const { result: resize } = await usingPtys(host, 2, 1, ([terminal]) => terminal.resize());
+  const { result: streams, opened } = await usingPtys(host, 3, 10, async (terminals) => {
+    const finish = await Promise.all(terminals.map((terminal) => terminal.firstHalf()));
+    check(!document.hidden, "Window hidden during stream overlap");
+    const overlap = await observeOverlap(driver, terminals);
+    const results = await Promise.all(finish.map((resume) => resume()));
     await Promise.all(terminals.map((terminal) => terminal.quit()));
     return {
+      overlap,
       complete: true,
       streams: results.length,
       framesPerStream: results[0].frames,
@@ -386,7 +445,7 @@ export async function run(driver: Driver, resumed: Record<string, unknown> | nul
     };
   });
   const before = (await native(driver)).hub?.dataBytes;
-  const runs = await usingPtys(host, 13, 1, ([terminal]) => flood(driver, terminal));
+  const { result: runs } = await usingPtys(host, 13, 1, ([terminal]) => flood(driver, terminal));
   const end = await native(driver);
   check(
     end.sessions.length === 0 && end.hub?.failedFrames === 0,
@@ -404,7 +463,7 @@ export async function run(driver: Driver, resumed: Record<string, unknown> | nul
       childrenExited: host.childrenExited,
       ...echo,
       resize,
-      oneFocusedNineHidden: streams,
+      oneFocusedNineHidden: { ...streams, opened },
       flood: runs,
       sessionsLeftOpen: end.sessions.length,
       failedFrames: end.hub?.failedFrames,
