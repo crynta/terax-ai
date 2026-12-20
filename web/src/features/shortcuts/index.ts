@@ -1,4 +1,4 @@
-export { SHORTCUT_GROUPS } from "./shortcutCatalog";
+export { getBindingTokens, SHORTCUT_GROUPS } from "./shortcutCatalog";
 export {
   installShortcuts,
   SHORTCUTS,

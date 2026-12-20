@@ -1,8 +1,8 @@
 import type { KeyBinding, ShortcutId } from "@/core/commands";
 import {
+  getBindingTokens,
   SHORTCUT_GROUPS,
   SHORTCUTS,
-  shortcutLabel,
 } from "@/features/shortcuts";
 import { Button } from "@/ui/button";
 import { AlertDialog } from "@/ui/dialog";
@@ -151,9 +151,17 @@ export function ShortcutsSection() {
                     <For each={items()}>
                       {(item) => {
                         const isRecording = () => recording() === item.id;
-                        const binding = createMemo(() =>
-                          shortcutLabel(item.id, settings.prefs.shortcuts),
-                        );
+                        const labels = createMemo(() => {
+                          const bindings =
+                            settings.prefs.shortcuts[item.id] ??
+                            SHORTCUTS.find(
+                              (shortcut) => shortcut.id === item.id,
+                            )?.defaultBindings ??
+                            [];
+                          return bindings.map((binding) =>
+                            getBindingTokens(binding).join(" "),
+                          );
+                        });
                         const modified = () =>
                           settings.prefs.shortcuts[item.id] !== undefined;
                         return (
@@ -168,7 +176,7 @@ export function ShortcutsSection() {
                                 aria-label={
                                   isRecording()
                                     ? `Recording shortcut for ${item.label}. Press Escape to cancel.`
-                                    : `Change shortcut for ${item.label} (${binding() || "Unassigned"})`
+                                    : `Change shortcut for ${item.label} (${labels().join(" or ") || "Unassigned"})`
                                 }
                                 onClick={(event) => {
                                   event.currentTarget.focus();
@@ -186,22 +194,33 @@ export function ShortcutsSection() {
                                   when={isRecording()}
                                   fallback={
                                     <Show
-                                      when={binding()}
+                                      when={labels().length}
                                       fallback={
                                         <span class="text-[11px] text-muted-foreground italic">
                                           Unassigned
                                         </span>
                                       }
                                     >
-                                      <KbdGroup>
-                                        <For each={binding().split(" ")}>
-                                          {(token) => (
-                                            <Kbd class="transition-colors group-hover:bg-accent group-hover:text-accent-foreground">
-                                              {token}
-                                            </Kbd>
-                                          )}
-                                        </For>
-                                      </KbdGroup>
+                                      <For each={labels()}>
+                                        {(label, index) => (
+                                          <>
+                                            <Show when={index() > 0}>
+                                              <span class="text-[10px] text-muted-foreground">
+                                                or
+                                              </span>
+                                            </Show>
+                                            <KbdGroup>
+                                              <For each={label.split(" ")}>
+                                                {(token) => (
+                                                  <Kbd class="transition-colors group-hover:bg-accent group-hover:text-accent-foreground">
+                                                    {token}
+                                                  </Kbd>
+                                                )}
+                                              </For>
+                                            </KbdGroup>
+                                          </>
+                                        )}
+                                      </For>
                                     </Show>
                                   }
                                 >
