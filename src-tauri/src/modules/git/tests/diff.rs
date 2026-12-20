@@ -347,6 +347,33 @@ fn complete_patches_also_cover_unchanged_lines_and_pure_renames() {
 }
 
 #[test]
+fn raw_paths_are_preserved_for_callers_outside_review() {
+    let mut bytes = raw(&[":100644 000000 4804f74 0000000 D", "removed"]);
+    bytes.pop();
+    let rows = parse_raw_numstat_z(&bytes);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, "removed");
+}
+
+#[test]
+fn a_deleted_conflict_needs_both_numstats() {
+    let mut input = raw(&[
+        ":000000 000000 0000000 0000000 U",
+        "file",
+        ":100644 000000 4804f74 0000000 D",
+        "file",
+        "0\t0\tfile",
+    ]);
+    assert!(parse_raw_numstat_z(&input)[0].approximate);
+    input.extend_from_slice(b"0\t1\tfile\0");
+    let files = parse_raw_numstat_z(&input);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].status, FileStatus::Unmerged);
+    assert!(!files[0].approximate);
+    assert_eq!(totals(&files).removed, 1);
+}
+
+#[test]
 fn a_conflict_and_its_worktree_edit_count_once() {
     let files = parse_raw_numstat_z(&raw(&[
         ":000000 100644 0000000 0000000 U",

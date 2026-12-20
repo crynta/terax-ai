@@ -202,6 +202,69 @@ fn a_skipped_worktree_path_cannot_make_a_checkpoint_comparison_clean() {
 }
 
 #[test]
+fn an_ignored_file_left_on_disk_does_not_hide_its_deletion() {
+    let repo = TestRepo::new();
+    let path = "README.md";
+    repo.write(".git/info/exclude", "README.md\n");
+    repo.git(&["rm", "--cached", path]);
+    let scope = GitDiffScope::Uncommitted;
+    let list = diff_summary(&repo.registry, &repo.path(), &scope, &repo.ws).unwrap();
+    assert_eq!(list.files.len(), 1);
+    let file = crate::modules::git::review_tests::file_diff(&repo, &scope, path);
+    assert_eq!(file.status, FileStatus::Deleted);
+    assert_eq!(file.contents.unwrap().modified, "");
+}
+
+#[test]
+fn a_reused_rename_source_opens_the_untracked_file() {
+    let repo = TestRepo::new();
+    let path = "README.md";
+    repo.git(&["mv", path, "new.md"]);
+    repo.write(path, "replacement\n");
+    let scope = GitDiffScope::Uncommitted;
+    let list = diff_summary(&repo.registry, &repo.path(), &scope, &repo.ws).unwrap();
+    assert!(list
+        .files
+        .iter()
+        .any(|f| f.status == FileStatus::Renamed && f.old_path.as_deref() == Some(path)));
+    let file = crate::modules::git::review_tests::file_diff(&repo, &scope, path);
+    assert_eq!(file.status, FileStatus::Untracked);
+    assert_eq!(file.contents.unwrap().modified, "replacement\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn reviewing_a_symlink_does_not_offer_its_target_as_an_apply_hunk() {
+    let repo = TestRepo::new();
+    std::os::unix::fs::symlink("README.md", repo.root.join("link")).unwrap();
+    let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let scope = resolve_scope(&root, &GitDiffScope::Unstaged).unwrap();
+    let facts = file_facts(&root, &scope, "link", None).unwrap().unwrap();
+    let (review, _) = review_patch(&root, &scope, &facts).unwrap();
+    assert_eq!(review.hunks[0].lines[0].text, b"README.md");
+    assert!(fetch_parsed(&root, &scope, &facts, None)
+        .unwrap()
+        .0
+        .hunks
+        .is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_a_directory_with_a_file_keeps_its_child_deletion_readable() {
+    let repo = TestRepo::new();
+    let path = "folder/child";
+    repo.write(path, "before\n");
+    repo.commit_all("add child");
+    std::fs::remove_file(repo.root.join(path)).unwrap();
+    std::fs::remove_dir(repo.root.join("folder")).unwrap();
+    repo.write("folder", "after\n");
+    let file = crate::modules::git::review_tests::file_diff(&repo, &GitDiffScope::Unstaged, path);
+    assert_eq!(file.status, FileStatus::Deleted);
+    assert_eq!(file.contents.unwrap().original, "before\n");
+}
+
+#[test]
 fn a_staged_deletion_and_its_replacement_need_separate_scopes() {
     let repo = TestRepo::new();
     let path = "README.md";
