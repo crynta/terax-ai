@@ -17,8 +17,17 @@ const TIME_LIMIT: Duration = Duration::from_secs(30);
 const CANCELLED: &str = "Worktree inspection cancelled.";
 static SLOTS: Semaphore = Semaphore::const_new(WORKERS);
 type Key = (String, String);
-type Active = Mutex<HashMap<Key, watch::Sender<bool>>>;
-static ACTIVE: OnceLock<Active> = OnceLock::new();
+
+#[derive(Default)]
+struct Requests {
+    running: HashMap<Key, watch::Sender<bool>>,
+    cancelled: HashMap<Key, Instant>,
+}
+
+fn requests() -> &'static Mutex<Requests> {
+    static REQUESTS: OnceLock<Mutex<Requests>> = OnceLock::new();
+    REQUESTS.get_or_init(Mutex::default)
+}
 
 pub(super) struct Request {
     key: Key,
@@ -37,14 +46,21 @@ impl Request {
             return Err(GitError::Unsupported("Use a short worktree request ID."));
         }
         let key = (owner.to_owned(), id);
-        let mut active = ACTIVE.get_or_init(Active::default).lock().unwrap();
-        if active.len() >= MAX_REQUESTS || active.contains_key(&key) {
+        let mut active = requests().lock().unwrap();
+        if active
+            .cancelled
+            .remove(&key)
+            .is_some_and(|until| until > Instant::now())
+        {
+            return Err(GitError::Unsupported(CANCELLED));
+        }
+        if active.running.len() >= MAX_REQUESTS || active.running.contains_key(&key) {
             return Err(GitError::Unsupported(
                 "Finish or cancel the pending worktree request.",
             ));
         }
         let (send, stop) = watch::channel(false);
-        active.insert(key.clone(), send);
+        active.running.insert(key.clone(), send);
         Ok(Self {
             key,
             job: Job {
@@ -57,19 +73,33 @@ impl Request {
 
 impl Drop for Request {
     fn drop(&mut self) {
-        if let Some(active) = ACTIVE.get() {
-            if let Some(stop) = active.lock().unwrap().remove(&self.key) {
-                stop.send_replace(true);
-            }
+        if let Some(stop) = requests().lock().unwrap().running.remove(&self.key) {
+            stop.send_replace(true);
         }
     }
 }
 
 pub(super) fn cancel(owner: &str, id: Option<&str>) {
-    let Some(active) = ACTIVE.get() else { return };
-    for ((window, key), stop) in active.lock().unwrap().iter() {
-        if window == owner && id.is_none_or(|id| id == key) {
+    let mut active = requests().lock().unwrap();
+    let Some(id) = id else {
+        active.cancelled.retain(|(window, _), _| window != owner);
+        for ((window, _), stop) in &active.running {
+            if window == owner {
+                stop.send_replace(true);
+            }
+        }
+        return;
+    };
+    if !id.is_empty() && id.len() <= 64 {
+        let key = (owner.to_owned(), id.to_owned());
+        if let Some(stop) = active.running.get(&key) {
             stop.send_replace(true);
+        } else {
+            let now = Instant::now();
+            active.cancelled.retain(|_, until| *until > now);
+            if active.cancelled.len() < MAX_REQUESTS {
+                active.cancelled.insert(key, now + TIME_LIMIT);
+            }
         }
     }
 }
@@ -178,6 +208,13 @@ impl Job {
             return Err(GitError::Unsupported(
                 "Git returned too much data to inspect this checkout.",
             ));
+        }
+        if args == super::history::CHECKOUT_CONFIG
+            && output.exit_code == Some(1)
+            && output.stdout.is_empty()
+            && output.stderr.is_empty()
+        {
+            return Ok(Vec::new());
         }
         if output.exit_code == Some(129) && args == super::state::INDEX {
             return self.git(repo, &["ls-files", "-z", "--stage", "--abbrev=4"]);

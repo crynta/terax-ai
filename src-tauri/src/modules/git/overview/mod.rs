@@ -52,12 +52,18 @@ struct Batch {
     selected: Option<String>,
     branches: history::Branches,
     shallow: bool,
-    root_config: bool,
+    checkout_config: bool,
 }
 
 struct Inspection {
     detail: WorktreeDetails,
-    checkout: Option<(PathBuf, Option<history::Upstream>)>,
+    checkout: Option<CheckedCheckout>,
+}
+
+struct CheckedCheckout {
+    dir: PathBuf,
+    id: paths::DirectoryId,
+    upstream: Option<history::Upstream>,
 }
 
 impl Batch {
@@ -81,20 +87,15 @@ impl Batch {
                 ))
             }
         };
+        let checkout_config =
+            catalog.rows.len() > 1 && !job.git(&catalog.repo, history::CHECKOUT_CONFIG)?.is_empty();
         let branches = history::branches(job, &catalog.repo, selected.as_deref())?;
-        let current = catalog.find(&catalog.repo.git_path)?;
-        let root_config = current.access == catalog::WorktreeAccess::Available
-            && catalog
-                .checkout(registry, current)?
-                .1
-                .join("config.worktree")
-                .try_exists()?;
         Ok(Self {
             catalog,
             selected,
             branches,
             shallow,
-            root_config,
+            checkout_config,
         })
     }
 
@@ -126,12 +127,13 @@ impl Batch {
         };
         let mut read = || -> Result<_> {
             let (repo, dir) = self.catalog.checkout(registry, row)?;
+            let id = paths::directory_id(&dir)?;
             let operations = state::operations(&dir)?;
             let upstream = self.branches.upstream(
                 job,
                 &repo,
                 row.branch.as_deref(),
-                self.root_config || dir.join("config.worktree").try_exists()?,
+                self.checkout_config && self.catalog.repo.git_path != repo.git_path,
             )?;
             let mut changes = state::changes(job, &repo, row, self.shallow)?;
             if changes.upstream.as_deref() != upstream.as_ref().map(|u| u.name.as_str()) {
@@ -141,13 +143,14 @@ impl Batch {
                 changes.upstream_divergence = None;
             }
             if self.catalog.checkout(registry, row)?.1 != dir
+                || paths::directory_id(&dir)? != id
                 || operations != state::operations(&dir)?
             {
                 return Err(GitError::Unsupported(CHANGED));
             }
             detail.operations = Some(operations);
             detail.changes = Some(changes);
-            Ok((dir, upstream))
+            Ok(CheckedCheckout { dir, id, upstream })
         };
         let checkout = match read() {
             Ok(value) => Some(value),
@@ -180,16 +183,17 @@ impl Batch {
             if row != self.catalog.find(&detail.path)? {
                 return Err(GitError::Unsupported(CHANGED));
             }
-            if let Some((original, upstream)) = checkout {
+            if let Some(original) = checkout {
                 let (repo, dir) = current.catalog.checkout(registry, row)?;
-                if dir != *original
+                if dir != original.dir
+                    || paths::directory_id(&dir)? != original.id
                     || detail.operations.as_ref() != Some(&state::operations(&dir)?)
                     || current.branches.upstream(
                         job,
                         &repo,
                         row.branch.as_deref(),
-                        current.root_config || dir.join("config.worktree").try_exists()?,
-                    )? != *upstream
+                        current.checkout_config && current.catalog.repo.git_path != repo.git_path,
+                    )? != original.upstream
                 {
                     return Err(GitError::Unsupported(CHANGED));
                 }
@@ -306,6 +310,7 @@ pub async fn git_worktree_size(
             let catalog = Catalog::read(job, &registry, &repo_root, &workspace)?;
             let row = catalog.find(&path)?;
             let (repo, dir) = catalog.checkout(&registry, row)?;
+            let id = paths::directory_id(&dir)?;
             let size = size::measure(
                 job,
                 &registry,
@@ -314,7 +319,10 @@ pub async fn git_worktree_size(
                 size::ENTRY_LIMIT,
             )?;
             let current = Catalog::read(job, &registry, &repo_root, &workspace)?;
-            if current.find(&path)? != row || current.checkout(&registry, row)?.1 != dir {
+            if current.find(&path)? != row
+                || current.checkout(&registry, row)?.1 != dir
+                || paths::directory_id(&dir)? != id
+            {
                 return Err(GitError::Unsupported(CHANGED));
             }
             Ok(size)

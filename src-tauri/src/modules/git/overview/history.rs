@@ -24,6 +24,15 @@ pub(super) fn oid(text: &str) -> bool {
         && !text.bytes().all(|b| b == b'0')
 }
 
+pub(super) const CHECKOUT_CONFIG: &[&str] = &[
+    "config",
+    "--includes",
+    "--name-only",
+    "--null",
+    "--get-regexp",
+    r"^(includeif\..*\.path|extensions\.worktreeconfig)$",
+];
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Upstream {
     reference: String,

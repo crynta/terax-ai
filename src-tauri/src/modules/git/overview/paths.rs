@@ -5,6 +5,52 @@ use std::path::{Component, Path, PathBuf};
 use super::{GitError, Result};
 use crate::modules::git::utils::plain_path;
 
+#[cfg(unix)]
+pub(super) type DirectoryId = (u64, u64, i64, i64);
+
+#[cfg(unix)]
+pub(super) fn directory_id(path: &Path) -> Result<DirectoryId> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_dir() {
+        return Err(GitError::InvalidPath(path.display().to_string()));
+    }
+    Ok((meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()))
+}
+
+#[cfg(windows)]
+pub(super) type DirectoryId = (u64, [u8; 16]);
+
+#[cfg(windows)]
+pub(super) fn directory_id(path: &Path) -> Result<DirectoryId> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
+    };
+    let dir = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = dir.metadata()?;
+    if !meta.is_dir() || is_link(&meta) {
+        return Err(GitError::InvalidPath(path.display().to_string()));
+    }
+    let mut id = FILE_ID_INFO::default();
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            dir.as_raw_handle(),
+            FileIdInfo,
+            std::ptr::from_mut(&mut id).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok((id.VolumeSerialNumber, id.FileId.Identifier))
+}
+
 pub(super) fn is_link(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
