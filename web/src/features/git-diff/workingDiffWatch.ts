@@ -55,7 +55,7 @@ function connect(root: string, env: WorkspaceEnv | null) {
   function unavailable() {
     stop?.();
     stop = undefined;
-    if (!started && readers.size) refresh();
+    if (readers.size) refresh();
   }
 
   void start().catch(unavailable);
@@ -65,8 +65,7 @@ function connect(root: string, env: WorkspaceEnv | null) {
       if (started) read();
     },
     remove(read: Reader) {
-      readers.delete(read);
-      if (readers.size) return false;
+      if (!readers.delete(read) || readers.size) return false;
       clearTimeout(initial);
       off();
       window.removeEventListener("focus", onFocus);
@@ -86,8 +85,9 @@ export function watchWorkingDiff(
   const id = JSON.stringify([distro(env), root]);
   const watch = watches.get(id) ?? connect(root, env);
   watches.set(id, watch);
-  watch.add(read);
+  const listener: Reader = (kinds) => read(kinds);
+  watch.add(listener);
   return () => {
-    if (watch.remove(read)) watches.delete(id);
+    if (watch.remove(listener)) watches.delete(id);
   };
 }

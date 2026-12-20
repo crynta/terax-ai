@@ -143,3 +143,44 @@ it.each(["listen", "register"])(
     expect(stop).toHaveBeenCalledTimes(failure === "listen" ? 0 : 1);
   },
 );
+
+it.each(["rejected", "unavailable"])(
+  "catches up once when a slow registration is %s",
+  async (failure) => {
+    const read = vi.fn();
+    commands.gitWatch.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      if (failure === "rejected") throw new Error("unavailable");
+      return { ...info, watching: false };
+    });
+    const close = watchWorkingDiff("/slow", null, read);
+    try {
+      await vi.advanceTimersByTimeAsync(150);
+      expect(read).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(commands.gitUnwatch).not.toHaveBeenCalled();
+    } finally {
+      close();
+    }
+  },
+);
+
+it("ignores a stale disposer after the checkout reopens", async () => {
+  const first = watchWorkingDiff("/repeat", null, vi.fn());
+  await vi.advanceTimersByTimeAsync(100);
+  first();
+  const close = watchWorkingDiff("/repeat", null, vi.fn());
+  await vi.advanceTimersByTimeAsync(100);
+  first();
+  const last = watchWorkingDiff("/repeat", null, vi.fn());
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    expect(commands.gitUnwatch).toHaveBeenCalledOnce();
+    expect(commands.gitWatch).toHaveBeenCalledTimes(2);
+  } finally {
+    close();
+    last();
+  }
+});
