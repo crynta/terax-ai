@@ -80,6 +80,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh.exe -NoProfile -NonInteractive -File $test
 
+      - name: Windows app lab fixtures
+        if: runner.os == 'Windows'
+        run: |
+          python -B -m unittest discover -s scripts/app-lab -p "test_windows*.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm exec vitest run --root web src/features/bench
+
       - uses: actions/cache@v6
         if: matrix.os == 'macos-latest'
         with:
@@ -210,6 +217,14 @@ jobs:
       - name: Link and run native VT tests
         working-directory: src-tauri
         run: cargo test --locked -p terax-vt -p terax-vt-sys
+
+      - name: Windows app lab isolation
+        if: runner.os == 'Windows'
+        working-directory: src-tauri
+        run: |
+          cargo clippy --locked -p terax --lib --tests --features bench -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p terax --lib --features bench modules::bench::
 
       - name: cargo nextest with native VT
         working-directory: src-tauri

@@ -21,6 +21,8 @@ export type BenchAppApi = {
 
 /** One scenario, as written by scripts/app-lab/run.py into TERAX_BENCH_SCENARIO. */
 export type BenchScenario = {
+  windows?: boolean;
+  manualLifecycle?: boolean;
   name:
     | "tabs"
     | "resize"

@@ -1,8 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { collectDiagnostics } from "./diagnostics";
 import { nativeWindow, reportError, reportPhase } from "./report";
-import { installSmoothProbe, type SmoothSummary } from "./smoothProbe";
+import {
+  installSmoothProbe,
+  type SmoothProbe,
+  type SmoothSummary,
+} from "./smoothProbe";
 import type { BenchAppApi, BenchConfig, BenchScenario } from "./types";
+import { measureWindowsEcho, powerShellReply } from "./windowsEcho";
 
 const pause = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -53,6 +58,11 @@ async function allocateGarbage(): Promise<{
  * and reports phase events to the orchestrator (scripts/app-lab/run.py).
  */
 class ScenarioRun {
+  private readonly driverStartMs = performance.now();
+  private frames?: SmoothProbe;
+  interrupted = false;
+  observingWindow = false;
+
   constructor(
     private readonly reportUrl: string,
     readonly scenario: BenchScenario,
@@ -71,20 +81,24 @@ class ScenarioRun {
   ): Promise<void> {
     for (let attempt = 1; ; attempt++) {
       if (
+        !this.scenario.windows &&
         !this.scenario.unfocused &&
         (this.scenario.name !== "occlusion" || !phase.endsWith("-hidden"))
       )
         await this.ensureFront();
       const app = this.app;
-      const layers = await this.layerTree(phase);
+      const layers = this.scenario.windows ? null : await this.layerTree(phase);
       const { retry } = await reportPhase(this.reportUrl, phase, {
         ...extra,
         ...(layers ? { layers } : {}),
         attempt,
+        interrupted: this.scenario.windows ? this.interrupted : undefined,
         ...(this.scenario.unfocused ? { unfocused: true } : {}),
         refronted: this.refronted,
         diag: collectDiagnostics(app),
       });
+      if (this.interrupted || (this.scenario.windows && retry))
+        throw new Error("Windows sample interrupted");
       if (!retry) return;
       this.refronted += 1;
       await this.native({ cmd: "activate" });
@@ -148,13 +162,24 @@ class ScenarioRun {
     );
     const tab = this.app.tabs.find((t) => t.kind === "terminal");
     if (tab?.kind !== "terminal") throw new Error("no terminal tab after boot");
-    if (this.scenario.prefs?.windowVibrancy !== undefined) {
+    if (
+      !this.scenario.windows &&
+      this.scenario.prefs?.windowVibrancy !== undefined
+    ) {
       await this.app.setWindowVibrancy(this.scenario.prefs.windowVibrancy);
       await pause(1500);
     }
-    await this.frontWindow();
+    if (!this.scenario.windows) await this.frontWindow();
     if (this.app.activeId !== tab.id) await this.select(tab.id);
     await this.sessionReady(tab.activeLeafId);
+    if (this.scenario.windows) {
+      await this.sync("shell-ready", {
+        driverStartMs: this.driverStartMs,
+        sessionReadyMs: performance.now(),
+        ...(await powerShellReply(this.app, tab.activeLeafId, 0)),
+      });
+      await this.frontWindow();
+    }
     return { tabId: tab.id, leafId: tab.activeLeafId };
   }
 
@@ -242,6 +267,7 @@ class ScenarioRun {
         width: size.width,
         height: size.height,
       });
+    if (this.scenario.windows) return;
     const front = await this.native({ cmd: "activate" });
     if (!front.ok)
       throw new Error("benchmark window could not become key and active");
@@ -260,6 +286,18 @@ class ScenarioRun {
   }
 
   refronted = 0;
+
+  startFrames() {
+    if (!this.scenario.windows) return;
+    this.frames = installSmoothProbe();
+    this.frames.start();
+  }
+
+  stopFrames() {
+    const smooth = this.frames?.stop();
+    this.frames = undefined;
+    return smooth;
+  }
 
   /**
    * With `scenario.gc`, asks WebKit for a full garbage collection (WKProcessPool testing SPI) and
@@ -376,8 +414,34 @@ async function tabsScenario(run: ScenarioRun): Promise<void> {
   await run.select(home);
   await pause(5000);
   await run.sync("setup", { variant: kinds, cycles, dwellMs, order, leaves });
+  if (scenario.windows && scenario.manualLifecycle) {
+    run.observingWindow = true;
+    await run.waitFor(() => document.hidden, "manual minimize", 60_000);
+    await pause(5000);
+    if (!document.hidden)
+      throw new Error("Restored before the background sample");
+    await run.sync("minimized");
+    await run.waitFor(
+      () => !document.hidden && document.hasFocus(),
+      "manual restore",
+      60_000,
+    );
+    await pause(1000);
+    await run.sync("restored");
+    await run.waitFor(
+      () => run.app.tabs.length === 1 && run.app.activeId === first.tabId,
+      "closing the synthetic agent tabs",
+      120_000,
+    );
+    run.observingWindow = false;
+    await pause(2000);
+    await run.sync("closed");
+    await run.settle();
+    return;
+  }
   await pause(2000);
   await run.sync("baseline", { cycle: 0, tab: home });
+  run.startFrames();
   for (let cycle = 1; cycle <= cycles; cycle++) {
     const target = order[((scenario.holdTab ?? 0) + cycle) % order.length];
     const switchedAt = Date.now();
@@ -392,7 +456,7 @@ async function tabsScenario(run: ScenarioRun): Promise<void> {
       switchedAt,
     });
   }
-  await run.sync("cycles-complete");
+  await run.sync("cycles-complete", { smooth: run.stopFrames() });
   await run.settle();
 }
 
@@ -405,7 +469,13 @@ async function smoothly<T>(
 ): Promise<{ result: T; smooth: SmoothSummary }> {
   const probe = installSmoothProbe();
   probe.start();
-  const result = await gesture();
+  let result: T;
+  try {
+    result = await gesture();
+  } catch (error) {
+    probe.stop();
+    throw error;
+  }
   // The final size lands when the gesture is over: wait for every grid to have it.
   const ended = performance.now();
   let settleMs = 0;
@@ -465,12 +535,14 @@ async function splitLayout(
     run.write(leafId, "echo ready again\r");
     await pause(800);
   };
-  await fill(first.leafId, kinds[0] === "b");
+  if (run.scenario.windows) await run.startAgent(first.leafId);
+  else await fill(first.leafId, kinds[0] === "b");
   const second = await run.app.splitActivePane(first.tabId, dir);
   if (second === null) throw new Error("split refused");
   await pause(800);
   await run.sessionReady(second);
-  if (kinds[1] === "s") await fill(second, false);
+  if (run.scenario.windows) await run.startAgent(second, "--seed 2");
+  else if (kinds[1] === "s") await fill(second, false);
   else await run.startAgent(second, "--history 3000");
   await pause(2000);
   return {
@@ -483,6 +555,7 @@ async function splitLayout(
 
 /** Copies of the shell prompt and of the agent's live region in the scrollback of both panes. */
 async function duplicates(run: ScenarioRun, layout: SplitLayout) {
+  if (run.scenario.windows) return undefined;
   const count = (lines: string[], needle: string) =>
     lines.filter((line) => line.includes(needle)).length;
   const [shell, other] = await Promise.all(
@@ -720,7 +793,7 @@ async function agentsSteadyScenario(run: ScenarioRun): Promise<void> {
   const { scenario } = run;
   const durationS = scenario.durationS ?? 60;
   const warmupS = scenario.warmupS ?? 5;
-  const hidden = scenario.hiddenAgents ?? 6;
+  const hidden = scenario.hiddenAgents ?? (scenario.windows ? 9 : 6);
   const first = await run.booted();
   await run.startAgent(first.leafId);
   for (let i = 0; i < hidden; i++)
@@ -729,9 +802,13 @@ async function agentsSteadyScenario(run: ScenarioRun): Promise<void> {
   await pause(warmupS * 1000);
   await run.sync("setup-complete", { hiddenAgents: hidden });
   await run.sync("measure-start", { durationS });
+  run.startFrames();
   const start = performance.now();
   await pause(durationS * 1000);
-  await run.sync("measure-end", { elapsedMs: performance.now() - start });
+  await run.sync("measure-end", {
+    elapsedMs: performance.now() - start,
+    smooth: run.stopFrames(),
+  });
   await run.collectGarbage();
 }
 
@@ -782,14 +859,19 @@ function applyIdleProbe(probe: string | undefined): void {
 async function idleScenario(run: ScenarioRun): Promise<void> {
   const durationS = run.scenario.durationS ?? 30;
   const warmupS = run.scenario.warmupS ?? 5;
-  await run.booted();
-  applyIdleProbe(run.scenario.probe);
+  const first = await run.booted();
+  if (!run.scenario.windows) applyIdleProbe(run.scenario.probe);
   await pause(warmupS * 1000);
   await run.sync("setup-complete");
   await run.sync("measure-start", { durationS });
   const start = performance.now();
-  await run.ticks(durationS, run.scenario.tickS);
+  await run.ticks(
+    durationS,
+    run.scenario.windows ? undefined : run.scenario.tickS,
+  );
   await run.sync("measure-end", { elapsedMs: performance.now() - start });
+  if (run.scenario.windows)
+    await run.sync("echo", await measureWindowsEcho(run.app, first.leafId));
   await run.collectGarbage();
 }
 
@@ -802,14 +884,17 @@ async function expandExplorer(run: ScenarioRun, suffixes: string[]) {
   const expanded: string[] = [];
   for (const suffix of suffixes) {
     const find = () =>
-      [
-        ...document.querySelectorAll<HTMLElement>(
-          `[data-fs-path$="/${suffix}"]`,
-        ),
-      ].sort(
-        (a, b) =>
-          (a.dataset.fsPath ?? "").length - (b.dataset.fsPath ?? "").length,
-      )[0];
+      [...document.querySelectorAll<HTMLElement>("[data-fs-path]")]
+        .filter(({ dataset }) => {
+          const path = dataset.fsPath ?? "";
+          return (
+            run.scenario.windows ? path.replaceAll("\\", "/") : path
+          ).endsWith(`/${suffix}`);
+        })
+        .sort(
+          (a, b) =>
+            (a.dataset.fsPath ?? "").length - (b.dataset.fsPath ?? "").length,
+        )[0];
     try {
       await run.waitFor(() => find() !== undefined, suffix, 8000);
     } catch {
@@ -833,20 +918,27 @@ async function fsChurnScenario(run: ScenarioRun): Promise<void> {
   const durationS = scenario.durationS ?? 600;
   const warmupS = scenario.warmupS ?? 5;
   const first = await run.booted();
-  await run.sessionReady(first.leafId);
-  run.write(first.leafId, `${DEV_SERVER}\r`);
-  for (let i = 0; i < 2; i++) await run.newShellTab();
-  await run.select(first.tabId);
-  const expanded = await expandExplorer(run, [
-    "src-tauri",
-    "src-tauri/src",
-    ...(scenario.fsSourceDirs ?? [
-      "web",
-      "web/src",
-      "web/src/features",
-      "web/src/features/explorer",
-    ]),
-  ]);
+  if (!scenario.windows) {
+    await run.sessionReady(first.leafId);
+    run.write(first.leafId, `${DEV_SERVER}\r`);
+    for (let i = 0; i < 2; i++) await run.newShellTab();
+    await run.select(first.tabId);
+  }
+  const expanded = await expandExplorer(
+    run,
+    scenario.windows
+      ? (scenario.fsSourceDirs ?? [])
+      : [
+          "src-tauri",
+          "src-tauri/src",
+          ...(scenario.fsSourceDirs ?? [
+            "web",
+            "web/src",
+            "web/src/features",
+            "web/src/features/explorer",
+          ]),
+        ],
+  );
   await pause(warmupS * 1000);
   await run.sync("setup-complete", { expanded });
   await run.sync("measure-start", { durationS, churn: true });
@@ -1068,15 +1160,39 @@ export async function startBenchDriver(app: BenchAppApi): Promise<void> {
   if (!config?.scenario || !config.reportUrl) return;
   started = true;
   const run = new ScenarioRun(config.reportUrl, config.scenario, app);
+  const interrupt = () => {
+    if (!run.observingWindow) run.interrupted = true;
+  };
   try {
-    await pause(1500);
-    await run.sync("blank", { identifier: config.identifier });
+    if (config.scenario.windows) {
+      if (
+        !["idle", "agents-steady", "tabs", "split-drag", "fs-churn"].includes(
+          config.scenario.name,
+        )
+      )
+        throw new Error("Unsupported Windows scenario");
+      await run.waitFor(
+        () => !document.hidden && document.hasFocus(),
+        "initial Windows app focus",
+        10_000,
+      );
+      window.addEventListener("blur", interrupt);
+      document.addEventListener("visibilitychange", interrupt);
+    } else {
+      await pause(1500);
+      await run.sync("blank", { identifier: config.identifier });
+    }
     await SCENARIOS[config.scenario.name](run);
     await run.sync("done");
   } catch (error) {
     console.error("[bench] scenario failed:", error);
     await reportError(config.reportUrl, error);
   } finally {
+    if (config.scenario.windows) {
+      window.removeEventListener("blur", interrupt);
+      document.removeEventListener("visibilitychange", interrupt);
+    }
+    run.stopFrames();
     await invoke("bench_exit").catch(() => undefined);
   }
 }

@@ -1,0 +1,134 @@
+"""Qualify Windows app lab events. Keep only the measurements used in the report."""
+
+import math
+from statistics import median
+
+
+def require(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def number(value):
+    return type(value) in (float, int) and math.isfinite(value) and value >= 0
+
+
+def distribution(value):
+    n, low, high = (value[key] for key in ("n", "p50", "p95"))
+    require(type(n) is int and n >= 0 and number(low) and number(high) and low <= high,
+            "Invalid latency or frame distribution")
+    return {"n": n, "p50": low, "p95": high}
+
+
+def phase(event, app_pid, scenario):
+    label = event["phase"]
+    require(label != "error", "The page rejected the scenario")
+    native = event["native"]
+    diag = event["diag"]
+    require(native["hostPid"] == app_pid and type(native["browserPid"]) is int and native["browserPid"] > 0,
+            "The event came from a different host")
+    manual = scenario.get("manualLifecycle", False)
+    background = manual and label == "minimized"
+    require(not event["interrupted"] and event["refronted"] == 0, "The run was interrupted")
+    if background:
+        require(native["minimized"] and diag["visibility"] == "hidden", "The window was not minimized")
+    else:
+        require(native["key"] and native["visible"] and not native["minimized"]
+                and diag["hasFocus"] and diag["visibility"] == "visible", "The run lost focus or visibility")
+    scale = native["scale"]
+    require(number(scale) and scale > 0 and abs(diag["devicePixelRatio"] - scale) < 0.01,
+            "Display scale changed")
+    if label != "shell-ready" and not background:
+        require(abs(native["width"] - 1200 * scale) <= 1 and abs(native["height"] - 800 * scale) <= 1,
+                "The window did not keep its requested size")
+    sessions = diag["ghosttySessions"]
+    closed = manual and label in ("closed", "end+10s", "end+30s", "done")
+    expected = 1 if label == "shell-ready" or closed else {
+        "tabs": 10, "agents-steady": 10, "split-drag": 2,
+    }.get(scenario["name"], 1)
+    visible = sum(s["visible"] for s in sessions)
+    require(len(sessions) == expected
+            and len({s["pty"] for s in sessions}) == expected
+            and all(type(s["pty"]) is int and s["pty"] > 0 and not s["shellExited"]
+                    and not s["startupError"] and not s["rendererError"] for s in sessions)
+            and (background or visible == (2 if expected == 2 else 1)), "The live PTY layout changed")
+    if label.startswith("switch-"):
+        require(any(tab["active"] and tab["id"] == event["tab"] for tab in diag["tabs"]),
+                "The requested tab was not active")
+    if label == "setup-complete" and scenario["name"] == "fs-churn":
+        require(event["expanded"] == scenario["fsSourceDirs"], "The fixture folders were not visible")
+    result = {
+        "phase": label, "ptys": expected, "visible": visible, "scale": scale,
+        "width": native["width"], "height": native["height"], "webview2": native["webview2"],
+        "renderer": diag["renderer"]["resolved"], "backends": sorted({s["backend"] for s in sessions}),
+    }
+    if label == "shell-ready":
+        points = [event[k] for k in ("driverStartMs", "sessionReadyMs", "inputMs", "observedMs", "uptimeMs")]
+        require(all(number(t) for t in points) and points == sorted(points), "Invalid startup times")
+        result["webview"] = {k: event[k] for k in
+                             ("driverStartMs", "sessionReadyMs", "inputMs", "observedMs", "bufferReads")}
+    if label == "echo":
+        for key in ("bufferMs", "nextRafMs"):
+            result[key] = distribution(event[key])
+            require(result[key]["n"] == 30, "Incomplete echo measurement")
+        require(event["bufferReads"] >= 30, "Incomplete buffer observations")
+        result["bufferReads"] = event["bufferReads"]
+    if event.get("smooth"):
+        frames = event["smooth"]
+        result["frames"] = {key: distribution(frames[key]) for key in
+                            ("frameIntervalMs", "rafIntervalMs", "frameCostMs", "rectLagMs")}
+    return result
+
+
+def phases(scenario):
+    name = scenario["name"]
+    if scenario.get("manualLifecycle"):
+        body = ["setup", "minimized", "restored", "closed", "end+10s", "end+30s"]
+    elif name == "tabs":
+        moves = [f"switch-{i + 1}" for i in range(scenario["cycles"])]
+        body = ["setup", "baseline", *moves, "cycles-complete", "end+10s", "end+30s"]
+    elif name == "split-drag":
+        moves = [f"drag-{i + 1}" for i in range(scenario["cycles"])]
+        body = ["setup", "baseline", *moves, "resize-settled", "end+10s", "end+30s"]
+    else:
+        body = ["setup-complete", "measure-start", "measure-end"]
+        if name == "idle":
+            body.append("echo")
+    return ["shell-ready", *body, "done"]
+
+
+def metrics(scenario, samples, series):
+    require([s["phase"] for s in samples] == phases(scenario), "Missing or out-of-order lab phases")
+    by_name = {s["phase"]: s for s in samples}
+    if scenario.get("manualLifecycle"):
+        first, last = by_name["end+10s"], by_name["end+30s"]
+    else:
+        first = by_name.get("measure-start", by_name.get("baseline"))
+        last = next(by_name[key] for key in ("measure-end", "cycles-complete", "resize-settled") if key in by_name)
+    duration = last["elapsedS"] - first["elapsedS"]
+    require(duration > 0 and ("durationS" not in scenario or
+            scenario["durationS"] - 0.1 <= duration <= scenario["durationS"] + 2),
+            "Interrupted measurement interval")
+    require(all(s["scale"] == first["scale"] and s["webview2"] == first["webview2"]
+                and s["renderer"] == first["renderer"] for s in samples),
+            "Environment changed during measurement")
+    interval = [row for row in series if first["elapsedS"] < row["elapsedS"] < last["elapsedS"]]
+    points = [first, *interval, last]
+    require(len(interval) >= 2 and max(b["elapsedS"] - a["elapsedS"] for a, b in zip(points, points[1:])) < 2.5,
+            "The process sampler missed an interval")
+    cpu = last["cpuSeconds"] - first["cpuSeconds"]
+    require(cpu >= 0, "Invalid process CPU time")
+    end = by_name.get("end+30s", last)
+    costs = [row["sampleMs"] for row in series] + [s["sampleMs"] for s in samples]
+    active = {
+        "elapsedS": round(duration, 3), "cpuPercentOneCore": round(100 * cpu / duration, 3),
+        "peakPrivateBytes": max(s["privateBytes"] for s in points),
+        "peakProcesses": max(s["processCount"] for s in points),
+        "peakHandles": max(s["handles"] for s in points),
+        "startPhase": first["phase"], "endPhase": end["phase"], "endPrivateBytes": end["privateBytes"],
+        "endHandles": end["handles"], "endProcesses": end["processCount"],
+        "sampleMs": {"n": len(costs), "p50": median(costs), "p95": sorted(costs)[math.ceil(.95 * len(costs)) - 1]},
+    }
+    if "echo" in by_name:
+        active.update({key: by_name["echo"][key] for key in ("bufferMs", "nextRafMs", "bufferReads")})
+    return active

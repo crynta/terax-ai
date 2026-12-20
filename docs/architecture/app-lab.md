@@ -11,7 +11,68 @@ Nothing of it ships. The Rust side is behind the cargo feature `bench`, the fron
 lazy chunk and every bench-only string are removed before bundling). `web/src/app/tests/dist-budget.test.ts`
 builds the normal frontend and fails if any `bench` chunk or marker string is emitted.
 
-## Running
+## Windows
+
+Use a disposable Windows VM with a clean local account named `TeraxLab` or
+Windows Sandbox. Start in `cmd.exe /d` so the account has no PowerShell
+history yet. Use a fresh clone on the profile drive, with Node 24, Python
+3.11+, WebView2, Git, the Windows build prerequisites and the provisioned
+native VT tools. Install the locked dependencies with pnpm. Leave enough
+room on the desktop for a 1200 by 800 logical pixel window.
+
+```cmd
+python -B scripts/app-lab/windows.py --run --scenario idle
+```
+
+The first invocation builds a release binary and CLI for the checked-out
+revision. Later runs use the same binary after checking its digest. Both
+the runner and the host check the Windows account and known folders. Each
+launch has new app data, a WebView2 folder and a generated project. The
+PowerShell history, shell integration and control files belong to the
+disposable account. Keep the VM dedicated to these runs, with no installed
+Terax, user profiles, credentials or other workloads. Discard it afterwards.
+
+| Scenario | Workload |
+|---|---|
+| `idle` | One shell for 30 seconds, then 30 PowerShell responses |
+| `agents-steady` | Ten simulated agents for 60 seconds, one visible |
+| `tabs` | Thirty switches between ten busy terminals |
+| `split-drag` | Three six-second divider drags between two busy terminals |
+| `fs-churn` | A separate writer edits synthetic source files and generates build output |
+| `lifecycle` | Manual minimize, restore, tab closure and return to idle |
+
+Keep the window in front and leave input alone during automatic runs. For
+`lifecycle`, wait until all ten tabs have opened and the first shell has
+been active for ten seconds. Minimize the lab for ten seconds. Restore it,
+wait three seconds, then close only the nine simulated agent tabs using
+the app's controls. Leave the first shell visible until the lab exits.
+Only the last 20 seconds of the 30-second idle tail count toward CPU in
+this manual run. Keep manual results separate.
+
+The runner writes a local `report.json` under `%USERPROFILE%\TeraxAppLab`.
+Launch starts just before process creation. First-shell latency estimates
+when the page first read a computed PowerShell answer, using the two
+clocks reported at the phase boundary. This includes focus and readiness
+checks at up to 50 ms intervals. Report arrival is recorded separately.
+Echo samples run from submission through buffer observation and the next
+animation callback. The report includes read counts, frame intervals and
+process sampling cost. Physical presentation, energy and GPU use are
+unavailable.
+
+The runner verifies the browser PID and profile on every phase. It samples
+the job once per second and at each phase, including WebView2, PTYs and
+helpers. CPU includes exited children. 100% is one logical core. Peaks
+are sampled. Only private bytes are summed. Working sets stay per process
+because pages can be shared. The external churn writer is excluded.
+
+For comparison, use the same lab patch on public main and the candidate.
+Keep the first launch of each separate, warm up, then alternate revisions
+for at least three runs each. Keep the window, scale, runtime, renderer
+and workload fixed. Compare medians, p95s and ranges across qualified
+runs. Discard interrupted runs and exclude build time. Keep raw reports
+local. The runner exits on missing samples or surviving processes.
+
+## Running on macOS
 
 ```sh
 # one scenario against this checkout (builds the bench app first; release, private target dir)

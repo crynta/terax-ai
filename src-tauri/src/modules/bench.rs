@@ -713,7 +713,13 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+#[path = "bench/windows.rs"]
+mod platform;
+#[cfg(windows)]
+pub(crate) use platform::isolate;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use super::*;
 
@@ -722,7 +728,7 @@ mod platform {
         _window: WebviewWindow,
         _action: WindowAction,
     ) -> Result<Value, String> {
-        Err("bench window control is implemented for macOS only".to_string())
+        Err("bench window control is unavailable on this platform".to_string())
     }
 }
 
