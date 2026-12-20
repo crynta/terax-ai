@@ -10,8 +10,12 @@ import { GitDiffPane } from "../GitDiffPane";
 const commands = vi.hoisted(() => ({
   gitDiffContent: vi.fn(),
   gitCommitFileDiff: vi.fn(),
+  gitWatch: vi.fn(),
+  gitUnwatch: vi.fn(),
 }));
+const events = vi.hoisted(() => ({ listen: vi.fn() }));
 vi.mock("@/core/commands", () => ({ commands }));
+vi.mock("@tauri-apps/api/event", () => events);
 vi.mock("@/core/fonts", () => ({ detectMonoFontFamily: () => "monospace" }));
 
 type WorkingTab = Extract<Tab, { kind: "git-diff" }>;
@@ -49,6 +53,15 @@ const textDiff: GitDiffContentResult = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  events.listen.mockResolvedValue(vi.fn());
+  commands.gitWatch.mockResolvedValue({
+    watching: false,
+    repo: "/repo",
+    watchedDirs: 0,
+    truncated: false,
+    reason: null,
+  });
+  commands.gitUnwatch.mockResolvedValue(null);
   vi.stubGlobal("matchMedia", () =>
     Object.assign(new EventTarget(), { matches: false }),
   );
