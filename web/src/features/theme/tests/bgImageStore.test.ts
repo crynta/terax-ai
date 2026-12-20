@@ -91,11 +91,9 @@ it("closes a blocked connection that succeeds after rejection", async () => {
   expect(db.close).toHaveBeenCalledOnce();
 });
 
-it("preserves an APNG after a large ancillary chunk", async () => {
-  const { put, tx } = imageStore();
-  const { importBgImageFromFile } = await import("../bgImageStore");
+async function pngWithAnimationControl() {
   const { File } = await import("node:buffer");
-  const png = new File(
+  return new File(
     [
       new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
       new Uint8Array([0, 0, 16, 0]),
@@ -107,11 +105,32 @@ it("preserves an APNG after a large ancillary chunk", async () => {
     ],
     "animated.png",
     { type: "image/png" },
-  );
-  const result = importBgImageFromFile(png as unknown as globalThis.File);
+  ) as unknown as globalThis.File;
+}
+
+it("preserves an APNG after a large ancillary chunk", async () => {
+  const { put, tx } = imageStore();
+  const { importBgImageFromFile } = await import("../bgImageStore");
+  const close = vi.fn();
+  vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue({ close }));
+  const png = await pngWithAnimationControl();
+  const result = importBgImageFromFile(png);
   await vi.waitFor(() => expect(put).toHaveBeenCalledOnce());
+  expect(createImageBitmap).toHaveBeenCalledWith(png);
+  expect(close).toHaveBeenCalledBefore(put);
   tx.oncomplete?.();
   const { blob } = await result;
   expect(blob.type).toBe("image/apng");
   expect(blob.size).toBe(png.size);
+});
+
+it("rejects an undecodable animated PNG before storage", async () => {
+  const { open } = imageStore();
+  const { importBgImageFromFile } = await import("../bgImageStore");
+  vi.stubGlobal("createImageBitmap", vi.fn().mockRejectedValue(new Error()));
+  const png = await pngWithAnimationControl();
+  await expect(importBgImageFromFile(png)).rejects.toThrow(
+    "This image couldn't be decoded.",
+  );
+  expect(open).not.toHaveBeenCalled();
 });

@@ -110,18 +110,23 @@ async function isAnimatedPng(blob: Blob): Promise<boolean> {
   if (
     view.byteLength < PNG_SIGNATURE.length ||
     PNG_SIGNATURE.some((byte, i) => view.getUint8(i) !== byte)
-  ) return false;
+  )
+    return false;
   let offset = PNG_SIGNATURE.length;
   while (offset + 12 <= blob.size) {
     if (offset + 8 > start + view.byteLength) {
       start = offset;
-      view = new DataView(await blob.slice(start, start + blockSize).arrayBuffer());
+      view = new DataView(
+        await blob.slice(start, start + blockSize).arrayBuffer(),
+      );
     }
     const index = offset - start;
     const length = view.getUint32(index);
     const end = offset + length + 12;
     if (end > blob.size) return false;
-    const type = String.fromCharCode(...new Uint8Array(view.buffer, index + 4, 4));
+    const type = String.fromCharCode(
+      ...new Uint8Array(view.buffer, index + 4, 4),
+    );
     if (type === "acTL") return length === 8;
     if (type === "IDAT" || type === "IEND") return false;
     offset = end;
@@ -132,7 +137,8 @@ async function isAnimatedPng(blob: Blob): Promise<boolean> {
 async function isAnimated(blob: Blob): Promise<boolean> {
   const t = blob.type.toLowerCase();
   if (t === "image/gif" || t === "image/apng") return true;
-  if (t === "image/png" && blob.size <= MAX_STATIC_BYTES) return isAnimatedPng(blob);
+  if (t === "image/png" && blob.size <= MAX_STATIC_BYTES)
+    return isAnimatedPng(blob);
   if (t !== "image/webp") return false;
   const head = new Uint8Array(
     await blob.slice(0, WEBP_SNIFF_BYTES).arrayBuffer(),
@@ -166,20 +172,14 @@ export async function importBgImageFromFile(file: File): Promise<{ id: string; b
     );
   }
   if (animated) {
-    const blob = file.slice(
-      0,
-      file.size,
-      file.type.toLowerCase() === "image/png" ? "image/apng" : file.type,
-    );
+    const type = file.type.toLowerCase();
+    const png = type === "image/png" || type === "image/apng";
+    if (png) (await decodeImage(file)).close();
+    const blob = file.slice(0, file.size, png ? "image/apng" : file.type);
     await putBgImage(id, blob);
     return { id, blob };
   }
-  let bitmap: ImageBitmap;
-  try {
-    bitmap = await createImageBitmap(file);
-  } catch {
-    throw new Error("This image couldn't be decoded. Try a different file.");
-  }
+  const bitmap = await decodeImage(file);
   const { width, height } = bitmap;
   const scale = Math.min(1, MAX_DIM / Math.max(width, height));
   const targetW = Math.max(1, Math.round(width * scale));
@@ -190,6 +190,14 @@ export async function importBgImageFromFile(file: File): Promise<{ id: string; b
     return { id, blob };
   } finally {
     bitmap.close();
+  }
+}
+
+async function decodeImage(file: Blob): Promise<ImageBitmap> {
+  try {
+    return await createImageBitmap(file);
+  } catch {
+    throw new Error("This image couldn't be decoded. Try a different file.");
   }
 }
 
