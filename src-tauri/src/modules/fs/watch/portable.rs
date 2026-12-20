@@ -103,6 +103,27 @@ mod tests {
     use super::*;
     use notify::event::{DataChange, Flag, ModifyKind, RenameMode};
 
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_editor_registration_covers_the_git_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::fs::canonicalize(dir.path()).unwrap();
+        let key = to_canon(&path);
+        let mut set = WatchSet::default();
+        assert!(set.add_dir(key.clone(), path));
+        assert!(!set.add_dir(key.clone(), PathBuf::from(&key)));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut backend = Notify::new(Sink {
+            tx,
+            dirs: Default::default(),
+            index: Default::default(),
+        })
+        .unwrap();
+        backend.sync(&set);
+        assert!(backend.covers(&[PathBuf::from(&key)]));
+        assert!(!backend.covers(&[dir.path().join("unwatched")]));
+    }
+
     #[test]
     fn only_certain_non_ignore_content_edits_skip_listing_checks() {
         let edit = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)))

@@ -119,6 +119,27 @@ fn watch_setup_includes_folders_created_before_the_backend_is_ready() {
 }
 
 #[test]
+fn watch_setup_includes_branch_namespaces_created_during_registration() {
+    let repo = Arc::new(TestRepo::new());
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    let namespace = repo.root.join(".git/refs/heads/feature");
+    let during = repo.clone();
+    *host.before_watch.lock().unwrap() = Some(Box::new(move || {
+        during.git(&["switch", "-c", "feature/topic"]);
+    }));
+    let info = engine.subscribe(key.clone(), layout);
+    assert!(info.watching && !info.truncated);
+    assert!(host.watched.lock().unwrap().contains(&namespace));
+    assert!(events(&host).is_empty());
+    repo.git(&["update-ref", "HEAD", "HEAD^"]);
+    engine.flush(touched(&[&to_canon(namespace)]));
+    assert_eq!(events(&host), vec![vec!["head", "refs"]]);
+    engine.unsubscribe(&key);
+    assert!(host.watched.lock().unwrap().is_empty());
+}
+
+#[test]
 fn watch_setup_uses_the_tip_visible_at_registration_completion() {
     let repo = Arc::new(TestRepo::new());
     repo.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
@@ -166,6 +187,15 @@ fn watch_setup_refreshes_a_staged_rename_after_commit_and_after_undo() {
     let staged = read();
     assert_eq!(staged.original_content, "original\n");
     assert_eq!(staged.modified_content, staged.original_content);
+    repo.git(&["restore", "--staged", "--", "before.txt"]);
+    let added = read();
+    assert!(added.original_content.is_empty());
+    assert_eq!(added.modified_content, "original\n");
+    repo.git(&["add", "-u", "--", "before.txt"]);
+    assert_eq!(read().original_content, "original\n");
+    repo.write("after.txt", "unrelated replacement\n");
+    repo.git(&["add", "after.txt"]);
+    assert!(read().original_content.is_empty());
     repo.commit_all("rename");
     let clean = read();
     assert_eq!(clean.original_content, clean.modified_content);
