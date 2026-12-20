@@ -931,9 +931,6 @@ export function getModelContextLimit(
 
 type ContextLimitEndpoint = { id: string; contextLimit?: number | null };
 
-/** The context window configured on the endpoint behind a compat model id.
- *  Named endpoints carry their own limit; the legacy global override only
- *  applies to the generic OpenAI-compatible model. */
 export function endpointContextLimit(
   modelId: string | undefined,
   endpoints: readonly ContextLimitEndpoint[] | undefined,
