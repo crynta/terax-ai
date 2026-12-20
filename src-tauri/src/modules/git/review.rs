@@ -838,7 +838,12 @@ fn review_patch(
     if file.binary || file.submodule {
         return Ok((ParsedFileDiff::default(), false));
     }
-    let (patch, cut) = fetch_parsed(repo, scope, facts, file.old_path.as_deref())?;
+    let (mut patch, cut) = fetch_parsed(repo, scope, facts, file.old_path.as_deref())?;
+    // A type change can be split into deletion and addition sections.
+    if !cut && file.status == FileStatus::TypeChanged && !patch.matches_counts(file) {
+        patch.incomplete = true;
+        return Ok((patch, true));
+    }
     if !cut
         && matches!(
             file.status,
