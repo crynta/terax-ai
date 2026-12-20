@@ -11,8 +11,6 @@ pub const MAX_PANES_PER_TAB: usize = 4;
 pub struct TerminalTab {
     pub tree: PaneNode,
     pub active_leaf_id: LeafId,
-    /// Echoed in space snapshots, never persisted. Several focus changes can
-    /// share a snapshot, including a round trip back to the same leaf.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_focus_request: Option<u32>,
     pub cwd: Option<String>,
@@ -519,7 +517,6 @@ impl Workspace {
                 leaf_id,
                 request_id,
             } => {
-                // Tauri dispatches the commands on separate blocking workers.
                 if request_id.is_some() && request_id <= terminal.last_focus_request {
                     return Ok(None);
                 }

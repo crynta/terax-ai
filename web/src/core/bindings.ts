@@ -2869,10 +2869,6 @@ export type TerminalTab = TerminalTab_Serialize | TerminalTab_Deserialize;
 export type TerminalTab_Deserialize = {
 	tree: PaneNode_Deserialize,
 	activeLeafId: number,
-	/**
-	 *  Echoed in space snapshots, never persisted. Several focus changes can
-	 *  share a snapshot, including a round trip back to the same leaf.
-	 */
 	lastFocusRequest?: number | null,
 	cwd?: string | null,
 	blocks: boolean,
@@ -2883,10 +2879,6 @@ export type TerminalTab_Deserialize = {
 export type TerminalTab_Serialize = {
 	tree: PaneNode_Serialize,
 	activeLeafId: number,
-	/**
-	 *  Echoed in space snapshots, never persisted. Several focus changes can
-	 *  share a snapshot, including a round trip back to the same leaf.
-	 */
 	lastFocusRequest?: number,
 	cwd: string | null,
 	blocks: boolean,

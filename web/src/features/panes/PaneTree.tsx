@@ -285,7 +285,6 @@ function TerminalNode(props: { node: PaneNode; terminal: TerminalProps }) {
   );
 }
 
-// A pane tree can remount while a focus command is still in flight.
 let focusRequestId = 0;
 
 function TerminalTree(props: {
@@ -297,7 +296,6 @@ function TerminalTree(props: {
   onVisibleLeavesChanged?(tabId: number, ids: readonly number[]): void;
 }) {
   let element!: HTMLDivElement;
-  // Don't hand keyboard input to an older target while a newer request is in flight.
   const [activeLeafId, setActiveLeafId] = createSignal(
     untrack(() => props.tab.activeLeafId),
   );
@@ -362,8 +360,6 @@ function TerminalTree(props: {
     pendingFocus = pending;
     setMaximizedLeaf((id) => (id === leafId ? id : undefined));
     void send(pending).then((focused) => {
-      // Success only means Rust accepted the request. The space snapshot
-      // acknowledging it may arrive on either side of the command reply.
       if (focused || pendingFocus !== pending) return;
       pendingFocus = undefined;
       syncFocus(props.tab.tree, props.tab.activeLeafId);
