@@ -1677,8 +1677,6 @@ fn target_for_model(
             provider.label
         )));
     }
-    // A blank completion model means "no explicit choice": fall back to the
-    // model configured for this provider's server.
     let model_id = completion_model
         .filter(|id| !id.trim().is_empty())
         .or(model_id)
