@@ -206,6 +206,14 @@ function Explorer(props: Props & { scope: Scope }) {
     const next = treeRows(meta, explorer.nodes(), edit());
     return previous && equalTreeRows(previous, next) ? previous : next;
   });
+  const editKey = () => {
+    const current = edit();
+    if (!current) return;
+    return rowKey({
+      kind: current.kind === "rename" ? "entry" : "create",
+      path: current.path,
+    });
+  };
   const node = (path: string) => explorer.nodes()[path];
   const isDirectory = (path: string) =>
     path === root() || node(path)?.entry?.kind === "dir";
@@ -1116,10 +1124,7 @@ function Explorer(props: Props & { scope: Scope }) {
         getKey={rowKey}
         rowHeight={24}
         overscan={8}
-        keepMounted={(row) =>
-          row.kind === "create" ||
-          (edit()?.kind === "rename" && edit()?.path === row.path)
-        }
+        keepMountedKey={editKey()}
         role="tree"
         tabindex={0}
         onKeyDown={keyDown}
