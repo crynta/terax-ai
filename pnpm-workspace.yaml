@@ -14,6 +14,4 @@ allowBuilds:
   msgpackr-extract: false
   msw: true
 patchedDependencies:
-  # A partial scan can replace an inner alternative and miss empty matches.
-  # Remove when upstream passes the multiline cases in editorSearch.test.ts.
   '@codemirror/search@6.7.3': patches/@codemirror__search@6.7.3.patch

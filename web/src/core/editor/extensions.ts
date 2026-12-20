@@ -54,8 +54,6 @@ export function wordWrapExtension(column: number | null): Extension {
   ];
 }
 
-// The file editor and both diff viewers share their display extensions.
-// Editing commands, history and completion stay in the file editor.
 const SHARED_EXTENSIONS: readonly Extension[] = Object.freeze([
   lineNumbers(),
   highlightSpecialChars(),

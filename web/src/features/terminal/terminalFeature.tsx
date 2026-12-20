@@ -165,7 +165,6 @@ export function createTerminalFeature(options: {
           if (search) search.onMatches = undefined;
           search = controller;
           search.onMatches = setMatches;
-          // A renderer swap restores the current match. A new PTY starts empty.
           if (query && search.snapshot().query !== query) setQuery(query);
         }}
         onCwd={(_, cwd) => {

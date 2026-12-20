@@ -135,7 +135,6 @@ export class GhosttySearchController implements TerminalSearchController {
       },
       (error) => {
         if (this.disposed) return;
-        // Overlay refreshes can run every frame. Wait for another find before retrying.
         this.loadState = "failed";
         const query = this.queued?.query;
         if (query) this.onMatches?.({ query, failed: true });

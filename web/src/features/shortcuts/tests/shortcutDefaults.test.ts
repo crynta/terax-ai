@@ -459,7 +459,6 @@ function codeMirrorChord(name: string, forceShift = false): KeyBinding {
   };
 }
 
-/** The app owns Find. CodeMirror handles the remaining search commands. */
 const CODEMIRROR_BINDINGS: readonly CodeMirrorBinding[] = [
   closeBracketsKeymap,
   defaultKeymap,

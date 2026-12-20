@@ -124,7 +124,6 @@
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
-  /* Let the gap below Find shrink first. Keep one field and a line of code. */
   --find-min-height: 2.375rem;
   max-height: max(var(--find-min-height), 100% - 2rem);
 }

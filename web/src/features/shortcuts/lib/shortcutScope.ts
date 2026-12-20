@@ -7,8 +7,6 @@ export function inFindBar(event: KeyboardEvent): boolean {
   );
 }
 
-// Leave Ctrl+F with readline, block prompts and Vim. It can still refocus
-// the query once the terminal's own search bar has focus.
 export function isPaneFind(
   event: KeyboardEvent,
   allowed?: () => boolean,

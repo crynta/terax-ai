@@ -142,7 +142,6 @@ export function FindBar(props: FindProps) {
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(revealFocus);
     observer.observe(bar);
-    // Wrapping the first row can move Replace even if the bar stays the same size.
     observer.observe(row);
     if (props.editor) observer.observe(props.editor.viewport);
     return () => observer.disconnect();
@@ -211,7 +210,6 @@ export function FindBar(props: FindProps) {
       onKeyDown={keyDown}
       onFocusIn={() => revealFocus()}
       onFocusOut={(event) => {
-        // Disabling a keyboard-activated button drops focus onto the page.
         const button = event.target;
         if (
           button instanceof HTMLButtonElement &&

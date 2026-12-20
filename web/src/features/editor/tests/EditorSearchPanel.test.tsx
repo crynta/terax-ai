@@ -349,7 +349,6 @@ test("retries selection after a document edit brings it within the limit", () =>
   fireEvent.click(all);
   flush();
   expect(all.disabled).toBe(true);
-  // jsdom does not blur a focused button when it becomes disabled.
   fireEvent.focusOut(all);
   expect(document.activeElement).toBe(input);
   expect(status()).toBe("1 of 1000+ · Select all is limited to 1000 matches");

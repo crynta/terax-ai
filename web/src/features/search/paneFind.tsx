@@ -32,7 +32,6 @@ export function createPaneFind(target: Accessor<SearchTarget | undefined>) {
           createEffect(target, (active) => {
             if (active !== source) setOpened(undefined);
           });
-          // A compositionend and its final input can arrive in one Solid batch.
           let submitted = "";
           function submit(value: string) {
             if (value === submitted) return;

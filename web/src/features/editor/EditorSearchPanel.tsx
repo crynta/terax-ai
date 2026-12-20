@@ -52,6 +52,5 @@ function createPanel(view: EditorView): Panel {
 
 export const editorSearch = [
   search({ top: true, createPanel }),
-  // The app owns Find so a second Mod-f binding cannot bypass user overrides.
   keymap.of(searchKeymap.filter(({ run }) => run !== openSearchPanel)),
 ];
