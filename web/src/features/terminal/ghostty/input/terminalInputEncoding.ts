@@ -34,14 +34,12 @@ export function enqueueTerminalInput(
   const accepted = session.writer.enqueue(bytes, interactive);
   if (!accepted) return false;
   let submitted = bytes.includes(13) || bytes.includes(10);
-  if (!submitted && bytes[0] === 27) {
+  if (!submitted && bytes.includes(27)) {
     const sequence = new TextDecoder().decode(bytes);
     const kitty =
-      /\x1b\[(?:13|57414)(?::[\d:]*)?(?:;\d*(?::([123]))?)?(?:;[\d:]+)?u/.exec(
-        sequence,
-      );
+      /\x1b\[(?:13|57414)(?::[\d:]*)?(?:;\d*(?::([123]))?)?(?:;[\d:]+)?u/g;
     submitted =
-      (kitty !== null && kitty[1] !== "3") || /\x1b\[27;\d+;13~/.test(sequence);
+      Array.from(sequence.matchAll(kitty)).some((match) => match[1] !== "3") || /\x1b\[27;\d+;13~/.test(sequence);
   }
   if (submitted) session.commandTracked = false;
   return accepted;

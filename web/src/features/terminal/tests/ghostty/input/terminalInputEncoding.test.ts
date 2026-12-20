@@ -16,6 +16,8 @@ describe("terminal input encoding", () => {
     "\x1b[13;1:2u",
     "\x1b[13::13;1:2;13u",
     "\x1b[57414u",
+    "echo x\x1b[57414u",
+    "\x1b[13;1:3uabc\x1b[57414u",
     "\x1b[57414;129u",
     "\x1b[27;5;13~",
   ])("revokes prompt readiness on accepted submission %j", (text) => {
