@@ -380,6 +380,27 @@ describe("shared terminal session", () => {
     expect(renderer.focus).toHaveBeenCalledOnce();
   });
 
+  it("can take focus back from the button that started Retry", async () => {
+    const retry = document.body.appendChild(document.createElement("button"));
+    try {
+      mount(document.createElement("div")).setPresentation(true, true);
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      renderer.focus.mockClear();
+      retry.focus();
+      const actions = ghosttySessionActions(leafId);
+      let pending: Promise<void> | undefined;
+      retry.addEventListener("click", (event) => {
+        pending = actions.retry(event);
+      });
+      retry.click();
+      await pending;
+      expect(openPty).toHaveBeenCalledTimes(2);
+      expect(renderer.focus).toHaveBeenCalledOnce();
+    } finally {
+      retry.remove();
+    }
+  });
+
   it("does not restart a terminal closed during Retry", async () => {
     mount(document.createElement("div")).setPresentation(true, true);
     expect(await whenGhosttySessionReady(leafId)).toBe(true);

@@ -320,14 +320,19 @@ export function ghosttySessionActions(leafId: number) {
       const session = sessions.get(leafId);
       if (session) applyThemeToSession(session);
     },
-    async retry() {
+    async retry(event?: Event) {
       const session = sessions.get(leafId);
       if (!session || session.retrying) return;
       session.retrying = true;
       try {
+        const button = event?.currentTarget;
+        const mayFocus = pendingTerminalFocus(
+          leafId,
+          button instanceof HTMLButtonElement ? button : null,
+        );
         if (session.rendererError)
-          await recoverGhosttyRenderer(session, session.generation);
-        else await respawnGhosttySession(session);
+          await recoverGhosttyRenderer(session, session.generation, mayFocus);
+        else await respawnGhosttySession(session, mayFocus);
       } catch (error) {
         if (session.disposed) return;
         session.startupError = toError(error).message;
@@ -480,8 +485,10 @@ export function disposeGhosttySession(leafId: number): boolean {
   return true;
 }
 
-async function respawnGhosttySession(session: GhosttySession): Promise<void> {
-  const mayFocus = pendingTerminalFocus(session.leafId);
+async function respawnGhosttySession(
+  session: GhosttySession,
+  mayFocus: () => boolean,
+): Promise<void> {
   session.generation += 1;
   session.writer.detach();
   disposeSessionPresentation(session);
@@ -809,7 +816,12 @@ async function initializeSessionGeneration(
       webGpuFallbackStarted = true;
       queueMicrotask(() => {
         if (session.model === model)
-          void recoverGhosttyRenderer(session, generation, error);
+          void recoverGhosttyRenderer(
+            session,
+            generation,
+            pendingTerminalFocus(session.leafId),
+            error,
+          );
       });
     },
   };
@@ -1136,6 +1148,7 @@ function createWebGlFallbackSurface(
 async function recoverGhosttyRenderer(
   session: GhosttySession,
   generation: number,
+  mayFocus: () => boolean,
   cause?: Error,
 ): Promise<void> {
   const failedSurface = session.surface;
@@ -1149,7 +1162,8 @@ async function recoverGhosttyRenderer(
   )
     return;
   try {
-    if (!(await replaceGhosttySurface(session, generation, options))) return;
+    if (!(await replaceGhosttySurface(session, generation, options, mayFocus)))
+      return;
   } catch (error) {
     if (
       session.disposed ||
@@ -1179,7 +1193,7 @@ async function replaceGhosttySurface(
   session: GhosttySession,
   generation: number,
   options: GhosttySurfaceBaseOptions,
-  mayFocus = pendingTerminalFocus(session.leafId),
+  mayFocus: () => boolean,
 ): Promise<GhosttySurface | null> {
   session.cancelFocusRetry?.();
   return loadSessionRenderer(
