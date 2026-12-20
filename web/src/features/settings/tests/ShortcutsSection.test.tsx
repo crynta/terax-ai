@@ -100,6 +100,15 @@ it("lists every binding of a shortcut", () => {
   });
   for (const token of ["F5", "or", "F6"])
     expect(within(record).getByText(token)).toBeTruthy();
+  const redo = view.getByRole("button", {
+    name: /Change shortcut for Redo \(.+ or .+\)/,
+  });
+  expect(redo.querySelectorAll('[data-slot="kbd-group"]')).toHaveLength(2);
+
+  view.setSnapshot({ shortcuts: { "tab.new": [] } });
+  flush();
+  expect(record.getAttribute("aria-label")).toContain("Unassigned");
+  expect(within(record).queryByText("or")).toBeNull();
 });
 
 it("reports conflicts from Rust and retains the snapshot binding", async () => {

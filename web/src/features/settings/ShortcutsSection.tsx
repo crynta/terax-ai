@@ -160,11 +160,11 @@ export function ShortcutsSection() {
                         const modified = () =>
                           settings.prefs.shortcuts[item.id] !== undefined;
                         return (
-                          <div class="group flex items-center justify-between px-3 py-2.5 transition-colors hover:bg-muted/30">
+                          <div class="group flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 transition-colors hover:bg-muted/30">
                             <span class="text-[12.5px] font-medium">
                               {item.label}
                             </span>
-                            <div class="flex items-center gap-2">
+                            <div class="ml-auto flex min-w-0 items-center gap-2">
                               <button
                                 type="button"
                                 disabled={saving()}
@@ -187,7 +187,7 @@ export function ShortcutsSection() {
                                   if (isRecording()) setRecording(undefined);
                                 }}
                                 onKeyDown={(event) => record(item.id, event)}
-                                class="flex min-w-[100px] cursor-pointer items-center justify-end gap-1 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                                class="flex min-w-[100px] cursor-pointer flex-wrap items-center justify-end gap-1 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                               >
                                 <Show
                                   when={isRecording()}
@@ -202,7 +202,7 @@ export function ShortcutsSection() {
                                     >
                                       <For each={bindings()}>
                                         {(tokens, index) => (
-                                          <>
+                                          <span class="inline-flex items-center gap-1">
                                             <Show when={index() > 0}>
                                               <span class="text-[10px] text-muted-foreground">
                                                 or
@@ -217,7 +217,7 @@ export function ShortcutsSection() {
                                                 )}
                                               </For>
                                             </KbdGroup>
-                                          </>
+                                          </span>
                                         )}
                                       </For>
                                     </Show>
