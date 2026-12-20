@@ -166,30 +166,6 @@ export function repositorySummary(options: {
       };
     },
   );
-  const watchedRoot = createMemo(() => {
-    const current = opened();
-    return current?.path === demand() ? current?.value?.repoRoot : undefined;
-  });
-  createEffect(
-    () => [watchedRoot(), options.env()] as const,
-    ([root, env]) => {
-      if (!root) return;
-      let disposed = false;
-      let watchKey: string | undefined;
-      void commands
-        .gitWatch(root, env ?? null)
-        .then((watch) => {
-          if (!watch.watching) return;
-          if (disposed) return commands.gitUnwatch(watch.repo);
-          watchKey = watch.repo;
-        })
-        .catch(() => {});
-      return () => {
-        disposed = true;
-        if (watchKey) void commands.gitUnwatch(watchKey).catch(() => {});
-      };
-    },
-  );
   const summaryTopic = createMemo(() => opened()?.value?.summaryTopic);
   const store = createMemo(() => {
     const topic = summaryTopic();

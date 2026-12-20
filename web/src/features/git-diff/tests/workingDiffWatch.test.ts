@@ -1,0 +1,145 @@
+import { notifyRepositoryChanged } from "@/core/gitChanges";
+import { watchWorkingDiff } from "../workingDiffWatch";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const commands = vi.hoisted(() => ({ gitWatch: vi.fn(), gitUnwatch: vi.fn() }));
+const events = vi.hoisted(() => ({ listen: vi.fn() }));
+vi.mock("@/core/commands", () => ({ commands }));
+vi.mock("@tauri-apps/api/event", () => events);
+
+const stop = vi.fn();
+const info = { watching: true, repo: "canonical", truncated: false };
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.resetAllMocks();
+  events.listen.mockResolvedValue(stop);
+  commands.gitWatch.mockResolvedValue(info);
+  commands.gitUnwatch.mockResolvedValue(null);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it("shares one registration across diffs, routes by the native key and stops with the last reader", async () => {
+  const secondDiff = vi.fn(),
+    diff = vi.fn(),
+    other = vi.fn();
+  commands.gitWatch
+    .mockResolvedValueOnce(info)
+    .mockResolvedValueOnce({ ...info, repo: "another-key" });
+  const a = watchWorkingDiff("/a/repo", null, secondDiff);
+  const b = watchWorkingDiff("/a/repo", { kind: "local" }, diff);
+  const c = watchWorkingDiff("/b/repo", null, other);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(commands.gitWatch.mock.calls).toEqual([
+    ["/a/repo", null],
+    ["/b/repo", null],
+  ]);
+  const changed = events.listen.mock.calls[0][1];
+  changed({ payload: { repo: "/a/repo" } });
+  changed({ payload: { repo: "canonical" } });
+  expect(diff).toHaveBeenCalledTimes(2);
+  expect(secondDiff).toHaveBeenCalledTimes(2);
+  expect(other).toHaveBeenCalledOnce();
+  a();
+  expect(commands.gitUnwatch).not.toHaveBeenCalled();
+  b();
+  expect(commands.gitUnwatch).toHaveBeenCalledExactlyOnceWith("canonical");
+  c();
+  changed({ payload: { repo: "canonical" } });
+  notifyRepositoryChanged("/a/repo", null);
+  window.dispatchEvent(new Event("focus"));
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(diff).toHaveBeenCalledTimes(2);
+  expect(stop).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("releases a listener that finishes opening after close without registering a watch", async () => {
+  let finish!: () => void;
+  events.listen.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve(stop);
+      }),
+  );
+  const read = vi.fn();
+  const close = watchWorkingDiff("/repo", null, read);
+  close();
+  finish();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(stop).toHaveBeenCalledOnce();
+  expect(commands.gitWatch).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("releases a pending shared registration exactly once, even when the path reopens", async () => {
+  let finish!: () => void;
+  commands.gitWatch.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve({ ...info, repo: "old-key" });
+      }),
+  );
+  const read = vi.fn();
+  const a = watchWorkingDiff("/repo", null, () => read());
+  const b = watchWorkingDiff("/repo", null, read);
+  await vi.advanceTimersByTimeAsync(0);
+  a();
+  b();
+  const c = watchWorkingDiff("/repo", null, read);
+  finish();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(commands.gitUnwatch).toHaveBeenCalledExactlyOnceWith("old-key");
+  expect(read).toHaveBeenCalledOnce();
+  c();
+  expect(commands.gitUnwatch.mock.calls).toEqual([["old-key"], ["canonical"]]);
+});
+
+it("routes explicit changes by distribution without pretending WSL has a native watch", async () => {
+  const a = { kind: "wsl", distro: "Debian" } as const;
+  const b = { kind: "wsl", distro: "Ubuntu" } as const;
+  const one = vi.fn(),
+    two = vi.fn();
+  commands.gitWatch.mockResolvedValue({
+    watching: false,
+    repo: "/repo",
+    watchedDirs: 0,
+    truncated: false,
+    reason: "wsl-unsupported",
+  });
+  const closeA = watchWorkingDiff("/repo", a, one);
+  const closeB = watchWorkingDiff("/repo", b, two);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(commands.gitWatch).toHaveBeenCalledTimes(2);
+  notifyRepositoryChanged("/repo", null);
+  notifyRepositoryChanged("/repo", a);
+  window.dispatchEvent(new Event("focus"));
+  expect(one).toHaveBeenCalledTimes(3);
+  expect(two).toHaveBeenCalledTimes(2);
+  closeA();
+  closeB();
+  expect(commands.gitUnwatch).not.toHaveBeenCalled();
+  expect(stop).toHaveBeenCalledTimes(2);
+});
+
+it.each(["listen", "register"])(
+  "keeps a bounded focus fallback on %s failure",
+  async (failure) => {
+    const read = vi.fn();
+    (failure === "listen"
+      ? events.listen
+      : commands.gitWatch
+    ).mockRejectedValueOnce(new Error("unavailable"));
+    const close = watchWorkingDiff("/repo", null, read);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(read).toHaveBeenCalledOnce();
+    window.dispatchEvent(new Event("focus"));
+    expect(read).toHaveBeenCalledTimes(2);
+    close();
+    expect(commands.gitUnwatch).not.toHaveBeenCalled();
+    expect(stop).toHaveBeenCalledTimes(failure === "listen" ? 0 : 1);
+  },
+);

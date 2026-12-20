@@ -710,6 +710,26 @@ it("replaces repository controls with a retry and restores the clean tree", () =
   expect(ui.getByRole("textbox", { name: "Commit message" })).toBeTruthy();
 });
 
+it("refreshes the captured WSL checkout even if the panel switches before completion", async () => {
+  let finish!: (value: null) => void;
+  vi.spyOn(commands, "scmRefresh").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const env = { kind: "wsl", distro: "Debian" } as const;
+  const ui = panel({}, file, env);
+  const changed = vi.fn();
+  onTestFinished(onRepositoryChanged(changed));
+  fireEvent.click(ui.getByRole("button", { name: "Refresh source control" }));
+  ui.setRepo({ ...topics, repoId: "2", repoRoot: "/other" });
+  flush();
+  finish(null);
+  await settle();
+  expect(changed).toHaveBeenCalledExactlyOnceWith("/repo", env);
+});
+
 it("invalidates working diffs after stage completes in the captured workspace", async () => {
   let finish!: (value: null) => void;
   vi.spyOn(commands, "gitStage").mockImplementation(

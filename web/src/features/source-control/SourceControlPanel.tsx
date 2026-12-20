@@ -429,7 +429,7 @@ function RepositoryPanel(props: {
   function refresh() {
     const session = token();
     if (!session) return;
-    void props.run("Refreshing…", async () => {
+    void runMutation("Refreshing…", async () => {
       await commands.scmRefresh(topics.repoId, "auto", session);
     });
   }

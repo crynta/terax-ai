@@ -1,0 +1,161 @@
+use super::*;
+use crate::modules::{explorer::ExplorerState, fs::index::FileIndexState, scm};
+use tauri::{test, Listener};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn expect_status(stream: &StateStream, branch: &str, staged: usize, unstaged: usize) {
+    let deadline = Instant::now() + WAIT;
+    let mut revision = 0;
+    loop {
+        let response = tauri::async_runtime::block_on(async {
+            let mut next = stream.test_hub().begin_poll("test", revision).unwrap();
+            tokio::time::timeout(
+                deadline.saturating_duration_since(Instant::now()),
+                next.ready(),
+            )
+            .await
+            .expect("SCM refresh timed out")
+            .unwrap()
+        });
+        revision = response.rev;
+        for frame in response.frames {
+            if let Change::Replace(value) = frame.change {
+                assert!(value["localError"].is_null());
+                if value["isLoading"] == false
+                    && value["branch"] == branch
+                    && value["stagedCount"] == staged
+                    && value["unstagedCount"] == unstaged
+                {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Windows desktop and the native filesystem watcher"]
+fn external_changes_reach_live_scm_and_working_diffs() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut context = test::mock_context(test::noop_assets());
+    context.config_mut().identifier = "app.crynta.terax.git-watch-test".into();
+    context.config_mut().app.app_directories_override = Some(
+        tauri::utils::config::AppDirectoriesOverride::Root(profile.path().into()),
+    );
+    let app = tauri::Builder::<tauri::Wry>::default()
+        .any_thread()
+        .manage(StateStream::default())
+        .manage(scm::ScmState::default())
+        .manage(ExplorerState::default())
+        .manage(WorkspaceRegistry::default())
+        .manage(GitWatchState::default())
+        .manage(FsWatchState::default())
+        .manage(FileIndexState::default())
+        .build(context)
+        .unwrap();
+    let handle = app.handle();
+    let repo = TestRepo::new();
+    let file = "README.md";
+    let sha = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["switch", "-c", "other"]);
+    repo.write(file, "other branch\n");
+    repo.commit_all("other version");
+    repo.git(&["switch", "main"]);
+
+    let registry = app.state::<WorkspaceRegistry>();
+    registry.authorize(&repo.root).unwrap();
+    let stream = app.state::<StateStream>();
+    let hub = stream.test_hub();
+    hub.open_window("test");
+    let id = scm::subscribe_decorations(handle, &repo.path(), &repo.ws, "test")
+        .unwrap()
+        .unwrap();
+    hub.set_subscribed("test", format!("git:{id}"), true)
+        .unwrap();
+    expect_status(&stream, "main", 0, 0);
+    let watches = app.state::<GitWatchState>();
+    let watch = watches
+        .subscribe(handle, &registry, &repo.path(), &repo.ws)
+        .unwrap();
+    assert!(watch.watching && !watch.truncated);
+    assert_eq!(watches.lock().counts.get(&watch.repo), Some(&2));
+    let (send, receive) = mpsc::channel();
+    let listener = app.listen(EVENT, move |event| {
+        let payload = serde_json::from_str::<serde_json::Value>(event.payload()).unwrap();
+        let _ = send.send(payload);
+    });
+    let changed = |kind: &str| {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let event = receive
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            assert_eq!(event["repo"], watch.repo);
+            if event["kinds"].as_array().unwrap().iter().any(|k| k == kind) {
+                break;
+            }
+        }
+    };
+    let diff = |staged| {
+        operations::diff_content(&registry, &repo.path(), file, staged, None, &repo.ws).unwrap()
+    };
+    let fixed = || {
+        operations::commit_file_diff(&registry, &repo.path(), sha.trim(), file, None, &repo.ws)
+            .unwrap()
+            .modified_content
+    };
+    let initial = fixed();
+    let shell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join("System32")
+        .join("cmd.exe");
+    assert!(std::process::Command::new(shell)
+        .args(["/d", "/c", "echo", "shell"])
+        .stdout(std::fs::File::create(repo.root.join(file)).unwrap())
+        .current_dir(&repo.root)
+        .status()
+        .unwrap()
+        .success());
+    changed("worktree");
+    expect_status(&stream, "main", 0, 1);
+    assert_eq!(diff(false).modified_content.trim(), "shell");
+    repo.write(file, "external\n");
+    changed("worktree");
+    assert_eq!(diff(false).modified_content, "external\n");
+    repo.write("save.tmp", "editor\n");
+    std::fs::rename(repo.root.join("save.tmp"), repo.root.join(file)).unwrap();
+    changed("worktree");
+    assert_eq!(diff(false).modified_content, "editor\n");
+    repo.git(&["add", file]);
+    changed("index");
+    expect_status(&stream, "main", 1, 0);
+    assert_eq!(diff(true).modified_content, "editor\n");
+    repo.git(&["restore", "--staged", file]);
+    changed("index");
+    expect_status(&stream, "main", 0, 1);
+    repo.git(&["restore", file]);
+    repo.git(&["switch", "other"]);
+    changed("head");
+    expect_status(&stream, "other", 0, 0);
+    assert_eq!(diff(false).original_content, "other branch\n");
+    assert_eq!(fixed(), initial);
+
+    for n in 0..100 {
+        repo.write(file, &format!("write {n}\n"));
+    }
+    changed("worktree");
+    expect_status(&stream, "other", 0, 1);
+    assert_eq!(diff(false).modified_content, "write 99\n");
+    let extra = receive.try_iter().count();
+    assert!(receive.recv_timeout(Duration::from_secs(2)).is_err());
+    watches.unsubscribe(&watch.repo);
+    assert_eq!(watches.lock().counts.get(&watch.repo), Some(&1));
+    scm::unsubscribe_decorations(handle, &id, "test");
+    assert!(watches.lock().link.is_none());
+    assert!(watches.lock().counts.is_empty());
+    app.unlisten(listener);
+    println!(
+        "100 writes, {} burst events, none during idle, zero subscriptions left",
+        1 + extra
+    );
+}

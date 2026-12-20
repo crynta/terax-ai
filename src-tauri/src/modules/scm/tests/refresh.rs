@@ -43,6 +43,86 @@ fn watcher_admission_and_worker_dispatch_coalesce_a_burst() {
 }
 
 #[test]
+fn watch_retry_catches_changes_after_the_first_status_read() {
+    let repo = active_repo();
+    let start = Duration::ZERO;
+    lock(&repo.live)
+        .queue
+        .request(start, RefreshMode::Local, false);
+    assert!(matches!(next_work(&repo, 1, start), Some(Work::Watch(1))));
+    lock(&repo.live).retry_watch(start);
+    assert!(matches!(
+        next_work(&repo, 1, start),
+        Some(Work::Status(1, RefreshMode::Local))
+    ));
+    lock(&repo.live).queue.completed(start);
+
+    let retry = Duration::from_secs(1);
+    assert!(matches!(next_work(&repo, 1, retry), Some(Work::Watch(1))));
+    lock(&repo.live).registered("/repo".into(), retry);
+    assert!(matches!(
+        next_work(&repo, 1, retry),
+        Some(Work::Status(1, RefreshMode::Local))
+    ));
+    lock(&repo.live).queue.completed(retry);
+    assert!(matches!(
+        next_work(&repo, 1, Duration::from_secs(60)),
+        Some(Work::Wait(None))
+    ));
+}
+
+#[test]
+fn first_watch_precedes_the_initial_read_and_does_not_duplicate_it() {
+    let repo = active_repo();
+    let now = Duration::ZERO;
+    lock(&repo.live)
+        .queue
+        .request(now, RefreshMode::Local, false);
+    assert!(matches!(next_work(&repo, 1, now), Some(Work::Watch(1))));
+    lock(&repo.live).registered("/repo".into(), now);
+    assert!(matches!(
+        next_work(&repo, 1, now),
+        Some(Work::Status(1, RefreshMode::Local))
+    ));
+    lock(&repo.live).queue.completed(now);
+    assert!(matches!(
+        next_work(&repo, 1, Duration::from_secs(60)),
+        Some(Work::Wait(None))
+    ));
+}
+
+#[test]
+fn wsl_reads_on_activation_and_focus_without_a_local_watch() {
+    let mut repo = active_repo();
+    repo.workspace = WorkspaceEnv::Wsl {
+        distro: "Ubuntu".into(),
+    };
+    let now = Duration::ZERO;
+    lock(&repo.live)
+        .queue
+        .request(now, RefreshMode::Local, false);
+    assert!(matches!(
+        next_work(&repo, 1, now),
+        Some(Work::Status(1, RefreshMode::Local))
+    ));
+    lock(&repo.live).queue.completed(now);
+    assert!(matches!(
+        next_work(&repo, 1, Duration::from_secs(60)),
+        Some(Work::Wait(None))
+    ));
+    assert!(request_focus(
+        &repo,
+        "main",
+        repo.opened + Duration::from_secs(61)
+    ));
+    assert!(matches!(
+        next_work(&repo, 1, Duration::from_secs(65)),
+        Some(Work::Status(1, RefreshMode::Focus))
+    ));
+    assert_eq!(lock(&repo.live).watch_attempts, 0);
+}
+
+#[test]
 fn watch_failures_retry_on_a_bounded_schedule_for_the_current_generation() {
     let repo = active_repo();
     assert!(matches!(

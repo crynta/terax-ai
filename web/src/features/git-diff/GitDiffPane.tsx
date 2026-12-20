@@ -5,28 +5,24 @@ import {
   type Tab,
   type WorkspaceEnv,
 } from "@/core/commands";
-import { onRepositoryChanged } from "@/core/gitChanges";
 import { resolveLanguage } from "@/features/editor";
 import { Badge } from "@/ui/badge";
 import { ScrollArea } from "@/ui/scroll-area";
 import { Spinner } from "@/ui/spinner";
 import type { Extension } from "@codemirror/state";
-import { listen } from "@tauri-apps/api/event";
 import {
   createEffect,
   createMemo,
   createSignal,
   Match,
-  onCleanup,
   Show,
   Switch,
-  untrack,
 } from "solid-js";
 import { MergeEditor } from "./MergeEditor";
+import { watchWorkingDiff } from "./workingDiffWatch";
 
 type GitTab = Extract<Tab, { kind: "git-diff" | "git-commit-file" }>;
 type LoadedDiff = GitDiffContentResult & { language: Extension | null };
-type GitChange = { repo: string };
 type State =
   | { kind: "loading" }
   | { kind: "error"; message: string }
@@ -68,73 +64,6 @@ export function GitDiffPane(props: {
   editorTheme: EditorTheme;
   editorFontSize?: number;
 }) {
-  const [repoRevision, setRepoRevision] = createSignal(0);
-  createEffect(
-    () => {
-      const tab = props.tab;
-      return tab.kind === "git-diff"
-        ? { repo: tab.repoRoot, env: props.env }
-        : null;
-    },
-    (scope) => {
-      if (!scope) return;
-      const { repo, env } = scope;
-      let disposed = false;
-      let unlisten: (() => void) | undefined;
-      let watchKey: string | undefined;
-      let watchFallback = true;
-      const refresh = () => {
-        if (!disposed) setRepoRevision((revision) => revision + 1);
-      };
-      const onFocus = () => {
-        if (watchFallback) refresh();
-      };
-      const releaseListener = () => {
-        unlisten?.();
-        unlisten = undefined;
-      };
-      window.addEventListener("focus", onFocus);
-      void listen<GitChange>("terax:git-changed", ({ payload }) => {
-        if (payload.repo === watchKey) refresh();
-      })
-        .then(async (stop) => {
-          if (disposed) {
-            stop();
-            return;
-          }
-          unlisten = stop;
-          const watch = await commands.gitWatch(repo, env);
-          watchFallback = !watch.watching || watch.truncated;
-          if (!watch.watching) return releaseListener();
-          if (disposed) {
-            await commands.gitUnwatch(watch.repo);
-            return;
-          }
-          watchKey = watch.repo;
-        })
-        .catch(releaseListener);
-      return () => {
-        disposed = true;
-        window.removeEventListener("focus", onFocus);
-        releaseListener();
-        if (watchKey) void commands.gitUnwatch(watchKey).catch(() => {});
-      };
-    },
-  );
-  onCleanup(
-    onRepositoryChanged((repoRoot, env) => {
-      untrack(() => {
-        const workspace = props.env;
-        if (
-          props.tab.kind === "git-diff" &&
-          props.tab.repoRoot === repoRoot &&
-          (workspace?.kind === "wsl" ? workspace.distro : undefined) ===
-            (env?.kind === "wsl" ? env.distro : undefined)
-        )
-          setRepoRevision((revision) => revision + 1);
-      });
-    }),
-  );
   const [state, setState] = createSignal<State>({ kind: "loading" });
   const result = () => {
     const value = state();
@@ -152,47 +81,80 @@ export function GitDiffPane(props: {
     diffCounts(fallback() ? (result()?.fallbackPatch ?? "") : ""),
   );
 
-  createEffect(
+  const source = createMemo(
     () => {
-      const { kind, path, originalPath, repoRoot } = props.tab;
-      if (kind === "git-diff") repoRevision();
-      const revision =
-        props.tab.kind === "git-diff" ? props.tab.mode : props.tab.sha;
-      return { kind, path, originalPath, repoRoot, revision, env: props.env };
+      const tab = props.tab;
+      return {
+        kind: tab.kind,
+        path: tab.path,
+        originalPath: tab.originalPath ?? null,
+        repoRoot: tab.repoRoot,
+        revision: tab.kind === "git-diff" ? tab.mode : tab.sha,
+        env: props.env,
+      };
     },
+    {
+      equals: (a, b) =>
+        a.kind === b.kind &&
+        a.path === b.path &&
+        a.originalPath === b.originalPath &&
+        a.repoRoot === b.repoRoot &&
+        a.revision === b.revision &&
+        a.env?.kind === b.env?.kind &&
+        (a.env?.kind !== "wsl" ||
+          (b.env?.kind === "wsl" && a.env.distro === b.env.distro)),
+    },
+  );
+
+  createEffect(
+    source,
     ({ kind, path, originalPath, repoRoot, revision, env }) => {
       let current = true;
+      let pending = false;
+      let dirty = false;
+      let language: Extension | null | undefined;
       setState({ kind: "loading" });
-      const request =
-        kind === "git-diff"
-          ? commands.gitDiffContent(
-              repoRoot,
-              path,
-              revision === "+",
-              originalPath ?? null,
-              env,
-            )
-          : commands.gitCommitFileDiff(
-              repoRoot,
-              revision,
-              path,
-              originalPath ?? null,
-              env,
-            );
-      void request.then(
-        async (diff) => {
-          if (!current) return;
-          const language = fallbackLabel(diff)
-            ? null
-            : await resolveLanguage(path).catch(() => null);
-          if (current)
+
+      async function read(kinds?: readonly string[]) {
+        if (
+          kinds?.every(
+            (kind) =>
+              kind === "refs" || (revision === "+" && kind === "worktree"),
+          )
+        )
+          return;
+        if (pending) {
+          dirty = true;
+          return;
+        }
+        pending = true;
+        try {
+          const diff = await (kind === "git-diff"
+            ? commands.gitDiffContent(
+                repoRoot,
+                path,
+                revision === "+",
+                originalPath,
+                env,
+              )
+            : commands.gitCommitFileDiff(
+                repoRoot,
+                revision,
+                path,
+                originalPath,
+                env,
+              ));
+          if (!current || dirty) return;
+          if (language === undefined && !fallbackLabel(diff))
+            language =
+              (await resolveLanguage(path).catch(() => null))?.ext ?? null;
+          if (current && !dirty)
             setState({
               kind: "ready",
-              diff: { ...diff, language: language?.ext ?? null },
+              diff: { ...diff, language: language ?? null },
             });
-        },
-        (failure: unknown) => {
-          if (!current) return;
+        } catch (failure) {
+          if (!current || dirty) return;
           const message =
             typeof failure === "object" &&
             failure !== null &&
@@ -200,10 +162,21 @@ export function GitDiffPane(props: {
               ? String(failure.message)
               : String(failure);
           setState({ kind: "error", message });
-        },
-      );
+        } finally {
+          pending = false;
+          if (current && dirty) {
+            dirty = false;
+            void read();
+          }
+        }
+      }
+
+      const release =
+        kind === "git-diff" ? watchWorkingDiff(repoRoot, env, read) : undefined;
+      if (!release) void read();
       return () => {
         current = false;
+        release?.();
       };
     },
   );
@@ -280,14 +253,10 @@ export function GitDiffPane(props: {
                   </ScrollArea>
                 }
               >
-                <Show when={loaded()} keyed={true}>
-                  {(contents: LoadedDiff) => (
-                    <MergeEditor
-                      contents={contents}
-                      editorTheme={props.editorTheme}
-                    />
-                  )}
-                </Show>
+                <MergeEditor
+                  contents={loaded()}
+                  editorTheme={props.editorTheme}
+                />
               </Show>
             )}
           </Match>

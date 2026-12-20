@@ -101,6 +101,13 @@ impl Live {
             .then_some(self.watch_due)
     }
 
+    fn registered(&mut self, key: String, now: Duration) {
+        self.watch_key = Some(key);
+        if self.watch_attempts > 1 {
+            self.queue.request(now, RefreshMode::Local, false);
+        }
+    }
+
     fn can_fetch(&self, generation: u64, now: Duration, mode: RefreshMode) -> bool {
         self.generation == generation
             && !self.topics.is_empty()
@@ -602,7 +609,7 @@ fn watch(app: &AppHandle, repo: &Repository, generation: u64) {
     match result {
         Ok(info) if info.watching => {
             if live.generation == generation {
-                live.watch_key = Some(info.repo);
+                live.registered(info.repo, repo.opened.elapsed());
             } else {
                 drop(live);
                 state.unsubscribe(&info.repo);
