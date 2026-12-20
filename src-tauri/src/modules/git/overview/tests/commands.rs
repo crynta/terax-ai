@@ -180,54 +180,53 @@ fn worktree_command_measurement() {
     let start = Instant::now();
     assert_eq!(list().len(), paths.len());
     metrics("first", start);
-    let mut selected = Vec::new();
-    for round in 0..=20 {
+    let selected = |step, path: &str| {
         let start = Instant::now();
-        let one = read(vec![paths[1].clone()]).unwrap();
-        let us = metrics("selected", start);
+        let one = read(vec![path.to_owned()]).unwrap();
+        let us = metrics(step, start);
+        assert_eq!(one.worktrees.len(), 1);
+        assert_eq!(one.worktrees[0].path, path);
         assert!(one.worktrees[0].status_snapshot.is_some());
-        if round > 0 {
-            selected.push(us);
-        }
-    }
-    selected.sort_unstable();
+        us
+    };
+    selected("warmup", &paths[1]);
+    let mut samples: [u128; 20] = std::array::from_fn(|_| selected("selected", &paths[1]));
+    samples.sort_unstable();
     println!(
         "worktrees selected_n=20 p50_us={} p95_us={}",
-        u128::midpoint(selected[9], selected[10]),
-        selected[18]
+        u128::midpoint(samples[9], samples[10]),
+        samples[18]
     );
-    for _ in 0..4 {
-        let start = Instant::now();
-        let rows = list();
-        metrics("list", start);
-        assert_eq!(rows.len(), 30);
-        assert!(rows
-            .iter()
-            .all(|row| row.path.as_ref().is_some_and(|p| paths.contains(p))));
-        let start = Instant::now();
-        let all = read(paths.clone()).unwrap();
-        metrics("all", start);
-        assert_eq!(all.worktrees.len(), paths.len());
-        let mut tracked = 0;
-        for row in all.worktrees {
-            let counts = row.status_snapshot.unwrap().changes;
-            assert_eq!(
-                (
-                    counts.staged,
-                    counts.unstaged,
-                    counts.untracked,
-                    counts.conflicted
-                ),
-                (0, 0, 0, 0)
-            );
-            tracked += usize::from(counts.upstream.is_some());
-        }
-        assert_eq!(tracked, 15);
-        let start = Instant::now();
-        assert_eq!(size(), WorktreeSize { files: 1, bytes: 7 });
-        metrics("size", start);
-        assert!(before == snapshot(&dirs));
+    let start = Instant::now();
+    let rows = list();
+    metrics("list", start);
+    assert_eq!(rows.len(), 30);
+    let listed: HashSet<_> = rows.into_iter().map(|row| row.path.unwrap()).collect();
+    assert_eq!(&listed, ROOTS.get().unwrap());
+    let start = Instant::now();
+    let all = read(paths.clone()).unwrap();
+    metrics("all", start);
+    assert_eq!(all.worktrees.len(), paths.len());
+    let mut tracked = 0;
+    for (row, path) in all.worktrees.into_iter().zip(&paths) {
+        assert_eq!(&row.path, path);
+        let counts = row.status_snapshot.unwrap().changes;
+        assert_eq!(
+            (
+                counts.staged,
+                counts.unstaged,
+                counts.untracked,
+                counts.conflicted
+            ),
+            (0, 0, 0, 0)
+        );
+        tracked += usize::from(counts.upstream.is_some());
     }
+    assert_eq!(tracked, 15);
+    let start = Instant::now();
+    assert_eq!(size(), WorktreeSize { files: 1, bytes: 7 });
+    metrics("size", start);
+    assert!(before == snapshot(&dirs));
 
     let (ready, entered) = mpsc::channel();
     let (release, barrier) = mpsc::channel();
@@ -238,19 +237,22 @@ fn worktree_command_measurement() {
         let start = Instant::now();
         git_worktree_cancel("read".into(), token.clone(), web.clone());
         assert!(pending.join().unwrap().unwrap_err().contains("cancelled"));
-        metrics("cancel", start);
-        let start = Instant::now();
-        assert!(read(vec![paths[2].clone()]).unwrap().worktrees[0]
-            .status_snapshot
-            .is_some());
-        metrics("reuse", start);
+        metrics("request_cancel", start);
+        selected("reuse", &paths[2]);
         release.send(()).unwrap();
     });
+    block_on(request::wait_until_idle());
     let start = Instant::now();
     std::thread::sleep(Duration::from_secs(2));
     metrics("idle", start);
     assert!(before == snapshot(&dirs));
     assert!(!base.join("monitor-ran").exists());
     stream.close(web.label(), &Demand);
-    web.destroy().unwrap();
+    let exit_code = app.run_return(move |_, event| {
+        if matches!(event, tauri::RunEvent::Ready) {
+            web.destroy().unwrap();
+        }
+    });
+    assert_eq!(exit_code, 0);
+    profile.close().unwrap();
 }

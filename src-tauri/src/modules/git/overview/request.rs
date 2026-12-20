@@ -289,6 +289,14 @@ fn rejected_nul_worktree_format_explains_the_git_requirement() {
     }
 }
 
+#[cfg(all(test, windows))]
+pub(super) async fn wait_until_idle() {
+    let _all = tokio::time::timeout(TIME_LIMIT, SLOTS.acquire_many(WORKERS as u32))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 #[cfg(test)]
 async fn interrupt_blocked_work(expire: bool) -> GitError {
     use tokio::{sync::oneshot, time};
