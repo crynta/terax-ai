@@ -51,6 +51,7 @@ test("a missing reply and a repeated message ID can accompany two distinct start
     acceptedTurns: 2, linkedEarlierTurns: 0, duplicateStarts: 0, unmappedTurns: 0, mappedWithoutStart: 0,
     unfinishedTurns: 0, completionsWithoutStart: 0,
     outcomes: ["completed", "interrupted"],
+    acceptedOutcomes: ["completed", "interrupted"],
     order: [
       "turn/start", "turn/started", "item/started", "turn/completed",
       "turn/start", "TurnStartResponse", "turn/started",
@@ -154,6 +155,7 @@ test("an interrupt request and a process stop do not imply an interrupted turn",
   const stopped = trace.stop();
   assert.equal(stopped.unfinishedTurns, 1);
   assert.deepEqual(stopped.outcomes, []);
+  assert.deepEqual(stopped.acceptedOutcomes, []);
   assert.throws(() => trace.received(reply(1, "first")), /closed/);
 
   const restarted = codexTrace(threadId);

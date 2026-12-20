@@ -21,7 +21,9 @@ after restart.
 request. A link needs a matching `TurnStartResponse` or a `userMessage.clientId`
 matching `TurnStartParams.clientUserMessageId`. Each attempt uses a fresh RPC ID.
 A message can also steer a running turn. `linkedEarlierTurns` keeps those earlier
-starts out of the acceptance count. Only `turn/completed` supplies an outcome.
+starts out of the acceptance count. Repeated IDs link to the latest send
+unless the turn already had an earlier link. Only `turn/completed` supplies
+an outcome. `acceptedOutcomes` filters that completion order to accepted turns.
 
 Unlinked starts, repeated starts, missing replies and incomplete turns stay
 separate. A missing reply alone cannot explain why it was absent. Discard the
@@ -34,7 +36,7 @@ statuses leave the observer.
 `withCodexFixture(steps, run)` supplies a temporary project, a separate home
 and a loopback Responses base URL to the callback. Each POST to the Responses
 route consumes one step. `complete` serves synthetic text, `fail` returns a
-client error and `hold` leaves a stream open for cancellation. The server
+client error and `hold` waits for cancellation or five seconds of inactivity. The server
 discards request bodies and closes open connections on teardown. These HTTP
 counts are separate from accepted turns. The text frames follow the examples
 in `src-tauri/crates/terax-ai/src/wire/tests/mod.rs`.

@@ -52,7 +52,7 @@ export function codexTrace(threadId) {
       requireFrame(Array.isArray(params.input) && (clientId == null || identifier(clientId)));
       if (clientId != null) {
         if (messages.has(clientId)) repeatedClientIds++;
-        else messages.set(clientId, frames);
+        messages.set(clientId, frames);
       }
     } else {
       requireFrame(identifier(params.turnId));
@@ -134,15 +134,18 @@ export function codexTrace(threadId) {
     if (closed) throw new Error("Codex trace closed");
     closed = true;
     const linked = [...started].filter(([id]) => mapped.has(id));
-    const acceptedTurns = linked.filter(([id, first]) => mapped.get(id) < first).length;
+    const accepted = new Set(
+      linked.filter(([id, first]) => mapped.get(id) < first).map(([id]) => id),
+    );
     const ended = [...finished.keys()].filter((id) => started.has(id)).length;
     return {
       startRequests: order.filter((event) => event === "turn/start").length,
       repeatedClientIds,
       missingStartReplies: [...requests.values()].filter((r) => r?.method === "turn/start").length,
       unmatchedReplies,
-      acceptedTurns,
-      linkedEarlierTurns: linked.length - acceptedTurns,
+      acceptedTurns: accepted.size,
+      acceptedOutcomes: [...finished].filter(([id]) => accepted.has(id)).map(([, status]) => status),
+      linkedEarlierTurns: linked.length - accepted.size,
       duplicateStarts,
       unmappedTurns: started.size - linked.length,
       mappedWithoutStart: mapped.size - linked.length,
