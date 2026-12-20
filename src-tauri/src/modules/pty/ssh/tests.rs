@@ -325,6 +325,22 @@ async fn only_the_current_local_launch_can_target_the_workspace() {
     assert!(shell.origin.local_target(&state, "other", PANE).is_none());
     assert!(shell.origin.local_target(&state, OWNER, PANE + 1).is_none());
     let guest_before = guest.local_target();
+    state.hub.submit(Command::ResetWebview {
+        label: OWNER.into(),
+    });
+    let (tx, rx) = mpsc::channel();
+    state.hub.submit(Command::Request {
+        label: OWNER.into(),
+        endpoint: Endpoint::Ack,
+        request: StreamRequest {
+            token: shell.token,
+            acks: Vec::new(),
+        },
+        reply: Box::new(Response(tx)),
+    });
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap().0, 403);
+    assert_eq!(state.pane_pty(OWNER, PANE), Some(shell.origin.id));
+    let after_reload = shell.local_target();
     state.close_owned_pane(OWNER, PANE);
     shell.assert_reaped();
     let replacement = Terminal::start(state, OWNER, "typed", false).unwrap();
@@ -340,6 +356,7 @@ async fn only_the_current_local_launch_can_target_the_workspace() {
     replacement.write(b"exit 0\r").await;
     replacement.finish(0);
     assert!(guest_before.is_none() && guest_after.is_none());
+    assert!(after_reload.is_none());
 }
 
 #[cfg(feature = "native-vt")]
