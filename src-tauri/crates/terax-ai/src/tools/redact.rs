@@ -3,6 +3,10 @@ use std::{borrow::Cow, sync::OnceLock};
 
 const PATTERNS: &[(&str, &str)] = &[
     (
+        r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)",
+        "<REDACTED:private-key>",
+    ),
+    (
         r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b",
         "<REDACTED:openai-key>",
     ),

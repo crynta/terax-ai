@@ -899,3 +899,21 @@ fn quoted_secret_assignments_redact_spaces_and_escapes() {
         r#"DB_PASSWORD="<REDACTED>" CLIENT_SECRET='<REDACTED>' PASSWORD=<REDACTED> keep"#
     );
 }
+
+#[test]
+fn pem_private_keys_are_redacted_even_when_truncated() {
+    assert_eq!(
+        redact::sensitive(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk=\n-----END OPENSSH PRIVATE KEY-----"
+        ),
+        "<REDACTED:private-key>"
+    );
+    assert_eq!(
+        redact::sensitive("before\n-----BEGIN RSA PRIVATE KEY-----\nMIIEow"),
+        "before\n<REDACTED:private-key>"
+    );
+    assert_eq!(
+        redact::sensitive("-----BEGIN CERTIFICATE-----\nMIID\n-----END CERTIFICATE-----"),
+        "-----BEGIN CERTIFICATE-----\nMIID\n-----END CERTIFICATE-----"
+    );
+}
