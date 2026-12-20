@@ -54,6 +54,27 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
   const { font, themeRevision } = createTerminalVisualSettings(false);
   const prompt = () => props.mode === "prompt";
   const hint = () => shellPlaceholder(props.shortcut);
+  let cancelRetry: (() => void) | undefined;
+  function cancelFocusRetry() {
+    cancelRetry?.();
+    cancelRetry = undefined;
+  }
+  function focusPrompt(handle: ReturnType<typeof createShellEditor>) {
+    cancelFocusRetry();
+    if (!props.focused || !prompt()) return;
+    handle.focus();
+    if (handle.view.hasFocus) return;
+    const target = handle.view.contentDOM;
+    cancelRetry = focusUntilActive(
+      target,
+      handle.focus,
+      () =>
+        target.isConnected &&
+        props.focused &&
+        prompt() &&
+        canRestoreTerminalFocus(props.leafId),
+    );
+  }
   onSettled(() => {
     const leaf = props.leafId;
     const state = ensureGhosttyBlocks(leaf);
@@ -121,7 +142,7 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       onEscape: () => state.controller?.clearSelection() ?? false,
     });
     handle.setValue(state.draft);
-    state.focus = () => handle.focus();
+    state.focus = () => focusPrompt(handle);
     const copyText = (text?: string | null) => {
       if (!text) return;
       void writeTerminalClipboard(text).catch(() =>
@@ -233,6 +254,7 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
     setEditor(handle);
     return () => {
       available = false;
+      cancelFocusRetry();
       root.removeEventListener("cut", preserveCopy);
       root.removeEventListener("copy", preserveCopy);
       root.removeEventListener("keydown", copyShortcut, true);
@@ -250,26 +272,19 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
   });
   createEffect(
     () => [editor(), prompt(), props.focused, props.leafId] as const,
-    ([handle, editable, focused, leafId], previous) => {
+    ([handle, editable, focused, leafId]) => {
+      cancelFocusRetry();
       handle?.setEditable(editable);
       if (!handle || !focused) return;
       const target = handle.view.contentDOM;
       const active = document.activeElement;
       if (
-        previous?.[2] === false &&
         active instanceof HTMLButtonElement &&
         active.getAttribute("aria-pressed") === "true" &&
         target.closest("[data-ai-input-bar]")?.contains(active)
       )
         active.blur();
-      if (!editable || !canRestoreTerminalFocus(leafId)) return;
-      handle.focus();
-      if (handle.view.hasFocus) return;
-      return focusUntilActive(
-        target,
-        handle.focus,
-        () => target.isConnected && canRestoreTerminalFocus(leafId),
-      );
+      if (editable && canRestoreTerminalFocus(leafId)) focusPrompt(handle);
     },
   );
   createEffect(

@@ -200,7 +200,14 @@ export function mountGhosttySession(options: Attachment) {
     callbacks.onSearchReady?.(session.surface.searchController());
   }
   if (session.lastCwd !== null) callbacks.onCwd?.(session.lastCwd);
-  void initializeSession(session, document.activeElement);
+  const launcher = document.activeElement;
+  void initializeSession(
+    session,
+    launcher instanceof HTMLButtonElement &&
+      !launcher.closest("[data-pane-leaf], [data-ai-input-bar]")
+      ? launcher
+      : null,
+  );
   void updateSessionFont(session, font);
 
   const isAttached = () => !session.disposed && session.callbacks === callbacks;
