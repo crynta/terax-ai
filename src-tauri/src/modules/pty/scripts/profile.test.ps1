@@ -5,15 +5,22 @@ Set-StrictMode -Version Latest
 $profilePath = Join-Path $PSScriptRoot 'profile.ps1'
 $env:TERAX_BLOCKS = ''
 function global:prompt {
+    Get-Variable -Name __terax_missing_prompt_variable -ErrorAction SilentlyContinue
     $global:LASTEXITCODE = 29
     'original prompt'
+}
+
+function Assert-Status([string]$Rendered, [int]$Expected, [int]$Native) {
+    if (-not $Rendered.Contains("]133;D;$Expected$([char]27)\") -or $global:LASTEXITCODE -ne $Native) {
+        throw "Expected OSC D=$Expected, LASTEXITCODE=$Native"
+    }
 }
 
 # No Terax variables or native command status exist in a fresh shell.
 . $profilePath
 Get-Variable -Name __terax_missing_test_variable -ErrorAction SilentlyContinue
 $first = prompt
-if (-not $first.Contains(']133;D;1')) {
+if (-not $first.Contains("]133;D;1$([char]27)\")) {
     throw 'The first prompt lost the failed cmdlet status'
 }
 if (Test-Path Variable:global:LASTEXITCODE) {
@@ -23,30 +30,52 @@ if (-not $first.Contains('original prompt')) {
     throw 'The user prompt was replaced'
 }
 
-if ($env:OS -eq 'Windows_NT') { cmd /c exit 17 } else { /bin/sh -c 'exit 17' }
+if ($env:OS -eq 'Windows_NT') { cmd.exe /d /c exit 17 } else { /bin/sh -c 'exit 17' }
 $second = prompt
-if (-not $second.Contains(']133;D;17') -or $global:LASTEXITCODE -ne 17) {
-    throw 'The prompt did not preserve the last native exit code'
-}
+Assert-Status $second 17 17
 
 Write-Output 'ok' | Out-Null
 $third = prompt
-if (-not $third.Contains(']133;D;0')) {
-    throw 'The prompt reported a stale native exit code for a successful command'
+Assert-Status $third 0 17
+
+Get-Variable -Name __terax_missing_test_variable -ErrorAction SilentlyContinue
+$failed = prompt
+Assert-Status $failed 1 17
+if (-not $failed.Contains('original prompt')) {
+    throw 'The user prompt was lost after a failed cmdlet'
 }
 
-if ($global:LASTEXITCODE -ne 17) {
-    throw 'The prompt overwrote the last native status after a successful cmdlet'
-}
+if ($env:OS -eq 'Windows_NT') { cmd.exe /d /c exit 17 } else { /bin/sh -c 'exit 17' }
+$unchanged = prompt
+Assert-Status $unchanged 1 17
+
 $env:TERAX_BLOCKS = '1'
 $initialBlock = prompt
-if (-not $initialBlock.Contains(']133;D;0') -or $global:LASTEXITCODE -ne 17) {
-    throw 'Block mode changed the last native status or reported it as a new failure'
-}
+Assert-Status $initialBlock 0 17
 if (-not $initialBlock.Contains(']133;B') -or $initialBlock.Contains('original prompt') -or
     $initialBlock.Contains("`n`n")) {
     throw 'The initial block prompt rendered the shell prompt or an extra gap'
 }
+
+Get-Variable -Name __terax_missing_test_variable -ErrorAction SilentlyContinue | Out-Null
+$failedPipeline = prompt
+Assert-Status $failedPipeline 1 17
+
+if ($env:OS -eq 'Windows_NT') { cmd.exe /d /c exit 25 } else { /bin/sh -c 'exit 25' }
+Get-Variable -Name __terax_missing_test_variable -ErrorAction SilentlyContinue
+$compound = prompt
+Assert-Status $compound 1 25
+
+if ($env:OS -eq 'Windows_NT') { cmd.exe /d /c exit 23 } else { /bin/sh -c 'exit 23' }
+$nativeFailure = prompt
+Assert-Status $nativeFailure 23 23
+
+if ($env:OS -eq 'Windows_NT') { cmd.exe /d /c exit 0 } else { /bin/sh -c 'exit 0' }
+$nativeSuccess = prompt
+Assert-Status $nativeSuccess 0 0
+Get-Variable -Name __terax_missing_test_variable -ErrorAction SilentlyContinue
+$afterSuccess = prompt
+Assert-Status $afterSuccess 1 0
 
 # A second load must preserve the state collected by the readline hook.
 $global:__terax_block_seen = $true
@@ -76,3 +105,21 @@ if (-not [string]::Equals($captured.ToString(), $expected, [StringComparison]::O
 if ($line -cne (('a' * 255) + [char]::ConvertFromUtf32(0x1F600) + 'b')) {
     throw 'Truncating the label changed the submitted command'
 }
+
+function global:__terax_user_readline {
+    'test-native; Get-Variable __terax_missing_test_variable -ErrorAction Ignore'
+}
+[Console]::SetOut($captured)
+try {
+    $null = PSConsoleHostReadLine
+} finally {
+    [Console]::SetOut($previous)
+}
+if ($env:OS -eq 'Windows_NT') { cmd.exe /d /c exit 34 } else { /bin/sh -c 'exit 34' }
+Get-Variable -Name __terax_missing_test_variable -ErrorAction Ignore
+$ignored = prompt
+Assert-Status $ignored 1 34
+
+if ($env:OS -eq 'Windows_NT') { cmd.exe /d /c exit 38 } else { /bin/sh -c 'exit 38' }
+$next = prompt
+Assert-Status $next 38 38

@@ -9,6 +9,9 @@ if ((Test-Path Variable:global:__TERAX_HOOKS_LOADED) -and
 $global:__TERAX_HOOKS_LOADED = $true
 $global:__terax_readline_done = $false
 $global:__terax_block_seen = $false
+$global:__terax_compound = $false
+$global:__terax_last_error = [WeakReference]::new($null)
+$global:__terax_last_native = if (Test-Path Variable:global:LASTEXITCODE) { $global:LASTEXITCODE }
 
 if ($env:TERAX_CLI -and (Test-Path -LiteralPath $env:TERAX_CLI -PathType Leaf)) {
     function global:terax {
@@ -67,6 +70,7 @@ function global:__terax_install_readline {
         try {
             if ($line -is [string] -and $line.Trim().Length -gt 0) {
                 $global:__terax_block_seen = $true
+                $global:__terax_compound = $line.IndexOfAny([char[]]";|&(){}`r`n") -ge 0
                 $esc = [char]27
                 $cmd = $line -replace '[\x00-\x1F\x7F]', ' '
                 if ($cmd.Length -gt 256) {
@@ -84,14 +88,19 @@ function global:prompt {
     $promptStatus = $?
     $hadNativeStatus = Test-Path Variable:global:LASTEXITCODE
     $nativeStatus = if ($hadNativeStatus) { $global:LASTEXITCODE } else { $null }
+    $teraxCurrentError = if ($Error.Count) { $Error[0] }
     __terax_install_readline
     if ($promptStatus) {
         $lec = 0
-    } elseif ($null -ne $nativeStatus -and $nativeStatus -ne 0) {
+    } elseif (-not $global:__terax_compound -and $nativeStatus -is [int] -and $nativeStatus -ne 0 -and
+        $nativeStatus -ne $global:__terax_last_native -and
+        [object]::ReferenceEquals($teraxCurrentError, $global:__terax_last_error.Target)) {
         $lec = $nativeStatus
     } else {
         $lec = 1
     }
+    $global:__terax_last_native = $nativeStatus
+    $global:__terax_compound = $false
     $esc = [char]27
 
     $oscD = "$esc]133;D;$lec$esc\"
@@ -112,6 +121,7 @@ function global:prompt {
     # prompt (markers only) and reserve the header/gap rows in the prompt
     # itself -- same layout contract as the zsh integration.
     if ($env:TERAX_BLOCKS) {
+        $global:__terax_last_error.Target = $teraxCurrentError
         $gap = if ($global:__terax_block_seen) { "`n`n" } else { "`n" }
         return "$oscD$oscA$osc7$gap$oscB"
     }
@@ -122,6 +132,7 @@ function global:prompt {
         "PS $((Get-Location).Path)> "
     }
 
+    $global:__terax_last_error.Target = if ($Error.Count) { $Error[0] }
     if ($hadNativeStatus) {
         $global:LASTEXITCODE = $nativeStatus
     } elseif (Test-Path Variable:global:LASTEXITCODE) {
