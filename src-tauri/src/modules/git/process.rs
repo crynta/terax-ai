@@ -367,6 +367,10 @@ where
         _ => GitError::Io(e),
     })?;
 
+    git_output(captured)
+}
+
+fn git_output(captured: capture::Captured) -> Result<GitOutput> {
     Ok(GitOutput {
         stdout: captured.stdout,
         stderr: captured.stderr,

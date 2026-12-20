@@ -14,21 +14,36 @@ use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
 #[test]
+fn incomplete_stdout_never_reaches_git_as_an_empty_or_partial_diff() {
+    use crate::modules::proc::capture::Captured;
+
+    for stdout in [Vec::new(), b"diff --git a/file b/file\n".to_vec()] {
+        let captured = Captured {
+            stdout,
+            exit_code: Some(0),
+            stdout_truncated: true,
+            ..Default::default()
+        };
+        assert!(super::git_output(captured).is_err());
+    }
+}
+
+#[test]
 fn a_small_patch_does_not_make_two_capped_blobs_complete() {
     use crate::modules::git::{operations, testutil::TestRepo, types::MAX_OUTPUT_BYTES};
 
     let repo = TestRepo::new();
     let path = "large.txt";
-    let mut prefix = vec![b'x'; MAX_OUTPUT_BYTES];
-    for line in prefix.chunks_exact_mut(64) {
+    let mut text = vec![b'x'; MAX_OUTPUT_BYTES];
+    for line in text.as_chunks_mut::<64>().0 {
         line[63] = b'\n';
     }
-    let mut text = prefix.clone();
     text.extend_from_slice(b"before\n");
     repo.write_bytes(path, &text);
     repo.commit_all("base");
-    prefix.extend_from_slice(b"after\n");
-    repo.write_bytes(path, &prefix);
+    text.truncate(MAX_OUTPUT_BYTES);
+    text.extend_from_slice(b"after\n");
+    repo.write_bytes(path, &text);
     repo.git(&["add", path]);
 
     let staged =
