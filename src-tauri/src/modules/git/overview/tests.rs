@@ -186,6 +186,64 @@ fn stale_details_are_discarded_after_a_branch_or_comparison_change() {
 }
 
 #[test]
+fn nested_edits_after_status_preserve_the_read_window_of_the_old_snapshot() {
+    let repo = TestRepo::new();
+    repo.write("src/nested/file", "before");
+    repo.commit_all("nested file");
+    let request = inspect(&repo.root);
+    let job = &request.job;
+    let batch = Batch::prepare(job, &repo.registry, &repo.path(), &repo.ws, None).unwrap();
+    let read = || {
+        batch
+            .detail(
+                job,
+                &repo.registry,
+                display_path(&repo.root),
+                &OnceLock::new(),
+            )
+            .unwrap()
+    };
+    let old = read();
+    repo.write("src/nested/file", "after the status command");
+    batch
+        .verify(job, &repo.registry, std::slice::from_ref(&old))
+        .unwrap();
+    let old = serde_json::to_value(old.detail).unwrap();
+    let new = serde_json::to_value(read().detail).unwrap();
+    assert_eq!(old["head"], new["head"]);
+    assert_eq!(old["statusSnapshot"]["changes"]["unstaged"], 0);
+    assert_eq!(new["statusSnapshot"]["changes"]["unstaged"], 1);
+    let start = old["statusSnapshot"]["startedAtMs"].as_u64().unwrap();
+    let end = old["statusSnapshot"]["finishedAtMs"].as_u64().unwrap();
+    assert!(start <= end && end <= new["statusSnapshot"]["startedAtMs"].as_u64().unwrap());
+}
+
+#[test]
+fn index_or_config_replacement_invalidates_a_pending_status() {
+    let repo = TestRepo::new();
+    let request = inspect(&repo.root);
+    let job = &request.job;
+    for edit_index in [true, false] {
+        let batch = Batch::prepare(job, &repo.registry, &repo.path(), &repo.ws, None).unwrap();
+        let row = batch
+            .detail(
+                job,
+                &repo.registry,
+                display_path(&repo.root),
+                &OnceLock::new(),
+            )
+            .unwrap();
+        assert!(row.detail.unavailable.is_none());
+        if edit_index {
+            repo.git(&["rm", "--cached", "README.md"]);
+        } else {
+            repo.git(&["config", "status.showUntrackedFiles", "normal"]);
+        }
+        assert!(batch.verify(job, &repo.registry, &[row]).is_err());
+    }
+}
+
+#[test]
 fn verification_detects_upstream_and_operation_changes_without_a_checkout() {
     let repo = TestRepo::new();
     repo.git(&["remote", "add", "origin", "."]);
@@ -475,6 +533,18 @@ fn cancelled_requests_do_not_displace_another_windows_cancellation() {
     assert!(Request::start("other-page", "valid".into()).is_ok());
     cancel_window("full");
     assert!(Request::start("full", "valid".into()).is_ok());
+}
+
+#[test]
+fn reload_can_reuse_an_id_while_the_cancelled_worker_finishes() {
+    let old = Request::start("reload", "read".into()).unwrap();
+    cancel_window("reload");
+    let new = Request::start("reload", "read".into()).unwrap();
+    assert!(old.job.check().is_err());
+    drop(old);
+    new.job.check().unwrap();
+    request::cancel("reload", Some("read"));
+    assert!(new.job.check().is_err());
 }
 
 #[test]
