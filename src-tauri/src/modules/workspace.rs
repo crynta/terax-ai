@@ -915,6 +915,22 @@ mod tests {
     }
 
     #[test]
+    fn a_distribution_being_exported_does_not_hide_a_running_one() {
+        let rows = list_distros(|args| match args {
+            ["--list", "--quiet"] | ["--list", "--running", "--quiet"] => Ok(b"Dev\n".to_vec()),
+            ["--list", "--all", "--quiet"] => Ok(b"Dev\nBackup\n".to_vec()),
+            ["--list", "--verbose"] => Ok(
+                b"NAME STATE VERSION\n* Dev     Running    2\n  Backup    Exporting   2\n".to_vec(),
+            ),
+            _ => panic!("unexpected WSL invocation"),
+        })
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].running && rows[0].default);
+        assert!(!rows[1].running && !rows[1].default);
+    }
+
+    #[test]
     fn a_missing_default_marker_does_not_select_the_first_distro() {
         let query = listing(
             b"Dev\n",
