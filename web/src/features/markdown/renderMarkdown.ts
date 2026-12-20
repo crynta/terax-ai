@@ -341,8 +341,6 @@ export function renderMarkdown(tree: HastNode, options: RenderOptions) {
         event.stopPropagation();
       });
       download.addEventListener("click", (event) => {
-        // The button can sit inside a linked image; keep the anchor from
-        // opening the link as well.
         event.preventDefault();
         event.stopPropagation();
         void downloadImage(img, options.signal, path);
