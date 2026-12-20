@@ -79,11 +79,13 @@ function global:__terax_install_readline {
 
 function global:prompt {
     $promptStatus = $?
+    $hadNativeStatus = Test-Path Variable:global:LASTEXITCODE
+    $nativeStatus = if ($hadNativeStatus) { $global:LASTEXITCODE } else { $null }
     __terax_install_readline
     if ($promptStatus) {
         $lec = 0
-    } elseif ((Test-Path Variable:LASTEXITCODE) -and $null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
-        $lec = $LASTEXITCODE
+    } elseif ($null -ne $nativeStatus -and $nativeStatus -ne 0) {
+        $lec = $nativeStatus
     } else {
         $lec = 1
     }
@@ -107,7 +109,6 @@ function global:prompt {
     # prompt (markers only) and reserve the header/gap rows in the prompt
     # itself -- same layout contract as the zsh integration.
     if ($env:TERAX_BLOCKS) {
-        $global:LASTEXITCODE = $lec
         $gap = if ($global:__terax_block_seen) { "`n`n" } else { "`n" }
         return "$oscD$oscA$osc7$gap$oscB"
     }
@@ -118,6 +119,10 @@ function global:prompt {
         "PS $((Get-Location).Path)> "
     }
 
-    $global:LASTEXITCODE = $lec
+    if ($hadNativeStatus) {
+        $global:LASTEXITCODE = $nativeStatus
+    } elseif (Test-Path Variable:global:LASTEXITCODE) {
+        Remove-Variable -Name LASTEXITCODE -Scope Global
+    }
     "$oscD$oscA$osc7${original}${oscB}"
 }
