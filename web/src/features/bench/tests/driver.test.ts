@@ -32,7 +32,7 @@ async function runScenario(
   scenario: BenchScenario,
   respond = true,
   interrupt?: () => void,
-  gesture?: (phase: string, tabs: Tab_Serialize[]) => void,
+  gesture?: (phase: string, tabs: Tab_Serialize[], app: BenchAppApi) => void,
   initiallyHidden = false,
 ) {
   vi.resetModules();
@@ -123,7 +123,7 @@ async function runScenario(
     });
     if (interrupt && events.at(-1)?.phase === "measure-start")
       setTimeout(interrupt, 20);
-    gesture?.(events.at(-1)?.phase ?? "", tabs);
+    gesture?.(events.at(-1)?.phase ?? "", tabs, app);
     return { ok: true, json: async () => ({}) };
   });
   const run = startBenchDriver(app);
@@ -302,8 +302,9 @@ async function manualRun(failure?: string) {
     },
     true,
     undefined,
-    (phase, tabs) => {
+    (phase, tabs, app) => {
       if (phase === "setup") {
+        if (failure === "wrong tab") void app.setActiveId(2);
         setTimeout(() => visibility(true), 100);
         setTimeout(() => visibility(false), failure === "short" ? 7100 : 12100);
         if (failure === "blink") {
@@ -313,6 +314,7 @@ async function manualRun(failure?: string) {
         if (failure === "return") setTimeout(interrupt, 12200);
       }
       if (phase === "restored") {
+        if (failure === "wrong tab") void app.setActiveId(1);
         if (failure === "close") setTimeout(interrupt, 20);
         if (failure === "replacement")
           Object.assign(tabs[0], { activeLeafId: 99 });
@@ -352,6 +354,7 @@ it.each([
   "blink",
   "return",
   "close",
+  "wrong tab",
   "replacement",
   "late replacement",
 ])("rejects an invalid manual lifecycle (%s)", async (failure) => {

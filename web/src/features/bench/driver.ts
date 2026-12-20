@@ -91,8 +91,12 @@ class ScenarioRun {
       const first = this.keepShell;
       if (first) {
         const shell = app.tabs.find((tab) => tab.id === first.tabId);
-        if (shell?.kind !== "terminal" || shell.activeLeafId !== first.leafId)
-          throw new Error("Original shell was replaced");
+        if (
+          shell?.kind !== "terminal" ||
+          shell.activeLeafId !== first.leafId ||
+          app.activeId !== first.tabId
+        )
+          throw new Error("The original shell must stay selected");
       }
       const layers = this.scenario.windows ? null : await this.layerTree(phase);
       const { retry } = await reportPhase(this.reportUrl, phase, {

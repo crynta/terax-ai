@@ -73,12 +73,14 @@ class Measurements(unittest.TestCase):
                     **counters(when, 0 if name == "shell-ready" else 10)}
                    for name, when in zip(phases(config), [1, 3, 5, 7, 9, 19, 39, 40], strict=True)]
         samples[3].update(handles=12345, privateBytes=9876543, processCount=78)
-        rows = [counters(i) for i in range(2, 41)]
+        rows = [counters(i, 10) for i in range(2, 41)]
         data = metrics(config, samples, rows)
         self.assertEqual((data["peakHandles"], data["peakPrivateBytes"], data["peakProcesses"]),
                          (12345, 9876543, 78))
         self.assertEqual(data["cpuEndPhase"], "cycles-complete")
         self.assertEqual(data["endPhase"], "end+30s")
+        with self.assertRaises(RuntimeError):
+            metrics(config, samples, rows[:20])
         samples[3]["ptyIds"] = [42]
         with self.assertRaises(RuntimeError):
             metrics(config, samples, rows)
@@ -90,7 +92,7 @@ class Measurements(unittest.TestCase):
         samples = [{**phase(event(name, 1 if name == "shell-ready" else 10), 41, scenario),
                     **counters(when, 0 if name == "shell-ready" else 10)}
                    for name, when in zip(phases(scenario), [1, 5, 6, 66, 67], strict=True)]
-        rows = [counters(i) for i in range(2, 67)]
+        rows = [counters(i, 10) for i in range(2, 67)]
         report = {"schema": "terax-app-lab/1", "platform": "Windows", "sourceRevision": "fixture",
                   "config": {"scenario": "agents-steady", "scenarioJson": scenario, "profile": "release"},
                   "samples": samples, "series": rows, "startup": {"launchToBufferEstimateMs": 500},
@@ -106,6 +108,8 @@ class Measurements(unittest.TestCase):
                           {"qualification": {"qualified": False}}):
                 with self.assertRaises(RuntimeError):
                     app_report.compare(loaded, {**loaded, **other})
+        with self.assertRaises(RuntimeError):
+            metrics(scenario, samples, [*rows[:11], counters(13), *rows[12:]])
         samples[3]["processes"].pop()
         with self.assertRaises(RuntimeError):
             metrics(scenario, samples, rows)
@@ -126,6 +130,22 @@ class Measurements(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             phase(event("closed", 10), 41, manual)
         self.assertEqual(phase(event("closed"), 41, manual)["ptys"], 1)
+
+    def test_only_the_closing_interval_allows_agents_to_leave(self):
+        config = windows.workload("lifecycle")
+        samples = []
+        for label, when in zip(phases(config), [1, 4, 15, 20, 32, 42, 62, 63], strict=True):
+            count = 10 if 4 <= when < 32 else 1
+            data = event(label, count)
+            if label == "minimized":
+                data["native"].update(minimized=True, key=False)
+                data["diag"].update(visibility="hidden", hasFocus=False)
+            samples.append({**phase(data, 41, config), **counters(when, count - 1)})
+        rows = [counters(i, min(9, max(0, 30 - i)) if i >= 4 else 0) for i in range(63)]
+        self.assertEqual(metrics(config, samples, rows)["peakProcesses"], 17)
+        for second, count in ((12, 8), (24, 10), (40, 1)):
+            with self.subTest(second=second), self.assertRaises(RuntimeError):
+                metrics(config, samples, rows[:second] + [counters(second, count)] + rows[second + 1:])
 
     def test_only_complete_active_sessions_qualify(self):
         for name, count, visible in (("idle", 1, 1), ("agents-steady", 10, 1),

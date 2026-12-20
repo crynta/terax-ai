@@ -139,15 +139,23 @@ def metrics(scenario, samples, series):
     require(all(s["scale"] == first["scale"] and s["webview2"] == first["webview2"]
                 and s["renderer"] == first["renderer"] for s in samples),
             "Environment changed during measurement")
-    interval = [row for row in series if first["elapsedS"] < row["elapsedS"] < last["elapsedS"]]
-    points = [first, *interval, last]
-    require(len(interval) >= 2 and max(b["elapsedS"] - a["elapsedS"] for a, b in zip(points, points[1:])) < 2.5,
-            "The process sampler missed an interval")
-    cpu = last["cpuSeconds"] - first["cpuSeconds"]
-    require(cpu >= 0, "Invalid process CPU time")
     end = by_name.get("end+30s", last)
     peak_start = loaded if scenario.get("manualLifecycle") else first
-    peak_points = [s for s in samples + series if peak_start["elapsedS"] <= s["elapsedS"] <= end["elapsedS"]]
+    start_s, end_s = peak_start["elapsedS"], end["elapsedS"]
+    points = [s for s in series if start_s < s["elapsedS"] < end_s]
+    times = [start_s, *(s["elapsedS"] for s in points), end_s]
+    require(len(points) >= 2 and all(0 < b - a < 2.5 for a, b in zip(times, times[1:])),
+            "The process sampler missed an interval")
+    for row in points:
+        running = nodes(row)
+        if "restored" in by_name and row["elapsedS"] > by_name["restored"]["elapsedS"]:
+            closing = row["elapsedS"] < by_name["closed"]["elapsedS"]
+            require(running <= agents if closing else not running, "Unexpected process during tab closure")
+        else:
+            require(running == agents, "The simulated workload changed")
+    cpu = last["cpuSeconds"] - first["cpuSeconds"]
+    require(cpu >= 0, "Invalid process CPU time")
+    peak_points = points + [s for s in samples if start_s <= s["elapsedS"] <= end_s]
     costs = [row["sampleMs"] for row in series] + [s["sampleMs"] for s in samples]
     active = {
         "elapsedS": round(duration, 3), "cpuPercentOneCore": round(100 * cpu / duration, 3),
