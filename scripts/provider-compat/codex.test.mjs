@@ -56,6 +56,32 @@ test("a missing reply and a repeated message ID can accompany two distinct start
   });
 });
 
+test("steering an existing turn cannot count it as a new acceptance on retry", () => {
+  for (const link of ["message", "response"]) {
+    const trace = codexTrace(threadId);
+    trace.received(started("existing"));
+    trace.sent(start(1));
+    if (link === "response") {
+      trace.received(reply(1, "existing"));
+    } else {
+      trace.received({ method: "item/started", params: {
+        threadId, turnId: "existing", startedAtMs: 1,
+        item: { type: "userMessage", id: "item", clientId: "repeat", content: input },
+      } });
+    }
+    trace.received(ended("existing", "completed"));
+    trace.sent(start(2));
+    trace.received(started("new"));
+    trace.received(reply(2, "new"));
+    trace.received(ended("new", "completed"));
+    const report = trace.stop();
+    assert.equal(report.acceptedTurns, 1);
+    assert.equal(report.linkedEarlierTurns, 1);
+    assert.equal(report.unmappedTurns, 0);
+    assert.equal(report.mappedWithoutStart, 0);
+  }
+});
+
 test("the same retry with a replayed notification counts one accepted turn", () => {
   const trace = retryAfterMissingReply();
   trace.received(started("first"));
