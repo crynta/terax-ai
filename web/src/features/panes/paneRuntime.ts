@@ -14,6 +14,7 @@ type PaneSearch<K extends SearchTarget["kind"]> = SearchTarget & { kind: K };
 
 export type PaneCapabilities = {
   terminal: {
+    readonly ptyId?: number;
     search?: PaneSearch<"terminal">;
     insertCommand?(text: string): boolean | Promise<boolean>;
     clear?(): void;

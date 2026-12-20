@@ -17,7 +17,6 @@ import {
   type Component,
   createEffect,
   createSignal,
-  onSettled,
   Show,
 } from "solid-js";
 import { OsIcon } from "./OsIcon";
@@ -128,6 +127,7 @@ export function WorkspaceInputBar(props: {
   native: boolean;
   prompt?: Component<{ leafId: number; focused: boolean; shortcut: string }>;
   leafId?: number;
+  ptyId?: number;
   shortcut?: string;
   attachment?: string;
   consumeAttachment?(): void;
@@ -156,31 +156,42 @@ export function WorkspaceInputBar(props: {
   const [mounted, setMounted] = createSignal(false);
   const [chatLoaded, setChatLoaded] = createSignal(false);
   let composer: HTMLDivElement | undefined;
-  let shellRequested = false;
-  let disposed = false;
-  onSettled(() => () => {
-    disposed = true;
-  });
   createEffect(
     () => ({
       open: open(),
-      terminal: props.terminal,
       assistant:
         props.providerConfigured !== false &&
         (props.assistantVisible || !!props.conversationVisible),
     }),
-    ({ open, terminal, assistant }) => {
+    ({ open, assistant }) => {
       if (open || assistant) setMounted(true);
       if (assistant) setChatLoaded(true);
-      if (open && terminal && props.native && !shellRequested) {
-        shellRequested = true;
-        void commands
-          .ptyShellName()
-          .then((value) => {
-            if (!disposed) setShell(value || undefined);
-          })
-          .catch(() => {});
-      }
+    },
+  );
+
+  createEffect(
+    () =>
+      open() && props.terminal && props.native
+        ? { leaf: props.leafId, pty: props.ptyId }
+        : null,
+    (target) => {
+      setShell(undefined);
+      if (!target || (target.leaf !== undefined && target.pty === undefined))
+        return;
+      let current = true;
+      const request =
+        target.pty !== undefined
+          ? commands.ptySessionShell(target.pty)
+          : commands.ptyShellName();
+      void request
+        .then((value) => {
+          if (current)
+            setShell(value?.split(/[\\/]/).pop()?.replace(/\.exe$/i, "") || undefined);
+        })
+        .catch(() => {});
+      return () => {
+        current = false;
+      };
     },
   );
 
