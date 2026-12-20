@@ -8,7 +8,10 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 
 vi.mock("@/core/commands", () => ({
-  commands: { ptyShellName: vi.fn().mockResolvedValue("zsh") },
+  commands: {
+    ptyShellName: vi.fn().mockResolvedValue("zsh"),
+    ptySessionShell: vi.fn(),
+  },
 }));
 vi.mock("@tauri-apps/plugin-os", () => ({ platform: () => "macos" }));
 
@@ -244,31 +247,50 @@ it("keeps the block shell prompt active when an AI action opens provider setting
   expect(ui.queryByRole("button", { name: "AI" })).toBeNull();
 });
 
-it("ignores a late shell name from the previous pane", async () => {
+it("tracks late terminal startup, replacement and the active pane", async () => {
+  const [pty, setPty] = createSignal<number>();
   const [leaf, setLeaf] = createSignal(1);
   let finish!: (name: string) => void;
-  const first = new Promise<string>((resolve) => {
-    finish = resolve;
-  });
+  vi.mocked(commands.ptySessionShell)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValueOnce("/usr/bin/fish")
+    .mockResolvedValueOnce("C:\\Windows\\pwsh.exe");
   const view = render(() => (
     <WorkspaceInputBar
       native
       terminal
       block
       leafId={leaf()}
-      shellName={(id) => (id === 1 ? first : Promise.resolve("fish"))}
+      ptyId={pty()}
       cwd={null}
       home={null}
       assistantVisible={false}
       onMode={vi.fn()}
     />
   ));
-  setLeaf(2);
+  flush();
+  expect(commands.ptySessionShell).not.toHaveBeenCalled();
+  expect(commands.ptyShellName).not.toHaveBeenCalled();
+  setPty(88);
+  flush();
+  setPty(89);
   flush();
   await view.findByText("fish");
-  finish("bash");
-  await first;
+  finish("/bin/bash");
+  await Promise.resolve();
   flush();
   expect(view.queryByText("bash")).toBeNull();
   expect(view.getByText("fish")).toBeDefined();
+  setLeaf(2);
+  setPty(90);
+  flush();
+  await view.findByText("pwsh");
+  expect(vi.mocked(commands.ptySessionShell).mock.calls).toEqual([[88], [89], [90]]);
+  setPty(undefined);
+  flush();
+  expect(view.queryByText("pwsh")).toBeNull();
 });

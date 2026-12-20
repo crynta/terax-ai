@@ -1,10 +1,7 @@
 import { commands } from "@/core/commands";
 import type { PaneContentRegistry } from "@/features/panes/PaneContent";
 import type { PaneCapabilities } from "@/features/panes/paneRuntime";
-import {
-  ghosttyPtyIdForLeaf,
-  whenGhosttySessionReady,
-} from "@/features/terminal/ghostty/ghosttySession";
+import { ghosttyPtyIdForLeaf } from "@/features/terminal/ghostty/ghosttySession";
 import { cleanup, render } from "@solidjs/testing-library";
 import { type ComponentProps, createSignal, flush, onSettled } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
@@ -35,7 +32,6 @@ vi.mock("@/core/commands", () => ({
 }));
 vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
   ghosttyPtyIdForLeaf: vi.fn(),
-  whenGhosttySessionReady: vi.fn(),
   clearGhosttySession: vi.fn(),
   disposeGhosttySession: vi.fn(),
 }));
@@ -46,6 +42,7 @@ vi.mock("../TerminalPane", () => ({
   TerminalPane(props: ComponentProps<typeof TerminalPane>) {
     onSettled(() => {
       props.registerHandle?.(props.leafId, handle);
+      props.onPty?.(88);
       props.onSearchReady?.(props.leafId, search);
       props.onCwd?.(props.leafId, "/work");
       return () => props.registerHandle?.(props.leafId, null);
@@ -118,6 +115,7 @@ it("routes shell actions to the registered leaf and rechecks focus after looking
     cwd: "/work",
   });
 
+  expect(capabilities.ptyId).toBe(88);
   vi.mocked(ghosttyPtyIdForLeaf).mockReturnValue(88);
   shell.mockResolvedValue("cmd.exe");
   handle.writeAtPrompt.mockResolvedValue(true);
@@ -134,7 +132,6 @@ it("routes shell actions to the registered leaf and rechecks focus after looking
 });
 
 function renderTerminal() {
-  let shellName!: ReturnType<typeof createTerminalFeature>["shellName"];
   const [focused, setFocused] = createSignal(true);
   let capabilities!: PaneCapabilities["terminal"];
   const leaf = { kind: "leaf", id: 12, slotId: null, cwd: "/work" } as const;
@@ -147,7 +144,6 @@ function renderTerminal() {
       beginEditorNavigation: vi.fn(),
       toggleAssistant: vi.fn(),
     });
-    shellName = feature.shellName;
     return (
       <feature.Terminal
         kind="terminal"
@@ -177,29 +173,9 @@ function renderTerminal() {
   return {
     view,
     setFocused,
-    shellName,
     insert: (text: string) => capabilities.insertCommand?.(text),
   };
 }
-
-it("waits for the starting shell and ignores a replaced PTY", async () => {
-  const { shellName } = renderTerminal();
-  const id = vi.mocked(ghosttyPtyIdForLeaf);
-  id.mockReturnValue(null);
-  vi.mocked(whenGhosttySessionReady).mockImplementation(async () => {
-    id.mockReturnValue(88);
-    return true;
-  });
-  shell.mockResolvedValue("/usr/bin/fish");
-  expect(await shellName(12)).toBe("fish");
-  expect(shell).toHaveBeenCalledExactlyOnceWith(88);
-
-  shell.mockImplementationOnce(async () => {
-    id.mockReturnValue(89);
-    return "/bin/bash";
-  });
-  expect(await shellName(12)).toBeNull();
-});
 
 it("recalls plain history at the guarded prompt without appending Enter", async () => {
   const { insert } = renderTerminal();

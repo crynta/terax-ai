@@ -127,7 +127,7 @@ export function WorkspaceInputBar(props: {
   native: boolean;
   prompt?: Component<{ leafId: number; focused: boolean; shortcut: string }>;
   leafId?: number;
-  shellName?: (leafId: number) => Promise<string | null>;
+  ptyId?: number;
   shortcut?: string;
   attachment?: string;
   consumeAttachment?(): void;
@@ -172,19 +172,21 @@ export function WorkspaceInputBar(props: {
   createEffect(
     () =>
       open() && props.terminal && props.native
-        ? { leaf: props.leafId, lookup: props.shellName }
+        ? { leaf: props.leafId, pty: props.ptyId }
         : null,
     (target) => {
       setShell(undefined);
-      if (!target) return;
+      if (!target || (target.leaf !== undefined && target.pty === undefined))
+        return;
       let current = true;
       const request =
-        target.lookup && target.leaf !== undefined
-          ? target.lookup(target.leaf)
+        target.pty !== undefined
+          ? commands.ptySessionShell(target.pty)
           : commands.ptyShellName();
       void request
         .then((value) => {
-          if (current) setShell(value || undefined);
+          if (current)
+            setShell(value?.split(/[\\/]/).pop()?.replace(/\.exe$/i, "") || undefined);
         })
         .catch(() => {});
       return () => {

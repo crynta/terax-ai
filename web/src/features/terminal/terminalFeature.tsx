@@ -14,7 +14,6 @@ import {
   clearGhosttySession,
   disposeGhosttySession,
   ghosttyPtyIdForLeaf,
-  whenGhosttySessionReady,
 } from "@/features/terminal/ghostty/ghosttySession";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import {
@@ -50,6 +49,7 @@ export function createTerminalFeature(options: {
   const launch = createAgentGroupLauncher(options.space, options.spaceId);
   const Terminal: NonNullable<PaneContentRegistry["terminal"]> = (props) => {
     const [search, setSearch] = createSignal<TerminalSearchController>();
+    const [ptyId, setPtyId] = createSignal<number>();
     let handle: TerminalPaneHandle | null = null;
     const { leafId, tabId } = untrack(() => ({
       leafId: props.leaf.id,
@@ -70,6 +70,9 @@ export function createTerminalFeature(options: {
     };
     onSettled(() =>
       props.registerCapabilities({
+        get ptyId() {
+          return ptyId();
+        },
         get search() {
           return search() && searchTarget;
         },
@@ -161,6 +164,7 @@ export function createTerminalFeature(options: {
         registerHandle={(_, next) => {
           handle = next;
         }}
+        onPty={setPtyId}
         onSearchReady={(_, controller) => setSearch(controller)}
         onCwd={(_, cwd) => {
           void commands
@@ -178,15 +182,6 @@ export function createTerminalFeature(options: {
     Terminal,
     launch,
     pathDrop: drop,
-    async shellName(leafId: number): Promise<string | null> {
-      if (!(await whenGhosttySessionReady(leafId))) return null;
-      const pty = ghosttyPtyIdForLeaf(leafId);
-      if (pty === null) return null;
-      const program = await commands.ptySessionShell(pty).catch(() => null);
-      if (ghosttyPtyIdForLeaf(leafId) !== pty) return null;
-      const name = program?.split(/[\\/]/).pop()?.replace(/\.exe$/i, "");
-      return name || null;
-    },
     dispose(leaves: readonly number[]) {
       for (const leaf of leaves) disposeGhosttySession(leaf);
     },
