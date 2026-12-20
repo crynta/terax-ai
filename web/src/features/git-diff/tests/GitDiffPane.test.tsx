@@ -132,6 +132,7 @@ it("loads the committed file and shows the large patch with hunk counts", async 
     <GitDiffPane tab={commit} env={null} editorTheme="auto" />
   ));
   expect(await view.findByText("Large file / patch view")).toBeTruthy();
+  expect(commands.gitWatch).not.toHaveBeenCalled();
   expect(commands.gitCommitFileDiff).toHaveBeenCalledWith(
     "/repo",
     "commit-sha",
@@ -215,4 +216,25 @@ it("refreshes visible working diffs for matching repository changes and on react
   flush();
   expect(await view.findByText("Binary / patch fallback")).toBeTruthy();
   expect(commands.gitDiffContent).toHaveBeenCalledTimes(3);
+});
+
+it("refreshes only the watched repository and releases the subscription", async () => {
+  const stop = vi.fn();
+  events.listen.mockResolvedValue(stop);
+  commands.gitWatch.mockResolvedValue({ watching: true, repo: "repo-key" });
+  commands.gitDiffContent.mockResolvedValue(textDiff);
+  const view = render(() => (
+    <GitDiffPane tab={working} env={null} editorTheme="auto" />
+  ));
+  await waitFor(() => expect(commands.gitWatch).toHaveBeenCalledOnce());
+  const changed = events.listen.mock.calls[0][1];
+  changed({ payload: { repo: "another-repo" } });
+  flush();
+  expect(commands.gitDiffContent).toHaveBeenCalledTimes(1);
+  changed({ payload: { repo: "repo-key" } });
+  flush();
+  await waitFor(() => expect(commands.gitDiffContent).toHaveBeenCalledTimes(2));
+  view.unmount();
+  expect(stop).toHaveBeenCalledOnce();
+  expect(commands.gitUnwatch).toHaveBeenCalledExactlyOnceWith("repo-key");
 });
