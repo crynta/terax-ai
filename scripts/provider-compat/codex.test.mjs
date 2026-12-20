@@ -86,6 +86,41 @@ test("steering an existing turn cannot count it as a new acceptance on retry", (
   }
 });
 
+test("a retry steering another active turn does not backdate the message echo", () => {
+  const trace = codexTrace(threadId);
+  trace.sent(start(1));
+  trace.received(started("first"));
+  trace.received(reply(1, "first"));
+  trace.received(ended("first", "completed"));
+  trace.received(started("other"));
+  trace.sent(start(2));
+  trace.received(reply(2, "other"));
+  trace.received({ method: "item/started", params: {
+    threadId, turnId: "other", startedAtMs: 1,
+    item: { type: "userMessage", id: "retry", clientId: "repeat", content: input },
+  } });
+  trace.received(ended("other", "failed"));
+  const report = trace.stop();
+  assert.equal(report.acceptedTurns, 1);
+  assert.equal(report.linkedEarlierTurns, 1);
+  assert.deepEqual(report.acceptedOutcomes, ["completed"]);
+});
+
+test("only linked new turns contribute to the accepted outcomes", () => {
+  for (const id of ["one", "two"]) {
+    const trace = codexTrace(threadId);
+    trace.sent(start(1));
+    trace.received(reply(1, id));
+    trace.received(started("one"));
+    trace.received(ended("one", "failed"));
+    trace.received(started("two"));
+    trace.received(ended("two", "completed"));
+    const report = trace.stop();
+    assert.deepEqual(report.outcomes, ["failed", "completed"]);
+    assert.deepEqual(report.acceptedOutcomes, [id === "one" ? "failed" : "completed"]);
+  }
+});
+
 test("the same retry with a replayed notification counts one accepted turn", () => {
   const trace = retryAfterMissingReply();
   trace.received(started("first"));
