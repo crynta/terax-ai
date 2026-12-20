@@ -472,9 +472,18 @@ mod unix {
         Ok(rc)
     }
 
+    fn fish_config_base(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+        xdg.filter(|path| path.is_absolute())
+            .or_else(|| home.map(|home| home.join(".config")))
+    }
+
     fn prepare_fish_conf_d() -> Result<(), String> {
-        let home = dirs::home_dir().ok_or_else(|| "could not resolve home dir".to_string())?;
-        let dir = home.join(".config").join("fish").join("conf.d");
+        let base = fish_config_base(
+            std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+            dirs::home_dir(),
+        )
+        .ok_or_else(|| "could not resolve fish config dir".to_string())?;
+        let dir = base.join("fish").join("conf.d");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         write_if_changed(&dir.join("terax.fish"), FISH_INIT)?;
         Ok(())
@@ -572,6 +581,26 @@ mod unix {
             for file in [".zshenv", ".zprofile", ".zshrc", ".zlogin"] {
                 assert!(Path::new(zdotdir).join(file).is_file(), "{file}");
             }
+        }
+
+        #[test]
+        fn fish_config_home_follows_xdg_config_home() {
+            let root = std::env::current_dir().expect("cwd");
+            let xdg = root.join("xdg");
+            let home = root.join("home");
+            assert_eq!(
+                fish_config_base(Some(xdg.clone()), Some(home.clone())),
+                Some(xdg)
+            );
+            assert_eq!(
+                fish_config_base(Some(PathBuf::from("relative")), Some(home.clone())),
+                Some(home.join(".config"))
+            );
+            assert_eq!(
+                fish_config_base(None, Some(home.clone())),
+                Some(home.join(".config"))
+            );
+            assert_eq!(fish_config_base(None, None), None);
         }
 
         #[test]
