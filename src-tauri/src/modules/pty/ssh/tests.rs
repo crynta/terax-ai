@@ -22,13 +22,38 @@ impl Reply for Response {
     }
 }
 
+#[derive(Default)]
+struct Output {
+    received: u64,
+    bytes: Vec<u8>,
+}
+
+impl Output {
+    fn offset(&self) -> u64 {
+        self.received
+    }
+
+    fn push(&mut self, offset: u64, payload: &[u8], marker: &[u8]) -> bool {
+        assert_eq!(offset, self.offset());
+        self.received += payload.len() as u64;
+        if marker.is_empty() {
+            return false;
+        }
+        self.bytes.extend_from_slice(payload);
+        let found = memchr::memmem::find(&self.bytes, marker).is_some();
+        let keep = if found { 0 } else { marker.len() - 1 };
+        self.bytes.drain(..self.bytes.len().saturating_sub(keep));
+        found
+    }
+}
+
 struct Terminal {
     state: Arc<PtyState>,
     id: u32,
     owner: &'static str,
     token: u64,
     deadline: Instant,
-    output: Vec<u8>,
+    output: Output,
     code: Option<i32>,
     reaped: mpsc::Receiver<()>,
     _dir: tempfile::TempDir,
@@ -97,8 +122,15 @@ impl Terminal {
                 rows: 24,
                 ..Default::default()
             },
-            || Ok(command),
+            || {
+                if scenario == "missing" {
+                    Err("fixture unavailable".into())
+                } else {
+                    Ok(command)
+                }
+            },
         );
+        state.cancel_open(id);
         if cancel_during_open {
             reaped.recv_timeout(TIMEOUT).unwrap();
         }
@@ -110,7 +142,7 @@ impl Terminal {
             state,
             token,
             deadline: Instant::now() + TIMEOUT,
-            output: Vec::new(),
+            output: Output::default(),
             code: None,
             reaped,
             _dir: dir,
@@ -134,7 +166,7 @@ impl Terminal {
             .unwrap();
     }
 
-    fn poll(&mut self) {
+    fn poll(&mut self, marker: &[u8]) -> bool {
         assert!(self.code.is_none(), "test client exited early");
         let (tx, rx) = mpsc::channel();
         self.state.hub.submit(Command::Request {
@@ -144,13 +176,14 @@ impl Terminal {
                 token: self.token,
                 acks: vec![Ack {
                     id: self.id,
-                    bytes: self.output.len() as u64,
+                    bytes: self.output.offset(),
                 }],
             },
             reply: Box::new(Response(tx)),
         });
         let (status, body) = rx.recv_timeout(self.remaining()).unwrap();
         assert_eq!(status, 200);
+        let mut found = false;
         for frame in decode_frames(&body).unwrap() {
             assert!(self.code.is_none(), "output after exit");
             match frame {
@@ -159,25 +192,19 @@ impl Terminal {
                     offset,
                     payload,
                 } if id == self.id => {
-                    assert_eq!(offset, self.output.len() as u64);
-                    assert!(self.output.len() + payload.len() <= 128 * 1024);
-                    self.output.extend_from_slice(payload);
+                    found |= self.output.push(offset, payload, marker);
                 }
                 Frame::Exit { id, code } if id == self.id => self.code = Some(code),
                 Frame::Sync { id } if id == self.id => {}
                 _ => panic!("unexpected PTY frame"),
             }
         }
+        found
     }
 
     fn expect(&mut self, text: &str) {
-        while !self
-            .output
-            .windows(text.len())
-            .any(|w| w == text.as_bytes())
-        {
-            self.poll();
-        }
+        while !self.poll(text.as_bytes()) {}
+        self.output.bytes.clear();
     }
 
     fn assert_reaped(&self) {
@@ -193,10 +220,60 @@ impl Terminal {
 
     fn finish(mut self, code: i32) {
         while self.code.is_none() {
-            self.poll();
+            self.poll(&[]);
         }
         assert_eq!(self.code, Some(code));
         self.assert_reaped();
+    }
+}
+
+#[test]
+fn one_large_response_preserves_the_marker_and_cumulative_ack() {
+    let mut output = Output::default();
+    let chunk = [b'.'; 64 * 1024];
+    let mut found = output.push(0, b"stream-", b"stream-start");
+    found |= output.push(7, b"start", b"stream-start");
+    for i in 0..7 {
+        found |= output.push(12 + i * 65536, &chunk, b"stream-start");
+    }
+    assert!(found);
+    assert_eq!(output.offset(), 12 + 7 * 65536);
+    assert!(output.bytes.len() <= 128 * 1024);
+    assert!(output.push(12 + 7 * 65536, b"done", b"done"));
+}
+
+#[test]
+fn an_error_before_commit_releases_the_pending_open() {
+    let state = Arc::new(PtyState::default());
+    let result = Terminal::start(state.clone(), OWNER, "missing", false);
+    assert_eq!(result.err().as_deref(), Some("fixture unavailable"));
+    assert!(state.sessions.read().unwrap().is_empty());
+    assert!(state.pending_opens.lock().unwrap().is_empty());
+}
+
+#[test]
+fn every_direct_client_uses_the_same_pty_only_authentication_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    for scenario in [
+        "trusted",
+        "first",
+        "changed",
+        "failed",
+        "stream",
+        "disconnect",
+        "slow",
+    ] {
+        let cmd = fixture::command(dir.path(), scenario);
+        assert!(cmd
+            .get_argv()
+            .windows(2)
+            .any(|a| a == ["-o", "IdentityAgent=none"]));
+        assert_eq!(
+            cmd.get_env("SSH_ASKPASS_REQUIRE"),
+            Some(std::ffi::OsStr::new("never"))
+        );
+        assert!(cmd.get_env("SSH_ASKPASS").is_none());
+        assert!(cmd.get_env("SSH_AUTH_SOCK").is_none());
     }
 }
 

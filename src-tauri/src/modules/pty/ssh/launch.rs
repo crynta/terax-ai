@@ -136,6 +136,8 @@ impl<'a> Destination<'a> {
             "-o",
             "ClearAllForwardings=yes",
             "-o",
+            "IdentityAgent=none",
+            "-o",
             "PermitLocalCommand=no",
             "-o",
             "RemoteCommand=none",

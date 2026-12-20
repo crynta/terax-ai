@@ -6,48 +6,35 @@ pub(super) const TYPED: &[u8] =
     b"ssh-fixture --exact modules::pty::ssh::fixture::client --ignored --nocapture\r";
 
 pub(super) fn command(dir: &Path, scenario: &str) -> CommandBuilder {
-    if scenario == "trusted" {
-        return super::launch::tests::trusted_command(dir);
+    if scenario != "typed" {
+        return super::launch::tests::direct_command(dir, scenario);
     }
     let binary = std::env::current_exe().unwrap();
-    let mut cmd = if scenario == "typed" {
-        let local = dir.join(format!("ssh-fixture{}", std::env::consts::EXE_SUFFIX));
-        if std::fs::hard_link(&binary, &local).is_err() {
-            std::fs::copy(&binary, local).unwrap();
-        }
-        #[cfg(windows)]
-        let mut shell = {
-            let path = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
-                .join("System32")
-                .join("cmd.exe");
-            assert!(path.is_absolute());
-            let mut cmd = CommandBuilder::new(path);
-            cmd.args(["/d", "/q"]);
-            cmd
-        };
-        #[cfg(unix)]
-        let mut shell = {
-            let mut cmd = CommandBuilder::new("/bin/sh");
-            cmd.arg("-i");
-            cmd
-        };
-        shell.env_clear();
-        shell.env("PATH", dir);
-        shell.env("SHELL_PROOF", "retained");
-        #[cfg(windows)]
-        shell.env("PATHEXT", ".EXE");
-        shell
-    } else {
-        let mut direct = CommandBuilder::new(binary);
-        direct.args([
-            "--exact",
-            "modules::pty::ssh::fixture::client",
-            "--ignored",
-            "--nocapture",
-        ]);
-        direct.env_clear();
-        direct
+    let local = dir.join(format!("ssh-fixture{}", std::env::consts::EXE_SUFFIX));
+    if std::fs::hard_link(&binary, &local).is_err() {
+        std::fs::copy(&binary, local).unwrap();
+    }
+    #[cfg(windows)]
+    let mut cmd = {
+        let path = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32")
+            .join("cmd.exe");
+        assert!(path.is_absolute());
+        let mut cmd = CommandBuilder::new(path);
+        cmd.args(["/d", "/q"]);
+        cmd
     };
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.arg("-i");
+        cmd
+    };
+    cmd.env_clear();
+    cmd.env("PATH", dir);
+    cmd.env("SHELL_PROOF", "retained");
+    #[cfg(windows)]
+    cmd.env("PATHEXT", ".EXE");
     cmd.cwd(dir);
     cmd.env("HOME", dir);
     cmd.env("TERM", "xterm-256color");
@@ -135,6 +122,11 @@ fn client() {
         return;
     };
     assert!(io::stdin().is_terminal() && io::stdout().is_terminal());
+    if scenario != "typed" {
+        assert!(std::env::var_os("SSH_AUTH_SOCK").is_none());
+        assert!(std::env::var_os("SSH_ASKPASS").is_none());
+        assert_eq!(std::env::var("SSH_ASKPASS_REQUIRE").as_deref(), Ok("never"));
+    }
     match scenario.as_str() {
         "first" => {
             emit("trust-request");

@@ -9,7 +9,7 @@ const FIXTURE: [&str; 5] = [
     "--",
 ];
 
-pub(in super::super) fn trusted_command(dir: &Path) -> CommandBuilder {
+pub(in super::super) fn direct_command(dir: &Path, scenario: &str) -> CommandBuilder {
     let registry = WorkspaceRegistry::default();
     registry.authorize(dir).unwrap();
     let mut cmd = Destination::new("dev-box", Some("test.user"), Some(2202))
@@ -17,7 +17,7 @@ pub(in super::super) fn trusted_command(dir: &Path) -> CommandBuilder {
         .build(&registry, dir, &std::env::current_exe().unwrap())
         .unwrap();
     cmd.get_argv_mut().splice(1..1, FIXTURE.map(Into::into));
-    cmd.env("PTY_FIXTURE", "trusted");
+    cmd.env("PTY_FIXTURE", scenario);
     cmd
 }
 
@@ -27,7 +27,7 @@ fn arguments_are_separate_and_the_destination_is_last() {
         .prefix("shell é ")
         .tempdir()
         .unwrap();
-    let cmd = trusted_command(dir.path());
+    let cmd = direct_command(dir.path(), "trusted");
     assert_eq!(
         &cmd.get_argv()[1 + FIXTURE.len()..],
         [
@@ -37,6 +37,8 @@ fn arguments_are_separate_and_the_destination_is_last() {
             "none",
             "-o",
             "ClearAllForwardings=yes",
+            "-o",
+            "IdentityAgent=none",
             "-o",
             "PermitLocalCommand=no",
             "-o",
