@@ -104,6 +104,20 @@ impl Shell {
     }
 }
 
+impl Drop for Shell {
+    fn drop(&mut self) {
+        if self.session.output.exit_deadline().is_none() {
+            // Either or both reads can still be waiting.
+            queue_reply(&self.session.input, b"qq".to_vec());
+            self.session.close_output();
+        }
+        let result = self.reaped.recv_timeout(Duration::from_secs(5));
+        if !thread::panicking() {
+            result.unwrap();
+        }
+    }
+}
+
 #[test]
 #[ignore = "headless Linux, disposable profile only"]
 fn restored_root_keeps_a_usable_shell() {
@@ -204,7 +218,6 @@ fn restored_root_keeps_a_usable_shell() {
             assert!(Instant::now() < deadline);
             poll(&mut frontend);
         }
-        shell.reaped.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(frontend.received, b"readyx");
         assert_eq!(frontend.exit, Some(0));
         drop((shell, frontend, hub));
@@ -220,11 +233,9 @@ fn restored_root_keeps_a_usable_shell() {
     receive(&mut frontend, b"ready");
     let probe = shell.session.clone();
     drop(shell);
-    let reaped = probe.finished.load(Ordering::Acquire);
-    if !reaped {
-        queue_reply(&probe.input, b"qq".to_vec());
-        probe.close_output();
-    }
-    assert!(reaped, "returning early left the fixture shell running");
+    assert!(
+        probe.finished.load(Ordering::Acquire),
+        "returning early left the fixture shell running"
+    );
     assert_eq!(probe.output.summary().exit_code, Some(0));
 }
