@@ -488,7 +488,19 @@ describe("built startup graph", () => {
           ? files(join(dir, entry.name))
           : [join(dir, entry.name)],
       );
-    const emitted = files(outDir).filter((file) => !file.endsWith(".map"));
+    const output = files(outDir);
+    const maps = output.filter((file) => file.endsWith(".js.map"));
+    expect(maps.length).toBeGreaterThan(0);
+    const benchSources = maps.flatMap((file) => {
+      const { sources }: { sources: string[] } = JSON.parse(
+        readFileSync(file, "utf8"),
+      );
+      return sources.filter((source) =>
+        /(?:^|[/\\])src[/\\]features[/\\]bench[/\\]/.test(source),
+      );
+    });
+    expect(benchSources).toEqual([]);
+    const emitted = output.filter((file) => !file.endsWith(".map"));
     expect(
       emitted
         .map((file) => file.slice(outDir.length))
