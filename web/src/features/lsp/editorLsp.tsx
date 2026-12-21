@@ -7,7 +7,7 @@ import {
 import { toast } from "@/ui/toast";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { type Event, listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   LSP_SERVER_FOUND,
   serverById,
@@ -103,26 +103,17 @@ function createLspRuntime(
     });
   };
 
-  const refreshMissing = (id: string) =>
-    untrack(() => {
-      const server = serverById(id, preferences().lspCustomServers);
-      if (
-        !server ||
-        status.detected[server.command] ||
-        pending.get(server.command)?.refresh
-      )
-        return false;
-      refreshOnUse.add(server.command);
-      return true;
-    });
   let stopListening: UnlistenFn | undefined;
   const enabledCommand = (id: string) => {
-    if (disposed || !isLocal()) return;
-    const prefs = preferences();
+    if (disposed) return;
+    const prefs = untrack(preferences);
     if (prefs.lspActivation[id] === "enabled")
       return serverById(id, prefs.lspCustomServers)?.command;
   };
-  const onServerFound = async ({ payload: id }: Event<string>) => {
+  const refreshMissing = async (
+    id: string,
+    reason: "activation" | "detected",
+  ) => {
     const command = enabledCommand(id);
     if (!command) return;
     const probe = pending.get(command);
@@ -133,14 +124,23 @@ function createLspRuntime(
       const path = await probe.promise.catch(() => null);
       if (path || enabledCommand(id) !== command) return;
     }
-    if (refreshMissing(id)) bumpGeneration(id);
+    if (
+      untrack(() => status.detected[command]) ||
+      pending.get(command)?.refresh
+    )
+      return;
+    refreshOnUse.add(command);
+    if ((reason === "detected" || probe?.refresh) && untrack(isLocal))
+      bumpGeneration(id);
   };
 
   const load = () =>
     (controller ??= import("./sessionController").then(
       ({ createLspSessionController }) => {
         if (!disposed && native()) {
-          void listen<string>(LSP_SERVER_FOUND, onServerFound)
+          void listen<string>(LSP_SERVER_FOUND, ({ payload }) => {
+            if (isLocal()) void refreshMissing(payload, "detected");
+          })
             .then((stop) => {
               if (disposed) stop();
               else stopListening = stop;
@@ -216,7 +216,7 @@ function createLspRuntime(
     (enabled, previous) => {
       if (previous) {
         for (const id of enabled)
-          if (!previous.includes(id)) refreshMissing(id);
+          if (!previous.includes(id)) void refreshMissing(id, "activation");
       }
       for (const id of previous ?? []) {
         if (!enabled.includes(id))
