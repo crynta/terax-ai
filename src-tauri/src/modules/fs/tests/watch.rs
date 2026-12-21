@@ -4,9 +4,9 @@ struct RegistrationBackend(Box<dyn FnMut() + Send>);
 
 impl Backend for RegistrationBackend {
     #[cfg(not(target_os = "macos"))]
-    fn rewatch(&mut self, dir: &Path) -> Option<String> {
+    fn rewatch(&mut self, _: &Path) -> Replacement {
         (self.0)();
-        Some(to_canon(dir))
+        Replacement::Watching
     }
 
     fn covers(&self, _: &[PathBuf]) -> bool {
@@ -72,6 +72,44 @@ fn a_missing_directory_invalidates_open_files_without_reading_a_replacement() {
     assert!(changes.report.contains(&to_canon(&file)));
     assert!(changes.report.contains(&to_canon(&dir)));
     assert_eq!(changes.touched, [to_canon(&dir)]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_parent_listing_refresh_stays_separate_from_git_touches() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let child = root.join("child");
+    std::fs::create_dir(&child).unwrap();
+    let (mut running, _rx) = registration(|| {});
+    for path in [&root, &child] {
+        assert!(running
+            .shared
+            .set
+            .lock()
+            .unwrap()
+            .add_dir(to_canon(path), path.clone()));
+    }
+    for direct in [false, true] {
+        if direct {
+            std::fs::write(root.join("sibling"), "new").unwrap();
+        }
+        let mut pending = Pending::default();
+        pending.merge(Batch {
+            subtrees: vec![to_canon(&child)],
+            dirs: if direct {
+                vec![to_canon(&root)]
+            } else {
+                Vec::new()
+            },
+            ..Batch::default()
+        });
+        running.rewatch(&mut pending);
+        let changes = resolve_changes(pending, &running.shared);
+        assert!(changes.report.contains(&to_canon(&root)));
+        assert_eq!(changes.touched.contains(&to_canon(&root)), direct);
+        assert!(changes.touched.contains(&to_canon(&child)));
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -409,15 +447,15 @@ fn taps_are_registered_and_removed_by_id_and_cost_nothing_when_absent() {
 
     let seen = Arc::new(Mutex::new(Vec::<String>::new()));
     let sink = seen.clone();
-    let first = state.add_tap(Arc::new(move |dirs: &[String]| {
+    let first = state.add_tap(Arc::new(move |dirs: &[String], _| {
         sink.lock().unwrap().extend(dirs.iter().cloned());
     }));
-    let second = state.add_tap(Arc::new(|_: &[String]| {}));
+    let second = state.add_tap(Arc::new(|_, _| {}));
     assert_ne!(first, second);
     assert_eq!(state.taps.read().unwrap().len(), 2);
 
     for (_, tap) in state.taps.read().unwrap().iter() {
-        tap(&["/watched/dir".to_string()]);
+        tap(&["/watched/dir".to_string()], &HashMap::new());
     }
     assert_eq!(*seen.lock().unwrap(), vec!["/watched/dir".to_string()]);
 

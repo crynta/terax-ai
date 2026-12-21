@@ -59,8 +59,24 @@ pub(super) fn engine_for(repo: &TestRepo) -> (Engine<FakeHost>, FakeHost, String
     (engine, host, resolved.git_path, layout)
 }
 
-pub(super) fn touched(dirs: &[&str]) -> HashSet<String> {
-    dirs.iter().map(|d| d.to_string()).collect()
+pub(super) fn touched(dirs: &[&str]) -> Updates {
+    Updates {
+        paths: dirs.iter().map(|d| d.to_string()).collect(),
+        ..Updates::default()
+    }
+}
+
+fn replaced(dirs: &[&str], uncovered: &Path) -> Updates {
+    let mut updates = touched(dirs);
+    for &dir in dirs {
+        let status = if Path::new(dir) == uncovered {
+            Replacement::Uncovered
+        } else {
+            Replacement::Watching
+        };
+        updates.replacements.insert(dir.to_string(), status);
+    }
+    updates
 }
 
 pub(super) fn events(host: &FakeHost) -> Vec<Vec<&'static str>> {
@@ -125,7 +141,7 @@ fn replacing_a_large_subtree_confines_discovery_and_preserves_partial_coverage()
     let outside = repo.root.join("unrelated");
     std::fs::create_dir(&outside).unwrap();
     let dirs: Vec<_> = keys.iter().map(String::as_str).collect();
-    engine.flush(touched(&dirs));
+    engine.flush(replaced(&dirs, &uncovered));
     assert_eq!(events(&host), [vec!["worktree"]]);
     assert_eq!(engine.resyncs, 0);
     let watched = host.watched.lock().unwrap();
@@ -134,6 +150,37 @@ fn replacing_a_large_subtree_confines_discovery_and_preserves_partial_coverage()
     drop(watched);
     assert!(engine.subscribe(key, layout).truncated);
     assert!(engine.editor_saved(&uncovered));
+}
+
+#[test]
+fn explorer_replacements_only_reactivate_visible_worktree_directories() {
+    let repo = TestRepo::new();
+    repo.write(".gitignore", "ignored/\n");
+    repo.write("ignored/file", "ignored\n");
+    repo.write("src/file", "tracked\n");
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    assert!(!engine.subscribe(key.clone(), layout.clone()).truncated);
+    let ignored = to_canon(repo.root.join("ignored"));
+    let visible = to_canon(repo.root.join("src"));
+    let replace = |dir: &str, state| Updates {
+        paths: HashSet::from([dir.to_owned()]),
+        replacements: HashMap::from([(dir.to_owned(), state)]),
+    };
+    engine.flush(replace(&ignored, Replacement::Uncovered));
+    assert!(events(&host).is_empty());
+    assert!(!engine.subscribe(key, layout).truncated);
+    std::fs::remove_dir_all(&visible).unwrap();
+    engine.flush(replace(&visible, Replacement::Removed));
+    assert_eq!(events(&host), [vec!["worktree"]]);
+    assert!(!host.watched.lock().unwrap().contains(Path::new(&visible)));
+    repo.write("src/new/file", "restored\n");
+    engine.flush(replace(&visible, Replacement::Watching));
+    assert_eq!(events(&host), [vec!["worktree"]]);
+    assert!(host
+        .watched
+        .lock()
+        .unwrap()
+        .contains(&repo.root.join("src/new")));
 }
 
 #[test]
@@ -160,7 +207,7 @@ fn losing_coverage_after_replacement_keeps_editor_saves_live() {
     assert!(!engine.subscribe(key.clone(), layout.clone()).truncated);
     let dir = repo.root.join("src");
     assert!(host.watched.lock().unwrap().remove(&dir));
-    engine.flush(touched(&[&to_canon(&dir)]));
+    engine.flush(replaced(&[&to_canon(&dir)], &dir));
     assert!(engine.subscribe(key, layout).truncated);
     assert!(engine.editor_saved(&dir));
 }
@@ -362,7 +409,7 @@ fn editor_saves_cover_ignored_tracked_files_without_watching_build_output() {
     repo.write("build/tracked.ts", "new\n");
     assert!(engine.editor_saved(&build));
     assert!(engine.editor_saved(&build));
-    engine.flush(HashSet::new());
+    engine.flush(Updates::default());
     assert_eq!(
         *host.events.lock().unwrap(),
         vec![(key.clone(), vec!["worktree"])]
@@ -371,17 +418,17 @@ fn editor_saves_cover_ignored_tracked_files_without_watching_build_output() {
     assert_eq!(engine.rescans, 0);
     assert!(!engine.editor_saved(&repo.root.join("src")));
     assert!(!engine.editor_saved(&repo.root.join(".git")));
-    engine.flush(HashSet::new());
+    engine.flush(Updates::default());
     assert!(events(&host).is_empty());
     engine.repos.get_mut(&key).unwrap().truncated = true;
     assert!(!engine.editor_saved(&repo.root.join("src")));
-    engine.flush(HashSet::new());
+    engine.flush(Updates::default());
     assert!(events(&host).is_empty());
     engine.flush(touched(&[&to_canon(repo.root.join("src"))]));
     assert_eq!(events(&host), vec![vec!["worktree"]]);
     host.watched.lock().unwrap().remove(&repo.root.join("src"));
     assert!(engine.editor_saved(&repo.root.join("src")));
-    engine.flush(HashSet::new());
+    engine.flush(Updates::default());
     assert_eq!(events(&host), vec![vec!["worktree"]]);
     engine.unsubscribe(&key);
     assert!(!engine.editor_saved(&build));
@@ -533,7 +580,7 @@ impl Link for FakeLink {
         let text = match msg {
             Msg::Subscribe { repo, .. } => format!("subscribe {repo}"),
             Msg::Unsubscribe { repo } => format!("unsubscribe {repo}"),
-            Msg::Touched(_) => "touched".to_string(),
+            Msg::Touched(..) => "touched".to_string(),
             Msg::EditorSaved(_) => "editor save".to_string(),
             Msg::Shutdown => "shutdown".to_string(),
         };

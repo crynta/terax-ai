@@ -9,7 +9,7 @@ use notify::event::ModifyKind;
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use super::plan::{self, Batch, DirSet, ListingChange, WatchSet};
-use super::{Backend, Sink};
+use super::{Backend, Replacement, Sink};
 use crate::modules::fs::to_canon;
 
 pub struct Notify {
@@ -50,15 +50,11 @@ fn changes(event: &Event, dirs: &DirSet) -> Batch {
     );
     for path in &event.paths {
         let key = to_canon(path);
-        let owner = if structural && dirs.contains(key.as_bytes()) {
+        if structural && dirs.contains(key.as_bytes()) {
             batch.subtrees.push(key);
-            path.parent()
-                .map(to_canon)
-                .filter(|dir| dirs.contains(dir.as_bytes()))
-        } else {
-            plan::owning_dir(&key, dirs)
-        };
-        if let Some(dir) = owner {
+            continue;
+        }
+        if let Some(dir) = plan::owning_dir(&key, dirs) {
             if !batch.dirs.contains(&dir) {
                 batch.dirs.push(dir);
             }
@@ -98,26 +94,39 @@ impl Backend for Notify {
         complete
     }
 
-    fn rewatch(&mut self, dir: &Path) -> Option<String> {
+    fn rewatch(&mut self, dir: &Path) -> Replacement {
         if self.watched.remove(dir) {
             let _ = self.watcher.unwatch(dir);
         }
-        let current = dir.canonicalize().ok()?;
-        let key = to_canon(dir);
+        let current = match dir.canonicalize() {
+            Ok(path) => path,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Replacement::Removed
+            }
+            Err(_) => return Replacement::Blocked,
+        };
         #[cfg(windows)]
-        let same = to_canon(&current) == key;
+        let same = to_canon(&current) == to_canon(dir);
         #[cfg(not(windows))]
         let same = current == dir;
         if !same || !current.is_dir() {
-            return None;
+            return Replacement::Removed;
         }
         match self.watcher.watch(dir, RecursiveMode::NonRecursive) {
             Ok(()) => {
                 self.watched.insert(dir.to_owned());
+                Replacement::Watching
             }
-            Err(e) => log::debug!("fs_watch add {} failed: {e}", dir.display()),
+            Err(e) => {
+                log::debug!("fs_watch add {} failed: {e}", dir.display());
+                Replacement::Uncovered
+            }
         }
-        Some(key)
     }
 
     fn sync(&mut self, set: &WatchSet) {
@@ -166,7 +175,7 @@ mod tests {
             .add_path("/repo/new".into());
         let batch = changes(&rename, &dirs);
         assert_eq!(batch.subtrees, ["/repo/old", "/repo/new"]);
-        assert_eq!(batch.dirs, ["/repo"]);
+        assert!(batch.dirs.is_empty());
         for kind in [
             EventKind::Create(notify::event::CreateKind::Any),
             EventKind::Remove(notify::event::RemoveKind::Any),
@@ -204,14 +213,14 @@ mod tests {
         assert!(backend.covers(paths));
         std::fs::rename(&slot, &old).unwrap();
         std::os::unix::fs::symlink(&old, &slot).unwrap();
-        assert!(backend.rewatch(&slot).is_none());
+        assert_eq!(backend.rewatch(&slot), Replacement::Removed);
         assert!(!backend.covers(paths));
         assert!(set.add_dir(to_canon(&root), root.clone()));
         backend.sync(&set);
         assert!(!backend.covers(paths));
         std::fs::remove_file(&slot).unwrap();
         std::fs::create_dir(&slot).unwrap();
-        assert_eq!(backend.rewatch(&slot), Some(to_canon(&slot)));
+        assert_eq!(backend.rewatch(&slot), Replacement::Watching);
         assert!(backend.covers(paths));
     }
 

@@ -8,7 +8,7 @@
 //! directory changed", so a rewritten ignored file inside a watched directory
 //! can still report it. Consumers re-query; they are never told what changed.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -18,7 +18,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::modules::fs::to_canon;
-use crate::modules::fs::watch::FsWatchState;
+use crate::modules::fs::watch::{FsWatchState, Replacement};
 use crate::modules::git::errors::{GitError, Result};
 use crate::modules::git::plumbing::{common_dir, git_dir, open_worktree};
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
@@ -309,6 +309,12 @@ pub(crate) fn matching_kinds<'a>(
         .filter(move |kind| matches && filter.is_none_or(|allowed| allowed.contains(kind)))
 }
 
+#[derive(Default)]
+struct Updates {
+    paths: HashSet<String>,
+    replacements: HashMap<String, Replacement>,
+}
+
 enum Msg {
     Subscribe {
         repo: String,
@@ -320,7 +326,7 @@ enum Msg {
     Unsubscribe {
         repo: String,
     },
-    Touched(Vec<String>),
+    Touched(Vec<String>, HashMap<String, Replacement>),
     EditorSaved(PathBuf),
     Shutdown,
 }
@@ -554,14 +560,29 @@ impl<H: Host> Engine<H> {
     /// burst too wide to look at directory by directory (a checkout, a
     /// `git clean`, a branch switch).
     fn reconcile_tree(host: &H, watch: &mut RepoWatch) {
-        let (found, truncated) =
-            collect_worktree_dirs(Path::new(&watch.layout.root), MAX_WORKTREE_DIRS);
+        let root = PathBuf::from(&watch.layout.root);
+        Self::reconcile_subtree(host, watch, &root, true);
+    }
+
+    fn reconcile_subtree(host: &H, watch: &mut RepoWatch, root: &Path, readable: bool) {
+        let previous: BTreeSet<_> = Self::subtree(&watch.worktree_dirs, root)
+            .into_iter()
+            .collect();
+        let room = MAX_WORKTREE_DIRS.saturating_sub(watch.worktree_dirs.len() - previous.len());
+        let (found, truncated) = if readable {
+            collect_worktree_dirs(root, room)
+        } else {
+            (Vec::new(), false)
+        };
         let now: BTreeSet<PathBuf> = found.into_iter().collect();
-        let added: Vec<PathBuf> = now.difference(&watch.worktree_dirs).cloned().collect();
-        let gone: Vec<PathBuf> = watch.worktree_dirs.difference(&now).cloned().collect();
-        watch.worktree_dirs = now;
+        let added: Vec<PathBuf> = now.difference(&previous).cloned().collect();
+        let gone: Vec<PathBuf> = previous.difference(&now).cloned().collect();
+        for dir in &gone {
+            watch.worktree_dirs.remove(dir);
+        }
+        watch.worktree_dirs.extend(added.iter().cloned());
         watch.truncated |= truncated;
-        watch.ignored.clear();
+        watch.ignored.retain(|dir| !dir.starts_with(root));
         host.unwatch(&gone);
         if !added.is_empty() {
             watch.truncated |= !matches!(host.watch(added), Ok(true));
@@ -601,7 +622,6 @@ impl<H: Host> Engine<H> {
         if !watch.worktree_dirs.contains(dir) {
             return;
         }
-        watch.truncated |= !self.host.covers(dir);
 
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Ok(read) = std::fs::read_dir(dir) {
@@ -685,19 +705,26 @@ impl<H: Host> Engine<H> {
         changed
     }
 
-    fn flush(&mut self, touched: HashSet<String>) {
+    fn flush(&mut self, updates: Updates) {
         let repos: Vec<String> = self.repos.keys().cloned().collect();
         for repo in repos {
             let mut kinds = Kinds::default();
             let mut check_git_files = false;
             let mut worktree_dirs: Vec<String> = Vec::new();
             let mut refs_touched = false;
+            let mut candidates = BTreeSet::new();
             if let Some(watch) = self.repos.get_mut(&repo) {
                 kinds.worktree = std::mem::take(&mut watch.editor_dirty);
-                for dir in &touched {
+                let mut replaced = BTreeMap::new();
+                for dir in &updates.paths {
+                    let replacement = updates.replacements.get(dir).copied();
                     match classify(&watch.layout, dir) {
-                        Some(DirKind::GitDir | DirKind::CommonDir) => check_git_files = true,
+                        Some(DirKind::GitDir | DirKind::CommonDir) => {
+                            watch.truncated |= replacement.is_some_and(Replacement::failed);
+                            check_git_files = true;
+                        }
                         Some(DirKind::Refs) => {
+                            watch.truncated |= replacement.is_some_and(Replacement::failed);
                             refs_touched = true;
                             kinds.refs = true;
                         }
@@ -705,15 +732,47 @@ impl<H: Host> Engine<H> {
                             // The shared watcher also reports directories only
                             // the explorer watches (an ignored build tree, say):
                             // those are none of this repository's business.
-                            if !watch.worktree_dirs.contains(Path::new(dir.as_str())) {
+                            let path = Path::new(dir);
+                            if !watch.worktree_dirs.contains(path) {
+                                if replacement.is_some_and(Replacement::readable)
+                                    && !watch.ignored.contains(path)
+                                    && path
+                                        .parent()
+                                        .is_some_and(|parent| watch.worktree_dirs.contains(parent))
+                                {
+                                    candidates.insert(path);
+                                }
                                 continue;
                             }
                             kinds.worktree = true;
-                            worktree_dirs.push(dir.clone());
+                            if let Some(status) = replacement {
+                                watch.truncated |= status.failed();
+                                replaced.insert(path, status);
+                            } else {
+                                worktree_dirs.push(dir.clone());
+                            }
                         }
                         None => {}
                     }
                 }
+                let mut previous: Option<&Path> = None;
+                for (path, status) in replaced {
+                    if previous.is_some_and(|root| path.starts_with(root)) {
+                        continue;
+                    }
+                    Self::reconcile_subtree(&self.host, watch, path, status.readable());
+                    previous = Some(path);
+                }
+            }
+            if !candidates.is_empty() {
+                let parents: BTreeSet<_> =
+                    candidates.iter().filter_map(|path| path.parent()).collect();
+                for parent in parents {
+                    self.rescan(&repo, parent);
+                }
+                kinds.worktree |= candidates
+                    .iter()
+                    .any(|path| self.repos[&repo].worktree_dirs.contains(*path));
             }
             if check_git_files || refs_touched {
                 if let Some(watch) = self.repos.get_mut(&repo) {
@@ -766,7 +825,7 @@ fn run_worker(app: AppHandle, rx: mpsc::Receiver<Msg>) {
         rescans: 0,
         resyncs: 0,
     };
-    let mut pending: HashSet<String> = HashSet::new();
+    let mut pending = Updates::default();
     let mut window_start: Option<Instant> = None;
     loop {
         let timeout = match window_start {
@@ -784,9 +843,10 @@ fn run_worker(app: AppHandle, rx: mpsc::Receiver<Msg>) {
             Ok(Msg::Unsubscribe { repo }) => {
                 engine.unsubscribe(&repo);
             }
-            Ok(Msg::Touched(dirs)) => {
+            Ok(Msg::Touched(dirs, replacements)) => {
                 window_start.get_or_insert_with(Instant::now);
-                pending.extend(dirs);
+                pending.paths.extend(dirs);
+                pending.replacements.extend(replacements);
             }
             Ok(Msg::EditorSaved(parent)) => {
                 if engine.editor_saved(&parent) {
@@ -838,9 +898,9 @@ impl GitWatchState {
         let tap_tx = Mutex::new(tx.clone());
         let tap_id = app
             .state::<FsWatchState>()
-            .add_tap(Arc::new(move |dirs: &[String]| {
+            .add_tap(Arc::new(move |dirs, replacements| {
                 if let Ok(tx) = tap_tx.lock() {
-                    let _ = tx.send(Msg::Touched(dirs.to_vec()));
+                    let _ = tx.send(Msg::Touched(dirs.to_vec(), replacements.clone()));
                 }
             }));
         let worker_app = app.clone();

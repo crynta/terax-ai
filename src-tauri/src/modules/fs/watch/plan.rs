@@ -662,19 +662,33 @@ pub fn owning_dir(entry: &str, dirs: &DirSet) -> Option<String> {
 pub struct Pending {
     dirs: HashMap<String, (ListingChange, bool)>,
     pub(super) subtrees: Vec<String>,
+    pub(super) replacements: HashMap<String, super::Replacement>,
+    listing_only: HashSet<String>,
 }
 
 impl Pending {
     #[cfg(not(target_os = "macos"))]
-    pub(super) fn take_replacements(&mut self, set: &WatchSet) -> Vec<PathBuf> {
+    pub(super) fn take_replacements(&mut self, set: &WatchSet) -> Vec<(String, PathBuf)> {
         let roots = std::mem::take(&mut self.subtrees);
         let replaced = |key: &str| roots.iter().any(|root| is_within(key, root));
         self.dirs.retain(|key, _| !replaced(key));
+        for root in &roots {
+            if let Some(parent) = set.dirs.get(root).and_then(|watch| watch.path.parent()) {
+                let key = super::to_canon(parent);
+                if set.dirs.contains_key(&key) && !self.dirs.contains_key(&key) && !replaced(&key) {
+                    self.listing_only.insert(key);
+                }
+            }
+        }
         set.dirs
             .iter()
             .filter(|(key, _)| replaced(key))
-            .map(|(_, watch)| watch.path.clone())
+            .map(|(key, watch)| (key.clone(), watch.path.clone()))
             .collect()
+    }
+
+    pub(super) fn listing_only(&self, dir: &str) -> bool {
+        self.listing_only.contains(dir)
     }
 
     pub fn merge(&mut self, batch: Batch) {
@@ -696,7 +710,10 @@ impl Pending {
     }
 
     pub fn listing_change(&self, dir: &str) -> ListingChange {
-        if self.subtrees.iter().any(|root| is_within(dir, root)) {
+        if self.replacements.contains_key(dir)
+            || self.listing_only(dir)
+            || self.subtrees.iter().any(|root| is_within(dir, root))
+        {
             return ListingChange {
                 forced: true,
                 content_only: false,
@@ -716,6 +733,8 @@ impl Pending {
     /// The watched directories to report, sorted for stable payloads.
     pub fn resolve<'a>(&self, watched: impl Iterator<Item = &'a str>) -> Vec<String> {
         let mut out: HashSet<String> = self.dirs.keys().cloned().collect();
+        out.extend(self.replacements.keys().cloned());
+        out.extend(self.listing_only.iter().cloned());
         if !self.subtrees.is_empty() {
             for dir in watched {
                 if self.subtrees.iter().any(|root| is_within(dir, root)) {

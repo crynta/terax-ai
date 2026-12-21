@@ -13,7 +13,7 @@ mod macos;
 #[cfg(not(target_os = "macos"))]
 mod portable;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, RwLock};
@@ -42,7 +42,26 @@ trait Backend: Send {
     fn sync(&mut self, set: &WatchSet);
     fn covers(&self, dirs: &[PathBuf]) -> bool;
     #[cfg(not(target_os = "macos"))]
-    fn rewatch(&mut self, dir: &Path) -> Option<String>;
+    fn rewatch(&mut self, dir: &Path) -> Replacement;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) enum Replacement {
+    Watching,
+    Uncovered,
+    Removed,
+    Blocked,
+}
+
+impl Replacement {
+    pub(crate) fn readable(self) -> bool {
+        matches!(self, Self::Watching | Self::Uncovered)
+    }
+
+    pub(crate) fn failed(self) -> bool {
+        matches!(self, Self::Uncovered | Self::Blocked)
+    }
 }
 
 /// What a backend callback needs: the live set of watched directories to
@@ -89,7 +108,7 @@ struct Running {
 /// Receives the watched directories a burst touched, before the explorer's
 /// listing filter is applied (so in-place file edits are included). Runs on the
 /// drain thread: it must only hand the paths off.
-pub type Tap = Arc<dyn Fn(&[String]) + Send + Sync>;
+pub(crate) type Tap = Arc<dyn Fn(&[String], &HashMap<String, Replacement>) + Send + Sync>;
 
 type Taps = Arc<RwLock<Vec<(u64, Tap)>>>;
 type ListingTap = fn(&AppHandle, &[String], &[String]);
@@ -172,6 +191,7 @@ fn drain_loop(
         }
         let Changes {
             touched,
+            replacements,
             report,
             ignore_rules,
         } = resolve_changes(pending, &shared);
@@ -180,7 +200,7 @@ fn drain_loop(
         for path in &touched {
             index.note_change(path);
         }
-        notify(&taps, &touched);
+        notify(&taps, &touched, &replacements);
         if report.is_empty() && ignore_rules.is_empty() {
             continue;
         }
@@ -196,7 +216,7 @@ fn drain_loop(
     }
 }
 
-fn notify(taps: &Taps, paths: &[String]) {
+fn notify(taps: &Taps, paths: &[String], replacements: &HashMap<String, Replacement>) {
     if paths.is_empty() {
         return;
     }
@@ -207,7 +227,7 @@ fn notify(taps: &Taps, paths: &[String]) {
         .map(|(_, tap)| tap.clone())
         .collect();
     for tap in listeners {
-        tap(paths);
+        tap(paths, replacements);
     }
 }
 
@@ -215,6 +235,7 @@ fn notify(taps: &Taps, paths: &[String]) {
 struct Changes {
     /// Watched directories the backend reported.
     touched: Vec<String>,
+    replacements: HashMap<String, Replacement>,
     /// What the frontend is told: the touched directories whose listing moved, plus registered
     /// files inside them whose stamp moved.
     report: Vec<String>,
@@ -239,10 +260,12 @@ fn resolve_changes_with(
         let locations: Vec<_> = touched
             .iter()
             .map(|dir| {
+                let retired = pending.replacements.get(dir).is_some_and(|r| !r.readable());
                 (
                     set.dir_path(dir),
                     set.listing_stamp(dir),
                     pending.listing_change(dir),
+                    retired,
                 )
             })
             .collect();
@@ -251,8 +274,17 @@ fn resolve_changes_with(
     // Reading the directories happens outside the lock: add/remove never wait for the disk.
     let snapshots: Vec<_> = locations
         .iter()
-        .map(|(path, previous, change)| {
+        .map(|(path, previous, change, retired)| {
             let path = path.as_deref()?;
+            if *retired {
+                return Some((
+                    ListingSnapshot {
+                        signature: None,
+                        stamp: None,
+                    },
+                    true,
+                ));
+            }
             if !change.forced
                 && ListingStamp::of(path)
                     .zip(*previous)
@@ -273,7 +305,7 @@ fn resolve_changes_with(
     let mut report = Vec::new();
     let mut ignore_rules = Vec::new();
     let mut changed = Vec::with_capacity(touched.len());
-    for (dir, snapshot) in touched.into_iter().zip(snapshots) {
+    for ((dir, snapshot), (_, _, _, retired)) in touched.into_iter().zip(snapshots).zip(locations) {
         let before = (report.len(), ignore_rules.len());
         if let Some((snapshot, ignore_changed)) = snapshot {
             if ignore_changed {
@@ -284,13 +316,22 @@ fn resolve_changes_with(
             }
             set.record_listing_stamp(&dir, snapshot.stamp);
         }
-        report.extend(set.changed_files_in(&dir, &stamp_of));
-        if before != (report.len(), ignore_rules.len()) || !pending.recheck_only(&dir) {
+        report.extend(set.changed_files_in(&dir, &|file| {
+            if retired {
+                None
+            } else {
+                stamp_of(file)
+            }
+        }));
+        if !pending.listing_only(&dir)
+            && (before != (report.len(), ignore_rules.len()) || !pending.recheck_only(&dir))
+        {
             changed.push(dir);
         }
     }
     Changes {
         touched: changed,
+        replacements: pending.replacements,
         report,
         ignore_rules,
     }
@@ -430,18 +471,9 @@ impl Running {
             let set = self.shared.set.lock().unwrap_or_else(|e| e.into_inner());
             pending.take_replacements(&set)
         };
-        let dirs = dirs
-            .iter()
-            .filter_map(|dir| self.backend.rewatch(dir))
-            .collect();
-        pending.merge(Batch {
-            dirs,
-            listing: plan::ListingChange {
-                forced: true,
-                content_only: false,
-            },
-            ..Batch::default()
-        });
+        for (key, dir) in dirs {
+            pending.replacements.insert(key, self.backend.rewatch(&dir));
+        }
     }
 
     fn add(
