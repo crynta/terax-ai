@@ -1,0 +1,215 @@
+//! Exercise the public Git services with local bare remotes and real hook exits.
+
+use std::io::Write;
+use std::path::Path;
+
+use super::{branch, git_in, operations, with_remote, GitError, TestRepo};
+use crate::modules::git::review::{ApplyMode, GitDiffScope};
+use crate::modules::git::review_tests::{apply, file_diff, hunks, numbered};
+
+fn install_hook(git_dir: &Path, name: &str, body: &str) {
+    let hooks = git_dir.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let mut options = std::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o700);
+    }
+    let mut file = options.open(hooks.join(name)).unwrap();
+    writeln!(file, "#!/bin/sh\n{body}").unwrap();
+}
+
+#[test]
+fn only_the_selected_hunk_reaches_the_remote() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    let base = numbered(30, "row");
+    repo.write("two.txt", &base);
+    repo.commit_all("two distant changes");
+    let selected = base.replace("row3\n", "first\n");
+    let edited = selected.replace("row25\n", "last\n");
+    repo.write("two.txt", &edited);
+    repo.write("other.txt", "untracked\n");
+
+    let paths = ["two.txt".into()];
+    operations::stage(&repo.registry, &repo.path(), &paths, &repo.ws).unwrap();
+    assert_eq!(repo.staged("two.txt"), edited);
+    operations::unstage(&repo.registry, &repo.path(), &paths, &repo.ws).unwrap();
+    assert_eq!(repo.staged("two.txt"), base);
+
+    let diff = file_diff(&repo, &GitDiffScope::Unstaged, "two.txt");
+    assert_eq!(diff.hunks.len(), 2);
+    let outcome = apply(
+        &repo,
+        GitDiffScope::Unstaged,
+        "two.txt",
+        ApplyMode::Stage,
+        hunks(std::slice::from_ref(&diff.hunks[0].id)),
+    );
+    assert!(outcome.applied, "{:?}", outcome.refusal);
+    assert_eq!(repo.staged("two.txt"), selected);
+    let commit =
+        operations::commit(&repo.registry, &repo.path(), "first edit", false, &repo.ws).unwrap();
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]).trim(), commit.commit_sha);
+    assert_eq!(commit.summary, "first edit");
+
+    let push = operations::push(&repo.registry, &repo.path(), true, &repo.ws).unwrap();
+    assert!(push.pushed);
+    assert_eq!(push.remote.as_deref(), Some("origin"));
+    assert_eq!(push.branch.as_deref(), Some("main"));
+    assert_eq!(
+        git_in(&remote, &["rev-parse", "refs/heads/main"]).trim(),
+        commit.commit_sha
+    );
+    assert_eq!(git_in(&remote, &["show", "main:two.txt"]), selected);
+    assert_eq!(repo.git(&["rev-parse", "@{u}"]).trim(), commit.commit_sha);
+    assert_eq!(repo.read("two.txt"), edited);
+    assert_eq!(
+        repo.git(&["status", "--porcelain"]),
+        " M two.txt\n?? other.txt\n"
+    );
+}
+
+#[test]
+fn a_branch_change_in_post_commit_cannot_report_the_peer_commit_as_new() {
+    let repo = TestRepo::new();
+    let before = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["branch", "peer"]);
+    repo.write("README.md", "main edit\n");
+    operations::stage(
+        &repo.registry,
+        &repo.path(),
+        &["README.md".into()],
+        &repo.ws,
+    )
+    .unwrap();
+    install_hook(
+        &repo.root.join(".git"),
+        "post-commit",
+        "git symbolic-ref HEAD refs/heads/peer",
+    );
+
+    let result = operations::commit(&repo.registry, &repo.path(), "main edit", false, &repo.ws);
+    let main = repo.git(&["rev-parse", "refs/heads/main"]);
+    assert_ne!(main, before);
+    assert_eq!(repo.git(&["rev-parse", "main^"]), before);
+    assert_eq!(
+        repo.git(&["symbolic-ref", "HEAD"]).trim(),
+        "refs/heads/peer"
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), before);
+    if let Ok(receipt) = result {
+        assert_eq!(receipt.commit_sha, main.trim());
+        assert_eq!(receipt.summary, "main edit");
+    }
+}
+
+#[test]
+fn a_refused_commit_keeps_the_staged_and_unstaged_versions() {
+    let repo = TestRepo::new();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("README.md", "selected\n");
+    operations::stage(
+        &repo.registry,
+        &repo.path(),
+        &["README.md".into()],
+        &repo.ws,
+    )
+    .unwrap();
+    repo.write("README.md", "later\n");
+    let index = repo.git(&["ls-files", "--stage", "-z"]);
+    install_hook(
+        &repo.root.join(".git"),
+        "pre-commit",
+        "echo refused >> .git/attempts\necho 'fixture refused' >&2\nexit 1",
+    );
+
+    let result = operations::commit(&repo.registry, &repo.path(), "refused", false, &repo.ws);
+    assert!(
+        matches!(result, Err(GitError::CommandFailed { detail, .. }) if detail.contains("fixture refused"))
+    );
+    assert_eq!(repo.read(".git/attempts"), "refused\n");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.git(&["ls-files", "--stage", "-z"]), index);
+    assert_eq!(repo.read("README.md"), "later\n");
+}
+
+#[test]
+fn a_refused_push_leaves_the_new_commit_one_ahead_without_retrying() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    operations::push(&repo.registry, &repo.path(), true, &repo.ws).unwrap();
+    let published = git_in(&remote, &["rev-parse", "refs/heads/main"]);
+    repo.write("README.md", "ready\n");
+    operations::stage(
+        &repo.registry,
+        &repo.path(),
+        &["README.md".into()],
+        &repo.ws,
+    )
+    .unwrap();
+    let commit =
+        operations::commit(&repo.registry, &repo.path(), "ready", false, &repo.ws).unwrap();
+    install_hook(&remote, "pre-receive", "echo refused >> attempts\nexit 1");
+
+    let result = operations::push(&repo.registry, &repo.path(), false, &repo.ws);
+    assert!(matches!(result, Err(GitError::CommandFailed { .. })));
+    assert_eq!(
+        std::fs::read_to_string(remote.join("attempts")).unwrap(),
+        "refused\n"
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]).trim(), commit.commit_sha);
+    assert_eq!(
+        git_in(&remote, &["rev-parse", "refs/heads/main"]),
+        published
+    );
+    assert_eq!(repo.git(&["rev-parse", "@{u}"]), published);
+    let info = branch::upstream_info(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    assert_eq!(info.upstream.as_deref(), Some("origin/main"));
+    assert_eq!((info.ahead, info.behind), (1, 0));
+}
+
+#[test]
+fn a_push_to_a_fork_cannot_report_the_unchanged_tracking_remote() {
+    let repo = TestRepo::new();
+    let (_keep, origin) = with_remote(&repo);
+    operations::push(&repo.registry, &repo.path(), true, &repo.ws).unwrap();
+    let published = git_in(&origin, &["rev-parse", "refs/heads/main"]);
+    let (_keep_fork, fork) = super::scratch();
+    git_in(&fork, &["init", "-q", "--bare", "-b", "main"]);
+    repo.git(&["remote", "add", "fork", &fork.to_string_lossy()]);
+    repo.git(&["config", "branch.main.pushRemote", "fork"]);
+    repo.git(&["config", "push.default", "current"]);
+    repo.write("README.md", "only on fork\n");
+    let local = repo.commit_all("for fork");
+
+    let result = operations::push(&repo.registry, &repo.path(), false, &repo.ws).unwrap();
+    assert_eq!(
+        git_in(&origin, &["rev-parse", "refs/heads/main"]),
+        published
+    );
+    assert_eq!(repo.git(&["rev-parse", "@{u}"]), published);
+    assert_eq!(
+        git_in(&fork, &["rev-parse", "refs/heads/main"]).trim(),
+        local
+    );
+    assert!(result.pushed);
+    assert_eq!(result.remote.as_deref(), Some("fork"));
+    assert_eq!(result.branch.as_deref(), Some("main"));
+}
+
+#[test]
+fn a_detached_push_is_distinct_from_an_untracked_branch() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    let push = || operations::push(&repo.registry, &repo.path(), false, &repo.ws);
+    assert!(matches!(push(), Err(GitError::NoUpstream)));
+    repo.git(&["checkout", "-q", "--detach"]);
+    let info = branch::upstream_info(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    assert!(info.detached);
+    let result = push();
+    assert!(git_in(&remote, &["for-each-ref", "refs/heads"]).is_empty());
+    assert!(result.is_err() && !matches!(result, Err(GitError::NoUpstream)));
+}
