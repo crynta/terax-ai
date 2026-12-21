@@ -613,7 +613,10 @@ fn approvals_from_different_providers_are_never_labelled_as_one_provider() {
 
 #[test]
 fn conflicting_approval_signals_attention_but_withholds_session_facts() {
-    for kind in ["permission_prompt", "ToolPermission"] {
+    for (provider, kind) in [
+        (AgentName::Claude, "permission_prompt"),
+        (AgentName::Codex, "ToolPermission"),
+    ] {
         let mut model = WindowAgents::default();
         model.open(2, Some(12), Some(3));
         let mut event = AgentEvent {
@@ -626,23 +629,41 @@ fn conflicting_approval_signals_attention_but_withholds_session_facts() {
         event.facts.session_id = Some("old".into());
         model.apply(2, ModelEvent::Hook(&event), 10);
         let run = model.session_run(2, 10).unwrap();
+        event.agent = provider;
         event.at = 11;
         event.facts = HookFacts::new(HookKind::Notification);
         event.facts.session_id = Some("new".into());
         event.facts.notification_type = Some(kind.into());
         let update = model.apply(2, ModelEvent::Hook(&event), 11);
-        assert_eq!(
-            update.entities.upsert["2"]["session"]["state"],
-            "needs-approval"
-        );
-        assert_eq!(
-            update.notification.unwrap().target.kind,
-            NotificationKind::Attention
-        );
-        for id in ["old", "new"] {
+        let session = &update.entities.upsert["2"]["session"];
+        assert_eq!(session["state"], "needs-approval");
+        assert_eq!(session["agent"], "agent");
+        assert!(session["sessionId"].is_null());
+        assert!(session["pendingPermissions"].as_array().unwrap().is_empty());
+        let target = update.notification.unwrap().target;
+        assert_eq!(target.kind, NotificationKind::Attention);
+        assert_eq!(target.agent, "agent");
+        for (agent, id) in [(AgentName::Claude, "old"), (provider, "new")] {
             assert!(model
-                .selected_session(run, 12, 3, Some(event.agent), Some(id))
+                .selected_session(run, 12, 3, Some(agent), Some(id))
                 .is_none());
         }
+        event.agent = AgentName::Claude;
+        event.at = 12;
+        event.facts = HookFacts::new(HookKind::Stop);
+        event.facts.session_id = Some("old".into());
+        let late = model.apply(2, ModelEvent::Hook(&event), 12);
+        assert!(late.entities.upsert.is_empty());
+        assert!(late.notification.is_none());
+
+        event.agent = provider;
+        event.at = 13;
+        event.facts = HookFacts::new(HookKind::Prompt);
+        event.facts.session_id = Some("new".into());
+        let next = model.apply(2, ModelEvent::Hook(&event), 13);
+        let session = &next.entities.upsert["2"]["session"];
+        assert_eq!(session["agent"], provider.as_str());
+        assert_eq!(session["state"], "working");
+        assert_eq!(session["sessionId"], "new");
     }
 }
