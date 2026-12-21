@@ -731,6 +731,36 @@ fn repeated_creation_skips_missing_checkouts_with_live_task_records() {
 }
 
 #[test]
+fn task_creation_skips_a_registered_path_when_its_directory_is_missing() {
+    let repo = TestRepo::new();
+    let (_home, home) = scratch();
+    let occupied = project_config::location(
+        &project_config::WorktreeConfig::default(),
+        &std::fs::canonicalize(&repo.root).unwrap(),
+        &home,
+        "topic",
+    )
+    .unwrap();
+    let original = crate::modules::fs::to_canon(&occupied);
+    repo.git(&["worktree", "add", "-qb", "peer", &original]);
+    let aside = home.join("offline-peer");
+    std::fs::rename(&occupied, &aside).unwrap();
+    let before = std::fs::read(aside.join("README.md")).unwrap();
+    let created = create(&repo, &home, "topic");
+    assert_eq!(
+        Path::new(&created.task.path).file_name().unwrap(),
+        "topic-2"
+    );
+    assert!(!occupied.exists());
+    assert_eq!(std::fs::read(aside.join("README.md")).unwrap(), before);
+    let listed =
+        super::worktree::parse_worktree_list(&repo.git(&["worktree", "list", "--porcelain"]));
+    assert!(listed
+        .iter()
+        .any(|entry| entry.path == original && entry.branch.as_deref() == Some("peer")));
+}
+
+#[test]
 fn archive_refuses_a_different_branch_at_the_recorded_path() {
     let repo = TestRepo::new();
     let (_home, home) = scratch();
@@ -878,6 +908,12 @@ fn branch_and_fetched_origin_bases() {
     let (_home, home) = scratch();
     repo.git(&["branch", "starting"]);
     repo.git(&["remote", "add", "origin", &remote.path()]);
+    repo.git(&[
+        "config",
+        "--add",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/also/*",
+    ]);
     remote.write("remote.txt", "remote\n");
     let remote_head = remote.commit_all("remote change");
     let from_remote = tasks::create(
@@ -897,6 +933,7 @@ fn branch_and_fetched_origin_bases() {
         git_in(Path::new(&from_remote.task.path), &["rev-parse", "HEAD"]).trim(),
         remote_head
     );
+    assert!(repo.git(&["for-each-ref", "refs/remotes/also"]).is_empty());
     let from_branch = tasks::create(
         &repo.registry,
         &repo.path(),
