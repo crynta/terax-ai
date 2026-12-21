@@ -174,16 +174,30 @@ impl Changes {
 }
 
 #[derive(Clone)]
+enum Target {
+    Named(String),
+    Primary(Option<String>),
+    Unassigned,
+}
+
+#[derive(Clone)]
 struct Update {
-    id: Option<String>,
-    anonymous: bool,
+    target: Target,
     changes: Changes,
 }
 
 impl Update {
+    fn id(&self) -> Option<&String> {
+        match &self.target {
+            Target::Named(id) => Some(id),
+            Target::Primary(id) => id.as_ref(),
+            Target::Unassigned => None,
+        }
+    }
+
     fn bytes(&self) -> usize {
         std::mem::size_of::<Self>()
-            + self.id.as_deref().map_or(0, str::len)
+            + self.id().map_or(0, String::len)
             + self.changes.name.as_deref().map_or(0, str::len)
             + self.changes.plan.as_deref().map_or(0, str::len)
     }
@@ -239,14 +253,19 @@ impl Snapshot {
         }
     }
 
-    fn bind_primary(&self, update: &mut Update) {
-        if update.id.is_none() && self.unambiguous_primary() {
-            update.id.clone_from(&self.primary_id);
+    fn bind_primary(&self, update: &mut Update, has_snapshot: bool) {
+        if has_snapshot && matches!(update.target, Target::Unassigned) && self.unambiguous_primary()
+        {
+            update.target = Target::Primary(self.primary_id.clone());
         }
     }
 
     fn resolves(&self, update: &Update) -> bool {
-        !update.anonymous || self.unambiguous_primary() && update.id == self.primary_id
+        match &update.target {
+            Target::Named(_) => true,
+            Target::Primary(id) => self.unambiguous_primary() && *id == self.primary_id,
+            Target::Unassigned => self.by_id.is_empty(),
+        }
     }
 
     fn apply(&mut self, id: Option<String>, patch: &Changes, same_read: bool) -> bool {
@@ -271,7 +290,7 @@ impl Snapshot {
     }
 
     fn replay(&mut self, update: &Update) -> bool {
-        !self.resolves(update) || self.apply(update.id.clone(), &update.changes, false)
+        !self.resolves(update) || self.apply(update.id().cloned(), &update.changes, false)
     }
 }
 
@@ -324,8 +343,7 @@ impl Limits {
         };
         if method == UPDATED {
             let update = Update {
-                anonymous: id.is_none(),
-                id,
+                target: id.map_or(Target::Unassigned, Target::Named),
                 changes: Changes::parse(raw, at_ms),
             };
             return !update.changes.is_empty() && self.update(update).unwrap_or(false);
@@ -369,11 +387,12 @@ impl Limits {
             .updates
             .partition_point(|item| item.changes.at <= update.changes.at);
         let observed = if index == self.updates.len() {
-            self.current.bind_primary(&mut update);
+            self.current
+                .bind_primary(&mut update, self.read_at_ms.is_some());
             let resolved = self.current.resolves(&update);
             if resolved
                 && !Arc::make_mut(&mut self.current).apply(
-                    update.id.clone(),
+                    update.id().cloned(),
                     &update.changes,
                     false,
                 )
@@ -387,7 +406,7 @@ impl Limits {
                 return None;
             }
             // Only buckets known at the observation time can identify this update.
-            view.bind_primary(&mut update);
+            view.bind_primary(&mut update, self.read_at_ms.is_some());
             if !view.replay(&update) || !self.updates.range(index..).all(|item| view.replay(item)) {
                 return None;
             }
