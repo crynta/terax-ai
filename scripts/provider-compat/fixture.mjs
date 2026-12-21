@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { responseStream } from "./responses.mjs";
+import { responseScript, responseStream } from "./responses.mjs";
 
 export function isMain(meta) {
   if (meta.main !== undefined) return meta.main;
@@ -20,12 +20,14 @@ export function isMain(meta) {
 
 export async function withCodexFixture(script, run) {
   const steps = [...script];
-  if (!steps.length || steps.length > 128 ||
-      steps.some((s) => !["complete", "fail", "hold", "challenge", "receipt"].includes(s))) {
+  const streaming = steps.every((s) => s === "stream" || s === "stall");
+  if (!steps.length || steps.length > 128 || (!streaming &&
+      steps.some((s) => !["complete", "fail", "hold", "challenge", "receipt"].includes(s)))) {
     throw new Error("Invalid response script");
   }
 
   const prefix = "/" + randomUUID() + "/v1";
+  const responses = streaming ? responseScript(steps) : null;
   let consumed = 0;
   let challenge;
   const server = createServer((req, res) => {
@@ -34,8 +36,8 @@ export async function withCodexFixture(script, run) {
       res.writeHead(404).end();
       return;
     }
-    // Compare the exact synthetic input incrementally. Never buffer a request
-    // body or reflect client-supplied bytes in a response.
+    // Only the Responses steps need a bounded JSON body. No client bytes are echoed.
+    const chunks = responses ? [] : null;
     const expected = steps[consumed] === "receipt" && challenge
       ? Buffer.from(JSON.stringify({ input: challenge })) : null;
     const position = consumed;
@@ -45,19 +47,21 @@ export async function withCodexFixture(script, run) {
       if (expected && !chunk.equals(expected.subarray(bytes, bytes + chunk.length))) matches = false;
       bytes += chunk.length;
       if (bytes > 128 * 1024) req.destroy();
+      else chunks?.push(chunk);
     });
     req.on("end", () => {
-      if (!bytes || bytes > 128 * 1024 || consumed === steps.length) {
+      if (!bytes || bytes > 128 * 1024 || consumed === steps.length || position !== consumed ||
+          (responses && !responses.serve(position, req.headers, chunks, res))) {
         res.writeHead(400).end();
         return;
       }
       const step = steps[consumed];
-      if (step === "receipt" &&
-          (position !== consumed || !expected || !matches || bytes !== expected.length)) {
+      if (step === "receipt" && (!expected || !matches || bytes !== expected.length)) {
         res.writeHead(400).end();
         return;
       }
       consumed++;
+      if (responses) return;
       if (step === "challenge") challenge = randomUUID();
       if (step === "fail") {
         res.writeHead(400, { "Content-Type": "application/json" });
@@ -90,7 +94,7 @@ export async function withCodexFixture(script, run) {
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const baseUrl = "http://127.0.0.1:" + server.address().port + prefix;
-    await run({ cwd, env, baseUrl });
+    await run({ cwd, env, baseUrl, responseTrace: responses?.trace });
     return { served: consumed, remaining: steps.length - consumed };
   } finally {
     if (server.listening) {
