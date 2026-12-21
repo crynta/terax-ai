@@ -265,7 +265,7 @@ def validate(report):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--run", action="store_true", required=True,
                         help="Build and run the test host in a disposable Windows VM")
     parser.parse_args()

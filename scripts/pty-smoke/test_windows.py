@@ -52,6 +52,15 @@ def report():
 
 
 class SmokeTests(unittest.TestCase):
+    def test_run_requires_the_full_flag(self):
+        with (patch("windows.executable", side_effect=AssertionError("unexpected setup")),
+              patch("sys.stderr")):
+            for flag in ("--r", "--ru"):
+                with self.subTest(flag=flag), patch("sys.argv", ["windows.py", flag]):
+                    with self.assertRaises(SystemExit) as error:
+                        windows.main()
+                    self.assertEqual(error.exception.code, 2)
+
     def test_only_the_build_inherits_native_vt_paths(self):
         variables = {"TERAX_VT_TOOLS": "tools", "TERAX_VT_ARCHIVE_DIR": "archive",
                      "TERAX_GHOSTTY_SRC": "src", "TERAX_GHOSTTY_DEPS": "deps", "TERAX_ZIG": "zig"}
