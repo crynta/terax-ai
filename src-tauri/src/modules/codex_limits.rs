@@ -219,34 +219,15 @@ impl Bucket {
 #[derive(Clone, Default)]
 pub(super) struct Generation(Arc<()>);
 
-#[derive(Default)]
-pub(super) struct Limits {
-    source: Generation,
-    read_at_ms: Option<u64>,
+#[derive(Clone, Default)]
+struct Snapshot {
     primary_id: Option<String>,
     legacy: Option<Bucket>,
     by_id: BTreeMap<String, Bucket>,
-    updates: VecDeque<Update>,
-    update_bytes: usize,
-    discarded_through: Option<u64>,
     text_bytes: usize,
 }
 
-impl Limits {
-    /// Rotate on every provider or account change, before dispatching reads.
-    pub fn new_source(&mut self) -> Generation {
-        *self = Self::default();
-        self.source.clone()
-    }
-
-    pub fn primary(&self) -> Option<&Bucket> {
-        self.get(self.primary_id.as_deref())
-    }
-
-    pub fn buckets(&self) -> &BTreeMap<String, Bucket> {
-        &self.by_id
-    }
-
+impl Snapshot {
     fn unambiguous_primary(&self) -> bool {
         self.by_id.is_empty() || self.primary_id.is_some() && self.by_id.len() == 1
     }
@@ -258,78 +239,9 @@ impl Limits {
         }
     }
 
-    pub fn observe(&mut self, source: &Generation, method: &str, at_ms: u64, body: &[u8]) -> bool {
-        if !Arc::ptr_eq(&self.source.0, &source.0)
-            || self.read_at_ms.is_some_and(|read| at_ms < read)
-            || !matches!(method, READ | UPDATED)
-            || body.len() > MAX_PAYLOAD_BYTES
-            || !body.trim_ascii_start().starts_with(b"{")
-        {
-            return false;
-        }
-        let Ok(payload) = serde_json::from_slice::<Payload>(body) else {
-            return false;
-        };
-        let raw = &payload.rate_limits;
-        let id = match raw.get("limitId") {
-            Some(Value::String(id)) if valid_text(id) => Some(id.clone()),
-            Some(Value::Null) | None => None,
-            _ => return false,
-        };
-        if method == UPDATED {
-            let update = Update {
-                anonymous: id.is_none(),
-                id,
-                changes: Changes::parse(raw, at_ms),
-            };
-            return self.accepts(&update) && self.update(update);
-        }
-        if self.discarded_through.is_some_and(|time| at_ms <= time) {
-            return false;
-        }
-        let mut next = Self {
-            source: self.source.clone(),
-            read_at_ms: Some(at_ms),
-            primary_id: id.clone(),
-            text_bytes: id.as_deref().map_or(0, str::len),
-            ..Self::default()
-        };
-        if !next.apply(id, &Changes::parse(raw, at_ms), true) {
-            return false;
-        }
-        for (key, raw) in payload.rate_limits_by_limit_id.unwrap_or_default() {
-            let id = raw.get("limitId").filter(|v| !v.is_null());
-            if !valid_text(&key) || id.is_some_and(|id| id.as_str() != Some(key.as_str())) {
-                return false;
-            }
-            if !next.apply(Some(key), &Changes::parse(&raw, at_ms), true) {
-                return false;
-            }
-        }
-        for update in &self.updates {
-            if update.changes.at >= at_ms && next.accepts(update) && !next.update(update.clone()) {
-                return false;
-            }
-        }
-        *self = next;
-        true
-    }
-
-    fn accepts(&self, update: &Update) -> bool {
-        if update.changes.is_empty() {
-            return false;
-        }
-        let id = if update.anonymous {
-            if !self.unambiguous_primary() || (update.id.is_some() && update.id != self.primary_id)
-            {
-                return false;
-            }
-            self.primary_id.as_deref()
-        } else {
-            update.id.as_deref()
-        };
-        self.get(id)
-            .is_none_or(|bucket| bucket.observed_at_ms <= update.changes.at)
+    fn resolves(&self, update: &Update) -> bool {
+        !update.anonymous
+            || self.unambiguous_primary() && (update.id.is_none() || update.id == self.primary_id)
     }
 
     fn apply(&mut self, id: Option<String>, patch: &Changes, same_read: bool) -> bool {
@@ -353,24 +265,145 @@ impl Limits {
         true
     }
 
-    fn update(&mut self, mut update: Update) -> bool {
-        if update.anonymous {
-            update.id.clone_from(&self.primary_id);
-        }
-        if !self.apply(update.id.clone(), &update.changes, false) {
+    fn replay(&mut self, update: &Update) -> bool {
+        !self.resolves(update) || self.apply(update.id.clone(), &update.changes, false)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Limits {
+    source: Generation,
+    read_at_ms: Option<u64>,
+    current: Arc<Snapshot>,
+    initial: Arc<Snapshot>,
+    updates: VecDeque<Update>,
+    update_bytes: usize,
+    discarded_through: Option<u64>,
+}
+
+impl Limits {
+    /// Rotate on every provider or account change, before dispatching reads.
+    pub fn new_source(&mut self) -> Generation {
+        *self = Self::default();
+        self.source.clone()
+    }
+
+    pub fn primary(&self) -> Option<&Bucket> {
+        self.current.get(self.current.primary_id.as_deref())
+    }
+
+    pub fn buckets(&self) -> &BTreeMap<String, Bucket> {
+        &self.current.by_id
+    }
+
+    pub fn observe(&mut self, source: &Generation, method: &str, at_ms: u64, body: &[u8]) -> bool {
+        if !Arc::ptr_eq(&self.source.0, &source.0)
+            || self.read_at_ms.is_some_and(|read| at_ms < read)
+            || self.discarded_through.is_some_and(|time| at_ms <= time)
+            || !matches!(method, READ | UPDATED)
+            || body.len() > MAX_PAYLOAD_BYTES
+            || !body.trim_ascii_start().starts_with(b"{")
+        {
             return false;
+        }
+        let Ok(payload) = serde_json::from_slice::<Payload>(body) else {
+            return false;
+        };
+        let raw = &payload.rate_limits;
+        let id = match raw.get("limitId") {
+            Some(Value::String(id)) if valid_text(id) => Some(id.clone()),
+            Some(Value::Null) | None => None,
+            _ => return false,
+        };
+        if method == UPDATED {
+            let update = Update {
+                anonymous: id.is_none(),
+                id: id.or_else(|| self.current.primary_id.clone()),
+                changes: Changes::parse(raw, at_ms),
+            };
+            if update.changes.is_empty()
+                || self
+                    .current
+                    .get(update.id.as_deref())
+                    .is_some_and(|bucket| bucket.observed_at_ms > at_ms)
+            {
+                return false;
+            }
+            return self.update(update);
+        }
+        let mut snapshot = Snapshot {
+            primary_id: id.clone(),
+            text_bytes: id.as_deref().map_or(0, str::len),
+            ..Snapshot::default()
+        };
+        if !snapshot.apply(id, &Changes::parse(raw, at_ms), true) {
+            return false;
+        }
+        for (key, raw) in payload.rate_limits_by_limit_id.unwrap_or_default() {
+            let id = raw.get("limitId").filter(|v| !v.is_null());
+            if !valid_text(&key) || id.is_some_and(|id| id.as_str() != Some(key.as_str())) {
+                return false;
+            }
+            if !snapshot.apply(Some(key), &Changes::parse(&raw, at_ms), true) {
+                return false;
+            }
+        }
+        let initial = Arc::new(snapshot);
+        let mut next = Self {
+            source: self.source.clone(),
+            read_at_ms: Some(at_ms),
+            current: initial.clone(),
+            initial,
+            ..Self::default()
+        };
+        for update in &self.updates {
+            if update.changes.at >= at_ms
+                && next.current.resolves(update)
+                && !next.update(update.clone())
+            {
+                return false;
+            }
+        }
+        *self = next;
+        true
+    }
+
+    fn update(&mut self, mut update: Update) -> bool {
+        if update.anonymous && update.id.is_none() {
+            update.id.clone_from(&self.current.primary_id);
         }
         let index = self
             .updates
             .partition_point(|item| item.changes.at <= update.changes.at);
+        let pending = self.read_at_ms.is_none();
+        let record = |view: &mut Snapshot| {
+            if view.resolves(&update) {
+                view.apply(update.id.clone(), &update.changes, false)
+            } else {
+                pending && view.by_id.len() == 1
+            }
+        };
+        if index == self.updates.len() {
+            if !record(Arc::make_mut(&mut self.current)) {
+                return false;
+            }
+        } else {
+            let mut view = self.initial.as_ref().clone();
+            if !self.updates.range(..index).all(|item| view.replay(item))
+                || !record(&mut view)
+                || !self.updates.range(index..).all(|item| view.replay(item))
+            {
+                return false;
+            }
+            self.current = Arc::new(view);
+        }
         self.update_bytes += update.bytes();
         self.updates.insert(index, update);
-        while self.update_bytes + self.text_bytes > MAX_PAYLOAD_BYTES {
-            let Some(old) = self.updates.pop_front() else {
-                break;
-            };
-            self.update_bytes -= old.bytes();
-            self.discarded_through = self.discarded_through.max(Some(old.changes.at));
+        if self.update_bytes + self.current.text_bytes > MAX_PAYLOAD_BYTES {
+            self.discarded_through = self.updates.back().map(|last| last.changes.at);
+            self.initial = self.current.clone();
+            self.updates.clear();
+            self.update_bytes = 0;
         }
         true
     }
@@ -859,7 +892,7 @@ mod tests {
         for i in 1..=count {
             assert!(feed(&mut limits, UPDATED, NOW + i as u64, &patch));
         }
-        assert!(limits.update_bytes + limits.text_bytes <= MAX_PAYLOAD_BYTES);
+        assert!(limits.update_bytes + limits.current.text_bytes <= MAX_PAYLOAD_BYTES);
         let body = json!({"rateLimits": {"limitId": "a", "primary": {"usedPercent": 23}}});
         assert!(!feed(&mut limits, READ, NOW, &body));
         let bucket = &limits.buckets()["a"];
