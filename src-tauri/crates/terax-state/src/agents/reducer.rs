@@ -271,6 +271,14 @@ impl Agent {
         }
     }
 
+    fn suspend_observation(&mut self, at: u64) {
+        if let Some((_, last)) = self.last_hook.take().filter(|_| self.session_id.is_some()) {
+            self.recover_after = Some(last.max(self.updated_at));
+        }
+        self.advance_recovery_time(at);
+        self.last_stop = None;
+    }
+
     fn start_tool(&mut self, tool: &ToolInfo, at: u64) {
         let key = tool_key(tool);
         let entry = CurrentTool {
@@ -624,12 +632,7 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             agent.conflicting_notice = true;
         }
         agent.provenance = Provenance::Hook;
-        if let Some((_, last)) = agent.last_hook.filter(|_| agent.session_id.is_some()) {
-            agent.recover_after = Some(last.max(agent.updated_at));
-        }
-        agent.advance_recovery_time(at);
-        agent.last_hook = None;
-        agent.last_stop = None;
+        agent.suspend_observation(at);
         agent.set_state(State::NeedsApproval, Some(WaitingReason::Permission), at);
         return true;
     }
@@ -713,13 +716,12 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         agent.transcript_path = None;
         agent.cwd = None;
     }
-    if facts.kind == HookKind::SessionEnd || uncertain {
-        if facts.kind == HookKind::SessionEnd {
-            agent.recover_after = None;
-        }
-        agent.advance_recovery_time(at);
+    if facts.kind == HookKind::SessionEnd {
+        agent.recover_after = None;
         agent.last_hook = None;
         agent.last_stop = None;
+    } else if uncertain {
+        agent.suspend_observation(at);
     } else {
         if agent.recover_after.take().is_some() {
             agent.clear_activity();
