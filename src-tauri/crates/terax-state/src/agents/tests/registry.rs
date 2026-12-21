@@ -869,6 +869,16 @@ fn conflicting_notice_rearms_acknowledged_approval_once() {
     assert_eq!(target.agent, "agent");
     assert_eq!(first.entities.upsert["2"]["activity"], "attention");
 
+    for kind in [HookKind::Prompt, HookKind::SessionStart] {
+        for at in [12, 13] {
+            let delayed = approval_event(kind, Some("c"), at);
+            let update = model.apply(2, ModelEvent::Hook(&delayed), 14);
+            assert!(update.entities.upsert.is_empty(), "{kind:?} at {at}");
+            assert!(update.notification.is_none());
+            assert!(!update.review_queued);
+        }
+    }
+
     request.at = 14;
     request.facts.kind = HookKind::PermissionResolved;
     request.facts.permission.as_mut().unwrap().outcome = Some("deny".into());
