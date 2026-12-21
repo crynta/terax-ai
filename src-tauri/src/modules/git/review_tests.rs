@@ -982,6 +982,85 @@ fn checkpoint_scope_between_a_checkpoint_and_the_live_worktree_includes_untracke
 }
 
 #[test]
+fn review_since_a_worktree_snapshot_keeps_its_files_and_hunks() {
+    let repo = TestRepo::new();
+    let original = numbered(20, "row ");
+    let modified = original.replace("row 12\n", "reviewed\n");
+    let renamed = "renamed \u{e9}.txt";
+    repo.write("before.txt", &original);
+    repo.write("removed.txt", "old\n");
+    let start = GitDiffScope::Checkpoint {
+        from: CheckpointEndpoint::Ref {
+            name: "HEAD".into(),
+        },
+        to: CheckpointEndpoint::Worktree { tree: None },
+    };
+    let DiffSide::Worktree { tree: Some(base) } = summary(&repo, &start).to else {
+        panic!("missing baseline");
+    };
+    repo.write(renamed, &modified);
+    for path in ["before.txt", "removed.txt"] {
+        std::fs::remove_file(repo.root.join(path)).unwrap();
+    }
+    repo.write_bytes("image.bin", b"before\0");
+    let since = GitDiffScope::Checkpoint {
+        from: CheckpointEndpoint::Worktree { tree: Some(base) },
+        to: CheckpointEndpoint::Worktree { tree: None },
+    };
+    let first = summary(&repo, &since);
+    assert!(!first.truncated);
+    assert_eq!(first.files.len(), 3);
+    assert_eq!(
+        find(&first, renamed).old_path.as_deref(),
+        Some("before.txt")
+    );
+    assert_eq!(find(&first, "removed.txt").status, FileStatus::Deleted);
+    let pinned = since.frozen(&first.from, &first.to);
+    assert!(!pinned.is_live());
+    for mode in [ApplyMode::Stage, ApplyMode::Unstage, ApplyMode::Revert] {
+        assert!(!pinned.allows(mode));
+    }
+    let open = || {
+        review::diff_file(
+            &repo.registry,
+            &repo.path(),
+            &pinned,
+            renamed,
+            Some("before.txt"),
+            true,
+            &repo.ws,
+        )
+        .unwrap()
+    };
+    repo.write(renamed, "later\n");
+    repo.write("removed.txt", "recreated\n");
+    repo.write("image.bin", "now text\n");
+    repo.write("later.txt", "new\n");
+    let file = open();
+    assert_eq!(file.status, FileStatus::Renamed);
+    assert_eq!(file.hunks.len(), 1);
+    let contents = file.contents.unwrap();
+    assert_eq!(contents.original, original);
+    assert_eq!(contents.modified, modified);
+    std::fs::remove_file(repo.root.join(renamed)).unwrap();
+    assert_eq!(open().hunks, file.hunks);
+    assert_eq!(summary(&repo, &pinned).files, first.files);
+    assert_eq!(
+        file_diff(&repo, &pinned, "removed.txt")
+            .contents
+            .unwrap()
+            .original,
+        "old\n"
+    );
+    assert_eq!(
+        file_diff(&repo, &pinned, "image.bin").contents_omitted,
+        Some(ContentsOmitted::Binary)
+    );
+    assert!(file_diff(&repo, &pinned, "later.txt").unchanged);
+    assert_ne!(summary(&repo, &since).files, first.files);
+}
+
+#[test]
 fn checkpoint_scope_between_two_checkpoints() {
     use crate::modules::git::checkpoint;
     let repo = TestRepo::new();
