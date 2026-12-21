@@ -220,6 +220,48 @@ fn an_unstaged_edit_after_a_staged_rename_uses_the_new_index_path() {
 }
 
 #[test]
+fn staging_a_renamed_files_edit_leaves_a_reused_source_untracked() {
+    use crate::modules::git::review_tests::hunks;
+    for whole in [false, true] {
+        let repo = TestRepo::new();
+        let old = "README.md";
+        let new = "renamed file.md";
+        repo.git(&["mv", old, new]);
+        repo.write(new, "working edit\n");
+        let scope = GitDiffScope::Unstaged;
+        let diff = diff_file(
+            &repo.registry,
+            &repo.path(),
+            &scope,
+            new,
+            Some(old),
+            true,
+            &repo.ws,
+        )
+        .unwrap();
+        assert_eq!(diff.old_path, None);
+        assert_eq!(diff.hunks.len(), 1);
+        repo.write(old, "unrelated replacement\n");
+        let request = ApplyHunksRequest {
+            scope,
+            path: new.into(),
+            old_path: Some(old.into()),
+            mode: ApplyMode::Stage,
+            selection: if whole {
+                ApplySelection::File
+            } else {
+                hunks(std::slice::from_ref(&diff.hunks[0].id))
+            },
+        };
+        let result = apply_hunks(&repo.registry, &repo.path(), &request, &repo.ws).unwrap();
+        assert!(result.applied);
+        assert_eq!(repo.staged(new), "working edit\n");
+        assert_eq!(repo.read(old), "unrelated replacement\n");
+        assert!(repo.git(&["ls-files", "--stage", "--", old]).is_empty());
+    }
+}
+
+#[test]
 fn shallow_history_cannot_turn_a_change_into_a_root_commit() {
     let repo = TestRepo::new();
     repo.write("other", "unchanged\n");
