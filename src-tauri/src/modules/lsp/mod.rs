@@ -2,6 +2,9 @@ mod env;
 mod framing;
 mod session;
 
+#[cfg(test)]
+pub(crate) use env::resolve_binary_in;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};

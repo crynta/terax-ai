@@ -672,3 +672,10 @@ pub fn emit_conout_marker(agent: &str, event: &str) {
 #[cfg(test)]
 #[path = "tests/agent.rs"]
 mod tests;
+
+#[cfg(test)]
+pub(crate) mod probe;
+
+#[cfg(test)]
+#[path = "tests/agent_probe.rs"]
+mod agent_probe;
