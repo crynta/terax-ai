@@ -930,6 +930,27 @@ fn restarting_the_process_cannot_rearm_reports_from_an_old_session() {
 }
 
 #[test]
+fn an_older_stop_cannot_identify_the_new_run_after_multiple_sessions() {
+    let mut run = Run::default();
+    for session in ["first", "second"] {
+        run.hook_with(Hook::SessionStart, |f| f.session_id = Some(session.into()));
+    }
+    run.signal(Signal::Exited, None);
+    run.signal(Signal::Started, Some("claude"));
+    run.hook(Hook::SessionStart);
+    run.permission(Some("d1"), "check", None);
+    let waiting = run.agent().clone();
+    for session in ["first", "second"] {
+        assert!(!run.hook_with(Hook::Stop, |f| f.session_id = Some(session.into())));
+        assert_eq!(run.agent(), &waiting);
+    }
+    run.resolve(Some("d1"), Some("deny"));
+    assert!(run.hook_with(Hook::Prompt, |f| f.session_id = Some("third".into())));
+    assert!(run.hook_with(Hook::Stop, |f| f.session_id = Some("third".into())));
+    assert_eq!(run.agent().state, State::Done);
+}
+
+#[test]
 fn a_conflicting_request_cannot_redirect_a_stop_to_the_current_session() {
     let mut run = Run::default();
     run.hook_with(Hook::SessionStart, |f| {
