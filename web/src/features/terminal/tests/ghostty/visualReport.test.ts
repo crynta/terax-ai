@@ -95,7 +95,9 @@ it("requires two complete frames at the same scale before comparing RGB values",
   frame("absent", [], { width: 1 });
   frame("partial", [100], {});
   writeFileSync(join(dir, "partial.rgba"), Uint8Array.of(100, 0, 0));
-  expect(compare("parity", "first", "second").status).toBe(0);
+  const legacy = compare("parity", "first", "second");
+  expect(legacy.status).toBe(0);
+  expect(legacy.stdout).toContain("PIXELS ONLY");
   for (const bad of ["absent", "partial", "changed", "zoom", "first"]) {
     expect(compare("parity", "first", bad).status, bad).toBe(1);
   }
@@ -108,7 +110,9 @@ it("cannot prove parity with two captures from the same renderer or different pa
   frame("gl-copy", [100], gl);
   frame("gpu", [100], gpu);
   frame("cursor", [100], { ...gpu, pattern: "cursor" });
-  expect(compare("parity", "gl", "gpu").status).toBe(0);
+  const result = compare("parity", "gl", "gpu");
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain("PARITY PASSED");
   expect(compare("parity", "gl", "gl-copy").status).toBe(1);
   expect(compare("parity", "gl", "cursor").status).toBe(1);
 });

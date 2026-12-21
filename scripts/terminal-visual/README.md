@@ -170,8 +170,9 @@ node scripts/terminal-visual/compare.mjs check /tmp/visual colors-gpu-125 icons-
 node scripts/terminal-visual/compare.mjs parity /tmp/visual icons-gl-125 icons-gpu-125
 ```
 
-`parity` requires a `renderer=webgl` and a WebGPU capture of one pattern at one ratio to match pixel for
-pixel. Run both over `dpr=1`, `1.25`, `1.5` and `2`, and again with
+`parity` compares WebGL and WebGPU captures of the same pattern at the same device pixel ratio.
+It allows a difference of one per RGB channel. Two older captures without renderer and pattern
+metadata produce a `PIXELS ONLY` result. Run both over `dpr=1`, `1.25`, `1.5` and `2`, and again with
 `localStorage["terax:terminal-text-contrast"] = "on"`: both renderers apply the same curve.
 
 ## Window canvas and split panes
@@ -196,8 +197,8 @@ open "http://localhost:5199/grid.html?grid=2x2&exact=1&cols=40&rows=12&dpr=2&gap
 node scripts/terminal-visual/compare.mjs grid /tmp/visual split-d2 single-d2
 ```
 
-It requires every pane's grid area to equal the single pane byte for byte (no bleed across
-the scissor edges), every pixel outside the grid areas to be the clear colour, the
-canvas rectangle of each pane to equal its DOM box snapped to device pixels, and the
-dividers to abut the panes on both sides. `left` and `top` shift the grid by fractions of a
-pixel to exercise the origin snapping.
+The single pane must show visible cells. Each split pane must match the reference across
+the rectangle they share, including any common padding after rounding. Pixels outside the
+panes must have the clear colour. Each viewport must match its DOM box snapped to device
+pixels and each divider must touch panes on both sides. `left` and `top` shift the grid by
+fractions of a pixel to exercise the origin snapping.

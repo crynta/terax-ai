@@ -500,9 +500,13 @@ const api = {
   applySelection,
   async capture(name: string) {
     await settle();
+    const captured = surface;
     const result = await captureFrame();
+    if (surface !== captured) throw new Error("Renderer changed during capture");
     const meta = {
       name,
+      renderer: captured instanceof WebGpuTerminalSurface ? "webgpu" : "webgl",
+      pattern: patternName,
       width: result.width,
       height: result.height,
       dpr: window.devicePixelRatio,
