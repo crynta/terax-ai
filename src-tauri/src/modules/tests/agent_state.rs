@@ -245,3 +245,159 @@ fn notification_routing_reads_live_settings_for_each_effect() {
         .unwrap();
     assert!(route(3).is_none());
 }
+
+#[test]
+fn returning_after_an_hour_preserves_the_current_approval_and_claimed_review() {
+    use serde_json::json;
+    use terax_control_protocol::hook::{normalize, AgentName, HookFacts, HookKind, PermissionInfo};
+    use terax_state::agents::policy::NotificationKind;
+
+    const HOUR: u64 = 3_600_000;
+    let stream = StateStream::default();
+    initialize(&stream);
+    let mut owner = Owner {
+        focus: Some(AgentFocus {
+            window_focused: false,
+            visible_leaves: BTreeSet::new(),
+            focused_leaf: None,
+            assistant_visible: false,
+        }),
+        ..Owner::default()
+    };
+    for (pty, tab) in [(1, 7), (2, 7), (3, 8), (9, 8)] {
+        owner.agents.open(pty, Some(10 + pty), Some(tab));
+    }
+    let update = owner.agents.register_managed(ManagedRegistration {
+        leaf_id: 11,
+        tab_id: 7,
+        session_id: "lead".into(),
+        task: String::new(),
+        cwd: None,
+        max_rounds: None,
+    });
+    publish(&stream, "main", &owner.agents, update);
+
+    let hook = |pty_id: u32, kind, at| AgentEvent {
+        pane_id: 10 + pty_id,
+        pty_id,
+        agent: if pty_id == 9 {
+            AgentName::Codex
+        } else {
+            AgentName::Claude
+        },
+        facts: HookFacts {
+            session_id: (kind != HookKind::PermissionResolved).then(|| format!("worker-{pty_id}")),
+            ..HookFacts::new(kind)
+        },
+        at,
+    };
+    let permission = |pty, id: &str, outcome: Option<&str>, at| {
+        let kind = if outcome.is_some() {
+            HookKind::PermissionResolved
+        } else {
+            HookKind::PermissionRequest
+        };
+        let mut event = hook(pty, kind, at);
+        event.facts.decision_capable = outcome.is_none();
+        event.facts.permission = Some(PermissionInfo {
+            request_id: Some(id.into()),
+            tool: "Read".into(),
+            outcome: outcome.map(str::to_owned),
+            ..Default::default()
+        });
+        event
+    };
+    let deliver = |owner: &mut Owner, event: &AgentEvent, now| {
+        let update = owner
+            .agents
+            .apply(event.pty_id, ModelEvent::Hook(event), now);
+        owner.commit(&stream, "main", update, now, NotificationSettings::default)
+    };
+    let emit = |owner: &mut Owner, event: &AgentEvent| deliver(owner, event, event.at);
+    let reconnect = || {
+        let hub = stream.test_hub();
+        hub.open_window("main");
+        hub.set_subscribed("main", ENTITIES.into(), true).unwrap();
+        let mut batch = hub.begin_poll("main", 0).unwrap().timeout().unwrap();
+        let Change::Replace(entities) = batch.frames.pop().unwrap().change else {
+            panic!("missing agent snapshot")
+        };
+        entities
+    };
+
+    for pty in [1, 2, 3, 9] {
+        emit(&mut owner, &hook(pty, HookKind::Prompt, 1));
+    }
+    let mut failure = hook(3, HookKind::StopFailure, 100);
+    failure.facts = normalize(
+        AgentName::Claude,
+        "StopFailure",
+        &json!({"session_id":"worker-3","error":"rate_limit"}),
+    )
+    .unwrap();
+    assert_eq!(failure.facts.reason.as_deref(), Some("rate_limit"));
+    failure.facts.message = None;
+    let error = emit(&mut owner, &failure).unwrap();
+    assert_eq!(error.notification.target.kind, NotificationKind::Error);
+    assert_eq!(reconnect()["3"]["session"]["state"], "error");
+    emit(&mut owner, &hook(3, HookKind::Prompt, 200));
+    assert_eq!(reconnect()["3"]["session"]["state"], "working");
+    emit(&mut owner, &hook(3, HookKind::Stop, 300));
+
+    emit(&mut owner, &permission(9, "lost", None, 400));
+    let gone = permission(9, "lost", Some("agent-gone"), 500);
+    assert!(emit(&mut owner, &gone).is_none());
+    assert_eq!(reconnect()["9"]["session"]["state"], "working");
+    assert!(signal_for(&mut owner, &stream, SignalKind::Exited, 600).is_none());
+    let expired = owner.agents.expire(HOUR - 10_000);
+    publish(&stream, "main", &owner.agents, expired);
+
+    let old = permission(2, "old", None, HOUR - 9_000);
+    emit(&mut owner, &old);
+    assert_eq!(reconnect()["2"]["session"]["turn"], 1);
+    emit(&mut owner, &hook(2, HookKind::Prompt, HOUR - 5_000));
+    let current = permission(2, "open", None, HOUR - 4_000);
+    let effect = emit(&mut owner, &current).unwrap();
+    assert_eq!(effect.delivery, NotificationDelivery::Native);
+    let target = effect.notification.target;
+    assert_eq!(target.kind, NotificationKind::Attention);
+    assert_eq!((target.tab_id, target.leaf_id), (Some(7), 12));
+
+    let finished = hook(1, HookKind::Stop, HOUR - 1_000);
+    emit(&mut owner, &finished);
+    assert!(owner.agents.take_reviews("other").1.is_empty());
+    let (update, reviews) = owner.agents.take_reviews("lead");
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0].leaf_id, 11);
+    assert_eq!(reviews[0].session_id, "lead");
+    publish(&stream, "main", &owner.agents, update);
+
+    let late = permission(2, "old", Some("deny"), HOUR);
+    emit(&mut owner, &late);
+    let returned = reconnect();
+    let waiting = &returned["2"]["session"];
+    assert_eq!(waiting["sessionId"], "worker-2");
+    assert_eq!(waiting["turn"], 2);
+    assert_eq!(waiting["waitingReason"], "permission");
+    assert_eq!(waiting["state"], "needs-approval");
+    assert_eq!(waiting["pendingPermissions"].as_array().unwrap().len(), 1);
+    assert_eq!(waiting["pendingPermissions"][0]["requestId"], "open");
+    assert_eq!(returned["1"]["managed"]["reviewedAtRound"], 0);
+    assert_eq!(returned["1"]["managed"]["pendingReview"], false);
+    assert_eq!(returned["3"]["session"]["turn"], 2);
+    assert_eq!(returned["3"]["session"]["state"], "done");
+    assert_eq!(returned["3"]["activity"], "idle");
+    assert!(returned.get("9").is_none());
+
+    let count = owner.agents.summary().history.len();
+    assert!(deliver(&mut owner, &finished, HOUR + 1).is_none());
+    assert!(deliver(&mut owner, &late, HOUR + 2).is_none());
+    assert!(owner.agents.take_reviews("lead").1.is_empty());
+    assert_eq!(owner.agents.summary().history.len(), count);
+    assert_eq!(reconnect(), returned);
+
+    let update = owner.agents.acknowledge(&[old.pty_id], HOUR + 3);
+    publish(&stream, "main", &owner.agents, update);
+    assert_eq!(&reconnect()["2"]["session"], waiting);
+    assert!(owner.agents.summary().attention_queue.contains(&2));
+}
