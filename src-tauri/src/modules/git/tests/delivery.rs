@@ -748,23 +748,49 @@ fn publishing_never_updates_a_local_branch_through_a_tracking_alias() {
 
 #[test]
 fn a_branch_whose_name_contains_the_entire_destination_is_left_alone() {
+    for alias in [
+        "refs/heads/refs/heads/main",
+        "refs/tags/refs/heads/main",
+        "refs/refs/heads/main",
+        "refs/remotes/refs/heads/main",
+        "refs/remotes/refs/heads/main/HEAD",
+    ] {
+        let repo = TestRepo::new();
+        let (_keep, remote) = with_remote(&repo);
+        repo.git(&["push", "origin", &format!("HEAD:{alias}")]);
+        let refs = || git_in(&remote, &["for-each-ref"]);
+        let before = refs();
+        repo.write("README.md", "publish\n");
+        repo.commit_all("ready");
+        install_hook(
+            &repo.root.join(".git"),
+            "pre-push",
+            "echo run >> .git/attempts",
+        );
+
+        let result = operations::push(&repo.registry, &repo.path(), true, &repo.ws);
+        assert_eq!(refs(), before, "{alias}");
+        assert!(!repo.exists(".git/attempts"));
+        assert!(matches!(result, Err(GitError::Unsupported(_))));
+    }
+}
+
+#[test]
+fn an_unrelated_suffix_match_cannot_hide_the_exact_branch() {
     let repo = TestRepo::new();
     let (_keep, remote) = with_remote(&repo);
-    repo.git(&["push", "origin", "HEAD:refs/heads/refs/heads/main"]);
-    let heads = || git_in(&remote, &["for-each-ref", "refs/heads"]);
-    let before = heads();
+    let other = "refs/heads/team/refs/heads/main";
+    repo.git(&["push", "origin", &format!("HEAD:{other}")]);
+    let before = git_in(&remote, &["rev-parse", other]);
     repo.write("README.md", "publish\n");
-    repo.commit_all("ready");
-    install_hook(
-        &repo.root.join(".git"),
-        "pre-push",
-        "echo run >> .git/attempts",
+    let tip = repo.commit_all("ready");
+    let result = operations::push(&repo.registry, &repo.path(), true, &repo.ws).unwrap();
+    assert!(result.pushed);
+    assert_eq!(git_in(&remote, &["rev-parse", other]), before);
+    assert_eq!(
+        git_in(&remote, &["rev-parse", "refs/heads/main"]).trim(),
+        tip
     );
-
-    let result = operations::push(&repo.registry, &repo.path(), true, &repo.ws);
-    assert_eq!(heads(), before);
-    assert!(!repo.exists(".git/attempts"));
-    assert!(matches!(result, Err(GitError::Unsupported(_))));
 }
 
 #[test]
