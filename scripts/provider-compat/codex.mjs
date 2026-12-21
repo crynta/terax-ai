@@ -68,7 +68,7 @@ export function codexTrace(threadId, challenge) {
   }
 
   function link(turnId, sentAt, content) {
-    delivery?.link(turnId, sentAt, content);
+    if (delivery && !delivery.matches(sentAt, content)) return;
     mapped.set(turnId, Math.min(sentAt, mapped.get(turnId) ?? sentAt));
   }
 
@@ -167,7 +167,7 @@ export function codexTrace(threadId, challenge) {
       unfinishedTurns: started.size - ended,
       completionsWithoutStart: finished.size - ended,
       outcomes: [...finished.values()],
-      ...(delivery ? { delivery: delivery.summary(order) } : {}),
+      ...(delivery ? { delivery: delivery.summary(order, mapped) } : {}),
       order: order.filter(Boolean),
     };
   }
@@ -180,7 +180,6 @@ export function codexTrace(threadId, challenge) {
 function deliveryEvidence(challenge) {
   requireFrame(identifier(challenge) && challenge.length >= 16);
   const sends = new Set();
-  const links = new Map();
   const pending = new Map();
   const events = [];
   let extraCopies = 0;
@@ -204,9 +203,8 @@ function deliveryEvidence(challenge) {
     }
   }
 
-  function link(turnId, at, content) {
-    if (!sends.has(at) || (content && !count(content))) return;
-    links.set(turnId, Math.min(links.get(turnId) ?? at, at));
+  function matches(at, content) {
+    return sends.has(at) && (content === undefined || count(content) > 0);
   }
 
   function item(method, { turnId, item }, at, order) {
@@ -235,7 +233,7 @@ function deliveryEvidence(challenge) {
     order.push(null);
   }
 
-  function summary(order) {
+  function summary(order, links) {
     const seen = new Set();
     let commandItemStarts = 0;
     let acknowledgments = 0;
@@ -266,5 +264,5 @@ function deliveryEvidence(challenge) {
     return { requests: sends.size, extraCopies, commandItemStarts, acknowledgments, replays, refusals };
   }
 
-  return { sent, link, item, approval, decision, summary };
+  return { sent, matches, item, approval, decision, summary };
 }

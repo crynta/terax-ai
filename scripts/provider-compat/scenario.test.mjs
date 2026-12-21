@@ -128,7 +128,10 @@ test("an unrelated echo or prompt cannot establish delivery or refusal", () => {
     threadId, turnId, itemId: "private-item", startedAtMs: 3,
   } });
   trace.sent({ id: 8, result: { decision: "decline" } });
-  assert.deepEqual(trace.stop().delivery, {
+  const report = trace.stop();
+  assert.equal(report.acceptedTurns, 0);
+  assert.equal(report.unmappedTurns, 1);
+  assert.deepEqual(report.delivery, {
     requests: 1, extraCopies: 0, commandItemStarts: 0, acknowledgments: 0, replays: 0, refusals: 0,
   });
 });
