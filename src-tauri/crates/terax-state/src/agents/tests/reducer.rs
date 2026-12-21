@@ -991,6 +991,28 @@ fn replaying_an_anonymous_start_keeps_the_pending_approval() {
 }
 
 #[test]
+fn resolving_an_older_request_does_not_clear_a_conflicting_notice() {
+    let mut run = Run::default();
+    run.hook_with(Hook::SessionStart, |f| f.session_id = Some("old".into()));
+    run.permission(Some("d1"), "first", None);
+    let since = run.agent().attention_since;
+    assert!(run.hook_with(Hook::Notification, |f| {
+        f.session_id = Some("new".into());
+        f.notification_type = Some("permission_prompt".into());
+    }));
+    assert_eq!(pending_ids(&run), [Some("d1")]);
+    run.resolve(Some("d1"), Some("deny"));
+    assert!(pending_ids(&run).is_empty());
+    assert_eq!(run.agent().state, State::NeedsApproval);
+    assert_eq!(run.agent().attention_since, since);
+    assert!(run.agent().unattributed_approvals().is_some());
+    assert!(!run.hook_with(Hook::Stop, |f| f.session_id = Some("old".into())));
+    assert!(run.hook_with(Hook::Prompt, |f| f.session_id = Some("new".into())));
+    assert_eq!(run.agent().state, State::Working);
+    assert!(!run.agent().has_conflicting_request());
+}
+
+#[test]
 fn a_conflicting_request_cannot_redirect_a_stop_to_the_current_session() {
     let mut run = Run::default();
     run.hook_with(Hook::SessionStart, |f| {
