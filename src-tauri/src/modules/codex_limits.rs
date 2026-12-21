@@ -560,18 +560,31 @@ mod tests {
 
     #[test]
     fn a_future_bucket_does_not_make_an_earlier_anonymous_clear_ambiguous() {
-        let result = json!({"rateLimits": {"limitId": "a", "primary": {"usedPercent": 10}}});
-        let clear = json!({"rateLimits": {"primary": null}});
-        let other = json!({"rateLimits": {"limitId": "b", "primary": {"usedPercent": 20}}});
-        for delayed in [false, true] {
+        let messages = [
+            (
+                READ,
+                NOW + 2,
+                json!({"rateLimits": {"limitId": "a", "primary": {"usedPercent": 10}}}),
+            ),
+            (UPDATED, NOW + 3, json!({"rateLimits": {"primary": null}})),
+            (
+                UPDATED,
+                NOW + 4,
+                json!({"rateLimits": {"limitId": "b", "primary": {"usedPercent": 20}}}),
+            ),
+        ];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
             let mut limits = read(&json!({"rateLimits": {"limitId": "a"}}));
-            if !delayed {
-                assert!(feed(&mut limits, READ, NOW + 2, &result));
-            }
-            assert!(feed(&mut limits, UPDATED, NOW + 3, &clear));
-            assert!(feed(&mut limits, UPDATED, NOW + 4, &other));
-            if delayed {
-                assert!(feed(&mut limits, READ, NOW + 2, &result));
+            for i in order {
+                let (method, at, body) = &messages[i];
+                assert!(feed(&mut limits, method, *at, body), "{order:?} at {i}");
             }
             assert!(limits.primary().unwrap().primary.is_none());
             assert_eq!(limits.buckets()["b"].primary.unwrap().used_percent, 20);
