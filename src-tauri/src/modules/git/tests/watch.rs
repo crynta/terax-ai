@@ -223,6 +223,32 @@ fn explorer_replacements_only_reactivate_visible_worktree_directories() {
 }
 
 #[test]
+fn nested_restorations_only_spend_the_remaining_watch_budget_once() {
+    let repo = TestRepo::new();
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    assert!(!engine.subscribe(key.clone(), layout.clone()).truncated);
+    let dirs = &mut engine.repos.get_mut(&key).unwrap().worktree_dirs;
+    for i in dirs.len()..(MAX_WORKTREE_DIRS - 3) {
+        dirs.insert(repo.root.join(format!("unchanged-{i}")));
+    }
+    repo.write("a/b/c/file", "restored\n");
+    let mut updates = Updates::default();
+    for rel in ["a", "a/b"] {
+        let dir = to_canon(repo.root.join(rel));
+        updates.paths.insert(dir.clone());
+        updates.replacements.insert(dir, Replacement::Watching);
+    }
+    engine.flush(updates);
+    assert!(host
+        .watched
+        .lock()
+        .unwrap()
+        .contains(&repo.root.join("a/b/c")));
+    assert_eq!(events(&host), [vec!["worktree"]]);
+    assert!(!engine.subscribe(key, layout).truncated);
+}
+
+#[test]
 fn rediscovering_one_child_does_not_consume_a_siblings_pending_removal() {
     let repo = TestRepo::new();
     repo.write(".gitignore", "ignored/\n");
