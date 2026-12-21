@@ -26,7 +26,7 @@ pub(super) enum Freshness {
     Expired,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Window {
     pub used_percent: u8,
     pub duration_mins: Option<i64>,
@@ -189,7 +189,7 @@ impl Update {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Bucket {
     pub name: Option<Arc<str>>,
     pub plan_type: Option<Arc<str>>,
@@ -219,7 +219,7 @@ impl Bucket {
 #[derive(Clone, Default)]
 pub(super) struct Generation(Arc<()>);
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct Snapshot {
     primary_id: Option<String>,
     legacy: Option<Bucket>,
@@ -299,7 +299,9 @@ impl Limits {
     pub fn observe(&mut self, source: &Generation, method: &str, at_ms: u64, body: &[u8]) -> bool {
         if !Arc::ptr_eq(&self.source.0, &source.0)
             || self.read_at_ms.is_some_and(|read| at_ms < read)
-            || self.discarded_through.is_some_and(|time| at_ms <= time)
+            || self
+                .discarded_through
+                .is_some_and(|time| at_ms < time || at_ms == time && method == READ)
             || !matches!(method, READ | UPDATED)
             || body.len() > MAX_PAYLOAD_BYTES
             || !body.trim_ascii_start().starts_with(b"{")
@@ -321,15 +323,7 @@ impl Limits {
                 id: id.or_else(|| self.current.primary_id.clone()),
                 changes: Changes::parse(raw, at_ms),
             };
-            if update.changes.is_empty()
-                || self
-                    .current
-                    .get(update.id.as_deref())
-                    .is_some_and(|bucket| bucket.observed_at_ms > at_ms)
-            {
-                return false;
-            }
-            return self.update(update);
+            return !update.changes.is_empty() && self.update(update);
         }
         let mut snapshot = Snapshot {
             primary_id: id.clone(),
@@ -383,10 +377,11 @@ impl Limits {
                 pending && view.by_id.len() == 1
             }
         };
-        if index == self.updates.len() {
+        let observed = if index == self.updates.len() {
             if !record(Arc::make_mut(&mut self.current)) {
                 return false;
             }
+            true
         } else {
             let mut view = self.initial.as_ref().clone();
             if !self.updates.range(..index).all(|item| view.replay(item))
@@ -395,8 +390,12 @@ impl Limits {
             {
                 return false;
             }
-            self.current = Arc::new(view);
-        }
+            let changed = view != *self.current;
+            if changed {
+                self.current = Arc::new(view);
+            }
+            changed
+        };
         self.update_bytes += update.bytes();
         self.updates.insert(index, update);
         if self.update_bytes + self.current.text_bytes > MAX_PAYLOAD_BYTES {
@@ -405,7 +404,7 @@ impl Limits {
             self.updates.clear();
             self.update_bytes = 0;
         }
-        true
+        observed
     }
 }
 
@@ -415,6 +414,14 @@ mod tests {
     use serde_json::json;
 
     const NOW: u64 = 1_730_947_200_000;
+    const ORDERS: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
 
     fn feed(limits: &mut Limits, method: &str, at_ms: u64, body: &Value) -> bool {
         let source = limits.source.clone();
@@ -499,13 +506,18 @@ mod tests {
         for first in &events {
             for second in &events {
                 for third in &events {
-                    let run = |position| {
+                    let samples = [first, second, third];
+                    let run = |position, order: [usize; 3]| {
                         let mut limits = Limits::default();
-                        for (i, event) in [first, second, third].into_iter().enumerate() {
+                        for (i, index) in order.into_iter().enumerate() {
                             if position == i {
                                 assert!(feed(&mut limits, READ, 1000, &result));
                             }
-                            assert!(feed(&mut limits, UPDATED, 2000 + i as u64, event));
+                            let observed =
+                                feed(&mut limits, UPDATED, 2000 + index as u64, samples[index]);
+                            if order[..i].iter().all(|&earlier| earlier < index) {
+                                assert!(observed);
+                            }
                         }
                         if position == 3 {
                             assert!(feed(&mut limits, READ, 1000, &result));
@@ -519,9 +531,11 @@ mod tests {
                             )
                         })
                     };
-                    let expected = run(0);
-                    for position in 1..=3 {
-                        assert_eq!(run(position), expected);
+                    let expected = run(0, ORDERS[0]);
+                    for order in ORDERS {
+                        for position in 0..=3 {
+                            assert_eq!(run(position, order), expected, "{order:?} {position}");
+                        }
                     }
                 }
             }
@@ -580,14 +594,7 @@ mod tests {
             json!({"rateLimits": {"primary": {"usedPercent": 90}}}),
             json!({"rateLimits": {"limitId": "b", "primary": {"usedPercent": 30}}}),
         ];
-        for order in [
-            [0, 1, 2],
-            [0, 2, 1],
-            [1, 0, 2],
-            [1, 2, 0],
-            [2, 0, 1],
-            [2, 1, 0],
-        ] {
+        for order in ORDERS {
             for position in 0..=3 {
                 let mut limits = Limits::default();
                 for (i, index) in order.into_iter().enumerate() {
@@ -679,14 +686,7 @@ mod tests {
                 json!({"rateLimits": {"limitId": "b", "primary": {"usedPercent": 20}}}),
             ),
         ];
-        for order in [
-            [0, 1, 2],
-            [0, 2, 1],
-            [1, 0, 2],
-            [1, 2, 0],
-            [2, 0, 1],
-            [2, 1, 0],
-        ] {
+        for order in ORDERS {
             let mut limits = read(&json!({"rateLimits": {"limitId": "a"}}));
             for i in order {
                 let (method, at, body) = &messages[i];
