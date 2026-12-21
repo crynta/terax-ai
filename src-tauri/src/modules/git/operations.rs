@@ -760,6 +760,10 @@ fn read_log(
         }
         return ensure_success(&output, "git log failed").map(|_| Vec::new());
     }
+    parse_log_output(&output, count)
+}
+
+fn parse_log_output(output: &GitOutput, count: u32) -> Result<Vec<GitLogEntry>> {
     let stdout = std::str::from_utf8(&output.stdout).unwrap_or("");
     let mut entries: Vec<GitLogEntry> = Vec::with_capacity(count as usize);
     // Lines we get back interleave:
@@ -1415,6 +1419,37 @@ mod tests {
             timed_out: false,
             truncated,
         }
+    }
+
+    #[test]
+    fn capped_history_cannot_look_like_the_last_page() {
+        let header = b"0123456789012345678901234567890123456789\x1fA\x1fa@b\x1f1\x1f\x1fcaf";
+        let mut bytes = header.to_vec();
+        bytes.extend_from_slice(b"\xc3\xa9\n");
+        // Even a cut between commits can hide the extra row used for pagination.
+        for end in [bytes.len(), header.len(), header.len() + 1] {
+            assert!(matches!(
+                parse_log_output(&listing(&bytes[..end], true), 2),
+                Err(GitError::Unsupported(_))
+            ));
+        }
+
+        let page = parse_log_output(&listing(&bytes, false), 2).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].subject, "caf\u{e9}");
+        assert!(parse_log_output(&listing(b"", false), 2).unwrap().is_empty());
+    }
+
+    #[test]
+    fn legacy_subject_bytes_do_not_erase_complete_history() {
+        let bytes = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x1fA\x1fa@b\x1f2\x1f\x1fok\n\
+                      bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\x1fB\x1fb@b\x1f1\x1f\x1fcaf\xe9\n\
+                      1 file changed, 2 insertions(+)\n";
+        let page = parse_log_output(&listing(bytes, false), 2).unwrap();
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0].subject, "ok");
+        assert_eq!(page[1].subject, "caf\u{fffd}");
+        assert_eq!(page[1].insertions, 2);
     }
 
     #[test]
