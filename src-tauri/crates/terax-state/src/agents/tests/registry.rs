@@ -793,6 +793,57 @@ fn a_named_tool_cannot_validate_an_earlier_anonymous_result() {
 }
 
 #[test]
+fn acquiring_a_session_id_cannot_dismiss_an_unanswered_request() {
+    for tool_first in [false, true] {
+        let mut model = WindowAgents::default();
+        model.open(2, Some(12), Some(3));
+        let mut request = approval_event(HookKind::PermissionRequest, None, 10);
+        request.facts.permission = Some(PermissionInfo {
+            request_id: Some("pending".into()),
+            ..Default::default()
+        });
+        model.apply(2, ModelEvent::Hook(&request), 10);
+        if tool_first {
+            let mut tool = approval_event(HookKind::ToolStart, Some("live"), 11);
+            tool.facts.tool = Some(terax_control_protocol::hook::ToolInfo {
+                name: "Read".into(),
+                ..Default::default()
+            });
+            model.apply(2, ModelEvent::Hook(&tool), 11);
+        }
+        for kind in [
+            HookKind::Prompt,
+            HookKind::Stop,
+            HookKind::StopFailure,
+            HookKind::Interrupt,
+            HookKind::SessionEnd,
+        ] {
+            let event = approval_event(kind, Some("live"), 12);
+            let update = model.apply(2, ModelEvent::Hook(&event), 12);
+            assert!(
+                update.entities.upsert.is_empty(),
+                "{kind:?}, tool first {tool_first}"
+            );
+            assert!(update.notification.is_none());
+            assert!(!update.review_queued);
+        }
+        request.at = 13;
+        request.facts.kind = HookKind::PermissionResolved;
+        request.facts.permission.as_mut().unwrap().outcome = Some("deny".into());
+        let reply = model.apply(2, ModelEvent::Hook(&request), 13);
+        assert_eq!(reply.entities.upsert["2"]["session"]["state"], "working");
+        let prompt = approval_event(HookKind::Prompt, Some("live"), 14);
+        model.apply(2, ModelEvent::Hook(&prompt), 14);
+        let run = model.session_run(2, 10).unwrap();
+        let facts = model
+            .selected_session(run, 12, 3, Some(AgentName::Claude), Some("live"))
+            .unwrap();
+        assert_eq!(facts.last_hook, Some((HookKind::Prompt, 14)));
+        assert!(facts.pending_permissions.is_empty());
+    }
+}
+
+#[test]
 fn conflicting_notice_rearms_acknowledged_approval_once() {
     let mut model = WindowAgents::default();
     model.open(2, Some(12), Some(3));
