@@ -898,6 +898,51 @@ fn conflicting_notice_rearms_acknowledged_approval_once() {
 }
 
 #[test]
+fn a_second_conflicting_notice_protects_the_pending_request_until_its_own_time() {
+    let mut model = WindowAgents::default();
+    model.open(2, Some(12), Some(3));
+    let mut request = approval_event(HookKind::PermissionRequest, Some("a"), 10);
+    request.facts.permission = Some(PermissionInfo {
+        request_id: Some("d1".into()),
+        ..Default::default()
+    });
+    model.apply(2, ModelEvent::Hook(&request), 10);
+    let mut notice = approval_event(HookKind::Notification, Some("b"), 20);
+    notice.facts.notification_type = Some("permission_prompt".into());
+    model.apply(2, ModelEvent::Hook(&notice), 20);
+    model.acknowledge(&[2], 21);
+    notice.at = 30;
+    let second = model.apply(2, ModelEvent::Hook(&notice), 30);
+    for kind in [HookKind::SessionStart, HookKind::Prompt] {
+        for at in [25, 30] {
+            let late = approval_event(kind, Some("c"), at);
+            let ignored = model.apply(2, ModelEvent::Hook(&late), 31);
+            assert!(ignored.entities.upsert.is_empty(), "{kind:?} at {at}");
+        }
+    }
+    assert_eq!(
+        second.notification.unwrap().target.kind,
+        NotificationKind::Attention
+    );
+    let entity = &second.entities.upsert["2"];
+    assert_eq!(entity["activity"], "attention");
+    assert_eq!(
+        entity["session"]["pendingPermissions"][0]["requestId"],
+        "d1"
+    );
+    assert_eq!(entity["session"]["attentionSince"], 10);
+    model.acknowledge(&[2], 32);
+    for at in [20, 30] {
+        notice.at = at;
+        assert!(model
+            .apply(2, ModelEvent::Hook(&notice), 33)
+            .notification
+            .is_none());
+    }
+    assert!(model.tab_activity(&[2]).is_none());
+}
+
+#[test]
 fn a_delayed_stop_cannot_acknowledge_a_new_notice_without_a_request_id() {
     let mut model = WindowAgents::default();
     model.open(2, Some(12), Some(3));
