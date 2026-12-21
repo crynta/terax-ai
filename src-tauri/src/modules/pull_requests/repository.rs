@@ -142,7 +142,7 @@ fn shadowed(cli: &Cli<'_>, keys: &str, url: &str, winner: &str) -> Result<bool> 
     cli.has_config(keys, &pattern)
 }
 
-fn remote_urls(cli: &Cli<'_>) -> Result<Vec<(String, Option<Repository>)>> {
+pub(super) fn remote_urls(cli: &Cli<'_>) -> Result<Vec<(String, Option<Repository>)>> {
     let config = cli.git(&[
         "config",
         "--null",
@@ -217,21 +217,28 @@ fn conflicting_urls() -> PullRequestError {
 
 impl RepositorySet {
     pub fn resolve(cli: &Cli<'_>, selected: Option<&Repository>) -> Result<Self> {
-        let urls = remote_urls(cli)?;
+        Self::from_remotes(cli, selected, &remote_urls(cli)?)
+    }
+
+    pub(super) fn from_remotes(
+        cli: &Cli<'_>,
+        selected: Option<&Repository>,
+        urls: &[(String, Option<Repository>)],
+    ) -> Result<Self> {
         let mut conflicts = HashSet::new();
         let mut seen = BTreeMap::new();
-        for (name, repo) in &urls {
+        for (name, repo) in urls {
             if seen.insert(name, repo).is_some_and(|prev| prev != repo) {
                 conflicts.insert(name.clone());
             }
         }
         let mut remotes: Vec<_> = urls
-            .into_iter()
+            .iter()
             .filter_map(|(name, repo)| {
-                if conflicts.contains(&name) {
+                if conflicts.contains(name) {
                     return None;
                 }
-                Some((name, repo?))
+                Some((name.clone(), repo.clone()?))
             })
             .collect();
         if remotes.is_empty() && !conflicts.is_empty() {

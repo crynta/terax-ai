@@ -8,7 +8,7 @@ use crate::modules::git::refs::is_plausible_ref_name;
 use super::cache::Snapshot;
 use super::checks::{self, Check};
 use super::process::Cli;
-use super::repository::{branches, Branch, RepositorySet};
+use super::repository::{branches, remote_urls, Branch, RepositorySet};
 use super::types::*;
 use super::PullRequestService;
 
@@ -188,12 +188,20 @@ pub(super) fn for_branches(
     if names.len() > 100 || names.iter().any(|name| !is_plausible_ref_name(name)) {
         return Err(PullRequestErrorKind::InvalidInput.into());
     }
-    let repos = RepositorySet::resolve(cli, selected)?;
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let remotes = remote_urls(cli)?;
+    let repos = RepositorySet::from_remotes(cli, selected, &remotes)?;
     let query = service.cache.query(&repos, &cli.repo.workspace);
-    let local: HashMap<_, _> = branches(cli, &names)?
-        .into_iter()
-        .map(|b| (b.name.clone(), b))
-        .collect();
+    let mapping = || -> Result<HashMap<String, Branch>> {
+        Ok(branches(cli, &names)?
+            .into_iter()
+            .filter(|b| names.contains(&b.name))
+            .map(|b| (b.name.clone(), b))
+            .collect())
+    };
+    let local = mapping()?;
     let mut found = HashMap::new();
     let mut groups: Vec<(Head, Vec<&String>)> = Vec::new();
     for name in &names {
@@ -238,6 +246,7 @@ pub(super) fn for_branches(
             missing.push((head, aliases));
         }
     }
+    let mut pending = Vec::with_capacity(missing.len());
     for batch in missing.chunks(6) {
         let heads: Vec<_> = batch.iter().map(|(head, _)| *head).collect();
         let rows = list(cli, &repos.base, &heads)?;
@@ -259,8 +268,14 @@ pub(super) fn for_branches(
             for &name in aliases {
                 found.insert(name.clone(), value.clone());
             }
-            query.publish(Snapshot::Branch(head.clone(), value))?;
+            pending.push((head, value));
         }
+    }
+    if !pending.is_empty() && (mapping()? != local || remote_urls(cli)? != remotes) {
+        return Err(PullRequestErrorKind::HeadChanged.into());
+    }
+    for (head, value) in pending {
+        query.publish(Snapshot::Branch(head.clone(), value))?;
     }
     query.finish(
         groups

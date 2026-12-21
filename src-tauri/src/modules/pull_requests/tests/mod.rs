@@ -950,6 +950,15 @@ fn a_delayed_list_cannot_follow_a_local_name_to_a_new_upstream() {
             assert_eq!(fresh.unwrap()[0].pull_request.as_ref().unwrap().number, 10);
             assert_eq!(late.join().unwrap().unwrap_err().kind, Error::HeadChanged);
         });
+        f.repo.git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:org/terax.git",
+        ]);
+        f.track("origin", "main");
+        f.respond("list", json!([]));
+        assert!(read().unwrap()[0].pull_request.is_none());
         for marker in ["list-started", "release-list"] {
             std::fs::remove_file(f.repo.root.join(".git").join(marker)).unwrap();
         }
