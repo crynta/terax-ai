@@ -108,7 +108,7 @@ export function ExplorerSearch(props: {
           value={props.query}
           onInput={(event) => props.setQuery(event.currentTarget.value)}
           onKeyDown={(event) => {
-            if (event.isComposing) return;
+            if (event.isComposing || event.keyCode === 229) return;
             if (event.key === "Escape") {
               event.preventDefault();
               event.stopPropagation();

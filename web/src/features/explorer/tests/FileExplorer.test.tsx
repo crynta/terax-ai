@@ -176,6 +176,16 @@ function mount(extra: Partial<Parameters<typeof FileExplorer>[0]> = {}) {
   return { ...view, open, handle: () => handle };
 }
 
+function expectKeysLeftToIme(input: HTMLElement, keys: string[]) {
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    for (const key of keys) {
+      expect(fireEvent.keyDown(input, { key, ...composition })).toBe(true);
+    }
+  }
+  flush();
+  expect(document.activeElement).toBe(input);
+}
+
 it("windows a native-order tree and navigates across non-mounted rows", async () => {
   const paths = Array.from(
     { length: 100 },
@@ -226,13 +236,16 @@ it("expands from the topic, reveals a descendant, and uses typed create and rena
   fireEvent.keyDown(view.getByRole("tree"), { key: "F2" });
   flush();
   const rename = view.getByRole("textbox", { name: "Rename" });
+  fireEvent.input(rename, { target: { value: "gui.md" } });
+  expectKeysLeftToIme(rename, ["Enter", "Escape"]);
+  expect(ipc.explorerRename).not.toHaveBeenCalled();
   fireEvent.input(rename, { target: { value: "guide.md" } });
   fireEvent.keyDown(rename, { key: "Enter" });
   flush();
   await waitFor(() =>
     expect(onPathRenamed).toHaveBeenCalledWith(nested, renamed, null),
   );
-  expect(ipc.explorerRename).toHaveBeenCalledWith(
+  expect(ipc.explorerRename).toHaveBeenCalledExactlyOnceWith(
     "root-id",
     nested,
     "guide.md",
@@ -242,6 +255,8 @@ it("expands from the topic, reveals a descendant, and uses typed create and rena
   flush();
   const create = view.getByRole("textbox", { name: "New file" });
   fireEvent.input(create, { target: { value: "new.txt" } });
+  expectKeysLeftToIme(create, ["Enter", "Escape"]);
+  expect(ipc.explorerCreate).not.toHaveBeenCalled();
   fireEvent.keyDown(create, { key: "Escape" });
   flush();
   expect(ipc.explorerCreate).not.toHaveBeenCalled();
@@ -252,7 +267,7 @@ it("expands from the topic, reveals a descendant, and uses typed create and rena
   fireEvent.input(accepted, { target: { value: "new.txt" } });
   fireEvent.keyDown(accepted, { key: "Enter" });
   flush();
-  expect(ipc.explorerCreate).toHaveBeenCalledWith(
+  expect(ipc.explorerCreate).toHaveBeenCalledExactlyOnceWith(
     "root-id",
     root,
     "new.txt",
@@ -668,8 +683,10 @@ it("uses native search after a debounce and opens its focused file", async () =>
     false,
     false,
   );
+  expectKeysLeftToIme(input, ["Enter", "Escape", "ArrowDown", "ArrowUp"]);
+  expect(view.open).not.toHaveBeenCalled();
   fireEvent.keyDown(input, { key: "Enter" });
-  expect(view.open).toHaveBeenCalledWith(file);
+  expect(view.open).toHaveBeenCalledExactlyOnceWith(file);
   ipc.fsSearch.mockResolvedValueOnce({
     hits: [],
     cancelled: true,

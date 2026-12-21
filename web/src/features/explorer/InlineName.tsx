@@ -31,11 +31,8 @@ export function InlineName(props: {
       aria-label={props.placeholder ?? "Rename"}
       onKeyDown={(event) => {
         event.stopPropagation();
-        if (
-          event.isComposing ||
-          (event.key !== "Enter" && event.key !== "Escape")
-        )
-          return;
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key !== "Enter" && event.key !== "Escape") return;
         event.preventDefault();
         finish(event.key === "Enter");
       }}
