@@ -433,6 +433,60 @@ mod tests {
     }
 
     #[test]
+    fn a_sparse_percentage_preserves_a_known_duration_without_inventing_a_reset() {
+        let body = |primary| json!({"rateLimits": {"limitId": "a", "primary": primary}});
+        let result = body(json!({"usedPercent": 10, "windowDurationMins": 15}));
+        let patch = body(json!({"usedPercent": 20}));
+        for delayed in [false, true] {
+            let mut limits = Limits::default();
+            if !delayed {
+                assert!(feed(&mut limits, READ, 1000, &result));
+            }
+            assert!(feed(&mut limits, UPDATED, 2000, &patch));
+            if delayed {
+                assert!(feed(&mut limits, READ, 1000, &result));
+            }
+            let primary = limits.primary().unwrap().primary.unwrap();
+            assert_eq!(primary.used_percent, 20);
+            assert_eq!(primary.duration_mins, Some(15));
+            assert_eq!(primary.freshness(2000), Freshness::Unknown);
+        }
+    }
+
+    #[test]
+    fn delayed_reads_respect_intermediate_window_changes() {
+        let body = |primary| json!({"rateLimits": {"limitId": "a", "primary": primary}});
+        let result = body(json!({"usedPercent": 10, "windowDurationMins": 15, "resetsAt": 10}));
+        for (change, restore, expected) in [
+            (
+                json!({"usedPercent": 20, "windowDurationMins": 30}),
+                json!({"usedPercent": 21, "windowDurationMins": 15}),
+                (Some(15), None),
+            ),
+            (
+                json!({"usedPercent": 20, "resetsAt": 20}),
+                json!({"usedPercent": 21, "resetsAt": 10}),
+                (None, Some(10)),
+            ),
+        ] {
+            for delayed in [false, true] {
+                let mut limits = Limits::default();
+                if !delayed {
+                    assert!(feed(&mut limits, READ, 1000, &result));
+                }
+                assert!(feed(&mut limits, UPDATED, 2000, &body(change.clone())));
+                assert!(feed(&mut limits, UPDATED, 3000, &body(restore.clone())));
+                if delayed {
+                    assert!(feed(&mut limits, READ, 1000, &result));
+                }
+                let primary = limits.primary().unwrap().primary.unwrap();
+                assert_eq!((primary.duration_mins, primary.resets_at_secs), expected);
+                assert_eq!((primary.used_percent, primary.observed_at_ms), (21, 3000));
+            }
+        }
+    }
+
+    #[test]
     fn restoring_a_cleared_duration_does_not_restore_the_previous_reset() {
         let body = |primary| json!({"rateLimits": {"limitId": "a", "primary": primary}});
         let result = body(json!({"usedPercent": 10, "windowDurationMins": 15, "resetsAt": 10}));
