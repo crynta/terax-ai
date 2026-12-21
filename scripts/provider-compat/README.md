@@ -3,7 +3,7 @@
 Run the synthetic checks from the repository root with Node 24.
 
 ```sh
-node --test scripts/provider-compat/codex.test.mjs
+node --test scripts/provider-compat/*.test.mjs
 ```
 
 The tests use invented app-server events and HTTP on loopback. They do not
@@ -45,3 +45,44 @@ A temporary home cannot isolate Windows credential stores, startup scripts,
 hooks or outbound connections. Live runs require a disposable OS user or VM
 with those boundaries verified first. Keep raw traffic out of logs and files.
 The fixture alone establishes no real CLI behavior or terminal signals.
+
+## Opt-in delivery exercise
+
+```sh
+node scripts/provider-compat/scenario.mjs --synthetic
+```
+
+This runs one in-process fake transport against the same temporary loopback
+fixture. The driver accepts only `--synthetic`. It never launches a CLI, runs
+a command, reads a profile or writes terminal input. The output identifies
+the fake transport version and leaves `providerVersion` null.
+
+After a warm-up request, a `challenge` step creates a fresh worker value.
+The fake lead gets the value in its delivery frame. The `receipt` step only
+returns the current server-generated value after an exact matching POST.
+The server compares chunks without retaining or reflecting request bodies.
+An intentional retry reuses that value and client message ID across two
+starts. The idle case sends two copies in one request. The busy case links
+to a turn already in progress.
+
+With `codexTrace(threadId, challenge)`, the additional `delivery` fields count
+requests containing the value, extra copies within each request, command
+item starts, exact final-message acknowledgments, replayed items and explicit
+declines. The trace allows up to 128 input parts of at most 4096 code units
+per text part. A user-message echo needs both the matching ID and the value
+to link delivery evidence. Only live item notifications after the linked
+send count. A late reply can establish that link without changing event
+order. A command item start alone cannot establish that a process ran.
+
+The held HTTP stream is canceled locally. Interruption and refusal come
+from separate synthetic frames. `streamReset` destroys an in-memory stream
+after the message echo and before the start reply. `freshStream` delivers
+the late reply and replay to a new observer. `freshTrace` exercises a new
+delivery with reused IDs. These cover connection-local accounting only.
+Provider crashes, process restart, transport recovery and Terax orchestration
+remain unverified.
+
+Live evidence still needs an isolated host, a verified provider version and
+a source-bound transport. Reverse delivery also needs a human-operated
+interactive terminal with an unsent draft and then an erased line. Observe
+submission and approval separately. Neither draft state proves either action.

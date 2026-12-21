@@ -15,7 +15,8 @@ function checkTurn(turn) {
 }
 
 // One app-server connection and one thread. Never infer a turn from send order.
-export function codexTrace(threadId) {
+export function codexTrace(threadId, challenge) {
+  const delivery = challenge === undefined ? null : deliveryEvidence(challenge);
   requireFrame(identifier(threadId));
   const requests = new Map();
   const messages = new Map();
@@ -45,11 +46,16 @@ export function codexTrace(threadId) {
 
   function sent(frame) {
     const { method, params, id } = frame;
+    if (method === undefined && delivery) {
+      delivery.decision(frame, order, finished);
+      return;
+    }
     if (method !== "turn/start" && method !== "turn/interrupt") return;
     requireFrame(requestId(id) && !requests.has(id) && params?.threadId === threadId);
     if (method === "turn/start") {
       const clientId = params.clientUserMessageId;
       requireFrame(Array.isArray(params.input) && (clientId == null || identifier(clientId)));
+      delivery?.sent(frames, params.input);
       if (clientId != null) {
         if (messages.has(clientId)) repeatedClientIds++;
         messages.set(clientId, frames);
@@ -61,7 +67,8 @@ export function codexTrace(threadId) {
     order.push(method);
   }
 
-  function link(turnId, sentAt) {
+  function link(turnId, sentAt, content) {
+    delivery?.link(turnId, sentAt, content);
     mapped.set(turnId, Math.min(sentAt, mapped.get(turnId) ?? sentAt));
   }
 
@@ -90,7 +97,7 @@ export function codexTrace(threadId) {
     requireFrame(identifier(item?.type) && identifier(item.id));
     if (item.type !== "userMessage") return false;
     requireFrame(Array.isArray(item.content) && (item.clientId == null || identifier(item.clientId)));
-    if (messages.has(item.clientId)) link(turnId, messages.get(item.clientId));
+    if (messages.has(item.clientId)) link(turnId, messages.get(item.clientId), item.content);
     return true;
   }
 
@@ -118,12 +125,20 @@ export function codexTrace(threadId) {
       requireFrame(id === undefined && params?.threadId === threadId && identifier(params.turnId));
       const time = method === "item/started" ? params.startedAtMs : params.completedAtMs;
       requireFrame(Number.isSafeInteger(time));
-      if (!observeItem(params.turnId, params.item)) return;
+      if (!observeItem(params.turnId, params.item)) {
+        if (delivery && started.has(params.turnId) && !finished.has(params.turnId)) {
+          delivery.item(method, params, frames, order);
+        }
+        return;
+      }
     } else if (method === "item/commandExecution/requestApproval") {
       requireFrame(
         requestId(id) && params?.threadId === threadId && identifier(params.turnId) &&
         identifier(params.itemId) && Number.isSafeInteger(params.startedAtMs),
       );
+      if (delivery && started.has(params.turnId) && !finished.has(params.turnId)) {
+        delivery.approval(id, params.turnId, frames);
+      }
     } else {
       return;
     }
@@ -152,9 +167,104 @@ export function codexTrace(threadId) {
       unfinishedTurns: started.size - ended,
       completionsWithoutStart: finished.size - ended,
       outcomes: [...finished.values()],
-      order: [...order],
+      ...(delivery ? { delivery: delivery.summary(order) } : {}),
+      order: order.filter(Boolean),
     };
   }
 
   return { sent: record(sent), received: record(received), stop };
+}
+
+// Optional synthetic receipt evidence. A link can arrive after the item, but
+// the matching send must precede it. Never replay items from turn snapshots.
+function deliveryEvidence(challenge) {
+  requireFrame(identifier(challenge) && challenge.length >= 16);
+  const sends = new Set();
+  const links = new Map();
+  const pending = new Map();
+  const events = [];
+  let extraCopies = 0;
+
+  function count(input) {
+    requireFrame(input.length <= 128);
+    let copies = 0;
+    for (const part of input) {
+      if (part?.type !== "text") continue;
+      requireFrame(typeof part.text === "string" && part.text.length <= 4096);
+      copies += part.text.split(challenge).length - 1;
+    }
+    return copies;
+  }
+
+  function sent(at, input) {
+    const copies = count(input);
+    if (copies) {
+      sends.add(at);
+      extraCopies += copies - 1;
+    }
+  }
+
+  function link(turnId, at, content) {
+    if (!sends.has(at) || (content && !count(content))) return;
+    links.set(turnId, Math.min(links.get(turnId) ?? at, at));
+  }
+
+  function item(method, { turnId, item }, at, order) {
+    let kind;
+    if (method === "item/started" && item.type === "commandExecution") {
+      kind = "commandItemStarted";
+    } else if (method === "item/completed" && item.type === "agentMessage" &&
+               item.phase === "final_answer" && item.text === challenge) {
+      kind = "challengeAcknowledged";
+    } else return;
+    events.push({ turnId, itemId: item.id, kind, at, index: order.length });
+    order.push(null);
+  }
+
+  function approval(id, turnId, at) {
+    requireFrame(!pending.has(id));
+    pending.set(id, { turnId, at });
+  }
+
+  function decision({ id, result, error }, order, finished) {
+    const request = pending.get(id);
+    if (!request) return;
+    pending.set(id, null);
+    if (finished.has(request.turnId) || error !== undefined || result?.decision !== "decline") return;
+    events.push({ ...request, kind: "commandApprovalDeclined", index: order.length });
+    order.push(null);
+  }
+
+  function summary(order) {
+    const seen = new Set();
+    let commandItemStarts = 0;
+    let acknowledgments = 0;
+    let replays = 0;
+    let refusals = 0;
+    for (const { turnId, itemId, kind, at, index } of events) {
+      const linked = links.has(turnId) && links.get(turnId) < at;
+      if (kind === "commandApprovalDeclined") {
+        if (linked) {
+          order[index] = kind;
+          refusals++;
+        }
+        continue;
+      }
+      const key = JSON.stringify([turnId, itemId, kind]);
+      const replay = seen.has(key);
+      seen.add(key);
+      if (!linked) continue;
+      if (replay) {
+        order[index] = "itemReplay";
+        replays++;
+        continue;
+      }
+      order[index] = kind;
+      if (kind === "commandItemStarted") commandItemStarts++;
+      else acknowledgments++;
+    }
+    return { requests: sends.size, extraCopies, commandItemStarts, acknowledgments, replays, refusals };
+  }
+
+  return { sent, link, item, approval, decision, summary };
 }

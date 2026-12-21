@@ -9,20 +9,28 @@ import { responseStream } from "./responses.mjs";
 export async function withCodexFixture(script, run) {
   const steps = [...script];
   if (!steps.length || steps.length > 128 ||
-      steps.some((s) => !["complete", "fail", "hold"].includes(s))) {
+      steps.some((s) => !["complete", "fail", "hold", "challenge", "receipt"].includes(s))) {
     throw new Error("Invalid response script");
   }
 
   const prefix = "/" + randomUUID() + "/v1";
   let consumed = 0;
+  let challenge;
   const server = createServer((req, res) => {
     res.setHeader("Connection", "close");
     if (req.method !== "POST" || req.url !== prefix + "/responses" || req.headers.origin) {
       res.writeHead(404).end();
       return;
     }
+    // Compare the exact synthetic input incrementally. Never buffer a request
+    // body or reflect client-supplied bytes in a response.
+    const expected = steps[consumed] === "receipt" && challenge
+      ? Buffer.from(JSON.stringify({ input: challenge })) : null;
+    const position = consumed;
+    let matches = true;
     let bytes = 0;
     req.on("data", (chunk) => {
+      if (expected && !chunk.equals(expected.subarray(bytes, bytes + chunk.length))) matches = false;
       bytes += chunk.length;
       if (bytes > 128 * 1024) req.destroy();
     });
@@ -31,7 +39,14 @@ export async function withCodexFixture(script, run) {
         res.writeHead(400).end();
         return;
       }
-      const step = steps[consumed++];
+      const step = steps[consumed];
+      if (step === "receipt" &&
+          (position !== consumed || !expected || !matches || bytes !== expected.length)) {
+        res.writeHead(400).end();
+        return;
+      }
+      consumed++;
+      if (step === "challenge") challenge = randomUUID();
       if (step === "fail") {
         res.writeHead(400, { "Content-Type": "application/json" });
         res.end('{"error":{"message":"fixture failure","type":"invalid_request_error"}}');
@@ -39,6 +54,7 @@ export async function withCodexFixture(script, run) {
       }
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       if (step === "hold") res.flushHeaders();
+      else if (step === "challenge" || step === "receipt") res.end(responseStream(consumed, challenge));
       else res.end(responseStream(consumed));
     });
   });
