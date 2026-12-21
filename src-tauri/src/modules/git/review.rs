@@ -46,6 +46,7 @@ pub use terax_state::review::{
 #[derive(Debug, Clone)]
 pub struct ResolvedScope {
     pub diff_args: Vec<OsString>,
+    tree_attributes: bool,
     pub from: DiffSide,
     pub to: DiffSide,
     pub untracked: bool,
@@ -59,6 +60,7 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
             let base = head_or_empty(repo)?;
             Ok(ResolvedScope {
                 diff_args: os_args([base.as_str()]),
+                tree_attributes: false,
                 from: rev(base),
                 to: DiffSide::Worktree { tree: None },
                 untracked: true,
@@ -69,6 +71,7 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
             let base = head_or_empty(repo)?;
             Ok(ResolvedScope {
                 diff_args: os_args(["--cached", base.as_str()]),
+                tree_attributes: false,
                 from: rev(base),
                 to: DiffSide::Index,
                 untracked: false,
@@ -77,6 +80,7 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
         }
         GitDiffScope::Unstaged => Ok(ResolvedScope {
             diff_args: Vec::new(),
+            tree_attributes: false,
             from: DiffSide::Index,
             to: DiffSide::Worktree { tree: None },
             untracked: true,
@@ -93,6 +97,7 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
             })?;
             Ok(ResolvedScope {
                 diff_args: os_args([mb.as_str(), head_id.as_str()]),
+                tree_attributes: super::process::git_capabilities(&repo.workspace)?.tree_attributes,
                 from: rev(mb.clone()),
                 to: rev(head_id),
                 untracked: false,
@@ -108,6 +113,7 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
             };
             Ok(ResolvedScope {
                 diff_args: os_args([base.as_str(), id.as_str()]),
+                tree_attributes: super::process::git_capabilities(&repo.workspace)?.tree_attributes,
                 from: rev(base),
                 to: rev(id),
                 untracked: false,
@@ -123,10 +129,21 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
                     "both ends of the checkpoint range are the working tree",
                 ));
             }
+            let tree_attributes =
+                super::process::git_capabilities(&repo.workspace)?.tree_attributes;
+            if !tree_attributes
+                && matches!(from, CheckpointEndpoint::Worktree { .. })
+                && matches!(to, CheckpointEndpoint::Worktree { .. })
+            {
+                return Err(GitError::Unsupported(
+                    "Comparing two saved working trees requires Git 2.41 or newer.",
+                ));
+            }
             let (from_arg, from_side) = resolve_endpoint(repo, from)?;
             let (to_arg, to_side) = resolve_endpoint(repo, to)?;
             Ok(ResolvedScope {
                 diff_args: os_args([from_arg.as_str(), to_arg.as_str()]),
+                tree_attributes,
                 from: from_side,
                 to: to_side,
                 untracked: false,
@@ -217,6 +234,11 @@ fn diff_command(flags: &[&str], scope: &ResolvedScope, pathspecs: &[String]) -> 
         "--submodule=short",
         "-M",
     ]);
+    if scope.tree_attributes {
+        if let DiffSide::Rev { id } | DiffSide::Worktree { tree: Some(id) } = &scope.to {
+            args.insert(0, format!("--attr-source={id}").into());
+        }
+    }
     args.extend(os_args(flags));
     args.extend(scope.diff_args.iter().cloned());
     args.push("--".into());

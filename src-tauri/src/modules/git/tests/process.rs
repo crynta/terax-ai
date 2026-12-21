@@ -1,9 +1,9 @@
 #[cfg(windows)]
 use super::build_git_command;
 use super::{
-    classify_auth_error, decode_text, harden_inspection, parse_git_version,
-    prune_expired_availability_entries, version_meets_minimum, Availability, AvailabilityCache,
-    AVAILABILITY_TTL,
+    availability_for_version, classify_auth_error, decode_text, harden_inspection,
+    parse_git_version, prune_expired_availability_entries, version_meets_minimum, Availability,
+    AvailabilityCache, AVAILABILITY_TTL,
 };
 use crate::modules::git::errors::GitError;
 use crate::modules::git::types::TextSource;
@@ -111,12 +111,22 @@ fn version_compare() {
 }
 
 #[test]
+fn older_supported_git_keeps_live_diffs_without_tree_attributes() {
+    for (version, supported) in [("2.23.0", false), ("2.40.9", false), ("2.41.0", true)] {
+        let Availability::Ok(capabilities) = availability_for_version(version.into()) else {
+            panic!("expected supported Git {version}");
+        };
+        assert_eq!(capabilities.tree_attributes, supported);
+    }
+}
+
+#[test]
 fn prunes_expired_workspace_availability_entries() {
     let mut cache = HashMap::from([
         (
             "local".to_string(),
             AvailabilityCache {
-                value: Availability::Ok,
+                value: availability_for_version("2.41.0".into()),
                 checked_at: Instant::now(),
             },
         ),

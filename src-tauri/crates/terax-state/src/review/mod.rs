@@ -175,6 +175,9 @@ impl CheckpointEndpoint {
 
     fn pinned(&self, side: &DiffSide) -> Self {
         match (self, side) {
+            (Self::Ref { .. }, DiffSide::Rev { id }) if !id.is_empty() => {
+                Self::Ref { name: id.clone() }
+            }
             (Self::Worktree { .. }, DiffSide::Worktree { tree: Some(tree) })
                 if !tree.is_empty() =>
             {

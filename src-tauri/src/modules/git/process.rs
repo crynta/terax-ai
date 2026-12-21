@@ -16,8 +16,13 @@ use crate::modules::workspace::validate_wsl_distro_name;
 use crate::modules::workspace::WorkspaceEnv;
 
 #[derive(Clone)]
+pub(super) struct GitCapabilities {
+    pub tree_attributes: bool,
+}
+
+#[derive(Clone)]
 enum Availability {
-    Ok,
+    Ok(GitCapabilities),
     NotInstalled,
     TooOld(String),
 }
@@ -47,6 +52,10 @@ fn workspace_cache_key(workspace: &WorkspaceEnv) -> String {
 }
 
 pub fn ensure_git_available(workspace: &WorkspaceEnv) -> Result<()> {
+    git_capabilities(workspace).map(|_| ())
+}
+
+pub(super) fn git_capabilities(workspace: &WorkspaceEnv) -> Result<GitCapabilities> {
     let cache_key = workspace_cache_key(workspace);
     let cached = {
         let mut guard = availability_cell()
@@ -77,7 +86,7 @@ pub fn ensure_git_available(workspace: &WorkspaceEnv) -> Result<()> {
         }
     };
     match value {
-        Availability::Ok => Ok(()),
+        Availability::Ok(capabilities) => Ok(capabilities),
         Availability::NotInstalled => Err(GitError::NotInstalled),
         Availability::TooOld(v) => Err(GitError::TooOld {
             found: v,
@@ -96,10 +105,16 @@ fn check_git_availability(workspace: &WorkspaceEnv) -> Availability {
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let version = parse_git_version(stdout.trim()).unwrap_or_else(|| "unknown".into());
+    availability_for_version(version)
+}
+
+fn availability_for_version(version: String) -> Availability {
     if !version_meets_minimum(&version, MIN_GIT_VERSION) {
         return Availability::TooOld(version);
     }
-    Availability::Ok
+    Availability::Ok(GitCapabilities {
+        tree_attributes: version_meets_minimum(&version, "2.41"),
+    })
 }
 
 fn parse_git_version(line: &str) -> Option<String> {
