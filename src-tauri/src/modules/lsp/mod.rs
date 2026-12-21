@@ -310,6 +310,10 @@ pub async fn lsp_kill(
 #[path = "tests/ownership.rs"]
 mod ownership_tests;
 
+#[cfg(all(test, windows))]
+#[path = "tests/windows_probe.rs"]
+mod windows_probe;
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
