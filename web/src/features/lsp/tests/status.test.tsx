@@ -126,7 +126,7 @@ it("reports a rejected recheck and lets the user retry", async () => {
   }
 });
 
-function editorPair(enabled = false) {
+function mountEditors(enabled = false) {
   const [environment, setEnvironment] = createSignal<WorkspaceEnv>({
     kind: "local",
   });
@@ -136,12 +136,13 @@ function editorPair(enabled = false) {
     lspActivation: enabled ? { typescript: "enabled" } : {},
   } as Settings_Serialize);
   function Editor() {
-    for (const tabId of [1, 2]) {
+    for (const tabId of [1, 2, 3]) {
       createEditorLsp(() => ({
         tabId,
         path: `/project/file${tabId}.ts`,
         langId: "ts",
-        environment: { kind: "local" },
+        environment:
+          tabId === 3 ? { kind: "wsl", distro: "fixture" } : { kind: "local" },
         settings: settings(),
         ready: true,
       }));
@@ -174,7 +175,7 @@ it.each(["cached", "pending", "already enabled"])(
     const resolveRoot = vi
       .mocked(commands.lspResolveRoot)
       .mockResolvedValue(null);
-    const { ui, setSettings } = editorPair(initial === "already enabled");
+    const { ui, setSettings } = mountEditors(initial === "already enabled");
     await vi.waitFor(() =>
       expect(probe).toHaveBeenCalledExactlyOnceWith(command, false),
     );
@@ -233,7 +234,7 @@ it.each(["found", "missing", "disabled", "switch away"] as const)(
     const resolveRoot = vi
       .mocked(commands.lspResolveRoot)
       .mockResolvedValue(null);
-    const { ui, setSettings, setEnvironment } = editorPair();
+    const { ui, setSettings, setEnvironment } = mountEditors();
     fireEvent.click(
       await ui.findByRole("button", { name: "Install TypeScript LSP" }),
     );
@@ -272,31 +273,48 @@ it.each(["found", "missing", "disabled", "switch away"] as const)(
   },
 );
 
-it("retries installed servers once when returning to the local workspace", async () => {
-  const probe = vi
-    .mocked(editorCommands.lspProbe)
-    .mockResolvedValueOnce(null)
-    .mockResolvedValue("/bin/typescript-language-server");
-  const resolveRoot = vi
-    .mocked(commands.lspResolveRoot)
-    .mockResolvedValue(null);
-  const { setEnvironment } = editorPair(true);
-  await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
-  setEnvironment({ kind: "wsl", distro: "fixture" });
-  flush();
-  const notify = vi.mocked(listen).mock.calls[0][1];
-  for (const id of [1, 2])
-    notify({ event: LSP_SERVER_FOUND, id, payload: "typescript" });
-  flush();
-  await Promise.resolve();
-  expect(probe).toHaveBeenCalledOnce();
-  expect(resolveRoot).not.toHaveBeenCalled();
-  setEnvironment({ kind: "local" });
-  flush();
-  await vi.waitFor(() => expect(resolveRoot).toHaveBeenCalledTimes(2));
-  expect(probe).toHaveBeenCalledTimes(2);
-  expect(probe).toHaveBeenLastCalledWith("typescript-language-server", true);
-});
+it.each(["enabled", "dismissed"] as const)(
+  "rechecks a server on return from WSL only if still enabled (%s)",
+  async (activation) => {
+    const probe = vi
+      .mocked(editorCommands.lspProbe)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue("/bin/typescript-language-server");
+    const resolveRoot = vi
+      .mocked(commands.lspResolveRoot)
+      .mockResolvedValue(null);
+    const { setEnvironment, setSettings } = mountEditors(true);
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
+    setEnvironment({ kind: "wsl", distro: "fixture" });
+    flush();
+    const notify = vi.mocked(listen).mock.calls[0][1];
+    for (const id of [1, 2])
+      notify({ event: LSP_SERVER_FOUND, id, payload: "typescript" });
+    flush();
+    await Promise.resolve();
+    expect(probe).toHaveBeenCalledOnce();
+    expect(resolveRoot).not.toHaveBeenCalled();
+    if (activation === "dismissed") {
+      setSettings((s) => ({ ...s, lspActivation: { typescript: activation } }));
+      flush();
+    }
+    setEnvironment({ kind: "local" });
+    flush();
+    if (activation === "dismissed") {
+      await Promise.resolve();
+      expect(probe).toHaveBeenCalledOnce();
+      expect(resolveRoot).not.toHaveBeenCalled();
+      return;
+    }
+    await vi.waitFor(() => expect(resolveRoot).toHaveBeenCalledTimes(2));
+    expect(resolveRoot.mock.calls.map(([path]) => path).sort()).toEqual([
+      "/project/file1.ts",
+      "/project/file2.ts",
+    ]);
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(probe).toHaveBeenLastCalledWith("typescript-language-server", true);
+  },
+);
 
 function mountRuntime() {
   let runtime!: NonNullable<ReturnType<typeof useLspRuntime>>;

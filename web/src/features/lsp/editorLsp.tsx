@@ -55,6 +55,7 @@ function createLspRuntime(
     }
   >();
   const refreshOnUse = new Set<string>();
+  const deferred = new Map<string, string>();
   let controller:
     | Promise<
         ReturnType<
@@ -129,17 +130,28 @@ function createLspRuntime(
       pending.get(command)?.refresh
     )
       return;
+    if (!untrack(isLocal)) {
+      deferred.set(id, command);
+      return;
+    }
     refreshOnUse.add(command);
-    if ((reason === "detected" || probe?.refresh) && untrack(isLocal))
-      bumpGeneration(id);
+    if (reason === "detected" || probe?.refresh) bumpGeneration(id);
   };
+
+  createEffect(isLocal, (local) => {
+    if (!local) return;
+    for (const [id, command] of deferred) {
+      if (enabledCommand(id) === command) void refreshMissing(id, "detected");
+    }
+    deferred.clear();
+  });
 
   const load = () =>
     (controller ??= import("./sessionController").then(
       ({ createLspSessionController }) => {
         if (!disposed && native()) {
           void listen<string>(LSP_SERVER_FOUND, ({ payload }) => {
-            if (isLocal()) void refreshMissing(payload, "detected");
+            void refreshMissing(payload, "detected");
           })
             .then((stop) => {
               if (disposed) stop();
@@ -219,7 +231,8 @@ function createLspRuntime(
           if (!previous.includes(id)) void refreshMissing(id, "activation");
       }
       for (const id of previous ?? []) {
-        if (!enabled.includes(id))
+        if (!enabled.includes(id)) {
+          deferred.delete(id);
           void controller?.then((service) =>
             service
               .stopPresetSessions(id)
@@ -229,6 +242,7 @@ function createLspRuntime(
               })
               .catch(service.reportStopFailure),
           );
+        }
       }
     },
   );
