@@ -505,7 +505,8 @@ pub(super) fn worktree_inspection_command(
     if !workspace.is_wsl() {
         cmd.args(["-c", "core.longpaths=true"]);
     }
-    cmd.args(args);
+    // GIT_CONFIG redirects "git config" alone, hiding drivers status would use.
+    cmd.args(args).env_remove("GIT_CONFIG");
     for name in inherited_git_env_to_strip(std::env::vars_os().map(|(key, _)| key)) {
         cmd.env_remove(name);
     }

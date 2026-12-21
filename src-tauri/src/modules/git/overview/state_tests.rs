@@ -178,20 +178,30 @@ thread_local! {
 
 #[test]
 fn status_cannot_run_a_configured_filter_after_attributes_change() {
+    for driver in ["clean", "process"] {
+        late_filter(driver, true);
+    }
+    late_filter("clean", false);
+}
+
+fn late_filter(driver: &str, edit: bool) {
     let repo = TestRepo::new();
     repo.write(".gitattributes", "");
     repo.git(&[
         "config",
-        "filter.fixture.clean",
+        &format!("filter.fixture.{driver}"),
         "git version > .git/filter-ran",
     ]);
-    repo.write("README.md", "# edit\n");
-    fs::File::options()
-        .write(true)
-        .open(repo.root.join("README.md"))
-        .unwrap()
-        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(946_684_800))
-        .unwrap();
+    assert!(inspect(&repo).status_snapshot.is_some());
+    if edit {
+        repo.write("README.md", "# edit\n");
+        fs::File::options()
+            .write(true)
+            .open(repo.root.join("README.md"))
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(946_684_800))
+            .unwrap();
+    }
     BEFORE_STATUS.with(|hook| {
         hook.set(|root| {
             fs::write(root.join(".gitattributes"), "README.md filter=fixture\n").unwrap();

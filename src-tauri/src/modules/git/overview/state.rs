@@ -65,10 +65,10 @@ pub struct WorktreeChanges {
 
 pub(super) const INDEX: &[&str] = &["ls-files", "-z", "--format=%(objectmode)%x09%(path)"];
 
-fn check_filters(job: &Job, repo: &ResolvedGitDirectory) -> Result<bool> {
+fn indexed_paths(job: &Job, repo: &ResolvedGitDirectory) -> Result<(bool, Vec<u8>)> {
     let index = job.git(repo, INDEX)?;
     if index.is_empty() {
-        return Ok(false);
+        return Ok((false, Vec::new()));
     }
     let invalid = || GitError::Unsupported("Git returned an incomplete index.");
     let mut skipped = false;
@@ -89,6 +89,13 @@ fn check_filters(job: &Job, repo: &ResolvedGitDirectory) -> Result<bool> {
         skipped |= record.starts_with(b"160000\t") || record.starts_with(b"160000 ");
         paths.extend_from_slice(path);
         paths.push(0);
+    }
+    Ok((skipped, paths))
+}
+
+fn check_filters(job: &Job, repo: &ResolvedGitDirectory, paths: Vec<u8>) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
     }
     let attrs = job.with_input(repo, &["check-attr", "--stdin", "-z", "--all"], Some(paths))?;
     let invalid = || GitError::Unsupported("Git could not check the file attributes.");
@@ -114,7 +121,59 @@ fn check_filters(job: &Job, repo: &ResolvedGitDirectory) -> Result<bool> {
             ));
         }
     }
-    Ok(skipped)
+    Ok(())
+}
+
+// Attributes can change after check-attr. Disable both conversion paths in
+// status itself and require conversion to fail instead of comparing raw bytes.
+fn filter_overrides(config: &[u8]) -> Result<Vec<String>> {
+    let invalid = || GitError::Unsupported("Cannot safely disable Git file filters.");
+    let mut drivers = std::collections::BTreeSet::new();
+    for key in config
+        .strip_suffix(&[0])
+        .ok_or_else(invalid)?
+        .split(|b| *b == 0)
+    {
+        let Some(key) = key.strip_prefix(b"filter.") else {
+            continue;
+        };
+        let (driver, _) = std::str::from_utf8(key)
+            .ok()
+            .and_then(|s| s.rsplit_once('.'))
+            .ok_or_else(invalid)?;
+        if driver.is_empty()
+            || driver.len() > 128
+            || !driver
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            return Err(invalid());
+        }
+        drivers.insert(driver);
+        if drivers.len() > 32 {
+            return Err(invalid());
+        }
+    }
+    let mut args = Vec::new();
+    for driver in drivers {
+        for setting in ["clean=", "process=", "required=true"] {
+            args.push("-c".into());
+            args.push(format!("filter.{driver}.{setting}"));
+        }
+    }
+    Ok(args)
+}
+
+#[test]
+fn malformed_or_ambiguous_driver_names_prevent_status() {
+    for config in [
+        b"filter.demo.clean".as_slice(),
+        b"filter..process\0",
+        b"filter.bad=name.clean\0",
+        b"filter.\xff.clean\0",
+    ] {
+        assert!(filter_overrides(config).is_err());
+    }
 }
 
 pub(super) fn changes(
@@ -123,21 +182,28 @@ pub(super) fn changes(
     row: &WorktreeIdentity,
     shallow: bool,
 ) -> Result<WorktreeChanges> {
-    let submodule_contents_skipped = check_filters(job, repo)?;
-    #[cfg(test)]
-    super::state_tests::BEFORE_STATUS.with(|hook| hook.get()(&repo.local_path));
-    let bytes = job.git(
+    let (submodule_contents_skipped, paths) = indexed_paths(job, repo)?;
+    check_filters(job, repo, paths.clone())?;
+    let config = job.git(
         repo,
-        &[
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "--ahead-behind",
-            "--untracked-files=all",
-            "--ignore-submodules=dirty",
-            "-z",
-        ],
+        &["config", "--includes", "--name-only", "--null", "--list"],
     )?;
+    let overrides = filter_overrides(&config)?;
+    let mut args: Vec<_> = overrides.iter().map(String::as_str).collect();
+    args.extend([
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--ahead-behind",
+        "--untracked-files=all",
+        "--ignore-submodules=dirty",
+        "-z",
+    ]);
+    #[cfg(test)]
+    super::state_tests::BEFORE_STATUS.with(|hook| hook.replace(|_| {})(&repo.local_path));
+    let bytes = job.git(repo, &args)?;
+    // Git can skip conversion entirely when the index stat cache matches.
+    check_filters(job, repo, paths)?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| GitError::Unsupported("A changed path is not valid UTF-8."))?;
     let status = parse_porcelain_v2(text);
