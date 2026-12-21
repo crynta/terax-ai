@@ -925,15 +925,16 @@ fn a_restore_cannot_activate_a_checkout_that_switched_branches_during_preparatio
     let source = super::plumbing::open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
     let original = create(&repo, &home, "resume").task;
     std::fs::write(Path::new(&original.path).join("README.md"), "saved\n").unwrap();
-    tasks::archive(
+    let archived = tasks::archive(
         &repo.registry,
         &repo.path(),
         &original.id,
-        false,
+        true,
         &repo.ws,
         &home,
     )
     .unwrap();
+    assert_eq!(archived.task.status, TaskStatus::Archived);
     let mut prepared = tasks::restore(
         &repo.registry,
         &repo.path(),
