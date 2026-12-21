@@ -20,8 +20,30 @@ type Key = (String, String);
 
 #[derive(Default)]
 struct Requests {
-    running: HashMap<Key, watch::Sender<bool>>,
+    running: HashMap<Key, Running>,
     cancelled: HashMap<String, EarlyCancellations>,
+}
+
+struct Running {
+    stop: watch::Sender<bool>,
+    #[cfg(test)]
+    fixture: std::thread::ThreadId,
+}
+
+impl Requests {
+    fn at_capacity(&self) -> bool {
+        #[cfg(not(test))]
+        let count = self.running.len();
+        // Cargo runs independent fixtures in one process. Keep cancellation
+        // global so a command can still be cancelled from another thread.
+        #[cfg(test)]
+        let count = self
+            .running
+            .values()
+            .filter(|entry| entry.fixture == std::thread::current().id())
+            .count();
+        count >= MAX_REQUESTS
+    }
 }
 
 #[derive(Default)]
@@ -102,13 +124,20 @@ impl Request {
         if let Some(early) = active.cancelled.get_mut(owner) {
             early.admit(&key.1)?;
         }
-        if active.running.len() >= MAX_REQUESTS || active.running.contains_key(&key) {
+        if active.at_capacity() || active.running.contains_key(&key) {
             return Err(GitError::Unsupported(
                 "Finish or cancel the pending worktree request.",
             ));
         }
         let (send, stop) = watch::channel(false);
-        active.running.insert(key.clone(), send);
+        active.running.insert(
+            key.clone(),
+            Running {
+                stop: send,
+                #[cfg(test)]
+                fixture: std::thread::current().id(),
+            },
+        );
         Ok(Self {
             key,
             job: Job {
@@ -122,7 +151,7 @@ impl Request {
 impl Drop for Request {
     fn drop(&mut self) {
         let mut active = requests().lock().unwrap();
-        let Some(stop) = active.running.get(&self.key) else {
+        let Some(Running { stop, .. }) = active.running.get(&self.key) else {
             return;
         };
         if self.job.stop.same_channel(&stop.subscribe()) {
@@ -140,7 +169,7 @@ pub(super) fn cancel(owner: &str, id: Option<&str>) {
     let mut active = requests().lock().unwrap();
     let Some(id) = id else {
         active.cancelled.remove(owner);
-        active.running.retain(|(window, _), stop| {
+        active.running.retain(|(window, _), Running { stop, .. }| {
             if window == owner {
                 stop.send_replace(true);
                 return false;
@@ -151,7 +180,7 @@ pub(super) fn cancel(owner: &str, id: Option<&str>) {
     };
     if !id.is_empty() && id.len() <= 64 {
         let key = (owner.to_owned(), id.to_owned());
-        if let Some(stop) = active.running.get(&key) {
+        if let Some(Running { stop, .. }) = active.running.get(&key) {
             stop.send_replace(true);
         } else {
             active.cancelled.entry(key.0).or_default().record(key.1);
