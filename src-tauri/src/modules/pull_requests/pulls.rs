@@ -355,13 +355,14 @@ pub(super) fn create(
     if !branch.upstream_matches(cli)? {
         return Ok(CreatePullRequestResult::UnpushedCommits);
     }
-    let repos = RepositorySet::resolve(cli, selected)?;
+    let remotes = remote_urls(cli)?;
+    let repos = RepositorySet::from_remotes(cli, selected, &remotes)?;
     let source = repos.head(&branch.remote)?;
     let fork = organization_fork(cli, &repos, source)?;
     if Branch::current(cli)?.as_ref() != Some(&branch) {
         return Err(Error::HeadChanged.into());
     }
-    if !branch.upstream_matches(cli)? {
+    if !branch.upstream_matches(cli)? || remote_urls(cli)? != remotes {
         return Err(Error::UpstreamChanged.into());
     }
     let slug = repos.base.slug();
