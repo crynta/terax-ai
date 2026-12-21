@@ -121,7 +121,7 @@ impl Scan<'_> {
             // Unix permits renaming open directories. Verify this parent
             // still names the child even on coarse timestamp filesystems.
             #[cfg(unix)]
-            native::verify_child(dir, &name, expected)?;
+            native::verify_child(dir, &name, id.0 as _, expected)?;
         }
         if paths::opened_directory_id(dir)? != id || !self.registry.is_authorized(path) {
             return Err(GitError::Unsupported(CHANGED));
@@ -211,10 +211,18 @@ mod native {
         Ok(unsafe { stat.assume_init() })
     }
 
-    pub(super) fn verify_child(parent: &File, name: &OsStr, expected: FileId) -> Result<()> {
+    pub(super) fn verify_child(
+        parent: &File,
+        name: &OsStr,
+        device: libc::dev_t,
+        expected: FileId,
+    ) -> Result<()> {
         let name = CString::new(name.as_bytes()).map_err(|_| GitError::Unsupported(CHANGED))?;
         let stat = metadata(parent, &name)?;
-        if stat.st_mode & libc::S_IFMT != libc::S_IFDIR || stat.st_ino != expected {
+        if stat.st_mode & libc::S_IFMT != libc::S_IFDIR
+            || stat.st_dev != device
+            || stat.st_ino != expected
+        {
             return Err(GitError::Unsupported(CHANGED));
         }
         Ok(())
@@ -239,7 +247,7 @@ mod native {
 
     pub(super) fn entries(
         dir: &File,
-        _device: libc::dev_t,
+        device: libc::dev_t,
         mut visit: impl FnMut(&OsStr, Entry) -> Result<()>,
     ) -> Result<()> {
         let copy = dir.try_clone()?;
@@ -279,6 +287,7 @@ mod native {
             }
             let stat = metadata(dir, name)?;
             let entry = match stat.st_mode & libc::S_IFMT {
+                _ if stat.st_dev != device => Entry::Skip,
                 libc::S_IFDIR => Entry::Directory(stat.st_ino),
                 libc::S_IFREG => Entry::File(stat.st_size as u64),
                 _ => Entry::Skip,
