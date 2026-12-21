@@ -3,6 +3,11 @@ mod native_tests {
     include!("native_session.rs");
 }
 
+#[cfg(target_os = "linux")]
+mod pane_inventory {
+    include!("pane_inventory.rs");
+}
+
 use super::*;
 use crate::modules::pty::hub::{Endpoint, Reply};
 use crate::modules::pty::wire::{decode_frames, Ack, Frame, StreamRequest};
