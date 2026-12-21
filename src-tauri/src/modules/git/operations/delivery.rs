@@ -662,6 +662,21 @@ mod tests {
                 ..
             })
         ));
+
+        // A second writer restores the destination before confirmation reads it.
+        git_in(
+            &remote,
+            &["update-ref", "refs/heads/main", &plan.tip, other.trim()],
+        );
+        plan.verify_destination(&root).unwrap();
+        before.confirm(&root).unwrap();
+        assert!(matches!(
+            plan.confirm(&root, &before, &output),
+            Err(GitError::CommandFailed {
+                context: "Push not confirmed",
+                ..
+            })
+        ));
     }
 
     #[test]

@@ -595,3 +595,111 @@ fn a_push_cannot_silently_publish_another_branch() {
     );
     assert_eq!(git_in(&remote, &["for-each-ref", "refs/heads/private"]), "");
 }
+
+#[test]
+fn first_publication_pins_the_reviewed_commit_and_tracks_the_mapped_ref() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    let planned = repo.git(&["rev-parse", "HEAD"]);
+    let planned = planned.trim();
+    let other = repo.git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "other"]);
+    repo.git(&["branch", planned, other.trim()]);
+    repo.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/team/*",
+    ]);
+    install_hook(&repo.root.join(".git"), "pre-push", "cat >> .git/updates");
+
+    let result = operations::push(&repo.registry, &repo.path(), true, &repo.ws).unwrap();
+    assert!(result.pushed);
+    assert_eq!(
+        repo.read(".git/updates"),
+        format!(
+            "{planned}^{{commit}} {planned} refs/heads/main {}\n",
+            "0".repeat(planned.len())
+        )
+    );
+    assert_eq!(git_in(&remote, &["rev-parse", "main"]).trim(), planned);
+    assert_eq!(repo.git(&["rev-parse", "@{u}"]).trim(), planned);
+    assert_eq!(
+        repo.git(&["rev-parse", "--symbolic-full-name", "@{u}"])
+            .trim(),
+        "refs/remotes/team/main"
+    );
+}
+
+#[test]
+fn first_publication_cannot_replace_tracking_selected_during_push() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    let planned = repo.git(&["rev-parse", "HEAD"]);
+    install_hook(
+        &repo.root.join(".git"),
+        "pre-push",
+        "echo run >> .git/attempts\ngit config branch.main.remote origin\ngit config branch.main.merge refs/heads/peer",
+    );
+
+    let result = operations::push(&repo.registry, &repo.path(), true, &repo.ws);
+    assert!(matches!(
+        result,
+        Err(GitError::CommandFailed {
+            context: "Push not confirmed",
+            ..
+        })
+    ));
+    assert_eq!(repo.read(".git/attempts"), "run\n");
+    assert_eq!(git_in(&remote, &["rev-parse", "main"]), planned);
+    assert_eq!(
+        repo.git(&["config", "branch.main.merge"]),
+        "refs/heads/peer\n"
+    );
+}
+
+#[test]
+fn a_rejected_first_push_leaves_no_upstream_or_destination() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    install_hook(
+        &repo.root.join(".git"),
+        "pre-push",
+        "echo run >> .git/attempts\nexit 1",
+    );
+    let result = operations::push(&repo.registry, &repo.path(), true, &repo.ws);
+    assert!(result.is_err());
+    assert_eq!(repo.read(".git/attempts").lines().count(), 1);
+    assert_eq!(git_in(&remote, &["for-each-ref", "refs/heads"]), "");
+    assert_eq!(
+        repo.git(&["for-each-ref", "--format=%(upstream)", "refs/heads/main"])
+            .trim(),
+        ""
+    );
+}
+
+#[test]
+fn a_failed_tracking_write_does_not_repeat_the_transfer() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    let planned = repo.git(&["rev-parse", "HEAD"]);
+    install_hook(
+        &repo.root.join(".git"),
+        "pre-push",
+        "echo run >> .git/attempts\necho busy > .git/config.lock",
+    );
+    let result = operations::push(&repo.registry, &repo.path(), true, &repo.ws);
+    assert!(matches!(
+        result,
+        Err(GitError::CommandFailed {
+            context: "Branch published",
+            ..
+        })
+    ));
+    assert_eq!(repo.read(".git/attempts").lines().count(), 1);
+    assert_eq!(repo.read(".git/config.lock").trim(), "busy");
+    assert_eq!(git_in(&remote, &["rev-parse", "main"]), planned);
+    assert_eq!(
+        repo.git(&["for-each-ref", "--format=%(upstream)", "refs/heads/main"])
+            .trim(),
+        ""
+    );
+}
