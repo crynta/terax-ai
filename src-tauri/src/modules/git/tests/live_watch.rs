@@ -165,9 +165,9 @@ fn external_changes_reach_live_scm_and_working_diffs() {
     assert!(receive.recv_timeout(Duration::from_secs(2)).is_err());
     let (_scratch, sibling) = crate::modules::git::testutil::scratch();
     let replacement = sibling.join("replacement");
-    std::fs::create_dir_all(replacement.join("nested")).unwrap();
-    std::fs::write(replacement.join("nested/file.txt"), "before\n").unwrap();
-    let dir = repo.root.join("tracked");
+    std::fs::create_dir(&replacement).unwrap();
+    std::fs::write(replacement.join("file.txt"), "before\n").unwrap();
+    let dir = repo.root.join("tracked/nested");
     std::fs::rename(&dir, sibling.join("previous")).unwrap();
     std::fs::rename(replacement, &dir).unwrap();
     changed("worktree");
