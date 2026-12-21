@@ -124,6 +124,8 @@ pub(super) fn changes(
     shallow: bool,
 ) -> Result<WorktreeChanges> {
     let submodule_contents_skipped = check_filters(job, repo)?;
+    #[cfg(test)]
+    super::state_tests::BEFORE_STATUS.with(|hook| hook.get()(&repo.local_path));
     let bytes = job.git(
         repo,
         &[

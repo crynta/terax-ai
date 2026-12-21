@@ -585,6 +585,30 @@ fn size_excludes_nested_git_metadata_but_keeps_adjacent_files() {
     );
 }
 
+thread_local! {
+    pub(super) static BEFORE_DESCENT: std::cell::Cell<fn(&Path)> = const { std::cell::Cell::new(|_| {}) };
+}
+
+#[test]
+fn size_rejects_a_nested_directory_replaced_before_descent() {
+    let repo = TestRepo::new();
+    repo.write("data/nested/original", "one");
+    let root = fs::canonicalize(&repo.root).unwrap();
+    let request = inspect(&root);
+    BEFORE_DESCENT.with(|hook| {
+        hook.set(|dir| {
+            if dir.ends_with("data/nested") {
+                fs::rename(dir, dir.with_file_name("previous")).unwrap();
+                fs::create_dir(dir).unwrap();
+                fs::write(dir.join("replacement"), "different").unwrap();
+            }
+        })
+    });
+    let result = size::measure(&request.job, &repo.registry, &root, &root.join(".git"), 32);
+    assert!(root.join("data/previous/original").exists());
+    assert!(result.is_err(), "{result:?}");
+}
+
 #[test]
 fn size_checks_the_budget_and_never_counts_the_administrative_directory() {
     let repo = TestRepo::new();

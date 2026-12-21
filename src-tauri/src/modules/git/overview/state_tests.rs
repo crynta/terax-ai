@@ -172,6 +172,41 @@ fn inspection_does_not_refresh_the_index_or_run_the_filesystem_monitor() {
     }
 }
 
+thread_local! {
+    pub(super) static BEFORE_STATUS: std::cell::Cell<fn(&std::path::Path)> = const { std::cell::Cell::new(|_| {}) };
+}
+
+#[test]
+fn status_cannot_run_a_configured_filter_after_attributes_change() {
+    let repo = TestRepo::new();
+    repo.write(".gitattributes", "");
+    repo.git(&[
+        "config",
+        "filter.fixture.clean",
+        "git version > .git/filter-ran",
+    ]);
+    repo.write("README.md", "# edit\n");
+    fs::File::options()
+        .write(true)
+        .open(repo.root.join("README.md"))
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(946_684_800))
+        .unwrap();
+    BEFORE_STATUS.with(|hook| {
+        hook.set(|root| {
+            fs::write(root.join(".gitattributes"), "README.md filter=fixture\n").unwrap();
+        })
+    });
+    let detail = inspect(&repo);
+    assert_eq!(
+        fs::read_to_string(repo.root.join(".gitattributes")).unwrap(),
+        "README.md filter=fixture\n"
+    );
+    assert!(!repo.exists(".git/filter-ran"));
+    assert!(detail.status_snapshot.is_none());
+    assert!(detail.unavailable.is_some());
+}
+
 #[test]
 fn filtered_paths_are_declined_even_when_the_driver_name_looks_like_an_attribute_state() {
     let repo = TestRepo::new();

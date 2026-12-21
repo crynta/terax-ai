@@ -36,6 +36,8 @@ pub(super) fn measure(
         {
             return Err(GitError::Unsupported(CHANGED));
         }
+        #[cfg(test)]
+        super::tests::BEFORE_DESCENT.with(|hook| hook.get()(&dir));
         for item in fs::read_dir(&dir)? {
             job.check()?;
             left = left.checked_sub(1).ok_or(GitError::Unsupported(LIMIT))?;

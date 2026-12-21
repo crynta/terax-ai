@@ -268,6 +268,21 @@ fn command_error(args: &[&str], code: Option<i32>) -> GitError {
 }
 
 #[test]
+fn parallel_fixtures_each_exercise_the_full_request_cap() {
+    let held: Vec<_> = (0..MAX_REQUESTS)
+        .map(|i| Request::start(&format!("cap-{i}"), "read".into()).unwrap())
+        .collect();
+    assert!(Request::start("over-cap", "read".into()).is_err());
+    std::thread::spawn(|| {
+        let _independent = Request::start("independent", "read".into()).unwrap();
+    })
+    .join()
+    .unwrap();
+    drop(held);
+    Request::start("over-cap", "read".into()).unwrap();
+}
+
+#[test]
 fn early_cancellations_expire_without_a_timer() {
     let mut early = EarlyCancellations::default();
     early.record("old".into());
