@@ -148,7 +148,7 @@ jobs:
 
       - name: Worktree requests in a shared test process
         working-directory: src-tauri
-        run: cargo test --locked -p terax --lib modules::git::overview:: -- --test-threads=8
+        run: cargo test --locked -p terax --lib modules::git::overview -- --test-threads=8
 
       - name: fish shell integration
         run: fish --no-config src-tauri/src/modules/pty/scripts/init.test.fish

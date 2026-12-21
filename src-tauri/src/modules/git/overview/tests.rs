@@ -601,6 +601,29 @@ thread_local! {
 }
 
 #[test]
+#[cfg(unix)]
+fn measuring_a_checkout_only_needs_search_access_to_its_ancestors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = TestRepo::new();
+    repo.write("parent/checkout/file", "one");
+    let root = fs::canonicalize(repo.root.join("parent/checkout")).unwrap();
+    let parent = root.parent().unwrap();
+    let request = inspect(&root);
+    let permissions = fs::metadata(parent).unwrap().permissions();
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o111)).unwrap();
+    let result = measure_size(
+        &request.job,
+        &repo.registry,
+        &root,
+        &repo.root.join(".git"),
+        8,
+    );
+    fs::set_permissions(parent, permissions).unwrap();
+    assert_eq!(result.unwrap(), WorktreeSize { bytes: 3, files: 1 });
+}
+
+#[test]
 fn size_rejects_a_nested_directory_replaced_before_descent() {
     let repo = TestRepo::new();
     repo.write("data/nested/original", "one");
