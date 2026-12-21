@@ -1533,6 +1533,76 @@ mod tests {
     }
 
     #[test]
+    fn staging_a_tracked_deletion_leaves_the_replacement_directory_untracked() {
+        let repo = crate::modules::git::testutil::TestRepo::new();
+        repo.write("entry", "tracked");
+        repo.commit_all("file");
+        std::fs::remove_file(repo.root.join("entry")).unwrap();
+        repo.write("entry/child", "working");
+        repo.write("other", "selected");
+        stage(
+            &repo.registry,
+            &repo.path(),
+            &["entry".into(), "other".into()],
+            &repo.ws,
+        )
+        .unwrap();
+        assert_eq!(
+            repo.git(&["diff", "--cached", "--name-status"]),
+            "D\tentry\nA\tother\n"
+        );
+        assert_eq!(repo.read("entry/child"), "working");
+        assert_eq!(repo.git(&["ls-files", "--others"]), "entry/child\n");
+    }
+
+    #[test]
+    fn staged_deletions_do_not_block_adding_the_replacement_path() {
+        for (old, new) in [("entry", "entry/child"), ("entry/child", "entry")] {
+            let repo = crate::modules::git::testutil::TestRepo::new();
+            repo.write(old, "old");
+            repo.commit_all("before");
+            repo.git(&["rm", "--", old]);
+            repo.write(new, "replacement");
+            stage(&repo.registry, &repo.path(), &[new.into()], &repo.ws).unwrap();
+            assert_eq!(repo.git(&["ls-files", "--", "entry"]), format!("{new}\n"));
+            assert_eq!(repo.staged(new), "replacement");
+        }
+    }
+
+    #[test]
+    fn large_staged_siblings_do_not_block_a_single_index_action() {
+        use crate::modules::git::testutil::{git_command, TestRepo};
+        use crate::modules::git::types::MAX_OUTPUT_BYTES;
+        use std::io::Write;
+        use std::process::Stdio;
+
+        let repo = TestRepo::new();
+        let blob = repo.git(&["rev-parse", "HEAD:README.md"]);
+        let prefix = "x".repeat(180);
+        let mut update = git_command(&repo.root, &["update-index", "-z", "--index-info"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let mut input = std::io::BufWriter::new(update.stdin.take().unwrap());
+            for i in 0..=MAX_OUTPUT_BYTES / prefix.len() {
+                write!(input, "100644 {}\tbulk/siblings/{prefix}{i}\0", blob.trim()).unwrap();
+            }
+            input.flush().unwrap();
+        }
+        assert!(update.wait().unwrap().success());
+        let target = "bulk/selected";
+        repo.write(target, "only this file");
+        let before = repo.git(&["ls-files", "-s", "-z"]);
+        assert!(before.len() > MAX_OUTPUT_BYTES);
+        stage(&repo.registry, &repo.path(), &[target.into()], &repo.ws).unwrap();
+        assert_eq!(repo.staged(target), "only this file");
+        unstage(&repo.registry, &repo.path(), &[target.into()], &repo.ws).unwrap();
+        assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
+        assert_eq!(repo.read(target), "only this file");
+    }
+
+    #[test]
     fn staging_a_renamed_file_cannot_add_a_replacement_directory() {
         let repo = crate::modules::git::testutil::TestRepo::new();
         repo.git(&["mv", "README.md", "renamed"]);
