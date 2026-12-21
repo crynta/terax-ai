@@ -215,28 +215,6 @@ jobs:
         working-directory: src-tauri
         run: cargo nextest run --locked --retries 2
 
-      - uses: actions/checkout@v7
-        if: matrix.os == 'ubuntu-24.04' && github.event_name == 'pull_request' && github.event.pull_request.number == 1736 && github.event.pull_request.head.repo.full_name == 'mydd7/terax-ai'
-        with:
-          repository: mydd7/terax-ai
-          ref: 38fcd0030bdef19134af8fecfcb2a050abd1b716
-          path: paired
-          persist-credentials: false
-
-      - name: Verify review feedback across snapshots
-        if: matrix.os == 'ubuntu-24.04' && github.event_name == 'pull_request' && github.event.pull_request.number == 1736 && github.event.pull_request.head.repo.full_name == 'mydd7/terax-ai'
-        working-directory: paired/src-tauri
-        env:
-          TERAX_VT_TOOLS: ${{ github.workspace }}/.tools
-          CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD^{tree})" = ff6fb1e9a17535ad345a0ce0baa7087690d79308
-          source=src-tauri/crates/terax-state/src/review/feedback.rs
-          test "$(git rev-parse "HEAD:$source")" = "$(git -C ../.. rev-parse "HEAD:$source")"
-          cargo nextest run --locked -p terax --lib --no-tests=fail --no-fail-fast -E 'test(review_feedback::)'
-          cargo clippy --all-targets --locked -p terax -- -D warnings
-
       - uses: pnpm/action-setup@v6
         if: runner.os == 'macOS'
 
