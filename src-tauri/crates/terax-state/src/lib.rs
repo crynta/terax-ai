@@ -158,7 +158,8 @@ pub fn retained_value_bytes(value: &Value) -> usize {
     match value {
         Value::String(text) => text.capacity(),
         Value::Array(items) => {
-            items.capacity() * size_of::<Value>() + items.iter().map(retained_value_bytes).sum::<usize>()
+            items.capacity() * size_of::<Value>()
+                + items.iter().map(retained_value_bytes).sum::<usize>()
         }
         Value::Object(items) => items.iter().map(entry_bytes).sum(),
         _ => 0,

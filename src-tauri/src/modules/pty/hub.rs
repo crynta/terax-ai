@@ -477,7 +477,11 @@ impl HubCore {
                 }),
         );
         let horizon = now + ALIGN_WINDOW;
-        if scratch.candidates.iter().any(|candidate| candidate.due <= now) {
+        if scratch
+            .candidates
+            .iter()
+            .any(|candidate| candidate.due <= now)
+        {
             scratch
                 .candidates
                 .sort_unstable_by_key(|c| (c.due, c.class.priority(), c.id));

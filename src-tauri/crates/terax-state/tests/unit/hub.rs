@@ -473,7 +473,10 @@ fn workspace_removal_preserves_the_private_snapshot_and_pending_entities() {
     hub.replace_topics([("space:a".into(), Some(json!({"global": 1})))]);
     let owner = subscribe(&hub, "main", &["space:a"]);
     let other = subscribe(&hub, "other", &["space:a"]);
-    hub.publish_for("main", [("space:a", entities(&[("private", json!(2))], &[]))]);
+    hub.publish_for(
+        "main",
+        [("space:a", entities(&[("private", json!(2))], &[]))],
+    );
     assert!(!take(&hub, "main", owner).snapshot);
 
     let mut poll = hub.begin_poll("main", 0).unwrap();

@@ -154,10 +154,7 @@ fn search_tree(
                         line: line_num,
                         text: text.trim_end_matches('\n').to_string(),
                     });
-                    if file_hits.len() >= cap {
-                        return Ok(false);
-                    }
-                    Ok(true)
+                    Ok(file_hits.len() < cap)
                 }),
             );
 
