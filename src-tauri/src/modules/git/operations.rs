@@ -1360,6 +1360,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stage_keeps_changes_to_glob_matching_siblings_unstaged() {
+        let repo = crate::modules::git::testutil::TestRepo::new();
+        repo.write("report[1].txt", "base");
+        repo.write("report1.txt", "base");
+        repo.commit_all("reports");
+        repo.write("report[1].txt", "selected");
+        repo.write("report1.txt", "other");
+
+        stage(
+            &repo.registry,
+            &repo.path(),
+            &["report[1].txt".into()],
+            &repo.ws,
+        )
+        .unwrap();
+
+        assert_eq!(repo.staged("report[1].txt"), "selected");
+        assert_eq!(repo.staged("report1.txt"), "base");
+        assert_eq!(repo.read("report1.txt"), "other");
+    }
+
+    #[test]
     fn unstage_rename_keeps_other_index_entries() {
         let repo = crate::modules::git::testutil::TestRepo::new();
         repo.git(&["mv", "README.md", "new[1].md"]);
