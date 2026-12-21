@@ -31,16 +31,18 @@ struct Running {
 }
 
 impl Requests {
-    fn at_capacity(&self) -> bool {
+    fn at_capacity(&self, _owner: &str) -> bool {
         #[cfg(not(test))]
         let count = self.running.len();
-        // Cargo runs independent fixtures in one process. Keep cancellation
-        // global so a command can still be cancelled from another thread.
+        // Cargo runs independent fixtures in one process. Count the fixture's
+        // other windows and the same window's workers. Cancellation stays global.
         #[cfg(test)]
         let count = self
             .running
-            .values()
-            .filter(|entry| entry.fixture == std::thread::current().id())
+            .iter()
+            .filter(|((window, _), entry)| {
+                window == _owner || entry.fixture == std::thread::current().id()
+            })
             .count();
         count >= MAX_REQUESTS
     }
@@ -124,7 +126,7 @@ impl Request {
         if let Some(early) = active.cancelled.get_mut(owner) {
             early.admit(&key.1)?;
         }
-        if active.at_capacity() || active.running.contains_key(&key) {
+        if active.at_capacity(owner) || active.running.contains_key(&key) {
             return Err(GitError::Unsupported(
                 "Finish or cancel the pending worktree request.",
             ));
@@ -309,6 +311,24 @@ fn parallel_fixtures_each_exercise_the_full_request_cap() {
     .unwrap();
     drop(held);
     Request::start("over-cap", "read".into()).unwrap();
+}
+
+#[test]
+fn worker_threads_share_the_owners_cap_and_cancellation() {
+    let held: Vec<_> = (0..MAX_REQUESTS)
+        .map(|i| Request::start("cap-workers", i.to_string()).unwrap())
+        .collect();
+    std::thread::spawn(|| {
+        assert!(Request::start("cap-workers", "overflow".into()).is_err());
+        cancel("cap-workers", Some("0"));
+    })
+    .join()
+    .unwrap();
+    assert!(matches!(
+        held[0].job.check(),
+        Err(GitError::Unsupported(CANCELLED))
+    ));
+    held[1].job.check().unwrap();
 }
 
 #[test]
