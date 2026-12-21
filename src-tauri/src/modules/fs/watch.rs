@@ -41,6 +41,8 @@ trait Backend: Send {
     /// the set; implementations must be a no-op when nothing relevant moved.
     fn sync(&mut self, set: &WatchSet);
     fn covers(&self, dirs: &[PathBuf]) -> bool;
+    #[cfg(not(target_os = "macos"))]
+    fn rewatch(&mut self, dir: &Path) -> Option<String>;
 }
 
 /// What a backend callback needs: the live set of watched directories to
@@ -160,6 +162,14 @@ fn drain_loop(
             }
         }
 
+        #[cfg(not(target_os = "macos"))]
+        if !pending.subtrees.is_empty() {
+            let _ = app
+                .state::<FsWatchState>()
+                .with_running(&app, false, |running| {
+                    running.rewatch(&mut pending);
+                });
+        }
         let Changes {
             touched,
             report,
@@ -414,6 +424,26 @@ impl FsWatchState {
 }
 
 impl Running {
+    #[cfg(not(target_os = "macos"))]
+    fn rewatch(&mut self, pending: &mut Pending) {
+        let dirs = {
+            let set = self.shared.set.lock().unwrap_or_else(|e| e.into_inner());
+            pending.take_replacements(&set)
+        };
+        let dirs = dirs
+            .iter()
+            .filter_map(|dir| self.backend.rewatch(dir))
+            .collect();
+        pending.merge(Batch {
+            dirs,
+            listing: plan::ListingChange {
+                forced: true,
+                content_only: false,
+            },
+            ..Batch::default()
+        });
+    }
+
     fn add(
         &mut self,
         dirs: impl IntoIterator<Item = (PathBuf, ListingSnapshot)>,

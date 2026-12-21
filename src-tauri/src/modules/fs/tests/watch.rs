@@ -3,6 +3,12 @@ use super::*;
 struct RegistrationBackend(Box<dyn FnMut() + Send>);
 
 impl Backend for RegistrationBackend {
+    #[cfg(not(target_os = "macos"))]
+    fn rewatch(&mut self, dir: &Path) -> Option<String> {
+        (self.0)();
+        Some(to_canon(dir))
+    }
+
     fn covers(&self, _: &[PathBuf]) -> bool {
         true
     }
@@ -25,6 +31,45 @@ fn registration(on_sync: impl FnMut() + Send + 'static) -> (Running, mpsc::Recei
         },
         rx,
     )
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn nested_replacements_only_rearm_live_directories_once() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    let (mut running, _rx) = registration(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+    let mut pending = Pending::default();
+    {
+        let mut set = running.shared.set.lock().unwrap();
+        for path in [
+            "/repo",
+            "/repo/src",
+            "/repo/src/lib",
+            "/repo/src2",
+            "/repo/src/removed",
+        ] {
+            assert!(set.add_dir(path.into(), PathBuf::from(path)));
+        }
+        assert!(!set.add_dir("/repo/src".into(), "/repo/src".into()));
+        pending.merge(Batch {
+            subtrees: vec!["/repo/src".into(), "/repo/src/lib".into()],
+            dirs: vec!["/repo".into(), "/repo/src/removed".into()],
+            ..Batch::default()
+        });
+        assert!(set.remove_dir("/repo/src/removed"));
+    }
+    running.rewatch(&mut pending);
+    let mut set = running.shared.set.lock().unwrap();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+    assert_eq!(
+        pending.resolve(set.dir_keys()),
+        ["/repo", "/repo/src", "/repo/src/lib"]
+    );
+    assert!(!set.remove_dir("/repo/src"));
+    assert!(set.remove_dir("/repo/src"));
 }
 
 #[test]

@@ -579,8 +579,9 @@ impl<H: Host> Engine<H> {
         let Some(watch) = self.repos.get_mut(repo) else {
             return;
         };
+        let directory = |path: &Path| path.symlink_metadata().is_ok_and(|m| m.is_dir());
         let mut gone: Vec<PathBuf> = Vec::new();
-        if !dir.is_dir() {
+        if !directory(dir) {
             gone = Self::subtree(&watch.worktree_dirs, dir);
         } else {
             let children: Vec<PathBuf> = Self::subtree(&watch.worktree_dirs, dir)
@@ -588,7 +589,7 @@ impl<H: Host> Engine<H> {
                 .filter(|d| d.parent() == Some(dir))
                 .collect();
             for child in children {
-                if !child.is_dir() {
+                if !directory(&child) {
                     gone.extend(Self::subtree(&watch.worktree_dirs, &child));
                 }
             }
@@ -596,6 +597,11 @@ impl<H: Host> Engine<H> {
         for path in &gone {
             watch.worktree_dirs.remove(path);
         }
+        self.host.unwatch(&gone);
+        if !watch.worktree_dirs.contains(dir) {
+            return;
+        }
+        watch.truncated |= !self.host.covers(dir);
 
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Ok(read) = std::fs::read_dir(dir) {
@@ -643,7 +649,6 @@ impl<H: Host> Engine<H> {
         if watch.ignored.len() > 4096 {
             watch.ignored.clear();
         }
-        self.host.unwatch(&gone);
         if !added.is_empty() {
             watch.truncated |= !matches!(self.host.watch(added), Ok(true));
         }

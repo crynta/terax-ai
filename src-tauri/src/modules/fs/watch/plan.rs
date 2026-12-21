@@ -661,10 +661,22 @@ pub fn owning_dir(entry: &str, dirs: &DirSet) -> Option<String> {
 #[derive(Default)]
 pub struct Pending {
     dirs: HashMap<String, (ListingChange, bool)>,
-    subtrees: Vec<String>,
+    pub(super) subtrees: Vec<String>,
 }
 
 impl Pending {
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn take_replacements(&mut self, set: &WatchSet) -> Vec<PathBuf> {
+        let roots = std::mem::take(&mut self.subtrees);
+        let replaced = |key: &str| roots.iter().any(|root| is_within(key, root));
+        self.dirs.retain(|key, _| !replaced(key));
+        set.dirs
+            .iter()
+            .filter(|(key, _)| replaced(key))
+            .map(|(_, watch)| watch.path.clone())
+            .collect()
+    }
+
     pub fn merge(&mut self, batch: Batch) {
         for dir in batch.dirs {
             self.dirs
