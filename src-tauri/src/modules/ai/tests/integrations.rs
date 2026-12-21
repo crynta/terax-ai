@@ -34,6 +34,33 @@ fn completion_uses_its_own_provider_and_model() {
 }
 
 #[test]
+fn local_completion_prefers_the_override_then_the_configured_server_model() {
+    let settings = wire::ModelSettings {
+        lmstudio_model_id: Some(" loaded-model ".into()),
+        mlx_model_id: Some("mlx-model".into()),
+        ollama_model_id: Some("ollama-model".into()),
+        ..Default::default()
+    };
+    for (provider, configured) in [
+        (AutocompleteProvider::Lmstudio, "loaded-model"),
+        (AutocompleteProvider::Mlx, "mlx-model"),
+        (AutocompleteProvider::Ollama, "ollama-model"),
+    ] {
+        for (requested, expected) in [("", configured), ("  ", configured), (" custom ", "custom")]
+        {
+            let (id, model) = completion_model(provider, requested);
+            let target = wire::resolve_completion_model(id, model, &settings).unwrap();
+            assert_eq!(target.model_id, expected, "{id}");
+        }
+    }
+
+    let (id, model) = completion_model(AutocompleteProvider::Lmstudio, "");
+    let target =
+        wire::resolve_completion_model(id, model, &wire::ModelSettings::default()).unwrap();
+    assert_eq!(target.model_id, "qwen2.5-coder-7b-instruct");
+}
+
+#[test]
 fn google_completion_uses_flash_lite_only_when_no_model_is_selected() {
     assert_eq!(
         completion_model(AutocompleteProvider::Google, " "),
