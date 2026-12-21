@@ -909,6 +909,54 @@ fn local_aliases_share_the_latest_remote_summary_across_different_tips() {
 }
 
 #[test]
+fn a_delayed_list_cannot_follow_a_local_name_to_a_new_upstream() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    let sha = f.track("origin", "main");
+    let cli = f.cli();
+    let read = || pulls::for_branches(&cli, &f.service, None, vec!["main".into()]);
+    for change_url in [false, true] {
+        f.service.cache.clear();
+        f.track("origin", "main");
+        let mut original = row(9, "main", "OPEN");
+        original["headRefOid"] = json!(sha);
+        f.respond("list", json!([original]));
+        f.repo.write(".git/hold-list", "");
+        std::thread::scope(|scope| {
+            let late = scope.spawn(read);
+            let start = Instant::now();
+            while !f.repo.exists(".git/list-started") {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let mut current = row(10, "next", "OPEN");
+            if change_url {
+                f.repo.git(&[
+                    "remote",
+                    "set-url",
+                    "origin",
+                    "git@github.com:other/terax.git",
+                ]);
+                current["headRefName"] = json!("main");
+                current["headRepositoryOwner"]["login"] = json!("other");
+                current["url"] = json!("https://github.com/other/terax/pull/10");
+            } else {
+                f.track("origin", "next");
+            }
+            current["headRefOid"] = json!(sha);
+            f.respond("list", json!([current]));
+            let fresh = read();
+            f.repo.write(".git/release-list", "");
+            assert_eq!(fresh.unwrap()[0].pull_request.as_ref().unwrap().number, 10);
+            assert_eq!(late.join().unwrap().unwrap_err().kind, Error::HeadChanged);
+        });
+        for marker in ["list-started", "release-list"] {
+            std::fs::remove_file(f.repo.root.join(".git").join(marker)).unwrap();
+        }
+    }
+}
+
+#[test]
 fn an_older_list_cannot_replace_a_newer_list_or_evict_an_explicit_refresh() {
     let f = Fixture::new();
     f.remote("origin", "git@github.com:org/terax.git");
