@@ -664,6 +664,7 @@ fn task_creation_resolves_branch_and_directory_collisions_independently() {
         &std::fs::canonicalize(&repo.root).unwrap(),
         &home,
         "topic",
+        &Default::default(),
     )
     .unwrap();
     std::fs::create_dir(&occupied).unwrap();
@@ -739,6 +740,7 @@ fn task_creation_skips_a_registered_path_when_its_directory_is_missing() {
         &std::fs::canonicalize(&repo.root).unwrap(),
         &home,
         "topic",
+        &Default::default(),
     )
     .unwrap();
     let original = crate::modules::fs::to_canon(&occupied);
@@ -825,6 +827,7 @@ fn claiming_a_task_never_surrounds_a_missing_registered_checkout() {
         &std::fs::canonicalize(&repo.root).unwrap(),
         &home,
         "topic",
+        &Default::default(),
     )
     .unwrap();
     let nested = candidate.join("inner");
@@ -1076,7 +1079,8 @@ fn symlink_escapes_are_rejected_and_usage_does_not_follow_links() {
         &config,
         &std::fs::canonicalize(&repo.root).unwrap(),
         &home,
-        "task"
+        "task",
+        &Default::default(),
     )
     .is_err());
 }

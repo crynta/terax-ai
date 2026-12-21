@@ -11,7 +11,7 @@ use super::plumbing::{
     stdout_text,
 };
 use super::process::{ensure_success, run_git};
-use super::project_config::{self, Ports};
+use super::project_config::{self, worktree_key, Ports};
 use super::task_state::{lock_operation, Store};
 pub use super::task_state::{TaskRecord, TaskSnapshot, TaskStatus};
 use super::utils::ResolvedGitDirectory;
@@ -260,32 +260,37 @@ fn choose_branch(repo: &ResolvedGitDirectory, wanted: &str) -> Result<String> {
 }
 
 fn claim(
-    path: &Path,
+    config: &project_config::WorktreeConfig,
+    task: &str,
     repo: &Path,
     home: &Path,
     store: &Store,
     registered: &[worktree::WorktreeEntry],
 ) -> Result<PathBuf> {
     // The generic worktree command can remove a checkout without retiring its task.
-    let key = |path: &str| {
-        if cfg!(any(windows, target_os = "macos")) {
-            path.to_lowercase()
-        } else {
-            path.to_owned()
-        }
-    };
-    let reserved: std::collections::HashSet<_> = store
+    let reserved: std::collections::BTreeSet<_> = store
         .tasks()
         .iter()
         .filter(|t| t.status != TaskStatus::Archived)
-        .map(|t| key(&t.path))
-        .chain(registered.iter().map(|entry| key(&entry.path)))
+        .map(|t| worktree_key(Path::new(&t.path)))
+        .chain(
+            registered
+                .iter()
+                .map(|entry| worktree_key(Path::new(&entry.path))),
+        )
         .collect();
+    let path = project_config::location(config, repo, home, task, &reserved)?;
     let claimed = worktree::claim_directory_if(
         path.parent()
-            .ok_or_else(|| GitError::InvalidPath(to_canon(path)))?,
+            .ok_or_else(|| GitError::InvalidPath(to_canon(&path)))?,
         &path.file_name().unwrap_or_default().to_string_lossy(),
-        |candidate| !reserved.contains(&key(&to_canon(candidate))),
+        |candidate| {
+            let key = worktree_key(candidate);
+            !reserved
+                .range::<PathBuf, _>(&key..)
+                .next()
+                .is_some_and(|entry| entry.starts_with(&key))
+        },
     )?;
     if let Err(error) = project_config::validate_location(&claimed, repo, home) {
         let _ = std::fs::remove_dir(&claimed);
@@ -315,8 +320,14 @@ pub fn create(
     let registered = worktree::registered_entries(&repo)?;
     let mut store = Store::open(home)?;
     let port = store.allocate(&config.ports, None)?;
-    let target = project_config::location(&config.worktree, &repo.local_path, home, &name)?;
-    let path = claim(&target, &repo.local_path, home, &store, &registered)?;
+    let path = claim(
+        &config.worktree,
+        &name,
+        &repo.local_path,
+        home,
+        &store,
+        &registered,
+    )?;
     let task = TaskRecord {
         id,
         name,
@@ -954,7 +965,6 @@ pub fn restore(
             name: task.branch.clone(),
         }
     };
-    let target = project_config::location(&config.worktree, &repo.local_path, home, &task.name)?;
     let mut store = Store::open(home)?;
     task.port = store.allocate(
         &Ports {
@@ -963,7 +973,14 @@ pub fn restore(
         },
         Some(task.port),
     )?;
-    task.path = to_canon(claim(&target, &repo.local_path, home, &store, &registered)?);
+    task.path = to_canon(claim(
+        &config.worktree,
+        &task.name,
+        &repo.local_path,
+        home,
+        &store,
+        &registered,
+    )?);
     task.status = TaskStatus::Creating;
     if let Err(error) = store.put(task.clone()) {
         let _ = std::fs::remove_dir(&task.path);
