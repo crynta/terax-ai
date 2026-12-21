@@ -401,7 +401,7 @@ function RepositoryPanel(props: {
       return "Pull remote changes before pushing local commits.";
     if (status.ahead === 0)
       return `No local commits to push to ${status.upstream}.`;
-    return `Pushes to ${status.upstream}.`;
+    return "Push";
   };
   function fetchRemote() {
     void props.run("Fetching…", async () => {
@@ -416,14 +416,12 @@ function RepositoryPanel(props: {
     });
   }
   function push() {
-    const upstream = summary()?.upstream;
     void props.run("Pushing…", async () => {
       const result = await commands.gitPush(repo(), null, workspace());
-      return result.pushed
-        ? upstream
-          ? `Pushed to ${upstream}`
-          : "Push completed"
-        : "Nothing to push";
+      if (!result.pushed) return "Nothing to push";
+      return result.remote && result.branch
+        ? `Pushed to ${result.remote}/${result.branch}`
+        : "Push completed";
     });
   }
   function refresh() {

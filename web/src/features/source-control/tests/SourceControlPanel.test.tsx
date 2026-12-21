@@ -359,6 +359,16 @@ it("reports remote progress and failures and checks out a selected branch", asyn
   expect(push).toHaveBeenCalledWith("/repo", null, null);
   expect(ui.getByText("Pushed to origin/main")).toBeTruthy();
 
+  push.mockResolvedValueOnce({ remote: "fork", branch: "topic", pushed: true });
+  fireEvent.click(ui.getByRole("button", { name: "Push" }));
+  await settle();
+  expect(ui.getByText("Pushed to fork/topic")).toBeTruthy();
+
+  push.mockResolvedValueOnce({ remote: null, branch: null, pushed: true });
+  fireEvent.click(ui.getByRole("button", { name: "Push" }));
+  await settle();
+  expect(ui.getByText("Push completed")).toBeTruthy();
+
   fireEvent.click(ui.getByRole("button", { name: "Switch branch" }));
   await settle();
   fireEvent.click(
