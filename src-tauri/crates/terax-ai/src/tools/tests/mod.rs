@@ -210,6 +210,7 @@ fn command_guard_handles_controls_destructive_operations_and_normal_commands() {
         "echo first\r",
         "rm -rf /",
         "rm -rf /*",
+        "rm -rf /*/",
         "rm -rf //",
         "rm -rf /.",
         "rm -rf /..",
@@ -240,6 +241,7 @@ fn command_guard_handles_controls_destructive_operations_and_normal_commands() {
         "pnpm check-types",
         "rm -rf /tmp/build-dir",
         "rm -rf /tmp/*",
+        "rm -rf /tmp/*/",
         "rm -rf /./tmp/*",
         "rm -rf ./build",
     ] {
