@@ -730,6 +730,63 @@ fn conflicting_notice_rearms_acknowledged_approval_once() {
 }
 
 #[test]
+fn a_fresh_matching_prompt_clears_only_notices_without_a_broker_request() {
+    for kind in [HookKind::Notification, HookKind::PermissionRequest] {
+        let mut model = WindowAgents::default();
+        model.open(2, Some(12), Some(3));
+        let stop = approval_event(HookKind::Stop, Some("a"), 10);
+        model.apply(2, ModelEvent::Hook(&stop), 10);
+        let run = model.session_run(2, 10).unwrap();
+        let mut request = approval_event(HookKind::PermissionRequest, Some("a"), 11);
+        request.facts.permission = Some(PermissionInfo {
+            request_id: Some("d1".into()),
+            ..Default::default()
+        });
+        model.apply(2, ModelEvent::Hook(&request), 11);
+        let mut notice = approval_event(kind, Some("b"), 12);
+        if kind == HookKind::Notification {
+            notice.facts.notification_type = Some("permission_prompt".into());
+        } else {
+            notice.facts.permission = Some(PermissionInfo::default());
+        }
+        model.apply(2, ModelEvent::Hook(&notice), 12);
+        let blocked = approval_event(HookKind::Prompt, Some("a"), 13);
+        assert!(model
+            .apply(2, ModelEvent::Hook(&blocked), 13)
+            .entities
+            .upsert
+            .is_empty());
+        request.at = 14;
+        request.facts.kind = HookKind::PermissionResolved;
+        request.facts.permission.as_mut().unwrap().outcome = Some("deny".into());
+        let reply = model.apply(2, ModelEvent::Hook(&request), 14);
+        assert_eq!(
+            reply.entities.upsert["2"]["session"]["state"],
+            "needs-approval"
+        );
+        for (at, id) in [(13, Some("a")), (14, Some("a")), (15, None)] {
+            let stale = approval_event(HookKind::Prompt, id, at);
+            assert!(model
+                .apply(2, ModelEvent::Hook(&stale), 15)
+                .entities
+                .upsert
+                .is_empty());
+        }
+        let fresh = approval_event(HookKind::Prompt, Some("a"), 16);
+        let resumed = model.apply(2, ModelEvent::Hook(&fresh), 16);
+        let session = &resumed.entities.upsert["2"]["session"];
+        assert_eq!(session["state"], "working");
+        assert_eq!(session["sessionId"], "a");
+        let facts = model
+            .selected_session(run, 12, 3, Some(AgentName::Claude), Some("a"))
+            .unwrap();
+        assert_eq!(facts.last_hook, Some((HookKind::Prompt, 16)));
+        assert_eq!(facts.last_stop, None);
+        assert!(facts.pending_permissions.is_empty());
+    }
+}
+
+#[test]
 fn resolved_conflict_needs_a_new_matching_observation_to_restore_session_facts() {
     use terax_control_protocol::hook::ToolInfo;
 
@@ -750,6 +807,14 @@ fn resolved_conflict_needs_a_new_matching_observation_to_restore_session_facts()
             ..Default::default()
         });
         model.apply(2, ModelEvent::Hook(&request), 20);
+        for id in [Some("a"), None] {
+            let prompt = approval_event(HookKind::Prompt, id, 21);
+            assert!(model
+                .apply(2, ModelEvent::Hook(&prompt), 21)
+                .entities
+                .upsert
+                .is_empty());
+        }
         let late = approval_event(HookKind::Stop, Some("a"), 21);
         assert!(model
             .apply(2, ModelEvent::Hook(&late), 21)
