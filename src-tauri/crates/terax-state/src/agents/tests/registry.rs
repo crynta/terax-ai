@@ -1111,7 +1111,8 @@ fn resolved_conflict_needs_a_new_matching_observation_to_restore_session_facts()
         model.apply(2, ModelEvent::Hook(&request), 30);
         assert!(select(&model).is_none());
         for (at, id) in [(29, Some("a")), (30, Some("a")), (31, None)] {
-            let stale = approval_event(HookKind::Prompt, id, at);
+            let mut stale = approval_event(HookKind::Prompt, id, at);
+            stale.facts.cwd = Some("/unverified".into());
             model.apply(2, ModelEvent::Hook(&stale), 31);
             assert!(select(&model).is_none());
         }
@@ -1121,5 +1122,9 @@ fn resolved_conflict_needs_a_new_matching_observation_to_restore_session_facts()
         }
         model.apply(2, ModelEvent::Hook(&fresh), 32);
         assert_eq!(select(&model), Some((Some((kind, 32)), None)));
+        let restored = model
+            .selected_session(run, 12, 3, Some(AgentName::Claude), Some("a"))
+            .unwrap();
+        assert_eq!(restored.reported_cwd, None);
     }
 }

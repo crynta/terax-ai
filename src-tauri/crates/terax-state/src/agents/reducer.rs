@@ -673,8 +673,10 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         let anonymous = facts.session_id.is_none();
         let unconfirmed_start = starts_session && (anonymous || !replacement);
         let same_prompt = facts.kind == HookKind::Prompt && (anonymous || !replacement);
+        let unconfirmed =
+            unconfirmed_start || anonymous || mixed || agent.fact_scope == FactScope::Mixed;
         (ending || unconfirmed_start || same_prompt)
-            && (unresolved || agent.protects_approval(at, unconfirmed_start || anonymous))
+            && (unresolved || agent.protects_approval(at, unconfirmed))
     }) {
         return false;
     }
@@ -760,6 +762,7 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         if agent.recover_after.take().is_some() {
             agent.clear_activity();
             agent.cwd = None;
+            agent.fact_scope = FactScope::Current;
         }
         agent.last_hook = Some((facts.kind, at));
     }
