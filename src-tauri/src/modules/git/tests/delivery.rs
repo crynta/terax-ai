@@ -503,6 +503,71 @@ fn a_short_source_must_still_select_a_single_explicit_branch() {
 }
 
 #[test]
+fn a_short_push_source_cannot_choose_between_a_tag_and_a_branch() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    repo.git(&["push", "-q", "--set-upstream", "origin", "main"]);
+    repo.git(&["tag", "main", "HEAD"]);
+    repo.git(&["config", "core.warnAmbiguousRefs", "false"]);
+    repo.git(&["config", "remote.origin.push", "main:refs/heads/topic"]);
+    repo.write("README.md", "local\n");
+    let later = repo.commit_all("edit");
+    let push = || operations::push(&repo.registry, &repo.path(), false, &repo.ws);
+    assert!(matches!(push(), Err(GitError::Unsupported(_))));
+    assert_eq!(git_in(&remote, &["for-each-ref", "refs/heads/topic"]), "");
+    repo.git(&[
+        "config",
+        "remote.origin.push",
+        "refs/heads/main:refs/heads/topic",
+    ]);
+    assert_eq!(push().unwrap().branch.as_deref(), Some("topic"));
+    assert_eq!(
+        git_in(&remote, &["rev-parse", "refs/heads/topic"]).trim(),
+        later
+    );
+}
+
+#[test]
+fn a_pattern_publishes_only_the_selected_branch_and_respects_tracking_exclusions() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    repo.git(&["push", "-q", "--set-upstream", "origin", "main"]);
+    repo.git(&["branch", "peer"]);
+    repo.git(&[
+        "config",
+        "remote.origin.push",
+        "refs/heads/*:refs/heads/team/*",
+    ]);
+    repo.git(&[
+        "config",
+        "--add",
+        "remote.origin.fetch",
+        "^refs/heads/private/*",
+    ]);
+    let push = || operations::push(&repo.registry, &repo.path(), false, &repo.ws);
+    assert_eq!(push().unwrap().branch.as_deref(), Some("team/main"));
+    let published = git_in(&remote, &["rev-parse", "refs/heads/team/main"]);
+    assert_eq!(published, repo.git(&["rev-parse", "HEAD"]));
+    assert_eq!(
+        git_in(&remote, &["for-each-ref", "refs/heads/team/peer"]),
+        ""
+    );
+    repo.write("README.md", "later\n");
+    repo.commit_all("edit");
+    repo.git(&[
+        "config",
+        "--add",
+        "remote.origin.fetch",
+        "^refs/heads/team/*",
+    ]);
+    assert!(matches!(push(), Err(GitError::Unsupported(_))));
+    assert_eq!(
+        git_in(&remote, &["rev-parse", "refs/heads/team/main"]),
+        published
+    );
+}
+
+#[test]
 fn a_push_cannot_silently_publish_another_branch() {
     let repo = TestRepo::new();
     let (_keep, remote) = with_remote(&repo);
