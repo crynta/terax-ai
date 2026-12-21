@@ -466,6 +466,7 @@ pub fn commit(
             "the index changed. Review the staged files again",
         ));
     }
+    let tree = delivery::Checkout::staged_tree(&repo_root)?;
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
@@ -483,7 +484,7 @@ pub fn commit(
     }
     ensure_success(&output, "git commit failed")?;
 
-    before.committed(&repo_root, amend)
+    before.committed(&repo_root, &tree, amend)
 }
 
 pub fn push(

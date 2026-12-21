@@ -100,26 +100,46 @@ impl Checkout {
         }
     }
 
-    pub fn committed(&self, repo: &ResolvedGitDirectory, amend: bool) -> Result<GitCommitResult> {
+    pub fn staged_tree(repo: &ResolvedGitDirectory) -> Result<String> {
+        let out = run_ok(
+            repo,
+            os_args(["write-tree"]),
+            "cannot identify the staged tree",
+        )?;
+        let tree = single_line(&out)?;
+        if !matches!(tree.len(), 40 | 64) || !super::sha_is_safe(tree) {
+            return Err(changed());
+        }
+        Ok(tree.to_owned())
+    }
+
+    pub fn committed(
+        &self,
+        repo: &ResolvedGitDirectory,
+        tree: &str,
+        amend: bool,
+    ) -> Result<GitCommitResult> {
         let unconfirmed = || {
             GitError::command(
                 "Git committed changes",
                 "the new revision could not be verified. Check history before committing again",
             )
         };
-        let after = Self::read(repo).map_err(|_| unconfirmed())?;
-        if self.admin != after.admin || self.branch != after.branch {
-            return Err(unconfirmed());
-        }
-        let sha = after.head.ok_or_else(unconfirmed)?;
+        let reference = self
+            .branch
+            .as_ref()
+            .map(|name| format!("refs/heads/{name}"));
         let output = run(
             repo,
             os_args([
-                "show",
-                "-s",
+                "log",
+                "--walk-reflogs",
+                "-2",
                 "--no-show-signature",
-                "--format=%P%n%s",
-                &sha,
+                "--no-notes",
+                "--no-color",
+                "--format=%H%x00%T%x00%P%x00%s",
+                reference.as_deref().unwrap_or("HEAD"),
                 "--",
             ]),
         )
@@ -129,32 +149,35 @@ impl Checkout {
         }
         let text = std::str::from_utf8(&output.stdout).map_err(|_| unconfirmed())?;
         let mut lines = text.lines();
-        let parents = lines.next().ok_or_else(unconfirmed)?;
-        if amend {
-            let old = self.head.as_deref().ok_or_else(unconfirmed)?;
-            let previous = run_ok(
-                repo,
-                os_args([
-                    "show",
-                    "-s",
-                    "--no-show-signature",
-                    "--format=%P",
-                    old,
-                    "--",
-                ]),
-                "cannot verify the amended commit",
-            )
-            .map_err(|_| unconfirmed())?;
-            if previous.truncated || previous.stdout.strip_suffix(b"\n") != Some(parents.as_bytes())
-            {
+        let mut current = lines.next().ok_or_else(unconfirmed)?.splitn(4, '\0');
+        let sha = current.next().ok_or_else(unconfirmed)?;
+        if current.next() != Some(tree) || self.head.as_deref() == Some(sha) {
+            return Err(unconfirmed());
+        }
+        let parents = current.next().ok_or_else(unconfirmed)?;
+        let summary = current.next().ok_or_else(unconfirmed)?;
+        if let Some(old) = &self.head {
+            let mut prior = lines.next().ok_or_else(unconfirmed)?.splitn(4, '\0');
+            if prior.next() != Some(old.as_str()) || (amend && prior.nth(1) != Some(parents)) {
                 return Err(unconfirmed());
             }
-        } else if parents.split_ascii_whitespace().next() != self.head.as_deref() {
+        }
+        if lines.next().is_some() {
+            return Err(unconfirmed());
+        }
+        if !amend && parents.split_ascii_whitespace().next() != self.head.as_deref() {
+            return Err(unconfirmed());
+        }
+        let after = Self::read(repo).map_err(|_| unconfirmed())?;
+        if self.admin != after.admin
+            || self.branch != after.branch
+            || after.head.as_deref() != Some(sha)
+        {
             return Err(unconfirmed());
         }
         Ok(GitCommitResult {
-            commit_sha: sha,
-            summary: lines.next().unwrap_or_default().into(),
+            commit_sha: sha.into(),
+            summary: summary.into(),
         })
     }
 }
@@ -166,6 +189,8 @@ pub(super) struct Push {
     pub set_upstream: bool,
     pub destination: String,
     tracking: String,
+    tip: String,
+    push_url: Vec<u8>,
 }
 
 impl Push {
@@ -200,27 +225,45 @@ impl Push {
         if set_upstream && !publish {
             return Err(GitError::NoUpstream);
         }
-        let remotes = branch::list_remotes(repo)?;
+        let settings = push_config(repo)?;
         let remote = if set_upstream {
-            branch::push_remote_for(repo, local, &remotes)?
+            let remotes = branch::list_remotes(repo)?;
+            branch::choose_push_remote(
+                config_value(&settings, &format!("branch.{local}.pushremote")),
+                config_value(&settings, "remote.pushdefault"),
+                &remotes,
+            )
         } else {
-            remotes.iter().find(|r| r.as_str() == configured).cloned()
+            is_plausible_ref_name(configured).then(|| configured.to_owned())
         }
         .ok_or_else(|| {
             GitError::command(
                 "git push",
-                if remotes.is_empty() {
-                    "no remote is configured"
-                } else {
-                    "no usable push remote. Check branch.pushRemote and remote.pushDefault"
-                },
+                "no usable push remote. Check the branch and remote settings",
             )
         })?;
+        let url = run(
+            repo,
+            os_args(["remote", "get-url", "--push", "--all", "--", &remote]),
+        )?;
+        let url_line = url.stdout.strip_suffix(b"\n").unwrap_or(&url.stdout);
+        let url_line = url_line.strip_suffix(b"\r").unwrap_or(url_line);
+        if url.timed_out
+            || url.truncated
+            || url.exit_code != Some(0)
+            || url_line.is_empty()
+            || url_line.contains(&b'\n')
+            || url_line.contains(&b'\r')
+        {
+            return Err(GitError::Unsupported(
+                "Select a remote with one push URL or push from the terminal.",
+            ));
+        }
         let destination = if set_upstream {
             local.to_owned()
         } else {
             push_branch(
-                repo,
+                &settings,
                 local,
                 &remote,
                 tracking_remote,
@@ -234,6 +277,8 @@ impl Push {
             set_upstream,
             destination,
             tracking: tracking.into(),
+            tip: tip.into(),
+            push_url: url.stdout,
         })
     }
 
@@ -251,52 +296,92 @@ impl Push {
             .stdout
             .split(|byte| *byte == b'\n')
             .filter(|line| line.get(1) == Some(&b'\t'));
-        let update = updates.next();
-        if updates.next().is_some() {
-            return Err(unconfirmed());
-        }
-        if out.exit_code != Some(0) {
+        let Some(line) = updates.next() else {
             return match ensure_success(out, "git push failed") {
                 Err(GitError::AuthRequired(_)) => Err(GitError::AuthRequired("git push".into())),
                 Err(GitError::HostKeyUnverified) => Err(GitError::HostKeyUnverified),
-                _ if update.is_some_and(|line| line[0] == b'!') => Err(GitError::command(
-                    "git push",
-                    "the update was rejected. Check the remote branch and hooks",
-                )),
                 _ => Err(unconfirmed()),
             };
-        }
-        let line = update.ok_or_else(unconfirmed)?;
-        if !matches!(line[0], b'*' | b' ' | b'=') {
+        };
+        if updates.next().is_some() {
             return Err(unconfirmed());
         }
-        let pair = line
-            .split(|byte| *byte == b'\t')
-            .nth(1)
+        let line = std::str::from_utf8(line)
+            .map_err(|_| unconfirmed())?
+            .trim_end_matches('\r');
+        let mut fields = line.split('\t');
+        let flag = fields.next().ok_or_else(unconfirmed)?;
+        let (source, dest) = fields
+            .next()
+            .and_then(|pair| pair.split_once(':'))
             .ok_or_else(unconfirmed)?;
-        let (source, dest) = std::str::from_utf8(pair)
-            .ok()
-            .and_then(|s| s.split_once(':'))
+        let summary = fields
+            .next()
+            .filter(|s| !s.is_empty())
             .ok_or_else(unconfirmed)?;
-        let dest = dest
-            .strip_prefix("refs/heads/")
-            .filter(|s| is_plausible_ref_name(s))
-            .ok_or_else(unconfirmed)?;
-        if source.strip_prefix("refs/heads/") != Some(self.branch.as_str())
-            || dest != self.destination
+        if fields.next().is_some()
+            || source.strip_prefix("refs/heads/") != Some(self.branch.as_str())
+            || dest.strip_prefix("refs/heads/") != Some(self.destination.as_str())
         {
             return Err(unconfirmed());
         }
+        let pushed = match (out.exit_code, flag) {
+            (Some(0), "*") if summary == "[new branch]" => true,
+            (Some(0), "=") if summary == "[up to date]" => false,
+            (Some(0), " ")
+                if summary.split_once("..").is_some_and(|(old, new)| {
+                    super::sha_is_safe(old) && !new.is_empty() && self.tip.starts_with(new)
+                }) =>
+            {
+                true
+            }
+            (Some(code), "!")
+                if code != 0
+                    && matches!(
+                        summary.split(" (").next(),
+                        Some("[rejected]" | "[remote rejected]")
+                    ) =>
+            {
+                return Err(GitError::command(
+                    "git push",
+                    "the update was rejected. Check the remote branch and hooks",
+                ));
+            }
+            _ => return Err(unconfirmed()),
+        };
         Ok(GitPushResult {
             remote: Some(self.remote.clone()),
-            branch: Some(dest.into()),
-            pushed: line[0] != b'=',
+            branch: Some(self.destination.clone()),
+            pushed,
         })
     }
 }
 
+fn push_config(repo: &ResolvedGitDirectory) -> Result<String> {
+    let output = run(
+        repo,
+        os_args([
+            "config",
+            "--null",
+            "--get-regexp",
+            r"^(push\.default|remote\.pushdefault|branch\..*\.pushremote|remote\..*\.push)$",
+        ]),
+    )?;
+    if output.timed_out || output.truncated || !matches!(output.exit_code, Some(0 | 1)) {
+        return Err(changed());
+    }
+    String::from_utf8(output.stdout).map_err(|_| changed())
+}
+
+fn config_value<'a>(config: &'a str, key: &str) -> Option<&'a str> {
+    config.split_terminator('\0').rev().find_map(|entry| {
+        let (name, value) = entry.split_once('\n')?;
+        (key == name).then_some(value)
+    })
+}
+
 fn push_branch(
-    repo: &ResolvedGitDirectory,
+    settings: &str,
     local: &str,
     remote: &str,
     tracking_remote: &str,
@@ -308,22 +393,9 @@ fn push_branch(
             "Check the push settings or push from the terminal to select a single branch.",
         )
     };
-    let config = run(
-        repo,
-        os_args([
-            "config",
-            "--null",
-            "--get-regexp",
-            r"^(push\.default|remote\..*\.push)$",
-        ]),
-    )?;
-    if config.timed_out || config.truncated || !matches!(config.exit_code, Some(0 | 1)) {
-        return Err(unsupported());
-    }
     let push_key = format!("remote.{remote}.push");
     let mut mode = "simple";
     let mut custom = false;
-    let settings = std::str::from_utf8(&config.stdout).map_err(|_| unsupported())?;
     for entry in settings.split_terminator('\0') {
         let (key, value) = entry.split_once('\n').ok_or_else(unsupported)?;
         if key == "push.default" {
@@ -366,9 +438,11 @@ mod tests {
             destination: "topic".into(),
             tracking: "refs/remotes/origin/main".into(),
             remote: "fork".into(),
+            tip: "fedcba9".into(),
+            push_url: b"fixture".to_vec(),
             set_upstream: false,
         };
-        let update = b" \trefs/heads/main:refs/heads/topic\told..new\n";
+        let update = b" \trefs/heads/main:refs/heads/topic\t0123abc..fedcba9\n";
         let mut output = GitOutput {
             stdout: update.to_vec(),
             stderr: vec![],
@@ -390,6 +464,9 @@ mod tests {
             b"".as_slice(),
             b"*\trefs/heads/main:refs/heads/peer\tok\n",
             b"*\trefs/heads/other:refs/heads/topic\tok\n",
+            b" \trefs/heads/main:refs/heads/topic\t0123abc..1234567\n",
+            b"=\trefs/heads/main:refs/heads/topic\t\n",
+            b"*\trefs/heads/main:refs/heads/topic\t[new branch]\tunexpected\n",
         ] {
             output.stdout = stdout.to_vec();
             assert!(plan.receipt(&output).is_err());
