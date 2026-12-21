@@ -35,6 +35,23 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("allows dismissal again if the install request leaves the offer open", async () => {
+  setStatus({ kind: "available", update: { version: "0.10.1", body: null } });
+  flush();
+  render(() => <UpdaterNotice />);
+  const dialog = await screen.findByRole("dialog");
+  expect(screen.getByRole("button", { name: "Close" })).toBeDefined();
+  screen.getByRole("button", { name: "Install & restart" }).click();
+  flush();
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  expect(commands.updaterDismiss).not.toHaveBeenCalled();
+
+  const close = await screen.findByRole("button", { name: "Close" });
+  close.click();
+  expect(commands.updaterDismiss).toHaveBeenCalledOnce();
+});
+
 it("only installs on confirmation and follows native download and restart states", async () => {
   render(() => <UpdaterNotice />);
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -56,11 +73,12 @@ it("only installs on confirmation and follows native download and restart states
   setStatus({ kind: "downloading", downloaded: 4096, contentLength: null });
   flush();
   expect(
-    screen.getByRole("progressbar").getAttribute("aria-valuenow"),
+    (await screen.findByRole("progressbar")).getAttribute("aria-valuenow"),
   ).toBeNull();
   setStatus({ kind: "downloading", downloaded: 4096, contentLength: 8192 });
   flush();
   const dialog = screen.getByRole("dialog", { name: "Downloading update…" });
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
   expect(screen.getByText("50% — 4.0 KB")).toBeDefined();
   expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe(
     "50",
@@ -69,11 +87,16 @@ it("only installs on confirmation and follows native download and restart states
   expect(commands.updaterDismiss).not.toHaveBeenCalled();
   setStatus({ kind: "ready" });
   flush();
-  expect(screen.getByRole("dialog", { name: "Update ready" })).toBeDefined();
-  expect(screen.getByText("Restart Terax to finish installing.")).toBeDefined();
+  const installing = screen.getByRole("dialog", { name: "Installing update…" });
+  expect(
+    screen.getByText("Terax will restart automatically after installation."),
+  ).toBeDefined();
   expect(
     screen.queryByRole("button", { name: "Install & restart" }),
   ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+  fireEvent.keyDown(installing, { key: "Escape" });
+  expect(commands.updaterDismiss).not.toHaveBeenCalled();
 });
 
 it("changes Linux distribution instructions and opens the release only on click", async () => {
@@ -90,6 +113,7 @@ it("changes Linux distribution instructions and opens the release only on click"
   flush();
   render(() => <UpdaterNotice />);
   expect(await screen.findByText("$ yay -S terax-bin")).toBeDefined();
+  expect(screen.getByRole("button", { name: "Close" })).toBeDefined();
   screen.getByRole("button", { name: "Debian / Ubuntu" }).click();
   flush();
   expect(
