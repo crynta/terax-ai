@@ -193,6 +193,14 @@ struct Entry {
 
 pub(super) type TokenSource = Box<dyn FnMut() -> Result<u64, &'static str> + Send>;
 
+#[derive(Default)]
+struct ServeScratch {
+    summaries: Vec<(u32, Summary)>,
+    candidates: Vec<Candidate>,
+    served: Vec<usize>,
+    finished: Vec<u32>,
+}
+
 pub(super) struct HubCore {
     streams: HashMap<Arc<str>, Stream>,
     entries: HashMap<u32, Entry>,
@@ -202,6 +210,7 @@ pub(super) struct HubCore {
     /// a token and as soon as one dies.
     tokens: Arc<StreamTokens>,
     stats: Arc<HubStats>,
+    scratch: ServeScratch,
 }
 
 impl HubCore {
@@ -212,6 +221,7 @@ impl HubCore {
             next_token,
             tokens,
             stats,
+            scratch: ServeScratch::default(),
         }
     }
 
@@ -404,22 +414,20 @@ impl HubCore {
 
     fn serve(&mut self, label: &Arc<str>, now: Instant, next: &mut Option<Instant>) {
         let window_hidden = self.streams[label].window_hidden;
-        let mut ids: Vec<u32> = self
-            .entries
-            .iter()
-            .filter(|(_, entry)| &entry.label == label && entry.attached)
-            .map(|(id, _)| *id)
-            .collect();
-        ids.sort_unstable();
-        let summaries: Vec<(u32, Summary)> = ids
-            .iter()
-            .map(|id| (*id, self.entries[id].queue.summary()))
-            .collect();
+        let scratch = &mut self.scratch;
+        scratch.summaries.clear();
+        scratch.summaries.extend(
+            self.entries
+                .iter()
+                .filter(|(_, entry)| &entry.label == label && entry.attached)
+                .map(|(id, entry)| (*id, entry.queue.summary())),
+        );
+        scratch.summaries.sort_unstable_by_key(|(id, _)| *id);
 
         let mut body = ResponseBuilder::new();
         let mut stats = FrameStats::default();
 
-        for (id, summary) in &summaries {
+        for (id, summary) in &scratch.summaries {
             let entry = self.entries.get_mut(id).expect("listed entry");
             if entry.failed {
                 continue;
@@ -447,34 +455,47 @@ impl HubCore {
             }
         }
 
-        let mut candidates: Vec<Candidate> = summaries
-            .iter()
-            .filter(|(id, summary)| !self.entries[id].failed && summary.pending_len > 0)
-            .filter_map(|(id, summary)| {
-                let entry = &self.entries[id];
-                let class = if window_hidden {
-                    PresentationClass::Occluded
-                } else {
-                    entry.reported
-                };
-                Some(Candidate {
-                    id: *id,
-                    native: summary.native,
-                    class,
-                    due: due_at(class, summary, now)?,
-                })
-            })
-            .collect();
+        scratch.candidates.clear();
+        scratch.candidates.extend(
+            scratch
+                .summaries
+                .iter()
+                .filter(|(id, summary)| !self.entries[id].failed && summary.pending_len > 0)
+                .filter_map(|(id, summary)| {
+                    let entry = &self.entries[id];
+                    let class = if window_hidden {
+                        PresentationClass::Occluded
+                    } else {
+                        entry.reported
+                    };
+                    Some(Candidate {
+                        id: *id,
+                        native: summary.native,
+                        class,
+                        due: due_at(class, summary, now)?,
+                    })
+                }),
+        );
         let horizon = now + ALIGN_WINDOW;
-        if candidates.iter().any(|candidate| candidate.due <= now) {
-            candidates.sort_by_key(|c| (c.due, c.class.priority(), c.id));
-            let chosen: Vec<&Candidate> = candidates.iter().filter(|c| c.due <= horizon).collect();
+        if scratch.candidates.iter().any(|candidate| candidate.due <= now) {
+            scratch
+                .candidates
+                .sort_unstable_by_key(|c| (c.due, c.class.priority(), c.id));
+            let chosen_len = scratch
+                .candidates
+                .iter()
+                .take_while(|c| c.due <= horizon)
+                .count();
             // Round-robin one frame per PTY so a flood cannot starve the rest
             // of the response budget.
-            let mut served = vec![0usize; chosen.len()];
+            scratch.served.clear();
+            scratch.served.resize(chosen_len, 0);
             loop {
                 let mut progressed = false;
-                for (candidate, served) in chosen.iter().zip(&mut served) {
+                for (candidate, served) in scratch.candidates[..chosen_len]
+                    .iter()
+                    .zip(&mut scratch.served)
+                {
                     if *served >= PER_PTY_RESPONSE_BYTES {
                         continue;
                     }
@@ -499,8 +520,8 @@ impl HubCore {
             }
         }
 
-        let mut finished = Vec::new();
-        for (id, summary) in &summaries {
+        scratch.finished.clear();
+        for (id, summary) in &scratch.summaries {
             let entry = self.entries.get_mut(id).expect("listed entry");
             if entry.failure.is_some() {
                 // A failed notification that did not fit must precede exit.
@@ -510,7 +531,7 @@ impl HubCore {
                 let code = summary.final_exit_code().unwrap_or(-1);
                 if body.push_exit(*id, code) {
                     stats.exit += 1;
-                    finished.push(*id);
+                    scratch.finished.push(*id);
                 }
                 continue;
             }
@@ -523,7 +544,7 @@ impl HubCore {
                 stats.sync += 1;
             }
         }
-        for id in finished {
+        for id in scratch.finished.drain(..) {
             if let Some(entry) = self.entries.remove(&id) {
                 entry.queue.mark_finished();
             }
@@ -546,7 +567,7 @@ impl HubCore {
             return;
         }
         earliest(next, keepalive);
-        for candidate in &candidates {
+        for candidate in &self.scratch.candidates {
             earliest(next, candidate.due);
         }
     }

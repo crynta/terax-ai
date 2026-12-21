@@ -19,6 +19,9 @@ use super::wake::Wake;
 
 /// Capacity above which an emptied pending buffer is released instead of kept.
 const RETAINED_CAPACITY: usize = 64 * 1024;
+/// Native VT frames for typical 120×40..200×60 grids are 76–200 KiB; keep a
+/// larger reusable allocation so full-screen frames do not churn the allocator.
+const RETAINED_NATIVE_CAPACITY: usize = 512 * 1024;
 
 struct QueueState {
     native: Option<NativeOutput>,
@@ -105,7 +108,12 @@ impl QueueState {
     fn clear_pending(&mut self) {
         self.pending.clear();
         self.pending_since = None;
-        if self.pending.capacity() > RETAINED_CAPACITY {
+        let limit = if self.native.is_some() {
+            RETAINED_NATIVE_CAPACITY
+        } else {
+            RETAINED_CAPACITY
+        };
+        if self.pending.capacity() > limit {
             self.pending = VecDeque::new();
         }
     }

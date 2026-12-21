@@ -23,11 +23,72 @@ const DEC_MODES: &[u16] = &[
 ];
 const ANSI_MODES: &[u16] = &[2, 4, 12, 20];
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MarkerMeta {
+    id: u64,
+    line: u32,
+    column: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchMatchMeta {
+    row: u32,
+    start_column: u16,
+    end_column: u32,
+    selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchMeta {
+    active: bool,
+    pending: bool,
+    complete: bool,
+    generation: u32,
+    total_matches: usize,
+    selected_index: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SelectionPointMeta {
+    line: u32,
+    column: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SelectionMeta {
+    anchor: SelectionPointMeta,
+    focus: SelectionPointMeta,
+    rectangular: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeMetadata {
+    modes: Vec<u16>,
+    ansi_modes: Vec<u16>,
+    kitty_flags: u8,
+    history: usize,
+    offset: usize,
+    origin: u32,
+    cursor_line: usize,
+    cursor_column: u16,
+    markers: Vec<MarkerMeta>,
+    search: SearchMeta,
+    search_matches: Vec<SearchMatchMeta>,
+    selection: Option<SelectionMeta>,
+    selection_seq: u32,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MetadataTrailer<'a> {
     #[serde(flatten)]
-    state: &'a Value,
+    state: &'a NativeMetadata,
     event_start: u64,
     events: Vec<&'a Value>,
 }
@@ -46,7 +107,7 @@ pub(in crate::modules::pty) struct NativeModel {
     selection_seq: u32,
     search_generation: u32,
     search_changed: bool,
-    presented: Option<(Cursor, Value)>,
+    presented: Option<(Cursor, NativeMetadata)>,
 }
 
 // All Ghostty objects, including the terminal's search and tracked refs, are
@@ -537,7 +598,7 @@ impl NativeModel {
         Ok(())
     }
 
-    fn metadata(&mut self) -> Result<(Value, bool), String> {
+    fn metadata(&mut self) -> Result<(NativeMetadata, bool), String> {
         let mut search_matches = Vec::new();
         let mut search_pending = false;
         if let Some(search) = &mut self.search {
@@ -566,7 +627,11 @@ impl NativeModel {
             .terminal
             .marker_positions()
             .into_iter()
-            .map(|(id, cell)| json!({"id":id,"line":cell.row,"column":cell.col}))
+            .map(|(id, cell)| MarkerMeta {
+                id,
+                line: cell.row,
+                column: cell.col,
+            })
             .collect();
         let search = if let Some(search) = &self.search {
             'matches: for hit in search.viewport_matches(&self.terminal).map_err(error)? {
@@ -586,35 +651,64 @@ impl NativeModel {
                     } else {
                         self.size.0 - 1
                     };
-                    search_matches.push(json!({
-                        "row":line-origin,"startColumn":first,"endColumn":u32::from(last)+1,"selected":hit.selected
-                    }));
+                    search_matches.push(SearchMatchMeta {
+                        row: line - origin,
+                        start_column: first,
+                        end_column: u32::from(last) + 1,
+                        selected: hit.selected,
+                    });
                 }
             }
             let (total, selected) = search.counts().map_err(error)?;
-            json!({"active":true,"pending":search_pending,"complete":!search_pending,
-                "generation":self.search_generation,"totalMatches":total,
-                "selectedIndex":selected.map_or(-1, |index| index as i64)})
+            SearchMeta {
+                active: true,
+                pending: search_pending,
+                complete: !search_pending,
+                generation: self.search_generation,
+                total_matches: total,
+                selected_index: selected.map_or(-1, |index| index as i64),
+            }
         } else {
-            json!({"active":false,"pending":false,"complete":true,"generation":self.search_generation,
-                "totalMatches":0,"selectedIndex":-1})
+            SearchMeta {
+                active: false,
+                pending: false,
+                complete: true,
+                generation: self.search_generation,
+                total_matches: 0,
+                selected_index: -1,
+            }
         };
         let selection =
             self.terminal
                 .current_selection()
                 .map_err(error)?
-                .map(|(start, end, rectangle)| {
-                    json!({"anchor":{"line":start.row,"column":start.col},
-                "focus":{"line":end.row,"column":end.col},"rectangular":rectangle})
+                .map(|(start, end, rectangular)| SelectionMeta {
+                    anchor: SelectionPointMeta {
+                        line: start.row,
+                        column: start.col,
+                    },
+                    focus: SelectionPointMeta {
+                        line: end.row,
+                        column: end.col,
+                    },
+                    rectangular,
                 });
         Ok((
-            json!({
-                "modes":modes,"ansiModes":ansi_modes,"kittyFlags":self.terminal.kitty_flags().map_err(error)?,
-                "history":history,"offset":offset,"origin":origin,"cursorLine":history+usize::from(cursor_row),
-                "cursorColumn":cursor_column,"markers":markers,
-                "search":search,"searchMatches":search_matches,
-                "selection":selection,"selectionSeq":self.selection_seq,
-            }),
+            NativeMetadata {
+                modes,
+                ansi_modes,
+                kitty_flags: self.terminal.kitty_flags().map_err(error)?,
+                history,
+                offset,
+                origin,
+                cursor_line: history + usize::from(cursor_row),
+                cursor_column,
+                markers,
+                search,
+                search_matches,
+                selection,
+                selection_seq: self.selection_seq,
+            },
             search_pending,
         ))
     }

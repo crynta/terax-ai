@@ -67,16 +67,19 @@ impl RenderFrame<'_> {
         }
         size += (10 + 16 * cols as u64) * self.damaged_rows.len() as u64;
         let mut version = 1;
+        let has_links = !self.links.is_empty();
         for &row in self.damaged_rows {
             if self.row_metadata[usize::from(row)].spaces.is_some() {
                 size += 4;
                 version = 2;
             }
-            let start = usize::from(row) * cols;
-            size += 6 * self.link_ids[start..start + cols]
-                .iter()
-                .filter(|&&id| id != 0)
-                .count() as u64;
+            if has_links {
+                let start = usize::from(row) * cols;
+                size += 6 * self.link_ids[start..start + cols]
+                    .iter()
+                    .filter(|&&id| id != 0)
+                    .count() as u64;
+            }
         }
         let wire_size = u32::try_from(size).map_err(|_| FrameSizeError)?;
         let capacity = usize::try_from(wire_size).map_err(|_| FrameSizeError)?;
@@ -136,15 +139,19 @@ impl RenderFrame<'_> {
             put_words(dst, self.records[start..start + cols].as_flattened());
             let count_offset = dst.len();
             put_u16(dst, 0);
-            let mut count = 0u16;
-            for (col, &id) in self.link_ids[start..start + cols].iter().enumerate() {
-                if id != 0 {
-                    put_u16(dst, col as u16);
-                    put_u32(dst, id);
-                    count += 1;
+            if has_links {
+                let mut count = 0u16;
+                for (col, &id) in self.link_ids[start..start + cols].iter().enumerate() {
+                    if id != 0 {
+                        put_u16(dst, col as u16);
+                        put_u32(dst, id);
+                        count += 1;
+                    }
+                }
+                if count != 0 {
+                    dst[count_offset..count_offset + 2].copy_from_slice(&count.to_le_bytes());
                 }
             }
-            dst[count_offset..count_offset + 2].copy_from_slice(&count.to_le_bytes());
             if let Some((first, end)) = metadata.spaces {
                 put_u16(dst, first);
                 put_u16(dst, end);
