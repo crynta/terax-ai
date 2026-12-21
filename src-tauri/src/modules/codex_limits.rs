@@ -128,7 +128,7 @@ impl WindowChanges {
                 let compatible = if same_read {
                     prior.used_percent == used_percent
                 } else {
-                    prior.freshness(time) == Freshness::Current
+                    prior.observed_at_ms <= time && prior.freshness(time) != Freshness::Expired
                 };
                 if compatible
                     && agrees(duration, next.duration_mins, prior.duration_mins, same_read)
