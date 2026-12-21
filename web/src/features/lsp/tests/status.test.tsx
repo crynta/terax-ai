@@ -1,5 +1,9 @@
 import { commands as editorCommands } from "@/core/editorBindings";
-import { commands, type Settings_Serialize } from "@/core/commands";
+import {
+  commands,
+  type Settings_Serialize,
+  type WorkspaceEnv,
+} from "@/core/commands";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { listen } from "@tauri-apps/api/event";
@@ -123,6 +127,9 @@ it("reports a rejected recheck and lets the user retry", async () => {
 });
 
 function editorPair(enabled = false) {
+  const [environment, setEnvironment] = createSignal<WorkspaceEnv>({
+    kind: "local",
+  });
   const [settings, setSettings] = createSignal({
     ...defaults,
     schemaVersion: 1,
@@ -142,12 +149,12 @@ function editorPair(enabled = false) {
     return <LspStatusPill filePath="/project/file1.ts" />;
   }
   const ui = render(() => (
-    <LspProvider native settings={settings()} environment={{ kind: "local" }}>
+    <LspProvider native settings={settings()} environment={environment()}>
       <Editor />
     </LspProvider>
   ));
   flush();
-  return { ui, setSettings };
+  return { ui, setSettings, setEnvironment };
 }
 
 it.each(["cached", "pending", "already enabled"])(
@@ -209,7 +216,7 @@ it.each(["cached", "pending", "already enabled"])(
   },
 );
 
-it.each(["found", "missing", "disabled"] as const)(
+it.each(["found", "missing", "disabled", "switch away"] as const)(
   "enables a server while the editor is rechecking it (%s)",
   async (result) => {
     const command = "typescript-language-server";
@@ -226,7 +233,7 @@ it.each(["found", "missing", "disabled"] as const)(
     const resolveRoot = vi
       .mocked(commands.lspResolveRoot)
       .mockResolvedValue(null);
-    const { ui, setSettings } = editorPair();
+    const { ui, setSettings, setEnvironment } = editorPair();
     fireEvent.click(
       await ui.findByRole("button", { name: "Install TypeScript LSP" }),
     );
@@ -243,20 +250,53 @@ it.each(["found", "missing", "disabled"] as const)(
       }));
       flush();
     }
+    if (result === "switch away") {
+      setEnvironment({ kind: "wsl", distro: "fixture" });
+      flush();
+    }
     finish(result === "found" ? path : null);
-    if (result !== "disabled") {
-      await vi.waitFor(() => expect(resolveRoot).toHaveBeenCalledTimes(2));
-    } else {
+    if (result === "switch away" || result === "disabled") {
       await vi.waitFor(() =>
         expect(probe.mock.settledResults[1].type).toBe("fulfilled"),
       );
       flush();
+      expect(probe).toHaveBeenCalledTimes(2);
       expect(resolveRoot).not.toHaveBeenCalled();
+      if (result === "disabled") return;
+      setEnvironment({ kind: "local" });
+      flush();
     }
-    expect(probe).toHaveBeenCalledTimes(result === "missing" ? 3 : 2);
+    await vi.waitFor(() => expect(resolveRoot).toHaveBeenCalledTimes(2));
+    expect(probe).toHaveBeenCalledTimes(result === "found" ? 2 : 3);
     expect(probe).toHaveBeenLastCalledWith(command, true);
   },
 );
+
+it("retries installed servers once when returning to the local workspace", async () => {
+  const probe = vi
+    .mocked(editorCommands.lspProbe)
+    .mockResolvedValueOnce(null)
+    .mockResolvedValue("/bin/typescript-language-server");
+  const resolveRoot = vi
+    .mocked(commands.lspResolveRoot)
+    .mockResolvedValue(null);
+  const { setEnvironment } = editorPair(true);
+  await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
+  setEnvironment({ kind: "wsl", distro: "fixture" });
+  flush();
+  const notify = vi.mocked(listen).mock.calls[0][1];
+  for (const id of [1, 2])
+    notify({ event: LSP_SERVER_FOUND, id, payload: "typescript" });
+  flush();
+  await Promise.resolve();
+  expect(probe).toHaveBeenCalledOnce();
+  expect(resolveRoot).not.toHaveBeenCalled();
+  setEnvironment({ kind: "local" });
+  flush();
+  await vi.waitFor(() => expect(resolveRoot).toHaveBeenCalledTimes(2));
+  expect(probe).toHaveBeenCalledTimes(2);
+  expect(probe).toHaveBeenLastCalledWith("typescript-language-server", true);
+});
 
 function mountRuntime() {
   let runtime!: NonNullable<ReturnType<typeof useLspRuntime>>;
