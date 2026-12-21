@@ -717,6 +717,32 @@ fn a_rejected_first_push_leaves_no_upstream_or_destination() {
 }
 
 #[test]
+fn a_different_push_url_cannot_use_the_fetch_servers_advertisement() {
+    let repo = TestRepo::new();
+    let (_keep, fetch) = with_remote(&repo);
+    let (_keep_peer, push) = super::scratch();
+    git_in(&push, &["init", "-q", "--bare", "-b", "main"]);
+    repo.git(&[
+        "remote",
+        "set-url",
+        "--push",
+        "origin",
+        &push.to_string_lossy(),
+    ]);
+    install_hook(
+        &repo.root.join(".git"),
+        "pre-push",
+        "echo run >> .git/attempts",
+    );
+    let result = operations::push(&repo.registry, &repo.path(), true, &repo.ws);
+    assert!(matches!(result, Err(GitError::Unsupported(_))));
+    assert!(!repo.exists(".git/attempts"));
+    for path in [&fetch, &push] {
+        assert!(git_in(path, &["for-each-ref", "refs/heads"]).is_empty());
+    }
+}
+
+#[test]
 fn publishing_never_updates_a_local_branch_through_a_tracking_alias() {
     for existing in [false, true] {
         let repo = TestRepo::new();
