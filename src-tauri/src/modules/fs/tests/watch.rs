@@ -35,6 +35,71 @@ fn registration(on_sync: impl FnMut() + Send + 'static) -> (Running, mpsc::Recei
 
 #[cfg(not(target_os = "macos"))]
 #[test]
+fn a_recreation_enqueued_before_git_drops_the_old_directory_is_not_lost() {
+    let (mut running, _rx) = registration(|| panic!("no registration remains on the child"));
+    let mut pending = Pending::default();
+    {
+        let mut set = running.shared.set.lock().unwrap();
+        for dir in ["/repo", "/repo/child"] {
+            assert!(set.add_dir(dir.into(), dir.into()));
+        }
+        let create =
+            notify::Event::new(notify::EventKind::Create(notify::event::CreateKind::Folder))
+                .add_path("/repo/child".into());
+        pending.merge(portable::changes(&create, &set.snapshot()));
+        assert!(set.remove_dir("/repo/child"));
+    }
+    running.rewatch(&mut pending);
+    let changes = resolve_changes_with(pending, &running.shared, &|_| None);
+    assert_eq!(changes.touched, ["/repo/child"]);
+    assert!(changes.report.contains(&"/repo".to_owned()));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_sibling_write_cannot_hide_a_registered_directory_removal() {
+    for edit_first in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let child = root.join("child");
+        std::fs::create_dir(&child).unwrap();
+        let (mut running, _rx) = registration(|| {});
+        running.shared = Arc::new(shared_watching(&root));
+        assert!(running
+            .shared
+            .set
+            .lock()
+            .unwrap()
+            .add_dir(to_canon(&child), child.clone()));
+        std::fs::remove_dir(&child).unwrap();
+        let mut pending = Pending::default();
+        for edit in [edit_first, !edit_first] {
+            pending.merge(if edit {
+                Batch {
+                    dirs: vec![to_canon(&root)],
+                    listing: plan::ListingChange {
+                        content_only: true,
+                        forced: false,
+                    },
+                    ..Batch::default()
+                }
+            } else {
+                Batch {
+                    subtrees: vec![to_canon(&child)],
+                    ..Batch::default()
+                }
+            });
+        }
+        running.rewatch(&mut pending);
+        assert!(pending.listing_change(&to_canon(&root)).forced);
+        let changes = resolve_changes(pending, &running.shared);
+        assert!(changes.report.contains(&to_canon(&root)));
+        assert!(changes.touched.contains(&to_canon(&root)));
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
 fn a_missing_directory_invalidates_open_files_without_reading_a_replacement() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

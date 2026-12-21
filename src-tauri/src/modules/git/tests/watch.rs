@@ -11,6 +11,7 @@ pub(super) struct FakeHost {
     before_watch: Arc<Mutex<Option<WatchAction>>>,
     refuse: Arc<std::sync::atomic::AtomicBool>,
     coverage_checks: Arc<std::sync::atomic::AtomicUsize>,
+    release_batches: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Host for FakeHost {
@@ -32,6 +33,10 @@ impl Host for FakeHost {
     }
 
     fn unwatch(&self, dirs: &[PathBuf]) {
+        if !dirs.is_empty() {
+            self.release_batches
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let mut watched = self.watched.lock().unwrap();
         for dir in dirs {
             watched.remove(dir);
@@ -120,6 +125,38 @@ fn subscribing_watches_the_tree_git_dirs_and_refs_and_unsubscribing_releases_eve
         host.watched.lock().unwrap().is_empty(),
         "no subscribers, no OS watches"
     );
+}
+
+#[test]
+fn disjoint_directory_removals_release_the_backend_once() {
+    let repo = TestRepo::new();
+    let mut updates = Updates::default();
+    for i in 0..=MAX_RESCANS_PER_FLUSH {
+        let path = repo.root.join(format!("dir{i}"));
+        std::fs::create_dir(&path).unwrap();
+        updates.paths.insert(to_canon(&path));
+        updates
+            .replacements
+            .insert(to_canon(&path), Replacement::Removed);
+    }
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    let before = engine.subscribe(key.clone(), layout.clone());
+    for path in &updates.paths {
+        std::fs::remove_dir(path).unwrap();
+    }
+    engine.flush(updates);
+    assert_eq!(events(&host), [vec!["worktree"]]);
+    let after = engine.subscribe(key, layout);
+    assert_eq!(
+        before.watched_dirs - after.watched_dirs,
+        MAX_RESCANS_PER_FLUSH as u32 + 1
+    );
+    assert_eq!(
+        host.release_batches
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    assert_eq!(engine.resyncs, 0);
 }
 
 #[test]

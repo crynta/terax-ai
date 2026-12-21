@@ -32,7 +32,7 @@ fn listing_change(event: &Event) -> ListingChange {
     }
 }
 
-fn changes(event: &Event, dirs: &DirSet) -> Batch {
+pub(super) fn changes(event: &Event, dirs: &DirSet) -> Batch {
     let mut batch = Batch {
         listing: listing_change(event),
         ..Batch::default()

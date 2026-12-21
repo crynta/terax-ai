@@ -213,11 +213,31 @@ fn external_changes_reach_live_scm_and_working_diffs() {
     scm::unsubscribe_decorations(handle, &id, "test");
     expect_idle(handle);
     check_linked_readers(handle, &receive);
+    check_deleted_file_teardown(handle, &repo);
     app.unlisten(listener);
     println!(
         "100 writes, {} burst events, none during idle, zero subscriptions left",
         1 + extra
     );
+}
+
+fn check_deleted_file_teardown(app: &AppHandle, repo: &TestRepo) {
+    use crate::modules::fs::watch::{fs_watch_add, fs_watch_remove};
+    repo.write("preview/file", "before\n");
+    let dir = repo.root.join("preview");
+    let paths = vec![to_canon(&dir)];
+    let files = Some(vec![to_canon(dir.join("file"))]);
+    block_on(fs_watch_add(
+        app.clone(),
+        paths.clone(),
+        files.clone(),
+        None,
+    ))
+    .unwrap();
+    assert!(!app.state::<FsWatchState>().idle_for_test());
+    std::fs::rename(dir, repo.root.join("retired")).unwrap();
+    block_on(fs_watch_remove(app.clone(), paths, files, None)).unwrap();
+    assert!(app.state::<FsWatchState>().idle_for_test());
 }
 
 fn expect_idle(app: &AppHandle) {
