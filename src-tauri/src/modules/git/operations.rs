@@ -515,32 +515,21 @@ pub fn push(
     let output = run_git(
         &repo.workspace,
         Some(&repo.git_path),
-        push_args(
-            &plan.remote,
-            &plan.branch,
-            &plan.destination,
-            plan.set_upstream,
-        ),
+        push_args(&plan.remote, &plan.tip, &plan.destination),
         NETWORK_TIMEOUT_SECS,
     )?;
     plan.confirm(&repo, &before, &output)
 }
 
-fn push_args(remote: &str, branch: &str, destination: &str, set_upstream: bool) -> Vec<String> {
-    let mut args = vec![
+fn push_args(remote: &str, tip: &str, destination: &str) -> Vec<String> {
+    vec![
         "push".into(),
         "--porcelain".into(),
         "--no-follow-tags".into(),
-    ];
-    if set_upstream {
-        args.push("--set-upstream".into());
-    }
-    args.extend([
         "--".into(),
         remote.into(),
-        format!("refs/heads/{branch}:refs/heads/{destination}"),
-    ]);
-    args
+        format!("{tip}^{{commit}}:refs/heads/{destination}"),
+    ]
 }
 
 const LOG_FORMAT: &str = "%H%x1f%an%x1f%ae%x1f%at%x1f%P%x1f%s";
@@ -1337,18 +1326,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn set_upstream_push_ends_option_parsing_before_the_names() {
-        let args = push_args("origin", "feature/x", "feature/x", true);
+    fn push_ends_option_parsing_before_the_destination_and_pinned_commit() {
+        let args = push_args("origin", "abcd123", "feature/x");
         assert_eq!(
             args,
             [
                 "push",
                 "--porcelain",
                 "--no-follow-tags",
-                "--set-upstream",
                 "--",
                 "origin",
-                "refs/heads/feature/x:refs/heads/feature/x"
+                "abcd123^{commit}:refs/heads/feature/x"
             ]
         );
         let dashes = args.iter().position(|a| a == "--").unwrap();

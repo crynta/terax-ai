@@ -201,12 +201,12 @@ enum Receipt {
 #[derive(PartialEq, Eq)]
 pub(super) struct Push {
     pub remote: String,
-    pub branch: String,
-    pub set_upstream: bool,
+    branch: String,
+    set_upstream: bool,
     pub destination: String,
     tracking: String,
     published: String,
-    tip: String,
+    pub tip: String,
     push_url: Vec<u8>,
 }
 
@@ -252,6 +252,14 @@ impl Push {
         }
         let settings = push_config(repo)?;
         let remote = if set_upstream {
+            if ["remote", "merge"]
+                .iter()
+                .any(|key| config_value(&settings, &format!("branch.{local}.{key}")).is_some())
+            {
+                return Err(GitError::Unsupported(
+                    "Check the branch's existing tracking settings before publishing.",
+                ));
+            }
             let remotes = branch::list_remotes(repo)?;
             branch::choose_push_remote(
                 config_value(&settings, &format!("branch.{local}.pushremote")),
@@ -323,27 +331,67 @@ impl Push {
         if self.set_upstream || receipt != Receipt::Updated {
             self.verify_destination(repo)?;
         }
+        self.verify_refs(repo, before, false)?;
+        if self.set_upstream {
+            if Self::plan(repo, before, true).map_err(|_| unconfirmed())? != *self {
+                return Err(unconfirmed());
+            }
+            before.confirm(repo).map_err(|_| unconfirmed())?;
+            let tracking = format!("--set-upstream-to={}", self.published);
+            let failed = || {
+                GitError::command(
+                "Branch published",
+                "Git could not confirm the upstream. Check tracking settings before pushing again",
+            )
+            };
+            run_ok(
+                repo,
+                os_args(["branch", &tracking, "--", &self.branch]),
+                "cannot set upstream",
+            )
+            .map_err(|_| failed())?;
+            self.verify_refs(repo, before, true).map_err(|_| failed())?;
+        }
+        Ok(GitPushResult {
+            remote: Some(self.remote.clone()),
+            branch: Some(self.destination.clone()),
+            pushed: receipt != Receipt::Current,
+        })
+    }
+
+    fn verify_refs(
+        &self,
+        repo: &ResolvedGitDirectory,
+        before: &Checkout,
+        installed: bool,
+    ) -> Result<()> {
         let tracking = self.published.as_str();
         let local = format!("refs/heads/{}", self.branch);
+        let format = if installed {
+            "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)%00%(upstream:remotename)%00%(upstream:remoteref)"
+        } else {
+            "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)"
+        };
         let refs = run_ok(
             repo,
-            os_args([
-                "for-each-ref",
-                "--sort=refname",
-                "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)",
-                &local,
-                tracking,
-            ]),
+            os_args(["for-each-ref", "--sort=refname", format, &local, tracking]),
             "cannot verify the published branch",
         )
         .map_err(|_| unconfirmed())?;
-        let upstream = if self.set_upstream {
-            tracking
+        let (local_row, remote_row) = if installed {
+            (
+                format!(
+                    "{local}\0{}\0{tracking}\0\0{}\0refs/heads/{}",
+                    self.tip, self.remote, self.destination
+                ),
+                format!("{tracking}\0{}\0\0\0\0", self.tip),
+            )
         } else {
-            &self.tracking
+            (
+                format!("{local}\0{}\0{}\0", self.tip, self.tracking),
+                format!("{tracking}\0{}\0\0", self.tip),
+            )
         };
-        let local_row = format!("{local}\0{}\0{upstream}\0", self.tip);
-        let remote_row = format!("{tracking}\0{}\0\0", self.tip);
         let rows = std::str::from_utf8(&refs.stdout).map_err(|_| unconfirmed())?;
         if refs.truncated
             || refs.timed_out
@@ -352,11 +400,7 @@ impl Push {
         {
             return Err(unconfirmed());
         }
-        Ok(GitPushResult {
-            remote: Some(self.remote.clone()),
-            branch: Some(self.destination.clone()),
-            pushed: receipt != Receipt::Current,
-        })
+        Ok(())
     }
 
     fn verify_destination(&self, repo: &ResolvedGitDirectory) -> Result<()> {
@@ -424,7 +468,7 @@ impl Push {
             .filter(|s| !s.is_empty())
             .ok_or_else(unconfirmed)?;
         if fields.next().is_some()
-            || source.strip_prefix("refs/heads/") != Some(self.branch.as_str())
+            || source.strip_suffix("^{commit}") != Some(self.tip.as_str())
             || dest.strip_prefix("refs/heads/") != Some(self.destination.as_str())
         {
             return Err(unconfirmed());
@@ -468,7 +512,7 @@ fn push_config(repo: &ResolvedGitDirectory) -> Result<String> {
             "config",
             "--null",
             "--get-regexp",
-            r"^(push\.default|remote\.pushdefault|branch\..*\.pushremote|remote\..*\.(push|fetch))$",
+            r"^(push\.default|remote\.pushdefault|branch\..*\.(pushremote|remote|merge)|remote\..*\.(push|fetch))$",
         ]),
     )?;
     if output.timed_out || output.truncated || !matches!(output.exit_code, Some(0 | 1)) {
@@ -522,7 +566,16 @@ fn published_ref(settings: &str, remote: &str, branch: &str) -> Option<String> {
         }
         matched = Some(reference);
     }
-    matched
+    let matched = matched?;
+    let owners = settings
+        .split_terminator('\0')
+        .filter_map(|row| row.split_once('\n'))
+        .filter(|(key, _)| key.starts_with("remote.") && key.ends_with(".fetch"))
+        .filter_map(|(_, value)| value.split_once(':'))
+        .filter(|(_, target)| *target == matched.as_str() || wildcard(target, &matched).is_some())
+        .take(2)
+        .count();
+    (owners == 1).then_some(matched)
 }
 
 fn push_branch(
@@ -628,19 +681,31 @@ mod tests {
         }
         let output = run_ok(
             &root,
-            os_args(super::super::push_args(
-                &plan.remote,
-                &plan.branch,
-                &plan.destination,
-                plan.set_upstream,
-            )),
+            os_args([
+                "push",
+                "--porcelain",
+                "--no-follow-tags",
+                "--set-upstream",
+                "--",
+                "origin",
+                "refs/heads/main:refs/heads/main",
+            ]),
             "fixture push",
         )
         .unwrap();
         swap(&plan.tip, &other);
 
         before.confirm(&root).unwrap();
-        assert_eq!(plan.receipt(&output).unwrap(), expected);
+        let flag = if expected == Receipt::Current {
+            b'='
+        } else {
+            b'*'
+        };
+        assert!(output
+            .stdout
+            .split(|byte| *byte == b'\n')
+            .any(|line| line.starts_with(&[flag, b'\t'])));
+        assert!(plan.receipt(&output).is_err());
         assert_eq!(git_in(&remote, &["rev-parse", "refs/heads/main"]), other);
         assert!(matches!(
             plan.confirm(&root, &before, &output),
@@ -694,15 +759,16 @@ mod tests {
         assert!(plan.verify_destination(&root).is_err());
         let output = run_ok(
             &root,
-            os_args(super::super::push_args("origin", "main", "main", true)),
+            os_args(super::super::push_args("origin", &plan.tip, "main")),
             "fixture push",
         )
         .unwrap();
         assert!(plan.confirm(&root, &before, &output).unwrap().pushed);
 
+        let plan = Push::plan(&root, &before, false).unwrap();
         let current = run_ok(
             &root,
-            os_args(super::super::push_args("origin", "main", "main", true)),
+            os_args(super::super::push_args("origin", &plan.tip, "main")),
             "fixture push",
         )
         .unwrap();
@@ -742,6 +808,13 @@ mod tests {
         let normal = "remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*\0";
         assert_eq!(map(custom).as_deref(), Some("refs/remotes/topics/topic"));
         assert_eq!(map(&format!("{normal}{custom}")), None);
+        let overlap = "remote.peer.fetch\n+refs/heads/*:refs/remotes/topics/*\0";
+        assert_eq!(map(&format!("{custom}{overlap}")), None);
+        let other = "remote.peer.fetch\n+refs/heads/*:refs/remotes/peer/*\0";
+        assert_eq!(
+            map(&format!("{custom}{other}")).as_deref(),
+            Some("refs/remotes/topics/topic")
+        );
         assert_eq!(
             map("remote.other.fetch\n+refs/heads/*:refs/remotes/other/*\0"),
             None
@@ -764,7 +837,7 @@ mod tests {
             push_url: b"fixture".to_vec(),
             set_upstream: false,
         };
-        let update = b" \trefs/heads/main:refs/heads/topic\t0123abc..fedcba9\n";
+        let update = b" \tfedcba9^{commit}:refs/heads/topic\t0123abc..fedcba9\n";
         let mut output = GitOutput {
             stdout: update.to_vec(),
             stderr: vec![],
@@ -784,11 +857,13 @@ mod tests {
         output.exit_code = Some(0);
         for stdout in [
             b"".as_slice(),
-            b"*\trefs/heads/main:refs/heads/peer\tok\n",
+            b"*\trefs/heads/main:refs/heads/topic\t[new branch]\n",
+            b"*\tdeadbeef^{commit}:refs/heads/topic\t[new branch]\n",
+            b"*\tfedcba9^{commit}:refs/heads/peer\tok\n",
             b"*\trefs/heads/other:refs/heads/topic\tok\n",
-            b" \trefs/heads/main:refs/heads/topic\t0123abc..1234567\n",
-            b"=\trefs/heads/main:refs/heads/topic\t\n",
-            b"*\trefs/heads/main:refs/heads/topic\t[new branch]\tunexpected\n",
+            b" \tfedcba9^{commit}:refs/heads/topic\t0123abc..1234567\n",
+            b"=\tfedcba9^{commit}:refs/heads/topic\t\n",
+            b"*\tfedcba9^{commit}:refs/heads/topic\t[new branch]\tunexpected\n",
         ] {
             output.stdout = stdout.to_vec();
             assert!(plan.receipt(&output).is_err());
@@ -797,18 +872,18 @@ mod tests {
         assert!(plan.receipt(&output).is_err());
         output.exit_code = Some(1);
         for line in [
-            "!\trefs/heads/main:refs/heads/topic\t[remote failure] (remote failed to report status)",
-            "!\trefs/heads/main:refs/heads/topic\t[remote rejected] (",
-            "!\trefs/heads/main:refs/heads/topic\t[rejected] (partial\n",
-            "!\trefs/heads/main:refs/heads/peer\t[rejected] (stale info)",
-            "!\trefs/heads/main:refs/heads/topic\t",
+            "!\tfedcba9^{commit}:refs/heads/topic\t[remote failure] (remote failed to report status)",
+            "!\tfedcba9^{commit}:refs/heads/topic\t[remote rejected] (",
+            "!\tfedcba9^{commit}:refs/heads/topic\t[rejected] (partial\n",
+            "!\tfedcba9^{commit}:refs/heads/peer\t[rejected] (stale info)",
+            "!\tfedcba9^{commit}:refs/heads/topic\t",
         ] {
             output.stdout = line.as_bytes().to_vec();
             assert!(matches!(plan.receipt(&output), Err(GitError::CommandFailed { context: "Push not confirmed", .. })));
         }
         for status in ["[rejected]", "[remote rejected]"] {
-            output.stdout =
-                format!("!\trefs/heads/main:refs/heads/topic\t{status} (refused)\n").into_bytes();
+            output.stdout = format!("!\tfedcba9^{{commit}}:refs/heads/topic\t{status} (refused)\n")
+                .into_bytes();
             assert!(matches!(
                 plan.receipt(&output),
                 Err(GitError::CommandFailed {
