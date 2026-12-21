@@ -11,6 +11,83 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  native-metadata-pair:
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 1730 && github.event.pull_request.head.repo.full_name == 'mydd7/terax-ai'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: mydd7/terax-ai
+          ref: f12fabf35bbdc46a636b4f191dcf8b4c3e1fadf5
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          path: candidate
+          persist-credentials: false
+          sparse-checkout: |
+            .github/native-pair
+            src-tauri/src/modules/pty/native
+            src-tauri/src/modules/pty/tests
+
+      - name: Verify the two model revisions
+        run: |
+          set -euo pipefail
+          model=src-tauri/src/modules/pty/native/model.rs
+          tests=src-tauri/src/modules/pty/tests/native_model.rs
+          test "$(git hash-object "$model")" = 4e0d99e56592d56ec52d1b426ff8caf350b6b129
+          test "$(git hash-object "$tests")" = b86e2f70a7e59b1675da078b95d942317f7256d0
+          test "$(git hash-object "candidate/$model")" = 78ac81d7a4228be429f289cc5fa3cd023c1af58c
+          test "$(git hash-object "candidate/$tests")" = 0021a7c23427cccd3404bcbd0de8b9a484319b93
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev
+
+      - uses: ./.github/actions/native-vt
+        with:
+          platform: ubuntu-24.04
+          target: x86_64-unknown-linux-gnu
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+
+      - name: Build both optimized test binaries
+        working-directory: src-tauri
+        env:
+          CARGO_PROFILE_TEST_OPT_LEVEL: s
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: 'true'
+          CARGO_PROFILE_TEST_OVERFLOW_CHECKS: 'true'
+          CARGO_PROFILE_TEST_INCREMENTAL: 'false'
+        run: |
+          set -euo pipefail
+          model=src/modules/pty/native/model.rs
+          tests=src/modules/pty/tests/native_model.rs
+          install -m 644 ../candidate/.github/native-pair/native_metadata_pair.rs src/modules/pty/tests/
+          for arm in A B; do
+            if [[ "$arm" == B ]]; then
+              install -m 644 "../candidate/src-tauri/$model" "$model"
+              install -m 644 "../candidate/src-tauri/$tests" "$tests"
+            fi
+            printf '\ninclude!("native_metadata_pair.rs");\n' >> "$tests"
+            cargo test --locked -p terax --lib --features native-vt --no-run --message-format=json-render-diagnostics |
+              jq -ers '[.[] | select(.reason=="compiler-artifact" and .target.name=="terax_lib" and .profile.test and .executable!=null) | .executable] | if length==1 then .[0] else error("expected one test executable") end' > "$RUNNER_TEMP/$arm.path"
+            install -m 755 "$(cat "$RUNNER_TEMP/$arm.path")" "$RUNNER_TEMP/$arm"
+          done
+
+      - name: Compare native metadata and idle queue counts
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/measurements"
+          cd "$RUNNER_TEMP/measurements"
+          python3 -I -B "$GITHUB_WORKSPACE/candidate/.github/native-pair/pair.py" "$RUNNER_TEMP/A" "$RUNNER_TEMP/B"
+
   frontend:
     runs-on: ubuntu-latest
     steps:
