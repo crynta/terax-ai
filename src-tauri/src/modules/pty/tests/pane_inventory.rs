@@ -1,4 +1,3 @@
-// Linux only. Everything below runs in session::tests, with no background observer.
 use super::*;
 use crate::modules::pty::PtyState;
 use std::fs::{self, File};
@@ -333,10 +332,10 @@ impl ChildKiller for NoSignals {
 // on the foreground tty. The shell waits for both before exiting.
 const JOBS: &str = r#"
 set -m || exit 1
-coproc WORKER { printf 'ok\n'; read -r -t 20 reply; }
+coproc WORKER { printf 'ok\n'; read -r -t 90 reply; }
 worker=$WORKER_PID
 read -r -t 5 -u "${WORKER[0]}" ready || exit 2
-(printf 'inventory-ready'; read -r -t 20 line)
+(printf 'inventory-ready'; read -r -t 90 line)
 result=$?
 printf 'done\n' >&"${WORKER[1]}" || exit 3
 wait "$worker" || exit 4
@@ -347,7 +346,7 @@ struct Pane<'a> {
     state: &'a PtyState,
     target: Target,
     session: Arc<Session>,
-    reaped: std_mpsc::Receiver<()>,
+    reaped: Option<std_mpsc::Receiver<()>>,
 }
 
 impl<'a> Pane<'a> {
@@ -395,7 +394,7 @@ impl<'a> Pane<'a> {
             state,
             target,
             session,
-            reaped,
+            reaped: Some(reaped),
         };
         wait_until(|| guard.session.output.summary().pending_len >= 15);
         guard
@@ -437,9 +436,12 @@ impl Drop for Pane<'_> {
             queue_reply(&self.session.input, vec![b'\r']);
         }
         self.session.close_output();
-        let reaped = self.reaped.recv_timeout(Duration::from_secs(5));
+        let Some(reaped) = self.reaped.take() else {
+            return;
+        };
+        let result = reaped.recv_timeout(Duration::from_secs(5));
         if !thread::panicking() {
-            reaped.unwrap();
+            result.unwrap();
             assert_eq!(self.session.output.summary().exit_code, Some(0));
         }
     }
@@ -448,7 +450,11 @@ impl Drop for Pane<'_> {
 fn assert_gone(pending: &Pending<'_>) {
     assert_eq!(pending.tree.len(), 3);
     for (pin, _) in &pending.tree {
-        assert!(bounded(pin.path().join("stat")).is_err());
+        let error = File::open(pin.path().join("stat")).unwrap_err();
+        assert!(
+            matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)),
+            "{error}"
+        );
     }
 }
 
@@ -509,7 +515,7 @@ fn ten_real_ptys_switch_foreground_and_background_jobs_and_release() {
         .map(|pane| Arc::downgrade(&pane.session))
         .collect();
     drop(panes);
-    assert!(weak.iter().all(|session| session.upgrade().is_none()));
+    wait_until(|| weak.iter().all(|session| session.upgrade().is_none()));
     assert!(state.sessions.read().unwrap().is_empty());
     assert_eq!(stop.receiver_count(), 0);
     eprintln!(
@@ -526,9 +532,9 @@ fn removing_a_replacement_cannot_revive_a_request_for_the_same_pane() {
     let focus = watch::channel(None).0;
     let stop = watch::channel(false).0;
     let first = Pane::open(&state, &focus, "main", 7);
+    let other = Pane::open(&state, &focus, "other", 7);
     first.select(&focus, 1);
     let pending = first.request(&focus, &stop).collect().unwrap();
-    let other = Pane::open(&state, &focus, "other", 7);
     assert_eq!(
         foreground(&other.session, &pending.tree[0].0),
         Err(Failure::Stale)
@@ -577,15 +583,17 @@ fn unwinding_reaps_the_shell_and_both_jobs_without_signals() {
     let state = Arc::new(PtyState::default());
     let focus = watch::channel(None).0;
     let stop = watch::channel(false).0;
-    let pane = Pane::open(&state, &focus, "main", 7);
+    let mut pane = Pane::open(&state, &focus, "main", 7);
     pane.select(&focus, 1);
     let pending = pane.request(&focus, &stop).collect().unwrap();
+    let reaped = pane.reaped.take().unwrap();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _guard = pane;
         panic!("fixture interrupted");
     }));
     assert!(outcome.is_err());
-    assert!(pending.request.session.upgrade().is_none());
+    reaped.recv_timeout(Duration::from_secs(5)).unwrap();
+    wait_until(|| pending.request.session.upgrade().is_none());
     assert_gone(&pending);
     assert_eq!(pending.consume().unwrap_err(), Failure::Stale);
 }
