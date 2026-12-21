@@ -226,9 +226,16 @@ fn command_guard_handles_controls_destructive_operations_and_normal_commands() {
         "diskutil eraseDisk placeholder",
     ] {
         assert!(security::check_shell_command(cmd).is_err(), "{cmd:?}");
+        if cmd.ends_with("/*") {
+            for suffix in [">output", ">>output", "<input"] {
+                let redirected = format!("{cmd}{suffix}");
+                assert!(security::check_shell_command(&redirected).is_err());
+            }
+        }
     }
     for cmd in [
         "printf hello",
+        "printf hello>output",
         "cargo test --locked",
         "pnpm check-types",
         "rm -rf /tmp/build-dir",
