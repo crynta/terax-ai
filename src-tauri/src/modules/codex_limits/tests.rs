@@ -647,6 +647,20 @@ fn a_delayed_read_can_identify_a_previously_ambiguous_update() {
 }
 
 #[test]
+fn an_unnamed_notification_stays_private_until_a_read_identifies_its_bucket() {
+    let update = json!({"rateLimits": {"primary": {"usedPercent": 75}}});
+    let result = json!({"rateLimits": {"limitId": "b", "primary": {"usedPercent": 8}}});
+    let mut limits = Limits::default();
+    assert!(feed(&mut limits, UPDATED, NOW + 2, &update));
+    assert!(limits.primary().is_none());
+    assert!(limits.buckets().is_empty());
+    assert!(feed(&mut limits, READ, NOW + 1, &result));
+    let b = limits.buckets()["b"].primary.unwrap();
+    assert_eq!((b.used_percent, b.observed_at_ms), (75, NOW + 2));
+    assert_eq!(limits.buckets().len(), 1);
+}
+
+#[test]
 fn a_legacy_primary_is_not_an_unassigned_update() {
     let update = json!({"rateLimits": {"primary": {"usedPercent": 75}}});
     let named = json!({"rateLimits": {"limitId": "b", "primary": {"usedPercent": 8}}});
