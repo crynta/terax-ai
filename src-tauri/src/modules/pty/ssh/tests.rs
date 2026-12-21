@@ -221,6 +221,14 @@ impl Terminal {
         self.output.bytes.clear();
     }
 
+    async fn expect_local_shell(&mut self) {
+        #[cfg(windows)]
+        self.write(b"echo shell-%SHELL_PROOF%\r").await;
+        #[cfg(unix)]
+        self.write(b"echo shell-$SHELL_PROOF\r").await;
+        self.expect("shell-retained");
+    }
+
     fn assert_reaped(&self) {
         self.reaped.recv_timeout(self.remaining()).unwrap();
         assert!(!self
@@ -324,7 +332,8 @@ fn closing_while_the_client_starts_never_publishes_the_session() {
 
 #[tokio::test]
 async fn a_closed_shell_cannot_target_a_dedicated_pane_on_the_same_stream() {
-    let shell = Terminal::open("typed");
+    let mut shell = Terminal::open("typed");
+    shell.expect_local_shell().await;
     let state = shell.state.clone();
     let token = shell.origin.token;
     assert_eq!(shell.local_target().unwrap().pty_id, shell.origin.id);
@@ -551,11 +560,7 @@ async fn only_a_client_started_inside_a_shell_returns_to_that_shell() {
     assert_eq!(shell.local_target().unwrap().pty_id, shell.origin.id);
     shell.write(b"leave\r").await;
     shell.expect("disconnected");
-    #[cfg(windows)]
-    shell.write(b"echo shell-%SHELL_PROOF%\r").await;
-    #[cfg(unix)]
-    shell.write(b"echo shell-$SHELL_PROOF\r").await;
-    shell.expect("shell-retained");
+    shell.expect_local_shell().await;
     assert_eq!(shell.local_target().unwrap().pty_id, shell.origin.id);
     shell.write(b"exit 0\r").await;
     shell.finish(0);
