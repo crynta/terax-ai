@@ -572,17 +572,17 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             facts.kind,
             HookKind::Stop | HookKind::StopFailure | HookKind::SessionEnd | HookKind::Interrupt
         );
-    let repeated_start = facts.kind == HookKind::SessionStart
-        && starts_session
-        && (!replacement || facts.session_id.is_none());
-    if (ambiguous_end || repeated_start)
-        && previous.is_some_and(|agent| {
-            agent
+    if previous.is_some_and(|agent| {
+        let repeated_start = facts.kind == HookKind::SessionStart
+            && starts_session
+            && agent.agent == name
+            && agent.session_id == facts.session_id;
+        (ambiguous_end || repeated_start)
+            && agent
                 .pending_permissions
                 .iter()
                 .any(|request| request.request_id.is_some())
-        })
-    {
+    }) {
         return false;
     }
     // Hook times are host wall time. A regression makes freshness uncertain, but cannot
