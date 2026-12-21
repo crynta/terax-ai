@@ -2,7 +2,7 @@
   "version": "0.9.0",
   "hashes": {
     "x86_64-linux": "sha256-f38GUryeYZXU/+GsFMQVM1o9K55ak2Ig8YiGzRQPffU=",
-    "x86_64-darwin": "sha256-",
-    "aarch64-darwin": "sha256-"
+    "x86_64-darwin": "sha256-EF89IjMvrMuJ1ZzuV4TorRCqdzzAsAxybASkmEg2YQQ=",
+    "aarch64-darwin": "sha256-e4YYP7nI00danY9ApO+4mIPrkXtRGTiNJu1L9K2CRCE="
   }
 }

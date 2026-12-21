@@ -271,6 +271,7 @@ export const SHORTCUTS: Shortcut[] = buildShortcuts(IS_MAC);
 export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   "General",
   "Tabs",
+  "Spaces",
   "Panes",
   "Terminal",
   "View",

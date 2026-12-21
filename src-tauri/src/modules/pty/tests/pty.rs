@@ -75,6 +75,39 @@ fn reloading_a_page_stops_its_terminals_streaming_but_leaves_them_for_pty_close_
     }
 }
 
+#[test]
+fn closing_all_ptys_spares_other_webviews_and_drops_only_the_callers_opens() {
+    let state = Arc::new(PtyState::default());
+    let main = open(&state, 1, "main");
+    open(&state, 2, "settings");
+    state
+        .begin_open(3, Arc::from("main"), None, || true)
+        .unwrap();
+    state
+        .begin_open(4, Arc::from("settings"), None, || true)
+        .unwrap();
+
+    assert_eq!(state.close_all("main"), 1);
+    {
+        let sessions = state.sessions.read().unwrap();
+        assert!(!sessions.contains_key(&1));
+        assert!(sessions.contains_key(&2));
+    }
+    {
+        let pending = state.pending_opens.lock().unwrap();
+        assert!(!pending.contains_key(&3));
+        assert!(pending.contains_key(&4));
+    }
+    assert!(state
+        .finish_open(3, &main, || panic!("published after close_all"))
+        .is_err());
+
+    state.pending_opens.lock().unwrap().remove(&4);
+    if let Some(session) = state.take(2) {
+        reap(2, session, "test cleanup");
+    }
+}
+
 #[tokio::test]
 async fn a_pane_resolves_to_its_newest_live_terminal_only() {
     let state = Arc::new(PtyState::default());
@@ -141,6 +174,29 @@ fn provisional_pane_cleanup_disarms_only_its_own_pending_opens() {
     assert!(!pending.contains_key(&1));
     assert!(pending.contains_key(&2));
     assert!(pending.contains_key(&3));
+}
+
+#[test]
+fn reloading_a_page_invalidates_its_pending_opens_before_publication() {
+    let state = Arc::new(PtyState::default());
+    let session = open(&state, 1, "survivor");
+    state
+        .begin_open(2, Arc::from("main"), None, || true)
+        .unwrap();
+    state
+        .begin_open(3, Arc::from("survivor"), None, || true)
+        .unwrap();
+
+    state.reset_webview("main");
+    assert!(state
+        .finish_open(2, &session, || panic!("published after reload"))
+        .is_err());
+    assert!(state.pending_opens.lock().unwrap().contains_key(&3));
+
+    state.pending_opens.lock().unwrap().remove(&3);
+    if let Some(session) = state.take(1) {
+        reap(1, session, "test cleanup");
+    }
 }
 
 #[test]

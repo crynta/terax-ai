@@ -80,7 +80,10 @@ export async function resolveLanguage(
   const result: LanguageResult = {
     ext: await def.loader(),
     name: def.name,
-    id: def.extensions[0] ?? "",
+    id:
+      key === "ext:mdx" || key === "ext:xhtml"
+        ? key.slice(4)
+        : (def.extensions[0] ?? ""),
   };
   cache.set(key, result);
   return result;

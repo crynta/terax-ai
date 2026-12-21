@@ -20,7 +20,8 @@ export type Row =
       error: boolean;
     };
 
-export const rowKey = (row: Row) => `${row.kind}:${row.path}`;
+export const rowKey = (row: Pick<Row, "kind" | "path">) =>
+  `${row.kind}:${row.path}`;
 
 export type TreeRows = ReturnType<typeof treeRows>;
 

@@ -841,16 +841,19 @@ pub fn commit_files(
     let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
     ensure_git_available(&repo_root.workspace)?;
     if !sha_is_safe(sha) {
-        return Err(GitError::command("git diff-tree", "invalid commit sha"));
+        return Err(GitError::command("git show", "invalid commit sha"));
     }
 
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
         [
-            OsStr::new("diff-tree"),
-            OsStr::new("--no-commit-id"),
-            OsStr::new("-r"),
+            OsStr::new("show"),
+            OsStr::new("--no-color"),
+            OsStr::new("--no-show-signature"),
+            OsStr::new("--format="),
+            OsStr::new("-m"),
+            OsStr::new("--first-parent"),
             OsStr::new("-z"),
             OsStr::new("--name-status"),
             OsStr::new("--numstat"),
@@ -858,7 +861,7 @@ pub fn commit_files(
         ],
         DEFAULT_TIMEOUT_SECS,
     )?;
-    ensure_success(&output, "git diff-tree failed")?;
+    ensure_success(&output, "git show <commit> failed")?;
 
     let (name_status_bytes, numstat_bytes) = split_name_status_numstat(&output.stdout);
     let mut files = parse_diff_tree_name_status(name_status_bytes);

@@ -31,6 +31,26 @@ function pane(initial = "") {
   };
 }
 
+it.each([{ isComposing: true }, { keyCode: 229 }])(
+  "keeps the preview draft and focus during composition (%o)",
+  (composition) => {
+    const ui = pane();
+    const input = ui.getByPlaceholderText("http://localhost:3000");
+    fireEvent.input(input, { target: { value: "localhost:4321" } });
+    flush();
+    for (const key of ["Enter", "Escape"]) {
+      expect(fireEvent.keyDown(input, { key, ...composition })).toBe(true);
+      flush();
+      expect(ui.url()).toBe("");
+      expect(document.activeElement).toBe(input);
+      expect((input as HTMLInputElement).value).toBe("localhost:4321");
+    }
+    fireEvent.keyDown(input, { key: "Enter" });
+    flush();
+    expect(ui.url()).toBe("http://localhost:4321");
+  },
+);
+
 it("focuses a blank address, submits a normalized URL and reloads an unchanged URL in a fresh sandbox", () => {
   const ui = pane();
   const input = ui.getByPlaceholderText("http://localhost:3000");

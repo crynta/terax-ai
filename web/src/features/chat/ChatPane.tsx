@@ -9,7 +9,11 @@ import type {
   WorkspaceEnv,
 } from "@/core/commands";
 import { cn } from "@/core/utils";
-import { getModelContextLimit, type ProviderId } from "@/features/chat/config";
+import {
+  endpointContextLimit,
+  getModelContextLimit,
+  type ProviderId,
+} from "@/features/chat/config";
 import { Button } from "@/ui/button";
 import { Popover } from "@/ui/Popover";
 import { DropdownMenu } from "@/ui/menu-popup";
@@ -305,8 +309,13 @@ export default function ChatPane(props: ChatPaneProps) {
     try {
       await client().aiSessionDeleteConversation(id);
       const result = await refreshSessions();
-      if (result && id === sessionId()) {
-        const next = result.activeId ?? result.sessions[0]?.id;
+      if (disposed) return;
+      if (id === sessionId()) {
+        const load = listLoad;
+        const latest = result ?? (await client().aiSessionList());
+        if (disposed) return;
+        if (!result && load === listLoad) setSessions(latest);
+        const next = latest.activeId ?? latest.sessions[0]?.id;
         if (next) setSessionId(next);
         else {
           const created = await client().aiSessionCreate(true);
@@ -1134,7 +1143,9 @@ function ChatSession(
           }
           limit={getModelContextLimit(
             modelId(),
-            props.settings?.openaiCompatibleContextLimit ?? undefined,
+            endpointContextLimit(modelId(), props.settings?.customEndpoints) ??
+              props.settings?.openaiCompatibleContextLimit ??
+              undefined,
           )}
         />
       </Portal>

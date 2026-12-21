@@ -42,6 +42,7 @@ vi.mock("../TerminalPane", () => ({
   TerminalPane(props: ComponentProps<typeof TerminalPane>) {
     onSettled(() => {
       props.registerHandle?.(props.leafId, handle);
+      props.onPty?.(88);
       props.onSearchReady?.(props.leafId, search);
       props.onCwd?.(props.leafId, "/work");
       return () => props.registerHandle?.(props.leafId, null);
@@ -114,6 +115,7 @@ it("routes shell actions to the registered leaf and rechecks focus after looking
     cwd: "/work",
   });
 
+  expect(capabilities.ptyId).toBe(88);
   vi.mocked(ghosttyPtyIdForLeaf).mockReturnValue(88);
   shell.mockResolvedValue("cmd.exe");
   handle.writeAtPrompt.mockResolvedValue(true);

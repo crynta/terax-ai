@@ -205,6 +205,7 @@ function highlightStream(
 
     const stream = new StringStream(line, 2, 2, 0);
     while (!stream.eol()) {
+      stream.start = stream.pos;
       const start = stream.pos;
       let tag: string | null = null;
       try {

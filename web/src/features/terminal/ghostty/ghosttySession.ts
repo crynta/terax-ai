@@ -69,6 +69,7 @@ const DEFAULT_ROWS = 24;
 type Callbacks = {
   onModel?: (model: GhosttyTerminalModelApi | null) => void;
   onError?: (error: GhosttySessionFailure | null) => void;
+  onPty?: (id: number | undefined) => void;
   onSearchReady?: (search: TerminalSearchController) => void;
   onExit?: (code: number) => void;
   onCwd?: (cwd: string) => void;
@@ -188,6 +189,7 @@ export function mountGhosttySession(options: Attachment) {
   session.tabId = options.tabId;
   session.container = container;
   session.callbacks = callbacks;
+  callbacks.onPty?.(session.pty?.id);
   callbacks.onModel?.(session.model);
   callbacks.onError?.(sessionFailure(session));
   if (session.surface) {
@@ -475,6 +477,7 @@ async function respawnGhosttySession(
   const session = sessions.get(leafId);
   if (!session || session.disposed) return false;
   session.generation += 1;
+  session.callbacks.onPty?.(undefined);
   session.writer.detach();
   disposeSessionPresentation(session);
   await session.pty?.close();
@@ -891,6 +894,7 @@ async function initializeSessionGeneration(
         session.writer.detach();
         session.writer.clear();
         session.pty = null;
+        session.callbacks.onPty?.(undefined);
         session.callbacks.onExit?.(code);
       },
     },
@@ -912,6 +916,7 @@ async function initializeSessionGeneration(
   }
   mark("ptyReadyMs");
   session.pty = pty;
+  session.callbacks.onPty?.(pty.id);
   flushFit?.();
   session.writer.attach(pty);
   if (

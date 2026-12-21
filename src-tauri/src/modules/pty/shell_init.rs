@@ -822,6 +822,7 @@ mod windows {
             }
             (ShellKind::Fish, WslShellIntegration::Fish) => {
                 args.push("env".to_string());
+                args.push("TERAX_TERMINAL=1".to_string());
                 args.push("fish_features=no-mark-prompt".to_string());
                 args.push(shell_path.to_string());
                 args.push("-i".to_string());
@@ -1140,6 +1141,7 @@ mod windows {
                     "/home/vinicios/repo".to_string(),
                     "--exec".to_string(),
                     "env".to_string(),
+                    "TERAX_TERMINAL=1".to_string(),
                     "fish_features=no-mark-prompt".to_string(),
                     "/usr/bin/fish".to_string(),
                     "-i".to_string(),
