@@ -51,7 +51,8 @@ fn literal_index_commands_clear_inherited_case_folding_only_in_the_child() {
                 args.insert(0, "--literal-pathspecs".into());
             }
             harden_inspection(&mut args);
-            let child = super::build_git_command(&workspace, None, &args).unwrap();
+            let mut child = super::build_git_command(&workspace, None, &args).unwrap();
+            super::strip_inherited_git_env(&mut child, &args);
             let removed = child
                 .get_envs()
                 .any(|(name, value)| name == "GIT_ICASE_PATHSPECS" && value.is_none());
