@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -420,13 +420,15 @@ fn tracked_output(
     scope: &ResolvedScope,
     pathspecs: &[String],
     flags: &[&str],
+    timeout_secs: u64,
+    output_limit: usize,
 ) -> Result<GitOutput> {
     let output = run_git_capped(
         &repo.workspace,
         Some(&repo.git_path),
         diff_command(flags, scope, pathspecs),
-        DEFAULT_TIMEOUT_SECS,
-        SUMMARY_CAP_BYTES,
+        timeout_secs,
+        output_limit,
     )?;
     if !output.truncated {
         ensure_success(&output, "git diff failed")?;
@@ -441,7 +443,14 @@ fn tracked_summary(
     scope: &ResolvedScope,
     pathspecs: &[String],
 ) -> Result<(Vec<DiffFileSummary>, bool)> {
-    let output = tracked_output(repo, scope, pathspecs, &["--raw", "--numstat", "-z"])?;
+    let output = tracked_output(
+        repo,
+        scope,
+        pathspecs,
+        &["--raw", "--numstat", "-z"],
+        DEFAULT_TIMEOUT_SECS,
+        SUMMARY_CAP_BYTES,
+    )?;
     let (mut files, incomplete) =
         diff::review_listing(&output.stdout, scope.untracked && !output.truncated);
     if scope.untracked && !output.truncated && !incomplete {
@@ -451,7 +460,7 @@ fn tracked_summary(
 }
 
 // Binary numstats use two dashes for both touched and changed files. Only
-// changed files get a patch header. Verify them in one capped read.
+// changed files get a patch header.
 fn verify_binary_changes(
     repo: &ResolvedGitDirectory,
     scope: &ResolvedScope,
@@ -465,17 +474,50 @@ fn verify_binary_changes(
     if paths.is_empty() {
         return Ok(());
     }
-    let output = tracked_output(
-        repo,
-        scope,
-        &paths,
-        &["--patch", "--no-prefix", "--no-renames"],
-    )?;
-    if output.truncated {
-        return Err(incomplete_diff());
+    let deadline = Instant::now() + Duration::from_secs(DEFAULT_TIMEOUT_SECS);
+    let mut remaining = SUMMARY_CAP_BYTES;
+    let mut rest = paths.as_slice();
+    let mut touched = BTreeSet::new();
+    while !rest.is_empty() {
+        // Leave room for the executable, options and WSL on Windows.
+        let mut bytes = 0;
+        let count = rest
+            .iter()
+            .take_while(|path| {
+                bytes += path.len() + 3 + path.matches(['"', '\\']).count();
+                bytes <= 24 * 1024
+            })
+            .count();
+        if count == 0 || remaining == 0 {
+            return Err(incomplete_diff());
+        }
+        let (batch, next) = rest.split_at(count);
+        let seconds = deadline.saturating_duration_since(Instant::now()).as_secs();
+        if seconds == 0 {
+            return Err(GitError::TimedOut("git diff"));
+        }
+        let output = tracked_output(
+            repo,
+            scope,
+            batch,
+            &["--patch", "--no-prefix", "--no-renames"],
+            seconds,
+            remaining,
+        )?;
+        if output.truncated {
+            return Err(incomplete_diff());
+        }
+        remaining -= output.stdout.len();
+        touched.extend(touched_binaries(batch, &output.stdout)?);
+        rest = next;
     }
+    files.retain(|file| !file.binary || !touched.contains(file.path.as_str()));
+    Ok(())
+}
+
+fn touched_binaries<'a>(paths: &'a [String], output: &[u8]) -> Result<BTreeSet<&'a str>> {
     let mut touched: BTreeSet<_> = paths.iter().map(String::as_str).collect();
-    for patch in parse_unified(&output.stdout) {
+    for patch in parse_unified(output) {
         let mut lines = patch.header.split(|b| *b == b'\n');
         let pair = lines
             .next()
@@ -499,8 +541,7 @@ fn verify_binary_changes(
             return Err(incomplete_diff());
         }
     }
-    files.retain(|file| !file.binary || !touched.contains(file.path.as_str()));
-    Ok(())
+    Ok(touched)
 }
 
 /// Untracked, non-ignored files from the top-level, and whether the list was cut.
