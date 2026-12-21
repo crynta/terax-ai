@@ -239,9 +239,14 @@ impl Snapshot {
         }
     }
 
+    fn bind_primary(&self, update: &mut Update) {
+        if update.id.is_none() && self.unambiguous_primary() {
+            update.id.clone_from(&self.primary_id);
+        }
+    }
+
     fn resolves(&self, update: &Update) -> bool {
-        !update.anonymous
-            || self.unambiguous_primary() && (update.id.is_none() || update.id == self.primary_id)
+        !update.anonymous || self.unambiguous_primary() && update.id == self.primary_id
     }
 
     fn apply(&mut self, id: Option<String>, patch: &Changes, same_read: bool) -> bool {
@@ -320,7 +325,7 @@ impl Limits {
         if method == UPDATED {
             let update = Update {
                 anonymous: id.is_none(),
-                id: id.or_else(|| self.current.primary_id.clone()),
+                id,
                 changes: Changes::parse(raw, at_ms),
             };
             return !update.changes.is_empty() && self.update(update).unwrap_or(false);
@@ -360,13 +365,11 @@ impl Limits {
     }
 
     fn update(&mut self, mut update: Update) -> Option<bool> {
-        if update.anonymous && update.id.is_none() {
-            update.id.clone_from(&self.current.primary_id);
-        }
         let index = self
             .updates
             .partition_point(|item| item.changes.at <= update.changes.at);
         let observed = if index == self.updates.len() {
+            self.current.bind_primary(&mut update);
             let resolved = self.current.resolves(&update);
             if resolved
                 && !Arc::make_mut(&mut self.current).apply(
@@ -380,12 +383,12 @@ impl Limits {
             resolved || self.read_at_ms.is_none() && self.current.by_id.len() == 1
         } else {
             let mut view = self.initial.as_ref().clone();
-            let mut ordered = self
-                .updates
-                .range(..index)
-                .chain([&update])
-                .chain(self.updates.range(index..));
-            if !ordered.all(|item| view.replay(item)) {
+            if !self.updates.range(..index).all(|item| view.replay(item)) {
+                return None;
+            }
+            // Only buckets known at the observation time can identify this update.
+            view.bind_primary(&mut update);
+            if !view.replay(&update) || !self.updates.range(index..).all(|item| view.replay(item)) {
                 return None;
             }
             let changed = view != *self.current;

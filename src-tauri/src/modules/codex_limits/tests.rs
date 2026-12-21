@@ -648,13 +648,20 @@ fn a_delayed_read_can_identify_a_previously_ambiguous_update() {
 
 #[test]
 fn a_delayed_read_cannot_retarget_an_unnamed_event_to_a_different_primary() {
-    let mut limits = read(&json!({"rateLimits": {"limitId": "a"}}));
     let update = json!({"rateLimits": {"primary": {"usedPercent": 75}}});
     let result = json!({"rateLimits": {"limitId": "b", "primary": {"usedPercent": 8}}});
-    assert!(feed(&mut limits, UPDATED, NOW + 2, &update));
-    assert!(feed(&mut limits, READ, NOW + 1, &result));
-    assert_eq!(limits.primary().unwrap().primary.unwrap().used_percent, 8);
-    assert_eq!(limits.buckets().len(), 1);
+    for future_bucket in [false, true] {
+        let mut limits = read(&json!({"rateLimits": {"limitId": "a"}}));
+        if future_bucket {
+            let label = json!({"rateLimits": {"limitId": "b", "limitName": "Standard"}});
+            assert!(feed(&mut limits, UPDATED, NOW + 3, &label));
+        }
+        assert!(feed(&mut limits, UPDATED, NOW + 2, &update));
+        assert_eq!(limits.buckets()["a"].primary.unwrap().used_percent, 75);
+        assert!(feed(&mut limits, READ, NOW + 1, &result));
+        assert_eq!(limits.primary().unwrap().primary.unwrap().used_percent, 8);
+        assert_eq!(limits.buckets().len(), 1);
+    }
 }
 
 #[test]
