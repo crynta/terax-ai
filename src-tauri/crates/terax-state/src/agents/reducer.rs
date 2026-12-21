@@ -212,6 +212,11 @@ impl Agent {
         }
     }
 
+    pub(super) fn alerts_for_conflict(&self, event: &AgentEvent, acknowledged: bool) -> bool {
+        self.conflicts_with(event)
+            && (self.conflicting_notice_at.is_none() || acknowledged && self.has_broker_request())
+    }
+
     fn new(
         pty_id: u32,
         pane_id: Option<u32>,
@@ -641,7 +646,7 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
     let starts_session = active.is_some_and(|agent| agent.starts_new_session(event));
     if conflict && !starts_session {
         let approval = facts.kind == HookKind::Notification
-            && previous.is_some_and(|agent| !agent.has_conflicting_request())
+            && previous.is_some()
             && notification_effect(facts.notification_type.as_deref())
                 .is_some_and(|effect| effect.state == State::NeedsApproval);
         if !approval && facts.kind != HookKind::PermissionRequest {
@@ -653,6 +658,9 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         if let Some(info) = &facts.permission {
             agent.add_permission(info, at, true);
         } else {
+            if approval && agent.conflicting_notice_at.is_some_and(|last| at <= last) {
+                return false;
+            }
             agent.conflicting_notice_at = agent.conflicting_notice_at.max(Some(at));
         }
         agent.provenance = Provenance::Hook;

@@ -129,11 +129,6 @@ jobs:
         with:
           tool: cargo-nextest,cargo-machete
 
-      - name: Check every session transition before the full suite
-        if: github.event_name == 'pull_request' && github.event.pull_request.number == 1732 && github.event.pull_request.head.repo.full_name == 'mydd7/terax-ai'
-        working-directory: src-tauri
-        run: cargo nextest run --locked -p terax-state --lib --no-tests fail --no-fail-fast -E 'test(agents::)'
-
       - name: cargo check
         working-directory: src-tauri
         run: cargo check --all-targets --locked

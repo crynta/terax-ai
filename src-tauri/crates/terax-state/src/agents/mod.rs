@@ -337,7 +337,9 @@ impl WindowAgents {
                                 .map_or(AgentState::Idle, |agent| agent.state),
                         )
                         .is_some()
-                            || terminal.live().is_some_and(|agent| agent.conflicts_with(e)) =>
+                            || terminal.live().is_some_and(|agent| {
+                                agent.alerts_for_conflict(e, terminal.acknowledged)
+                            }) =>
                     {
                         Some(NotificationKind::Attention)
                     }
