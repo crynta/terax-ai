@@ -730,6 +730,55 @@ fn conflicting_notice_rearms_acknowledged_approval_once() {
 }
 
 #[test]
+fn a_delayed_completion_for_the_same_session_keeps_the_new_decision() {
+    let mut model = WindowAgents::default();
+    model.open(2, Some(12), Some(3));
+    let first = approval_event(HookKind::Prompt, Some("a"), 10);
+    model.apply(2, ModelEvent::Hook(&first), 10);
+    let second = approval_event(HookKind::Prompt, Some("a"), 20);
+    model.apply(2, ModelEvent::Hook(&second), 20);
+    let run = model.session_run(2, 10).unwrap();
+    let mut request = approval_event(HookKind::PermissionRequest, Some("a"), 30);
+    request.facts.permission = Some(PermissionInfo {
+        request_id: Some("current".into()),
+        ..Default::default()
+    });
+    model.apply(2, ModelEvent::Hook(&request), 30);
+    for kind in [
+        HookKind::Stop,
+        HookKind::StopFailure,
+        HookKind::Interrupt,
+        HookKind::SessionEnd,
+        HookKind::Prompt,
+    ] {
+        for at in [19, 29, 30] {
+            let late = approval_event(kind, Some("a"), at);
+            let update = model.apply(2, ModelEvent::Hook(&late), 31);
+            assert!(update.entities.upsert.is_empty(), "{kind:?} at {at}");
+            assert!(update.notification.is_none());
+            assert!(!update.review_queued);
+        }
+    }
+    let facts = model
+        .selected_session(run, 12, 3, Some(AgentName::Claude), Some("a"))
+        .unwrap();
+    assert_eq!(facts.state, AgentState::NeedsApproval);
+    assert_eq!(facts.last_stop, None);
+    assert_eq!(facts.pending_permissions.len(), 1);
+    assert_eq!(facts.pending_permissions[0].request_id, Some("current"));
+    request.at = 32;
+    request.facts.kind = HookKind::PermissionResolved;
+    request.facts.permission.as_mut().unwrap().outcome = Some("deny".into());
+    model.apply(2, ModelEvent::Hook(&request), 32);
+    let end = approval_event(HookKind::Stop, Some("a"), 33);
+    let done = model.apply(2, ModelEvent::Hook(&end), 33);
+    assert_eq!(
+        done.notification.unwrap().target.kind,
+        NotificationKind::Finished
+    );
+}
+
+#[test]
 fn a_clock_regression_before_a_notice_preserves_the_last_verified_time() {
     use terax_control_protocol::hook::ToolInfo;
 
