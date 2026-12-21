@@ -1,5 +1,6 @@
 use super::{lsp_detect, lsp_probe, session, LspState};
 use crate::modules::proc::{capture, hide_console};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -87,6 +88,7 @@ fn exercise_probe(root: &Path) {
     let bin = root.join(BIN);
     let project = root.join(PROJECT);
     assert_eq!(env::var_os("PATH").unwrap(), bin.as_os_str());
+    assert!(root.is_absolute() && project.join("fixture.txt").is_file());
     assert_eq!(
         fs::canonicalize(env::current_dir().unwrap()).unwrap(),
         fs::canonicalize(&project).unwrap()
@@ -104,10 +106,22 @@ fn exercise_probe(root: &Path) {
     for extension in ["cmd", "bat"] {
         let command = format!("fixture-{extension}");
         let probe = || block_on(lsp_probe(app.handle().clone(), command.clone(), false));
-        assert!(probe().is_none());
+        let detect = || block_on(lsp_detect(app.handle().clone(), command.clone()));
+        if extension == "cmd" {
+            assert!(probe().is_none());
+        } else {
+            assert!(detect().is_none());
+        }
         let shim = bin.join(format!("{command}.{extension}"));
-        fs::write(&shim, SHIM).unwrap();
-        let found = block_on(lsp_detect(command.clone())).expect("fresh Settings detection");
+        fs::File::create_new(&shim)
+            .unwrap()
+            .write_all(SHIM.as_bytes())
+            .unwrap();
+        let found = if extension == "cmd" {
+            detect().expect("fresh Settings detection")
+        } else {
+            probe().expect("Settings seeded a miss before the editor first asked")
+        };
         assert_eq!(
             fs::canonicalize(&found).unwrap(),
             fs::canonicalize(&shim).unwrap()
@@ -121,8 +135,11 @@ fn exercise_probe(root: &Path) {
             &project,
             extension == "bat",
         );
+        fs::remove_file(&shim).unwrap();
+        assert!(detect().is_none());
+        assert!(probe().is_none());
     }
-    fs::write(root.join("passed"), "").unwrap();
+    fs::File::create_new(root.join("passed")).unwrap();
 }
 
 fn exercise_session(app: &tauri::AppHandle, shim: &Path, root: &Path, cancel: bool) {
