@@ -485,12 +485,17 @@ fn an_unconfirmed_create_after_a_local_push_can_be_reconciled_without_repeating_
     let repo = &f.repo;
     let (_keep, remote) = scratch();
     git_in(&remote, &["init", "-q", "--bare", "-b", "main"]);
-    // Only the fake CLI uses the host identity. Git can use file transport only.
     repo.git(&["config", "protocol.allow", "never"]);
     repo.git(&["config", "protocol.file.allow", "always"]);
     f.login("code.example.invalid", "alice");
-    f.remote("origin", "https://code.example.invalid/org/terax.git");
-    repo.git(&["config", "remote.origin.pushurl", &remote.to_string_lossy()]);
+    let host = "https://code.example.invalid/org/terax.git";
+    f.remote("origin", host);
+    let push = |publish| {
+        repo.git(&["remote", "set-url", "origin", &remote.to_string_lossy()]);
+        let result = operations::push(&repo.registry, &repo.path(), publish, &repo.ws);
+        repo.git(&["remote", "set-url", "origin", host]);
+        assert!(result.unwrap().pushed);
+    };
     repo.write(
         ".git/hooks/pre-push",
         "#!/bin/sh\necho push >> .git/pushes\n",
@@ -504,9 +509,8 @@ fn an_unconfirmed_create_after_a_local_push_can_be_reconciled_without_repeating_
         )
         .unwrap();
     }
-    let cli = f.cli();
-    let create = || pulls::create(&cli, &f.service, None, create_request());
-    operations::push(&repo.registry, &repo.path(), true, &repo.ws).unwrap();
+    let create = || pulls::create(&f.cli(), &f.service, None, create_request());
+    push(true);
     let base = git_in(&remote, &["rev-parse", "refs/heads/main"]);
     repo.write("README.md", "ready\n");
     operations::stage(
@@ -524,7 +528,7 @@ fn an_unconfirmed_create_after_a_local_push_can_be_reconciled_without_repeating_
     assert_eq!(repo.read(".git/pushes"), "push\n");
     assert_eq!(git_in(&remote, &["rev-parse", "refs/heads/main"]), base);
 
-    operations::push(&repo.registry, &repo.path(), false, &repo.ws).unwrap();
+    push(false);
     assert_eq!(
         git_in(&remote, &["rev-parse", "refs/heads/main"]).trim(),
         commit.commit_sha
@@ -538,7 +542,7 @@ fn an_unconfirmed_create_after_a_local_push_can_be_reconciled_without_repeating_
     created["headRefOid"] = json!(commit.commit_sha);
     created["url"] = json!("https://code.example.invalid/org/terax/pull/42");
     f.respond("list", json!([created]));
-    let branches = pulls::for_branches(&cli, &f.service, None, vec!["main".into()]).unwrap();
+    let branches = pulls::for_branches(&f.cli(), &f.service, None, vec!["main".into()]).unwrap();
     let found = branches[0].pull_request.as_ref().unwrap();
     assert_eq!(found.number, 42);
     assert_eq!(found.head_commit, commit.commit_sha);
