@@ -19,7 +19,7 @@ def report():
             "originIsAppOrigin": windows.ORIGIN, "positiveControl": 200, "wrongToken": [403],
             "oversized": 413, "malformed": 400, "wrongMethod": 405,
             "hubUntouchedByPageRefusals": True,
-            "foreignOrigin": {"attempts": 10, "anyReadable": False, "hubUntouched": True},
+            "foreignOrigin": {"attempts": 10, "received": 10, "anyReadable": False, "hubUntouched": True},
         },
         "echo": True, "exitCode": 3, "exitAfterOutput": True,
         "keystrokeEchoMs": {"n": 60, "p50": 2, "p95": 7, "max": 8, "skippedWhileHidden": 0},
@@ -88,6 +88,17 @@ class SmokeTests(unittest.TestCase):
             opened["class"] = "focused"
         with self.assertRaises(RuntimeError):
             windows.validate(data)
+
+    def test_browser_failures_before_the_protocol_handler_do_not_prove_admission(self):
+        for received in (None, 0, 9, 11, 10.0):
+            data = report()
+            foreign = data["gate"]["foreignOrigin"]
+            if received is None:
+                del foreign["received"]
+            else:
+                foreign["received"] = received
+            with self.subTest(received=received), self.assertRaises(RuntimeError):
+                windows.validate(data)
 
     def test_correct_admission_cannot_hide_ten_focused_queues_at_the_midpoint(self):
         data = report()
