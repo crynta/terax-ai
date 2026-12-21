@@ -398,7 +398,7 @@ fn a_review_snapshot_cannot_flatten_unresolved_index_stages() {
     repo.write("README.md", "theirs\n");
     repo.commit_all("theirs");
     let tree = repo.git(&["rev-parse", "HEAD^{tree}"]).trim().to_owned();
-    repo.git(&["read-tree", "-m", "HEAD~2", "HEAD~1", "HEAD"]);
+    repo.git(&["read-tree", "-m", "HEAD~2", "HEAD", "HEAD~1"]);
     assert_eq!(repo.git(&["ls-files", "-u"]).lines().count(), 3);
     let index = repo.root.join(".git/index");
     let before = std::fs::read(&index).unwrap();
