@@ -648,6 +648,37 @@ fn task_base_must_exist_in_the_requested_branch_namespace() {
 }
 
 #[test]
+fn a_branch_in_place_of_the_prefix_blocks_every_task_suffix_before_reservation() {
+    let repo = TestRepo::new();
+    let (_home, home) = scratch();
+    let original = repo.git(&["rev-parse", "HEAD"]);
+    for (branch, prefix) in [("terax", "terax/"), ("dev/team", "dev/team/api/")] {
+        repo.git(&["branch", branch]);
+        repo.write(
+            ".terax/project.toml",
+            &format!("[worktree]\nbranch_prefix = '{prefix}'\n"),
+        );
+        let err = tasks::create(
+            &repo.registry,
+            &repo.path(),
+            &TaskCreateRequest {
+                name: "topic".into(),
+                base: None,
+            },
+            &repo.ws,
+            &home,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("branch prefix"), "{err}");
+        assert!(!home.join(".terax/worktrees").exists());
+        assert!(tasks::list(&repo.registry, &repo.path(), &repo.ws, &home)
+            .unwrap()
+            .is_empty());
+        assert_eq!(repo.git(&["rev-parse", branch]), original);
+    }
+}
+
+#[test]
 fn task_creation_resolves_branch_and_directory_collisions_independently() {
     let repo = TestRepo::new();
     let (_home, home) = scratch();
