@@ -52,11 +52,25 @@ fn a_moving_head_invalidates_a_live_comparison_even_if_the_index_stays_put() {
     let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
     let scope = resolve_scope(&root, &GitDiffScope::Uncommitted).unwrap();
     let read = ReviewRead::start(&root, &scope, None).unwrap();
+    let unstaged = resolve_scope(&root, &GitDiffScope::Unstaged).unwrap();
+    let working = ReviewRead::start(&root, &unstaged, None).unwrap();
     let staged = resolve_scope(&root, &GitDiffScope::Staged).unwrap();
     let file = ReviewRead::start(&root, &staged, Some("README.md")).unwrap();
     repo.git(&["update-ref", "HEAD", previous.trim()]);
     assert!(read.finish(()).is_err());
+    assert!(working.finish(()).is_err());
     assert!(file.finish(()).is_err());
+}
+
+#[test]
+fn recreating_the_source_of_a_rename_invalidates_a_live_file_read() {
+    let repo = TestRepo::new();
+    repo.git(&["mv", "README.md", "after"]);
+    let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let scope = resolve_scope(&root, &GitDiffScope::Uncommitted).unwrap();
+    let read = ReviewRead::start(&root, &scope, ["after", "README.md"]).unwrap();
+    repo.write("README.md", "replacement");
+    assert!(read.finish(()).is_err());
 }
 
 #[test]
@@ -328,7 +342,7 @@ fn reviewing_a_symlink_does_not_offer_its_target_as_an_apply_hunk() {
     assert_eq!(review.hunks[0].lines[0].text, b"README.md");
     let facts = file_facts(&root, &scope, "link", None).unwrap().unwrap();
     assert!(facts.untracked_text.is_none());
-    assert!(fetch_parsed(&root, &scope, &facts, None)
+    assert!(fetch_parsed(&root, &scope, &facts, None, DiffUse::Review)
         .unwrap()
         .0
         .hunks

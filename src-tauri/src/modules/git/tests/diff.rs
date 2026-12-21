@@ -1,5 +1,25 @@
 use super::*;
 
+fn parse_review_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
+    review_listing(input, false).0
+}
+
+#[test]
+fn only_complete_worktree_output_can_discard_stat_only_rows() {
+    let touched = raw(&[":100644 100644 4804f74 0000000 M", "file"]);
+    assert_eq!(review_listing(&touched, true), (Vec::new(), false));
+    assert!(review_listing(&touched, false).0[0].approximate);
+    for suffix in [b"1\t0\tfile".as_slice(), b"?\t?\tfile\0"] {
+        let mut partial = touched.clone();
+        partial.extend_from_slice(suffix);
+        let (files, incomplete) = review_listing(&partial, true);
+        assert!(incomplete && files[0].approximate);
+    }
+    let mode = raw(&[":100644 100755 4804f74 0000000 M", "file", "0\t0\tfile"]);
+    let (files, incomplete) = review_listing(&mode, true);
+    assert!(!incomplete && !files[0].approximate);
+}
+
 #[test]
 fn c_style_names_decode_to_their_bytes() {
     assert_eq!(unquote_c_style(b"plain/name"), b"plain/name");

@@ -221,7 +221,18 @@ pub fn merge_base(
     merge_base_of(&repo, &a, &b)
 }
 
-fn diff_command(flags: &[&str], scope: &ResolvedScope, pathspecs: &[String]) -> Vec<OsString> {
+#[derive(Clone, Copy)]
+enum DiffUse {
+    Review,
+    Apply,
+}
+
+fn diff_command(
+    purpose: DiffUse,
+    flags: &[&str],
+    scope: &ResolvedScope,
+    pathspecs: &[String],
+) -> Vec<OsString> {
     let mut args = os_args([
         "--literal-pathspecs",
         "-c",
@@ -232,6 +243,11 @@ fn diff_command(flags: &[&str], scope: &ResolvedScope, pathspecs: &[String]) -> 
         "diff.mnemonicPrefix=false",
         "-c",
         "diff.noprefix=false",
+    ]);
+    if matches!(purpose, DiffUse::Review) {
+        args.extend(os_args(["-c", "diff.autoRefreshIndex=false"]));
+    }
+    args.extend(os_args([
         "diff",
         "--src-prefix=a/",
         "--dst-prefix=b/",
@@ -241,7 +257,7 @@ fn diff_command(flags: &[&str], scope: &ResolvedScope, pathspecs: &[String]) -> 
         "--ignore-submodules=dirty",
         "--submodule=short",
         "-M",
-    ]);
+    ]));
     args.extend(os_args(flags));
     args.extend(scope.diff_args.iter().cloned());
     args.push("--".into());
@@ -311,30 +327,53 @@ fn index_path(repo: &ResolvedGitDirectory) -> Result<PathBuf> {
 }
 
 // Staging between diff and ls-files can otherwise hide a path from both.
-struct ReviewRead(Vec<(PathBuf, Option<FileStamp>)>);
+struct ReviewRead<'a> {
+    repo: &'a ResolvedGitDirectory,
+    head: Option<String>,
+    files: Vec<(PathBuf, Option<FileStamp>)>,
+}
 
-impl ReviewRead {
-    fn start(
-        repo: &ResolvedGitDirectory,
+impl<'a> ReviewRead<'a> {
+    fn start<'p>(
+        repo: &'a ResolvedGitDirectory,
         scope: &ResolvedScope,
-        path: Option<&str>,
+        paths: impl IntoIterator<Item = &'p str>,
     ) -> Result<Self> {
         let mut files = Vec::new();
-        if scope.untracked || scope.to == DiffSide::Index {
-            let index = index_path(repo)?;
-            let before = file_stamp(&index)?;
-            files.push((index, before));
-        }
-        if let Some(path) = path.filter(|_| scope.untracked) {
-            let file = repo.local_path.join(path);
+        let mut watch = |file: PathBuf| -> Result<()> {
             let before = file_stamp(&file)?;
             files.push((file, before));
+            Ok(())
+        };
+        let mut head = None;
+        if scope.untracked || scope.to == DiffSide::Index {
+            let index = index_path(repo)?;
+            let dot_git = repo.local_path.join(".git");
+            if index.parent() != Some(dot_git.as_path()) {
+                watch(dot_git)?;
+            }
+            watch(index.with_file_name("HEAD"))?;
+            watch(index)?;
+            head = Some(match &scope.from {
+                DiffSide::Rev { id } => id.clone(),
+                _ => head_or_empty(repo)?,
+            });
         }
-        Ok(Self(files))
+        if scope.untracked {
+            for path in paths {
+                watch(repo.local_path.join(path))?;
+            }
+        }
+        Ok(Self { repo, head, files })
     }
 
     fn finish<T>(self, result: T) -> Result<T> {
-        for (path, before) in self.0 {
+        if let Some(head) = self.head {
+            if head_or_empty(self.repo)? != head {
+                return Err(incomplete_diff());
+            }
+        }
+        for (path, before) in self.files {
             if file_stamp(&path)? != before {
                 return Err(incomplete_diff());
             }
@@ -390,11 +429,12 @@ fn tracked_output(
     repo: &ResolvedGitDirectory,
     scope: &ResolvedScope,
     pathspecs: &[String],
+    purpose: DiffUse,
 ) -> Result<GitOutput> {
     let output = run_git_capped(
         &repo.workspace,
         Some(&repo.git_path),
-        diff_command(&["--raw", "--numstat", "-z"], scope, pathspecs),
+        diff_command(purpose, &["--raw", "--numstat", "-z"], scope, pathspecs),
         DEFAULT_TIMEOUT_SECS,
         SUMMARY_CAP_BYTES,
     )?;
@@ -411,10 +451,9 @@ fn tracked_summary(
     scope: &ResolvedScope,
     pathspecs: &[String],
 ) -> Result<(Vec<DiffFileSummary>, bool)> {
-    let output = tracked_output(repo, scope, pathspecs)?;
-    let files = diff::parse_review_numstat_z(&output.stdout);
-    let incomplete =
-        !output.stdout.is_empty() && (!output.stdout.ends_with(&[0]) || files.is_empty());
+    let output = tracked_output(repo, scope, pathspecs, DiffUse::Review)?;
+    let (files, incomplete) =
+        diff::review_listing(&output.stdout, scope.untracked && !output.truncated);
     Ok((files, output.truncated || incomplete))
 }
 
@@ -785,7 +824,7 @@ fn file_facts(
 ) -> Result<Option<FileFacts>> {
     let mut specs = vec![path.to_string()];
     specs.extend(old_path.map(str::to_string));
-    let output = tracked_output(repo, scope, &specs)?;
+    let output = tracked_output(repo, scope, &specs, DiffUse::Apply)?;
     let mut files = parse_raw_numstat_z(&output.stdout);
     if output.truncated {
         files.pop();
@@ -922,6 +961,7 @@ fn fetch_parsed(
     scope: &ResolvedScope,
     facts: &FileFacts,
     old_path: Option<&str>,
+    purpose: DiffUse,
 ) -> Result<(ParsedFileDiff, bool)> {
     if facts.untracked {
         return Ok(
@@ -940,7 +980,7 @@ fn fetch_parsed(
     let output = run_git_capped(
         &repo.workspace,
         Some(&repo.git_path),
-        diff_command(&["-U3", "--patch"], scope, &specs),
+        diff_command(purpose, &["-U3", "--patch"], scope, &specs),
         DEFAULT_TIMEOUT_SECS,
         PATCH_CAP_BYTES,
     )?;
@@ -971,7 +1011,13 @@ fn review_patch(
             None => (ParsedFileDiff::default(), file.approximate),
         });
     }
-    let (mut patch, cut) = fetch_parsed(repo, scope, facts, file.old_path.as_deref())?;
+    let (mut patch, cut) = fetch_parsed(
+        repo,
+        scope,
+        facts,
+        file.old_path.as_deref(),
+        DiffUse::Review,
+    )?;
     if !cut
         && matches!(file.status, FileStatus::TypeChanged | FileStatus::Unmerged)
         && !patch.matches_counts(file)
@@ -1011,7 +1057,8 @@ pub fn diff_file(
         .map(|p| relative_spec(&repo, p))
         .transpose()?;
     let resolved = resolve_scope(&repo, scope)?;
-    let read = ReviewRead::start(&repo, &resolved, Some(&rel))?;
+    let paths = std::iter::once(rel.as_str()).chain(old_rel.as_deref());
+    let read = ReviewRead::start(&repo, &resolved, paths)?;
     let Some(facts) = review_facts(&repo, &resolved, &rel, old_rel.as_deref())? else {
         return read.finish(GitFileDiff {
             path: rel,
@@ -1202,7 +1249,7 @@ pub fn apply_hunks(
     let (parsed, cut) = if whole_only && (facts.summary.binary || facts.summary.submodule) {
         (ParsedFileDiff::default(), false)
     } else {
-        fetch_parsed(&repo, &scope, &facts, old_rel.as_deref())?
+        fetch_parsed(&repo, &scope, &facts, old_rel.as_deref(), DiffUse::Apply)?
     };
     if cut {
         return Ok(refused(

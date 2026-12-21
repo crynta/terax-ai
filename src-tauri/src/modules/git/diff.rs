@@ -419,6 +419,14 @@ struct RawRecord {
     old_path: Option<String>,
     submodule: bool,
     symlink: bool,
+    stat_candidate: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listing {
+    Raw,
+    Review,
+    CompleteWorktree,
 }
 
 /// Parses `git diff --raw --numstat -z` output: the raw block (one
@@ -427,18 +435,30 @@ struct RawRecord {
 /// `added\tremoved\t` followed by two path tokens for renames). Records are
 /// matched by new path, so the order of the two blocks never matters.
 pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
-    parse_numstat(input, false)
+    parse_numstat(input, Listing::Raw).0
 }
 
-pub(super) fn parse_review_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
+pub(super) fn review_listing(
+    input: &[u8],
+    complete_worktree: bool,
+) -> (Vec<DiffFileSummary>, bool) {
+    let cut = !input.is_empty() && !input.ends_with(&[0]);
     let complete = input
         .iter()
         .rposition(|b| *b == 0)
         .map_or(&[][..], |end| &input[..end]);
-    parse_numstat(complete, true)
+    let listing = if complete_worktree && !cut {
+        Listing::CompleteWorktree
+    } else {
+        Listing::Review
+    };
+    let (files, malformed) = parse_numstat(complete, listing);
+    (files, cut || malformed)
 }
 
-fn parse_numstat(input: &[u8], review: bool) -> Vec<DiffFileSummary> {
+fn parse_numstat(input: &[u8], listing: Listing) -> (Vec<DiffFileSummary>, bool) {
+    let review = listing != Listing::Raw;
+    let mut malformed = false;
     let mut tokens = input.split(|b| *b == 0).peekable();
     let mut records: Vec<RawRecord> = Vec::new();
     let mut conflicts = std::collections::HashSet::new();
@@ -452,10 +472,13 @@ fn parse_numstat(input: &[u8], review: bool) -> Vec<DiffFileSummary> {
         let mut fields = header[1..].split(' ');
         let old_mode = fields.next().unwrap_or("");
         let new_mode = fields.next().unwrap_or("");
+        let old_id = fields.next().unwrap_or("");
+        let new_id = fields.next().unwrap_or("");
         let status_field = header.rsplit(' ').next().unwrap_or("");
         let letter = status_field.bytes().next().unwrap_or(b'?');
         let Some(status) = FileStatus::from_raw(letter) else {
             // An unknown status still consumes one path so the stream stays aligned.
+            malformed = true;
             tokens.next();
             continue;
         };
@@ -467,6 +490,7 @@ fn parse_numstat(input: &[u8], review: bool) -> Vec<DiffFileSummary> {
             (None, first)
         };
         if review && (path.is_empty() || old_path.as_deref() == Some("")) {
+            malformed = true;
             break;
         }
         if review
@@ -487,9 +511,18 @@ fn parse_numstat(input: &[u8], review: bool) -> Vec<DiffFileSummary> {
             old_path,
             submodule: old_mode == MODE_SUBMODULE || new_mode == MODE_SUBMODULE,
             symlink: old_mode == MODE_SYMLINK || new_mode == MODE_SYMLINK,
+            stat_candidate: listing == Listing::CompleteWorktree
+                && status_field == "M"
+                && old_mode == new_mode
+                && matches!(old_mode, "100644" | "100755" | MODE_SYMLINK)
+                && !old_id.is_empty()
+                && old_id.bytes().all(|b| b.is_ascii_hexdigit())
+                && !new_id.is_empty()
+                && new_id.bytes().all(|b| b == b'0'),
         });
     }
 
+    malformed |= !input.is_empty() && records.is_empty();
     let mut counts = std::collections::HashMap::new();
     while let Some(token) = tokens.next() {
         if token.is_empty() {
@@ -511,20 +544,28 @@ fn parse_numstat(input: &[u8], review: bool) -> Vec<DiffFileSummary> {
             if conflicts.remove(&path) {
                 continue;
             }
-            if (pair.0.is_none() || pair.1.is_none()) && (added != b"-" || removed != b"-") {
+            if path.is_empty()
+                || (pair.0.is_none() || pair.1.is_none()) && (added != b"-" || removed != b"-")
+            {
+                malformed = true;
                 continue;
             }
         }
         counts.insert(path, pair);
     }
 
-    records
+    // With index refresh off, Git can emit a raw M before comparing the bytes.
+    // Only a complete worktree listing can omit its matching numstat as clean.
+    let files = records
         .into_iter()
-        .map(|record| {
+        .filter_map(|record| {
             let known = counts.get(&record.path).copied();
+            if record.stat_candidate && known.is_none() && !malformed {
+                return None;
+            }
             let (added, removed) = known.unwrap_or((Some(0), Some(0)));
             let binary = known.is_some_and(|(a, r)| a.is_none() && r.is_none());
-            DiffFileSummary {
+            Some(DiffFileSummary {
                 path: record.path,
                 old_path: record.old_path,
                 status: record.status,
@@ -534,9 +575,10 @@ fn parse_numstat(input: &[u8], review: bool) -> Vec<DiffFileSummary> {
                 submodule: record.submodule,
                 symlink: record.symlink,
                 approximate: known.is_none(),
-            }
+            })
         })
-        .collect()
+        .collect();
+    (files, malformed)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, specta::Type)]
