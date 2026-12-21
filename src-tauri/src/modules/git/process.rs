@@ -313,7 +313,7 @@ where
     )
 }
 
-fn run_git_full<I, S>(
+pub(super) fn run_git_full<I, S>(
     workspace: &WorkspaceEnv,
     cwd: Option<&str>,
     args: I,
