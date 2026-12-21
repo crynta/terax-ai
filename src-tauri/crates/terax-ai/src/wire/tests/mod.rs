@@ -377,6 +377,21 @@ fn blank_completion_model_falls_back_to_the_configured_server_model() {
 }
 
 #[test]
+fn blank_completion_model_does_not_select_a_catalogue_or_compatible_model() {
+    let settings = ModelSettings {
+        openai_compatible_base_url: Some("https://example.invalid/v1".into()),
+        openai_compatible_model_id: Some("configured-model".into()),
+        ..Default::default()
+    };
+    for provider in ["mistral", "openai-compatible"] {
+        for requested in ["", "  "] {
+            let error = resolve_completion_model(provider, requested, &settings).unwrap_err();
+            assert!(error.0.contains("no model ID"), "{provider}: {error}");
+        }
+    }
+}
+
+#[test]
 fn local_providers_use_their_own_server_and_runtime_model() {
     let settings = ModelSettings {
         lmstudio_base_url: Some("  http://localhost:9001/studio%20dev/v1/ \r\n".into()),
