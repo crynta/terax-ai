@@ -1697,6 +1697,52 @@ mod tests {
     }
 
     #[test]
+    fn stage_cannot_lose_a_staged_child_when_its_parent_changes_case() {
+        let repo = crate::modules::git::testutil::TestRepo::new();
+        repo.git(&["config", "core.ignorecase", "true"]);
+        repo.write("folder/child/grand", "base");
+        repo.commit_all("child");
+        repo.write("folder/child/grand", "staged only");
+        repo.git(&["add", "folder/child/grand"]);
+        let index = || std::fs::read(repo.root.join(".git/index")).unwrap();
+        let before = index();
+        std::fs::remove_file(repo.root.join("folder/child/grand")).unwrap();
+        std::fs::remove_dir(repo.root.join("folder/child")).unwrap();
+        std::fs::remove_dir(repo.root.join("folder")).unwrap();
+        repo.write("Folder/child", "replacement");
+
+        assert!(stage(
+            &repo.registry,
+            &repo.path(),
+            &["Folder/child".into()],
+            &repo.ws
+        )
+        .is_err());
+        assert_eq!(index(), before);
+        assert_eq!(repo.staged("folder/child/grand"), "staged only");
+        assert_eq!(repo.read("Folder/child"), "replacement");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stage_keeps_distinct_case_sensitive_directories_separate() {
+        let repo = crate::modules::git::testutil::TestRepo::new();
+        repo.git(&["config", "core.ignorecase", "false"]);
+        repo.write("folder/child/grand", "sibling");
+        repo.git(&["add", "folder/child/grand"]);
+        repo.write("Folder/child", "selected");
+        stage(
+            &repo.registry,
+            &repo.path(),
+            &["Folder/child".into()],
+            &repo.ws,
+        )
+        .unwrap();
+        assert_eq!(repo.staged("folder/child/grand"), "sibling");
+        assert_eq!(repo.staged("Folder/child"), "selected");
+    }
+
+    #[test]
     fn a_tracked_deletion_must_not_silently_exclude_an_explicit_child() {
         let repo = crate::modules::git::testutil::TestRepo::new();
         repo.write("entry", "tracked");
