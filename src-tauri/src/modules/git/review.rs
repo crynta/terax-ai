@@ -394,14 +394,14 @@ pub fn diff_summary(
 ) -> Result<GitDiffSummary> {
     let repo = open_worktree(registry, repo_root, workspace)?;
     let resolved = resolve_scope(&repo, scope)?;
-    let read = ReviewRead::start(&repo, &resolved, None)?;
+    let mut read = ReviewRead::start(&repo, &resolved, None)?;
     let (mut files, truncated) = tracked_summary(&repo, &resolved, &[])?;
 
     let mut untracked_truncated = false;
     if resolved.untracked {
         let (paths, cut) = list_untracked(&repo)?;
         untracked_truncated = cut;
-        files.extend(summarize_untracked(&repo, &paths));
+        files.extend(summarize_untracked(&mut read, &paths));
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     if matches!(scope, GitDiffScope::Uncommitted)
@@ -605,7 +605,7 @@ fn untracked_entry(path: &str) -> DiffFileSummary {
     }
 }
 
-fn summarize_untracked(repo: &ResolvedGitDirectory, paths: &[String]) -> Vec<DiffFileSummary> {
+fn summarize_untracked(read: &mut ReviewRead<'_>, paths: &[String]) -> Vec<DiffFileSummary> {
     let mut budget = UNTRACKED_COUNT_TOTAL_BYTES;
     paths
         .iter()
@@ -617,7 +617,7 @@ fn summarize_untracked(repo: &ResolvedGitDirectory, paths: &[String]) -> Vec<Dif
                 return entry;
             }
             match read_with_budget(
-                &repo.local_path,
+                &read.repo.local_path,
                 path,
                 UNTRACKED_COUNT_FILE_MAX,
                 &mut budget,

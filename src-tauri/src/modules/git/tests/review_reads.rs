@@ -224,6 +224,21 @@ fn shallow_history_cannot_turn_a_change_into_a_root_commit() {
 }
 
 #[test]
+fn writing_an_untracked_file_after_counting_it_invalidates_the_summary() {
+    let repo = TestRepo::new();
+    repo.write("src/nested/file", "first\n");
+    let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let scope = resolve_scope(&root, &GitDiffScope::Unstaged).unwrap();
+    let mut read = ReviewRead::start(&root, &scope, None).unwrap();
+    let (paths, cut) = list_untracked(&root).unwrap();
+    assert!(!cut);
+    let files = summarize_untracked(&mut read, &paths);
+    assert_eq!(files[0].added, 1);
+    repo.write("src/nested/file", "first\nsecond\n");
+    assert!(read.finish(files).is_err());
+}
+
+#[test]
 fn an_untracked_writer_cannot_change_the_text_after_its_count_was_read() {
     let repo = TestRepo::new();
     let path = "new file";
@@ -498,6 +513,8 @@ fn stable_ident_and_crlf_conversions_keep_the_git_patch_available() {
 fn binary_reads_and_large_file_probes_use_both_untracked_budgets() {
     let repo = TestRepo::new();
     let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let scope = resolve_scope(&root, &GitDiffScope::Unstaged).unwrap();
+    let mut read = ReviewRead::start(&root, &scope, None).unwrap();
     let limit = UNTRACKED_COUNT_FILE_MAX as usize;
     repo.write_bytes("full", &vec![0; limit]);
     repo.write_bytes("part", &vec![0; limit - diff::BINARY_SNIFF_BYTES]);
@@ -505,12 +522,12 @@ fn binary_reads_and_large_file_probes_use_both_untracked_budgets() {
     repo.write("later", "later\n");
     let mut paths = vec!["full".to_string(); (UNTRACKED_COUNT_TOTAL_BYTES as usize / limit) - 1];
     paths.extend(["part", "large", "later"].map(str::to_string));
-    let files = summarize_untracked(&root, &paths);
+    let files = summarize_untracked(&mut read, &paths);
     assert!(files[..files.len() - 1].iter().all(|f| f.binary));
     assert!(files.last().unwrap().approximate);
 
     let paths = vec!["large".to_string(); UNTRACKED_COUNT_FILES + 1];
-    let files = summarize_untracked(&root, &paths);
+    let files = summarize_untracked(&mut read, &paths);
     assert!(files[..UNTRACKED_COUNT_FILES].iter().all(|f| f.binary));
     assert!(files[UNTRACKED_COUNT_FILES].approximate);
 }
