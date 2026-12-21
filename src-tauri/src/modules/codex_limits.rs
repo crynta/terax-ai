@@ -323,7 +323,7 @@ impl Limits {
                 id: id.or_else(|| self.current.primary_id.clone()),
                 changes: Changes::parse(raw, at_ms),
             };
-            return !update.changes.is_empty() && self.update(update);
+            return !update.changes.is_empty() && self.update(update).unwrap_or(false);
         }
         let mut snapshot = Snapshot {
             primary_id: id.clone(),
@@ -351,10 +351,7 @@ impl Limits {
             ..Self::default()
         };
         for update in &self.updates {
-            if update.changes.at >= at_ms
-                && next.current.resolves(update)
-                && !next.update(update.clone())
-            {
+            if update.changes.at >= at_ms && next.update(update.clone()).is_none() {
                 return false;
             }
         }
@@ -362,39 +359,41 @@ impl Limits {
         true
     }
 
-    fn update(&mut self, mut update: Update) -> bool {
+    fn update(&mut self, mut update: Update) -> Option<bool> {
         if update.anonymous && update.id.is_none() {
             update.id.clone_from(&self.current.primary_id);
         }
         let index = self
             .updates
             .partition_point(|item| item.changes.at <= update.changes.at);
-        let pending = self.read_at_ms.is_none();
-        let record = |view: &mut Snapshot| {
-            if view.resolves(&update) {
-                view.apply(update.id.clone(), &update.changes, false)
-            } else {
-                pending && view.by_id.len() == 1
+        let observed = if index == self.updates.len() {
+            let resolved = self.current.resolves(&update);
+            if resolved
+                && !Arc::make_mut(&mut self.current).apply(
+                    update.id.clone(),
+                    &update.changes,
+                    false,
+                )
+            {
+                return None;
             }
-        };
-        let mut observed = true;
-        if index == self.updates.len() {
-            if !record(Arc::make_mut(&mut self.current)) {
-                return false;
-            }
+            resolved || self.read_at_ms.is_none() && self.current.by_id.len() == 1
         } else {
             let mut view = self.initial.as_ref().clone();
-            if !self.updates.range(..index).all(|item| view.replay(item))
-                || !record(&mut view)
-                || !self.updates.range(index..).all(|item| view.replay(item))
-            {
-                return false;
+            let mut ordered = self
+                .updates
+                .range(..index)
+                .chain([&update])
+                .chain(self.updates.range(index..));
+            if !ordered.all(|item| view.replay(item)) {
+                return None;
             }
-            observed = view != *self.current;
-            if observed {
+            let changed = view != *self.current;
+            if changed {
                 self.current = Arc::new(view);
             }
-        }
+            changed
+        };
         self.update_bytes += update.bytes();
         self.updates.insert(index, update);
         if self.update_bytes + self.current.text_bytes > MAX_PAYLOAD_BYTES {
@@ -403,7 +402,7 @@ impl Limits {
             self.updates.clear();
             self.update_bytes = 0;
         }
-        observed
+        Some(observed)
     }
 }
 
