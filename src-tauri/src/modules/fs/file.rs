@@ -119,8 +119,7 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
             .trim_ascii_end()
             .strip_suffix(b"%%EOF")
             .is_some_and(|prefix| {
-                matches!(prefix.last(), Some(b'\r' | b'\n'))
-                    && memchr::memmem::find(prefix, b"endobj").is_some()
+                matches!(prefix.last(), Some(b'\r' | b'\n')) && has_pdf_dictionary(prefix)
             })
     {
         return Ok(ReadResult::Binary { size });
@@ -134,6 +133,58 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
         }),
         Err(_) => Ok(ReadResult::Binary { size }),
     }
+}
+
+fn has_pdf_dictionary(prefix: &[u8]) -> bool {
+    let mut lines = prefix
+        .split(|byte| matches!(*byte, b'\r' | b'\n'))
+        .map(<[u8]>::trim_ascii)
+        .filter(|line| !line.is_empty() && !line.starts_with(b"%"))
+        .peekable();
+    let mut in_dictionary = false;
+    let mut closed = false;
+    while let Some(line) = lines.next() {
+        let line = if let Some(body) = pdf_object_body(line) {
+            closed = false;
+            if body.is_empty() || body.starts_with(b"%") {
+                in_dictionary = lines.peek().is_some_and(|next| next.starts_with(b"<<"));
+                continue;
+            }
+            in_dictionary = body.starts_with(b"<<");
+            body
+        } else {
+            line
+        };
+        if !in_dictionary {
+            continue;
+        }
+        let end = if let Some(offset) = memchr::memmem::rfind(line, b">>") {
+            closed = true;
+            line[offset + 2..].trim_ascii_start()
+        } else {
+            line
+        };
+        if closed
+            && end.strip_prefix(b"endobj").is_some_and(|rest| {
+                let rest = rest.trim_ascii_start();
+                rest.is_empty() || rest.starts_with(b"%")
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn pdf_object_body(mut line: &[u8]) -> Option<&[u8]> {
+    for _ in 0..2 {
+        let end = line.iter().position(u8::is_ascii_whitespace)?;
+        if end == 0 || !line[..end].iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        line = line[end..].trim_ascii_start();
+    }
+    Some(line.strip_prefix(b"obj")?.trim_ascii_start())
 }
 
 fn open_regular(path: &Path, before: fs::Metadata) -> io::Result<(fs::File, fs::Metadata)> {

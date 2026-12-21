@@ -264,6 +264,9 @@ fn pdf_object_mentions_preserve_utf8_text() {
         "%PDF-1.7\n% 1 0 obj\nendobj\n%%EOF",
         "%PDF-1.7\n1 x obj\nendobj\n%%EOF",
         "%PDF-1.7\n1 0 obj\nexample endobj here\n%%EOF",
+        "%PDF-1.7\n1 0 obj\nplain text\nendobj\n%%EOF",
+        "%PDF-1.7\n1 0 obj\n<< example\nendobj\n%%EOF",
+        "%PDF-1.7\n1 0 obj\n<< >>\n% endobj\n%%EOF",
         "\u{feff}%PDF-1.7\n1 0 obj\n<< >>\nendobj\n%%EOF\n",
     ] {
         std::fs::write(&path, text).unwrap();
@@ -279,6 +282,15 @@ fn pdf_detection_uses_the_opened_name_and_accepts_cr_lines() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("doc.pdf");
     let alias = dir.path().join("notes.txt");
+    std::fs::write(
+        &path,
+        "%PDF-1.7\n1 0 obj % root\n<< /Kind (50%) >> endobj % done\n%%EOF",
+    )
+    .unwrap();
+    assert!(matches!(
+        read_file_sync(&path, false).unwrap(),
+        ReadResult::Binary { .. }
+    ));
     std::fs::write(&path, "%PDF-1.7\n1 0 obj<<>>endobj\n%%EOF").unwrap();
     assert!(matches!(
         read_file_sync(&path, false).unwrap(),
