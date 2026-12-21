@@ -264,7 +264,7 @@ impl Snapshot {
         match &update.target {
             Target::Named(_) => true,
             Target::Primary(id) => self.unambiguous_primary() && *id == self.primary_id,
-            Target::Unassigned => self.by_id.is_empty(),
+            Target::Unassigned => false,
         }
     }
 
@@ -399,7 +399,7 @@ impl Limits {
             {
                 return None;
             }
-            resolved || self.read_at_ms.is_none() && self.current.by_id.len() == 1
+            resolved || self.read_at_ms.is_none() && self.current.by_id.len() <= 1
         } else {
             let mut view = self.initial.as_ref().clone();
             if !self.updates.range(..index).all(|item| view.replay(item)) {
