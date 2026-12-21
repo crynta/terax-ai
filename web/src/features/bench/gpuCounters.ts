@@ -21,23 +21,22 @@ type Constructor = { prototype: Record<string, unknown> } | undefined;
 /** ES2021; the project compiles against ES2020 libs. */
 type Registry = { register(target: object, held: string): void };
 type RegistryConstructor = new (finalized: (held: string) => void) => Registry;
-const FinalizationRegistryCtor = (
-  globalThis as unknown as { FinalizationRegistry?: RegistryConstructor }
-).FinalizationRegistry;
 
 export function installGpuCounters(): void {
-  if (gpuCounters.instrumented || !FinalizationRegistryCtor) return;
+  if (gpuCounters.instrumented) return;
+  const Registry = (
+    globalThis as unknown as { FinalizationRegistry?: RegistryConstructor }
+  ).FinalizationRegistry;
+  if (!Registry) return;
   gpuCounters.instrumented = 1;
   try {
-    install();
+    install(Registry);
   } catch (error) {
     console.error("[bench] counters partially installed:", error);
   }
 }
 
-function install(): void {
-  if (!FinalizationRegistryCtor) return;
-  const Registry = FinalizationRegistryCtor;
+function install(Registry: RegistryConstructor): void {
   const registries = new Map<string, Registry>();
   const track = (kind: string, object: object) => {
     let registry = registries.get(kind);
