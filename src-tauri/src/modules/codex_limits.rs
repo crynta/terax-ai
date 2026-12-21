@@ -573,6 +573,79 @@ mod tests {
     }
 
     #[test]
+    fn two_samples_of_a_second_bucket_establish_when_the_primary_became_ambiguous() {
+        let result = json!({"rateLimits": {"limitId": "a", "primary": {"usedPercent": 10}}});
+        let events = [
+            json!({"rateLimits": {"limitId": "b", "primary": {"usedPercent": 20}}}),
+            json!({"rateLimits": {"primary": {"usedPercent": 90}}}),
+            json!({"rateLimits": {"limitId": "b", "primary": {"usedPercent": 30}}}),
+        ];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            for position in 0..=3 {
+                let mut limits = Limits::default();
+                for (i, index) in order.into_iter().enumerate() {
+                    if i == position {
+                        assert!(feed(&mut limits, READ, NOW, &result));
+                    }
+                    feed(&mut limits, UPDATED, NOW + index as u64 + 1, &events[index]);
+                }
+                if position == 3 {
+                    assert!(feed(&mut limits, READ, NOW, &result));
+                }
+                let a = limits.primary().unwrap().primary.unwrap();
+                let b = limits.buckets()["b"].primary.unwrap();
+                assert_eq!(
+                    (a.used_percent, a.observed_at_ms),
+                    (10, NOW),
+                    "{order:?} {position}"
+                );
+                assert_eq!((b.used_percent, b.observed_at_ms), (30, NOW + 3));
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_duration_change_still_invalidates_a_reset_on_a_newer_sparse_window() {
+        let mut limits = read(&json!({"rateLimits": {"limitId": "a", "primary": {
+            "usedPercent": 5, "windowDurationMins": 15, "resetsAt": 1730947300
+        }}}));
+        let usage = json!({"rateLimits": {"limitId": "a", "primary": {"usedPercent": 21}}});
+        let duration = json!({"rateLimits": {"limitId": "a", "primary": {
+            "usedPercent": 20, "windowDurationMins": 30
+        }}});
+        assert!(feed(&mut limits, UPDATED, NOW + 2, &usage));
+        assert!(feed(&mut limits, UPDATED, NOW + 1, &duration));
+        let window = limits.primary().unwrap().primary.unwrap();
+        assert_eq!((window.used_percent, window.observed_at_ms), (21, NOW + 2));
+        assert_eq!(
+            (window.duration_mins, window.resets_at_secs),
+            (Some(30), None)
+        );
+    }
+
+    #[test]
+    fn a_clear_in_the_same_millisecond_as_compaction_still_applies() {
+        let mut limits = Limits::default();
+        let usage = json!({"rateLimits": {
+            "limitId": "a", "limitName": "x".repeat(MAX_PAYLOAD_BYTES / 2),
+            "primary": {"usedPercent": 90}
+        }});
+        let clear = json!({"rateLimits": {"limitId": "a", "primary": null}});
+        assert!(feed(&mut limits, UPDATED, NOW, &usage));
+        assert_eq!(limits.discarded_through, Some(NOW));
+        assert!(feed(&mut limits, UPDATED, NOW, &clear));
+        assert!(!feed(&mut limits, READ, NOW, &usage));
+        assert!(limits.buckets()["a"].primary.is_none());
+    }
+
+    #[test]
     fn an_unnamed_clear_before_the_initial_read_waits_for_a_unique_primary() {
         let named = json!({"rateLimits": {"limitId": "a", "primary": {"usedPercent": 20}}});
         let clear = json!({"rateLimits": {"primary": null}});
