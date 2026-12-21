@@ -911,6 +911,64 @@ fn retired_stop_and_end_cannot_claim_an_anonymous_replacement() {
 }
 
 #[test]
+fn restarting_the_process_cannot_rearm_reports_from_an_old_session() {
+    for next in [Some("claude"), None] {
+        let mut run = Run::default();
+        run.hook_with(Hook::SessionStart, |f| f.session_id = Some("old".into()));
+        run.signal(Signal::Exited, None);
+        run.signal(Signal::Started, next);
+        run.hook(Hook::SessionStart);
+        run.permission(Some("d1"), "check", None);
+        let waiting = run.agent().clone();
+        assert!(!run.hook_with(Hook::Stop, |f| f.session_id = Some("old".into())));
+        assert_eq!(run.agent(), &waiting);
+        run.resolve(Some("d1"), Some("deny"));
+        assert!(run.hook_with(Hook::SessionStart, |f| f.session_id = Some("old".into())));
+        assert!(run.hook_with(Hook::Stop, |f| f.session_id = Some("old".into())));
+        assert_eq!(run.agent().state, State::Done);
+    }
+}
+
+#[test]
+fn a_conflicting_request_cannot_redirect_a_stop_to_the_current_session() {
+    let mut run = Run::default();
+    run.hook_with(Hook::SessionStart, |f| {
+        f.session_id = Some("current".into())
+    });
+    run.permission(Some("d1"), "keep", None);
+    run.hook_with(Hook::PermissionRequest, |f| {
+        f.session_id = Some("other".into());
+        f.cwd = Some("/other".into());
+        f.permission = Some(PermissionInfo {
+            request_id: Some("d2".into()),
+            ..Default::default()
+        });
+    });
+    assert!(!run.hook_with(Hook::Stop, |f| f.session_id = Some("other".into())));
+    assert_eq!(run.agent().session_id.as_deref(), Some("current"));
+    assert_eq!(run.agent().cwd, None);
+    assert_eq!(pending_ids(&run), [Some("d1"), Some("d2")]);
+    assert_eq!(run.agent().last_hook, None);
+    run.resolve(Some("d2"), Some("deny"));
+    assert_eq!(pending_ids(&run), [Some("d1")]);
+    assert_eq!(run.agent().state, State::NeedsApproval);
+}
+
+#[test]
+fn repeated_session_start_does_not_answer_the_broker() {
+    let mut run = Run::default();
+    run.hook_with(Hook::SessionStart, |f| f.session_id = Some("same".into()));
+    run.permission(Some("d1"), "keep", None);
+    let since = run.agent().attention_since;
+    run.hook_with(Hook::SessionStart, |f| f.session_id = Some("same".into()));
+    assert_eq!(pending_ids(&run), [Some("d1")]);
+    assert_eq!(run.agent().state, State::NeedsApproval);
+    assert_eq!(run.agent().attention_since, since);
+    run.resolve(Some("d1"), Some("deny"));
+    assert_eq!(run.agent().state, State::Working);
+}
+
+#[test]
 fn conflicting_compaction_cannot_rebind_an_open_request() {
     let mut run = Run::default();
     run.hook_with(Hook::SessionStart, |f| {
