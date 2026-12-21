@@ -251,6 +251,11 @@ impl Push {
             return Err(GitError::NoUpstream);
         }
         let settings = push_config(repo)?;
+        if recursive_push(&settings) {
+            return Err(GitError::Unsupported(
+                "Push from the terminal to include submodules.",
+            ));
+        }
         let remote = if set_upstream {
             if ["remote", "merge"]
                 .iter()
@@ -338,12 +343,12 @@ impl Push {
             }
             before.confirm(repo).map_err(|_| unconfirmed())?;
             let tracking = format!("--set-upstream-to={}", self.published);
-            let failed = || {
-                GitError::command(
-                "Branch published",
-                "Git could not confirm the upstream. Check tracking settings before pushing again",
-            )
+            let context = match receipt {
+                Receipt::Current => "Remote branch already up to date",
+                _ => "Branch published",
             };
+            let failed =
+                || GitError::command(context, "Check upstream settings before pushing again.");
             run_ok(
                 repo,
                 os_args(["branch", &tracking, "--", &self.branch]),
@@ -403,37 +408,111 @@ impl Push {
         Ok(())
     }
 
+    pub fn check_tracking(&self, repo: &ResolvedGitDirectory) -> Result<()> {
+        let out = run(
+            repo,
+            os_args(["symbolic-ref", "--quiet", "--no-recurse", &self.published]),
+        )?;
+        if out.exit_code != Some(1)
+            || out.truncated
+            || out.timed_out
+            || !out.stdout.is_empty()
+            || !out.stderr.is_empty()
+        {
+            return Err(GitError::Unsupported(
+                "Check the remote-tracking ref before pushing. It must not be a symbolic ref.",
+            ));
+        }
+        Ok(())
+    }
+
     fn verify_destination(&self, repo: &ResolvedGitDirectory) -> Result<()> {
+        match self.check_destination(repo) {
+            Ok(Some(oid)) if oid == self.tip => Ok(()),
+            _ => Err(unconfirmed()),
+        }
+    }
+
+    pub fn check_destination(&self, repo: &ResolvedGitDirectory) -> Result<Option<String>> {
         let remote = self.remote.as_str();
-        let name = format!("refs/heads/{}", self.destination);
         for args in [
             &["remote", "get-url", "--push", "--all", "--", remote][..],
             &["remote", "get-url", "--all", "--", remote][..],
         ] {
-            let url = run(repo, os_args(args)).map_err(|_| unconfirmed())?;
+            let url = run(repo, os_args(args))?;
             if url.exit_code != Some(0)
                 || url.timed_out
                 || url.truncated
                 || url.stdout != self.push_url
             {
-                return Err(unconfirmed());
+                return Err(GitError::Unsupported(
+                    "Use the terminal to push when the fetch and push URLs differ.",
+                ));
             }
         }
-        let advertised = super::run_git(
+        let name = format!("refs/heads/{}", self.destination);
+        let remote_head = format!("refs/remotes/{name}/HEAD");
+        let out = super::run_git(
             &repo.workspace,
             Some(&repo.git_path),
-            ["ls-remote", "--refs", "--exit-code", "--", remote, &name],
+            [
+                "ls-remote",
+                "--refs",
+                "--exit-code",
+                "--",
+                remote,
+                &name,
+                &remote_head,
+            ],
             super::NETWORK_TIMEOUT_SECS,
-        )
-        .map_err(|_| unconfirmed())?;
-        if advertised.exit_code != Some(0)
-            || advertised.timed_out
-            || advertised.truncated
-            || advertised.stdout != format!("{}\t{name}\n", self.tip).as_bytes()
-        {
-            return Err(unconfirmed());
+        )?;
+        let unreadable = || GitError::command("git push", "cannot verify the remote destination");
+        if out.timed_out {
+            return Err(GitError::TimedOut("checking the push destination"));
         }
-        Ok(())
+        if out.truncated {
+            return Err(unreadable());
+        }
+        if out.exit_code == Some(2) && out.stdout.is_empty() && out.stderr.is_empty() {
+            return Ok(None);
+        }
+        if let Err(error) = ensure_success(&out, "git ls-remote") {
+            return Err(match error {
+                GitError::AuthRequired(_) => GitError::AuthRequired("git push".into()),
+                GitError::HostKeyUnverified => GitError::HostKeyUnverified,
+                _ => unreadable(),
+            });
+        }
+        let aliases = [
+            format!("refs/{name}"),
+            format!("refs/heads/{name}"),
+            format!("refs/tags/{name}"),
+            format!("refs/remotes/{name}"),
+            remote_head,
+        ];
+        let rows = std::str::from_utf8(&out.stdout).map_err(|_| unreadable())?;
+        if !rows.ends_with('\n') {
+            return Err(unreadable());
+        }
+        let mut tip = None;
+        for row in rows.lines() {
+            let (oid, reference) = row.split_once('\t').ok_or_else(unreadable)?;
+            if oid.len() != self.tip.len()
+                || !super::sha_is_safe(oid)
+                || !is_plausible_ref_name(reference)
+            {
+                return Err(unreadable());
+            }
+            if aliases.iter().any(|alias| alias == reference) {
+                return Err(GitError::Unsupported(
+                    "Multiple remote names can match this branch. Check the destination in the terminal.",
+                ));
+            }
+            if reference == name && tip.replace(oid.to_owned()).is_some() {
+                return Err(unreadable());
+            }
+        }
+        Ok(tip)
     }
 
     fn receipt(&self, out: &GitOutput) -> Result<Receipt> {
@@ -512,7 +591,7 @@ fn push_config(repo: &ResolvedGitDirectory) -> Result<String> {
             "config",
             "--null",
             "--get-regexp",
-            r"^(push\.default|remote\.pushdefault|branch\..*\.(pushremote|remote|merge)|remote\..*\.(push|fetch))$",
+            r"^(push\.(default|recursesubmodules)|submodule\.recurse|remote\.pushdefault|branch\..*\.(pushremote|remote|merge)|remote\..*\.(push|fetch))$",
         ]),
     )?;
     if output.timed_out || output.truncated || !matches!(output.exit_code, Some(0 | 1)) {
@@ -525,6 +604,17 @@ fn config_value<'a>(config: &'a str, key: &str) -> Option<&'a str> {
     config.split_terminator('\0').rev().find_map(|entry| {
         let (name, value) = entry.split_once('\n')?;
         (key == name).then_some(value)
+    })
+}
+
+fn recursive_push(settings: &str) -> bool {
+    let mode = config_value(settings, "push.recursesubmodules")
+        .or_else(|| config_value(settings, "submodule.recurse"));
+    mode.is_some_and(|value| {
+        !matches!(
+            value.to_ascii_lowercase().as_str(),
+            "no" | "false" | "off" | "0" | "check"
+        )
     })
 }
 

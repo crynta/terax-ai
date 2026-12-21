@@ -503,6 +503,7 @@ pub fn push(
     ensure_git_available(&repo.workspace)?;
     let before = delivery::Checkout::read(&repo)?;
     let plan = delivery::Push::plan(&repo, &before, set_upstream)?;
+    plan.check_destination(&repo)?;
     let lock = crate::modules::git::plumbing::lock_for_repo(&repo);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     before.confirm(&repo)?;
@@ -512,6 +513,7 @@ pub fn push(
             "the destination changed. Refresh before pushing",
         ));
     }
+    plan.check_tracking(&repo)?;
     let output = run_git(
         &repo.workspace,
         Some(&repo.git_path),
