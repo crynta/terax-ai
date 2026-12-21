@@ -71,7 +71,7 @@ impl Scan<'_> {
         depth: usize,
     ) -> Result<()> {
         let mut children = Vec::new();
-        native::entries(dir, |name, entry| {
+        native::entries(dir, id.0 as _, |name, entry| {
             self.job.check()?;
             self.left = self
                 .left
@@ -220,8 +220,26 @@ mod native {
         Ok(())
     }
 
+    #[test]
+    fn a_stable_device_boundary_is_skipped_before_descent() {
+        let (_keep, root) = crate::modules::git::testutil::scratch();
+        std::fs::create_dir(root.join("mount")).unwrap();
+        std::fs::write(root.join("file"), b"content").unwrap();
+        let dir = File::open(root).unwrap();
+        let other: libc::dev_t = (paths::opened_directory_id(&dir).unwrap().0 ^ 1) as _;
+        let mut skipped = 0;
+        entries(&dir, other, |_, entry| {
+            assert!(matches!(entry, Entry::Skip));
+            skipped += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(skipped, 2);
+    }
+
     pub(super) fn entries(
         dir: &File,
+        _device: libc::dev_t,
         mut visit: impl FnMut(&OsStr, Entry) -> Result<()>,
     ) -> Result<()> {
         let copy = dir.try_clone()?;
@@ -351,6 +369,7 @@ mod native {
 
     pub(super) fn entries(
         dir: &File,
+        _device: u64,
         mut visit: impl FnMut(&OsStr, Entry) -> Result<()>,
     ) -> Result<()> {
         let mut buffer = vec![0u64; 2048];
