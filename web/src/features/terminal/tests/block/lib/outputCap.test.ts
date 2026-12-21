@@ -27,6 +27,20 @@ describe("capAttachOutput", () => {
     expect(out.endsWith("x")).toBe(true);
   });
 
+  it.each([
+    ["a\u{1d11e}middle123456", "a", "123456"],
+    ["abmiddle\u{1d11e}12345", "ab", "12345"],
+    ["a\u{1d11e}middle\u{1d11e}12345", "a", "12345"],
+    ["\u{1d11e}middle\u{1d11e}1234", "\u{1d11e}", "\u{1d11e}1234"],
+  ])(
+    "keeps whole code points within both limits for %s",
+    (text, head, tail) => {
+      expect(capAttachOutput(text, 300, 8)).toBe(
+        `${head}\n[... output truncated ...]\n${tail}`,
+      );
+    },
+  );
+
   it("applies both caps in sequence", () => {
     const lines = Array.from({ length: 500 }, () => "y".repeat(200));
     const out = capAttachOutput(lines.join("\n"), 300, 24_000);
