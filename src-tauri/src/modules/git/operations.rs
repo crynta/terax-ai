@@ -3,7 +3,6 @@ use std::path::Path;
 
 use crate::modules::git::errors::{GitError, Result};
 use crate::modules::git::parser::parse_porcelain_v2;
-use crate::modules::git::plumbing::{forward_slashes, relative_spec};
 use crate::modules::git::process::{
     ensure_git_available, ensure_success, git_show_text, git_stdout_line_opt, git_stdout_lines,
     read_text_file, run_git, run_git_capped,
@@ -362,6 +361,8 @@ pub fn unstage(
 }
 
 fn index_paths(repo: &ResolvedGitDirectory, paths: &[String]) -> Result<Vec<String>> {
+    use crate::modules::git::plumbing::{forward_slashes, relative_spec};
+
     paths
         .iter()
         .map(|path| {
