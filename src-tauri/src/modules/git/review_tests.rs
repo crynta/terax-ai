@@ -982,6 +982,54 @@ fn checkpoint_scope_between_a_checkpoint_and_the_live_worktree_includes_untracke
 }
 
 #[test]
+fn freezing_a_checkpoint_keeps_the_commit_after_head_moves() {
+    let repo = TestRepo::new();
+    repo.write("README.md", "reviewed\n");
+    let scope = GitDiffScope::Checkpoint {
+        from: CheckpointEndpoint::Ref {
+            name: "HEAD".into(),
+        },
+        to: CheckpointEndpoint::Worktree { tree: None },
+    };
+    let first = summary(&repo, &scope);
+    let pinned = scope.frozen(&first.from, &first.to);
+    repo.commit_all("advance HEAD to the reviewed tree");
+    assert!(summary(&repo, &scope).files.is_empty());
+    assert_eq!(summary(&repo, &pinned).files, first.files);
+    let file = file_diff(&repo, &pinned, "README.md");
+    assert_eq!(file.from, first.from);
+    assert_eq!(file.to, first.to);
+    assert_eq!(file.hunks.len(), 1);
+    assert_eq!(file.contents.unwrap().modified, "reviewed\n");
+}
+
+#[test]
+fn saved_diffs_use_attributes_from_the_destination_tree() {
+    let repo = TestRepo::new();
+    let tree = || CheckpointEndpoint::Worktree {
+        tree: Some(repo.git(&["rev-parse", "HEAD^{tree}"]).trim().to_owned()),
+    };
+    let from = tree();
+    repo.write("README.md", "reviewed\n");
+    repo.write("data.txt", "plain bytes\n");
+    repo.write(".gitattributes", "data.txt -diff\n");
+    repo.commit_all("mark only data.txt binary");
+    let scope = GitDiffScope::Checkpoint { from, to: tree() };
+    let first = summary(&repo, &scope);
+    assert!(!find(&first, "README.md").binary);
+    assert!(find(&first, "data.txt").binary);
+    repo.write(".gitattributes", "README.md -diff\ndata.txt diff\n");
+    assert_eq!(summary(&repo, &scope).files, first.files);
+    let text = file_diff(&repo, &scope, "README.md");
+    assert_eq!(text.hunks.len(), 1);
+    assert_eq!(text.contents.unwrap().modified, "reviewed\n");
+    assert_eq!(
+        file_diff(&repo, &scope, "data.txt").contents_omitted,
+        Some(ContentsOmitted::Binary)
+    );
+}
+
+#[test]
 fn review_since_a_worktree_snapshot_keeps_its_files_and_hunks() {
     let repo = TestRepo::new();
     let original = numbered(20, "row ");
