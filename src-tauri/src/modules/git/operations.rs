@@ -523,7 +523,7 @@ pub fn push(
         ),
         NETWORK_TIMEOUT_SECS,
     )?;
-    plan.receipt(&output)
+    plan.confirm(&repo, &before, &output)
 }
 
 fn push_args(remote: &str, branch: &str, destination: &str, set_upstream: bool) -> Vec<String> {

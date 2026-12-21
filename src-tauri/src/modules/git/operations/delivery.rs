@@ -198,6 +198,7 @@ pub(super) struct Push {
     pub set_upstream: bool,
     pub destination: String,
     tracking: String,
+    published: String,
     tip: String,
     push_url: Vec<u8>,
 }
@@ -281,6 +282,11 @@ impl Push {
             )?
         };
         Ok(Self {
+            published: published_ref(&settings, &remote, &destination).ok_or(
+                GitError::Unsupported(
+                    "Cannot verify this remote's branch mapping. Push from the terminal.",
+                ),
+            )?,
             remote,
             branch: local.to_owned(),
             set_upstream,
@@ -291,13 +297,46 @@ impl Push {
         })
     }
 
-    pub fn receipt(&self, out: &GitOutput) -> Result<GitPushResult> {
-        let unconfirmed = || {
-            GitError::command(
-                "Push not confirmed",
-                "check the remote branch before pushing again",
-            )
+    pub fn confirm(
+        &self,
+        repo: &ResolvedGitDirectory,
+        before: &Checkout,
+        out: &GitOutput,
+    ) -> Result<GitPushResult> {
+        let result = self.receipt(out)?;
+        let tracking = self.published.as_str();
+        let local = format!("refs/heads/{}", self.branch);
+        let refs = run_ok(
+            repo,
+            os_args([
+                "for-each-ref",
+                "--sort=refname",
+                "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)",
+                &local,
+                tracking,
+            ]),
+            "cannot verify the published branch",
+        )
+        .map_err(|_| unconfirmed())?;
+        let upstream = if self.set_upstream {
+            tracking
+        } else {
+            &self.tracking
         };
+        let local_row = format!("{local}\0{}\0{upstream}\0", self.tip);
+        let remote_row = format!("{tracking}\0{}\0\0", self.tip);
+        let rows = std::str::from_utf8(&refs.stdout).map_err(|_| unconfirmed())?;
+        if refs.truncated
+            || refs.timed_out
+            || !rows.lines().eq([local_row.as_str(), remote_row.as_str()])
+            || before.confirm(repo).is_err()
+        {
+            return Err(unconfirmed());
+        }
+        Ok(result)
+    }
+
+    fn receipt(&self, out: &GitOutput) -> Result<GitPushResult> {
         if out.timed_out || out.truncated || out.exit_code.is_none() {
             return Err(unconfirmed());
         }
@@ -360,6 +399,13 @@ impl Push {
     }
 }
 
+fn unconfirmed() -> GitError {
+    GitError::command(
+        "Push not confirmed",
+        "check the remote branch and local tracking settings before pushing again",
+    )
+}
+
 fn rejected(summary: &str) -> bool {
     let (kind, detail) = summary.split_once(" (").unwrap_or((summary, ""));
     matches!(kind, "[rejected]" | "[remote rejected]")
@@ -373,7 +419,7 @@ fn push_config(repo: &ResolvedGitDirectory) -> Result<String> {
             "config",
             "--null",
             "--get-regexp",
-            r"^(push\.default|remote\.pushdefault|branch\..*\.pushremote|remote\..*\.push)$",
+            r"^(push\.default|remote\.pushdefault|branch\..*\.pushremote|remote\..*\.(push|fetch))$",
         ]),
     )?;
     if output.timed_out || output.truncated || !matches!(output.exit_code, Some(0 | 1)) {
@@ -387,6 +433,42 @@ fn config_value<'a>(config: &'a str, key: &str) -> Option<&'a str> {
         let (name, value) = entry.split_once('\n')?;
         (key == name).then_some(value)
     })
+}
+
+fn published_ref(settings: &str, remote: &str, branch: &str) -> Option<String> {
+    let key = format!("remote.{remote}.fetch");
+    let source = format!("refs/heads/{branch}");
+    let mut matched = None;
+    for row in settings.split_terminator('\0') {
+        let (name, value) = row.split_once('\n')?;
+        if name != key {
+            continue;
+        }
+        let spec = value.strip_prefix('+').unwrap_or(value);
+        let (from, to) = spec.split_once(':')?;
+        let reference = if let Some((prefix, suffix)) = from.split_once('*') {
+            let Some(name) = source
+                .strip_prefix(prefix)
+                .and_then(|n| n.strip_suffix(suffix))
+            else {
+                continue;
+            };
+            let (left, right) = to.split_once('*')?;
+            format!("{left}{name}{right}")
+        } else if from == source {
+            to.to_owned()
+        } else {
+            continue;
+        };
+        if matched.is_some()
+            || !reference.starts_with("refs/remotes/")
+            || !is_plausible_ref_name(&reference)
+        {
+            return None;
+        }
+        matched = Some(reference);
+    }
+    matched
 }
 
 fn push_branch(
@@ -404,20 +486,26 @@ fn push_branch(
     };
     let push_key = format!("remote.{remote}.push");
     let mut mode = "simple";
-    let mut custom = false;
+    let mut custom = None;
     for entry in settings.split_terminator('\0') {
         let (key, value) = entry.split_once('\n').ok_or_else(unsupported)?;
         if key == "push.default" {
             mode = value;
         } else if key == push_key {
-            if custom || value.starts_with('+') || explicit.is_empty() {
+            if custom.is_some() || value.starts_with('+') {
                 return Err(unsupported());
             }
-            custom = true;
+            custom = Some(value);
         }
     }
-    let target = if custom {
-        explicit
+    let target = if let Some(spec) = custom {
+        let (source, destination) = spec.split_once(':').ok_or_else(unsupported)?;
+        if (source != local && source.strip_prefix("refs/heads/") != Some(local))
+            || (!explicit.is_empty() && explicit != destination)
+        {
+            return Err(unsupported());
+        }
+        destination
     } else {
         match mode.to_ascii_lowercase().as_str() {
             "current" => return Ok(local.into()),
@@ -441,11 +529,78 @@ mod tests {
     use super::*;
 
     #[test]
+    fn restoring_the_local_tip_does_not_confirm_a_different_publication() {
+        use crate::modules::git::testutil::{git_in, scratch, TestRepo};
+
+        let repo = TestRepo::new();
+        let (_keep, remote) = scratch();
+        git_in(&remote, &["init", "-q", "--bare", "-b", "main"]);
+        repo.git(&["remote", "add", "origin", &remote.to_string_lossy()]);
+        repo.git(&[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/team/*",
+        ]);
+        let root =
+            super::super::authorized_repo_root(&repo.registry, &repo.path(), &repo.ws).unwrap();
+        let before = Checkout::read(&root).unwrap();
+        let plan = Push::plan(&root, &before, true).unwrap();
+        assert_eq!(plan.published, "refs/remotes/team/main");
+
+        let other = repo.git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "other"]);
+        let swap = |to: &str, from: &str| {
+            repo.git(&["update-ref", "refs/heads/main", to.trim(), from.trim()]);
+        };
+        swap(&other, &plan.tip);
+        let output = run_ok(
+            &root,
+            os_args(super::super::push_args(
+                &plan.remote,
+                &plan.branch,
+                &plan.destination,
+                plan.set_upstream,
+            )),
+            "fixture push",
+        )
+        .unwrap();
+        swap(&plan.tip, &other);
+
+        before.confirm(&root).unwrap();
+        assert!(plan.receipt(&output).unwrap().pushed);
+        assert_eq!(git_in(&remote, &["rev-parse", "refs/heads/main"]), other);
+        assert!(matches!(
+            plan.confirm(&root, &before, &output),
+            Err(GitError::CommandFailed {
+                context: "Push not confirmed",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn publication_requires_a_single_remote_tracking_ref() {
+        let map = |fetch: &str| published_ref(fetch, "origin", "team/topic");
+        let custom = "remote.origin.fetch\n+refs/heads/team/*:refs/remotes/topics/*\0";
+        let normal = "remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*\0";
+        assert_eq!(map(custom).as_deref(), Some("refs/remotes/topics/topic"));
+        assert_eq!(map(&format!("{normal}{custom}")), None);
+        assert_eq!(
+            map("remote.other.fetch\n+refs/heads/*:refs/remotes/other/*\0"),
+            None
+        );
+        assert_eq!(
+            map("remote.origin.fetch\nrefs/heads/*:refs/heads/*\0"),
+            None
+        );
+    }
+
+    #[test]
     fn only_a_complete_receipt_for_the_selected_branch_confirms_a_push() {
         let plan = Push {
             branch: "main".into(),
             destination: "topic".into(),
             tracking: "refs/remotes/origin/main".into(),
+            published: "refs/remotes/fork/topic".into(),
             remote: "fork".into(),
             tip: "fedcba9".into(),
             push_url: b"fixture".to_vec(),
