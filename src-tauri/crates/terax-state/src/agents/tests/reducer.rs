@@ -978,6 +978,28 @@ fn anonymous_reports_cannot_answer_a_replacement_runs_broker_request() {
 }
 
 #[test]
+fn anonymous_start_cannot_replace_an_identified_pending_approval() {
+    let mut run = Run::default();
+    run.hook_with(Hook::SessionStart, |f| f.session_id = Some("a".into()));
+    run.permission(Some("d1"), "check", None);
+    let waiting = run.agent().clone();
+    for provider in [AgentName::Claude, AgentName::Codex] {
+        let mut start = run.event(Hook::SessionStart, |_| {});
+        start.agent = provider;
+        assert!(!reduce_agent(&mut run.entry, ModelEvent::Hook(&start)));
+        assert_eq!(run.agent(), &waiting);
+    }
+    assert!(run.hook_with(Hook::SessionStart, |f| f.session_id = Some("b".into())));
+    assert_eq!(run.agent().session_id.as_deref(), Some("b"));
+    assert!(pending_ids(&run).is_empty());
+    run.permission(Some("d2"), "check", None);
+    run.resolve(Some("d2"), Some("deny"));
+    assert!(run.hook(Hook::SessionStart));
+    assert_eq!(run.agent().session_id, None);
+    assert_eq!(run.agent().state, State::Idle);
+}
+
+#[test]
 fn replaying_an_anonymous_start_keeps_the_pending_approval() {
     let mut run = Run::default();
     run.hook(Hook::SessionStart);

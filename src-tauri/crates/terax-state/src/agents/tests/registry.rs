@@ -438,9 +438,14 @@ fn regressing_hook_time_withholds_facts_without_suppressing_an_open_request() {
     assert_eq!(session["state"], "needs-approval");
     assert!(!select(&model));
 
+    event.facts.kind = HookKind::PermissionResolved;
+    event.facts.permission.as_mut().unwrap().outcome = Some("deny".into());
+    model.apply(2, ModelEvent::Hook(&event), 13);
+    assert!(!select(&model));
+
     event.at = 22;
     event.facts = HookFacts::new(HookKind::SessionStart);
-    model.apply(2, ModelEvent::Hook(&event), 13);
+    model.apply(2, ModelEvent::Hook(&event), 14);
     assert!(!select(&model));
     let current = model.session_run(2, 22).unwrap();
     let facts = model
@@ -665,5 +670,118 @@ fn conflicting_approval_signals_attention_but_withholds_session_facts() {
         assert_eq!(session["agent"], provider.as_str());
         assert_eq!(session["state"], "working");
         assert_eq!(session["sessionId"], "new");
+    }
+}
+
+fn approval_event(kind: HookKind, session: Option<&str>, at: u64) -> AgentEvent {
+    let mut facts = HookFacts::new(kind);
+    facts.session_id = session.map(str::to_owned);
+    AgentEvent {
+        pane_id: 12,
+        pty_id: 2,
+        agent: AgentName::Claude,
+        facts,
+        at,
+    }
+}
+
+#[test]
+fn conflicting_notice_rearms_acknowledged_approval_once() {
+    let mut model = WindowAgents::default();
+    model.open(2, Some(12), Some(3));
+    let mut request = approval_event(HookKind::PermissionRequest, Some("a"), 10);
+    request.facts.permission = Some(PermissionInfo {
+        request_id: Some("d1".into()),
+        ..Default::default()
+    });
+    model.apply(2, ModelEvent::Hook(&request), 10);
+    model.acknowledge(&[2], 11);
+
+    let mut notice = approval_event(HookKind::Notification, Some("a"), 12);
+    notice.facts.notification_type = Some("permission_prompt".into());
+    let same = model.apply(2, ModelEvent::Hook(&notice), 12);
+    assert!(same.notification.is_none());
+    assert_eq!(same.entities.upsert["2"]["activity"], "idle");
+
+    notice.at = 13;
+    notice.facts.session_id = Some("b".into());
+    let first = model.apply(2, ModelEvent::Hook(&notice), 13);
+    let target = first.notification.unwrap().target;
+    assert_eq!(target.kind, NotificationKind::Attention);
+    assert_eq!(target.agent, "agent");
+    assert_eq!(first.entities.upsert["2"]["activity"], "attention");
+
+    request.at = 14;
+    request.facts.kind = HookKind::PermissionResolved;
+    request.facts.permission.as_mut().unwrap().outcome = Some("deny".into());
+    let reply = model.apply(2, ModelEvent::Hook(&request), 14);
+    assert!(reply.notification.is_none());
+    let entity = &reply.entities.upsert["2"];
+    assert_eq!(entity["activity"], "attention");
+    assert_eq!(entity["session"]["agent"], "agent");
+    assert_eq!(entity["session"]["state"], "needs-approval");
+    assert_eq!(entity["session"]["attentionSince"], 10);
+
+    model.acknowledge(&[2], 15);
+    notice.at = 16;
+    let duplicate = model.apply(2, ModelEvent::Hook(&notice), 16);
+    assert!(duplicate.notification.is_none());
+    assert!(model.tab_activity(&[2]).is_none());
+}
+
+#[test]
+fn resolved_conflict_needs_a_new_matching_observation_to_restore_session_facts() {
+    use terax_control_protocol::hook::ToolInfo;
+
+    for kind in [HookKind::Prompt, HookKind::ToolStart] {
+        let mut model = WindowAgents::default();
+        model.open(2, Some(12), Some(3));
+        let stop = approval_event(HookKind::Stop, Some("a"), 10);
+        model.apply(2, ModelEvent::Hook(&stop), 10);
+        let run = model.session_run(2, 10).unwrap();
+        let select = |model: &WindowAgents| {
+            model
+                .selected_session(run, 12, 3, Some(AgentName::Claude), Some("a"))
+                .map(|facts| (facts.last_hook, facts.last_stop))
+        };
+        let mut request = approval_event(HookKind::PermissionRequest, Some("b"), 20);
+        request.facts.permission = Some(PermissionInfo {
+            request_id: Some("d2".into()),
+            ..Default::default()
+        });
+        model.apply(2, ModelEvent::Hook(&request), 20);
+        let late = approval_event(HookKind::Stop, Some("a"), 21);
+        assert!(model
+            .apply(2, ModelEvent::Hook(&late), 21)
+            .entities
+            .upsert
+            .is_empty());
+        let mut tool = approval_event(HookKind::ToolStart, Some("a"), 22);
+        tool.facts.tool = Some(ToolInfo {
+            name: "Read".into(),
+            ..Default::default()
+        });
+        let during = model.apply(2, ModelEvent::Hook(&tool), 22);
+        let session = &during.entities.upsert["2"]["session"];
+        assert_eq!(session["agent"], "agent");
+        assert_eq!(session["pendingPermissions"][0]["requestId"], "d2");
+        assert!(select(&model).is_none());
+
+        request.at = 30;
+        request.facts.kind = HookKind::PermissionResolved;
+        request.facts.permission.as_mut().unwrap().outcome = Some("allow".into());
+        model.apply(2, ModelEvent::Hook(&request), 30);
+        assert!(select(&model).is_none());
+        for (at, id) in [(29, Some("a")), (30, Some("a")), (31, None)] {
+            let stale = approval_event(HookKind::Prompt, id, at);
+            model.apply(2, ModelEvent::Hook(&stale), 31);
+            assert!(select(&model).is_none());
+        }
+        let mut fresh = approval_event(kind, Some("a"), 32);
+        if kind == HookKind::ToolStart {
+            fresh.facts.tool = tool.facts.tool;
+        }
+        model.apply(2, ModelEvent::Hook(&fresh), 32);
+        assert_eq!(select(&model), Some((Some((kind, 32)), None)));
     }
 }
