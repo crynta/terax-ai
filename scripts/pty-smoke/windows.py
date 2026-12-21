@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import uuid
+from urllib.parse import urlsplit
 
 from admission import check_gate
 from windows_job import run_host
@@ -214,6 +215,9 @@ def validate(report):
     if not report or "error" in report or not report.get("gate"):
         raise RuntimeError("The smoke page did not complete every required scenario.")
     check_gate(report["gate"])
+    received = report["gate"]["foreignOrigin"].get("received")
+    if type(received) is not int or received != 10:
+        raise RuntimeError("The protocol handler must receive all ten frame requests.")
     echo = report["keystrokeEchoMs"]
     idle = report["idle"]
     streams = report.get("oneFocusedNineHidden")
@@ -273,8 +277,9 @@ def main():
         root.mkdir()
         with reports(root.name) as (url, report):
             binary = build(root, node, url)
-            run_host([binary, "--exact", TEST, "--ignored", "--test-threads=1"],
-                     root, profile(root, node), 300)
+            env = profile(root, node)
+            env["TERAX_SMOKE_PORT"] = str(urlsplit(url).port)
+            run_host([binary, "--exact", TEST, "--ignored", "--test-threads=1"], root, env, 300)
             if not any((root / "webview2").iterdir()):
                 raise RuntimeError("No disposable WebView2 profile was created.")
             result = validate(report)

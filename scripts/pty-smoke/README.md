@@ -14,6 +14,8 @@ This opt-in command builds an isolated Rust library test with embedded assets. I
 
 ### Integrated WebView2 and ConPTY checks
 
+The Windows test counts acknowledgements from the loopback frame at the Rust protocol handler. All ten requests must arrive, yield no readable response in the frame and leave the hub counters unchanged. A browser error before delivery fails the run. The parser also rejects any unfinished record at exit, even after the expected final message.
+
 The host uses the adapted byte transport. The report measures 60 writes from JavaScript to the matching output record in the WebView, including IPC and the child. It also checks an idle keepalive and subsequent echo, resize, exit after final output, the existing admission checks, reload and cleanup. After reload the page verifies that the old queue closed, reaps the orphan and reuses its pane with a new PTY ID. A late close of the old ID must leave the new terminal able to echo.
 
 Each of ten children pauses after 25 numbered records. The test host checks the class the hub used to send each PTY’s last payload against its current class, including window occlusion. The validator matches these classes to the initial host classes by PTY ID and pane. Pane 3 must be focused and panes 4 through 12 hidden at both checkpoints. This samples the adapted byte transport once during the overlap. It does not measure native model output or rendered frames.

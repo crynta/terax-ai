@@ -5,7 +5,10 @@ use std::io::Read;
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::{atomic::Ordering, Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+};
 use std::time::Duration;
 use std::{env, fs};
 use tauri::utils::config::{AppDirectoriesOverride, Config, FrontendDist};
@@ -155,12 +158,17 @@ fn class_name(class: PresentationClass) -> &'static str {
     }
 }
 
+#[derive(Default)]
+struct FramePosts(AtomicUsize);
+
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 struct SmokeDiagnostics {
     #[serde(flatten)]
     diagnostics: super::PtyDiagnostics,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     classes: HashMap<u32, &'static str>,
+    foreign_requests: usize,
 }
 
 #[tauri::command(rename = "pty_diagnostics")]
@@ -198,6 +206,7 @@ async fn smoke_diagnostics(webview: tauri::Webview) -> Result<SmokeDiagnostics, 
     Ok(SmokeDiagnostics {
         diagnostics,
         classes,
+        foreign_requests: webview.state::<FramePosts>().0.load(Ordering::Relaxed),
     })
 }
 
@@ -347,12 +356,29 @@ fn webview_transport() {
     let fixture =
         Fixture::load(context.config()).expect("Expected an isolated Windows smoke profile");
     let data = fixture.root.join("webview2");
+    let port: std::num::NonZeroU16 = env::var("TERAX_SMOKE_PORT").unwrap().parse().unwrap();
+    let frame = format!("http://127.0.0.1:{port}");
     let app = tauri::Builder::default()
         .any_thread()
         .manage(fixture)
         .manage(Children::default())
         .manage(PtyState::default())
-        .register_asynchronous_uri_scheme_protocol("terax-pty", super::stream_protocol)
+        .manage(FramePosts::default())
+        .register_asynchronous_uri_scheme_protocol("terax-pty", move |ctx, request, responder| {
+            if request.method() == tauri::http::Method::POST
+                && request.uri().path() == "/ack"
+                && request
+                    .headers()
+                    .get(tauri::http::header::ORIGIN)
+                    .is_some_and(|origin| origin.as_bytes() == frame.as_bytes())
+            {
+                ctx.app_handle()
+                    .state::<FramePosts>()
+                    .0
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            super::stream_protocol(ctx, request, responder);
+        })
         .invoke_handler(tauri::generate_handler![
             smoke_open,
             smoke_wait_children,

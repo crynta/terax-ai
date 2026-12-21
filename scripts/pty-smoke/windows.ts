@@ -6,6 +6,7 @@ type Match = (message: string) => boolean;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const idleMs = 35_000;
+const recordStart = "~TX1:";
 
 function check(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Error(reason);
@@ -69,7 +70,7 @@ export class Output {
 
   constructor(leaf: number) {
     this.pane = leaf;
-    this.prefix = `~TX1:${String(leaf).padStart(2, "0")}:`;
+    this.prefix = `${recordStart}${String(leaf).padStart(2, "0")}:`;
   }
 
   stop() {
@@ -90,12 +91,14 @@ export class Output {
       const text = this.tail + this.decoder.decode(bytes);
       let cursor = 0;
       for (;;) {
-        const start = text.indexOf("~TX1:", cursor);
+        const start = text.indexOf(recordStart, cursor);
         if (start < 0) {
-          this.tail = text.slice(Math.max(cursor, text.length - 4));
+          const split = text.lastIndexOf("~");
+          const suffix = split < cursor ? "" : text.slice(split);
+          this.tail = recordStart.startsWith(suffix) ? suffix : "";
           return;
         }
-        const end = text.indexOf("~", start + 5);
+        const end = text.indexOf("~", start + recordStart.length);
         if (end < 0) {
           check(text.length - start < 64, "Overlong record");
           this.tail = text.slice(start);
@@ -122,6 +125,7 @@ export class Output {
   };
 
   onExit = (code: number) => {
+    if (this.tail) this.failure ??= new Error("Incomplete record at terminal exit");
     if (this.last !== "BYE" || code !== 3) {
       this.failure ??= new Error("Child exited before its final record or with the wrong code");
     }
@@ -461,7 +465,11 @@ export async function run(driver: Driver, resumed: Record<string, unknown> | nul
   );
 
   return usingPtys(host, 14, 1, async () => {
-    const gate = await bounded(probeGate(), 30_000, "Transport admission");
+    check("foreignRequests" in end && end.foreignRequests === 0, "Unexpected foreign requests");
+    const { foreignOrigin, ...gate } = await bounded(probeGate(), 30_000, "Transport admission");
+    const after = await native(driver);
+    check(foreignOrigin && typeof foreignOrigin === "object", "Missing frame evidence");
+    check("foreignRequests" in after && after.foreignRequests === 10, "Incomplete protocol probe");
     const result = {
       transport: driver.name,
       childrenExited: host.childrenExited,
@@ -471,7 +479,7 @@ export async function run(driver: Driver, resumed: Record<string, unknown> | nul
       flood: runs,
       sessionsLeftOpen: end.sessions.length,
       failedFrames: end.hub?.failedFrames,
-      gate,
+      gate: { ...gate, foreignOrigin: { ...foreignOrigin, received: after.foreignRequests } },
     };
     sessionStorage.setItem("pty-smoke", JSON.stringify(result));
     location.reload();
