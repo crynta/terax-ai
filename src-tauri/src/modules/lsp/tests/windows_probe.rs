@@ -3,7 +3,7 @@ use crate::modules::proc::{capture, hide_console};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{atomic::Ordering, mpsc};
 use std::time::Duration;
 use std::{env, fs};
 use tauri::async_runtime::block_on;
@@ -56,7 +56,7 @@ fn installed_shim_survives_an_editor_reload() {
         .env("LOCALAPPDATA", root)
         .env("PATHEXT", ".COM;.EXE;.BAT;.CMD")
         .env("PATH", &bin)
-        .current_dir(&project)
+        .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -91,7 +91,7 @@ fn exercise_probe(root: &Path) {
     assert!(root.is_absolute() && project.join("fixture.txt").is_file());
     assert_eq!(
         fs::canonicalize(env::current_dir().unwrap()).unwrap(),
-        fs::canonicalize(&project).unwrap()
+        fs::canonicalize(root).unwrap()
     );
     let mut context = test::mock_context(test::noop_assets());
     context.config_mut().identifier = "app.crynta.terax.lsp-test".into();
@@ -143,10 +143,13 @@ fn exercise_probe(root: &Path) {
 }
 
 fn exercise_session(app: &tauri::AppHandle, shim: &Path, root: &Path, cancel: bool) {
+    let state = app.state::<LspState>();
+    let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+    state.reserve(id, "main".into(), None).unwrap();
     let (ready, messages) = mpsc::channel();
     let (closed, exits) = mpsc::channel();
     let session = session::spawn(
-        1,
+        id,
         app.clone(),
         shim,
         &["--stdio".into()],
@@ -163,12 +166,15 @@ fn exercise_session(app: &tauri::AppHandle, shim: &Path, root: &Path, cancel: bo
         }),
     )
     .unwrap();
+    state.publish(id, session);
     let timeout = Duration::from_secs(5);
     assert!(
         matches!(messages.recv_timeout(timeout).unwrap(), InvokeResponseBody::Raw(body) if body == b"{}")
     );
+    let session = state.session("main", id).unwrap().unwrap();
     if cancel {
-        session.kill_and_wait().unwrap();
+        state.close_window("main");
+        assert!(state.session("main", id).unwrap().is_none());
     } else {
         session.write_message("{}").unwrap();
     }
@@ -180,4 +186,5 @@ fn exercise_session(app: &tauri::AppHandle, shim: &Path, root: &Path, cancel: bo
     if !cancel {
         assert_eq!(exit["code"], 0);
     }
+    assert!(state.sessions.read().unwrap().is_empty());
 }
