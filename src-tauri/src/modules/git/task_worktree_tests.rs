@@ -950,6 +950,65 @@ fn a_changed_checkout_is_retained_instead_of_activated_after_preparation() {
 }
 
 #[test]
+fn blocked_archive_cannot_activate_a_checkout_rejected_during_creation() {
+    let repo = TestRepo::new();
+    let (_home, home) = scratch();
+    let source = super::plumbing::open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let mut prepared = create(&repo, &home, "incomplete");
+    prepared.task.status = TaskStatus::Creating;
+    let task = prepared.task.clone();
+    Store::open(&home).unwrap().put(task.clone()).unwrap();
+    let path = Path::new(&task.path);
+    let base = git_in(path, &["rev-parse", "HEAD"]);
+    git_in(path, &["commit", "--allow-empty", "-qm", "move head"]);
+    let head = git_in(path, &["rev-parse", "HEAD"]);
+    std::fs::write(path.join("keep"), "unfinished work").unwrap();
+    let result = tasks::finish_materialization(
+        &repo.registry,
+        &source,
+        &home,
+        task.clone(),
+        Some(base.trim()),
+        Ok(prepared),
+    );
+    assert!(result.unwrap_err().to_string().contains(&task.path));
+
+    repo.git(&["worktree", "lock", &task.path]);
+    for force in [false, true] {
+        let blocked = tasks::archive(
+            &repo.registry,
+            &repo.path(),
+            &task.id,
+            force,
+            &repo.ws,
+            &home,
+        )
+        .unwrap();
+        assert!(!blocked.removal.removed);
+        assert!(blocked
+            .removal
+            .blockers
+            .contains(&super::worktree::RemoveBlocker::Locked));
+        let saved = Store::open(&home)
+            .unwrap()
+            .task(&task.root, &task.id)
+            .unwrap();
+        assert_eq!(saved.status, TaskStatus::Creating);
+        assert_eq!(blocked.task.status, TaskStatus::Creating);
+        assert_eq!(saved.port, task.port);
+        assert_eq!(
+            saved.snapshot.unwrap().reference,
+            blocked.snapshot.reference
+        );
+        assert_eq!(git_in(path, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            std::fs::read(path.join("keep")).unwrap(),
+            b"unfinished work"
+        );
+    }
+}
+
+#[test]
 fn a_restore_cannot_activate_a_checkout_that_switched_branches_during_preparation() {
     let repo = TestRepo::new();
     let (_home, home) = scratch();
