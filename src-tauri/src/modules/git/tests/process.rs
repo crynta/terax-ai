@@ -43,9 +43,11 @@ fn literal_index_commands_clear_inherited_case_folding_only_in_the_child() {
             distro: "Ubuntu".into(),
         },
     ] {
-        for command in ["add", "reset", "rm", "status"] {
+        for command in ["add", "reset", "rm", "diff", "status"] {
             let mut args = vec![OsString::from(command)];
-            if command != "status" {
+            if command == "diff" {
+                args.insert(0, "--no-literal-pathspecs".into());
+            } else if command != "status" {
                 args.insert(0, "--literal-pathspecs".into());
             }
             harden_inspection(&mut args);

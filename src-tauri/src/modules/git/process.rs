@@ -445,7 +445,10 @@ fn build_git_command(
     args: &[OsString],
 ) -> Result<Command> {
     let finish = |mut cmd: Command| {
-        if args.first().is_some_and(|arg| arg == "--literal-pathspecs") {
+        if args
+            .first()
+            .is_some_and(|arg| arg == "--literal-pathspecs" || arg == "--no-literal-pathspecs")
+        {
             cmd.env_remove("GIT_ICASE_PATHSPECS");
         }
         cmd.args(args);

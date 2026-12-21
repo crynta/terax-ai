@@ -315,12 +315,20 @@ pub fn stage(
         return Ok(());
     }
     let selected = index_paths(&repo_root, paths)?;
-    check_stage_directories(&repo_root, paths, &selected)?;
-    check_index_selection(&repo_root, &selected, "git add")?;
+    let replaced = replaced_files(&repo_root, paths, &selected)?;
+    check_index_selection(&repo_root, &selected, Some(&replaced))?;
+    let args = if replaced.is_empty() {
+        index_args(&["add"], &selected)
+    } else {
+        let mut args = vec!["--no-literal-pathspecs".into(), "add".into(), "--".into()];
+        args.extend(selected.iter().map(|p| format!(":(literal){p}")));
+        args.extend(replaced.iter().map(|p| format!(":(exclude,literal){p}/")));
+        args
+    };
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
-        index_args(&["add"], &selected),
+        args,
         DEFAULT_TIMEOUT_SECS,
     )?;
     ensure_success(&output, "git add failed")
@@ -338,7 +346,7 @@ pub fn unstage(
         return Ok(());
     }
     let paths = index_paths(&repo_root, paths)?;
-    check_index_selection(&repo_root, &paths, "git reset")?;
+    check_index_selection(&repo_root, &paths, None)?;
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
@@ -377,11 +385,11 @@ fn index_paths(repo: &ResolvedGitDirectory, paths: &[String]) -> Result<Vec<Stri
         .collect()
 }
 
-fn check_stage_directories(
+fn replaced_files(
     repo: &ResolvedGitDirectory,
     requested: &[String],
     selected: &[String],
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let mut directories = Vec::new();
     for (request, path) in requested.iter().zip(selected) {
         let is_dir = match std::fs::symlink_metadata(repo.local_path.join(path)) {
@@ -401,7 +409,7 @@ fn check_stage_directories(
         }
     }
     if directories.is_empty() {
-        return Ok(());
+        return Ok(directories);
     }
     let output = run_git(
         &repo.workspace,
@@ -411,11 +419,17 @@ fn check_stage_directories(
     )?;
     ensure_success(&output, "git ls-files failed")?;
     let mut pending: std::collections::HashSet<_> =
-        directories.iter().map(|p| p.as_bytes()).collect();
+        directories.iter().map(String::as_str).collect();
+    let mut replaced = Vec::new();
     for row in output.stdout.split(|b| *b == 0) {
         if let Some(tab) = row.iter().position(|b| *b == b'\t') {
-            if row.starts_with(b"160000 ") && row[..tab].ends_with(b" 0") {
-                pending.remove(&row[tab + 1..]);
+            if let Ok(path) = std::str::from_utf8(&row[tab + 1..]) {
+                if row[..tab].ends_with(b" 0")
+                    && pending.remove(path)
+                    && !row.starts_with(b"160000 ")
+                {
+                    replaced.push(path.to_owned());
+                }
             }
         }
     }
@@ -425,52 +439,109 @@ fn check_stage_directories(
             "a selected file is now a directory. Refresh the file list and select its contents.",
         ));
     }
-    Ok(())
+    Ok(replaced)
 }
 
 fn check_index_selection(
     repo: &ResolvedGitDirectory,
     paths: &[String],
-    action: &'static str,
+    replacements: Option<&[String]>,
 ) -> Result<()> {
-    use std::collections::HashSet;
-    let output = run_git(
-        &repo.workspace,
-        Some(&repo.git_path),
-        [
-            "--literal-pathspecs",
-            "diff",
-            "--cached",
-            "--no-renames",
-            "--ignore-submodules=none",
-            "--relative",
-            "--name-only",
-            "-z",
-            "--",
-        ],
-        DEFAULT_TIMEOUT_SECS,
-    )?;
-    ensure_success(&output, "git diff --cached failed")?;
+    use std::collections::{BTreeMap, HashSet};
+    let action = if replacements.is_some() {
+        "git add"
+    } else {
+        "git reset"
+    };
+    let mut diff = vec![
+        "diff",
+        "--cached",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--relative",
+        "--name-only",
+        "-z",
+    ];
+    if replacements.is_some() {
+        diff.push("--diff-filter=d");
+    }
+    let started = std::time::Instant::now();
+    let list = |args: Vec<String>| {
+        let remaining = DEFAULT_TIMEOUT_SECS.saturating_sub(started.elapsed().as_secs());
+        if remaining == 0 {
+            return Err(GitError::TimedOut("git diff --cached"));
+        }
+        let result = run_git(&repo.workspace, Some(&repo.git_path), args, remaining)?;
+        ensure_success(&result, "git diff --cached failed")?;
+        Ok(result)
+    };
+    let selected: HashSet<_> = paths.iter().map(|p| p.as_bytes()).collect();
+    let replaced: HashSet<_> = replacements
+        .unwrap_or_default()
+        .iter()
+        .map(|p| p.as_bytes())
+        .collect();
+    let mut roots = HashSet::new();
+    let mut parents = HashSet::new();
+    for path in paths {
+        roots.insert(path.split_once('/').map_or(path.as_str(), |(root, _)| root));
+        parents.extend(path.match_indices('/').map(|(i, _)| &path[..i]));
+    }
+    let roots: Vec<_> = roots.into_iter().map(str::to_owned).collect();
+    let mut output = list(index_args(&diff, &roots))?;
+    if output.truncated && !parents.is_empty() {
+        output = list(index_args(&diff, paths))?;
+        let mut levels = BTreeMap::<_, Vec<&str>>::new();
+        for parent in &parents {
+            if !selected.contains(parent.as_bytes()) {
+                levels
+                    .entry(parent.matches('/').count())
+                    .or_default()
+                    .push(parent);
+            }
+        }
+        for group in levels.values() {
+            let mut args = vec!["--no-literal-pathspecs".to_owned()];
+            args.extend(diff.iter().map(|a| a.to_string()));
+            args.push("--".into());
+            for path in group {
+                args.push(format!(":(literal){path}"));
+                let mut pattern = String::from(":(glob,exclude)");
+                for c in path.chars() {
+                    if matches!(c, '\\' | '?' | '*' | '[') {
+                        pattern.push('\\');
+                    }
+                    pattern.push(c);
+                }
+                pattern.push_str("/**");
+                args.push(pattern);
+            }
+            let partial = list(args)?;
+            if partial.truncated || !partial.stdout.is_empty() {
+                return Err(GitError::command(
+                    action,
+                    "a parent path has staged changes",
+                ));
+            }
+        }
+    }
     if output.truncated || (!output.stdout.is_empty() && !output.stdout.ends_with(&[0])) {
         return Err(GitError::command(
             "git diff --cached",
             "could not verify staged paths",
         ));
     }
-
-    let selected: HashSet<_> = paths.iter().map(|p| p.as_bytes()).collect();
-    let parents: HashSet<_> = paths
-        .iter()
-        .flat_map(|path| {
-            path.match_indices('/')
-                .map(move |(i, _)| &path.as_bytes()[..i])
-        })
-        .collect();
     for name in output.stdout.split(|&b| b == 0) {
+        if replaced.contains(name) {
+            return Err(GitError::command(
+                action,
+                "the selected directory has a staged file at the same path",
+            ));
+        }
         if selected.contains(name) {
             continue;
         }
-        if parents.contains(name)
+        if std::str::from_utf8(name).is_ok_and(|name| parents.contains(name))
             || name
                 .iter()
                 .enumerate()
