@@ -476,6 +476,7 @@ fn selected_hook_facts_separate_local_changes_from_provider_reports() {
     let run = model.session_run(2, 10).unwrap();
     event.at = 11;
     event.facts = HookFacts::new(HookKind::ToolStart);
+    event.facts.session_id = Some("provider".into());
     event.facts.tool = Some(ToolInfo {
         name: "Read".into(),
         input_preview: "private input".into(),
@@ -484,6 +485,7 @@ fn selected_hook_facts_separate_local_changes_from_provider_reports() {
     model.apply(2, ModelEvent::Hook(&event), 11);
     event.at = 12;
     event.facts = HookFacts::new(HookKind::SubagentStop);
+    event.facts.session_id = Some("provider".into());
     event.facts.message = Some("private result".into());
     event.facts.subagent = Some(SubagentInfo {
         id: "worker".into(),
@@ -493,6 +495,7 @@ fn selected_hook_facts_separate_local_changes_from_provider_reports() {
     model.apply(2, ModelEvent::Hook(&event), 12);
     event.at = 13;
     event.facts = HookFacts::new(HookKind::PermissionRequest);
+    event.facts.session_id = Some("provider".into());
     event.facts.permission = Some(PermissionInfo {
         request_id: Some("request".into()),
         tool: "Write".into(),
@@ -535,6 +538,7 @@ fn selected_hook_facts_separate_local_changes_from_provider_reports() {
 
     event.at = 15;
     event.facts.kind = HookKind::PermissionResolved;
+    event.facts.session_id = None;
     event.facts.permission.as_mut().unwrap().outcome = Some("allow".into());
     model.apply(2, ModelEvent::Hook(&event), 15);
     let facts = model.selected_session(run, 12, 3, provider, id).unwrap();
@@ -544,6 +548,7 @@ fn selected_hook_facts_separate_local_changes_from_provider_reports() {
 
     event.at = 16;
     event.facts = HookFacts::new(HookKind::StopFailure);
+    event.facts.session_id = Some("provider".into());
     model.apply(2, ModelEvent::Hook(&event), 16);
     model.acknowledge(&[2], 17);
     let facts = model.selected_session(run, 12, 3, provider, id).unwrap();
@@ -758,6 +763,33 @@ fn acquiring_identity_does_not_inherit_anonymous_session_facts() {
     assert_eq!(facts.reported_cwd, None);
     assert_eq!(facts.last_stop, None);
     assert_eq!(facts.last_hook, Some((HookKind::Prompt, 11)));
+}
+
+#[test]
+fn a_named_tool_cannot_validate_an_earlier_anonymous_result() {
+    let mut model = WindowAgents::default();
+    model.open(2, Some(12), Some(3));
+    let first = approval_event(HookKind::Prompt, Some("live"), 10);
+    model.apply(2, ModelEvent::Hook(&first), 10);
+    let run = model.session_run(2, 10).unwrap();
+    let stop = approval_event(HookKind::Stop, None, 11);
+    model.apply(2, ModelEvent::Hook(&stop), 11);
+    let mut tool = approval_event(HookKind::ToolEnd, Some("live"), 12);
+    tool.facts.tool = Some(terax_control_protocol::hook::ToolInfo {
+        name: "Read".into(),
+        ..Default::default()
+    });
+    model.apply(2, ModelEvent::Hook(&tool), 12);
+    assert!(model
+        .selected_session(run, 12, 3, Some(AgentName::Claude), Some("live"))
+        .is_none());
+    let prompt = approval_event(HookKind::Prompt, Some("live"), 13);
+    model.apply(2, ModelEvent::Hook(&prompt), 13);
+    let facts = model
+        .selected_session(run, 12, 3, Some(AgentName::Claude), Some("live"))
+        .unwrap();
+    assert_eq!(facts.last_stop, None);
+    assert_eq!(facts.last_hook, Some((HookKind::Prompt, 13)));
 }
 
 #[test]

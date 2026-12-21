@@ -261,6 +261,7 @@ impl WindowAgents {
         let provider = AgentName::parse(&agent.agent);
         if provider != expected_provider
             || agent.session_id.as_deref() != expected_session
+            || agent.fact_scope == reducer::FactScope::Mixed
             || (agent.provenance == reducer::Provenance::Hook && agent.last_hook.is_none())
         {
             return None;
@@ -269,7 +270,10 @@ impl WindowAgents {
             provider,
             session_id: agent.session_id.as_deref(),
             provenance: agent.provenance,
-            reported_cwd: agent.cwd.as_deref(),
+            reported_cwd: agent
+                .cwd
+                .as_deref()
+                .filter(|_| agent.fact_scope == reducer::FactScope::Current),
             state: agent.state,
             waiting_reason: agent.waiting_reason,
             activity: view.activity?,

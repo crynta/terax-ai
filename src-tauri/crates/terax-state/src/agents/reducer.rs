@@ -139,6 +139,13 @@ pub struct SubagentSummary {
     order: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FactScope {
+    Current,
+    Mixed,
+    WithoutCwd,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Agent {
@@ -168,6 +175,9 @@ pub struct Agent {
     #[serde(skip)]
     #[specta(skip)]
     pub(super) last_stop: Option<(AgentState, u64)>,
+    #[serde(skip)]
+    #[specta(skip)]
+    pub(super) fact_scope: FactScope,
     #[serde(skip)]
     event_order: u64,
     #[serde(skip)]
@@ -233,6 +243,7 @@ impl Agent {
             attention_since: None,
             last_hook: None,
             last_stop: None,
+            fact_scope: FactScope::Current,
             event_order: 0,
             awaiting_identity: false,
             conflicting_notice: false,
@@ -647,6 +658,11 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
     let replacement = previous.is_some_and(|agent| {
         starts_session && (conflict || facts.session_id.is_none() || agent.session_id.is_none())
     });
+    let mixed = !replacement && previous.is_some_and(|agent| agent.session_id != facts.session_id);
+    let compact_only = facts.kind == HookKind::SessionStart
+        && facts.reason.as_deref() == Some("compact")
+        && facts.session_id.is_none()
+        && facts.cwd.is_none();
     let ending = matches!(
         facts.kind,
         HookKind::Stop | HookKind::StopFailure | HookKind::SessionEnd | HookKind::Interrupt
@@ -707,9 +723,21 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             agent
         }
     };
+    if mixed && !compact_only {
+        agent.fact_scope = FactScope::Mixed;
+        agent.last_stop = None;
+    }
     agent.pane_id = Some(event.pane_id);
     if facts.session_id.is_some() {
         agent.awaiting_identity = false;
+        if agent.fact_scope == FactScope::Mixed
+            && (starts_session || ending || facts.kind == HookKind::Prompt)
+        {
+            agent.fact_scope = FactScope::WithoutCwd;
+        }
+        if agent.fact_scope == FactScope::WithoutCwd && facts.cwd.is_some() {
+            agent.fact_scope = FactScope::Current;
+        }
     }
     if agent.agent != name {
         agent.session_id = None;
@@ -788,7 +816,7 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             } else {
                 (State::Done, None)
             };
-            if !uncertain {
+            if !uncertain && agent.fact_scope != FactScope::Mixed {
                 agent.last_stop = Some((state, at));
             }
             agent.set_state(state, reason, at);
