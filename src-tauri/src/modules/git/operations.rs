@@ -495,6 +495,33 @@ fn head_is_unborn(repo: &ResolvedGitDirectory) -> Result<bool> {
     Ok(!output.timed_out && !output.truncated && output.exit_code == Some(1))
 }
 
+#[derive(Default)]
+struct IndexNames<'a> {
+    paths: std::collections::HashSet<&'a [u8]>,
+    parents: std::collections::HashSet<&'a str>,
+}
+
+impl<'a> IndexNames<'a> {
+    fn new(paths: &'a [String]) -> Self {
+        let mut names = Self::default();
+        for path in paths {
+            names
+                .parents
+                .extend(path.match_indices('/').map(|(i, _)| &path[..i]));
+            names.paths.insert(path.as_bytes());
+        }
+        names
+    }
+
+    fn overlaps(&self, name: &[u8]) -> bool {
+        std::str::from_utf8(name).is_ok_and(|s| self.parents.contains(s))
+            || name
+                .iter()
+                .enumerate()
+                .any(|(i, &b)| b == b'/' && self.paths.contains(&name[..i]))
+    }
+}
+
 fn check_index_selection(
     repo: &ResolvedGitDirectory,
     paths: &[String],
@@ -502,7 +529,7 @@ fn check_index_selection(
 ) -> Result<()> {
     use std::collections::{BTreeMap, HashSet};
     let started = std::time::Instant::now();
-    let list = |args: Vec<String>| {
+    let run = |args: Vec<String>| {
         let remaining = DEFAULT_TIMEOUT_SECS.saturating_sub(started.elapsed().as_secs());
         if remaining == 0 {
             return Err(GitError::TimedOut("git ls-files"));
@@ -515,19 +542,37 @@ fn check_index_selection(
             crate::modules::git::types::MAX_OUTPUT_BYTES,
         )
     };
-    let mut command = vec!["ls-files", "--cached", "-z"];
+    let conflict = || {
+        GitError::command(
+            "git index",
+            "select all affected paths in the file/directory conflict",
+        )
+    };
+    let selected = IndexNames::new(paths);
+    let roots: HashSet<_> = paths
+        .iter()
+        .map(|path| path.split_once('/').map_or(path.as_str(), |(root, _)| root))
+        .collect();
+
+    // Add can reuse the index spelling of a directory even when ls-files
+    // would not match it. Only the read uses a wider pathspec.
+    let magic = if include_head {
+        "literal"
+    } else {
+        "literal,icase"
+    };
+    let mut command = vec!["--no-literal-pathspecs", "ls-files", "--cached", "-z"];
     if include_head {
         command.push("--with-tree=HEAD");
     }
-    let selected: HashSet<_> = paths.iter().map(|p| p.as_bytes()).collect();
-    let mut roots = HashSet::new();
-    let mut parents = HashSet::new();
-    for path in paths {
-        roots.insert(path.split_once('/').map_or(path.as_str(), |(root, _)| root));
-        parents.extend(path.match_indices('/').map(|(i, _)| &path[..i]));
-    }
-    let roots: Vec<_> = roots.into_iter().map(str::to_owned).collect();
-    let mut output = list(index_args(&command, &roots))?;
+    let listing = |args: &[&str], names: &[&str]| {
+        let mut result: Vec<_> = args.iter().map(|s| s.to_string()).collect();
+        result.push("--".into());
+        result.extend(names.iter().map(|p| format!(":({magic}){p}")));
+        result
+    };
+    let roots: Vec<_> = roots.into_iter().collect();
+    let mut output = run(listing(&command, &roots))?;
     if include_head
         && output.exit_code != Some(0)
         && !output.truncated
@@ -535,20 +580,52 @@ fn check_index_selection(
         && head_is_unborn(repo)?
     {
         command.pop();
-        output = list(index_args(&command, &roots))?;
+        output = run(listing(&command, &roots))?;
     }
 
-    let conflict = || {
-        GitError::command(
-            "git index",
-            "select all affected paths in the file/directory conflict",
-        )
+    let mut case_collision = false;
+    let lowercase = (!include_head).then(|| {
+        paths
+            .iter()
+            .map(|p| p.to_ascii_lowercase())
+            .collect::<Vec<_>>()
+    });
+    let folded = lowercase.as_deref().map(IndexNames::new);
+    let mut normalized: Vec<u8> = Vec::new();
+    let mut inspect = |out: &GitOutput| {
+        ensure_success(out, "git ls-files failed")?;
+        if out.truncated || (!out.stdout.is_empty() && !out.stdout.ends_with(&[0])) {
+            return Err(GitError::command(
+                "git ls-files",
+                "could not verify index paths",
+            ));
+        }
+        for name in out.stdout.split(|&b| b == 0) {
+            if name.is_empty() || selected.paths.contains(name) {
+                continue;
+            }
+            if selected.overlaps(name) {
+                return Err(conflict());
+            }
+            if case_collision {
+                continue;
+            }
+            if let Some(keys) = &folded {
+                normalized.clear();
+                normalized.extend_from_slice(name);
+                normalized.make_ascii_lowercase();
+                case_collision =
+                    keys.paths.contains(normalized.as_slice()) || keys.overlaps(&normalized);
+            }
+        }
+        Ok(())
     };
-    if output.truncated && !output.timed_out && !parents.is_empty() {
-        output = list(index_args(&command, paths))?;
+    if output.truncated && !output.timed_out && !selected.parents.is_empty() {
+        let names: Vec<_> = paths.iter().map(String::as_str).collect();
+        output = run(listing(&command, &names))?;
         let mut levels = BTreeMap::<_, Vec<&str>>::new();
-        for parent in &parents {
-            if !selected.contains(parent.as_bytes()) {
+        for parent in &selected.parents {
+            if !selected.paths.contains(parent.as_bytes()) {
                 levels
                     .entry(parent.matches('/').count())
                     .or_default()
@@ -556,35 +633,22 @@ fn check_index_selection(
             }
         }
         for (depth, group) in levels {
-            let mut args = vec!["--no-literal-pathspecs".to_owned()];
-            args.extend(command.iter().map(|a| a.to_string()));
-            args.push("--".into());
-            args.extend(group.into_iter().map(|p| format!(":(literal){p}")));
+            let mut args = listing(&command, &group);
             args.push(format!(":(glob,exclude){}**", "*/".repeat(depth + 1)));
-            let exact = list(args)?;
-            ensure_success(&exact, "git ls-files failed")?;
-            if exact.truncated || !exact.stdout.is_empty() {
-                return Err(conflict());
-            }
+            inspect(&run(args)?)?;
         }
     }
-    ensure_success(&output, "git ls-files failed")?;
-    if output.truncated || (!output.stdout.is_empty() && !output.stdout.ends_with(&[0])) {
-        return Err(GitError::command(
-            "git ls-files",
-            "could not verify index paths",
-        ));
-    }
-    for name in output.stdout.split(|&b| b == 0) {
-        if selected.contains(name) {
-            continue;
-        }
-        if std::str::from_utf8(name).is_ok_and(|name| parents.contains(name))
-            || name
-                .iter()
-                .enumerate()
-                .any(|(i, &b)| b == b'/' && selected.contains(&name[..i]))
-        {
+    inspect(&output)?;
+    if case_collision {
+        let config = run(["config", "--type=bool", "--get", "core.ignorecase"]
+            .map(str::to_owned)
+            .into())?;
+        let sensitive = match config.exit_code {
+            Some(0) => config.stdout.trim_ascii() == b"false",
+            Some(1) => config.stderr.is_empty() && config.stdout.is_empty(),
+            _ => false,
+        };
+        if !sensitive || config.timed_out || config.truncated {
             return Err(conflict());
         }
     }
