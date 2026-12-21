@@ -215,11 +215,18 @@ impl Push {
         let reference = format!("refs/heads/{local}");
         let format = concat!(
             "--format=%(refname)%00%(objectname)%00%(upstream)%00%(push:remotename)",
-            "%00%(upstream:remotename)%00%(upstream:remoteref)%00%(push:remoteref)"
+            "%00%(upstream:remotename)%00%(upstream:remoteref)%00%(push:remoteref)",
+            "%00%(refname:short)"
         );
         let output = run_ok(
             repo,
-            os_args(["for-each-ref", format, &reference]),
+            os_args([
+                "-c",
+                "core.warnAmbiguousRefs=true",
+                "for-each-ref",
+                format,
+                &reference,
+            ]),
             "cannot determine the push destination",
         )?;
         let mut fields = single_line(&output)?.split('\0');
@@ -231,6 +238,7 @@ impl Push {
         let tracking_remote = fields.next().ok_or_else(changed)?;
         let tracking_branch = fields.next().ok_or_else(changed)?;
         let explicit = fields.next().ok_or_else(changed)?;
+        let short = fields.next().ok_or_else(changed)?;
         let set_upstream = tracking.is_empty();
         if set_upstream && !publish {
             return Err(GitError::NoUpstream);
@@ -279,6 +287,7 @@ impl Push {
                 tracking_remote,
                 tracking_branch,
                 explicit,
+                short,
             )?
         };
         Ok(Self {
@@ -435,6 +444,11 @@ fn config_value<'a>(config: &'a str, key: &str) -> Option<&'a str> {
     })
 }
 
+fn wildcard<'a>(pattern: &str, name: &'a str) -> Option<&'a str> {
+    let (prefix, suffix) = pattern.split_once('*')?;
+    name.strip_prefix(prefix)?.strip_suffix(suffix)
+}
+
 fn published_ref(settings: &str, remote: &str, branch: &str) -> Option<String> {
     let key = format!("remote.{remote}.fetch");
     let source = format!("refs/heads/{branch}");
@@ -444,15 +458,15 @@ fn published_ref(settings: &str, remote: &str, branch: &str) -> Option<String> {
         if name != key {
             continue;
         }
+        if let Some(excluded) = value.strip_prefix('^') {
+            if excluded == source || wildcard(excluded, &source).is_some() {
+                return None;
+            }
+            continue;
+        }
         let spec = value.strip_prefix('+').unwrap_or(value);
         let (from, to) = spec.split_once(':')?;
-        let reference = if let Some((prefix, suffix)) = from.split_once('*') {
-            let Some(name) = source
-                .strip_prefix(prefix)
-                .and_then(|n| n.strip_suffix(suffix))
-            else {
-                continue;
-            };
+        let reference = if let Some(name) = wildcard(from, &source) {
             let (left, right) = to.split_once('*')?;
             format!("{left}{name}{right}")
         } else if from == source {
@@ -478,6 +492,7 @@ fn push_branch(
     tracking_remote: &str,
     tracking_branch: &str,
     explicit: &str,
+    short: &str,
 ) -> Result<String> {
     let unsupported = || {
         GitError::Unsupported(
@@ -500,12 +515,19 @@ fn push_branch(
     }
     let target = if let Some(spec) = custom {
         let (source, destination) = spec.split_once(':').ok_or_else(unsupported)?;
-        if (source != local && source.strip_prefix("refs/heads/") != Some(local))
-            || (!explicit.is_empty() && explicit != destination)
+        let qualified = source.strip_prefix("refs/heads/");
+        if qualified.is_some_and(|pattern| wildcard(pattern, local).is_some())
+            && destination.starts_with("refs/heads/")
+            && destination.contains('*')
         {
+            explicit
+        } else if (qualified == Some(local) || source == local && short == local)
+            && (explicit.is_empty() || explicit == destination)
+        {
+            destination
+        } else {
             return Err(unsupported());
         }
-        destination
     } else {
         match mode.to_ascii_lowercase().as_str() {
             "current" => return Ok(local.into()),
