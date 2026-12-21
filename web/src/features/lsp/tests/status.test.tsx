@@ -122,17 +122,38 @@ it("reports a rejected recheck and lets the user retry", async () => {
   }
 });
 
+function editorPair(enabled = false) {
+  const [settings, setSettings] = createSignal({
+    ...defaults,
+    schemaVersion: 1,
+    lspActivation: enabled ? { typescript: "enabled" } : {},
+  } as Settings_Serialize);
+  function Editor() {
+    for (const id of [1, 2]) {
+      createEditorLsp(() => ({
+        path: `/project/file${id}.ts`,
+        langId: "ts",
+        environment: { kind: "local" },
+        settings: settings(),
+        ready: true,
+      }));
+    }
+    return <LspStatusPill filePath="/project/file1.ts" />;
+  }
+  const ui = render(() => (
+    <LspProvider native settings={settings()} environment={{ kind: "local" }}>
+      <Editor />
+    </LspProvider>
+  ));
+  flush();
+  return { ui, setSettings };
+}
+
 it.each(["cached", "pending", "already enabled"])(
   "discovers a newly installed server from Settings (%s)",
   async (initial) => {
     const command = "typescript-language-server";
     const path = "/bin/typescript-language-server";
-    const [settings, setSettings] = createSignal({
-      ...defaults,
-      schemaVersion: 1,
-      lspActivation:
-        initial === "already enabled" ? { typescript: "enabled" } : {},
-    } as Settings_Serialize);
     let miss!: (path: null) => void;
     const probe = vi
       .mocked(editorCommands.lspProbe)
@@ -145,25 +166,7 @@ it.each(["cached", "pending", "already enabled"])(
     const resolveRoot = vi
       .mocked(commands.lspResolveRoot)
       .mockResolvedValue(null);
-    function Editor() {
-      for (const tabId of [1, 2]) {
-        createEditorLsp(() => ({
-          tabId,
-          path: `/project/file${tabId}.ts`,
-          langId: "ts",
-          environment: { kind: "local" },
-          settings: settings(),
-          ready: true,
-        }));
-      }
-      return <LspStatusPill filePath="/project/file1.ts" />;
-    }
-    const ui = render(() => (
-      <LspProvider native settings={settings()} environment={{ kind: "local" }}>
-        <Editor />
-      </LspProvider>
-    ));
-    flush();
+    const { ui, setSettings } = editorPair(initial === "already enabled");
     await vi.waitFor(() =>
       expect(probe).toHaveBeenCalledExactlyOnceWith(command, false),
     );
@@ -202,6 +205,55 @@ it.each(["cached", "pending", "already enabled"])(
       [command, false],
       [command, true],
     ]);
+  },
+);
+
+it.each(["found", "missing", "disabled"] as const)(
+  "enables a server while the editor is rechecking it (%s)",
+  async (result) => {
+    const command = "typescript-language-server";
+    const path = "/bin/typescript-language-server";
+    let finish!: (value: string | null) => void;
+    const pending = new Promise<string | null>((resolve) => {
+      finish = resolve;
+    });
+    const probe = vi
+      .mocked(editorCommands.lspProbe)
+      .mockResolvedValueOnce(null)
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue(path);
+    const resolveRoot = vi
+      .mocked(commands.lspResolveRoot)
+      .mockResolvedValue(null);
+    const { ui, setSettings } = editorPair();
+    fireEvent.click(
+      await ui.findByRole("button", { name: "Install TypeScript LSP" }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
+    setSettings((s) => ({ ...s, lspActivation: { typescript: "enabled" } }));
+    flush();
+    await vi.waitFor(() => expect(listen).toHaveBeenCalledTimes(1));
+    expect(resolveRoot).not.toHaveBeenCalled();
+    if (result === "disabled") {
+      setSettings((s) => ({
+        ...s,
+        lspActivation: { typescript: "dismissed" },
+      }));
+      flush();
+    }
+    finish(result === "found" ? path : null);
+    if (result !== "disabled") {
+      await vi.waitFor(() => expect(resolveRoot).toHaveBeenCalledTimes(2));
+    } else {
+      await vi.waitFor(() =>
+        expect(probe.mock.settledResults[1].type).toBe("fulfilled"),
+      );
+      flush();
+      expect(resolveRoot).not.toHaveBeenCalled();
+    }
+    expect(probe).toHaveBeenCalledTimes(result === "missing" ? 3 : 2);
+    expect(probe).toHaveBeenLastCalledWith(command, true);
   },
 );
 
