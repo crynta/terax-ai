@@ -305,7 +305,9 @@ export function TextFilePane(props: TextFileProps) {
               try {
                 if (!command)
                   throw new Error(
-                    "No custom format command configured in Settings.",
+                    settings?.editorCustomFormatCommand?.trim()
+                      ? "Use {file} in a literal argument and close all quotes."
+                      : "No custom format command configured in Settings.",
                   );
                 const result = await commands.shellRunCommand(
                   command,

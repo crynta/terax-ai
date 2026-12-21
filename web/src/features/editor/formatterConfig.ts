@@ -1,5 +1,9 @@
 import type { EditorFormatter } from "@/core/commands";
-import { quoteShellArg } from "@/core/shellQuote";
+import {
+  quoteShellArg,
+  shellQuoteChar,
+  unescapeForShell,
+} from "@/core/shellQuote";
 
 export type ExternalFormatter = Exclude<EditorFormatter, "lsp">;
 
@@ -70,19 +74,58 @@ export function resolveFormatter(
   return langId && FORMATTERS[global].langs.includes(langId) ? global : "lsp";
 }
 
+function fillTemplate(template: string, path: string, windows: boolean) {
+  const marker = "\0";
+  if (template.includes(marker)) return null;
+  const command = template.replaceAll("{file}", marker);
+  const escapeChar = windows ? "`" : "\\";
+  let quote = "";
+  let start = 0;
+  let result = "";
+  for (let i = 0; i <= command.length; i++) {
+    const c = command[i] ?? "";
+    if (c === escapeChar && quote !== "'") {
+      i++;
+      if (i === command.length || command[i] === marker) return null;
+      continue;
+    }
+    const delimiter = shellQuoteChar(c, windows);
+    if (quote) {
+      if (!c) return null;
+      if (delimiter === quote) quote = "";
+    } else if (delimiter) {
+      quote = delimiter;
+    } else if (!c || /[\s;&|<>]/.test(c)) {
+      const word = command.slice(start, i);
+      if (word.includes(marker)) {
+        const literal = unescapeForShell(word, windows);
+        if (literal === null) return null;
+        result += quoteShellArg(
+          literal.replaceAll(marker, () => path),
+          windows,
+        );
+      } else {
+        result += word;
+      }
+      result += c;
+      start = i + 1;
+    }
+  }
+  return command.includes(marker)
+    ? result
+    : `${template} ${quoteShellArg(path, windows)}`;
+}
+
 export function buildFormatterCommand(
   formatter: ExternalFormatter,
   path: string,
   customTemplate: string,
   windows: boolean,
 ): string | null {
-  const quoted = quoteShellArg(path, windows);
   if (formatter === "custom") {
     const template = customTemplate.trim();
-    if (!template) return null;
-    return template.includes("{file}")
-      ? template.replace(/(["'])\{file\}\1|\{file\}/g, () => quoted)
-      : `${template} ${quoted}`;
+    return template ? fillTemplate(template, path, windows) : null;
   }
+  const quoted = quoteShellArg(path, windows);
   return `${FORMATTERS[formatter].command} ${quoted}`;
 }
