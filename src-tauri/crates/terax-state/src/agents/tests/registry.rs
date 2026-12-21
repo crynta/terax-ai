@@ -597,8 +597,12 @@ fn approvals_from_different_providers_are_never_labelled_as_one_provider() {
         .is_none());
 
     event.at = 12;
-    event.facts.kind = HookKind::PermissionResolved;
-    event.facts.permission.as_mut().unwrap().outcome = Some("deny".into());
+    event.facts = HookFacts::new(HookKind::PermissionResolved);
+    event.facts.permission = Some(PermissionInfo {
+        request_id: Some("d2".into()),
+        outcome: Some("deny".into()),
+        ..Default::default()
+    });
     let resolved = model.apply(2, ModelEvent::Hook(&event), 12);
     let session = &resolved.entities.upsert["2"]["session"];
     assert_eq!(session["agent"], "claude");
