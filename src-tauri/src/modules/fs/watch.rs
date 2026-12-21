@@ -24,7 +24,9 @@ use tauri::{AppHandle, Emitter, Manager};
 use super::blocking;
 use super::index::FileIndexState;
 use super::to_canon;
-use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
+use crate::modules::workspace::{
+    canonical_or_resolved, resolve_path, WorkspaceEnv, WorkspaceRegistry,
+};
 use plan::{Batch, DirSet, FileStamp, ListingSnapshot, ListingStamp, Pending, WatchSet};
 
 // Quiet-gap before a batch flushes; MAX_WINDOW caps latency under a long stream.
@@ -48,6 +50,7 @@ trait Backend: Send {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) enum Replacement {
+    Recheck,
     Watching,
     Uncovered,
     Removed,
@@ -260,23 +263,23 @@ fn resolve_changes_with(
         let locations: Vec<_> = touched
             .iter()
             .map(|dir| {
-                let retired = pending.replacements.get(dir).is_some_and(|r| !r.readable());
                 (
                     set.dir_path(dir),
                     set.listing_stamp(dir),
                     pending.listing_change(dir),
-                    retired,
                 )
             })
             .collect();
         (touched, locations)
     };
     // Reading the directories happens outside the lock: add/remove never wait for the disk.
-    let snapshots: Vec<_> = locations
+    let retired = |dir: &str| pending.replacements.get(dir).is_some_and(|r| !r.readable());
+    let snapshots: Vec<_> = touched
         .iter()
-        .map(|(path, previous, change, retired)| {
+        .zip(&locations)
+        .map(|(dir, (path, previous, change))| {
             let path = path.as_deref()?;
-            if *retired {
+            if retired(dir) {
                 return Some((
                     ListingSnapshot {
                         signature: None,
@@ -301,11 +304,14 @@ fn resolve_changes_with(
         })
         .collect();
     let mut set = shared.set.lock().unwrap_or_else(|e| e.into_inner());
-    let stamp_of = |path: &str| FileStamp::of(std::path::Path::new(path));
     let mut report = Vec::new();
     let mut ignore_rules = Vec::new();
     let mut changed = Vec::with_capacity(touched.len());
-    for ((dir, snapshot), (_, _, _, retired)) in touched.into_iter().zip(snapshots).zip(locations) {
+    for (dir, snapshot) in touched.into_iter().zip(snapshots) {
+        if pending.replacements.get(&dir) == Some(&Replacement::Recheck) {
+            changed.push(dir);
+            continue;
+        }
         let before = (report.len(), ignore_rules.len());
         if let Some((snapshot, ignore_changed)) = snapshot {
             if ignore_changed {
@@ -316,11 +322,12 @@ fn resolve_changes_with(
             }
             set.record_listing_stamp(&dir, snapshot.stamp);
         }
+        let gone = retired(&dir);
         report.extend(set.changed_files_in(&dir, &|file| {
-            if retired {
+            if gone {
                 None
             } else {
-                stamp_of(file)
+                FileStamp::of(Path::new(file))
             }
         }));
         if !pending.listing_only(&dir)
@@ -567,10 +574,6 @@ pub async fn fs_watch_add(
     .await
 }
 
-fn release_dir(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
-}
-
 #[tauri::command]
 #[specta::specta]
 pub async fn fs_watch_remove(
@@ -581,20 +584,18 @@ pub async fn fs_watch_remove(
 ) -> Result<(), String> {
     blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
-        // A removed/renamed dir no longer canonicalizes; fall back so the
-        // refcount entry is still released.
         let dirs: Vec<String> = paths
             .into_iter()
-            .map(|raw| {
-                let resolved = resolve_path(&raw, &workspace);
-                to_canon(release_dir(&resolved))
-            })
+            .map(|raw| to_canon(canonical_or_resolved(&resolve_path(&raw, &workspace))))
             .collect();
         let files: Vec<(String, String)> = files
             .unwrap_or_default()
             .iter()
-            .filter_map(|raw| canonical_file(&workspace, raw))
-            .map(|(dir, key, _)| (dir, key))
+            .filter_map(|raw| {
+                let path = resolve_path(raw, &workspace);
+                let dir = canonical_or_resolved(path.parent()?);
+                Some((to_canon(&dir), to_canon(dir.join(path.file_name()?))))
+            })
             .collect();
         app.state::<FsWatchState>()
             .with_running(&app, false, |running| {

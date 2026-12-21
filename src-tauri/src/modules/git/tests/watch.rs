@@ -206,18 +206,20 @@ fn explorer_replacements_only_reactivate_visible_worktree_directories() {
     engine.flush(replace(&ignored, Replacement::Uncovered));
     assert!(events(&host).is_empty());
     assert!(!engine.subscribe(key, layout).truncated);
-    std::fs::remove_dir_all(&visible).unwrap();
-    engine.flush(replace(&visible, Replacement::Removed));
-    assert_eq!(events(&host), [vec!["worktree"]]);
-    assert!(!host.watched.lock().unwrap().contains(Path::new(&visible)));
-    repo.write("src/new/file", "restored\n");
-    engine.flush(replace(&visible, Replacement::Watching));
-    assert_eq!(events(&host), [vec!["worktree"]]);
-    assert!(host
-        .watched
-        .lock()
-        .unwrap()
-        .contains(&repo.root.join("src/new")));
+    for restoration in [Replacement::Watching, Replacement::Recheck] {
+        std::fs::remove_dir_all(&visible).unwrap();
+        engine.flush(replace(&visible, Replacement::Removed));
+        assert_eq!(events(&host), [vec!["worktree"]]);
+        assert!(!host.watched.lock().unwrap().contains(Path::new(&visible)));
+        repo.write("src/new/file", "restored\n");
+        engine.flush(replace(&visible, restoration));
+        assert_eq!(events(&host), [vec!["worktree"]]);
+        assert!(host
+            .watched
+            .lock()
+            .unwrap()
+            .contains(&repo.root.join("src/new")));
+    }
 }
 
 #[test]

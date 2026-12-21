@@ -661,7 +661,7 @@ pub fn owning_dir(entry: &str, dirs: &DirSet) -> Option<String> {
 #[derive(Default)]
 pub struct Pending {
     dirs: HashMap<String, (ListingChange, bool)>,
-    pub(super) subtrees: Vec<String>,
+    pub(super) subtrees: HashSet<String>,
     pub(super) replacements: HashMap<String, super::Replacement>,
     listing_only: HashSet<String>,
 }
@@ -670,14 +670,29 @@ impl Pending {
     #[cfg(not(target_os = "macos"))]
     pub(super) fn take_replacements(&mut self, set: &WatchSet) -> Vec<(String, PathBuf)> {
         let roots = std::mem::take(&mut self.subtrees);
-        let replaced = |key: &str| roots.iter().any(|root| is_within(key, root));
+        let replaced = |key: &str| {
+            Path::new(key)
+                .ancestors()
+                .filter_map(Path::to_str)
+                .any(|p| roots.contains(p))
+        };
         self.dirs.retain(|key, _| !replaced(key));
         for root in &roots {
-            if let Some(parent) = set.dirs.get(root).and_then(|watch| watch.path.parent()) {
-                let key = super::to_canon(parent);
-                if set.dirs.contains_key(&key) && !self.dirs.contains_key(&key) && !replaced(&key) {
-                    self.listing_only.insert(key);
-                }
+            let Some(parent) = Path::new(root).parent().and_then(Path::to_str) else {
+                continue;
+            };
+            if !set.dirs.contains_key(parent) || replaced(parent) {
+                continue;
+            }
+            if !set.dirs.contains_key(root) {
+                self.replacements
+                    .insert(root.clone(), super::Replacement::Recheck);
+            }
+            if let Some((listing, _)) = self.dirs.get_mut(parent) {
+                listing.forced = true;
+                listing.content_only = false;
+            } else {
+                self.listing_only.insert(parent.to_owned());
             }
         }
         set.dirs
@@ -702,11 +717,7 @@ impl Pending {
                 })
                 .or_insert((batch.listing, batch.recheck));
         }
-        for subtree in batch.subtrees {
-            if !self.subtrees.contains(&subtree) {
-                self.subtrees.push(subtree);
-            }
-        }
+        self.subtrees.extend(batch.subtrees);
     }
 
     pub fn listing_change(&self, dir: &str) -> ListingChange {

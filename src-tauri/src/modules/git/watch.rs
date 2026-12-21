@@ -561,28 +561,46 @@ impl<H: Host> Engine<H> {
     /// `git clean`, a branch switch).
     fn reconcile_tree(host: &H, watch: &mut RepoWatch) {
         let root = PathBuf::from(&watch.layout.root);
-        Self::reconcile_subtree(host, watch, &root, true);
+        Self::reconcile_subtrees(
+            host,
+            watch,
+            &BTreeMap::from([(root.as_path(), Replacement::Watching)]),
+        );
     }
 
-    fn reconcile_subtree(host: &H, watch: &mut RepoWatch, root: &Path, readable: bool) {
-        let previous: BTreeSet<_> = Self::subtree(&watch.worktree_dirs, root)
-            .into_iter()
-            .collect();
-        let room = MAX_WORKTREE_DIRS.saturating_sub(watch.worktree_dirs.len() - previous.len());
-        let (found, truncated) = if readable {
-            collect_worktree_dirs(root, room)
-        } else {
-            (Vec::new(), false)
-        };
-        let now: BTreeSet<PathBuf> = found.into_iter().collect();
-        let added: Vec<PathBuf> = now.difference(&previous).cloned().collect();
-        let gone: Vec<PathBuf> = previous.difference(&now).cloned().collect();
-        for dir in &gone {
-            watch.worktree_dirs.remove(dir);
+    fn reconcile_subtrees(host: &H, watch: &mut RepoWatch, roots: &BTreeMap<&Path, Replacement>) {
+        let mut added = Vec::new();
+        let mut gone = Vec::new();
+        let mut previous: Option<&Path> = None;
+        for (&root, state) in roots {
+            if previous.is_some_and(|parent| root.starts_with(parent)) {
+                continue;
+            }
+            previous = Some(root);
+            let old = Self::subtree(&watch.worktree_dirs, root);
+            let room = MAX_WORKTREE_DIRS.saturating_sub(watch.worktree_dirs.len() - old.len());
+            let (found, truncated) = if state.readable() {
+                collect_worktree_dirs(root, room)
+            } else {
+                (Vec::new(), false)
+            };
+            watch.truncated |= truncated;
+            let now: BTreeSet<PathBuf> = found.into_iter().collect();
+            for path in old {
+                if !now.contains(&path) {
+                    watch.worktree_dirs.remove(&path);
+                    gone.push(path);
+                }
+            }
+            for path in now {
+                if watch.worktree_dirs.insert(path.clone()) {
+                    added.push(path);
+                }
+            }
         }
-        watch.worktree_dirs.extend(added.iter().cloned());
-        watch.truncated |= truncated;
-        watch.ignored.retain(|dir| !dir.starts_with(root));
+        watch
+            .ignored
+            .retain(|dir| !dir.ancestors().any(|ancestor| roots.contains_key(ancestor)));
         host.unwatch(&gone);
         if !added.is_empty() {
             watch.truncated |= !matches!(host.watch(added), Ok(true));
@@ -636,8 +654,19 @@ impl<H: Host> Engine<H> {
                 }
             }
         }
-        let mut added: Vec<PathBuf> = Vec::new();
-        if !candidates.is_empty() {
+        Self::discover(&self.host, watch, [(dir, candidates)]);
+    }
+
+    fn discover<'a>(
+        host: &H,
+        watch: &mut RepoWatch,
+        groups: impl IntoIterator<Item = (&'a Path, Vec<PathBuf>)>,
+    ) -> bool {
+        let mut added = Vec::new();
+        for (dir, candidates) in groups {
+            if candidates.is_empty() || !watch.worktree_dirs.contains(dir) {
+                continue;
+            }
             let mut shallow = walker(dir);
             shallow.max_depth(Some(1));
             let visible: HashSet<PathBuf> = shallow
@@ -648,7 +677,9 @@ impl<H: Host> Engine<H> {
                 .collect();
             for candidate in candidates {
                 if !visible.contains(&candidate) {
-                    watch.ignored.insert(candidate);
+                    if candidate.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+                        watch.ignored.insert(candidate);
+                    }
                     continue;
                 }
                 let room = MAX_WORKTREE_DIRS.saturating_sub(watch.worktree_dirs.len());
@@ -669,9 +700,11 @@ impl<H: Host> Engine<H> {
         if watch.ignored.len() > 4096 {
             watch.ignored.clear();
         }
-        if !added.is_empty() {
-            watch.truncated |= !matches!(self.host.watch(added), Ok(true));
+        if added.is_empty() {
+            return false;
         }
+        watch.truncated |= !matches!(host.watch(added), Ok(true));
+        true
     }
 
     fn reconcile_refs(host: &H, watch: &mut RepoWatch) {
@@ -712,10 +745,10 @@ impl<H: Host> Engine<H> {
             let mut check_git_files = false;
             let mut worktree_dirs: Vec<String> = Vec::new();
             let mut refs_touched = false;
-            let mut candidates = BTreeSet::new();
             if let Some(watch) = self.repos.get_mut(&repo) {
                 kinds.worktree = std::mem::take(&mut watch.editor_dirty);
                 let mut replaced = BTreeMap::new();
+                let mut candidates: BTreeMap<&Path, Vec<PathBuf>> = BTreeMap::new();
                 for dir in &updates.paths {
                     let replacement = updates.replacements.get(dir).copied();
                     match classify(&watch.layout, dir) {
@@ -734,18 +767,19 @@ impl<H: Host> Engine<H> {
                             // those are none of this repository's business.
                             let path = Path::new(dir);
                             if !watch.worktree_dirs.contains(path) {
-                                if replacement.is_some_and(Replacement::readable)
+                                if replacement
+                                    .is_some_and(|r| r.readable() || r == Replacement::Recheck)
                                     && !watch.ignored.contains(path)
-                                    && path
-                                        .parent()
-                                        .is_some_and(|parent| watch.worktree_dirs.contains(parent))
                                 {
-                                    candidates.insert(path);
+                                    if let Some(parent) = path.parent() {
+                                        candidates.entry(parent).or_default().push(path.to_owned());
+                                    }
                                 }
                                 continue;
                             }
                             kinds.worktree = true;
-                            if let Some(status) = replacement {
+                            if let Some(status) = replacement.filter(|r| *r != Replacement::Recheck)
+                            {
                                 watch.truncated |= status.failed();
                                 replaced.insert(path, status);
                             } else {
@@ -755,24 +789,12 @@ impl<H: Host> Engine<H> {
                         None => {}
                     }
                 }
-                let mut previous: Option<&Path> = None;
-                for (path, status) in replaced {
-                    if previous.is_some_and(|root| path.starts_with(root)) {
-                        continue;
-                    }
-                    Self::reconcile_subtree(&self.host, watch, path, status.readable());
-                    previous = Some(path);
+                if !replaced.is_empty() {
+                    Self::reconcile_subtrees(&self.host, watch, &replaced);
                 }
-            }
-            if !candidates.is_empty() {
-                let parents: BTreeSet<_> =
-                    candidates.iter().filter_map(|path| path.parent()).collect();
-                for parent in parents {
-                    self.rescan(&repo, parent);
+                if !candidates.is_empty() {
+                    kinds.worktree |= Self::discover(&self.host, watch, candidates);
                 }
-                kinds.worktree |= candidates
-                    .iter()
-                    .any(|path| self.repos[&repo].worktree_dirs.contains(*path));
             }
             if check_git_files || refs_touched {
                 if let Some(watch) = self.repos.get_mut(&repo) {

@@ -52,6 +52,10 @@ fn a_recreation_enqueued_before_git_drops_the_old_directory_is_not_lost() {
     running.rewatch(&mut pending);
     let changes = resolve_changes_with(pending, &running.shared, &|_| None);
     assert_eq!(changes.touched, ["/repo/child"]);
+    assert_eq!(
+        changes.replacements.get("/repo/child"),
+        Some(&Replacement::Recheck)
+    );
     assert!(changes.report.contains(&"/repo".to_owned()));
 }
 
@@ -216,8 +220,8 @@ fn nested_replacements_only_rearm_live_directories_once() {
     assert!(set.remove_dir("/repo/src"));
 }
 
-#[test]
 #[cfg(unix)]
+#[test]
 fn teardown_keeps_the_canonical_key_when_a_child_of_an_alias_disappears() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -229,7 +233,7 @@ fn teardown_keeps_the_canonical_key_when_a_child_of_an_alias_disappears() {
     let raw = to_canon(watched.join("file"));
     let (dir, key, _) = canonical_file(&WorkspaceEnv::Local, &raw).unwrap();
     std::fs::remove_dir(actual.join("child")).unwrap();
-    let parent = release_dir(&watched);
+    let parent = canonical_or_resolved(&watched);
     assert_eq!(to_canon(&parent), dir);
     assert_eq!(to_canon(parent.join("file")), key);
 }
