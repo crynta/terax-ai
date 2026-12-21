@@ -175,82 +175,39 @@ export function createTopicStream<T extends Sink>(
         // Commands are serialized so a rapid unmount/remount cannot leave
         // the server unsubscribed while the client still has a consumer.
         let retry = false;
-        if (
-          token === undefined &&
-          (sessionUsers > 0 ||
-            [...topics.values()].some(
-              (topic) => topic.count > 0 && !topic.invalid,
-            ))
-        ) {
+        if (sessionUsers && token === undefined) {
           try {
             await open();
-          } catch (error) {
-            if (error instanceof StreamExpired) expire();
+          } catch {
             await retryDelay();
             continue;
           }
         }
-        const toUnsubscribe: [
-          string,
-          { sink: T; count: number; invalid: boolean },
-        ][] = [];
-        const toSubscribe: [
-          string,
-          { sink: T; count: number; invalid: boolean },
-        ][] = [];
         for (const [name, topic] of topics) {
-          if (topic.count === 0) {
-            if (subscriptions.has(name) && token) {
-              toUnsubscribe.push([name, topic]);
-            } else {
-              topics.delete(name);
+          try {
+            if (topic.count === 0 && subscriptions.has(name) && token) {
+              await transport.unsubscribe(name, token);
+              subscriptions.delete(name);
             }
-          } else if (!topic.invalid && !subscriptions.has(name)) {
-            toSubscribe.push([name, topic]);
+            if (topic.count === 0) {
+              topics.delete(name);
+            } else if (!topic.invalid && !subscriptions.has(name)) {
+              const activeToken = await open();
+              if (topic.count === 0) continue;
+              await transport.subscribe(name, activeToken);
+              if (token === activeToken) subscriptions.add(name);
+            }
+          } catch (error) {
+            if (error instanceof InvalidTopic) {
+              topic.invalid = true;
+            } else if (error instanceof StreamExpired) {
+              expire();
+              retry = true;
+              break;
+            } else {
+              retry = true;
+            }
           }
-        }
-        if (toUnsubscribe.length > 0 && token) {
-          const activeToken = token;
-          await Promise.all(
-            toUnsubscribe.map(async ([name, topic]) => {
-              try {
-                await transport.unsubscribe(name, activeToken);
-                subscriptions.delete(name);
-                if (topic.count === 0) topics.delete(name);
-              } catch (error) {
-                if (error instanceof InvalidTopic) {
-                  topic.invalid = true;
-                  if (topic.count === 0) topics.delete(name);
-                } else if (error instanceof StreamExpired) {
-                  expire();
-                  retry = true;
-                } else {
-                  retry = true;
-                }
-              }
-            }),
-          );
-        }
-        if (!retry && toSubscribe.length > 0 && token !== undefined) {
-          const activeToken = token;
-          await Promise.all(
-            toSubscribe.map(async ([name, topic]) => {
-              if (topic.count === 0) return;
-              try {
-                await transport.subscribe(name, activeToken);
-                if (token === activeToken) subscriptions.add(name);
-              } catch (error) {
-                if (error instanceof InvalidTopic) {
-                  topic.invalid = true;
-                } else if (error instanceof StreamExpired) {
-                  expire();
-                  retry = true;
-                } else {
-                  retry = true;
-                }
-              }
-            }),
-          );
         }
         void poll();
         if (retry) {

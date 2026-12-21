@@ -66,10 +66,8 @@ pub fn classify(layout: &Layout, dir: &str) -> Option<DirKind> {
     if dir == layout.common_dir {
         return Some(DirKind::CommonDir);
     }
-    if let Some(rest) = dir.strip_prefix(&layout.common_dir) {
-        if rest == "/refs" || rest.starts_with("/refs/") {
-            return Some(DirKind::Refs);
-        }
+    if within(dir, &format!("{}/refs", layout.common_dir)) {
+        return Some(DirKind::Refs);
     }
     if within(dir, &layout.git_dir) || within(dir, &layout.common_dir) {
         return None;

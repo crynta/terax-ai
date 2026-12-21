@@ -1354,25 +1354,18 @@ export class WebGpuTerminalSurface
       this.#cursorEnabled && this.#cursorVisible && this.#nativeCursorVisible;
     const bounds = this.#selection.normalizedBounds();
     const theme = this.#theme;
-    const viewport = this.#binding?.rect() ?? {
-      x: 0,
-      y: 0,
-      width: frame.cols * this.#metrics.deviceCellWidth,
-      height: frame.rows * this.#metrics.deviceCellHeight,
-    };
-    const shiftY = this.#gridShift(
-      frame.rows,
-      this.#metrics.deviceCellHeight,
-      viewport.height,
-      cursor,
-    );
     const state: ScreenUniformState = {
       cols: frame.cols,
       rows: frame.rows,
       cellWidth: this.#metrics.deviceCellWidth,
       cellHeight: this.#metrics.deviceCellHeight,
-      viewport,
-      shiftY,
+      viewport: this.#binding?.rect() ?? {
+        x: 0,
+        y: 0,
+        width: frame.cols * this.#metrics.deviceCellWidth,
+        height: frame.rows * this.#metrics.deviceCellHeight,
+      },
+      shiftY: 0,
       textBlinkVisible: this.#textBlinkVisible,
       searchActive: this.#searchBuffer !== null,
       cursor: showCursor
@@ -1394,6 +1387,7 @@ export class WebGpuTerminalSurface
       ),
       contrast: this.#contrast,
     };
+    const shiftY = this.#gridShift(state, cursor);
     if (__TERAX_BENCH__ && this.#nativeCursorVisible) {
       // The cursor the application asked for, whatever phase its blink is in.
       const rect = cursorRect(cursor, cursor.style, this.#metrics);
@@ -1403,7 +1397,7 @@ export class WebGpuTerminalSurface
         bottom > 0 && bottom <= state.viewport.height + 1,
       );
     }
-    return this.#packAndUpload(state, device);
+    return this.#packAndUpload({ ...state, shiftY }, device);
   }
 
   /**
@@ -1413,18 +1407,17 @@ export class WebGpuTerminalSurface
    * Narrower panes clip on the right, taller or wider ones are padded with the background.
    */
   #gridShift(
-    rows: number,
-    cellHeight: number,
-    viewportHeight: number,
+    state: ScreenUniformState,
     cursor: ReturnType<GhosttyTerminalModelApi["cursor"]>,
   ): number {
     if (!this.#resizeInteractionActive && this.#heldBounds === null) return 0;
-    const deficit = rows * cellHeight - viewportHeight;
+    const cell = state.cellHeight;
+    const deficit = state.rows * cell - state.viewport.height;
     if (deficit <= 0) return 0;
-    const row = Math.min(rows - 1, Math.max(0, cursor.y));
+    const row = Math.min(state.rows - 1, Math.max(0, cursor.y));
     return Math.min(
       deficit,
-      Math.max(0, (row + 1) * cellHeight - viewportHeight),
+      Math.max(0, (row + 1) * cell - state.viewport.height),
     );
   }
 

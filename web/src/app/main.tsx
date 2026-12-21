@@ -16,7 +16,6 @@ async function start(root: HTMLElement) {
     await installBenchEarly();
   }
   const native = isTauri();
-  const terminalFeature = native ? loadTerminalFeature() : undefined;
   if (native) {
     void migratePalette().catch((error) =>
       console.error("Could not migrate palette and updater history", error),
@@ -24,8 +23,8 @@ async function start(root: HTMLElement) {
     await commands.ptyCloseAll().catch(console.error);
     await commands.workspaceBoot();
   }
-  const terminals = terminalFeature
-    ? (await terminalFeature).createTerminalFeature
+  const terminals = native
+    ? (await loadTerminalFeature()).createTerminalFeature
     : undefined;
   render(
     () => (

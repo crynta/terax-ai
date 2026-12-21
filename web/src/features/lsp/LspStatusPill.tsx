@@ -23,7 +23,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { useLspRuntime } from "./LspProvider";
+import { useLspRuntime } from "./editorLsp";
 import catalogue from "virtual:terax-editor-language-catalog";
 
 const PILL_CLASS =

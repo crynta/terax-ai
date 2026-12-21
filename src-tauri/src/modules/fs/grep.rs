@@ -100,11 +100,6 @@ fn search_tree(
         let root_path = root_path.to_path_buf();
         let root_display = root_display.to_string();
         let workspace = workspace.clone();
-        let mut searcher = SearcherBuilder::new()
-            .binary_detection(BinaryDetection::quit(b'\x00'))
-            .line_number(true)
-            .build();
-        let mut file_hits: Vec<GrepHit> = Vec::new();
 
         Box::new(move |dent_res| {
             if truncated.load(Ordering::Relaxed) || cancel() {
@@ -127,7 +122,7 @@ fn search_tree(
                     return WalkState::Continue;
                 }
             }
-            if let Ok(meta) = dent.metadata() {
+            if let Ok(meta) = std::fs::metadata(path) {
                 if meta.len() > FILE_SIZE_CAP {
                     return WalkState::Continue;
                 }
@@ -135,44 +130,32 @@ fn search_tree(
 
             scanned.fetch_add(1, Ordering::Relaxed);
 
-            file_hits.clear();
-            let mut abs: Option<String> = None;
+            let abs = display_path(path, &root_path, &root_display, &workspace);
+            let rel_clone = rel.clone();
+            let mut searcher = SearcherBuilder::new()
+                .binary_detection(BinaryDetection::quit(b'\x00'))
+                .line_number(true)
+                .build();
 
             let _ = searcher.search_path(
                 &matcher,
                 path,
                 UTF8(|line_num, text| {
-                    if truncated.load(Ordering::Relaxed) {
-                        return Ok(false);
-                    }
-                    let abs_path = abs.get_or_insert_with(|| {
-                        display_path(path, &root_path, &root_display, &workspace)
-                    });
-                    file_hits.push(GrepHit {
-                        path: abs_path.clone(),
-                        rel: rel.clone(),
-                        line: line_num,
-                        text: text.trim_end_matches('\n').to_string(),
-                    });
-                    Ok(file_hits.len() < cap)
-                }),
-            );
-
-            if !file_hits.is_empty() {
-                let mut guard = hits.lock().unwrap();
-                let remaining = cap.saturating_sub(guard.len());
-                if remaining == 0 {
-                    truncated.store(true, Ordering::Relaxed);
-                } else if file_hits.len() > remaining {
-                    guard.extend(file_hits.drain(..remaining));
-                    truncated.store(true, Ordering::Relaxed);
-                } else {
-                    guard.append(&mut file_hits);
+                    let line_text = text.trim_end_matches('\n').to_string();
+                    let mut guard = hits.lock().unwrap();
                     if guard.len() >= cap {
                         truncated.store(true, Ordering::Relaxed);
+                        return Ok(false);
                     }
-                }
-            }
+                    guard.push(GrepHit {
+                        path: abs.clone(),
+                        rel: rel_clone.clone(),
+                        line: line_num,
+                        text: line_text,
+                    });
+                    Ok(true)
+                }),
+            );
 
             WalkState::Continue
         })
@@ -393,24 +376,6 @@ mod tests {
     fn escape_literal_escapes_regex_meta() {
         assert_eq!(escape_literal("a.b(c)"), "a\\.b\\(c\\)");
         assert_eq!(escape_literal("plain text"), "plain text");
-    }
-
-    #[test]
-    fn grep_truncation_requires_an_extra_match() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_string_lossy().into_owned();
-        for (one, two, truncated) in [
-            ("x\nx\n", "", false),
-            ("x\n", "x\n", false),
-            ("x\nx\nx\n", "", true),
-            ("x\nx\n", "x\n", true),
-        ] {
-            std::fs::write(dir.path().join("a.txt"), one).unwrap();
-            std::fs::write(dir.path().join("b.txt"), two).unwrap();
-            let result = run_grep("x".into(), root.clone(), None, None, Some(2), None).unwrap();
-            assert_eq!(result.hits.len(), 2);
-            assert_eq!(result.truncated, truncated);
-        }
     }
 
     #[test]

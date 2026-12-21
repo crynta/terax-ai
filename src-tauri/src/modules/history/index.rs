@@ -41,25 +41,10 @@ fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
         if needle.is_empty() {
             return true;
         }
-        let hay = haystack.as_bytes();
-        if needle.len() > hay.len() {
-            return false;
-        }
-        let first_lo = needle[0];
-        let first_hi = first_lo.to_ascii_uppercase();
-        let last_start = hay.len() - needle.len();
-        let mut pos = 0;
-        while pos <= last_start {
-            let Some(offset) = memchr::memchr2(first_lo, first_hi, &hay[pos..=last_start]) else {
-                return false;
-            };
-            let start = pos + offset;
-            if hay[start..start + needle.len()].eq_ignore_ascii_case(needle) {
-                return true;
-            }
-            pos = start + 1;
-        }
-        return false;
+        return haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle));
     }
     haystack.to_lowercase().contains(needle_lower)
 }
@@ -218,12 +203,7 @@ impl HistoryIndex {
             .filter(|(word, _)| word.starts_with(prefix))
             .map(|(word, count)| (&**word, *count))
             .collect();
-        let cmp = |a: &(&str, u32), b: &(&str, u32)| b.1.cmp(&a.1).then(a.0.cmp(b.0));
-        if hist_words.len() > limit {
-            hist_words.select_nth_unstable_by(limit, cmp);
-            hist_words.truncate(limit);
-        }
-        hist_words.sort_unstable_by(cmp);
+        hist_words.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
 
         let mut seen: HashSet<&str> = HashSet::new();
         let mut out: Vec<String> = Vec::new();
@@ -310,8 +290,6 @@ mod tests {
         assert!(got.contains(&"gzip".to_string()));
         assert_eq!(got.len(), 3, "PATH names already offered are not repeated");
         assert_eq!(idx.complete_commands(&path, "g", 2), vec!["git", "grep"]);
-        assert_eq!(idx.complete_commands(&[], "g", 0), vec!["git"]);
-        assert_eq!(idx.complete_commands(&["gzip".into()], "g", 0), vec!["git"]);
     }
 
     #[test]

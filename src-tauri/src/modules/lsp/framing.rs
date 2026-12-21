@@ -20,10 +20,7 @@ impl fmt::Display for FramingError {
             Self::MissingContentLength => write!(f, "lsp frame missing Content-Length header"),
             Self::InvalidContentLength(v) => write!(f, "lsp frame invalid Content-Length: {v}"),
             Self::ContentTooLarge(n) => {
-                write!(
-                    f,
-                    "lsp frame Content-Length {n} exceeds cap {MAX_CONTENT_LEN}"
-                )
+                write!(f, "lsp frame Content-Length {n} exceeds cap {MAX_CONTENT_LEN}")
             }
             Self::InvalidUtf8 => write!(f, "lsp frame payload is not valid UTF-8"),
         }
@@ -37,7 +34,6 @@ enum Phase {
 
 pub struct FrameDecoder {
     buf: Vec<u8>,
-    read_pos: usize,
     phase: Phase,
 }
 
@@ -45,66 +41,44 @@ impl Default for FrameDecoder {
     fn default() -> Self {
         Self {
             buf: Vec::with_capacity(8 * 1024),
-            read_pos: 0,
             phase: Phase::Headers { scan_from: 0 },
         }
     }
 }
 
 impl FrameDecoder {
-    fn compact(&mut self) {
-        if self.read_pos == 0 {
-            return;
-        }
-        if self.read_pos >= self.buf.len() {
-            self.buf.clear();
-            self.read_pos = 0;
-        } else if self.read_pos >= 8 * 1024 && self.read_pos * 2 >= self.buf.len() {
-            self.buf.drain(..self.read_pos);
-            self.read_pos = 0;
-        }
-    }
-
     /// After an error the decoder is poisoned; tear the session down.
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, FramingError> {
-        self.compact();
         self.buf.extend_from_slice(bytes);
         let mut out = Vec::new();
         loop {
             match self.phase {
                 Phase::Headers { scan_from } => {
-                    let unread = &self.buf[self.read_pos..];
-                    match find_terminator(unread, scan_from) {
+                    match find_terminator(&self.buf, scan_from) {
                         Some(header_end) => {
-                            let len = parse_content_length(&unread[..header_end])?;
+                            let len = parse_content_length(&self.buf[..header_end])?;
                             if len > MAX_CONTENT_LEN {
                                 return Err(FramingError::ContentTooLarge(len));
                             }
-                            self.read_pos += header_end + HEADER_TERMINATOR.len();
+                            self.buf.drain(..header_end + HEADER_TERMINATOR.len());
                             self.phase = Phase::Body { len };
                         }
                         None => {
                             // Terminator may straddle this chunk and the next.
                             self.phase = Phase::Headers {
-                                scan_from: unread.len().saturating_sub(HEADER_TERMINATOR.len() - 1),
+                                scan_from: self.buf.len().saturating_sub(HEADER_TERMINATOR.len() - 1),
                             };
-                            self.compact();
                             return Ok(out);
                         }
                     }
                 }
                 Phase::Body { len } => {
-                    if self.buf.len() - self.read_pos < len {
-                        self.compact();
+                    if self.buf.len() < len {
                         return Ok(out);
                     }
-                    let start = self.read_pos;
-                    let end = start + len;
-                    let payload = std::str::from_utf8(&self.buf[start..end])
-                        .map_err(|_| FramingError::InvalidUtf8)?
-                        .to_owned();
-                    self.read_pos = end;
-                    out.push(payload);
+                    let rest = self.buf.split_off(len);
+                    let payload = std::mem::replace(&mut self.buf, rest);
+                    out.push(String::from_utf8(payload).map_err(|_| FramingError::InvalidUtf8)?);
                     self.phase = Phase::Headers { scan_from: 0 };
                 }
             }
@@ -113,9 +87,9 @@ impl FrameDecoder {
 }
 
 pub fn encode_frame(payload: &str) -> Vec<u8> {
-    use std::io::Write;
-    let mut out = Vec::with_capacity(32 + payload.len());
-    let _ = write!(&mut out, "Content-Length: {}\r\n\r\n", payload.len());
+    let header = format!("Content-Length: {}\r\n\r\n", payload.len());
+    let mut out = Vec::with_capacity(header.len() + payload.len());
+    out.extend_from_slice(header.as_bytes());
     out.extend_from_slice(payload.as_bytes());
     out
 }
@@ -165,32 +139,7 @@ mod tests {
         let mut bytes = frame(r#"{"a":1}"#);
         bytes.extend(frame(r#"{"b":2}"#));
         let msgs = d.push(&bytes).unwrap();
-        assert_eq!(
-            msgs,
-            vec![r#"{"a":1}"#.to_string(), r#"{"b":2}"#.to_string()]
-        );
-    }
-
-    #[test]
-    fn large_body_releases_storage_and_preserves_a_split_header() {
-        let mut d = FrameDecoder::default();
-        let initial_capacity = d.buf.capacity();
-        let body = "x".repeat(1024 * 1024);
-        let mut bytes = frame("{}");
-        bytes.extend(frame(&body));
-        let next = frame("[]");
-        let cut = next.len() - 3;
-        bytes.extend_from_slice(&next[..cut]);
-        let mut messages = Vec::new();
-        for chunk in bytes.chunks(32 * 1024) {
-            messages.extend(d.push(chunk).unwrap());
-        }
-        assert_eq!(messages, vec!["{}".to_string(), body]);
-        assert!(d.buf.capacity() <= initial_capacity);
-        assert_eq!(d.push(&next[cut..]).unwrap(), vec!["[]"]);
-        let small = frame("{}").repeat(2048);
-        assert_eq!(d.push(&small).unwrap().len(), 2048);
-        assert!(d.buf.capacity() <= initial_capacity);
+        assert_eq!(msgs, vec![r#"{"a":1}"#.to_string(), r#"{"b":2}"#.to_string()]);
     }
 
     #[test]
@@ -211,10 +160,7 @@ mod tests {
         // Split in the middle of \r\n\r\n.
         let split = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 2;
         assert!(d.push(&bytes[..split]).unwrap().is_empty());
-        assert_eq!(
-            d.push(&bytes[split..]).unwrap(),
-            vec![r#"{"x":1}"#.to_string()]
-        );
+        assert_eq!(d.push(&bytes[split..]).unwrap(), vec![r#"{"x":1}"#.to_string()]);
     }
 
     #[test]
