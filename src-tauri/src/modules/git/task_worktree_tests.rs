@@ -761,6 +761,90 @@ fn task_creation_skips_a_registered_path_when_its_directory_is_missing() {
 }
 
 #[test]
+fn task_creation_and_restore_leave_a_missing_registered_parent_alone() {
+    let repo = TestRepo::new();
+    let (_home, home) = scratch();
+    let archived = create(&repo, &home, "previous").task;
+    let archive = tasks::archive(
+        &repo.registry,
+        &repo.path(),
+        &archived.id,
+        false,
+        &repo.ws,
+        &home,
+    )
+    .unwrap();
+    assert!(archive.removal.removed);
+    let parent = Path::new(&archived.path).parent().unwrap();
+    repo.git(&[
+        "worktree",
+        "add",
+        "-qb",
+        "peer",
+        &crate::modules::fs::to_canon(parent),
+    ]);
+    let offline = home.join("offline-peer");
+    std::fs::rename(parent, &offline).unwrap();
+    let expected = repo.git(&["worktree", "list", "--porcelain"]);
+    let created = tasks::create(
+        &repo.registry,
+        &repo.path(),
+        &TaskCreateRequest {
+            name: "next".into(),
+            base: None,
+        },
+        &repo.ws,
+        &home,
+    );
+    assert!(!parent.exists());
+    assert!(created.is_err());
+    let restored = tasks::restore(
+        &repo.registry,
+        &repo.path(),
+        &archived.id,
+        Some(&archive.snapshot.reference),
+        &repo.ws,
+        &home,
+    );
+    assert!(!parent.exists());
+    assert!(restored.is_err());
+    assert_eq!(repo.git(&["worktree", "list", "--porcelain"]), expected);
+    assert!(offline.join("README.md").is_file());
+    assert_eq!(
+        repo.git(&["rev-parse", &archive.snapshot.reference]).trim(),
+        archive.snapshot.commit
+    );
+}
+
+#[test]
+fn claiming_a_task_never_surrounds_a_missing_registered_checkout() {
+    let repo = TestRepo::new();
+    let (_home, home) = scratch();
+    let candidate = project_config::location(
+        &project_config::WorktreeConfig::default(),
+        &std::fs::canonicalize(&repo.root).unwrap(),
+        &home,
+        "topic",
+    )
+    .unwrap();
+    let nested = candidate.join("inner");
+    repo.git(&[
+        "worktree",
+        "add",
+        "-qb",
+        "peer",
+        &crate::modules::fs::to_canon(&nested),
+    ]);
+    std::fs::rename(&candidate, home.join("offline-peer")).unwrap();
+    let created = create(&repo, &home, "topic");
+    assert_eq!(
+        Path::new(&created.task.path).file_name().unwrap(),
+        "topic-2"
+    );
+    assert!(!candidate.exists());
+}
+
+#[test]
 fn archive_refuses_a_different_branch_at_the_recorded_path() {
     let repo = TestRepo::new();
     let (_home, home) = scratch();
