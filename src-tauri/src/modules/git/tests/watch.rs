@@ -104,6 +104,41 @@ fn subscribing_watches_the_tree_git_dirs_and_refs_and_unsubscribing_releases_eve
 }
 
 #[test]
+fn losing_coverage_after_replacement_keeps_editor_saves_live() {
+    let repo = TestRepo::new();
+    repo.write("src/file", "before\n");
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    assert!(!engine.subscribe(key.clone(), layout.clone()).truncated);
+    let dir = repo.root.join("src");
+    assert!(host.watched.lock().unwrap().remove(&dir));
+    engine.flush(touched(&[&to_canon(&dir)]));
+    assert!(engine.subscribe(key, layout).truncated);
+    assert!(engine.editor_saved(&dir));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replaced_directory_link_is_removed_from_the_worktree_watch() {
+    let repo = TestRepo::new();
+    repo.write("src/deep/file", "before\n");
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    assert!(engine.subscribe(key, layout.clone()).watching);
+    let (other, outside) = crate::modules::git::testutil::scratch();
+    let dir = repo.root.join("src");
+    std::fs::rename(&dir, outside.join("moved")).unwrap();
+    std::os::unix::fs::symlink(other.path(), &dir).unwrap();
+    engine.flush(touched(&[&layout.root]));
+    assert!(!host
+        .watched
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|path| path.starts_with(&dir)));
+    engine.flush(touched(&[&to_canon(&dir)]));
+    assert_eq!(events(&host), [vec!["worktree"]]);
+}
+
+#[test]
 fn watch_setup_includes_folders_created_before_the_backend_is_ready() {
     let repo = TestRepo::new();
     repo.write("src/a.txt", "a\n");
