@@ -1,5 +1,11 @@
 use super::*;
+use crate::modules::git::{
+    commands_review as commands,
+    review::GitDiffScope,
+    testutil::{git_in, scratch},
+};
 use crate::modules::{explorer::ExplorerState, fs::index::FileIndexState, scm};
+use tauri::async_runtime::block_on;
 use tauri::{test, Listener};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -84,7 +90,7 @@ fn external_changes_reach_live_scm_and_working_diffs() {
     expect_status(&stream, "main", 0, 0);
     let watches = app.state::<GitWatchState>();
     stream.page_started("diff", handle);
-    let watch = tauri::async_runtime::block_on(crate::modules::git::commands_review::git_watch(
+    let watch = block_on(commands::git_watch(
         repo.path(),
         None,
         handle.clone(),
@@ -163,7 +169,7 @@ fn external_changes_reach_live_scm_and_working_diffs() {
     assert_eq!(diff(false).modified_content, "write 99\n");
     let extra = receive.try_iter().count();
     assert!(receive.recv_timeout(Duration::from_secs(2)).is_err());
-    let (_scratch, sibling) = crate::modules::git::testutil::scratch();
+    let (_scratch, sibling) = scratch();
     let replacement = sibling.join("replacement");
     std::fs::create_dir(&replacement).unwrap();
     std::fs::write(replacement.join("file.txt"), "before\n").unwrap();
@@ -205,8 +211,20 @@ fn external_changes_reach_live_scm_and_working_diffs() {
     stream.page_started("diff", handle);
     assert_eq!(watches.lock().counts.get(&watch.repo), Some(&1));
     scm::unsubscribe_decorations(handle, &id, "test");
-    assert!(watches.lock().link.is_none());
-    assert!(watches.lock().counts.is_empty());
+    expect_idle(handle);
+    check_linked_readers(handle, &receive);
+    app.unlisten(listener);
+    println!(
+        "100 writes, {} burst events, none during idle, zero subscriptions left",
+        1 + extra
+    );
+}
+
+fn expect_idle(app: &AppHandle) {
+    let state = app.state::<GitWatchState>();
+    let inner = state.lock();
+    assert!(inner.link.is_none() && inner.counts.is_empty());
+    drop(inner);
     let deadline = Instant::now() + WAIT;
     while !app.state::<FsWatchState>().idle_for_test() {
         assert!(
@@ -215,9 +233,69 @@ fn external_changes_reach_live_scm_and_working_diffs() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    app.unlisten(listener);
-    println!(
-        "100 writes, {} burst events, none during idle, zero subscriptions left",
-        1 + extra
+}
+
+fn check_linked_readers(app: &AppHandle, events: &mpsc::Receiver<serde_json::Value>) {
+    let source = TestRepo::new();
+    let (_scratch, base) = scratch();
+    let file = "README.md";
+    let roots = ["left", "right", "other"].map(|name| {
+        let path = base.join(name).join("same checkout");
+        std::fs::create_dir_all(&path).unwrap();
+        if name == "other" {
+            git_in(&path, &["init", "-q", "-b", "main"]);
+            std::fs::write(path.join(file), "separate\n").unwrap();
+            git_in(&path, &["add", file]);
+            git_in(&path, &["commit", "-qm", "unrelated"]);
+        } else {
+            source.git(&["worktree", "add", "-q", "-b", name, &to_canon(&path)]);
+        }
+        app.state::<WorkspaceRegistry>().authorize(&path).unwrap();
+        path
+    });
+    let stream = app.state::<StateStream>();
+    let start = || stream.admit_open("readers").unwrap();
+    let watch =
+        |path: &Path, doc| block_on(commands::git_watch(to_canon(path), None, app.clone(), doc));
+    stream.page_started("readers", app);
+    let stale = start();
+    stream.page_started("readers", app);
+    assert_eq!(
+        watch(&roots[0], stale).unwrap_err(),
+        "state stream document is no longer current"
     );
+    expect_idle(app);
+    let keys = roots.each_ref().map(|root| {
+        let info = watch(root, start()).unwrap();
+        assert!(info.watching && !info.truncated);
+        info.repo
+    });
+    assert_eq!(keys.iter().collect::<HashSet<_>>().len(), roots.len());
+    for (index, root) in roots.iter().enumerate() {
+        std::fs::write(root.join(file), format!("writer {index}\n")).unwrap();
+        let event = events.recv_timeout(WAIT).unwrap();
+        assert_eq!(event["repo"], keys[index]);
+        assert_eq!(event["kinds"], serde_json::json!(["worktree"]));
+    }
+    for (index, root) in roots.iter().enumerate() {
+        let row = block_on(commands::git_diff_file(
+            to_canon(root),
+            GitDiffScope::Unstaged,
+            file.into(),
+            None,
+            Some(true),
+            None,
+            app.clone(),
+        ))
+        .unwrap();
+        assert!(!row.unchanged && !row.truncated);
+        assert_eq!(row.contents.unwrap().modified, format!("writer {index}\n"));
+    }
+    git_in(&roots[0], &["add", file]);
+    let staged = events.recv_timeout(WAIT).unwrap();
+    assert_eq!(staged["repo"], keys[0]);
+    assert_eq!(staged["kinds"], serde_json::json!(["index"]));
+    stream.page_started("readers", app);
+    expect_idle(app);
+    println!("Three checkouts, one delayed registration rejected, no watches left");
 }
