@@ -487,6 +487,53 @@ mod tests {
     }
 
     #[test]
+    fn rolling_updates_match_chronological_delivery_at_every_read_position() {
+        let body = |primary| json!({"rateLimits": {"limitId": "a", "primary": primary}});
+        let result = body(json!({"usedPercent": 1, "windowDurationMins": 15, "resetsAt": 10}));
+        let events = [
+            Value::Null,
+            json!({"usedPercent": 2}),
+            json!({"usedPercent": 3, "resetsAt": 10}),
+            json!({"usedPercent": 4, "resetsAt": 20}),
+            json!({"usedPercent": 5, "windowDurationMins": 15}),
+            json!({"usedPercent": 6, "windowDurationMins": 30}),
+            json!({"usedPercent": 7, "resetsAt": null}),
+            json!({"usedPercent": 8, "windowDurationMins": null}),
+        ]
+        .map(body);
+        for first in &events {
+            for second in &events {
+                for third in &events {
+                    let run = |position| {
+                        let mut limits = Limits::default();
+                        for (i, event) in [first, second, third].into_iter().enumerate() {
+                            if position == i {
+                                assert!(feed(&mut limits, READ, 1000, &result));
+                            }
+                            assert!(feed(&mut limits, UPDATED, 2000 + i as u64, event));
+                        }
+                        if position == 3 {
+                            assert!(feed(&mut limits, READ, 1000, &result));
+                        }
+                        limits.primary().unwrap().primary.map(|window| {
+                            (
+                                window.used_percent,
+                                window.duration_mins,
+                                window.resets_at_secs,
+                                window.observed_at_ms,
+                            )
+                        })
+                    };
+                    let expected = run(0);
+                    for position in 1..=3 {
+                        assert_eq!(run(position), expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn restoring_a_cleared_duration_does_not_restore_the_previous_reset() {
         let body = |primary| json!({"rateLimits": {"limitId": "a", "primary": primary}});
         let result = body(json!({"usedPercent": 10, "windowDurationMins": 15, "resetsAt": 10}));
