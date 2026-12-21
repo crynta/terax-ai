@@ -89,6 +89,13 @@ fn worktree_command_measurement() {
         std::env::var("RUNNER_ENVIRONMENT").as_deref(),
         Ok("github-hosted")
     );
+    for name in [
+        "WEBVIEW2_USER_DATA_FOLDER",
+        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+        "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",
+    ] {
+        assert!(std::env::var_os(name).is_none());
+    }
     let profile = tempfile::tempdir().unwrap();
     let mut context = test::mock_context(test::noop_assets());
     context.config_mut().identifier = "app.crynta.terax.worktree-test".into();
@@ -254,5 +261,14 @@ fn worktree_command_measurement() {
         }
     });
     assert_eq!(exit_code, 0);
+    let view = profile.path().canonicalize().unwrap().join("view");
+    assert_eq!(view.canonicalize().unwrap(), view);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Err(error) = fs::remove_dir_all(&view) {
+        if !matches!(error.raw_os_error(), Some(5 | 32 | 145)) || Instant::now() >= deadline {
+            panic!("Could not release the WebView2 test profile: {error}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     profile.close().unwrap();
 }
