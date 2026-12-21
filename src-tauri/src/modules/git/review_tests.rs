@@ -27,50 +27,56 @@ pub(super) fn file_diff(repo: &TestRepo, scope: &GitDiffScope, path: &str) -> re
 
 #[test]
 fn a_second_writer_invalidates_feedback_without_staging_their_edit() {
-    use terax_state::review::feedback::{prepare, BatchError, Comparison, Issue, Selection, Side};
+    use terax_state::review::feedback::{
+        prepare, BatchError, Comparison, Issue, ReviewFile, Selection, Side,
+    };
+
+    fn observed(diff: &review::GitFileDiff) -> ReviewFile<'_> {
+        let view = Comparison::resolve(
+            "checkout",
+            &GitDiffScope::Uncommitted,
+            &diff.from,
+            &diff.to,
+            None,
+        )
+        .unwrap();
+        let contents = diff.contents.as_ref().unwrap();
+        view.file(
+            &diff.path,
+            diff.old_path.as_deref(),
+            Some(&contents.original),
+            Some(&contents.modified),
+        )
+        .unwrap()
+    }
 
     let repo = TestRepo::new();
     let index = || std::fs::read(repo.root.join(".git/index")).unwrap();
     let before = index();
     let path = "README.md";
     let scope = GitDiffScope::Uncommitted;
-    let observe = || {
-        let report = summary(&repo, &scope);
-        let diff = file_diff(&repo, &scope, path);
-        assert_eq!((&diff.from, &diff.to), (&report.from, &report.to));
-        let view = Comparison::resolve("checkout", &scope, &diff.from, &diff.to, None).unwrap();
-        (view, diff.contents.unwrap())
-    };
-
+    let read = || file_diff(&repo, &scope, path);
     repo.write(path, "first edit\n");
-    let (view, contents) = observe();
-    let first = view
-        .file(
-            path,
-            None,
-            Some(&contents.original),
-            Some(&contents.modified),
-        )
-        .unwrap();
+    let report = summary(&repo, &scope);
+    let initial = read();
+    assert_eq!((&initial.from, &initial.to), (&report.from, &report.to));
+    let first = observed(&initial);
     let viewed = first.mark_reviewed();
     let anchor = first.anchor(Side::New, 1, 1).unwrap();
+
+    let fresh = read();
+    let checked = observed(&fresh);
+    assert!(checked.is_reviewed(&viewed));
     let draft = Selection {
         anchor: &anchor,
-        current: &first,
+        current: &checked,
         comment: "Keep the heading",
     };
     assert!(prepare("session", &[draft]).is_ok());
 
     repo.write(path, "second edit\n");
-    let (updated, contents) = observe();
-    let current = updated
-        .file(
-            path,
-            None,
-            Some(&contents.original),
-            Some(&contents.modified),
-        )
-        .unwrap();
+    let edited = read();
+    let current = observed(&edited);
     assert!(!current.is_reviewed(&viewed));
     assert_eq!(
         prepare(
