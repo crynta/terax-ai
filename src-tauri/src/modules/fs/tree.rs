@@ -114,13 +114,16 @@ pub(crate) fn read_dir_unsorted(
                 return None;
             }
 
-            // `metadata()` follows symlinks → it returns the target's stat in
-            // one syscall (file_type + size + mtime all derived from it). We
-            // fall back to `symlink_metadata` for broken symlinks so we don't
-            // silently drop them from the listing.
-            let (meta, was_symlink) = match std::fs::metadata(entry.path()) {
-                Ok(m) => (Some(m), false),
-                Err(_) => (entry.metadata().ok(), true),
+            // Avoid an extra `stat` syscall and `PathBuf` allocation for
+            // ordinary non-symlink entries (on Windows `entry.metadata()`
+            // reuses the directory enumeration data). For symlinks, follow the
+            // target and fall back to symlink metadata when broken.
+            let (meta, was_symlink) = match entry.file_type() {
+                Ok(ft) if !ft.is_symlink() => (entry.metadata().ok(), false),
+                _ => match std::fs::metadata(entry.path()) {
+                    Ok(m) => (Some(m), false),
+                    Err(_) => (entry.metadata().ok(), true),
+                },
             };
             let meta = meta?;
 

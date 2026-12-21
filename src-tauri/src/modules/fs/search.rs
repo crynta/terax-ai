@@ -142,7 +142,7 @@ pub fn run_search(
         return Ok(SearchResult::cancelled());
     };
 
-    let indices = options.with_indices.then(|| IndexFinder::new(q));
+    let mut indices = options.with_indices.then(|| IndexFinder::new(q));
     let hits = ranked
         .into_iter()
         .map(|(score, i)| {
@@ -154,7 +154,7 @@ pub fn run_search(
                 is_dir,
                 score,
                 indices: indices
-                    .as_ref()
+                    .as_mut()
                     .map(|finder| finder.indices(rel))
                     .unwrap_or_default(),
             }
@@ -232,6 +232,8 @@ fn abs_path(rel: &str, root_path: &Path, root_display: &str, workspace: &Workspa
 /// matcher configuration the ranking used.
 struct IndexFinder {
     pattern: Pattern,
+    matcher: Matcher,
+    buf: Vec<char>,
 }
 
 // Nucleo's constructor can classify decomposed Unicode as ASCII based on
@@ -250,15 +252,15 @@ impl IndexFinder {
     fn new(query: &str) -> Self {
         Self {
             pattern: Pattern::parse(query, CaseMatching::Smart, Normalization::Smart),
+            matcher: Matcher::new(Config::DEFAULT.match_paths()),
+            buf: Vec::new(),
         }
     }
 
-    fn indices(&self, rel: &str) -> Vec<u32> {
-        let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
-        let mut buf = Vec::new();
+    fn indices(&mut self, rel: &str) -> Vec<u32> {
         let mut out = Vec::new();
         self.pattern
-            .indices(match_path(rel, &mut buf), &mut matcher, &mut out);
+            .indices(match_path(rel, &mut self.buf), &mut self.matcher, &mut out);
         out.sort_unstable();
         out.dedup();
         if rel.is_ascii() || out.is_empty() {
@@ -296,7 +298,7 @@ fn rank_fuzzy(
     let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
     let mut buf = Vec::new();
 
-    let mut scored: Vec<(u32, usize)> = Vec::new();
+    let mut scored: Vec<(u32, usize, usize)> = Vec::new();
     for (i, (rel, is_dir)) in entries.iter().enumerate() {
         if i % CANCEL_CHECK_EVERY == 0 && cancelled() {
             return None;
@@ -305,15 +307,20 @@ fn rank_fuzzy(
             continue;
         }
         if let Some(score) = pattern.score(match_path(rel, &mut buf), &mut matcher) {
-            scored.push((score, i));
+            scored.push((score, rel.len(), i));
         }
     }
-    scored.sort_by(|a, b| {
+    let cmp = |a: &(u32, usize, usize), b: &(u32, usize, usize)| {
         b.0.cmp(&a.0)
-            .then_with(|| entries.get(a.1).0.len().cmp(&entries.get(b.1).0.len()))
-    });
-    scored.truncate(cap);
-    Some(scored)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    };
+    if scored.len() > cap {
+        scored.select_nth_unstable_by(cap, cmp);
+        scored.truncate(cap);
+    }
+    scored.sort_unstable_by(cmp);
+    Some(scored.into_iter().map(|(score, _, i)| (score, i)).collect())
 }
 
 #[derive(Serialize, specta::Type)]

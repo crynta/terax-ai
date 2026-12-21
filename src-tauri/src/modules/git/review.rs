@@ -467,19 +467,20 @@ enum SideContent {
 }
 
 fn read_rev_side(repo: &ResolvedGitDirectory, spec: &str) -> Result<SideContent> {
-    let size = run(repo, os_args(["cat-file", "-s", spec]))?;
-    if size.timed_out {
+    let blob = run_git_capped(
+        &repo.workspace,
+        Some(&repo.git_path),
+        os_args(["cat-file", "blob", spec]),
+        DEFAULT_TIMEOUT_SECS,
+        CONTENT_CAP_BYTES as usize,
+    )?;
+    if blob.timed_out {
         return Err(GitError::TimedOut("git cat-file"));
     }
-    if size.exit_code != Some(0) {
-        return Ok(SideContent::Missing);
-    }
-    let bytes: u64 = stdout_text(&size).parse().unwrap_or(0);
-    if bytes > CONTENT_CAP_BYTES {
+    if blob.truncated || blob.stdout.len() as u64 > CONTENT_CAP_BYTES {
         return Ok(SideContent::TooLarge);
     }
-    let blob = run(repo, os_args(["cat-file", "blob", spec]))?;
-    if blob.exit_code != Some(0) || blob.truncated {
+    if blob.exit_code != Some(0) {
         return Ok(SideContent::Missing);
     }
     Ok(match decode_text(blob.stdout) {

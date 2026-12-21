@@ -100,6 +100,11 @@ fn search_tree(
         let root_path = root_path.to_path_buf();
         let root_display = root_display.to_string();
         let workspace = workspace.clone();
+        let mut searcher = SearcherBuilder::new()
+            .binary_detection(BinaryDetection::quit(b'\x00'))
+            .line_number(true)
+            .build();
+        let mut file_hits: Vec<GrepHit> = Vec::new();
 
         Box::new(move |dent_res| {
             if truncated.load(Ordering::Relaxed) || cancel() {
@@ -122,7 +127,7 @@ fn search_tree(
                     return WalkState::Continue;
                 }
             }
-            if let Ok(meta) = std::fs::metadata(path) {
+            if let Ok(meta) = dent.metadata() {
                 if meta.len() > FILE_SIZE_CAP {
                     return WalkState::Continue;
                 }
@@ -130,32 +135,47 @@ fn search_tree(
 
             scanned.fetch_add(1, Ordering::Relaxed);
 
-            let abs = display_path(path, &root_path, &root_display, &workspace);
-            let rel_clone = rel.clone();
-            let mut searcher = SearcherBuilder::new()
-                .binary_detection(BinaryDetection::quit(b'\x00'))
-                .line_number(true)
-                .build();
+            file_hits.clear();
+            let mut abs: Option<String> = None;
 
             let _ = searcher.search_path(
                 &matcher,
                 path,
                 UTF8(|line_num, text| {
-                    let line_text = text.trim_end_matches('\n').to_string();
-                    let mut guard = hits.lock().unwrap();
-                    if guard.len() >= cap {
-                        truncated.store(true, Ordering::Relaxed);
+                    if truncated.load(Ordering::Relaxed) {
                         return Ok(false);
                     }
-                    guard.push(GrepHit {
-                        path: abs.clone(),
-                        rel: rel_clone.clone(),
-                        line: line_num,
-                        text: line_text,
+                    let abs_path = abs.get_or_insert_with(|| {
+                        display_path(path, &root_path, &root_display, &workspace)
                     });
+                    file_hits.push(GrepHit {
+                        path: abs_path.clone(),
+                        rel: rel.clone(),
+                        line: line_num,
+                        text: text.trim_end_matches('\n').to_string(),
+                    });
+                    if file_hits.len() >= cap {
+                        return Ok(false);
+                    }
                     Ok(true)
                 }),
             );
+
+            if !file_hits.is_empty() {
+                let mut guard = hits.lock().unwrap();
+                let remaining = cap.saturating_sub(guard.len());
+                if remaining == 0 {
+                    truncated.store(true, Ordering::Relaxed);
+                } else if file_hits.len() > remaining {
+                    guard.extend(file_hits.drain(..remaining));
+                    truncated.store(true, Ordering::Relaxed);
+                } else {
+                    guard.append(&mut file_hits);
+                    if guard.len() >= cap {
+                        truncated.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
 
             WalkState::Continue
         })

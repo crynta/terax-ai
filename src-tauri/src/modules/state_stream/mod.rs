@@ -439,9 +439,9 @@ async fn poll(state: &StateStream, label: &str, request: PollRequest) -> (Status
         Ok(poll) => poll,
         Err(error) => return poll_error(error),
     };
-    let response = match tokio::time::timeout(KEEPALIVE, poll.ready()).await {
+    let response = match tokio::time::timeout(KEEPALIVE, poll.ready_captured()).await {
         Ok(result) => result,
-        Err(_) => poll.timeout(),
+        Err(_) => poll.timeout_captured(),
     };
     // Hold the poll claim during serialization, then drop it before replying.
     let result = match response {

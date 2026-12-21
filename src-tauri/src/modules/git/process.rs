@@ -337,7 +337,10 @@ where
     // A repository or configuration redirect inherited from the launching shell
     // must never steer an invocation; callers that want one pass it in
     // `options.env`.
-    for name in inherited_git_env_to_strip(std::env::vars_os().map(|(key, _)| key)) {
+    for name in REDIRECTING_GIT_VARS {
+        cmd.env_remove(name);
+    }
+    for name in cached_inherited_git_config_env_to_strip() {
         cmd.env_remove(name);
     }
     for (key, value) in &options.env {
@@ -424,6 +427,20 @@ const REDIRECTING_GIT_VARS: &[&str] = &[
     "GIT_CONFIG_PARAMETERS",
 ];
 
+fn cached_inherited_git_config_env_to_strip() -> &'static [OsString] {
+    static CONFIG_VARS: std::sync::OnceLock<Vec<OsString>> = std::sync::OnceLock::new();
+    CONFIG_VARS.get_or_init(|| {
+        std::env::vars_os()
+            .filter_map(|(key, _)| {
+                let name = key.to_str()?;
+                (name.starts_with("GIT_CONFIG_KEY_") || name.starts_with("GIT_CONFIG_VALUE_"))
+                    .then_some(key)
+            })
+            .collect()
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn inherited_git_env_to_strip(
     inherited: impl Iterator<Item = OsString>,
 ) -> Vec<OsString> {

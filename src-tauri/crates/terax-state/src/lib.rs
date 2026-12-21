@@ -650,14 +650,14 @@ pub struct StatePoll<'a> {
     since: u64,
 }
 
-struct CapturedResponse {
+pub struct CapturedResponse {
     rev: u64,
     snapshot: Option<Vec<(String, Option<TopicValue>)>>,
     pending: Vec<(String, PendingChange, usize)>,
 }
 
 impl CapturedResponse {
-    fn into_response(self) -> Response {
+    pub fn into_response(self) -> Response {
         let snapshot = self.snapshot.is_some();
         let frames = if let Some(topics) = self.snapshot {
             topics
@@ -688,9 +688,154 @@ impl CapturedResponse {
     }
 }
 
+struct SharedTopicRef<'a>(Option<&'a TopicValue>);
+
+impl Serialize for SharedTopicRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self.0 {
+            None => serializer.serialize_unit(),
+            Some(TopicValue::Other(value)) => value.serialize(serializer),
+            Some(TopicValue::Object(object)) => {
+                let mut map = serializer.serialize_map(Some(object.len()))?;
+                for (key, value) in object.iter() {
+                    map.serialize_entry(key, value.as_ref())?;
+                }
+                map.end()
+            }
+        }
+    }
+}
+
+struct PendingObjectRef<'a>(&'a BTreeMap<String, (Arc<Value>, usize)>);
+
+impl Serialize for PendingObjectRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (key, (value, _)) in self.0.iter() {
+            map.serialize_entry(key, value.as_ref())?;
+        }
+        map.end()
+    }
+}
+
+struct PendingEntitiesRef<'a>(&'a PendingEntries);
+
+impl Serialize for PendingEntitiesRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("Entities", 2)?;
+        state.serialize_field("upsert", &PendingObjectRef(&self.0.upsert))?;
+        state.serialize_field("remove", &self.0.remove)?;
+        state.end()
+    }
+}
+
+struct SnapshotFrameRef<'a> {
+    topic: &'a str,
+    rev: u64,
+    value: Option<&'a TopicValue>,
+}
+
+impl Serialize for SnapshotFrameRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(4))?;
+        map.serialize_entry("topic", self.topic)?;
+        map.serialize_entry("rev", &self.rev)?;
+        map.serialize_entry("kind", "replace")?;
+        map.serialize_entry("data", &SharedTopicRef(self.value))?;
+        map.end()
+    }
+}
+
+struct PendingFrameRef<'a> {
+    topic: &'a str,
+    rev: u64,
+    change: &'a PendingChange,
+}
+
+impl Serialize for PendingFrameRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(4))?;
+        map.serialize_entry("topic", self.topic)?;
+        map.serialize_entry("rev", &self.rev)?;
+        match self.change {
+            PendingChange::Replace(value) => {
+                map.serialize_entry("kind", "replace")?;
+                map.serialize_entry("data", value.as_ref())?;
+            }
+            PendingChange::Entries {
+                entries,
+                replace: true,
+            } => {
+                map.serialize_entry("kind", "replace")?;
+                map.serialize_entry("data", &PendingObjectRef(&entries.upsert))?;
+            }
+            PendingChange::Entries {
+                entries,
+                replace: false,
+            } => {
+                map.serialize_entry("kind", "entities")?;
+                map.serialize_entry("data", &PendingEntitiesRef(entries))?;
+            }
+        }
+        map.end()
+    }
+}
+
+struct CapturedFramesRef<'a>(&'a CapturedResponse);
+
+impl Serialize for CapturedFramesRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        if let Some(topics) = &self.0.snapshot {
+            let mut seq = serializer.serialize_seq(Some(topics.len()))?;
+            for (topic, value) in topics {
+                seq.serialize_element(&SnapshotFrameRef {
+                    topic,
+                    rev: self.0.rev,
+                    value: value.as_ref(),
+                })?;
+            }
+            seq.end()
+        } else {
+            let previous_rev = self.0.rev - self.0.pending.len() as u64;
+            let mut seq = serializer.serialize_seq(Some(self.0.pending.len()))?;
+            for (index, (topic, change, _)) in self.0.pending.iter().enumerate() {
+                seq.serialize_element(&PendingFrameRef {
+                    topic,
+                    rev: previous_rev + index as u64 + 1,
+                    change,
+                })?;
+            }
+            seq.end()
+        }
+    }
+}
+
+impl Serialize for CapturedResponse {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("Response", 3)?;
+        state.serialize_field("rev", &self.rev)?;
+        state.serialize_field("snapshot", &self.snapshot.is_some())?;
+        state.serialize_field("frames", &CapturedFramesRef(self))?;
+        state.end()
+    }
+}
+
 impl StatePoll<'_> {
     pub async fn ready(&mut self) -> Result<Response, PollError> {
-        poll_fn(|cx| match self.response(Some(cx.waker())) {
+        self.ready_captured()
+            .await
+            .map(CapturedResponse::into_response)
+    }
+
+    pub async fn ready_captured(&mut self) -> Result<CapturedResponse, PollError> {
+        poll_fn(|cx| match self.capture(Some(cx.waker())) {
             Ok(Some(response)) => Poll::Ready(Ok(response)),
             Ok(None) => Poll::Pending,
             Err(error) => Poll::Ready(Err(error)),
@@ -699,13 +844,12 @@ impl StatePoll<'_> {
     }
 
     pub fn timeout(&mut self) -> Result<Response, PollError> {
-        self.response(None)
-            .map(|response| response.expect("timeout response"))
+        self.timeout_captured().map(CapturedResponse::into_response)
     }
 
-    fn response(&mut self, waker: Option<&Waker>) -> Result<Option<Response>, PollError> {
-        self.capture(waker)
-            .map(|response| response.map(CapturedResponse::into_response))
+    pub fn timeout_captured(&mut self) -> Result<CapturedResponse, PollError> {
+        self.capture(None)
+            .map(|response| response.expect("timeout response"))
     }
 
     fn capture(&mut self, waker: Option<&Waker>) -> Result<Option<CapturedResponse>, PollError> {
