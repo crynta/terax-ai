@@ -26,7 +26,7 @@ const ANSI_MODES: &[u16] = &[2, 4, 12, 20];
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MarkerMeta {
-    id: u64,
+    id: u32,
     line: u32,
     column: u16,
 }
