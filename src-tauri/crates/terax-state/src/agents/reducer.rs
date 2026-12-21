@@ -176,6 +176,9 @@ pub struct Agent {
     #[serde(skip)]
     #[specta(skip)]
     conflicting_notice: bool,
+    #[serde(skip)]
+    #[specta(skip)]
+    recover_after: Option<u64>,
 }
 
 impl Agent {
@@ -183,7 +186,7 @@ impl Agent {
         self.awaiting_identity || self.session_id.is_some()
     }
 
-    fn conflicts_with(&self, event: &AgentEvent) -> bool {
+    pub(super) fn conflicts_with(&self, event: &AgentEvent) -> bool {
         self.awaiting_identity && event.facts.session_id.is_some()
             || self.provenance == Provenance::Hook
                 && (self.agent != event.agent.as_str()
@@ -233,6 +236,7 @@ impl Agent {
             event_order: 0,
             awaiting_identity: false,
             conflicting_notice: false,
+            recover_after: None,
         }
     }
 
@@ -248,13 +252,23 @@ impl Agent {
         self.updated_at = at;
     }
 
-    fn quiet(&mut self) {
+    fn clear_activity(&mut self) {
         self.current_tool = None;
         self.running_tools.clear();
-        self.pending_permissions.clear();
-        self.conflicting_notice = false;
         self.subagents.clear();
         self.event_order = 0;
+    }
+
+    fn quiet(&mut self) {
+        self.clear_activity();
+        self.pending_permissions.clear();
+        self.conflicting_notice = false;
+    }
+
+    fn advance_recovery_time(&mut self, at: u64) {
+        if let Some(after) = &mut self.recover_after {
+            *after = (*after).max(at);
+        }
     }
 
     fn start_tool(&mut self, tool: &ToolInfo, at: u64) {
@@ -324,6 +338,21 @@ impl Agent {
         self.conflicting_notice || self.pending_permissions.iter().any(|p| p.identity_conflict)
     }
 
+    fn has_broker_request(&self) -> bool {
+        self.pending_permissions
+            .iter()
+            .any(|p| p.request_id.is_some())
+    }
+
+    fn resumes_after_notice(&self, event: &AgentEvent) -> bool {
+        event.facts.kind == HookKind::Prompt
+            && self.agent == event.agent.as_str()
+            && self.session_id.as_ref().is_some_and(|id| !id.is_empty())
+            && self.session_id == event.facts.session_id
+            && self.recover_after.is_some_and(|after| event.at > after)
+            && !self.has_broker_request()
+    }
+
     pub(super) fn unattributed_approvals(&self) -> Option<Self> {
         if !self.has_conflicting_request() {
             return None;
@@ -386,6 +415,7 @@ impl Agent {
             return false;
         };
         self.pending_permissions.remove(index);
+        self.advance_recovery_time(at);
         self.updated_at = at;
         let answered = matches!(
             info.outcome.as_deref(),
@@ -594,6 +624,10 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             agent.conflicting_notice = true;
         }
         agent.provenance = Provenance::Hook;
+        if let Some((_, last)) = agent.last_hook.filter(|_| agent.session_id.is_some()) {
+            agent.recover_after = Some(last.max(agent.updated_at));
+        }
+        agent.advance_recovery_time(at);
         agent.last_hook = None;
         agent.last_stop = None;
         agent.set_state(State::NeedsApproval, Some(WaitingReason::Permission), at);
@@ -606,26 +640,35 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         facts.kind,
         HookKind::Stop | HookKind::StopFailure | HookKind::SessionEnd | HookKind::Interrupt
     );
+    let unresolved = previous
+        .is_some_and(|agent| agent.has_conflicting_request() && !agent.resumes_after_notice(event));
     if previous.is_some_and(|agent| {
-        let repeated_start = facts.kind == HookKind::SessionStart
-            && starts_session
-            && agent.agent == name
-            && agent.session_id == facts.session_id;
-        (ending || repeated_start)
-            && (agent.has_conflicting_request()
-                || (repeated_start || facts.session_id.is_none())
-                    && agent
-                        .pending_permissions
-                        .iter()
-                        .any(|p| p.request_id.is_some()))
+        let anonymous = facts.session_id.is_none();
+        let unconfirmed_start = starts_session && (anonymous || !replacement);
+        let same_prompt = facts.kind == HookKind::Prompt && (anonymous || !replacement);
+        (ending || unconfirmed_start || same_prompt)
+            && (unresolved || (unconfirmed_start || anonymous) && agent.has_broker_request())
     }) {
         return false;
     }
     // Hook times are host wall time. A regression makes freshness uncertain, but cannot
     // decide whether to discard an event or suppress a real permission request.
     let uncertain = previous.is_some_and(|agent| {
+        if replacement {
+            return false;
+        }
+        if let Some(after) = agent.recover_after {
+            let observation = starts_session
+                || facts.kind == HookKind::Prompt
+                || matches!(facts.kind, HookKind::ToolStart | HookKind::ToolEnd)
+                    && facts.tool.is_some();
+            return at <= after
+                || !observation
+                || agent.session_id != facts.session_id
+                || unresolved;
+        }
         (!starts_session && agent.last_hook.is_none())
-            || (!replacement && agent.last_hook.is_some_and(|(_, last)| at < last))
+            || agent.last_hook.is_some_and(|(_, last)| at < last)
     });
     let agent = match current {
         Some(agent) if agent.state != State::Exited && !replacement => agent,
@@ -671,9 +714,17 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         agent.cwd = None;
     }
     if facts.kind == HookKind::SessionEnd || uncertain {
+        if facts.kind == HookKind::SessionEnd {
+            agent.recover_after = None;
+        }
+        agent.advance_recovery_time(at);
         agent.last_hook = None;
         agent.last_stop = None;
     } else {
+        if agent.recover_after.take().is_some() {
+            agent.clear_activity();
+            agent.cwd = None;
+        }
         agent.last_hook = Some((facts.kind, at));
     }
     update_text(&mut agent.session_id, &facts.session_id);
