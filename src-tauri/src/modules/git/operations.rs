@@ -314,9 +314,44 @@ pub fn stage(
     if paths.is_empty() {
         return Ok(());
     }
-    let selected = index_paths(&repo_root, paths)?;
-    let replaced = replaced_files(&repo_root, paths, &selected)?;
-    check_index_selection(&repo_root, &selected, Some(&replaced))?;
+    let mut selected = index_paths(&repo_root, paths)?;
+    let mut replaced = replaced_files(&repo_root, paths, &selected)?;
+    check_index_selection(&repo_root, &selected, false)?;
+    if !replaced.is_empty() {
+        let staged = run_git(
+            &repo_root.workspace,
+            Some(&repo_root.git_path),
+            index_args(
+                &[
+                    "diff",
+                    "--cached",
+                    "--quiet",
+                    "--no-renames",
+                    "--ita-visible-in-index",
+                ],
+                &replaced,
+            ),
+            DEFAULT_TIMEOUT_SECS,
+        )?;
+        if staged.exit_code == Some(1) {
+            return Err(GitError::command(
+                "git add",
+                "a selected file was staged before it became a directory",
+            ));
+        }
+        ensure_success(&staged, "git diff --cached failed")?;
+        let parents: std::collections::HashSet<_> = selected
+            .iter()
+            .flat_map(|p| p.match_indices('/').map(|(i, _)| &p[..i]))
+            .collect();
+        let implicit: std::collections::HashSet<_> = replaced
+            .iter()
+            .filter(|p| parents.contains(p.as_str()))
+            .cloned()
+            .collect();
+        selected.retain(|p| !implicit.contains(p));
+        replaced.retain(|p| !implicit.contains(p));
+    }
     let args = if replaced.is_empty() {
         index_args(&["add"], &selected)
     } else {
@@ -346,7 +381,7 @@ pub fn unstage(
         return Ok(());
     }
     let paths = index_paths(&repo_root, paths)?;
-    check_index_selection(&repo_root, &paths, None)?;
+    check_index_selection(&repo_root, &paths, true)?;
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
@@ -356,7 +391,7 @@ pub fn unstage(
     if output.exit_code == Some(0) {
         return Ok(());
     }
-    if !looks_like_no_head(&output) {
+    if !looks_like_no_head(&output) || !head_is_unborn(&repo_root)? {
         return ensure_success(&output, "git reset failed");
     }
     let output = run_git(
@@ -442,45 +477,49 @@ fn replaced_files(
     Ok(replaced)
 }
 
+fn head_is_unborn(repo: &ResolvedGitDirectory) -> Result<bool> {
+    let Some(name) = super::branch::current_branch(repo)? else {
+        return Ok(false);
+    };
+    let output = run_git(
+        &repo.workspace,
+        Some(&repo.git_path),
+        [
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{name}"),
+        ],
+        DEFAULT_TIMEOUT_SECS,
+    )?;
+    Ok(!output.timed_out && !output.truncated && output.exit_code == Some(1))
+}
+
 fn check_index_selection(
     repo: &ResolvedGitDirectory,
     paths: &[String],
-    replacements: Option<&[String]>,
+    include_head: bool,
 ) -> Result<()> {
     use std::collections::{BTreeMap, HashSet};
-    let action = if replacements.is_some() {
-        "git add"
-    } else {
-        "git reset"
-    };
-    let mut diff = vec![
-        "diff",
-        "--cached",
-        "--no-renames",
-        "--ignore-submodules=none",
-        "--relative",
-        "--name-only",
-        "-z",
-    ];
-    if replacements.is_some() {
-        diff.push("--diff-filter=d");
-    }
     let started = std::time::Instant::now();
     let list = |args: Vec<String>| {
         let remaining = DEFAULT_TIMEOUT_SECS.saturating_sub(started.elapsed().as_secs());
         if remaining == 0 {
-            return Err(GitError::TimedOut("git diff --cached"));
+            return Err(GitError::TimedOut("git ls-files"));
         }
-        let result = run_git(&repo.workspace, Some(&repo.git_path), args, remaining)?;
-        ensure_success(&result, "git diff --cached failed")?;
-        Ok(result)
+        run_git_capped(
+            &repo.workspace,
+            Some(&repo.git_path),
+            args,
+            remaining,
+            crate::modules::git::types::MAX_OUTPUT_BYTES,
+        )
     };
+    let mut command = vec!["ls-files", "--cached", "-z"];
+    if include_head {
+        command.push("--with-tree=HEAD");
+    }
     let selected: HashSet<_> = paths.iter().map(|p| p.as_bytes()).collect();
-    let replaced: HashSet<_> = replacements
-        .unwrap_or_default()
-        .iter()
-        .map(|p| p.as_bytes())
-        .collect();
     let mut roots = HashSet::new();
     let mut parents = HashSet::new();
     for path in paths {
@@ -488,9 +527,25 @@ fn check_index_selection(
         parents.extend(path.match_indices('/').map(|(i, _)| &path[..i]));
     }
     let roots: Vec<_> = roots.into_iter().map(str::to_owned).collect();
-    let mut output = list(index_args(&diff, &roots))?;
-    if output.truncated && !parents.is_empty() {
-        output = list(index_args(&diff, paths))?;
+    let mut output = list(index_args(&command, &roots))?;
+    if include_head
+        && output.exit_code != Some(0)
+        && !output.truncated
+        && !output.timed_out
+        && head_is_unborn(repo)?
+    {
+        command.pop();
+        output = list(index_args(&command, &roots))?;
+    }
+
+    let conflict = || {
+        GitError::command(
+            "git index",
+            "select all affected paths in the file/directory conflict",
+        )
+    };
+    if output.truncated && !output.timed_out && !parents.is_empty() {
+        output = list(index_args(&command, paths))?;
         let mut levels = BTreeMap::<_, Vec<&str>>::new();
         for parent in &parents {
             if !selected.contains(parent.as_bytes()) {
@@ -500,44 +555,27 @@ fn check_index_selection(
                     .push(parent);
             }
         }
-        for group in levels.values() {
+        for (depth, group) in levels {
             let mut args = vec!["--no-literal-pathspecs".to_owned()];
-            args.extend(diff.iter().map(|a| a.to_string()));
+            args.extend(command.iter().map(|a| a.to_string()));
             args.push("--".into());
-            for path in group {
-                args.push(format!(":(literal){path}"));
-                let mut pattern = String::from(":(glob,exclude)");
-                for c in path.chars() {
-                    if matches!(c, '\\' | '?' | '*' | '[') {
-                        pattern.push('\\');
-                    }
-                    pattern.push(c);
-                }
-                pattern.push_str("/**");
-                args.push(pattern);
-            }
-            let partial = list(args)?;
-            if partial.truncated || !partial.stdout.is_empty() {
-                return Err(GitError::command(
-                    action,
-                    "a parent path has staged changes",
-                ));
+            args.extend(group.into_iter().map(|p| format!(":(literal){p}")));
+            args.push(format!(":(glob,exclude){}**", "*/".repeat(depth + 1)));
+            let exact = list(args)?;
+            ensure_success(&exact, "git ls-files failed")?;
+            if exact.truncated || !exact.stdout.is_empty() {
+                return Err(conflict());
             }
         }
     }
+    ensure_success(&output, "git ls-files failed")?;
     if output.truncated || (!output.stdout.is_empty() && !output.stdout.ends_with(&[0])) {
         return Err(GitError::command(
-            "git diff --cached",
-            "could not verify staged paths",
+            "git ls-files",
+            "could not verify index paths",
         ));
     }
     for name in output.stdout.split(|&b| b == 0) {
-        if replaced.contains(name) {
-            return Err(GitError::command(
-                action,
-                "the selected directory has a staged file at the same path",
-            ));
-        }
         if selected.contains(name) {
             continue;
         }
@@ -547,10 +585,7 @@ fn check_index_selection(
                 .enumerate()
                 .any(|(i, &b)| b == b'/' && selected.contains(&name[..i]))
         {
-            return Err(GitError::command(
-                action,
-                "select all staged paths in the file/directory conflict",
-            ));
+            return Err(conflict());
         }
     }
     Ok(())
