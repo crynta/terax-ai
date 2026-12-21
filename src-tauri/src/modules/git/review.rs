@@ -168,7 +168,7 @@ fn resolve_endpoint(
                     pinned.clone()
                 }
                 None => {
-                    let snapshot = checkpoint::snapshot_tree(repo, false)?;
+                    let snapshot = checkpoint::review_snapshot(repo)?;
                     if !snapshot.warnings.is_empty() || !snapshot.unstable_paths.is_empty() {
                         return Err(GitError::command(
                             "Git could not capture a complete working tree snapshot",
