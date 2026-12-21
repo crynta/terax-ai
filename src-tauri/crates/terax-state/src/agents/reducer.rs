@@ -169,15 +169,22 @@ pub struct Agent {
     event_order: u64,
     #[serde(skip)]
     #[specta(skip)]
-    retired_session_id: Option<String>,
+    retired_session: Option<(String, String)>,
 }
 
 impl Agent {
+    fn take_identity(&mut self) -> Option<(String, String)> {
+        self.session_id
+            .take()
+            .map(|id| (self.agent.clone(), id))
+            .or_else(|| self.retired_session.take())
+    }
+
     fn conflicts_with(&self, event: &AgentEvent) -> bool {
-        self.provenance == Provenance::Hook
+        self.retired_session.as_ref().is_some_and(|(provider, id)| {
+            provider == event.agent.as_str() && event.facts.session_id.as_ref() == Some(id)
+        }) || self.provenance == Provenance::Hook
             && (self.agent != event.agent.as_str()
-                || (self.retired_session_id.is_some()
-                    && self.retired_session_id == event.facts.session_id)
                 || matches!((&self.session_id, &event.facts.session_id),
                     (Some(old), Some(new)) if old != new && !new.is_empty()))
     }
@@ -222,7 +229,7 @@ impl Agent {
             last_hook: None,
             last_stop: None,
             event_order: 0,
-            retired_session_id: None,
+            retired_session: None,
         }
     }
 
@@ -473,14 +480,16 @@ fn apply_signal(
             return false;
         }
         let pane_id = current.as_ref().and_then(|agent| agent.pane_id);
-        *current = Some(Agent::new(
+        let mut next = Agent::new(
             id,
             pane_id,
             name.unwrap_or("agent"),
             Provenance::Process,
             State::Starting,
             at,
-        ));
+        );
+        next.retired_session = current.as_mut().and_then(Agent::take_identity);
+        *current = Some(next);
         return true;
     }
 
@@ -531,21 +540,33 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             .is_some_and(|(agent, info)| agent.resolve_permission(info, at));
     }
     let name = event.agent.as_str();
-    let previous = current
+    let active = current
         .as_ref()
-        .filter(|agent| agent.state != State::Exited && agent.provenance == Provenance::Hook);
-    let conflict = previous.is_some_and(|agent| agent.conflicts_with(event));
-    let starts_session = previous.is_some_and(|agent| agent.starts_new_session(event));
-    if conflict && !starts_session && facts.kind != HookKind::PermissionRequest {
+        .filter(|agent| agent.state != State::Exited);
+    let previous = active.filter(|agent| agent.provenance == Provenance::Hook);
+    let conflict = active.is_some_and(|agent| agent.conflicts_with(event));
+    let starts_session = active.is_some_and(|agent| agent.starts_new_session(event));
+    if conflict && !starts_session {
         let approval = facts.kind == HookKind::Notification
             && previous
                 .and_then(|agent| {
                     accepted_notification(facts.notification_type.as_deref(), agent.state)
                 })
                 .is_some_and(|effect| effect.state == State::NeedsApproval);
-        if !approval {
+        if !approval && facts.kind != HookKind::PermissionRequest {
             return false;
         }
+        let Some(agent) = current.as_mut() else {
+            return false;
+        };
+        if let Some(info) = &facts.permission {
+            agent.add_permission(info, at);
+        }
+        agent.provenance = Provenance::Hook;
+        agent.last_hook = None;
+        agent.last_stop = None;
+        agent.set_state(State::NeedsApproval, Some(WaitingReason::Permission), at);
+        return true;
     }
     let replacement = previous.is_some_and(|agent| {
         starts_session && (conflict || facts.session_id.is_none() || agent.session_id.is_none())
@@ -553,7 +574,7 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
     // Hook times are host wall time. A regression makes freshness uncertain, but cannot
     // decide whether to discard an event or suppress a real permission request.
     let uncertain = previous.is_some_and(|agent| {
-        (!starts_session && (conflict || agent.last_hook.is_none()))
+        (!starts_session && agent.last_hook.is_none())
             || (!replacement && agent.last_hook.is_some_and(|(_, last)| at < last))
     });
     let agent = match current {
@@ -570,11 +591,10 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             if !(starts_run || entry.is_none() && facts.kind == HookKind::Notification) {
                 return false;
             }
-            // Retain one ID across anonymous starts from the same provider.
             let retired = entry
                 .as_mut()
-                .filter(|old| replacement && facts.session_id.is_none() && old.agent == name)
-                .and_then(|old| old.session_id.take().or(old.retired_session_id.take()));
+                .filter(|_| facts.session_id.is_none())
+                .and_then(Agent::take_identity);
             let agent = entry.insert(Agent::new(
                 event.pty_id,
                 Some(event.pane_id),
@@ -583,13 +603,23 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
                 State::Idle,
                 at,
             ));
-            agent.retired_session_id = retired;
+            agent.retired_session = retired;
             agent
         }
     };
     agent.pane_id = Some(event.pane_id);
-    if agent.agent != name || facts.session_id.is_some() {
-        agent.retired_session_id = None;
+    if facts.kind == HookKind::SessionStart
+        && !replacement
+        && facts.reason.as_deref() != Some("compact")
+        && agent
+            .pending_permissions
+            .iter()
+            .any(|request| request.request_id.is_some())
+    {
+        return false;
+    }
+    if facts.session_id.is_some() {
+        agent.retired_session = None;
     }
     if agent.agent != name {
         agent.session_id = None;
