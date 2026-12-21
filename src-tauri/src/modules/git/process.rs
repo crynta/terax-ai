@@ -376,7 +376,9 @@ fn strip_inherited_git_env(cmd: &mut Command, args: &[OsString]) {
         .first()
         .is_some_and(|arg| arg == "--literal-pathspecs" || arg == "--no-literal-pathspecs")
     {
-        cmd.env_remove("GIT_ICASE_PATHSPECS");
+        cmd.env_remove("GIT_ICASE_PATHSPECS")
+            .env_remove("GIT_GLOB_PATHSPECS")
+            .env_remove("GIT_NOGLOB_PATHSPECS");
     }
     for name in inherited_git_env_to_strip(std::env::vars_os().map(|(key, _)| key)) {
         cmd.env_remove(name);
