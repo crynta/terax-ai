@@ -1,6 +1,60 @@
 use super::*;
 
 #[test]
+fn a_new_query_stops_command_ranking_without_returning_a_partial_list() {
+    use terax_state::palette::PaletteCommand;
+
+    let mut commands: Vec<_> = (1..=64)
+        .map(|id| PaletteCommand {
+            id: format!("tabs.switch.{id}"),
+            title: "repo".into(),
+            group: "Tabs".into(),
+            keywords: Vec::new(),
+        })
+        .collect();
+    commands.push(commands[0].clone());
+    let search = |term: &str, cancelled: &(dyn Fn() -> bool + Sync)| {
+        run_query(
+            PaletteQuery {
+                query: term.into(),
+                commands: commands.clone(),
+                ..Default::default()
+            },
+            PaletteScope {
+                root: None,
+                workspace: WorkspaceEnv::Local,
+                show_hidden: false,
+            },
+            &HistorySnapshot::default(),
+            &FileIndexState::default(),
+            &HistoryState::default(),
+            cancelled,
+        )
+        .unwrap()
+    };
+    for term in ["", "rep"] {
+        let state = PaletteState::default();
+        let ticket = state.begin("main", 1).unwrap();
+        let checks = AtomicU32::new(0);
+        let stale = search(term, &|| {
+            if checks.fetch_add(1, Ordering::Relaxed) == 7 {
+                assert!(state.begin("main", 2).is_some());
+            }
+            ticket.load(Ordering::Relaxed) != 1
+        });
+        assert!(stale.is_none());
+        assert_eq!(checks.load(Ordering::Relaxed), 8);
+        let current = search("repo", &|| ticket.load(Ordering::Relaxed) != 2);
+        assert_eq!(
+            current,
+            Some(PaletteRows::Commands {
+                rows: (1..=64).map(|id| format!("tabs.switch.{id}")).collect()
+            })
+        );
+    }
+}
+
+#[test]
 fn late_requests_do_not_cancel_newer_work_and_windows_are_independent() {
     let state = PaletteState::default();
     let first = state.begin("main", 1).unwrap();
