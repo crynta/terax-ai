@@ -567,6 +567,24 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
     let replacement = previous.is_some_and(|agent| {
         starts_session && (conflict || facts.session_id.is_none() || agent.session_id.is_none())
     });
+    let ambiguous_end = facts.session_id.is_none()
+        && matches!(
+            facts.kind,
+            HookKind::Stop | HookKind::StopFailure | HookKind::SessionEnd | HookKind::Interrupt
+        );
+    let repeated_start = facts.kind == HookKind::SessionStart
+        && starts_session
+        && (!replacement || facts.session_id.is_none());
+    if (ambiguous_end || repeated_start)
+        && previous.is_some_and(|agent| {
+            agent
+                .pending_permissions
+                .iter()
+                .any(|request| request.request_id.is_some())
+        })
+    {
+        return false;
+    }
     // Hook times are host wall time. A regression makes freshness uncertain, but cannot
     // decide whether to discard an event or suppress a real permission request.
     let uncertain = previous.is_some_and(|agent| {
@@ -602,16 +620,6 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         }
     };
     agent.pane_id = Some(event.pane_id);
-    if facts.kind == HookKind::SessionStart
-        && !replacement
-        && facts.reason.as_deref() != Some("compact")
-        && agent
-            .pending_permissions
-            .iter()
-            .any(|request| request.request_id.is_some())
-    {
-        return false;
-    }
     if facts.session_id.is_some() {
         agent.awaiting_identity = false;
     }
