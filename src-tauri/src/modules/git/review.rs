@@ -131,12 +131,9 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
             }
             let tree_attributes =
                 super::process::git_capabilities(&repo.workspace)?.tree_attributes;
-            if !tree_attributes
-                && matches!(from, CheckpointEndpoint::Worktree { .. })
-                && matches!(to, CheckpointEndpoint::Worktree { .. })
-            {
+            if !tree_attributes {
                 return Err(GitError::Unsupported(
-                    "Comparing two saved working trees requires Git 2.41 or newer.",
+                    "Stable checkpoint comparisons require Git 2.41 or newer.",
                 ));
             }
             let (from_arg, from_side) = resolve_endpoint(repo, from)?;

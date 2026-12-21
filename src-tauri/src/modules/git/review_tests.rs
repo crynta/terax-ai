@@ -995,10 +995,33 @@ fn freezing_a_checkpoint_keeps_the_commit_after_head_moves() {
     let pinned = scope.frozen(&first.from, &first.to);
     repo.commit_all("advance HEAD to the reviewed tree");
     assert!(summary(&repo, &scope).files.is_empty());
+    repo.write(".gitattributes", "README.md -diff\n");
     assert_eq!(summary(&repo, &pinned).files, first.files);
     let file = file_diff(&repo, &pinned, "README.md");
     assert_eq!(file.from, first.from);
     assert_eq!(file.to, first.to);
+    assert_eq!(file.hunks.len(), 1);
+    assert_eq!(file.contents.unwrap().modified, "reviewed\n");
+}
+
+#[test]
+fn committed_checkpoints_ignore_later_attribute_changes() {
+    let repo = TestRepo::new();
+    repo.write("README.md", "reviewed\n");
+    repo.commit_all("reviewed");
+    let scope = GitDiffScope::Checkpoint {
+        from: CheckpointEndpoint::Ref {
+            name: repo.git(&["rev-parse", "HEAD^"]).trim().into(),
+        },
+        to: CheckpointEndpoint::Ref {
+            name: "HEAD".into(),
+        },
+    };
+    let first = summary(&repo, &scope);
+    repo.write(".gitattributes", "README.md -diff\n");
+    let pinned = scope.frozen(&first.from, &first.to);
+    assert_eq!(summary(&repo, &pinned).files, first.files);
+    let file = file_diff(&repo, &pinned, "README.md");
     assert_eq!(file.hunks.len(), 1);
     assert_eq!(file.contents.unwrap().modified, "reviewed\n");
 }
