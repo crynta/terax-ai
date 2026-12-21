@@ -315,7 +315,7 @@ pub fn stage(
         return Ok(());
     }
     let resolved = resolve_pathspecs(&repo_root.local_path, paths)?;
-    let mut args: Vec<OsString> = vec!["add".into(), "--".into()];
+    let mut args: Vec<OsString> = vec!["--literal-pathspecs".into(), "add".into(), "--".into()];
     for p in &resolved {
         args.push(p.clone().into());
     }
