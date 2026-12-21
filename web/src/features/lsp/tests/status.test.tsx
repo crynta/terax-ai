@@ -129,9 +129,10 @@ function editorPair(enabled = false) {
     lspActivation: enabled ? { typescript: "enabled" } : {},
   } as Settings_Serialize);
   function Editor() {
-    for (const id of [1, 2]) {
+    for (const tabId of [1, 2]) {
       createEditorLsp(() => ({
-        path: `/project/file${id}.ts`,
+        tabId,
+        path: `/project/file${tabId}.ts`,
         langId: "ts",
         environment: { kind: "local" },
         settings: settings(),
