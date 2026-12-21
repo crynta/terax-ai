@@ -220,7 +220,7 @@ fn an_unstaged_edit_after_a_staged_rename_uses_the_new_index_path() {
 }
 
 #[test]
-fn staging_a_renamed_files_edit_leaves_a_reused_source_untracked() {
+fn staging_after_a_rename_leaves_a_reused_source_untracked() {
     use crate::modules::git::review_tests::hunks;
     for whole in [false, true] {
         let repo = TestRepo::new();
@@ -544,7 +544,7 @@ fn reviewing_a_symlink_does_not_offer_its_target_as_an_apply_hunk() {
     assert_eq!(review.hunks[0].lines[0].text, b"README.md");
     let facts = file_facts(&root, &scope, "link", None).unwrap().unwrap();
     assert!(facts.untracked_text.is_none());
-    assert!(fetch_parsed(&root, &scope, &facts, None)
+    assert!(fetch_parsed(&root, &scope, &facts)
         .unwrap()
         .0
         .hunks

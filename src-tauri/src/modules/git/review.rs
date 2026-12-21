@@ -1057,7 +1057,6 @@ fn fetch_parsed(
     repo: &ResolvedGitDirectory,
     scope: &ResolvedScope,
     facts: &FileFacts,
-    old_path: Option<&str>,
 ) -> Result<(ParsedFileDiff, bool)> {
     if facts.untracked {
         return Ok(
@@ -1072,7 +1071,7 @@ fn fetch_parsed(
         );
     }
     let mut specs = vec![facts.summary.path.clone()];
-    specs.extend(old_path.map(str::to_string));
+    specs.extend(facts.summary.old_path.iter().cloned());
     let output = run_git_capped(
         &repo.workspace,
         Some(&repo.git_path),
@@ -1107,7 +1106,7 @@ fn review_patch(
             None => (ParsedFileDiff::default(), file.approximate),
         });
     }
-    let (mut patch, cut) = fetch_parsed(repo, scope, facts, file.old_path.as_deref())?;
+    let (mut patch, cut) = fetch_parsed(repo, scope, facts)?;
     if !cut
         && matches!(file.status, FileStatus::TypeChanged | FileStatus::Unmerged)
         && !patch.matches_counts(file)
@@ -1312,18 +1311,9 @@ pub fn apply_hunks(
             facts.summary.submodule,
             facts.summary.symlink,
         );
-    let old_for_ops = facts.summary.old_path.clone().or(old_rel.clone());
-
     let items = match &request.selection {
         ApplySelection::File => {
-            whole_file(
-                &repo,
-                request.mode,
-                &request.scope,
-                &facts,
-                &rel,
-                old_for_ops.as_deref(),
-            )?;
+            whole_file(&repo, request.mode, &request.scope, &facts)?;
             return Ok(applied());
         }
         ApplySelection::Hunks { items } => items,
@@ -1339,7 +1329,7 @@ pub fn apply_hunks(
     let (parsed, cut) = if whole_only && (facts.summary.binary || facts.summary.submodule) {
         (ParsedFileDiff::default(), false)
     } else {
-        fetch_parsed(&repo, &scope, &facts, old_rel.as_deref())?
+        fetch_parsed(&repo, &scope, &facts)?
     };
     if cut {
         return Ok(refused(
@@ -1389,14 +1379,7 @@ pub fn apply_hunks(
             .iter()
             .all(|(i, lines)| covers_every_change(&parsed.hunks[*i], lines.as_ref()));
     if everything {
-        whole_file(
-            &repo,
-            request.mode,
-            &request.scope,
-            &facts,
-            &rel,
-            old_for_ops.as_deref(),
-        )?;
+        whole_file(&repo, request.mode, &request.scope, &facts)?;
         return Ok(applied());
     }
     if whole_only {
@@ -1541,10 +1524,14 @@ fn whole_file(
     mode: ApplyMode,
     scope: &GitDiffScope,
     facts: &FileFacts,
-    rel: &str,
-    old: Option<&str>,
 ) -> Result<()> {
     let status = facts.summary.status;
+    let rel = facts.summary.path.as_str();
+    let old = facts
+        .summary
+        .old_path
+        .as_deref()
+        .filter(|_| status == FileStatus::Renamed);
     let paths = paths_args(rel, old);
     match mode {
         ApplyMode::Stage => {
