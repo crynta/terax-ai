@@ -730,6 +730,26 @@ fn conflicting_notice_rearms_acknowledged_approval_once() {
 }
 
 #[test]
+fn a_delayed_stop_cannot_acknowledge_a_new_notice_without_a_request_id() {
+    let mut model = WindowAgents::default();
+    model.open(2, Some(12), Some(3));
+    let mut notice = approval_event(HookKind::Notification, Some("a"), 30);
+    notice.facts.notification_type = Some("permission_prompt".into());
+    model.apply(2, ModelEvent::Hook(&notice), 30);
+    for at in [29, 30] {
+        let late = approval_event(HookKind::Stop, Some("a"), at);
+        assert!(model
+            .apply(2, ModelEvent::Hook(&late), 31)
+            .entities
+            .upsert
+            .is_empty());
+    }
+    let prompt = approval_event(HookKind::Prompt, Some("a"), 32);
+    let resumed = model.apply(2, ModelEvent::Hook(&prompt), 32);
+    assert_eq!(resumed.entities.upsert["2"]["session"]["state"], "working");
+}
+
+#[test]
 fn a_delayed_completion_for_the_same_session_keeps_the_new_decision() {
     let mut model = WindowAgents::default();
     model.open(2, Some(12), Some(3));

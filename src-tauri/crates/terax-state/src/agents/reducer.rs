@@ -352,6 +352,14 @@ impl Agent {
             .any(|p| p.request_id.is_some())
     }
 
+    fn protects_approval(&self, at: u64, unconfirmed: bool) -> bool {
+        self.state == AgentState::NeedsApproval && at <= self.state_since
+            || self
+                .pending_permissions
+                .iter()
+                .any(|request| at <= request.at || unconfirmed && request.request_id.is_some())
+    }
+
     fn resumes_after_notice(&self, event: &AgentEvent) -> bool {
         event.facts.kind == HookKind::Prompt
             && self.agent == event.agent.as_str()
@@ -650,12 +658,10 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         let unconfirmed_start = starts_session && (anonymous || !replacement);
         let same_prompt = facts.kind == HookKind::Prompt && (anonymous || !replacement);
         (ending || unconfirmed_start || same_prompt)
-            && (unresolved || (unconfirmed_start || anonymous) && agent.has_broker_request())
+            && (unresolved || agent.protects_approval(at, unconfirmed_start || anonymous))
     }) {
         return false;
     }
-    // Hook times are host wall time. A regression makes freshness uncertain, but cannot
-    // decide whether to discard an event or suppress a real permission request.
     let uncertain = previous.is_some_and(|agent| {
         if replacement {
             return false;
