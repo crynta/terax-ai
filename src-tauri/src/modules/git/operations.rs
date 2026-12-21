@@ -15,9 +15,11 @@ use crate::modules::git::types::{
 };
 use crate::modules::git::untracked;
 use crate::modules::git::utils::{
-    authorized_repo_root, canonical_dir, resolve_within_repo, split_upstream, ResolvedGitDirectory,
+    authorized_repo_root, canonical_dir, resolve_within_repo, ResolvedGitDirectory,
 };
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
+
+mod delivery;
 
 pub fn resolve_repo(
     registry: &WorkspaceRegistry,
@@ -453,32 +455,35 @@ pub fn commit(
         return Err(GitError::EmptyCommitMessage);
     }
 
+    let before = delivery::Checkout::read(&repo_root)?;
+    let index = before.index_stamp(&repo_root)?;
+    let lock = crate::modules::git::plumbing::lock_for_repo(&repo_root);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    before.confirm(&repo_root)?;
+    if before.index_stamp(&repo_root)? != index {
+        return Err(GitError::command(
+            "git commit",
+            "the index changed. Review the staged files again",
+        ));
+    }
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
         args,
         DEFAULT_TIMEOUT_SECS,
     )?;
+    if output.timed_out || output.exit_code.is_none() {
+        return Err(GitError::command(
+            "Commit not confirmed",
+            "check history before committing again",
+        ));
+    }
     if output.exit_code != Some(0) && nothing_to_commit(&output) {
         return Err(GitError::command("git commit", "nothing staged"));
     }
     ensure_success(&output, "git commit failed")?;
 
-    let combined = git_stdout_lines(
-        &repo_root.workspace,
-        &repo_root.git_path,
-        ["show", "-s", "--format=%H%n%s", "HEAD"],
-    )?;
-    let sha = combined.first().cloned().ok_or(GitError::CommandFailed {
-        context: "failed to resolve commit sha",
-        detail: String::new(),
-    })?;
-    let summary = combined.get(1).cloned().unwrap_or_default();
-
-    Ok(GitCommitResult {
-        commit_sha: sha,
-        summary,
-    })
+    before.committed(&repo_root, amend)
 }
 
 pub fn push(
@@ -487,81 +492,48 @@ pub fn push(
     set_upstream: bool,
     workspace: &WorkspaceEnv,
 ) -> Result<GitPushResult> {
-    let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
-    ensure_git_available(&repo_root.workspace)?;
-
-    let upstream = git_stdout_line_opt(
-        &repo_root.workspace,
-        &repo_root.git_path,
-        ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
-    )?;
-    if upstream.is_none() {
-        if !set_upstream {
-            return Err(GitError::NoUpstream);
-        }
-        return push_set_upstream(&repo_root);
+    let repo = authorized_repo_root(registry, repo_root, workspace)?;
+    ensure_git_available(&repo.workspace)?;
+    let before = delivery::Checkout::read(&repo)?;
+    let plan = delivery::Push::plan(&repo, &before, set_upstream)?;
+    let lock = crate::modules::git::plumbing::lock_for_repo(&repo);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    before.confirm(&repo)?;
+    if delivery::Push::plan(&repo, &before, set_upstream)? != plan {
+        return Err(GitError::command(
+            "git push",
+            "the destination changed. Refresh before pushing",
+        ));
     }
-
     let output = run_git(
-        &repo_root.workspace,
-        Some(&repo_root.git_path),
-        ["push"],
+        &repo.workspace,
+        Some(&repo.git_path),
+        push_args(
+            &plan.remote,
+            &plan.branch,
+            &plan.destination,
+            plan.set_upstream,
+        ),
         NETWORK_TIMEOUT_SECS,
     )?;
-    ensure_success(&output, "git push failed")?;
-
-    let upstream = upstream.unwrap();
-    let (remote, branch) = split_upstream(&upstream);
-    Ok(GitPushResult {
-        remote,
-        branch,
-        pushed: true,
-    })
+    plan.receipt(&output)
 }
 
-/// First push of a branch that has no upstream: `git push -u <remote> <branch>`
-/// to the remote git is configured to push the branch to (`pushRemote`, then
-/// `remote.pushDefault`), else `origin`, else the only remote.
-fn push_set_upstream(repo_root: &ResolvedGitDirectory) -> Result<GitPushResult> {
-    let branch = crate::modules::git::branch::current_branch(repo_root)?.ok_or_else(|| {
-        GitError::command("git push", "HEAD is detached; check out a branch first")
-    })?;
-    let remotes = crate::modules::git::branch::list_remotes(repo_root)?;
-    let remote = crate::modules::git::branch::push_remote_for(repo_root, &branch, &remotes)?
-        .ok_or_else(|| {
-            GitError::command(
-                "git push",
-                if remotes.is_empty() {
-                    "no remote is configured"
-                } else {
-                    "no usable push remote: check branch.<name>.pushRemote and remote.pushDefault, or push once from the terminal"
-                },
-            )
-        })?;
-    crate::modules::git::plumbing::check_branch_name(repo_root, &branch)?;
-    let output = run_git(
-        &repo_root.workspace,
-        Some(&repo_root.git_path),
-        set_upstream_args(&remote, &branch),
-        NETWORK_TIMEOUT_SECS,
-    )?;
-    ensure_success(&output, "git push failed")?;
-    Ok(GitPushResult {
-        remote: Some(remote),
-        branch: Some(branch),
-        pushed: true,
-    })
-}
-
-/// `--` ends option parsing, so neither name can ever be read as a flag, and the
-/// branch is a fully qualified refspec: a tag of the same name would otherwise
-/// make a short `<branch>` ambiguous and the push fail.
-fn set_upstream_args(remote: &str, branch: &str) -> Vec<String> {
-    let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
-    ["push", "--set-upstream", "--", remote, refspec.as_str()]
-        .into_iter()
-        .map(str::to_string)
-        .collect()
+fn push_args(remote: &str, branch: &str, destination: &str, set_upstream: bool) -> Vec<String> {
+    let mut args = vec![
+        "push".into(),
+        "--porcelain".into(),
+        "--no-follow-tags".into(),
+    ];
+    if set_upstream {
+        args.push("--set-upstream".into());
+    }
+    args.extend([
+        "--".into(),
+        remote.into(),
+        format!("refs/heads/{branch}:refs/heads/{destination}"),
+    ]);
+    args
 }
 
 const LOG_FORMAT: &str = "%H%x1f%an%x1f%ae%x1f%at%x1f%P%x1f%s";
@@ -1359,11 +1331,13 @@ mod tests {
 
     #[test]
     fn set_upstream_push_ends_option_parsing_before_the_names() {
-        let args = set_upstream_args("origin", "feature/x");
+        let args = push_args("origin", "feature/x", "feature/x", true);
         assert_eq!(
             args,
             [
                 "push",
+                "--porcelain",
+                "--no-follow-tags",
                 "--set-upstream",
                 "--",
                 "origin",

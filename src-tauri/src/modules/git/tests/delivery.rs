@@ -213,3 +213,81 @@ fn a_detached_push_is_distinct_from_an_untracked_branch() {
     assert!(git_in(&remote, &["for-each-ref", "refs/heads"]).is_empty());
     assert!(result.is_err() && !matches!(result, Err(GitError::NoUpstream)));
 }
+
+#[test]
+fn a_first_commit_and_an_amend_report_the_actual_revision() {
+    let repo = TestRepo::unborn();
+    for (body, amend) in [("first\n", false), ("second\n", true)] {
+        repo.write("file", body);
+        repo.git(&["add", "--", "file"]);
+        let message = if amend { "" } else { "a new file" };
+        let result =
+            operations::commit(&repo.registry, &repo.path(), message, amend, &repo.ws).unwrap();
+        assert_eq!(result.commit_sha, repo.git(&["rev-parse", "HEAD"]).trim());
+        assert_eq!(result.summary, "a new file");
+        assert_eq!(repo.git(&["show", "HEAD:file"]), body);
+    }
+    assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]).trim(), "1");
+}
+
+#[test]
+fn a_push_can_follow_a_differently_named_upstream_without_creating_a_second_branch() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    repo.git(&[
+        "push",
+        "-q",
+        "--set-upstream",
+        "origin",
+        "refs/heads/main:refs/heads/team/topic",
+    ]);
+    repo.git(&["config", "push.default", "upstream"]);
+    repo.write("README.md", "edit\n");
+    let sha = repo.commit_all("for topic");
+    let push = || operations::push(&repo.registry, &repo.path(), false, &repo.ws);
+    let result = push().unwrap();
+    assert!(result.pushed);
+    assert_eq!(result.branch.as_deref(), Some("team/topic"));
+    assert_eq!(
+        git_in(&remote, &["rev-parse", "refs/heads/team/topic"]).trim(),
+        sha
+    );
+    assert_eq!(
+        git_in(
+            &remote,
+            &["for-each-ref", "--format=%(refname)", "refs/heads"]
+        )
+        .trim(),
+        "refs/heads/team/topic"
+    );
+    assert!(!push().unwrap().pushed);
+}
+
+#[test]
+fn a_push_cannot_silently_publish_another_branch() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    operations::push(&repo.registry, &repo.path(), true, &repo.ws).unwrap();
+    let published = git_in(&remote, &["rev-parse", "refs/heads/main"]);
+    repo.write("README.md", "new\n");
+    repo.commit_all("local");
+    repo.git(&["branch", "private"]);
+    repo.git(&[
+        "config",
+        "remote.origin.push",
+        "refs/heads/main:refs/heads/main",
+    ]);
+    repo.git(&[
+        "config",
+        "--add",
+        "remote.origin.push",
+        "refs/heads/private:refs/heads/private",
+    ]);
+    let result = operations::push(&repo.registry, &repo.path(), false, &repo.ws);
+    assert!(result.is_err());
+    assert_eq!(
+        git_in(&remote, &["rev-parse", "refs/heads/main"]),
+        published
+    );
+    assert_eq!(git_in(&remote, &["for-each-ref", "refs/heads/private"]), "");
+}
