@@ -657,6 +657,8 @@ fn task_creation_resolves_branch_and_directory_collisions_independently() {
     let later = repo.commit_all("advance main");
     repo.git(&["branch", "terax/topic/child"]);
     repo.git(&["branch", "terax/topic-2"]);
+    repo.git(&["branch", "terax/topic-3/other/nested"]);
+    repo.git(&["branch", "terax/topic-40"]);
     let occupied = project_config::location(
         &project_config::WorktreeConfig::default(),
         &std::fs::canonicalize(&repo.root).unwrap(),
@@ -683,18 +685,189 @@ fn task_creation_resolves_branch_and_directory_collisions_independently() {
     let checkout = Path::new(&created.task.path);
     assert_eq!(checkout.file_name().unwrap(), "topic-2");
     assert_eq!(created.env["TERAX_WORKSPACE_PATH"], created.task.path);
-    assert_eq!(created.task.branch, "terax/topic-3");
+    assert_eq!(created.task.branch, "terax/topic-4");
     assert_eq!(
         git_in(checkout, &["symbolic-ref", "HEAD"]).trim(),
-        "refs/heads/terax/topic-3"
+        "refs/heads/terax/topic-4"
     );
     assert_eq!(git_in(checkout, &["rev-parse", "HEAD"]), base);
     assert_eq!(
         std::fs::read_to_string(occupied.join("keep")).unwrap(),
         "unrelated"
     );
-    for name in ["main", "terax/topic/child", "terax/topic-2"] {
+    for name in [
+        "main",
+        "terax/topic/child",
+        "terax/topic-2",
+        "terax/topic-3/other/nested",
+        "terax/topic-40",
+    ] {
         assert_eq!(repo.git(&["rev-parse", name]).trim(), later);
+    }
+}
+
+#[test]
+fn repeated_creation_skips_missing_checkouts_with_live_task_records() {
+    let repo = TestRepo::new();
+    let (_home, home) = scratch();
+    for suffix in ["topic", "topic-2"] {
+        let old = create(&repo, &home, "topic").task;
+        assert_eq!(Path::new(&old.path).file_name().unwrap(), suffix);
+        assert!(
+            super::worktree::remove(&repo.registry, &repo.path(), &old.path, false, &repo.ws)
+                .unwrap()
+                .removed
+        );
+        assert!(!Path::new(&old.path).exists());
+    }
+    let latest = create(&repo, &home, "topic").task;
+    assert_eq!(Path::new(&latest.path).file_name().unwrap(), "topic-3");
+    assert_eq!(
+        tasks::list(&repo.registry, &repo.path(), &repo.ws, &home)
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn archive_refuses_a_different_branch_at_the_recorded_path() {
+    let repo = TestRepo::new();
+    let (_home, home) = scratch();
+    let task = create(&repo, &home, "topic").task;
+    let path = Path::new(&task.path);
+    git_in(path, &["checkout", "-qb", "replacement"]);
+    assert!(
+        tasks::prepare_archive(&repo.registry, &repo.path(), &task.id, &repo.ws, &home).is_err()
+    );
+    assert!(tasks::archive(
+        &repo.registry,
+        &repo.path(),
+        &task.id,
+        false,
+        &repo.ws,
+        &home
+    )
+    .is_err());
+    assert!(path.join("README.md").exists());
+    assert_eq!(
+        git_in(path, &["symbolic-ref", "HEAD"]).trim(),
+        "refs/heads/replacement"
+    );
+    let saved = Store::open(&home)
+        .unwrap()
+        .task(&task.root, &task.id)
+        .unwrap();
+    assert_eq!(saved.status, TaskStatus::Active);
+    assert!(saved.snapshot.is_none());
+}
+
+#[test]
+fn a_changed_checkout_is_retained_instead_of_activated_after_preparation() {
+    let repo = TestRepo::new();
+    let (_home, home) = scratch();
+    let source = super::plumbing::open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    for (name, change) in [
+        ("branch", &["checkout", "-qb", "other"][..]),
+        ("tip", &["commit", "--allow-empty", "-qm", "move head"][..]),
+    ] {
+        let mut prepared = create(&repo, &home, name);
+        prepared.task.status = TaskStatus::Creating;
+        let task = prepared.task.clone();
+        Store::open(&home).unwrap().put(task.clone()).unwrap();
+        let path = Path::new(&task.path);
+        std::fs::write(path.join("keep"), "prepared").unwrap();
+        git_in(path, change);
+        let result = tasks::finish_materialization(
+            &repo.registry,
+            &source,
+            &home,
+            task.clone(),
+            Some(base.trim()),
+            Ok(prepared),
+        );
+        assert!(result.unwrap_err().to_string().contains(&task.path));
+        assert_eq!(
+            std::fs::read_to_string(path.join("keep")).unwrap(),
+            "prepared"
+        );
+        let saved = Store::open(&home)
+            .unwrap()
+            .task(&task.root, &task.id)
+            .unwrap();
+        assert_eq!(saved.status, TaskStatus::Creating);
+        assert_eq!(saved.port, task.port);
+    }
+}
+
+#[test]
+fn task_checkout_identity_requires_the_root_branch_and_pinned_commit() {
+    let repo = TestRepo::new();
+    let (_home, home) = scratch();
+    let source = super::plumbing::open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let task = create(&repo, &home, "verify").task;
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let matches = |record: &tasks::TaskRecord| {
+        tasks::checkout_matches(&repo.registry, &source, record, base.trim()).unwrap()
+    };
+    assert!(matches(&task));
+
+    let root = Path::new(&task.path);
+    let mut nested = task.clone();
+    nested.path = format!("{}/nested", task.path);
+    std::fs::create_dir(&nested.path).unwrap();
+    assert!(!matches(&nested));
+    git_in(root, &["checkout", "-q", "--detach"]);
+    assert!(!matches(&task));
+    git_in(root, &["checkout", "-q", &task.branch]);
+    git_in(root, &["commit", "--allow-empty", "-qm", "move head"]);
+    assert!(!matches(&task));
+    assert!(root.join("README.md").exists());
+}
+
+#[test]
+fn origin_uses_the_requested_fetch_receipt_even_if_the_tracking_ref_moves() {
+    let repo = TestRepo::new();
+    let reference = "refs/remotes/origin/main";
+    let fetched = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(&["update-ref", reference, &fetched]);
+    let zeros = "0".repeat(fetched.len());
+    let mut output = super::types::GitOutput {
+        stdout: format!("* {zeros} {fetched} {reference}\n").into_bytes(),
+        stderr: Vec::new(),
+        exit_code: Some(0),
+        timed_out: false,
+        truncated: false,
+    };
+    repo.write("later", "later\n");
+    let later = repo.commit_all("other fetch");
+    repo.git(&["update-ref", reference, &later]);
+    assert_eq!(
+        tasks::fetched_tip(&output, reference),
+        Some(fetched.as_str())
+    );
+    output.truncated = true;
+    assert_eq!(tasks::fetched_tip(&output, reference), None);
+    output.truncated = false;
+    for flag in ["=", " ", "+"] {
+        output.stdout = format!("{flag} {fetched} {fetched} {reference}\n").into_bytes();
+        assert_eq!(
+            tasks::fetched_tip(&output, reference),
+            Some(fetched.as_str())
+        );
+    }
+    let row = format!("* {zeros} {fetched} {reference}");
+    for bad in [
+        String::new(),
+        row.clone(),
+        format!("{row}/other\n"),
+        format!("{row}\n{row}\n"),
+        format!("! {zeros} {fetched} {reference}\n"),
+        format!("* {zeros} {zeros} {reference}\n"),
+    ] {
+        output.stdout = bad.into_bytes();
+        assert_eq!(tasks::fetched_tip(&output, reference), None);
     }
 }
 

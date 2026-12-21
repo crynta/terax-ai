@@ -282,6 +282,14 @@ fn default_location_slug(repo_path: &Path) -> String {
 /// Atomically claims `<parent>/<name>` (or `<name>-2`, `-3`, ...) by creating
 /// it; two tasks racing for one name get different directories.
 pub fn claim_directory(parent: &Path, name: &str) -> io::Result<PathBuf> {
+    claim_directory_if(parent, name, |_| true)
+}
+
+pub(super) fn claim_directory_if(
+    parent: &Path,
+    name: &str,
+    available: impl Fn(&Path) -> bool,
+) -> io::Result<PathBuf> {
     std::fs::create_dir_all(parent)?;
     for attempt in 1..=1000u32 {
         let candidate = if attempt == 1 {
@@ -289,6 +297,9 @@ pub fn claim_directory(parent: &Path, name: &str) -> io::Result<PathBuf> {
         } else {
             parent.join(format!("{name}-{attempt}"))
         };
+        if !available(&candidate) {
+            continue;
+        }
         match std::fs::create_dir(&candidate) {
             Ok(()) => return Ok(candidate),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
