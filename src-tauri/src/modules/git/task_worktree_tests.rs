@@ -919,6 +919,70 @@ fn a_changed_checkout_is_retained_instead_of_activated_after_preparation() {
 }
 
 #[test]
+fn a_restore_cannot_activate_a_checkout_that_switched_branches_during_preparation() {
+    let repo = TestRepo::new();
+    let (_home, home) = scratch();
+    let source = super::plumbing::open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let original = create(&repo, &home, "resume").task;
+    std::fs::write(Path::new(&original.path).join("README.md"), "saved\n").unwrap();
+    tasks::archive(
+        &repo.registry,
+        &repo.path(),
+        &original.id,
+        false,
+        &repo.ws,
+        &home,
+    )
+    .unwrap();
+    let mut prepared = tasks::restore(
+        &repo.registry,
+        &repo.path(),
+        &original.id,
+        None,
+        &repo.ws,
+        &home,
+    )
+    .unwrap();
+    prepared.task.status = TaskStatus::Creating;
+    let task = prepared.task.clone();
+    Store::open(&home).unwrap().put(task.clone()).unwrap();
+    let checkout = Path::new(&task.path);
+    let snapshot = task.snapshot.as_ref().unwrap();
+    assert_eq!(
+        git_in(checkout, &["rev-parse", "HEAD"]).trim(),
+        snapshot.parent
+    );
+    git_in(checkout, &["checkout", "-qb", "peer"]);
+    std::fs::write(checkout.join("keep"), "late").unwrap();
+
+    let result = tasks::finish_materialization(
+        &repo.registry,
+        &source,
+        &home,
+        task.clone(),
+        None,
+        Ok(prepared),
+    );
+    assert!(result.unwrap_err().to_string().contains(&task.path));
+    let saved = Store::open(&home)
+        .unwrap()
+        .task(&task.root, &task.id)
+        .unwrap();
+    assert_eq!(saved.status, TaskStatus::Creating);
+    assert_eq!(saved.port, task.port);
+    assert_eq!(saved.snapshot.as_ref().unwrap().commit, snapshot.commit);
+    assert_eq!(
+        git_in(checkout, &["symbolic-ref", "--short", "HEAD"]).trim(),
+        "peer"
+    );
+    assert_eq!(
+        std::fs::read(checkout.join("README.md")).unwrap(),
+        b"saved\n"
+    );
+    assert_eq!(std::fs::read(checkout.join("keep")).unwrap(), b"late");
+}
+
+#[test]
 fn task_checkout_identity_requires_the_root_branch_and_pinned_commit() {
     let repo = TestRepo::new();
     let (_home, home) = scratch();
