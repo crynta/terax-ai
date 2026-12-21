@@ -35,7 +35,7 @@ fn inspection_disables_fsmonitor_as_an_empty_hook_path_for_git_2_23() {
 }
 
 #[test]
-fn literal_index_commands_clear_inherited_case_folding_only_in_the_child() {
+fn literal_index_commands_isolate_inherited_pathspec_modes_in_the_child() {
     use crate::modules::workspace::WorkspaceEnv;
     for workspace in [
         WorkspaceEnv::Local,
@@ -53,10 +53,16 @@ fn literal_index_commands_clear_inherited_case_folding_only_in_the_child() {
             harden_inspection(&mut args);
             let mut child = super::build_git_command(&workspace, None, &args).unwrap();
             super::strip_inherited_git_env(&mut child, &args);
-            let removed = child
-                .get_envs()
-                .any(|(name, value)| name == "GIT_ICASE_PATHSPECS" && value.is_none());
-            assert_eq!(removed, command != "status");
+            for mode in [
+                "GIT_ICASE_PATHSPECS",
+                "GIT_GLOB_PATHSPECS",
+                "GIT_NOGLOB_PATHSPECS",
+            ] {
+                let removed = child
+                    .get_envs()
+                    .any(|(name, value)| name == mode && value.is_none());
+                assert_eq!(removed, command != "status", "{command} {mode}");
+            }
         }
     }
 }
