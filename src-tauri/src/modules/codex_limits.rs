@@ -377,11 +377,11 @@ impl Limits {
                 pending && view.by_id.len() == 1
             }
         };
-        let observed = if index == self.updates.len() {
+        let mut observed = true;
+        if index == self.updates.len() {
             if !record(Arc::make_mut(&mut self.current)) {
                 return false;
             }
-            true
         } else {
             let mut view = self.initial.as_ref().clone();
             if !self.updates.range(..index).all(|item| view.replay(item))
@@ -390,12 +390,11 @@ impl Limits {
             {
                 return false;
             }
-            let changed = view != *self.current;
-            if changed {
+            observed = view != *self.current;
+            if observed {
                 self.current = Arc::new(view);
             }
-            changed
-        };
+        }
         self.update_bytes += update.bytes();
         self.updates.insert(index, update);
         if self.update_bytes + self.current.text_bytes > MAX_PAYLOAD_BYTES {
