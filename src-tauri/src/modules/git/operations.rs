@@ -315,11 +315,13 @@ pub fn stage(
     if paths.is_empty() {
         return Ok(());
     }
-    let paths = index_paths(&repo_root, paths)?;
+    let selected = index_paths(&repo_root, paths)?;
+    check_stage_directories(&repo_root, paths, &selected)?;
+    check_index_selection(&repo_root, &selected, "git add")?;
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
-        index_args(&["add"], &paths),
+        index_args(&["add"], &selected),
         DEFAULT_TIMEOUT_SECS,
     )?;
     ensure_success(&output, "git add failed")
@@ -337,7 +339,7 @@ pub fn unstage(
         return Ok(());
     }
     let paths = index_paths(&repo_root, paths)?;
-    check_unstage_selection(&repo_root, &paths)?;
+    check_index_selection(&repo_root, &paths, "git reset")?;
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
@@ -374,7 +376,62 @@ fn index_paths(repo: &ResolvedGitDirectory, paths: &[String]) -> Result<Vec<Stri
         .collect()
 }
 
-fn check_unstage_selection(repo: &ResolvedGitDirectory, paths: &[String]) -> Result<()> {
+fn check_stage_directories(
+    repo: &ResolvedGitDirectory,
+    requested: &[String],
+    selected: &[String],
+) -> Result<()> {
+    let mut directories = Vec::new();
+    for (request, path) in requested.iter().zip(selected) {
+        let is_dir = match std::fs::symlink_metadata(repo.local_path.join(path)) {
+            Ok(meta) => meta.is_dir(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(GitError::Io(error)),
+        };
+        if request.ends_with('/') {
+            if !is_dir {
+                return Err(GitError::command(
+                    "git add",
+                    "the selected directory changed",
+                ));
+            }
+        } else if is_dir {
+            directories.push(path.clone());
+        }
+    }
+    if directories.is_empty() {
+        return Ok(());
+    }
+    let output = run_git(
+        &repo.workspace,
+        Some(&repo.git_path),
+        index_args(&["ls-files", "--stage", "-z"], &directories),
+        DEFAULT_TIMEOUT_SECS,
+    )?;
+    ensure_success(&output, "git ls-files failed")?;
+    let mut pending: std::collections::HashSet<_> =
+        directories.iter().map(|p| p.as_bytes()).collect();
+    for row in output.stdout.split(|b| *b == 0) {
+        if let Some(tab) = row.iter().position(|b| *b == b'\t') {
+            if row.starts_with(b"160000 ") && row[..tab].ends_with(b" 0") {
+                pending.remove(&row[tab + 1..]);
+            }
+        }
+    }
+    if output.truncated || !output.stdout.ends_with(&[0]) || !pending.is_empty() {
+        return Err(GitError::command(
+            "git add",
+            "a selected file is now a directory. Refresh the file list and select its contents.",
+        ));
+    }
+    Ok(())
+}
+
+fn check_index_selection(
+    repo: &ResolvedGitDirectory,
+    paths: &[String],
+    action: &'static str,
+) -> Result<()> {
     use std::collections::HashSet;
     let output = run_git(
         &repo.workspace,
@@ -395,7 +452,7 @@ fn check_unstage_selection(repo: &ResolvedGitDirectory, paths: &[String]) -> Res
     ensure_success(&output, "git diff --cached failed")?;
     if output.truncated || (!output.stdout.is_empty() && !output.stdout.ends_with(&[0])) {
         return Err(GitError::command(
-            "git unstage",
+            "git diff --cached",
             "could not verify staged paths",
         ));
     }
@@ -419,7 +476,7 @@ fn check_unstage_selection(repo: &ResolvedGitDirectory, paths: &[String]) -> Res
                 .any(|(i, &b)| b == b'/' && selected.contains(&name[..i]))
         {
             return Err(GitError::command(
-                "git unstage",
+                action,
                 "select all staged paths in the file/directory conflict",
             ));
         }
