@@ -829,3 +829,66 @@ fn a_new_provider_session_drops_metadata_from_the_previous_session() {
     assert_eq!(agent.transcript_path, None);
     assert_eq!(agent.cwd, None);
 }
+
+#[test]
+fn trailing_reports_cannot_displace_a_replacement_with_an_open_request() {
+    let mut run = Run::default();
+    for id in ["first", "second"] {
+        run.hook_with(Hook::SessionStart, |facts| {
+            facts.session_id = Some(id.into())
+        });
+    }
+    run.permission(Some("request"), "check", None);
+    let before = run.agent().clone();
+    for kind in [
+        Hook::Stop,
+        Hook::StopFailure,
+        Hook::ToolEnd,
+        Hook::SessionEnd,
+    ] {
+        assert!(!run.hook_with(kind, |facts| facts.session_id = Some("first".into())));
+        assert_eq!(run.agent(), &before);
+    }
+    assert_eq!(pending_ids(&run), [Some("request")]);
+}
+
+#[test]
+fn anonymous_start_forgets_old_identity_but_compaction_preserves_it() {
+    let mut run = Run::default();
+    run.hook_with(Hook::Prompt, |facts| {
+        facts.session_id = Some("previous".into());
+        facts.cwd = Some("/previous".into());
+        facts.transcript_path = Some("/previous/log".into());
+    });
+    run.hook_with(Hook::SessionStart, |facts| {
+        facts.reason = Some("compact".into())
+    });
+    assert_eq!(run.agent().session_id.as_deref(), Some("previous"));
+    assert_eq!(run.agent().cwd.as_deref(), Some("/previous"));
+    assert_eq!(run.agent().state, State::Working);
+    run.hook(Hook::SessionStart);
+    assert_eq!(run.agent().session_id, None);
+    assert_eq!(run.agent().cwd, None);
+    assert_eq!(run.agent().transcript_path, None);
+}
+
+#[test]
+fn identical_ids_from_distinct_providers_do_not_share_metadata() {
+    let mut run = Run::default();
+    run.hook_with(Hook::Stop, |facts| {
+        facts.session_id = Some("same".into());
+        facts.cwd = Some("/previous".into());
+        facts.message = Some("previous answer".into());
+    });
+    let mut next = run.event(Hook::SessionStart, |facts| {
+        facts.session_id = Some("same".into())
+    });
+    next.agent = AgentName::Codex;
+    assert!(reduce_agent(&mut run.entry, ModelEvent::Hook(&next)));
+    assert_eq!(run.agent().agent, "codex");
+    assert_eq!(run.agent().session_id.as_deref(), Some("same"));
+    assert_eq!(run.agent().cwd, None);
+    assert_eq!(run.agent().last_message, None);
+    assert!(!run.hook_with(Hook::Stop, |facts| facts.session_id = Some("same".into())));
+    assert_eq!(run.agent().agent, "codex");
+}
