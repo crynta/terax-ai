@@ -98,12 +98,15 @@ async function checkScaleChange(browser, url) {
       const fixture = kind === "grid"
         ? "grid.html?grid=2x2&exact=1&left=10.25&top=20.25"
         : `?renderer=${kind}&pattern=colors&w=961&h=641`;
-      await page.goto(`${url}/${fixture}&dpr=1&aw=1024&ah=760`);
+      await page.goto(`${url}/${fixture}&dpr=1&aw=1024&ah=760&raf=native`);
       await page.waitForFunction(() => !!window.harness);
       const sample = await page.evaluate(async (kind) => {
         const h = window.harness;
         window.__setDpr(1.5);
-        if (kind !== "grid") await h.resizeTo(951, 631);
+        if (kind !== "grid") {
+          await h.resizeTo(951, 631);
+          await h.resizeTo(961, 641);
+        }
         await h.settle();
         const name = `rescaled-${kind}`;
         const meta = await h.capture(name);
