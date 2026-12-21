@@ -49,8 +49,11 @@ test("the Node peer separates HTTP, acceptance and final receipts across restart
   assert.equal(reconnect.delivery.acknowledgments, 1);
   assert.equal(reconnect.delivery.commandItemStarts, 1);
   assert.deepEqual(reconnect.outcomes, ["completed", "completed"]);
-  assert.ok(reconnect.order.indexOf("turn/completed") <
-    reconnect.order.indexOf("challengeAcknowledged"));
+  const stale = reconnect.order.indexOf("turn/completed");
+  const start = reconnect.order.indexOf("commandItemStarted");
+  const delivery = reconnect.order.indexOf("challengeAcknowledged");
+  assert.ok(stale >= 0 && stale < start && start < delivery);
+  assert.ok(delivery < reconnect.order.lastIndexOf("turn/completed"));
   assert.doesNotMatch(JSON.stringify(report), /fixture-|turn-\d|127\.0\.0\.1|[a-f0-9]{8}-|warmup/);
 });
 
