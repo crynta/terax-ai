@@ -101,6 +101,18 @@ it("requires two complete frames at the same scale before comparing RGB values",
   }
 });
 
+it("cannot prove parity with two captures from the same renderer or different patterns", () => {
+  const gl = { renderer: "webgl", pattern: "icons" };
+  const gpu = { renderer: "webgpu", pattern: "icons" };
+  frame("gl", [100], gl);
+  frame("gl-copy", [100], gl);
+  frame("gpu", [100], gpu);
+  frame("cursor", [100], { ...gpu, pattern: "cursor" });
+  expect(compare("parity", "gl", "gpu").status).toBe(0);
+  expect(compare("parity", "gl", "gl-copy").status).toBe(1);
+  expect(compare("parity", "gl", "cursor").status).toBe(1);
+});
+
 function pane(x: number, width = 1, hostX = x) {
   const viewport = { x, y: 0, width, height: 1 };
   return { viewport, host: { ...viewport, x: hostX }, cols: 1, rows: 1 };
