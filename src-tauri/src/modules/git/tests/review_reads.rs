@@ -140,6 +140,18 @@ fn a_missing_index_entry_is_not_an_empty_blob() {
     assert!(matches!(read_rev_side(&root, ":empty"), Ok(SideContent::Text(s)) if s.is_empty()));
     repo.git(&["rm", "--cached", "empty"]);
     assert!(read_rev_side(&root, ":empty").is_err());
+
+    repo.write("missing", "never stored in the object database\n");
+    let id = repo.git(&["hash-object", "missing"]);
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "100644",
+        id.trim(),
+        "missing",
+    ]);
+    assert!(read_rev_side(&root, ":missing").is_err());
 }
 
 #[test]
@@ -430,19 +442,23 @@ fn a_combined_conflict_patch_cannot_look_complete_without_its_lines() {
     repo.git(&["read-tree", "-m", "HEAD~2", "HEAD", "HEAD~1"]);
     repo.write(path, "changed\nagain\n");
     let scope = GitDiffScope::Unstaged;
-    let file = diff_file(
-        &repo.registry,
-        &repo.path(),
-        &scope,
-        path,
-        None,
-        false,
-        &repo.ws,
-    )
-    .unwrap();
-    assert_eq!(file.status, FileStatus::Unmerged);
-    assert_eq!((file.added, file.removed), (2, 1));
-    assert!(file.truncated && !file.unchanged);
+    for include_contents in [false, true] {
+        let file = diff_file(
+            &repo.registry,
+            &repo.path(),
+            &scope,
+            path,
+            None,
+            include_contents,
+            &repo.ws,
+        )
+        .unwrap();
+        assert_eq!(file.status, FileStatus::Unmerged);
+        assert_eq!((file.added, file.removed), (2, 1));
+        assert!(file.truncated && !file.unchanged);
+        assert!(file.contents.is_none());
+        assert_eq!(file.contents_omitted, Some(ContentsOmitted::Disabled));
+    }
 }
 
 #[test]

@@ -1042,6 +1042,9 @@ pub fn diff_file(
         (None, Some(ContentsOmitted::Binary))
     } else if summary.submodule {
         (None, Some(ContentsOmitted::Submodule))
+    } else if summary.status == FileStatus::Unmerged {
+        // An unmerged index has no stage-zero blob for a two-sided comparison.
+        (None, Some(ContentsOmitted::Disabled))
     } else {
         load_contents(&repo, &resolved, summary, facts.untracked_text, &parsed)?
     };
