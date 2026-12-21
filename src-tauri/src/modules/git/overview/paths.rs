@@ -7,7 +7,7 @@ use crate::modules::git::utils::plain_path;
 
 #[derive(PartialEq, Eq)]
 pub(super) struct CheckoutId {
-    root: DirectoryId,
+    pub(super) root: DirectoryId,
     admin: DirectoryId,
 }
 
@@ -19,35 +19,53 @@ pub(super) fn checkout_id(root: &Path, admin: &Path) -> Result<CheckoutId> {
 }
 
 #[cfg(unix)]
-type DirectoryId = (u64, u64, i64, i64);
+pub(super) type DirectoryId = (u64, u64, i64, i64);
 
 #[cfg(unix)]
 fn directory_id(path: &Path) -> Result<DirectoryId> {
-    use std::os::unix::fs::MetadataExt;
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_dir() {
         return Err(GitError::InvalidPath(path.display().to_string()));
     }
-    Ok((meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()))
+    Ok(metadata_id(&meta))
+}
+
+#[cfg(unix)]
+fn metadata_id(meta: &Metadata) -> DirectoryId {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+}
+
+#[cfg(unix)]
+pub(super) fn opened_directory_id(dir: &fs::File) -> Result<DirectoryId> {
+    Ok(metadata_id(&dir.metadata()?))
 }
 
 #[cfg(windows)]
-type DirectoryId = (u64, [u8; 16]);
+pub(super) type DirectoryId = (u64, [u8; 16]);
 
 #[cfg(windows)]
 fn directory_id(path: &Path) -> Result<DirectoryId> {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        FileIdInfo, GetFileInformationByHandleEx, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
     };
     let dir = fs::OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
+    opened_directory_id(&dir)
+}
+
+#[cfg(windows)]
+pub(super) fn opened_directory_id(dir: &fs::File) -> Result<DirectoryId> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+    };
     let meta = dir.metadata()?;
     if !meta.is_dir() || is_link(&meta) {
-        return Err(GitError::InvalidPath(path.display().to_string()));
+        return Err(GitError::Unsupported(super::CHANGED));
     }
     let mut id = FILE_ID_INFO::default();
     let ok = unsafe {

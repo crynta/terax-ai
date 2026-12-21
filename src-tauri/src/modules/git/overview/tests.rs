@@ -101,7 +101,7 @@ fn separate_git_dir_resolves_the_same_main_from_either_authorized_checkout() {
             let (repo, _) = catalog.checkout(&registry, row).unwrap();
             assert_eq!(repo.git_path, *path);
             assert_eq!(
-                size::measure(job, &registry, &repo.local_path, common, 32).unwrap(),
+                measure_size(job, &registry, &repo.local_path, common, 32).unwrap(),
                 WorktreeSize { bytes: 3, files: 1 }
             );
         }
@@ -564,6 +564,17 @@ fn a_nested_checkout_does_not_imply_a_clean_submodule() {
     assert!(changes.submodule_contents_skipped);
 }
 
+fn measure_size(
+    job: &Job,
+    registry: &WorkspaceRegistry,
+    root: &Path,
+    common: &Path,
+    limit: usize,
+) -> Result<WorktreeSize> {
+    let id = paths::checkout_id(root, common)?;
+    size::measure(job, registry, root, common, id.root, limit)
+}
+
 #[test]
 fn size_excludes_nested_git_metadata_but_keeps_adjacent_files() {
     let repo = TestRepo::new();
@@ -577,7 +588,7 @@ fn size_excludes_nested_git_metadata_but_keeps_adjacent_files() {
     let common = catalog.common_dir().unwrap();
     assert_eq!(common, fs::canonicalize(admin).unwrap());
     assert_eq!(
-        size::measure(job, &repo.registry, &root.local_path, common, 8).unwrap(),
+        measure_size(job, &repo.registry, &root.local_path, common, 8).unwrap(),
         WorktreeSize {
             bytes: 11,
             files: 2
@@ -604,8 +615,35 @@ fn size_rejects_a_nested_directory_replaced_before_descent() {
             }
         })
     });
-    let result = size::measure(&request.job, &repo.registry, &root, &root.join(".git"), 32);
+    let result = measure_size(&request.job, &repo.registry, &root, &root.join(".git"), 32);
+    BEFORE_DESCENT.with(|hook| hook.set(|_| {}));
     assert!(root.join("data/previous/original").exists());
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+#[cfg(unix)]
+fn size_rejects_an_ancestor_replaced_while_open() {
+    let repo = TestRepo::new();
+    repo.write("data/nested/original", "one");
+    let (_outside, other) = scratch();
+    fs::create_dir(other.join("nested")).unwrap();
+    fs::write(other.join("nested/other"), "other").unwrap();
+    let root = fs::canonicalize(&repo.root).unwrap();
+    std::os::unix::fs::symlink(&other, root.join("redirect")).unwrap();
+    let request = inspect(&root);
+    BEFORE_DESCENT.with(|hook| {
+        hook.set(|dir| {
+            if dir.ends_with("data/nested") {
+                let parent = dir.parent().unwrap();
+                fs::rename(parent, parent.with_file_name("previous")).unwrap();
+                fs::rename(parent.with_file_name("redirect"), parent).unwrap();
+            }
+        })
+    });
+    let result = measure_size(&request.job, &repo.registry, &root, &root.join(".git"), 32);
+    BEFORE_DESCENT.with(|hook| hook.set(|_| {}));
+    assert!(root.join("data").is_symlink());
     assert!(result.is_err(), "{result:?}");
 }
 
@@ -622,7 +660,7 @@ fn size_checks_the_budget_and_never_counts_the_administrative_directory() {
     let _ = std::os::windows::fs::symlink_dir(&other, root.join("linked"));
     let request = inspect(&repo.root);
     let common = root.join(".git");
-    let measure = |path, n| size::measure(&request.job, &repo.registry, path, &common, n);
+    let measure = |path, n| measure_size(&request.job, &repo.registry, path, &common, n);
     assert_eq!(
         measure(&root, 32).unwrap(),
         WorktreeSize {

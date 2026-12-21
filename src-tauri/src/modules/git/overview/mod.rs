@@ -405,6 +405,7 @@ pub async fn git_worktree_size(
                 &registry,
                 &repo.local_path,
                 catalog.common_dir()?,
+                id.root,
                 size::ENTRY_LIMIT,
             )?;
             let current = Catalog::read(job, &registry, &repo_root, &workspace)?;
