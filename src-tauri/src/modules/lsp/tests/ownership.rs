@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn the_first_editor_probe_can_miss_while_settings_is_checking() {
+    let state = LspState::default();
+    let installed = || Some("bin/fixture".to_owned());
+    assert!(state.probe("other", false, || None).is_none());
+    let detected = state.detect("fixture", || {
+        assert!(state.probe("fixture", false, || None).is_none());
+        installed()
+    });
+
+    assert_eq!(detected, installed());
+    assert_eq!(state.probe("fixture", false, installed), detected);
+    assert!(state
+        .probe("other", false, || panic!("unrelated probe"))
+        .is_none());
+}
+
+#[test]
 fn managed_slots_reserve_unique_roots_and_close_by_window() {
     let state = LspState::default();
     let reserve = |id, window: &str, root: u32| {

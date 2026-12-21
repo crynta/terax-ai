@@ -147,14 +147,13 @@ pub fn lsp_host_pid() -> u32 {
 #[tauri::command]
 #[specta::specta]
 pub async fn lsp_detect(app: tauri::AppHandle, command: String) -> Option<String> {
-    let existing = app
-        .state::<LspState>()
-        .binary_probes
-        .lock()
-        .unwrap()
-        .get(&command)
-        .cloned();
-    probe_binary(command, existing, true).await
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<LspState>()
+            .detect(&command, || resolve_binary_path(&command))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 fn resolve_binary_path(command: &str) -> Option<String> {
@@ -164,35 +163,46 @@ fn resolve_binary_path(command: &str) -> Option<String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn lsp_probe(app: tauri::AppHandle, command: String, refresh: bool) -> Option<String> {
-    let probe = app
-        .state::<LspState>()
-        .binary_probes
-        .lock()
-        .unwrap()
-        .entry(command.clone())
-        .or_default()
-        .clone();
-    probe_binary(command, Some(probe), refresh).await
-}
-
-async fn probe_binary(
-    command: String,
-    probe: Option<BinaryProbe>,
-    refresh: bool,
-) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(probe) = probe else {
-            return resolve_binary_path(&command);
-        };
-        let mut value = probe.lock().unwrap();
-        if refresh || value.is_none() {
-            *value = Some(resolve_binary_path(&command));
-        }
-        value.clone().flatten()
+        app.state::<LspState>()
+            .probe(&command, refresh, || resolve_binary_path(&command))
     })
     .await
     .ok()
     .flatten()
+}
+
+impl LspState {
+    fn detect(&self, command: &str, resolve: impl FnOnce() -> Option<String>) -> Option<String> {
+        let existing = self.binary_probes.lock().unwrap().get(command).cloned();
+        let Some(probe) = existing else {
+            return resolve();
+        };
+        let mut value = probe.lock().unwrap();
+        let path = resolve();
+        *value = Some(path.clone());
+        path
+    }
+
+    fn probe(
+        &self,
+        command: &str,
+        refresh: bool,
+        resolve: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        let probe = self
+            .binary_probes
+            .lock()
+            .unwrap()
+            .entry(command.to_owned())
+            .or_default()
+            .clone();
+        let mut value = probe.lock().unwrap();
+        if refresh || value.is_none() {
+            *value = Some(resolve());
+        }
+        value.clone().flatten()
+    }
 }
 
 #[tauri::command]
