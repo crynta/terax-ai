@@ -1,10 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { responseStream } from "./responses.mjs";
+
+export function isMain(meta) {
+  if (meta.main !== undefined) return meta.main;
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync.native(entry) === realpathSync.native(meta.filename);
+  } catch {
+    return false;
+  }
+}
 
 export async function withCodexFixture(script, run) {
   const steps = [...script];

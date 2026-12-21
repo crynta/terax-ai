@@ -1,6 +1,6 @@
 # Codex compatibility fixture
 
-Run the synthetic checks from the repository root with Node 24.
+Run the synthetic checks from the repository root with Node 22 or later.
 
 ```sh
 node --test scripts/provider-compat/*.test.mjs

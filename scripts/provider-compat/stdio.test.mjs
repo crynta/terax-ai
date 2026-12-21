@@ -67,12 +67,14 @@ test("JSONL decoding bounds both pipes and handles split UTF-8 and coalesced fra
   await assert.rejects(decode(Buffer.from([0xff])));
 });
 
-test("the driver rejects extra arguments without echoing them", async () => {
-  const path = fileURLToPath(new URL("./stdio.mjs", import.meta.url));
-  await assert.rejects(
-    promisify(execFile)(process.execPath, [path, "--synthetic-stdio", "private"], {
-      env: {}, windowsHide: true, timeout: 5000,
-    }),
-    { code: 2, stdout: "", stderr: "Expected --synthetic-stdio\n" },
-  );
-});
+for (const [file, flag] of [["scenario.mjs", "--synthetic"], ["stdio.mjs", "--synthetic-stdio"]]) {
+  test(`${file} rejects extra arguments without echoing them`, async () => {
+    const path = fileURLToPath(new URL(file, import.meta.url));
+    await assert.rejects(
+      promisify(execFile)(process.execPath, [path, flag, "private"], {
+        env: {}, windowsHide: true, timeout: 5000,
+      }),
+      { code: 2, stdout: "", stderr: `Expected ${flag}\n` },
+    );
+  });
+}

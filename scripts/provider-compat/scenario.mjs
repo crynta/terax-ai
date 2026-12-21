@@ -4,7 +4,7 @@ import { request } from "node:http";
 import { PassThrough, Readable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { codexTrace } from "./codex.mjs";
-import { withCodexFixture } from "./fixture.mjs";
+import { isMain, withCodexFixture } from "./fixture.mjs";
 import { responseStream } from "./responses.mjs";
 
 const threadId = "fixture-thread";
@@ -154,7 +154,7 @@ export async function syntheticRun() {
   return { transport: "synthetic-v1", providerVersion: null, http, cases };
 }
 
-if (import.meta.main) {
+if (isMain(import.meta)) {
   if (process.argv.length !== 3 || process.argv[2] !== "--synthetic") {
     process.exitCode = 2;
     console.error("Expected --synthetic");

@@ -1,4 +1,5 @@
 // Scripted Node peer. Only the delivery frame supplies the challenge.
+import { isMain } from "./fixture.mjs";
 import { fixtureText, post } from "./scenario.mjs";
 import { frames } from "./stdio.mjs";
 
@@ -100,7 +101,7 @@ async function serve() {
   if (!(await input.next()).done) throw new Error();
 }
 
-if (import.meta.main) {
+if (isMain(import.meta)) {
   try {
     await serve();
   } catch {

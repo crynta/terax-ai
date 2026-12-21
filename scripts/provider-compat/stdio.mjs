@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { codexTrace } from "./codex.mjs";
-import { withCodexFixture } from "./fixture.mjs";
+import { isMain, withCodexFixture } from "./fixture.mjs";
 import { fixtureText } from "./scenario.mjs";
 
 function check(valid) {
@@ -140,7 +140,7 @@ export async function stdioRun() {
   }
 }
 
-if (import.meta.main) {
+if (isMain(import.meta)) {
   if (process.argv.length !== 3 || process.argv[2] !== "--synthetic-stdio") {
     process.exitCode = 2;
     console.error("Expected --synthetic-stdio");
