@@ -391,6 +391,45 @@ fn a_deleted_base_is_not_a_clean_comparison() {
 }
 
 #[test]
+fn a_review_snapshot_cannot_flatten_unresolved_index_stages() {
+    let repo = TestRepo::new();
+    repo.write("README.md", "ours\n");
+    repo.commit_all("ours");
+    repo.write("README.md", "theirs\n");
+    repo.commit_all("theirs");
+    let tree = repo.git(&["rev-parse", "HEAD^{tree}"]).trim().to_owned();
+    repo.git(&["read-tree", "-m", "HEAD~2", "HEAD~1", "HEAD"]);
+    assert_eq!(repo.git(&["ls-files", "-u"]).lines().count(), 3);
+    let index = repo.root.join(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    let stamp = file_stamp(&index).unwrap();
+    let read = |tree| {
+        let scope = GitDiffScope::Checkpoint {
+            from: CheckpointEndpoint::Ref {
+                name: "HEAD".into(),
+            },
+            to: CheckpointEndpoint::Worktree { tree },
+        };
+        diff_summary(&repo.registry, &repo.path(), &scope, &repo.ws)
+    };
+    assert!(read(Some(tree)).unwrap().files.is_empty());
+    let error = read(None).unwrap_err();
+    assert!(error.to_string().contains("unresolved"));
+    assert_eq!(before, std::fs::read(&index).unwrap());
+    assert!(file_stamp(&index).unwrap() == stamp);
+    assert!(!repo.exists(".git/index.lock"));
+    assert!(!std::fs::read_dir(repo.root.join(".git"))
+        .unwrap()
+        .any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("terax-snapshot-")
+        }));
+}
+
+#[test]
 fn a_skipped_worktree_path_cannot_make_a_checkpoint_comparison_clean() {
     let repo = TestRepo::new();
     repo.git(&["init", "-q", "nested"]);
