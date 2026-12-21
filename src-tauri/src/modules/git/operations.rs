@@ -3,6 +3,7 @@ use std::path::Path;
 
 use crate::modules::git::errors::{GitError, Result};
 use crate::modules::git::parser::parse_porcelain_v2;
+use crate::modules::git::plumbing::{forward_slashes, relative_spec};
 use crate::modules::git::process::{
     ensure_git_available, ensure_success, git_show_text, git_stdout_line_opt, git_stdout_lines,
     read_text_file, run_git, run_git_capped,
@@ -314,15 +315,11 @@ pub fn stage(
     if paths.is_empty() {
         return Ok(());
     }
-    let resolved = resolve_pathspecs(&repo_root.local_path, paths)?;
-    let mut args: Vec<OsString> = vec!["--literal-pathspecs".into(), "add".into(), "--".into()];
-    for p in &resolved {
-        args.push(p.clone().into());
-    }
+    let paths = index_paths(&repo_root, paths)?;
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
-        args,
+        index_args(&["add"], &paths),
         DEFAULT_TIMEOUT_SECS,
     )?;
     ensure_success(&output, "git add failed")
@@ -339,16 +336,12 @@ pub fn unstage(
     if paths.is_empty() {
         return Ok(());
     }
-    for path in paths {
-        resolve_within_repo(&repo_root.local_path, path)?;
-        if path.starts_with(['/', '\\']) {
-            return Err(GitError::InvalidPath(path.clone()));
-        }
-    }
+    let paths = index_paths(&repo_root, paths)?;
+    check_unstage_selection(&repo_root, &paths)?;
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
-        unstage_args(&["reset", "HEAD"], paths),
+        index_args(&["reset", "HEAD"], &paths),
         DEFAULT_TIMEOUT_SECS,
     )?;
     if output.exit_code == Some(0) {
@@ -360,17 +353,85 @@ pub fn unstage(
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
-        unstage_args(&["rm", "--cached", "-r"], paths),
+        index_args(&["rm", "--cached", "-r"], &paths),
         DEFAULT_TIMEOUT_SECS,
     )?;
     ensure_success(&output, "git rm --cached failed")
 }
 
-fn unstage_args(command: &[&str], paths: &[String]) -> Vec<String> {
-    let mut args = vec!["--no-literal-pathspecs".to_owned()];
+fn index_paths(repo: &ResolvedGitDirectory, paths: &[String]) -> Result<Vec<String>> {
+    paths
+        .iter()
+        .map(|path| {
+            let path = forward_slashes(path);
+            if path.starts_with(['/', '\\']) || path.contains("//") {
+                return Err(GitError::InvalidPath(path));
+            }
+            let name = path.trim_end_matches('/');
+            relative_spec(repo, name)?;
+            Ok(name.to_owned())
+        })
+        .collect()
+}
+
+fn check_unstage_selection(repo: &ResolvedGitDirectory, paths: &[String]) -> Result<()> {
+    use std::collections::HashSet;
+    let output = run_git(
+        &repo.workspace,
+        Some(&repo.git_path),
+        [
+            "--literal-pathspecs",
+            "diff",
+            "--cached",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "--relative",
+            "--name-only",
+            "-z",
+            "--",
+        ],
+        DEFAULT_TIMEOUT_SECS,
+    )?;
+    ensure_success(&output, "git diff --cached failed")?;
+    if output.truncated || (!output.stdout.is_empty() && !output.stdout.ends_with(&[0])) {
+        return Err(GitError::command(
+            "git unstage",
+            "could not verify staged paths",
+        ));
+    }
+
+    let selected: HashSet<_> = paths.iter().map(|p| p.as_bytes()).collect();
+    let parents: HashSet<_> = paths
+        .iter()
+        .flat_map(|path| {
+            path.match_indices('/')
+                .map(move |(i, _)| &path.as_bytes()[..i])
+        })
+        .collect();
+    for name in output.stdout.split(|&b| b == 0) {
+        if selected.contains(name) {
+            continue;
+        }
+        if parents.contains(name)
+            || name
+                .iter()
+                .enumerate()
+                .any(|(i, &b)| b == b'/' && selected.contains(&name[..i]))
+        {
+            return Err(GitError::command(
+                "git unstage",
+                "select all staged paths in the file/directory conflict",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn index_args(command: &[&str], paths: &[String]) -> Vec<String> {
+    let mut args = vec!["--literal-pathspecs".to_owned()];
     args.extend(command.iter().copied().map(str::to_owned));
     args.push("--".into());
-    args.extend(paths.iter().map(|path| format!(":(literal){path}")));
+    args.extend_from_slice(paths);
     args
 }
 
@@ -1161,14 +1222,6 @@ fn nothing_to_commit(output: &GitOutput) -> bool {
     stderr.contains("nothing to commit") || stdout.contains("nothing to commit")
 }
 
-fn resolve_pathspecs(repo_root: &Path, paths: &[String]) -> Result<Vec<String>> {
-    let mut out = Vec::with_capacity(paths.len());
-    for p in paths {
-        out.push(pathspec_from_input(repo_root, p)?);
-    }
-    Ok(out)
-}
-
 fn pathspec_from_input(repo_root: &Path, rel: &str) -> Result<String> {
     let resolved = resolve_within_repo(repo_root, rel)?;
     Ok(pathspec(repo_root, &resolved))
@@ -1503,7 +1556,7 @@ mod tests {
             repo.git(&["add", "--", "."]);
             let output = crate::modules::git::testutil::git_command(&repo.root, &[])
                 .env("GIT_LITERAL_PATHSPECS", "1")
-                .args(unstage_args(command, &["new[1].md".into()]))
+                .args(index_args(command, &["new[1].md".into()]))
                 .output()
                 .unwrap();
             assert!(

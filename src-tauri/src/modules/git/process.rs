@@ -444,6 +444,14 @@ fn build_git_command(
     cwd: Option<&str>,
     args: &[OsString],
 ) -> Result<Command> {
+    let finish = |mut cmd: Command| {
+        if args.first().is_some_and(|arg| arg == "--literal-pathspecs") {
+            cmd.env_remove("GIT_ICASE_PATHSPECS");
+        }
+        cmd.args(args);
+        Ok(cmd)
+    };
+
     #[cfg(windows)]
     if let WorkspaceEnv::Wsl { distro } = _workspace {
         validate_wsl_distro_name(distro)
@@ -454,16 +462,14 @@ fn build_git_command(
             cmd.arg("--cd").arg(cwd);
         }
         cmd.arg("--exec").arg("git");
-        cmd.args(args);
-        return Ok(cmd);
+        return finish(cmd);
     }
 
     let mut cmd = Command::new("git");
-    cmd.args(args);
     if let Some(dir) = cwd.filter(|s| !s.is_empty()) {
         cmd.current_dir(Path::new(dir));
     }
-    Ok(cmd)
+    finish(cmd)
 }
 
 pub fn ensure_success(output: &GitOutput, context: &'static str) -> Result<()> {
