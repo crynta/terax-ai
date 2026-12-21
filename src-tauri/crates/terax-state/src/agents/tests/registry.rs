@@ -1060,6 +1060,68 @@ fn a_fresh_matching_prompt_clears_only_notices_without_a_broker_request() {
 }
 
 #[test]
+fn resolving_a_conflict_does_not_assign_the_next_anonymous_question() {
+    let mut model = WindowAgents::default();
+    model.open(2, Some(12), Some(3));
+    let prompt = approval_event(HookKind::Prompt, Some("a"), 10);
+    model.apply(2, ModelEvent::Hook(&prompt), 10);
+    let run = model.session_run(2, 10).unwrap();
+    let select = |model: &WindowAgents| {
+        model
+            .selected_session(run, 12, 3, Some(AgentName::Claude), Some("a"))
+            .map(|facts| facts.last_hook)
+    };
+    let decision = |model: &mut WindowAgents, session: Option<&str>, id: &str, at, kind| {
+        let mut event = approval_event(kind, session, at);
+        event.facts.permission = Some(PermissionInfo {
+            request_id: Some(id.into()),
+            outcome: (kind == HookKind::PermissionResolved).then(|| "deny".into()),
+            ..Default::default()
+        });
+        model.apply(2, ModelEvent::Hook(&event), at)
+    };
+    decision(
+        &mut model,
+        Some("b"),
+        "first",
+        11,
+        HookKind::PermissionRequest,
+    );
+    decision(
+        &mut model,
+        Some("b"),
+        "first",
+        12,
+        HookKind::PermissionResolved,
+    );
+    decision(&mut model, None, "pending", 13, HookKind::PermissionRequest);
+    let mut tool = approval_event(HookKind::ToolStart, Some("a"), 14);
+    tool.facts.tool = Some(terax_control_protocol::hook::ToolInfo {
+        name: "Read".into(),
+        ..Default::default()
+    });
+    model.apply(2, ModelEvent::Hook(&tool), 14);
+    assert!(select(&model).is_none());
+    let stop = approval_event(HookKind::Stop, Some("a"), 15);
+    assert!(model
+        .apply(2, ModelEvent::Hook(&stop), 15)
+        .entities
+        .upsert
+        .is_empty());
+    let reply = decision(
+        &mut model,
+        None,
+        "pending",
+        16,
+        HookKind::PermissionResolved,
+    );
+    assert_eq!(reply.entities.upsert["2"]["session"]["state"], "working");
+    tool.at = 17;
+    model.apply(2, ModelEvent::Hook(&tool), 17);
+    assert_eq!(select(&model), Some(Some((HookKind::ToolStart, 17))));
+}
+
+#[test]
 fn resolved_conflict_needs_a_new_matching_observation_to_restore_session_facts() {
     use terax_control_protocol::hook::ToolInfo;
 

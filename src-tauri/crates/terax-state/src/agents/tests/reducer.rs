@@ -310,6 +310,27 @@ fn matching_tool_end_resumes_work_after_approval() {
 }
 
 #[test]
+fn a_stale_tool_end_cannot_answer_a_later_request_with_the_same_input() {
+    let mut run = working();
+    let mut end = run.event(Hook::ToolEnd, |facts| {
+        facts.tool = Some(ToolInfo {
+            name: "Bash".into(),
+            input_preview: "npm test".into(),
+            ..ToolInfo::default()
+        });
+    });
+    run.permission(None, "npm test", None);
+    for at in [end.at, run.at] {
+        end.at = at;
+        reduce_agent(&mut run.entry, ModelEvent::Hook(&end));
+        assert_eq!(pending_ids(&run), [None]);
+        assert_eq!(run.agent().state, State::NeedsApproval);
+    }
+    run.tool(Hook::ToolEnd, "Bash", "npm test", None);
+    assert_eq!(run.agent().state, State::Working);
+}
+
+#[test]
 fn trailing_tool_start_and_unrelated_tool_traffic_preserve_approval() {
     let mut run = pending();
     let since = run.agent().attention_since;
@@ -828,6 +849,24 @@ fn a_new_provider_session_drops_metadata_from_the_previous_session() {
     assert_eq!(agent.last_message, None);
     assert_eq!(agent.transcript_path, None);
     assert_eq!(agent.cwd, None);
+}
+
+#[test]
+fn a_delayed_replacement_cannot_discard_a_later_approval() {
+    for kind in [Hook::Prompt, Hook::SessionStart] {
+        let mut run = Run::default();
+        let mut old = run.event(kind, |f| f.session_id = Some("old".into()));
+        run.hook_with(Hook::SessionStart, |f| f.session_id = Some("new".into()));
+        run.permission(Some("pending"), "check", None);
+        let waiting = run.agent().clone();
+        for at in [old.at, run.at] {
+            old.at = at;
+            assert!(!reduce_agent(&mut run.entry, ModelEvent::Hook(&old)));
+            assert_eq!(run.agent(), &waiting);
+        }
+        assert!(run.hook_with(kind, |f| f.session_id = Some("next".into())));
+        assert_eq!(run.agent().session_id.as_deref(), Some("next"));
+    }
 }
 
 #[test]
