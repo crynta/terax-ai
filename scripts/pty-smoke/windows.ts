@@ -91,11 +91,14 @@ export class Output {
       const text = this.tail + this.decoder.decode(bytes);
       let cursor = 0;
       for (;;) {
+        if (this.last === "BYE") {
+          check(!text.includes("~", cursor), "Incomplete record or extra output after BYE");
+          this.tail = "";
+          return;
+        }
         const start = text.indexOf(recordStart, cursor);
         if (start < 0) {
-          const split = text.lastIndexOf("~");
-          const suffix = split < cursor ? "" : text.slice(split);
-          this.tail = recordStart.startsWith(suffix) ? suffix : "";
+          this.tail = text.slice(Math.max(cursor, text.length - recordStart.length + 1));
           return;
         }
         const end = text.indexOf("~", start + recordStart.length);
@@ -125,7 +128,6 @@ export class Output {
   };
 
   onExit = (code: number) => {
-    if (this.tail) this.failure ??= new Error("Incomplete record at terminal exit");
     if (this.last !== "BYE" || code !== 3) {
       this.failure ??= new Error("Child exited before its final record or with the wrong code");
     }
