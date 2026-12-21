@@ -116,7 +116,7 @@ const font = {
 await fonts.ensureMonoFontsLoaded();
 await document.fonts.ready;
 const metrics = await terminalVisuals.measureTerminalFont(font);
-const scale = window.devicePixelRatio;
+const initialScale = window.devicePixelRatio;
 
 // Pane size in CSS pixels: a whole number of cells with exact=1, else an equal share of the box.
 let paneWidth: number;
@@ -125,8 +125,8 @@ if (params.get("exact") === "1") {
   // The fit keeps a gutter free at the right of the grid (TERMINAL_RIGHT_GUTTER_CSS_PX); the exact
   // pane holds the gutter too, so its grid still reaches the scissor edge.
   paneWidth =
-    (number("cols", 40) * metrics.deviceCellWidth + Math.round(terminalFit.TERMINAL_RIGHT_GUTTER_CSS_PX * scale)) / scale;
-  paneHeight = (number("rows", 12) * metrics.deviceCellHeight) / scale;
+    (number("cols", 40) * metrics.deviceCellWidth + Math.round(terminalFit.TERMINAL_RIGHT_GUTTER_CSS_PX * initialScale)) / initialScale;
+  paneHeight = (number("rows", 12) * metrics.deviceCellHeight) / initialScale;
 } else {
   paneWidth = (number("w", 1000) - gap * (gridCols - 1)) / gridCols;
   paneHeight = (number("h", 640) - gap * (gridRows - 1)) / gridRows;
@@ -138,7 +138,7 @@ const core = getGhosttyCoreRuntime();
 const encoder = new TextEncoder();
 const panes: Array<{
   host: HTMLElement;
-  surface: InstanceType<typeof WebGpuTerminalSurface>;
+  surface: Awaited<ReturnType<typeof WebGpuTerminalSurface.create>>;
   write: (text: string) => void;
 }> = [];
 const dividers: HTMLElement[] = [];
@@ -206,11 +206,10 @@ const frames = (count = 2) =>
 async function settle(): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
     await frames(2);
-    const pending = panes.reduce(
-      (sum, pane) => sum + ((pane.surface.diagnostics() as { pendingGlyphs?: number }).pendingGlyphs ?? 0),
-      0,
-    );
-    if (pending === 0) break;
+    if (panes.every(({ surface }) => {
+      const stats = surface.diagnostics();
+      return !stats.pendingGlyphs && !stats.fit?.pending;
+    })) break;
   }
   await frames(3);
 }

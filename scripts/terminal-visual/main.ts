@@ -85,7 +85,8 @@ if ("gpu" in navigator) installReadbackHooks();
 // the harness read the last frame back with readPixels.
 let webglContext: WebGL2RenderingContext | null = null;
 {
-  const getContext = HTMLCanvasElement.prototype.getContext;
+  const getContext: (kind: string, options?: unknown) => RenderingContext | null =
+    HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext = function (
     this: HTMLCanvasElement,
     kind: string,
@@ -93,14 +94,14 @@ let webglContext: WebGL2RenderingContext | null = null;
   ) {
     const context = getContext.call(
       this,
-      kind as "webgl2",
+      kind,
       kind === "webgl2"
         ? { ...(options as object), preserveDrawingBuffer: true }
-        : (options as WebGLContextAttributes),
+        : options,
     );
-    if (kind === "webgl2") webglContext = context as WebGL2RenderingContext;
+    if (kind === "webgl2") webglContext = context as WebGL2RenderingContext | null;
     return context;
-  } as typeof getContext;
+  } as typeof HTMLCanvasElement.prototype.getContext;
 }
 
 const [
@@ -366,8 +367,8 @@ async function settle(): Promise<void> {
   }
   for (let attempt = 0; attempt < 200; attempt += 1) {
     await frames(2);
-    const pending = (surface.diagnostics() as { pendingGlyphs?: number }).pendingGlyphs ?? 0;
-    if (pending === 0) break;
+    const stats = surface.diagnostics();
+    if (!stats.pendingGlyphs && !stats.fit?.pending) break;
   }
   // The pane keeps its background over the canvas until the first GPU frame
   // completes. Animation callbacks alone can run ahead of a software adapter.
@@ -402,7 +403,7 @@ if (searchTerm) {
 }
 await settle();
 
-type Capture = { width: number; height: number; rgba: Uint8Array };
+type Capture = { width: number; height: number; rgba: Uint8Array<ArrayBuffer> };
 
 function captureMetrics() {
   const metrics = terminalVisuals.metricsForScale(surfaceOptions.metrics, terminalVisuals.devicePixelScale());

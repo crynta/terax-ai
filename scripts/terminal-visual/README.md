@@ -9,6 +9,11 @@ display ratios the machine does not have.
 
 ## Compositor scaling regression
 
+To catch stale measurements after a resize, the runner changes the emulated ratio
+from 1 to 1.5 on an open page. It checks grid dimensions and colours on both
+renderers and compares each split viewport with its DOM box. Moving the window
+between physical displays still needs a desktop test.
+
 ```sh
 pnpm exec playwright install chromium --no-shell
 pnpm test:terminal-scaling
