@@ -320,6 +320,15 @@ fn canonical_file(workspace: &WorkspaceEnv, raw: &str) -> Option<(String, String
 }
 
 impl FsWatchState {
+    #[cfg(all(test, windows))]
+    pub(crate) fn idle_for_test(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        self.taps.read().unwrap().is_empty()
+            && inner
+                .as_ref()
+                .is_none_or(|running| running.shared.set.lock().unwrap().is_empty())
+    }
+
     fn with_running<T>(
         &self,
         app: &AppHandle,

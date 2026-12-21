@@ -175,13 +175,29 @@ fn external_changes_reach_live_scm_and_working_diffs() {
     while receive.recv_timeout(Duration::from_secs(1)).is_ok() {
         assert!(Instant::now() < deadline, "directory swap never settled");
     }
+    std::fs::write(sibling.join("previous/file.txt"), "moved\n").unwrap();
+    assert!(
+        matches!(
+            receive.recv_timeout(Duration::from_secs(1)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ),
+        "the old directory still sends events to the checkout"
+    );
     let mut existing = std::fs::OpenOptions::new()
         .write(true)
         .open(repo.root.join(nested))
         .unwrap();
     std::io::Write::write_all(&mut existing, b"edited\n").unwrap();
     drop(existing);
-    changed("worktree");
+    let update = receive
+        .recv_timeout(WAIT)
+        .expect("missed edit in replacement directory");
+    assert_eq!(update["repo"], watch.repo);
+    assert!(update["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|k| k == "worktree"));
     expect_status(&stream, "other", 0, 2);
     let update =
         operations::diff_content(&registry, &repo.path(), nested, false, None, &repo.ws).unwrap();
@@ -191,6 +207,14 @@ fn external_changes_reach_live_scm_and_working_diffs() {
     scm::unsubscribe_decorations(handle, &id, "test");
     assert!(watches.lock().link.is_none());
     assert!(watches.lock().counts.is_empty());
+    let deadline = Instant::now() + WAIT;
+    while !app.state::<FsWatchState>().idle_for_test() {
+        assert!(
+            Instant::now() < deadline,
+            "directory watches or taps leaked"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     app.unlisten(listener);
     println!(
         "100 writes, {} burst events, none during idle, zero subscriptions left",

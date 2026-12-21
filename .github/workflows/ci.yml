@@ -213,6 +213,7 @@ jobs:
 
       - name: Check live Git readers on Windows
         if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        timeout-minutes: 5
         working-directory: src-tauri
         run: cargo nextest run --locked -p terax --no-capture --no-tests fail --run-ignored ignored-only -E 'test(external_changes_reach_live_scm_and_working_diffs)'
 
