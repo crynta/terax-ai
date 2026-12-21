@@ -304,6 +304,15 @@ class Measurements(unittest.TestCase):
 
 
 class Profiles(unittest.TestCase):
+    def test_run_requires_the_full_flag(self):
+        with (patch("windows.exclusive_lab", side_effect=AssertionError("unexpected setup")),
+              patch("sys.stderr")):
+            for flag in ("--r", "--ru"):
+                with self.subTest(flag=flag), patch("sys.argv", ["windows.py", flag, "--scenario", "idle"]):
+                    with self.assertRaises(SystemExit) as error:
+                        windows.main()
+                    self.assertEqual(error.exception.code, 2)
+
     @patch("windows_profile.ctypes.windll", create=True)
     def test_only_a_loopback_network_qualifies(self, dll):
         other = Adapter(length=ctypes.sizeof(Adapter), kind=6, status=2)

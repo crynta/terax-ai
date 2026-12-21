@@ -153,7 +153,7 @@ def measure(binary, head, root, node, git, scenario):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--run", action="store_true", required=True, help="Build and run the Windows lab")
     parser.add_argument("--scenario", choices=SCENARIOS, required=True)
     parser.add_argument("--mode", choices=MODES, default="native")
