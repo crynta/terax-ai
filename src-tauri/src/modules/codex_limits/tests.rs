@@ -44,6 +44,26 @@ fn a_sparse_percentage_preserves_a_known_duration_without_inventing_a_reset() {
 }
 
 #[test]
+fn a_delayed_read_replays_only_same_tick_events_received_after_dispatch() {
+    let mut limits = Limits::default();
+    let earlier = json!({"rateLimits": {"limitId": "a", "primary": {"usedPercent": 10}}});
+    let later = json!({"rateLimits": {"limitId": "a", "secondary": {"usedPercent": 25}}});
+    let result = json!({"rateLimits": {"limitId": "a", "primary": null,
+        "secondary": {"usedPercent": 5, "resetsAt": 3}}});
+
+    assert!(feed(&mut limits, UPDATED, 1000, &earlier));
+    let dispatched_at = 1000;
+    assert!(feed(&mut limits, UPDATED, 1000, &later));
+    assert!(feed(&mut limits, READ, dispatched_at, &result));
+
+    let bucket = limits.primary().unwrap();
+    assert!(bucket.primary.is_none());
+    let secondary = bucket.secondary.unwrap();
+    assert_eq!(secondary.used_percent, 25);
+    assert_eq!(secondary.resets_at_secs, Some(3));
+}
+
+#[test]
 fn delayed_reads_respect_intermediate_window_changes() {
     let body = |primary| json!({"rateLimits": {"limitId": "a", "primary": primary}});
     let result = body(json!({"usedPercent": 10, "windowDurationMins": 15, "resetsAt": 10}));
