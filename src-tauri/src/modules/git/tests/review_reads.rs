@@ -3,6 +3,63 @@ use crate::modules::git::testutil::{git_in, scratch, TestRepo};
 use crate::modules::git::utils::display_path;
 
 #[test]
+fn a_timestamp_change_neither_invalidates_review_nor_rewrites_the_index() {
+    let repo = TestRepo::new();
+    repo.write("other", "before\n");
+    repo.commit_all("two tracked files");
+    let path = "README.md";
+    let index = repo.root.join(".git/index");
+    let bytes = std::fs::read(&index).unwrap();
+    let stamp = file_stamp(&index).unwrap();
+    let file = std::fs::File::options()
+        .write(true)
+        .open(repo.root.join(path))
+        .unwrap();
+    file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800))
+        .unwrap();
+    drop(file);
+    for scope in [GitDiffScope::Unstaged, GitDiffScope::Uncommitted] {
+        repo.write("other", "changed\n");
+        let summary = diff_summary(&repo.registry, &repo.path(), &scope, &repo.ws).unwrap();
+        assert!(!summary.truncated);
+        assert_eq!(summary.files.len(), 1);
+        assert_eq!(summary.files[0].path, "other");
+        assert_eq!(summary.files[0].added, 1);
+        let clean = diff_file(
+            &repo.registry,
+            &repo.path(),
+            &scope,
+            path,
+            None,
+            true,
+            &repo.ws,
+        )
+        .unwrap();
+        assert!(clean.unchanged && !clean.truncated);
+        repo.write("other", "before\n");
+        let clean = diff_summary(&repo.registry, &repo.path(), &scope, &repo.ws).unwrap();
+        assert!(!clean.truncated && clean.files.is_empty());
+        assert!(file_stamp(&index).unwrap() == stamp);
+        assert_eq!(std::fs::read(&index).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn a_moving_head_invalidates_a_live_comparison_even_if_the_index_stays_put() {
+    let repo = TestRepo::new();
+    let previous = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["commit", "--allow-empty", "-qm", "new head"]);
+    let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let scope = resolve_scope(&root, &GitDiffScope::Uncommitted).unwrap();
+    let read = ReviewRead::start(&root, &scope, None).unwrap();
+    let staged = resolve_scope(&root, &GitDiffScope::Staged).unwrap();
+    let file = ReviewRead::start(&root, &staged, Some("README.md")).unwrap();
+    repo.git(&["update-ref", "HEAD", previous.trim()]);
+    assert!(read.finish(()).is_err());
+    assert!(file.finish(()).is_err());
+}
+
+#[test]
 fn an_unstaged_edit_after_a_staged_rename_uses_the_new_index_path() {
     let repo = TestRepo::new();
     let name = "renamed file.md";
