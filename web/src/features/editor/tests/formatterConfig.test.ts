@@ -89,6 +89,10 @@ it("keeps POSIX assignments only in command position", () => {
     "LANG=C FILE='my file.ts' wrapper",
   );
   expect(custom("fmt FILE={file}")).toBe("fmt 'FILE=my file.ts'");
+  expect(custom('{ FILE="{file}" wrapper; }')).toBe(
+    "{ FILE='my file.ts' wrapper; }",
+  );
+  expect(custom("fmt { FILE={file}")).toBe("fmt { 'FILE=my file.ts'");
   expect(custom("fmt && FILE={file} wrapper")).toBe(
     "fmt && FILE='my file.ts' wrapper",
   );

@@ -130,7 +130,8 @@ function fillTemplate(template: string, path: string, windows: boolean) {
       } else {
         result += word;
       }
-      if (word && !assignment) commandStart = false;
+      if (word && !assignment && (windows || word !== "{"))
+        commandStart = false;
       if (/[\n;&|(]/.test(c)) commandStart = true;
       result += c;
       start = i + 1;
