@@ -335,6 +335,8 @@ impl Push {
         let receipt = self.receipt(out)?;
         if self.set_upstream || receipt != Receipt::Updated {
             self.verify_destination(repo)?;
+        } else {
+            self.check_urls(repo).map_err(|_| unconfirmed())?;
         }
         self.verify_refs(repo, before, false)?;
         if self.set_upstream {
@@ -433,7 +435,7 @@ impl Push {
         }
     }
 
-    pub fn check_destination(&self, repo: &ResolvedGitDirectory) -> Result<Option<String>> {
+    fn check_urls(&self, repo: &ResolvedGitDirectory) -> Result<()> {
         let remote = self.remote.as_str();
         for args in [
             &["remote", "get-url", "--push", "--all", "--", remote][..],
@@ -450,6 +452,12 @@ impl Push {
                 ));
             }
         }
+        Ok(())
+    }
+
+    pub fn check_destination(&self, repo: &ResolvedGitDirectory) -> Result<Option<String>> {
+        self.check_urls(repo)?;
+        let remote = self.remote.as_str();
         let name = format!("refs/heads/{}", self.destination);
         let remote_head = format!("refs/remotes/{name}/HEAD");
         let out = super::run_git(
@@ -639,7 +647,12 @@ fn published_ref(settings: &str, remote: &str, branch: &str) -> Option<String> {
             continue;
         }
         let spec = value.strip_prefix('+').unwrap_or(value);
-        let (from, to) = spec.split_once(':')?;
+        let Some((from, to)) = spec.split_once(':') else {
+            continue;
+        };
+        if to.is_empty() && matched.is_some() {
+            continue;
+        }
         let reference = if let Some(name) = wildcard(from, &source) {
             let (left, right) = to.split_once('*')?;
             format!("{left}{name}{right}")
@@ -683,12 +696,16 @@ fn push_branch(
         )
     };
     let push_key = format!("remote.{remote}.push");
+    let merge_key = format!("branch.{local}.merge");
+    let mut merges = 0;
     let mut mode = "simple";
     let mut custom = None;
     for entry in settings.split_terminator('\0') {
         let (key, value) = entry.split_once('\n').ok_or_else(unsupported)?;
         if key == "push.default" {
             mode = value;
+        } else if key == merge_key {
+            merges += 1;
         } else if key == push_key {
             if custom.is_some() || value.starts_with('+') {
                 return Err(unsupported());
@@ -715,6 +732,7 @@ fn push_branch(
         match mode.to_ascii_lowercase().as_str() {
             "current" => return Ok(local.into()),
             "simple" if remote != tracking_remote => return Ok(local.into()),
+            "simple" | "upstream" | "tracking" if merges != 1 => return Err(unsupported()),
             "simple" if tracking_branch.strip_prefix("refs/heads/") == Some(local) => {
                 tracking_branch
             }

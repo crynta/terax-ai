@@ -436,6 +436,16 @@ fn a_tracked_push_cannot_choose_the_first_of_two_merge_branches() {
         assert_eq!(git_in(&remote, &["rev-parse", "refs/heads/main"]), existing);
         assert_eq!(git_in(&remote, &["for-each-ref", "refs/heads/peer"]), "");
     }
+    repo.git(&["config", "push.default", "current"]);
+    assert!(
+        operations::push(&repo.registry, &repo.path(), false, &repo.ws)
+            .unwrap()
+            .pushed
+    );
+    assert_eq!(
+        git_in(&remote, &["rev-parse", "refs/heads/main"]),
+        repo.git(&["rev-parse", "HEAD"])
+    );
 }
 
 #[test]
