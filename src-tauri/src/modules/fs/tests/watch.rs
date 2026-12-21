@@ -35,6 +35,47 @@ fn registration(on_sync: impl FnMut() + Send + 'static) -> (Running, mpsc::Recei
 
 #[cfg(not(target_os = "macos"))]
 #[test]
+fn a_missing_directory_invalidates_open_files_without_reading_a_replacement() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let dir = root.join("folder");
+    let file = dir.join("tracked.txt");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(&file, "old").unwrap();
+    let (mut running, _rx) = registration(|| {});
+    let mut set = running.shared.set.lock().unwrap();
+    assert!(set.add_dir(to_canon(&dir), dir.clone()));
+    assert!(set.add_file(to_canon(&dir), to_canon(&file), FileStamp::of(&file)));
+    drop(set);
+    std::fs::rename(&dir, root.join("previous")).unwrap();
+    let (tx, _events) = mpsc::channel();
+    running.backend = Box::new(
+        portable::Notify::new(Sink {
+            tx,
+            dirs: Default::default(),
+            index: Default::default(),
+        })
+        .unwrap(),
+    );
+    let mut pending = Pending::default();
+    pending.merge(Batch {
+        subtrees: vec![to_canon(&dir)],
+        dirs: vec![to_canon(&dir)],
+        ..Batch::default()
+    });
+    running.rewatch(&mut pending);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("previous"), &dir).unwrap();
+    let changes = resolve_changes_with(pending, &running.shared, &|_| {
+        panic!("a retired path must not be scanned")
+    });
+    assert!(changes.report.contains(&to_canon(&file)));
+    assert!(changes.report.contains(&to_canon(&dir)));
+    assert_eq!(changes.touched, [to_canon(&dir)]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
 fn nested_replacements_only_rearm_live_directories_once() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = calls.clone();

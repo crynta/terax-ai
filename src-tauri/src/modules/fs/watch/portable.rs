@@ -143,6 +143,19 @@ mod tests {
     use notify::event::{DataChange, Flag, RenameMode};
 
     #[test]
+    fn a_registered_child_does_not_invent_a_touch_in_another_checkout() {
+        let dirs: DirSet = ["/repo", "/repo/ignored"]
+            .into_iter()
+            .map(|s| s.as_bytes().to_vec())
+            .collect();
+        let event = Event::new(EventKind::Remove(notify::event::RemoveKind::Folder))
+            .add_path("/repo/ignored".into());
+        let batch = changes(&event, &dirs);
+        assert!(batch.dirs.is_empty());
+        assert_eq!(batch.subtrees, ["/repo/ignored"]);
+    }
+
+    #[test]
     fn only_structural_events_for_registered_directories_replace_watches() {
         let dirs: DirSet = ["/repo", "/repo/old", "/repo/new"]
             .into_iter()

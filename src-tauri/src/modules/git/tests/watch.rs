@@ -10,10 +10,13 @@ pub(super) struct FakeHost {
     events: Arc<Mutex<Vec<Event>>>,
     before_watch: Arc<Mutex<Option<WatchAction>>>,
     refuse: Arc<std::sync::atomic::AtomicBool>,
+    coverage_checks: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Host for FakeHost {
     fn covers(&self, dir: &Path) -> bool {
+        self.coverage_checks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.watched.lock().unwrap().contains(dir)
     }
 
@@ -100,6 +103,52 @@ fn subscribing_watches_the_tree_git_dirs_and_refs_and_unsubscribing_releases_eve
     assert!(
         host.watched.lock().unwrap().is_empty(),
         "no subscribers, no OS watches"
+    );
+}
+
+#[test]
+fn replacing_a_large_subtree_confines_discovery_and_preserves_partial_coverage() {
+    let repo = TestRepo::new();
+    let root = repo.root.join("src");
+    let mut keys = vec![to_canon(&root)];
+    for i in 0..MAX_RESCANS_PER_FLUSH {
+        let child = root.join(format!("dir{i}"));
+        std::fs::create_dir_all(&child).unwrap();
+        keys.push(to_canon(child));
+    }
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    assert!(!engine.subscribe(key.clone(), layout.clone()).truncated);
+    let uncovered = root.join("dir1");
+    assert!(host.watched.lock().unwrap().remove(&uncovered));
+    let new = root.join("dir2/new/deep");
+    std::fs::create_dir_all(&new).unwrap();
+    let outside = repo.root.join("unrelated");
+    std::fs::create_dir(&outside).unwrap();
+    let dirs: Vec<_> = keys.iter().map(String::as_str).collect();
+    engine.flush(touched(&dirs));
+    assert_eq!(events(&host), [vec!["worktree"]]);
+    assert_eq!(engine.resyncs, 0);
+    let watched = host.watched.lock().unwrap();
+    assert!(watched.contains(&new));
+    assert!(!watched.contains(&outside));
+    drop(watched);
+    assert!(engine.subscribe(key, layout).truncated);
+    assert!(engine.editor_saved(&uncovered));
+}
+
+#[test]
+fn ordinary_edits_do_not_rebuild_watch_coverage() {
+    let repo = TestRepo::new();
+    repo.write("src/file", "before\n");
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    assert!(engine.subscribe(key, layout).watching);
+    let dir = to_canon(repo.root.join("src"));
+    engine.flush(touched(&[&dir]));
+    assert_eq!(events(&host), [vec!["worktree"]]);
+    assert_eq!(
+        host.coverage_checks
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
     );
 }
 
