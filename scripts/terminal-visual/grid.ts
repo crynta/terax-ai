@@ -281,6 +281,8 @@ async function post(name: string, body: BodyInit): Promise<void> {
 
 const stage = document.querySelector("#stage") as HTMLElement;
 function describe() {
+  const scale = terminalVisuals.devicePixelScale();
+  const { deviceCellWidth, deviceCellHeight } = panes[0].surface.diagnostics();
   const area = stage.getBoundingClientRect();
   const origin = { x: Math.round(area.left * scale), y: Math.round(area.top * scale) };
   const rectOf = (element: HTMLElement) => {
@@ -294,7 +296,7 @@ function describe() {
   return {
     dpr: window.devicePixelRatio,
     clear: theme.background,
-    cell: { width: metrics.deviceCellWidth, height: metrics.deviceCellHeight },
+    cell: { width: deviceCellWidth, height: deviceCellHeight },
     panes: panes.map((pane) => {
       const stats = pane.surface.diagnostics() as unknown as {
         viewport: unknown;

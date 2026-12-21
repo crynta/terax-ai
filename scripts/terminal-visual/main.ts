@@ -161,7 +161,7 @@ stage("fonts");
 await fonts.ensureMonoFontsLoaded();
 await document.fonts.ready;
 stage("measure");
-const metrics = await terminalVisuals.measureTerminalFont(font);
+const initialMetrics = await terminalVisuals.measureTerminalFont(font);
 stage("model");
 const core = getGhosttyCoreRuntime();
 const model = await core.createModel({
@@ -182,7 +182,7 @@ const model = await core.createModel({
 stage("surface");
 const surfaceOptions = {
   model,
-  metrics,
+  metrics: initialMetrics,
   theme: theme as never,
   cursorBlink: params.get("blink") === "1",
   cursorStyle: (params.get("cursor") as "block" | "bar" | "underline") ?? "block",
@@ -213,6 +213,7 @@ surface.setFocused(true);
 // (`TerminalFontSpec.symbols`); so does the harness.
 fonts.subscribeSymbolFonts(async () => {
   const next = await terminalVisuals.measureTerminalFont({ ...font, symbols: fonts.symbolFontEpoch() });
+  surfaceOptions.metrics = next;
   surface.setFontMetrics(next);
 });
 
@@ -403,14 +404,33 @@ await settle();
 
 type Capture = { width: number; height: number; rgba: Uint8Array };
 
+function captureMetrics() {
+  const metrics = terminalVisuals.metricsForScale(surfaceOptions.metrics, terminalVisuals.devicePixelScale());
+  const cell = surface.cellSize();
+  if (cell.width !== metrics.cellWidth || cell.height !== metrics.cellHeight) {
+    throw new Error("Wait for the terminal to adopt the new display scale");
+  }
+  return metrics;
+}
+
 // Reads the pane's part of the window canvas in the most recent frame.
-async function captureFrame(): Promise<Capture> {
-  if (surfaceKind === "webgl") return captureWebGl();
+async function captureFrame(metrics = captureMetrics()): Promise<Capture> {
+  const { cols, rows } = surface.diagnostics();
+  const width = cols * metrics.deviceCellWidth;
+  const height = rows * metrics.deviceCellHeight;
+  if (!width || !height) throw new Error("No terminal grid to capture");
+  if (surfaceKind === "webgl") return captureWebGl(width, height);
   const wait = new Promise<GPUTexture>((resolve) => {
     readback.pending.push(resolve);
   });
   surface.setTheme(theme as never);
   const texture = await wait;
+  const viewport = surface.diagnostics().viewport;
+  const x0 = viewport?.x ?? 0;
+  const y0 = viewport?.y ?? 0;
+  if (x0 < 0 || y0 < 0 || x0 + width > texture.width || y0 + height > texture.height) {
+    throw new Error("The WebGPU texture does not contain the whole terminal grid");
+  }
   const device = readback.device as GPUDevice;
   const bytesPerRow = Math.ceil((texture.width * 4) / 256) * 256;
   const buffer = device.createBuffer({
@@ -422,17 +442,6 @@ async function captureFrame(): Promise<Capture> {
   device.queue.submit([commands.finish()]);
   await buffer.mapAsync(GPUMapMode.READ);
   const source = new Uint8Array(buffer.getMappedRange());
-  // The canvas is shared by every pane of the window: keep the pane's grid area only, which is
-  // what its own canvas held before the window canvas existed.
-  const stats = surface.diagnostics() as unknown as {
-    viewport: { x: number; y: number } | null;
-    cols: number;
-    rows: number;
-  };
-  const x0 = stats.viewport?.x ?? 0;
-  const y0 = stats.viewport?.y ?? 0;
-  const width = Math.min(texture.width - x0, stats.cols * metrics.deviceCellWidth);
-  const height = Math.min(texture.height - y0, stats.rows * metrics.deviceCellHeight);
   const rgba = new Uint8Array(width * height * 4);
   const bgra = texture.format.startsWith("bgra");
   for (let y = 0; y < height; y += 1) {
@@ -451,13 +460,14 @@ async function captureFrame(): Promise<Capture> {
 }
 
 // Reads the WebGL renderer's last frame (top row first).
-function captureWebGl(): Capture {
+function captureWebGl(width: number, height: number): Capture {
   const gl = webglContext;
   if (!gl) throw new Error("no WebGL context to read back");
-  const width = gl.drawingBufferWidth;
-  const height = gl.drawingBufferHeight;
+  if (width > gl.drawingBufferWidth || height > gl.drawingBufferHeight) {
+    throw new Error("The WebGL buffer does not contain the whole terminal grid");
+  }
   const flipped = new Uint8Array(width * height * 4);
-  gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, flipped);
+  gl.readPixels(0, gl.drawingBufferHeight - height, width, height, gl.RGBA, gl.UNSIGNED_BYTE, flipped);
   const rgba = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y += 1) {
     rgba.set(
@@ -524,7 +534,8 @@ const api = {
    */
   async glyphCheck(name: string) {
     await settle();
-    const [check, frame] = await Promise.all([import("./glyphCheck"), captureFrame()]);
+    const metrics = captureMetrics();
+    const [check, frame] = await Promise.all([import("./glyphCheck"), captureFrame(metrics)]);
     const geometry = {
       cellWidth: metrics.deviceCellWidth,
       cellHeight: metrics.deviceCellHeight,
@@ -595,10 +606,11 @@ const api = {
    */
   async spriteCheck(name: string) {
     await settle();
+    const metrics = captureMetrics();
     const [sprites, check, frame] = await Promise.all([
       import("./spritePattern"),
       import("./spriteCheck"),
-      captureFrame(),
+      captureFrame(metrics),
     ]);
     const geometry = {
       cellWidth: metrics.deviceCellWidth,
