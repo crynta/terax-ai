@@ -892,3 +892,72 @@ fn identical_ids_from_distinct_providers_do_not_share_metadata() {
     assert!(!run.hook_with(Hook::Stop, |facts| facts.session_id = Some("same".into())));
     assert_eq!(run.agent().agent, "codex");
 }
+
+#[test]
+fn retired_stop_and_end_cannot_claim_an_anonymous_replacement() {
+    let mut run = Run::default();
+    run.hook_with(Hook::SessionStart, |f| f.session_id = Some("old".into()));
+    run.hook(Hook::SessionStart);
+    run.permission(Some("d1"), "check", None);
+    assert_eq!(run.agent().session_id, None);
+    assert_eq!(pending_ids(&run), [Some("d1")]);
+    let before = run.agent().clone();
+    for kind in [Hook::Stop, Hook::SessionEnd] {
+        assert!(!run.hook_with(kind, |f| f.session_id = Some("old".into())));
+        assert_eq!(run.agent(), &before);
+    }
+    assert!(run.hook_with(Hook::Prompt, |f| f.session_id = Some("new".into())));
+    assert_eq!(run.agent().session_id.as_deref(), Some("new"));
+}
+
+#[test]
+fn conflicting_compaction_cannot_rebind_an_open_request() {
+    let mut run = Run::default();
+    run.hook_with(Hook::SessionStart, |f| {
+        f.session_id = Some("current".into())
+    });
+    run.hook_with(Hook::PermissionRequest, |f| {
+        f.session_id = Some("current".into());
+        f.permission = Some(PermissionInfo {
+            request_id: Some("d1".into()),
+            ..Default::default()
+        });
+    });
+    let before = run.agent().clone();
+    assert!(!run.hook_with(Hook::SessionStart, |f| {
+        f.reason = Some("compact".into());
+        f.session_id = Some("old".into());
+    }));
+    assert!(!run.hook_with(Hook::Stop, |f| f.session_id = Some("old".into())));
+    assert_eq!(run.agent(), &before);
+}
+
+#[test]
+fn a_late_broker_reply_cannot_relabel_the_replacement_provider() {
+    let mut run = pending();
+    let mut next = run.event(Hook::SessionStart, |f| {
+        f.session_id = Some("current".into());
+        f.cwd = Some("/current".into());
+    });
+    next.agent = AgentName::Codex;
+    assert!(reduce_agent(&mut run.entry, ModelEvent::Hook(&next)));
+    next.at += 1;
+    next.facts = HookFacts::new(Hook::PermissionRequest);
+    next.facts.permission = Some(PermissionInfo {
+        request_id: Some("d-2".into()),
+        ..Default::default()
+    });
+    assert!(reduce_agent(&mut run.entry, ModelEvent::Hook(&next)));
+    let before = run.agent().clone();
+    run.resolve(Some("d-1"), Some("deny"));
+    assert_eq!(run.agent(), &before);
+    assert_eq!(pending_ids(&run), [Some("d-2")]);
+
+    next.at -= 1;
+    next.facts.kind = Hook::PermissionResolved;
+    next.facts.permission.as_mut().unwrap().outcome = Some("deny".into());
+    assert!(reduce_agent(&mut run.entry, ModelEvent::Hook(&next)));
+    assert!(run.agent().pending_permissions.is_empty());
+    assert_eq!(run.agent().state, State::Working);
+    assert_eq!(run.agent().last_hook, before.last_hook);
+}

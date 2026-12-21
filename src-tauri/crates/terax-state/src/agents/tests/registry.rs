@@ -362,3 +362,233 @@ fn native_registration_binds_the_session_to_the_current_tab_and_pty() {
     model.close(5);
     assert!(model.managed_status(5, 10, "supervisor").is_none());
 }
+
+#[test]
+fn selected_session_requires_the_live_tab_and_exact_provider_identity() {
+    let mut model = WindowAgents::default();
+    let provider = Some(AgentName::Codex);
+    start(&mut model, 2);
+    let run = model.session_run(2, 10).unwrap();
+    assert!(model.session_run(2, 9).is_none());
+    let mut other = WindowAgents::default();
+    start(&mut other, 2);
+    assert!(other.selected_session(run, 12, 2, provider, None).is_none());
+    let facts = model.selected_session(run, 12, 2, provider, None).unwrap();
+    assert_eq!(facts.provenance, reducer::Provenance::Process);
+    assert_eq!(facts.session_id, None);
+    assert_eq!(facts.reported_cwd, None);
+    assert_eq!(facts.last_hook, None);
+    assert_eq!(facts.last_stop, None);
+    assert!(model.selected_session(run, 12, 1, provider, None).is_none());
+    assert!(model.selected_session(run, 11, 2, provider, None).is_none());
+    assert!(model.selected_session(run, 12, 2, None, None).is_none());
+    assert!(model
+        .selected_session(run, 12, 2, provider, Some("other"))
+        .is_none());
+    signal(&mut model, 2, Finished, 20);
+    let facts = model.selected_session(run, 12, 2, provider, None).unwrap();
+    assert_eq!(facts.provenance, reducer::Provenance::Osc);
+    assert_eq!(facts.last_stop, None);
+    signal(&mut model, 2, Exited, 21);
+    assert!(model.selected_session(run, 12, 2, provider, None).is_none());
+    // Even an identical wall-clock start on the same PTY belongs to a different run.
+    signal(&mut model, 2, Started, 10);
+    assert!(model.selected_session(run, 12, 2, provider, None).is_none());
+    let replacement = model.session_run(2, 10).unwrap();
+    assert!(model
+        .selected_session(replacement, 12, 2, provider, None)
+        .is_some());
+}
+
+#[test]
+fn regressing_hook_time_withholds_facts_without_suppressing_an_open_request() {
+    let mut model = WindowAgents::default();
+    model.open(2, Some(12), Some(3));
+    let mut event = AgentEvent {
+        pane_id: 12,
+        pty_id: 2,
+        agent: AgentName::Claude,
+        facts: HookFacts::new(HookKind::Prompt),
+        at: 20,
+    };
+    event.facts.session_id = Some("session".into());
+    model.apply(2, ModelEvent::Hook(&event), 10);
+    let run = model.session_run(2, 20).unwrap();
+    let select = |model: &WindowAgents| {
+        model
+            .selected_session(run, 12, 3, Some(AgentName::Claude), Some("session"))
+            .is_some()
+    };
+    assert!(select(&model));
+    event.at = 21;
+    event.facts = HookFacts::new(HookKind::SessionStart);
+    event.facts.reason = Some("compact".into());
+    model.apply(2, ModelEvent::Hook(&event), 11);
+    assert!(select(&model));
+    event.facts = HookFacts::new(HookKind::PermissionRequest);
+    event.facts.session_id = Some("session".into());
+    event.facts.permission = Some(PermissionInfo {
+        request_id: Some("request".into()),
+        ..Default::default()
+    });
+    event.at = 19;
+    let update = model.apply(2, ModelEvent::Hook(&event), 12);
+    let session = &update.entities.upsert["2"]["session"];
+    assert_eq!(session["pendingPermissions"][0]["requestId"], "request");
+    assert_eq!(session["state"], "needs-approval");
+    assert!(!select(&model));
+
+    event.at = 22;
+    event.facts = HookFacts::new(HookKind::SessionStart);
+    model.apply(2, ModelEvent::Hook(&event), 13);
+    assert!(!select(&model));
+    let current = model.session_run(2, 22).unwrap();
+    let facts = model
+        .selected_session(current, 12, 3, Some(AgentName::Claude), None)
+        .unwrap();
+    assert_eq!(facts.session_id, None);
+    assert_eq!(facts.last_hook, Some((HookKind::SessionStart, 22)));
+}
+
+#[test]
+fn selected_hook_facts_separate_local_changes_from_provider_reports() {
+    use terax_control_protocol::hook::{SubagentInfo, SubagentState, ToolInfo};
+
+    let mut model = WindowAgents::default();
+    model.open(2, Some(12), Some(3));
+    let mut event = AgentEvent {
+        pane_id: 12,
+        pty_id: 2,
+        agent: AgentName::Claude,
+        facts: HookFacts::new(HookKind::Prompt),
+        at: 10,
+    };
+    event.facts.session_id = Some("provider".into());
+    event.facts.cwd = Some("/project".into());
+    event.facts.message = Some("private prompt".into());
+    event.facts.transcript_path = Some("/private/transcript".into());
+    model.apply(2, ModelEvent::Hook(&event), 10);
+    let run = model.session_run(2, 10).unwrap();
+    event.at = 11;
+    event.facts = HookFacts::new(HookKind::ToolStart);
+    event.facts.tool = Some(ToolInfo {
+        name: "Read".into(),
+        input_preview: "private input".into(),
+        ..Default::default()
+    });
+    model.apply(2, ModelEvent::Hook(&event), 11);
+    event.at = 12;
+    event.facts = HookFacts::new(HookKind::SubagentStop);
+    event.facts.message = Some("private result".into());
+    event.facts.subagent = Some(SubagentInfo {
+        id: "worker".into(),
+        agent_type: "reviewer".into(),
+        state: SubagentState::Done,
+    });
+    model.apply(2, ModelEvent::Hook(&event), 12);
+    event.at = 13;
+    event.facts = HookFacts::new(HookKind::PermissionRequest);
+    event.facts.permission = Some(PermissionInfo {
+        request_id: Some("request".into()),
+        tool: "Write".into(),
+        input_preview: "private preview".into(),
+        ..Default::default()
+    });
+    let change = model.apply(2, ModelEvent::Hook(&event), 13);
+    let session = &change.entities.upsert["2"]["session"];
+    assert!(session.get("lastHook").is_none());
+    assert!(session.get("lastStop").is_none());
+    model.acknowledge(&[2], 14);
+    let provider = Some(AgentName::Claude);
+    let id = Some("provider");
+    assert!(model.selected_session(run, 12, 3, provider, None).is_none());
+    assert!(model
+        .selected_session(run, 12, 3, Some(AgentName::Codex), id)
+        .is_none());
+    assert_eq!(
+        model.selected_session(run, 12, 3, provider, id).unwrap(),
+        SessionFacts {
+            provider,
+            session_id: id,
+            provenance: reducer::Provenance::Hook,
+            reported_cwd: Some("/project"),
+            state: AgentState::NeedsApproval,
+            waiting_reason: Some(reducer::WaitingReason::Permission),
+            activity: Activity::Idle,
+            state_updated_at: 13,
+            last_hook: Some((HookKind::PermissionRequest, 13)),
+            last_stop: None,
+            current_tool: Some("Read"),
+            workers: vec![("worker", reducer::SubagentState::Done)],
+            pending_permissions: vec![PendingRequest {
+                request_id: Some("request"),
+                tool: "Write",
+                at: 13,
+            }],
+        }
+    );
+
+    event.at = 15;
+    event.facts.kind = HookKind::PermissionResolved;
+    event.facts.permission.as_mut().unwrap().outcome = Some("allow".into());
+    model.apply(2, ModelEvent::Hook(&event), 15);
+    let facts = model.selected_session(run, 12, 3, provider, id).unwrap();
+    assert!(facts.pending_permissions.is_empty());
+    assert_eq!(facts.state_updated_at, 15);
+    assert_eq!(facts.last_hook, Some((HookKind::PermissionRequest, 13)));
+
+    event.at = 16;
+    event.facts = HookFacts::new(HookKind::StopFailure);
+    model.apply(2, ModelEvent::Hook(&event), 16);
+    model.acknowledge(&[2], 17);
+    let facts = model.selected_session(run, 12, 3, provider, id).unwrap();
+    assert_eq!(facts.state, AgentState::Idle);
+    assert_eq!(facts.state_updated_at, 17);
+    assert_eq!(facts.last_hook, Some((HookKind::StopFailure, 16)));
+    assert_eq!(facts.last_stop, Some((AgentState::Error, 16)));
+    assert!(facts.current_tool.is_none() && facts.workers.is_empty());
+    event.at = 18;
+    event.facts = HookFacts::new(HookKind::SessionEnd);
+    model.apply(2, ModelEvent::Hook(&event), 18);
+    assert!(model.selected_session(run, 12, 3, provider, id).is_none());
+    event.at = 19;
+    event.facts = HookFacts::new(HookKind::ToolEnd);
+    model.apply(2, ModelEvent::Hook(&event), 19);
+    assert!(model.selected_session(run, 12, 3, provider, id).is_none());
+}
+
+#[test]
+fn conflicting_approval_signals_attention_but_withholds_session_facts() {
+    for kind in ["permission_prompt", "ToolPermission"] {
+        let mut model = WindowAgents::default();
+        model.open(2, Some(12), Some(3));
+        let mut event = AgentEvent {
+            pane_id: 12,
+            pty_id: 2,
+            agent: AgentName::Claude,
+            facts: HookFacts::new(HookKind::Stop),
+            at: 10,
+        };
+        event.facts.session_id = Some("old".into());
+        model.apply(2, ModelEvent::Hook(&event), 10);
+        let run = model.session_run(2, 10).unwrap();
+        event.at = 11;
+        event.facts = HookFacts::new(HookKind::Notification);
+        event.facts.session_id = Some("new".into());
+        event.facts.notification_type = Some(kind.into());
+        let update = model.apply(2, ModelEvent::Hook(&event), 11);
+        assert_eq!(
+            update.entities.upsert["2"]["session"]["state"],
+            "needs-approval"
+        );
+        assert_eq!(
+            update.notification.unwrap().target.kind,
+            NotificationKind::Attention
+        );
+        for id in ["old", "new"] {
+            assert!(model
+                .selected_session(run, 12, 3, Some(event.agent), Some(id))
+                .is_none());
+        }
+    }
+}

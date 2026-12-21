@@ -160,10 +160,36 @@ pub struct Agent {
     pub state_since: u64,
     pub attention_since: Option<u64>,
     #[serde(skip)]
+    #[specta(skip)]
+    pub(super) last_hook: Option<(HookKind, u64)>,
+    #[serde(skip)]
+    #[specta(skip)]
+    pub(super) last_stop: Option<(AgentState, u64)>,
+    #[serde(skip)]
     event_order: u64,
+    #[serde(skip)]
+    #[specta(skip)]
+    retired_session_id: Option<String>,
 }
 
 impl Agent {
+    fn conflicts_with(&self, event: &AgentEvent) -> bool {
+        self.provenance == Provenance::Hook
+            && (self.agent != event.agent.as_str()
+                || (self.retired_session_id.is_some()
+                    && self.retired_session_id == event.facts.session_id)
+                || matches!((&self.session_id, &event.facts.session_id),
+                    (Some(old), Some(new)) if old != new && !new.is_empty()))
+    }
+
+    pub(super) fn starts_new_session(&self, event: &AgentEvent) -> bool {
+        match event.facts.kind {
+            HookKind::SessionStart => event.facts.reason.as_deref() != Some("compact"),
+            HookKind::Prompt => self.conflicts_with(event),
+            _ => false,
+        }
+    }
+
     fn new(
         pty_id: u32,
         pane_id: Option<u32>,
@@ -193,7 +219,10 @@ impl Agent {
             updated_at: at,
             state_since: at,
             attention_since: None,
+            last_hook: None,
+            last_stop: None,
             event_order: 0,
+            retired_session_id: None,
         }
     }
 
@@ -307,18 +336,19 @@ impl Agent {
         });
     }
 
-    fn resolve_permission(&mut self, info: &PermissionInfo, at: u64) {
+    fn resolve_permission(&mut self, info: &PermissionInfo, at: u64) -> bool {
         let Some(id) = info.request_id.as_deref() else {
-            return;
+            return false;
         };
         let Some(index) = self
             .pending_permissions
             .iter()
             .position(|pending| pending.request_id.as_deref() == Some(id))
         else {
-            return;
+            return false;
         };
         self.pending_permissions.remove(index);
+        self.updated_at = at;
         let answered = matches!(
             info.outcome.as_deref(),
             Some("allow" | "deny" | "agent-gone")
@@ -326,6 +356,7 @@ impl Agent {
         if answered && self.pending_permissions.is_empty() {
             self.set_state(AgentState::Working, None, at);
         }
+        true
     }
 }
 
@@ -492,9 +523,41 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
     use AgentState as State;
     let facts = &event.facts;
     let at = event.at;
+    // A broker reply is scoped to its pending request and carries no session metadata.
+    if facts.kind == HookKind::PermissionResolved {
+        return current
+            .as_mut()
+            .zip(facts.permission.as_ref())
+            .is_some_and(|(agent, info)| agent.resolve_permission(info, at));
+    }
     let name = event.agent.as_str();
+    let previous = current
+        .as_ref()
+        .filter(|agent| agent.state != State::Exited && agent.provenance == Provenance::Hook);
+    let conflict = previous.is_some_and(|agent| agent.conflicts_with(event));
+    let starts_session = previous.is_some_and(|agent| agent.starts_new_session(event));
+    if conflict && !starts_session && facts.kind != HookKind::PermissionRequest {
+        let approval = facts.kind == HookKind::Notification
+            && previous
+                .and_then(|agent| {
+                    accepted_notification(facts.notification_type.as_deref(), agent.state)
+                })
+                .is_some_and(|effect| effect.state == State::NeedsApproval);
+        if !approval {
+            return false;
+        }
+    }
+    let replacement = previous.is_some_and(|agent| {
+        starts_session && (conflict || facts.session_id.is_none() || agent.session_id.is_none())
+    });
+    // Hook times are host wall time. A regression makes freshness uncertain, but cannot
+    // decide whether to discard an event or suppress a real permission request.
+    let uncertain = previous.is_some_and(|agent| {
+        (!starts_session && (conflict || agent.last_hook.is_none()))
+            || (!replacement && agent.last_hook.is_some_and(|(_, last)| at < last))
+    });
     let agent = match current {
-        Some(agent) if agent.state != State::Exited => agent,
+        Some(agent) if agent.state != State::Exited && !replacement => agent,
         entry => {
             let starts_run = matches!(
                 facts.kind,
@@ -507,27 +570,43 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             if !(starts_run || entry.is_none() && facts.kind == HookKind::Notification) {
                 return false;
             }
-            entry.insert(Agent::new(
+            // Retain one ID across anonymous starts from the same provider.
+            let retired = entry
+                .as_mut()
+                .filter(|old| replacement && facts.session_id.is_none() && old.agent == name)
+                .and_then(|old| old.session_id.take().or(old.retired_session_id.take()));
+            let agent = entry.insert(Agent::new(
                 event.pty_id,
                 Some(event.pane_id),
                 name,
                 Provenance::Hook,
                 State::Idle,
                 at,
-            ))
+            ));
+            agent.retired_session_id = retired;
+            agent
         }
     };
     agent.pane_id = Some(event.pane_id);
+    if agent.agent != name || facts.session_id.is_some() {
+        agent.retired_session_id = None;
+    }
     if agent.agent != name {
+        agent.session_id = None;
+        agent.last_prompt = None;
         agent.agent = name.into();
     }
     agent.provenance = Provenance::Hook;
-    if let (Some(previous), Some(next)) = (&agent.session_id, &facts.session_id) {
-        if previous != next && !next.is_empty() {
-            agent.last_message = None;
-            agent.transcript_path = None;
-            agent.cwd = None;
-        }
+    if conflict {
+        agent.last_message = None;
+        agent.transcript_path = None;
+        agent.cwd = None;
+    }
+    if facts.kind == HookKind::SessionEnd || uncertain {
+        agent.last_hook = None;
+        agent.last_stop = None;
+    } else {
+        agent.last_hook = Some((facts.kind, at));
     }
     update_text(&mut agent.session_id, &facts.session_id);
     update_text(&mut agent.transcript_path, &facts.transcript_path);
@@ -538,6 +617,7 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         HookKind::SessionStart => {
             if facts.reason.as_deref() != Some("compact") {
                 agent.quiet();
+                agent.last_stop = None;
                 agent.turn = 0;
                 agent.last_prompt = None;
                 agent.set_state(State::Idle, None, at);
@@ -562,11 +642,7 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             }
             agent.set_state(State::NeedsApproval, Some(WaitingReason::Permission), at);
         }
-        HookKind::PermissionResolved => {
-            if let Some(info) = &facts.permission {
-                agent.resolve_permission(info, at);
-            }
-        }
+        HookKind::PermissionResolved => unreachable!(),
         HookKind::Notification => {
             update_text(&mut agent.last_message, &facts.message);
             if let Some(effect) =
@@ -585,6 +661,9 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             } else {
                 (State::Done, None)
             };
+            if !uncertain {
+                agent.last_stop = Some((state, at));
+            }
             agent.set_state(state, reason, at);
         }
         HookKind::Interrupt | HookKind::SessionEnd => {
