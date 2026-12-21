@@ -220,6 +220,67 @@ fn a_resume_point_survives_a_failed_start_and_is_dropped_when_nothing_is_watched
 }
 
 #[test]
+fn failed_replacement_keeps_the_live_roots_and_exclusions_until_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("repo");
+    let refs = repo.join(".git/refs");
+    let sibling = root.path().join("repo-other");
+    std::fs::create_dir_all(&refs).unwrap();
+    std::fs::create_dir(&sibling).unwrap();
+    let repo = std::fs::canonicalize(repo).unwrap();
+    let refs = std::fs::canonicalize(refs).unwrap();
+    let sibling = std::fs::canonicalize(sibling).unwrap();
+    let mut fx = Fixture::new();
+    fx.watch_unsettled(&repo);
+    let active = fx.backend.stream.as_ref().unwrap().raw;
+    let spec = fx.backend.spec.clone().unwrap();
+    assert_eq!(spec.exclusions, vec![canon(&repo.join(".git"))]);
+
+    // An unrepresentable root deterministically fails conversion to a CFArray.
+    // The other roots must not be accepted as a partial replacement.
+    let bad = format!("{}/bad\0root", canon(root.path()));
+    fx.set.add_dir(bad.clone(), bad.clone().into());
+    fx.set.add_dir(canon(&refs), refs.clone());
+    fx.watch_unsettled(&sibling);
+    for _ in 0..2 {
+        assert_eq!(fx.backend.stream.as_ref().unwrap().raw, active);
+        assert_eq!(fx.backend.spec.as_ref(), Some(&spec));
+        assert!(fx.backend.covers(std::slice::from_ref(&repo)));
+        assert!(!fx.backend.covers(std::slice::from_ref(&sibling)));
+        assert!(!fx.backend.covers(std::slice::from_ref(&refs)));
+        assert!(!fx.backend.covers(&[repo.clone(), sibling.clone()]));
+        assert!(fx.backend.resume_from.is_some());
+        fx.backend.sync(&fx.set);
+    }
+
+    fx.set.remove_dir(&bad);
+    *fx.sink.dirs.write().unwrap() = Arc::new(fx.set.snapshot());
+    fx.backend.sync(&fx.set);
+    assert!(fx.backend.covers(&[repo, sibling, refs]));
+    assert_eq!(fx.backend.resume_from, None);
+}
+
+#[test]
+fn failed_start_without_any_usable_root_preserves_the_previous_stream() {
+    let root = tempfile::tempdir().unwrap();
+    let mut fx = Fixture::new();
+    fx.watch_unsettled(root.path());
+    let active = fx.backend.stream.as_ref().unwrap().raw;
+    let mut unavailable = WatchSet::default();
+    unavailable.add_dir("/bad\0root".into(), "/bad\0root".into());
+    fx.backend.sync(&unavailable);
+    assert_eq!(fx.backend.stream.as_ref().unwrap().raw, active);
+    assert!(fx
+        .backend
+        .covers(&[std::fs::canonicalize(root.path()).unwrap()]));
+
+    fx.backend.sync(&WatchSet::default());
+    assert!(fx.backend.stream.is_none());
+    assert!(fx.backend.spec.is_none());
+    assert!(fx.backend.resume_from.is_none());
+}
+
+#[test]
 fn unwatching_everything_stops_the_stream() {
     let root = tempfile::tempdir().unwrap();
     let mut fx = Fixture::new();
