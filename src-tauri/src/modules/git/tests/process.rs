@@ -35,6 +35,30 @@ fn inspection_disables_fsmonitor_as_an_empty_hook_path_for_git_2_23() {
 }
 
 #[test]
+fn literal_index_commands_clear_inherited_case_folding_only_in_the_child() {
+    use crate::modules::workspace::WorkspaceEnv;
+    for workspace in [
+        WorkspaceEnv::Local,
+        WorkspaceEnv::Wsl {
+            distro: "Ubuntu".into(),
+        },
+    ] {
+        for command in ["add", "reset", "rm", "status"] {
+            let mut args = vec![OsString::from(command)];
+            if command != "status" {
+                args.insert(0, "--literal-pathspecs".into());
+            }
+            harden_inspection(&mut args);
+            let child = super::build_git_command(&workspace, None, &args).unwrap();
+            let removed = child
+                .get_envs()
+                .any(|(name, value)| name == "GIT_ICASE_PATHSPECS" && value.is_none());
+            assert_eq!(removed, command != "status");
+        }
+    }
+}
+
+#[test]
 fn inherited_redirects_are_all_stripped_but_unrelated_config_is_kept() {
     let inherited = [
         "PATH",

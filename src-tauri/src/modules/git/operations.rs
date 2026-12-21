@@ -1381,6 +1381,98 @@ mod tests {
         assert_eq!(repo.read("report1.txt"), "other");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn unstage_validates_the_parent_but_leaves_the_recreated_link_alone() {
+        use crate::modules::git::testutil::{scratch, TestRepo};
+        use std::os::unix::fs::symlink;
+
+        let repo = TestRepo::new();
+        let (_keep, outside) = scratch();
+        let target = outside.join("target");
+        std::fs::write(&target, "untouched").unwrap();
+        repo.git(&["mv", "README.md", "renamed"]);
+        symlink(&target, repo.root.join("README.md")).unwrap();
+        symlink(&outside, repo.root.join("external")).unwrap();
+
+        let reset = |paths: &[String]| unstage(&repo.registry, &repo.path(), paths, &repo.ws);
+        let before = repo.git(&["ls-files", "-s", "-z"]);
+        assert!(reset(&["renamed".into(), "external/target".into()]).is_err());
+        assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
+
+        reset(&["renamed".into(), "README.md".into()]).unwrap();
+        assert!(repo.git(&["diff", "--cached", "--name-only"]).is_empty());
+        assert_eq!(
+            std::fs::read_link(repo.root.join("README.md")).unwrap(),
+            target
+        );
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "untouched");
+        assert_eq!(repo.read("renamed"), "# demo\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_records_the_link_instead_of_its_modified_target() {
+        let repo = crate::modules::git::testutil::TestRepo::new();
+        repo.write("README.md", "modified");
+        std::os::unix::fs::symlink("README.md", repo.root.join("link")).unwrap();
+        stage(&repo.registry, &repo.path(), &["link".into()], &repo.ws).unwrap();
+        assert_eq!(repo.staged("link"), "README.md");
+        assert_eq!(repo.staged("README.md"), "# demo\n");
+    }
+
+    #[test]
+    fn unstage_requires_all_staged_paths_at_a_file_directory_conflict() {
+        let repo = crate::modules::git::testutil::TestRepo::new();
+        repo.git(&["mv", "README.md", "renamed"]);
+        repo.write("README.md/other", "separate");
+        repo.git(&["add", "--", "README.md/other"]);
+        let reset = |paths: &[String]| unstage(&repo.registry, &repo.path(), paths, &repo.ws);
+        let before = repo.git(&["ls-files", "-s", "-z"]);
+        assert!(reset(&["renamed".into(), "README.md".into()]).is_err());
+        assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
+
+        reset(&[
+            "renamed".into(),
+            "README.md".into(),
+            "README.md/other".into(),
+        ])
+        .unwrap();
+        assert!(repo.git(&["diff", "--cached", "--name-only"]).is_empty());
+        assert_eq!(repo.read("README.md/other"), "separate");
+    }
+
+    #[test]
+    fn unstage_of_a_stale_name_cannot_remove_a_staged_child() {
+        use crate::modules::git::testutil::TestRepo;
+        for repo in [TestRepo::new(), TestRepo::unborn()] {
+            repo.write("old/other", "separate");
+            repo.git(&["add", "--", "old/other"]);
+            let before = repo.git(&["ls-files", "-s", "-z"]);
+            assert!(unstage(&repo.registry, &repo.path(), &["old".into()], &repo.ws).is_err());
+            assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
+        }
+    }
+
+    #[test]
+    fn unstage_of_a_deleted_child_cannot_remove_a_staged_parent() {
+        let repo = crate::modules::git::testutil::TestRepo::new();
+        repo.write("old/other", "child");
+        repo.commit_all("directory");
+        repo.git(&["rm", "old/other"]);
+        repo.write("old", "file");
+        repo.git(&["add", "old"]);
+        let before = repo.git(&["ls-files", "-s", "-z"]);
+        assert!(unstage(
+            &repo.registry,
+            &repo.path(),
+            &["old/other".into()],
+            &repo.ws
+        )
+        .is_err());
+        assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
+    }
+
     #[test]
     fn unstage_rename_keeps_other_index_entries() {
         let repo = crate::modules::git::testutil::TestRepo::new();
