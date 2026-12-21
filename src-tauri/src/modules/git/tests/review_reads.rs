@@ -2,6 +2,15 @@ use super::*;
 use crate::modules::git::testutil::{git_in, scratch, TestRepo};
 use crate::modules::git::utils::display_path;
 
+fn change_timestamp(repo: &TestRepo, path: &str) {
+    std::fs::File::options()
+        .write(true)
+        .open(repo.root.join(path))
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800))
+        .unwrap();
+}
+
 #[test]
 fn a_timestamp_change_neither_invalidates_review_nor_rewrites_the_index() {
     let repo = TestRepo::new();
@@ -11,13 +20,7 @@ fn a_timestamp_change_neither_invalidates_review_nor_rewrites_the_index() {
     let index = repo.root.join(".git/index");
     let bytes = std::fs::read(&index).unwrap();
     let stamp = file_stamp(&index).unwrap();
-    let file = std::fs::File::options()
-        .write(true)
-        .open(repo.root.join(path))
-        .unwrap();
-    file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800))
-        .unwrap();
-    drop(file);
+    change_timestamp(&repo, path);
     for scope in [GitDiffScope::Unstaged, GitDiffScope::Uncommitted] {
         repo.write("other", "changed\n");
         let summary = diff_summary(&repo.registry, &repo.path(), &scope, &repo.ws).unwrap();
@@ -42,6 +45,73 @@ fn a_timestamp_change_neither_invalidates_review_nor_rewrites_the_index() {
         assert!(file_stamp(&index).unwrap() == stamp);
         assert_eq!(std::fs::read(&index).unwrap(), bytes);
     }
+}
+
+#[test]
+fn touched_binaries_are_clean_while_same_size_binary_edits_survive() {
+    let repo = TestRepo::new();
+    repo.write(".gitattributes", "*.raw -diff\n");
+    let unchanged = "same name.raw";
+    let changed = "folder/with spaces \u{e9}.bin";
+    repo.write(unchanged, "plain bytes");
+    repo.write_bytes(changed, b"one\0");
+    repo.commit_all("binary fixtures");
+    let index = repo.root.join(".git/index");
+    let bytes = std::fs::read(&index).unwrap();
+    let stamp = file_stamp(&index).unwrap();
+    change_timestamp(&repo, unchanged);
+    repo.write_bytes(changed, b"two\0");
+    change_timestamp(&repo, changed);
+    for scope in [GitDiffScope::Unstaged, GitDiffScope::Uncommitted] {
+        let summary = diff_summary(&repo.registry, &repo.path(), &scope, &repo.ws).unwrap();
+        assert!(!summary.truncated);
+        assert_eq!(summary.files.len(), 1);
+        assert!(summary.files[0].binary);
+        assert_eq!(summary.files[0].path, changed);
+        let file = |path| crate::modules::git::review_tests::file_diff(&repo, &scope, path);
+        assert!(file(unchanged).unchanged);
+        assert!(file(changed).binary);
+    }
+    assert!(file_stamp(&index).unwrap() == stamp);
+    assert_eq!(std::fs::read(&index).unwrap(), bytes);
+}
+
+#[test]
+fn a_conflict_with_our_exact_bytes_has_a_known_zero_count() {
+    let repo = TestRepo::new();
+    let path = "README.md";
+    repo.write(path, "left\n");
+    repo.commit_all("left");
+    repo.write(path, "right\n");
+    repo.commit_all("right");
+    repo.git(&["read-tree", "-m", "HEAD~2", "HEAD", "HEAD~1"]);
+    repo.write(path, "right\n");
+    let file = crate::modules::git::review_tests::file_diff(&repo, &GitDiffScope::Unstaged, path);
+    assert_eq!(file.status, FileStatus::Unmerged);
+    assert!(!file.unchanged);
+    assert_eq!((file.added, file.removed), (0, 0));
+}
+
+#[test]
+fn a_refused_hunk_does_not_refresh_the_index() {
+    use crate::modules::git::review_tests::{apply, file_diff, hunks};
+    let repo = TestRepo::new();
+    let path = "README.md";
+    repo.write(path, "edited\n");
+    let scope = GitDiffScope::Unstaged;
+    let selection = hunks(std::slice::from_ref(
+        &file_diff(&repo, &scope, path).hunks[0].id,
+    ));
+    let index = repo.root.join(".git/index");
+    let bytes = std::fs::read(&index).unwrap();
+    let stamp = file_stamp(&index).unwrap();
+    repo.write(path, "# demo\n");
+    change_timestamp(&repo, path);
+    let outcome = apply(&repo, scope, path, ApplyMode::Stage, selection);
+    assert!(!outcome.applied);
+    assert_eq!(outcome.refusal.unwrap().code, RefusalCode::Unchanged);
+    assert!(file_stamp(&index).unwrap() == stamp);
+    assert_eq!(std::fs::read(&index).unwrap(), bytes);
 }
 
 #[test]
