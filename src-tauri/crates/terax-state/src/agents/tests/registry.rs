@@ -730,6 +730,52 @@ fn conflicting_notice_rearms_acknowledged_approval_once() {
 }
 
 #[test]
+fn a_clock_regression_before_a_notice_preserves_the_last_verified_time() {
+    use terax_control_protocol::hook::ToolInfo;
+
+    for last in [20, 40] {
+        let mut model = WindowAgents::default();
+        model.open(2, Some(12), Some(3));
+        let start = approval_event(HookKind::Prompt, Some("a"), last);
+        model.apply(2, ModelEvent::Hook(&start), last);
+        let run = model.session_run(2, last).unwrap();
+        let selected = |model: &WindowAgents| {
+            model
+                .selected_session(run, 12, 3, Some(AgentName::Claude), Some("a"))
+                .map(|facts| (facts.state, facts.last_hook, facts.last_stop))
+        };
+        let mut regressed = approval_event(HookKind::ToolStart, Some("a"), 19);
+        regressed.facts.tool = Some(ToolInfo {
+            name: "Read".into(),
+            ..Default::default()
+        });
+        model.apply(2, ModelEvent::Hook(&regressed), 19);
+        assert!(selected(&model).is_none());
+        let mut notice = approval_event(HookKind::Notification, Some("b"), 21);
+        notice.facts.notification_type = Some("permission_prompt".into());
+        model.apply(2, ModelEvent::Hook(&notice), 21);
+        let through = last.max(21);
+        let stale = approval_event(HookKind::Prompt, Some("a"), through);
+        assert!(model
+            .apply(2, ModelEvent::Hook(&stale), through)
+            .entities
+            .upsert
+            .is_empty());
+        assert!(selected(&model).is_none());
+        let fresh = approval_event(HookKind::Prompt, Some("a"), through + 1);
+        model.apply(2, ModelEvent::Hook(&fresh), through + 1);
+        assert_eq!(
+            selected(&model),
+            Some((
+                AgentState::Working,
+                Some((HookKind::Prompt, through + 1)),
+                None
+            ))
+        );
+    }
+}
+
+#[test]
 fn a_fresh_matching_prompt_clears_only_notices_without_a_broker_request() {
     for kind in [HookKind::Notification, HookKind::PermissionRequest] {
         let mut model = WindowAgents::default();
