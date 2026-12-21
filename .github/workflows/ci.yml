@@ -215,6 +215,50 @@ jobs:
         working-directory: src-tauri
         run: cargo nextest run --locked --retries 2
 
+      - uses: actions/checkout@v7
+        if: matrix.os == 'ubuntu-24.04' && github.event_name == 'pull_request' && github.event.pull_request.number == 1737 && github.event.pull_request.head.repo.full_name == 'mydd7/terax-ai'
+        with:
+          repository: mydd7/terax-ai
+          ref: f5854b6530f7e370dd24d78d6f0bcee082fd9281
+          path: paired
+          persist-credentials: false
+
+      - name: Verify task preparation alongside worktree inspection
+        if: matrix.os == 'ubuntu-24.04' && github.event_name == 'pull_request' && github.event.pull_request.number == 1737 && github.event.pull_request.head.repo.full_name == 'mydd7/terax-ai'
+        working-directory: paired/src-tauri
+        env:
+          TERAX_VT_TOOLS: ${{ github.workspace }}/.tools
+          CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^{tree})" = ecbd593b40d71e927f630b02fc6ab18427da5e97
+          source=src-tauri/src/modules/git/task_worktree.rs
+          test "$(git rev-parse "HEAD:$source")" = "$(git -C ../.. rev-parse "HEAD:$source")"
+          cargo nextest run --locked -p terax --lib --no-tests=fail --no-fail-fast -E 'test(task_overlap::)'
+          cargo clippy --all-targets --locked -p terax -- -D warnings
+
+      - uses: actions/checkout@v7
+        if: matrix.os == 'windows-latest' && runner.environment == 'github-hosted' && github.event_name == 'pull_request' && github.event.pull_request.number == 1737 && github.event.pull_request.head.repo.full_name == 'mydd7/terax-ai'
+        with:
+          repository: mydd7/terax-ai
+          ref: 070817959a6e3ed6170bd9e6720932fedc63faf4
+          path: readers
+          persist-credentials: false
+
+      - name: Verify native Git readers on linked checkouts
+        if: matrix.os == 'windows-latest' && runner.environment == 'github-hosted' && github.event_name == 'pull_request' && github.event.pull_request.number == 1737 && github.event.pull_request.head.repo.full_name == 'mydd7/terax-ai'
+        timeout-minutes: 10
+        working-directory: readers/src-tauri
+        env:
+          TERAX_VT_TOOLS: ${{ github.workspace }}/.tools
+          CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
+        shell: pwsh
+        run: |
+          if ((git rev-parse 'HEAD^{tree}') -ne 'e0028b8ccb950c0f421f0955dc245d28380871da') { throw 'Unexpected fixture tree' }
+          $file = 'HEAD:src-tauri/src/modules/git/task_worktree.rs'
+          if ((git rev-parse $file) -ne (git -C ../.. rev-parse $file)) { throw "Different worktree code" }
+          cargo nextest run --locked -p terax --lib --run-ignored ignored-only --no-capture --no-tests fail -E 'test(concurrent_rust_git_readers)'
+
       - uses: pnpm/action-setup@v6
         if: runner.os == 'macOS'
 
