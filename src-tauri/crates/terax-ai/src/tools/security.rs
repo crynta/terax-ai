@@ -113,11 +113,50 @@ pub fn check_writable(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn root_target_input(command: &str) -> std::borrow::Cow<'_, str> {
+    let literal = command.trim_start_matches(' ');
+    if !literal.contains(['\'', '"'])
+        || !(literal.starts_with("rm ")
+            || literal.starts_with("echo ")
+            || literal.starts_with("printf "))
+        || !literal
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" -_./*'\"".contains(&b))
+    {
+        return command.into();
+    }
+
+    let mut quote = None;
+    let mut words = String::with_capacity(literal.len());
+    for c in literal.chars() {
+        match (quote, c) {
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(q), _) if q == c => quote = None,
+            (Some(_), ' ') => words.push('_'),
+            _ => words.push(c),
+        }
+    }
+    if quote.is_some() {
+        return command.into();
+    }
+    words.into()
+}
+
+fn removes_root(command: &str) -> bool {
+    if !command.contains("rm") {
+        return false;
+    }
+    static ROOT: OnceLock<regex::Regex> = OnceLock::new();
+    let pattern = ROOT.get_or_init(|| {
+        let boundary = if cfg!(windows) { r"[\s;&|<>]" } else { "[ ;&|<>]" };
+        let flags = r"\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*|--recursive\s+--force|--force\s+--recursive)\s+";
+        let target = r#"['"]?/+(?:(?:['"]?\.{1,2})?['"]?/+)*['"]?(?:\*/*|\.{1,2})?['"]?"#;
+        regex::Regex::new(&format!("{flags}{target}(?:{boundary}|$)")).expect("valid root rule")
+    });
+    pattern.is_match(&root_target_input(command))
+}
+
 const SHELL_RULES: &[(&str, &str)] = &[
-    (
-        r#"\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*|--recursive\s+--force|--force\s+--recursive)\s+(['"]?/+(?:\.{1,2}/+)*['"]?(?:\*/*|\.{1,2})?['"]?(?:[\s;&|<>]|$))"#,
-        "command attempts to recursively delete the filesystem root.",
-    ),
     (
         r#"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(['"]?(~(/[^\s'"]*)?|\$\{?HOME\}?(/[^\s'"]*)?)['"]?)(\s|$|;|&|\|)"#,
         "command attempts to recursively delete the home directory.",
@@ -150,6 +189,9 @@ pub fn check_shell_command(command: &str) -> Result<(), String> {
     }
     if command.chars().any(|c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{061c}')) {
         return Err("Refused: command contains Unicode bidirectional override characters.".into());
+    }
+    if removes_root(command) {
+        return Err("Refused: command attempts to recursively delete the filesystem root.".into());
     }
     static RULES: OnceLock<RegexSet> = OnceLock::new();
     let rules = RULES.get_or_init(|| {
