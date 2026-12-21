@@ -320,7 +320,7 @@ impl Push {
         out: &GitOutput,
     ) -> Result<GitPushResult> {
         let receipt = self.receipt(out)?;
-        if receipt == Receipt::Created {
+        if self.set_upstream || receipt != Receipt::Updated {
             self.verify_destination(repo)?;
         }
         let tracking = self.published.as_str();
@@ -685,11 +685,20 @@ mod tests {
         .unwrap();
         assert!(plan.confirm(&root, &before, &output).unwrap().pushed);
 
+        let current = run_ok(
+            &root,
+            os_args(super::super::push_args("origin", "main", "main", true)),
+            "fixture push",
+        )
+        .unwrap();
+        assert!(!plan.confirm(&root, &before, &current).unwrap().pushed);
+
         git_in(
             &remote,
             &["config", "uploadpack.hideRefs", "refs/heads/main"],
         );
         assert!(plan.confirm(&root, &before, &output).is_err());
+        assert!(plan.confirm(&root, &before, &current).is_err());
         git_in(&remote, &["config", "--unset", "uploadpack.hideRefs"]);
         let (_other, other) = scratch();
         repo.git(&[
