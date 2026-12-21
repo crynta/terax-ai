@@ -597,6 +597,19 @@ mod tests {
                 ..
             })
         ));
+        repo.git(&["update-ref", &plan.published, &plan.tip, other.trim()]);
+        assert_eq!(repo.git(&["rev-parse", "@{upstream}"]).trim(), plan.tip);
+        assert_ne!(
+            git_in(&remote, &["rev-parse", "refs/heads/main"]).trim(),
+            plan.tip
+        );
+        assert!(matches!(
+            plan.confirm(&root, &before, &output),
+            Err(GitError::CommandFailed {
+                context: "Push not confirmed",
+                ..
+            })
+        ));
     }
 
     #[test]
