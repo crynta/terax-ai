@@ -18,6 +18,9 @@ fn only_complete_worktree_output_can_discard_stat_only_rows() {
     let mode = raw(&[":100644 100755 4804f74 0000000 M", "file", "0\t0\tfile"]);
     let (files, incomplete) = review_listing(&mode, true);
     assert!(!incomplete && !files[0].approximate);
+    let mut orphan = touched.clone();
+    orphan.extend_from_slice(b"3\t0\tother\0");
+    assert!(review_listing(&orphan, true).1);
 }
 
 #[test]

@@ -493,6 +493,14 @@ fn parse_numstat(input: &[u8], listing: Listing) -> (Vec<DiffFileSummary>, bool)
             malformed = true;
             break;
         }
+        let stat_candidate = listing == Listing::CompleteWorktree
+            && status_field == "M"
+            && old_mode == new_mode
+            && matches!(old_mode, "100644" | "100755" | MODE_SYMLINK)
+            && old_id.bytes().any(|b| b != b'0')
+            && old_id.bytes().all(|b| b.is_ascii_hexdigit())
+            && !new_id.is_empty()
+            && new_id.bytes().all(|b| b == b'0');
         if review
             && matches!(
                 status,
@@ -502,7 +510,11 @@ fn parse_numstat(input: &[u8], listing: Listing) -> (Vec<DiffFileSummary>, bool)
                 .last()
                 .is_some_and(|r| r.status == FileStatus::Unmerged && r.path == path)
         {
-            conflicts.insert(path);
+            // A stat-only M has no second numstat. Keep the U count unless
+            // the working bytes actually produced their own count.
+            if !stat_candidate {
+                conflicts.insert(path);
+            }
             continue;
         }
         records.push(RawRecord {
@@ -511,14 +523,7 @@ fn parse_numstat(input: &[u8], listing: Listing) -> (Vec<DiffFileSummary>, bool)
             old_path,
             submodule: old_mode == MODE_SUBMODULE || new_mode == MODE_SUBMODULE,
             symlink: old_mode == MODE_SYMLINK || new_mode == MODE_SYMLINK,
-            stat_candidate: listing == Listing::CompleteWorktree
-                && status_field == "M"
-                && old_mode == new_mode
-                && matches!(old_mode, "100644" | "100755" | MODE_SYMLINK)
-                && !old_id.is_empty()
-                && old_id.bytes().all(|b| b.is_ascii_hexdigit())
-                && !new_id.is_empty()
-                && new_id.bytes().all(|b| b == b'0'),
+            stat_candidate,
         });
     }
 
@@ -559,7 +564,11 @@ fn parse_numstat(input: &[u8], listing: Listing) -> (Vec<DiffFileSummary>, bool)
     let files = records
         .into_iter()
         .filter_map(|record| {
-            let known = counts.get(&record.path).copied();
+            let known = if review {
+                counts.remove(&record.path)
+            } else {
+                counts.get(&record.path).copied()
+            };
             if record.stat_candidate && known.is_none() && !malformed {
                 return None;
             }
@@ -578,7 +587,7 @@ fn parse_numstat(input: &[u8], listing: Listing) -> (Vec<DiffFileSummary>, bool)
             })
         })
         .collect();
-    (files, malformed)
+    (files, malformed || !counts.is_empty())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, specta::Type)]

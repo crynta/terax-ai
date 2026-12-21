@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::modules::git::checkpoint;
 use crate::modules::git::diff::{
-    self, count_lines, looks_binary, parse_raw_numstat_z, parse_unified, DiffFileSummary, DiffHunk,
-    DiffTotals, FileStatus, ParsedFileDiff,
+    self, count_lines, looks_binary, parse_unified, DiffFileSummary, DiffHunk, DiffTotals,
+    FileStatus, ParsedFileDiff,
 };
 use crate::modules::git::errors::{GitError, Result};
 use crate::modules::git::patch::{build_patch, Anchor, HunkPick, PatchError};
@@ -221,18 +221,7 @@ pub fn merge_base(
     merge_base_of(&repo, &a, &b)
 }
 
-#[derive(Clone, Copy)]
-enum DiffUse {
-    Review,
-    Apply,
-}
-
-fn diff_command(
-    purpose: DiffUse,
-    flags: &[&str],
-    scope: &ResolvedScope,
-    pathspecs: &[String],
-) -> Vec<OsString> {
+fn diff_command(flags: &[&str], scope: &ResolvedScope, pathspecs: &[String]) -> Vec<OsString> {
     let mut args = os_args([
         "--literal-pathspecs",
         "-c",
@@ -243,11 +232,8 @@ fn diff_command(
         "diff.mnemonicPrefix=false",
         "-c",
         "diff.noprefix=false",
-    ]);
-    if matches!(purpose, DiffUse::Review) {
-        args.extend(os_args(["-c", "diff.autoRefreshIndex=false"]));
-    }
-    args.extend(os_args([
+        "-c",
+        "diff.autoRefreshIndex=false",
         "diff",
         "--src-prefix=a/",
         "--dst-prefix=b/",
@@ -257,7 +243,7 @@ fn diff_command(
         "--ignore-submodules=dirty",
         "--submodule=short",
         "-M",
-    ]));
+    ]);
     args.extend(os_args(flags));
     args.extend(scope.diff_args.iter().cloned());
     args.push("--".into());
@@ -300,12 +286,16 @@ fn file_stamp(path: &Path) -> Result<Option<FileStamp>> {
         }
         Err(e) => return Err(e.into()),
     };
-    Ok(Some(FileStamp {
+    Ok(Some(stamp(&meta)?))
+}
+
+fn stamp(meta: &std::fs::Metadata) -> std::io::Result<FileStamp> {
+    Ok(FileStamp {
         len: meta.len(),
         modified: meta.modified()?,
         #[cfg(unix)]
-        inode: std::os::unix::fs::MetadataExt::ino(&meta),
-    }))
+        inode: std::os::unix::fs::MetadataExt::ino(meta),
+    })
 }
 
 fn index_path(repo: &ResolvedGitDirectory) -> Result<PathBuf> {
@@ -429,12 +419,12 @@ fn tracked_output(
     repo: &ResolvedGitDirectory,
     scope: &ResolvedScope,
     pathspecs: &[String],
-    purpose: DiffUse,
+    flags: &[&str],
 ) -> Result<GitOutput> {
     let output = run_git_capped(
         &repo.workspace,
         Some(&repo.git_path),
-        diff_command(purpose, &["--raw", "--numstat", "-z"], scope, pathspecs),
+        diff_command(flags, scope, pathspecs),
         DEFAULT_TIMEOUT_SECS,
         SUMMARY_CAP_BYTES,
     )?;
@@ -451,10 +441,66 @@ fn tracked_summary(
     scope: &ResolvedScope,
     pathspecs: &[String],
 ) -> Result<(Vec<DiffFileSummary>, bool)> {
-    let output = tracked_output(repo, scope, pathspecs, DiffUse::Review)?;
-    let (files, incomplete) =
+    let output = tracked_output(repo, scope, pathspecs, &["--raw", "--numstat", "-z"])?;
+    let (mut files, incomplete) =
         diff::review_listing(&output.stdout, scope.untracked && !output.truncated);
+    if scope.untracked && !output.truncated && !incomplete {
+        verify_binary_changes(repo, scope, &mut files)?;
+    }
     Ok((files, output.truncated || incomplete))
+}
+
+// Binary numstats use two dashes for both touched and changed files. Only
+// changed files get a patch header. Verify them in one capped read.
+fn verify_binary_changes(
+    repo: &ResolvedGitDirectory,
+    scope: &ResolvedScope,
+    files: &mut Vec<DiffFileSummary>,
+) -> Result<()> {
+    let paths: Vec<_> = files
+        .iter()
+        .filter(|f| f.binary && f.status == FileStatus::Modified && !f.submodule)
+        .map(|f| f.path.clone())
+        .collect();
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let output = tracked_output(
+        repo,
+        scope,
+        &paths,
+        &["--patch", "--no-prefix", "--no-renames"],
+    )?;
+    if output.truncated {
+        return Err(incomplete_diff());
+    }
+    let mut touched: BTreeSet<_> = paths.iter().map(String::as_str).collect();
+    for patch in parse_unified(&output.stdout) {
+        let mut lines = patch.header.split(|b| *b == b'\n');
+        let pair = lines
+            .next()
+            .and_then(|line| line.strip_prefix(b"diff --git "))
+            .ok_or_else(incomplete_diff)?;
+        let mode_change = lines
+            .next()
+            .is_some_and(|line| line.starts_with(b"old mode "))
+            && lines
+                .next()
+                .is_some_and(|line| line.starts_with(b"new mode "));
+        if patch.incomplete || !patch.hunks.is_empty() || !(patch.binary || mode_change) {
+            return Err(incomplete_diff());
+        }
+        let (name, rest) = pair.split_at(pair.len() / 2);
+        if rest.strip_prefix(b" ") != Some(name) {
+            return Err(incomplete_diff());
+        }
+        let path = String::from_utf8(diff::unquote_c_style(name)).map_err(|_| incomplete_diff())?;
+        if !touched.remove(path.as_str()) {
+            return Err(incomplete_diff());
+        }
+    }
+    files.retain(|file| !file.binary || !touched.contains(file.path.as_str()));
+    Ok(())
 }
 
 /// Untracked, non-ignored files from the top-level, and whether the list was cut.
@@ -533,21 +579,26 @@ fn read_untracked(local_root: &Path, rel: &str, max: u64) -> UntrackedRead {
 
 fn read_review_file(local_root: &Path, rel: &str, max: u64) -> UntrackedRead {
     let mut remaining = max + 1;
-    read_with_budget(local_root, rel, max, &mut remaining)
+    let path = local_root.join(rel.trim_end_matches('/'));
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) => read_with_budget(&path, &meta, max, &mut remaining),
+        Err(_) => UntrackedRead::Missing,
+    }
 }
 
-fn read_with_budget(local_root: &Path, rel: &str, max: u64, remaining: &mut u64) -> UntrackedRead {
+fn read_with_budget(
+    path: &Path,
+    meta: &std::fs::Metadata,
+    max: u64,
+    remaining: &mut u64,
+) -> UntrackedRead {
     use std::io::Read;
 
-    let path = local_root.join(rel.trim_end_matches('/'));
-    let Ok(meta) = std::fs::symlink_metadata(&path) else {
-        return UntrackedRead::Missing;
-    };
     if meta.file_type().is_symlink() {
         if meta.len() > *remaining {
             return UntrackedRead::Large;
         }
-        return match std::fs::read_link(&path) {
+        return match std::fs::read_link(path) {
             Ok(target) => {
                 *remaining = remaining.saturating_sub(target.as_os_str().len() as u64);
                 UntrackedRead::Symlink(target.to_string_lossy().into_owned())
@@ -565,7 +616,7 @@ fn read_with_budget(local_root: &Path, rel: &str, max: u64, remaining: &mut u64)
     if meta.len() > max {
         let mut head = vec![0; diff::BINARY_SNIFF_BYTES.min(max as usize)];
         *remaining -= head.len() as u64;
-        return match std::fs::File::open(&path).and_then(|mut file| file.read(&mut head)) {
+        return match std::fs::File::open(path).and_then(|mut file| file.read(&mut head)) {
             Ok(n) if looks_binary(&head[..n]) => UntrackedRead::Binary,
             _ => UntrackedRead::Large,
         };
@@ -573,12 +624,12 @@ fn read_with_budget(local_root: &Path, rel: &str, max: u64, remaining: &mut u64)
     let limit = (max + 1).min(*remaining);
     let mut bytes = Vec::new();
     let result =
-        std::fs::File::open(&path).and_then(|file| file.take(limit).read_to_end(&mut bytes));
+        std::fs::File::open(path).and_then(|file| file.take(limit).read_to_end(&mut bytes));
     *remaining -= bytes.len() as u64;
     // At the budget boundary a growing file can fill the buffer without EOF.
     if *remaining == 0
         && limit == meta.len()
-        && !std::fs::symlink_metadata(&path).is_ok_and(|after| after.len() == meta.len())
+        && !std::fs::symlink_metadata(path).is_ok_and(|after| after.len() == meta.len())
     {
         return UntrackedRead::Missing;
     }
@@ -616,12 +667,18 @@ fn summarize_untracked(read: &mut ReviewRead<'_>, paths: &[String]) -> Vec<DiffF
                 entry.approximate = true;
                 return entry;
             }
-            match read_with_budget(
-                &read.repo.local_path,
-                path,
-                UNTRACKED_COUNT_FILE_MAX,
-                &mut budget,
-            ) {
+            let file = read.repo.local_path.join(path.trim_end_matches('/'));
+            let Ok(meta) = std::fs::symlink_metadata(&file) else {
+                entry.approximate = true;
+                return entry;
+            };
+            let Ok(before) = stamp(&meta) else {
+                entry.approximate = true;
+                return entry;
+            };
+            let content = read_with_budget(&file, &meta, UNTRACKED_COUNT_FILE_MAX, &mut budget);
+            read.files.push((file, Some(before)));
+            match content {
                 UntrackedRead::Text(bytes) => entry.added = count_lines(&bytes),
                 UntrackedRead::Binary => entry.binary = true,
                 UntrackedRead::Symlink(target) => {
@@ -824,10 +881,9 @@ fn file_facts(
 ) -> Result<Option<FileFacts>> {
     let mut specs = vec![path.to_string()];
     specs.extend(old_path.map(str::to_string));
-    let output = tracked_output(repo, scope, &specs, DiffUse::Apply)?;
-    let mut files = parse_raw_numstat_z(&output.stdout);
-    if output.truncated {
-        files.pop();
+    let (files, truncated) = tracked_summary(repo, scope, &specs)?;
+    if truncated {
+        return Err(incomplete_diff());
     }
     if let Some(summary) = files.into_iter().find(|f| f.path == path) {
         return Ok(Some(FileFacts::tracked(summary)));
@@ -961,7 +1017,6 @@ fn fetch_parsed(
     scope: &ResolvedScope,
     facts: &FileFacts,
     old_path: Option<&str>,
-    purpose: DiffUse,
 ) -> Result<(ParsedFileDiff, bool)> {
     if facts.untracked {
         return Ok(
@@ -980,7 +1035,7 @@ fn fetch_parsed(
     let output = run_git_capped(
         &repo.workspace,
         Some(&repo.git_path),
-        diff_command(purpose, &["-U3", "--patch"], scope, &specs),
+        diff_command(&["-U3", "--patch"], scope, &specs),
         DEFAULT_TIMEOUT_SECS,
         PATCH_CAP_BYTES,
     )?;
@@ -1011,13 +1066,7 @@ fn review_patch(
             None => (ParsedFileDiff::default(), file.approximate),
         });
     }
-    let (mut patch, cut) = fetch_parsed(
-        repo,
-        scope,
-        facts,
-        file.old_path.as_deref(),
-        DiffUse::Review,
-    )?;
+    let (mut patch, cut) = fetch_parsed(repo, scope, facts, file.old_path.as_deref())?;
     if !cut
         && matches!(file.status, FileStatus::TypeChanged | FileStatus::Unmerged)
         && !patch.matches_counts(file)
@@ -1249,7 +1298,7 @@ pub fn apply_hunks(
     let (parsed, cut) = if whole_only && (facts.summary.binary || facts.summary.submodule) {
         (ParsedFileDiff::default(), false)
     } else {
-        fetch_parsed(&repo, &scope, &facts, old_rel.as_deref(), DiffUse::Apply)?
+        fetch_parsed(&repo, &scope, &facts, old_rel.as_deref())?
     };
     if cut {
         return Ok(refused(

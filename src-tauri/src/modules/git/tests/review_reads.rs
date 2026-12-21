@@ -74,6 +74,11 @@ fn touched_binaries_are_clean_while_same_size_binary_edits_survive() {
     }
     assert!(file_stamp(&index).unwrap() == stamp);
     assert_eq!(std::fs::read(&index).unwrap(), bytes);
+    repo.git(&["config", "core.filemode", "true"]);
+    repo.git(&["update-index", "--chmod=+x", unchanged]);
+    let mode =
+        crate::modules::git::review_tests::file_diff(&repo, &GitDiffScope::Unstaged, unchanged);
+    assert!(!mode.unchanged);
 }
 
 #[test]
@@ -427,7 +432,7 @@ fn reviewing_a_symlink_does_not_offer_its_target_as_an_apply_hunk() {
     assert_eq!(review.hunks[0].lines[0].text, b"README.md");
     let facts = file_facts(&root, &scope, "link", None).unwrap().unwrap();
     assert!(facts.untracked_text.is_none());
-    assert!(fetch_parsed(&root, &scope, &facts, None, DiffUse::Review)
+    assert!(fetch_parsed(&root, &scope, &facts, None)
         .unwrap()
         .0
         .hunks
