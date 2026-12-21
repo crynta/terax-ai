@@ -615,6 +615,38 @@ fn a_read_older_than_retained_updates_cannot_replace_the_latest_observation() {
 }
 
 #[test]
+fn a_delayed_read_can_identify_a_previously_ambiguous_update() {
+    let both = json!({
+        "rateLimits": {"limitId": "a", "primary": {"usedPercent": 10}},
+        "rateLimitsByLimitId": {"b": {"primary": {"usedPercent": 20}}}
+    });
+    let update = json!({"rateLimits": {"primary": {"usedPercent": 75}}});
+    for update_first in [false, true] {
+        let mut limits = Limits::default();
+        if update_first {
+            assert!(feed(&mut limits, UPDATED, 3000, &update));
+        }
+        assert!(feed(&mut limits, READ, 1000, &both));
+        if !update_first {
+            assert!(!feed(&mut limits, UPDATED, 3000, &update));
+        }
+        assert_eq!(limits.buckets()["a"].primary.unwrap().used_percent, 10);
+        assert_eq!(limits.buckets()["b"].primary.unwrap().used_percent, 20);
+
+        let unique = json!({"rateLimits": {"limitId": "b",
+            "primary": {"usedPercent": 8, "windowDurationMins": 15, "resetsAt": 3},
+            "secondary": {"usedPercent": 40}
+        }});
+        assert!(feed(&mut limits, READ, 2000, &unique));
+        let b = &limits.buckets()["b"];
+        let window = b.primary.unwrap();
+        assert_eq!((window.used_percent, window.observed_at_ms), (75, 3000));
+        assert_eq!((window.duration_mins, window.resets_at_secs), (None, None));
+        assert_eq!(b.secondary.unwrap().observed_at_ms, 2000);
+    }
+}
+
+#[test]
 fn a_delayed_read_cannot_retarget_an_unnamed_event_to_a_different_primary() {
     let mut limits = read(&json!({"rateLimits": {"limitId": "a"}}));
     let update = json!({"rateLimits": {"primary": {"usedPercent": 75}}});
