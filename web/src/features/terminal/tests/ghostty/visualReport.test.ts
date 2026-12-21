@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, expect, it } from "vitest";
+import { guardCaptureGeometry } from "../../../../../../scripts/terminal-visual/captureGeometry";
 import {
   checkExpected,
   checkSeams,
@@ -27,6 +28,22 @@ function compare(command: string, ...names: string[]) {
 function report(name: string, data: object) {
   writeFileSync(join(dir, `${name}.check.json`), JSON.stringify(data));
 }
+
+it("rejects a changed grid, scale or viewport during WebGPU readback", () => {
+  const grid = {
+    cols: 80,
+    rows: 24,
+    viewport: { x: 0, y: 0, width: 640, height: 384 },
+  };
+  const metrics = { deviceCellWidth: 8, deviceCellHeight: 16 };
+  const check = guardCaptureGeometry(grid, metrics, 1);
+  expect(() => check({ ...grid }, { ...metrics }, 1)).not.toThrow();
+  expect(() => check({ ...grid, cols: 81 }, metrics, 1)).toThrow();
+  expect(() => check(grid, { ...metrics, deviceCellWidth: 9 }, 1)).toThrow();
+  expect(() => check(grid, metrics, 2)).toThrow();
+  grid.viewport.x += 1;
+  expect(() => check(grid, metrics, 1)).toThrow();
+});
 
 it("checks actual sprite boundaries even without a procedural reference", () => {
   const geometry = { cellWidth: 1, cellHeight: 1 };

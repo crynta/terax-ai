@@ -7,6 +7,7 @@
  */
 import "@/app/styles/fonts.css";
 import { terminalResizeInteractionActive } from "@/core/terminalResizeInteraction";
+import { guardCaptureGeometry } from "./captureGeometry";
 
 const params = new URLSearchParams(location.search);
 let fakeRatio = Number(params.get("dpr"));
@@ -420,17 +421,19 @@ function captureMetrics() {
 
 // Reads the pane's part of the window canvas in the most recent frame.
 async function captureFrame(metrics = captureMetrics()): Promise<Capture> {
-  const { cols, rows } = surface.diagnostics();
+  const grid = surface.diagnostics();
+  const { cols, rows, viewport } = grid;
   const width = cols * metrics.deviceCellWidth;
   const height = rows * metrics.deviceCellHeight;
   if (!width || !height) throw new Error("No terminal grid to capture");
   if (surfaceKind === "webgl") return captureWebGl(width, height);
+  const checkGeometry = guardCaptureGeometry(grid, metrics, window.devicePixelRatio);
   const wait = new Promise<GPUTexture>((resolve) => {
     readback.pending.push(resolve);
   });
   surface.setTheme(theme as never);
   const texture = await wait;
-  const viewport = surface.diagnostics().viewport;
+  checkGeometry(surface.diagnostics(), captureMetrics(), window.devicePixelRatio);
   const x0 = viewport?.x ?? 0;
   const y0 = viewport?.y ?? 0;
   if (x0 < 0 || y0 < 0 || x0 + width > texture.width || y0 + height > texture.height) {
@@ -461,6 +464,7 @@ async function captureFrame(metrics = captureMetrics()): Promise<Capture> {
   }
   buffer.unmap();
   buffer.destroy();
+  checkGeometry(surface.diagnostics(), captureMetrics(), window.devicePixelRatio);
   return { width, height, rgba };
 }
 
