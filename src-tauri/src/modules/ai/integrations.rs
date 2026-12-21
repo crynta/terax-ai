@@ -318,7 +318,11 @@ pub struct InlineCompletionRequest {
     workspace: Option<WorkspaceEnv>,
 }
 
-fn completion_model(provider: AutocompleteProvider, model: &str) -> (&'static str, &str) {
+fn completion_model<'a>(
+    provider: AutocompleteProvider,
+    model: &'a str,
+    settings: &wire::ModelSettings,
+) -> (&'static str, &'a str) {
     use AutocompleteProvider::*;
     let (provider, default_model) = match provider {
         Openai => ("openai", "gpt-5.4-nano"),
@@ -331,7 +335,15 @@ fn completion_model(provider: AutocompleteProvider, model: &str) -> (&'static st
         Mistral => ("mistral", ""),
         Openrouter => ("openrouter", "openai/gpt-5.4-mini"),
         OpenaiCompatible => ("openai-compatible", ""),
-        Lmstudio => ("lmstudio", "qwen2.5-coder-7b-instruct"),
+        Lmstudio
+            if settings
+                .lmstudio_model_id
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty()) =>
+        {
+            ("lmstudio", "qwen2.5-coder-7b-instruct")
+        }
+        Lmstudio => ("lmstudio", ""),
         Mlx => ("mlx", ""),
         Ollama => ("ollama", ""),
     };
@@ -378,7 +390,7 @@ pub async fn ai_complete_inline(
         return Ok(String::new());
     }
     let (_, settings, _) = model_preferences(&settings_store, None)?;
-    let (provider, model) = completion_model(provider, &model);
+    let (provider, model) = completion_model(provider, &model, &settings);
     let target = wire::resolve_completion_model(provider, model, &settings)
         .map_err(|error| error.to_string())?;
     let response = async {

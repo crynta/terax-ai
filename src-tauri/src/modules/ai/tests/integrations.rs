@@ -21,9 +21,9 @@ fn commit_subject_repairs_format_without_accepting_incomplete_lines() {
 
 #[test]
 fn completion_uses_its_own_provider_and_model() {
-    let (provider, model) = completion_model(AutocompleteProvider::Groq, "");
-    let target =
-        wire::resolve_completion_model(provider, model, &wire::ModelSettings::default()).unwrap();
+    let settings = wire::ModelSettings::default();
+    let (provider, model) = completion_model(AutocompleteProvider::Groq, "", &settings);
+    let target = wire::resolve_completion_model(provider, model, &settings).unwrap();
     assert_eq!(target.provider, "groq");
     assert_eq!(target.model_id, "openai/gpt-oss-20b");
     assert_ne!(
@@ -48,26 +48,32 @@ fn local_completion_prefers_the_override_then_the_configured_server_model() {
     ] {
         for (requested, expected) in [("", configured), ("  ", configured), (" custom ", "custom")]
         {
-            let (id, model) = completion_model(provider, requested);
+            let (id, model) = completion_model(provider, requested, &settings);
             let target = wire::resolve_completion_model(id, model, &settings).unwrap();
             assert_eq!(target.model_id, expected, "{id}");
         }
     }
 
-    let (id, model) = completion_model(AutocompleteProvider::Lmstudio, "");
-    let target =
-        wire::resolve_completion_model(id, model, &wire::ModelSettings::default()).unwrap();
-    assert_eq!(target.model_id, "qwen2.5-coder-7b-instruct");
+    for configured in [None, Some(String::new()), Some(" ".into())] {
+        let settings = wire::ModelSettings {
+            lmstudio_model_id: configured,
+            ..Default::default()
+        };
+        let (id, model) = completion_model(AutocompleteProvider::Lmstudio, "", &settings);
+        let target = wire::resolve_completion_model(id, model, &settings).unwrap();
+        assert_eq!(target.model_id, "qwen2.5-coder-7b-instruct");
+    }
 }
 
 #[test]
 fn google_completion_uses_flash_lite_only_when_no_model_is_selected() {
+    let settings = wire::ModelSettings::default();
     assert_eq!(
-        completion_model(AutocompleteProvider::Google, " "),
+        completion_model(AutocompleteProvider::Google, " ", &settings),
         ("google", "gemini-3.5-flash-lite")
     );
     assert_eq!(
-        completion_model(AutocompleteProvider::Google, "gemini-4-neon"),
+        completion_model(AutocompleteProvider::Google, "gemini-4-neon", &settings),
         ("google", "gemini-4-neon")
     );
 }
