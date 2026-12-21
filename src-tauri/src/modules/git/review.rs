@@ -648,10 +648,16 @@ pub fn diff_file(
     workspace: &WorkspaceEnv,
 ) -> Result<GitFileDiff> {
     let repo = open_worktree(registry, repo_root, workspace)?;
-    let rel = relative_spec(&repo, path)?;
+    let pathspec = |path: &str| match scope {
+        GitDiffScope::Checkpoint { .. }
+        | GitDiffScope::Range { .. }
+        | GitDiffScope::Commit { .. } => super::plumbing::tree_spec(path),
+        _ => relative_spec(&repo, path),
+    };
+    let rel = pathspec(path)?;
     let old_rel = old_path
         .filter(|p| !p.is_empty())
-        .map(|p| relative_spec(&repo, p))
+        .map(pathspec)
         .transpose()?;
     let resolved = resolve_scope(&repo, scope)?;
     let Some(facts) = file_facts(&repo, &resolved, &rel, old_rel.as_deref())? else {
