@@ -91,6 +91,42 @@ async function restoreHistory(page) {
   assert.equal(offset, rows, "scrollback must contain output from before and during the tab switch");
 }
 
+async function checkScaleChange(browser, url) {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 850 } });
+  try {
+    for (const kind of ["webgl", "webgpu", "grid"]) {
+      const fixture = kind === "grid"
+        ? "grid.html?grid=2x2&exact=1&left=10.25&top=20.25"
+        : `?renderer=${kind}&pattern=colors&w=961&h=641`;
+      await page.goto(`${url}/${fixture}&dpr=1&aw=1024&ah=760`);
+      await page.waitForFunction(() => !!window.harness);
+      const sample = await page.evaluate(async (kind) => {
+        const h = window.harness;
+        window.__setDpr(1.5);
+        if (kind !== "grid") await h.resizeTo(951, 631);
+        await h.settle();
+        const name = `rescaled-${kind}`;
+        const meta = await h.capture(name);
+        const size = (h.surface ?? h.panes[0].surface).cellSize();
+        const width = Math.round(size.width * devicePixelRatio);
+        const height = Math.round(size.height * devicePixelRatio);
+        if (kind === "grid") {
+          return { expected: { width, height }, measured: meta.cell, panes: meta.panes };
+        }
+        const check = await h.glyphCheck(name);
+        return {
+          expected: { width: width * meta.stats.cols, height: height * meta.stats.rows, colors: true },
+          measured: { width: meta.width, height: meta.height, colors: check.ok },
+        };
+      }, kind);
+      assert.deepEqual(sample.measured, sample.expected, `${kind} capture after a scale change`);
+      for (const pane of sample.panes ?? []) assert.deepEqual(pane.viewport, pane.host);
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 try {
   await server.listen();
   const url = `http://127.0.0.1:${server.httpServer.address().port}`;
@@ -105,6 +141,7 @@ try {
     // Also bounds page.evaluate if device loss prevents the pending texture readback.
     const deadline = setTimeout(() => void browser.close(), 60_000);
     try {
+      if (dpr === 1) await checkScaleChange(browser, url);
       const references = [];
       for (const renderer of ["webgl", "webgpu"]) {
         const page = await browser.newPage({ viewport: { width: 1100, height: 720 }, deviceScaleFactor: dpr });
