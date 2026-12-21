@@ -82,20 +82,33 @@ fn drain<R: Read>(
     }
 }
 
-fn spawn_reader<R: Read + Send + 'static>(
+fn capture_pipe<R: Read + Send + 'static>(
     name: &'static str,
     reader: Option<R>,
+    cap: usize,
+    on_cap: Option<Box<dyn FnOnce() + Send>>,
+) -> io::Result<Option<Reader>> {
+    match reader {
+        Some(reader) => spawn_reader(name, reader, cap, on_cap).map(Some),
+        None if cap == 0 && on_cap.is_none() => Ok(None),
+        None => Err(io::Error::other("missing capture pipe")),
+    }
+}
+
+fn collect_pipe(reader: Option<Reader>, grace: Duration) -> Drained {
+    reader
+        .map(|reader| collect(&reader, grace))
+        .unwrap_or_default()
+}
+
+fn spawn_reader<R: Read + Send + 'static>(
+    name: &'static str,
+    reader: R,
     cap: usize,
     on_cap: Option<Box<dyn FnOnce() + Send>>,
 ) -> io::Result<Reader> {
     let shared = Arc::new(Mutex::new(Drained::default()));
     let (tx, done) = mpsc::channel();
-    let Some(reader) = reader else {
-        if cap != 0 || on_cap.is_some() {
-            return Err(io::Error::other("missing capture pipe"));
-        }
-        return Ok(Reader { shared, done });
-    };
     let writer = shared.clone();
     thread::Builder::new()
         .name(name.into())
@@ -190,9 +203,9 @@ pub(crate) fn run_with_cancellation(
         }) as Box<dyn FnOnce() + Send>
     });
     let stdout_reader =
-        spawn_reader("terax-cap-out", child.take_stdout(), limits.stdout, on_cap).map_err(fail)?;
+        capture_pipe("terax-cap-out", child.take_stdout(), limits.stdout, on_cap).map_err(fail)?;
     let stderr_reader =
-        spawn_reader("terax-cap-err", child.take_stderr(), limits.stderr, None).map_err(fail)?;
+        capture_pipe("terax-cap-err", child.take_stderr(), limits.stderr, None).map_err(fail)?;
     if let Some(input) = input {
         feed_stdin(&child, input).map_err(fail)?;
     }
@@ -220,7 +233,7 @@ pub(crate) fn run_with_cancellation(
                 // Keep the process group owned until output collection finishes, even
                 // after the root shell exits. Apply a single grace to both pipes.
                 let drain_deadline = (Instant::now() + EXITED_DRAIN_GRACE).min(deadline);
-                for reader in [&stdout_reader, &stderr_reader] {
+                for reader in stdout_reader.iter().chain(&stderr_reader) {
                     loop {
                         if cancelled() {
                             return Err(fail(cancellation()));
@@ -247,8 +260,8 @@ pub(crate) fn run_with_cancellation(
                 Duration::ZERO
             };
             (
-                collect(&stdout_reader, grace),
-                collect(&stderr_reader, grace),
+                collect_pipe(stdout_reader, grace),
+                collect_pipe(stderr_reader, grace),
                 if timed_out { None } else { status.code() },
                 timed_out,
             )
@@ -266,8 +279,8 @@ pub(crate) fn run_with_cancellation(
                 EXITED_DRAIN_GRACE
             };
             (
-                collect(&stdout_reader, grace),
-                collect(&stderr_reader, grace),
+                collect_pipe(stdout_reader, grace),
+                collect_pipe(stderr_reader, grace),
                 exit_code,
                 timed_out,
             )
@@ -429,3 +442,14 @@ mod tests {
 #[cfg(all(test, unix))]
 #[path = "tests/cancellable_capture.rs"]
 mod cancellable_capture_tests;
+
+#[test]
+fn disabled_output_has_no_reader_and_cannot_be_truncated() {
+    let pipe = capture_pipe::<io::Empty>("disabled", None, 0, None).unwrap();
+    assert!(pipe.is_none());
+    let out = collect_pipe(pipe, Duration::ZERO);
+    assert!(out.bytes.is_empty());
+    assert!(!out.truncated);
+    assert!(capture_pipe::<io::Empty>("missing", None, 1, None).is_err());
+    assert!(capture_pipe::<io::Empty>("stop", None, 0, Some(Box::new(|| {}))).is_err());
+}
