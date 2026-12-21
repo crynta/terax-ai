@@ -211,6 +211,11 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked -p terax-vt -p terax-vt-sys
 
+      - name: Verify the checkpoint recovery command on Windows
+        if: runner.os == 'Windows'
+        working-directory: src-tauri
+        run: cargo nextest run --locked -p terax --no-tests fail --run-ignored ignored-only -E 'test(accepted_restore_commands_round_trip_the_returned_safety_ref)'
+
       - name: cargo nextest with native VT
         working-directory: src-tauri
         run: cargo nextest run --locked --retries 2
