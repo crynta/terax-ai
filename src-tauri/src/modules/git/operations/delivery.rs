@@ -476,6 +476,8 @@ mod tests {
         output.exit_code = Some(1);
         for line in [
             "!\trefs/heads/main:refs/heads/topic\t[remote failure] (remote failed to report status)",
+            "!\trefs/heads/main:refs/heads/topic\t[remote rejected] (",
+            "!\trefs/heads/main:refs/heads/topic\t[rejected] (partial\n",
             "!\trefs/heads/main:refs/heads/peer\t[rejected] (stale info)",
             "!\trefs/heads/main:refs/heads/topic\t",
         ] {

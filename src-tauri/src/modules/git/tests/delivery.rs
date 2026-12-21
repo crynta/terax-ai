@@ -229,6 +229,80 @@ fn a_sibling_with_the_same_tree_is_not_the_commit_we_made() {
 }
 
 #[test]
+fn returning_through_the_old_tip_cannot_confirm_a_later_replacement() {
+    let repo = TestRepo::new();
+    let old = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("README.md", "intended\n");
+    repo.git(&["add", "--", "README.md"]);
+    let tree = repo.git(&["write-tree"]);
+    let sibling = repo.git(&["commit-tree", tree.trim(), "-p", "HEAD", "-m", "other"]);
+    install_hook(
+        &repo.root.join(".git"),
+        "post-commit",
+        &format!(
+            "git update-ref HEAD {}\ngit update-ref HEAD {}",
+            old.trim(),
+            sibling.trim()
+        ),
+    );
+    let result = operations::commit(&repo.registry, &repo.path(), "mine", false, &repo.ws);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), sibling);
+    assert_eq!(repo.git(&["rev-parse", "HEAD@{1}"]), old);
+    assert_eq!(
+        repo.git(&["show", "-s", "--format=%s", "HEAD@{2}"]),
+        "mine\n"
+    );
+    assert!(matches!(
+        result,
+        Err(GitError::CommandFailed {
+            context: "Git committed changes",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_commit_can_be_verified_without_a_reflog() {
+    let repo = TestRepo::new();
+    repo.git(&["config", "core.logAllRefUpdates", "false"]);
+    repo.git(&["checkout", "-qb", "right]side"]);
+    repo.write("README.md", "edit\n");
+    repo.git(&["add", "--", "README.md"]);
+    let message = "change [a] on a branch without a reflog";
+    let receipt =
+        operations::commit(&repo.registry, &repo.path(), message, false, &repo.ws).unwrap();
+    assert_eq!(receipt.summary, message);
+    assert_eq!(receipt.commit_sha, repo.git(&["rev-parse", "HEAD"]).trim());
+    assert!(repo
+        .git(&[
+            "log",
+            "-g",
+            "-1",
+            "--format=%H",
+            "refs/heads/right]side",
+            "--"
+        ])
+        .is_empty());
+}
+
+#[test]
+fn a_busy_checkout_leaves_the_staged_selection_alone() {
+    let repo = TestRepo::new();
+    let root = crate::modules::git::plumbing::open_worktree(&repo.registry, &repo.path(), &repo.ws)
+        .unwrap();
+    let lock = crate::modules::git::plumbing::lock_for_repo(&root);
+    repo.write("README.md", "reviewed\n");
+    repo.git(&["add", "--", "README.md"]);
+    repo.write("README.md", "new\n");
+    let selection = ["README.md".to_string()];
+    let _guard = lock.lock().unwrap();
+    assert!(operations::stage(&repo.registry, &repo.path(), &selection, &repo.ws).is_err());
+    assert!(operations::unstage(&repo.registry, &repo.path(), &selection, &repo.ws).is_err());
+    assert_eq!(repo.staged("README.md"), "reviewed\n");
+    assert_eq!(repo.read("README.md"), "new\n");
+}
+
+#[test]
 fn an_amend_that_returns_to_the_old_tip_is_unconfirmed() {
     let repo = TestRepo::new();
     let before = repo.git(&["rev-parse", "HEAD"]);
