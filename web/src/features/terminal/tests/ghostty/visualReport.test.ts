@@ -103,13 +103,13 @@ it("requires two complete frames at the same scale before comparing RGB values",
   }
 });
 
-it("cannot prove parity with two captures from the same renderer or different patterns", () => {
+it("checks both renderer identity and pattern before declaring parity", () => {
   const gl = { renderer: "webgl", pattern: "icons" };
   const gpu = { renderer: "webgpu", pattern: "icons" };
-  frame("gl", [100], gl);
-  frame("gl-copy", [100], gl);
-  frame("gpu", [100], gpu);
-  frame("cursor", [100], { ...gpu, pattern: "cursor" });
+  frame("gl", [100, 0], gl);
+  frame("gl-copy", [100, 0], gl);
+  frame("gpu", [100, 0], gpu);
+  frame("cursor", [100, 0], { ...gpu, pattern: "cursor" });
   const result = compare("parity", "gl", "gpu");
   expect(result.status).toBe(0);
   expect(result.stdout).toContain("PARITY PASSED");
@@ -117,7 +117,17 @@ it("cannot prove parity with two captures from the same renderer or different pa
   expect(compare("parity", "gl", "cursor").status).toBe(1);
 });
 
-function pane(x: number, width = 1, hostX = x) {
+it("allows a solid colour only for an intentional empty pattern", () => {
+  for (const pattern of ["empty", "icons"]) {
+    frame("a", [32, 32], { renderer: "webgl", pattern });
+    frame("b", [32, 32], { renderer: "webgpu", pattern });
+    expect(compare("parity", "a", "b").status).toBe(
+      pattern === "empty" ? 0 : 1,
+    );
+  }
+});
+
+function pane(x: number, width = 2, hostX = x) {
   const viewport = { x, y: 0, width, height: 1 };
   return { viewport, host: { ...viewport, x: hostX }, cols: 1, rows: 1 };
 }
@@ -125,40 +135,49 @@ function pane(x: number, width = 1, hostX = x) {
 function grid(
   name: string,
   pixels: number[],
-  ...panes: ReturnType<typeof pane>[]
+  panes: ReturnType<typeof pane>[],
+  dividers = panes
+    .slice(1)
+    .map(({ host }) => ({ x: host.x, y: 0, width: 0, height: 1 })),
 ) {
   frame(name, pixels, {
-    cell: { width: 1, height: 1 },
+    cell: { width: 2, height: 1 },
     clear: [0, 0, 0],
-    dividers: [],
+    dividers,
     panes,
   });
 }
 
 it("compares split panes with the reference at its measured origin", () => {
-  grid("one", [0, 255], pane(1));
-  grid("split", [255, 255], pane(0), pane(1));
-  grid("blank", [0, 0], pane(0), pane(1));
-  grid("twice", [255, 0], pane(0), pane(0));
-  grid("none", [0, 0]);
-  grid("outside", [255, 255], pane(0), pane(2));
+  const pair = [pane(0), pane(2)];
+  const pixels = [255, 64, 255, 64];
+  grid("one", [0, 255, 64], [pane(1)]);
+  grid("split", pixels, pair);
+  grid("blank", [0, 0, 0, 0], pair);
+  grid("twice", [255, 64], [pane(0), pane(0)]);
+  grid("none", [0, 0], []);
+  grid("outside", pixels, [pane(0), pane(3)]);
+  grid("undivided", pixels, pair, []);
   expect(compare("grid", "split", "one").status).toBe(0);
-  for (const name of ["blank", "none", "twice", "outside"]) {
+  for (const name of ["blank", "none", "twice", "outside", "undivided"]) {
     expect(compare("grid", name, "one").status, name).toBe(1);
   }
 });
 
-it("requires visible cells and checks the common gutter after rounding", () => {
-  grid("reference", [255, 0, 0], pane(0, 3));
-  grid("short", [255, 0, 255, 0], pane(0, 2), pane(2, 2));
-  grid("bleed", [255, 0, 255, 83], pane(0, 2), pane(2, 2));
-  grid("clear", [0], pane(0));
-  grid("only-padding", [0, 255], pane(0, 2));
-  grid("no-ink", [0, 0], pane(0), pane(1));
-  grid("shifted", [255, 0, 0], pane(0, 3, 1));
+it("requires a pattern inside the grid even if the captures agree", () => {
+  for (const color of [0, 32]) {
+    grid("uniform", [color, color, 255], [pane(0, 3)]);
+    grid("solid", Array(4).fill(color), [pane(0), pane(2)]);
+    expect(compare("grid", "solid", "uniform").status, String(color)).toBe(1);
+  }
+});
+
+it("checks the common gutter after rounding and the reference host", () => {
+  grid("reference", [255, 64, 0, 0], [pane(0, 4)]);
+  grid("shifted", [255, 64, 0, 0], [pane(0, 4, 1)]);
+  grid("short", [255, 64, 0, 255, 64, 0], [pane(0, 3), pane(3, 3)]);
+  grid("bleed", [255, 64, 0, 255, 64, 83], [pane(0, 3), pane(3, 3)]);
   expect(compare("grid", "short", "reference").status).toBe(0);
   expect(compare("grid", "bleed", "reference").status).toBe(1);
   expect(compare("grid", "short", "shifted").status).toBe(1);
-  expect(compare("grid", "no-ink", "clear").status).toBe(1);
-  expect(compare("grid", "no-ink", "only-padding").status).toBe(1);
 });
