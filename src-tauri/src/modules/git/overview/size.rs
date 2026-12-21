@@ -141,26 +141,42 @@ mod native {
 
     pub(super) type FileId = u64;
     const FLAGS: i32 = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    #[cfg(target_os = "linux")]
+    const SEARCH: i32 = libc::O_PATH;
+    #[cfg(target_os = "macos")]
+    const SEARCH: i32 = libc::O_SEARCH;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    const SEARCH: i32 = libc::O_RDONLY;
 
     pub(super) fn root(path: &Path) -> Result<File> {
-        let mut dir = File::options().read(true).custom_flags(FLAGS).open("/")?;
-        for part in path
+        let mut parts = path
             .strip_prefix("/")
             .map_err(|_| GitError::Unsupported(CHANGED))?
-            .components()
-        {
+            .components();
+        let Some(std::path::Component::Normal(root)) = parts.next_back() else {
+            return Err(GitError::Unsupported(CHANGED));
+        };
+        let mut dir = File::options()
+            .read(true)
+            .custom_flags(SEARCH | FLAGS)
+            .open("/")?;
+        for part in parts {
             let std::path::Component::Normal(name) = part else {
                 return Err(GitError::Unsupported(CHANGED));
             };
-            dir = child(&dir, name)?;
+            dir = open(&dir, name, SEARCH)?;
         }
-        Ok(dir)
+        child(&dir, root)
     }
 
     pub(super) fn child(parent: &File, name: &OsStr) -> Result<File> {
+        open(parent, name, libc::O_RDONLY)
+    }
+
+    fn open(parent: &File, name: &OsStr, access: i32) -> Result<File> {
         let name = CString::new(name.as_bytes()).map_err(|_| GitError::Unsupported(CHANGED))?;
         // SAFETY: name is a single NUL-terminated component and parent stays open.
-        let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | FLAGS) };
+        let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), access | FLAGS) };
         if fd < 0 {
             return Err(io::Error::last_os_error().into());
         }
