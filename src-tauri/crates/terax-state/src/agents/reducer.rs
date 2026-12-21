@@ -173,6 +173,9 @@ pub struct Agent {
     #[serde(skip)]
     #[specta(skip)]
     awaiting_identity: bool,
+    #[serde(skip)]
+    #[specta(skip)]
+    conflicting_notice: bool,
 }
 
 impl Agent {
@@ -229,6 +232,7 @@ impl Agent {
             last_stop: None,
             event_order: 0,
             awaiting_identity: false,
+            conflicting_notice: false,
         }
     }
 
@@ -248,6 +252,7 @@ impl Agent {
         self.current_tool = None;
         self.running_tools.clear();
         self.pending_permissions.clear();
+        self.conflicting_notice = false;
         self.subagents.clear();
         self.event_order = 0;
     }
@@ -297,12 +302,13 @@ impl Agent {
             }
             let answered = self.pending_permissions.iter().position(|pending| {
                 pending.request_id.is_none()
+                    && !pending.identity_conflict
                     && pending.tool == tool.name
                     && pending.input_preview == tool.input_preview
             });
             if let Some(index) = answered {
                 self.pending_permissions.remove(index);
-                if self.pending_permissions.is_empty() {
+                if self.pending_permissions.is_empty() && !self.conflicting_notice {
                     self.set_state(AgentState::Working, None, at);
                 }
             }
@@ -315,7 +321,7 @@ impl Agent {
     }
 
     pub(super) fn has_conflicting_request(&self) -> bool {
-        self.pending_permissions.iter().any(|p| p.identity_conflict)
+        self.conflicting_notice || self.pending_permissions.iter().any(|p| p.identity_conflict)
     }
 
     pub(super) fn unattributed_approvals(&self) -> Option<Self> {
@@ -385,7 +391,7 @@ impl Agent {
             info.outcome.as_deref(),
             Some("allow" | "deny" | "agent-gone")
         );
-        if answered && self.pending_permissions.is_empty() {
+        if answered && self.pending_permissions.is_empty() && !self.conflicting_notice {
             self.set_state(AgentState::Working, None, at);
         }
         true
@@ -586,6 +592,8 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         };
         if let Some(info) = &facts.permission {
             agent.add_permission(info, at, true);
+        } else {
+            agent.conflicting_notice = true;
         }
         agent.provenance = Provenance::Hook;
         agent.last_hook = None;
@@ -606,10 +614,12 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             && agent.agent == name
             && agent.session_id == facts.session_id;
         (ending || repeated_start)
-            && agent.pending_permissions.iter().any(|request| {
-                request.request_id.is_some()
-                    && (repeated_start || facts.session_id.is_none() || request.identity_conflict)
-            })
+            && (agent.has_conflicting_request()
+                || (repeated_start || facts.session_id.is_none())
+                    && agent
+                        .pending_permissions
+                        .iter()
+                        .any(|p| p.request_id.is_some()))
     }) {
         return false;
     }
