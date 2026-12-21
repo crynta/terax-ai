@@ -195,6 +195,14 @@ impl GitDiffScope {
             Self::Unstaged => "unstaged".into(),
             Self::Range { base, head } => format!("range:{base}...{head}"),
             Self::Commit { sha } => format!("commit:{sha}"),
+            Self::Checkpoint {
+                from: CheckpointEndpoint::Worktree { tree: from },
+                to: CheckpointEndpoint::Worktree { tree: to },
+            } => format!(
+                "snapshots:{}..{}",
+                from.as_deref().unwrap_or("@worktree"),
+                to.as_deref().unwrap_or("@worktree")
+            ),
             Self::Checkpoint { from, to } => format!("checkpoint:{}..{}", from.key(), to.key()),
         }
     }
@@ -218,8 +226,8 @@ impl GitDiffScope {
         match self {
             Self::Uncommitted | Self::Staged | Self::Unstaged => true,
             Self::Checkpoint { from, to } => {
-                matches!(from, CheckpointEndpoint::Worktree { .. })
-                    || matches!(to, CheckpointEndpoint::Worktree { .. })
+                matches!(from, CheckpointEndpoint::Worktree { tree: None })
+                    || matches!(to, CheckpointEndpoint::Worktree { tree: None })
             }
             _ => false,
         }

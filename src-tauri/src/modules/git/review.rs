@@ -115,8 +115,8 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
             })
         }
         GitDiffScope::Checkpoint { from, to } => {
-            if matches!(from, CheckpointEndpoint::Worktree { .. })
-                && matches!(to, CheckpointEndpoint::Worktree { .. })
+            if matches!(from, CheckpointEndpoint::Worktree { tree: None })
+                && matches!(to, CheckpointEndpoint::Worktree { tree: None })
             {
                 return Err(GitError::command(
                     "git diff",
