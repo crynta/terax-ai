@@ -475,6 +475,83 @@ fn create_uses_the_pushed_fork_ref_and_only_confirms_the_matching_pr() {
 }
 
 #[test]
+fn an_unconfirmed_create_after_a_local_push_can_be_reconciled_without_repeating_either() {
+    use crate::modules::git::{
+        operations,
+        testutil::{git_in, scratch},
+    };
+
+    let f = Fixture::new();
+    let repo = &f.repo;
+    let (_keep, remote) = scratch();
+    git_in(&remote, &["init", "-q", "--bare", "-b", "main"]);
+    // Only the fake CLI uses the host identity. Git can use file transport only.
+    repo.git(&["config", "protocol.allow", "never"]);
+    repo.git(&["config", "protocol.file.allow", "always"]);
+    f.login("code.example.invalid", "alice");
+    f.remote("origin", "https://code.example.invalid/org/terax.git");
+    repo.git(&["config", "remote.origin.pushurl", &remote.to_string_lossy()]);
+    repo.write(
+        ".git/hooks/pre-push",
+        "#!/bin/sh\necho push >> .git/pushes\n",
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            repo.root.join(".git/hooks/pre-push"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+    }
+    let cli = f.cli();
+    let create = || pulls::create(&cli, &f.service, None, create_request());
+    operations::push(&repo.registry, &repo.path(), true, &repo.ws).unwrap();
+    let base = git_in(&remote, &["rev-parse", "refs/heads/main"]);
+    repo.write("README.md", "ready\n");
+    operations::stage(
+        &repo.registry,
+        &repo.path(),
+        &["README.md".into()],
+        &repo.ws,
+    )
+    .unwrap();
+    let commit =
+        operations::commit(&repo.registry, &repo.path(), "ready", false, &repo.ws).unwrap();
+
+    assert_eq!(create().unwrap(), CreatePullRequestResult::UnpushedCommits);
+    assert!(!repo.exists(".git/calls"));
+    assert_eq!(repo.read(".git/pushes"), "push\n");
+    assert_eq!(git_in(&remote, &["rev-parse", "refs/heads/main"]), base);
+
+    operations::push(&repo.registry, &repo.path(), false, &repo.ws).unwrap();
+    assert_eq!(
+        git_in(&remote, &["rev-parse", "refs/heads/main"]).trim(),
+        commit.commit_sha
+    );
+    f.repo.write(".git/create.out", "accepted");
+    f.respond("list", json!([]));
+    assert_eq!(create().unwrap_err().kind, Error::CreateUnconfirmed);
+    assert_eq!(f.calls(), "auth\ncreate\nlist\n");
+
+    let mut created = row(42, "main", "OPEN");
+    created["headRefOid"] = json!(commit.commit_sha);
+    created["url"] = json!("https://code.example.invalid/org/terax/pull/42");
+    f.respond("list", json!([created]));
+    let branches = pulls::for_branches(&cli, &f.service, None, vec!["main".into()]).unwrap();
+    let found = branches[0].pull_request.as_ref().unwrap();
+    assert_eq!(found.number, 42);
+    assert_eq!(found.head_commit, commit.commit_sha);
+    assert_eq!(f.calls(), "auth\ncreate\nlist\nauth\nlist\n");
+    assert_eq!(repo.read(".git/pushes"), "push\npush\n");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]).trim(), commit.commit_sha);
+    assert_eq!(
+        git_in(&remote, &["rev-parse", "refs/heads/main"]).trim(),
+        commit.commit_sha
+    );
+}
+
+#[test]
 fn create_never_pushes_a_missing_or_ahead_branch() {
     let f = Fixture::new();
     f.remote("origin", "git@github.com:org/terax.git");
