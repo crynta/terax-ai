@@ -25,6 +25,68 @@ pub(super) fn file_diff(repo: &TestRepo, scope: &GitDiffScope, path: &str) -> re
     .expect("file diff")
 }
 
+#[test]
+fn a_second_writer_invalidates_feedback_without_staging_their_edit() {
+    use terax_state::review::feedback::{prepare, BatchError, Comparison, Issue, Selection, Side};
+
+    let repo = TestRepo::new();
+    let index = || std::fs::read(repo.root.join(".git/index")).unwrap();
+    let before = index();
+    let path = "README.md";
+    let scope = GitDiffScope::Uncommitted;
+    let observe = || {
+        let report = summary(&repo, &scope);
+        let diff = file_diff(&repo, &scope, path);
+        assert_eq!((&diff.from, &diff.to), (&report.from, &report.to));
+        let view = Comparison::resolve("checkout", &scope, &diff.from, &diff.to, None).unwrap();
+        (view, diff.contents.unwrap())
+    };
+
+    repo.write(path, "first edit\n");
+    let (view, contents) = observe();
+    let first = view
+        .file(
+            path,
+            None,
+            Some(&contents.original),
+            Some(&contents.modified),
+        )
+        .unwrap();
+    let viewed = first.mark_reviewed();
+    let anchor = first.anchor(Side::New, 1, 1).unwrap();
+    let draft = Selection {
+        anchor: &anchor,
+        current: &first,
+        comment: "Keep the heading",
+    };
+    assert!(prepare("session", &[draft]).is_ok());
+
+    repo.write(path, "second edit\n");
+    let (updated, contents) = observe();
+    let current = updated
+        .file(
+            path,
+            None,
+            Some(&contents.original),
+            Some(&contents.modified),
+        )
+        .unwrap();
+    assert!(!current.is_reviewed(&viewed));
+    assert_eq!(
+        prepare(
+            "session",
+            &[Selection {
+                current: &current,
+                ..draft
+            }]
+        ),
+        Err(BatchError::At(0, Issue::Stale))
+    );
+    assert_eq!(draft.comment, "Keep the heading");
+    assert_eq!(index(), before);
+    assert_eq!(repo.read(path), "second edit\n");
+}
+
 pub(super) fn numbered(count: usize, prefix: &str) -> String {
     (1..=count).map(|i| format!("{prefix}{i}\n")).collect()
 }
