@@ -1678,7 +1678,9 @@ fn target_for_model(
         )));
     }
     let model_id = completion_model
-        .filter(|id| !id.trim().is_empty())
+        .filter(|id| {
+            !matches!(model.provider, "lmstudio" | "mlx" | "ollama") || !id.trim().is_empty()
+        })
         .or(model_id)
         .map(str::trim)
         .filter(|id| !id.is_empty())
