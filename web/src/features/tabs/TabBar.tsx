@@ -187,29 +187,44 @@ export function TabBar(props: {
     };
     target.setPointerCapture?.(event.pointerId);
   }
-  function gapAtX(clientX: number) {
-    const cells = Array.from(list.querySelectorAll("[data-tab-id]"));
-    const found = cells.findIndex((element) => {
+  let dragMidpoints: number[] | null = null;
+  function captureDragMidpoints() {
+    const cells = list.querySelectorAll("[data-tab-id]");
+    const midpoints: number[] = [];
+    for (const element of cells) {
       const rect = element.getBoundingClientRect();
-      return clientX < rect.left + rect.width / 2;
-    });
-    return found < 0 ? cells.length : found;
+      midpoints.push(rect.left + rect.width / 2);
+    }
+    return midpoints;
+  }
+  function gapAtX(clientX: number) {
+    const midpoints = dragMidpoints ?? captureDragMidpoints();
+    for (let i = 0; i < midpoints.length; i++) {
+      if (clientX < midpoints[i]) return i;
+    }
+    return midpoints.length;
   }
   function move(event: PointerEvent) {
     if (!drag || drag.pointerId !== event.pointerId) return;
     if (!drag.active) {
       if (!tabDragStarted(drag, event.clientX)) return;
       drag.active = true;
+      dragMidpoints = captureDragMidpoints();
       previousUserSelect = document.body.style.userSelect;
       document.body.style.userSelect = "none";
     }
     event.preventDefault();
-    setDrop({ id: drag.fromId, gap: gapAtX(event.clientX) });
+    const gap = gapAtX(event.clientX);
+    const current = drop();
+    if (!current || current.id !== drag.fromId || current.gap !== gap) {
+      setDrop({ id: drag.fromId, gap });
+    }
   }
   function endDrag(pointerId: number) {
     if (!drag || drag.pointerId !== pointerId) return;
     const { target } = drag;
     drag = null;
+    dragMidpoints = null;
     if (target.hasPointerCapture?.(pointerId))
       target.releasePointerCapture(pointerId);
     if (previousUserSelect !== undefined) {

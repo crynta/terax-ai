@@ -1,3 +1,3 @@
-export { createEditorLsp, LspProvider } from "./editorLsp";
+export { LspProvider } from "./LspProvider";
 
 export const loadLspStatusPill = () => import("./LspStatusPill");

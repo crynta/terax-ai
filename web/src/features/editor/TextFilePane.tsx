@@ -14,7 +14,7 @@ import {
   buildFormatterCommand,
   resolveFormatter,
 } from "@/features/editor/formatterConfig";
-import { createEditorLsp } from "@/features/lsp";
+import { createEditorLsp } from "@/features/lsp/editorLsp";
 import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
 import { Input } from "@/ui/input";
