@@ -657,6 +657,46 @@ fn first_publication_cannot_replace_tracking_selected_during_push() {
 }
 
 #[test]
+fn publication_refuses_a_tracking_name_shared_by_two_remote_branches() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    repo.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/peer:refs/remotes/team/main",
+    ]);
+    repo.git(&[
+        "config",
+        "--add",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/team/*",
+    ]);
+    install_hook(
+        &repo.root.join(".git"),
+        "pre-push",
+        "echo run >> .git/attempts",
+    );
+
+    let result = operations::push(&repo.registry, &repo.path(), true, &repo.ws);
+    assert!(matches!(result, Err(GitError::Unsupported(_))));
+    assert!(!repo.root.join(".git/attempts").exists());
+    assert_eq!(git_in(&remote, &["for-each-ref", "refs/heads"]), "");
+}
+
+#[test]
+fn incomplete_tracking_settings_are_left_alone_before_publication() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    repo.git(&["config", "branch.main.remote", "origin"]);
+    assert!(matches!(
+        operations::push(&repo.registry, &repo.path(), true, &repo.ws),
+        Err(GitError::Unsupported(_))
+    ));
+    assert_eq!(repo.git(&["config", "branch.main.remote"]).trim(), "origin");
+    assert_eq!(git_in(&remote, &["for-each-ref", "refs/heads"]), "");
+}
+
+#[test]
 fn a_rejected_first_push_leaves_no_upstream_or_destination() {
     let repo = TestRepo::new();
     let (_keep, remote) = with_remote(&repo);
