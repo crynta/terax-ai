@@ -201,6 +201,110 @@ fn a_push_to_a_fork_cannot_report_the_unchanged_tracking_remote() {
 }
 
 #[test]
+fn a_sibling_with_the_same_tree_is_not_the_commit_we_made() {
+    let repo = TestRepo::new();
+    repo.write("README.md", "intended\n");
+    repo.git(&["add", "--", "README.md"]);
+    let tree = repo.git(&["write-tree"]);
+    let sibling = repo.git(&["commit-tree", tree.trim(), "-p", "HEAD", "-m", "other"]);
+    install_hook(
+        &repo.root.join(".git"),
+        "post-commit",
+        &format!("git update-ref HEAD {}", sibling.trim()),
+    );
+
+    let result = operations::commit(&repo.registry, &repo.path(), "mine", false, &repo.ws);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), sibling);
+    assert_eq!(
+        repo.git(&["show", "-s", "--format=%s", "HEAD@{1}"]),
+        "mine\n"
+    );
+    assert!(matches!(
+        result,
+        Err(GitError::CommandFailed {
+            context: "Git committed changes",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn an_amend_that_returns_to_the_old_tip_is_unconfirmed() {
+    let repo = TestRepo::new();
+    let before = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("README.md", "amended\n");
+    repo.git(&["add", "--", "README.md"]);
+    install_hook(
+        &repo.root.join(".git"),
+        "post-commit",
+        &format!("git update-ref HEAD {}", before.trim()),
+    );
+
+    let result = operations::commit(&repo.registry, &repo.path(), "amended", true, &repo.ws);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), before);
+    assert_eq!(repo.git(&["show", "HEAD@{1}:README.md"]), "amended\n");
+    assert!(matches!(
+        result,
+        Err(GitError::CommandFailed {
+            context: "Git committed changes",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_hook_that_stages_extra_content_cannot_confirm_the_reviewed_tree() {
+    let repo = TestRepo::new();
+    repo.write("README.md", "intended\n");
+    repo.git(&["add", "--", "README.md"]);
+    repo.write("extra", "added by hook\n");
+    install_hook(
+        &repo.root.join(".git"),
+        "pre-commit",
+        "echo run >> .git/attempts\ngit add -- extra",
+    );
+
+    let result = operations::commit(&repo.registry, &repo.path(), "reviewed", false, &repo.ws);
+    assert_eq!(repo.read(".git/attempts"), "run\n");
+    assert_eq!(repo.git(&["show", "HEAD:extra"]), "added by hook\n");
+    assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "2\n");
+    assert!(matches!(
+        result,
+        Err(GitError::CommandFailed {
+            context: "Git committed changes",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn multiple_push_destinations_are_refused_before_any_transfer() {
+    let repo = TestRepo::new();
+    let (_keep, first) = with_remote(&repo);
+    let (_keep_peer, second) = super::scratch();
+    git_in(&second, &["init", "-q", "--bare", "-b", "main"]);
+    for path in [&first, &second] {
+        repo.git(&[
+            "config",
+            "--add",
+            "remote.origin.pushurl",
+            &path.to_string_lossy(),
+        ]);
+    }
+    install_hook(
+        &repo.root.join(".git"),
+        "pre-push",
+        "echo run >> .git/attempts",
+    );
+    let result = operations::push(&repo.registry, &repo.path(), true, &repo.ws);
+    assert!(result.is_err());
+    assert!(!repo.exists(".git/attempts"));
+    for path in [&first, &second] {
+        assert!(git_in(path, &["for-each-ref", "refs/heads"]).is_empty());
+    }
+}
+
+#[test]
 fn a_detached_push_is_distinct_from_an_untracked_branch() {
     let repo = TestRepo::new();
     let (_keep, remote) = with_remote(&repo);

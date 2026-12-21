@@ -396,5 +396,25 @@ mod tests {
         }
         output.stdout = update.repeat(2);
         assert!(plan.receipt(&output).is_err());
+        output.exit_code = Some(1);
+        for line in [
+            "!\trefs/heads/main:refs/heads/topic\t[remote failure] (remote failed to report status)",
+            "!\trefs/heads/main:refs/heads/peer\t[rejected] (stale info)",
+            "!\trefs/heads/main:refs/heads/topic\t",
+        ] {
+            output.stdout = line.as_bytes().to_vec();
+            assert!(matches!(plan.receipt(&output), Err(GitError::CommandFailed { context: "Push not confirmed", .. })));
+        }
+        for status in ["[rejected]", "[remote rejected]"] {
+            output.stdout =
+                format!("!\trefs/heads/main:refs/heads/topic\t{status} (refused)\n").into_bytes();
+            assert!(matches!(
+                plan.receipt(&output),
+                Err(GitError::CommandFailed {
+                    context: "git push",
+                    ..
+                })
+            ));
+        }
     }
 }
