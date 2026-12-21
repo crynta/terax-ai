@@ -217,6 +217,24 @@ fn nested_replacements_only_rearm_live_directories_once() {
 }
 
 #[test]
+#[cfg(unix)]
+fn teardown_keeps_the_canonical_key_when_a_child_of_an_alias_disappears() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let actual = root.join("real");
+    let alias = root.join("shortcut");
+    std::fs::create_dir_all(actual.join("child")).unwrap();
+    std::os::unix::fs::symlink(&actual, &alias).unwrap();
+    let watched = alias.join("child");
+    let raw = to_canon(watched.join("file"));
+    let (dir, key, _) = canonical_file(&WorkspaceEnv::Local, &raw).unwrap();
+    std::fs::remove_dir(actual.join("child")).unwrap();
+    let parent = release_dir(&watched);
+    assert_eq!(to_canon(&parent), dir);
+    assert_eq!(to_canon(parent.join("file")), key);
+}
+
+#[test]
 fn registration_reconciles_changes_without_a_backend_event() {
     for operation in ["create", "delete", "rename", "edit"] {
         let dir = tempfile::tempdir().unwrap();

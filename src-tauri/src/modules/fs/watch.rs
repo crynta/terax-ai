@@ -567,6 +567,10 @@ pub async fn fs_watch_add(
     .await
 }
 
+fn release_dir(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn fs_watch_remove(
@@ -583,7 +587,7 @@ pub async fn fs_watch_remove(
             .into_iter()
             .map(|raw| {
                 let resolved = resolve_path(&raw, &workspace);
-                to_canon(std::fs::canonicalize(&resolved).unwrap_or(resolved))
+                to_canon(release_dir(&resolved))
             })
             .collect();
         let files: Vec<(String, String)> = files

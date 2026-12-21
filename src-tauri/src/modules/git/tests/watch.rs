@@ -221,6 +221,29 @@ fn explorer_replacements_only_reactivate_visible_worktree_directories() {
 }
 
 #[test]
+fn rediscovering_one_child_does_not_consume_a_siblings_pending_removal() {
+    let repo = TestRepo::new();
+    repo.write(".gitignore", "ignored/\n");
+    repo.write("ignored/file", "ignored\n");
+    repo.write("tracked/file", "before\n");
+    repo.commit_all("tracked sibling");
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    assert!(engine.subscribe(key, layout).watching);
+    let sibling = repo.root.join("tracked");
+    std::fs::remove_dir_all(&sibling).unwrap();
+    let send = |dir: &Path, state| Updates {
+        paths: HashSet::from([to_canon(dir)]),
+        replacements: HashMap::from([(to_canon(dir), state)]),
+    };
+    engine.flush(send(&repo.root.join("ignored"), Replacement::Watching));
+    assert!(events(&host).is_empty());
+    assert!(host.watched.lock().unwrap().contains(&sibling));
+    engine.flush(send(&sibling, Replacement::Removed));
+    assert_eq!(events(&host), [vec!["worktree"]]);
+    assert!(!host.watched.lock().unwrap().contains(&sibling));
+}
+
+#[test]
 fn ordinary_edits_do_not_rebuild_watch_coverage() {
     let repo = TestRepo::new();
     repo.write("src/file", "before\n");
