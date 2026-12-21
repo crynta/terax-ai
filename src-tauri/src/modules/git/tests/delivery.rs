@@ -409,6 +409,63 @@ fn a_first_commit_and_an_amend_report_the_actual_revision() {
 }
 
 #[test]
+fn a_fetch_only_source_keeps_the_unique_tracking_destination() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    repo.git(&["config", "--add", "remote.origin.fetch", "refs/heads/main"]);
+    let result = operations::push(&repo.registry, &repo.path(), true, &repo.ws).unwrap();
+    assert!(result.pushed);
+    let planned = repo.git(&["rev-parse", "HEAD"]);
+    assert_eq!(git_in(&remote, &["rev-parse", "refs/heads/main"]), planned);
+    assert_eq!(repo.git(&["rev-parse", "@{u}"]), planned);
+}
+
+#[test]
+fn a_tracked_push_cannot_choose_the_first_of_two_merge_branches() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    repo.git(&["push", "-q", "--set-upstream", "origin", "main"]);
+    let existing = git_in(&remote, &["rev-parse", "refs/heads/main"]);
+    repo.git(&["config", "--add", "branch.main.merge", "refs/heads/peer"]);
+    repo.write("README.md", "local only\n");
+    repo.commit_all("edit");
+    for mode in ["upstream", "tracking", "simple"] {
+        repo.git(&["config", "push.default", mode]);
+        let result = operations::push(&repo.registry, &repo.path(), false, &repo.ws);
+        assert!(matches!(result, Err(GitError::Unsupported(_))), "{mode}");
+        assert_eq!(git_in(&remote, &["rev-parse", "refs/heads/main"]), existing);
+        assert_eq!(git_in(&remote, &["for-each-ref", "refs/heads/peer"]), "");
+    }
+}
+
+#[test]
+fn a_changed_remote_during_a_tracked_update_cannot_confirm_the_push() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    repo.git(&["push", "-q", "--set-upstream", "origin", "main"]);
+    repo.write("README.md", "update\n");
+    let revision = repo.commit_all("edit");
+    install_hook(
+        &repo.root.join(".git"),
+        "pre-push",
+        "echo run >> .git/attempts\ngit remote set-url origin ./another-repo",
+    );
+    let result = operations::push(&repo.registry, &repo.path(), false, &repo.ws);
+    assert!(matches!(
+        result,
+        Err(GitError::CommandFailed {
+            context: "Push not confirmed",
+            ..
+        })
+    ));
+    assert_eq!(repo.read(".git/attempts").lines().count(), 1);
+    assert_eq!(
+        git_in(&remote, &["rev-parse", "refs/heads/main"]).trim(),
+        revision
+    );
+}
+
+#[test]
 fn a_push_can_follow_a_differently_named_upstream_without_creating_a_second_branch() {
     let repo = TestRepo::new();
     let (_keep, remote) = with_remote(&repo);

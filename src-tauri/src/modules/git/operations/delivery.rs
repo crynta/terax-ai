@@ -892,6 +892,23 @@ mod tests {
     }
 
     #[test]
+    fn fetch_only_entries_cannot_hide_or_replace_a_stored_mapping() {
+        let map = |fetch: &str| published_ref(fetch, "origin", "main");
+        let stored = "remote.origin.fetch\n+refs/heads/*:refs/remotes/team/*\0";
+        let implicit = "remote.origin.fetch\nrefs/heads/main\0";
+        let empty = "remote.origin.fetch\nrefs/heads/main:\0";
+        let excluded = "remote.origin.fetch\n^refs/heads/main\0";
+        let expected = Some("refs/remotes/team/main");
+        assert_eq!(map(&format!("{implicit}{stored}")).as_deref(), expected);
+        assert_eq!(map(&format!("{stored}{implicit}")).as_deref(), expected);
+        assert_eq!(map(&format!("{stored}{empty}")).as_deref(), expected);
+        assert_eq!(map(&format!("{empty}{stored}")), None);
+        assert_eq!(map(implicit), None);
+        assert_eq!(map(&format!("{stored}{implicit}{excluded}")), None);
+        assert_eq!(map(&format!("{stored}{implicit}{stored}")), None);
+    }
+
+    #[test]
     fn publication_requires_a_single_remote_tracking_ref() {
         let map = |fetch: &str| published_ref(fetch, "origin", "team/topic");
         let custom = "remote.origin.fetch\n+refs/heads/team/*:refs/remotes/topics/*\0";
