@@ -8,6 +8,7 @@ use crate::modules::git::utils::display_path;
 
 #[cfg(windows)]
 pub(super) mod commands;
+mod preflight;
 
 fn inspect(root: &Path) -> Request {
     Request::start(&display_path(root), "test".into()).unwrap()
