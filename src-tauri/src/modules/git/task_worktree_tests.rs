@@ -611,6 +611,94 @@ fn ports_are_global_and_task_ownership_is_checked() {
 }
 
 #[test]
+fn task_base_must_exist_in_the_requested_branch_namespace() {
+    let repo = TestRepo::new();
+    let (_home, home) = scratch();
+    // Even a fully qualified revision can resolve via Git's tag fallback.
+    repo.git(&["tag", "refs/heads/missing"]);
+    repo.git(&["branch", "CaseOnly"]);
+    for name in ["missing", "caseonly"] {
+        let result = tasks::create(
+            &repo.registry,
+            &repo.path(),
+            &TaskCreateRequest {
+                name: "missing".into(),
+                base: Some(TaskBase::Branch { name: name.into() }),
+            },
+            &repo.ws,
+            &home,
+        );
+        assert!(matches!(
+            result,
+            Err(super::errors::GitError::InvalidRef(_))
+        ));
+    }
+    repo.git(&["update-ref", "refs/tags/HEAD", "HEAD"]);
+    repo.git(&["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+    let request = TaskCreateRequest {
+        name: "current".into(),
+        base: Some(TaskBase::Current),
+    };
+    assert!(tasks::create(&repo.registry, &repo.path(), &request, &repo.ws, &home).is_err());
+    assert!(!home.join(".terax/worktrees").exists());
+    assert!(repo.git(&["branch", "--list", "terax/*"]).is_empty());
+    assert!(tasks::list(&repo.registry, &repo.path(), &repo.ws, &home)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn task_creation_resolves_branch_and_directory_collisions_independently() {
+    let repo = TestRepo::new();
+    let (_home, home) = scratch();
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["branch", "chosen"]);
+    repo.write("README.md", "later\n");
+    let later = repo.commit_all("advance main");
+    repo.git(&["branch", "terax/topic/child"]);
+    repo.git(&["branch", "terax/topic-2"]);
+    let occupied = project_config::location(
+        &project_config::WorktreeConfig::default(),
+        &std::fs::canonicalize(&repo.root).unwrap(),
+        &home,
+        "topic",
+    )
+    .unwrap();
+    std::fs::create_dir(&occupied).unwrap();
+    std::fs::write(occupied.join("keep"), "unrelated").unwrap();
+
+    let created = tasks::create(
+        &repo.registry,
+        &repo.path(),
+        &TaskCreateRequest {
+            name: "topic".into(),
+            base: Some(TaskBase::Branch {
+                name: "chosen".into(),
+            }),
+        },
+        &repo.ws,
+        &home,
+    )
+    .unwrap();
+    let checkout = Path::new(&created.task.path);
+    assert_eq!(checkout.file_name().unwrap(), "topic-2");
+    assert_eq!(created.env["TERAX_WORKSPACE_PATH"], created.task.path);
+    assert_eq!(created.task.branch, "terax/topic-3");
+    assert_eq!(
+        git_in(checkout, &["symbolic-ref", "HEAD"]).trim(),
+        "refs/heads/terax/topic-3"
+    );
+    assert_eq!(git_in(checkout, &["rev-parse", "HEAD"]), base);
+    assert_eq!(
+        std::fs::read_to_string(occupied.join("keep")).unwrap(),
+        "unrelated"
+    );
+    for name in ["main", "terax/topic/child", "terax/topic-2"] {
+        assert_eq!(repo.git(&["rev-parse", name]).trim(), later);
+    }
+}
+
+#[test]
 fn branch_and_fetched_origin_bases() {
     let repo = TestRepo::new();
     let remote = TestRepo::new();
@@ -875,6 +963,20 @@ fn concurrent_creation_serializes_port_and_name_claims() {
     assert_ne!(a.task.path, b.task.path);
     assert_ne!(a.task.branch, b.task.branch);
     assert_ne!(a.task.port, b.task.port);
+    let tasks = tasks::list(&repo.registry, &repo.path(), &repo.ws, &home).unwrap();
+    assert_eq!(tasks.len(), 2);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    for created in [a, b] {
+        let task = tasks.iter().find(|t| t.id == created.task.id).unwrap();
+        assert_eq!(task.status, TaskStatus::Active);
+        assert_eq!(created.env["TERAX_WORKSPACE_PATH"], task.path);
+        let root = Path::new(&task.path);
+        assert_eq!(git_in(root, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            git_in(root, &["symbolic-ref", "HEAD"]).trim(),
+            format!("refs/heads/{}", task.branch)
+        );
+    }
 }
 
 #[test]
