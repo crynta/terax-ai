@@ -838,7 +838,9 @@ fn a_single_branch_push_cannot_recursively_publish_submodules() {
         assert!(matches!(push(), Err(GitError::Unsupported(_))));
         assert!(!repo.exists(".git/attempts"));
         assert!(git_in(&remote, &["for-each-ref", "refs/heads"]).is_empty());
+        repo.git(&["config", "--unset", key]);
     }
+    repo.git(&["config", "submodule.recurse", "true"]);
     repo.git(&["config", "push.recurseSubmodules", "check"]);
     assert!(push().unwrap().pushed);
 }
