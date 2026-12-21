@@ -76,52 +76,73 @@ it("requires a nonempty check and preserves glyph failures", () => {
   expect(compare("check").status).not.toBe(0);
 });
 
-it("requires two complete frames before comparing RGB values", () => {
-  for (const [name, bytes] of [
-    ["first", 4],
-    ["second", 4],
-    ["partial", 3],
-    ["absent", 0],
-  ] as const) {
-    writeFileSync(
-      join(dir, `${name}.json`),
-      JSON.stringify({ width: 1, height: 1 }),
-    );
-    writeFileSync(join(dir, `${name}.rgba`), new Uint8Array(bytes));
-  }
+function frame(name: string, pixels: number[], meta: object) {
+  writeFileSync(
+    join(dir, `${name}.json`),
+    JSON.stringify({ width: pixels.length, height: 1, dpr: 1, ...meta }),
+  );
+  writeFileSync(
+    join(dir, `${name}.rgba`),
+    Uint8Array.from(pixels.flatMap((r) => [r, 0, 0, 255])),
+  );
+}
+
+it("requires two complete frames at the same scale before comparing RGB values", () => {
+  frame("first", [100], {});
+  frame("second", [101], {});
+  frame("changed", [102], {});
+  frame("zoom", [100], { dpr: 2 });
+  frame("absent", [], { width: 1 });
+  frame("partial", [100], {});
+  writeFileSync(join(dir, "partial.rgba"), Uint8Array.of(100, 0, 0));
   expect(compare("parity", "first", "second").status).toBe(0);
-  expect(compare("parity", "first", "absent").status).toBe(1);
-  expect(compare("parity", "partial", "second").status).toBe(1);
+  for (const bad of ["absent", "partial", "changed", "zoom", "first"]) {
+    expect(compare("parity", "first", bad).status, bad).toBe(1);
+  }
 });
 
+function pane(x: number, width = 1, hostX = x) {
+  const viewport = { x, y: 0, width, height: 1 };
+  return { viewport, host: { ...viewport, x: hostX }, cols: 1, rows: 1 };
+}
+
+function grid(
+  name: string,
+  pixels: number[],
+  ...panes: ReturnType<typeof pane>[]
+) {
+  frame(name, pixels, {
+    cell: { width: 1, height: 1 },
+    clear: [0, 0, 0],
+    dividers: [],
+    panes,
+  });
+}
+
 it("compares split panes with the reference at its measured origin", () => {
-  function grid(name: string, pixels: number[], origins: number[]) {
-    const panes = origins.map((x) => {
-      const box = { x, y: 0, width: 1, height: 1 };
-      return { viewport: box, host: box, cols: 1, rows: 1 };
-    });
-    const meta = {
-      width: pixels.length,
-      height: 1,
-      cell: { width: 1, height: 1 },
-      clear: [0, 0, 0],
-      dividers: [],
-      panes,
-    };
-    writeFileSync(join(dir, `${name}.json`), JSON.stringify(meta));
-    writeFileSync(
-      join(dir, `${name}.rgba`),
-      Uint8Array.from(pixels.flatMap((r) => [r, 0, 0, 255])),
-    );
-  }
-  grid("one", [0, 255], [1]);
-  grid("split", [255, 255], [0, 1]);
-  grid("blank", [0, 0], [0, 1]);
-  grid("twice", [255, 0], [0, 0]);
-  grid("none", [0, 0], []);
-  grid("outside", [255, 255], [0, 2]);
+  grid("one", [0, 255], pane(1));
+  grid("split", [255, 255], pane(0), pane(1));
+  grid("blank", [0, 0], pane(0), pane(1));
+  grid("twice", [255, 0], pane(0), pane(0));
+  grid("none", [0, 0]);
+  grid("outside", [255, 255], pane(0), pane(2));
   expect(compare("grid", "split", "one").status).toBe(0);
   for (const name of ["blank", "none", "twice", "outside"]) {
     expect(compare("grid", name, "one").status, name).toBe(1);
   }
+});
+
+it("requires visible cells and checks the common gutter after rounding", () => {
+  grid("reference", [255, 0, 0], pane(0, 3));
+  grid("short", [255, 0, 255, 0], pane(0, 2), pane(2, 2));
+  grid("bleed", [255, 0, 255, 83], pane(0, 2), pane(2, 2));
+  grid("clear", [0], pane(0));
+  grid("only-padding", [0, 255], pane(0, 2));
+  grid("no-ink", [0, 0], pane(0), pane(1));
+  grid("shifted", [255, 0, 0], pane(0, 3, 1));
+  expect(compare("grid", "short", "reference").status).toBe(0);
+  expect(compare("grid", "bleed", "reference").status).toBe(1);
+  expect(compare("grid", "short", "shifted").status).toBe(1);
+  expect(compare("grid", "no-ink", "clear").status).toBe(1);
+  expect(compare("grid", "no-ink", "only-padding").status).toBe(1);
 });
