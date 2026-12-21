@@ -268,6 +268,7 @@ fn pdf_object_mentions_preserve_utf8_text() {
         "%PDF-1.7\n1 0 obj\n<< example\nendobj\n%%EOF",
         "%PDF-1.7\n1 0 obj\n<< plain prose >>\nendobj\n%%EOF\n",
         "%PDF-1.7\n1 0 obj\n<< /Kind (>> endobj) \n%%EOF\n",
+        "%PDF-1.7\n1 0 obj\n<< /Kind (a >>\nendobj\n%%EOF\n",
         "%PDF-1.7\n1 0 obj\n<< /Kind (name) % >>\nendobj\n%%EOF",
         "%PDF-1.7\n1 0 obj\n<< >>\n% endobj\n%%EOF",
         "\u{feff}%PDF-1.7\n1 0 obj\n<< >>\nendobj\n%%EOF\n",
@@ -289,6 +290,7 @@ fn pdf_object_headers_and_comments_span_lines() {
         "1\n0 obj\n<< /Kind (50%) >> endobj % >>",
         "1 % number\n0 % generation\nobj % catalog\n<<\n/Type /Catalog\n>>\nendobj",
         "1 0 obj<< /Label (text \\(50%\\)) >> endobj % >>",
+        "1 0 obj << /Type /Catalog /Other << /Name (a (b) % >>) >> >> endobj",
     ] {
         std::fs::write(&path, format!("%PDF-1.7\n{object}\n%%EOF\n")).unwrap();
         assert!(
