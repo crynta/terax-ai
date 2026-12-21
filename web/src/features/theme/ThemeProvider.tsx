@@ -167,13 +167,17 @@ export function ThemeProvider(props: {
     },
   );
 
-  createEffect(
+  const vibrancyConfig = createMemo(
     () => [preferences()?.windowVibrancy, resolved(), active().id] as const,
-    ([enabled, appearance, id]) => {
-      if (props.mainWindow && typeof enabled === "boolean")
-        void applyVibrancy(enabled, appearance === "dark", id);
+    {
+      equals: (prev, next) =>
+        prev[0] === next[0] && prev[1] === next[1] && prev[2] === next[2],
     },
   );
+  createEffect(vibrancyConfig, ([enabled, appearance, id]) => {
+    if (props.mainWindow && typeof enabled === "boolean")
+      void applyVibrancy(enabled, appearance === "dark", id);
+  });
   onSettled(() => {
     if (USE_CUSTOM_WINDOW_CONTROLS)
       document.documentElement.dataset.chrome = "borderless";
@@ -205,19 +209,20 @@ export function ThemeProvider(props: {
       ? prefs.backgroundImageId
       : null;
   });
-  createEffect(
+  const backgroundShadow = createMemo(
     () =>
       [
         preferences()?.backgroundKind,
         preferences()?.backgroundImageId,
       ] as const,
-    ([kind, id]) => {
-      if (kind === "image" || kind === "none") {
-        writeShadow(KIND_KEY, kind);
-        writeShadow(IMAGE_KEY, typeof id === "string" ? id : null);
-      }
-    },
+    { equals: (prev, next) => prev[0] === next[0] && prev[1] === next[1] },
   );
+  createEffect(backgroundShadow, ([kind, id]) => {
+    if (kind === "image" || kind === "none") {
+      writeShadow(KIND_KEY, kind);
+      writeShadow(IMAGE_KEY, typeof id === "string" ? id : null);
+    }
+  });
 
   const value: ThemeState = {
     get mode() {

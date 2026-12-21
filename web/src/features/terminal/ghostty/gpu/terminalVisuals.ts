@@ -223,12 +223,61 @@ function cssColorToRgb(value: string): Rgb {
   return [rgba[0], rgba[1], rgba[2]];
 }
 
+const RGB_RE =
+  /^rgba?\(\s*([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*(?:,|\/)\s*([0-9.]+)(%?)?)?\s*\)$/;
+const HEX_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+
+function parseCssColorFast(
+  value: string,
+): readonly [red: number, green: number, blue: number, alpha: number] | null {
+  const trimmed = value.trim();
+  const rgb = RGB_RE.exec(trimmed);
+  if (rgb) {
+    const r = Math.max(0, Math.min(255, Math.round(Number(rgb[1]))));
+    const g = Math.max(0, Math.min(255, Math.round(Number(rgb[2]))));
+    const b = Math.max(0, Math.min(255, Math.round(Number(rgb[3]))));
+    let a = 1;
+    if (rgb[4] !== undefined) {
+      const parsed = Number(rgb[4]);
+      a = rgb[5] === "%" ? parsed / 100 : parsed;
+      a = Math.max(0, Math.min(1, a));
+    }
+    return [r, g, b, a];
+  }
+  const hex = HEX_RE.exec(trimmed);
+  if (hex) {
+    const digits = hex[1];
+    if (digits.length === 3 || digits.length === 4) {
+      const r = Number.parseInt(digits[0] + digits[0], 16);
+      const g = Number.parseInt(digits[1] + digits[1], 16);
+      const b = Number.parseInt(digits[2] + digits[2], 16);
+      const a =
+        digits.length === 4
+          ? Number.parseInt(digits[3] + digits[3], 16) / 255
+          : 1;
+      return [r, g, b, a];
+    }
+    const r = Number.parseInt(digits.slice(0, 2), 16);
+    const g = Number.parseInt(digits.slice(2, 4), 16);
+    const b = Number.parseInt(digits.slice(4, 6), 16);
+    const a =
+      digits.length === 8 ? Number.parseInt(digits.slice(6, 8), 16) / 255 : 1;
+    return [r, g, b, a];
+  }
+  return null;
+}
+
 function cssColorToRgba(
   value: string,
 ): readonly [red: number, green: number, blue: number, alpha: number] {
-  colorCanvas ??= document.createElement("canvas");
-  colorCanvas.width = 1;
-  colorCanvas.height = 1;
+  const fast = parseCssColorFast(value);
+  if (fast) return fast;
+
+  if (!colorCanvas) {
+    colorCanvas = document.createElement("canvas");
+    colorCanvas.width = 1;
+    colorCanvas.height = 1;
+  }
   colorContext ??= colorCanvas.getContext("2d", { willReadFrequently: true });
   if (!colorContext) throw new Error("Canvas color conversion is unavailable");
 

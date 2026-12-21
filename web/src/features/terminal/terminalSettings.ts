@@ -86,6 +86,9 @@ export function createTerminalVisualSettings(scaleWithZoom = true) {
         theme?.activeTheme ?? getDefaultTheme(),
         theme?.resolvedMode ?? "dark",
       ] as const,
+    {
+      equals: (prev, next) => prev[0] === next[0] && prev[1] === next[1],
+    },
   );
   const font = createMemo(
     () => {

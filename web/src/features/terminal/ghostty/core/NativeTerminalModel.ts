@@ -104,6 +104,16 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     "rows" | "cols" | "epoch" | "cursor" | "blinkingCells"
   > | null = null;
   private metadata: NativeFrameMetadata | null = null;
+  private markerIndex = new Map<number, { line: number; column: number }>();
+  private cachedModes = {
+    alternateScreen: false,
+    bracketedPaste: false,
+    focusReporting: false,
+    mouseTracking: false,
+    synchronizedOutput: false,
+  };
+  private modeSet = new Set<number>();
+  private ansiModeSet = new Set<number>();
   private grid = EMPTY_GRID;
   private firstDirty = Infinity;
   private lastDirty = -1;
@@ -279,6 +289,34 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
             ? metadata.searchMatches
             : undefined,
       };
+      this.modeSet.clear();
+      if (metadata.modes) {
+        for (const m of metadata.modes) this.modeSet.add(m);
+      }
+      this.ansiModeSet.clear();
+      if (metadata.ansiModes) {
+        for (const m of metadata.ansiModes) this.ansiModeSet.add(m);
+      }
+      this.cachedModes = {
+        alternateScreen:
+          this.modeSet.has(47) ||
+          this.modeSet.has(1047) ||
+          this.modeSet.has(1049),
+        bracketedPaste: this.modeSet.has(2004),
+        focusReporting: this.modeSet.has(1004),
+        mouseTracking:
+          this.modeSet.has(9) ||
+          this.modeSet.has(1000) ||
+          this.modeSet.has(1002) ||
+          this.modeSet.has(1003),
+        synchronizedOutput: this.modeSet.has(2026),
+      };
+      this.markerIndex.clear();
+      if (metadata.markers) {
+        for (const marker of metadata.markers) {
+          this.markerIndex.set(marker.id, marker);
+        }
+      }
       if (
         metadata.selection !== undefined &&
         (metadata.selectionSeq ?? 0) >= this.selectionSeq
@@ -409,20 +447,10 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
   }
 
   modes() {
-    return {
-      alternateScreen: this.mode(47) || this.mode(1047) || this.mode(1049),
-      bracketedPaste: this.mode(2004),
-      focusReporting: this.mode(1004),
-      mouseTracking: [9, 1000, 1002, 1003].some((mode) => this.mode(mode)),
-      synchronizedOutput: this.mode(2026),
-    };
+    return this.cachedModes;
   }
   mode(mode: number, ansi = false): boolean {
-    return (
-      (ansi ? this.metadata?.ansiModes : this.metadata?.modes)?.includes(
-        mode,
-      ) ?? false
-    );
+    return (ansi ? this.ansiModeSet : this.modeSet).has(mode);
   }
   kittyKeyboardFlags(): number {
     return this.metadata?.kittyFlags ?? 0;
@@ -789,14 +817,10 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     this.send({ kind: "markers", enabled });
   }
   semanticMarkerLine(id: number): number | null {
-    return (
-      this.metadata?.markers?.find((marker) => marker.id === id)?.line ?? null
-    );
+    return this.markerIndex.get(id)?.line ?? null;
   }
   semanticMarkerColumn(id: number): number | null {
-    return (
-      this.metadata?.markers?.find((marker) => marker.id === id)?.column ?? null
-    );
+    return this.markerIndex.get(id)?.column ?? null;
   }
   bufferCursorLine(): number {
     return (

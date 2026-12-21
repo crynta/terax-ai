@@ -25,6 +25,7 @@ type Chunk = { bytes: Uint8Array; end: number; offset: number };
  */
 export class PtyOutputReceiver {
   private readonly queue: Chunk[] = [];
+  private queueHead = 0;
   private parserTimer: ReturnType<typeof setTimeout> | null = null;
   private cancelYield: (() => void) | null = null;
   private parseSlices = 0;
@@ -65,7 +66,7 @@ export class PtyOutputReceiver {
     if (
       bytes.length === 0 ||
       !Number.isSafeInteger(this.received + bytes.length) ||
-      this.queue.length >= PTY_WINDOW_CHUNKS ||
+      this.queue.length - this.queueHead >= PTY_WINDOW_CHUNKS ||
       this.received - this.processed + bytes.length > PTY_WINDOW_BYTES
     ) {
       this.fail(
@@ -93,6 +94,7 @@ export class PtyOutputReceiver {
     this.parserTimer = null;
     this.cancelYield = null;
     this.queue.length = 0;
+    this.queueHead = 0;
     this.setStatus("failed");
     console.error("[terax] PTY output delivery paused:", error);
   }
@@ -104,7 +106,7 @@ export class PtyOutputReceiver {
       processedBytes: this.processed,
       reportedBytes: this.reported,
       pendingBytes: this.received - this.processed,
-      pendingChunks: this.queue.length,
+      pendingChunks: this.queue.length - this.queueHead,
       parseSlices: this.parseSlices,
       parseYields: this.parseYields,
     };
@@ -117,6 +119,7 @@ export class PtyOutputReceiver {
     this.parserTimer = null;
     this.cancelYield = null;
     this.queue.length = 0;
+    this.queueHead = 0;
   }
 
   private drain(deadline = performance.now() + PARSE_BUDGET_MS): void {
@@ -127,7 +130,7 @@ export class PtyOutputReceiver {
       this.cancelYield !== null
     )
       return;
-    while (this.queue.length > 0) {
+    while (this.queueHead < this.queue.length) {
       if (performance.now() >= deadline) {
         this.parseYields++;
         try {
@@ -140,7 +143,7 @@ export class PtyOutputReceiver {
         }
         return;
       }
-      const chunk = this.queue[0];
+      const chunk = this.queue[this.queueHead];
       const end = Math.min(
         chunk.offset + MAX_PARSE_SLICE_BYTES,
         chunk.bytes.length,
@@ -181,7 +184,15 @@ export class PtyOutputReceiver {
   private completeSlice(chunk: Chunk, offset: number): void {
     chunk.offset = offset;
     if (offset < chunk.bytes.length) return;
-    this.queue.shift();
+    this.queueHead++;
+    if (this.queueHead >= this.queue.length) {
+      this.queue.length = 0;
+      this.queueHead = 0;
+    } else if (this.queueHead >= 32 && this.queueHead * 2 >= this.queue.length) {
+      this.queue.copyWithin(0, this.queueHead);
+      this.queue.length -= this.queueHead;
+      this.queueHead = 0;
+    }
     this.processed = chunk.end;
     if (this.scheduled) return;
     this.scheduled = true;
