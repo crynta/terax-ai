@@ -110,6 +110,10 @@ const streamLoaders = {
     import("@codemirror/legacy-modes/mode/diff").then(
       (m) => m.diff as unknown as StreamParser<unknown>,
     ),
+  zig: () =>
+    import("@/core/editor/zigMode").then(
+      (m) => m.zig as unknown as StreamParser<unknown>,
+    ),
 } satisfies Record<string, StreamLoader>;
 
 const aliases: Record<string, string> = {
@@ -145,6 +149,7 @@ const aliases: Record<string, string> = {
   docker: "dockerfile",
   conf: "nginx",
   patch: "diff",
+  zon: "zig",
 };
 
 type ResolvedKey =
