@@ -313,6 +313,8 @@ pub fn stage(
 ) -> Result<()> {
     let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
     ensure_git_available(&repo_root.workspace)?;
+    let lock = crate::modules::git::plumbing::lock_for_repo(&repo_root);
+    let _guard = delivery::edit_index(&lock)?;
     if paths.is_empty() {
         return Ok(());
     }
@@ -338,6 +340,8 @@ pub fn unstage(
 ) -> Result<()> {
     let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
     ensure_git_available(&repo_root.workspace)?;
+    let lock = crate::modules::git::plumbing::lock_for_repo(&repo_root);
+    let _guard = delivery::edit_index(&lock)?;
     if paths.is_empty() {
         return Ok(());
     }
@@ -455,22 +459,24 @@ pub fn commit(
         return Err(GitError::EmptyCommitMessage);
     }
 
-    let before = delivery::Checkout::read(&repo_root)?;
-    let index = before.index_stamp(&repo_root)?;
     let lock = crate::modules::git::plumbing::lock_for_repo(&repo_root);
-    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = delivery::edit_index(&lock)?;
+    let before = delivery::Checkout::read(&repo_root)?;
+    let tree = delivery::Checkout::staged_tree(&repo_root)?;
     before.confirm(&repo_root)?;
-    if before.index_stamp(&repo_root)? != index {
+    if delivery::Checkout::staged_tree(&repo_root)? != tree {
         return Err(GitError::command(
             "git commit",
             "the index changed. Review the staged files again",
         ));
     }
-    let tree = delivery::Checkout::staged_tree(&repo_root)?;
+    let width = format!("core.abbrev={}", tree.len());
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
-        args,
+        ["-c", &width, "-c", "color.ui=false"]
+            .into_iter()
+            .chain(args),
         DEFAULT_TIMEOUT_SECS,
     )?;
     if output.timed_out || output.exit_code.is_none() {
@@ -484,7 +490,7 @@ pub fn commit(
     }
     ensure_success(&output, "git commit failed")?;
 
-    before.committed(&repo_root, &tree, amend)
+    before.committed(&repo_root, &tree, amend, &output)
 }
 
 pub fn push(

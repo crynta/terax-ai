@@ -87,19 +87,6 @@ impl Checkout {
         Ok(())
     }
 
-    pub fn index_stamp(
-        &self,
-        repo: &ResolvedGitDirectory,
-    ) -> Result<Option<(u64, std::time::SystemTime)>> {
-        let admin = crate::modules::workspace::resolve_path(&self.admin, &repo.workspace);
-        match std::fs::symlink_metadata(admin.join("index")) {
-            Ok(meta) if meta.is_file() => Ok(Some((meta.len(), meta.modified()?))),
-            Ok(_) => Err(changed()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
-        }
-    }
-
     pub fn staged_tree(repo: &ResolvedGitDirectory) -> Result<String> {
         let out = run_ok(
             repo,
@@ -118,6 +105,7 @@ impl Checkout {
         repo: &ResolvedGitDirectory,
         tree: &str,
         amend: bool,
+        receipt: &GitOutput,
     ) -> Result<GitCommitResult> {
         let unconfirmed = || {
             GitError::command(
@@ -125,60 +113,81 @@ impl Checkout {
                 "the new revision could not be verified. Check history before committing again",
             )
         };
-        let reference = self
-            .branch
-            .as_ref()
-            .map(|name| format!("refs/heads/{name}"));
-        let output = run(
-            repo,
-            os_args([
-                "log",
-                "--walk-reflogs",
-                "-2",
-                "--no-show-signature",
-                "--no-notes",
-                "--no-color",
-                "--format=%H%x00%T%x00%P%x00%s",
-                reference.as_deref().unwrap_or("HEAD"),
-                "--",
-            ]),
-        )
-        .map_err(|_| unconfirmed())?;
+        let after = Self::read(repo).map_err(|_| unconfirmed())?;
+        let sha = after.head.ok_or_else(unconfirmed)?;
+        if self.admin != after.admin
+            || self.branch != after.branch
+            || !reports_commit(receipt, &sha)
+        {
+            return Err(unconfirmed());
+        }
+        let mut args = os_args([
+            "show",
+            "-s",
+            "--no-walk=unsorted",
+            "--no-show-signature",
+            "--no-notes",
+            "--no-color",
+            "--format=%H%x00%T%x00%P%x00%s",
+            &sha,
+        ]);
+        if amend {
+            args.push(self.head.as_deref().ok_or_else(unconfirmed)?.into());
+        }
+        args.push("--".into());
+        let output = run(repo, args).map_err(|_| unconfirmed())?;
         if output.exit_code != Some(0) || output.truncated || output.timed_out {
             return Err(unconfirmed());
         }
         let text = std::str::from_utf8(&output.stdout).map_err(|_| unconfirmed())?;
         let mut lines = text.lines();
         let mut current = lines.next().ok_or_else(unconfirmed)?.splitn(4, '\0');
-        let sha = current.next().ok_or_else(unconfirmed)?;
-        if current.next() != Some(tree) || self.head.as_deref() == Some(sha) {
+        if current.next() != Some(sha.as_str()) || current.next() != Some(tree) {
             return Err(unconfirmed());
         }
         let parents = current.next().ok_or_else(unconfirmed)?;
         let summary = current.next().ok_or_else(unconfirmed)?;
-        if let Some(old) = &self.head {
-            let mut prior = lines.next().ok_or_else(unconfirmed)?.splitn(4, '\0');
-            if prior.next() != Some(old.as_str()) || (amend && prior.nth(1) != Some(parents)) {
-                return Err(unconfirmed());
+        if amend {
+            if self.head.as_ref() != Some(&sha) {
+                let mut old = lines.next().ok_or_else(unconfirmed)?.splitn(4, '\0');
+                if old.next() != self.head.as_deref() || old.nth(1) != Some(parents) {
+                    return Err(unconfirmed());
+                }
             }
-        }
-        if lines.next().is_some() {
-            return Err(unconfirmed());
-        }
-        if !amend && parents.split_ascii_whitespace().next() != self.head.as_deref() {
-            return Err(unconfirmed());
-        }
-        let after = Self::read(repo).map_err(|_| unconfirmed())?;
-        if self.admin != after.admin
-            || self.branch != after.branch
-            || after.head.as_deref() != Some(sha)
-        {
+        } else if parents.split_ascii_whitespace().next() != self.head.as_deref() {
             return Err(unconfirmed());
         }
         Ok(GitCommitResult {
-            commit_sha: sha.into(),
+            commit_sha: sha,
             summary: summary.into(),
         })
+    }
+}
+
+fn reports_commit(receipt: &GitOutput, sha: &str) -> bool {
+    if receipt.truncated || !receipt.stdout.starts_with(b"[") {
+        return false;
+    }
+    receipt
+        .stdout
+        .split(|b| *b == b'\n')
+        .next()
+        .and_then(|line| {
+            line.split(|b| *b == b' ')
+                .skip(1)
+                .find_map(|field| field.strip_suffix(b"]"))
+        })
+        == Some(sha.as_bytes())
+}
+
+pub(super) fn edit_index(lock: &std::sync::Mutex<()>) -> Result<std::sync::MutexGuard<'_, ()>> {
+    match lock.try_lock() {
+        Ok(guard) => Ok(guard),
+        Err(std::sync::TryLockError::Poisoned(e)) => Ok(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => Err(GitError::command(
+            "Git checkout is busy",
+            "refresh the staged files when the current operation finishes",
+        )),
     }
 }
 
@@ -303,7 +312,7 @@ impl Push {
                 _ => Err(unconfirmed()),
             };
         };
-        if updates.next().is_some() {
+        if updates.next().is_some() || !out.stdout.ends_with(b"\n") {
             return Err(unconfirmed());
         }
         let line = std::str::from_utf8(line)
@@ -335,13 +344,7 @@ impl Push {
             {
                 true
             }
-            (Some(code), "!")
-                if code != 0
-                    && matches!(
-                        summary.split(" (").next(),
-                        Some("[rejected]" | "[remote rejected]")
-                    ) =>
-            {
+            (Some(code), "!") if code != 0 && rejected(summary) => {
                 return Err(GitError::command(
                     "git push",
                     "the update was rejected. Check the remote branch and hooks",
@@ -355,6 +358,12 @@ impl Push {
             pushed,
         })
     }
+}
+
+fn rejected(summary: &str) -> bool {
+    let (kind, detail) = summary.split_once(" (").unwrap_or((summary, ""));
+    matches!(kind, "[rejected]" | "[remote rejected]")
+        && (summary == kind || detail.ends_with(')') && detail.len() > 1)
 }
 
 fn push_config(repo: &ResolvedGitDirectory) -> Result<String> {
