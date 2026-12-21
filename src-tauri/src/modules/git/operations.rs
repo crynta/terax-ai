@@ -1641,6 +1641,46 @@ mod tests {
     }
 
     #[test]
+    fn a_replacement_does_not_consume_unselected_index_entries_with_flags() {
+        for flag in ["--assume-unchanged", "--skip-worktree", "--intent-to-add"] {
+            let repo = crate::modules::git::testutil::TestRepo::new();
+            repo.write("entry/child", "working");
+            if flag == "--intent-to-add" {
+                repo.git(&["add", "-N", "entry/child"]);
+            } else {
+                repo.commit_all("child");
+                repo.git(&["update-index", flag, "entry/child"]);
+            }
+            let before = repo.git(&["ls-files", "-v", "-s", "-z"]);
+            std::fs::remove_file(repo.root.join("entry/child")).unwrap();
+            std::fs::remove_dir(repo.root.join("entry")).unwrap();
+            repo.write("entry", "replacement");
+            assert!(stage(&repo.registry, &repo.path(), &["entry".into()], &repo.ws).is_err());
+            assert_eq!(repo.git(&["ls-files", "-v", "-s", "-z"]), before);
+            assert_eq!(repo.read("entry"), "replacement");
+        }
+    }
+
+    #[test]
+    fn a_tracked_deletion_must_not_silently_exclude_an_explicit_child() {
+        let repo = crate::modules::git::testutil::TestRepo::new();
+        repo.write("entry", "tracked");
+        repo.commit_all("file");
+        std::fs::remove_file(repo.root.join("entry")).unwrap();
+        repo.write("entry/child", "selected");
+        repo.write("entry/other", "unselected");
+        stage(
+            &repo.registry,
+            &repo.path(),
+            &["entry".into(), "entry/child".into()],
+            &repo.ws,
+        )
+        .unwrap();
+        assert_eq!(repo.staged("entry/child"), "selected");
+        assert_eq!(repo.git(&["ls-files", "--others"]), "entry/other\n");
+    }
+
+    #[test]
     fn large_staged_siblings_do_not_block_a_single_index_action() {
         use crate::modules::git::testutil::{git_command, TestRepo};
         use crate::modules::git::types::MAX_OUTPUT_BYTES;
@@ -1657,12 +1697,17 @@ mod tests {
         {
             let mut input = std::io::BufWriter::new(update.stdin.take().unwrap());
             for i in 0..=MAX_OUTPUT_BYTES / prefix.len() {
-                write!(input, "100644 {}\tbulk/siblings/{prefix}{i}\0", blob.trim()).unwrap();
+                write!(
+                    input,
+                    "100644 {}\tbulk[1]/siblings/{prefix}{i}\0",
+                    blob.trim()
+                )
+                .unwrap();
             }
             input.flush().unwrap();
         }
         assert!(update.wait().unwrap().success());
-        let target = "bulk/selected";
+        let target = "bulk[1]/selected";
         repo.write(target, "only this file");
         let before = repo.git(&["ls-files", "-s", "-z"]);
         assert!(before.len() > MAX_OUTPUT_BYTES);
