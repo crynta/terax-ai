@@ -42,13 +42,17 @@ test("out of order or incomplete records cannot pass", async () => {
 });
 
 test("the final exit cannot hide a partial record after BYE", async () => {
-  const finish = async (tail: string) => {
+  const finish = async (tail: string, split = true) => {
     const output = new Output(3);
     const feed = (text: string) => output.onData(new TextEncoder().encode(text));
     feed("~TX1:03:READY~\r\n");
     output.expect((message) => message === "BYE");
     feed("~TX1:03:BYE~\r\n\x1b[?25h");
-    for (const byte of tail) feed(byte);
+    if (split) {
+      for (const byte of tail) feed(byte);
+    } else {
+      feed(tail);
+    }
     output.onExit(3);
     await output.wait("Exit", 100, true);
   };
@@ -56,6 +60,9 @@ test("the final exit cannot hide a partial record after BYE", async () => {
   const next = "~TX1:03:READY~";
   for (let i = 1; i < next.length; i++) {
     await assert.rejects(finish(next.slice(0, i)), /Incomplete record/);
+    const framed = `${next.slice(0, i)}\x1b[?25h`;
+    await assert.rejects(finish(framed), /Incomplete record/);
+    await assert.rejects(finish(framed, false), /Incomplete record/);
   }
 });
 
