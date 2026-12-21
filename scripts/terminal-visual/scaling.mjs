@@ -97,29 +97,42 @@ async function checkScaleChange(browser, url) {
     for (const kind of ["webgl", "webgpu", "grid"]) {
       const fixture = kind === "grid"
         ? "grid.html?grid=2x2&exact=1&left=10.25&top=20.25"
-        : `?renderer=${kind}&pattern=colors&w=961&h=641`;
+        : `?renderer=${kind}&pattern=colors&w=831&h=521`;
       await page.goto(`${url}/${fixture}&dpr=1&aw=1024&ah=760&raf=native`);
       await page.waitForFunction(() => !!window.harness);
       const sample = await page.evaluate(async (kind) => {
         const h = window.harness;
         window.__setDpr(1.5);
+        let release;
         if (kind !== "grid") {
+          await h.gesture(true);
           await h.resizeTo(951, 631);
           await h.resizeTo(961, 641);
+          release = h.frames(8).then(() => h.gesture(false));
         }
-        await h.settle();
         const name = `rescaled-${kind}`;
         const meta = await h.capture(name);
+        await release;
         const size = (h.surface ?? h.panes[0].surface).cellSize();
         const width = Math.round(size.width * devicePixelRatio);
         const height = Math.round(size.height * devicePixelRatio);
+        const gridSize = (w, h) => ({
+          cols: Math.floor((w - Math.round(14 * devicePixelRatio)) / width),
+          rows: Math.floor(h / height),
+        });
         if (kind === "grid") {
-          return { expected: { width, height }, measured: meta.cell, panes: meta.panes };
+          return {
+            expected: { width, height, panes: meta.panes.map(({ host }) => gridSize(host.width, host.height)) },
+            measured: { ...meta.cell, panes: meta.panes.map(({ cols, rows }) => ({ cols, rows })) },
+            panes: meta.panes,
+          };
         }
+        const host = document.querySelector("#host").getBoundingClientRect();
+        const { cols, rows } = gridSize(host.width * devicePixelRatio, host.height * devicePixelRatio);
         const check = await h.glyphCheck(name);
         return {
-          expected: { width: width * meta.stats.cols, height: height * meta.stats.rows, colors: true },
-          measured: { width: meta.width, height: meta.height, colors: check.ok },
+          expected: { cols, rows, width: width * cols, height: height * rows, colors: true },
+          measured: { cols: meta.stats.cols, rows: meta.stats.rows, width: meta.width, height: meta.height, colors: check.ok },
         };
       }, kind);
       assert.deepEqual(sample.measured, sample.expected, `${kind} capture after a scale change`);
