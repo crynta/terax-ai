@@ -647,6 +647,27 @@ fn a_delayed_read_can_identify_a_previously_ambiguous_update() {
 }
 
 #[test]
+fn a_legacy_primary_is_not_an_unassigned_update() {
+    let update = json!({"rateLimits": {"primary": {"usedPercent": 75}}});
+    let named = json!({"rateLimits": {"limitId": "b", "primary": {"usedPercent": 8}}});
+    let legacy = json!({"rateLimits": {"limitId": null, "primary": {"usedPercent": 10}}});
+    for late_initial in [false, true] {
+        let mut limits = Limits::default();
+        if !late_initial {
+            assert!(feed(&mut limits, READ, NOW, &legacy));
+        }
+        assert!(feed(&mut limits, UPDATED, NOW + 2, &update));
+        if late_initial {
+            assert!(feed(&mut limits, READ, NOW, &legacy));
+        }
+        assert_eq!(limits.primary().unwrap().primary.unwrap().used_percent, 75);
+        assert!(feed(&mut limits, READ, NOW + 1, &named));
+        let b = limits.buckets()["b"].primary.unwrap();
+        assert_eq!((b.used_percent, b.observed_at_ms), (8, NOW + 1));
+    }
+}
+
+#[test]
 fn a_delayed_read_cannot_retarget_an_unnamed_event_to_a_different_primary() {
     let update = json!({"rateLimits": {"primary": {"usedPercent": 75}}});
     let result = json!({"rateLimits": {"limitId": "b", "primary": {"usedPercent": 8}}});
