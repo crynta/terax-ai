@@ -10,6 +10,7 @@
  * from the scissor edge), cols rows (pane size in cells with exact=1), dpr, fs, capture=name.
  */
 import "@/app/styles/fonts.css";
+import { terminalResizeInteractionActive } from "@/core/terminalResizeInteraction";
 
 const params = new URLSearchParams(location.search);
 let fakeRatio = Number(params.get("dpr"));
@@ -206,10 +207,11 @@ const frames = (count = 2) =>
 async function settle(): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
     await frames(2);
-    if (panes.every(({ surface }) => {
+    if (!terminalResizeInteractionActive() && panes.every(({ surface }) => {
       const stats = surface.diagnostics();
       return !stats.pendingGlyphs && !stats.fit?.pending;
     })) break;
+    if (attempt === 199) throw new Error("Split grids did not settle before capture");
   }
   await frames(3);
 }
@@ -310,6 +312,7 @@ function describe() {
 }
 
 const api = {
+  gutter: terminalFit.TERMINAL_RIGHT_GUTTER_CSS_PX ?? 0,
   panes,
   settle,
   frames,

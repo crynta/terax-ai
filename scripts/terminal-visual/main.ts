@@ -6,6 +6,7 @@
  * See README.md for the query parameters and workflow.
  */
 import "@/app/styles/fonts.css";
+import { terminalResizeInteractionActive } from "@/core/terminalResizeInteraction";
 
 const params = new URLSearchParams(location.search);
 let fakeRatio = Number(params.get("dpr"));
@@ -108,11 +109,13 @@ const [
   { getGhosttyCoreRuntime },
   { WebGpuTerminalSurface },
   terminalVisuals,
+  terminalFit,
   fonts,
 ] = await Promise.all([
   import("@/features/terminal/ghostty/GhosttyCoreRuntime"),
   import("@/features/terminal/ghostty/gpu/WebGpuTerminalSurface"),
   import("@/features/terminal/ghostty/gpu/terminalVisuals"),
+  import("@/features/terminal/ghostty/gpu/TerminalFit"),
   import("@/core/fonts"),
 ]);
 
@@ -368,7 +371,8 @@ async function settle(): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
     await frames(2);
     const stats = surface.diagnostics();
-    if (!stats.pendingGlyphs && !stats.fit?.pending) break;
+    if (!terminalResizeInteractionActive() && !stats.pendingGlyphs && !stats.fit?.pending) break;
+    if (attempt === 199) throw new Error("Terminal grid did not settle before capture");
   }
   // The pane keeps its background over the canvas until the first GPU frame
   // completes. Animation callbacks alone can run ahead of a software adapter.
@@ -499,6 +503,7 @@ async function swapTo(kind: string): Promise<{ before: string; after: string }> 
 }
 
 const api = {
+  gutter: terminalFit.TERMINAL_RIGHT_GUTTER_CSS_PX ?? 0,
   get surface() {
     return surface;
   },

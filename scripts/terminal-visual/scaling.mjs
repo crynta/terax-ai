@@ -116,9 +116,9 @@ async function checkScaleChange(browser, url) {
         const size = (h.surface ?? h.panes[0].surface).cellSize();
         const width = Math.round(size.width * devicePixelRatio);
         const height = Math.round(size.height * devicePixelRatio);
-        const gridSize = (w, h) => ({
-          cols: Math.floor((w - Math.round(14 * devicePixelRatio)) / width),
-          rows: Math.floor(h / height),
+        const gridSize = (pixelsX, pixelsY) => ({
+          cols: Math.floor((pixelsX - Math.round(h.gutter * devicePixelRatio)) / width),
+          rows: Math.floor(pixelsY / height),
         });
         if (kind === "grid") {
           return {
