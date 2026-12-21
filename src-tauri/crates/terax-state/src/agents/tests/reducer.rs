@@ -951,6 +951,46 @@ fn an_older_stop_cannot_identify_the_new_run_after_multiple_sessions() {
 }
 
 #[test]
+fn anonymous_reports_cannot_answer_a_replacement_runs_broker_request() {
+    let mut run = Run::default();
+    for session in ["first", "second"] {
+        run.hook_with(Hook::SessionStart, |f| f.session_id = Some(session.into()));
+    }
+    run.signal(Signal::Exited, None);
+    run.signal(Signal::Started, Some("claude"));
+    run.hook(Hook::SessionStart);
+    run.permission(Some("d1"), "check", None);
+    let waiting = run.agent().clone();
+    for kind in [
+        Hook::Stop,
+        Hook::StopFailure,
+        Hook::SessionEnd,
+        Hook::Interrupt,
+        Hook::SessionStart,
+    ] {
+        assert!(!run.hook(kind), "{kind:?}");
+        assert_eq!(run.agent(), &waiting);
+        assert_eq!(pending_ids(&run), [Some("d1")]);
+    }
+    run.resolve(Some("d1"), Some("deny"));
+    assert!(run.hook(Hook::Stop));
+    assert_eq!(run.agent().state, State::Done);
+}
+
+#[test]
+fn replaying_an_anonymous_start_keeps_the_pending_approval() {
+    let mut run = Run::default();
+    run.hook(Hook::SessionStart);
+    run.permission(Some("d1"), "check", None);
+    let before = run.agent().clone();
+    assert!(!run.hook(Hook::SessionStart));
+    assert_eq!(run.agent(), &before);
+    assert!(run.signal(Signal::Exited, None));
+    assert_eq!(run.agent().state, State::Exited);
+    assert!(pending_ids(&run).is_empty());
+}
+
+#[test]
 fn a_conflicting_request_cannot_redirect_a_stop_to_the_current_session() {
     let mut run = Run::default();
     run.hook_with(Hook::SessionStart, |f| {
