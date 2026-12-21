@@ -113,6 +113,9 @@ pub struct PendingPermission {
     pub input_preview: String,
     pub suggestions: Vec<PermissionSuggestion>,
     pub at: u64,
+    #[serde(skip)]
+    #[specta(skip)]
+    identity_conflict: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
@@ -311,7 +314,32 @@ impl Agent {
             .cloned();
     }
 
-    fn add_permission(&mut self, info: &PermissionInfo, at: u64) {
+    pub(super) fn has_conflicting_request(&self) -> bool {
+        self.pending_permissions.iter().any(|p| p.identity_conflict)
+    }
+
+    pub(super) fn unattributed_approvals(&self) -> Option<Self> {
+        if !self.has_conflicting_request() {
+            return None;
+        }
+        let mut view = Self::new(
+            self.pty_id,
+            self.pane_id,
+            "agent",
+            self.provenance,
+            self.state,
+            self.started_at,
+        );
+        view.state_since = self.state_since;
+        view.updated_at = self.updated_at;
+        view.attention_since = self.attention_since;
+        view.waiting_reason = self.waiting_reason;
+        view.pending_permissions
+            .clone_from(&self.pending_permissions);
+        Some(view)
+    }
+
+    fn add_permission(&mut self, info: &PermissionInfo, at: u64, identity_conflict: bool) {
         self.pending_permissions.retain(|pending| {
             if info.request_id.is_some() {
                 pending.request_id != info.request_id
@@ -326,6 +354,7 @@ impl Agent {
         }
         self.pending_permissions.push(PendingPermission {
             request_id: info.request_id.clone(),
+            identity_conflict,
             tool: info.tool.clone(),
             input_preview: info.input_preview.clone(),
             suggestions: info
@@ -556,7 +585,7 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             return false;
         };
         if let Some(info) = &facts.permission {
-            agent.add_permission(info, at);
+            agent.add_permission(info, at, true);
         }
         agent.provenance = Provenance::Hook;
         agent.last_hook = None;
@@ -567,21 +596,20 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
     let replacement = previous.is_some_and(|agent| {
         starts_session && (conflict || facts.session_id.is_none() || agent.session_id.is_none())
     });
-    let ambiguous_end = facts.session_id.is_none()
-        && matches!(
-            facts.kind,
-            HookKind::Stop | HookKind::StopFailure | HookKind::SessionEnd | HookKind::Interrupt
-        );
+    let ending = matches!(
+        facts.kind,
+        HookKind::Stop | HookKind::StopFailure | HookKind::SessionEnd | HookKind::Interrupt
+    );
     if previous.is_some_and(|agent| {
         let repeated_start = facts.kind == HookKind::SessionStart
             && starts_session
             && agent.agent == name
             && agent.session_id == facts.session_id;
-        (ambiguous_end || repeated_start)
-            && agent
-                .pending_permissions
-                .iter()
-                .any(|request| request.request_id.is_some())
+        (ending || repeated_start)
+            && agent.pending_permissions.iter().any(|request| {
+                request.request_id.is_some()
+                    && (repeated_start || facts.session_id.is_none() || request.identity_conflict)
+            })
     }) {
         return false;
     }
@@ -670,7 +698,7 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         HookKind::PermissionRequest => {
             update_text(&mut agent.last_message, &facts.message);
             if let Some(info) = &facts.permission {
-                agent.add_permission(info, at);
+                agent.add_permission(info, at, false);
             }
             agent.set_state(State::NeedsApproval, Some(WaitingReason::Permission), at);
         }

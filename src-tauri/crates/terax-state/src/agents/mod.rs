@@ -219,6 +219,11 @@ impl WindowAgents {
 
     fn project(&self, id: u32, update: &mut Update) {
         if let Some(view) = self.entity(id) {
+            let unattributed = view.session.and_then(Agent::unattributed_approvals);
+            let view = AgentEntity {
+                session: unattributed.as_ref().or(view.session),
+                ..view
+            };
             update
                 .entities
                 .upsert
@@ -390,7 +395,11 @@ impl WindowAgents {
         let leaf_id = terminal.leaf_id;
         if let (Some(kind), Some(leaf), Some(agent)) = (notification, leaf_id, terminal.live()) {
             update.notification = Some(NotificationIntent::terminal(
-                &agent.agent,
+                if agent.has_conflicting_request() {
+                    "agent"
+                } else {
+                    &agent.agent
+                },
                 kind,
                 terminal.tab_id,
                 leaf,
@@ -466,6 +475,7 @@ impl WindowAgents {
             let name = match activity {
                 Activity::Working | Activity::Idle => terminal
                     .live()
+                    .filter(|agent| !agent.has_conflicting_request())
                     .map(|a| a.agent.as_str())
                     .filter(|name| !name.is_empty() && *name != "agent"),
                 _ => None,
