@@ -336,6 +336,7 @@ impl Agent {
             let answered = self.pending_permissions.iter().position(|pending| {
                 pending.request_id.is_none()
                     && !pending.identity_conflict
+                    && at > pending.at
                     && pending.tool == tool.name
                     && pending.input_preview == tool.input_preview
             });
@@ -667,15 +668,16 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         facts.kind,
         HookKind::Stop | HookKind::StopFailure | HookKind::SessionEnd | HookKind::Interrupt
     );
-    let unresolved = previous
-        .is_some_and(|agent| agent.has_conflicting_request() && !agent.resumes_after_notice(event));
+    let unresolved = previous.is_some_and(|agent| {
+        agent.has_conflicting_request() && !agent.resumes_after_notice(event)
+            || agent.fact_scope == FactScope::Mixed && agent.has_broker_request()
+    });
     if previous.is_some_and(|agent| {
-        let anonymous = facts.session_id.is_none();
-        let unconfirmed_start = starts_session && (anonymous || !replacement);
-        let same_prompt = facts.kind == HookKind::Prompt && (anonymous || !replacement);
-        let unconfirmed =
-            unconfirmed_start || anonymous || mixed || agent.fact_scope == FactScope::Mixed;
-        (ending || unconfirmed_start || same_prompt)
+        if replacement && facts.session_id.is_some() {
+            return agent.protects_approval(at, false);
+        }
+        let unconfirmed = starts_session || facts.session_id.is_none() || mixed;
+        (ending || starts_session || facts.kind == HookKind::Prompt)
             && (unresolved || agent.protects_approval(at, unconfirmed))
     }) {
         return false;
