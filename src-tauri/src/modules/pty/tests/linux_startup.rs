@@ -84,6 +84,26 @@ impl ChildKiller for NoSignals {
     }
 }
 
+struct Shell {
+    session: Arc<Session>,
+    reaped: std_mpsc::Receiver<()>,
+}
+
+impl Shell {
+    fn open(hub: &Hub, home: &Path, root: &Path) -> Self {
+        let (host, reaped) = host(1, hub);
+        let mut cmd = CommandBuilder::new("/bin/bash");
+        cmd.env_clear();
+        cmd.env("HOME", home);
+        cmd.cwd(root);
+        cmd.args(["--noprofile", "--norc", "-ec",
+            "/usr/bin/stty raw -echo; printf ready; read -r -t 30 -N 1 key; printf %s \"$key\"; read -r -t 30 -N 1 key; test \"$key\" = q"]);
+        let session = spawn_with(host, PtySize::default(), || Ok(cmd)).unwrap();
+        *session.killer.lock().unwrap() = Box::new(NoSignals);
+        Self { session, reaped }
+    }
+}
+
 #[test]
 #[ignore = "headless Linux, disposable profile only"]
 fn restored_root_keeps_a_usable_shell() {
@@ -132,16 +152,9 @@ fn restored_root_keeps_a_usable_shell() {
 
         let hub = Hub::new();
         let mut frontend = Frontend::open(&hub, "main");
-        let (host, reaped) = host(1, &hub);
-        let mut cmd = CommandBuilder::new("/bin/bash");
-        cmd.env_clear();
-        cmd.env("HOME", temp.path());
-        cmd.cwd(&root);
-        cmd.args(["--noprofile", "--norc", "-ec",
-            "/usr/bin/stty raw -echo; printf ready; read -r -t 30 -N 1 key; printf %s \"$key\"; read -r -t 30 -N 1 key; test \"$key\" = q"]);
         let start = Instant::now();
-        let session = spawn_with(host, PtySize::default(), || Ok(cmd)).unwrap();
-        *session.killer.lock().unwrap() = Box::new(NoSignals);
+        let shell = Shell::open(&hub, temp.path(), &root);
+        let session = &shell.session;
         receive(&mut frontend, b"ready");
         let ready = start.elapsed();
         let start = Instant::now();
@@ -191,12 +204,27 @@ fn restored_root_keeps_a_usable_shell() {
             assert!(Instant::now() < deadline);
             poll(&mut frontend);
         }
-        reaped.recv_timeout(Duration::from_secs(5)).unwrap();
+        shell.reaped.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(frontend.received, b"readyx");
         assert_eq!(frontend.exit, Some(0));
-        drop((session, frontend, hub));
+        drop((shell, frontend, hub));
         let close = start.elapsed();
         temp.close().unwrap();
         eprintln!("repos={repos} files_per_repo={files} read={read:?} hydrate={hydrate:?} ready_ack={ready:?} echo_ack={echo:?} list={list:?} scan={scan:?} cached={cached:?} git_status={status:?} idle={idle:?} process_ticks={ticks} close={close:?}");
     }
+
+    let temp = tempfile::tempdir().unwrap();
+    let hub = Hub::new();
+    let mut frontend = Frontend::open(&hub, "main");
+    let shell = Shell::open(&hub, temp.path(), temp.path());
+    receive(&mut frontend, b"ready");
+    let probe = shell.session.clone();
+    drop(shell);
+    let reaped = probe.finished.load(Ordering::Acquire);
+    if !reaped {
+        queue_reply(&probe.input, b"qq".to_vec());
+        probe.close_output();
+    }
+    assert!(reaped, "returning early left the fixture shell running");
+    assert_eq!(probe.output.summary().exit_code, Some(0));
 }
