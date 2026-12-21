@@ -57,6 +57,9 @@ fn external_changes_reach_live_scm_and_working_diffs() {
     let handle = app.handle();
     let repo = TestRepo::new();
     let file = "README.md";
+    let nested = "tracked/nested/file.txt";
+    repo.write(nested, "before\n");
+    repo.commit_all("track nested file");
     let sha = repo.git(&["rev-parse", "HEAD"]);
     repo.git(&["switch", "-c", "other"]);
     repo.write(file, "other branch\n");
@@ -160,6 +163,29 @@ fn external_changes_reach_live_scm_and_working_diffs() {
     assert_eq!(diff(false).modified_content, "write 99\n");
     let extra = receive.try_iter().count();
     assert!(receive.recv_timeout(Duration::from_secs(2)).is_err());
+    let (_scratch, sibling) = crate::modules::git::testutil::scratch();
+    let replacement = sibling.join("replacement");
+    std::fs::create_dir_all(replacement.join("nested")).unwrap();
+    std::fs::write(replacement.join("nested/file.txt"), "before\n").unwrap();
+    let dir = repo.root.join("tracked");
+    std::fs::rename(&dir, sibling.join("previous")).unwrap();
+    std::fs::rename(replacement, &dir).unwrap();
+    changed("worktree");
+    let deadline = Instant::now() + WAIT;
+    while receive.recv_timeout(Duration::from_secs(1)).is_ok() {
+        assert!(Instant::now() < deadline, "directory swap never settled");
+    }
+    let mut existing = std::fs::OpenOptions::new()
+        .write(true)
+        .open(repo.root.join(nested))
+        .unwrap();
+    std::io::Write::write_all(&mut existing, b"edited\n").unwrap();
+    drop(existing);
+    changed("worktree");
+    expect_status(&stream, "other", 0, 2);
+    let update =
+        operations::diff_content(&registry, &repo.path(), nested, false, None, &repo.ws).unwrap();
+    assert_eq!(update.modified_content, "edited\n");
     stream.page_started("diff", handle);
     assert_eq!(watches.lock().counts.get(&watch.repo), Some(&1));
     scm::unsubscribe_decorations(handle, &id, "test");

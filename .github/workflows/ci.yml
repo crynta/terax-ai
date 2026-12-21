@@ -211,6 +211,11 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked -p terax-vt -p terax-vt-sys
 
+      - name: Check live Git readers on Windows
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        working-directory: src-tauri
+        run: cargo nextest run --locked -p terax --no-capture --no-tests fail --run-ignored ignored-only -E 'test(external_changes_reach_live_scm_and_working_diffs)'
+
       - name: cargo nextest with native VT
         working-directory: src-tauri
         run: cargo nextest run --locked --retries 2
