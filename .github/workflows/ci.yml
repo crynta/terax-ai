@@ -227,6 +227,7 @@ jobs:
         if: matrix.os == 'ubuntu-24.04' && github.event_name == 'pull_request' && github.event.pull_request.number == 1737 && github.event.pull_request.head.repo.full_name == 'mydd7/terax-ai'
         working-directory: paired/src-tauri
         env:
+          TERAX_VT_TOOLS: ${{ github.workspace }}/.tools
           CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
         run: |
           set -euo pipefail
