@@ -82,6 +82,8 @@ function fillTemplate(template: string, path: string, windows: boolean) {
   let quote = "";
   let start = 0;
   let result = "";
+  let commandStart = true;
+  let filled = false;
   for (let i = 0; i <= command.length; i++) {
     const c = command[i] ?? "";
     if (c === escapeChar && quote !== "'") {
@@ -95,25 +97,46 @@ function fillTemplate(template: string, path: string, windows: boolean) {
       if (delimiter === quote) quote = "";
     } else if (delimiter) {
       quote = delimiter;
-    } else if (!c || /[\s;&|<>]/.test(c)) {
+    } else if (c === "#" && i === start) {
+      const end = command.indexOf("\n", i);
+      if (end === -1) {
+        if (commandStart && !filled) return null;
+        if (!filled) result += `${quoteShellArg(path, windows)} `;
+        return result + command.slice(i).replaceAll(marker, "{file}");
+      }
+      result += command.slice(i, end + 1).replaceAll(marker, "{file}");
+      commandStart = true;
+      start = end + 1;
+      i = end;
+    } else if (!c || /[\s;&|<>]/.test(c) || (!windows && /[()]/.test(c))) {
       const word = command.slice(start, i);
+      const assignment =
+        commandStart && !windows
+          ? (/^[A-Za-z_][A-Za-z0-9_]*=/.exec(word)?.[0] ?? "")
+          : "";
       if (word.includes(marker)) {
-        const literal = unescapeForShell(word, windows);
-        if (literal === null) return null;
-        result += quoteShellArg(
-          literal.replaceAll(marker, () => path),
+        const literal = unescapeForShell(
+          word.slice(assignment.length),
           windows,
         );
+        if (literal === null) return null;
+        result +=
+          assignment +
+          quoteShellArg(
+            literal.replaceAll(marker, () => path),
+            windows,
+          );
+        filled = true;
       } else {
         result += word;
       }
+      if (word && !assignment) commandStart = false;
+      if (/[\n;&|(]/.test(c)) commandStart = true;
       result += c;
       start = i + 1;
     }
   }
-  return command.includes(marker)
-    ? result
-    : `${template} ${quoteShellArg(path, windows)}`;
+  return filled ? result : `${result} ${quoteShellArg(path, windows)}`;
 }
 
 export function buildFormatterCommand(

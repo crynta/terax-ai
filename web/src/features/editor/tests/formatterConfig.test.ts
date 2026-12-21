@@ -59,3 +59,38 @@ it.each([false, true])(
     expect(custom(windows ? "fmt `{file}" : "fmt \\{file}")).toBeNull();
   },
 );
+
+it.each([false, true])(
+  "leaves comments alone and resumes on the next line (Windows %s)",
+  (windows) => {
+    const custom = (template: string) =>
+      buildFormatterCommand("custom", "my file.ts", template, windows);
+    expect(custom("fmt {file} # don't")).toBe("fmt 'my file.ts' # don't");
+    expect(custom("# don't touch {file}\nfmt {file}")).toBe(
+      "# don't touch {file}\nfmt 'my file.ts'",
+    );
+    expect(custom('fmt "# {file}"')).toBe("fmt '# my file.ts'");
+    expect(custom("fmt tag#{file}")).toBe("fmt 'tag#my file.ts'");
+    expect(custom("fmt # reason")).toBe("fmt 'my file.ts' # reason");
+  },
+);
+
+it("preserves POSIX groups around a formatter", () => {
+  const custom = (template: string) =>
+    buildFormatterCommand("custom", "my file.ts", template, false);
+  expect(custom("(fmt {file})")).toBe("(fmt 'my file.ts')");
+  expect(custom("fmt '({file})'")).toBe("fmt '(my file.ts)'");
+});
+
+it("keeps POSIX assignments only in command position", () => {
+  const custom = (template: string) =>
+    buildFormatterCommand("custom", "my file.ts", template, false);
+  expect(custom('LANG=C FILE="{file}" wrapper')).toBe(
+    "LANG=C FILE='my file.ts' wrapper",
+  );
+  expect(custom("fmt FILE={file}")).toBe("fmt 'FILE=my file.ts'");
+  expect(custom("fmt && FILE={file} wrapper")).toBe(
+    "fmt && FILE='my file.ts' wrapper",
+  );
+  expect(custom('DIR="$HOME/{file}" wrapper')).toBeNull();
+});
