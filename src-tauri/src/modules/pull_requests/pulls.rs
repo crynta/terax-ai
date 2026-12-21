@@ -271,7 +271,7 @@ pub(super) fn for_branches(
             pending.push((head, value));
         }
     }
-    if !pending.is_empty() && (mapping()? != local || remote_urls(cli)? != remotes) {
+    if mapping()? != local || remote_urls(cli)? != remotes {
         return Err(PullRequestErrorKind::HeadChanged.into());
     }
     for (head, value) in pending {
