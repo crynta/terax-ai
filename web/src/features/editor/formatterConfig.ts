@@ -82,7 +82,8 @@ function fillTemplate(template: string, path: string, windows: boolean) {
   let quote = "";
   let start = 0;
   let result = "";
-  let commandStart = true;
+  let position: "start" | "argument" | "groupEnd" = "start";
+  let redirect = false;
   let filled = false;
   for (let i = 0; i <= command.length; i++) {
     const c = command[i] ?? "";
@@ -97,21 +98,29 @@ function fillTemplate(template: string, path: string, windows: boolean) {
       if (delimiter === quote) quote = "";
     } else if (delimiter) {
       quote = delimiter;
+    } else if (windows && i === start && command.startsWith("<#", i)) {
+      const end = command.indexOf("#>", i + 2);
+      if (end === -1) return null;
+      result += command.slice(i, end + 2).replaceAll(marker, "{file}");
+      start = end + 2;
+      i = end + 1;
     } else if (c === "#" && i === start) {
       const end = command.indexOf("\n", i);
       if (end === -1) {
-        if (commandStart && !filled) return null;
+        if (redirect || (!filled && position !== "argument")) return null;
         if (!filled) result += `${quoteShellArg(path, windows)} `;
         return result + command.slice(i).replaceAll(marker, "{file}");
       }
       result += command.slice(i, end + 1).replaceAll(marker, "{file}");
-      commandStart = true;
+      position = "start";
       start = end + 1;
       i = end;
     } else if (!c || /[\s;&|<>]/.test(c) || (!windows && /[()]/.test(c))) {
       const word = command.slice(start, i);
+      const redirects = !windows && (c === "<" || c === ">");
+      const fd = redirects && /^\d+$/.test(word);
       const assignment =
-        commandStart && !windows
+        position === "start" && !redirect && !windows
           ? (/^[A-Za-z_][A-Za-z0-9_]*=/.exec(word)?.[0] ?? "")
           : "";
       if (word.includes(marker)) {
@@ -130,13 +139,32 @@ function fillTemplate(template: string, path: string, windows: boolean) {
       } else {
         result += word;
       }
-      if (word && !assignment && (windows || word !== "{"))
-        commandStart = false;
-      if (/[\n;&|(]/.test(c)) commandStart = true;
+      if (word && !fd) {
+        if (redirect) {
+          redirect = false;
+        } else if (position === "start" && !windows && word === "}") {
+          position = "groupEnd";
+        } else if (!assignment && (windows || word !== "{")) {
+          position = "argument";
+        }
+      }
       result += c;
+      if (redirects) {
+        const next = command[i + 1];
+        if (next === ">" || next === "&" || (c === ">" && next === "|")) {
+          result += next;
+          i++;
+        }
+        redirect = true;
+      } else if (/[\n;&|(]/.test(c)) {
+        position = "start";
+      } else if (c === ")") {
+        position = "groupEnd";
+      }
       start = i + 1;
     }
   }
+  if (redirect || (!filled && position !== "argument")) return null;
   return filled ? result : `${result} ${quoteShellArg(path, windows)}`;
 }
 

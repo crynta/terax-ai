@@ -82,6 +82,53 @@ it("preserves POSIX groups around a formatter", () => {
   expect(custom("fmt '({file})'")).toBe("fmt '(my file.ts)'");
 });
 
+it("preserves PowerShell block comments without substituting their contents", () => {
+  const custom = (template: string) =>
+    buildFormatterCommand("custom", "my file.ts", template, true);
+  expect(custom("fmt <# reason #> {file}")).toBe(
+    "fmt <# reason #> 'my file.ts'",
+  );
+  expect(custom("fmt <# it's\n{file} #> {file}")).toBe(
+    "fmt <# it's\n{file} #> 'my file.ts'",
+  );
+  expect(custom("fmt <# unfinished {file}")).toBeNull();
+  expect(custom('fmt "<# {file} #>"')).toBe("fmt '<# my file.ts #>'");
+});
+
+it("keeps POSIX assignments after a leading redirection", () => {
+  for (const prefix of [
+    ">log",
+    "2>> errors",
+    "< input >log",
+    "2>&1",
+    "3<> rw",
+  ]) {
+    expect(
+      buildFormatterCommand(
+        "custom",
+        "my file.ts",
+        `${prefix} FILE={file} fmt`,
+        false,
+      ),
+    ).toBe(`${prefix} FILE='my file.ts' fmt`);
+  }
+  expect(
+    buildFormatterCommand("custom", "file.ts", "fmt > log FILE={file}", false),
+  ).toBe("fmt > log 'FILE=file.ts'");
+});
+
+it("requires a placeholder for a trailing shell group", () => {
+  const custom = (template: string) =>
+    buildFormatterCommand("custom", "file.ts", template, false);
+  for (const group of ["{ fmt; }", "(fmt)", "(fmt) >log", "{ fmt; } # note"]) {
+    expect(custom(group)).toBeNull();
+  }
+  for (const arg of ["end}", "'end)'", "end\\)", "}"]) {
+    expect(custom(`fmt ${arg}`)).toBe(`fmt ${arg} 'file.ts'`);
+  }
+  expect(custom("(fmt) && other")).toBe("(fmt) && other 'file.ts'");
+});
+
 it("keeps POSIX assignments only in command position", () => {
   const custom = (template: string) =>
     buildFormatterCommand("custom", "my file.ts", template, false);
