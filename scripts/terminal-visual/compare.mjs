@@ -17,11 +17,22 @@ function positive(value) {
 
 function load(name) {
   const meta = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), "utf8"));
-  const rgba = fs.readFileSync(path.join(dir, `${name}.rgba`));
+  const file = fs.realpathSync(path.join(dir, `${name}.rgba`));
+  const rgba = fs.readFileSync(file);
   if (!positive(meta.width) || !positive(meta.height) || rgba.length !== meta.width * meta.height * 4) {
     throw new Error(`${name} needs a complete RGBA frame (${meta.width}x${meta.height}, got ${rgba.length} bytes)`);
   }
-  return { meta, rgba, width: meta.width, height: meta.height };
+  return { file, meta, rgba, width: meta.width, height: meta.height };
+}
+
+function comparableFrames(first, second) {
+  const a = load(first);
+  const b = load(second);
+  if (a.file === b.file) throw new Error("Provide two different captures");
+  if (!Number.isFinite(a.meta.dpr) || a.meta.dpr <= 0 || a.meta.dpr !== b.meta.dpr) {
+    throw new Error("Both captures must use the same device pixel ratio");
+  }
+  return [a, b];
 }
 
 function crc32(buffer) {
@@ -146,13 +157,7 @@ if (command === "png") {
   }
   console.log(JSON.stringify({ steps, multiPixelRamps: partial }));
 } else if (command === "grid") {
-  // Every pane's rectangle (its grid area when the rectangle's size differs from the reference's by
-  // a pixel of rounding) must equal the single-pane capture byte for byte; everything outside the
-  // panes' rectangles (dividers, gaps) must be the clear colour, so nothing bleeds across a
-  // scissor edge; panes and dividers must abut exactly.
-  const [splitName, singleName] = rest;
-  const split = load(splitName);
-  const single = load(singleName);
+  const [split, single] = comparableFrames(...rest);
   if (split.meta.panes.length < 2 || single.meta.panes.length !== 1) {
     throw new Error("Compare a split with a single reference pane");
   }
@@ -160,8 +165,15 @@ if (command === "png") {
   const cellW = split.meta.cell.width;
   const cellH = split.meta.cell.height;
   const [cr, cg, cb] = split.meta.clear;
+  const isClear = (rgba, offset) => rgba[offset] === cr && rgba[offset + 1] === cg && rgba[offset + 2] === cb;
+  const matchesHost = ({ viewport: v, host: h }) =>
+    v.x === h.x && v.y === h.y && v.width === h.width && v.height === h.height;
+  if (!matchesHost(reference)) throw new Error("Reference viewport does not match its host");
+  if (![cr, cg, cb].every((v, i) => Number.isInteger(v) && v >= 0 && v <= 255 && single.meta.clear[i] === v)) {
+    throw new Error("Both grids must use the same clear colour");
+  }
   const covered = new Uint8Array(split.width * split.height);
-  const report = { panes: [], outsideNotClear: 0, abutting: [], referenceSize: `${reference.cols}x${reference.rows}` };
+  const report = { panes: [], outsideNotClear: 0, abutting: [], referenceSize: `${reference.cols}x${reference.rows}`, referenceHasInk: false };
   const referenceWidth = reference.cols * cellW;
   const referenceHeight = reference.rows * cellH;
   for (const image of [single, split]) {
@@ -186,29 +198,28 @@ if (command === "png") {
       report.panes.push({ index, sizeMismatch: `${pane.cols}x${pane.rows}` });
       continue;
     }
-    // The grid area, and the whole rectangle (slack included: glyph overhang past the last
-    // column lands there) where it has the reference's size.
     const full = pane.viewport.width === reference.viewport.width && pane.viewport.height === reference.viewport.height;
-    const compareWidth = full ? pane.viewport.width : width;
-    const compareHeight = full ? pane.viewport.height : height;
+    const compareWidth = Math.min(pane.viewport.width, reference.viewport.width);
+    const compareHeight = Math.min(pane.viewport.height, reference.viewport.height);
     for (let row = 0; row < compareHeight; row += 1) {
       for (let col = 0; col < compareWidth; col += 1) {
         const a = ((y + row) * split.width + x + col) * 4;
         const b = ((reference.viewport.y + row) * single.width + reference.viewport.x + col) * 4;
+        if (!report.referenceHasInk && row < height && col < width && !isClear(single.rgba, b)) {
+          report.referenceHasInk = true;
+        }
         if (split.rgba[a] !== single.rgba[b] || split.rgba[a + 1] !== single.rgba[b + 1] ||
             split.rgba[a + 2] !== single.rgba[b + 2]) differing += 1;
       }
     }
     const v = pane.viewport;
-    const h = pane.host;
     report.panes.push({
       index,
       rect: v,
       grid: `${width}x${height}`,
-      compared: full ? "rectangle" : "grid area",
+      compared: full ? "rectangle" : "shared rectangle",
       differingPixels: differing,
-      // The canvas rectangle is the DOM box, snapped the way the engine snaps it.
-      viewportIsHostBox: v.x === h.x && v.y === h.y && v.width === h.width && v.height === h.height,
+      viewportIsHostBox: matchesHost(pane),
     });
     for (let row = 0; row < v.height; row += 1) for (let col = 0; col < v.width; col += 1) {
       const pixel = (v.y + row) * split.width + v.x + col;
@@ -218,12 +229,7 @@ if (command === "png") {
   }
   for (let pixel = 0; pixel < split.width * split.height; pixel += 1) {
     if (covered[pixel]) continue;
-    if (
-      split.rgba[pixel * 4] !== cr ||
-      split.rgba[pixel * 4 + 1] !== cg ||
-      split.rgba[pixel * 4 + 2] !== cb
-    )
-      report.outsideNotClear += 1;
+    if (!isClear(split.rgba, pixel * 4)) report.outsideNotClear += 1;
   }
   // Panes and the dividers between them must meet edge to edge.
   for (const divider of split.meta.dividers) {
@@ -237,6 +243,7 @@ if (command === "png") {
     report.abutting.push({ divider, before: before.length, after: after.length });
   }
   const bad =
+    !report.referenceHasInk ||
     report.panes.some((p) => p.sizeMismatch || p.differingPixels > 0 || p.viewportIsHostBox === false) ||
     report.outsideNotClear > 0 ||
     report.abutting.some((d) => d.before === 0 || d.after === 0);
@@ -272,8 +279,7 @@ if (command === "png") {
   process.exit(failed ? 1 : 0);
 } else if (command === "parity") {
   const [glName, gpuName] = rest;
-  const a = load(glName);
-  const b = load(gpuName);
+  const [a, b] = comparableFrames(glName, gpuName);
   if (a.width !== b.width || a.height !== b.height) {
     console.log(`PARITY FAILED: size ${a.width}x${a.height} vs ${b.width}x${b.height}`);
     process.exit(1);
