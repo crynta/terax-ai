@@ -43,6 +43,7 @@ pub struct WorktreeIdentity {
 pub(super) struct Catalog {
     pub repo: ResolvedGitDirectory,
     pub rows: Vec<WorktreeIdentity>,
+    pub shallow: bool,
     common: Option<PathBuf>,
 }
 
@@ -83,12 +84,13 @@ fn root(
     Ok(repo)
 }
 
-fn location(job: &Job, repo: &ResolvedGitDirectory) -> Result<(String, bool)> {
+fn location(job: &Job, repo: &ResolvedGitDirectory) -> Result<(String, bool, bool)> {
     let output = job.git(
         repo,
         &[
             "rev-parse",
             "--git-common-dir",
+            "--is-shallow-repository",
             "--is-bare-repository",
             "--is-inside-work-tree",
             "--show-prefix",
@@ -99,17 +101,21 @@ fn location(job: &Job, repo: &ResolvedGitDirectory) -> Result<(String, bool)> {
     let mut fields = text
         .strip_suffix("\n\n")
         .ok_or_else(invalid)?
-        .rsplitn(3, '\n');
+        .rsplitn(4, '\n');
     let bare = match (fields.next(), fields.next()) {
         (Some("false"), Some("true")) => true,
         (Some("true"), Some("false")) => false,
         _ => return Err(invalid()),
     };
+    let shallow = fields
+        .next()
+        .and_then(|field| field.parse().ok())
+        .ok_or_else(invalid)?;
     let dir = fields
         .next()
         .filter(|dir| !dir.is_empty())
         .ok_or_else(invalid)?;
-    Ok((dir.to_owned(), bare))
+    Ok((dir.to_owned(), bare, shallow))
 }
 
 fn entries(job: &Job, repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEntry>> {
@@ -185,7 +191,7 @@ impl Catalog {
         workspace: &WorkspaceEnv,
     ) -> Result<Self> {
         let repo = root(registry, path, workspace)?;
-        let (git_dir, bare) = location(job, &repo)?;
+        let (git_dir, bare, shallow) = location(job, &repo)?;
         let entries = entries(job, &repo)?;
         let on_main = !entries.iter().skip(1).any(|entry| {
             if workspace.is_wsl() {
@@ -256,7 +262,12 @@ impl Catalog {
         {
             return Err(GitError::Unsupported(CHANGED));
         }
-        Ok(Self { repo, common, rows })
+        Ok(Self {
+            repo,
+            common,
+            rows,
+            shallow,
+        })
     }
 
     pub fn find(&self, path: &str) -> Result<&WorktreeIdentity> {

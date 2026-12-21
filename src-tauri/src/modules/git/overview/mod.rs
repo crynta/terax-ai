@@ -61,7 +61,6 @@ struct Batch {
     catalog: Catalog,
     selected: Option<String>,
     branches: history::Branches,
-    shallow: bool,
     checkout_config: bool,
 }
 
@@ -131,18 +130,6 @@ impl Batch {
         selected: Option<String>,
     ) -> Result<Self> {
         let catalog = Catalog::read(job, registry, root, workspace)?;
-        let shallow = match job
-            .git(&catalog.repo, &["rev-parse", "--is-shallow-repository"])?
-            .as_slice()
-        {
-            b"true\n" => true,
-            b"false\n" => false,
-            _ => {
-                return Err(GitError::Unsupported(
-                    "Git did not identify the history depth.",
-                ))
-            }
-        };
         let checkout_config =
             catalog.rows.len() > 1 && !job.git(&catalog.repo, history::CHECKOUT_CONFIG)?.is_empty();
         let branches = history::branches(job, &catalog.repo, selected.as_deref())?;
@@ -150,7 +137,6 @@ impl Batch {
             catalog,
             selected,
             branches,
-            shallow,
             checkout_config,
         })
     }
@@ -169,7 +155,7 @@ impl Batch {
                 &self.catalog.repo,
                 row.head.as_deref(),
                 &self.branches.default,
-                self.shallow,
+                self.catalog.shallow,
             )
         });
         job.check()?;
@@ -193,7 +179,7 @@ impl Batch {
                 self.checkout_config && self.catalog.repo.git_path != repo.git_path,
             )?;
             let started_at_ms = now_ms()?;
-            let mut changes = state::changes(job, &repo, row, self.shallow)?;
+            let mut changes = state::changes(job, &repo, row, self.catalog.shallow)?;
             let finished_at_ms = now_ms()?;
             if changes.upstream.as_deref() != upstream.as_ref().map(|u| u.name.as_str()) {
                 return Err(GitError::Unsupported(CHANGED));
@@ -243,7 +229,7 @@ impl Batch {
             self.selected.clone(),
         )?;
         if self.branches.default != current.branches.default
-            || self.shallow != current.shallow
+            || self.catalog.shallow != current.catalog.shallow
             || self.checkout_config != current.checkout_config
         {
             return Err(GitError::Unsupported(

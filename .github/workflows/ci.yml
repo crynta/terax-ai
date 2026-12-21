@@ -142,13 +142,13 @@ jobs:
         run: cargo machete
         continue-on-error: true
 
-      - name: cargo nextest
-        working-directory: src-tauri
-        run: cargo nextest run --locked
-
       - name: Worktree requests in a shared test process
         working-directory: src-tauri
         run: cargo test --locked -p terax --lib modules::git::overview -- --test-threads=8
+
+      - name: cargo nextest
+        working-directory: src-tauri
+        run: cargo nextest run --locked
 
       - name: fish shell integration
         run: fish --no-config src-tauri/src/modules/pty/scripts/init.test.fish

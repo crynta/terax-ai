@@ -247,12 +247,21 @@ fn shallow_clones_prove_identical_tips_but_not_missing_ancestry() {
         earlier
     );
     source.registry.authorize(&root).unwrap();
-    let directory = authorized_repo_root(&source.registry, path, &source.ws).unwrap();
     let request = Request::start(path, "shallow".into()).unwrap();
-    let default = history::branches(&request.job, &directory, Some(MAIN))
+    let catalog = super::Catalog::read(&request.job, &source.registry, path, &source.ws).unwrap();
+    assert!(catalog.shallow);
+    let default = history::branches(&request.job, &catalog.repo, Some(MAIN))
         .unwrap()
         .default;
-    let compare = |head| history::compare(&request.job, &directory, Some(head), &default, true);
+    let compare = |head| {
+        history::compare(
+            &request.job,
+            &catalog.repo,
+            Some(head),
+            &default,
+            catalog.shallow,
+        )
+    };
     check(
         compare(earlier.trim()),
         Ancestry::Unknown,
