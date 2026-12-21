@@ -234,16 +234,26 @@ fn choose_branch(repo: &ResolvedGitDirectory, wanted: &str) -> Result<String> {
         &format!("{reference}-*"),
         &format!("{reference}-*/**"),
     ]));
+    for (end, _) in wanted.match_indices('/') {
+        args.push(format!("refs/head[s]/{}", &wanted[..end]).into());
+    }
     let output = run_ok(repo, args, "task branch lookup failed")?;
     if output.truncated {
         return Err(GitError::Unsupported("The task branch list is incomplete."));
     }
-    // A child ref reserves its parent name too, including a numbered parent.
-    let occupied: std::collections::HashSet<_> = output
+    let mut occupied = std::collections::HashSet::new();
+    for line in output
         .stdout
         .split(|&b| b == b'\n')
-        .filter_map(|line| line.get(reference.len()..)?.split(|&b| b == b'/').next())
-        .collect();
+        .filter(|line| !line.is_empty())
+    {
+        let Some(suffix) = line.get(reference.len()..) else {
+            return Err(GitError::Unsupported(
+                "A branch occupies the task branch prefix. Choose a different prefix.",
+            ));
+        };
+        occupied.insert(suffix.split(|&b| b == b'/').next().unwrap_or_default());
+    }
     for attempt in 1..=1000 {
         let suffix = if attempt == 1 {
             String::new()
