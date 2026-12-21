@@ -215,6 +215,8 @@ fn command_guard_handles_controls_destructive_operations_and_normal_commands() {
         "rm -rf /.",
         "rm -rf /..",
         "rm -rf /./*",
+        "rm -rf \"/.\"/*",
+        "rm -rf \"/\"/*",
         "rm -rf '/..//./'*",
         "rm -rf '/*'",
         "rm -rf \"/\" extra",
@@ -237,6 +239,8 @@ fn command_guard_handles_controls_destructive_operations_and_normal_commands() {
     for cmd in [
         "printf hello",
         "printf hello>output",
+        "echo \"rm -rf /* is dangerous\"",
+        "rm -rf \"/ tmp\"",
         "cargo test --locked",
         "pnpm check-types",
         "rm -rf /tmp/build-dir",
@@ -247,6 +251,11 @@ fn command_guard_handles_controls_destructive_operations_and_normal_commands() {
     ] {
         assert!(security::check_shell_command(cmd).is_ok(), "{cmd}");
     }
+    let non_ascii_space = "rm -rf /\u{00a0}foo";
+    assert_eq!(
+        security::check_shell_command(non_ascii_space).is_err(),
+        cfg!(windows)
+    );
 }
 
 #[tokio::test]
