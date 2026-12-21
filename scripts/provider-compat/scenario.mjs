@@ -1,4 +1,4 @@
-// Opt-in fake transport. No executable, URL, environment or input is accepted.
+// Opt-in in-process transport and shared loopback fixture client.
 import { randomUUID } from "node:crypto";
 import { request } from "node:http";
 import { PassThrough, Readable } from "node:stream";
@@ -14,7 +14,10 @@ const started = (id) => notice("turn/started", { turn: turn(id) });
 const ended = (id, status) => notice("turn/completed", { turn: turn(id, status) });
 const reply = (id, turnId) => ({ id, result: { turn: turn(turnId) } });
 
-function post(baseUrl, input) {
+export function post(baseUrl, input) {
+  if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/[a-f0-9-]{36}\/v1$/.test(baseUrl)) {
+    throw new Error("Expected loopback fixture");
+  }
   return new Promise((resolve, reject) => {
     const req = request(baseUrl + "/responses", {
       method: "POST", agent: false, signal: AbortSignal.timeout(3000),
@@ -22,6 +25,22 @@ function post(baseUrl, input) {
     req.on("error", reject);
     req.end(JSON.stringify({ input }));
   });
+}
+
+export async function fixtureText(baseUrl, input, index) {
+  const response = await post(baseUrl, input);
+  let body = "";
+  for await (const chunk of response) {
+    body += chunk;
+    if (body.length > 1024) throw new Error("Oversized fixture response");
+  }
+  if (response.statusCode !== 200) throw new Error("Fixture delivery refused");
+  const first = JSON.parse(body.split("\n\n", 1)[0].slice("data: ".length));
+  const text = first.item.content[0].text;
+  if (typeof text !== "string" || body !== responseStream(index, text)) {
+    throw new Error("Unexpected fixture response");
+  }
+  return text;
 }
 
 // The fake lead only sees the worker value through the delivery frame. A
@@ -85,22 +104,7 @@ export async function syntheticRun() {
   ];
   const http = await withCodexFixture(steps, async ({ baseUrl }) => {
     let index = 0;
-    async function model(input) {
-      const response = await post(baseUrl, input);
-      let body = "";
-      for await (const chunk of response) {
-        body += chunk;
-        if (body.length > 1024) throw new Error("Oversized fixture response");
-      }
-      if (response.statusCode !== 200) throw new Error("Fixture delivery refused");
-      const first = JSON.parse(body.split("\n\n", 1)[0].slice("data: ".length));
-      const text = first.item.content[0].text;
-      if (typeof text !== "string" || body !== responseStream(++index, text)) {
-        throw new Error("Unexpected fixture response");
-      }
-      return text;
-    }
-
+    const model = (input) => fixtureText(baseUrl, input, ++index);
     await model([]);
     async function runDelivery(name) {
       const text = { type: "text", text: await model([]) };

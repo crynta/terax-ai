@@ -79,10 +79,45 @@ from separate synthetic frames. `streamReset` destroys an in-memory stream
 after the message echo and before the start reply. `freshStream` delivers
 the late reply and replay to a new observer. `freshTrace` exercises a new
 delivery with reused IDs. These cover connection-local accounting only.
-Provider crashes, process restart, transport recovery and Terax orchestration
-remain unverified.
+This in-process exercise cannot verify provider crashes, process restart,
+transport recovery or Terax orchestration.
 
 Live evidence still needs an isolated host, a verified provider version and
 a source-bound transport. Reverse delivery also needs a human-operated
 interactive terminal with an unsent draft and then an erased line. Observe
 submission and approval separately. Neither draft state proves either action.
+
+## Opt-in Node stdio exercise
+
+```sh
+node scripts/provider-compat/stdio.mjs --synthetic-stdio
+```
+
+This tests a subset of the [app-server protocol](https://developers.openai.com/codex/app-server/)
+and [0.179.0 wire types](https://github.com/openai/codex/tree/rust-v0.179.0/codex-rs/app-server-protocol/schema/typescript).
+Only the fixed Node peer runs. The driver accepts no executable, URL or
+profile. Each peer gets the temporary fixture environment, a five-second
+deadline and a limit of 128 JSON lines and 64 KiB in each direction.
+
+The parent obtains a challenge over loopback. After initialization and
+thread setup, the peer receives the value through `turn/start` and posts
+one copy for a receipt. Idle duplicates the input. Busy adds input after
+a warm-up start. Retry omits the first RPC reply and repeats the client
+message ID. Cancellation interrupts a held POST. The only approval
+exchange is a scripted decline, with no executable command.
+Command items are synthetic start notices. Only the Node peer runs.
+
+In `lost` the peer exits after receiving the HTTP response, before sending
+the start reply, final message or completion. After process close a new
+peer handles `thread/resume`. A fresh trace sees a delayed reply and
+scripted stale events for the same value during a new send with fresh
+RPC and client IDs. Only the new turn should earn a receipt. The HTTP
+group `lostAndReconnect` covers both processes and one shared challenge.
+
+The integration boundary is the initialized JSONL exchange in `connection`.
+The peer supplies abbreviated setup replies and scripted events. There is
+no provider state recovery. A live test would need a version-bound launcher
+and a fixture that checks the actual Responses request format. Require
+explicit operator opt-in, a disposable VM with verified outbound denial,
+isolated home, state and credential store, and no automatic login or
+inherited process settings. Keep reverse delivery manual as described above.
