@@ -1475,6 +1475,78 @@ mod tests {
     }
 
     #[test]
+    fn staging_a_renamed_file_cannot_add_a_replacement_directory() {
+        let repo = crate::modules::git::testutil::TestRepo::new();
+        repo.git(&["mv", "README.md", "renamed"]);
+        std::fs::remove_file(repo.root.join("renamed")).unwrap();
+        repo.write("renamed/other", "unselected");
+        let before = repo.git(&["ls-files", "-s", "-z"]);
+        assert!(stage(&repo.registry, &repo.path(), &["renamed".into()], &repo.ws).is_err());
+        assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
+        assert_eq!(repo.read("renamed/other"), "unselected");
+    }
+
+    #[test]
+    fn staging_cannot_replace_a_separately_staged_ancestor_or_descendant() {
+        let repo = crate::modules::git::testutil::TestRepo::new();
+        let add = |path: &str| stage(&repo.registry, &repo.path(), &[path.into()], &repo.ws);
+        repo.write("entry", "staged parent");
+        repo.git(&["add", "entry"]);
+        std::fs::remove_file(repo.root.join("entry")).unwrap();
+        repo.write("entry/file", "staged child");
+        assert!(add("entry/file").is_err());
+        assert_eq!(repo.staged("entry"), "staged parent");
+        repo.git(&["add", "entry/file"]);
+        std::fs::remove_file(repo.root.join("entry/file")).unwrap();
+        std::fs::remove_dir(repo.root.join("entry")).unwrap();
+        repo.write("entry", "working");
+        assert!(add("entry").is_err());
+        assert_eq!(repo.staged("entry/file"), "staged child");
+        assert_eq!(repo.read("entry"), "working");
+    }
+
+    #[test]
+    fn staging_explicit_directories_and_tracked_submodules_still_works() {
+        use crate::modules::git::testutil::{git_in, TestRepo};
+        let repo = TestRepo::new();
+        repo.write("folder/child", "content");
+        stage(&repo.registry, &repo.path(), &["folder/".into()], &repo.ws).unwrap();
+        assert_eq!(repo.staged("folder/child"), "content");
+
+        let sub = TestRepo::new();
+        repo.git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &sub.path(),
+            "vendor",
+        ]);
+        repo.commit_all("track vendor");
+        let root = repo.root.join("vendor");
+        git_in(
+            &root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "update",
+            ],
+        );
+        stage(&repo.registry, &repo.path(), &["vendor".into()], &repo.ws).unwrap();
+        assert_eq!(
+            repo.git(&["rev-parse", ":vendor"]),
+            git_in(&root, &["rev-parse", "HEAD"])
+        );
+    }
+
+    #[test]
     fn unstage_requires_all_staged_paths_at_a_file_directory_conflict() {
         let repo = crate::modules::git::testutil::TestRepo::new();
         repo.git(&["mv", "README.md", "renamed"]);
