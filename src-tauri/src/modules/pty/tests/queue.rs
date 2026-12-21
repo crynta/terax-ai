@@ -277,6 +277,24 @@ fn a_drained_flood_releases_its_buffer_instead_of_pinning_two_mebibytes() {
 }
 
 #[test]
+#[cfg(feature = "native-vt")]
+fn an_idle_native_pane_releases_an_oversized_frame_after_drain() {
+    let queue = OutputQueue::new(None);
+    queue.enable_native();
+    let now = Instant::now();
+    queue.set_native_visible(true, now);
+    queue.native_control(now, PresentationClass::Focused, |_| true);
+    let capture = queue.begin_native_capture(false, now).unwrap();
+    let size = 200 * 60 * 16;
+    let end = queue.commit_native(capture, vec![7; size], now).unwrap();
+    assert_eq!(take(&queue).unwrap(), vec![7; size]);
+    queue.acknowledge(end).unwrap();
+    queue.set_native_visible(false, now);
+    let retained = queue.diagnostics().pending_capacity;
+    assert!(retained <= RETAINED_CAPACITY, "{retained} bytes retained");
+}
+
+#[test]
 fn partial_takes_compact_instead_of_growing_without_bound() {
     let queue = OutputQueue::new(None);
     let mut expected = 0u64;
