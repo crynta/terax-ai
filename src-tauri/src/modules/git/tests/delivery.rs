@@ -442,6 +442,67 @@ fn a_push_can_follow_a_differently_named_upstream_without_creating_a_second_bran
 }
 
 #[test]
+fn first_publication_rechecks_the_checkout_and_does_not_retry_a_moved_branch() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    let planned = repo.git(&["rev-parse", "HEAD"]);
+    let other = repo.git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "later"]);
+    install_hook(
+        &repo.root.join(".git"),
+        "pre-push",
+        &format!(
+            "echo push >> .git/attempts\ngit update-ref refs/heads/main {} {}",
+            other.trim(),
+            planned.trim()
+        ),
+    );
+    let result = operations::push(&repo.registry, &repo.path(), true, &repo.ws);
+    assert!(matches!(
+        result,
+        Err(GitError::CommandFailed {
+            context: "Push not confirmed",
+            ..
+        })
+    ));
+    assert_eq!(repo.read(".git/attempts").lines().count(), 1);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), other);
+    assert_eq!(git_in(&remote, &["rev-parse", "refs/heads/main"]), planned);
+}
+
+#[test]
+fn a_short_source_must_still_select_a_single_explicit_branch() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    repo.git(&["push", "-q", "--set-upstream", "origin", "main"]);
+    let main = repo.git(&["rev-parse", "HEAD"]);
+    git_in(&remote, &["tag", "topic", "main"]);
+    repo.write("README.md", "local\n");
+    let later = repo.commit_all("edit");
+    let push = || operations::push(&repo.registry, &repo.path(), false, &repo.ws);
+    for value in [
+        "main:topic",
+        "main:refs/tags/topic",
+        "peer:refs/heads/topic",
+        "+main:refs/heads/topic",
+    ] {
+        repo.git(&["config", "remote.origin.push", value]);
+        assert!(push().is_err(), "{value}");
+        assert_eq!(git_in(&remote, &["for-each-ref", "refs/heads/topic"]), "");
+    }
+    repo.git(&["config", "remote.origin.push", "main:refs/heads/topic"]);
+    let result = push().unwrap();
+    assert!(result.pushed);
+    assert_eq!(result.branch.as_deref(), Some("topic"));
+    assert_eq!(
+        git_in(&remote, &["rev-parse", "refs/heads/topic"]).trim(),
+        later
+    );
+    assert_eq!(git_in(&remote, &["rev-parse", "refs/heads/main"]), main);
+    assert_eq!(git_in(&remote, &["rev-parse", "refs/tags/topic"]), main);
+    assert_eq!(repo.git(&["rev-parse", "@{u}"]), main);
+}
+
+#[test]
 fn a_push_cannot_silently_publish_another_branch() {
     let repo = TestRepo::new();
     let (_keep, remote) = with_remote(&repo);
