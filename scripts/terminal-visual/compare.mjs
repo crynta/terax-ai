@@ -35,6 +35,18 @@ function comparableFrames(first, second) {
   return [a, b];
 }
 
+function hasPattern(image, x = 0, y = 0, width = image.width, height = image.height) {
+  const { rgba } = image;
+  const first = (y * image.width + x) * 4;
+  for (let row = 0; row < height; row += 1) {
+    const start = first + row * image.width * 4;
+    for (let i = start; i < start + width * 4; i += 4) {
+      if (rgba[i] !== rgba[first] || rgba[i + 1] !== rgba[first + 1] || rgba[i + 2] !== rgba[first + 2]) return true;
+    }
+  }
+  return false;
+}
+
 function crc32(buffer) {
   let crc = ~0;
   for (const byte of buffer) {
@@ -173,10 +185,13 @@ if (command === "png") {
     throw new Error("Both grids must use the same clear colour");
   }
   const covered = new Uint8Array(split.width * split.height);
-  const report = { panes: [], outsideNotClear: 0, abutting: [], referenceSize: `${reference.cols}x${reference.rows}`, referenceHasInk: false };
+  const report = { panes: [], outsideNotClear: 0, abutting: [], referenceSize: `${reference.cols}x${reference.rows}` };
   const referenceWidth = reference.cols * cellW;
   const referenceHeight = reference.rows * cellH;
   for (const image of [single, split]) {
+    if (image.meta.dividers.length !== image.meta.panes.length - 1) {
+      throw new Error("Expected one divider for each split");
+    }
     if (image.meta.cell.width !== cellW || image.meta.cell.height !== cellH || !positive(cellW) || !positive(cellH)) {
       throw new Error("Both grids must use the same cell size");
     }
@@ -188,6 +203,9 @@ if (command === "png") {
         throw new Error("The frame must contain each viewport and its grid");
       }
     }
+  }
+  if (!hasPattern(single, reference.viewport.x, reference.viewport.y, referenceWidth, referenceHeight)) {
+    throw new Error("No pattern in the reference grid");
   }
   for (const [index, pane] of split.meta.panes.entries()) {
     const { x, y } = pane.viewport;
@@ -205,9 +223,6 @@ if (command === "png") {
       for (let col = 0; col < compareWidth; col += 1) {
         const a = ((y + row) * split.width + x + col) * 4;
         const b = ((reference.viewport.y + row) * single.width + reference.viewport.x + col) * 4;
-        if (!report.referenceHasInk && row < height && col < width && !isClear(single.rgba, b)) {
-          report.referenceHasInk = true;
-        }
         if (split.rgba[a] !== single.rgba[b] || split.rgba[a + 1] !== single.rgba[b + 1] ||
             split.rgba[a + 2] !== single.rgba[b + 2]) differing += 1;
       }
@@ -243,7 +258,6 @@ if (command === "png") {
     report.abutting.push({ divider, before: before.length, after: after.length });
   }
   const bad =
-    !report.referenceHasInk ||
     report.panes.some((p) => p.sizeMismatch || p.differingPixels > 0 || p.viewportIsHostBox === false) ||
     report.outsideNotClear > 0 ||
     report.abutting.some((d) => d.before === 0 || d.after === 0);
@@ -286,6 +300,9 @@ if (command === "png") {
     if (!renderers.has("webgl") || !renderers.has("webgpu") ||
         typeof a.meta.pattern !== "string" || !a.meta.pattern || a.meta.pattern !== b.meta.pattern) {
       throw new Error("Compare WebGL and WebGPU captures of the same pattern");
+    }
+    if (a.meta.pattern !== "empty" && (!hasPattern(a) || !hasPattern(b))) {
+      throw new Error("A solid frame cannot verify this pattern");
     }
   }
   if (a.width !== b.width || a.height !== b.height) {
