@@ -149,8 +149,9 @@ function createLspRuntime(
   const load = () =>
     (controller ??= import("./sessionController").then(
       ({ createLspSessionController }) => {
+        let registration: Promise<void> | undefined;
         if (!disposed && native()) {
-          void listen<string>(LSP_SERVER_FOUND, ({ payload }) => {
+          registration = listen<string>(LSP_SERVER_FOUND, ({ payload }) => {
             void refreshMissing(payload, "detected");
           })
             .then((stop) => {
@@ -162,7 +163,10 @@ function createLspRuntime(
         return createLspSessionController({
           isLocal: () => !disposed && native(),
           preferences,
-          detectBinary: detect,
+          async detectBinary(command) {
+            await registration;
+            return disposed ? null : detect(command);
+          },
           resolveRoot: (path, markers) =>
             commands.lspResolveRoot(path, markers),
           hostPid: () => commands.lspHostPid(),

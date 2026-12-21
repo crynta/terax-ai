@@ -158,6 +158,47 @@ function mountEditors(enabled = false) {
   return { ui, setSettings, setEnvironment };
 }
 
+it("sees an installation while the Settings listener is registering", async () => {
+  let register!: (stop: () => void) => void;
+  vi.mocked(listen).mockReturnValueOnce(
+    new Promise((resolve) => {
+      register = resolve;
+    }),
+  );
+  let installed: string | null = null;
+  const probe = vi
+    .mocked(editorCommands.lspProbe)
+    .mockImplementation(async () => installed);
+  const resolveRoot = vi
+    .mocked(commands.lspResolveRoot)
+    .mockResolvedValue(null);
+  mountEditors(true);
+  await vi.waitFor(() => expect(listen).toHaveBeenCalledOnce());
+
+  installed = "/bin/typescript-language-server";
+  register(vi.fn());
+  await vi.waitFor(() => expect(resolveRoot).toHaveBeenCalledTimes(2));
+  expect(probe).toHaveBeenCalledExactlyOnceWith(
+    "typescript-language-server",
+    false,
+  );
+});
+
+it("still probes enabled editors if listener registration fails", async () => {
+  const failure = new Error("Listener unavailable");
+  const report = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.mocked(listen).mockRejectedValueOnce(failure);
+  vi.mocked(editorCommands.lspProbe).mockResolvedValue(
+    "/bin/typescript-language-server",
+  );
+  const resolveRoot = vi
+    .mocked(commands.lspResolveRoot)
+    .mockResolvedValue(null);
+  mountEditors(true);
+  await vi.waitFor(() => expect(resolveRoot).toHaveBeenCalledTimes(2));
+  expect(report).toHaveBeenCalledWith(failure);
+});
+
 it.each(["cached", "pending", "already enabled"])(
   "discovers a newly installed server from Settings (%s)",
   async (initial) => {
@@ -386,12 +427,13 @@ it("unsubscribes if a listener finishes registering after the editor closes", as
       register = resolve;
     }),
   );
-  const { load } = mountRuntime();
-  await load();
+  mountEditors(true);
+  await vi.waitFor(() => expect(listen).toHaveBeenCalledOnce());
   cleanup();
   const stop = vi.fn();
   register(stop);
   await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+  expect(editorCommands.lspProbe).not.toHaveBeenCalled();
 });
 
 it("shares ongoing probes and caches both missing and detected servers until a recheck", async () => {
