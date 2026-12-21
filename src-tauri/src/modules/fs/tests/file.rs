@@ -311,6 +311,37 @@ fn pdf_object_headers_and_comments_span_lines() {
 }
 
 #[test]
+fn pdf_cross_reference_can_follow_a_scalar_first_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("objects.pdf");
+    let mut pdf = String::from("%PDF-1.7\n");
+    let mut xref = String::from("xref\n0 4\n0000000000 65535 f \n");
+    for (id, object) in [
+        (1, "0"),
+        (2, "<< /Type /Catalog /Pages 3 0 R >>"),
+        (3, "<< /Type /Pages /Kids [] /Count 1 0 R >>"),
+    ] {
+        xref.push_str(&format!("{:010} 00000 n \n", pdf.len()));
+        pdf.push_str(&format!("{id} 0 obj\n{object}\nendobj\n"));
+    }
+    let offset = pdf.len();
+    pdf.push_str(&xref);
+    pdf.push_str(&format!(
+        "trailer\n<< /Size 4 /Root 2 0 R >>\nstartxref\n{offset}\n%%EOF\n"
+    ));
+    std::fs::write(&path, pdf).unwrap();
+    assert!(matches!(
+        read_file_sync(&path, false).unwrap(),
+        ReadResult::Binary { .. }
+    ));
+    let text = "%PDF-1.7\nxref examples\nstartxref\n999999\n%%EOF";
+    std::fs::write(&path, text).unwrap();
+    assert!(
+        matches!(read_file_sync(&path, false).unwrap(), ReadResult::Text { content, .. } if content == text)
+    );
+}
+
+#[test]
 fn pdf_detection_uses_the_opened_name_and_accepts_cr_lines() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("doc.pdf");

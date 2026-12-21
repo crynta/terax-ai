@@ -119,7 +119,8 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
             .trim_ascii_end()
             .strip_suffix(b"%%EOF")
             .is_some_and(|prefix| {
-                matches!(prefix.last(), Some(b'\r' | b'\n')) && has_pdf_dictionary(prefix)
+                matches!(prefix.last(), Some(b'\r' | b'\n'))
+                    && (has_pdf_xref(prefix) || has_pdf_dictionary(prefix))
             })
     {
         return Ok(ReadResult::Binary { size });
@@ -133,6 +134,22 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
         }),
         Err(_) => Ok(ReadResult::Binary { size }),
     }
+}
+
+fn has_pdf_xref(bytes: &[u8]) -> bool {
+    let mut tail = bytes
+        .rsplit(u8::is_ascii_whitespace)
+        .filter(|word| !word.is_empty());
+    let Some(offset) = tail
+        .next()
+        .and_then(|word| std::str::from_utf8(word).ok()?.parse::<usize>().ok())
+    else {
+        return false;
+    };
+    tail.next() == Some(b"startxref")
+        && bytes.get(offset..).is_some_and(|table| {
+            table.starts_with(b"xref") && table.get(4).is_some_and(u8::is_ascii_whitespace)
+        })
 }
 
 fn pdf_token<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
@@ -157,6 +174,16 @@ fn pdf_token<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
             i
         }
         b'<' | b'>' if bytes.get(1) == bytes.first() => 2,
+        b'<' => {
+            let end = memchr::memchr(b'>', bytes)?;
+            if !bytes[1..end]
+                .iter()
+                .all(|b| b.is_ascii_hexdigit() || b.is_ascii_whitespace())
+            {
+                return None;
+            }
+            end + 1
+        }
         _ => bytes
             .iter()
             .position(|b| b.is_ascii_whitespace() || b"()<>[]{}/%".contains(b))
@@ -169,35 +196,38 @@ fn pdf_token<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
 }
 
 fn has_pdf_dictionary(mut input: &[u8]) -> bool {
-    let mut numbers = 0usize;
-    while let Some(token) = pdf_token(&mut input) {
-        if token.iter().all(u8::is_ascii_digit) {
-            numbers += 1;
-            continue;
-        }
-        let header = numbers == 2 && token == b"obj";
-        numbers = 0;
-        if !header || pdf_token(&mut input) != Some(b"<<") {
-            continue;
-        }
-        let mut depth = match pdf_token(&mut input) {
-            Some(b">>") => 0usize,
-            Some(b"/") => 1,
-            _ => continue,
-        };
-        while depth > 0 {
+    let number = |token: &[u8]| token.iter().all(u8::is_ascii_digit);
+    if !pdf_token(&mut input).is_some_and(number)
+        || !pdf_token(&mut input).is_some_and(number)
+        || pdf_token(&mut input) != Some(b"obj")
+        || pdf_token(&mut input) != Some(b"<<")
+    {
+        return false;
+    }
+    let mut depth = match pdf_token(&mut input) {
+        Some(b">>") => 0usize,
+        Some(b"/") => {
+            if !pdf_token(&mut input).is_some_and(|key| !b"()<>[]{}/%".contains(&key[0])) {
+                return false;
+            }
             match pdf_token(&mut input) {
-                Some(b"<<") => depth += 1,
-                Some(b">>") => depth -= 1,
-                None => return false,
-                _ => {}
+                Some(b"<<") => 2,
+                Some(b"true" | b"false" | b"null" | b"/" | b"[") => 1,
+                Some([b'(' | b'<' | b'+' | b'-' | b'.' | b'0'..=b'9', ..]) => 1,
+                _ => return false,
             }
         }
-        if pdf_token(&mut input) == Some(b"endobj") {
-            return true;
+        _ => return false,
+    };
+    while depth > 0 {
+        match pdf_token(&mut input) {
+            Some(b"<<") => depth += 1,
+            Some(b">>") => depth -= 1,
+            None => return false,
+            _ => {}
         }
     }
-    false
+    pdf_token(&mut input) == Some(b"endobj")
 }
 
 fn open_regular(path: &Path, before: fs::Metadata) -> io::Result<(fs::File, fs::Metadata)> {
