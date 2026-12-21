@@ -592,6 +592,15 @@ mod tests {
 
     #[test]
     fn restoring_the_local_tip_does_not_confirm_a_different_publication() {
+        check_different_publication(Receipt::Created);
+    }
+
+    #[test]
+    fn an_up_to_date_first_push_does_not_confirm_a_different_publication() {
+        check_different_publication(Receipt::Current);
+    }
+
+    fn check_different_publication(expected: Receipt) {
         use crate::modules::git::testutil::{git_in, scratch, TestRepo};
 
         let repo = TestRepo::new();
@@ -614,6 +623,9 @@ mod tests {
             repo.git(&["update-ref", "refs/heads/main", to.trim(), from.trim()]);
         };
         swap(&other, &plan.tip);
+        if expected == Receipt::Current {
+            repo.git(&["push", "origin", "refs/heads/main:refs/heads/main"]);
+        }
         let output = run_ok(
             &root,
             os_args(super::super::push_args(
@@ -628,7 +640,7 @@ mod tests {
         swap(&plan.tip, &other);
 
         before.confirm(&root).unwrap();
-        assert_eq!(plan.receipt(&output).unwrap(), Receipt::Created);
+        assert_eq!(plan.receipt(&output).unwrap(), expected);
         assert_eq!(git_in(&remote, &["rev-parse", "refs/heads/main"]), other);
         assert!(matches!(
             plan.confirm(&root, &before, &output),
