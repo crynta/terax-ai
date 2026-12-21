@@ -7,7 +7,7 @@ use std::sync::Weak;
 
 const MAX_CHILDREN: usize = 32;
 const MAX_THREADS: usize = 64;
-const MAX_BYTES: u64 = 4096;
+const MAX_BYTES: usize = 4096;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Failure {
@@ -95,7 +95,7 @@ impl Pin {
 fn bounded(path: PathBuf) -> Observation<String> {
     let mut text = String::new();
     let bytes = File::open(path)?
-        .take(MAX_BYTES + 1)
+        .take((MAX_BYTES + 1) as u64)
         .read_to_string(&mut text)?;
     if bytes > MAX_BYTES {
         return Err(Failure::Limit);
@@ -643,6 +643,6 @@ fn simulated_same_tick_pid_reuse_cannot_replace_a_pinned_directory() {
     fs::write(path.join("stat"), original).unwrap();
     assert_eq!(pin.verify(&expected), Err(Failure::Unavailable));
     assert_eq!(bounded(path.join("children")), Err(Failure::Unavailable));
-    fs::write(path.join("children"), vec![b' '; MAX_BYTES as usize + 1]).unwrap();
+    fs::write(path.join("children"), vec![b' '; MAX_BYTES + 1]).unwrap();
     assert_eq!(bounded(path.join("children")), Err(Failure::Limit));
 }
