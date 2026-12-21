@@ -717,6 +717,107 @@ fn a_rejected_first_push_leaves_no_upstream_or_destination() {
 }
 
 #[test]
+fn publishing_never_updates_a_local_branch_through_a_tracking_alias() {
+    for existing in [false, true] {
+        let repo = TestRepo::new();
+        let (_keep, remote) = with_remote(&repo);
+        let peer = "refs/heads/peer";
+        if existing {
+            repo.git(&["branch", "peer"]);
+            repo.write("README.md", "publish\n");
+            repo.commit_all("ready");
+        }
+        let tracking = "refs/remotes/origin/main";
+        repo.git(&["symbolic-ref", tracking, peer]);
+        let heads = || repo.git(&["for-each-ref", "refs/heads"]);
+        let before = heads();
+        install_hook(
+            &repo.root.join(".git"),
+            "pre-push",
+            "echo run >> .git/attempts",
+        );
+
+        let result = operations::push(&repo.registry, &repo.path(), true, &repo.ws);
+        assert_eq!(heads(), before);
+        assert!(git_in(&remote, &["for-each-ref", "refs/heads"]).is_empty());
+        assert_eq!(repo.git(&["symbolic-ref", tracking]).trim(), peer);
+        assert!(!repo.exists(".git/attempts"));
+        assert!(matches!(result, Err(GitError::Unsupported(_))));
+    }
+}
+
+#[test]
+fn a_branch_whose_name_contains_the_entire_destination_is_left_alone() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    repo.git(&["push", "origin", "HEAD:refs/heads/refs/heads/main"]);
+    let heads = || git_in(&remote, &["for-each-ref", "refs/heads"]);
+    let before = heads();
+    repo.write("README.md", "publish\n");
+    repo.commit_all("ready");
+    install_hook(
+        &repo.root.join(".git"),
+        "pre-push",
+        "echo run >> .git/attempts",
+    );
+
+    let result = operations::push(&repo.registry, &repo.path(), true, &repo.ws);
+    assert_eq!(heads(), before);
+    assert!(!repo.exists(".git/attempts"));
+    assert!(matches!(result, Err(GitError::Unsupported(_))));
+}
+
+#[test]
+fn a_single_branch_push_cannot_recursively_publish_submodules() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    install_hook(
+        &repo.root.join(".git"),
+        "pre-push",
+        "echo run >> .git/attempts",
+    );
+    let push = || operations::push(&repo.registry, &repo.path(), true, &repo.ws);
+    for (key, value) in [
+        ("submodule.recurse", "true"),
+        ("push.recurseSubmodules", "on-demand"),
+        ("push.recurseSubmodules", "only"),
+    ] {
+        repo.git(&["config", key, value]);
+        assert!(matches!(push(), Err(GitError::Unsupported(_))));
+        assert!(!repo.exists(".git/attempts"));
+        assert!(git_in(&remote, &["for-each-ref", "refs/heads"]).is_empty());
+    }
+    repo.git(&["config", "push.recurseSubmodules", "check"]);
+    assert!(push().unwrap().pushed);
+}
+
+#[test]
+fn a_current_branch_with_failed_tracking_does_not_claim_a_transfer() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    repo.git(&["push", "origin", "main"]);
+    let published = git_in(&remote, &["rev-parse", "refs/heads/main"]);
+    install_hook(
+        &repo.root.join(".git"),
+        "pre-push",
+        "echo run >> .git/attempts\necho busy > .git/config.lock",
+    );
+    let result = operations::push(&repo.registry, &repo.path(), true, &repo.ws);
+    assert!(matches!(
+        result,
+        Err(GitError::CommandFailed {
+            context: "Remote branch already up to date",
+            ..
+        })
+    ));
+    assert_eq!(repo.read(".git/attempts").lines().count(), 1);
+    assert_eq!(
+        git_in(&remote, &["rev-parse", "refs/heads/main"]),
+        published
+    );
+}
+
+#[test]
 fn a_failed_tracking_write_does_not_repeat_the_transfer() {
     let repo = TestRepo::new();
     let (_keep, remote) = with_remote(&repo);
