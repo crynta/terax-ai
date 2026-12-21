@@ -909,6 +909,37 @@ fn local_aliases_share_the_latest_remote_summary_across_different_tips() {
 }
 
 #[test]
+fn a_cached_list_rechecks_the_remote_after_authentication() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    let sha = f.track("origin", "main");
+    let mut pr = row(9, "main", "OPEN");
+    pr["headRefOid"] = json!(sha);
+    f.respond("list", json!([pr]));
+    let cli = f.cli();
+    let read = || pulls::for_branches(&cli, &f.service, None, vec!["main".into()]);
+    assert_eq!(read().unwrap()[0].pull_request.as_ref().unwrap().number, 9);
+    f.repo.write(".git/hold-auth", "");
+    std::thread::scope(|scope| {
+        let cached = scope.spawn(read);
+        let start = Instant::now();
+        while !f.repo.exists(".git/auth-started") {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        f.repo.git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:other/terax.git",
+        ]);
+        f.repo.write(".git/release-auth", "");
+        assert_eq!(cached.join().unwrap().unwrap_err().kind, Error::HeadChanged);
+    });
+    assert_eq!(f.calls(), "auth\nlist\nauth\n");
+}
+
+#[test]
 fn a_delayed_list_cannot_follow_a_local_name_to_a_new_upstream() {
     let f = Fixture::new();
     f.remote("origin", "git@github.com:org/terax.git");

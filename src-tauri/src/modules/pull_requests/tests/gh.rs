@@ -57,7 +57,7 @@ fn main() {
     writeln!(log, "{command}").unwrap();
     fs::write(format!(".git/{command}.args"), args.join("\0")).unwrap();
     let response = fs::read_to_string(format!(".git/{command}.out")).unwrap();
-    if matches!(command, "list" | "view")
+    if matches!(command, "auth" | "list" | "view")
         && fs::rename(
             format!(".git/hold-{command}"),
             format!(".git/{command}-started"),
