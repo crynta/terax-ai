@@ -82,6 +82,37 @@ fn touched_binaries_are_clean_while_same_size_binary_edits_survive() {
 }
 
 #[test]
+fn binary_verification_handles_more_paths_than_a_windows_command_line() {
+    let repo = TestRepo::new();
+    let paths: Vec<_> = (0..320)
+        .map(|n| format!("assets/{} {n:03}.png", "p".repeat(96)))
+        .collect();
+    for path in &paths {
+        repo.write_bytes(path, b"one\0");
+    }
+    repo.commit_all("binary assets");
+    let index = repo.root.join(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    let changed = paths.last().unwrap();
+    repo.write_bytes(changed, b"two\0");
+    for path in &paths {
+        change_timestamp(&repo, path);
+    }
+    let summary = diff_summary(
+        &repo.registry,
+        &repo.path(),
+        &GitDiffScope::Unstaged,
+        &repo.ws,
+    )
+    .unwrap();
+    assert!(!summary.truncated);
+    assert_eq!(summary.files.len(), 1);
+    assert_eq!(&summary.files[0].path, changed);
+    assert!(summary.files[0].binary);
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+}
+
+#[test]
 fn a_conflict_with_our_exact_bytes_has_a_known_zero_count() {
     let repo = TestRepo::new();
     let path = "README.md";
