@@ -586,6 +586,7 @@ fn unwinding_reaps_the_shell_and_both_jobs_without_signals() {
     let mut pane = Pane::open(&state, &focus, "main", 7);
     pane.select(&focus, 1);
     let pending = pane.request(&focus, &stop).collect().unwrap();
+    let session = Arc::clone(&pane.session);
     let reaped = pane.reaped.take().unwrap();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _guard = pane;
@@ -593,6 +594,8 @@ fn unwinding_reaps_the_shell_and_both_jobs_without_signals() {
     }));
     assert!(outcome.is_err());
     reaped.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(session.output.summary().exit_code, Some(0));
+    drop(session);
     wait_until(|| pending.request.session.upgrade().is_none());
     assert_gone(&pending);
     assert_eq!(pending.consume().unwrap_err(), Failure::Stale);
