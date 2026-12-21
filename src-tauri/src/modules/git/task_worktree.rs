@@ -381,22 +381,24 @@ pub(super) fn checkout_matches(
         && exact_head(&checkout)? == base)
 }
 
-fn verify_creation(
+fn verify_checkout(
     registry: &WorkspaceRegistry,
     repo: &ResolvedGitDirectory,
     task: &TaskRecord,
-    base: Option<&str>,
+    creation_base: Option<&str>,
 ) -> Result<()> {
-    if let Some(base) = base {
-        if !matches!(checkout_matches(registry, repo, task, base), Ok(true)) {
-            return Err(GitError::command(
-                "task create",
-                format!(
-                    "could not verify the checkout at {}. Inspect the incomplete task before retrying.",
-                    task.path
-                ),
-            ));
-        }
+    let (context, base) = match &task.snapshot {
+        Some(snapshot) => ("task restore", snapshot.parent.as_str()),
+        None => ("task create", creation_base.unwrap_or_default()),
+    };
+    if !matches!(checkout_matches(registry, repo, task, base), Ok(true)) {
+        return Err(GitError::command(
+            context,
+            format!(
+                "could not verify the checkout at {}. Inspect the incomplete task before retrying.",
+                task.path
+            ),
+        ));
     }
     Ok(())
 }
@@ -429,10 +431,8 @@ fn materialize(
         }
         return Err(err);
     }
-    let creation_base = snapshot
-        .is_none()
-        .then(|| request.base.as_deref().unwrap_or_default());
-    verify_creation(registry, repo, &task, creation_base)?;
+    let creation_base = request.base.as_deref();
+    verify_checkout(registry, repo, &task, creation_base)?;
     let result = (|| {
         let target = std::fs::canonicalize(&task.path)?;
         if let Some(snapshot) = snapshot {
@@ -484,7 +484,7 @@ pub(super) fn finish_materialization(
 ) -> Result<TaskCreated> {
     // Preparation can race a branch switch. An unverified checkout must
     // reach neither activation nor the existing preparation cleanup.
-    verify_creation(registry, repo, &task, creation_base)?;
+    verify_checkout(registry, repo, &task, creation_base)?;
     let result = prepared.and_then(|mut created| {
         created.task.status = TaskStatus::Active;
         Store::open(home)?.put(created.task.clone())?;
@@ -495,7 +495,7 @@ pub(super) fn finish_materialization(
         if worktree::remove(registry, &task.root, &task.path, true, &repo.workspace)
             .is_ok_and(|r| r.removed)
         {
-            if creation_base.is_none() {
+            if task.snapshot.is_some() {
                 task.status = TaskStatus::Archived;
                 Store::open(home)?.put(task)?;
             } else {
