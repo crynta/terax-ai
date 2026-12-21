@@ -686,6 +686,81 @@ fn approval_event(kind: HookKind, session: Option<&str>, at: u64) -> AgentEvent 
 }
 
 #[test]
+fn an_anonymous_tool_cannot_relabel_selected_session_facts() {
+    let mut model = WindowAgents::default();
+    model.open(2, Some(12), Some(3));
+    let mut request = approval_event(HookKind::PermissionRequest, Some("live"), 10);
+    request.facts.cwd = Some("/live".into());
+    request.facts.permission = Some(PermissionInfo {
+        request_id: Some("pending".into()),
+        ..Default::default()
+    });
+    model.apply(2, ModelEvent::Hook(&request), 10);
+    let run = model.session_run(2, 10).unwrap();
+    let select = |model: &WindowAgents| {
+        model
+            .selected_session(run, 12, 3, Some(AgentName::Claude), Some("live"))
+            .map(|facts| {
+                (
+                    facts.reported_cwd.map(str::to_owned),
+                    facts.current_tool.map(str::to_owned),
+                )
+            })
+    };
+    assert_eq!(select(&model), Some((Some("/live".into()), None)));
+
+    let mut tool = approval_event(HookKind::ToolStart, None, 11);
+    tool.facts = terax_control_protocol::hook::normalize(
+        AgentName::Claude,
+        "PreToolUse",
+        &serde_json::json!({"cwd": "/retired", "tool_name": "Read"}),
+    )
+    .unwrap();
+    let update = model.apply(2, ModelEvent::Hook(&tool), 11);
+    let session = &update.entities.upsert["2"]["session"];
+    assert_eq!(session["pendingPermissions"][0]["requestId"], "pending");
+    assert_eq!(session["state"], "needs-approval");
+    assert_eq!(session["currentTool"]["name"], "Read");
+    assert!(select(&model).is_none());
+    request.at = 12;
+    request.facts.kind = HookKind::PermissionResolved;
+    request.facts.session_id = None;
+    request.facts.permission.as_mut().unwrap().outcome = Some("deny".into());
+    model.apply(2, ModelEvent::Hook(&request), 12);
+    assert!(select(&model).is_none());
+    let prompt = approval_event(HookKind::Prompt, Some("live"), 13);
+    model.apply(2, ModelEvent::Hook(&prompt), 13);
+    assert_eq!(select(&model), Some((None, None)));
+
+    tool.at = 14;
+    tool.facts.session_id = Some("live".into());
+    tool.facts.cwd = Some("/verified".into());
+    model.apply(2, ModelEvent::Hook(&tool), 14);
+    assert_eq!(
+        select(&model),
+        Some((Some("/verified".into()), Some("Read".into())))
+    );
+}
+
+#[test]
+fn acquiring_identity_does_not_inherit_anonymous_session_facts() {
+    let mut model = WindowAgents::default();
+    model.open(2, Some(12), Some(3));
+    let mut stop = approval_event(HookKind::Stop, None, 10);
+    stop.facts.cwd = Some("/unassigned".into());
+    model.apply(2, ModelEvent::Hook(&stop), 10);
+    let run = model.session_run(2, 10).unwrap();
+    let prompt = approval_event(HookKind::Prompt, Some("live"), 11);
+    model.apply(2, ModelEvent::Hook(&prompt), 11);
+    let facts = model
+        .selected_session(run, 12, 3, Some(AgentName::Claude), Some("live"))
+        .unwrap();
+    assert_eq!(facts.reported_cwd, None);
+    assert_eq!(facts.last_stop, None);
+    assert_eq!(facts.last_hook, Some((HookKind::Prompt, 11)));
+}
+
+#[test]
 fn conflicting_notice_rearms_acknowledged_approval_once() {
     let mut model = WindowAgents::default();
     model.open(2, Some(12), Some(3));
