@@ -157,7 +157,7 @@ impl Drop for Stream {
     }
 }
 
-/// A CFArray of CFStrings, or null if nothing could be converted.
+/// Never claim coverage for a root omitted during string conversion.
 unsafe fn cf_string_array(items: &[String]) -> cf::CFMutableArrayRef {
     let array = cf::CFArrayCreateMutable(cf::kCFAllocatorDefault, 0, &cf::kCFTypeArrayCallBacks);
     if array.is_null() {
@@ -177,7 +177,7 @@ unsafe fn cf_string_array(items: &[String]) -> cf::CFMutableArrayRef {
             cf::CFRelease(string);
         }
     }
-    if cf::CFArrayGetCount(array) == 0 {
+    if items.is_empty() || cf::CFArrayGetCount(array) as usize != items.len() {
         cf::CFRelease(array);
         return std::ptr::null_mut();
     }
@@ -189,8 +189,8 @@ pub struct FsEvents {
     sink: Sink,
     spec: Option<StreamSpec>,
     stream: Option<Stream>,
-    /// Last event id the previous stream delivered, kept until a replacement
-    /// starts so a failed start does not widen the gap.
+    /// Replay from the first failed attempt, even if the live stream has
+    /// since advanced past events under a newly requested root.
     resume_from: Option<fs::FSEventStreamEventId>,
 }
 
@@ -226,51 +226,62 @@ fn is_dir(path: &str) -> bool {
 }
 
 impl Backend for FsEvents {
-    fn covers(&self, _: &[std::path::PathBuf]) -> bool {
+    fn covers(&self, dirs: &[std::path::PathBuf]) -> bool {
+        let Some(spec) = &self.spec else {
+            return false;
+        };
         self.stream.is_some()
+            && dirs.iter().all(|dir| {
+                spec.roots.iter().any(|root| dir.starts_with(root))
+                    && !spec
+                        .exclusions
+                        .iter()
+                        .any(|excluded| dir.starts_with(excluded))
+            })
     }
 
     fn sync(&mut self, set: &WatchSet) {
         let roots = set.covering_roots();
-        let wanted = (!roots.is_empty()).then(|| StreamSpec {
-            exclusions: plan::exclusion_paths(&roots, set, &is_dir),
-            roots,
-        });
-        if wanted == self.spec {
+        if roots.is_empty() {
+            self.stream = None;
+            self.spec = None;
+            self.resume_from = None;
             return;
         }
-        // Drop the old stream before creating the next so no two streams ever
-        // deliver the same change. Its last delivered id is read first: the
-        // replacement starts after it, so what changed while the swap was in
-        // progress (including events still inside the latency window) is
-        // replayed rather than lost.
-        if let Some(old) = self.stream.take() {
-            self.resume_from = Some(old.latest_event_id());
-        }
-        if wanted.is_none() {
+        let wanted = StreamSpec {
+            exclusions: plan::exclusion_paths(&roots, set, &is_dir),
+            roots,
+        };
+        if self.spec.as_ref() == Some(&wanted) {
             self.resume_from = None;
+            return;
         }
-        self.stream = wanted.as_ref().and_then(|spec| {
-            let since =
-                plan::resume_after(self.resume_from, unsafe { FSEventsGetCurrentEventId() });
-            let stream = Stream::start(
-                spec,
-                self.queue,
-                CallbackContext {
-                    sink: self.sink.clone(),
-                },
-                since,
+
+        // Start before retiring the live stream. The shared pending batch
+        // coalesces overlapping directory reports during a successful handoff.
+        let previous = self
+            .resume_from
+            .or_else(|| self.stream.as_ref().map(Stream::latest_event_id));
+        let since = plan::resume_after(previous, unsafe { FSEventsGetCurrentEventId() });
+        let Some(stream) = Stream::start(
+            &wanted,
+            self.queue,
+            CallbackContext {
+                sink: self.sink.clone(),
+            },
+            since,
+        ) else {
+            // Keep the active spec for coverage checks. A later set change retries.
+            self.resume_from = Some(since);
+            log::warn!(
+                "fsevents: could not start a stream for {} roots",
+                wanted.roots.len()
             );
-            if stream.is_none() {
-                log::warn!("fsevents: could not start a stream for {:?}", spec.roots);
-            }
-            stream
-        });
-        if self.stream.is_some() {
-            self.resume_from = None;
-        }
-        // A failed start leaves the spec unset so the next change retries.
-        self.spec = wanted.filter(|_| self.stream.is_some());
+            return;
+        };
+        self.stream = Some(stream);
+        self.spec = Some(wanted);
+        self.resume_from = None;
     }
 }
 
