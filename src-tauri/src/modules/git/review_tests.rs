@@ -1027,6 +1027,63 @@ fn committed_checkpoints_ignore_later_attribute_changes() {
 }
 
 #[test]
+fn checkpoint_reads_ignore_external_attributes_and_refuse_local_overrides() {
+    use crate::modules::git::errors::GitError;
+
+    let repo = TestRepo::new();
+    let tree = || CheckpointEndpoint::Worktree {
+        tree: Some(repo.git(&["rev-parse", "HEAD^{tree}"]).trim().into()),
+    };
+    let from = tree();
+    repo.write("README.md", "reviewed\n");
+    repo.commit_all("reviewed");
+    let refs = GitDiffScope::Checkpoint {
+        from: CheckpointEndpoint::Ref {
+            name: "HEAD^".into(),
+        },
+        to: CheckpointEndpoint::Ref {
+            name: "HEAD".into(),
+        },
+    };
+    for scope in [GitDiffScope::Checkpoint { from, to: tree() }, refs] {
+        let first = summary(&repo, &scope);
+        assert!(!find(&first, "README.md").binary);
+        let pinned = scope.frozen(&first.from, &first.to);
+
+        repo.write(".git/external", "README.md -diff\n");
+        repo.git(&["config", "core.attributesFile", ".git/external"]);
+        assert_eq!(summary(&repo, &pinned).files, first.files);
+        assert_eq!(file_diff(&repo, &pinned, "README.md").hunks.len(), 1);
+        repo.git(&["config", "--unset", "core.attributesFile"]);
+
+        repo.write(".git/info/attributes", "README.md -diff\n");
+        assert!(matches!(
+            review::diff_summary(&repo.registry, &repo.path(), &pinned, &repo.ws),
+            Err(GitError::Unsupported(_))
+        ));
+        assert!(matches!(
+            review::diff_file(
+                &repo.registry,
+                &repo.path(),
+                &pinned,
+                "README.md",
+                None,
+                true,
+                &repo.ws
+            ),
+            Err(GitError::Unsupported(_))
+        ));
+        repo.write("README.md", "live\n");
+        assert!(find(&summary(&repo, &GitDiffScope::Unstaged), "README.md").binary);
+        repo.write(".git/info/attributes", "");
+        assert_eq!(summary(&repo, &pinned).files, first.files);
+        let file = file_diff(&repo, &pinned, "README.md");
+        assert_eq!(file.hunks.len(), 1);
+        assert_eq!(file.contents.unwrap().modified, "reviewed\n");
+    }
+}
+
+#[test]
 fn saved_diffs_use_attributes_from_the_destination_tree() {
     let repo = TestRepo::new();
     let tree = || CheckpointEndpoint::Worktree {
