@@ -169,23 +169,19 @@ pub struct Agent {
     event_order: u64,
     #[serde(skip)]
     #[specta(skip)]
-    retired_session: Option<(String, String)>,
+    awaiting_identity: bool,
 }
 
 impl Agent {
-    fn take_identity(&mut self) -> Option<(String, String)> {
-        self.session_id
-            .take()
-            .map(|id| (self.agent.clone(), id))
-            .or_else(|| self.retired_session.take())
+    fn had_identity(&self) -> bool {
+        self.awaiting_identity || self.session_id.is_some()
     }
 
     fn conflicts_with(&self, event: &AgentEvent) -> bool {
-        self.retired_session.as_ref().is_some_and(|(provider, id)| {
-            provider == event.agent.as_str() && event.facts.session_id.as_ref() == Some(id)
-        }) || self.provenance == Provenance::Hook
-            && (self.agent != event.agent.as_str()
-                || matches!((&self.session_id, &event.facts.session_id),
+        self.awaiting_identity && event.facts.session_id.is_some()
+            || self.provenance == Provenance::Hook
+                && (self.agent != event.agent.as_str()
+                    || matches!((&self.session_id, &event.facts.session_id),
                     (Some(old), Some(new)) if old != new && !new.is_empty()))
     }
 
@@ -229,7 +225,7 @@ impl Agent {
             last_hook: None,
             last_stop: None,
             event_order: 0,
-            retired_session: None,
+            awaiting_identity: false,
         }
     }
 
@@ -488,7 +484,7 @@ fn apply_signal(
             State::Starting,
             at,
         );
-        next.retired_session = current.as_mut().and_then(Agent::take_identity);
+        next.awaiting_identity = current.as_ref().is_some_and(Agent::had_identity);
         *current = Some(next);
         return true;
     }
@@ -591,10 +587,8 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             if !(starts_run || entry.is_none() && facts.kind == HookKind::Notification) {
                 return false;
             }
-            let retired = entry
-                .as_mut()
-                .filter(|_| facts.session_id.is_none())
-                .and_then(Agent::take_identity);
+            let awaiting_identity =
+                facts.session_id.is_none() && entry.as_ref().is_some_and(Agent::had_identity);
             let agent = entry.insert(Agent::new(
                 event.pty_id,
                 Some(event.pane_id),
@@ -603,7 +597,7 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
                 State::Idle,
                 at,
             ));
-            agent.retired_session = retired;
+            agent.awaiting_identity = awaiting_identity;
             agent
         }
     };
@@ -619,7 +613,7 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         return false;
     }
     if facts.session_id.is_some() {
-        agent.retired_session = None;
+        agent.awaiting_identity = false;
     }
     if agent.agent != name {
         agent.session_id = None;
