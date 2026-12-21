@@ -764,7 +764,12 @@ fn read_log(
 }
 
 fn parse_log_output(output: &GitOutput, count: u32) -> Result<Vec<GitLogEntry>> {
-    let stdout = std::str::from_utf8(&output.stdout).unwrap_or("");
+    if output.truncated {
+        return Err(GitError::Unsupported(
+            "Git history exceeded the output limit. Check the history in the terminal.",
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
     let mut entries: Vec<GitLogEntry> = Vec::with_capacity(count as usize);
     // Lines we get back interleave:
     //   <sha>\x1f<author>\x1f<email>\x1f<ts>\x1f<parents>\x1f<subject>
@@ -1437,7 +1442,9 @@ mod tests {
         let page = parse_log_output(&listing(&bytes, false), 2).unwrap();
         assert_eq!(page.len(), 1);
         assert_eq!(page[0].subject, "caf\u{e9}");
-        assert!(parse_log_output(&listing(b"", false), 2).unwrap().is_empty());
+        assert!(parse_log_output(&listing(b"", false), 2)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
