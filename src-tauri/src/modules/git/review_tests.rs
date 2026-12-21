@@ -1061,6 +1061,93 @@ fn review_since_a_worktree_snapshot_keeps_its_files_and_hunks() {
 }
 
 #[test]
+fn a_saved_comparison_requires_full_tree_ids_in_the_repository_format() {
+    use crate::modules::git::testutil::{git_in, scratch};
+    use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
+    let (_keep, root) = scratch();
+    git_in(&root, &["init", "-q", "--object-format=sha256"]);
+    std::fs::write(root.join("file"), b"tracked\n").unwrap();
+    git_in(&root, &["add", "file"]);
+    let tree = git_in(&root, &["write-tree"]).trim().to_owned();
+    let registry = WorkspaceRegistry::default();
+    registry.authorize(&root).unwrap();
+    let read = |id: &str| {
+        review::diff_summary(
+            &registry,
+            root.to_str().unwrap(),
+            &GitDiffScope::Checkpoint {
+                from: CheckpointEndpoint::Worktree {
+                    tree: Some(id.into()),
+                },
+                to: CheckpointEndpoint::Worktree {
+                    tree: Some(tree.clone()),
+                },
+            },
+            &WorkspaceEnv::Local,
+        )
+    };
+    assert_eq!(tree.len(), 64);
+    assert!(read(&tree[..40]).is_err());
+    assert!(read(&tree[..52]).is_err());
+    assert!(read(&tree).unwrap().files.is_empty());
+}
+
+#[test]
+#[cfg(unix)]
+fn saved_rename_paths_ignore_replaced_checkout_directories() {
+    use std::{fs, os::unix::fs::symlink};
+    let repo = TestRepo::new();
+    let old = "before/original";
+    let new = "after/renamed";
+    let original = numbered(20, "row ");
+    let edited = original.replace("row 12\n", "edited\n");
+    repo.write(old, &original);
+    repo.commit_all("before");
+    let tree = || CheckpointEndpoint::Worktree {
+        tree: Some(repo.git(&["rev-parse", "HEAD^{tree}"]).trim().to_owned()),
+    };
+    let from = tree();
+    fs::remove_file(repo.root.join(old)).unwrap();
+    repo.write(new, &edited);
+    repo.commit_all("after");
+    let scope = GitDiffScope::Checkpoint { from, to: tree() };
+    let first = summary(&repo, &scope);
+    assert_eq!(find(&first, new).old_path.as_deref(), Some(old));
+    fs::remove_file(repo.root.join(new)).unwrap();
+    repo.write("other/renamed", "unrelated\n");
+    for dir in ["before", "after"] {
+        fs::remove_dir(repo.root.join(dir)).unwrap();
+        symlink("other", repo.root.join(dir)).unwrap();
+    }
+    let read = |path| {
+        review::diff_file(
+            &repo.registry,
+            &repo.path(),
+            &scope,
+            path,
+            Some(old),
+            true,
+            &repo.ws,
+        )
+    };
+    let file = read(new).unwrap();
+    assert_eq!(file.status, FileStatus::Renamed);
+    assert_eq!(file.old_path.as_deref(), Some(old));
+    assert_eq!(file.hunks.len(), 1);
+    let text = file.contents.unwrap();
+    assert_eq!(text.original, original);
+    assert_eq!(text.modified, edited);
+    for invalid in [
+        "/after/renamed",
+        "../after/renamed",
+        "after//renamed",
+        "after/",
+    ] {
+        assert!(read(invalid).is_err());
+    }
+}
+
+#[test]
 fn checkpoint_scope_between_two_checkpoints() {
     use crate::modules::git::checkpoint;
     let repo = TestRepo::new();
