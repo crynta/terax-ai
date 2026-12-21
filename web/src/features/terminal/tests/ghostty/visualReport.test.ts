@@ -94,25 +94,34 @@ it("requires two complete frames before comparing RGB values", () => {
   expect(compare("parity", "partial", "second").status).toBe(1);
 });
 
-it("does not pass a split with no panes or with overlapping viewports", () => {
-  const box = { x: 0, y: 0, width: 1, height: 1 };
-  const pane = { viewport: box, host: box, cols: 1, rows: 1 };
-  for (const [name, panes] of [
-    ["one", [pane]],
-    ["none", []],
-    ["twice", [pane, pane]],
-  ] as const) {
+it("compares split panes with the reference at its measured origin", () => {
+  function grid(name: string, pixels: number[], origins: number[]) {
+    const panes = origins.map((x) => {
+      const box = { x, y: 0, width: 1, height: 1 };
+      return { viewport: box, host: box, cols: 1, rows: 1 };
+    });
     const meta = {
-      width: 1,
+      width: pixels.length,
       height: 1,
-      cell: box,
+      cell: { width: 1, height: 1 },
       clear: [0, 0, 0],
       dividers: [],
       panes,
     };
     writeFileSync(join(dir, `${name}.json`), JSON.stringify(meta));
-    writeFileSync(join(dir, `${name}.rgba`), new Uint8Array(4));
+    writeFileSync(
+      join(dir, `${name}.rgba`),
+      Uint8Array.from(pixels.flatMap((r) => [r, 0, 0, 255])),
+    );
   }
-  expect(compare("grid", "none", "one").status).toBe(1);
-  expect(compare("grid", "twice", "one").status).toBe(1);
+  grid("one", [0, 255], [1]);
+  grid("split", [255, 255], [0, 1]);
+  grid("blank", [0, 0], [0, 1]);
+  grid("twice", [255, 0], [0, 0]);
+  grid("none", [0, 0], []);
+  grid("outside", [255, 255], [0, 2]);
+  expect(compare("grid", "split", "one").status).toBe(0);
+  for (const name of ["blank", "none", "twice", "outside"]) {
+    expect(compare("grid", name, "one").status, name).toBe(1);
+  }
 });
