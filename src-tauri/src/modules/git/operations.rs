@@ -556,23 +556,33 @@ fn check_index_selection(
 
     // Add can reuse the index spelling of a directory even when ls-files
     // would not match it. Only the read uses a wider pathspec.
-    let magic = if include_head {
-        "literal"
-    } else {
-        "literal,icase"
+    let case_sensitive = || -> Result<bool> {
+        let config = run(["config", "--type=bool", "--get", "core.ignorecase"]
+            .map(str::to_owned)
+            .into())?;
+        if config.truncated || config.timed_out {
+            return Err(conflict());
+        }
+        Ok(match config.exit_code {
+            Some(0) => config.stdout.trim_ascii() == b"false",
+            Some(1) => config.stderr.is_empty() && config.stdout.is_empty(),
+            _ => false,
+        })
     };
     let mut command = vec!["--no-literal-pathspecs", "ls-files", "--cached", "-z"];
     if include_head {
         command.push("--with-tree=HEAD");
     }
-    let listing = |args: &[&str], names: &[&str]| {
+    let listing = |args: &[&str], names: &[&str], fold: bool| {
+        let magic = if fold { "literal,icase" } else { "literal" };
         let mut result: Vec<_> = args.iter().map(|s| s.to_string()).collect();
         result.push("--".into());
         result.extend(names.iter().map(|p| format!(":({magic}){p}")));
         result
     };
     let roots: Vec<_> = roots.into_iter().collect();
-    let mut output = run(listing(&command, &roots))?;
+    let mut fold = !include_head;
+    let mut output = run(listing(&command, &roots, fold))?;
     if include_head
         && output.exit_code != Some(0)
         && !output.truncated
@@ -580,11 +590,17 @@ fn check_index_selection(
         && head_is_unborn(repo)?
     {
         command.pop();
-        output = run(listing(&command, &roots))?;
+        output = run(listing(&command, &roots, false))?;
+    }
+    if fold && output.truncated && !output.timed_out && case_sensitive()? {
+        fold = false;
+        if selected.parents.is_empty() {
+            output = run(listing(&command, &roots, false))?;
+        }
     }
 
     let mut case_collision = false;
-    let lowercase = (!include_head).then(|| {
+    let lowercase = fold.then(|| {
         paths
             .iter()
             .map(|p| p.to_ascii_lowercase())
@@ -622,7 +638,7 @@ fn check_index_selection(
     };
     if output.truncated && !output.timed_out && !selected.parents.is_empty() {
         let names: Vec<_> = paths.iter().map(String::as_str).collect();
-        output = run(listing(&command, &names))?;
+        output = run(listing(&command, &names, fold))?;
         let mut levels = BTreeMap::<_, Vec<&str>>::new();
         for parent in &selected.parents {
             if !selected.paths.contains(parent.as_bytes()) {
@@ -633,24 +649,14 @@ fn check_index_selection(
             }
         }
         for (depth, group) in levels {
-            let mut args = listing(&command, &group);
+            let mut args = listing(&command, &group, fold);
             args.push(format!(":(glob,exclude){}**", "*/".repeat(depth + 1)));
             inspect(&run(args)?)?;
         }
     }
     inspect(&output)?;
-    if case_collision {
-        let config = run(["config", "--type=bool", "--get", "core.ignorecase"]
-            .map(str::to_owned)
-            .into())?;
-        let sensitive = match config.exit_code {
-            Some(0) => config.stdout.trim_ascii() == b"false",
-            Some(1) => config.stderr.is_empty() && config.stdout.is_empty(),
-            _ => false,
-        };
-        if !sensitive || config.timed_out || config.truncated {
-            return Err(conflict());
-        }
+    if case_collision && !case_sensitive()? {
+        return Err(conflict());
     }
     Ok(())
 }
@@ -1861,6 +1867,24 @@ mod tests {
         unstage(&repo.registry, &repo.path(), &[target.into()], &repo.ws).unwrap();
         assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
         assert_eq!(repo.read(target), "only this file");
+
+        repo.git(&["config", "core.ignorecase", "false"]);
+        let siblings = || {
+            repo.git(&[
+                "--literal-pathspecs",
+                "ls-files",
+                "-s",
+                "-z",
+                "--",
+                "bulk[1]",
+            ])
+        };
+        let prior = siblings();
+        let distinct = "Bulk[1]/siblings";
+        repo.write(distinct, "different directory");
+        stage(&repo.registry, &repo.path(), &[distinct.into()], &repo.ws).unwrap();
+        assert_eq!(repo.staged(distinct), "different directory");
+        assert_eq!(siblings(), prior);
     }
 
     #[test]
