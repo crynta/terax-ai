@@ -520,6 +520,45 @@ mod tests {
     }
 
     #[test]
+    fn a_late_second_bucket_can_make_an_earlier_unnamed_percentage_ambiguous() {
+        let result = json!({"rateLimits": {"limitId": "a", "primary": {"usedPercent": 10}}});
+        let extra = json!({"rateLimits": {"limitId": "b", "primary": {"usedPercent": 20}}});
+        let unnamed = json!({"rateLimits": {"primary": {"usedPercent": 90}}});
+        for delayed in [false, true] {
+            let mut limits = Limits::default();
+            if !delayed {
+                assert!(feed(&mut limits, READ, NOW, &result));
+            }
+            assert!(feed(&mut limits, UPDATED, NOW + 2, &unnamed));
+            assert!(feed(&mut limits, UPDATED, NOW + 1, &extra));
+            if delayed {
+                assert!(feed(&mut limits, READ, NOW, &result));
+            }
+            assert_eq!(limits.primary().unwrap().primary.unwrap().used_percent, 10);
+            assert_eq!(limits.buckets()["b"].primary.unwrap().used_percent, 20);
+        }
+    }
+
+    #[test]
+    fn an_unnamed_clear_before_the_initial_read_waits_for_a_unique_primary() {
+        let named = json!({"rateLimits": {"limitId": "a", "primary": {"usedPercent": 20}}});
+        let clear = json!({"rateLimits": {"primary": null}});
+        for ambiguous in [false, true] {
+            let mut limits = Limits::default();
+            assert!(feed(&mut limits, UPDATED, NOW + 1, &named));
+            assert!(feed(&mut limits, UPDATED, NOW + 2, &clear));
+            assert!(limits.primary().is_none());
+            let mut result = json!({"rateLimits": {"limitId": "a"}});
+            if ambiguous {
+                result["rateLimitsByLimitId"] = json!({"b": {}});
+            }
+            assert!(feed(&mut limits, READ, NOW, &result));
+            let window = limits.primary().unwrap().primary;
+            assert_eq!(window.map(|w| w.used_percent), ambiguous.then_some(20));
+        }
+    }
+
+    #[test]
     fn a_future_bucket_does_not_make_an_earlier_anonymous_clear_ambiguous() {
         let result = json!({"rateLimits": {"limitId": "a", "primary": {"usedPercent": 10}}});
         let clear = json!({"rateLimits": {"primary": null}});
