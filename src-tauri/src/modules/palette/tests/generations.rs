@@ -32,7 +32,7 @@ fn a_new_query_stops_command_ranking_without_returning_a_partial_list() {
         )
         .unwrap()
     };
-    for term in ["", "rep"] {
+    for (term, replacement) in [("", "repo"), ("rep", "")] {
         let state = PaletteState::default();
         let ticket = state.begin("main", 1).unwrap();
         let checks = AtomicU32::new(0);
@@ -44,7 +44,7 @@ fn a_new_query_stops_command_ranking_without_returning_a_partial_list() {
         });
         assert!(stale.is_none());
         assert_eq!(checks.load(Ordering::Relaxed), 8);
-        let current = search("repo", &|| ticket.load(Ordering::Relaxed) != 2);
+        let current = search(replacement, &|| ticket.load(Ordering::Relaxed) != 2);
         assert_eq!(
             current,
             Some(PaletteRows::Commands {

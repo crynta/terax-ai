@@ -273,6 +273,7 @@ fn ranks_commands_across_enabled_command_space_and_tab_actions() {
             action("terminal.new", "Run command", "General", &[]),
             action("terminal.new", "Run command", "General", &[]),
             action("settings.open", "Settings", "General", &[]),
+            action("settings.open", "Run", "Tabs", &[]),
         ],
         "Run",
         &HistorySnapshot::default(),
