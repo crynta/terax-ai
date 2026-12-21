@@ -129,6 +129,32 @@ it("requires a placeholder for a trailing shell group", () => {
   expect(custom("(fmt) && other")).toBe("(fmt) && other 'file.ts'");
 });
 
+it("keeps a final substitution in argument position", () => {
+  const custom = (template: string) =>
+    buildFormatterCommand("custom", "my file.ts", template, false);
+  for (const arg of ["$(printf %s --write)", "$(echo $(echo --write))"]) {
+    expect(custom(`fmt ${arg}`)).toBe(`fmt ${arg} 'my file.ts'`);
+  }
+  expect(custom("(fmt $(echo --write))")).toBeNull();
+  expect(custom("fmt $(echo --write")).toBeNull();
+});
+
+it("puts the implicit argument before combined output redirections", () => {
+  for (const op of ["&>", "&>>"]) {
+    expect(
+      buildFormatterCommand("custom", "my file.ts", `fmt ${op}log`, false),
+    ).toBe(`fmt 'my file.ts' ${op}log`);
+  }
+});
+
+it("requires a literal POSIX argument instead of a here-document", () => {
+  const custom = (template: string) =>
+    buildFormatterCommand("custom", "my file.ts", template, false);
+  expect(custom("fmt <<END\n{file}\nEND")).toBeNull();
+  expect(custom("fmt <<-END\ntext\nEND")).toBeNull();
+  expect(custom("fmt '<<' {file}")).toBe("fmt '<<' 'my file.ts'");
+});
+
 it("keeps POSIX assignments only in command position", () => {
   const custom = (template: string) =>
     buildFormatterCommand("custom", "my file.ts", template, false);
