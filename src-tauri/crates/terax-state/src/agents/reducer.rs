@@ -579,10 +579,8 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
     let starts_session = active.is_some_and(|agent| agent.starts_new_session(event));
     if conflict && !starts_session {
         let approval = facts.kind == HookKind::Notification
-            && previous
-                .and_then(|agent| {
-                    accepted_notification(facts.notification_type.as_deref(), agent.state)
-                })
+            && previous.is_some_and(|agent| !agent.has_conflicting_request())
+            && notification_effect(facts.notification_type.as_deref())
                 .is_some_and(|effect| effect.state == State::NeedsApproval);
         if !approval && facts.kind != HookKind::PermissionRequest {
             return false;
