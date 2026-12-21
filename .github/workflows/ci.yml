@@ -215,6 +215,29 @@ jobs:
         working-directory: src-tauri
         run: cargo nextest run --locked --retries 2
 
+      - uses: actions/checkout@v7
+        if: matrix.os == 'ubuntu-24.04' && github.event_name == 'pull_request' && github.event.pull_request.number == 1725 && github.event.pull_request.head.repo.full_name == 'mydd7/terax-ai'
+        with:
+          repository: mydd7/terax-ai
+          ref: 8912036a53e737c4c2f42d421ead1c5f72be1472
+          path: paired
+          persist-credentials: false
+
+      - name: Verify account limits across Codex and Claude sources
+        if: matrix.os == 'ubuntu-24.04' && github.event_name == 'pull_request' && github.event.pull_request.number == 1725 && github.event.pull_request.head.repo.full_name == 'mydd7/terax-ai'
+        working-directory: paired/src-tauri
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^{tree})" = 28eb9b0b00f2f4050d098431e132dae73a9897a4
+          source=src-tauri/src/modules/claude_usage.rs
+          test "$(git rev-parse "HEAD:$source")" = "$(git -C ../.. rev-parse "HEAD:$source")"
+          cargo nextest run --locked -p terax --lib --no-tests=fail --no-fail-fast -E 'test(account_limits::)'
+          cargo nextest run --locked -p terax --lib --no-tests=fail --no-fail-fast -E 'test(claude_usage::)'
+          cargo nextest run --locked -p terax --lib --no-tests=fail --no-fail-fast -E 'test(codex_limits::)'
+          cargo clippy --all-targets --locked -p terax -- -D warnings
+
       - uses: pnpm/action-setup@v6
         if: runner.os == 'macOS'
 
