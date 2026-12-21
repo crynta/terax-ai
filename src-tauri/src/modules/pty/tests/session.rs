@@ -469,3 +469,8 @@ fn a_panic_during_a_close_does_not_poison_later_terminals() {
     assert!(ran);
     drop(lock_lifecycle(&lifecycle));
 }
+
+#[cfg(target_os = "linux")]
+mod linux_startup {
+    include!("linux_startup.rs");
+}
