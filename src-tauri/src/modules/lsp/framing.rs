@@ -172,6 +172,28 @@ mod tests {
     }
 
     #[test]
+    fn large_body_releases_storage_and_preserves_a_split_header() {
+        let mut d = FrameDecoder::default();
+        let initial_capacity = d.buf.capacity();
+        let body = "x".repeat(1024 * 1024);
+        let mut bytes = frame("{}");
+        bytes.extend(frame(&body));
+        let next = frame("[]");
+        let cut = next.len() - 3;
+        bytes.extend_from_slice(&next[..cut]);
+        let mut messages = Vec::new();
+        for chunk in bytes.chunks(32 * 1024) {
+            messages.extend(d.push(chunk).unwrap());
+        }
+        assert_eq!(messages, vec!["{}".to_string(), body]);
+        assert!(d.buf.capacity() <= initial_capacity);
+        assert_eq!(d.push(&next[cut..]).unwrap(), vec!["[]"]);
+        let small = frame("{}").repeat(2048);
+        assert_eq!(d.push(&small).unwrap().len(), 2048);
+        assert!(d.buf.capacity() <= initial_capacity);
+    }
+
+    #[test]
     fn message_split_byte_by_byte() {
         let mut d = FrameDecoder::default();
         let bytes = frame(r#"{"jsonrpc":"2.0","id":1}"#);

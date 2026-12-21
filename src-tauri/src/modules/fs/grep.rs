@@ -396,6 +396,24 @@ mod tests {
     }
 
     #[test]
+    fn grep_truncation_requires_an_extra_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        for (one, two, truncated) in [
+            ("x\nx\n", "", false),
+            ("x\n", "x\n", false),
+            ("x\nx\nx\n", "", true),
+            ("x\nx\n", "x\n", true),
+        ] {
+            std::fs::write(dir.path().join("a.txt"), one).unwrap();
+            std::fs::write(dir.path().join("b.txt"), two).unwrap();
+            let result = run_grep("x".into(), root.clone(), None, None, Some(2), None).unwrap();
+            assert_eq!(result.hits.len(), 2);
+            assert_eq!(result.truncated, truncated);
+        }
+    }
+
+    #[test]
     fn search_tree_respects_cancellation() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "hello\nfind me here\n").unwrap();

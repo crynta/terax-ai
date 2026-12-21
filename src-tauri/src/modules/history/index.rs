@@ -310,6 +310,8 @@ mod tests {
         assert!(got.contains(&"gzip".to_string()));
         assert_eq!(got.len(), 3, "PATH names already offered are not repeated");
         assert_eq!(idx.complete_commands(&path, "g", 2), vec!["git", "grep"]);
+        assert_eq!(idx.complete_commands(&[], "g", 0), vec!["git"]);
+        assert_eq!(idx.complete_commands(&["gzip".into()], "g", 0), vec!["git"]);
     }
 
     #[test]

@@ -9,7 +9,19 @@ use serde_json::json;
 use super::*;
 
 fn take(hub: &StateHub, label: &str, since: u64) -> Response {
-    hub.begin_poll(label, since).unwrap().timeout().unwrap()
+    let captured = hub
+        .begin_poll(label, since)
+        .unwrap()
+        .timeout_captured()
+        .unwrap();
+    check_wire(captured)
+}
+
+fn check_wire(captured: CapturedResponse) -> Response {
+    let wire = serde_json::to_vec(&captured).unwrap();
+    let response = captured.into_response();
+    assert_eq!(wire, serde_json::to_vec(&response).unwrap());
+    response
 }
 
 fn subscribe(hub: &StateHub, label: &str, topics: &[&str]) -> u64 {
@@ -104,7 +116,7 @@ fn captured_snapshot_keeps_the_batched_values_and_revision_across_a_publish() {
         ("meta", Change::Replace(json!(2))),
     ]);
 
-    let response = captured.into_response();
+    let response = check_wire(captured);
     assert_eq!(
         serde_json::to_value(response).unwrap(),
         json!({
@@ -487,7 +499,7 @@ fn workspace_removal_preserves_the_private_snapshot_and_pending_entities() {
     hub.publish_for("main", [("space:a", delta.clone())]);
     assert!(hub.replace_topics([("space:a".into(), None)]));
 
-    let snapshot = captured.into_response();
+    let snapshot = check_wire(captured);
     assert_eq!(
         snapshot.frames[0].change,
         Change::Replace(json!({"global": 1, "private": 2}))
