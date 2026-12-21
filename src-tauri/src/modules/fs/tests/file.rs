@@ -254,6 +254,50 @@ fn pdf_detection_requires_a_matching_extension_and_header() {
 }
 
 #[test]
+fn pdf_object_mentions_preserve_utf8_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.PdF");
+    for text in [
+        "%PDF-1.7\nnotes mention endobj here\n%%EOF\n",
+        "%PDF-1.7\r\nnotendobj\r\n%%EOF\r\n",
+        "%PDF-1.7\rendobj\r1 0 obj\r%%EOF",
+        "%PDF-1.7\n% 1 0 obj\nendobj\n%%EOF",
+        "%PDF-1.7\n1 x obj\nendobj\n%%EOF",
+        "%PDF-1.7\n1 0 obj\nexample endobj here\n%%EOF",
+        "\u{feff}%PDF-1.7\n1 0 obj\n<< >>\nendobj\n%%EOF\n",
+    ] {
+        std::fs::write(&path, text).unwrap();
+        assert!(matches!(
+            read_file_sync(&path, false).unwrap(),
+            ReadResult::Text { content, .. } if content == text
+        ));
+    }
+}
+
+#[test]
+fn pdf_detection_uses_the_opened_name_and_accepts_cr_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("doc.pdf");
+    let alias = dir.path().join("notes.txt");
+    std::fs::write(&path, "%PDF-1.7\n1 0 obj<<>>endobj\n%%EOF").unwrap();
+    assert!(matches!(
+        read_file_sync(&path, false).unwrap(),
+        ReadResult::Binary { .. }
+    ));
+    let text = "%PDF-1.4\r12\t0 obj\r<< >>\r  endobj \r%%EOF\r";
+    std::fs::write(&path, text).unwrap();
+    std::fs::hard_link(&path, &alias).unwrap();
+    assert!(matches!(
+        read_file_sync(&path, false).unwrap(),
+        ReadResult::Binary { .. }
+    ));
+    assert!(matches!(
+        read_file_sync(&alias, false).unwrap(),
+        ReadResult::Text { content, .. } if content == text
+    ));
+}
+
+#[test]
 fn force_lifts_the_default_size_limit() {
     let dir = tempfile::tempdir().unwrap();
     let f = dir.path().join("big.txt");
