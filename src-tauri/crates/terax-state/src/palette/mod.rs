@@ -175,13 +175,18 @@ impl PaletteQuery {
         }
     }
 
-    pub fn rank(self, plan: PalettePlan, sources: PaletteSources<'_>) -> PaletteRows {
-        match plan {
+    pub fn rank(
+        self,
+        plan: PalettePlan,
+        sources: PaletteSources<'_>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<PaletteRows> {
+        if cancelled() {
+            return None;
+        }
+        let rows = match plan {
             PalettePlan::Commands { term } => PaletteRows::Commands {
-                rows: rank_commands(self.commands, &term, sources.history)
-                    .into_iter()
-                    .map(|command| command.id)
-                    .collect(),
+                rows: rank_commands(self.commands, &term, sources.history, cancelled)?,
             },
             PalettePlan::Themes { term } => PaletteRows::Themes {
                 rows: rank_themes(self.themes, &term)
@@ -220,7 +225,8 @@ impl PaletteQuery {
             PalettePlan::Help => PaletteRows::Help {
                 hints: mode_hints(self.base),
             },
-        }
+        };
+        (!cancelled()).then_some(rows)
     }
 }
 

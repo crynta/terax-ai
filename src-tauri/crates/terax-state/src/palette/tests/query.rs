@@ -276,12 +276,11 @@ fn ranks_commands_across_enabled_command_space_and_tab_actions() {
         ],
         "Run",
         &HistorySnapshot::default(),
-    );
+        &|| false,
+    )
+    .unwrap();
     assert_eq!(
-        ranked
-            .iter()
-            .map(|action| action.id.as_str())
-            .collect::<Vec<_>>(),
+        ranked,
         ["terminal.new", "tab.activate.4", "spaces.switch.8"]
     );
 }
@@ -352,17 +351,20 @@ fn command_usage_breaks_relevance_ties_and_orders_empty_queries() {
             ..Default::default()
         };
         let plan = query.plan(false);
-        let rows = query.rank(
-            plan,
-            PaletteSources {
-                root: None,
-                workspace: "local",
-                history: &snapshot,
-                files: Vec::new(),
-                content: Vec::new(),
-                shell_history: Vec::new(),
-            },
-        );
+        let rows = query
+            .rank(
+                plan,
+                PaletteSources {
+                    root: None,
+                    workspace: "local",
+                    history: &snapshot,
+                    files: Vec::new(),
+                    content: Vec::new(),
+                    shell_history: Vec::new(),
+                },
+                &|| false,
+            )
+            .unwrap();
         assert_eq!(
             rows,
             PaletteRows::Commands {
@@ -407,17 +409,20 @@ fn files_use_the_workspace_and_root_scope_for_recents_and_boosts() {
             ..Default::default()
         };
         let plan = query.plan(true);
-        let rows = query.rank(
-            plan,
-            PaletteSources {
-                root: Some("/work"),
-                workspace: "wsl:Ubuntu",
-                history: &snapshot,
-                files: vec![hit("local.rs", 100), hit("sub/wsl.rs", 85)],
-                content: Vec::new(),
-                shell_history: Vec::new(),
-            },
-        );
+        let rows = query
+            .rank(
+                plan,
+                PaletteSources {
+                    root: Some("/work"),
+                    workspace: "wsl:Ubuntu",
+                    history: &snapshot,
+                    files: vec![hit("local.rs", 100), hit("sub/wsl.rs", 85)],
+                    content: Vec::new(),
+                    shell_history: Vec::new(),
+                },
+                &|| false,
+            )
+            .unwrap();
         assert_eq!(
             rows,
             PaletteRows::Files {
