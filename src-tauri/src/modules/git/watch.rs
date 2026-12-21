@@ -663,7 +663,8 @@ impl<H: Host> Engine<H> {
         groups: impl IntoIterator<Item = (&'a Path, Vec<PathBuf>)>,
     ) -> bool {
         let mut added = Vec::new();
-        for (dir, candidates) in groups {
+        for (dir, mut candidates) in groups {
+            candidates.retain(|path| !watch.worktree_dirs.contains(path));
             if candidates.is_empty() || !watch.worktree_dirs.contains(dir) {
                 continue;
             }
