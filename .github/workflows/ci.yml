@@ -219,7 +219,7 @@ jobs:
         if: matrix.os == 'ubuntu-24.04' && github.event_name == 'pull_request' && github.event.pull_request.number == 1737 && github.event.pull_request.head.repo.full_name == 'mydd7/terax-ai'
         with:
           repository: mydd7/terax-ai
-          ref: f5854b6530f7e370dd24d78d6f0bcee082fd9281
+          ref: 898c88cebcbe19f5ea70e6d7f6532eafa6fa501c
           path: paired
           persist-credentials: false
 
@@ -231,17 +231,17 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^{tree})" = ecbd593b40d71e927f630b02fc6ab18427da5e97
+          test "$(git rev-parse HEAD^{tree})" = 61ed259408f5d94b9916f4ef0049e702b8107aa8
           source=src-tauri/src/modules/git/task_worktree.rs
           test "$(git rev-parse "HEAD:$source")" = "$(git -C ../.. rev-parse "HEAD:$source")"
-          cargo nextest run --locked -p terax --lib --no-tests=fail --no-fail-fast -E 'test(task_overlap::)'
+          cargo nextest run --locked -p terax --lib --no-tests=fail --no-fail-fast -E 'test(modules::git::) | test(modules::pull_requests::)'
           cargo clippy --all-targets --locked -p terax -- -D warnings
 
       - uses: actions/checkout@v7
         if: matrix.os == 'windows-latest' && runner.environment == 'github-hosted' && github.event_name == 'pull_request' && github.event.pull_request.number == 1737 && github.event.pull_request.head.repo.full_name == 'mydd7/terax-ai'
         with:
           repository: mydd7/terax-ai
-          ref: 070817959a6e3ed6170bd9e6720932fedc63faf4
+          ref: 898c88cebcbe19f5ea70e6d7f6532eafa6fa501c
           path: readers
           persist-credentials: false
 
@@ -254,7 +254,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
         shell: pwsh
         run: |
-          if ((git rev-parse 'HEAD^{tree}') -ne 'e0028b8ccb950c0f421f0955dc245d28380871da') { throw 'Unexpected fixture tree' }
+          if ((git rev-parse 'HEAD^{tree}') -ne '61ed259408f5d94b9916f4ef0049e702b8107aa8') { throw 'Unexpected fixture tree' }
           $file = 'HEAD:src-tauri/src/modules/git/task_worktree.rs'
           if ((git rev-parse $file) -ne (git -C ../.. rev-parse $file)) { throw "Different worktree code" }
           cargo nextest run --locked -p terax --lib --run-ignored ignored-only --no-capture --no-tests fail -E 'test(concurrent_rust_git_readers)'
