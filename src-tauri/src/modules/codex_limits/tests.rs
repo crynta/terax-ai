@@ -207,6 +207,55 @@ fn two_samples_of_a_second_bucket_establish_when_the_primary_became_ambiguous() 
 }
 
 #[test]
+fn a_new_snapshot_rechecks_unnamed_updates_against_its_own_buckets() {
+    for ambiguous in [false, true] {
+        let mut next = json!({"rateLimits": {"limitId": "a", "primary": {"usedPercent": 15}}});
+        if ambiguous {
+            next["rateLimitsByLimitId"] = json!({"b": {}});
+        }
+        let events = [
+            (
+                READ,
+                json!({"rateLimits": {"limitId": "a", "primary": {"usedPercent": 10}}}),
+            ),
+            (
+                UPDATED,
+                json!({"rateLimits": {"limitId": "b", "primary": {"usedPercent": 20}}}),
+            ),
+            (READ, next),
+            (UPDATED, json!({"rateLimits": {"primary": null}})),
+            (
+                UPDATED,
+                json!({"rateLimits": {"limitId": "b", "primary": {"usedPercent": 30}}}),
+            ),
+        ];
+        for order in ORDERS {
+            for first in 0..=3 {
+                for second in 0..=4 {
+                    let mut sequence = order.map(|i| [1, 3, 4][i]).to_vec();
+                    sequence.insert(first, 0);
+                    sequence.insert(second, 2);
+                    let mut limits = Limits::default();
+                    for &index in &sequence {
+                        let (method, body) = &events[index];
+                        feed(&mut limits, method, NOW + index as u64, body);
+                    }
+                    let a = limits.primary().unwrap();
+                    assert_eq!(
+                        a.primary.map(|window| window.used_percent),
+                        ambiguous.then_some(15),
+                        "{sequence:?}"
+                    );
+                    assert_eq!(a.observed_at_ms, NOW + if ambiguous { 2 } else { 3 });
+                    let b = limits.buckets()["b"].primary.unwrap();
+                    assert_eq!((b.used_percent, b.observed_at_ms), (30, NOW + 4));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_late_duration_change_still_invalidates_a_reset_on_a_newer_sparse_window() {
     let mut limits = read(&json!({"rateLimits": {"limitId": "a", "primary": {
         "usedPercent": 5, "windowDurationMins": 15, "resetsAt": 1730947300
