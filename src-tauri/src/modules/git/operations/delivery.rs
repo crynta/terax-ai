@@ -191,6 +191,13 @@ pub(super) fn edit_index(lock: &std::sync::Mutex<()>) -> Result<std::sync::Mutex
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Receipt {
+    Created,
+    Updated,
+    Current,
+}
+
 #[derive(PartialEq, Eq)]
 pub(super) struct Push {
     pub remote: String,
@@ -312,7 +319,10 @@ impl Push {
         before: &Checkout,
         out: &GitOutput,
     ) -> Result<GitPushResult> {
-        let result = self.receipt(out)?;
+        let receipt = self.receipt(out)?;
+        if receipt == Receipt::Created {
+            self.verify_destination(repo)?;
+        }
         let tracking = self.published.as_str();
         let local = format!("refs/heads/{}", self.branch);
         let refs = run_ok(
@@ -342,10 +352,47 @@ impl Push {
         {
             return Err(unconfirmed());
         }
-        Ok(result)
+        Ok(GitPushResult {
+            remote: Some(self.remote.clone()),
+            branch: Some(self.destination.clone()),
+            pushed: receipt != Receipt::Current,
+        })
     }
 
-    fn receipt(&self, out: &GitOutput) -> Result<GitPushResult> {
+    fn verify_destination(&self, repo: &ResolvedGitDirectory) -> Result<()> {
+        let remote = self.remote.as_str();
+        let name = format!("refs/heads/{}", self.destination);
+        for args in [
+            &["remote", "get-url", "--push", "--all", "--", remote][..],
+            &["remote", "get-url", "--all", "--", remote][..],
+        ] {
+            let url = run(repo, os_args(args)).map_err(|_| unconfirmed())?;
+            if url.exit_code != Some(0)
+                || url.timed_out
+                || url.truncated
+                || url.stdout != self.push_url
+            {
+                return Err(unconfirmed());
+            }
+        }
+        let advertised = super::run_git(
+            &repo.workspace,
+            Some(&repo.git_path),
+            ["ls-remote", "--refs", "--exit-code", "--", remote, &name],
+            super::NETWORK_TIMEOUT_SECS,
+        )
+        .map_err(|_| unconfirmed())?;
+        if advertised.exit_code != Some(0)
+            || advertised.timed_out
+            || advertised.truncated
+            || advertised.stdout != format!("{}\t{name}\n", self.tip).as_bytes()
+        {
+            return Err(unconfirmed());
+        }
+        Ok(())
+    }
+
+    fn receipt(&self, out: &GitOutput) -> Result<Receipt> {
         if out.timed_out || out.truncated || out.exit_code.is_none() {
             return Err(unconfirmed());
         }
@@ -382,29 +429,22 @@ impl Push {
         {
             return Err(unconfirmed());
         }
-        let pushed = match (out.exit_code, flag) {
-            (Some(0), "*") if summary == "[new branch]" => true,
-            (Some(0), "=") if summary == "[up to date]" => false,
+        match (out.exit_code, flag) {
+            (Some(0), "*") if summary == "[new branch]" => Ok(Receipt::Created),
+            (Some(0), "=") if summary == "[up to date]" => Ok(Receipt::Current),
             (Some(0), " ")
                 if summary.split_once("..").is_some_and(|(old, new)| {
                     super::sha_is_safe(old) && !new.is_empty() && self.tip.starts_with(new)
                 }) =>
             {
-                true
+                Ok(Receipt::Updated)
             }
-            (Some(code), "!") if code != 0 && rejected(summary) => {
-                return Err(GitError::command(
-                    "git push",
-                    "the update was rejected. Check the remote branch and hooks",
-                ));
-            }
-            _ => return Err(unconfirmed()),
-        };
-        Ok(GitPushResult {
-            remote: Some(self.remote.clone()),
-            branch: Some(self.destination.clone()),
-            pushed,
-        })
+            (Some(code), "!") if code != 0 && rejected(summary) => Err(GitError::command(
+                "git push",
+                "the update was rejected. Check the remote branch and hooks",
+            )),
+            _ => Err(unconfirmed()),
+        }
     }
 }
 
@@ -588,7 +628,7 @@ mod tests {
         swap(&plan.tip, &other);
 
         before.confirm(&root).unwrap();
-        assert!(plan.receipt(&output).unwrap().pushed);
+        assert_eq!(plan.receipt(&output).unwrap(), Receipt::Created);
         assert_eq!(git_in(&remote, &["rev-parse", "refs/heads/main"]), other);
         assert!(matches!(
             plan.confirm(&root, &before, &output),
@@ -610,6 +650,53 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn new_branch_verification_requires_the_exact_advertised_tip_and_destination() {
+        use crate::modules::git::testutil::{git_in, scratch, TestRepo};
+
+        let repo = TestRepo::new();
+        let (_keep, remote) = scratch();
+        git_in(&remote, &["init", "-q", "--bare", "-b", "main"]);
+        repo.git(&["remote", "add", "origin", &remote.to_string_lossy()]);
+        let root =
+            super::super::authorized_repo_root(&repo.registry, &repo.path(), &repo.ws).unwrap();
+        let before = Checkout::read(&root).unwrap();
+        let plan = Push::plan(&root, &before, true).unwrap();
+        assert!(plan.verify_destination(&root).is_err());
+        let output = run_ok(
+            &root,
+            os_args(super::super::push_args("origin", "main", "main", true)),
+            "fixture push",
+        )
+        .unwrap();
+        assert!(plan.confirm(&root, &before, &output).unwrap().pushed);
+
+        git_in(
+            &remote,
+            &["config", "uploadpack.hideRefs", "refs/heads/main"],
+        );
+        assert!(plan.confirm(&root, &before, &output).is_err());
+        git_in(&remote, &["config", "--unset", "uploadpack.hideRefs"]);
+        let (_other, other) = scratch();
+        repo.git(&[
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            &other.to_string_lossy(),
+        ]);
+        assert!(plan.confirm(&root, &before, &output).is_err());
+        repo.git(&[
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            &remote.to_string_lossy(),
+        ]);
+        repo.git(&["remote", "set-url", "origin", &other.to_string_lossy()]);
+        assert!(plan.confirm(&root, &before, &output).is_err());
     }
 
     #[test]
@@ -649,7 +736,7 @@ mod tests {
             timed_out: false,
             truncated: false,
         };
-        assert!(plan.receipt(&output).unwrap().pushed);
+        assert_eq!(plan.receipt(&output).unwrap(), Receipt::Updated);
         output.timed_out = true;
         assert!(plan.receipt(&output).is_err());
         output.timed_out = false;
