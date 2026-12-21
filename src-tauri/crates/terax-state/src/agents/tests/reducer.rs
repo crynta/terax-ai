@@ -1006,6 +1006,16 @@ fn a_conflicting_request_cannot_redirect_a_stop_to_the_current_session() {
         });
     });
     assert!(!run.hook_with(Hook::Stop, |f| f.session_id = Some("other".into())));
+    for kind in [
+        Hook::Stop,
+        Hook::StopFailure,
+        Hook::SessionEnd,
+        Hook::Interrupt,
+    ] {
+        assert!(!run.hook_with(kind, |f| f.session_id = Some("current".into())));
+        assert_eq!(run.agent().state, State::NeedsApproval);
+        assert_eq!(pending_ids(&run), [Some("d1"), Some("d2")]);
+    }
     assert_eq!(run.agent().session_id.as_deref(), Some("current"));
     assert_eq!(run.agent().cwd, None);
     assert_eq!(pending_ids(&run), [Some("d1"), Some("d2")]);

@@ -558,6 +558,56 @@ fn selected_hook_facts_separate_local_changes_from_provider_reports() {
 }
 
 #[test]
+fn approvals_from_different_providers_are_never_labelled_as_one_provider() {
+    let mut model = WindowAgents::default();
+    model.open(2, Some(12), Some(3));
+    let mut event = AgentEvent {
+        pane_id: 12,
+        pty_id: 2,
+        agent: AgentName::Claude,
+        facts: HookFacts::new(HookKind::PermissionRequest),
+        at: 10,
+    };
+    event.facts.session_id = Some("first".into());
+    event.facts.cwd = Some("/first".into());
+    event.facts.permission = Some(PermissionInfo {
+        request_id: Some("d1".into()),
+        ..Default::default()
+    });
+    model.apply(2, ModelEvent::Hook(&event), 10);
+    let run = model.session_run(2, 10).unwrap();
+
+    event.agent = AgentName::Codex;
+    event.at = 11;
+    event.facts.session_id = Some("second".into());
+    event.facts.cwd = Some("/second".into());
+    event.facts.permission = Some(PermissionInfo {
+        request_id: Some("d2".into()),
+        ..Default::default()
+    });
+    let update = model.apply(2, ModelEvent::Hook(&event), 11);
+    let session = &update.entities.upsert["2"]["session"];
+    assert_eq!(session["agent"], "agent");
+    assert!(session["sessionId"].is_null() && session["cwd"].is_null());
+    assert_eq!(session["pendingPermissions"][0]["requestId"], "d1");
+    assert_eq!(session["pendingPermissions"][1]["requestId"], "d2");
+    assert_eq!(update.notification.unwrap().target.agent, "agent");
+    assert!(model
+        .selected_session(run, 12, 3, Some(AgentName::Claude), Some("first"))
+        .is_none());
+
+    event.at = 12;
+    event.facts.kind = HookKind::PermissionResolved;
+    event.facts.permission.as_mut().unwrap().outcome = Some("deny".into());
+    let resolved = model.apply(2, ModelEvent::Hook(&event), 12);
+    let session = &resolved.entities.upsert["2"]["session"];
+    assert_eq!(session["agent"], "claude");
+    assert_eq!(session["sessionId"], "first");
+    assert_eq!(session["pendingPermissions"].as_array().unwrap().len(), 1);
+    assert_eq!(session["pendingPermissions"][0]["requestId"], "d1");
+}
+
+#[test]
 fn conflicting_approval_signals_attention_but_withholds_session_facts() {
     for kind in ["permission_prompt", "ToolPermission"] {
         let mut model = WindowAgents::default();
