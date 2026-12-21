@@ -219,7 +219,7 @@ jobs:
         if: matrix.os == 'ubuntu-24.04' && github.event_name == 'pull_request' && github.event.pull_request.number == 1737 && github.event.pull_request.head.repo.full_name == 'mydd7/terax-ai'
         with:
           repository: mydd7/terax-ai
-          ref: 898c88cebcbe19f5ea70e6d7f6532eafa6fa501c
+          ref: 3b5ef61d535a7cda454fa2cc2fd7f4cbbd990f29
           path: paired
           persist-credentials: false
 
@@ -231,7 +231,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^{tree})" = 61ed259408f5d94b9916f4ef0049e702b8107aa8
+          test "$(git rev-parse HEAD^{tree})" = 4558a616d50779b2ccc5ed1f454be545d3337d07
           source=src-tauri/src/modules/git/task_worktree.rs
           test "$(git rev-parse "HEAD:$source")" = "$(git -C ../.. rev-parse "HEAD:$source")"
           cargo nextest run --locked -p terax --lib --no-tests=fail --no-fail-fast -E 'test(modules::git::) | test(modules::pull_requests::)'
@@ -241,7 +241,7 @@ jobs:
         if: matrix.os == 'windows-latest' && runner.environment == 'github-hosted' && github.event_name == 'pull_request' && github.event.pull_request.number == 1737 && github.event.pull_request.head.repo.full_name == 'mydd7/terax-ai'
         with:
           repository: mydd7/terax-ai
-          ref: 898c88cebcbe19f5ea70e6d7f6532eafa6fa501c
+          ref: 3b5ef61d535a7cda454fa2cc2fd7f4cbbd990f29
           path: readers
           persist-credentials: false
 
@@ -254,7 +254,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
         shell: pwsh
         run: |
-          if ((git rev-parse 'HEAD^{tree}') -ne '61ed259408f5d94b9916f4ef0049e702b8107aa8') { throw 'Unexpected fixture tree' }
+          if ((git rev-parse 'HEAD^{tree}') -ne '4558a616d50779b2ccc5ed1f454be545d3337d07') { throw 'Unexpected fixture tree' }
           $file = 'HEAD:src-tauri/src/modules/git/task_worktree.rs'
           if ((git rev-parse $file) -ne (git -C ../.. rev-parse $file)) { throw "Different worktree code" }
           cargo nextest run --locked -p terax --lib --run-ignored ignored-only --no-capture --no-tests fail -E 'test(concurrent_rust_git_readers)'
