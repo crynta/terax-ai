@@ -36,3 +36,18 @@ it("handles an empty template, repeated placeholders and an implicit final argum
     "fmt --name 'my file.ts' 'my file.ts'",
   );
 });
+
+it.each([false, true])("quotes complete literal arguments (Windows %s)", (windows) => {
+  const custom = (template: string) =>
+    buildFormatterCommand("custom", "été $&.ts", template, windows);
+  expect(custom('fmt ""{file}""')).toBe("fmt 'été $&.ts'");
+  expect(custom('fmt "left"{file}"right"')).toBe("fmt 'leftété $&.tsright'");
+  expect(custom('fmt "dir/{file}"')).toBe("fmt 'dir/été $&.ts'");
+  expect(custom('fmt --path="{file}"')).toBe("fmt '--path=été $&.ts'");
+  expect(custom('fmt "{file} and {file}"')).toBe("fmt 'été $&.ts and été $&.ts'");
+  expect(custom('fmt "editor name" {file}')).toBe("fmt \"editor name\" 'été $&.ts'");
+  expect(custom('fmt "unfinished {file}')).toBeNull();
+  expect(custom('fmt "unfinished')).toBeNull();
+  expect(custom('fmt "$folder/{file}"')).toBeNull();
+  expect(custom(windows ? "fmt `{file}" : "fmt \\{file}")).toBeNull();
+});
