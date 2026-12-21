@@ -1,7 +1,7 @@
 //! Codex app-server v2 read results and rolling notification params.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -233,6 +233,12 @@ impl Bucket {
 #[derive(Clone, Default)]
 pub(super) struct Generation(Arc<()>);
 
+pub(super) struct ReadStart {
+    base: Weak<Snapshot>,
+    at_ms: u64,
+    prior_at_ms: usize,
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Snapshot {
     primary_id: Option<String>,
@@ -320,7 +326,33 @@ impl Limits {
         &self.current.by_id
     }
 
+    pub fn start_read(&self, at_ms: u64) -> ReadStart {
+        let before = self.updates.partition_point(|u| u.changes.at < at_ms);
+        let through = self.updates.partition_point(|u| u.changes.at <= at_ms);
+        ReadStart {
+            base: Arc::downgrade(&self.initial),
+            at_ms,
+            prior_at_ms: through - before,
+        }
+    }
+
+    pub fn finish_read(&mut self, source: &Generation, start: &ReadStart, body: &[u8]) -> bool {
+        start.base.ptr_eq(&Arc::downgrade(&self.initial))
+            && self.apply_message(source, READ, start.at_ms, start.prior_at_ms, body)
+    }
+
     pub fn observe(&mut self, source: &Generation, method: &str, at_ms: u64, body: &[u8]) -> bool {
+        self.apply_message(source, method, at_ms, 0, body)
+    }
+
+    fn apply_message(
+        &mut self,
+        source: &Generation,
+        method: &str,
+        at_ms: u64,
+        prior_at_ms: usize,
+        body: &[u8],
+    ) -> bool {
         if !Arc::ptr_eq(&self.source.0, &source.0)
             || self.read_at_ms.is_some_and(|read| at_ms < read)
             || self
@@ -373,8 +405,9 @@ impl Limits {
             initial,
             ..Self::default()
         };
-        for update in &self.updates {
-            if update.changes.at >= at_ms && next.update(update.clone()).is_none() {
+        let before = self.updates.partition_point(|u| u.changes.at < at_ms);
+        for update in self.updates.iter().skip(before + prior_at_ms) {
+            if next.update(update.clone()).is_none() {
                 return false;
             }
         }

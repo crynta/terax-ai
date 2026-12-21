@@ -52,15 +52,32 @@ fn a_delayed_read_replays_only_same_tick_events_received_after_dispatch() {
         "secondary": {"usedPercent": 5, "resetsAt": 3}}});
 
     assert!(feed(&mut limits, UPDATED, 1000, &earlier));
-    let dispatched_at = 1000;
+    let start = limits.start_read(1000);
+    let source = limits.source.clone();
     assert!(feed(&mut limits, UPDATED, 1000, &later));
-    assert!(feed(&mut limits, READ, dispatched_at, &result));
+    assert!(limits.finish_read(&source, &start, &serde_json::to_vec(&result).unwrap()));
 
     let bucket = limits.primary().unwrap();
     assert!(bucket.primary.is_none());
     let secondary = bucket.secondary.unwrap();
     assert_eq!(secondary.used_percent, 25);
     assert_eq!(secondary.resets_at_secs, Some(3));
+}
+
+#[test]
+fn a_read_start_is_only_valid_for_its_original_snapshot_and_source() {
+    let mut limits = Limits::default();
+    let first = limits.new_source();
+    let body = br#"{"rateLimits":{"limitId":"a","primary":{"usedPercent":0}}}"#;
+    let start = limits.start_read(NOW);
+    assert!(limits.finish_read(&first, &start, body));
+    assert!(!limits.finish_read(&first, &start, body));
+
+    let pending = limits.start_read(NOW);
+    let second = limits.new_source();
+    assert!(!limits.finish_read(&first, &pending, body));
+    assert!(!limits.finish_read(&second, &pending, body));
+    assert!(limits.primary().is_none());
 }
 
 #[test]
