@@ -174,13 +174,8 @@ pub async fn lsp_probe(app: tauri::AppHandle, command: String, refresh: bool) ->
 
 impl LspState {
     fn detect(&self, command: &str, resolve: impl FnOnce() -> Option<String>) -> Option<String> {
-        let existing = self.binary_probes.lock().unwrap().get(command).cloned();
-        let Some(probe) = existing else {
-            return resolve();
-        };
-        let mut value = probe.lock().unwrap();
         let path = resolve();
-        *value = Some(path.clone());
+        self.binary_probes.lock().unwrap().remove(command);
         path
     }
 
