@@ -185,7 +185,7 @@ pub struct Agent {
     awaiting_identity: bool,
     #[serde(skip)]
     #[specta(skip)]
-    conflicting_notice: bool,
+    conflicting_notice_at: Option<u64>,
     #[serde(skip)]
     #[specta(skip)]
     recover_after: Option<u64>,
@@ -246,7 +246,7 @@ impl Agent {
             fact_scope: FactScope::Current,
             event_order: 0,
             awaiting_identity: false,
-            conflicting_notice: false,
+            conflicting_notice_at: None,
             recover_after: None,
         }
     }
@@ -273,7 +273,7 @@ impl Agent {
     fn quiet(&mut self) {
         self.clear_activity();
         self.pending_permissions.clear();
-        self.conflicting_notice = false;
+        self.conflicting_notice_at = None;
     }
 
     fn advance_recovery_time(&mut self, at: u64) {
@@ -342,7 +342,7 @@ impl Agent {
             });
             if let Some(index) = answered {
                 self.pending_permissions.remove(index);
-                if self.pending_permissions.is_empty() && !self.conflicting_notice {
+                if self.pending_permissions.is_empty() && self.conflicting_notice_at.is_none() {
                     self.set_state(AgentState::Working, None, at);
                 }
             }
@@ -355,7 +355,8 @@ impl Agent {
     }
 
     pub(super) fn has_conflicting_request(&self) -> bool {
-        self.conflicting_notice || self.pending_permissions.iter().any(|p| p.identity_conflict)
+        self.conflicting_notice_at.is_some()
+            || self.pending_permissions.iter().any(|p| p.identity_conflict)
     }
 
     fn has_broker_request(&self) -> bool {
@@ -366,6 +367,9 @@ impl Agent {
 
     fn protects_approval(&self, at: u64, unconfirmed: bool) -> bool {
         self.state == AgentState::NeedsApproval && at <= self.state_since
+            || self
+                .conflicting_notice_at
+                .is_some_and(|notice| at <= notice)
             || self
                 .pending_permissions
                 .iter()
@@ -449,7 +453,7 @@ impl Agent {
             info.outcome.as_deref(),
             Some("allow" | "deny" | "agent-gone")
         );
-        if answered && self.pending_permissions.is_empty() && !self.conflicting_notice {
+        if answered && self.pending_permissions.is_empty() && self.conflicting_notice_at.is_none() {
             self.set_state(AgentState::Working, None, at);
         }
         true
@@ -649,7 +653,7 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         if let Some(info) = &facts.permission {
             agent.add_permission(info, at, true);
         } else {
-            agent.conflicting_notice = true;
+            agent.conflicting_notice_at = agent.conflicting_notice_at.max(Some(at));
         }
         agent.provenance = Provenance::Hook;
         agent.suspend_observation(at);
