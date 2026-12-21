@@ -985,20 +985,10 @@ fn local_aliases_share_the_latest_remote_summary_across_different_tips() {
     assert_eq!(f.calls().lines().filter(|s| *s == "list").count(), 2);
 }
 
-#[test]
-fn a_cached_list_rechecks_the_remote_after_authentication() {
-    let f = Fixture::new();
-    f.remote("origin", "git@github.com:org/terax.git");
-    let sha = f.track("origin", "main");
-    let mut pr = row(9, "main", "OPEN");
-    pr["headRefOid"] = json!(sha);
-    f.respond("list", json!([pr]));
-    let cli = f.cli();
-    let read = || pulls::for_branches(&cli, &f.service, None, vec!["main".into()]);
-    assert_eq!(read().unwrap()[0].pull_request.as_ref().unwrap().number, 9);
+fn change_remote_during_auth<T: Send>(f: &Fixture, request: impl FnOnce() -> T + Send) -> T {
     f.repo.write(".git/hold-auth", "");
     std::thread::scope(|scope| {
-        let cached = scope.spawn(read);
+        let pending = scope.spawn(request);
         let start = Instant::now();
         while !f.repo.exists(".git/auth-started") {
             assert!(start.elapsed() < Duration::from_secs(10));
@@ -1011,9 +1001,41 @@ fn a_cached_list_rechecks_the_remote_after_authentication() {
             "git@github.com:other/terax.git",
         ]);
         f.repo.write(".git/release-auth", "");
-        assert_eq!(cached.join().unwrap().unwrap_err().kind, Error::HeadChanged);
-    });
+        pending.join().unwrap()
+    })
+}
+
+#[test]
+fn a_cached_list_rechecks_the_remote_after_authentication() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    let sha = f.track("origin", "main");
+    let mut pr = row(9, "main", "OPEN");
+    pr["headRefOid"] = json!(sha);
+    f.respond("list", json!([pr]));
+    let cli = f.cli();
+    let read = || pulls::for_branches(&cli, &f.service, None, vec!["main".into()]);
+    assert_eq!(read().unwrap()[0].pull_request.as_ref().unwrap().number, 9);
+    assert_eq!(
+        change_remote_during_auth(&f, read).unwrap_err().kind,
+        Error::HeadChanged
+    );
     assert_eq!(f.calls(), "auth\nlist\nauth\n");
+}
+
+#[test]
+fn changing_only_the_remote_url_during_auth_stops_creation_before_the_write() {
+    let f = Fixture::new();
+    f.remote("origin", "git@github.com:org/terax.git");
+    f.track("origin", "main");
+    f.repo.write(".git/create.out", "accepted");
+    f.respond("list", json!([]));
+    let cli = f.cli();
+    let result = change_remote_during_auth(&f, || {
+        pulls::create(&cli, &f.service, None, create_request())
+    });
+    assert_eq!(f.calls(), "auth\n");
+    assert_eq!(result.unwrap_err().kind, Error::UpstreamChanged);
 }
 
 #[test]
