@@ -70,6 +70,22 @@ impl Terminal {
         scenario: &str,
         cancel_during_open: bool,
     ) -> Result<Self, String> {
+        let (tx, rx) = mpsc::channel();
+        state.hub.submit(Command::OpenStream {
+            label: owner.into(),
+            reply: Box::new(move |token| tx.send(token).unwrap()),
+        });
+        let token = rx.recv_timeout(TIMEOUT).unwrap().unwrap();
+        Self::start_on_stream(state, owner, scenario, cancel_during_open, token)
+    }
+
+    fn start_on_stream(
+        state: Arc<PtyState>,
+        owner: &'static str,
+        scenario: &str,
+        cancel_during_open: bool,
+        token: u64,
+    ) -> Result<Self, String> {
         let dir = tempfile::Builder::new()
             .prefix("test shell é ")
             .tempdir()
@@ -78,12 +94,6 @@ impl Terminal {
         let id = state
             .next_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (tx, rx) = mpsc::channel();
-        state.hub.submit(Command::OpenStream {
-            label: owner.into(),
-            reply: Box::new(move |token| tx.send(token).unwrap()),
-        });
-        let token = rx.recv_timeout(TIMEOUT).unwrap().unwrap();
         let (command, origin) = launch.bind(id, token);
         state
             .begin_open(id, owner.into(), Some(PANE), || true)
@@ -310,6 +320,27 @@ fn closing_while_the_client_starts_never_publishes_the_session() {
     );
     assert!(state.sessions.read().unwrap().is_empty());
     assert!(state.pending_opens.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_closed_shell_cannot_target_a_dedicated_pane_on_the_same_stream() {
+    let shell = Terminal::open("typed");
+    let state = shell.state.clone();
+    let token = shell.origin.token;
+    assert_eq!(shell.local_target().unwrap().pty_id, shell.origin.id);
+    state.close_owned_pane(OWNER, PANE);
+    shell.assert_reaped();
+
+    let mut guest = Terminal::start_on_stream(state, OWNER, "first", false, token).unwrap();
+    guest.expect("trust-request");
+    assert!(guest.state.hub.tokens().authorizes(OWNER, token));
+    assert_eq!(guest.state.pane_pty(OWNER, PANE), Some(guest.origin.id));
+    assert_ne!(shell.origin.id, guest.origin.id);
+    assert!(shell.local_target().is_none());
+    assert!(guest.local_target().is_none());
+    guest.write(b"no\r").await;
+    guest.expect("declined");
+    guest.finish(255);
 }
 
 #[tokio::test]
