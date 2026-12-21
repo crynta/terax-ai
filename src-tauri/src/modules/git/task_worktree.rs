@@ -815,7 +815,9 @@ pub fn archive(
     if !force {
         let removal = inspect_archive(registry, &active, &task, &snapshot, &links)?;
         if !removal.blockers.is_empty() {
-            task.status = TaskStatus::Active;
+            if task.status == TaskStatus::Archiving {
+                task.status = TaskStatus::Active;
+            }
             Store::open(home)?.put(task.clone())?;
             return Ok(TaskArchive {
                 archive_script: task.archive_script.clone(),
@@ -826,7 +828,9 @@ pub fn archive(
             });
         }
     }
-    task.status = TaskStatus::Archiving;
+    if task.status == TaskStatus::Active {
+        task.status = TaskStatus::Archiving;
+    }
     Store::open(home)?.put(task.clone())?;
     let attempt = remove_with_shared(&task, &links, || {
         worktree::remove(registry, &task.root, &task.path, force, workspace)
@@ -845,11 +849,11 @@ pub(crate) fn complete_archive(
     let (removal, failures) = attempt;
     match removal {
         Ok(removal) => {
-            task.status = if removal.removed {
-                TaskStatus::Archived
-            } else {
-                TaskStatus::Active
-            };
+            if removal.removed {
+                task.status = TaskStatus::Archived;
+            } else if task.status == TaskStatus::Archiving {
+                task.status = TaskStatus::Active;
+            }
             recover_removed(registry, repo, &mut task, home)?;
             Store::open(home)?.put(task.clone())?;
             Ok(TaskArchive {
@@ -861,7 +865,7 @@ pub(crate) fn complete_archive(
             })
         }
         Err(error) => {
-            // A failed git remove can be partial. Keep Archiving unless the directory is gone.
+            // A failed git remove can be partial. Keep the saved status unless the directory is gone.
             let recovery = recover_removed(registry, repo, &mut task, home);
             let mut detail = format!("removal failed: {error}");
             for failure in failures {
