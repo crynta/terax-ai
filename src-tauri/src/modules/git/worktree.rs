@@ -109,13 +109,22 @@ pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
     entries
 }
 
-fn list_entries(repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEntry>> {
+pub(super) fn registered_entries(repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEntry>> {
     let output = run_ok(
         repo,
         os_args(["worktree", "list", "--porcelain"]),
         "git worktree list failed",
     )?;
-    let mut entries = parse_worktree_list(&String::from_utf8_lossy(&output.stdout));
+    if output.truncated {
+        return Err(GitError::Unsupported("The worktree list is incomplete."));
+    }
+    Ok(parse_worktree_list(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
+}
+
+fn list_entries(repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEntry>> {
+    let mut entries = registered_entries(repo)?;
     for entry in &mut entries {
         entry.exists = entry_exists(&repo.workspace, &entry.path);
     }
@@ -489,14 +498,15 @@ fn add_inner(
         }
     };
 
-    let entries = list_entries(&repo)?;
-    let main_path = entries
-        .first()
-        .map(|e| PathBuf::from(&e.path))
-        .unwrap_or_else(|| repo.local_path.clone());
     let target = match claimed {
         Some(target) => target,
-        None => choose_target(registry, &repo, &main_path, worktrees_dir, request)?,
+        None => {
+            let main_path = registered_entries(&repo)?
+                .first()
+                .map(|e| PathBuf::from(&e.path))
+                .unwrap_or_else(|| repo.local_path.clone());
+            choose_target(registry, &repo, &main_path, worktrees_dir, request)?
+        }
     };
     let target_arg = crate::modules::git::utils::git_arg(&target.path);
 

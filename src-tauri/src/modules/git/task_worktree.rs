@@ -186,6 +186,7 @@ fn select_base(repo: &ResolvedGitDirectory, base: Option<&TaskBase>) -> Result<S
                     "--verbose",
                     "--no-tags",
                     "--no-recurse-submodules",
+                    "--refmap=",
                     "--",
                     "origin",
                     &refspec,
@@ -258,7 +259,13 @@ fn choose_branch(repo: &ResolvedGitDirectory, wanted: &str) -> Result<String> {
     Err(GitError::command("task branch", "no free branch name"))
 }
 
-fn claim(path: &Path, repo: &Path, home: &Path, store: &Store) -> Result<PathBuf> {
+fn claim(
+    path: &Path,
+    repo: &Path,
+    home: &Path,
+    store: &Store,
+    registered: &[worktree::WorktreeEntry],
+) -> Result<PathBuf> {
     // The generic worktree command can remove a checkout without retiring its task.
     let key = |path: &str| {
         if cfg!(any(windows, target_os = "macos")) {
@@ -272,6 +279,7 @@ fn claim(path: &Path, repo: &Path, home: &Path, store: &Store) -> Result<PathBuf
         .iter()
         .filter(|t| t.status != TaskStatus::Archived)
         .map(|t| key(&t.path))
+        .chain(registered.iter().map(|entry| key(&entry.path)))
         .collect();
     let claimed = worktree::claim_directory_if(
         path.parent()
@@ -304,10 +312,11 @@ pub fn create(
         &format!("{}{branch_slug}", config.worktree.branch_prefix),
     )?;
     let id = new_id()?;
+    let registered = worktree::registered_entries(&repo)?;
     let mut store = Store::open(home)?;
     let port = store.allocate(&config.ports, None)?;
     let target = project_config::location(&config.worktree, &repo.local_path, home, &name)?;
-    let path = claim(&target, &repo.local_path, home, &store)?;
+    let path = claim(&target, &repo.local_path, home, &store, &registered)?;
     let task = TaskRecord {
         id,
         name,
@@ -927,11 +936,12 @@ pub fn restore(
         task.snapshot = Some(snapshot.clone());
     }
     let config = project_config::read(registry, root, workspace)?;
+    let registered = worktree::registered_entries(&repo)?;
     let reusable =
         super::plumbing::resolve_commit_opt(&repo, &format!("refs/heads/{}", task.branch))?
             .as_deref()
             == Some(snapshot.parent.as_str())
-            && !worktree::list(registry, root, workspace)?
+            && !registered
                 .iter()
                 .any(|e| e.branch.as_deref() == Some(task.branch.as_str()));
     let branch = if reusable {
@@ -953,7 +963,7 @@ pub fn restore(
         },
         Some(task.port),
     )?;
-    task.path = to_canon(claim(&target, &repo.local_path, home, &store)?);
+    task.path = to_canon(claim(&target, &repo.local_path, home, &store, &registered)?);
     task.status = TaskStatus::Creating;
     if let Err(error) = store.put(task.clone()) {
         let _ = std::fs::remove_dir(&task.path);
