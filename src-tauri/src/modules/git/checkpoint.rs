@@ -330,6 +330,19 @@ pub fn unindexed_paths(stderr: &str) -> Vec<String> {
         .collect()
 }
 
+/// Repositories nested in the worktree that have no commit yet. Git cannot
+/// record them, but it adds everything else.
+pub fn empty_repositories(stderr: &str) -> Vec<String> {
+    stderr
+        .lines()
+        .filter_map(|line| {
+            let rest = line.strip_prefix("error: '")?;
+            let path = rest.strip_suffix("' does not have a commit checked out")?;
+            Some(path.trim_end_matches('/').to_string())
+        })
+        .collect()
+}
+
 /// One `git add -A` pass over the private index. A file that vanishes aborts
 /// git's whole pass (the index is left unwritten, so a retry starts clean);
 /// the pass is retried with that file excluded and the file is reported in
@@ -357,11 +370,14 @@ fn add_everything(
             return Ok(());
         }
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        if !stderr.contains("fatal:") && stderr.contains("unable to index file") {
+        let repositories = empty_repositories(&stderr);
+        if !stderr.contains("fatal:")
+            && (stderr.contains("unable to index file") || !repositories.is_empty())
+        {
             // `--ignore-errors`: files that could not be read are skipped, the
             // rest was added and the index written; git only exits non-zero.
             warn(warnings, "unreadable-files");
-            for path in unindexed_paths(&stderr) {
+            for path in unindexed_paths(&stderr).into_iter().chain(repositories) {
                 if unstable.len() < MAX_UNSTABLE_FILES && !unstable.contains(&path) {
                     unstable.push(path);
                 }
