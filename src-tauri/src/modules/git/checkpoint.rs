@@ -334,14 +334,32 @@ pub fn vanished_path(stderr: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
+/// Every `error:` of git, without that word. A name may contain a line break,
+/// so an error goes on until the next one.
+fn errors(stderr: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(stderr);
+    std::iter::from_fn(move || {
+        let (error, next) = match rest?.split_once("\nerror: ") {
+            Some((error, next)) => (error, Some(next)),
+            None => (rest?, None),
+        };
+        rest = next;
+        Some(error)
+    })
+    .map(|error| error.strip_prefix("error: ").unwrap_or(error))
+}
+
 /// Files `git add --ignore-errors` reported as unreadable or changing mid-read.
 pub fn unindexed_paths(stderr: &str) -> Vec<String> {
-    stderr
-        .lines()
-        .filter_map(|line| {
-            let rest = line.strip_prefix("error: unable to index file '")?;
+    errors(stderr)
+        .filter_map(|error| {
+            let rest = error.strip_prefix("unable to index file '")?;
+            let path = match rest.split_once("'\n") {
+                Some((path, _)) => path,
+                None => rest.strip_suffix('\'')?,
+            };
             // Newer Git names a nested repository here too, with a slash.
-            Some(rest.strip_suffix('\'')?.trim_end_matches('/').to_string())
+            Some(path.trim_end_matches('/').to_string())
         })
         .collect()
 }
@@ -349,11 +367,10 @@ pub fn unindexed_paths(stderr: &str) -> Vec<String> {
 /// Repositories nested in the worktree that have no commit yet. Git cannot
 /// record them, but it adds everything else.
 pub fn empty_repositories(stderr: &str) -> Vec<String> {
-    stderr
-        .lines()
-        .filter_map(|line| {
-            let rest = line.strip_prefix("error: '")?;
-            let path = rest.strip_suffix("' does not have a commit checked out")?;
+    errors(stderr)
+        .filter_map(|error| {
+            let rest = error.strip_prefix('\'')?;
+            let (path, _) = rest.split_once("' does not have a commit checked out")?;
             Some(path.trim_end_matches('/').to_string())
         })
         .collect()
@@ -797,7 +814,8 @@ fn left_out_lines(paths: &[String]) -> String {
     for path in paths {
         lines.push('\n');
         lines.push_str(LEFT_OUT_MARK);
-        lines.push_str(path);
+        // As JSON, because a name may contain a line break.
+        lines.push_str(&serde_json::Value::from(path.as_str()).to_string());
     }
     lines
 }
@@ -824,7 +842,7 @@ pub(super) fn left_out_of(repo: &ResolvedGitDirectory, commit: &str) -> Result<V
     Ok(message
         .split('\n')
         .filter_map(|line| line.strip_prefix(LEFT_OUT_MARK))
-        .map(str::to_string)
+        .map(|path| serde_json::from_str(path).unwrap_or_else(|_| path.to_string()))
         .collect())
 }
 
@@ -1251,6 +1269,41 @@ fn sync_index_to_head(repo: &ResolvedGitDirectory, admin: &Admin, paths: &[Strin
     true
 }
 
+/// `target` as it is on disk after a restore that left some paths alone: those
+/// are still what they were in `before`. The next restore compares with this.
+fn tree_with(
+    repo: &ResolvedGitDirectory,
+    target: &str,
+    before: &str,
+    skipped: &[Skipped],
+) -> Result<String> {
+    let temp = TempIndex::empty(repo)?;
+    let read = run_indexed(repo, &temp, os_args(["read-tree", target]), None)?;
+    ensure_success(&read, "git read-tree failed")?;
+    let mut records: Vec<u8> = Vec::new();
+    for Skipped { path, .. } in skipped {
+        records.extend_from_slice(format!("0 {}\t{path}\0", "0".repeat(before.len())).as_bytes());
+    }
+    for paths in skipped.chunks(200) {
+        let mut args = os_args(["ls-tree", "-r", "-z", "--full-tree", before, "--"]);
+        args.extend(paths.iter().map(|skipped| OsString::from(&skipped.path)));
+        let listing = run_indexed(repo, &temp, args, None)?;
+        ensure_success(&listing, "git ls-tree failed")?;
+        if listing.truncated {
+            return Err(GitError::command("git ls-tree failed", "too many paths"));
+        }
+        records.extend_from_slice(&listing.stdout);
+    }
+    let update = run_indexed(
+        repo,
+        &temp,
+        os_args(["update-index", "-z", "--index-info"]),
+        Some(records),
+    )?;
+    ensure_success(&update, "git update-index failed")?;
+    write_tree(repo, &temp)
+}
+
 pub fn restore(
     registry: &WorkspaceRegistry,
     worktree: &str,
@@ -1460,7 +1513,12 @@ pub fn restore(
     if !touched.is_empty() {
         report.index_synced = sync_index_to_head(&repo, &admin, &touched);
     }
-    write_last_restore(&admin, task_id, reference, &target_tree);
+    let left = if report.skipped.is_empty() {
+        target_tree
+    } else {
+        tree_with(&repo, &target_tree, &snapshot.tree, &report.skipped).unwrap_or(target_tree)
+    };
+    write_last_restore(&admin, task_id, reference, &left);
     report.restored = true;
     Ok(report)
 }

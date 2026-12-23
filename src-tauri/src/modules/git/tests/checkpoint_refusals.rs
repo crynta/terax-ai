@@ -274,6 +274,26 @@ fn a_forced_restore_never_deletes_what_the_checkpoint_left_out() {
 }
 
 #[test]
+fn a_restore_that_left_paths_alone_does_not_count_them_as_changes() {
+    let repo = TestRepo::new();
+    repo.write("lib/work.txt", "work\n");
+    repo.git(&["init", "-q", "lib"]);
+    let first = first_turn(&repo);
+    fs::remove_dir_all(repo.root.join("lib/.git")).unwrap();
+    let second = checkpoint::create(&repo.registry, &repo.path(), "notes", 2, &repo.ws)
+        .unwrap()
+        .info
+        .ref_name;
+    let restore =
+        |to: &str| checkpoint::restore(&repo.registry, &repo.path(), to, false, &repo.ws).unwrap();
+    assert_eq!(restore(&first).skipped.len(), 1);
+    assert!(restore(&second).restored);
+    assert!(restore(&first).restored);
+    repo.write("lib/work.txt", "edited\n");
+    assert_eq!(restore(&second).dirty[0].path, "lib/work.txt");
+}
+
+#[test]
 fn a_checkpoint_without_the_record_still_restores() {
     let repo = TestRepo::new();
     let target = first_turn(&repo);

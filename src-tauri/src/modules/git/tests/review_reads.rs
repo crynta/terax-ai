@@ -504,6 +504,58 @@ fn a_comparison_goes_on_and_names_what_a_snapshot_left_out() {
 
     let nothing = Vec::<String>::new();
     assert_eq!(read(at("HEAD"), at(&whole)).1, nothing);
+
+    // The same comparison, pinned to the tree of the first answer.
+    let scope = |to| GitDiffScope::Checkpoint {
+        from: at(&whole),
+        to,
+    };
+    let list = diff_summary(&repo.registry, &repo.path(), &scope(live()), &repo.ws).unwrap();
+    let DiffSide::Worktree { tree } = list.to else {
+        panic!("{:?}", list.to)
+    };
+    let pinned = || CheckpointEndpoint::Worktree { tree: tree.clone() };
+    assert_eq!(
+        read(at(&whole), pinned()),
+        (vec!["README.md".into()], lib())
+    );
+    let file = diff_file(
+        &repo.registry,
+        &repo.path(),
+        &scope(pinned()),
+        "lib/a.txt",
+        None,
+        true,
+        &repo.ws,
+    );
+    assert!(file.is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_left_out_folder_with_a_line_break_in_its_name_is_not_deleted() {
+    let repo = TestRepo::new();
+    let odd = "odd\nname";
+    repo.write(&format!("{odd}/a.txt"), "one\n");
+    repo.write("plain/a.txt", "one\n");
+    let turn = |turn| {
+        let made =
+            checkpoint::create(&repo.registry, &repo.path(), "notes", turn, &repo.ws).unwrap();
+        CheckpointEndpoint::Ref {
+            name: made.info.ref_name,
+        }
+    };
+    let whole = turn(1);
+    for name in [odd, "plain"] {
+        repo.git(&["init", "-q", name]);
+    }
+    let scope = GitDiffScope::Checkpoint {
+        from: whole,
+        to: turn(2),
+    };
+    let list = diff_summary(&repo.registry, &repo.path(), &scope, &repo.ws).unwrap();
+    assert!(list.files.is_empty());
+    assert_eq!(list.left_out, [odd, "plain"]);
 }
 
 #[test]

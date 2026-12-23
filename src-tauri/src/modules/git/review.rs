@@ -3,9 +3,10 @@
 //! in `diff.rs` and `patch.rs`; this file only decides which git commands to run
 //! and enforces the caps and the refusals.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -188,6 +189,30 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
     }
 }
 
+const TREES_REMEMBERED: usize = 32;
+
+/// What the newest snapshots of a worktree left out, by tree. A tree cannot say
+/// it, and a comparison that is pinned to one must not call those files deleted.
+static LEFT_OUT: Mutex<VecDeque<(String, Vec<String>)>> = Mutex::new(VecDeque::new());
+
+fn remember_left_out(snapshot: &checkpoint::Snapshot) {
+    let mut trees = LEFT_OUT.lock().unwrap_or_else(|e| e.into_inner());
+    trees.retain(|(tree, _)| *tree != snapshot.tree);
+    if !snapshot.unstable_paths.is_empty() {
+        trees.truncate(TREES_REMEMBERED - 1);
+        trees.push_front((snapshot.tree.clone(), snapshot.unstable_paths.clone()));
+    }
+}
+
+fn left_out_of_tree(tree: &str) -> Vec<String> {
+    let trees = LEFT_OUT.lock().unwrap_or_else(|e| e.into_inner());
+    trees
+        .iter()
+        .find(|(known, _)| known == tree)
+        .map(|(_, paths)| paths.clone())
+        .unwrap_or_default()
+}
+
 /// What to compare, how to name it, and the paths it does not hold.
 fn resolve_endpoint(
     repo: &ResolvedGitDirectory,
@@ -201,10 +226,9 @@ fn resolve_endpoint(
         }
         CheckpointEndpoint::Worktree { tree } => {
             let (tree, left_out) = match tree {
-                // A bare tree says nothing about what it left out.
                 Some(pinned) => {
                     verify_tree(repo, pinned)?;
-                    (pinned.clone(), Vec::new())
+                    (pinned.clone(), left_out_of_tree(pinned))
                 }
                 None => {
                     let snapshot = checkpoint::review_snapshot(repo)?;
@@ -214,6 +238,7 @@ fn resolve_endpoint(
                             snapshot.warnings.join(", "),
                         ));
                     }
+                    remember_left_out(&snapshot);
                     (snapshot.tree, snapshot.unstable_paths)
                 }
             };
@@ -1282,6 +1307,9 @@ pub fn diff_file(
         .map(pathspec)
         .transpose()?;
     let resolved = resolve_scope(&repo, scope)?;
+    if checkpoint::is_under(&resolved.left_out, &rel) {
+        return Err(incomplete_diff());
+    }
     let paths = std::iter::once(rel.as_str()).chain(old_rel.as_deref());
     let read = ReviewRead::start(&repo, &resolved, paths)?;
     let Some(facts) = review_facts(&repo, &resolved, &rel, old_rel.as_deref())? else {
