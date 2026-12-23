@@ -101,6 +101,10 @@ fn unreadable_files_are_read_out_of_gits_error_lines() {
     let stderr = "error: short read while indexing src/f18.txt\nerror: src/f18.txt: failed to insert into database\nerror: unable to index file 'src/f18.txt'\nerror: open(\"x\"): Permission denied\nerror: unable to index file 'x'\n";
     assert_eq!(unindexed_paths(stderr), vec!["src/f18.txt", "x"]);
     assert!(unindexed_paths("").is_empty());
+    assert_eq!(
+        unindexed_paths("error: unable to index file 'lib/'\n"),
+        ["lib"]
+    );
 }
 
 const SOME_ID: &str = "0123456789abcdef0123456789abcdef";

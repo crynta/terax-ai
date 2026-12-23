@@ -325,7 +325,8 @@ pub fn unindexed_paths(stderr: &str) -> Vec<String> {
         .lines()
         .filter_map(|line| {
             let rest = line.strip_prefix("error: unable to index file '")?;
-            Some(rest.strip_suffix('\'')?.to_string())
+            // Newer Git names a nested repository here too, with a slash.
+            Some(rest.strip_suffix('\'')?.trim_end_matches('/').to_string())
         })
         .collect()
 }
