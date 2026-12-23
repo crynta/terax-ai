@@ -108,7 +108,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut out = io::BufWriter::new(io::stdout().lock());
         for tick in ticks {
             terminal.write(tick);
-            bridge.capture(terminal)?.encode(&mut packet)?;
+            let mut frame = bridge.capture(terminal)?;
+            frame.encode(&mut packet)?;
+            let mut pixels = Vec::new();
+            while frame.uploads.remaining() != 0 {
+                assert!(frame.uploads.read(
+                    terminal,
+                    &mut pixels,
+                    terax_vt::frame::PTY_CHUNK_BYTES
+                )?);
+                packet.extend_from_slice(&pixels);
+            }
             for chunk in terax_vt::frame::pty_chunks(&packet) {
                 let mut response = wire::ResponseBuilder::new();
                 response

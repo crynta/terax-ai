@@ -413,6 +413,23 @@ impl OutputQueue {
     }
 
     #[cfg(feature = "native-vt")]
+    pub fn cancel_native_capture(&self, capture: NativeCapture, now: Instant) {
+        let mut state = self.lock();
+        if self.is_closed()
+            || state
+                .native
+                .as_ref()
+                .is_none_or(|n| n.generation != capture.generation)
+        {
+            return;
+        }
+        // The hub may already be parked on the poll following this tick.
+        state.reset_native(true, now);
+        drop(state);
+        self.poke();
+    }
+
+    #[cfg(feature = "native-vt")]
     pub fn commit_native(
         &self,
         capture: NativeCapture,

@@ -168,3 +168,126 @@ fn identical_updates_send_no_native_frame_but_rows_cursor_modes_and_events_still
         "ACK alone has no damage"
     );
 }
+
+fn picture(width: u32, height: u32) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    let size = (width * height * 4) as usize;
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&vec![83; size])
+        .unwrap();
+    format!(
+        "\x07\x1b_Ga=T,i=7,f=100,c=20,r=8;{}\x1b\\",
+        STANDARD.encode(png)
+    )
+}
+
+fn start_picture(command: &str) -> (NativeModel, OutputQueue) {
+    let mut model = NativeModel::new(80, 24, None, false).unwrap();
+    model.resize(80, 24, 800, 480).unwrap();
+    let queue = OutputQueue::new(None);
+    queue.enable_native();
+    queue.set_native_visible(true, Instant::now());
+    let reply = model.feed(command.as_bytes(), &queue);
+    assert!(
+        reply.ends_with(b";OK\x1b\\"),
+        "{}",
+        String::from_utf8_lossy(&reply)
+    );
+    model.capture(&queue, false).unwrap();
+    (model, queue)
+}
+
+#[test]
+fn large_picture_stages_one_window_and_retires_events_only_after_pixels() {
+    use crate::modules::pty::output::MAX_IN_FLIGHT_BYTES;
+    let (mut model, queue) = start_picture(&picture(2660, 1520));
+    let size = 2660 * 1520 * 4;
+    let start = Instant::now();
+    let mut peak = 0;
+    let mut seen = 0;
+    let mut parts = 0;
+    loop {
+        queue.native_control(Instant::now(), Focused, |_| true);
+        let state = queue.summary();
+        peak = peak.max(state.pending_len + state.in_flight_bytes);
+        assert!(peak <= MAX_IN_FLIGHT_BYTES);
+        let mut bytes = Vec::new();
+        let Some((offset, n)) = queue.take_into(&mut bytes, usize::MAX, Instant::now()) else {
+            break;
+        };
+        if offset == 0 {
+            assert_eq!(
+                u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize,
+                n
+            );
+            assert_eq!(model.event_delivery.unwrap().0, (n + size) as u64);
+        } else {
+            assert!(bytes.iter().all(|&b| b == 83));
+            seen += n;
+            parts += 1;
+        }
+        queue.acknowledge(offset + n as u64).unwrap();
+        model.capture(&queue, false).unwrap();
+        assert_eq!(model.events.len(), usize::from(seen < size));
+    }
+    assert_eq!(seen, size);
+    println!(
+        "2660x1520, {parts} stages, peak pending+flight {peak} bytes, including byte checks {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn slow_panes_cannot_accumulate_uploads_and_stale_pixels_are_discarded() {
+    use crate::modules::pty::{
+        output::{MAX_BUFFERED_BYTES, MAX_IN_FLIGHT_BYTES},
+        queue::NativeControl,
+    };
+    let command = picture(800, 800);
+    let mut panes = [start_picture(&command), start_picture(&command)];
+    for (model, queue) in &mut panes {
+        let now = Instant::now();
+        queue.native_control(now, Focused, |_| true);
+        let mut bytes = Vec::new();
+        let (_, n) = queue.take_into(&mut bytes, usize::MAX, now).unwrap();
+        queue.acknowledge(n as u64).unwrap();
+        model.capture(queue, false).unwrap();
+        let (_, n) = queue.take_into(&mut bytes, usize::MAX, now).unwrap();
+        assert_eq!(n, MAX_IN_FLIGHT_BYTES);
+        for _ in 0..4 {
+            model.capture(queue, false).unwrap();
+        }
+        let state = queue.summary();
+        assert_eq!(
+            state.pending_len + state.in_flight_bytes,
+            MAX_BUFFERED_BYTES
+        );
+        assert!(queue.take_into(&mut bytes, 1, now).is_none());
+    }
+    let [(model, queue), (_, hidden)] = &mut panes;
+    hidden.set_native_visible(false, Instant::now());
+    assert_eq!(hidden.summary().pending_len, 0);
+    assert_eq!(hidden.summary().in_flight_bytes, 0);
+    queue.acknowledge(queue.summary().sent).unwrap();
+    let mut bytes = Vec::new();
+    queue
+        .take_into(&mut bytes, usize::MAX, Instant::now())
+        .unwrap();
+    model.feed(b"\x1b_Ga=T,i=7,s=1,v=1,f=24;AAAA\x1b\\", queue);
+    model.capture(queue, false).unwrap();
+    assert_eq!(queue.summary().pending_len, 0);
+    let mut reset = false;
+    queue.native_control(Instant::now(), Focused, |control| {
+        reset |= matches!(control, NativeControl::Reset(_));
+        true
+    });
+    assert!(reset);
+    model.capture(queue, false).unwrap();
+    assert_eq!(model.uploads.remaining(), 3);
+    assert_eq!(model.events.len(), 1);
+}

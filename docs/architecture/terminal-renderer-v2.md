@@ -86,6 +86,49 @@ The adapted backend borrows `frame.cells` from WASM memory. Upload before any ot
   device pixels and sample with `textureLoad` (no filtering). The left-overhang
   clip against a different background is kept.
 
+## Native terminal pictures
+
+Native panes accept Kitty direct transmissions. Ghostty parses the data and
+resolves normal and Unicode placements in device pixels. File, temporary file
+and shared memory transfers stay disabled, including for local shells. The
+adapted WASM fallback has no image renderer input.
+
+The PNG callback accepts the first frame up to 6,000,000 pixels, 6,144 per edge
+and 25 MiB of PNG input. It checks dimensions and reserves the output before
+decoding. A Kitty command and an individual graphics allocation are each
+limited to 32 MiB. Ghostty stores up to 96 MiB per screen. Across terminals the
+allocator reserves at most 512 MiB for allocations made while processing APC
+data, including partial transfers. Decoder scratch, presentation buffers and
+GPU textures are separate. Decode runs under the pane lock. The reader releases
+the fair lock at each APC end so queued keystrokes can run between pictures.
+
+TVT flag bit 2 adds binary upload descriptors (handle, width, height, byte
+length), live handles and ordered placement records after the rows. The
+12 MiB packet limit still includes the metadata trailer. Pixel bytes follow
+the packet in descriptor order on the same [PTY stream](pty-transport-v2.md).
+The native model retains image ids, generations and a byte offset. Each tick
+copies at most one 1 MiB window from Ghostty into the drained queue. A changed
+generation or inactive screen triggers a stream reset. The receiver fills each
+bitmap in place, discards incomplete transfers on reset or hide, and presents
+rows, events and placements together only after the final byte. Event delivery
+is credited at that offset. A follow-up capture picks up intervening writes.
+
+Both surfaces load the picture pass on first use and cache textures by bitmap
+identity. A placement may appear below backgrounds, below glyphs or above text.
+Scrolling back reuses the same generation. Removing a bitmap or releasing a
+surface frees its textures. Unicode placeholder cells are omitted from text.
+When Ghostty cannot resolve a picture, a shared tile fills its cells. For
+ordinary placements without placeholder cells, the fallback uses at most 512
+bytes of display fields and the most recent 1,024 tracked positions. Dimensions
+are approximate if a program supplies no size.
+
+The temporary `direct_images` integration in `pty/shell_init.rs` enables
+`CLAUDE_CODE_FORCE_TERMINAL_IMAGES` only for direct `claude` calls through
+a native Bash, Zsh or fish shell with an interactive TTY. It preserves user
+values, aliases and functions and skips multiplexer and SSH indicators.
+Descendants of that command can inherit its environment. Thumbnail preferences
+and the terminal identity are unchanged.
+
 ## Pixel-exact geometry
 
 Fonts are measured at `size * ratio`; the device cell is

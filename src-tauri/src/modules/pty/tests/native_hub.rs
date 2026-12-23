@@ -255,3 +255,57 @@ fn occlusion_discards_pending_native_chunks_and_show_requests_a_single_full_fram
     harness.step();
     assert_eq!(harness.frames(), [(1, format!("native@{sent}+16"))]);
 }
+
+#[test]
+fn replacing_a_picture_wakes_the_only_held_poll_before_the_keepalive() {
+    use crate::modules::pty::native::NativeModel;
+
+    let mut h = Harness::new();
+    let token = h.open();
+    let wake = Arc::new(Wake::default());
+    let queue = Arc::new(OutputQueue::new(Some(wake.clone())));
+    queue.enable_native();
+    h.core.apply(
+        Command::Register {
+            id: 1,
+            label: h.label(),
+            queue: queue.clone(),
+            class: PresentationClass::Focused,
+        },
+        h.now,
+    );
+    h.attach(token, &[1]);
+    assert_eq!(h.frames(), [(1, "reset@0".into()), (1, "dirty".into())]);
+
+    let mut model = NativeModel::new(40, 8, None, false).unwrap();
+    model.resize(40, 8, 400, 160).unwrap();
+    model.feed(b"\x1b_Ga=T,i=7,f=24,s=1,v=1;AAAA\x1b\\", &queue);
+    model.capture(&queue, false).unwrap();
+    h.now = Instant::now();
+    h.poll(token, &[]);
+    let end = queue.summary().sent;
+    assert_eq!(h.frames(), [(1, format!("native@0+{end}"))]);
+    h.poll(token, &[ack(1, end)]);
+    assert_eq!(h.frames(), [(1, "dirty".into())]);
+
+    // The page repolls before serving the tick. Drain earlier notifications
+    // so only the stale upload can wake the sleeping hub.
+    h.poll(token, &[]);
+    assert_eq!(h.step(), Some(h.now + KEEPALIVE));
+    assert!(h.frames().is_empty());
+    model.feed(b"\x1b_Ga=T,i=7,f=24,s=1,v=1;/wAA\x1b\\", &queue);
+    wake.wait(Some(Duration::ZERO));
+    model.capture(&queue, false).unwrap();
+    let start = Instant::now();
+    wake.wait(Some(Duration::from_secs(2)));
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "stale upload did not wake the hub"
+    );
+    h.now = Instant::now();
+    h.step();
+    assert_eq!(
+        h.frames(),
+        [(1, format!("reset@{end}")), (1, "dirty".into())]
+    );
+}

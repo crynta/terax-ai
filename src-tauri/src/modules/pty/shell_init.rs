@@ -69,6 +69,53 @@ pub fn build_command(
     }
 }
 
+/// Temporary until Claude accepts our direct Kitty probe. Remove this
+/// opt-in to retire the shim. Never set Claude variables on the PTY itself.
+pub(super) fn direct_images(cmd: &mut CommandBuilder, native: bool) {
+    cmd.env_remove("TERAX_DIRECT_IMAGES");
+    if !native {
+        return;
+    }
+    let Some(program) = cmd.get_argv().first() else {
+        return;
+    };
+    match std::path::Path::new(program)
+        .file_name()
+        .and_then(|s| s.to_str())
+    {
+        Some("zsh" | "bash" | "bash.exe") => cmd.env("TERAX_DIRECT_IMAGES", "1"),
+        #[cfg(unix)]
+        Some("fish") => {
+            cmd.arg("-C");
+            cmd.arg(include_str!("scripts/claude-images.fish"));
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_native_integrated_shells_opt_in() {
+    for (shell, native, enabled) in [
+        ("zsh", true, true),
+        ("bash", true, true),
+        ("bash", false, false),
+        ("wsl.exe", true, false),
+        ("ssh", true, false),
+        ("tmux", true, false),
+    ] {
+        let mut cmd = CommandBuilder::new(shell);
+        cmd.env("TERAX_DIRECT_IMAGES", "1");
+        cmd.env("CLAUDE_CODE_FORCE_TERMINAL_IMAGES", "0");
+        direct_images(&mut cmd, native);
+        assert_eq!(cmd.get_env("TERAX_DIRECT_IMAGES").is_some(), enabled);
+        assert_eq!(
+            cmd.get_env("CLAUDE_CODE_FORCE_TERMINAL_IMAGES"),
+            Some(std::ffi::OsStr::new("0"))
+        );
+    }
+}
+
 /// Preserve the shell behind the WSL launcher for shell-specific input quoting.
 pub fn launched_shell(cmd: &mut CommandBuilder) -> String {
     let program = cmd
@@ -261,8 +308,16 @@ mod unix {
     const ZSHENV: &str = include_str!("scripts/zshenv.zsh");
     const ZPROFILE: &str = include_str!("scripts/zprofile.zsh");
     const ZLOGIN: &str = include_str!("scripts/zlogin.zsh");
-    const ZSHRC: &str = include_str!("scripts/zshrc.zsh");
-    const BASHRC: &str = include_str!("scripts/bashrc.bash");
+    const ZSHRC: &str = concat!(
+        include_str!("scripts/zshrc.zsh"),
+        "\n",
+        include_str!("scripts/claude-images.sh")
+    );
+    const BASHRC: &str = concat!(
+        include_str!("scripts/bashrc.bash"),
+        "\n",
+        include_str!("scripts/claude-images.sh")
+    );
     const FISH_INIT: &str = include_str!("scripts/init.fish");
 
     pub enum Shell {
@@ -930,7 +985,12 @@ mod windows {
         let dir = integration_root()?.join("bash");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         let rc = dir.join("bashrc");
-        write_if_changed(&rc, &normalize_script(super::bashrc_script()))?;
+        let script = [
+            super::bashrc_script(),
+            include_str!("scripts/claude-images.sh"),
+        ]
+        .join("\n");
+        write_if_changed(&rc, &normalize_script(&script))?;
         Ok(rc)
     }
 

@@ -136,7 +136,7 @@ pub struct Session {
 #[cfg(feature = "native-vt")]
 struct NativePane {
     id: u32,
-    model: Mutex<Option<NativeModel>>,
+    model: parking_lot::FairMutex<Option<NativeModel>>,
     output: Arc<OutputQueue>,
     killer: Arc<Mutex<Box<dyn ChildKiller + Send + Sync>>>,
     #[cfg(unix)]
@@ -152,7 +152,7 @@ impl NativePane {
     ) -> Result<T, String> {
         // Catch while holding the guard so an unwind cannot poison it. Removing
         // the model under that same guard prevents any subsequent Ghostty call.
-        let mut slot = self.model.lock().unwrap();
+        let mut slot = self.model.lock();
         let model = slot.as_mut().ok_or("Native terminal failed")?;
         let result = catch_native(|| run(model));
         let error = if model.terminal.callback_panicked() {
@@ -569,7 +569,11 @@ pub fn spawn(
             pixel_width: 0,
             pixel_height: 0,
         },
-        move || shell_init::build_command(cwd, workspace, blocks, shell, control),
+        move || {
+            let mut cmd = shell_init::build_command(cwd, workspace, blocks, shell, control)?;
+            shell_init::direct_images(&mut cmd, native_vt);
+            Ok(cmd)
+        },
     )
 }
 
@@ -648,7 +652,7 @@ pub(super) fn spawn_with(
         output.enable_native();
         Arc::new(NativePane {
             id,
-            model: Mutex::new(Some(native)),
+            model: parking_lot::FairMutex::new(Some(native)),
             output: output.clone(),
             killer: killer.clone(),
             #[cfg(unix)]
@@ -757,10 +761,19 @@ pub(super) fn spawn_with(
                         });
                         #[cfg(feature = "native-vt")]
                         if let Some(native) = &native {
-                            let _ = native.run("parse output", |model| {
-                                queue_reply(&input, model.feed(read, &output_r));
-                                Ok(())
-                            });
+                            // At most one APC completion per lock acquisition. The
+                            // fair lock admits queued keys before the next decode.
+                            let mut remaining = read;
+                            while !remaining.is_empty() {
+                                let Ok(consumed) = native.run("parse output", |model| {
+                                    let (n, replies) = model.feed_step(remaining, &output_r);
+                                    queue_reply(&input, replies);
+                                    Ok(n)
+                                }) else {
+                                    break;
+                                };
+                                remaining = &remaining[consumed..];
+                            }
                             continue;
                         }
                         let chunk: &[u8] = if da_filter.passes_through(read) {

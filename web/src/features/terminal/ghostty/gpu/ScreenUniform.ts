@@ -1,4 +1,5 @@
 import {
+  SCREEN_FLAG_BELOW_BACKGROUND,
   SCREEN_FLAG_CURSOR_BLOCK,
   SCREEN_FLAG_SEARCH_ACTIVE,
   SCREEN_FLAG_SELECTION_ACTIVE,
@@ -35,6 +36,7 @@ export type ScreenUniformState = {
    */
   readonly shiftY: number;
   readonly textBlinkVisible: boolean;
+  readonly belowBackground?: boolean;
   readonly searchActive: boolean;
   readonly cursor: CursorRect | null;
   readonly cursorColor: readonly [number, number, number];
@@ -52,21 +54,16 @@ export type ScreenUniformState = {
 
 /** Packs the shader's `Screen` uniform and detects changes without allocating. */
 export class ScreenUniform {
-  private readonly buffer = new ArrayBuffer(SCREEN_UNIFORM_BYTES);
-  private readonly floats = new Float32Array(this.buffer);
-  private readonly uints = new Uint32Array(this.buffer);
-  private readonly ints = new Int32Array(this.buffer);
-  private readonly uploaded = new Uint32Array(SCREEN_UNIFORM_BYTES / 4);
-  private hasUploaded = false;
-
-  get data(): Float32Array {
-    return this.floats;
-  }
+  readonly data = new Float32Array(SCREEN_UNIFORM_BYTES / 4);
+  readonly #uints = new Uint32Array(this.data.buffer);
+  readonly #ints = new Int32Array(this.data.buffer);
+  readonly #uploaded = new Uint32Array(this.data.length);
+  #hasUploaded = false;
 
   pack(state: ScreenUniformState): void {
-    const floats = this.floats;
-    const uints = this.uints;
-    const ints = this.ints;
+    const floats = this.data;
+    const uints = this.#uints;
+    const ints = this.#ints;
     uints.fill(0);
     floats[SCREEN_OFFSET.viewportSize / 4] = state.viewport.width;
     floats[SCREEN_OFFSET.viewportSize / 4 + 1] = state.viewport.height;
@@ -80,7 +77,7 @@ export class ScreenUniform {
     uints[SCREEN_OFFSET.cellSize / 4 + 1] = state.cellHeight;
     uints[SCREEN_OFFSET.dims / 4] = state.cols;
     uints[SCREEN_OFFSET.dims / 4 + 1] = state.rows;
-    let flags = 0;
+    let flags = state.belowBackground ? SCREEN_FLAG_BELOW_BACKGROUND : 0;
     if (state.textBlinkVisible) flags |= SCREEN_FLAG_TEXT_BLINK_VISIBLE;
     if (state.searchActive) flags |= SCREEN_FLAG_SEARCH_ACTIVE;
     if (state.selection.active) flags |= SCREEN_FLAG_SELECTION_ACTIVE;
@@ -116,27 +113,25 @@ export class ScreenUniform {
     uints[SCREEN_OFFSET.decoration / 4 + 3] = state.leftOverhangPadding;
     floats[SCREEN_OFFSET.contrast / 4] = state.contrast.enhancedContrast;
     floats[SCREEN_OFFSET.contrast / 4 + 1] = state.contrast.alphaCorrection;
-    for (let index = 0; index < DWRITE_GAMMA_RATIOS.length; index += 1) {
-      floats[SCREEN_OFFSET.gamma / 4 + index] = DWRITE_GAMMA_RATIOS[index];
-    }
+    floats.set(DWRITE_GAMMA_RATIOS, SCREEN_OFFSET.gamma / 4);
   }
 
   /** True if the packed state differs from what `markUploaded` last recorded. */
   changed(): boolean {
-    if (!this.hasUploaded) return true;
-    for (let index = 0; index < this.uints.length; index += 1) {
-      if (this.uints[index] !== this.uploaded[index]) return true;
+    if (!this.#hasUploaded) return true;
+    for (let index = 0; index < this.#uints.length; index += 1) {
+      if (this.#uints[index] !== this.#uploaded[index]) return true;
     }
     return false;
   }
 
   markUploaded(): void {
-    this.uploaded.set(this.uints);
-    this.hasUploaded = true;
+    this.#uploaded.set(this.#uints);
+    this.#hasUploaded = true;
   }
 
   invalidate(): void {
-    this.hasUploaded = false;
+    this.#hasUploaded = false;
   }
 }
 

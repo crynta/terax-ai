@@ -146,12 +146,14 @@ export class WebGlCellRenderer {
   };
   private uploadedRectangleBytes = 0;
   private backgroundGpuBytes = 0;
-  private readonly cursorVertices: RectangleVertices = {
+  readonly #overlayVertices: RectangleVertices = {
     attributes: new Float32Array(RECTANGLE_FLOATS * 4),
     count: 0,
   };
-  private readonly uploadedCursor = new Float32Array(RECTANGLE_FLOATS);
-  private uploadedCursorCount = -1;
+  #selectionRows = 0;
+  #overPictures = false;
+  #uploadedOverlay = new Float32Array(0);
+  #overlayCount = -1;
   private forcePresent = true;
   private lastTextBlinkVisible = true;
   private glyphInstanceCount = 0;
@@ -172,6 +174,8 @@ export class WebGlCellRenderer {
   private contextRecoveryCount = 0;
   private backingStoreResizeCount = 0;
   private blinkingRowCount = 0;
+  #pictures?: ReturnType<typeof import("../ImageRenderer").glImages>;
+  #loadingPictures?: object;
   private disposed = false;
   private onContextRestored: (() => void) | null = null;
   private onContextFailure: ((error: Error) => void) | null = null;
@@ -227,6 +231,9 @@ export class WebGlCellRenderer {
   }
 
   detach(): void {
+    this.#loadingPictures = undefined;
+    this.#pictures?.dispose();
+    this.#pictures = undefined;
     this.canvas.remove();
     this.onContextRestored = null;
     this.onContextFailure = null;
@@ -285,6 +292,29 @@ export class WebGlCellRenderer {
     ) {
       return false;
     }
+    const images = frame.model.images;
+    if (images && !this.#pictures) {
+      // The surface already consumed damage. Rebuild once the image pass is ready.
+      this.forceFullRedraw = true;
+      if (!this.#loadingPictures) {
+        const request = {};
+        this.#loadingPictures = request;
+        void import("../ImageRenderer")
+          .then(({ glImages }) => {
+            if (this.#loadingPictures !== request) return;
+            if (!this.disposed && !this.contextLost && frame.model.images) {
+              this.#pictures = glImages(this.gl, createProgram);
+              this.onContextRestored?.();
+            }
+            this.#loadingPictures = undefined;
+          })
+          .catch((error) => {
+            if (this.#loadingPictures === request)
+              this.onContextFailure?.(error);
+          });
+      }
+      return false;
+    }
     const backingStoreChanged = this.backingStore.commit();
     if (backingStoreChanged) this.backingStoreResizeCount += 1;
     if (backingStoreChanged || this.viewportDirty) {
@@ -299,10 +329,16 @@ export class WebGlCellRenderer {
       this.forceFullRedraw = true;
     }
 
+    const overPictures = !!images?.placements.length;
+    if (overPictures !== this.#overPictures) {
+      this.#overPictures = overPictures;
+      if (frame.selection || this.#selectionRows) this.forceFullRedraw = true;
+    }
     const damage = this.forceFullRedraw
       ? { kind: "full" as const }
       : frame.damage;
     if (damage.kind !== "none") this.updateModel(frame, damage);
+    if (this.#pictures?.update(images)) this.forcePresent = true;
     const cursorChanged = this.updateCursor(frame);
     const blinkChanged =
       this.hasBlinkingCells &&
@@ -314,7 +350,7 @@ export class WebGlCellRenderer {
       !this.forcePresent
     )
       return false;
-    this.draw(frame.textBlinkVisible);
+    this.draw(frame);
     this.forcePresent = false;
     this.lastTextBlinkVisible = frame.textBlinkVisible;
     this.forceFullRedraw = false;
@@ -327,7 +363,8 @@ export class WebGlCellRenderer {
   }
 
   resetModel(): void {
-    this.uploadedCursorCount = -1;
+    this.#overlayCount = -1;
+    this.#uploadedOverlay = new Float32Array(0);
     this.forceFullRedraw = true;
     resetGlyphGrid(this.glyphAttributes, this.cols, this.rows);
     const cells = this.cols * this.rows;
@@ -365,8 +402,8 @@ export class WebGlCellRenderer {
         this.rectangleRows.byteLength +
         this.rectangleDirtyRows.byteLength +
         this.rectangleScratch.attributes.byteLength +
-        this.cursorVertices.attributes.byteLength +
-        this.uploadedCursor.byteLength,
+        this.#overlayVertices.attributes.byteLength +
+        this.#uploadedOverlay.byteLength,
       gpuBufferBytes:
         this.glyphGpuCapacity * GLYPH_FLOATS * 4 + this.backgroundGpuBytes,
       canvasColorBytes: this.disposed
@@ -387,6 +424,8 @@ export class WebGlCellRenderer {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.#pictures?.dispose();
+    this.#pictures = undefined;
     this.clearContextRestoreTimer();
     this.canvas.removeEventListener("webglcontextlost", this.handleContextLost);
     this.canvas.removeEventListener(
@@ -413,7 +452,7 @@ export class WebGlCellRenderer {
     this.rectangleDirtyRows = new Uint8Array(0);
     this.rectangleScratch.attributes = new Float32Array(0);
     this.backgroundGpuBytes = 0;
-    this.cursorVertices.attributes = new Float32Array(0);
+    this.#overlayVertices.attributes = new Float32Array(0);
     this.glyphGpuCapacity = 0;
     this.cellCapacity = 0;
     this.onContextRestored = null;
@@ -423,6 +462,7 @@ export class WebGlCellRenderer {
   private readonly handleContextLost = (event: Event): void => {
     event.preventDefault();
     this.contextLost = true;
+    this.#pictures = undefined;
     this.clearContextRestoreTimer();
     this.contextRestoreTimer = window.setTimeout(() => {
       this.contextRestoreTimer = null;
@@ -440,7 +480,8 @@ export class WebGlCellRenderer {
     this.glyphGpuCapacity = 0;
     this.backgroundGpuBytes = 0;
     this.resources = this.createResources();
-    this.uploadedCursorCount = -1;
+    this.#overlayCount = -1;
+    this.#uploadedOverlay = new Float32Array(0);
     if (this.profile) {
       this.atlas = new WebGlGlyphAtlas(
         this.gl,
@@ -486,6 +527,34 @@ export class WebGlCellRenderer {
     if (!stable) throw new Error("Visible glyphs exceed the atlas budget");
     if (rectanglesChanged) this.buildBackgrounds(damage.kind === "full");
     this.uploadGlyphs(ranges);
+    // Composite the selection and cursor together between the image and glyph passes.
+    this.#selectionRows = 0;
+    if (
+      this.#overPictures &&
+      this.#pictures &&
+      frame.selection &&
+      this.profile
+    ) {
+      const { color, alpha } = this.profile.theme.selection;
+      const tint = this.packRgb(color);
+      this.#pictures.selection(
+        frame,
+        this.widths,
+        this.cols,
+        this.rows,
+        (x, y, width) =>
+          this.writeRectangle(
+            this.#overlayVertices,
+            this.#selectionRows++,
+            x,
+            y,
+            width,
+            1,
+            tint,
+            alpha,
+          ),
+      );
+    }
   }
 
   private buildRows(
@@ -504,6 +573,7 @@ export class WebGlCellRenderer {
       let rowHasBlinkingCell = false;
       let rowRectanglesChanged = false;
       let previousBackground = this.packRgb(this.profile.theme.background);
+      let previousSelected = false;
       for (let column = 0; column < this.cols; column += 1) {
         const cellIndex = row * this.cols + column;
         const glyphIndex = cellIndex * GLYPH_FLOATS;
@@ -539,10 +609,10 @@ export class WebGlCellRenderer {
               ? SEARCH_ACTIVE_MATCH_BACKGROUND
               : SEARCH_MATCH_BACKGROUND;
         }
-        if (
-          frame.selection &&
-          selectionBoundsContain(frame.selection, viewportOrigin + row, column)
-        ) {
+        const selected =
+          !!frame.selection &&
+          selectionBoundsContain(frame.selection, viewportOrigin + row, column);
+        if (selected && !this.#overPictures) {
           background = blendPackedRgb(
             background,
             this.packRgb(this.profile.theme.selection.color),
@@ -595,9 +665,10 @@ export class WebGlCellRenderer {
             foreground,
             ((flags & CellFlags.FAINT) !== 0 ? 0.5 : 1) *
               ((flags & CellFlags.BLINK) !== 0 ? -1 : 1),
-            previousBackground !== background,
+            previousBackground !== background || previousSelected !== selected,
           );
         }
+        previousSelected = selected;
         previousBackground = background;
       }
       if (rowRectanglesChanged) this.rectangleDirtyRows[row] = 1;
@@ -805,11 +876,11 @@ export class WebGlCellRenderer {
   }
 
   private updateCursor(frame: WebGlRendererFrame): boolean {
-    const vertices = this.cursorVertices;
-    vertices.count = 0;
+    const vertices = this.#overlayVertices;
+    vertices.count = this.#selectionRows;
     this.blockCount = 0;
     if (!this.profile || !frame.cursorVisible) {
-      return this.uploadCursor();
+      return this.#uploadOverlay();
     }
     const cursor = frame.model.cursor();
     if (
@@ -819,16 +890,25 @@ export class WebGlCellRenderer {
       cursor.y < 0 ||
       cursor.y >= this.rows
     ) {
-      return this.uploadCursor();
+      return this.#uploadOverlay();
     }
 
     const color = this.packRgb(this.profile.theme.cursor);
     if (cursor.style === "bar") {
-      this.writeRectangle(vertices, 0, cursor.x, cursor.y, 0.12, 1, color, 1);
+      this.writeRectangle(
+        vertices,
+        vertices.count,
+        cursor.x,
+        cursor.y,
+        0.12,
+        1,
+        color,
+        1,
+      );
     } else if (cursor.style === "underline") {
       this.writeRectangle(
         vertices,
-        0,
+        vertices.count,
         cursor.x,
         cursor.y + 0.88,
         1,
@@ -846,7 +926,7 @@ export class WebGlCellRenderer {
       );
       this.writeRectangle(
         vertices,
-        0,
+        vertices.count,
         span.start,
         cursor.y,
         span.count,
@@ -858,21 +938,29 @@ export class WebGlCellRenderer {
       this.blockRow = cursor.y;
       this.blockCount = span.count;
     }
-    vertices.count = 1;
-    return this.uploadCursor();
+    vertices.count++;
+    return this.#uploadOverlay();
   }
 
-  private uploadCursor(): boolean {
-    const vertices = this.cursorVertices;
+  #uploadOverlay(): boolean {
+    const vertices = this.#overlayVertices;
     const length = vertices.count * RECTANGLE_FLOATS;
-    let changed = this.uploadedCursorCount !== vertices.count;
-    for (let index = 0; index < length && !changed; index++)
-      changed = this.uploadedCursor[index] !== vertices.attributes[index];
-    if (!changed) return false;
-    this.uploadedCursorCount = vertices.count;
-    if (length) {
-      this.uploadedCursor.set(vertices.attributes.subarray(0, length));
-      this.uploadRectangles(vertices, this.resources?.cursorBuffer ?? null);
+    const previous = this.#overlayCount;
+    this.#overlayCount = vertices.count;
+    // The cursor is last. Blinking can reuse the same selection prefix.
+    if (previous >= 0 && length <= this.#uploadedOverlay.length) {
+      let i = 0;
+      while (i < length && this.#uploadedOverlay[i] === vertices.attributes[i])
+        i++;
+      if (i === length) return previous !== vertices.count;
+    }
+    if (length && this.resources) {
+      if (this.#uploadedOverlay.length !== length)
+        this.#uploadedOverlay = new Float32Array(length);
+      this.#uploadedOverlay.set(vertices.attributes.subarray(0, length));
+      const gl = this.gl;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.resources.cursorBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, this.#uploadedOverlay, gl.DYNAMIC_DRAW);
     }
     return true;
   }
@@ -910,20 +998,7 @@ export class WebGlCellRenderer {
     this.glyphInstanceCount = this.cols * this.rows;
   }
 
-  private uploadRectangles(
-    vertices: RectangleVertices,
-    buffer: WebGLBuffer | null,
-  ): void {
-    if (!buffer || vertices.count === 0) return;
-    this.gl.bindBuffer(this.gl.ARRAY_BUFFER, buffer);
-    this.gl.bufferData(
-      this.gl.ARRAY_BUFFER,
-      vertices.attributes.subarray(0, vertices.count * RECTANGLE_FLOATS),
-      this.gl.DYNAMIC_DRAW,
-    );
-  }
-
-  private draw(textBlinkVisible: boolean): void {
+  private draw(frame: WebGlRendererFrame): void {
     const resources = this.resources;
     const profile = this.profile;
     const atlas = this.atlas;
@@ -939,6 +1014,7 @@ export class WebGlCellRenderer {
       1,
     );
     gl.clear(gl.COLOR_BUFFER_BIT);
+    this.drawPictures(0);
 
     gl.disable(gl.BLEND);
     this.drawRectangles(
@@ -946,14 +1022,15 @@ export class WebGlCellRenderer {
       resources.backgroundVao,
       this.backgroundVertices.count,
     );
+    this.drawPictures(1);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     this.drawRectangles(
       resources.colorProgram,
       resources.cursorVao,
-      this.cursorVertices.count,
+      this.#overlayVertices.count,
     );
 
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(resources.glyphProgram.value);
     gl.bindVertexArray(resources.glyphVao);
     gl.uniformMatrix4fv(
@@ -971,7 +1048,7 @@ export class WebGlCellRenderer {
     gl.uniform1i(resources.glyphProgram.colorAtlas, 1);
     gl.uniform1i(
       resources.glyphProgram.textBlinkVisible,
-      textBlinkVisible ? 1 : 0,
+      frame.textBlinkVisible ? 1 : 0,
     );
     gl.uniform4f(
       resources.glyphProgram.cursor,
@@ -1012,6 +1089,17 @@ export class WebGlCellRenderer {
       gl.UNSIGNED_BYTE,
       0,
       this.glyphInstanceCount,
+    );
+    this.drawPictures(2);
+  }
+
+  private drawPictures(layer: number) {
+    this.#pictures?.draw(
+      layer,
+      this.gridWidth,
+      this.gridHeight,
+      this.cols,
+      this.rows,
     );
   }
 
