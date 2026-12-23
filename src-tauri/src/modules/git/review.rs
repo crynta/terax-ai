@@ -21,9 +21,7 @@ use crate::modules::git::plumbing::{
     empty_tree, git_dir, head_commit_opt, lock_for_repo, open_worktree, os_args, relative_spec,
     resolve_commit, resolve_commit_opt, run, run_ok, stdout_text, verify_tree,
 };
-use crate::modules::git::process::{
-    decode_text, ensure_success, run_git_capped, run_git_with, RunOptions,
-};
+use crate::modules::git::process::{decode_text, ensure_success, run_git_with, RunOptions};
 use crate::modules::git::types::{GitOutput, TextSource, DEFAULT_TIMEOUT_SECS, MAX_OUTPUT_BYTES};
 use crate::modules::git::utils::ResolvedGitDirectory;
 use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
@@ -47,6 +45,8 @@ pub use terax_state::review::{
 #[derive(Debug, Clone)]
 pub struct ResolvedScope {
     pub diff_args: Vec<OsString>,
+    tree_attributes: bool,
+    checkpoint_info: Option<std::path::PathBuf>,
     pub from: DiffSide,
     pub to: DiffSide,
     pub untracked: bool,
@@ -60,6 +60,8 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
             let base = head_or_empty(repo)?;
             Ok(ResolvedScope {
                 diff_args: os_args([base.as_str()]),
+                tree_attributes: false,
+                checkpoint_info: None,
                 from: rev(base),
                 to: DiffSide::Worktree { tree: None },
                 untracked: true,
@@ -70,6 +72,8 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
             let base = head_or_empty(repo)?;
             Ok(ResolvedScope {
                 diff_args: os_args(["--cached", base.as_str()]),
+                tree_attributes: false,
+                checkpoint_info: None,
                 from: rev(base),
                 to: DiffSide::Index,
                 untracked: false,
@@ -78,6 +82,8 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
         }
         GitDiffScope::Unstaged => Ok(ResolvedScope {
             diff_args: Vec::new(),
+            tree_attributes: false,
+            checkpoint_info: None,
             from: DiffSide::Index,
             to: DiffSide::Worktree { tree: None },
             untracked: true,
@@ -94,6 +100,8 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
             })?;
             Ok(ResolvedScope {
                 diff_args: os_args([mb.as_str(), head_id.as_str()]),
+                tree_attributes: super::process::git_capabilities(&repo.workspace)?.tree_attributes,
+                checkpoint_info: None,
                 from: rev(mb.clone()),
                 to: rev(head_id),
                 untracked: false,
@@ -124,6 +132,8 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
             };
             Ok(ResolvedScope {
                 diff_args: os_args([base.as_str(), id.as_str()]),
+                tree_attributes: super::process::git_capabilities(&repo.workspace)?.tree_attributes,
+                checkpoint_info: None,
                 from: rev(base),
                 to: rev(id),
                 untracked: false,
@@ -131,18 +141,33 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
             })
         }
         GitDiffScope::Checkpoint { from, to } => {
-            if matches!(from, CheckpointEndpoint::Worktree { .. })
-                && matches!(to, CheckpointEndpoint::Worktree { .. })
+            if matches!(from, CheckpointEndpoint::Worktree { tree: None })
+                && matches!(to, CheckpointEndpoint::Worktree { tree: None })
             {
                 return Err(GitError::command(
                     "git diff",
                     "both ends of the checkpoint range are the working tree",
                 ));
             }
+            let tree_attributes =
+                super::process::git_capabilities(&repo.workspace)?.tree_attributes;
+            if !tree_attributes {
+                return Err(GitError::Unsupported(
+                    "Stable checkpoint comparisons require Git 2.41 or newer.",
+                ));
+            }
+            if repo.workspace.is_wsl() {
+                return Err(GitError::Unsupported(
+                    "Checkpoint attributes cannot be isolated in WSL.",
+                ));
+            }
+            let info = super::plumbing::common_dir(repo)?.join("info");
             let (from_arg, from_side) = resolve_endpoint(repo, from)?;
             let (to_arg, to_side) = resolve_endpoint(repo, to)?;
             Ok(ResolvedScope {
                 diff_args: os_args([from_arg.as_str(), to_arg.as_str()]),
+                tree_attributes,
+                checkpoint_info: Some(info),
                 from: from_side,
                 to: to_side,
                 untracked: false,
@@ -221,7 +246,82 @@ pub fn merge_base(
     merge_base_of(&repo, &a, &b)
 }
 
-fn diff_command(flags: &[&str], scope: &ResolvedScope, pathspecs: &[String]) -> Vec<OsString> {
+const UNSTABLE_ATTRIBUTES: &str = "Repository attributes prevent a stable checkpoint comparison.";
+
+// Git reads info/attributes even with --attr-source. Never open a link or
+// special file. Check both timestamps to catch transient edits and renames.
+fn attribute_stamp(info: &Path) -> Result<[Option<std::time::SystemTime>; 2]> {
+    let mut stamps = [None; 2];
+    for (i, path) in [info.to_owned(), info.join("attributes")]
+        .iter()
+        .enumerate()
+    {
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => return Err(GitError::Unsupported(UNSTABLE_ATTRIBUTES)),
+        };
+        if (i == 0 && !meta.is_dir()) || (i == 1 && (!meta.is_file() || meta.len() != 0)) {
+            return Err(GitError::Unsupported(UNSTABLE_ATTRIBUTES));
+        }
+        stamps[i] = Some(meta.modified()?);
+    }
+    Ok(stamps)
+}
+
+struct ReviewCommand<'a> {
+    args: Vec<OsString>,
+    checkpoint_info: Option<&'a Path>,
+}
+
+impl From<Vec<OsString>> for ReviewCommand<'_> {
+    fn from(args: Vec<OsString>) -> Self {
+        Self {
+            args,
+            checkpoint_info: None,
+        }
+    }
+}
+
+fn run_git_capped<'a>(
+    workspace: &WorkspaceEnv,
+    cwd: Option<&str>,
+    command: impl Into<ReviewCommand<'a>>,
+    timeout_secs: u64,
+    stdout_cap: usize,
+) -> Result<GitOutput> {
+    let ReviewCommand {
+        mut args,
+        checkpoint_info,
+    } = command.into();
+    let Some(info) = checkpoint_info else {
+        return super::process::run_git_capped(workspace, cwd, args, timeout_secs, stdout_cap);
+    };
+    let before = attribute_stamp(info)?;
+    args.splice(0..0, os_args(["-c", "core.attributesFile="]));
+    let output = super::process::run_git_full(
+        workspace,
+        cwd,
+        args,
+        timeout_secs,
+        stdout_cap,
+        true,
+        RunOptions {
+            env: vec![("GIT_ATTR_NOSYSTEM".into(), "1".into())],
+            ..Default::default()
+        },
+    )?;
+    if attribute_stamp(info)? != before {
+        return Err(GitError::Unsupported(UNSTABLE_ATTRIBUTES));
+    }
+    Ok(output)
+}
+
+fn diff_command<'a>(
+    flags: &[&str],
+    scope: &'a ResolvedScope,
+    pathspecs: &[String],
+) -> ReviewCommand<'a> {
     let mut args = os_args([
         "--literal-pathspecs",
         "-c",
@@ -244,11 +344,19 @@ fn diff_command(flags: &[&str], scope: &ResolvedScope, pathspecs: &[String]) -> 
         "--submodule=short",
         "-M",
     ]);
+    if scope.tree_attributes {
+        if let DiffSide::Rev { id } | DiffSide::Worktree { tree: Some(id) } = &scope.to {
+            args.insert(0, format!("--attr-source={id}").into());
+        }
+    }
     args.extend(os_args(flags));
     args.extend(scope.diff_args.iter().cloned());
     args.push("--".into());
     args.extend(os_args(pathspecs));
-    args
+    ReviewCommand {
+        args,
+        checkpoint_info: scope.checkpoint_info.as_deref(),
+    }
 }
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -1140,10 +1248,16 @@ pub fn diff_file(
     workspace: &WorkspaceEnv,
 ) -> Result<GitFileDiff> {
     let repo = open_worktree(registry, repo_root, workspace)?;
-    let rel = relative_spec(&repo, path)?;
+    let pathspec = |path: &str| match scope {
+        GitDiffScope::Checkpoint { .. }
+        | GitDiffScope::Range { .. }
+        | GitDiffScope::Commit { .. } => super::plumbing::tree_spec(path),
+        _ => relative_spec(&repo, path),
+    };
+    let rel = pathspec(path)?;
     let old_rel = old_path
         .filter(|p| !p.is_empty())
-        .map(|p| relative_spec(&repo, p))
+        .map(pathspec)
         .transpose()?;
     let resolved = resolve_scope(&repo, scope)?;
     let paths = std::iter::once(rel.as_str()).chain(old_rel.as_deref());
