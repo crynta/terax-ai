@@ -220,3 +220,74 @@ fn a_forced_restore_stays_out_of_a_nested_repository() {
         ]
     );
 }
+
+#[test]
+fn a_forced_restore_protects_more_nested_repositories_than_it_reports() {
+    let repo = TestRepo::new();
+    let names: Vec<String> = (0..=50).map(|i| format!("lib{i:02}")).collect();
+    for name in &names {
+        repo.write(&format!("{name}/gone.txt"), "before\n");
+    }
+    let target = first_turn(&repo);
+    for name in &names {
+        fs::remove_file(repo.root.join(name).join("gone.txt")).unwrap();
+    }
+    for name in &names {
+        repo.git(&["init", "-q", name]);
+    }
+
+    let report =
+        checkpoint::restore(&repo.registry, &repo.path(), &target, true, &repo.ws).unwrap();
+    assert!(report.restored);
+    assert_eq!(report.unstable_paths.len(), 50);
+    assert_eq!((report.written, report.skipped.len()), (0, 51));
+    for name in &names {
+        assert!(!repo.exists(&format!("{name}/gone.txt")), "{name}");
+    }
+}
+
+#[test]
+fn a_forced_restore_never_deletes_what_the_checkpoint_left_out() {
+    let repo = TestRepo::new();
+    repo.write("lib/work.txt", "work\n");
+    repo.git(&["init", "-q", "lib"]);
+    let target = first_turn(&repo);
+    fs::remove_dir_all(repo.root.join("lib/.git")).unwrap();
+    repo.write("later.txt", "later\n");
+
+    let force = |from: &str| {
+        checkpoint::restore(&repo.registry, &repo.path(), from, true, &repo.ws).unwrap()
+    };
+    let report = force(&target);
+    assert_eq!(repo.read("lib/work.txt"), "work\n");
+    assert!(!repo.exists("later.txt"));
+    assert_eq!(report.skipped.len(), 1);
+    assert_eq!(report.skipped[0].path, "lib/work.txt");
+    assert_eq!(report.skipped[0].reason, "not-in-checkpoint");
+
+    // The way back leaves things out just as openly.
+    repo.git(&["init", "-q", "lib"]);
+    let safety = force(&target).safety.unwrap().ref_name;
+    fs::remove_dir_all(repo.root.join("lib/.git")).unwrap();
+    force(&safety);
+    assert_eq!(repo.read("lib/work.txt"), "work\n");
+}
+
+#[test]
+fn a_checkpoint_without_the_record_still_restores() {
+    let repo = TestRepo::new();
+    let target = first_turn(&repo);
+    let subject = repo.git(&["log", "-1", "--format=%B", &target]);
+    let old = repo.git(&[
+        "commit-tree",
+        &format!("{target}^{{tree}}"),
+        "-m",
+        subject.trim(),
+    ]);
+    repo.git(&["update-ref", &target, old.trim()]);
+    repo.write("later.txt", "later\n");
+    let report =
+        checkpoint::restore(&repo.registry, &repo.path(), &target, true, &repo.ws).unwrap();
+    assert!(report.restored && report.skipped.is_empty());
+    assert!(!repo.exists("later.txt"));
+}

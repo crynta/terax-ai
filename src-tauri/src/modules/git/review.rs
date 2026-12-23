@@ -51,6 +51,8 @@ pub struct ResolvedScope {
     pub to: DiffSide,
     pub untracked: bool,
     pub merge_base: Option<String>,
+    /// What one of two compared snapshots does not hold.
+    left_out: Vec<String>,
 }
 
 pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Result<ResolvedScope> {
@@ -66,6 +68,7 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
                 to: DiffSide::Worktree { tree: None },
                 untracked: true,
                 merge_base: None,
+                left_out: Vec::new(),
             })
         }
         GitDiffScope::Staged => {
@@ -78,6 +81,7 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
                 to: DiffSide::Index,
                 untracked: false,
                 merge_base: None,
+                left_out: Vec::new(),
             })
         }
         GitDiffScope::Unstaged => Ok(ResolvedScope {
@@ -88,6 +92,7 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
             to: DiffSide::Worktree { tree: None },
             untracked: true,
             merge_base: None,
+            left_out: Vec::new(),
         }),
         GitDiffScope::Range { base, head } => {
             let base_id = resolve_commit(repo, base)?;
@@ -106,6 +111,7 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
                 to: rev(head_id),
                 untracked: false,
                 merge_base: Some(mb),
+                left_out: Vec::new(),
             })
         }
         GitDiffScope::Commit { sha } => {
@@ -138,6 +144,7 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
                 to: rev(id),
                 untracked: false,
                 merge_base: None,
+                left_out: Vec::new(),
             })
         }
         GitDiffScope::Checkpoint { from, to } => {
@@ -162,8 +169,11 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
                 ));
             }
             let info = super::plumbing::common_dir(repo)?.join("info");
-            let (from_arg, from_side) = resolve_endpoint(repo, from)?;
-            let (to_arg, to_side) = resolve_endpoint(repo, to)?;
+            let (from_arg, from_side, mut left_out) = resolve_endpoint(repo, from)?;
+            let (to_arg, to_side, more) = resolve_endpoint(repo, to)?;
+            left_out.extend(more);
+            left_out.sort_unstable();
+            left_out.dedup();
             Ok(ResolvedScope {
                 diff_args: os_args([from_arg.as_str(), to_arg.as_str()]),
                 tree_attributes,
@@ -172,38 +182,45 @@ pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Resul
                 to: to_side,
                 untracked: false,
                 merge_base: None,
+                left_out,
             })
         }
     }
 }
 
+/// What to compare, how to name it, and the paths it does not hold.
 fn resolve_endpoint(
     repo: &ResolvedGitDirectory,
     endpoint: &CheckpointEndpoint,
-) -> Result<(String, DiffSide)> {
+) -> Result<(String, DiffSide, Vec<String>)> {
     match endpoint {
         CheckpointEndpoint::Ref { name } => {
             let id = resolve_commit(repo, name)?;
-            Ok((id.clone(), DiffSide::Rev { id }))
+            let left_out = checkpoint::left_out_of(repo, &id)?;
+            Ok((id.clone(), DiffSide::Rev { id }, left_out))
         }
         CheckpointEndpoint::Worktree { tree } => {
-            let tree = match tree {
+            let (tree, left_out) = match tree {
+                // A bare tree says nothing about what it left out.
                 Some(pinned) => {
                     verify_tree(repo, pinned)?;
-                    pinned.clone()
+                    (pinned.clone(), Vec::new())
                 }
                 None => {
                     let snapshot = checkpoint::review_snapshot(repo)?;
-                    if !snapshot.warnings.is_empty() || !snapshot.unstable_paths.is_empty() {
+                    if !snapshot.warnings.is_empty() && snapshot.unstable_paths.is_empty() {
                         return Err(GitError::command(
                             "Git could not capture a complete working tree snapshot",
                             snapshot.warnings.join(", "),
                         ));
                     }
-                    snapshot.tree
+                    (snapshot.tree, snapshot.unstable_paths)
                 }
             };
-            Ok((tree.clone(), DiffSide::Worktree { tree: Some(tree) }))
+            let side = DiffSide::Worktree {
+                tree: Some(tree.clone()),
+            };
+            Ok((tree, side, left_out))
         }
     }
 }
@@ -371,6 +388,9 @@ pub struct GitDiffSummary {
     pub from: DiffSide,
     pub to: DiffSide,
     pub merge_base: Option<String>,
+    /// Paths a compared snapshot could not record, such as a nested repository
+    /// without a commit. Nothing in them is listed, changed or not.
+    pub left_out: Vec<String>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -501,6 +521,7 @@ pub fn diff_summary(
         untracked_truncated = cut;
         files.extend(summarize_untracked(&mut read, &paths));
     }
+    files.retain(|file| !checkpoint::is_under(&resolved.left_out, &file.path));
     files.sort_by(|a, b| a.path.cmp(&b.path));
     if matches!(scope, GitDiffScope::Uncommitted)
         && files.windows(2).any(|pair| {
@@ -520,6 +541,7 @@ pub fn diff_summary(
         from: resolved.from,
         to: resolved.to,
         merge_base: resolved.merge_base,
+        left_out: resolved.left_out,
     })
 }
 

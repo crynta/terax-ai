@@ -472,18 +472,38 @@ fn a_review_snapshot_cannot_flatten_unresolved_index_stages() {
 }
 
 #[test]
-fn a_skipped_worktree_path_cannot_make_a_checkpoint_comparison_clean() {
+fn a_comparison_goes_on_and_names_what_a_snapshot_left_out() {
     let repo = TestRepo::new();
-    repo.git(&["init", "-q", "nested"]);
-    let root = open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
-    let snapshot = checkpoint::snapshot_tree(&root, false).unwrap();
-    assert_eq!(
-        snapshot.tree,
-        repo.git(&["rev-parse", "HEAD^{tree}"]).trim()
-    );
-    assert!(!snapshot.unstable_paths.is_empty());
-    let error = resolve_endpoint(&root, &CheckpointEndpoint::Worktree { tree: None }).unwrap_err();
-    assert!(error.to_string().contains("unreadable-files"));
+    let turn = |turn| {
+        checkpoint::create(&repo.registry, &repo.path(), "notes", turn, &repo.ws)
+            .unwrap()
+            .info
+            .ref_name
+    };
+    let at = |name: &str| CheckpointEndpoint::Ref { name: name.into() };
+    let read = |from, to| {
+        let scope = GitDiffScope::Checkpoint { from, to };
+        let list = diff_summary(&repo.registry, &repo.path(), &scope, &repo.ws).unwrap();
+        let paths: Vec<_> = list.files.into_iter().map(|file| file.path).collect();
+        (paths, list.left_out)
+    };
+    let live = || CheckpointEndpoint::Worktree { tree: None };
+    let lib = || vec!["lib".to_string()];
+
+    repo.write("lib/a.txt", "one\n");
+    let whole = turn(1);
+    repo.git(&["init", "-q", "lib"]);
+    repo.write("README.md", "edited\n");
+    // The files are still there, so they must not show up as deleted.
+    assert_eq!(read(at(&whole), live()), (vec!["README.md".into()], lib()));
+
+    let first = turn(2);
+    repo.write("lib/a.txt", "two\n");
+    let second = turn(3);
+    assert_eq!(read(at(&first), at(&second)), (Vec::new(), lib()));
+
+    let nothing = Vec::<String>::new();
+    assert_eq!(read(at("HEAD"), at(&whole)).1, nothing);
 }
 
 #[test]
