@@ -1265,6 +1265,28 @@ pub fn restore(
     let changes = diff_trees(&repo, &snapshot.tree, &target_tree)?;
     let mut plan = plan_restore(&changes);
     report.skipped.append(&mut plan.skipped);
+    // The snapshot could not look inside these, so nothing below them is safe
+    // to write or remove, forced or not.
+    let unseen = |path: &String| {
+        snapshot.unstable_paths.iter().any(|root| {
+            path.strip_prefix(root.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
+    let mut kept: Vec<String> = Vec::new();
+    for paths in [&mut plan.writes, &mut plan.deletes] {
+        paths.retain(|path| {
+            let hidden = unseen(path);
+            if hidden && !kept.contains(path) {
+                kept.push(path.clone());
+            }
+            !hidden
+        });
+    }
+    report.skipped.extend(kept.into_iter().map(|path| Skipped {
+        path,
+        reason: "nested-repository".into(),
+    }));
 
     // A path that is on disk but was not in the snapshot is an ignored file;
     // it is never overwritten.

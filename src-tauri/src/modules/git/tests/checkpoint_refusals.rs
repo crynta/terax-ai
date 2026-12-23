@@ -186,3 +186,37 @@ fn denied_index_access_stops_restore_before_writes() {
     assert!(result.is_err());
     assert_eq!(capture(&repo.root, &["README.md"]), before);
 }
+
+#[test]
+fn a_forced_restore_stays_out_of_a_nested_repository() {
+    let repo = TestRepo::new();
+    repo.write("lib/kept.txt", "before\n");
+    repo.write("lib/gone.txt", "before\n");
+    repo.write("other.txt", "before\n");
+    let target = first_turn(&repo);
+    fs::remove_file(repo.root.join("lib/gone.txt")).unwrap();
+    repo.write("lib/kept.txt", "after\n");
+    repo.write("other.txt", "after\n");
+    repo.git(&["init", "-q", "lib"]);
+
+    let report =
+        checkpoint::restore(&repo.registry, &repo.path(), &target, true, &repo.ws).unwrap();
+    assert!(report.restored);
+    assert_eq!(repo.read("other.txt"), "before\n");
+    assert_eq!(repo.read("lib/kept.txt"), "after\n");
+    assert!(!repo.exists("lib/gone.txt"));
+    assert_eq!(report.unstable_paths, ["lib"]);
+    let mut kept: Vec<_> = report
+        .skipped
+        .iter()
+        .map(|s| (&*s.path, &*s.reason))
+        .collect();
+    kept.sort_unstable();
+    assert_eq!(
+        kept,
+        [
+            ("lib/gone.txt", "nested-repository"),
+            ("lib/kept.txt", "nested-repository")
+        ]
+    );
+}
