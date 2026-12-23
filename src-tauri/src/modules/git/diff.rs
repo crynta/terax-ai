@@ -28,6 +28,50 @@ impl ParsedFileDiff {
     pub fn removed(&self) -> u32 {
         self.hunks.iter().map(|h| h.removed).sum()
     }
+
+    pub(super) fn matches_counts(&self, file: &DiffFileSummary) -> bool {
+        self.binary == file.binary && self.added() == file.added && self.removed() == file.removed
+    }
+
+    pub(super) fn matches_contents(&self, original: &str, modified: &str) -> bool {
+        fn comparable((text, newline): (&[u8], bool)) -> (&[u8], bool) {
+            if newline {
+                (text.strip_suffix(b"\r").unwrap_or(text), true)
+            } else {
+                (text, false)
+            }
+        }
+
+        let mut old = lines_of(original.as_bytes()).map(comparable);
+        let mut new = lines_of(modified.as_bytes()).map(comparable);
+        let (mut i, mut j) = (1, 1);
+        for line in self.hunks.iter().flat_map(|h| &h.lines) {
+            while line.old_line.is_some_and(|n| n > i) || line.new_line.is_some_and(|n| n > j) {
+                let Some(context) = old.next() else {
+                    return false;
+                };
+                if new.next() != Some(context) {
+                    return false;
+                }
+                i += 1;
+                j += 1;
+            }
+            let text = String::from_utf8_lossy(&line.text);
+            let expected = Some(comparable((text.as_bytes(), !line.no_newline)));
+            if line
+                .old_line
+                .is_some_and(|n| n != i || old.next() != expected)
+                || line
+                    .new_line
+                    .is_some_and(|n| n != j || new.next() != expected)
+            {
+                return false;
+            }
+            i += u32::from(line.old_line.is_some());
+            j += u32::from(line.new_line.is_some());
+        }
+        self.incomplete || old.eq(new)
+    }
 }
 
 struct HunkHeader {
@@ -375,6 +419,14 @@ struct RawRecord {
     old_path: Option<String>,
     submodule: bool,
     symlink: bool,
+    stat_candidate: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listing {
+    Raw,
+    Review,
+    CompleteWorktree,
 }
 
 /// Parses `git diff --raw --numstat -z` output: the raw block (one
@@ -383,8 +435,33 @@ struct RawRecord {
 /// `added\tremoved\t` followed by two path tokens for renames). Records are
 /// matched by new path, so the order of the two blocks never matters.
 pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
+    parse_numstat(input, Listing::Raw).0
+}
+
+pub(super) fn review_listing(
+    input: &[u8],
+    complete_worktree: bool,
+) -> (Vec<DiffFileSummary>, bool) {
+    let cut = !input.is_empty() && !input.ends_with(&[0]);
+    let complete = input
+        .iter()
+        .rposition(|b| *b == 0)
+        .map_or(&[][..], |end| &input[..end]);
+    let listing = if complete_worktree && !cut {
+        Listing::CompleteWorktree
+    } else {
+        Listing::Review
+    };
+    let (files, malformed) = parse_numstat(complete, listing);
+    (files, cut || malformed)
+}
+
+fn parse_numstat(input: &[u8], listing: Listing) -> (Vec<DiffFileSummary>, bool) {
+    let review = listing != Listing::Raw;
+    let mut malformed = false;
     let mut tokens = input.split(|b| *b == 0).peekable();
     let mut records: Vec<RawRecord> = Vec::new();
+    let mut conflicts = std::collections::HashSet::new();
 
     while let Some(token) = tokens.peek().copied() {
         if token.first() != Some(&b':') {
@@ -395,10 +472,13 @@ pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
         let mut fields = header[1..].split(' ');
         let old_mode = fields.next().unwrap_or("");
         let new_mode = fields.next().unwrap_or("");
+        let old_id = fields.next().unwrap_or("");
+        let new_id = fields.next().unwrap_or("");
         let status_field = header.rsplit(' ').next().unwrap_or("");
         let letter = status_field.bytes().next().unwrap_or(b'?');
         let Some(status) = FileStatus::from_raw(letter) else {
             // An unknown status still consumes one path so the stream stays aligned.
+            malformed = true;
             tokens.next();
             continue;
         };
@@ -409,17 +489,46 @@ pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
         } else {
             (None, first)
         };
+        if review && (path.is_empty() || old_path.as_deref() == Some("")) {
+            malformed = true;
+            break;
+        }
+        let stat_candidate = listing == Listing::CompleteWorktree
+            && status_field == "M"
+            && old_mode == new_mode
+            && matches!(old_mode, "100644" | "100755" | MODE_SYMLINK)
+            && old_id.bytes().any(|b| b != b'0')
+            && old_id.bytes().all(|b| b.is_ascii_hexdigit())
+            && !new_id.is_empty()
+            && new_id.bytes().all(|b| b == b'0');
+        if review
+            && matches!(
+                status,
+                FileStatus::Modified | FileStatus::Deleted | FileStatus::TypeChanged
+            )
+            && records
+                .last()
+                .is_some_and(|r| r.status == FileStatus::Unmerged && r.path == path)
+        {
+            // A stat-only M has no second numstat. Keep the U count unless
+            // the working bytes actually produced their own count.
+            if !stat_candidate {
+                conflicts.insert(path);
+            }
+            continue;
+        }
         records.push(RawRecord {
             status,
             path,
             old_path,
             submodule: old_mode == MODE_SUBMODULE || new_mode == MODE_SUBMODULE,
             symlink: old_mode == MODE_SYMLINK || new_mode == MODE_SYMLINK,
+            stat_candidate,
         });
     }
 
-    let mut counts: std::collections::HashMap<String, (Option<u32>, Option<u32>)> =
-        std::collections::HashMap::new();
+    malformed |= !input.is_empty() && records.is_empty();
+    let mut counts = std::collections::HashMap::new();
     while let Some(token) = tokens.next() {
         if token.is_empty() {
             continue;
@@ -435,16 +544,37 @@ pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
         } else {
             text(inline_path)
         };
-        counts.insert(path, (parse(added), parse(removed)));
+        let pair = (parse(added), parse(removed));
+        if review {
+            if conflicts.remove(&path) {
+                continue;
+            }
+            if path.is_empty()
+                || (pair.0.is_none() || pair.1.is_none()) && (added != b"-" || removed != b"-")
+            {
+                malformed = true;
+                continue;
+            }
+        }
+        counts.insert(path, pair);
     }
 
-    records
+    // With index refresh off, Git can emit a raw M before comparing the bytes.
+    // Only a complete worktree listing can omit its matching numstat as clean.
+    let files = records
         .into_iter()
-        .map(|record| {
-            let known = counts.get(&record.path).copied();
+        .filter_map(|record| {
+            let known = if review {
+                counts.remove(&record.path)
+            } else {
+                counts.get(&record.path).copied()
+            };
+            if record.stat_candidate && known.is_none() && !malformed {
+                return None;
+            }
             let (added, removed) = known.unwrap_or((Some(0), Some(0)));
             let binary = known.is_some_and(|(a, r)| a.is_none() && r.is_none());
-            DiffFileSummary {
+            Some(DiffFileSummary {
                 path: record.path,
                 old_path: record.old_path,
                 status: record.status,
@@ -454,9 +584,10 @@ pub fn parse_raw_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
                 submodule: record.submodule,
                 symlink: record.symlink,
                 approximate: known.is_none(),
-            }
+            })
         })
-        .collect()
+        .collect();
+    (files, malformed || !counts.is_empty())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, specta::Type)]

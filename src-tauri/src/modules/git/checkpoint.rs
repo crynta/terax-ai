@@ -402,6 +402,25 @@ pub fn snapshot_tree(repo: &ResolvedGitDirectory, verify: bool) -> Result<Snapsh
     snapshot_index(repo, verify, &temp, &[])
 }
 
+pub(super) fn review_snapshot(repo: &ResolvedGitDirectory) -> Result<Snapshot> {
+    ensure_supported(repo)?;
+    let temp = TempIndex::seeded(repo)?;
+    if !temp.path.try_exists()? && temp.path.with_file_name("index").try_exists()? {
+        return Err(GitError::Unsupported(
+            "Could not copy the index for review.",
+        ));
+    }
+    // Check the same private index that add -A would otherwise flatten.
+    let unmerged = run_indexed(repo, &temp, os_args(["ls-files", "--unmerged", "-z"]), None)?;
+    ensure_success(&unmerged, "git ls-files failed")?;
+    if unmerged.truncated || !unmerged.stdout.is_empty() {
+        return Err(GitError::Unsupported(
+            "The index has unresolved conflicts. Review them before taking a snapshot.",
+        ));
+    }
+    snapshot_index(repo, false, &temp, &[])
+}
+
 fn snapshot_index(
     repo: &ResolvedGitDirectory,
     verify: bool,
