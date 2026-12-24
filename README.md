@@ -38,21 +38,22 @@
 
 Terax is an open-source terminal for working with several coding agents at once and still knowing what happens in your code. Claude Code and Codex run in it as they are, can hand each other work, and their changes are reviewed right beside the terminal. Around it: a code editor, file explorer, Git with a graph, pull requests, a web preview, and an assistant that runs on your own keys or local models. Built on Tauri 2, Rust and Solid 2, with a native Ghostty terminal drawn by WebGPU. About 25 MB on disk. No telemetry. No account.
 
-## Screenshots
+<p align="center">
+  <img src="docs/readme/agents.png" alt="Claude Code in the middle, the agents it started on the left, and its changes with a comment on a line on the right" />
+</p>
+<p align="center"><sub>Agents that work together, and their changes beside the terminal</sub></p>
 
 <table>
   <tr>
-    <td align="center"><img src="docs/web-preview.png" alt="Web preview" /><br/><sub>Web preview of local dev servers</sub></td>
-    <td align="center"><img src="docs/ai-workflow.png" alt="AI window" /><br/><sub>Agentic AI workflow with edit diffs in the code editor</sub></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/themes.png" alt="Themes and background image" style="margin-top: 12px;"/><br/><sub>Custom themes, presets, and background images</sub></td>
-    <td align="center"><img src="docs/source-control.png" alt="Source control and git graph" style="margin-top: 12px;"/><br/><sub>Source control panel with git graph in history</sub></td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center"><img src="docs/terminal.png" alt="Terminal" style="border-radius: 4px; margin-top: 12px;" /><br/><sub>Block-based WebGPU terminal with editor-like input panel</sub></td>
+    <td align="center" width="50%"><img src="docs/readme/editor.png" alt="File explorer, terminal and code editor side by side" /><br/><sub>Files, terminal and editor side by side</sub></td>
+    <td align="center" width="50%"><img src="docs/readme/preview.png" alt="Claude Code next to a web preview of a local site" /><br/><sub>Web preview of what the agent builds</sub></td>
   </tr>
 </table>
+
+<p align="center">
+  <img src="docs/readme/themes.png" alt="One Terax window in six of its themes" />
+</p>
+<p align="center"><sub>16 themes, or your own</sub></p>
 
 ## Features
 
@@ -73,7 +74,9 @@ Terax is an open-source terminal for working with several coding agents at once 
 ### Terminal
 
 - Native libghostty-vt with WebGPU rendering, a WebGL fallback and background streaming
-- GPU-accelerated block-based terminal with editor-like command input
+- Pictures in the terminal, through the Kitty graphics protocol
+- Dictation at the prompt. In Claude Code it is Claude's own voice.
+- Optional command blocks with an editor-like input
 - Native PTY backend via `portable-pty` (zsh, bash, pwsh, fish, cmd)
 - Split panels (horizontal and vertical)
 - Inline search, link detection, true-color
@@ -114,7 +117,7 @@ Terax is an open-source terminal for working with several coding agents at once 
 
 ### Themes and customization
 
-- Custom themes built in-app, switch between bundled presets and your own
+- 16 built-in themes, or your own, built in the app
 - Create your own themes, share them or import from the community
 - Background images with adjustable opacity and blur
 - Editor theme is independent from the app theme
@@ -130,7 +133,7 @@ Terax is an open-source terminal for working with several coding agents at once 
 
 ## Install
 
-Latest installers are on the [Releases](https://github.com/crynta/terax-ai/releases/latest) page. Terax auto-updates from there.
+Get Terax for macOS, Windows and Linux on [terax.app](https://terax.app/#download), or take a file from the [latest release](https://github.com/crynta/terax-ai/releases/latest). Linux builds are for x86_64 and arm64. Terax finds updates by itself and installs them when you say so.
 
 ### Windows notes
 
@@ -145,9 +148,9 @@ Latest installers are on the [Releases](https://github.com/crynta/terax-ai/relea
 
 ## Configure AI
 
-1. Open **Settings -> AI**.
+1. Open **Settings > Models and keys**.
 2. Pick a provider and paste your API key. For local inference, point Terax at your LM Studio / MLX / Ollama endpoint.
-3. Keys are written to the OS keychain via `keyring`. They never touch disk or localStorage.
+3. Keys are kept in the macOS Keychain or the Windows Credential Manager. On Linux they are in a file that only your user can read.
 
 ## Build from source
 
