@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use serde_json::{json, Value};
 
 use super::diff::read_diff;
@@ -5,7 +6,9 @@ use super::repository::from_url;
 use super::*;
 use crate::modules::git::diff::FileStatus;
 
+#[cfg(unix)]
 const HEAD: &str = "6159473a772b084bf46af8c1f55017fa707520ed";
+#[cfg(unix)]
 const BASE: &str = "ce649c732656aac66d7ac73d94250449e9ccbad8";
 
 fn repo() -> GithubRepo {

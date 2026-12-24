@@ -615,7 +615,7 @@ fn handle_impl(
     state: &HookState,
     host: &dyn AgentHost,
     expected_pty: Option<u32>,
-    lead: bool,
+    #[cfg_attr(not(unix), allow(unused_variables))] lead: bool,
 ) -> ControlResponse {
     let params: HookParams = match serde_json::from_value(request.params.clone()) {
         Ok(params) => params,

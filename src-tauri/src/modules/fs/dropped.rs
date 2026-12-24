@@ -2,11 +2,12 @@
 //! app that got the drop may read, and only for a moment. A program in the
 //! terminal gets a private copy of it instead. Other files stay where they are.
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tauri::Manager;
 
+#[cfg(unix)]
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PATHS: usize = 256;
 /// A conversation can come back to its picture for this long.
@@ -79,6 +80,7 @@ fn passing(path: &Path, temp: &Path) -> bool {
 
 #[cfg(unix)]
 fn keep(source: &Path, folder: &Path) -> io::Result<PathBuf> {
+    use std::io::Read;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let file = fs::OpenOptions::new()

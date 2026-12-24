@@ -301,7 +301,7 @@ impl Drop for Awake {
 }
 
 /// A multiplexer or a remote shell may show something else than Claude.
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 fn is_claude(program: &str) -> bool {
     let name = program.to_ascii_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
