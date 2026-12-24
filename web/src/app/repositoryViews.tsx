@@ -6,19 +6,15 @@ export const FileExplorer = lazy(() =>
     default: m.FileExplorer,
   })),
 );
-export const SourceControlPanel = lazy(() =>
-  import("@/features/source-control").then((m) => ({
-    default: m.SourceControlPanel,
-  })),
-);
+const panels = () => import("@/app/panels");
+export const SourceControlPanel = lazy(panels, {
+  export: "SourceControlPanel",
+});
+export const AgentsView = lazy(panels, { export: "AgentsView" });
+export const GitDiffPane = lazy(panels, { export: "GitDiffPane" });
 export const GitHistoryPane = lazy(() =>
   import("@/features/git-history").then((m) => ({
     default: m.GitHistoryPane,
-  })),
-);
-export const GitDiffPane = lazy(() =>
-  import("@/features/git-diff").then((m) => ({
-    default: m.GitDiffPane,
   })),
 );
 

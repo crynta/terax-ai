@@ -15,7 +15,7 @@ type TerminalPathDrop = {
   clearTarget(): void;
 };
 
-type AuxiliaryKind = "chat" | "explorer" | "source-control";
+type AuxiliaryKind = "chat" | "explorer" | "source-control" | "agents";
 type PaneKind = Tab["kind"] | AuxiliaryKind;
 
 export type PaneContentData<K extends PaneKind = PaneKind> =
@@ -43,7 +43,12 @@ export type PaneContentData<K extends PaneKind = PaneKind> =
           }
         : K extends AuxiliaryKind
           ? { kind: K; visible: boolean }
-          : { kind: K; tab: Extract<Tab, { kind: K }>; visible: boolean };
+          : {
+              kind: K;
+              tab: Extract<Tab, { kind: K }>;
+              visible: boolean;
+              focused?: boolean;
+            };
 
 type PaneContentProps<K extends PaneKind = PaneKind> =
   K extends keyof PaneCapabilities
@@ -68,6 +73,7 @@ const LABELS: Record<PaneKind, string> = {
   chat: "Chat",
   explorer: "Explorer",
   "source-control": "Source control",
+  agents: "Agents",
 };
 
 function Placeholder(props: PaneContentData) {

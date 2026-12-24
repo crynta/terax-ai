@@ -406,7 +406,7 @@ pub struct DiffFileSummary {
     pub approximate: bool,
 }
 
-const MODE_SUBMODULE: &str = "160000";
+pub(super) const MODE_SUBMODULE: &str = "160000";
 const MODE_SYMLINK: &str = "120000";
 
 fn text(bytes: &[u8]) -> String {
@@ -427,6 +427,33 @@ enum Listing {
     Raw,
     Review,
     CompleteWorktree,
+}
+
+/// The object ids of both sides of every file in a raw listing, by new path.
+pub struct DiffSideIds(std::collections::HashMap<String, (String, String)>);
+
+impl DiffSideIds {
+    pub fn parse(input: &[u8]) -> Self {
+        let mut found = std::collections::HashMap::new();
+        let mut tokens = input.split(|b| *b == 0);
+        while let Some(header) = tokens.next().and_then(|t| t.strip_prefix(b":")) {
+            let header = String::from_utf8_lossy(header);
+            let fields: Vec<&str> = header.split(' ').collect();
+            let [_, _, before, after, status] = fields[..] else {
+                break;
+            };
+            let mut path = tokens.next().map(text).unwrap_or_default();
+            if status.starts_with(['R', 'C']) {
+                path = tokens.next().map(text).unwrap_or_default();
+            }
+            found.insert(path, (before.to_string(), after.to_string()));
+        }
+        Self(found)
+    }
+
+    pub fn take(&mut self, path: &str) -> (String, String) {
+        self.0.remove(path).unwrap_or_default()
+    }
 }
 
 /// Parses `git diff --raw --numstat -z` output: the raw block (one

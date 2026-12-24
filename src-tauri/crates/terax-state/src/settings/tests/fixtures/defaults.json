@@ -8,6 +8,8 @@
   "defaultModelId": "gpt-5.4-mini",
   "editorTheme": "auto",
   "editorFontSize": 13,
+  "showExternalSessions": true,
+  "hiddenSessions": {},
   "customInstructions": "",
   "autostart": false,
   "windowVibrancy": false,
@@ -54,6 +56,8 @@
   "zoomLevel": 1.0,
   "agentNotifications": true,
   "agentNotificationSound": true,
+  "claudeUsageLimits": true,
+  "welcome": "new",
   "agentLaunchCommands": {
     "claude": "claude",
     "codex": "codex",

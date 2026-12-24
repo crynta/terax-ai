@@ -1,4 +1,5 @@
 import { Header } from "@/features/header/Header";
+import { NotificationBell } from "@/features/header/NotificationBell";
 import {
   cleanup,
   fireEvent,
@@ -10,11 +11,18 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 
 const native = vi.hoisted(() => ({
-  agentAcknowledge: vi.fn().mockResolvedValue(null),
   agentHooksStatus: vi.fn().mockResolvedValue(false),
 }));
 
+const topics = vi.hoisted(() => ({}) as Record<string, unknown>);
 vi.mock("@/core/commands", () => ({ commands: native }));
+vi.mock("@/core/state", () => ({
+  useTopic: (name: string) => ({
+    get value() {
+      return topics[name];
+    },
+  }),
+}));
 vi.mock("@/core/platform", () => ({
   IS_MAC: true,
   USE_CUSTOM_WINDOW_CONTROLS: false,
@@ -56,8 +64,7 @@ it("dispatches toolbar actions and manages compact search focus and navigation",
       onToggleSidebar={onToggleSidebar}
       onOpenCommandPalette={onOpenCommandPalette}
       onOpenSettings={onOpenSettings}
-      onActivateAgent={vi.fn()}
-      onActivateLocalAgent={vi.fn()}
+      bell={{ count: 0, onLand: vi.fn(), onOpenTab: vi.fn() }}
       renderTabs={(compact) => (
         <span>{compact() ? "Compact tabs" : "Tabs"}</span>
       )}
@@ -103,62 +110,167 @@ it("dispatches toolbar actions and manages compact search focus and navigation",
   expect(disconnect).toHaveBeenCalledOnce();
 });
 
-it("uses the Rust badge, acknowledges history and activates a notification", async () => {
-  const onActivate = vi.fn();
-  const [badge, setBadge] = createSignal(11);
+it("shows the engine's number and opens the list by click or shortcut", async () => {
+  topics.attention = {
+    lines: [],
+    working: [],
+    quiet: [],
+    unchecked: [],
+    needsCount: 0,
+  };
+  const [count, setCount] = createSignal(11);
+  let jump: (() => void) | undefined;
   const view = render(() => (
     <Header
       onToggleSidebar={vi.fn()}
       onOpenCommandPalette={vi.fn()}
       onOpenSettings={vi.fn()}
-      onActivateAgent={onActivate}
-      onActivateLocalAgent={vi.fn()}
       renderTabs={() => null}
-      agents={{
-        activeCount: 0,
-        waitingCount: 0,
-        unreadCount: 11,
-        badge: badge(),
-        attentionQueue: [],
-        history: [
-          {
-            id: "finished",
-            at: Date.now(),
-            read: false,
-            agent: "claude",
-            source: "terminal",
-            tabId: 2,
-            leafId: 3,
-            title: "Finished",
-            kind: "finished",
-          },
-        ],
+      bell={{
+        count: count(),
+        onLand: vi.fn(),
+        onOpenTab: vi.fn(),
+        register: (next) => {
+          jump = next;
+        },
       }}
     />
   ));
-  expect(view.getByText("9+")).toBeDefined();
-  const bell = view.getByRole("button", { name: "Agent notifications" });
+  expect(view.getByText("11")).toBeDefined();
+  const bell = view.getByRole("button", { name: "For you, 11 waiting" });
+  setCount(0);
+  flush();
+  expect(view.queryByText("11")).toBeNull();
   bell.click();
   flush();
-  expect(native.agentAcknowledge).toHaveBeenCalledWith({
-    kind: "read-history",
-  });
-  const row = await screen.findByRole("button", {
-    name: /Claude Code finished/,
-  });
-  setBadge(0);
+  expect(await screen.findByText("Nothing needs you in Terax")).toBeDefined();
+  bell.click();
   flush();
-  expect(view.queryByText("9+")).toBeNull();
-  expect(screen.getByRole("button", { name: /Claude Code finished/ })).toBe(
-    row,
-  );
-  screen.getByRole("button", { name: "Clear" }).click();
-  expect(native.agentAcknowledge).toHaveBeenCalledWith({
-    kind: "clear-history",
-  });
-  screen.getByRole("button", { name: /Claude Code finished/ }).click();
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  jump?.();
   flush();
-  expect(onActivate).toHaveBeenCalledWith(2, 3);
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(document.activeElement).toBe(bell);
+  const list = await screen.findByRole("region", { name: "For you" });
+  await waitFor(() => expect(document.activeElement).toBe(list));
+  view.unmount();
+  expect(jump).toBeUndefined();
 });
+
+const task = (key: string, patch: Record<string, unknown> = {}) => ({
+  id: key,
+  subject: key,
+  projectRoot: "/work/app",
+  group: "new",
+  kind: "finished",
+  version: 1,
+  at: Date.now(),
+  text: "All checks pass.",
+  says: "provider",
+  clauses: [],
+  target: { kind: "agent", agent: key },
+  tabId: null,
+  sinceSeen: 1,
+  muted: false,
+  ...patch,
+});
+function bell(lines: unknown[]) {
+  const [attention, setAttention] = createSignal<Record<string, unknown>>({
+    seq: 1,
+    awaySince: null,
+    needsCount: 0,
+    lines,
+    working: [],
+    quiet: [],
+    unchecked: [],
+  });
+  Object.defineProperty(topics, "attention", {
+    configurable: true,
+    get: attention,
+  });
+  let jump: ((session?: string) => void) | undefined;
+  const onOpenFolder = vi.fn();
+  render(() => (
+    <NotificationBell
+      count={0}
+      activeTabId={1}
+      onLand={vi.fn()}
+      onOpenTab={vi.fn()}
+      onOpenFolder={onOpenFolder}
+      register={(next) => {
+        jump = next;
+      }}
+    />
+  ));
+  flush();
+  return {
+    onOpenFolder,
+    jump: (session?: string) => {
+      jump?.(session);
+      flush();
+    },
+    set(patch: Record<string, unknown>) {
+      setAttention((old) => ({ ...old, ...patch }));
+      flush();
+    },
+  };
+}
+
+it("marks the bell when something is new, but not for the answer on screen", () => {
+  const { set } = bell([task("a", { tabId: 1 })]);
+  expect(screen.getByRole("button", { name: "For you" })).toBeDefined();
+  set({ lines: [task("a", { tabId: 1 }), task("b", { tabId: 2 })] });
+  expect(
+    screen.getByRole("button", { name: "For you, something new" }),
+  ).toBeDefined();
+});
+
+it("goes to what one session asks, also when the card is already open", async () => {
+  const needs = { group: "needs", kind: "question", text: "Which one?" };
+  const worker = (id: string) => ({
+    id,
+    kind: "codex",
+    name: id,
+    parent: null,
+    cwd: "/work/app",
+    surface: { kind: "headless" },
+    observed: { kind: "live" },
+    phase: "needsInput",
+  });
+  topics["orchestration:agents"] = { one: worker("one"), two: worker("two") };
+  const { jump } = bell([task("one", needs), task("two", needs)]);
+  const focused = () =>
+    document.activeElement?.closest("[data-line]")?.getAttribute("data-line");
+  jump("two");
+  await waitFor(() => expect(focused()).toBe("two"));
+  jump("one");
+  expect(focused()).toBe("one");
+});
+
+it.each([
+  [4, true, false],
+  [60, false, false],
+  [60, true, true],
+])(
+  "says what happened while away once, after %s minutes with news %s",
+  async (minutes, news, shown) => {
+    const { jump, set } = bell([]);
+    const since = Date.now() - minutes * 6e4;
+    set({ awaySince: since });
+    set({ awaySince: null, lines: news ? [task("a")] : [] });
+    const heading = () =>
+      screen.queryByRole("heading", { name: /While you were away/ });
+    expect(heading()).toBeNull();
+    jump();
+    await screen.findByRole("region", { name: "For you" });
+    expect(heading()?.textContent).toBe(
+      shown ? "While you were away 1h" : undefined,
+    );
+    const button = screen.getByRole("button", { name: /^For you/ });
+    button.click();
+    flush();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    button.click();
+    flush();
+    await screen.findByRole("region", { name: "For you" });
+    expect(heading()).toBeNull();
+  },
+);

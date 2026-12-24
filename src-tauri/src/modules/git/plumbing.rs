@@ -187,6 +187,20 @@ pub fn open_worktree(
     Ok(resolved)
 }
 
+/// Where the remotes of this repository are, as Git prints its settings.
+/// Empty when it has none.
+pub fn remote_config(repo: &ResolvedGitDirectory) -> Result<String> {
+    let output = run(
+        repo,
+        os_args(["config", "--get-regexp", r"^remote\..*\.(url|gh-resolved)$"]),
+    )?;
+    // 1 says that nothing matched.
+    if output.exit_code != Some(1) {
+        ensure_success(&output, "could not read the remotes")?;
+    }
+    Ok(stdout_text(&output))
+}
+
 fn absolute_from(repo: &ResolvedGitDirectory, printed: &str) -> PathBuf {
     let path = PathBuf::from(printed);
     if path.is_absolute() {
