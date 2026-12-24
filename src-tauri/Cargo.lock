@@ -5100,7 +5100,7 @@ dependencies = [
 
 [[package]]
 name = "terax"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -5177,7 +5177,7 @@ dependencies = [
 
 [[package]]
 name = "terax-ai"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytes",
  "futures-util",
@@ -5194,7 +5194,7 @@ dependencies = [
 
 [[package]]
 name = "terax-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "dirs 7.0.0",
  "libc",
@@ -5206,7 +5206,7 @@ dependencies = [
 
 [[package]]
 name = "terax-control-protocol"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "libc",
  "serde",
@@ -5216,7 +5216,7 @@ dependencies = [
 
 [[package]]
 name = "terax-orchestrator"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "log",
  "serde",
@@ -5227,7 +5227,7 @@ dependencies = [
 
 [[package]]
 name = "terax-state"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "indexmap 2.14.0",
  "log",
