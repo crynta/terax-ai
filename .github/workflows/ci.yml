@@ -271,7 +271,7 @@ jobs:
 
       - name: Generate coverage
         working-directory: src-tauri
-        run: cargo llvm-cov nextest --locked --lcov --output-path lcov.info
+        run: cargo llvm-cov nextest --locked --no-fail-fast --lcov --output-path lcov.info
 
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v7

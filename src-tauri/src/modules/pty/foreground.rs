@@ -327,11 +327,12 @@ mod tests {
                 .spawn()
                 .unwrap()
         };
-        // Wait until both the shell and its children are there.
+        // Wait until both the shell and its children are there. A child is
+        // still called like the shell until it has become its own program.
         let look = |shell: u32, front, others| {
             for _ in 0..100 {
                 let seen = describe(shell, front);
-                if seen.busy && seen.others == others {
+                if seen.busy && seen.others == others && seen.program.as_deref() == Some("sleep") {
                     return seen;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));

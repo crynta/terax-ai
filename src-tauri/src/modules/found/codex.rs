@@ -295,7 +295,7 @@ impl Scan {
             };
             if !row.server_loaded
                 || row.name.as_ref() != Some(name)
-                || &row.cwd != cwd
+                || row.cwd != super::super::fs::to_canon(cwd)
                 || pane.key.is_some()
                 || pane.project_root != row.project_root
             {
