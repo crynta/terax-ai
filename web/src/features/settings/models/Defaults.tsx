@@ -1,6 +1,5 @@
 import { MenuItem } from "@/ui/menu-items";
 import { shortcutLabel } from "@/features/shortcuts";
-import { Switch } from "@/ui/switch";
 import {
   compatModelIdForEndpoint,
   DEFAULT_MODEL_ID,
@@ -16,9 +15,9 @@ import {
   providerNeedsKey,
 } from "@/features/chat";
 import { createMemo, For, Show } from "solid-js";
-import { useSettings } from "../form";
-import { PreferenceSelect } from "../preferences/controls";
-import { cardClass, FieldRow, ModelMenu } from "./controls";
+import { SettingGroup, SettingRow, useSettings } from "../form";
+import { SelectRow, ToggleRow } from "../preferences/controls";
+import { ModelMenu, pickerClass } from "./controls";
 import { ProviderIcon } from "./ProviderIcon";
 
 const ELIGIBLE = getAutocompleteEligibleModels();
@@ -26,12 +25,14 @@ const DEFAULT_MODEL = MODELS.find((model) => model.id === DEFAULT_MODEL_ID);
 
 function Summary(props: { model: ModelInfo | undefined }) {
   return (
-    <Show when={props.model} fallback="Select model">
+    <Show when={props.model} fallback="Choose a model">
       {(model) => (
         <span class="flex items-center gap-2 truncate">
           <ProviderIcon provider={model().provider} size={13} />
-          <span class="truncate">{model().label}</span>
-          <span class="text-muted-foreground">· {model().hint}</span>
+          <span class="truncate">
+            {model().label}
+            <span class="text-muted-foreground"> · {model().hint}</span>
+          </span>
         </span>
       )}
     </Show>
@@ -104,7 +105,9 @@ export function Defaults(props: { configured: ReadonlySet<ProviderId> }) {
       ),
   );
   const defaults = createMemo(() => [
-    ...getPickerModels().filter((model) => props.configured.has(model.provider)),
+    ...getPickerModels().filter((model) =>
+      props.configured.has(model.provider),
+    ),
     ...compatible(),
   ]);
   const autoModels = createMemo(() => [
@@ -136,15 +139,25 @@ export function Defaults(props: { configured: ReadonlySet<ProviderId> }) {
   });
   const put = (patch: Parameters<typeof settings.update>[0]) =>
     void settings.update(patch).catch(() => {});
+  const missingProvider = () => {
+    const provider = prefs().autocompleteProvider;
+    return providerNeedsKey(provider) && !props.configured.has(provider)
+      ? `${getProvider(provider).label} is not connected. Add it below.`
+      : undefined;
+  };
   return (
-    <div class="flex flex-col gap-3">
-      <span class="text-[11px] font-medium tracking-tight text-muted-foreground">
-        Defaults
-      </span>
-      <div class={`${cardClass} gap-2.5`}>
-        <FieldRow label="Chat model">
+    <>
+      <SettingGroup title="Chat">
+        <SettingRow
+          setting="defaultModelId"
+          description={
+            defaults().length ? undefined : "Connect a provider below first."
+          }
+        >
           <ModelMenu
             label="Chat model"
+            align="end"
+            triggerClass={pickerClass}
             disabled={!defaults().length}
             summary={
               <Summary
@@ -165,19 +178,19 @@ export function Defaults(props: { configured: ReadonlySet<ProviderId> }) {
               />
             )}
           </ModelMenu>
-        </FieldRow>
-        <FieldRow label="Autocomplete">
-          <div class="flex flex-1 items-center gap-2">
-            <Switch
-              aria-label="Autocomplete"
-              checked={prefs().autocompleteEnabled}
-              onCheckedChange={(autocompleteEnabled) =>
-                put({ autocompleteEnabled })
-              }
-            />
+        </SettingRow>
+      </SettingGroup>
+      <SettingGroup title="Code completion">
+        <ToggleRow field="autocompleteEnabled" />
+        <Show when={prefs().autocompleteEnabled}>
+          <SettingRow
+            setting="autocompleteModel"
+            description={missingProvider()}
+          >
             <ModelMenu
-              label="Autocomplete model"
-              disabled={!prefs().autocompleteEnabled}
+              label="Completion model"
+              align="end"
+              triggerClass={pickerClass}
               summary={<Summary model={currentAuto()} />}
             >
               {() => (
@@ -197,40 +210,20 @@ export function Defaults(props: { configured: ReadonlySet<ProviderId> }) {
                 />
               )}
             </ModelMenu>
-          </div>
-        </FieldRow>
-        <Show when={prefs().autocompleteEnabled}>
-          <FieldRow label="Trigger">
-            <PreferenceSelect
-              label="Trigger"
-              value={prefs().autocompleteTrigger}
-              class="w-full text-[11.5px]"
-              itemClass="text-sm"
-              choices={[
-                ["auto", "Automatic (as you type)"],
-                [
-                  "manual",
-                  `Manual (${shortcutLabel("editor.aiComplete", prefs().shortcuts) || "shortcut"})`,
-                ],
-              ]}
-              onChange={(autocompleteTrigger) =>
-                settings.update({ autocompleteTrigger })
-              }
-            />
-          </FieldRow>
-          <Show
-            when={
-              providerNeedsKey(prefs().autocompleteProvider) &&
-              !props.configured.has(prefs().autocompleteProvider)
-            }
-          >
-            <p class="pl-19 text-[10.5px] text-muted-foreground">
-              {getProvider(prefs().autocompleteProvider).label} isn't connected
-              — add it below.
-            </p>
-          </Show>
+          </SettingRow>
+          <SelectRow
+            field="autocompleteTrigger"
+            class="w-56"
+            choices={[
+              ["auto", "While I type"],
+              [
+                "manual",
+                `With ${shortcutLabel("editor.aiComplete", prefs().shortcuts) || "a shortcut"}`,
+              ],
+            ]}
+          />
         </Show>
-      </div>
-    </div>
+      </SettingGroup>
+    </>
   );
 }

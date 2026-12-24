@@ -86,6 +86,8 @@ export function createTerminalSession(options: Options) {
   });
   return {
     ...actions,
+    atEnd: () => model()?.scrollPosition().offset === 0,
+    toEnd: () => void model()?.scrollToBottom(),
     backend,
     model,
     error,

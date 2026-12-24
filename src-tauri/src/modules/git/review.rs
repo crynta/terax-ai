@@ -37,7 +37,7 @@ const UNTRACKED_COUNT_FILE_MAX: u64 = 1024 * 1024;
 const UNTRACKED_COUNT_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
 /// Lines of one file's diff sent over IPC (each costs about 100 bytes of JSON),
 /// for synthesized and git-produced diffs alike.
-const MAX_DIFF_LINES: usize = 20_000;
+pub(crate) const MAX_DIFF_LINES: usize = 20_000;
 const MAX_SYNTH_LINES: usize = MAX_DIFF_LINES;
 
 pub use terax_state::review::{
@@ -46,14 +46,14 @@ pub use terax_state::review::{
 #[derive(Debug, Clone)]
 pub struct ResolvedScope {
     pub diff_args: Vec<OsString>,
-    tree_attributes: bool,
-    checkpoint_info: Option<std::path::PathBuf>,
+    pub(super) tree_attributes: bool,
+    pub(super) checkpoint_info: Option<std::path::PathBuf>,
     pub from: DiffSide,
     pub to: DiffSide,
     pub untracked: bool,
     pub merge_base: Option<String>,
     /// What one of two compared snapshots does not hold.
-    left_out: Vec<String>,
+    pub(super) left_out: Vec<String>,
 }
 
 pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Result<ResolvedScope> {
@@ -250,14 +250,18 @@ fn resolve_endpoint(
     }
 }
 
-fn head_or_empty(repo: &ResolvedGitDirectory) -> Result<String> {
+pub(super) fn head_or_empty(repo: &ResolvedGitDirectory) -> Result<String> {
     match head_commit_opt(repo)? {
         Some(head) => Ok(head),
         None => empty_tree(repo),
     }
 }
 
-fn merge_base_of(repo: &ResolvedGitDirectory, a: &str, b: &str) -> Result<Option<String>> {
+pub(super) fn merge_base_of(
+    repo: &ResolvedGitDirectory,
+    a: &str,
+    b: &str,
+) -> Result<Option<String>> {
     let output = run(repo, os_args(["merge-base", a, b]))?;
     if output.timed_out {
         return Err(GitError::TimedOut("git merge-base"));
@@ -311,8 +315,8 @@ fn attribute_stamp(info: &Path) -> Result<[Option<std::time::SystemTime>; 2]> {
     Ok(stamps)
 }
 
-struct ReviewCommand<'a> {
-    args: Vec<OsString>,
+pub(super) struct ReviewCommand<'a> {
+    pub(super) args: Vec<OsString>,
     checkpoint_info: Option<&'a Path>,
 }
 
@@ -359,7 +363,7 @@ fn run_git_capped<'a>(
     Ok(output)
 }
 
-fn diff_command<'a>(
+pub(super) fn diff_command<'a>(
     flags: &[&str],
     scope: &'a ResolvedScope,
     pathspecs: &[String],
@@ -1806,6 +1810,16 @@ fn whole_file(
                         }
                     }
                     _ => {
+                        // Out of the index is not gone: `git rm --cached` leaves the
+                        // file, and a restore would write over what it holds now.
+                        if status == FileStatus::Deleted
+                            && std::fs::symlink_metadata(repo.local_path.join(rel)).is_ok()
+                        {
+                            return Err(GitError::command(
+                                "git restore",
+                                format!("{rel} is still on disk; nothing was changed"),
+                            ));
+                        }
                         run_ok(
                             repo,
                             with_prefix(

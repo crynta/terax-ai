@@ -37,7 +37,7 @@ const SNAPSHOT_TIMEOUT_SECS: u64 = NETWORK_TIMEOUT_SECS;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-const WORKTREE_ID_FILE: &str = "terax-worktree-id";
+pub(super) const WORKTREE_ID_FILE: &str = "terax-worktree-id";
 const LAST_RESTORE_FILE: &str = "terax-last-restore";
 const NO_HOOKS_DIR: &str = "terax-no-hooks";
 
@@ -47,17 +47,17 @@ static ID_LOCK: Mutex<()> = Mutex::new(());
 /// what checkpoints keep in it: an empty hooks directory, the worktree's random
 /// id and the marker of the last restore. It moves with the worktree, so
 /// renaming or moving the directory does not orphan anything.
-struct Admin {
-    dir: PathBuf,
+pub(super) struct Admin {
+    pub(super) dir: PathBuf,
     hooks: PathBuf,
 }
 
-fn is_valid_worktree_id(text: &str) -> bool {
+pub(super) fn is_valid_worktree_id(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 impl Admin {
-    fn new(repo: &ResolvedGitDirectory) -> Result<Self> {
+    pub(super) fn new(repo: &ResolvedGitDirectory) -> Result<Self> {
         let dir = git_dir(repo)?;
         let hooks = dir.join(NO_HOOKS_DIR);
         Ok(Self { dir, hooks })
@@ -65,13 +65,13 @@ impl Admin {
 
     /// `args` behind the plumbing config (see `plumbing_config`); makes sure the
     /// empty hooks directory exists.
-    fn plumb(&self, args: Vec<OsString>) -> Result<Vec<OsString>> {
+    pub(super) fn plumb(&self, args: Vec<OsString>) -> Result<Vec<OsString>> {
         std::fs::create_dir_all(&self.hooks)?;
         Ok(with_plumbing_config(&self.hooks, args))
     }
 
     /// The id, if this worktree ever made a checkpoint. Reading never writes.
-    fn existing_worktree_id(&self) -> Option<String> {
+    pub(super) fn existing_worktree_id(&self) -> Option<String> {
         std::fs::read_to_string(self.dir.join(WORKTREE_ID_FILE))
             .ok()
             .map(|t| t.trim().to_string())
@@ -80,7 +80,7 @@ impl Admin {
 
     /// The id every checkpoint of this worktree is stamped with, created once
     /// from the system's random source and kept in the git directory.
-    fn worktree_id(&self) -> Result<String> {
+    pub(super) fn worktree_id(&self) -> Result<String> {
         let read = || self.existing_worktree_id();
         if let Some(id) = read() {
             return Ok(id);
@@ -174,15 +174,16 @@ fn make_owner_writable(_path: &Path) -> std::io::Result<()> {
 }
 
 /// A throwaway index file inside the git directory, removed on drop.
-struct TempIndex {
+pub(super) struct TempIndex {
     path: PathBuf,
     hooks: PathBuf,
+    pub(super) timeout_secs: u64,
 }
 
 impl TempIndex {
     /// Seeds the copy from the real index when there is one, so unchanged files
     /// are recognized by their cached stat data and never rehashed.
-    fn seeded(repo: &ResolvedGitDirectory) -> Result<Self> {
+    pub(super) fn seeded(repo: &ResolvedGitDirectory) -> Result<Self> {
         let admin = Admin::new(repo)?;
         std::fs::create_dir_all(&admin.hooks)?;
         let dir = admin.dir;
@@ -199,6 +200,7 @@ impl TempIndex {
         let temp = Self {
             path: dir.join(unique),
             hooks: admin.hooks,
+            timeout_secs: SNAPSHOT_TIMEOUT_SECS,
         };
         let real = dir.join("index");
         if real.is_file() {
@@ -213,7 +215,7 @@ impl TempIndex {
         Ok(temp)
     }
 
-    fn empty(repo: &ResolvedGitDirectory) -> Result<Self> {
+    pub(super) fn empty(repo: &ResolvedGitDirectory) -> Result<Self> {
         let temp = Self::seeded(repo)?;
         let _ = std::fs::remove_file(&temp.path);
         Ok(temp)
@@ -269,7 +271,7 @@ pub(crate) fn seeded_index_mtime_for_tests(
     Ok(std::fs::metadata(&temp.path)?.modified()?)
 }
 
-fn run_indexed(
+pub(super) fn run_indexed(
     repo: &ResolvedGitDirectory,
     temp: &TempIndex,
     args: Vec<OsString>,
@@ -279,7 +281,7 @@ fn run_indexed(
         &repo.workspace,
         Some(&repo.git_path),
         with_plumbing_config(&temp.hooks, args),
-        SNAPSHOT_TIMEOUT_SECS,
+        temp.timeout_secs,
         temp.options(stdin),
     )
 }
@@ -309,7 +311,7 @@ fn reported(paths: &[String]) -> Vec<String> {
     paths.iter().take(MAX_UNSTABLE_REPORTED).cloned().collect()
 }
 
-fn ensure_supported(repo: &ResolvedGitDirectory) -> Result<()> {
+pub(super) fn ensure_supported(repo: &ResolvedGitDirectory) -> Result<()> {
     if repo.workspace.is_wsl() {
         return Err(GitError::Unsupported(
             "checkpoints are not supported in WSL workspaces yet",
@@ -480,7 +482,7 @@ pub(super) fn review_snapshot(repo: &ResolvedGitDirectory) -> Result<Snapshot> {
     snapshot_index(repo, false, &temp, &[])
 }
 
-fn snapshot_index(
+pub(super) fn snapshot_index(
     repo: &ResolvedGitDirectory,
     verify: bool,
     temp: &TempIndex,
@@ -1151,12 +1153,19 @@ fn tree_of(repo: &ResolvedGitDirectory, commit: &str) -> Result<String> {
     Ok(stdout_text(&output))
 }
 
-fn diff_trees(repo: &ResolvedGitDirectory, a: &str, b: &str) -> Result<Vec<DiffFileSummary>> {
+pub(super) fn diff_trees(
+    repo: &ResolvedGitDirectory,
+    a: &str,
+    b: &str,
+) -> Result<Vec<DiffFileSummary>> {
     let output = run_ok(
         repo,
         os_args(["diff-tree", "-r", "-z", "--no-renames", a, b]),
         "git diff-tree failed",
     )?;
+    if output.truncated {
+        return Err(GitError::command("git diff-tree", "too many changed files"));
+    }
     Ok(parse_raw_numstat_z(&output.stdout))
 }
 
@@ -1212,7 +1221,7 @@ pub fn plan_restore(changes: &[DiffFileSummary]) -> RestorePlan {
 
 /// Removes a file or symlink without following symlinks in its parent chain,
 /// then prunes directories that became empty. `Ok(false)` when already gone.
-fn remove_tracked_path(root: &Path, rel: &str) -> std::result::Result<bool, String> {
+pub(super) fn remove_tracked_path(root: &Path, rel: &str) -> std::result::Result<bool, String> {
     let full = root.join(rel);
     let Some(parent) = full.parent() else {
         return Err("no parent".into());
@@ -1241,7 +1250,25 @@ fn remove_tracked_path(root: &Path, rel: &str) -> std::result::Result<bool, Stri
     Ok(true)
 }
 
-fn sync_index_to_head(repo: &ResolvedGitDirectory, admin: &Admin, paths: &[String]) -> bool {
+/// Whether `rel` can be written without removing anything else. Git clears a
+/// folder or a file that stands in the way, along with the ignored files in it.
+pub(super) fn way_is_clear(root: &Path, rel: &str) -> bool {
+    let full = root.join(rel);
+    let folder = std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir());
+    if folder && std::fs::remove_dir(&full).is_err() {
+        return false;
+    }
+    full.ancestors()
+        .skip(1)
+        .take_while(|dir| *dir != root)
+        .all(|dir| std::fs::symlink_metadata(dir).map_or(true, |m| m.is_dir()))
+}
+
+pub(super) fn sync_index_to_head(
+    repo: &ResolvedGitDirectory,
+    admin: &Admin,
+    paths: &[String],
+) -> bool {
     let has_head = matches!(head_commit_opt(repo), Ok(Some(_)));
     for chunk in paths.chunks(INDEX_SYNC_CHUNK) {
         let mut args = if has_head {
@@ -1491,7 +1518,17 @@ pub fn restore(
         }
     }
 
-    if let Some(temp) = staged {
+    writes.retain(|path| {
+        let clear = way_is_clear(&repo.local_path, path);
+        if !clear {
+            report.skipped.push(Skipped {
+                path: (*path).clone(),
+                reason: "ignored-file-in-the-way".into(),
+            });
+        }
+        clear
+    });
+    if let Some(temp) = staged.filter(|_| !writes.is_empty()) {
         let mut list: Vec<u8> = Vec::new();
         for path in &writes {
             list.extend_from_slice(path.as_bytes());

@@ -1,8 +1,9 @@
+import { markTabs } from "@/core/attention";
 import { commands, type Tab_Serialize } from "@/core/commands";
 import { TabBar } from "@/features/tabs/TabBar";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 vi.mock("@/core/commands", () => ({
   commands: { workspaceCommand: vi.fn().mockResolvedValue(null) },
@@ -13,7 +14,10 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function terminal(id: number, title: string): Tab_Serialize {
+function terminal(
+  id: number,
+  title: string,
+): Extract<Tab_Serialize, { kind: "terminal" }> {
   return {
     id,
     title,
@@ -232,6 +236,123 @@ it("keeps a short press on its original tab through unrelated pointer events", (
   });
 });
 
+describe("dragging a tab over cards", () => {
+  let canSplit = true;
+  function setup(canSplitOff = true) {
+    canSplit = canSplitOff;
+    const onKey = vi.fn();
+    window.addEventListener("keydown", onKey);
+    onTestFinished(() => window.removeEventListener("keydown", onKey));
+    const ui = render(() => (
+      <div data-terminal-stack="">
+        <div class="workspace-card" data-card="1">
+          <div class="card-header">
+            <TabBar
+              tabs={[terminal(1, "One"), terminal(2, "Two")]}
+              cardId={1}
+              activeId={1}
+              spaces={[]}
+              spaceId="a"
+              onClose={vi.fn()}
+              canSplitOff={() => canSplit}
+            />
+          </div>
+        </div>
+        <div class="card-content" data-card="1" data-testid="own" />
+        <div class="workspace-card" data-card="7">
+          <i data-tab-id="7" />
+          <i data-tab-id="8" />
+        </div>
+        <div class="card-content" data-card="7" data-testid="other" />
+      </div>
+    ));
+    flush();
+    const frames = ui.container.querySelectorAll(".workspace-card");
+    for (const frame of frames)
+      vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, 400, 400),
+      );
+    const over = (id: string) => {
+      document.elementFromPoint = () => ui.getByTestId(id);
+    };
+    onTestFinished(() => {
+      Reflect.deleteProperty(document, "elementFromPoint");
+    });
+    const tab = ui.getByRole("tab", { name: "Two" });
+    fireEvent.pointerDown(tab, { button: 0, pointerId: 1, clientX: 200 });
+    return { ui, tab, over, frames, onKey };
+  }
+  const at = (clientX: number, clientY: number) => ({
+    button: 0,
+    pointerId: 1,
+    clientX,
+    clientY,
+  });
+
+  it("splits its own card at the shown edge and ignores its center", () => {
+    const { tab, over, frames } = setup();
+    over("own");
+    fireEvent.pointerMove(tab, at(200, 200));
+    expect(frames[0].hasAttribute("data-drop-card")).toBe(false);
+    fireEvent.pointerMove(tab, at(390, 200));
+    expect(frames[0].getAttribute("data-drop-card")).toBe("right");
+    fireEvent.pointerUp(tab, at(390, 200));
+    expect(frames[0].hasAttribute("data-drop-card")).toBe(false);
+    expect(commands.workspaceCommand).toHaveBeenCalledExactlyOnceWith({
+      kind: "moveToCard",
+      tabId: 2,
+      targetTabId: 1,
+      targetTabs: [1, 2],
+      edge: "right",
+    });
+  });
+
+  it("joins another card in its center and when no split fits", () => {
+    const { tab, over, frames } = setup(false);
+    over("other");
+    fireEvent.pointerMove(tab, at(5, 200));
+    expect(frames[1].getAttribute("data-drop-card")).toBe("");
+    fireEvent.pointerUp(tab, at(5, 200));
+    expect(commands.workspaceCommand).toHaveBeenCalledExactlyOnceWith({
+      kind: "moveToCard",
+      tabId: 2,
+      targetTabId: 7,
+      targetTabs: [7, 8],
+    });
+  });
+
+  it("drops exactly what was shown, even when the card changed since", () => {
+    const { tab, over, frames } = setup();
+    over("other");
+    fireEvent.pointerMove(tab, at(390, 200));
+    expect(frames[1].getAttribute("data-drop-card")).toBe("right");
+    canSplit = false;
+    frames[1].querySelector("[data-tab-id='8']")?.remove();
+    fireEvent.pointerUp(tab, at(390, 200));
+    expect(commands.workspaceCommand).toHaveBeenCalledExactlyOnceWith({
+      kind: "moveToCard",
+      tabId: 2,
+      targetTabId: 7,
+      targetTabs: [7, 8],
+      edge: "right",
+    });
+  });
+
+  it("cancels with Escape without sending the key on", () => {
+    const { ui, tab, over, frames, onKey } = setup();
+    over("other");
+    fireEvent.pointerMove(tab, at(5, 200));
+    expect(frames[1].getAttribute("data-drop-card")).toBe("left");
+    fireEvent.keyDown(ui.getByTestId("own"), { key: "Escape" });
+    expect(onKey).not.toHaveBeenCalled();
+    expect(frames[1].hasAttribute("data-drop-card")).toBe(false);
+    fireEvent.pointerUp(tab, at(5, 200));
+    expect(commands.workspaceCommand).not.toHaveBeenCalled();
+    fireEvent.keyDown(ui.getByTestId("own"), { key: "Escape" });
+    expect(onKey).toHaveBeenCalledOnce();
+  });
+});
+
 it("cleans up an active drag when its tab disappears", () => {
   const [tabs, setTabs] = createSignal([
     terminal(1, "One"),
@@ -271,8 +392,16 @@ it("cleans up an active drag when its tab disappears", () => {
   }
 });
 
-it("displays attention and completion projected by the agent topic", () => {
-  const [attention, setAttention] = createSignal(true);
+it("marks a tab from the lines of For you, beside its agent", () => {
+  const agent = {
+    tabId: 1,
+    ptyId: 2,
+    leafId: 3,
+    activity: "attention" as const,
+    title: "Check parser behavior",
+    session: null,
+    managed: null,
+  };
   const ui = render(() => (
     <TabBar
       tabs={[terminal(1, "Shell")]}
@@ -280,22 +409,21 @@ it("displays attention and completion projected by the agent topic", () => {
       spaces={[]}
       spaceId="a"
       onClose={vi.fn()}
-      agents={{
-        a: {
-          tabId: 1,
-          ptyId: 2,
-          leafId: 3,
-          activity: attention() ? "attention" : "finished",
-          session: null,
-          managed: null,
-        },
-      }}
+      agents={{ a: agent }}
     />
   ));
-  expect(ui.getByLabelText("Agent needs attention")).toBeDefined();
-  setAttention(false);
+  const line = (group: "needs" | "new") => ({ tabId: 1, group }) as never;
+  expect(ui.getByText("Check parser behavior")).toBeDefined();
+  expect(ui.queryByRole("img", { name: /Needs you|New/ })).toBeNull();
+  markTabs([line("new")]);
   flush();
-  expect(ui.getByLabelText("Agent finished")).toBeDefined();
+  expect(ui.getByRole("img", { name: "New" })).toBeDefined();
+  markTabs([line("needs"), line("new")]);
+  flush();
+  expect(ui.getByRole("img", { name: "Needs you" })).toBeDefined();
+  markTabs([]);
+  flush();
+  expect(ui.queryByRole("img", { name: /Needs you|New/ })).toBeNull();
 });
 
 it("matches the context close menu for terminals and editors", async () => {
@@ -346,6 +474,7 @@ it("matches the context close menu for terminals and editors", async () => {
     ).disabled,
   ).toBe(true);
   expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
+  expect(screen.getByRole("menuitem", { name: "Close" })).toBeDefined();
   fireEvent.click(
     await screen.findByRole("menuitem", { name: "Close other tabs" }),
   );
@@ -387,5 +516,145 @@ it("returns from the agent launcher and inherits the same terminal cwd as the ke
       private: false,
       cwd: "/most/recent",
     },
+  });
+});
+
+it("keeps two workspaces in one checkout distinct even when reordered", () => {
+  const first = { ...terminal(1, "zsh"), cwd: "/work/harbor" };
+  const second = { ...terminal(2, "zsh"), cwd: "/work/harbor" };
+  const [tabs, setTabs] = createSignal([first, second]);
+  const groups = new Map([
+    [1, { tabs: [1, 3], activeTabId: 3 }],
+    [2, { tabs: [2, 4], activeTabId: 4 }],
+  ]);
+  const ui = render(() => (
+    <TabBar
+      tabs={tabs()}
+      activeId={1}
+      workspaces={groups}
+      spaces={[]}
+      spaceId="a"
+      onClose={vi.fn()}
+    />
+  ));
+  const labels = () => ui.getAllByRole("tab").map((n) => n.textContent);
+  expect(labels()).toEqual(["harbor", "harbor 2"]);
+  setTabs([second, first]);
+  flush();
+  expect(labels()).toEqual(["harbor 2", "harbor"]);
+});
+
+it("the top strip switches to a remembered child and keeps hidden requests visible", () => {
+  const first = { ...terminal(1, "zsh"), cwd: "/work/harbor" };
+  const second = { ...terminal(2, "zsh"), cwd: "/work/lantern" };
+  const onClose = vi.fn();
+  markTabs([{ tabId: 3, group: "needs" } as never]);
+  const ui = render(() => (
+    <TabBar
+      tabs={[first, second]}
+      activeId={2}
+      spaces={[]}
+      spaceId="a"
+      onClose={onClose}
+      workspaces={new Map([[1, { tabs: [1, 3], activeTabId: 3 }]])}
+      terminalCwd="/home"
+    />
+  ));
+  flush();
+  const bar = ui.getByRole("tablist", { name: "Workspaces" });
+  expect(bar.querySelectorAll("[role=tab]")).toHaveLength(2);
+  expect(ui.getByLabelText("Needs you")).toBeTruthy();
+  const target = ui.getByRole("tab", { name: /harbor/ });
+  fireEvent.click(target);
+  expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+    kind: "focusTab",
+    tabId: 3,
+  });
+  fireEvent.mouseDown(target, { button: 1 });
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.click(ui.getByRole("button", { name: "New workspace" }));
+  expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+    kind: "openWorkspace",
+    spaceId: "a",
+    cwd: "/home",
+  });
+  markTabs([]);
+});
+
+it("reveals the selected tab after layout changes and keeps New tab outside the scroller", () => {
+  let resized!: ResizeObserverCallback;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: ResizeObserverCallback) {
+        resized = callback;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const ui = render(() => (
+    <TabBar
+      tabs={[terminal(1, "Shell"), terminal(2, "Compare designs")]}
+      activeId={2}
+      spaceId="a"
+      spaces={[]}
+      onClose={() => {}}
+    />
+  ));
+  flush();
+  const active = ui.container.querySelector(
+    '[data-tab-active="true"]',
+  ) as HTMLElement;
+  const list = ui.getByRole("tablist");
+  const scroll = list.closest(".overflow-x-auto") as HTMLElement;
+  Object.defineProperties(scroll, {
+    clientWidth: { value: 300 },
+    scrollLeft: { value: 0, writable: true },
+  });
+  Object.defineProperties(active, {
+    offsetLeft: { value: 260 },
+    offsetWidth: { value: 180 },
+  });
+  resized([], {} as ResizeObserver);
+  // Its end is at 440, and 20 more keep it clear of the fading edge.
+  expect(scroll.scrollLeft).toBe(160);
+  expect(scroll.contains(ui.getByRole("button", { name: "New tab" }))).toBe(
+    false,
+  );
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it("keeps the active workspace and add control reachable after a member switch", async () => {
+  const tabs = [
+    { ...terminal(1, "Shell"), cwd: "/work/Harbor" },
+    { ...terminal(2, "Shell"), cwd: "/work/terax" },
+    terminal(3, "Checks"),
+  ];
+  const [last, select] = createSignal(3);
+  const ui = render(() => (
+    <TabBar
+      tabs={tabs.slice(0, 2)}
+      workspaces={new Map([[1, { tabs: [1, 3], activeTabId: last() }]])}
+      activeId={1}
+      spaceId="a"
+      spaces={[]}
+      onClose={vi.fn()}
+    />
+  ));
+  const workspace = ui.getByRole("tab", { name: "Harbor" });
+  workspace.focus();
+  select(1);
+  flush();
+  expect(document.activeElement).toBe(workspace);
+  expect(workspace.getAttribute("aria-selected")).toBe("true");
+  const button = ui.getByRole("button", { name: "New workspace" });
+  expect(ui.getByRole("tablist").parentElement?.contains(button)).toBe(false);
+  fireEvent.keyDown(workspace, { key: "ArrowRight" });
+  expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+    kind: "focusTab",
+    tabId: 2,
   });
 });

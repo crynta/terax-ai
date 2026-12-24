@@ -36,7 +36,7 @@
 
 ---
 
-Terax is a lightweight, OSS terminal-first AI-native development environment (ADE) built on Tauri 2 + Rust and Solid 2. It includes a native PTY backend, WebGPU rendering with a WebGL fallback, an agentic AI side-panel that runs against your own keys or fully local models, plus a code editor, file explorer, source control with a git graph, and a web preview pane built in. About 7-8 MB on disk. No telemetry. No account.
+Terax is an open-source terminal for working with several coding agents at once and still knowing what happens in your code. Claude Code and Codex run in it as they are, can hand each other work, and their changes are reviewed right beside the terminal. Around it: a code editor, file explorer, Git with a graph, pull requests, a web preview, and an assistant that runs on your own keys or local models. Built on Tauri 2, Rust and Solid 2, with a native Ghostty terminal drawn by WebGPU. About 25 MB on disk. No telemetry. No account.
 
 ## Screenshots
 
@@ -55,6 +55,20 @@ Terax is a lightweight, OSS terminal-first AI-native development environment (AD
 </table>
 
 ## Features
+
+### Agents
+
+- All Claude Code and Codex sessions in one list, by project, with search. Also the ones started somewhere else. One click continues them.
+- Claude Code and Codex start each other as real sessions, hand over work and report back. You can open and take over any of them. A worker never gets more rights than the session that started it. (Not on native Windows yet.)
+- The bell collects what needs you and what happened while you were away.
+- Model, context and the limits of your plan at the bottom of the window.
+- One screen sets up both, shows every line it changes, and writes only when you press the button.
+
+### Review
+
+- See what changed since you last looked, in one turn, uncommitted or on the whole branch, next to the terminal.
+- Follow an agent while it works and read the code as it is written.
+- Comment on a line and send it to the agent, undo a piece, or go back to before a turn.
 
 ### Terminal
 
@@ -81,6 +95,8 @@ Terax is a lightweight, OSS terminal-first AI-native development environment (AD
 
 - Stage / unstage hunks, commit (Cmd+Enter / Ctrl+Enter), push with upstream awareness
 - Branch display including detached HEAD state
+- Create, switch and remove branches and worktrees in one place. A worktree with work of its own is never removed silently.
+- Read, search, review and merge pull requests, and read issues, through your own `gh`
 - Git history pane with a real commit graph (lane rendering for merges and branches)
 - Commit search and filter, click through to the remote commit page
 
@@ -108,7 +124,6 @@ Terax is a lightweight, OSS terminal-first AI-native development environment (AD
 - **BYOK providers:** OpenAI, Anthropic, Google (Gemini), Groq, xAI (Grok), Cerebras, OpenRouter, DeepSeek, Mistral, plus any OpenAI-compatible endpoint
 - **Local / offline:** LM Studio, MLX, Ollama
 - **Agentic workflow:** plans, sub-agents, project memory via `TERAX.md`, file read / write / edit / multi-edit / grep / glob, bash with approval gating, background processes
-- **Coding-agent orchestration:** spawn Claude Code in a terminal, inspect its output, and send follow-up work through approval-gated tools
 - **Composer:** prompt snippets via `#handle`, files via `@path`, voice input, attach-to-agent from explorer or selection
 - **Custom agents** with their own system prompt and tool subset
 - **Plan mode** for multi-step work, generates and confirms before doing

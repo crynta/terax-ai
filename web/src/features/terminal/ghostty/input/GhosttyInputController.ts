@@ -626,7 +626,17 @@ export class GhosttyInputController {
         ? event.clipboardData?.getData("text/plain")
         : (event.data ?? event.dataTransfer?.getData("text/plain")),
     );
-    if (!text) return;
+    if (!text) {
+      // A picture alone: an empty paste tells the program to look for itself.
+      if (
+        "clipboardData" in event &&
+        event.clipboardData?.types.includes("Files")
+      ) {
+        consume(event);
+        this.deliverPaste("");
+      }
+      return;
+    }
     consume(event);
     this.paste(text);
   };

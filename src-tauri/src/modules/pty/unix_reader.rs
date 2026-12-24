@@ -67,17 +67,19 @@ impl UnixPtyReader {
             control,
         ))
     }
-}
 
-impl Read for UnixPtyReader {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+    pub(super) fn read_until(
+        &mut self,
+        bytes: &mut [u8],
+        deadline: Option<Instant>,
+    ) -> io::Result<Option<usize>> {
         if bytes.is_empty() {
-            return Ok(0);
+            return Ok(Some(0));
         }
         loop {
             let state = self.control.state.load(Ordering::Acquire);
             if state == CANCELLED {
-                return Ok(0);
+                return Ok(Some(0));
             }
             let draining = state == DRAINING;
             if draining {
@@ -103,12 +105,20 @@ impl Read for UnixPtyReader {
                     revents: 0,
                 },
             ];
-            // Infinite sleep while live; after shell exit consume only already-ready output.
+            let timeout = if draining {
+                0
+            } else {
+                deadline.map_or(-1, |at| {
+                    at.saturating_duration_since(Instant::now())
+                        .as_micros()
+                        .div_ceil(1000) as i32
+                })
+            };
             let ready = unsafe {
                 libc::poll(
                     descriptors.as_mut_ptr(),
                     descriptors.len() as libc::nfds_t,
-                    if draining { 0 } else { -1 },
+                    timeout,
                 )
             };
             if ready < 0 {
@@ -123,7 +133,10 @@ impl Read for UnixPtyReader {
             }
             if descriptors[0].revents == 0 {
                 if draining {
-                    return Ok(0);
+                    return Ok(Some(0));
+                }
+                if ready == 0 {
+                    return Ok(None);
                 }
                 continue;
             }
@@ -137,13 +150,20 @@ impl Read for UnixPtyReader {
                     if draining {
                         self.drain_bytes += count;
                     }
-                    return Ok(count);
+                    return Ok(Some(count));
                 }
-                Err(error) if error.raw_os_error() == Some(libc::EIO) => return Ok(0),
+                Err(error) if error.raw_os_error() == Some(libc::EIO) => return Ok(Some(0)),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(error),
             }
         }
+    }
+}
+
+impl Read for UnixPtyReader {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.read_until(bytes, None)
+            .map(|n| n.expect("no deadline"))
     }
 }
 
