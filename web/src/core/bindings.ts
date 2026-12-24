@@ -312,7 +312,7 @@ export const commands = {
 	secretsDelete: (service: string, account: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("secrets_delete", { service, account }, options),
 	/**  Batch read — single IPC roundtrip for the cold-boot fan-out. */
 	secretsGetAll: (service: string, accounts: string[], options?: InvokeOptions) => __TAURI_INVOKE<(string | null)[]>("secrets_get_all", { service, accounts }, options),
-	lmPing: (baseUrl: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("lm_ping", { baseUrl }, options),
+	lmPing: (baseUrl: string, apiKeyAccount: string | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("lm_ping", { baseUrl, apiKeyAccount }, options),
 	aiHttpCancel: (requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_http_cancel", { requestId }, options),
 	/**
 	 *  Async so the acknowledgment never rides the main thread, which is where

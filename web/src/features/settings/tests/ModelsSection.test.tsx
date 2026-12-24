@@ -235,7 +235,7 @@ it("tests the current local URL draft and connects the local provider after a to
   flush();
   fireEvent.click(ui.getByRole("button", { name: "Test" }));
   expect(await ui.findByText("The server answered.")).toBeTruthy();
-  expect(ipc.lmPing).toHaveBeenCalledWith("http://localhost:9000/v1");
+  expect(ipc.lmPing).toHaveBeenCalledWith("http://localhost:9000/v1", null);
 
   commit(ui.getByRole("textbox", { name: "Model ID" }), "qwen");
   expect(ipc.settingsUpdate).toHaveBeenCalledWith(
@@ -367,4 +367,47 @@ it("removes an endpoint after deleting its credential", async () => {
 
   ui.patch({ customEndpoints: [] });
   expect(ui.queryByRole("button", { name: "Remove endpoint" })).toBeNull();
+});
+
+it("passes the custom endpoint credential account when testing and reports HTTP status errors", async () => {
+  ipc.lmPing
+    .mockResolvedValueOnce(401)
+    .mockResolvedValueOnce(404)
+    .mockRejectedValueOnce(new Error("connection refused"));
+  const ui = setup({
+    customEndpoints: [
+      {
+        id: "custom",
+        name: "Custom",
+        baseURL: "https://example.test/v1",
+        modelId: "model",
+        contextLimit: 128000,
+      },
+    ],
+  });
+
+  fireEvent.click(await ui.findByRole("button", { name: /Custom/ }));
+  flush();
+  const testButton = ui.getByRole("button", { name: "Test" });
+
+  fireEvent.click(testButton);
+  expect(
+    await ui.findByText(
+      "Authentication failed (HTTP 401) — check the API key.",
+    ),
+  ).toBeTruthy();
+  expect(ipc.lmPing).toHaveBeenLastCalledWith(
+    "https://example.test/v1",
+    "compat-custom-api-key",
+  );
+
+  fireEvent.click(testButton);
+  expect(
+    await ui.findByText(
+      "Server answered HTTP 404 — check the base URL path (usually ends in /v1).",
+    ),
+  ).toBeTruthy();
+
+  fireEvent.click(testButton);
+  expect(await ui.findByText("Could not reach the server.")).toBeTruthy();
 });

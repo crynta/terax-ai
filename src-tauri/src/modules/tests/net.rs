@@ -371,3 +371,41 @@ mod flow {
         .await;
     }
 }
+
+#[tokio::test]
+async fn ping_models_sends_bearer_auth_and_returns_status() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut headers = Vec::new();
+        for status in ["200 OK", "401 Unauthorized", "403 Forbidden"] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap();
+            headers.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+        headers
+    });
+
+    let base_url = format!("http://{addr}/v1");
+    assert_eq!(
+        ping_models(&base_url, Some("  secret-token  ")).await.unwrap(),
+        200
+    );
+    assert_eq!(ping_models(&base_url, None).await.unwrap(), 401);
+    assert_eq!(ping_models(&base_url, Some("   ")).await.unwrap(), 403);
+
+    let requests = server.await.unwrap();
+    let lower0 = requests[0].to_ascii_lowercase();
+    assert!(lower0.starts_with("get /v1/models "));
+    assert!(lower0.contains("authorization: bearer secret-token\r\n"));
+    assert!(!requests[1].to_ascii_lowercase().contains("authorization:"));
+    assert!(!requests[2].to_ascii_lowercase().contains("authorization:"));
+}
