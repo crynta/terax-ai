@@ -27,11 +27,12 @@ impl TopicDemand for tauri::AppHandle {
                 return false;
             }
             self.state::<StateStream>().demand_attention(subscribed);
-            super::orchestration::subscribe(self, topic, subscribed)
+            super::orchestration::subscribe(self, label, topic, subscribed)
         } else if matches!(topic, "agents:found" | "agents:checkouts" | super::turns::TOPIC) {
             label == "main"
         } else if topic.starts_with("orchestration:") {
-            label == "main" && super::orchestration::subscribe(self, topic, subscribed)
+            (label == "main" || (label == "settings" && topic == "orchestration:summary"))
+                && super::orchestration::subscribe(self, label, topic, subscribed)
         } else if topic.starts_with("explorer:") {
             explorer::set_subscribed(self, topic, label, subscribed)
         } else if topic.starts_with("git:") {

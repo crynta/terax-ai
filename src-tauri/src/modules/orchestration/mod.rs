@@ -110,7 +110,7 @@ impl Connector for Host {
 #[derive(Default)]
 pub struct Service(
     Mutex<Option<Runtime>>,
-    Mutex<BTreeSet<String>>,
+    Mutex<BTreeSet<(String, String)>>,
     std::sync::atomic::AtomicBool,
     #[cfg(unix)] Mutex<background::Consents>,
     #[cfg(unix)] door::Waiters,
@@ -289,7 +289,9 @@ impl Runtime {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // The attention snapshot alone must not arm a background reconnect timer.
-            let demanded = topics.iter().any(|topic| topic != super::attention::TOPIC);
+            let demanded = topics
+                .iter()
+                .any(|(_, topic)| topic != super::attention::TOPIC);
             let _ = worker.send(codex::Work::Demand(demanded));
         }
     }
@@ -580,7 +582,7 @@ fn run<T>(app: &AppHandle, action: impl FnOnce(&mut Runtime) -> Result<T>) -> Re
     result
 }
 
-pub(super) fn subscribe(app: &AppHandle, topic: &str, subscribed: bool) -> bool {
+pub(super) fn subscribe(app: &AppHandle, label: &str, topic: &str, subscribed: bool) -> bool {
     if !matches!(topic, AGENTS | PROMPTS | SUMMARY | super::attention::TOPIC) {
         return false;
     }
@@ -590,10 +592,11 @@ pub(super) fn subscribe(app: &AppHandle, topic: &str, subscribed: bool) -> bool 
             .1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (label.into(), topic.into());
         if subscribed {
-            topics.insert(topic.into());
+            topics.insert(key);
         } else {
-            topics.remove(topic);
+            topics.remove(&key);
         }
     }
     #[cfg(unix)]
