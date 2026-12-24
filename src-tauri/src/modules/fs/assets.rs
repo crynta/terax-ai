@@ -502,7 +502,8 @@ mod tests {
     fn icon_read_handle_refuses_a_junction_inserted_after_discovery() {
         use std::os::windows::process::CommandExt;
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
+        // The folder for temporary files can have a shortened name.
+        let root = crate::modules::git::utils::plain_path(&temp.path().canonicalize().unwrap());
         let public = root.join("public");
         let target = root.join("moved");
         let icon = public.join("favicon.ico");

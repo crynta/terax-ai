@@ -663,7 +663,13 @@ fn patches_of_many_files_come_back_in_order() {
     let repo = TestRepo::new();
     repo.write("a b.txt", "1\n");
     repo.write("caf\u{e9}.txt", "1\n");
-    repo.write("odd:name.txt", "1\n");
+    // Windows allows no colon in a name.
+    let odd = if cfg!(windows) {
+        "odd#name.txt"
+    } else {
+        "odd:name.txt"
+    };
+    repo.write(odd, "1\n");
     let shown = page(&repo, PageScope::Uncommitted);
     let wanted: Vec<FileRequest> = shown
         .files

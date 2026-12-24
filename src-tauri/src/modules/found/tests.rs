@@ -313,7 +313,8 @@ fn idle_resume_targets_the_existing_server_and_never_a_standalone_writer() {
 #[test]
 fn home_is_not_a_project_boundary_and_each_project_pages_independently() {
     let tmp = tempfile::tempdir().unwrap();
-    let home = tmp.path().canonicalize().unwrap();
+    // The agents write the folder without the prefix Windows adds here.
+    let home = crate::modules::git::utils::plain_path(&tmp.path().canonicalize().unwrap());
     let project = Project::new(&home).unwrap();
     let registry = WorkspaceRegistry::default();
     registry.authorize(&home).unwrap();
@@ -391,7 +392,7 @@ fn deleted_external_checkout_requires_a_surviving_git_registration() {
         .candidate("claude", ID, missing.to_str().unwrap())
         .unwrap();
     scan.rows.insert(unknown.key.clone(), unknown);
-    project.location(root.to_str().unwrap()).unwrap();
+    project.location(said(&root).to_str().unwrap()).unwrap();
     project.resolve_missing(&mut scan);
     assert_eq!(scan.rows.len(), 1);
     let row = scan.rows.values().next().unwrap();

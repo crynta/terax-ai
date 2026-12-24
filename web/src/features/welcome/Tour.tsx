@@ -1,3 +1,4 @@
+import { IS_WINDOWS } from "@/core/platform";
 import { Icon } from "@/ui/Icon";
 import {
   AiBrowserIcon,
@@ -52,7 +53,8 @@ export const TOUR = [
     icon: KeyboardIcon,
     scene: KeysScene,
   },
-];
+  // Agents cannot start each other on Windows yet.
+].filter((part) => !IS_WINDOWS || part.scene !== AgentsScene);
 
 /** What to know, each part to try with invented work. */
 export function Tour(props: { at: number; onPick: (at: number) => void }) {

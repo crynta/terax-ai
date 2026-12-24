@@ -376,11 +376,15 @@ impl Claude {
             return Some(hit.row.clone());
         }
         let record = Transcript::read(path, meta.len(), old.and_then(|c| c.end))?;
-        let cwd = record.cwd.as_deref().or_else(|| fallback?.to_str())?;
+        // A root is in the form of the system, which on Windows no agent writes.
+        let cwd = match record.cwd {
+            Some(cwd) => cwd,
+            None => super::super::fs::to_canon(fallback?),
+        };
         let mut row = old
             .filter(|c| c.row.cwd == cwd)
             .map(|c| c.row.clone())
-            .or_else(|| project.candidate("claude", id, cwd))?;
+            .or_else(|| project.candidate("claude", id, &cwd))?;
         row.name = row
             .title(record.custom.as_deref())
             .or_else(|| row.title(record.ai.as_deref()));
@@ -766,7 +770,7 @@ mod tests {
             session_id: ID.into(),
             id: ID[..8].into(),
             kind: "background".into(),
-            cwd: f.project.roots[0].to_string_lossy().into(),
+            cwd: crate::modules::fs::to_canon(&f.project.roots[0]),
             ..Default::default()
         }]);
         let home = f.projects.parent().unwrap().to_owned();
@@ -795,7 +799,7 @@ mod tests {
                 id: ID[..8].into(),
                 kind: "background".into(),
                 state: state.into(),
-                cwd: f.project.roots[0].to_string_lossy().into(),
+                cwd: crate::modules::fs::to_canon(&f.project.roots[0]),
                 ..Default::default()
             }]);
             runtime()

@@ -720,7 +720,7 @@ mod tests {
             .row(
                 "claude",
                 "11111111-2222-4333-a444-555555555555",
-                path.to_str().unwrap(),
+                &crate::modules::fs::to_canon(&path),
             )
             .unwrap();
         row.presence = FoundPresence::Working;

@@ -332,6 +332,7 @@ mod tests {
     fn picker_match_is_disposable_and_the_unnamed_pane_does_not_flag_idle_neighbors() {
         let home = tempfile::tempdir().unwrap();
         let base = home.path().canonicalize().unwrap();
+        let base = crate::modules::git::utils::plain_path(&base);
         let repo = base.join("Dev/repo");
         let other = base.join("Dev/other");
         for root in [&repo, &other] {
