@@ -18,6 +18,9 @@ pub(crate) fn subject(state: &State, a: &OrchAgent) -> String {
         match &a.native {
             Some(NativeRef::Claude { session_id, .. }) => return format!("claude:{session_id}"),
             Some(NativeRef::Codex { thread_id }) => return format!("codex:{thread_id}"),
+            Some(NativeRef::Antigravity { session_id }) => {
+                return format!("agy:{session_id}")
+            }
             _ => {}
         }
     }

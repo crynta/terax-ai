@@ -72,6 +72,9 @@ pub enum NativeRef {
     Codex {
         thread_id: String,
     },
+    Antigravity {
+        session_id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Copy, PartialOrd, Ord)]

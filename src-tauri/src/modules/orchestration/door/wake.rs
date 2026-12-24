@@ -384,6 +384,8 @@ mod tests {
         let host = Host {
             worker: None,
             claude: None,
+            antigravity: None,
+            antigravity_agents: BTreeSet::new(),
             #[cfg(debug_assertions)]
             fake: None,
         };

@@ -1,5 +1,7 @@
 pub(crate) mod background;
 #[cfg(unix)]
+pub(crate) mod antigravity;
+#[cfg(unix)]
 pub(crate) mod claude;
 #[cfg(unix)]
 pub(crate) mod codex;
@@ -53,6 +55,10 @@ struct Host {
     claude: Option<claude::Bridge>,
     #[cfg(unix)]
     worker: Option<codex::Sender>,
+    #[cfg(unix)]
+    antigravity: Option<antigravity::Sender>,
+    #[cfg(unix)]
+    antigravity_agents: BTreeSet<AgentId>,
     #[cfg(debug_assertions)]
     fake: Option<fake::Fake>,
 }
@@ -70,6 +76,8 @@ impl Connector for Host {
                 version: None,
                 reason: Some(if kind == AgentKind::Codex && cfg!(unix) {
                     error(Code::ConnectorDown, "Connecting to the Codex daemon")
+                } else if kind == AgentKind::Antigravity && cfg!(unix) {
+                    error(Code::ConnectorDown, "Checking Antigravity CLI (agy acp)")
                 } else {
                     error(Code::NotInstalled, "Connector unavailable")
                 }),
@@ -86,13 +94,41 @@ impl Connector for Host {
             return signals;
         }
         #[cfg(unix)]
-        if let Some(worker) = &self.worker {
-            if let Err(failure) = worker.send(codex::Work::Effect(_effect)) {
-                if let codex::Work::Effect(effect) = failure.0 {
-                    return vec![codex::failed(
-                        effect,
-                        error(Code::ConnectorDown, "Codex worker closed"),
-                    )];
+        {
+            let for_agy = match &_effect {
+                Effect::Start { agent, .. } if agent.kind == AgentKind::Antigravity => {
+                    self.antigravity_agents.insert(agent.id.clone());
+                    true
+                }
+                Effect::Send { agent, .. } => self.antigravity_agents.contains(agent),
+                Effect::Stop(agent) => self.antigravity_agents.remove(agent),
+                Effect::Answer(key, _) => key.endpoint == "agy:acp",
+                _ => false,
+            };
+            if for_agy {
+                if let Some(agy) = &self.antigravity {
+                    if let Err(failure) = agy.send(antigravity::Work::Effect(_effect)) {
+                        let antigravity::Work::Effect(effect) = failure.0;
+                        return vec![antigravity::failed(
+                            effect,
+                            error(Code::ConnectorDown, "Antigravity worker closed"),
+                        )];
+                    }
+                    return vec![];
+                }
+                return vec![antigravity::failed(
+                    _effect,
+                    error(Code::NotInstalled, "Antigravity connector unavailable"),
+                )];
+            }
+            if let Some(worker) = &self.worker {
+                if let Err(failure) = worker.send(codex::Work::Effect(_effect)) {
+                    if let codex::Work::Effect(effect) = failure.0 {
+                        return vec![codex::failed(
+                            effect,
+                            error(Code::ConnectorDown, "Codex worker closed"),
+                        )];
+                    }
                 }
             }
         }
@@ -246,6 +282,10 @@ impl Runtime {
             worker: None,
             #[cfg(unix)]
             claude: None,
+            #[cfg(unix)]
+            antigravity: None,
+            #[cfg(unix)]
+            antigravity_agents: BTreeSet::new(),
             #[cfg(debug_assertions)]
             fake,
         };
@@ -263,6 +303,7 @@ impl Runtime {
             {
                 engine.connector.claude = claude::Bridge::spawn(app, &dir, &engine.state);
                 engine.connector.worker = Some(codex::launch(app.clone(), &engine.state)?);
+                engine.connector.antigravity = antigravity::launch(app.clone()).ok();
             }
         } else if let Err(e) = engine.reconcile(now()) {
             log::warn!("{}", e.message);
@@ -451,7 +492,7 @@ pub(super) fn attached_panes(app: &AppHandle) -> std::collections::HashSet<u32> 
         agents
             .filter(|a| a.observed == Observed::Live && !ended(a.phase))
             .filter(|a| match &a.native {
-                Some(NativeRef::Codex { .. }) => true,
+                Some(NativeRef::Codex { .. } | NativeRef::Antigravity { .. }) => true,
                 Some(NativeRef::Claude { short_id, .. }) => short_id.is_some(),
                 None => false,
             })
@@ -492,6 +533,7 @@ fn session_of(agent: &OrchAgent) -> Option<String> {
     match &agent.native {
         Some(NativeRef::Codex { thread_id }) => Some(format!("codex:{thread_id}")),
         Some(NativeRef::Claude { session_id, .. }) => Some(format!("claude:{session_id}")),
+        Some(NativeRef::Antigravity { session_id }) => Some(format!("agy:{session_id}")),
         None => None,
     }
 }
@@ -832,6 +874,10 @@ fn demo_publishes_all_three_topics_and_prompt_removals() {
         worker: None,
         #[cfg(unix)]
         claude: None,
+        #[cfg(unix)]
+        antigravity: None,
+        #[cfg(unix)]
+        antigravity_agents: BTreeSet::new(),
         fake: Some(fake::Fake::default()),
     };
     let mut runtime = Runtime {

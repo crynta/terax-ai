@@ -240,7 +240,8 @@ fn rejected_patch_reports_range_choice_and_domain_errors_atomically() {
             "gemini": "gemini",
             "pi": "pi",
             "opencode": "opencode",
-            "grok": "grok"
+            "grok": "grok",
+            "agy": "agy"
         },
         "defaultWorkspaceEnv": "wsl: ",
         "shortcuts": {"missing.action": []},

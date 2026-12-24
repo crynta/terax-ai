@@ -101,7 +101,10 @@ pub fn parse(tool: &str, args: Value, cwd: &str) -> Result<Call> {
             effort,
             read_only,
             network,
-        } if matches!(kind, AgentKind::Claude | AgentKind::Codex) => {
+        } if matches!(
+            kind,
+            AgentKind::Claude | AgentKind::Codex | AgentKind::Antigravity
+        ) => {
             policy::check_worker_network(network)?;
             OrchRequest::Start(StartRequest {
                 kind,
