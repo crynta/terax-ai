@@ -275,6 +275,17 @@ export const LANGUAGES: LanguageDefinition[] = [
     userSelectable: true,
   },
   {
+    name: "Crystal",
+    extensions: ["cr"],
+    loader: () =>
+      defineLanguage(
+        import("@/core/editor/crystalMode").then(
+          (m) => m.crystal as unknown as StreamParser<unknown>,
+        ),
+      ),
+    userSelectable: true,
+  },
+  {
     name: "Shell",
     extensions: ["sh", "bash", "zsh"],
     loader: () =>
