@@ -111,6 +111,10 @@ const streamLoaders = {
     import("@codemirror/legacy-modes/mode/diff").then(
       (m) => m.diff as unknown as StreamParser<unknown>,
     ),
+  crystal: () =>
+    import("@/core/editor/crystalMode").then(
+      (m) => m.crystal as unknown as StreamParser<unknown>,
+    ),
 } satisfies Record<string, StreamLoader>;
 
 const aliases: Record<string, string> = {
@@ -146,6 +150,7 @@ const aliases: Record<string, string> = {
   docker: "dockerfile",
   conf: "nginx",
   patch: "diff",
+  cr: "crystal",
 };
 
 type ResolvedKey =
