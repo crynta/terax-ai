@@ -524,6 +524,8 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(all(windows, feature = "bench"))]
+    let context = modules::bench::isolate(app_context()).expect("Expected an isolated Windows lab");
     #[cfg(windows)]
     {
         let mut args = std::env::args_os().skip(1);
@@ -541,6 +543,7 @@ pub fn run() {
         }
     }
 
+    #[cfg(not(all(windows, feature = "bench")))]
     let context = app_context();
     #[cfg(feature = "bench")]
     modules::bench::guard_identifier(&context.config().identifier).expect("isolated app lab");
