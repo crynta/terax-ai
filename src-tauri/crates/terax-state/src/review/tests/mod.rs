@@ -84,7 +84,24 @@ fn scope_labels_identity_liveness_and_actions_match_the_view() {
 }
 
 #[test]
-fn freezes_either_worktree_endpoint_and_keeps_its_identity() {
+fn two_snapshot_comparisons_keep_their_own_direction_and_baseline() {
+    let pair = |from: &str, to: &str| GitDiffScope::Checkpoint {
+        from: CheckpointEndpoint::Worktree {
+            tree: Some(from.into()),
+        },
+        to: CheckpointEndpoint::Worktree {
+            tree: Some(to.into()),
+        },
+    };
+    let review = pair("a", "b");
+    assert_ne!(review.key(), pair("b", "a").key());
+    assert_ne!(review.key(), pair("c", "b").key());
+    assert_ne!(review.key(), pair("a", "c").key());
+    assert!(!review.is_live());
+}
+
+#[test]
+fn freezing_an_already_resolved_ref_keeps_its_identity() {
     let rev = DiffSide::Rev {
         id: "c0ffee".into(),
     };
@@ -95,7 +112,16 @@ fn freezes_either_worktree_endpoint_and_keeps_its_identity() {
         tree: Some("abc123".into()),
     };
     let cp = |from, to| GitDiffScope::Checkpoint { from, to };
-    let name = named("refs/terax/checkpoints/t/2");
+    let name = named("c0ffee");
+    let symbolic = named("HEAD");
+    assert_eq!(
+        cp(symbolic.clone(), worktree()).frozen(&rev, &pin),
+        cp(name.clone(), pinned.clone())
+    );
+    assert_eq!(
+        cp(worktree(), symbolic).frozen(&pin, &rev),
+        cp(pinned.clone(), name.clone())
+    );
     let live = cp(name.clone(), worktree());
     let frozen = live.frozen(&rev, &pin);
     assert_eq!(frozen, cp(name.clone(), pinned.clone()));

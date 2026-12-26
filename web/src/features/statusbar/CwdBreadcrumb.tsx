@@ -46,12 +46,7 @@ export function CwdBreadcrumb(props: {
   const middle = createMemo(() => parents().slice(1));
 
   return (
-    <Show
-      when={directory()}
-      fallback={
-        <span class="text-xs text-muted-foreground/70">no directory</span>
-      }
-    >
+    <Show when={directory()}>
       <Breadcrumb>
         <BreadcrumbList class="gap-1 text-xs sm:gap-1.5">
           <Show when={parents()[0]}>

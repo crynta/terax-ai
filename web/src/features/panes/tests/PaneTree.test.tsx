@@ -51,12 +51,17 @@ it("renders topic splits and moves focus via typed commands and topic updates", 
   const [tab, setTab] = createSignal<Tab>({ ...terminal, tree: left });
   const { container, getAllByText } = render(() => <PaneTree tab={tab()} />);
   expect(getAllByText("Terminal")).toHaveLength(1);
+  expect(container.querySelector("[data-pane-split]")).toBeNull();
   expect(document.activeElement).toBe(
     container.querySelector('[data-pane-leaf="1"]'),
   );
   setTab(terminal);
   flush();
   expect(getAllByText("Terminal")).toHaveLength(2);
+  const surfaces = () =>
+    container.querySelectorAll("[data-pane-split] [data-pane-leaf]");
+  const leaves = surfaces();
+  expect(leaves).toHaveLength(2);
   expect(document.activeElement).toBe(
     container.querySelector('[data-pane-leaf="1"]'),
   );
@@ -71,6 +76,9 @@ it("renders topic splits and moves focus via typed commands and topic updates", 
 
   setTab({ ...terminal, activeLeafId: 2 });
   flush();
+  expect(surfaces()[0]).toBe(leaves[0]);
+  expect(surfaces()[1]).toBe(second);
+  expect(leaves[0].hasAttribute("data-pane-focused")).toBe(false);
   expect(second.getAttribute("data-pane-focused")).toBe("true");
   expect(document.activeElement).toBe(second);
 });
@@ -144,6 +152,31 @@ it("uses persisted split ratios, commits keyboard changes, and responds to repla
   expect(commands.workspacePane).toHaveBeenCalledOnce();
 });
 
+it("excludes the gutter from drag ratios and commits only the original pointer", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1005);
+  const { getByRole } = render(() => <PaneTree tab={terminal} />);
+  const divider = getByRole("separator");
+  vi.spyOn(divider, "offsetWidth", "get").mockReturnValue(5);
+  await Promise.resolve();
+  flush();
+
+  fireEvent.pointerDown(divider, { button: 0, clientX: 600, pointerId: 1 });
+  fireEvent.pointerDown(divider, { button: 0, clientX: 600, pointerId: 2 });
+  fireEvent.pointerMove(window, { clientX: 700, pointerId: 1 });
+  fireEvent.pointerMove(window, { clientX: 800, pointerId: 2 });
+  fireEvent.pointerUp(window, { pointerId: 2 });
+  flush();
+  expect(divider.getAttribute("aria-valuenow")).toBe("70");
+  expect(commands.workspacePane).not.toHaveBeenCalled();
+  fireEvent.pointerUp(window, { pointerId: 1 });
+  flush();
+  expect(commands.workspacePane).toHaveBeenCalledExactlyOnceWith(20, {
+    kind: "resize",
+    splitId: 3,
+    ratios: [0.7, 0.3],
+  });
+});
+
 it("maximizes and restores while retaining split content and passing live renderer props", async () => {
   const renderer = vi.fn(
     (props: { visible: boolean; leaf: { id: number } }) => (
@@ -160,12 +193,14 @@ it("maximizes and restores while retaining split content and passing live render
   fireEvent.click(toggle);
   flush();
   expect(getByText("Visible").getAttribute("data-id")).toBe("1");
+  expect(getByText("Visible").closest("[data-pane-split]")).toBeNull();
   expect(getByText("Hidden").getAttribute("data-id")).toBe("2");
   expect(renderer).toHaveBeenCalledTimes(2);
   const restore = getByRole("button", { name: "Restore panes" });
   fireEvent.click(restore);
   flush();
   expect(getAllByText("Visible")).toHaveLength(2);
+  expect(toggle.closest("[data-pane-split]")).toBeTruthy();
   expect(renderer).toHaveBeenCalledTimes(2);
   expect(commands.workspacePane).not.toHaveBeenCalled();
 });

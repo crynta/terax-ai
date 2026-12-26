@@ -1,11 +1,17 @@
 import type { UpdaterStatus_Serialize } from "@/core/commands";
-import { distroCommand, UpdaterNotice } from "@/features/updater/UpdaterNotice";
+import {
+  distroCommand,
+  plainNotes,
+  UpdaterNotice,
+} from "@/features/updater/UpdaterNotice";
+import { toast, toastEntries } from "@/ui/toast";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const commands = vi.hoisted(() => ({
   updaterDismiss: vi.fn().mockResolvedValue(null),
+  updaterRestartNow: vi.fn().mockResolvedValue(null),
   updaterDownloadAndInstall: vi.fn().mockResolvedValue(null),
 }));
 const opener = vi.hoisted(() => ({ openUrl: vi.fn().mockResolvedValue(null) }));
@@ -35,6 +41,47 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("allows dismissal again if the install request leaves the offer open", async () => {
+  setStatus({ kind: "available", update: { version: "0.10.1", body: null } });
+  flush();
+  render(() => <UpdaterNotice />);
+  const dialog = await screen.findByRole("dialog");
+  expect(screen.getByRole("button", { name: "Close" })).toBeDefined();
+  screen.getByRole("button", { name: "Install and restart" }).click();
+  flush();
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  expect(commands.updaterDismiss).not.toHaveBeenCalled();
+
+  const close = await screen.findByRole("button", { name: "Close" });
+  close.click();
+  expect(commands.updaterDismiss).toHaveBeenCalledOnce();
+});
+
+it("keeps the lines of the release notes and drops their marks", () => {
+  expect(
+    plainNotes(
+      "## New\r\n\r\n- **Fast** search, see [notes](https://a.b)\n- `rg`\n",
+    ),
+  ).toBe("New\n\n• Fast search, see notes\n• rg");
+});
+
+it("says why an update could not be installed", () => {
+  const notify = vi.spyOn(toast, "error").mockImplementation(() => "");
+  render(() => <UpdaterNotice />);
+  setStatus({ kind: "error", message: "offline" });
+  flush();
+  expect(notify).not.toHaveBeenCalled();
+  setStatus({ kind: "downloading", downloaded: 1, contentLength: null });
+  flush();
+  setStatus({ kind: "error", message: "invalid signature" });
+  flush();
+  expect(notify).toHaveBeenCalledExactlyOnceWith(
+    "Could not install the update",
+    { description: "invalid signature" },
+  );
+});
+
 it("only installs on confirmation and follows native download and restart states", async () => {
   render(() => <UpdaterNotice />);
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -51,17 +98,18 @@ it("only installs on confirmation and follows native download and restart states
   expect(screen.getByText("Release notes")).toBeDefined();
   expect(commands.updaterDownloadAndInstall).not.toHaveBeenCalled();
 
-  screen.getByRole("button", { name: "Install & restart" }).click();
+  screen.getByRole("button", { name: "Install and restart" }).click();
   expect(commands.updaterDownloadAndInstall).toHaveBeenCalledOnce();
   setStatus({ kind: "downloading", downloaded: 4096, contentLength: null });
   flush();
   expect(
-    screen.getByRole("progressbar").getAttribute("aria-valuenow"),
+    (await screen.findByRole("progressbar")).getAttribute("aria-valuenow"),
   ).toBeNull();
   setStatus({ kind: "downloading", downloaded: 4096, contentLength: 8192 });
   flush();
   const dialog = screen.getByRole("dialog", { name: "Downloading update…" });
-  expect(screen.getByText("50% — 4.0 KB")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+  expect(screen.getByText("4.0 KB of 8.0 KB")).toBeDefined();
   expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe(
     "50",
   );
@@ -69,11 +117,16 @@ it("only installs on confirmation and follows native download and restart states
   expect(commands.updaterDismiss).not.toHaveBeenCalled();
   setStatus({ kind: "ready" });
   flush();
-  expect(screen.getByRole("dialog", { name: "Update ready" })).toBeDefined();
-  expect(screen.getByText("Restart Terax to finish installing.")).toBeDefined();
+  const installing = screen.getByRole("dialog", { name: "Installing update…" });
   expect(
-    screen.queryByRole("button", { name: "Install & restart" }),
+    screen.getByText("Terax restarts by itself when this is done."),
+  ).toBeDefined();
+  expect(
+    screen.queryByRole("button", { name: "Install and restart" }),
   ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+  fireEvent.keyDown(installing, { key: "Escape" });
+  expect(commands.updaterDismiss).not.toHaveBeenCalled();
 });
 
 it("changes Linux distribution instructions and opens the release only on click", async () => {
@@ -90,6 +143,7 @@ it("changes Linux distribution instructions and opens the release only on click"
   flush();
   render(() => <UpdaterNotice />);
   expect(await screen.findByText("$ yay -S terax-bin")).toBeDefined();
+  expect(screen.getByRole("button", { name: "Close" })).toBeDefined();
   screen.getByRole("button", { name: "Debian / Ubuntu" }).click();
   flush();
   expect(
@@ -125,4 +179,38 @@ it("names the Linux package built for the running architecture", () => {
     "sudo dnf install ./Terax-0.10.1-1.aarch64.rpm",
   );
   expect(distroCommand("arch", "0.10.1", "aarch64")).toBe("yay -S terax-bin");
+});
+
+it("waits for work without covering the window, and can restart or wait for later", () => {
+  const shown = () => {
+    flush();
+    return toastEntries().find(({ closing }) => !closing)?.notification;
+  };
+  const losses = [
+    {
+      kind: "waiting" as const,
+      name: "Fix the login",
+      agent: "codex",
+      folder: "app",
+      leafId: 1,
+      tabId: null,
+    },
+  ];
+  render(() => <UpdaterNotice />);
+  setStatus({ kind: "waiting", losses });
+  flush();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(shown()?.description).toBe(
+    "Terax restarts when this is done: Codex waits for your decision on “Fix the login”.",
+  );
+  shown()?.action?.onClick?.(new MouseEvent("click"));
+  expect(commands.updaterRestartNow).toHaveBeenCalledOnce();
+  setStatus({ kind: "ready" });
+  flush();
+  expect(commands.updaterDismiss).not.toHaveBeenCalled();
+
+  setStatus({ kind: "waiting", losses: [] });
+  expect(shown()?.description).toContain("restarts in a few seconds");
+  toast.dismiss("update-waiting");
+  expect(commands.updaterDismiss).toHaveBeenCalledOnce();
 });

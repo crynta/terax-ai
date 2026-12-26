@@ -19,26 +19,31 @@ vi.mock("@/core/workspace", () => ({
 }));
 vi.mock("@tauri-apps/plugin-os", () => ({ platform: () => "macos" }));
 
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-});
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    disconnect() {}
+  },
+);
+afterEach(cleanup);
 
-it("opens the docked chat seam from the status bar and closes it with the AI shortcut", () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
-  const { getByRole, queryByRole } = render(() => (
-    <App registry={{ chat: () => <textarea aria-label="Agent prompt" /> }} />
+it("opens and closes one chat from its button and its shortcut, and keeps it", () => {
+  const chat = vi.fn((props: { visible: boolean }) => (
+    <textarea aria-label="Message" hidden={!props.visible} />
   ));
-  fireEvent.click(getByRole("button", { name: /Open AI agent/ }));
+  const { getByRole, queryByRole, container } = render(() => (
+    <App registry={{ chat }} />
+  ));
+  const ask = getByRole("button", { name: /Ask Terax/ });
+  expect(chat).not.toHaveBeenCalled();
+  fireEvent.click(ask);
   flush();
-  expect(getByRole("textbox", { name: "Agent prompt" })).toBeTruthy();
-  expect(queryByRole("dialog")).toBeNull();
+  const message = getByRole("textbox", { name: "Message" });
+  fireEvent.input(message, { target: { value: "draft" } });
+  expect(ask.getAttribute("aria-expanded")).toBe("true");
+  // Nothing of it stays at the bottom of the window.
+  expect(container.querySelector("[data-input-bar]")).toBeNull();
 
   const toggle = new KeyboardEvent("keydown", {
     key: "i",
@@ -49,5 +54,10 @@ it("opens the docked chat seam from the status bar and closes it with the AI sho
   window.dispatchEvent(toggle);
   flush();
   expect(toggle.defaultPrevented).toBe(true);
-  expect(queryByRole("textbox", { name: "Agent prompt" })).toBeNull();
+  expect(queryByRole("textbox", { name: "Message" })).toBeNull();
+  fireEvent.click(ask);
+  flush();
+  expect(getByRole("textbox", { name: "Message" })).toBe(message);
+  expect((message as HTMLTextAreaElement).value).toBe("draft");
+  expect(chat).toHaveBeenCalledOnce();
 });

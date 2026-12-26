@@ -1,3 +1,4 @@
+import type { PaneAgent } from "@/core/commands";
 import type { BeginEditorNavigation } from "@/features/panes";
 import { ghosttyBlocks } from "@/features/terminal/ghostty/blockSessionRegistry";
 import { ghosttyBlockGeometry } from "@/features/terminal/ghostty/ghosttySession";
@@ -14,11 +15,15 @@ import { createTerminalSession } from "./createTerminalSession";
 
 const AccessibleOutput = lazy(() => import("./TerminalAccessibleOutput"));
 const BlockOverlay = lazy(() => import("./TerminalBlockOverlay"));
+const ReturnedAgent = lazy(() => import("./ReturnedAgent"));
 
 export type TerminalPaneHandle = {
   writeAtPrompt(data: string, stillFocused?: () => boolean): Promise<boolean>;
   focus(): void;
   getSelection(): string | null;
+  /** The newest output is on screen. */
+  atEnd(): boolean;
+  toEnd(): void;
 };
 
 export type TerminalPaneProps = {
@@ -28,6 +33,8 @@ export type TerminalPaneProps = {
   visible: boolean;
   focused?: boolean;
   initialCwd?: string;
+  /** The agent that ran here when Terax closed. */
+  returned?: PaneAgent | null;
   blocks?: boolean;
   registerHandle?(leafId: number, handle: TerminalPaneHandle | null): void;
   onPty?: (id: number | undefined) => void;
@@ -168,9 +175,23 @@ export function TerminalPane(props: TerminalPaneProps) {
           />
         </Loading>
       )}
+      <Show when={props.visible && session.model() && props.returned}>
+        {(agent) => (
+          <Loading>
+            <ReturnedAgent
+              leafId={leafId}
+              session={agent().key}
+              wanted={agent().wanted}
+              cwd={props.initialCwd}
+              write={session.writeAtPrompt}
+              focus={session.focus}
+            />
+          </Loading>
+        )}
+      </Show>
       <Show when={props.visible && props.dropTarget}>
         <div class="pointer-events-none absolute inset-2 grid place-items-center rounded-lg border border-primary/45 bg-background/70 text-xs font-medium text-foreground shadow-lg backdrop-blur-sm">
-          Drop file path here
+          Drop to insert the path
         </div>
       </Show>
       <Show when={session.error()}>

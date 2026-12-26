@@ -9,12 +9,12 @@ use terax_control_protocol::hook::AgentEvent;
 use terax_state::agents::policy::{
     AgentSource, NotificationEffect, NotificationFocus, NotificationSettings,
 };
-use terax_state::agents::reducer::{ModelEvent, SignalKind};
+use terax_state::agents::reducer::{AgentState, ModelEvent, SignalKind};
 use terax_state::agents::{Update, WindowAgents};
 use terax_state::Change;
 use tokio::sync::watch;
 
-use super::{agent_notification, state_stream::StateStream};
+use super::{agent_notification, state_stream::StateStream, workspace_state::PaneSession};
 
 const ENTITIES: &str = "agents";
 const SUMMARY: &str = "agents:summary";
@@ -55,7 +55,10 @@ struct Registry {
 }
 
 #[derive(Default)]
-pub struct AgentService(Mutex<Registry>);
+pub struct AgentService {
+    registry: Mutex<Registry>,
+    expiry_changed: tokio::sync::Notify,
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -64,7 +67,7 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-// The tab badge expires after elapsed time, independently of wall-clock corrections.
+// Starting expires after elapsed time, independently of wall-clock corrections.
 fn elapsed_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
@@ -72,7 +75,7 @@ fn elapsed_ms() -> u64 {
 
 impl AgentService {
     fn lock(&self) -> MutexGuard<'_, Registry> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.registry.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -94,6 +97,9 @@ fn publish(stream: &StateStream, label: &str, model: &WindowAgents, update: Upda
         .then(|| (SUMMARY, Change::Replace(serde_json::json!(model.summary()))));
     if entities.is_some() || summary.is_some() {
         stream.publish_for(label, entities.into_iter().chain(summary));
+        if changed && label == "main" {
+            stream.found.wake();
+        }
     }
 }
 
@@ -116,7 +122,6 @@ impl Owner {
                 .route(intent, focus, settings(), now)
         });
         let queued = update.review_queued;
-        update.summary_changed |= effect.is_some();
         publish(stream, label, &self.agents, update);
         if queued {
             if let Some(ready) = &self.review_ready {
@@ -143,7 +148,7 @@ pub fn watch_reviews(app: &AppHandle, label: &str) -> watch::Receiver<()> {
         .watch_reviews()
 }
 
-/// Entry point for native assistant run/managed lifecycle changes. Tauri exposes only focus and acknowledgements.
+/// Entry point for native assistant run/managed lifecycle changes. Tauri exposes only focus.
 pub fn update_window<T>(
     app: &AppHandle,
     label: &str,
@@ -173,7 +178,90 @@ pub(super) fn pty_opened(
     update_window(app, owner, |model| (model.open(id, leaf, tab), ()));
 }
 
-fn update_pty(app: &AppHandle, id: u32, apply: impl FnOnce(&mut WindowAgents, u64) -> Update) {
+enum PaneUpdate<'a> {
+    Title,
+    Close(bool),
+    State,
+    Hook(&'a AgentEvent),
+}
+
+/// Agents in the main window with their titles, and whether the assistant answers.
+pub(super) fn open_agents(
+    app: &AppHandle,
+) -> (
+    Vec<(u32, terax_state::agents::reducer::Agent, Option<String>)>,
+    bool,
+) {
+    let service = app.state::<AgentService>();
+    let registry = service.lock();
+    let Some(owner) = registry.windows.get("main") else {
+        return Default::default();
+    };
+    let agents = owner
+        .agents
+        .session_panes()
+        .filter(|(agent, _, _)| agent.state != AgentState::Exited)
+        .filter_map(|(agent, _, title)| {
+            Some((agent.pane_id?, agent.clone(), title.map(str::to_owned)))
+        })
+        .collect();
+    (agents, owner.agents.summary().local.is_some())
+}
+
+/// Claude in this pane: its folder, and whether it waits for an answer.
+pub(super) fn claude_in(app: &AppHandle, pty: u32) -> Option<(Option<String>, bool)> {
+    use terax_state::agents::reducer::WaitingReason::{Elicitation, Input, Permission};
+    let service = app.state::<AgentService>();
+    let registry = service.lock();
+    let agent = registry
+        .windows
+        .values()
+        .flat_map(|window| window.agents.session_panes())
+        .map(|(agent, _, _)| agent)
+        .find(|agent| agent.pty_id == pty)
+        .filter(|agent| {
+            agent.state != AgentState::Exited && agent.agent.eq_ignore_ascii_case("claude")
+        })?;
+    let asks = !agent.pending_permissions.is_empty()
+        || matches!(agent.waiting_reason, Some(Permission | Input | Elicitation));
+    Some((agent.cwd.clone(), asks))
+}
+
+/// The pane of an open agent, and its session once that is proven.
+fn running_in(agents: &WindowAgents, pty: u32) -> Option<(u32, Option<String>)> {
+    let (agent, _, _) = agents.session_panes().find(|(a, _, _)| a.pty_id == pty)?;
+    if agent.state == AgentState::Exited {
+        return None;
+    }
+    let key = agent
+        .session_id
+        .as_ref()
+        .map(|id| format!("{}:{id}", agent.agent.to_ascii_lowercase()));
+    Some((agent.pane_id?, key))
+}
+
+fn pane_session(
+    before: Option<(u32, Option<String>)>,
+    after: Option<(u32, Option<String>)>,
+    closed: bool,
+    quitting: bool,
+) -> Option<(u32, PaneSession)> {
+    match (before, after) {
+        (Some((leaf, _)), None) if closed => Some((leaf, PaneSession::Interrupted)),
+        // Terax ends every shell when it quits. That is not the person leaving.
+        (Some(_), None) if quitting => None,
+        (Some((leaf, _)), None) => Some((leaf, PaneSession::Left)),
+        (_, Some((leaf, Some(key)))) if !closed => Some((leaf, PaneSession::Running(key))),
+        _ => None,
+    }
+}
+
+fn update_pty(
+    app: &AppHandle,
+    id: u32,
+    source: PaneUpdate,
+    apply: impl FnOnce(&mut WindowAgents, u64) -> Update,
+) {
     let service = app.state::<AgentService>();
     let mut registry = service.lock();
     let Some((label, owner)) = registry
@@ -184,7 +272,71 @@ fn update_pty(app: &AppHandle, id: u32, apply: impl FnOnce(&mut WindowAgents, u6
         return;
     };
     let now = now_ms();
+    let keep_background = if matches!(source, PaneUpdate::Close(_)) {
+        owner
+            .agents
+            .session_panes()
+            .find(|(a, _, _)| a.pty_id == id)
+            .is_some_and(|(a, _, _)| {
+                a.agent.eq_ignore_ascii_case("claude")
+                    && a.session_id
+                        .as_deref()
+                        .is_some_and(super::attention::background_session)
+            })
+    } else {
+        false
+    };
+    let before = running_in(&owner.agents, id);
     let update = apply(&mut owner.agents, now);
+    let session = (label == "main" && !matches!(source, PaneUpdate::Title))
+        .then(|| {
+            pane_session(
+                before,
+                running_in(&owner.agents, id),
+                matches!(source, PaneUpdate::Close(_)),
+                app.state::<super::orchestration::Service>().quitting(),
+            )
+        })
+        .flatten();
+    if label == "main"
+        && !matches!(source, PaneUpdate::Title)
+        && !matches!(source, PaneUpdate::Hook(e) if e.facts.helper_event())
+        && (matches!(source, PaneUpdate::Close(_))
+            || !update.entities.upsert.is_empty()
+            || !update.entities.remove.is_empty())
+    {
+        let event = if let PaneUpdate::Hook(e) = source {
+            Some(e)
+        } else {
+            None
+        };
+        let pane = owner
+            .agents
+            .session_panes()
+            .find(|(a, _, _)| a.pty_id == id);
+        app.state::<StateStream>().attention_update(|l| match pane {
+            Some((agent, Some(tab), _)) => l.pane(agent, tab, event),
+            // Both a process exit and a PTY close remove the live session.
+            None => l.close_pane(
+                id,
+                super::attention::preserve_prompt(
+                    app.state::<super::orchestration::Service>().quitting(),
+                    matches!(source, PaneUpdate::Close(true)),
+                    keep_background,
+                ),
+            ),
+            _ => {}
+        });
+    }
+    if !matches!(source, PaneUpdate::Title) {
+        let pane = owner
+            .agents
+            .session_panes()
+            .find(|(a, _, _)| a.pty_id == id);
+        app.state::<StateStream>()
+            .turns
+            .pane(id, pane.map(|(agent, _, _)| agent));
+    }
     let schedule_expiry = update.schedule_expiry;
     let effect = owner
         .commit(&app.state::<StateStream>(), label, update, now, || {
@@ -196,16 +348,23 @@ fn update_pty(app: &AppHandle, id: u32, apply: impl FnOnce(&mut WindowAgents, u6
         registry.expiry_running = true;
     }
     drop(registry);
+    if let Some((leaf, session)) = session {
+        super::workspace_state::pane_session(app, leaf, session);
+    }
+    if schedule_expiry && !start_timer {
+        // A new launch may settle before a pending one.
+        service.expiry_changed.notify_one();
+    }
     if start_timer {
         let app = app.clone();
-        tauri::async_runtime::spawn(async move { expire_finished(app).await });
+        tauri::async_runtime::spawn(async move { expire_starting(app).await });
     }
     if let Some((label, effect)) = effect {
         agent_notification::deliver(app, &label, effect);
     }
 }
 
-async fn expire_finished(app: AppHandle) {
+async fn expire_starting(app: AppHandle) {
     let service = app.state::<AgentService>();
     loop {
         let delay = {
@@ -223,14 +382,22 @@ async fn expire_finished(app: AppHandle) {
                 registry.expiry_running = false;
                 return;
             };
-            Duration::from_millis(deadline.saturating_sub(now).min(6_000))
+            Duration::from_millis(deadline.saturating_sub(now).min(1_000))
         };
-        tokio::time::sleep(delay).await;
+        let _ = tokio::time::timeout(delay, service.expiry_changed.notified()).await;
     }
 }
 
-pub(super) fn pty_closed(app: &AppHandle, id: u32) {
-    update_pty(app, id, |model, _| model.close(id));
+pub(super) fn pty_closed(app: &AppHandle, id: u32, attach: bool) {
+    update_pty(app, id, PaneUpdate::Close(attach), |model, _| {
+        model.close(id)
+    });
+}
+
+pub(super) fn title(app: &AppHandle, id: u32, title: String) {
+    update_pty(app, id, PaneUpdate::Title, |model, _| {
+        model.set_title(id, title)
+    });
 }
 
 pub(super) fn signal(
@@ -240,7 +407,7 @@ pub(super) fn signal(
     agent: Option<&str>,
     link: &super::pty::agent_detect::AgentLink,
 ) {
-    update_pty(app, id, |model, at| {
+    update_pty(app, id, PaneUpdate::State, |model, at| {
         if kind == SignalKind::Exited && link.is_armed() {
             return Update::default();
         }
@@ -263,7 +430,7 @@ pub(super) fn hook(
     link: &super::pty::agent_detect::AgentLink,
     run: Option<u64>,
 ) {
-    update_pty(app, event.pty_id, |model, _| {
+    update_pty(app, event.pty_id, PaneUpdate::Hook(event), |model, _| {
         if !run.is_some_and(|run| link.is_current_run(run)) {
             return Update::default();
         }
@@ -274,6 +441,10 @@ pub(super) fn hook(
 pub(crate) fn reset_focus(app: &AppHandle, label: &str) {
     if let Some(owner) = app.state::<AgentService>().lock().windows.get_mut(label) {
         owner.focus = None;
+        if label == "main" {
+            app.state::<StateStream>()
+                .attention_update(|l| l.focus(false, None, now_ms()));
+        }
     }
 }
 
@@ -303,50 +474,16 @@ pub async fn agent_focus(webview: Webview, focus: AgentFocus) -> Result<(), Stri
     {
         return Err("agent focus window is unavailable".into());
     }
+    if webview.label() == "main" {
+        webview
+            .state::<StateStream>()
+            .attention_update(|l| l.focus(focus.window_focused, focus.focused_leaf, now_ms()));
+    }
     registry
         .windows
         .entry(webview.label().into())
         .or_default()
         .focus = Some(focus);
-    Ok(())
-}
-
-#[derive(Deserialize, Type)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum AgentAcknowledgement {
-    Activity {
-        #[serde(rename = "ptyIds")]
-        pty_ids: Vec<u32>,
-    },
-    ReadHistory,
-    ClearHistory,
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn agent_acknowledge(
-    webview: Webview,
-    acknowledgement: AgentAcknowledgement,
-) -> Result<(), String> {
-    if matches!(&acknowledgement, AgentAcknowledgement::Activity { pty_ids } if pty_ids.len() > 256)
-    {
-        return Err("too many agent acknowledgements".into());
-    }
-    update_window(webview.app_handle(), webview.label(), |model| {
-        let now = now_ms();
-        let update = match acknowledgement {
-            AgentAcknowledgement::Activity { pty_ids } => model.acknowledge(&pty_ids, now),
-            AgentAcknowledgement::ReadHistory => Update {
-                summary_changed: model.notifications.mark_all_read(),
-                ..Default::default()
-            },
-            AgentAcknowledgement::ClearHistory => Update {
-                summary_changed: model.notifications.clear(),
-                ..Default::default()
-            },
-        };
-        (update, ())
-    });
     Ok(())
 }
 

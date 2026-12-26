@@ -14,6 +14,13 @@ The main trust boundaries are:
 4. **Secret-storage boundary** - keys live in the OS keychain, never on disk or in `localStorage`.
 5. **Terminal escape-sequence boundary** - OSC sequences are parsed and acted on, but never blindly trusted to mutate state.
 
+## Local control identity
+
+The control door prefers a private Unix socket with kernel peer lifetime checks
+on supported macOS/Linux systems. Tokens and existing caller checks remain
+required; legacy TCP gains no rights. See [Control peer identity](control-peer-identity.md)
+for transport, reuse protection, platform limits and validation status.
+
 ## Secret-path deny-list
 
 `src-tauri/crates/terax-ai/src/tools/security.rs` refuses reads and writes of obvious secret paths. This applies **on both read and write** and must never be bypassed.
@@ -64,6 +71,10 @@ API keys are stored via `secrets_*` commands (`src-tauri/src/modules/secrets.rs`
 - Linux: a JSON file in the app's local data dir with mode `0600` (atomic write to `.tmp` then rename)
 
 Provider and voice keys use the service `terax-ai`. On macOS and Windows, `app.crynta.terax` keeps each service's original name. Other app identities append `@<configured identifier>` to each service name. Keys never touch disk outside the keychain/Linux secrets file, never go in `localStorage`, and never appear in logs.
+
+Dictation uses the microphone only between the person's start and stop. Recordings stay in memory until they are written or thrown away. Without a key for the chosen service a Mac recognizes speech itself, and `requiresOnDeviceRecognition` keeps that audio on the Mac.
+
+In a terminal with Claude in front, Terax opens no microphone. It reads Claude's voice settings and key without writing them, and repeats that key into the terminal, so Claude records and sends the audio under the person's Claude account. The key is let go before any other input is queued, and when a permission or question opens, Claude leaves the foreground, the terminal closes or ten minutes pass.
 
 ## OSC trust gating
 
