@@ -26,7 +26,7 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
-import { describeError, SettingRow, useSettings } from "../form";
+import { describeError, SettingGroup, SettingRow, useSettings } from "../form";
 
 const [detected, setDetected] = createSignal<
   ReadonlyMap<string, string | null>
@@ -89,84 +89,82 @@ export function LspServersGroup() {
   };
 
   return (
-    <section class="flex flex-col gap-2">
-      <div class="flex items-center justify-between">
-        <span class="text-[11px] font-medium tracking-tight text-muted-foreground">
-          Language servers
-        </span>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          class="h-6 px-2 text-[11px]"
-          onClick={() => setAdding(true)}
-        >
-          Add custom server
-        </Button>
-      </div>
-      <For each={servers()}>
-        {(server) => {
-          const { id } = server;
-          const path = () => detected().get(server.command);
-          const state = () =>
-            resolveLspSwitchState(
-              settings.prefs.lspActivation[id] === "enabled",
-              path(),
-            );
-          const status = () =>
-            path() ?? (path() === null ? "not found on PATH" : "checking...");
-          return (
-            <SettingRow
-              label={
-                <span class="flex items-center gap-1.5">
-                  {server.name}
-                  <Show when={path()}>
-                    <span class="size-1.5 rounded-full bg-emerald-500" />
-                  </Show>
-                </span>
-              }
-              description={`${server.command} (${Object.keys(server.languages).join(", ")}) - ${status()}`}
-            >
-              <div class="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  class={ACTION_CLASS}
-                  aria-label={`Detect ${server.name} again`}
-                  title="Detect again"
-                  onClick={() => void detect(server.command, true)}
-                >
-                  <Icon icon={Refresh01Icon} size={12} strokeWidth={1.75} />
-                </button>
-                <Show when={custom().some((item) => item.id === id)}>
+    <>
+      <SettingGroup
+        title="Language servers"
+        setting="editor.lsp"
+        note="They add completion, errors and go to definition. Terax starts one only for files it knows."
+        action={
+          <Button variant="outline" size="xs" onClick={() => setAdding(true)}>
+            Add a server
+          </Button>
+        }
+      >
+        <For each={servers()}>
+          {(server) => {
+            const { id } = server;
+            const path = () => detected().get(server.command);
+            const state = () =>
+              resolveLspSwitchState(
+                settings.prefs.lspActivation[id] === "enabled",
+                path(),
+              );
+            const status = () =>
+              path() === undefined
+                ? "checking"
+                : path() === null
+                  ? "not installed"
+                  : "installed";
+            return (
+              <SettingRow
+                label={server.name}
+                description={
+                  <span title={path() ?? undefined}>
+                    {server.command}, {status()}
+                  </span>
+                }
+              >
+                <div class="flex items-center gap-1.5">
                   <button
                     type="button"
-                    class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-destructive"
-                    aria-label={`Remove ${server.name} server`}
-                    title="Remove server"
-                    onClick={() => settings.submit(() => remove(id))}
+                    class={ACTION_CLASS}
+                    aria-label={`Detect ${server.name} again`}
+                    title="Detect again"
+                    onClick={() => void detect(server.command, true)}
                   >
-                    <Icon icon={Delete02Icon} size={12} strokeWidth={1.75} />
+                    <Icon icon={Refresh01Icon} size={12} strokeWidth={1.75} />
                   </button>
-                </Show>
-                <Switch
-                  checked={state().checked}
-                  disabled={state().checking}
-                  aria-label={`${state().checked ? "Disable" : "Enable"} ${server.name} language server`}
-                  onCheckedChange={(checked) => {
-                    if (!checked)
-                      settings.submit(() => activate(id, "dismissed"));
-                    else if (state().enableAction === "enable") {
-                      settings.submit(() => activate(id, "enabled"));
-                    } else if (state().enableAction === "install") {
-                      setInstallTarget(server);
-                    }
-                  }}
-                />
-              </div>
-            </SettingRow>
-          );
-        }}
-      </For>
+                  <Show when={custom().some((item) => item.id === id)}>
+                    <button
+                      type="button"
+                      class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-destructive"
+                      aria-label={`Remove ${server.name} server`}
+                      title="Remove server"
+                      onClick={() => settings.submit(() => remove(id))}
+                    >
+                      <Icon icon={Delete02Icon} size={12} strokeWidth={1.75} />
+                    </button>
+                  </Show>
+                  <Switch
+                    checked={state().checked}
+                    disabled={state().checking}
+                    aria-label={`${state().checked ? "Disable" : "Enable"} ${server.name} language server`}
+                    onCheckedChange={(checked) => {
+                      if (!checked)
+                        settings.submit(() => activate(id, "dismissed"));
+                      else if (state().enableAction === "enable") {
+                        settings.submit(() => activate(id, "enabled"));
+                      } else if (state().enableAction === "install") {
+                        setInstallTarget(server);
+                      }
+                    }}
+                  />
+                </div>
+              </SettingRow>
+            );
+          }}
+        </For>
+      </SettingGroup>
       <AddCustomServerDialog open={adding()} onClose={() => setAdding(false)} />
       <Show when={installTarget()} keyed>
         {(server) => (
@@ -178,7 +176,7 @@ export function LspServersGroup() {
           />
         )}
       </Show>
-    </section>
+    </>
   );
 }
 

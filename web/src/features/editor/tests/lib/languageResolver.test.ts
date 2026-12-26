@@ -2,7 +2,10 @@ import { ensureSyntaxTree, highlightingFor } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { highlightTree } from "@lezer/highlight";
 import { describe, expect, it } from "vitest";
-import { resolveDisplayName, resolveLanguage } from "../../lib/languageResolver";
+import {
+  resolveDisplayName,
+  resolveLanguage,
+} from "../../lib/languageResolver";
 import { EDITOR_THEME_EXT } from "@/core/editor/themes";
 
 function completeTree(state: EditorState) {
@@ -41,6 +44,8 @@ describe("resolveDisplayName", () => {
     expect(resolveDisplayName("App.tsx")).toBe("TypeScript React");
     expect(resolveDisplayName("main.go")).toBe("Go");
     expect(resolveDisplayName("README.md")).toBe("Markdown");
+    expect(resolveDisplayName("page.xhtml")).toBe("HTML");
+    expect(resolveDisplayName("story.mdx")).toBe("Markdown");
     expect(resolveDisplayName("query.sql")).toBe("SQL");
     expect(resolveDisplayName("Component.svelte")).toBe("Svelte");
   });
@@ -161,4 +166,9 @@ describe("JavaScript and TypeScript highlighting", () => {
       },
     );
   }
+});
+
+it.each(["mdx", "xhtml"])("preserves the %s server id", async (extension) => {
+  const language = await resolveLanguage(`example.${extension}`);
+  expect(language?.id).toBe(extension);
 });

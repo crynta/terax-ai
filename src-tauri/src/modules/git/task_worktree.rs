@@ -163,10 +163,122 @@ pub fn create(
 ) -> Result<TaskCreated> {
     let repo = open(registry, root, workspace)?;
     let _operation = lock_operation(&repo)?;
-    let config = project_config::read(registry, root, workspace)?;
     let base = select_base(&repo, request.base.as_ref())?;
-    let name = super::refs::slugify(&request.name, 48);
-    let branch_slug = super::refs::slugify(&request.name.replace('.', "-"), 48);
+    create_locked(registry, repo, &request.name, home, base)
+}
+
+#[cfg(unix)]
+pub(crate) struct AgentTree {
+    pub path: String,
+    pub branch: String,
+    pub id: Option<String>,
+    pub dirty: bool,
+    pub existing: bool,
+}
+#[cfg(unix)]
+pub(crate) fn for_agent(
+    registry: &WorkspaceRegistry,
+    root: &str,
+    cwd: &str,
+    home: &Path,
+    name: &str,
+) -> Result<AgentTree> {
+    if name.is_empty()
+        || super::refs::slugify(name, 48) != name
+        || name.starts_with('.')
+        || name.contains("..")
+    {
+        return Err(GitError::InvalidPath(
+            "Use a short lowercase task name, letters, digits, dot, dash or underscore.".into(),
+        ));
+    }
+    let workspace = &WorkspaceEnv::Local;
+    let lead = open(registry, cwd, workspace)?;
+    let repo = open(registry, root, workspace)?;
+    if super::plumbing::common_dir(&lead)? != super::plumbing::common_dir(&repo)? {
+        return Err(GitError::InvalidPath(
+            "Lead is outside the task project".into(),
+        ));
+    }
+    let _operation = lock_operation(&repo)?;
+    let dirty = !run_ok(
+        &lead,
+        os_args(["status", "--porcelain", "--untracked-files=normal"]),
+        "check lead changes",
+    )?
+    .stdout
+    .is_empty();
+    let tasks = list(registry, root, workspace, home)?;
+    let mut matching = tasks.iter().filter(|t| t.name == name);
+    let task = matching.next();
+    if matching.next().is_some() || task.is_some_and(|t| t.status != TaskStatus::Active) {
+        return Err(GitError::InvalidPath(
+            "Choose a unique, active task.".into(),
+        ));
+    }
+    let entries = worktree::list(registry, root, workspace)?;
+    let mut found = entries.iter().filter(|e| {
+        !e.is_main
+            && task.map_or_else(
+                || {
+                    e.branch.as_deref() == Some(name)
+                        || Path::new(&e.path).file_name() == Some(name.as_ref())
+                },
+                |t| t.path == e.path,
+            )
+    });
+    if let Some(entry) = found.next() {
+        if found.next().is_some()
+            || entry.locked
+            || entry.prunable
+            || !entry.exists
+            || entry.bare
+            || entry.detached
+            || entry.branch.is_none()
+            || task.is_some_and(|t| Some(&t.branch) != entry.branch.as_ref())
+        {
+            return Err(GitError::InvalidPath(
+                "Choose an unambiguous active worktree with its original branch.".into(),
+            ));
+        }
+        let existing = open(registry, &entry.path, workspace)?;
+        if super::plumbing::common_dir(&existing)? != super::plumbing::common_dir(&repo)? {
+            return Err(GitError::InvalidPath(
+                "Worktree is outside the project.".into(),
+            ));
+        }
+        return Ok(AgentTree {
+            path: entry.path.clone(),
+            branch: entry.branch.clone().unwrap(),
+            id: task.map(|t| t.id.clone()),
+            dirty,
+            existing: true,
+        });
+    }
+    if task.is_some() {
+        return Err(GitError::InvalidPath("Task worktree is missing.".into()));
+    }
+    let base = resolve_commit(&lead, "HEAD")?;
+    let t = create_locked(registry, repo, name, home, base)?.task;
+    Ok(AgentTree {
+        path: t.path,
+        branch: t.branch,
+        id: Some(t.id),
+        dirty,
+        existing: false,
+    })
+}
+
+fn create_locked(
+    registry: &WorkspaceRegistry,
+    repo: ResolvedGitDirectory,
+    wanted: &str,
+    home: &Path,
+    base: String,
+) -> Result<TaskCreated> {
+    let config = project_config::read(registry, &to_canon(&repo.local_path), &repo.workspace)?;
+    let name = super::refs::slugify(wanted, 48);
+    let branch_slug = super::refs::slugify(&wanted.replace('.', "-"), 48);
     let branch = choose_branch(
         &repo,
         &format!("{}{branch_slug}", config.worktree.branch_prefix),

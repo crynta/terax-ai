@@ -1,6 +1,6 @@
 [package]
 name = "terax"
-version = "0.9.0"
+version = "1.0.1"
 description = "Terax — an open-source AI-native terminal emulator"
 authors = ["crynta"]
 license = "Apache-2.0"
@@ -12,15 +12,16 @@ members = [
     "crates/terax-ai",
     "crates/terax-cli",
     "crates/terax-control-protocol",
+    "crates/terax-orchestrator",
     "crates/terax-state",
     "crates/terax-vt",
     "crates/terax-vt-sys",
 ]
-default-members = [".", "crates/terax-ai", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-state"]
+default-members = [".", "crates/terax-ai", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-orchestrator", "crates/terax-state"]
 resolver = "2"
 
 [workspace.package]
-version = "0.9.0"
+version = "1.0.1"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -31,7 +32,7 @@ default = ["native-vt"]
 # Real-application benchmark ("app lab", scripts/app-lab). Never part of a shipped build: it adds
 # the bench-only commands in modules/bench.rs and refuses to run under the product identifier.
 bench = ["native-vt"]
-native-vt = ["dep:terax-vt"]
+native-vt = ["dep:terax-vt", "dep:parking_lot"]
 
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary
@@ -63,8 +64,10 @@ http-range = "0.1"
 memchr = "2"
 terax-ai = { path = "crates/terax-ai" }
 terax-control-protocol = { path = "crates/terax-control-protocol", features = ["specta"] }
+terax-orchestrator = { path = "crates/terax-orchestrator" }
 terax-state = { path = "crates/terax-state" }
 terax-vt = { path = "crates/terax-vt", optional = true }
+parking_lot = { version = "0.12", optional = true }
 portable-pty = "0.9"
 dirs = "7"
 log = "0.4"
@@ -75,6 +78,8 @@ grep-searcher = "0.1"
 globset = "0.4"
 nucleo-matcher = "0.3"
 unicode-segmentation = "1"
+icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.2", default-features = false, features = ["compiled_data"] }
 shared_child = "1"
 tauri-plugin-log = "2"
 tauri-plugin-os = "2"
@@ -93,13 +98,17 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 bytes = "1"
 base64 = "0.23"
 sha2 = "0.10"
-futures-util = "0.3"
-tokio = { version = "1", default-features = false, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+futures-util = { version = "0.3", features = ["sink"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+notify = "9.0.0"
+tokio = { version = "1", default-features = false, features = ["macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
 tempfile = "3"
 trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
 which = "8.0.4"
 
 [dev-dependencies]
+png = "0.18"
 tauri = { version = "2", default-features = false, features = ["test"] }
 specta-typescript = "=0.0.15"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["typescript"] }
@@ -111,11 +120,7 @@ wasmparser = { version = "=0.263.0", default-features = false, features = ["std"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-# inotify (Linux) and ReadDirectoryChangesW (Windows). macOS drives FSEvents
-# directly (see fs/watch/macos.rs), which keeps notify out of that build.
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-notify = "9.0.0"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6", default-features = false, features = [
@@ -123,8 +128,10 @@ keyring = { version = "3.6", default-features = false, features = [
 ] }
 objc2 = { version = "0.6", features = ["exception"] }
 block2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSColor", "NSPasteboard", "NSPasteboardItem", "NSWindow", "NSWorkspace"] }
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSURL", "NSString", "NSUserDefaults", "NSValue"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAlert", "NSApplication", "NSColor", "NSPasteboard", "NSPasteboardItem", "NSWindow", "NSWorkspace", "NSRunningApplication", "libc"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSError", "NSLocale", "NSObjCRuntime", "NSOperation", "NSProcessInfo", "NSSet", "NSURL", "NSString", "NSUserDefaults", "NSValue"] }
+objc2-speech = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-avf-audio", "SFSpeechRecognitionMetadata", "SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFSpeechRecognizer", "SFTranscription"] }
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioBuffer", "AVAudioFormat", "AVAudioTypes"] }
 fsevent-sys = "4.1"
 window-vibrancy = "0.8"
 
@@ -152,14 +159,13 @@ windows-sys = { version = "0.101", features = [
 	"Win32_System_SystemInformation",
 	"Win32_System_SystemServices",
 	"Win32_System_ProcessStatus",
+	"Win32_System_Registry",
 	"Win32_System_Threading",
 	"Win32_System_WindowsProgramming",
 	"Win32_System_Diagnostics_ToolHelp",
 	"Win32_UI_Shell",
+	"Win32_UI_WindowsAndMessaging",
 ] }
-
-[target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.101", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Already in the tree via tauri; used directly for the file clipboard.

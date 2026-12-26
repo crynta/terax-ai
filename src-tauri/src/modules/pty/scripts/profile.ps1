@@ -69,7 +69,10 @@ function global:__terax_install_readline {
                 $global:__terax_block_seen = $true
                 $esc = [char]27
                 $cmd = $line -replace '[\x00-\x1F\x7F]', ' '
-                if ($cmd.Length -gt 256) { $cmd = $cmd.Substring(0, 256) }
+                if ($cmd.Length -gt 256) {
+                    $cut = if ([char]::IsHighSurrogate($cmd[255])) { 255 } else { 256 }
+                    $cmd = $cmd.Substring(0, $cut)
+                }
                 [Console]::Write("$esc]133;C;$cmd$esc\")
             }
         } catch {}

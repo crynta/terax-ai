@@ -1,0 +1,743 @@
+.rv-card {
+  --rv-font: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+  --rv-size: 12px;
+  position: relative;
+  display: flex;
+  flex: none;
+  min-width: 0;
+  height: 100%;
+  margin-left: 6px;
+  overflow: visible;
+  animation: rv-in var(--dur-fast) var(--ease-premium);
+}
+.rv-card[data-narrow] {
+  position: absolute;
+  z-index: 20;
+  inset: 0 8px 0 2px;
+  margin: 0;
+}
+@keyframes rv-in {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+}
+.rv-divider {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  bottom: 0;
+  left: -10px;
+  width: 12px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+.rv-divider::after {
+  position: absolute;
+  inset: 5px;
+  border-radius: 3px;
+  content: "";
+  transition: background var(--dur-fast);
+}
+.rv-divider:is(:hover, :focus-visible, :active)::after {
+  background: var(--muted-foreground);
+}
+.rv-body {
+  container-type: inline-size;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  outline: none;
+  font-size: 12px;
+}
+.rv-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 36px;
+  padding: 0 6px;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+}
+.rv-title {
+  flex: 1;
+  padding-left: 8px;
+  font-weight: 500;
+}
+.rv-scopes {
+  display: flex;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+}
+.rv-scopes button,
+.rv-follow {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  color: var(--muted-foreground);
+  font-weight: 500;
+  transition:
+    background var(--dur-fast),
+    color var(--dur-fast);
+}
+.rv-scopes button:hover,
+.rv-follow:hover {
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+  color: var(--foreground);
+}
+.rv-scopes button[aria-pressed="true"],
+.rv-follow[aria-pressed="true"] {
+  background: color-mix(in oklab, var(--foreground) 9%, transparent);
+  color: var(--foreground);
+}
+.rv-list:focus :is(.rv-folder, .rv-file, .rv-hunk)[data-current] {
+  background: var(--accent);
+}
+.rv-body button:focus-visible {
+  outline-offset: -2px;
+}
+.rv-follow {
+  margin-right: 2px;
+}
+.rv-follow[aria-pressed="true"] {
+  background: color-mix(in oklab, var(--color-sky-500) 14%, transparent);
+  color: var(--color-sky-700);
+}
+@container (max-width: 459px) {
+  .rv-follow {
+    padding: 0 5px;
+  }
+  .rv-follow span {
+    display: none;
+  }
+}
+@container (max-width: 399px) {
+  .rv-scopes {
+    gap: 0;
+  }
+  .rv-scopes button {
+    padding: 0 6px;
+  }
+}
+.rv-parts {
+  display: flex;
+  flex: none;
+  gap: 1px;
+  height: 32px;
+  align-items: center;
+  overflow-x: auto;
+  padding: 0 6px;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+  scrollbar-width: none;
+}
+.rv-parts button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  transition: background var(--dur-fast);
+}
+.rv-parts button:hover {
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+.rv-parts button[aria-pressed="true"] {
+  background: color-mix(in oklab, var(--foreground) 9%, transparent);
+  color: var(--foreground);
+}
+.rv-parts .rv-count {
+  padding: 0;
+}
+.rv-notes {
+  flex: none;
+  padding: 7px 14px;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+.rv-main {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.rv-frame {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.rv-list {
+  height: 100%;
+  outline: none;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.rv-pinned {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: 0;
+  left: 0;
+  box-shadow: 0 1px 0 color-mix(in oklab, var(--border) 60%, transparent);
+}
+.rv-folder {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 30px;
+  padding: 4px 10px 0;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  text-align: left;
+}
+.rv-folder:hover {
+  color: var(--foreground);
+}
+.rv-folder > svg {
+  flex: none;
+}
+.rv-folder > .rv-arrow {
+  margin-left: auto;
+}
+.rv-folder > .rv-count {
+  padding: 0;
+}
+.rv-folder > .rv-count + .rv-arrow {
+  margin-left: 2px;
+}
+.rv-path {
+  overflow: hidden;
+  /* A long path loses its start, never the folder itself. */
+  direction: rtl;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rv-path b {
+  color: var(--foreground);
+  font-weight: 500;
+}
+.rv-file {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  padding-right: 6px;
+  background: color-mix(in oklab, var(--background) 96%, var(--foreground));
+}
+.rv-fold {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding-left: 22px;
+  text-align: left;
+}
+.rv-pinned .rv-fold {
+  padding-left: 10px;
+}
+.rv-turn {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 100%;
+  padding: 0 4px;
+  color: var(--muted-foreground);
+}
+.rv-turn:hover {
+  color: var(--foreground);
+}
+.rv-name {
+  display: flex;
+  flex: 0 1 auto;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.rv-name b {
+  flex: 0 1 auto;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+}
+.rv-name span {
+  flex: 0 9999 auto;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+}
+.rv-file[data-viewed] .rv-name b {
+  color: var(--muted-foreground);
+}
+.rv-status {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  font-weight: 600;
+}
+.rv-status:is([data-status="added"], [data-status="untracked"]) {
+  color: var(--color-emerald-600);
+}
+.rv-status[data-status="deleted"] {
+  color: var(--color-rose-600);
+}
+.rv-status[data-status="conflict"] {
+  color: var(--color-amber-700);
+}
+.rv-why {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.rv-count {
+  display: inline-flex;
+  flex: none;
+  gap: 5px;
+  margin-left: auto;
+  padding: 0 6px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.rv-count [data-add] {
+  color: var(--color-emerald-600);
+}
+.rv-count [data-remove] {
+  color: var(--color-rose-600);
+}
+.rv-tools {
+  display: none;
+  flex: none;
+  align-items: center;
+}
+:is(.rv-file, .rv-hunk):is(:hover, :focus-within, [data-current]) .rv-tools {
+  display: flex;
+}
+.rv-viewed {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.rv-viewed:hover {
+  color: var(--foreground);
+}
+.rv-viewed > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  border: 1px solid color-mix(in oklab, var(--foreground) 28%, transparent);
+  border-radius: 3.5px;
+}
+.rv-viewed[aria-pressed="true"] > span {
+  border-color: transparent;
+  background: color-mix(in oklab, var(--foreground) 65%, transparent);
+  color: var(--background);
+}
+.rv-unfold {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  width: 46px;
+  height: 100%;
+  padding-right: 8px;
+}
+button.rv-unfold:hover {
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+  color: var(--foreground);
+}
+.rv-hunk {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 26px;
+  padding: 0 8px 0 0;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.rv-place {
+  flex: 1;
+  overflow: hidden;
+  font-family: var(--rv-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rv-hunk .rv-tools button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+}
+.rv-hunk .rv-tools button:hover {
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+  color: var(--foreground);
+}
+.rv-line {
+  position: relative;
+  display: flex;
+  min-height: 20px;
+  font-family: var(--rv-font);
+  font-size: var(--rv-size);
+  line-height: 20px;
+}
+.rv-line[data-kind="add"] {
+  background: color-mix(in oklab, var(--color-emerald-500) 11%, transparent);
+}
+.rv-line[data-kind="remove"] {
+  background: color-mix(in oklab, var(--color-rose-500) 10%, transparent);
+}
+.rv-line[data-current]::before,
+.rv-hunk[data-current]::before,
+.rv-folder[data-current]::before,
+.rv-file[data-current]::before {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: color-mix(in oklab, var(--foreground) 45%, transparent);
+  content: "";
+}
+.rv-line[data-fresh]:not([data-kind="context"])::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: var(--color-sky-500);
+  content: "";
+}
+.rv-line[data-picked] {
+  background: color-mix(in oklab, var(--color-sky-500) 16%, transparent);
+}
+.rv-no {
+  flex: none;
+  align-self: stretch;
+  width: 46px;
+  padding-right: 8px;
+  color: color-mix(in oklab, var(--muted-foreground) 70%, transparent);
+  font-size: 10.5px;
+  text-align: right;
+  touch-action: none;
+  user-select: none;
+  vertical-align: top;
+}
+.rv-line .rv-no {
+  display: block;
+  line-height: 20px;
+  height: 20px;
+}
+.rv-line:hover .rv-no {
+  color: var(--foreground);
+}
+button.rv-no:hover {
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
+}
+.rv-sign {
+  flex: none;
+  width: 14px;
+  color: var(--muted-foreground);
+  user-select: none;
+}
+.rv-line[data-kind="add"] .rv-sign {
+  color: var(--color-emerald-600);
+}
+.rv-line[data-kind="remove"] .rv-sign {
+  color: var(--color-rose-600);
+}
+.rv-code {
+  flex: 1;
+  min-width: 0;
+  --rv-inset: min(var(--rv-in, 0) * var(--rv-ch, 0.6em), 50%);
+  padding: 0 10px 0 var(--rv-inset);
+  font: inherit;
+  text-indent: calc(var(--rv-inset) * -1);
+  overflow-wrap: anywhere;
+  tab-size: 2;
+  user-select: text;
+  white-space: pre-wrap;
+}
+.rv-code em {
+  padding-left: 8px;
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-style: normal;
+  user-select: none;
+}
+.rv-code [data-changed] {
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--color-emerald-500) 26%, transparent);
+}
+.rv-line[data-kind="remove"] [data-changed] {
+  background: color-mix(in oklab, var(--color-rose-500) 24%, transparent);
+}
+.rv-note {
+  padding: 8px 14px 8px 28px;
+  color: var(--muted-foreground);
+}
+.rv-waiting {
+  height: 100%;
+  min-height: 60px;
+}
+.rv-end {
+  height: 10px;
+}
+.rv-picture {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-height: 60px;
+  padding: 12px 14px;
+}
+.rv-picture figure {
+  display: flex;
+  flex: 1 1 120px;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+.rv-picture img {
+  max-width: 100%;
+  max-height: 260px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: repeating-conic-gradient(
+      color-mix(in oklab, var(--foreground) 7%, transparent) 0 25%,
+      transparent 0 50%
+    )
+    0 0 / 14px 14px;
+  object-fit: contain;
+}
+.rv-picture :is(figcaption, .rv-missing) {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.rv-comment {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  margin: 4px 10px 8px 46px;
+  padding: 4px 4px 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
+.rv-said {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 0;
+  font-size: 13px;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+  text-align: left;
+  user-select: text;
+  white-space: pre-wrap;
+}
+.rv-said > span {
+  display: block;
+  color: var(--color-amber-700);
+  font-size: 11px;
+}
+.rv-box {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 6px 4px 0;
+}
+.rv-box > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.rv-state {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px;
+  color: var(--muted-foreground);
+  line-height: 18px;
+  text-align: center;
+  text-wrap: balance;
+}
+.rv-state strong {
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 500;
+}
+.rv-state p {
+  max-width: 300px;
+  overflow-wrap: anywhere;
+}
+.rv-state button {
+  margin-top: 6px;
+}
+.rv-late {
+  animation:
+    spin 1s linear infinite,
+    rv-late 300ms step-end;
+}
+@keyframes rv-late {
+  from {
+    opacity: 0;
+  }
+}
+.rv-resume {
+  position: absolute;
+  z-index: 2;
+  bottom: 12px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: calc(100% - 24px);
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--popover);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 16%);
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+.rv-resume > svg {
+  flex: none;
+}
+.rv-resume span {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  text-overflow: ellipsis;
+}
+.rv-resume b {
+  font-weight: 500;
+}
+:is(.rv-tray, .rv-foot) {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 7px 0 14px;
+  border-top: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+}
+.rv-foot > span:first-child {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.rv-foot {
+  color: var(--muted-foreground);
+}
+.rv-foot .rv-count {
+  margin-left: 0;
+}
+.rv-comments {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  margin: 0 auto 0 -8px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  white-space: nowrap;
+}
+.rv-comments:hover {
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+.rv-restore {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.rv-restore li {
+  display: flex;
+  gap: 12px;
+  padding: 5px 10px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.rv-restore li + li {
+  border-top: 1px solid color-mix(in oklab, var(--border) 50%, transparent);
+}
+.rv-restore li > span {
+  flex: 1;
+  overflow: hidden;
+  color: var(--foreground);
+  direction: rtl;
+  text-align: left;
+  text-overflow: ellipsis;
+  unicode-bidi: plaintext;
+  white-space: nowrap;
+}
+.rv-restore em {
+  flex: none;
+  font-style: normal;
+}
+.rv-restore em[data-status="deleted"] {
+  color: var(--color-rose-600);
+}
+.dark {
+  & .rv-follow[aria-pressed="true"] {
+    color: var(--color-sky-300);
+  }
+  & .rv-count [data-add],
+  & .rv-status:is([data-status="added"], [data-status="untracked"]),
+  & .rv-line[data-kind="add"] .rv-sign {
+    color: var(--color-emerald-400);
+  }
+  & .rv-count [data-remove],
+  & .rv-status[data-status="deleted"],
+  & .rv-line[data-kind="remove"] .rv-sign,
+  & .rv-restore em[data-status="deleted"] {
+    color: var(--color-rose-400);
+  }
+  & .rv-status[data-status="conflict"],
+  & .rv-said > span {
+    color: var(--color-amber-400);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rv-card {
+    animation: none;
+  }
+}
