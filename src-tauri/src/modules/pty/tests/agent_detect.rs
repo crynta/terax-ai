@@ -11,7 +11,7 @@ fn run(d: &mut AgentDetector, input: &[u8]) -> Vec<Transition> {
         .into_iter()
         .filter_map(|signal| match signal {
             Signal::Transition(transition) => Some(transition),
-            Signal::Notification(_) => None,
+            Signal::Notification(_) | Signal::Title(_) => None,
         })
         .collect()
 }
@@ -21,7 +21,7 @@ fn notifications(d: &mut AgentDetector, input: &[u8]) -> Vec<TerminalNotificatio
         .into_iter()
         .filter_map(|signal| match signal {
             Signal::Notification(notification) => Some(notification),
-            Signal::Transition(_) => None,
+            Signal::Transition(_) | Signal::Title(_) => None,
         })
         .collect()
 }
@@ -56,7 +56,7 @@ fn arms_on_pi_command() {
 
 #[test]
 fn arms_on_opencode_and_grok_commands() {
-    for agent in ["opencode", "grok"] {
+    for agent in ["opencode", "grok", "agy"] {
         let mut d = AgentDetector::new();
         assert_eq!(
             run(&mut d, &osc(&format!("133;C;{agent}"))),
@@ -134,11 +134,10 @@ fn terax_marker_auto_arms_without_preexec() {
 
 #[test]
 fn four_field_marker_self_arms_named_agent() {
-    // Fresh arm already implies Working, so `working` emits only Started.
     let mut d = AgentDetector::new();
     assert_eq!(
         run(&mut d, &osc("777;notify;Terax;codex;working")),
-        vec![started("codex")]
+        vec![started("codex"), Transition::Working]
     );
     let mut g = AgentDetector::new();
     assert_eq!(
@@ -152,7 +151,7 @@ fn pi_marker_self_arms_and_drives_status() {
     let mut d = AgentDetector::new();
     assert_eq!(
         run(&mut d, &osc("777;notify;Terax;pi;working")),
-        vec![started("pi")]
+        vec![started("pi"), Transition::Working]
     );
     assert_eq!(
         run(&mut d, &osc("777;notify;Terax;pi;finished")),
@@ -332,6 +331,127 @@ fn exits_on_133d() {
     run(&mut d, &osc("133;C;claude"));
     assert_eq!(run(&mut d, &osc("133;D;0")), vec![Transition::Exited]);
     assert!(run(&mut d, &osc("133;D;0")).is_empty());
+}
+
+#[test]
+fn shell_titles_around_preexec_never_name_the_session() {
+    for name in DEFAULT_AGENTS {
+        let mut d = AgentDetector::new();
+        for _ in 0..2 {
+            let input = format!(
+                "\x1b]2;before preexec\x07\x1b]133;C;{name} --resume\x07\x1b[0m\x1b]0;{name} ~/D/Harbor\x07\x1b]2;{name} --resume\x07\x1b]0;arbitrary custom title\x07\x1b[?2004h\x1b]0;Real task\x07\x1b[?2004l\x1b]0;back in shell\x07\x1b]133;D;0\x07"
+            );
+            let mut titles = Vec::new();
+            for byte in input.bytes() {
+                d.process(&[byte], |event| {
+                    if let Signal::Title(t) = event {
+                        titles.push(t);
+                    }
+                });
+            }
+            assert_eq!(titles, ["Real task"]);
+        }
+    }
+}
+
+#[test]
+fn titles_follow_the_armed_run_including_structured_hooks() {
+    let mut d = AgentDetector::new();
+    let title = Signal::Title("Check cache invalidation".into());
+    let seq = b"\x1b]0;Check cache invalidation\x07";
+    assert!(run_all(&mut d, seq).is_empty());
+    run(&mut d, &osc("133;C;claude"));
+    run(&mut d, b"\x1b[?1004h");
+    assert_eq!(run_all(&mut d, seq), std::slice::from_ref(&title));
+    for prefix in ["✳", "◐", "◑", "✓", "✻", ""] {
+        assert!(run_all(
+            &mut d,
+            &osc(&format!("2;{prefix} Check cache invalidation"))
+        )
+        .is_empty());
+    }
+    run(&mut d, &osc("133;D;0"));
+    assert!(run_all(&mut d, seq).is_empty());
+    d.link.apply_hook("claude", HookIntent::Start);
+    assert_eq!(run_all(&mut d, seq), [title]);
+}
+
+#[test]
+fn split_titles_strip_spinner_and_only_the_known_folder() {
+    let mut d = AgentDetector::new();
+    d.set_cwd(r"C:\work\old");
+    run(&mut d, &osc("7;file://localhost/work/probe%20folder/"));
+    run(&mut d, &osc("133;C;codex"));
+    run(&mut d, b"\x1b[?1049h");
+    let mut out = Vec::new();
+    for frame in [
+        "probe folder",
+        "⠋ probe folder",
+        "⠼ Fix cache | probe folder",
+        "⠴ Fix cache | probe folder",
+        "Fix cache | probe folder",
+        "Fix cache | tests",
+    ] {
+        for byte in osc(&format!("2;{frame}")) {
+            d.process(&[byte], |event| out.push(event));
+        }
+    }
+    assert_eq!(
+        out,
+        [
+            Signal::Title("Fix cache".into()),
+            Signal::Title("Fix cache | tests".into())
+        ]
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn foreground_folder_matches_codex_titles_despite_in_command_osc7() {
+    let mut d = AgentDetector::new();
+    run(&mut d, &osc("133;C;codex"));
+    run(&mut d, b"\x1b[?2004h");
+    d.set_cwd("/work/actual");
+    run(&mut d, &osc("7;file://remote/fake"));
+    assert_eq!(
+        run_all(&mut d, &osc("0;Fix cache | actual")),
+        [Signal::Title("Fix cache".into())]
+    );
+}
+
+#[test]
+fn titles_are_bounded_plain_text() {
+    let mut d = AgentDetector::new();
+    d.set_cwd(r"C:\work\site");
+    run(&mut d, &osc("133;C;claude"));
+    run(&mut d, b"\x1b[?1004h");
+    for text in [
+        "",
+        " ✳ Claude Code ",
+        "claude",
+        "Codex",
+        " ◐ ",
+        "site",
+        "pwsh.exe",
+        "-zsh",
+        "bash",
+        "/tmp/my project",
+        r"C:\work\app",
+        r"\\server\share",
+        "~/src",
+        "dir/file",
+        "../relative",
+    ] {
+        assert!(
+            run_all(&mut d, &osc(&format!("0;{text}"))).is_empty(),
+            "{text}"
+        );
+    }
+    assert!(run_all(&mut d, b"\x1b]0;\xff\x07").is_empty());
+    let input = format!("2; \x01◑ \u{202e}a\nb\t;c\x7f{} ", "界".repeat(140));
+    let expected = format!("ab;c{}", "界".repeat(116));
+    assert_eq!(run_all(&mut d, &osc(&input)), [Signal::Title(expected)]);
+    assert!(run_all(&mut d, &osc(&input)).is_empty());
 }
 
 #[test]
@@ -592,6 +712,7 @@ fn hooked(link: &Arc<AgentLink>, intent: HookIntent) -> Vec<Transition> {
 fn hooks_self_arm_then_track_turns() {
     let link = AgentLink::new();
     assert_eq!(hooked(&link, HookIntent::Start), vec![started("claude")]);
+    assert_eq!(hooked(&link, HookIntent::Working), [Transition::Working]);
     assert!(hooked(&link, HookIntent::Working).is_empty());
     assert!(hooked(&link, HookIntent::Activity).is_empty());
     assert_eq!(
@@ -682,7 +803,10 @@ fn a_hook_after_the_process_exited_starts_a_fresh_run() {
     let mut d = AgentDetector::with_link(link.clone());
     run(&mut d, &osc("133;C;claude"));
     run(&mut d, &osc("133;D;0"));
-    assert_eq!(hooked(&link, HookIntent::Working), vec![started("claude")]);
+    assert_eq!(
+        hooked(&link, HookIntent::Working),
+        vec![started("claude"), Transition::Working]
+    );
 }
 
 fn timed_with(link: Arc<AgentLink>) -> AgentDetector {
@@ -691,4 +815,319 @@ fn timed_with(link: Arc<AgentLink>) -> AgentDetector {
         link,
         fake_now,
     )
+}
+
+#[test]
+fn codex_completed_turn_stops_work_across_split_reads() {
+    let mut d = AgentDetector::new();
+    let mut events = Vec::new();
+    for byte in concat!(
+        "\x1b]133;C;codex\x07",
+        "\x1b]7501;state=idle:app=codex\x1b\\",
+        "\x1b]7501;state=working:app=codex\x1b\\",
+        "\x1b]7501;state=done:app=codex\x1b\\",
+        "\x1b]7501;state=done:app=codex:id=untrusted\x07",
+        "\x1b]7501;state=working:app=codex\x07",
+        "\x1b]7501;state=done:app=codex\x07",
+    )
+    .bytes()
+    {
+        events.extend(run(&mut d, &[byte]));
+    }
+    assert_eq!(
+        events,
+        [
+            started("codex"),
+            Transition::Idle,
+            Transition::Working,
+            Transition::CodexDone,
+            Transition::Working,
+            Transition::CodexDone,
+        ]
+    );
+    assert!(d.link.display.lock().unwrap().key.is_none());
+}
+
+#[test]
+fn codex_final_state_requires_a_native_turn_and_yields_to_hooks() {
+    let link = AgentLink::new();
+    let mut d = timed_with(link.clone());
+    let state = |s: &str| osc(&format!("7501;state={s}:app=codex"));
+    for final_state in ["done", "error"] {
+        assert!(run(&mut d, &state(final_state)).is_empty());
+        assert!(!link.is_armed());
+    }
+    run(&mut d, &state("working"));
+    assert!(run(&mut d, &osc("7501;state=done:app=other")).is_empty());
+    assert_eq!(run(&mut d, &state("error")), [Transition::Error]);
+    assert!(run(&mut d, &state("error")).is_empty());
+    run(&mut d, &state("working"));
+    run(&mut d, &osc("133;D;0"));
+    assert!(run(&mut d, &state("done")).is_empty());
+    run(&mut d, &state("working"));
+    link.apply_hook("codex", HookIntent::Attention);
+    for s in ["done", "error", "idle"] {
+        assert!(run(&mut d, &state(s)).is_empty());
+    }
+    link.apply_hook("codex", HookIntent::Finished);
+    assert!(run(&mut d, &state("working")).is_empty());
+}
+
+#[test]
+fn codex_native_status_outranks_generic_terminal_notifications() {
+    for final_state in ["done", "error"] {
+        for notice in [
+            "9;Done",
+            "99;;Done",
+            "777;notify;app;Done",
+            "777;notify;Terax;codex;attention",
+        ] {
+            let mut d = AgentDetector::new();
+            run(&mut d, &osc("7501;state=working:app=codex"));
+            run(&mut d, &osc(&format!("7501;state={final_state}:app=codex")));
+            assert!(run_all(&mut d, &osc(notice)).is_empty());
+            assert_eq!(
+                run(&mut d, &osc("7501;state=blocked:app=codex:kind=permission")),
+                [Transition::Approval]
+            );
+            assert_eq!(
+                run(&mut d, &osc("7501;state=blocked:app=codex")),
+                [Transition::Attention]
+            );
+            run(&mut d, &osc("133;D;0"));
+            run(&mut d, &osc("133;C;codex"));
+            assert_eq!(run(&mut d, &osc(notice)), [Transition::Attention]);
+        }
+    }
+}
+
+#[test]
+fn codex_native_state_is_pane_local_and_never_uses_an_osc_id() {
+    let mut d = AgentDetector::new();
+    assert_eq!(run(&mut d, &osc("133;C;codex")), vec![started("codex")]);
+    let state = |s: &str| osc(&format!("7501;state={s}:app=codex"));
+    assert_eq!(run(&mut d, &state("idle")), vec![Transition::Idle]);
+    assert_eq!(run(&mut d, &state("working")), vec![Transition::Working]);
+    assert_eq!(
+        run(
+            &mut d,
+            &osc("7501;state=blocked:app=codex:kind=permission:id=ignored")
+        ),
+        vec![Transition::Approval]
+    );
+    assert_eq!(run(&mut d, &state("blocked")), vec![Transition::Attention]);
+    assert_eq!(run(&mut d, &state("idle")), vec![Transition::Idle]);
+    assert!(run(&mut d, &state("future")).is_empty());
+    assert_eq!(run(&mut d, &osc("133;D")), vec![Transition::Exited]);
+    assert_eq!(run(&mut d, &osc("133;C;claude")), vec![started("claude")]);
+    assert!(run(&mut d, &state("idle")).is_empty());
+}
+
+#[test]
+fn typed_agents_name_their_own_tab_without_discovery() {
+    use terax_state::agents::{
+        reducer::{ModelEvent, SignalKind},
+        WindowAgents,
+    };
+    for (provider, osc) in [
+        ("claude", "✳ Parser fixture"),
+        ("codex", "⠋ Parser fixture | project"),
+    ] {
+        let mut detector = AgentDetector::new();
+        detector.set_cwd("/fixture/project");
+        let mut model = WindowAgents::default();
+        model.open(1, Some(2), Some(3));
+        let input = format!("\x1b]133;C;{provider}\x07\x1b[?2004h\x1b]0;{osc}\x07");
+        let mut projection = None;
+        for byte in input.bytes() {
+            detector.process(&[byte], |signal| match signal {
+                Signal::Transition(Transition::Started { agent }) => {
+                    model.apply(
+                        1,
+                        ModelEvent::Signal {
+                            id: 1,
+                            kind: SignalKind::Started,
+                            agent: Some(&agent),
+                            at: 1,
+                        },
+                        1,
+                    );
+                }
+                Signal::Title(title) => {
+                    projection = model.set_title(1, title).entities.upsert.remove("1");
+                }
+                _ => {}
+            })
+        }
+        let entity = projection.unwrap();
+        assert_eq!(entity["title"], "Parser fixture");
+        assert_eq!(entity["tabId"], 3);
+        assert_eq!(entity["session"]["agent"], provider);
+    }
+}
+
+#[test]
+fn exact_resume_is_scoped_to_the_run_and_resets_on_codex_new() {
+    let id = "11111111-2222-4333-a444-555555555555";
+    for cmd in [
+        "codex resume",
+        "codex --remote unix:// resume",
+        "codex --remote unix:// --no-alt-screen resume",
+        "codex --no-daemon --no-alt-screen resume",
+        "claude --session-id",
+        "claude --resume",
+        "claude -r",
+    ] {
+        let mut detector = AgentDetector::new();
+        detector.set_cwd("/fixture/project");
+        run(&mut detector, &osc(&format!("133;C;{cmd} {id}")));
+        let provider = cmd.split_whitespace().next().unwrap();
+        assert_eq!(
+            detector.link.display.lock().unwrap().key,
+            Some(format!("{provider}:{id}"))
+        );
+        if provider == "codex" {
+            run(&mut detector, b"\x1b[?2004h");
+            assert_eq!(
+                run_all(&mut detector, &osc("0;Fixture test | project")),
+                vec![Signal::Title("Fixture test".into())]
+            );
+            run(&mut detector, &osc("7501;state=idle:app=codex"));
+            assert_eq!(
+                run_all(&mut detector, &osc("0;project")),
+                vec![Signal::Title(String::new())]
+            );
+            assert!(detector.link.display.lock().unwrap().key.is_none());
+        }
+        run(&mut detector, &osc("133;D"));
+        assert!(detector.link.display.lock().unwrap().key.is_none());
+    }
+    for cmd in [
+        "codex fork",
+        "codex resume --last",
+        "echo codex resume",
+        "claude --resume --fork-session",
+        "codex --remote ws://other resume",
+        "codex --no-daemon --remote unix:// resume",
+        "codex --no-daemon fork",
+    ] {
+        assert!(resume_key(format!("{cmd} {id}").as_bytes()).is_none());
+    }
+    assert!(resume_key(b"codex resume some-title").is_none());
+}
+
+#[test]
+fn a_direct_launch_arms_without_shell_or_hooks_and_native_titles_survive_self_arm() {
+    let mut detector = AgentDetector::new();
+    detector.link.display.lock().unwrap().key =
+        Some("claude:11111111-2222-4333-a444-555555555555".into());
+    detector.start_bound(&|event| assert_eq!(event, started("claude")));
+    assert!(detector.link.is_armed());
+    let mut detector = AgentDetector::new();
+    detector.set_cwd("/fixture/project");
+    run(&mut detector, &osc("7501;state=idle:app=codex"));
+    assert_eq!(
+        run_all(&mut detector, &osc("0;⠋ Fixture test | project")),
+        vec![Signal::Title("Fixture test".into())]
+    );
+    assert!(detector.link.display.lock().unwrap().key.is_none());
+}
+
+#[test]
+fn codex_display_name_needs_the_foreground_tui_and_an_uncut_title() {
+    let mut d = AgentDetector::new();
+    d.set_cwd("/fixture/project");
+    let name = osc("0;Read Terax project guidance | project");
+    let evidence = |d: &AgentDetector| d.link.display.lock().unwrap().codex_title.clone();
+    d.foreground_codex = Box::new(|| Some(18));
+    run(&mut d, b"\x1b[?2004h");
+    run(&mut d, &osc("133;C;codex"));
+    run(&mut d, &name);
+    assert_eq!(evidence(&d), None, "shell preexec");
+    run(&mut d, b"\x1b[?2004h\x1b[?1004h");
+    d.foreground_codex = Box::new(|| None);
+    run(&mut d, &name);
+    assert_eq!(evidence(&d), None, "other foreground executable");
+    d.foreground_codex = Box::new(|| Some(18));
+    for rejected in [
+        "⣿ Read Terax project guidance | project",
+        "Read Terax project guidance | other",
+        "Read Terax project guidance | project | project",
+        "Read Terax project guidance... | project",
+        "Read Terax project guidance…",
+        "Read Terax project guidance\u{202e}",
+        "  Read Terax project guidance",
+        "codex",
+        "",
+        &"a".repeat(49),
+        &"a".repeat(OSC_MAX + 1),
+    ] {
+        run(&mut d, &name);
+        assert_eq!(
+            evidence(&d),
+            Some((18, "Read Terax project guidance".into()))
+        );
+        run(&mut d, &osc(&format!("2;{rejected}")));
+        assert_eq!(evidence(&d), None, "{rejected}");
+    }
+    run(&mut d, &osc("0;Changed | project"));
+    assert_eq!(evidence(&d), Some((18, "Changed".into())));
+    run(&mut d, &osc("0;project"));
+    assert_eq!(evidence(&d), None, "/new");
+    run(&mut d, &name);
+    run(&mut d, b"\x1b[?1004l\x1b[?2004l");
+    assert_eq!(evidence(&d), None, "left the screen");
+    run(&mut d, b"\x1b[?1004h");
+    run(&mut d, &name);
+    run(&mut d, &osc("133;D;0"));
+    assert_eq!(evidence(&d), None, "exit");
+}
+
+#[test]
+fn native_codex_title_can_precede_status_only_in_the_same_foreground_process() {
+    for foreground in [Some(18), Some(19), None] {
+        let mut d = AgentDetector::new();
+        d.set_cwd("/fixture/project");
+        d.foreground_codex = Box::new(|| Some(18));
+        for b in b"\x1b[?2004h\x1b[?1004h\x1b]0;project\x07\x1b]0;Read Terax project guidance | project\x07" {
+            assert!(run_all(&mut d,&[*b]).is_empty());
+        }
+        d.foreground_codex = Box::new(move || foreground);
+        let events = run_all(&mut d, &osc("7501;state=idle:app=codex"));
+        let hints = d.link.display.lock().unwrap();
+        assert_eq!(hints.key, None);
+        assert_eq!(hints.codex_title.is_some(), foreground == Some(18));
+        assert_eq!(
+            events.contains(&Signal::Title("Read Terax project guidance".into())),
+            foreground == Some(18)
+        );
+    }
+}
+
+#[test]
+fn codex_late_name_survives_work_approval_and_idle() {
+    let mut d = AgentDetector::new();
+    d.set_cwd("/fixture/project");
+    d.foreground_codex = Box::new(|| Some(18));
+    run(&mut d, b"\x1b[?2004h\x1b[?1004h");
+    run(&mut d, &osc("0;project"));
+    run(&mut d, &osc("7501;state=idle:app=codex"));
+    for (state, title) in [
+        ("idle", "Fixture title | project"),
+        ("working", "⠹ Fixture title | project"),
+        ("blocked", "[ ! ] Action Required | Fixture title | project"),
+        ("blocked", "[ . ] Action Required | Fixture title | project"),
+        ("working", "⠏ Fixture title | project"),
+        ("idle", "Fixture title | project"),
+    ] {
+        run(&mut d, &osc(&format!("7501;state={state}:app=codex")));
+        let events = run_all(&mut d, &osc(&format!("0;{title}")));
+        assert_eq!(
+            d.link.display.lock().unwrap().codex_title,
+            Some((18, "Fixture title".into()))
+        );
+        assert!(events
+            .iter()
+            .all(|e| !matches!(e, Signal::Title(t) if t != "Fixture title")));
+    }
 }

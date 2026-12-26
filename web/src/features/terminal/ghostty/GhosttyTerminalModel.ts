@@ -116,6 +116,7 @@ export type GhosttyGpuFrame = {
 };
 
 export interface GhosttyTerminalModelApi extends TerminalModel {
+  readonly images?: import("./core/nativeFrame").TerminalImages;
   isDisposed?(): boolean;
   /**
    * The cell format the model currently produces. Models start as `"soa"`.
@@ -150,6 +151,7 @@ export interface GhosttyTerminalModelApi extends TerminalModel {
   setSearchQuery(query: string): GhosttySearchStatus;
   clearSearch(): void;
   stepSearch(budget?: number): GhosttySearchStatus;
+  searchNeedsRefresh?(): boolean;
   selectSearchMatch(direction: "next" | "previous"): GhosttySearchStatus;
   searchViewportMatches(): readonly GhosttySearchViewportSpan[];
   setCursorOptions(

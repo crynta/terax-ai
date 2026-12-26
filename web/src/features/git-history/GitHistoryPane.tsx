@@ -7,10 +7,16 @@ import {
   type RemoteWebInfo,
   type WorkspaceEnv,
 } from "@/core/commands";
+import { cn } from "@/core/utils";
 import type { PaneCapabilities } from "@/features/panes";
 import { Button } from "@/ui/button";
+import { EmptyState } from "@/ui/EmptyState";
 import { Spinner } from "@/ui/spinner";
-import { VirtualList } from "@/ui/virtual-list/VirtualList";
+import { GitCommitIcon } from "@hugeicons/core-free-icons";
+import {
+  VirtualList,
+  type VirtualListHandle,
+} from "@/ui/virtual-list/VirtualList";
 import { listen } from "@tauri-apps/api/event";
 import {
   createEffect,
@@ -23,14 +29,17 @@ import {
 } from "solid-js";
 import { CommitDetail, type CommitFilesState } from "./CommitDetail";
 import { CommitRow } from "./CommitRow";
-import { normalizeError } from "./presentation";
+import {
+  AUTHOR_COLUMN,
+  COMMIT_COLUMNS,
+  normalizeError,
+  WIDE_ONLY,
+} from "./presentation";
 
 const PAGE_SIZE = 30;
 const ROW_HEIGHT = 32;
 const NEAR_BOTTOM_PX = 240;
 const FILES_CACHE_LIMIT = 16;
-const GRID_TEMPLATE =
-  "96px 60px minmax(0, 560px) minmax(12px, 1fr) minmax(140px, max-content) 96px 116px";
 
 type Commit = { commit: GitLogEntry; graph: GraphRow | null };
 type Selection = {
@@ -66,6 +75,10 @@ export function GitHistoryPane(props: {
   const [query, setQuery] = createSignal("");
   const [remote, setRemote] = createSignal<RemoteWebInfo | null>(null);
   const [selection, setSelection] = createSignal<Selection>();
+  // One stop for Tab. The arrows move through the commits.
+  const [spot, setSpot] = createSignal(0);
+  const here = () => Math.min(spot(), filtered().length - 1);
+  let list: VirtualListHandle | undefined;
   const [fileStates, setFileStates] = createSignal(
     new Map<string, CommitFilesState>(),
   );
@@ -82,7 +95,7 @@ export function GitHistoryPane(props: {
   });
   const items = createMemo(() => {
     const commits = filtered();
-    return !search() && (status() === "more" || !hasMore() || error())
+    return search() || status() === "more" || !hasMore() || error()
       ? [...commits, null]
       : commits;
   });
@@ -293,6 +306,37 @@ export function GitHistoryPane(props: {
     setFileStates(new Map(requestedFiles));
   }
 
+  function onKeyDown(event: KeyboardEvent) {
+    if (!viewport) return;
+    const last = filtered().length - 1;
+    const page = Math.max(
+      1,
+      Math.floor(viewport.clientHeight / ROW_HEIGHT) - 1,
+    );
+    const next = {
+      ArrowDown: here() + 1,
+      ArrowUp: here() - 1,
+      PageDown: here() + page,
+      PageUp: here() - page,
+      Home: 0,
+      End: last,
+    }[event.key];
+    if (
+      next === undefined ||
+      !(event.target as HTMLElement).matches("[aria-haspopup]")
+    )
+      return;
+    event.preventDefault();
+    const index = Math.max(0, Math.min(last, next));
+    setSpot(index);
+    list?.scrollToIndex(index);
+    requestAnimationFrame(() =>
+      viewport
+        ?.querySelector<HTMLElement>('[aria-haspopup][tabindex="0"]')
+        ?.focus({ preventScroll: true }),
+    );
+  }
+
   function select(
     commit: GitLogEntry,
     event: MouseEvent & { currentTarget: HTMLButtonElement },
@@ -313,53 +357,57 @@ export function GitHistoryPane(props: {
   }
 
   return (
-    <div class="flex h-full min-h-0 flex-col bg-background [contain:layout_style]">
+    <div
+      class="@container flex h-full min-h-0 flex-col bg-background [contain:layout_style]"
+      style={{ "--rail": `${Math.min(Math.max(railWidth() + 6, 50), 96)}px` }}
+    >
       <Show
         when={rows().length > 0}
         fallback={
-          <div class="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-            <Switch
-              fallback={
-                <>
-                  <div class="text-[13px] font-medium">No commits yet</div>
-                  <div class="text-[11px] text-muted-foreground">
-                    This branch has no commits.
-                  </div>
-                </>
-              }
-            >
-              <Match when={status() === "initial"}>
+          <Switch
+            fallback={
+              <EmptyState icon={GitCommitIcon} title="No commits yet" />
+            }
+          >
+            <Match when={status() === "initial"}>
+              <div
+                role="status"
+                aria-label="Loading commits"
+                class="flex flex-1 items-center justify-center text-muted-foreground"
+              >
                 <Spinner class="size-4" />
-                <span class="text-[11.5px] text-muted-foreground">
-                  Loading commits…
-                </span>
-              </Match>
-              <Match when={error()}>
-                <div class="text-[13px] font-medium">
-                  Could not load history
-                </div>
-                <div class="max-w-md text-[11px] leading-relaxed text-muted-foreground">
-                  {error()?.message}
-                </div>
-                <Button size="sm" onClick={() => void loadPage(false)}>
-                  Retry
+              </div>
+            </Match>
+            <Match when={error()}>
+              <EmptyState
+                icon={GitCommitIcon}
+                title="Could not load the history"
+                text={error()?.message}
+              >
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  onClick={() => void loadPage(false)}
+                >
+                  Try again
                 </Button>
-              </Match>
-            </Switch>
-          </div>
+              </EmptyState>
+            </Match>
+          </Switch>
         }
       >
         <div
-          class="grid h-6 shrink-0 items-center gap-3 border-b border-border/40 bg-card/55 pr-3 text-[9.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70"
-          style={{ "grid-template-columns": GRID_TEMPLATE }}
+          class={cn(
+            COMMIT_COLUMNS,
+            "h-7 shrink-0 border-b border-border/40 pr-3 text-[11px] font-medium text-muted-foreground",
+          )}
         >
           <div />
-          <div class="pl-px">SHA</div>
+          <div class={cn(WIDE_ONLY, "pl-px")}>Commit</div>
           <div class="min-w-0">Subject</div>
-          <div />
-          <div class="ml-2">Author</div>
+          <div class={AUTHOR_COLUMN}>Author</div>
           <div class="text-right">Date</div>
-          <div class="text-right">Changes</div>
+          <div class={cn(WIDE_ONLY, "justify-end")}>Changes</div>
         </div>
         <VirtualList
           aria-label="Git commits"
@@ -367,6 +415,11 @@ export function GitHistoryPane(props: {
           rowHeight={ROW_HEIGHT}
           items={items()}
           getKey={(item) => item?.commit.sha ?? "footer"}
+          keepMountedKey={filtered()[here()]?.commit.sha}
+          onKeyDown={onKeyDown}
+          listRef={(handle) => {
+            list = handle;
+          }}
           elementRef={(element) => {
             viewport = element;
           }}
@@ -375,14 +428,16 @@ export function GitHistoryPane(props: {
             loadNearBottom();
           }}
         >
-          {(item) => (
+          {(item, index) => (
             <Show
               when={item}
               fallback={
                 <Switch
                   fallback={
-                    <div class="py-2 text-center text-[10.5px] text-muted-foreground/65">
-                      End of history
+                    <div class="py-2 text-center text-[11px] text-muted-foreground">
+                      {search() && !filtered().length
+                        ? "No commits match"
+                        : "End of history"}
                     </div>
                   }
                 >
@@ -404,6 +459,19 @@ export function GitHistoryPane(props: {
                       </Button>
                     </div>
                   </Match>
+                  <Match when={hasMore()}>
+                    <div class="flex h-full items-center justify-center gap-2 text-[11px] text-muted-foreground">
+                      {filtered().length ? "Searched" : "No match in"} the last{" "}
+                      {rows().length} commits
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => void loadPage(true)}
+                      >
+                        Search older
+                      </Button>
+                    </div>
+                  </Match>
                 </Switch>
               }
             >
@@ -414,8 +482,11 @@ export function GitHistoryPane(props: {
                   railWidth={railWidth()}
                   query={search()}
                   active={selection()?.commit.sha === row().commit.sha}
-                  gridTemplate={GRID_TEMPLATE}
-                  onClick={(_sha, event) => select(row().commit, event)}
+                  tabindex={here() === index ? 0 : -1}
+                  onClick={(_sha, event) => {
+                    setSpot(index);
+                    select(row().commit, event);
+                  }}
                 />
               )}
             </Show>
@@ -427,8 +498,7 @@ export function GitHistoryPane(props: {
           <CommitDetail
             commit={selected.commit}
             trigger={selected.trigger}
-            x={selected.x}
-            y={selected.y}
+            point={{ x: selected.x, y: selected.y }}
             files={fileStates().get(selected.commit.sha)}
             remote={remote()}
             onClose={() => setSelection(undefined)}

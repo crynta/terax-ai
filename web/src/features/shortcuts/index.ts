@@ -1,5 +1,6 @@
 export { SHORTCUT_GROUPS } from "./shortcutCatalog";
 export {
+  holdShortcuts,
   installShortcuts,
   SHORTCUTS,
   type ShortcutHandlers,

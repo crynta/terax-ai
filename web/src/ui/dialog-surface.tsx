@@ -155,7 +155,7 @@ export function DialogSurface(
             }
           }}
           onInteractOutside={(event) => {
-            if (props.alert) event.preventDefault();
+            if (props.alert || props.keepOpenOutside) event.preventDefault();
           }}
           onEscapeKeyDown={props.onEscapeKeyDown}
           onKeyDown={props.onKeyDown}

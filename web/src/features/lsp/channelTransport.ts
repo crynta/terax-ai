@@ -37,6 +37,7 @@ function isServerRequest(msg: unknown): msg is ServerRequest {
 
 export class ChannelLspTransport implements LspTransport {
   constructor(private native: LspIpc) {}
+  private spawning: Promise<number> | null = null;
   private sessionId: number | null = null;
   private closed = false;
   private closing: Promise<void> | null = null;
@@ -47,9 +48,13 @@ export class ChannelLspTransport implements LspTransport {
   exitInfo: LspExitInfo | null = null;
 
   async start(config: LspSpawnConfig): Promise<void> {
+    if (this.closed || this.spawning || this.sessionId !== null) {
+      throw new Error("Language server transport already started or closed");
+    }
     const decoder = new TextDecoder();
     const onMessage = new Channel<ArrayBuffer>();
     onMessage.onmessage = (buf) => {
+      if (this.closed) return;
       const text = decoder.decode(buf);
       if (this.sessionId === null) this.backlog.push(text);
       else this.deliver(text);
@@ -58,9 +63,17 @@ export class ChannelLspTransport implements LspTransport {
     onExit.onmessage = (info) => {
       this.exitInfo = info;
       this.closed = true;
+      this.backlog = [];
       this.onCloseCb?.();
+      this.onCloseCb = null;
     };
-    this.sessionId = await this.native.spawn(config, onMessage, onExit);
+    this.spawning = this.native.spawn(config, onMessage, onExit);
+    try {
+      this.sessionId = await this.spawning;
+    } finally {
+      this.spawning = null;
+    }
+    if (this.closed) return;
     const queued = this.backlog;
     this.backlog = [];
     for (const message of queued) this.deliver(message);
@@ -124,8 +137,8 @@ export class ChannelLspTransport implements LspTransport {
   }
 
   onClose(callback: () => void): void {
-    this.onCloseCb = callback;
     if (this.closed) callback();
+    else this.onCloseCb = callback;
   }
 
   onError(callback: (error: Error) => void): void {
@@ -141,19 +154,20 @@ export class ChannelLspTransport implements LspTransport {
   stop(): Promise<void> {
     if (this.closing) return this.closing;
     this.closed = true;
-    if (this.sessionId === null || this.exitInfo) {
-      this.sessionId = null;
-      return Promise.resolve();
-    }
-    this.closing = this.native.kill(this.sessionId).then(
-      () => {
-        this.sessionId = null;
-      },
-      (error) => {
-        this.closing = null;
-        throw error;
-      },
-    );
+    this.backlog = [];
+    this.closing = this.shutdown().catch((error) => {
+      this.closing = null;
+      throw error;
+    });
     return this.closing;
+  }
+
+  private async shutdown(): Promise<void> {
+    // start() reports spawn failures. Only a successful spawn needs reaping.
+    if (this.spawning) await this.spawning.catch(() => {});
+    if (this.sessionId !== null && !this.exitInfo) {
+      await this.native.kill(this.sessionId);
+    }
+    this.sessionId = null;
   }
 }

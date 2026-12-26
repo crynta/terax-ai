@@ -30,6 +30,27 @@ The app must already be running. A command launched inside a Terax pane targets 
 
 Rust handles `ping`, `capabilities`, authentication, file authorization, and workspace context directly. It forwards `identify` and `open` to the main webview and bounds the wait for `control_respond`. The Solid bridge opens the editor with the typed workspace command and queues line navigation against the returned tab ID.
 
+## Managed worker starts
+
+`agent_start` delegates work in the lead's project without network access.
+The tool schema omits `network`. Terax still accepts `false` from older clients
+and rejects `true` before allocating a task. The orchestrator checks again on
+every parented start, including nested workers. The lead keeps its own access.
+Read-only and approval constraints still apply.
+
+Before sending the first turn to a Codex worker, Terax checks the effective
+policy returned by `thread/start`. An unknown or wider policy fails the start.
+[Claude workers](claude-worker-boundary.md) use sandbox settings supplied at
+launch because Claude does not report an effective profile.
+
+For Codex workers, both start and resume clear inherited writable roots and
+exclude the general temporary folders. Reconnect reapplies the last verified
+access and checks the reply before dispatching queued work. If access cannot
+be verified, the native job is left alone. Its row in Agents offers a retry
+before opening the terminal. Unsent messages remain queued. A request to
+extend worker permissions for a whole turn requires review in the native
+terminal. Ordinary command decisions still go to the person.
+
 ## Transport and authentication
 
 The app binds an ephemeral loopback TCP port and writes a discovery descriptor to the user cache directory under `terax/control.json`. The descriptor contains the protocol version, address, process id, app version, and a random 256-bit token.

@@ -6,6 +6,7 @@ describe("displayAgent", () => {
     expect(displayAgent("claude")).toBe("Claude Code");
     expect(displayAgent("codex")).toBe("Codex");
     expect(displayAgent("pi")).toBe("Pi");
+    expect(displayAgent("agy")).toBe("Antigravity");
   });
 
   it("looks the label up case-insensitively", () => {

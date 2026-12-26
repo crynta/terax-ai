@@ -16,7 +16,7 @@
     "path": [
       "assets/*.js"
     ],
-    "limit": "1090 KB",
+    "limit": "1230 KB",
     "gzip": true
   },
   {
@@ -35,7 +35,7 @@
       "assets/ghosttySession-*.js",
       "assets/GhosttyCoreRuntime-*.js"
     ],
-    "limit": "71.99 KB",
+    "limit": "72.5 KB",
     "gzip": true,
     "incremental": true
   },

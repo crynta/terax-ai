@@ -982,6 +982,300 @@ fn checkpoint_scope_between_a_checkpoint_and_the_live_worktree_includes_untracke
 }
 
 #[test]
+fn freezing_a_checkpoint_keeps_the_commit_after_head_moves() {
+    let repo = TestRepo::new();
+    repo.write("README.md", "reviewed\n");
+    let scope = GitDiffScope::Checkpoint {
+        from: CheckpointEndpoint::Ref {
+            name: "HEAD".into(),
+        },
+        to: CheckpointEndpoint::Worktree { tree: None },
+    };
+    let first = summary(&repo, &scope);
+    let pinned = scope.frozen(&first.from, &first.to);
+    repo.commit_all("advance HEAD to the reviewed tree");
+    assert!(summary(&repo, &scope).files.is_empty());
+    repo.write(".gitattributes", "README.md -diff\n");
+    assert_eq!(summary(&repo, &pinned).files, first.files);
+    let file = file_diff(&repo, &pinned, "README.md");
+    assert_eq!(file.from, first.from);
+    assert_eq!(file.to, first.to);
+    assert_eq!(file.hunks.len(), 1);
+    assert_eq!(file.contents.unwrap().modified, "reviewed\n");
+}
+
+#[test]
+fn committed_checkpoints_ignore_later_attribute_changes() {
+    let repo = TestRepo::new();
+    repo.write("README.md", "reviewed\n");
+    repo.commit_all("reviewed");
+    let scope = GitDiffScope::Checkpoint {
+        from: CheckpointEndpoint::Ref {
+            name: repo.git(&["rev-parse", "HEAD^"]).trim().into(),
+        },
+        to: CheckpointEndpoint::Ref {
+            name: "HEAD".into(),
+        },
+    };
+    let first = summary(&repo, &scope);
+    repo.write(".gitattributes", "README.md -diff\n");
+    let pinned = scope.frozen(&first.from, &first.to);
+    assert_eq!(summary(&repo, &pinned).files, first.files);
+    let file = file_diff(&repo, &pinned, "README.md");
+    assert_eq!(file.hunks.len(), 1);
+    assert_eq!(file.contents.unwrap().modified, "reviewed\n");
+}
+
+#[test]
+fn checkpoint_reads_ignore_external_attributes_and_refuse_local_overrides() {
+    use crate::modules::git::errors::GitError;
+
+    let repo = TestRepo::new();
+    let tree = || CheckpointEndpoint::Worktree {
+        tree: Some(repo.git(&["rev-parse", "HEAD^{tree}"]).trim().into()),
+    };
+    let from = tree();
+    repo.write("README.md", "reviewed\n");
+    repo.commit_all("reviewed");
+    let refs = GitDiffScope::Checkpoint {
+        from: CheckpointEndpoint::Ref {
+            name: "HEAD^".into(),
+        },
+        to: CheckpointEndpoint::Ref {
+            name: "HEAD".into(),
+        },
+    };
+    for scope in [GitDiffScope::Checkpoint { from, to: tree() }, refs] {
+        let first = summary(&repo, &scope);
+        assert!(!find(&first, "README.md").binary);
+        let pinned = scope.frozen(&first.from, &first.to);
+
+        repo.write(".git/external", "README.md -diff\n");
+        repo.git(&["config", "core.attributesFile", ".git/external"]);
+        assert_eq!(summary(&repo, &pinned).files, first.files);
+        assert_eq!(file_diff(&repo, &pinned, "README.md").hunks.len(), 1);
+        repo.git(&["config", "--unset", "core.attributesFile"]);
+
+        repo.write(".git/info/attributes", "README.md -diff\n");
+        assert!(matches!(
+            review::diff_summary(&repo.registry, &repo.path(), &pinned, &repo.ws),
+            Err(GitError::Unsupported(_))
+        ));
+        assert!(matches!(
+            review::diff_file(
+                &repo.registry,
+                &repo.path(),
+                &pinned,
+                "README.md",
+                None,
+                true,
+                &repo.ws
+            ),
+            Err(GitError::Unsupported(_))
+        ));
+        repo.write("README.md", "live\n");
+        assert!(find(&summary(&repo, &GitDiffScope::Unstaged), "README.md").binary);
+        repo.write(".git/info/attributes", "");
+        assert_eq!(summary(&repo, &pinned).files, first.files);
+        let file = file_diff(&repo, &pinned, "README.md");
+        assert_eq!(file.hunks.len(), 1);
+        assert_eq!(file.contents.unwrap().modified, "reviewed\n");
+    }
+}
+
+#[test]
+fn saved_diffs_use_attributes_from_the_destination_tree() {
+    let repo = TestRepo::new();
+    let tree = || CheckpointEndpoint::Worktree {
+        tree: Some(repo.git(&["rev-parse", "HEAD^{tree}"]).trim().to_owned()),
+    };
+    let from = tree();
+    repo.write("README.md", "reviewed\n");
+    repo.write("data.txt", "plain bytes\n");
+    repo.write(".gitattributes", "data.txt -diff\n");
+    repo.commit_all("mark only data.txt binary");
+    let scope = GitDiffScope::Checkpoint { from, to: tree() };
+    let first = summary(&repo, &scope);
+    assert!(!find(&first, "README.md").binary);
+    assert!(find(&first, "data.txt").binary);
+    repo.write(".gitattributes", "README.md -diff\ndata.txt diff\n");
+    assert_eq!(summary(&repo, &scope).files, first.files);
+    let text = file_diff(&repo, &scope, "README.md");
+    assert_eq!(text.hunks.len(), 1);
+    assert_eq!(text.contents.unwrap().modified, "reviewed\n");
+    assert_eq!(
+        file_diff(&repo, &scope, "data.txt").contents_omitted,
+        Some(ContentsOmitted::Binary)
+    );
+}
+
+#[test]
+fn review_since_a_worktree_snapshot_keeps_its_files_and_hunks() {
+    let repo = TestRepo::new();
+    let original = numbered(20, "row ");
+    let modified = original.replace("row 12\n", "reviewed\n");
+    let renamed = "renamed \u{e9}.txt";
+    repo.write("before.txt", &original);
+    repo.write("removed.txt", "old\n");
+    let start = GitDiffScope::Checkpoint {
+        from: CheckpointEndpoint::Ref {
+            name: "HEAD".into(),
+        },
+        to: CheckpointEndpoint::Worktree { tree: None },
+    };
+    let DiffSide::Worktree { tree: Some(base) } = summary(&repo, &start).to else {
+        panic!("missing baseline");
+    };
+    repo.write(renamed, &modified);
+    for path in ["before.txt", "removed.txt"] {
+        std::fs::remove_file(repo.root.join(path)).unwrap();
+    }
+    repo.write_bytes("image.bin", b"before\0");
+    let since = GitDiffScope::Checkpoint {
+        from: CheckpointEndpoint::Worktree { tree: Some(base) },
+        to: CheckpointEndpoint::Worktree { tree: None },
+    };
+    let first = summary(&repo, &since);
+    assert!(!first.truncated);
+    assert_eq!(first.files.len(), 3);
+    assert_eq!(
+        find(&first, renamed).old_path.as_deref(),
+        Some("before.txt")
+    );
+    assert_eq!(find(&first, "removed.txt").status, FileStatus::Deleted);
+    let pinned = since.frozen(&first.from, &first.to);
+    assert!(!pinned.is_live());
+    for mode in [ApplyMode::Stage, ApplyMode::Unstage, ApplyMode::Revert] {
+        assert!(!pinned.allows(mode));
+    }
+    let open = || {
+        review::diff_file(
+            &repo.registry,
+            &repo.path(),
+            &pinned,
+            renamed,
+            Some("before.txt"),
+            true,
+            &repo.ws,
+        )
+        .unwrap()
+    };
+    repo.write(renamed, "later\n");
+    repo.write("removed.txt", "recreated\n");
+    repo.write("image.bin", "now text\n");
+    repo.write("later.txt", "new\n");
+    let file = open();
+    assert_eq!(file.status, FileStatus::Renamed);
+    assert_eq!(file.hunks.len(), 1);
+    let contents = file.contents.unwrap();
+    assert_eq!(contents.original, original);
+    assert_eq!(contents.modified, modified);
+    std::fs::remove_file(repo.root.join(renamed)).unwrap();
+    assert_eq!(open().hunks, file.hunks);
+    assert_eq!(summary(&repo, &pinned).files, first.files);
+    assert_eq!(
+        file_diff(&repo, &pinned, "removed.txt")
+            .contents
+            .unwrap()
+            .original,
+        "old\n"
+    );
+    assert_eq!(
+        file_diff(&repo, &pinned, "image.bin").contents_omitted,
+        Some(ContentsOmitted::Binary)
+    );
+    assert!(file_diff(&repo, &pinned, "later.txt").unchanged);
+    assert_ne!(summary(&repo, &since).files, first.files);
+}
+
+#[test]
+fn a_saved_comparison_requires_full_tree_ids_in_the_repository_format() {
+    use crate::modules::git::testutil::{git_in, scratch};
+    use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
+    let (_keep, root) = scratch();
+    git_in(&root, &["init", "-q", "--object-format=sha256"]);
+    std::fs::write(root.join("file"), b"tracked\n").unwrap();
+    git_in(&root, &["add", "file"]);
+    let tree = git_in(&root, &["write-tree"]).trim().to_owned();
+    let registry = WorkspaceRegistry::default();
+    registry.authorize(&root).unwrap();
+    let read = |id: &str| {
+        review::diff_summary(
+            &registry,
+            root.to_str().unwrap(),
+            &GitDiffScope::Checkpoint {
+                from: CheckpointEndpoint::Worktree {
+                    tree: Some(id.into()),
+                },
+                to: CheckpointEndpoint::Worktree {
+                    tree: Some(tree.clone()),
+                },
+            },
+            &WorkspaceEnv::Local,
+        )
+    };
+    assert_eq!(tree.len(), 64);
+    assert!(read(&tree[..40]).is_err());
+    assert!(read(&tree[..52]).is_err());
+    assert!(read(&tree).unwrap().files.is_empty());
+}
+
+#[test]
+#[cfg(unix)]
+fn saved_rename_paths_ignore_replaced_checkout_directories() {
+    use std::{fs, os::unix::fs::symlink};
+    let repo = TestRepo::new();
+    let old = "before/original";
+    let new = "after/renamed";
+    let original = numbered(20, "row ");
+    let edited = original.replace("row 12\n", "edited\n");
+    repo.write(old, &original);
+    repo.commit_all("before");
+    let tree = || CheckpointEndpoint::Worktree {
+        tree: Some(repo.git(&["rev-parse", "HEAD^{tree}"]).trim().to_owned()),
+    };
+    let from = tree();
+    fs::remove_file(repo.root.join(old)).unwrap();
+    repo.write(new, &edited);
+    repo.commit_all("after");
+    let scope = GitDiffScope::Checkpoint { from, to: tree() };
+    let first = summary(&repo, &scope);
+    assert_eq!(find(&first, new).old_path.as_deref(), Some(old));
+    fs::remove_file(repo.root.join(new)).unwrap();
+    repo.write("other/renamed", "unrelated\n");
+    for dir in ["before", "after"] {
+        fs::remove_dir(repo.root.join(dir)).unwrap();
+        symlink("other", repo.root.join(dir)).unwrap();
+    }
+    let read = |path| {
+        review::diff_file(
+            &repo.registry,
+            &repo.path(),
+            &scope,
+            path,
+            Some(old),
+            true,
+            &repo.ws,
+        )
+    };
+    let file = read(new).unwrap();
+    assert_eq!(file.status, FileStatus::Renamed);
+    assert_eq!(file.old_path.as_deref(), Some(old));
+    assert_eq!(file.hunks.len(), 1);
+    let text = file.contents.unwrap();
+    assert_eq!(text.original, original);
+    assert_eq!(text.modified, edited);
+    for invalid in [
+        "/after/renamed",
+        "../after/renamed",
+        "after//renamed",
+        "after/",
+    ] {
+        assert!(read(invalid).is_err());
+    }
+}
+
+#[test]
 fn checkpoint_scope_between_two_checkpoints() {
     use crate::modules::git::checkpoint;
     let repo = TestRepo::new();
