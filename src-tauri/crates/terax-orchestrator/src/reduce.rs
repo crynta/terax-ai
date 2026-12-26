@@ -246,6 +246,14 @@ impl State {
                 },
             ),
             NativeRef::Codex { .. } => (AgentKind::Codex, session.access.ok_or_else(unknown)?),
+            NativeRef::Antigravity { .. } => (
+                AgentKind::Antigravity,
+                session.access.unwrap_or(AccessProfile {
+                    fs: FsAccess::WorkspaceWrite,
+                    network: false,
+                    approvals: ApprovalMode::Ask,
+                }),
+            ),
             _ => return Err(unknown()),
         };
         if mode == LeadMode::CodexReader

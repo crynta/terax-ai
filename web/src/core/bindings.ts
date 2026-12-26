@@ -431,6 +431,7 @@ export type AgentLaunchCommands = {
 	pi: string,
 	opencode: string,
 	grok: string,
+	agy: string,
 };
 
 export type AgentNotification = AgentNotification_Serialize | AgentNotification_Deserialize;
@@ -2384,9 +2385,9 @@ export type NativeIntent_Serialize = { kind: "scrollBy"; lines: number } | { kin
 
 export type NativeRef = NativeRef_Serialize | NativeRef_Deserialize;
 
-export type NativeRef_Deserialize = { kind: "claude"; shortId?: string | null; sessionId: string } | { kind: "codex"; threadId: string };
+export type NativeRef_Deserialize = { kind: "claude"; shortId?: string | null; sessionId: string } | { kind: "codex"; threadId: string } | { kind: "antigravity"; sessionId: string };
 
-export type NativeRef_Serialize = { kind: "claude"; shortId: string | null; sessionId: string } | { kind: "codex"; threadId: string };
+export type NativeRef_Serialize = { kind: "claude"; shortId: string | null; sessionId: string } | { kind: "codex"; threadId: string } | { kind: "antigravity"; sessionId: string };
 
 export type NativeUpdateInfo = NativeUpdateInfo_Serialize | NativeUpdateInfo_Deserialize;
 

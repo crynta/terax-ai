@@ -1,4 +1,8 @@
-import { commands, type OrchSummary_Serialize } from "@/core/commands";
+import {
+  commands,
+  type ConnectorStatus_Serialize,
+  type OrchSummary_Serialize,
+} from "@/core/commands";
 import { IS_WINDOWS } from "@/core/platform";
 import { useTopic } from "@/core/state";
 import {
@@ -28,8 +32,9 @@ import { showWelcome } from "./showWelcome";
 import { describeError, FactRow, SectionHeader, SettingGroup } from "./form";
 
 const MAIN = ["claude", "codex"] as const;
+const TOP = [...MAIN, "agy"] as const;
 const OTHERS = AGENT_LAUNCHERS.filter(
-  ({ id }) => !(MAIN as readonly string[]).includes(id),
+  ({ id }) => !(TOP as readonly string[]).includes(id),
 );
 
 function usePath(agent: AgentLauncherId) {
@@ -91,6 +96,62 @@ function OtherAgent(props: { agent: AgentLauncherId; path: string }) {
   );
 }
 
+function AntigravityRow(props: {
+  path?: string | null;
+  connector?: ConnectorStatus_Serialize;
+}) {
+  const [open, setOpen] = createSignal(false);
+  const [alerts, setAlerts] = createSignal<boolean>();
+  onSettled(() => {
+    let active = true;
+    void commands
+      .agentHooksStatus("agy")
+      .then((on) => active && setAlerts(on))
+      .catch(() => active && setAlerts(false));
+    return () => {
+      active = false;
+    };
+  });
+  const state = () => {
+    const c = props.connector;
+    if (c?.available) {
+      return alerts()
+        ? "Ready. Alerts on, works with other agents"
+        : "Ready. Works with other agents";
+    }
+    if (props.path === null) return "Not installed";
+    if (c?.reason?.message) return c.reason.message;
+    return "Checking";
+  };
+  const tone = () => {
+    const c = props.connector;
+    if (c?.available) return "good" as const;
+    if (
+      c?.reason &&
+      !c.reason.message.startsWith("Checking") &&
+      props.path !== null
+    ) {
+      return "attention" as const;
+    }
+    return undefined;
+  };
+  return (
+    <AgentRow
+      agent="agy"
+      setting="agent.antigravity"
+      version={props.connector?.version}
+      state={state()}
+      tone={tone()}
+      open={open()}
+      onOpen={setOpen}
+    >
+      <AlertsLine agent="agy" on={alerts()} changed={setAlerts} />
+      <StartCommandLine agent="agy" />
+      <Show when={props.path}>{(path) => <ProgramLine path={path()} />}</Show>
+    </AgentRow>
+  );
+}
+
 export function AgentsSection() {
   const summary = useTopic("orchestration:summary") as {
     readonly value?: OrchSummary_Serialize;
@@ -100,6 +161,7 @@ export function AgentsSection() {
     setup: createAgentSetup(agent),
     path: usePath(agent),
   }));
+  const agyPath = usePath("agy");
   const others = OTHERS.map(({ id }) => ({ id, path: usePath(id) }));
   const found = createMemo(() => others.filter(({ path }) => path()));
   const missing = createMemo(() =>
@@ -135,6 +197,12 @@ export function AgentsSection() {
             />
           )}
         </For>
+        <AntigravityRow
+          path={agyPath()}
+          connector={summary.value?.connectors.find(
+            ({ kind }) => kind === "antigravity",
+          )}
+        />
       </SettingGroup>
 
       <SettingGroup

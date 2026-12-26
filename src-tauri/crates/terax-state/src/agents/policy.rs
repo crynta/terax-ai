@@ -205,6 +205,7 @@ pub fn display_agent(agent: &str) -> String {
         "pi" => "Pi".to_owned(),
         "opencode" => "OpenCode".to_owned(),
         "grok" => "Grok".to_owned(),
+        "agy" | "antigravity" => "Antigravity".to_owned(),
         "terax" => "Terax".to_owned(),
         _ => {
             let mut chars = agent.chars();

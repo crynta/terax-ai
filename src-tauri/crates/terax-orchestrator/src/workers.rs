@@ -57,6 +57,9 @@ impl WorkerSessions {
             Some(NativeRef::Codex { thread_id }) => {
                 self.remember(format!("codex:{thread_id}"), now)
             }
+            Some(NativeRef::Antigravity { session_id }) => {
+                self.remember(format!("agy:{session_id}"), now)
+            }
             None => (),
         }
         // A Claude clear or compact can rotate the hook id without changing

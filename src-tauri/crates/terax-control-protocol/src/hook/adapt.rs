@@ -19,19 +19,19 @@ pub enum NormalizeError {
 /// of the wrong type reads as absent.
 #[derive(Default, Deserialize)]
 struct Fields {
-    #[serde(default, deserialize_with = "text")]
+    #[serde(default, alias = "conversationId", deserialize_with = "text")]
     session_id: Option<String>,
-    #[serde(default, deserialize_with = "text")]
+    #[serde(default, alias = "transcriptPath", deserialize_with = "text")]
     transcript_path: Option<String>,
     #[serde(default, deserialize_with = "text")]
     cwd: Option<String>,
-    #[serde(default, deserialize_with = "text")]
+    #[serde(default, alias = "toolName", deserialize_with = "text")]
     tool_name: Option<String>,
-    #[serde(default, deserialize_with = "text")]
+    #[serde(default, alias = "toolUseId", deserialize_with = "text")]
     tool_use_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "toolInput")]
     tool_input: Value,
-    #[serde(default, deserialize_with = "text")]
+    #[serde(default, alias = "lastUserInput", deserialize_with = "text")]
     prompt: Option<String>,
     #[serde(default, deserialize_with = "text")]
     prompt_response: Option<String>,
@@ -225,6 +225,14 @@ fn event_kind(agent: AgentName, event: &str) -> Option<HookKind> {
             "Notification" => HookKind::Notification,
             "AfterAgent" => HookKind::Stop,
             "SessionEnd" => HookKind::SessionEnd,
+            _ => return None,
+        },
+        AgentName::Agy => match event {
+            "SessionStart" => HookKind::SessionStart,
+            "PreInvocation" => HookKind::Prompt,
+            "PreToolUse" => HookKind::ToolStart,
+            "PostToolUse" => HookKind::ToolEnd,
+            "Stop" => HookKind::Stop,
             _ => return None,
         },
         _ => match event {

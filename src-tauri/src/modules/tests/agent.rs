@@ -48,12 +48,37 @@ fn commands_resolve_the_cli_through_the_environment_for_every_shell() {
 }
 
 #[test]
+fn antigravity_hooks_match_flat_and_matcher_schemas() {
+    let agy = spec("agy");
+    let after = json_after(agy, None, Action::Install, false, Path::new("hooks.json"))
+        .unwrap()
+        .unwrap();
+    let parsed: Value = serde_json::from_str(&after).unwrap();
+    let terax = &parsed["terax"];
+    for event in ["SessionStart", "PreInvocation", "Stop"] {
+        let entry = &terax[event][0];
+        assert_eq!(entry["type"], "command", "{event}");
+        assert!(entry.get("hooks").is_none(), "{event} must be flat");
+    }
+    let tool = hook_group(
+        agy,
+        agy.events.iter().find(|e| e.event == "PreToolUse").unwrap(),
+        false,
+    );
+    assert_eq!(tool["matcher"], "*");
+    assert_eq!(tool["hooks"][0]["type"], "command");
+}
+
+#[test]
 fn no_command_embeds_a_path_or_interpolated_input() {
     for agent in AGENTS {
         for windows in [false, true] {
             for event in agent.events {
                 let group = hook_group(agent, event, windows);
-                let command = group["hooks"][0]["command"].as_str().unwrap();
+                let command = group["hooks"][0]["command"]
+                    .as_str()
+                    .or_else(|| group["command"].as_str())
+                    .unwrap();
                 assert!(command.contains("TERAX_CLI"), "{command}");
                 assert!(
                     command

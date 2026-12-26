@@ -72,7 +72,8 @@
     "gemini": "gemini",
     "pi": "pi",
     "opencode": "opencode",
-    "grok": "grok"
+    "grok": "grok",
+    "agy": "agy"
   },
   "defaultWorkspaceEnv": "wsl:Ubuntu",
   "shortcuts": {
