@@ -157,6 +157,39 @@ it("guards the native close event and preserves normal native close after flushi
   expect(approved.preventDefault).not.toHaveBeenCalled();
 });
 
+it("keeps a native window close guarded while a preview iframe has focus", async () => {
+  vi.mocked(commands.workspaceClosePlan).mockResolvedValue({
+    ...closePlan,
+    dirtyTabIds: [9],
+  });
+  const { close } = mount({
+    activeTab: () => ({
+      kind: "preview",
+      id: 8,
+      title: "Preview",
+      url: "https://example.test/",
+      cold: false,
+    }),
+  });
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  try {
+    frame.focus();
+    expect(document.activeElement).toBe(frame);
+    const event = { preventDefault: vi.fn() };
+    mocks.onCloseRequested.mock.calls[0][0](event);
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(close.pending()?.dirtyTabIds).toEqual([9]));
+    expect(commands.workspaceClosePlan).toHaveBeenCalledExactlyOnceWith({
+      kind: "window",
+    });
+    expect(commands.workspaceClose).not.toHaveBeenCalled();
+    expect(mocks.close).not.toHaveBeenCalled();
+  } finally {
+    frame.remove();
+  }
+});
+
 it("presents a revised close plan when new hazards invalidate a confirmed plan", async () => {
   vi.mocked(commands.workspaceClosePlan)
     .mockResolvedValueOnce({ ...closePlan, busyLeafIds: [14] })
