@@ -76,9 +76,9 @@ export type ShellEditorOptions = {
   onPasteTargetChange?: () => void;
 };
 
-/** The empty-input hint; `hint` is the shortcut that switches to the AI input. */
+/** The empty-input hint; `hint` is the shortcut that opens the chat. */
 export const shellPlaceholder = (hint: string) =>
-  `Run a command  -  ↑ history  ${hint} switch to AI`;
+  `Run a command  -  ↑ history  ${hint} ask Terax`;
 
 export type ShellEditorHandle = {
   readonly view: EditorView;

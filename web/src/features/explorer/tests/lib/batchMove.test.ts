@@ -29,7 +29,12 @@ describe("excludeNestedSources", () => {
   it("drops descendants at any selected depth", () => {
     expect(
       excludeNestedSources(
-        ["/repo/src", "/repo/src/a.ts", "/repo/src/deep/b.ts", "/repo/other.ts"],
+        [
+          "/repo/src",
+          "/repo/src/a.ts",
+          "/repo/src/deep/b.ts",
+          "/repo/other.ts",
+        ],
         false,
       ),
     ).toEqual(["/repo/src", "/repo/other.ts"]);

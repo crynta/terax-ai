@@ -12,6 +12,8 @@ const { handle, search, drop, shell, blocks } = vi.hoisted(() => ({
   handle: {
     focus: vi.fn(),
     writeAtPrompt: vi.fn(),
+    atEnd: vi.fn(),
+    toEnd: vi.fn(),
     getSelection: vi.fn(),
   },
   search: {

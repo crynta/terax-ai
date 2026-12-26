@@ -1,3 +1,4 @@
+mod images;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_void};
 use std::mem::{size_of, zeroed};
@@ -171,6 +172,7 @@ impl GlyphTable {
 }
 
 pub struct RenderBridge {
+    images: images::Images,
     native: NativeRender,
     cell_layout: &'static CellLayout,
     terminal_identity: Option<u64>,
@@ -195,6 +197,7 @@ impl RenderBridge {
     /// Create a bridge for a single terminal. Its successive captures form one delta stream.
     pub fn new() -> Result<Self, RenderError> {
         Ok(Self {
+            images: images::Images::default(),
             native: NativeRender::new()?,
             cell_layout: CellLayout::linked()?,
             terminal_identity: None,
@@ -225,6 +228,7 @@ impl RenderBridge {
         }
         match self.update(terminal.raw()) {
             Ok((cursor, glyph_start, link_start, links_reset, full_damage)) => Ok(RenderFrame {
+                images: self.images.capture(terminal, self.native.state)?,
                 rows: self.rows,
                 cols: self.cols,
                 epoch: self.epoch,
@@ -250,6 +254,7 @@ impl RenderBridge {
 
     /// After losing a frame, request a complete viewport and new tables on the next capture.
     pub fn request_full_refresh(&mut self) {
+        self.images.invalidate();
         self.valid = false;
         // A new bridge already starts with a full viewport and empty tables.
         if self.terminal_identity.is_some() {
@@ -296,6 +301,7 @@ impl RenderBridge {
 
         let mut full_damage = !self.valid || (rows, cols) != (self.rows, self.cols);
         if full_damage {
+            self.images.clear_rows();
             self.rows = rows;
             self.cols = cols;
             let count = usize::from(rows) * usize::from(cols);
@@ -413,6 +419,7 @@ impl RenderBridge {
                     return Err(RenderError(GHOSTTY_INVALID_VALUE));
                 }
                 let raw_cells = std::slice::from_raw_parts(raw_cells.ptr, raw_cells.len);
+                self.images.clear_row(y);
                 let row = y as usize;
                 let mut wrapped = false;
                 check(ghostty_row_get(
@@ -478,6 +485,9 @@ impl RenderBridge {
                             style_cache.1
                         };
                         words = style.words;
+                        if info.codepoint == KITTY_PLACEHOLDER {
+                            self.images.placeholder(y, col as u16, words[1], words[3]);
+                        }
                         if info.wide == GHOSTTY_CELL_WIDE_SPACER_TAIL {
                             words = lead.unwrap_or(words);
                             words[0] &= DECORATIONS << ATTR_SHIFT;

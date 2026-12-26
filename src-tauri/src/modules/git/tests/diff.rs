@@ -1,5 +1,28 @@
 use super::*;
 
+fn parse_review_numstat_z(input: &[u8]) -> Vec<DiffFileSummary> {
+    review_listing(input, false).0
+}
+
+#[test]
+fn only_complete_worktree_output_can_discard_stat_only_rows() {
+    let touched = raw(&[":100644 100644 4804f74 0000000 M", "file"]);
+    assert_eq!(review_listing(&touched, true), (Vec::new(), false));
+    assert!(review_listing(&touched, false).0[0].approximate);
+    for suffix in [b"1\t0\tfile".as_slice(), b"?\t?\tfile\0"] {
+        let mut partial = touched.clone();
+        partial.extend_from_slice(suffix);
+        let (files, incomplete) = review_listing(&partial, true);
+        assert!(incomplete && files[0].approximate);
+    }
+    let mode = raw(&[":100644 100755 4804f74 0000000 M", "file", "0\t0\tfile"]);
+    let (files, incomplete) = review_listing(&mode, true);
+    assert!(!incomplete && !files[0].approximate);
+    let mut orphan = touched.clone();
+    orphan.extend_from_slice(b"3\t0\tother\0");
+    assert!(review_listing(&orphan, true).1);
+}
+
 #[test]
 fn c_style_names_decode_to_their_bytes() {
     assert_eq!(unquote_c_style(b"plain/name"), b"plain/name");
@@ -319,6 +342,108 @@ fn raw(parts: &[&str]) -> Vec<u8> {
         out.push(0);
     }
     out
+}
+
+#[test]
+fn matching_live_text_keeps_line_numbers_and_final_newlines() {
+    let patch =
+        parse_unified(b"@@ -2,2 +2,2 @@\n second\n-old\n+new\n\\ No newline at end of file\n")
+            .remove(0);
+    let original = "first\nsecond\nold\n";
+    assert!(patch.matches_contents(original, "first\r\nsecond\r\nnew"));
+    assert!(!patch.matches_contents(original, "first\nsecond\nnew\n"));
+    assert!(!patch.matches_contents(original, "second\nnew"));
+    assert!(!patch.matches_contents("first\nsecond\nother\n", "first\nsecond\nnew"));
+}
+
+#[test]
+fn complete_patches_also_cover_unchanged_lines_and_pure_renames() {
+    let patch = parse_unified(b"@@ -2 +2 @@\n-b\n+B\n@@ -4 +4 @@\n-d\n+D\n").remove(0);
+    let original = "a\nb\nc\nd\ne\n";
+    assert!(patch.matches_contents(original, "a\r\nB\r\nc\r\nD\r\ne\r\n"));
+    for changed in ["x\nB\nc\nD\ne\n", "a\nB\nx\nD\ne\n", "a\nB\nc\nD\ne"] {
+        assert!(!patch.matches_contents(original, changed), "{changed:?}");
+    }
+    let rename = parse_unified(b"diff --git a/x b/y\nrename from x\nrename to y\n").remove(0);
+    assert!(rename.matches_contents(original, original));
+    assert!(!rename.matches_contents(original, "later\n"));
+}
+
+#[test]
+fn raw_paths_are_preserved_for_callers_outside_review() {
+    let mut bytes = raw(&[":100644 000000 4804f74 0000000 D", "removed"]);
+    bytes.pop();
+    let rows = parse_raw_numstat_z(&bytes);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, "removed");
+}
+
+#[test]
+fn a_deleted_conflict_needs_both_numstats() {
+    let mut input = raw(&[
+        ":000000 000000 0000000 0000000 U",
+        "file",
+        ":100644 000000 4804f74 0000000 D",
+        "file",
+        "0\t0\tfile",
+    ]);
+    assert!(parse_review_numstat_z(&input)[0].approximate);
+    input.extend_from_slice(b"0\t1\tfile\0");
+    let files = parse_review_numstat_z(&input);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].status, FileStatus::Unmerged);
+    assert!(!files[0].approximate);
+    assert_eq!(totals(&files).removed, 1);
+}
+
+#[test]
+fn a_conflict_with_a_type_change_has_one_set_of_counts() {
+    let files = parse_review_numstat_z(&raw(&[
+        ":000000 100644 0000000 0000000 U",
+        "file",
+        ":120000 100644 eb5a316 0000000 T",
+        "file",
+        "0\t0\tfile",
+        "2\t1\tfile",
+    ]));
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].status, FileStatus::Unmerged);
+    assert_eq!((totals(&files).added, totals(&files).removed), (2, 1));
+}
+
+#[test]
+fn a_conflict_and_its_worktree_edit_count_once() {
+    let files = parse_review_numstat_z(&raw(&[
+        ":000000 100644 0000000 0000000 U",
+        "file",
+        ":100644 100644 4804f74 0000000 M",
+        "file",
+        "0\t0\tfile",
+        "4\t0\tfile",
+    ]));
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].status, FileStatus::Unmerged);
+    assert_eq!((totals(&files).added, totals(&files).removed), (4, 0));
+}
+
+#[test]
+fn incomplete_counts_do_not_mean_binary_or_zero_changes() {
+    let record = ":100644 100644 aaa bbb M";
+    for fields in [
+        "?\t?\tfile",
+        "1\t-\tfile",
+        "2\tinvalid\tfile",
+        "99999999999\t0\tfile",
+    ] {
+        let files = parse_review_numstat_z(&raw(&[record, "file", fields]));
+        assert_eq!(files.len(), 1);
+        assert!(files[0].approximate && !files[0].binary);
+    }
+    let mut cut = raw(&[record, "file", "2\t1\tfile"]);
+    cut.pop();
+    assert!(parse_review_numstat_z(&cut)[0].approximate);
+    let binary = parse_review_numstat_z(&raw(&[record, "file", "-\t-\tfile"]));
+    assert!(binary[0].binary && !binary[0].approximate);
 }
 
 #[test]

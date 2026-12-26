@@ -1,4 +1,5 @@
 import {
+  dropEdge,
   finishTabPointerGesture,
   type TabPointerGesture,
   tabDragStarted,
@@ -35,5 +36,20 @@ describe("tab pointer gesture", () => {
     expect(finishTabPointerGesture(press, 8, 0)).toBeNull();
     expect(finishTabPointerGesture(press, 7, 2)).toBeNull();
     expect(finishTabPointerGesture(null, 7, 0)).toBeNull();
+  });
+});
+
+describe("card drop zones", () => {
+  const card = new DOMRect(100, 50, 400, 200);
+  it.each([
+    [110, 150, "left"],
+    [490, 150, "right"],
+    [300, 60, "up"],
+    [300, 240, "down"],
+    // A corner belongs to the edge that is closer for the shape of the card.
+    [140, 60, "up"],
+    [300, 150, undefined],
+  ])("at %s, %s is %s", (x, y, edge) => {
+    expect(dropEdge(card, x, y)).toBe(edge);
   });
 });
