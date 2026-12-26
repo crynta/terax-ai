@@ -13,6 +13,7 @@ mod followup_tests;
 #[cfg(test)]
 mod hardening_tests;
 pub mod operations;
+pub mod overview;
 pub mod parser;
 pub mod patch;
 mod plumbing;

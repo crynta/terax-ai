@@ -28,7 +28,10 @@ impl TopicDemand for tauri::AppHandle {
             }
             self.state::<StateStream>().demand_attention(subscribed);
             super::orchestration::subscribe(self, topic, subscribed)
-        } else if matches!(topic, "agents:found" | "agents:checkouts" | super::turns::TOPIC) {
+        } else if matches!(
+            topic,
+            "agents:found" | "agents:checkouts" | super::turns::TOPIC
+        ) {
             label == "main"
         } else if topic.starts_with("orchestration:") {
             label == "main" && super::orchestration::subscribe(self, topic, subscribed)
@@ -42,6 +45,7 @@ impl TopicDemand for tauri::AppHandle {
     }
 
     fn close_window(&self, label: &str) {
+        super::git::overview::cancel_window(label);
         if label == "main" {
             self.state::<StateStream>().found.close();
         }
@@ -164,6 +168,11 @@ impl StateStream {
             label: label.to_owned(),
             generation,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_for_test(&self, label: &str, demand: &impl TopicDemand) -> String {
+        self.open(self.admit_open(label).unwrap(), demand).unwrap()
     }
 
     fn open(&self, document: Document, demand: &impl TopicDemand) -> Result<String, &'static str> {

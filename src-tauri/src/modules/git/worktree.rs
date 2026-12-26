@@ -50,6 +50,10 @@ pub struct WorktreeEntry {
 /// Parses `git worktree list --porcelain`: blank-line separated blocks of
 /// `key value` lines.
 pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
+    parse_worktrees(text.lines())
+}
+
+pub(super) fn parse_worktrees<'a>(fields: impl Iterator<Item = &'a str>) -> Vec<WorktreeEntry> {
     let mut entries: Vec<WorktreeEntry> = Vec::new();
     let mut current: Option<WorktreeEntry> = None;
     let flush = |entries: &mut Vec<WorktreeEntry>, current: &mut Option<WorktreeEntry>| {
@@ -57,7 +61,7 @@ pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
             entries.push(entry);
         }
     };
-    for line in text.lines() {
+    for line in fields {
         if line.is_empty() {
             flush(&mut entries, &mut current);
             continue;

@@ -92,6 +92,20 @@ fn covered(
 }
 
 impl WorkspaceRegistry {
+    pub(super) fn inspection_roots(&self) -> Vec<PathBuf> {
+        let roots = self.roots.lock().expect("workspace registry poisoned");
+        let derived = self.derived.lock().expect("workspace registry poisoned");
+        roots
+            .iter()
+            .chain(
+                derived
+                    .keys()
+                    .filter(|root| covered(root, &roots, &derived, 0)),
+            )
+            .cloned()
+            .collect()
+    }
+
     pub fn authorize<P: AsRef<Path>>(&self, path: P) -> std::io::Result<PathBuf> {
         let canonical = std::fs::canonicalize(path.as_ref())?;
         let mut set = self.roots.lock().expect("workspace registry poisoned");

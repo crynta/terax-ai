@@ -455,9 +455,20 @@ pub(crate) fn inherited_git_env_to_strip(
 }
 
 fn build_git_command(
-    _workspace: &WorkspaceEnv,
+    workspace: &WorkspaceEnv,
     cwd: Option<&str>,
     args: &[OsString],
+) -> Result<Command> {
+    let mut cmd = workspace_command(workspace, cwd, OsStr::new("git"), &[])?;
+    cmd.args(args);
+    Ok(cmd)
+}
+
+pub(crate) fn workspace_command(
+    _workspace: &WorkspaceEnv,
+    cwd: Option<&str>,
+    program: &OsStr,
+    env: &[(&str, &str)],
 ) -> Result<Command> {
     #[cfg(windows)]
     if let WorkspaceEnv::Wsl { distro } = _workspace {
@@ -468,16 +479,53 @@ fn build_git_command(
         if let Some(cwd) = cwd.filter(|s| !s.is_empty()) {
             cmd.arg("--cd").arg(cwd);
         }
-        cmd.arg("--exec").arg("git");
-        cmd.args(args);
+        cmd.arg("--exec");
+        if !env.is_empty() {
+            cmd.arg("/usr/bin/env");
+            cmd.args(env.iter().map(|(key, value)| format!("{key}={value}")));
+        }
+        cmd.arg(program);
         return Ok(cmd);
     }
 
-    let mut cmd = Command::new("git");
-    cmd.args(args);
+    let mut cmd = Command::new(program);
+    cmd.envs(env.iter().copied());
     if let Some(dir) = cwd.filter(|s| !s.is_empty()) {
         cmd.current_dir(Path::new(dir));
     }
+    Ok(cmd)
+}
+
+pub(super) fn worktree_inspection_command(
+    workspace: &WorkspaceEnv,
+    cwd: &str,
+    mut args: Vec<OsString>,
+) -> Result<Command> {
+    let mut cmd = workspace_command(
+        workspace,
+        Some(cwd),
+        OsStr::new("git"),
+        &[
+            ("GIT_OPTIONAL_LOCKS", "0"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GIT_NO_LAZY_FETCH", "1"),
+            ("GIT_ALLOW_PROTOCOL", ""),
+            ("GIT_NO_REPLACE_OBJECTS", "1"),
+            ("LC_ALL", "C"),
+        ],
+    )?;
+    harden_inspection(&mut args);
+    cmd.args(["-c", "protocol.allow=never", "-c", "maintenance.auto=false"]);
+    #[cfg(windows)]
+    if !workspace.is_wsl() {
+        cmd.args(["-c", "core.longpaths=true"]);
+    }
+    // GIT_CONFIG redirects "git config" alone, hiding drivers status would use.
+    cmd.args(args).env_remove("GIT_CONFIG");
+    for name in inherited_git_env_to_strip(std::env::vars_os().map(|(key, _)| key)) {
+        cmd.env_remove(name);
+    }
+    crate::modules::proc::hide_console(&mut cmd);
     Ok(cmd)
 }
 
