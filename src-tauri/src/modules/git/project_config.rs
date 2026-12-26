@@ -275,11 +275,21 @@ pub fn read(
     Ok(config)
 }
 
+pub(super) fn worktree_key(path: &Path) -> PathBuf {
+    let path = crate::modules::fs::to_canon(path);
+    if cfg!(any(windows, target_os = "macos")) {
+        PathBuf::from(path.to_lowercase())
+    } else {
+        PathBuf::from(path)
+    }
+}
+
 pub(crate) fn location(
     config: &WorktreeConfig,
     repo: &Path,
     home: &Path,
     task: &str,
+    reserved: &std::collections::BTreeSet<PathBuf>,
 ) -> Result<PathBuf> {
     validate_template(&config.dir).map_err(|e| GitError::InvalidPath(e.into()))?;
     let project = refs::slugify(&repo.file_name().unwrap_or_default().to_string_lossy(), 40);
@@ -301,6 +311,18 @@ pub(crate) fn location(
             .replace("{task}", task),
     );
     validate_location(&expanded, repo, home)?;
+    let parent = expanded
+        .parent()
+        .ok_or_else(|| GitError::InvalidPath(config.dir.clone()))?;
+    let expected_parent = worktree_key(&resolved_destination(parent)?);
+    if expected_parent
+        .ancestors()
+        .any(|path| reserved.contains(path))
+    {
+        return Err(GitError::InvalidPath(
+            "task directory would be inside another checkout".into(),
+        ));
+    }
     // Resolve the static root first; placeholder directories may not redirect it.
     let mut root = PathBuf::new();
     for component in template.components() {
@@ -317,6 +339,11 @@ pub(crate) fn location(
     let relative = super::plumbing::forward_slashes(&tail.to_string_lossy());
     let parent = worktree::create_dirs_confined(&canonical_root, &relative)
         .map_err(|why| GitError::InvalidPath(why.into()))?;
+    if worktree_key(&parent) != expected_parent {
+        return Err(GitError::InvalidPath(
+            "task directory changed during creation".into(),
+        ));
+    }
     let target = parent.join(
         expanded
             .file_name()

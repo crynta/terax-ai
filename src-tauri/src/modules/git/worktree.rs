@@ -109,13 +109,22 @@ pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
     entries
 }
 
-fn list_entries(repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEntry>> {
+pub(super) fn registered_entries(repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEntry>> {
     let output = run_ok(
         repo,
         os_args(["worktree", "list", "--porcelain"]),
         "git worktree list failed",
     )?;
-    let mut entries = parse_worktree_list(&String::from_utf8_lossy(&output.stdout));
+    if output.truncated {
+        return Err(GitError::Unsupported("The worktree list is incomplete."));
+    }
+    Ok(parse_worktree_list(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
+}
+
+fn list_entries(repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEntry>> {
+    let mut entries = registered_entries(repo)?;
     for entry in &mut entries {
         entry.exists = entry_exists(&repo.workspace, &entry.path);
     }
@@ -282,6 +291,14 @@ fn default_location_slug(repo_path: &Path) -> String {
 /// Atomically claims `<parent>/<name>` (or `<name>-2`, `-3`, ...) by creating
 /// it; two tasks racing for one name get different directories.
 pub fn claim_directory(parent: &Path, name: &str) -> io::Result<PathBuf> {
+    claim_directory_if(parent, name, |_| true)
+}
+
+pub(super) fn claim_directory_if(
+    parent: &Path,
+    name: &str,
+    available: impl Fn(&Path) -> bool,
+) -> io::Result<PathBuf> {
     std::fs::create_dir_all(parent)?;
     for attempt in 1..=1000u32 {
         let candidate = if attempt == 1 {
@@ -289,6 +306,9 @@ pub fn claim_directory(parent: &Path, name: &str) -> io::Result<PathBuf> {
         } else {
             parent.join(format!("{name}-{attempt}"))
         };
+        if !available(&candidate) {
+            continue;
+        }
         match std::fs::create_dir(&candidate) {
             Ok(()) => return Ok(candidate),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -478,14 +498,15 @@ fn add_inner(
         }
     };
 
-    let entries = list_entries(&repo)?;
-    let main_path = entries
-        .first()
-        .map(|e| PathBuf::from(&e.path))
-        .unwrap_or_else(|| repo.local_path.clone());
     let target = match claimed {
         Some(target) => target,
-        None => choose_target(registry, &repo, &main_path, worktrees_dir, request)?,
+        None => {
+            let main_path = registered_entries(&repo)?
+                .first()
+                .map(|e| PathBuf::from(&e.path))
+                .unwrap_or_else(|| repo.local_path.clone());
+            choose_target(registry, &repo, &main_path, worktrees_dir, request)?
+        }
     };
     let target_arg = crate::modules::git::utils::git_arg(&target.path);
 
