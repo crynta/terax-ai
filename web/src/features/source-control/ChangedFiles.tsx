@@ -34,7 +34,7 @@ type Props = {
   busy: boolean;
   truncated: boolean;
   onRefresh(): void;
-  onStage(paths: string[], unstage: boolean): void;
+  onStage(files: readonly ChangedFile[], unstage: boolean): void;
   onDiscard(files: readonly ChangedFile[]): void;
   onOpen(file: ChangedFile, staged: boolean): void;
   onHunks(target: HunkTarget): void;
@@ -114,17 +114,16 @@ export function ChangedFiles(props: Props) {
   });
 
   function toggleFile(file: ChangedFile) {
-    props.onStage([file.path], stageState(file) === true);
+    const unstage = stageState(file) === true;
+    props.onStage([file], unstage);
   }
 
   function toggleAll() {
     const unstage = stageAllState() === true;
-    props.onStage(
-      props.files
-        .filter(unstage ? (file) => file.staged : hasWorktreeChanges)
-        .map((file) => file.path),
-      unstage,
+    const targets = props.files.filter(
+      unstage ? (file) => file.staged : hasWorktreeChanges,
     );
+    props.onStage(targets, unstage);
   }
 
   function activate(file: ChangedFile) {
@@ -164,13 +163,13 @@ export function ChangedFiles(props: Props) {
       items.push({
         label: "Stage",
         disabled: props.busy,
-        select: () => props.onStage([file.path], false),
+        select: () => props.onStage([file], false),
       });
     if (file.staged)
       items.push({
         label: "Unstage",
         disabled: props.busy,
-        select: () => props.onStage([file.path], true),
+        select: () => props.onStage([file], true),
       });
     if (available)
       items.push({

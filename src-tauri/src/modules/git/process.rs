@@ -349,12 +349,7 @@ where
         .env("LC_ALL", "C")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // A repository or configuration redirect inherited from the launching shell
-    // must never steer an invocation; callers that want one pass it in
-    // `options.env`.
-    for name in inherited_git_env_to_strip(std::env::vars_os().map(|(key, _)| key)) {
-        cmd.env_remove(name);
-    }
+    strip_inherited_git_env(&mut cmd, &args);
     for (key, value) in &options.env {
         cmd.env(key, value);
     }
@@ -389,6 +384,20 @@ where
         timed_out: captured.timed_out,
         truncated: captured.stdout_truncated,
     })
+}
+
+fn strip_inherited_git_env(cmd: &mut Command, args: &[OsString]) {
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--literal-pathspecs" || arg == "--no-literal-pathspecs")
+    {
+        cmd.env_remove("GIT_ICASE_PATHSPECS")
+            .env_remove("GIT_GLOB_PATHSPECS")
+            .env_remove("GIT_NOGLOB_PATHSPECS");
+    }
+    for name in inherited_git_env_to_strip(std::env::vars_os().map(|(key, _)| key)) {
+        cmd.env_remove(name);
+    }
 }
 
 // Fsmonitor is an executable repository setting, even for status. User-requested

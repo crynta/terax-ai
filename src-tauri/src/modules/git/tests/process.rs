@@ -35,6 +35,39 @@ fn inspection_disables_fsmonitor_as_an_empty_hook_path_for_git_2_23() {
 }
 
 #[test]
+fn literal_index_commands_isolate_inherited_pathspec_modes_in_the_child() {
+    use crate::modules::workspace::WorkspaceEnv;
+    for workspace in [
+        WorkspaceEnv::Local,
+        WorkspaceEnv::Wsl {
+            distro: "Ubuntu".into(),
+        },
+    ] {
+        for command in ["add", "reset", "rm", "diff", "status"] {
+            let mut args = vec![OsString::from(command)];
+            if command == "diff" {
+                args.insert(0, "--no-literal-pathspecs".into());
+            } else if command != "status" {
+                args.insert(0, "--literal-pathspecs".into());
+            }
+            harden_inspection(&mut args);
+            let mut child = super::build_git_command(&workspace, None, &args).unwrap();
+            super::strip_inherited_git_env(&mut child, &args);
+            for mode in [
+                "GIT_ICASE_PATHSPECS",
+                "GIT_GLOB_PATHSPECS",
+                "GIT_NOGLOB_PATHSPECS",
+            ] {
+                let removed = child
+                    .get_envs()
+                    .any(|(name, value)| name == mode && value.is_none());
+                assert_eq!(removed, command != "status", "{command} {mode}");
+            }
+        }
+    }
+}
+
+#[test]
 fn inherited_redirects_are_all_stripped_but_unrelated_config_is_kept() {
     let inherited = [
         "PATH",

@@ -210,7 +210,7 @@ export const commands = {
 	gitDiff: (repoRoot: string, path: string | null, staged: boolean, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitDiffResult>("git_diff", { repoRoot, path, staged, workspace }, options),
 	gitDiffContent: (repoRoot: string, path: string, staged: boolean, originalPath: string | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitDiffContentResult>("git_diff_content", { repoRoot, path, staged, originalPath, workspace }, options),
 	gitStage: (repoRoot: string, paths: string[], workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_stage", { repoRoot, paths, workspace }, options),
-	gitUnstage: (repoRoot: string, paths: string[], workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_unstage", { repoRoot, paths, workspace }, options),
+	gitUnstage: (repoRoot: string, entries: UnstageEntry_Deserialize[], workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_unstage", { repoRoot, entries, workspace }, options),
 	gitDiscard: (repoRoot: string, entries: DiscardEntry[], workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_discard", { repoRoot, entries, workspace }, options),
 	gitCommit: (repoRoot: string, message: CommitMessage, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitCommitResult>("git_commit", { repoRoot, message, workspace }, options),
 	gitFetch: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_fetch", { repoRoot, workspace }, options),
@@ -4325,6 +4325,20 @@ export type UndoRequest_Serialize = {
 	oldPath: string | null,
 	/**  One hunk by its id. Without it, the whole file. */
 	hunk: string | null,
+};
+
+export type UnstageEntry = UnstageEntry_Serialize | UnstageEntry_Deserialize;
+
+export type UnstageEntry_Deserialize = {
+	path: string,
+	/**  Present only for a staged rename, never for a copy or two independent rows. */
+	renamedFrom?: string | null,
+};
+
+export type UnstageEntry_Serialize = {
+	path: string,
+	/**  Present only for a staged rename, never for a copy or two independent rows. */
+	renamedFrom: string | null,
 };
 
 export type UpdaterSnapshot = UpdaterSnapshot_Serialize | UpdaterSnapshot_Deserialize;

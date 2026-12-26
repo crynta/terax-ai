@@ -10,7 +10,7 @@ use crate::modules::git::process::{
 use crate::modules::git::types::{
     DiscardEntry, GitBranchEntry, GitBranchListResult, GitCommitFileChange, GitCommitResult,
     GitDiffContentResult, GitDiffResult, GitHistoryCursor, GitHistoryPage, GitLogEntry, GitOutput,
-    GitPanelSnapshot, GitPushResult, GitRepoInfo, GitStatusSnapshot, TextSource,
+    GitPanelSnapshot, GitPushResult, GitRepoInfo, GitStatusSnapshot, TextSource, UnstageEntry,
     DEFAULT_TIMEOUT_SECS, NETWORK_TIMEOUT_SECS,
 };
 use crate::modules::git::untracked;
@@ -384,11 +384,52 @@ pub fn stage(
     if paths.is_empty() {
         return Ok(());
     }
-    let resolved = resolve_pathspecs(&repo_root.local_path, paths)?;
-    let mut args: Vec<OsString> = vec!["add".into(), "--".into()];
-    for p in &resolved {
-        args.push(p.clone().into());
+    let mut selected = index_paths(&repo_root, paths)?;
+    let mut replaced = replaced_files(&repo_root, paths, &selected)?;
+    check_index_selection(&repo_root, &selected, false)?;
+    if !replaced.is_empty() {
+        let staged = run_git(
+            &repo_root.workspace,
+            Some(&repo_root.git_path),
+            index_args(
+                &[
+                    "diff",
+                    "--cached",
+                    "--quiet",
+                    "--no-renames",
+                    "--ita-visible-in-index",
+                ],
+                &replaced,
+            ),
+            DEFAULT_TIMEOUT_SECS,
+        )?;
+        if staged.exit_code == Some(1) {
+            return Err(GitError::command(
+                "git add",
+                "a selected file was staged before it became a directory",
+            ));
+        }
+        ensure_success(&staged, "git diff --cached failed")?;
+        let parents: std::collections::HashSet<_> = selected
+            .iter()
+            .flat_map(|p| p.match_indices('/').map(|(i, _)| &p[..i]))
+            .collect();
+        let implicit: std::collections::HashSet<_> = replaced
+            .iter()
+            .filter(|p| parents.contains(p.as_str()))
+            .cloned()
+            .collect();
+        selected.retain(|p| !implicit.contains(p));
+        replaced.retain(|p| !implicit.contains(p));
     }
+    let args = if replaced.is_empty() {
+        index_args(&["add"], &selected)
+    } else {
+        let mut args = vec!["--no-literal-pathspecs".into(), "add".into(), "--".into()];
+        args.extend(selected.iter().map(|p| format!(":(literal){p}")));
+        args.extend(replaced.iter().map(|p| format!(":(exclude,literal){p}/")));
+        args
+    };
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
@@ -401,42 +442,354 @@ pub fn stage(
 pub fn unstage(
     registry: &WorkspaceRegistry,
     repo_root: &str,
-    paths: &[String],
+    entries: &[UnstageEntry],
     workspace: &WorkspaceEnv,
 ) -> Result<()> {
     let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
     ensure_git_available(&repo_root.workspace)?;
-    if paths.is_empty() {
+    if entries.is_empty() {
         return Ok(());
     }
-    let resolved = resolve_pathspecs(&repo_root.local_path, paths)?;
-    let mut reset_args: Vec<OsString> = vec!["reset".into(), "HEAD".into(), "--".into()];
-    for p in &resolved {
-        reset_args.push(p.clone().into());
-    }
+    let selected: Vec<_> = entries
+        .iter()
+        .flat_map(|entry| std::iter::once(&entry.path).chain(&entry.renamed_from))
+        .cloned()
+        .collect();
+    let paths = index_paths(&repo_root, &selected)?;
+    check_index_selection(&repo_root, &paths, true)?;
+    check_staged_renames(&repo_root, entries)?;
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
-        reset_args,
+        index_args(&["reset", "HEAD"], &paths),
         DEFAULT_TIMEOUT_SECS,
     )?;
     if output.exit_code == Some(0) {
         return Ok(());
     }
-    if !looks_like_no_head(&output) {
+    if !looks_like_no_head(&output) || !head_is_unborn(&repo_root)? {
         return ensure_success(&output, "git reset failed");
-    }
-    let mut rm_args: Vec<OsString> = vec!["rm".into(), "--cached".into(), "-r".into(), "--".into()];
-    for p in &resolved {
-        rm_args.push(p.clone().into());
     }
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
-        rm_args,
+        index_args(&["rm", "--cached", "-r"], &paths),
         DEFAULT_TIMEOUT_SECS,
     )?;
     ensure_success(&output, "git rm --cached failed")
+}
+
+/// The source of a rename may have been staged again since the row was
+/// displayed. Re-read Git's pairs without narrowing the pathspec: restricting
+/// status to one side can turn a rename into an apparent add or delete.
+fn check_staged_renames(repo: &ResolvedGitDirectory, entries: &[UnstageEntry]) -> Result<()> {
+    let mut expected = entries
+        .iter()
+        .filter_map(|entry| Some((entry.path.as_str(), entry.renamed_from.as_deref()?)))
+        .peekable();
+    if expected.peek().is_none() {
+        return Ok(());
+    }
+    let status = run_git_capped(
+        &repo.workspace,
+        Some(&repo.git_path),
+        [
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=no",
+        ],
+        DEFAULT_TIMEOUT_SECS,
+        crate::modules::git::types::MAX_OUTPUT_BYTES,
+    )?;
+    ensure_success(&status, "git status failed")?;
+    let stale = || {
+        GitError::command(
+            "git reset",
+            "A staged rename changed. Refresh Source Control and try again.",
+        )
+    };
+    if status.truncated || status.timed_out || !status.stdout.ends_with(&[0]) {
+        return Err(stale());
+    }
+    let parsed = parse_porcelain_v2(std::str::from_utf8(&status.stdout).map_err(|_| stale())?);
+    let current: std::collections::HashSet<_> = parsed
+        .files
+        .iter()
+        .filter(|file| file.index_status == "R")
+        .filter_map(|file| Some((file.path.as_str(), file.original_path.as_deref()?)))
+        .collect();
+    if expected.any(|pair| !current.contains(&pair)) {
+        return Err(stale());
+    }
+    Ok(())
+}
+
+fn index_paths(repo: &ResolvedGitDirectory, paths: &[String]) -> Result<Vec<String>> {
+    use crate::modules::git::plumbing::{forward_slashes, relative_spec};
+
+    paths
+        .iter()
+        .map(|path| {
+            let path = forward_slashes(path);
+            if path.starts_with(['/', '\\']) || path.contains("//") {
+                return Err(GitError::InvalidPath(path));
+            }
+            let name = path.trim_end_matches('/');
+            relative_spec(repo, name)?;
+            Ok(name.to_owned())
+        })
+        .collect()
+}
+
+fn replaced_files(
+    repo: &ResolvedGitDirectory,
+    requested: &[String],
+    selected: &[String],
+) -> Result<Vec<String>> {
+    let mut directories = Vec::new();
+    for (request, path) in requested.iter().zip(selected) {
+        let is_dir = match std::fs::symlink_metadata(repo.local_path.join(path)) {
+            Ok(meta) => meta.is_dir(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(GitError::Io(error)),
+        };
+        if request.ends_with('/') {
+            if !is_dir {
+                return Err(GitError::command(
+                    "git add",
+                    "the selected directory changed",
+                ));
+            }
+        } else if is_dir {
+            directories.push(path.clone());
+        }
+    }
+    if directories.is_empty() {
+        return Ok(directories);
+    }
+    let output = run_git(
+        &repo.workspace,
+        Some(&repo.git_path),
+        index_args(&["ls-files", "--stage", "-z"], &directories),
+        DEFAULT_TIMEOUT_SECS,
+    )?;
+    ensure_success(&output, "git ls-files failed")?;
+    let mut pending: std::collections::HashSet<_> =
+        directories.iter().map(String::as_str).collect();
+    let mut replaced = Vec::new();
+    for row in output.stdout.split(|b| *b == 0) {
+        if let Some(tab) = row.iter().position(|b| *b == b'\t') {
+            if let Ok(path) = std::str::from_utf8(&row[tab + 1..]) {
+                if row[..tab].ends_with(b" 0")
+                    && pending.remove(path)
+                    && !row.starts_with(b"160000 ")
+                {
+                    replaced.push(path.to_owned());
+                }
+            }
+        }
+    }
+    if output.truncated || !output.stdout.ends_with(&[0]) || !pending.is_empty() {
+        return Err(GitError::command(
+            "git add",
+            "a selected file is now a directory. Refresh the file list and select its contents.",
+        ));
+    }
+    Ok(replaced)
+}
+
+fn head_is_unborn(repo: &ResolvedGitDirectory) -> Result<bool> {
+    let Some(name) = super::branch::current_branch(repo)? else {
+        return Ok(false);
+    };
+    let output = run_git(
+        &repo.workspace,
+        Some(&repo.git_path),
+        [
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{name}"),
+        ],
+        DEFAULT_TIMEOUT_SECS,
+    )?;
+    Ok(!output.timed_out && !output.truncated && output.exit_code == Some(1))
+}
+
+#[derive(Default)]
+struct IndexNames<'a> {
+    paths: std::collections::HashSet<&'a [u8]>,
+    parents: std::collections::HashSet<&'a str>,
+}
+
+impl<'a> IndexNames<'a> {
+    fn new(paths: &'a [String]) -> Self {
+        let mut names = Self::default();
+        for path in paths {
+            names
+                .parents
+                .extend(path.match_indices('/').map(|(i, _)| &path[..i]));
+            names.paths.insert(path.as_bytes());
+        }
+        names
+    }
+
+    fn overlaps(&self, name: &[u8]) -> bool {
+        std::str::from_utf8(name).is_ok_and(|s| self.parents.contains(s))
+            || name
+                .iter()
+                .enumerate()
+                .any(|(i, &b)| b == b'/' && self.paths.contains(&name[..i]))
+    }
+}
+
+fn check_index_selection(
+    repo: &ResolvedGitDirectory,
+    paths: &[String],
+    include_head: bool,
+) -> Result<()> {
+    use std::collections::{BTreeMap, HashSet};
+    let started = std::time::Instant::now();
+    let run = |args: Vec<String>| {
+        let remaining = DEFAULT_TIMEOUT_SECS.saturating_sub(started.elapsed().as_secs());
+        if remaining == 0 {
+            return Err(GitError::TimedOut("git ls-files"));
+        }
+        run_git_capped(
+            &repo.workspace,
+            Some(&repo.git_path),
+            args,
+            remaining,
+            crate::modules::git::types::MAX_OUTPUT_BYTES,
+        )
+    };
+    let conflict = || {
+        GitError::command(
+            "git index",
+            "select all affected paths in the file/directory conflict",
+        )
+    };
+    let selected = IndexNames::new(paths);
+    let roots: HashSet<_> = paths
+        .iter()
+        .map(|path| path.split_once('/').map_or(path.as_str(), |(root, _)| root))
+        .collect();
+
+    // Add can reuse the index spelling of a directory even when ls-files
+    // would not match it. Only the read uses a wider pathspec.
+    let case_sensitive = || -> Result<bool> {
+        let config = run(["config", "--type=bool", "--get", "core.ignorecase"]
+            .map(str::to_owned)
+            .into())?;
+        if config.truncated || config.timed_out {
+            return Err(conflict());
+        }
+        Ok(match config.exit_code {
+            Some(0) => config.stdout.trim_ascii() == b"false",
+            Some(1) => config.stderr.is_empty() && config.stdout.is_empty(),
+            _ => false,
+        })
+    };
+    let mut command = vec!["--no-literal-pathspecs", "ls-files", "--cached", "-z"];
+    if include_head {
+        command.push("--with-tree=HEAD");
+    }
+    let listing = |args: &[&str], names: &[&str], fold: bool| {
+        let magic = if fold { "literal,icase" } else { "literal" };
+        let mut result: Vec<_> = args.iter().map(|s| s.to_string()).collect();
+        result.push("--".into());
+        result.extend(names.iter().map(|p| format!(":({magic}){p}")));
+        result
+    };
+    let roots: Vec<_> = roots.into_iter().collect();
+    let mut fold = !include_head;
+    let mut output = run(listing(&command, &roots, fold))?;
+    if include_head
+        && output.exit_code != Some(0)
+        && !output.truncated
+        && !output.timed_out
+        && head_is_unborn(repo)?
+    {
+        command.pop();
+        output = run(listing(&command, &roots, false))?;
+    }
+    if fold && output.truncated && !output.timed_out && case_sensitive()? {
+        fold = false;
+        if selected.parents.is_empty() {
+            output = run(listing(&command, &roots, false))?;
+        }
+    }
+
+    let mut case_collision = false;
+    let lowercase = fold.then(|| {
+        paths
+            .iter()
+            .map(|p| p.to_ascii_lowercase())
+            .collect::<Vec<_>>()
+    });
+    let folded = lowercase.as_deref().map(IndexNames::new);
+    let mut normalized: Vec<u8> = Vec::new();
+    let mut inspect = |out: &GitOutput| {
+        ensure_success(out, "git ls-files failed")?;
+        if out.truncated || (!out.stdout.is_empty() && !out.stdout.ends_with(&[0])) {
+            return Err(GitError::command(
+                "git ls-files",
+                "could not verify index paths",
+            ));
+        }
+        for name in out.stdout.split(|&b| b == 0) {
+            if name.is_empty() || selected.paths.contains(name) {
+                continue;
+            }
+            if selected.overlaps(name) {
+                return Err(conflict());
+            }
+            if case_collision {
+                continue;
+            }
+            if let Some(keys) = &folded {
+                normalized.clear();
+                normalized.extend_from_slice(name);
+                normalized.make_ascii_lowercase();
+                case_collision =
+                    keys.paths.contains(normalized.as_slice()) || keys.overlaps(&normalized);
+            }
+        }
+        Ok(())
+    };
+    if output.truncated && !output.timed_out && !selected.parents.is_empty() {
+        let names: Vec<_> = paths.iter().map(String::as_str).collect();
+        output = run(listing(&command, &names, fold))?;
+        let mut levels = BTreeMap::<_, Vec<&str>>::new();
+        for parent in &selected.parents {
+            if !selected.paths.contains(parent.as_bytes()) {
+                levels
+                    .entry(parent.matches('/').count())
+                    .or_default()
+                    .push(parent);
+            }
+        }
+        for (depth, group) in levels {
+            let mut args = listing(&command, &group, fold);
+            args.push(format!(":(glob,exclude){}**", "*/".repeat(depth + 1)));
+            inspect(&run(args)?)?;
+        }
+    }
+    inspect(&output)?;
+    if case_collision && !case_sensitive()? {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
+fn index_args(command: &[&str], paths: &[String]) -> Vec<String> {
+    let mut args = vec!["--literal-pathspecs".to_owned()];
+    args.extend(command.iter().copied().map(str::to_owned));
+    args.push("--".into());
+    args.extend_from_slice(paths);
+    args
 }
 
 fn looks_like_no_head(output: &GitOutput) -> bool {
@@ -1229,14 +1582,6 @@ fn nothing_to_commit(output: &GitOutput) -> bool {
     stderr.contains("nothing to commit") || stdout.contains("nothing to commit")
 }
 
-fn resolve_pathspecs(repo_root: &Path, paths: &[String]) -> Result<Vec<String>> {
-    let mut out = Vec::with_capacity(paths.len());
-    for p in paths {
-        out.push(pathspec_from_input(repo_root, p)?);
-    }
-    Ok(out)
-}
-
 fn pathspec_from_input(repo_root: &Path, rel: &str) -> Result<String> {
     let resolved = resolve_within_repo(repo_root, rel)?;
     Ok(pathspec(repo_root, &resolved))
@@ -1422,6 +1767,10 @@ pub fn checkout_branch(
 #[cfg(test)]
 #[path = "tests/history.rs"]
 mod history_tests;
+
+#[cfg(test)]
+#[path = "tests/index_selection.rs"]
+mod index_selection_tests;
 
 #[cfg(test)]
 mod tests {

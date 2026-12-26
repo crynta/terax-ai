@@ -5,7 +5,7 @@ use crate::modules::git::operations;
 use crate::modules::git::types::{
     DiscardEntry, GitBranchListResult, GitCommitFileChange, GitCommitResult, GitDiffContentResult,
     GitDiffResult, GitHistoryCursor, GitHistoryPage, GitLogEntry, GitPanelSnapshot, GitPushResult,
-    GitRepoInfo, GitStatusSnapshot,
+    GitRepoInfo, GitStatusSnapshot, UnstageEntry,
 };
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
@@ -158,7 +158,7 @@ pub async fn git_stage(
 #[specta::specta]
 pub async fn git_unstage(
     repo_root: String,
-    paths: Vec<String>,
+    entries: Vec<UnstageEntry>,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<(), String> {
@@ -168,7 +168,7 @@ pub async fn git_unstage(
         workspace,
         None,
         move |r, repo_root, workspace| {
-            operations::unstage(r, repo_root, &paths, workspace).map_err(Into::into)
+            operations::unstage(r, repo_root, &entries, workspace).map_err(Into::into)
         },
     )
     .await
