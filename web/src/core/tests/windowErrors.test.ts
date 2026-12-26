@@ -39,6 +39,7 @@ it("omits URL credentials, queries and fragments from the release log", async ()
       "Error: https://user:pass@example.test/search?q=private&page=2#result failed\n" +
       "    at load (http://tauri.localhost/assets/app.js:3:8)\n" +
       "    at render (http://tauri.localhost/assets/app.js?v=private:9:12)\n" +
+      "    at eval (eval at load (http://tauri.localhost/app.js?v=1:2:3), <anonymous>:4:5)\n" +
       "render@https://example.test/script.js#private:5:6";
     window.dispatchEvent(new ErrorEvent("error", { error: failure }));
     window.dispatchEvent(
@@ -53,12 +54,37 @@ it("omits URL credentials, queries and fragments from the release log", async ()
         "[webview] error: Error: https://[redacted]@example.test/search?[redacted] failed\n" +
           "    at load (http://tauri.localhost/assets/app.js:3:8)\n" +
           "    at render (http://tauri.localhost/assets/app.js?[redacted]:9:12)\n" +
+          "    at eval (eval at load (http://tauri.localhost/app.js?[redacted]:2:3), <anonymous>:4:5)\n" +
           "render@https://example.test/script.js#[redacted]:5:6",
       ],
       [
         "[webview] unhandled rejection: Retry? HTTP://example.test/#[redacted] or https://example.test/@me?[redacted]",
       ],
     ]);
+  } finally {
+    dispose?.();
+    vi.unstubAllEnvs();
+  }
+});
+
+it("keeps punctuation but never interprets rejection text as a frame", async () => {
+  vi.stubEnv("PROD", true);
+  const dispose = installWindowErrorLogging();
+  try {
+    const reason = [
+      'Request failed (https://user:pa"ss@example.test/a?payload={"note":"draft"})',
+      "Request failed@https://example.test/?q=:123:456",
+      "    at https://example.test/?q=notes:1:2",
+    ].join("\n");
+    window.dispatchEvent(
+      Object.assign(new Event("unhandledrejection"), { reason }),
+    );
+    await vi.dynamicImportSettled();
+    expect(error).toHaveBeenCalledWith(
+      "[webview] unhandled rejection: Request failed (https://[redacted]@example.test/a?[redacted])\n" +
+        "Request failed@https://example.test/?[redacted]\n" +
+        "    at https://example.test/?[redacted]",
+    );
   } finally {
     dispose?.();
     vi.unstubAllEnvs();
