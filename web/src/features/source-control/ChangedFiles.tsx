@@ -34,7 +34,7 @@ type Props = {
   busy: boolean;
   truncated: boolean;
   onRefresh(): void;
-  onStage(paths: string[], unstage: boolean): void;
+  onStage(files: readonly ChangedFile[], unstage: boolean): void;
   onDiscard(files: readonly ChangedFile[]): void;
   onOpen(file: ChangedFile, staged: boolean): void;
   onHunks(target: HunkTarget): void;
@@ -70,17 +70,6 @@ function stageState(file: ChangedFile) {
 
 function hasWorktreeChanges(file: ChangedFile) {
   return file.unstaged || file.untracked;
-}
-
-function unstagePaths(files: readonly ChangedFile[]): string[] {
-  const paths = new Set<string>();
-  for (const file of files) {
-    paths.add(file.path);
-    if (file.indexStatus === "R" && file.originalPath) {
-      paths.add(file.originalPath);
-    }
-  }
-  return [...paths];
 }
 
 /** Both sides changed it, and nobody has decided yet. */
@@ -126,7 +115,7 @@ export function ChangedFiles(props: Props) {
 
   function toggleFile(file: ChangedFile) {
     const unstage = stageState(file) === true;
-    props.onStage(unstage ? unstagePaths([file]) : [file.path], unstage);
+    props.onStage([file], unstage);
   }
 
   function toggleAll() {
@@ -134,10 +123,7 @@ export function ChangedFiles(props: Props) {
     const targets = props.files.filter(
       unstage ? (file) => file.staged : hasWorktreeChanges,
     );
-    props.onStage(
-      unstage ? unstagePaths(targets) : targets.map((file) => file.path),
-      unstage,
-    );
+    props.onStage(targets, unstage);
   }
 
   function activate(file: ChangedFile) {
@@ -177,13 +163,13 @@ export function ChangedFiles(props: Props) {
       items.push({
         label: "Stage",
         disabled: props.busy,
-        select: () => props.onStage([file.path], false),
+        select: () => props.onStage([file], false),
       });
     if (file.staged)
       items.push({
         label: "Unstage",
         disabled: props.busy,
-        select: () => props.onStage(unstagePaths([file]), true),
+        select: () => props.onStage([file], true),
       });
     if (available)
       items.push({

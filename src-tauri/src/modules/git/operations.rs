@@ -10,7 +10,7 @@ use crate::modules::git::process::{
 use crate::modules::git::types::{
     DiscardEntry, GitBranchEntry, GitBranchListResult, GitCommitFileChange, GitCommitResult,
     GitDiffContentResult, GitDiffResult, GitHistoryCursor, GitHistoryPage, GitLogEntry, GitOutput,
-    GitPanelSnapshot, GitPushResult, GitRepoInfo, GitStatusSnapshot, TextSource,
+    GitPanelSnapshot, GitPushResult, GitRepoInfo, GitStatusSnapshot, TextSource, UnstageEntry,
     DEFAULT_TIMEOUT_SECS, NETWORK_TIMEOUT_SECS,
 };
 use crate::modules::git::untracked;
@@ -442,16 +442,22 @@ pub fn stage(
 pub fn unstage(
     registry: &WorkspaceRegistry,
     repo_root: &str,
-    paths: &[String],
+    entries: &[UnstageEntry],
     workspace: &WorkspaceEnv,
 ) -> Result<()> {
     let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
     ensure_git_available(&repo_root.workspace)?;
-    if paths.is_empty() {
+    if entries.is_empty() {
         return Ok(());
     }
-    let paths = index_paths(&repo_root, paths)?;
+    let selected: Vec<_> = entries
+        .iter()
+        .flat_map(|entry| std::iter::once(&entry.path).chain(&entry.renamed_from))
+        .cloned()
+        .collect();
+    let paths = index_paths(&repo_root, &selected)?;
     check_index_selection(&repo_root, &paths, true)?;
+    check_staged_renames(&repo_root, entries)?;
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
@@ -471,6 +477,53 @@ pub fn unstage(
         DEFAULT_TIMEOUT_SECS,
     )?;
     ensure_success(&output, "git rm --cached failed")
+}
+
+/// The source of a rename may have been staged again since the row was
+/// displayed. Re-read Git's pairs without narrowing the pathspec: restricting
+/// status to one side can turn a rename into an apparent add or delete.
+fn check_staged_renames(repo: &ResolvedGitDirectory, entries: &[UnstageEntry]) -> Result<()> {
+    let mut expected = entries
+        .iter()
+        .filter_map(|entry| Some((entry.path.as_str(), entry.renamed_from.as_deref()?)))
+        .peekable();
+    if expected.peek().is_none() {
+        return Ok(());
+    }
+    let status = run_git_capped(
+        &repo.workspace,
+        Some(&repo.git_path),
+        [
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=no",
+        ],
+        DEFAULT_TIMEOUT_SECS,
+        crate::modules::git::types::MAX_OUTPUT_BYTES,
+    )?;
+    ensure_success(&status, "git status failed")?;
+    let stale = || {
+        GitError::command(
+            "git reset",
+            "A staged rename changed. Refresh Source Control and try again.",
+        )
+    };
+    if status.truncated || status.timed_out || !status.stdout.ends_with(&[0]) {
+        return Err(stale());
+    }
+    let parsed = parse_porcelain_v2(std::str::from_utf8(&status.stdout).map_err(|_| stale())?);
+    let current: std::collections::HashSet<_> = parsed
+        .files
+        .iter()
+        .filter(|file| file.index_status == "R")
+        .filter_map(|file| Some((file.path.as_str(), file.original_path.as_deref()?)))
+        .collect();
+    if expected.any(|pair| !current.contains(&pair)) {
+        return Err(stale());
+    }
+    Ok(())
 }
 
 fn index_paths(repo: &ResolvedGitDirectory, paths: &[String]) -> Result<Vec<String>> {

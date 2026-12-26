@@ -199,7 +199,11 @@ it("uses topic changes to update rows and opens the matching staged or unstaged 
     expect.objectContaining({ mode: "+", path: file.path }),
   );
   fireEvent.click(ui.getByRole("checkbox", { name: "Unstage src/file.ts" }));
-  expect(unstage).toHaveBeenCalledWith("/repo", [file.path], null);
+  expect(unstage).toHaveBeenCalledWith(
+    "/repo",
+    [{ path: file.path, renamedFrom: null }],
+    null,
+  );
   await settle();
   expect(ui.getByRole("alert").textContent).toBe("index locked");
 });
@@ -223,8 +227,16 @@ it.each([
     },
   );
   fireEvent.click(ui.getByRole("checkbox", { name: label }));
-  const paths = indexStatus === "R" ? [file.path, originalPath] : [file.path];
-  expect(unstage).toHaveBeenCalledExactlyOnceWith("/repo", paths, null);
+  expect(unstage).toHaveBeenCalledExactlyOnceWith(
+    "/repo",
+    [
+      {
+        path: file.path,
+        renamedFrom: indexStatus === "R" ? originalPath : null,
+      },
+    ],
+    null,
+  );
   await settle();
 });
 

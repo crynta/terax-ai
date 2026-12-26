@@ -1,5 +1,19 @@
 use super::*;
 
+fn plain(path: &str) -> UnstageEntry {
+    UnstageEntry {
+        path: path.into(),
+        renamed_from: None,
+    }
+}
+
+fn renamed(from: &str, path: &str) -> UnstageEntry {
+    UnstageEntry {
+        path: path.into(),
+        renamed_from: Some(from.into()),
+    }
+}
+
 #[test]
 fn stage_keeps_changes_to_glob_matching_siblings_unstaged() {
     let repo = crate::modules::git::testutil::TestRepo::new();
@@ -36,12 +50,12 @@ fn unstage_validates_the_parent_but_leaves_the_recreated_link_alone() {
     symlink(&target, repo.root.join("README.md")).unwrap();
     symlink(&outside, repo.root.join("external")).unwrap();
 
-    let reset = |paths: &[String]| unstage(&repo.registry, &repo.path(), paths, &repo.ws);
+    let reset = |entries: &[UnstageEntry]| unstage(&repo.registry, &repo.path(), entries, &repo.ws);
     let before = repo.git(&["ls-files", "-s", "-z"]);
-    assert!(reset(&["renamed".into(), "external/target".into()]).is_err());
+    assert!(reset(&[plain("renamed"), plain("external/target")]).is_err());
     assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
 
-    reset(&["renamed".into(), "README.md".into()]).unwrap();
+    reset(&[renamed("README.md", "renamed")]).unwrap();
     assert!(repo.git(&["diff", "--cached", "--name-only"]).is_empty());
     assert_eq!(
         std::fs::read_link(repo.root.join("README.md")).unwrap(),
@@ -218,7 +232,7 @@ fn large_staged_siblings_do_not_block_a_single_index_action() {
     assert!(before.len() > MAX_OUTPUT_BYTES);
     stage(&repo.registry, &repo.path(), &[target.into()], &repo.ws).unwrap();
     assert_eq!(repo.staged(target), "only this file");
-    unstage(&repo.registry, &repo.path(), &[target.into()], &repo.ws).unwrap();
+    unstage(&repo.registry, &repo.path(), &[plain(target)], &repo.ws).unwrap();
     assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
     assert_eq!(repo.read(target), "only this file");
 
@@ -319,17 +333,12 @@ fn unstage_requires_all_staged_paths_at_a_file_directory_conflict() {
     repo.git(&["mv", "README.md", "renamed"]);
     repo.write("README.md/other", "separate");
     repo.git(&["add", "--", "README.md/other"]);
-    let reset = |paths: &[String]| unstage(&repo.registry, &repo.path(), paths, &repo.ws);
+    let reset = |entries: &[UnstageEntry]| unstage(&repo.registry, &repo.path(), entries, &repo.ws);
     let before = repo.git(&["ls-files", "-s", "-z"]);
-    assert!(reset(&["renamed".into(), "README.md".into()]).is_err());
+    assert!(reset(&[renamed("README.md", "renamed")]).is_err());
     assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
 
-    reset(&[
-        "renamed".into(),
-        "README.md".into(),
-        "README.md/other".into(),
-    ])
-    .unwrap();
+    reset(&[renamed("README.md", "renamed"), plain("README.md/other")]).unwrap();
     assert!(repo.git(&["diff", "--cached", "--name-only"]).is_empty());
     assert_eq!(repo.read("README.md/other"), "separate");
 }
@@ -341,7 +350,7 @@ fn unstage_of_a_stale_name_cannot_remove_a_staged_child() {
         repo.write("old/other", "separate");
         repo.git(&["add", "--", "old/other"]);
         let before = repo.git(&["ls-files", "-s", "-z"]);
-        assert!(unstage(&repo.registry, &repo.path(), &["old".into()], &repo.ws).is_err());
+        assert!(unstage(&repo.registry, &repo.path(), &[plain("old")], &repo.ws).is_err());
         assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
     }
 }
@@ -358,7 +367,7 @@ fn unstage_of_a_deleted_child_cannot_remove_a_staged_parent() {
     assert!(unstage(
         &repo.registry,
         &repo.path(),
-        &["old/other".into()],
+        &[plain("old/other")],
         &repo.ws
     )
     .is_err());
@@ -376,7 +385,7 @@ fn unstage_rename_keeps_other_index_entries() {
     unstage(
         &repo.registry,
         &repo.path(),
-        &["new[1].md".into(), "README.md".into()],
+        &[renamed("README.md", "new[1].md")],
         &repo.ws,
     )
     .unwrap();
@@ -384,6 +393,52 @@ fn unstage_rename_keeps_other_index_entries() {
         repo.git(&["diff", "--cached", "--name-only"]).trim(),
         "new1.md"
     );
+}
+
+#[test]
+fn reusing_a_rename_source_does_not_unstage_the_replacement_or_other_selected_rows() {
+    let repo = crate::modules::git::testutil::TestRepo::new();
+    repo.git(&["mv", "README.md", "new.md"]);
+    let selected = [plain("other"), renamed("README.md", "new.md")];
+    repo.write("README.md", "new staged contents");
+    repo.write("other", "other selected file");
+    repo.git(&["add", "--", "README.md", "other"]);
+    let before = repo.git(&["ls-files", "-s", "-z"]);
+    let reset = |entries: &[UnstageEntry]| unstage(&repo.registry, &repo.path(), entries, &repo.ws);
+    let error = reset(&selected).unwrap_err();
+    assert!(error.to_string().contains("rename changed"));
+    assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
+
+    // Explicitly selecting both independent rows is still allowed.
+    reset(&[plain("README.md"), plain("new.md")]).unwrap();
+    assert_eq!(
+        repo.git(&["diff", "--cached", "--name-only"]).trim(),
+        "other"
+    );
+    assert_eq!(repo.read("README.md"), "new staged contents");
+}
+
+#[test]
+fn unstage_rejects_a_stale_pair_even_if_both_files_are_still_renames() {
+    let repo = crate::modules::git::testutil::TestRepo::new();
+    repo.write("second", "different contents");
+    repo.commit_all("another source");
+    repo.git(&["mv", "README.md", "first-new"]);
+    repo.git(&["mv", "second", "second-new"]);
+    let before = repo.git(&["ls-files", "-s", "-z"]);
+    let reset = |entries: &[UnstageEntry]| unstage(&repo.registry, &repo.path(), entries, &repo.ws);
+    assert!(reset(&[
+        renamed("README.md", "second-new"),
+        renamed("second", "first-new")
+    ])
+    .is_err());
+    assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
+    reset(&[
+        renamed("README.md", "first-new"),
+        renamed("second", "second-new"),
+    ])
+    .unwrap();
+    assert!(repo.git(&["diff", "--cached", "--name-only"]).is_empty());
 }
 
 #[test]
