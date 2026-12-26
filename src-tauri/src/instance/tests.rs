@@ -45,22 +45,93 @@ fn only_existing_canonical_targets_reach_the_inbox() {
     let path = crate::fs::to_canon(file.canonicalize().unwrap());
     let dir = crate::fs::to_canon(temp.path().canonicalize().unwrap());
     let document = || LaunchTarget {
-        dir: None,
         files: vec![path.clone()],
+        ..Default::default()
     };
     assert_eq!(checked_target(document()).unwrap().dir.as_ref(), Some(&dir));
     assert!(checked_target(LaunchTarget {
         dir: Some(path.clone()),
-        files: vec![]
+        ..Default::default()
     })
     .is_none());
     assert!(checked_target(LaunchTarget {
         dir: Some(".".into()),
-        files: vec![]
+        ..Default::default()
     })
     .is_none());
     std::fs::remove_file(file).unwrap();
     assert!(checked_target(document()).is_none());
+}
+
+#[test]
+fn opened_focus_links_survive_a_handoff_with_or_without_documents() {
+    let url = |raw| tauri::Url::parse(raw).unwrap();
+    let focus = url("terax://focus?tty=ttys004&ignored=private");
+    let mut target = crate::opened_targets(vec![
+        focus.clone(),
+        url("terax://focus?tty=../bad"),
+        url("terax://run?tty=ttys005"),
+    ]);
+    let bytes = serde_json::to_string(&target).unwrap();
+    assert!(!bytes.contains("private"));
+    let checked = checked_target(serde_json::from_str(&bytes).unwrap()).unwrap();
+    assert_eq!(checked.focus_ttys, ["/dev/ttys004"]);
+    assert!(checked.files.is_empty());
+    assert_eq!(checked.dir, None);
+    target.focus_ttys.push("/dev/../bad".into());
+    assert!(checked_target(target).is_none());
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let file_url = tauri::Url::from_file_path(file.path()).unwrap();
+    let mixed = crate::opened_targets(vec![file_url, focus]);
+    let checked = checked_target(mixed).unwrap();
+    assert_eq!(checked.focus_ttys, ["/dev/ttys004"]);
+    assert_eq!(
+        checked.files,
+        [crate::fs::to_canon(file.path().canonicalize().unwrap())]
+    );
+}
+
+#[test]
+fn stale_focus_links_are_acknowledged_without_raising_the_window() {
+    let links = ["/dev/ttys004".to_string(), "/dev/ttys007".to_string()];
+    let mut tried = Vec::new();
+    assert!(dispatch_activation(
+        false,
+        &links,
+        || panic!("a focus-only request must wait for a matching pane"),
+        |tty| tried.push(tty.to_owned()),
+    ));
+    assert_eq!(tried, links);
+    // Ordinary activation and opening a file still require a responsive window.
+    assert!(!dispatch_activation(
+        false,
+        &[],
+        || false,
+        |_| unreachable!()
+    ));
+    assert!(!dispatch_activation(
+        true,
+        &links,
+        || false,
+        |_| unreachable!()
+    ));
+    tried.clear();
+    assert!(dispatch_activation(
+        true,
+        &links,
+        || true,
+        |tty| tried.push(tty.to_owned())
+    ));
+    assert_eq!(tried, links);
+}
+
+#[test]
+fn ordinary_launches_keep_the_original_wire_format() {
+    let original = r#"{"dir":null,"files":[]}"#;
+    let target: LaunchTarget = serde_json::from_str(original).unwrap();
+    assert_eq!(serde_json::to_string(&target).unwrap(), original);
+    assert!(checked_target(target).unwrap().focus_ttys.is_empty());
 }
 
 #[test]
@@ -78,6 +149,7 @@ fn launch_handoff_is_private_and_checks_the_reply() {
     let target = LaunchTarget {
         dir: Some("/a folder".into()),
         files: vec!["/a folder/a.txt".into()],
+        focus_ttys: vec!["/dev/ttys012".into()],
     };
     assert!(!forward(dir.path(), &target));
     std::fs::write(

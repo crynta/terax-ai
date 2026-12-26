@@ -297,6 +297,22 @@ impl PtyState {
         Self::latest_pane(&self.sessions.read().unwrap(), pane_id, Some(owner)).map(|(id, _)| id)
     }
 
+    #[cfg(all(unix, any(test, target_os = "macos")))]
+    pub(crate) fn pane_for_tty(&self, tty: &std::path::Path) -> Option<u32> {
+        let sessions = self.sessions.read().unwrap();
+        let (id, session) = sessions
+            .iter()
+            .filter(|(_, session)| {
+                session.owner.as_ref() == "main"
+                    && session.tty.as_deref() == Some(tty)
+                    && !session.finished.load(Ordering::Acquire)
+            })
+            .max_by_key(|(id, _)| **id)?;
+        let pane_id = session.pane_id?;
+        let (latest, _) = Self::latest_pane(&sessions, pane_id, Some("main"))?;
+        (latest == *id).then_some(pane_id)
+    }
+
     pub(crate) fn owned_tail(
         &self,
         owner: &str,
