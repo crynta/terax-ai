@@ -11,10 +11,40 @@ import zlib from "node:zlib";
 
 const [command, dir, ...rest] = process.argv.slice(2);
 
+function positive(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
 function load(name) {
   const meta = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), "utf8"));
-  const rgba = fs.readFileSync(path.join(dir, `${name}.rgba`));
-  return { meta, rgba, width: meta.width, height: meta.height };
+  const file = fs.realpathSync(path.join(dir, `${name}.rgba`));
+  const rgba = fs.readFileSync(file);
+  if (!positive(meta.width) || !positive(meta.height) || rgba.length !== meta.width * meta.height * 4) {
+    throw new Error(`${name} needs a complete RGBA frame (${meta.width}x${meta.height}, got ${rgba.length} bytes)`);
+  }
+  return { file, meta, rgba, width: meta.width, height: meta.height };
+}
+
+function comparableFrames(first, second) {
+  const a = load(first);
+  const b = load(second);
+  if (a.file === b.file) throw new Error("Provide two different captures");
+  if (!Number.isFinite(a.meta.dpr) || a.meta.dpr <= 0 || a.meta.dpr !== b.meta.dpr) {
+    throw new Error("Both captures must use the same device pixel ratio");
+  }
+  return [a, b];
+}
+
+function hasPattern(image, x = 0, y = 0, width = image.width, height = image.height) {
+  const { rgba } = image;
+  const first = (y * image.width + x) * 4;
+  for (let row = 0; row < height; row += 1) {
+    const start = first + row * image.width * 4;
+    for (let i = start; i < start + width * 4; i += 4) {
+      if (rgba[i] !== rgba[first] || rgba[i + 1] !== rgba[first + 1] || rgba[i + 2] !== rgba[first + 2]) return true;
+    }
+  }
+  return false;
 }
 
 function crc32(buffer) {
@@ -139,25 +169,44 @@ if (command === "png") {
   }
   console.log(JSON.stringify({ steps, multiPixelRamps: partial }));
 } else if (command === "grid") {
-  // Every pane's rectangle (its grid area when the rectangle's size differs from the reference's by
-  // a pixel of rounding) must equal the single-pane capture byte for byte; everything outside the
-  // panes' rectangles (dividers, gaps) must be the clear colour, so nothing bleeds across a
-  // scissor edge; panes and dividers must abut exactly.
-  const [splitName, singleName] = rest;
-  const split = load(splitName);
-  const single = load(singleName);
+  const [split, single] = comparableFrames(...rest);
+  if (split.meta.panes.length < 2 || single.meta.panes.length !== 1) {
+    throw new Error("Compare a split with a single reference pane");
+  }
   const reference = single.meta.panes[0];
   const cellW = split.meta.cell.width;
   const cellH = split.meta.cell.height;
   const [cr, cg, cb] = split.meta.clear;
+  const isClear = (rgba, offset) => rgba[offset] === cr && rgba[offset + 1] === cg && rgba[offset + 2] === cb;
+  const matchesHost = ({ viewport: v, host: h }) =>
+    v.x === h.x && v.y === h.y && v.width === h.width && v.height === h.height;
+  if (!matchesHost(reference)) throw new Error("Reference viewport does not match its host");
+  if (![cr, cg, cb].every((v, i) => Number.isInteger(v) && v >= 0 && v <= 255 && single.meta.clear[i] === v)) {
+    throw new Error("Both grids must use the same clear colour");
+  }
   const covered = new Uint8Array(split.width * split.height);
   const report = { panes: [], outsideNotClear: 0, abutting: [], referenceSize: `${reference.cols}x${reference.rows}` };
   const referenceWidth = reference.cols * cellW;
   const referenceHeight = reference.rows * cellH;
-  const same = (a, b, ax, ay, bx, by) =>
-    split.rgba[(ay * split.width + ax) * 4] === single.rgba[(by * single.width + bx) * 4] &&
-    split.rgba[(ay * split.width + ax) * 4 + 1] === single.rgba[(by * single.width + bx) * 4 + 1] &&
-    split.rgba[(ay * split.width + ax) * 4 + 2] === single.rgba[(by * single.width + bx) * 4 + 2];
+  for (const image of [single, split]) {
+    if (image.meta.dividers.length !== image.meta.panes.length - 1) {
+      throw new Error("Expected one divider for each split");
+    }
+    if (image.meta.cell.width !== cellW || image.meta.cell.height !== cellH || !positive(cellW) || !positive(cellH)) {
+      throw new Error("Both grids must use the same cell size");
+    }
+    for (const { viewport, cols, rows } of image.meta.panes) {
+      const { x, y, width, height } = viewport;
+      if (![x, y, width, height].every(Number.isSafeInteger) || x < 0 || y < 0 ||
+          !positive(cols) || !positive(rows) || cols * cellW > width || rows * cellH > height ||
+          x + width > image.width || y + height > image.height) {
+        throw new Error("The frame must contain each viewport and its grid");
+      }
+    }
+  }
+  if (!hasPattern(single, reference.viewport.x, reference.viewport.y, referenceWidth, referenceHeight)) {
+    throw new Error("No pattern in the reference grid");
+  }
   for (const [index, pane] of split.meta.panes.entries()) {
     const { x, y } = pane.viewport;
     const width = pane.cols * cellW;
@@ -167,37 +216,35 @@ if (command === "png") {
       report.panes.push({ index, sizeMismatch: `${pane.cols}x${pane.rows}` });
       continue;
     }
-    // The grid area, and the whole rectangle (slack included: glyph overhang past the last
-    // column lands there) where it has the reference's size.
     const full = pane.viewport.width === reference.viewport.width && pane.viewport.height === reference.viewport.height;
-    const compareWidth = full ? pane.viewport.width : width;
-    const compareHeight = full ? pane.viewport.height : height;
+    const compareWidth = Math.min(pane.viewport.width, reference.viewport.width);
+    const compareHeight = Math.min(pane.viewport.height, reference.viewport.height);
     for (let row = 0; row < compareHeight; row += 1) {
       for (let col = 0; col < compareWidth; col += 1) {
-        if (!same(0, 0, x + col, y + row, col, row)) differing += 1;
+        const a = ((y + row) * split.width + x + col) * 4;
+        const b = ((reference.viewport.y + row) * single.width + reference.viewport.x + col) * 4;
+        if (split.rgba[a] !== single.rgba[b] || split.rgba[a + 1] !== single.rgba[b + 1] ||
+            split.rgba[a + 2] !== single.rgba[b + 2]) differing += 1;
       }
     }
     const v = pane.viewport;
-    const h = pane.host;
     report.panes.push({
       index,
       rect: v,
       grid: `${width}x${height}`,
-      compared: full ? "rectangle" : "grid area",
+      compared: full ? "rectangle" : "shared rectangle",
       differingPixels: differing,
-      // The canvas rectangle is the DOM box, snapped the way the engine snaps it.
-      viewportIsHostBox: v.x === h.x && v.y === h.y && v.width === h.width && v.height === h.height,
+      viewportIsHostBox: matchesHost(pane),
     });
-    for (let row = 0; row < v.height; row += 1) for (let col = 0; col < v.width; col += 1) covered[(v.y + row) * split.width + v.x + col] = 1;
+    for (let row = 0; row < v.height; row += 1) for (let col = 0; col < v.width; col += 1) {
+      const pixel = (v.y + row) * split.width + v.x + col;
+      if (covered[pixel]) throw new Error(`Pane ${index} overlaps another viewport`);
+      covered[pixel] = 1;
+    }
   }
   for (let pixel = 0; pixel < split.width * split.height; pixel += 1) {
     if (covered[pixel]) continue;
-    if (
-      split.rgba[pixel * 4] !== cr ||
-      split.rgba[pixel * 4 + 1] !== cg ||
-      split.rgba[pixel * 4 + 2] !== cb
-    )
-      report.outsideNotClear += 1;
+    if (!isClear(split.rgba, pixel * 4)) report.outsideNotClear += 1;
   }
   // Panes and the dividers between them must meet edge to edge.
   for (const divider of split.meta.dividers) {
@@ -218,23 +265,46 @@ if (command === "png") {
   console.log(bad ? "GRID CHECK FAILED" : "GRID CHECK PASSED");
   process.exit(bad ? 1 : 0);
 } else if (command === "check") {
+  if (!rest.length) throw new Error("Name at least one visual check");
   let failed = false;
   for (const name of rest) {
     const report = JSON.parse(fs.readFileSync(path.join(dir, `${name}.check.json`), "utf8"));
-    const failures = [
-      ...(report.failures ?? []),
-      ...(report.seams && report.seams.mismatched > 0 ? [`${report.seams.mismatched} seam mismatches`] : []),
-    ];
+    const { seams, expected } = report;
+    const failures = [...(report.failures ?? [])];
+    if (seams) {
+      if (!positive(seams.boundaries)) failures.push("No sprite boundaries checked");
+      if (seams.brokenBoundaries !== 0) failures.push(`Broken sprite boundaries: ${seams.brokenBoundaries ?? "unknown"}`);
+      if (expected !== null) {
+        if (!positive(expected?.pixels) || !Number.isFinite(expected.maxDelta)) {
+          failures.push("Incomplete sprite comparison");
+        } else if (expected.mismatched !== 0) {
+          failures.push(`Mismatched sprite pixels: ${expected.mismatched ?? "unknown"}`);
+        }
+      }
+    } else if (report.ok !== true || !positive(report.checked)) {
+      if (!failures.length) failures.push("Missing or failed glyph check");
+    }
     const ok = report.ok !== false && failures.length === 0;
     failed ||= !ok;
-    console.log(`${ok ? "PASS" : "FAIL"} ${name} (${report.pattern ?? "sprites"}, ${report.renderer}, dpr ${report.dpr}, cell ${report.cell}, ${report.checked ?? "?"} checked)`);
+    const count = seams ? `boundaries checked ${seams.boundaries}` : `glyphs checked ${report.checked ?? 0}`;
+    console.log(`${ok ? "PASS" : "FAIL"} ${name} (${report.pattern ?? "sprites"}, ${report.renderer}, dpr ${report.dpr}, cell ${report.cell}, ${count})`);
     for (const failure of failures) console.log(`  ${failure}`);
   }
   process.exit(failed ? 1 : 0);
 } else if (command === "parity") {
   const [glName, gpuName] = rest;
-  const a = load(glName);
-  const b = load(gpuName);
+  const [a, b] = comparableFrames(glName, gpuName);
+  const tagged = [a, b].some(({ meta }) => "renderer" in meta || "pattern" in meta);
+  if (tagged) {
+    const renderers = new Set([a.meta.renderer, b.meta.renderer]);
+    if (!renderers.has("webgl") || !renderers.has("webgpu") ||
+        typeof a.meta.pattern !== "string" || !a.meta.pattern || a.meta.pattern !== b.meta.pattern) {
+      throw new Error("Compare WebGL and WebGPU captures of the same pattern");
+    }
+    if (a.meta.pattern !== "empty" && (!hasPattern(a) || !hasPattern(b))) {
+      throw new Error("A solid frame cannot verify this pattern");
+    }
+  }
   if (a.width !== b.width || a.height !== b.height) {
     console.log(`PARITY FAILED: size ${a.width}x${a.height} vs ${b.width}x${b.height}`);
     process.exit(1);
@@ -249,7 +319,8 @@ if (command === "png") {
     if (delta > 1) different += 1;
     maxDelta = Math.max(maxDelta, delta);
   }
-  console.log(`${different === 0 ? "PARITY PASSED" : "PARITY FAILED"} ${glName} vs ${gpuName}: ${different} px differ by more than 1 (max ${maxDelta}) at dpr ${a.meta.dpr}`);
+  const label = tagged ? "PARITY" : "PIXELS ONLY (renderer and pattern unknown)";
+  console.log(`${label} ${different === 0 ? "PASSED" : "FAILED"} ${glName} vs ${gpuName}: ${different} px differ by more than 1 (max ${maxDelta}) at dpr ${a.meta.dpr}`);
   process.exit(different === 0 ? 0 : 1);
 } else {
   console.error("usage: compare.mjs diff|png|crisp|check|parity|grid <dir> ...");

@@ -91,6 +91,58 @@ async function restoreHistory(page) {
   assert.equal(offset, rows, "scrollback must contain output from before and during the tab switch");
 }
 
+async function checkScaleChange(browser, url) {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 850 } });
+  try {
+    for (const kind of ["webgl", "webgpu", "grid"]) {
+      const fixture = kind === "grid"
+        ? "grid.html?grid=2x2&exact=1&left=10.25&top=20.25"
+        : `?renderer=${kind}&pattern=colors&w=831&h=521`;
+      await page.goto(`${url}/${fixture}&dpr=1&aw=1024&ah=760&raf=native`);
+      await page.waitForFunction(() => !!window.harness);
+      const sample = await page.evaluate(async (kind) => {
+        const h = window.harness;
+        window.__setDpr(1.5);
+        let release;
+        if (kind !== "grid") {
+          await h.gesture(true);
+          await h.resizeTo(951, 631);
+          await h.resizeTo(961, 641);
+          release = h.frames(8).then(() => h.gesture(false));
+        }
+        const name = `rescaled-${kind}`;
+        const meta = await h.capture(name);
+        await release;
+        const size = (h.surface ?? h.panes[0].surface).cellSize();
+        const width = Math.round(size.width * devicePixelRatio);
+        const height = Math.round(size.height * devicePixelRatio);
+        const gridSize = (pixelsX, pixelsY) => ({
+          cols: Math.floor((pixelsX - Math.round(h.gutter * devicePixelRatio)) / width),
+          rows: Math.floor(pixelsY / height),
+        });
+        if (kind === "grid") {
+          return {
+            expected: { width, height, panes: meta.panes.map(({ host }) => gridSize(host.width, host.height)) },
+            measured: { ...meta.cell, panes: meta.panes.map(({ cols, rows }) => ({ cols, rows })) },
+            panes: meta.panes,
+          };
+        }
+        const host = document.querySelector("#host").getBoundingClientRect();
+        const { cols, rows } = gridSize(host.width * devicePixelRatio, host.height * devicePixelRatio);
+        const check = await h.glyphCheck(name);
+        return {
+          expected: { cols, rows, width: width * cols, height: height * rows, colors: true },
+          measured: { cols: meta.stats.cols, rows: meta.stats.rows, width: meta.width, height: meta.height, colors: check.ok },
+        };
+      }, kind);
+      assert.deepEqual(sample.measured, sample.expected, `${kind} capture after a scale change`);
+      for (const pane of sample.panes ?? []) assert.deepEqual(pane.viewport, pane.host);
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 try {
   await server.listen();
   const url = `http://127.0.0.1:${server.httpServer.address().port}`;
@@ -105,6 +157,7 @@ try {
     // Also bounds page.evaluate if device loss prevents the pending texture readback.
     const deadline = setTimeout(() => void browser.close(), 60_000);
     try {
+      if (dpr === 1) await checkScaleChange(browser, url);
       const references = [];
       for (const renderer of ["webgl", "webgpu"]) {
         const page = await browser.newPage({ viewport: { width: 1100, height: 720 }, deviceScaleFactor: dpr });
