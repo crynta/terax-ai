@@ -899,3 +899,77 @@ fn quoted_secret_assignments_redact_spaces_and_escapes() {
         r#"DB_PASSWORD="<REDACTED>" CLIENT_SECRET='<REDACTED>' PASSWORD=<REDACTED> keep"#
     );
 }
+
+#[test]
+fn private_key_blocks_preserve_surrounding_context() {
+    for label in [
+        "PRIVATE KEY",
+        "ENCRYPTED PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+    ] {
+        let diff =
+            format!("+-----BEGIN {label}-----\r\n+sample\r\n+-----END {label}-----\r\n+keep");
+        assert_eq!(redact::sensitive(&diff), "+<REDACTED:private-key>\r\n+keep");
+    }
+    assert_eq!(
+        redact::sensitive("before\n-----BEGIN RSA PRIVATE KEY-----\nsample"),
+        "before\n<REDACTED:private-key>"
+    );
+    assert_eq!(
+        redact::sensitive(
+            r#"{"key":"-----BEGIN PRIVATE KEY-----\nsample\n-----END PRIVATE KEY-----"}"#
+        ),
+        r#"{"key":"<REDACTED:private-key>"}"#
+    );
+}
+
+#[test]
+fn private_key_blocks_end_only_at_the_matching_label() {
+    let text = concat!(
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----\n",
+        "Comment: -----END PGP PRIVATE KEY BLOCK-----\n",
+        "Comment: x\\n-----END PGP PRIVATE KEY BLOCK-----\n\n",
+        "-----END RSA PRIVATE KEY-----\nsample",
+    );
+    assert_eq!(redact::sensitive(text), "<REDACTED:private-key>");
+    let escaped = serde_json::to_string(text).unwrap();
+    assert_eq!(redact::sensitive(&escaped), "\"<REDACTED:private-key>");
+    let text = format!(
+        "{text}\n-----END PGP PRIVATE KEY BLOCK-----\nkeep\n\
+         -----BEGIN EC PRIVATE KEY-----\nsample\n-----END EC PRIVATE KEY-----"
+    );
+    assert_eq!(
+        redact::sensitive(&text),
+        "<REDACTED:private-key>\nkeep\n<REDACTED:private-key>"
+    );
+}
+
+#[test]
+fn private_key_literals_and_public_blocks_leave_context_intact() {
+    for text in [
+        "+let header = \"-----BEGIN PRIVATE KEY-----\";\n+keep",
+        "PREFIX:\n<<<\n'-----END PRIVATE KEY-----'\n>>>\nSUFFIX:\n<<<\nkeep\n>>>",
+        "Look for -----BEGIN PRIVATE KEY----- in the file.\nkeep",
+        "build failed\nExpected footer: -----END PRIVATE KEY-----\nready",
+        "-----BEGIN CERTIFICATE-----\nsample\n-----END CERTIFICATE-----",
+        "-----BEGIN PUBLIC KEY-----\nsample\n-----END PUBLIC KEY-----",
+    ] {
+        assert_eq!(redact::sensitive(text), text);
+    }
+}
+
+#[tokio::test]
+async fn private_key_tail_is_withheld_by_both_output_tools() {
+    let host = Host::default();
+    let ctx = context();
+    let tail = format!(
+        "{}-----END OPENSSH PRIVATE KEY-----\nready",
+        "sample\n".repeat(298)
+    );
+    configured(&host, "terminal", json!({"output":tail}));
+    configured(&host, "agent", json!({"active":true,"output":tail}));
+    for tool in ["get_terminal_output", "read_agent_output"] {
+        let result = run(&host, &ctx, tool, json!({"lines":300})).await;
+        assert_eq!(result["output"], "<REDACTED:private-key>\nready");
+    }
+}
