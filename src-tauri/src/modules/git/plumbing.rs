@@ -112,12 +112,23 @@ pub fn empty_tree(repo: &ResolvedGitDirectory) -> Result<String> {
 /// `id` must be the hex id of an existing tree object (a snapshot an earlier
 /// call returned), never a name or an expression.
 pub fn verify_tree(repo: &ResolvedGitDirectory, id: &str) -> Result<()> {
-    let hex = (40..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit());
+    let hex = matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
     if !hex {
         return Err(GitError::InvalidRef(id.to_string()));
     }
-    let output = run(repo, os_args(["cat-file", "-t", id]))?;
-    if output.exit_code == Some(0) && stdout_text(&output) == "tree" {
+    let output = run(
+        repo,
+        os_args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{id}^{{tree}}"),
+        ]),
+    )?;
+    if output.timed_out {
+        return Err(GitError::TimedOut("git rev-parse"));
+    }
+    if output.exit_code == Some(0) && stdout_text(&output) == id {
         Ok(())
     } else {
         Err(GitError::InvalidRef(id.to_string()))
@@ -176,6 +187,20 @@ pub fn open_worktree(
     Ok(resolved)
 }
 
+/// Where the remotes of this repository are, as Git prints its settings.
+/// Empty when it has none.
+pub fn remote_config(repo: &ResolvedGitDirectory) -> Result<String> {
+    let output = run(
+        repo,
+        os_args(["config", "--get-regexp", r"^remote\..*\.(url|gh-resolved)$"]),
+    )?;
+    // 1 says that nothing matched.
+    if output.exit_code != Some(1) {
+        ensure_success(&output, "could not read the remotes")?;
+    }
+    Ok(stdout_text(&output))
+}
+
 fn absolute_from(repo: &ResolvedGitDirectory, printed: &str) -> PathBuf {
     let path = PathBuf::from(printed);
     if path.is_absolute() {
@@ -215,6 +240,14 @@ pub(crate) fn forward_slashes(path: &str) -> String {
     } else {
         path.to_string()
     }
+}
+
+pub(super) fn tree_spec(rel: &str) -> Result<String> {
+    let path = forward_slashes(rel);
+    if !super::utils::is_safe_pathspec(&path) || path.split('/').any(str::is_empty) {
+        return Err(GitError::InvalidPath(rel.into()));
+    }
+    Ok(path)
 }
 
 /// Path relative to the worktree root with forward slashes; the form pathspecs

@@ -49,10 +49,13 @@ export async function activateTerminalLink(
   if (!context.isCurrent()) return;
   const plan = planLinkActivation(hit);
   try {
-    await runPlan(plan, context, deps);
+    await runPlan(plan, context, deps, hit.alternatives);
   } catch (error) {
     console.error("[terax] terminal link failed:", error);
-    context.focus();
+    if (context.isCurrent()) {
+      deps.inform("Could not open link");
+      context.focus();
+    }
   }
 }
 
@@ -60,6 +63,7 @@ async function runPlan(
   plan: LinkPlan,
   context: LinkActivationContext,
   deps: LinkActivationDeps,
+  alternatives: TerminalLinkHit["alternatives"],
 ): Promise<void> {
   switch (plan.type) {
     case "open-url":
@@ -85,37 +89,46 @@ async function runPlan(
         plan.host,
         plan.host ? await deps.hostname() : null,
       );
+      if (!context.isCurrent()) return;
       if (!local) {
         deps.inform("Remote file link ignored", plan.host);
         return;
       }
-      await openLocalPath(
+      const opened = await openLocalPath(
         [plan.path],
         undefined,
         undefined,
         deps,
         context.isCurrent,
-        true,
       );
+      if (!opened && context.isCurrent())
+        deps.inform("Path not found", truncate(plan.path));
       return;
     }
     case "path": {
       const home = plan.path.startsWith("~") ? await deps.home() : null;
-      const candidates = pathCandidates(plan.path)
-        .map((candidate) =>
-          resolveLinkPath(candidate, { cwd: context.cwd, home }),
+      const seen = new Set<string>();
+      for (const target of [plan, ...(alternatives ?? [])]) {
+        if (!context.isCurrent() || seen.size >= 24) break;
+        const candidates = pathCandidates(target.path)
+          .map((candidate) =>
+            resolveLinkPath(candidate, { cwd: context.cwd, home }),
+          )
+          .filter((path): path is string => path !== null && !seen.has(path));
+        for (const path of candidates) seen.add(path);
+        if (
+          await openLocalPath(
+            candidates,
+            target.line,
+            target.column,
+            deps,
+            context.isCurrent,
+          )
         )
-        .filter((candidate): candidate is string => candidate !== null);
-      if (candidates.length === 0) return;
-      const opened = await openLocalPath(
-        candidates,
-        plan.line,
-        plan.column,
-        deps,
-        context.isCurrent,
-      );
-      if (!opened && context.isCurrent())
-        deps.inform("File not found", truncate(plan.path));
+          return;
+      }
+      if (context.isCurrent())
+        deps.inform("Path not found", truncate(plan.path));
       return;
     }
   }
@@ -127,11 +140,10 @@ async function openLocalPath(
   column: number | undefined,
   deps: LinkActivationDeps,
   isCurrent: () => boolean,
-  localOnly = false,
 ): Promise<boolean> {
   for (const candidate of candidates) {
     if (!isCurrent()) return false;
-    const target = await existingTarget(candidate, deps, localOnly);
+    const target = await existingTarget(candidate, deps, isCurrent);
     if (!isCurrent()) return false;
     if (!target) continue;
     if (target.kind === "dir") await deps.reveal(target.path);
@@ -145,20 +157,20 @@ async function openLocalPath(
 async function existingTarget(
   path: string,
   deps: LinkActivationDeps,
-  localOnly: boolean,
+  isCurrent: () => boolean,
 ): Promise<{ path: string; kind: "file" | "dir" } | null> {
-  if (localOnly && isNetworkOrDevicePath(path)) return null;
-  const kind = await deps.stat(path, localOnly);
-  if (kind === null) return null;
+  if (isNetworkOrDevicePath(path)) return null;
+  const kind = await deps.stat(path, true);
+  if (!isCurrent() || kind === null) return null;
   if (
     kind !== "symlink" &&
     !path.split("/").some((segment) => segment === "." || segment === "..")
   )
     return { path, kind };
-  const canonical = await deps.canonicalize(path, localOnly);
-  if (!canonical || (localOnly && isNetworkOrDevicePath(canonical)))
+  const canonical = await deps.canonicalize(path, true);
+  if (!isCurrent() || !canonical || isNetworkOrDevicePath(canonical))
     return null;
-  const resolved = await deps.stat(canonical, localOnly);
+  const resolved = await deps.stat(canonical, true);
   if (resolved === null) return null;
   return { path: canonical, kind: resolved === "dir" ? "dir" : "file" };
 }

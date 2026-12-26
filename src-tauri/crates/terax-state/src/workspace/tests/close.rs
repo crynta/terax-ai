@@ -410,7 +410,7 @@ fn deleted_paths_keep_dirty_edits_and_seed_spaces_that_lose_their_last_tab() {
 fn deleting_active_space_disposes_leaves_and_activates_fallback() {
     let mut workspace = Workspace::new();
     let fallback = create_space(&mut workspace, "fallback");
-    let first = editor(&mut workspace, &fallback, "/fallback/first");
+    let (first, _) = terminal(&mut workspace, &fallback);
     let last = editor(&mut workspace, &fallback, "/fallback/last");
     workspace
         .apply(WorkspaceCommand::FocusTab { tab_id: first }, 0.0)
@@ -428,7 +428,11 @@ fn deleting_active_space_disposes_leaves_and_activates_fallback() {
     assert_eq!(outcome.dispose_leaf_ids, [left, right]);
     assert_eq!(outcome.affected_space_ids, [gone, fallback.clone()]);
     assert_eq!(workspace.active_id(), Some(fallback.as_str()));
-    assert_eq!(active_tab(&workspace, &fallback), Some(last));
+    assert_eq!(active_tab(&workspace, &fallback), Some(first));
+    assert_eq!(
+        workspace.space_view(&fallback).unwrap().tab_mru,
+        [first, last]
+    );
     assert_eq!(
         workspace.close_plan(CloseTarget::Space { space_id: fallback }, NO_PROMPT, |_| {
             false
@@ -568,6 +572,26 @@ fn deleted_paths_match_only_the_environment_of_the_deletion() {
 }
 
 #[test]
+fn a_folder_is_in_use_by_terminals_and_files_of_every_space() {
+    let mut workspace = Workspace::new();
+    let space = create_space(&mut workspace, "project");
+    let other = create_space(&mut workspace, "other");
+    let used = |ws: &Workspace, folder: &str| ws.uses_folder(&WorkspaceEnv::Local, folder);
+    let (tab, leaf) = terminal(&mut workspace, &space);
+    let cwd = "/trees/one/src".to_string();
+    let action = PaneAction::SetCwd { leaf_id: leaf, cwd };
+    workspace.apply_pane(tab, action).unwrap();
+    editor(&mut workspace, &other, "/trees/two/a.rs");
+    assert!(used(&workspace, "/trees/one"));
+    assert!(used(&workspace, "/trees/two"));
+    assert!(!used(&workspace, "/trees/on"));
+    let elsewhere = WorkspaceEnv::Wsl {
+        distro: "Ubuntu".into(),
+    };
+    assert!(!workspace.uses_folder(&elsewhere, "/trees/one"));
+}
+
+#[test]
 fn closing_the_active_leaf_restores_the_surviving_cwd_for_the_next_split() {
     let mut ws = Workspace::new();
     let space = create_space(&mut ws, "project");
@@ -616,4 +640,51 @@ fn closing_the_active_leaf_restores_the_surviving_cwd_for_the_next_split() {
         .unwrap()
         .unwrap();
     assert!(ws.pane_cwd_matches(tab, next, "/one"));
+}
+
+#[test]
+fn bulk_close_and_revalidation_never_reach_a_different_workspace() {
+    let mut ws = Workspace::new();
+    let a = create_space(&mut ws, "A");
+    let b = create_space(&mut ws, "B");
+    let (parent, _) = terminal(&mut ws, &a);
+    let keep = editor(&mut ws, &a, "/keep");
+    let detached = editor(&mut ws, &a, "/detached");
+    let separate = ws
+        .apply(
+            WorkspaceCommand::OpenWorkspace {
+                space_id: a.clone(),
+                cwd: None,
+            },
+            0.0,
+        )
+        .unwrap()
+        .unwrap();
+    let (sibling, _) = terminal(&mut ws, &a);
+    let pending = plan(&ws, CloseTarget::OtherTabs { anchor_id: keep });
+    assert_eq!(pending.close_tab_ids, [parent, detached]);
+    assert_eq!(
+        plan(&ws, CloseTarget::TabsToRight { anchor_id: keep }).close_tab_ids,
+        [detached]
+    );
+    for target_space_id in [b, a.clone()] {
+        ws.apply(
+            WorkspaceCommand::MoveTab {
+                tab_id: detached,
+                target_space_id,
+            },
+            0.0,
+        )
+        .unwrap();
+    }
+    finish(&mut ws, pending);
+    assert!(ws.tab_location(detached).is_ok());
+    assert!(ws.tab_location(parent).is_err());
+    let view = ws.space_view(&a).unwrap();
+    assert_eq!(view.tab_groups.len(), 1);
+    assert_eq!(view.tab_groups[0].tabs, [separate, sibling]);
+    let close = plan(&ws, CloseTarget::Tab { tab_id: sibling });
+    finish(&mut ws, close);
+    assert_eq!(active_tab(&ws, &a), Some(separate));
+    assert!(ws.space_view(&a).unwrap().tab_groups.is_empty());
 }

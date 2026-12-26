@@ -26,6 +26,10 @@ type Props = {
   repoRoot: string;
   workspace: WorkspaceEnv | null;
   files: readonly ChangedFile[];
+  /** Lines since the last commit. */
+  added?: number;
+  removed?: number;
+  onReview?(): void;
   selected?: string;
   busy: boolean;
   truncated: boolean;
@@ -37,6 +41,8 @@ type Props = {
   onOpenFile?(path: string): void;
   onError(error: unknown): void;
 };
+
+const lines = new Intl.NumberFormat("en", { notation: "compact" });
 
 const accent: Record<string, string> = {
   A: "bg-emerald-500/85",
@@ -64,6 +70,15 @@ function stageState(file: ChangedFile) {
 
 function hasWorktreeChanges(file: ChangedFile) {
   return file.unstaged || file.untracked;
+}
+
+/** Both sides changed it, and nobody has decided yet. */
+export function conflicted({ indexStatus, worktreeStatus }: ChangedFile) {
+  return (
+    indexStatus === "U" ||
+    worktreeStatus === "U" ||
+    (indexStatus === worktreeStatus && /[AD]/.test(indexStatus))
+  );
 }
 
 type FileMenu = { path: string; anchor: MenuAnchor };
@@ -202,7 +217,7 @@ export function ChangedFiles(props: Props) {
 
   return (
     <VirtualList
-      class="min-h-0 flex-1 overflow-x-hidden px-2 pb-2 outline-none [scrollbar-gutter:stable] focus-visible:ring-1 focus-visible:ring-primary/30"
+      class="group/files min-h-0 flex-1 overflow-x-hidden px-2 pb-2 outline-none [scrollbar-gutter:stable]"
       role="listbox"
       aria-label="Changed files"
       aria-activedescendant={
@@ -218,6 +233,15 @@ export function ChangedFiles(props: Props) {
       items={props.files}
       getKey={(file) => file.path}
       rowHeight={30}
+      onFocus={(event) => {
+        // Whoever comes with the keyboard sees where they are.
+        if (
+          event.target === view &&
+          view.matches(":focus-visible") &&
+          !paths().has(focused() ?? "")
+        )
+          setFocused(props.files[0]?.path);
+      }}
       onKeyDown={(event) => {
         if (event.target !== view || !props.files.length) return;
         const meta = event.metaKey || event.ctrlKey;
@@ -290,18 +314,26 @@ export function ChangedFiles(props: Props) {
         }
       }}
       before={
-        <div class="group flex h-7 items-center gap-2 px-1">
-          <span class="text-[10.5px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/85">
-            Changes
+        <div class="group @container flex h-9 items-center gap-1.5 pl-1.5 pr-1">
+          <span class="shrink-0 text-[11.5px] font-medium text-muted-foreground">
+            Changes{" "}
+            <span class="tabular-nums opacity-70">{props.files.length}</span>
           </span>
-          <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 px-1 text-[9.5px] font-semibold tabular-nums text-muted-foreground">
-            {props.files.length}
-          </span>
+          <Show when={(props.added ?? 0) + (props.removed ?? 0)}>
+            <span class="flex shrink-0 gap-1.5 text-[11px] tabular-nums @max-[14.5rem]:hidden">
+              <span class="text-emerald-600 dark:text-emerald-400">
+                +{lines.format(props.added ?? 0)}
+              </span>
+              <span class="text-rose-600 dark:text-rose-400">
+                −{lines.format(props.removed ?? 0)}
+              </span>
+            </span>
+          </Show>
           <Button
             type="button"
             size="icon-xs"
             variant="ghost"
-            class="size-5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+            class="size-5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 @max-[16rem]:hidden"
             aria-label="Discard all unstaged changes"
             title="Discard all unstaged changes"
             disabled={props.busy || props.truncated || !worktreeFiles().length}
@@ -309,20 +341,28 @@ export function ChangedFiles(props: Props) {
           >
             <Icon icon={RemoveSquareIcon} size={11} />
           </Button>
-          <label
-            for={stageAllId}
-            class="ml-auto mr-1 flex shrink-0 cursor-pointer items-center gap-1.5 text-[10.5px] font-medium text-muted-foreground"
-          >
-            All
-            <Checkbox
-              id={stageAllId}
-              aria-label="Stage all changes"
-              class="size-3.5"
-              checked={stageAllState()}
-              disabled={props.busy || props.truncated}
-              onCheckedChange={toggleAll}
-            />
-          </label>
+          <Show when={props.onReview}>
+            {(review) => (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                class="ml-auto h-6 px-1.5 text-xs text-muted-foreground hover:text-foreground"
+                onClick={() => review()()}
+              >
+                Review
+              </Button>
+            )}
+          </Show>
+          <Checkbox
+            id={stageAllId}
+            aria-label="Stage all changes"
+            title="Stage all changes"
+            class={["mr-1 size-3.5", !props.onReview && "ml-auto"]}
+            checked={stageAllState()}
+            disabled={props.busy || props.truncated}
+            onCheckedChange={toggleAll}
+          />
           <MenuPopup
             id={menuId}
             anchor={menuOpen() ? menu()?.anchor : undefined}
@@ -400,10 +440,11 @@ function FileRow(props: {
       role="option"
       tabindex={-1}
       aria-selected={props.selected ? "true" : "false"}
-      title={`${file().path} — ${state()}, ${file().statusLabel}`}
+      title={`${file().path}: ${state()}, ${file().statusLabel}`}
       class={[
         "group relative flex h-[30px] items-center gap-1 rounded-md px-2 hover:bg-accent/30",
-        (props.focused || props.selected) && "bg-accent/60",
+        (props.focused || props.selected) &&
+          "bg-accent/60 group-focus-within/files:bg-accent",
       ]}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -425,13 +466,16 @@ function FileRow(props: {
       />
       <button
         type="button"
+        tabindex={-1}
         aria-label={`Open diff for ${file().path}`}
         onClick={props.onOpen}
         class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
       >
         <FileIcon name={name()} class="size-4 shrink-0" />
         <span class="flex min-w-0 items-baseline gap-1.5">
-          <span class="truncate text-xs font-medium">{name()}</span>
+          <span class="max-w-[80%] shrink-0 truncate text-xs font-medium">
+            {name()}
+          </span>
           <Show when={pathLabel()}>
             {(path) => (
               <span class="min-w-0 shrink truncate text-[10.5px] text-muted-foreground/75">
@@ -441,9 +485,10 @@ function FileRow(props: {
           </Show>
         </span>
       </button>
-      <div class="flex items-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
+      <div class="hidden items-center group-hover:flex group-focus-within:flex has-aria-expanded:flex">
         <Button
           type="button"
+          tabindex={-1}
           size="icon-xs"
           variant="ghost"
           aria-label={`Actions for ${file().path}`}
@@ -468,6 +513,7 @@ function FileRow(props: {
             label={`Discard ${file().path}`}
             side="top"
             type="button"
+            tabindex={-1}
             size="icon-xs"
             variant="ghost"
             class="size-5"
@@ -479,8 +525,14 @@ function FileRow(props: {
           </ScmTooltip>
         </Show>
       </div>
+      <Show when={conflicted(file())}>
+        <span class="shrink-0 px-1 text-[10.5px] font-medium text-rose-600 dark:text-rose-400">
+          Conflict
+        </span>
+      </Show>
       <Checkbox
         checked={stageState(file())}
+        tabindex={-1}
         class="size-3.5"
         aria-label={`${stageState(file()) === true ? "Unstage" : "Stage"} ${file().path}`}
         disabled={props.busy}

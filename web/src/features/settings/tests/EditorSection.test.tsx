@@ -57,8 +57,8 @@ function mount(overrides: Partial<Settings_Serialize> = {}) {
 
 it("renders conditional editor controls and patches their settings", async () => {
   const { view, setPrefs } = mount();
-  expect(view.queryByRole("spinbutton", { name: "Wrap column" })).toBeNull();
-  view.getByRole("switch", { name: "Word wrap" }).click();
+  expect(view.queryByRole("spinbutton", { name: "Wrap at column" })).toBeNull();
+  view.getByRole("switch", { name: "Wrap long lines" }).click();
   expect(commands.settingsUpdate).toHaveBeenLastCalledWith(
     { editorWordWrap: true },
     null,
@@ -71,9 +71,11 @@ it("renders conditional editor controls and patches their settings", async () =>
     editorFormatterByLang: { py: "custom" },
   }));
   flush();
-  expect(view.getByRole("textbox", { name: "Custom command" })).toBeDefined();
+  expect(
+    view.getByRole("textbox", { name: "Formatter command" }),
+  ).toBeDefined();
   const column = view.getByRole<HTMLInputElement>("spinbutton", {
-    name: "Wrap column",
+    name: "Wrap at column",
   });
   expect(column.value).toBe("80");
   column.focus();
@@ -100,14 +102,14 @@ it("activates detected servers and saves custom servers and activation together"
   // A prior settings visit can leave a different executable in the cache.
   view.getByRole("button", { name: "Detect Rust again" }).click();
   flush();
-  await view.findByText("rust-analyzer (rs) - /opt/bin/rust-analyzer");
+  await view.findByText("rust-analyzer, installed");
   view.getByRole("switch", { name: "Enable Rust language server" }).click();
   expect(commands.settingsSetLspActivation).toHaveBeenCalledWith(
     "rust-analyzer",
     "enabled",
   );
 
-  view.getByRole("button", { name: "Add custom server" }).click();
+  view.getByRole("button", { name: "Add a server" }).click();
   flush();
   await vi.dynamicImportSettled();
   const dialog = within(
@@ -151,9 +153,7 @@ it("activates detected servers and saves custom servers and activation together"
 
 it("offers installation for an undetected preset and enables it when rediscovered", async () => {
   const { view } = mount();
-  await view.findByText(
-    "typescript-language-server (ts, tsx, js, jsx) - not found on PATH",
-  );
+  await view.findByText("typescript-language-server, not installed");
   view
     .getByRole("switch", { name: "Enable TypeScript language server" })
     .click();
@@ -184,14 +184,12 @@ it("offers installation for an undetected preset and enables it when rediscovere
 
 it("reuses detection across visits and ignores an older detection after a fresh check", async () => {
   const { view } = mount();
-  await view.findByText("rust-analyzer (rs) - /opt/bin/rust-analyzer");
+  await view.findByText("rust-analyzer, installed");
   view.unmount();
   vi.mocked(commands.lspDetect).mockClear();
 
   const next = mount().view;
-  expect(
-    next.getByText("rust-analyzer (rs) - /opt/bin/rust-analyzer"),
-  ).toBeTruthy();
+  expect(next.getByText("rust-analyzer, installed")).toBeTruthy();
   expect(commands.lspDetect).not.toHaveBeenCalledWith("rust-analyzer");
   let finishOld!: (result: string) => void;
   vi.mocked(commands.lspDetect)
@@ -206,11 +204,9 @@ it("reuses detection across visits and ignores an older detection after a fresh 
   check.click();
   check.click();
   expect(commands.lspDetect).toHaveBeenCalledTimes(2);
-  await next.findByText("rust-analyzer (rs) - /new/rust-analyzer");
+  await next.findByTitle("/new/rust-analyzer");
   finishOld("/old/rust-analyzer");
   await Promise.resolve();
   flush();
-  expect(
-    next.getByText("rust-analyzer (rs) - /new/rust-analyzer"),
-  ).toBeTruthy();
+  expect(next.getByTitle("/new/rust-analyzer")).toBeTruthy();
 });

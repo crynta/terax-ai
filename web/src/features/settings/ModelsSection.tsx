@@ -14,7 +14,7 @@ import {
   providerSupportsKey,
 } from "@/features/chat";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { SectionHeader, useSettings } from "./form";
+import { LoadingNote, SectionHeader, SettingGroup, useSettings } from "./form";
 import { ModelMenu } from "./models/controls";
 import { endpointAccount, useCredentials } from "./models/credentials";
 import { Defaults } from "./models/Defaults";
@@ -58,7 +58,8 @@ function AddProvider(props: {
       label="Add provider"
       align="end"
       class="min-w-55 p-1"
-      triggerClass="h-7 gap-1.5 px-2.5 text-[11px]"
+      bare
+      triggerClass="h-6 gap-1 px-2.5 text-xs"
       summary={
         <>
           <Icon icon={Add01Icon} size={12} strokeWidth={2} /> Add provider
@@ -227,22 +228,19 @@ export function ModelsSection() {
   }
 
   return (
-    <Show
-      when={credentials.ready()}
-      fallback={<div class="text-[12px] text-muted-foreground">Loading…</div>}
-    >
-      <div class="flex flex-col gap-7">
+    <Show when={credentials.ready()} fallback={<LoadingNote />}>
+      <div class="flex flex-col gap-6">
         <SectionHeader
-          title="Models"
-          description="Connect the providers you use. Keys live in your OS keychain and are used only by Terax."
+          title="Models and keys"
+          description="For Ask Terax, code completion and voice. Agents use their own sign-in."
         />
         <Defaults configured={configured()} />
-        <VoiceInput />
-        <div class="flex flex-col gap-3">
-          <div class="flex items-center justify-between">
-            <span class="text-[11px] font-medium tracking-tight text-muted-foreground">
-              Providers
-            </span>
+        <VoiceInput configured={configured()} />
+        <SettingGroup
+          title="Providers and API keys"
+          setting="models.providers"
+          bare
+          action={
             <AddProvider
               providers={addable()}
               add={(id) => setAdding((current) => new Set(current).add(id))}
@@ -252,18 +250,15 @@ export function ModelsSection() {
                 })
               }
             />
-          </div>
+          }
+        >
           <Show
             when={visible().length || prefs().customEndpoints.length}
             fallback={
-              <div class="rounded-lg border border-dashed border-border/60 bg-card/40 px-4 py-8 text-center">
-                <p class="text-[12px] text-muted-foreground">
-                  No providers connected yet.
-                </p>
-                <p class="mt-0.5 text-[10.5px] text-muted-foreground/70">
-                  Click "Add provider" to connect a cloud or local model source.
-                </p>
-              </div>
+              <p class="rounded-lg border border-border/60 bg-card/60 px-3.5 py-3 text-[12px] text-muted-foreground">
+                None connected. Add one to use the assistant. Agents such as
+                Claude Code work without it.
+              </p>
             }
           >
             <div class="flex flex-col gap-2">
@@ -302,7 +297,7 @@ export function ModelsSection() {
               </For>
             </div>
           </Show>
-        </div>
+        </SettingGroup>
       </div>
     </Show>
   );

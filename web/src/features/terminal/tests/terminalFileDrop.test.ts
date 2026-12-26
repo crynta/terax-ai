@@ -5,6 +5,7 @@ import { createTerminalFileDrop } from "../terminalFileDrop";
 
 const mocks = vi.hoisted(() => ({
   ptySessionShell: vi.fn(),
+  terminalDropPaths: vi.fn(),
   ptyForLeaf: vi.fn(),
   paste: vi.fn(),
   error: vi.fn(),
@@ -190,4 +191,45 @@ it("routes one native subscription to the terminal or explorer underneath the dr
     Reflect.deleteProperty(document, "elementFromPoint");
   }
   await vi.waitFor(() => expect(detach).toHaveBeenCalledOnce());
+});
+
+it("gives a path to an agent that runs without a shell, but not to an unknown program", async () => {
+  const drop = setupPanes();
+  mocks.ptySessionShell
+    .mockResolvedValueOnce("/opt/homebrew/bin/claude")
+    .mockResolvedValueOnce("/usr/local/bin/nu");
+  drop.dropPath(["/tmp/Screen shot.png"], 1, 2);
+  await vi.waitFor(() =>
+    expect(mocks.paste).toHaveBeenCalledWith(7, "'/tmp/Screen shot.png' "),
+  );
+  drop.dropPath(["/tmp/a.png"], 150, 2);
+  await vi.waitFor(() => expect(mocks.error).toHaveBeenCalled());
+  expect(mocks.paste).toHaveBeenCalledOnce();
+});
+
+it("copies a fresh screenshot at once and pastes the copy", async () => {
+  const drop = setupPanes();
+  const fresh = "/var/folders/x/T/TemporaryItems/NSIRD_screencaptureui_a/S.png";
+  let shell = (_: string) => {};
+  mocks.ptySessionShell.mockReturnValue(
+    new Promise((resolve) => {
+      shell = resolve;
+    }),
+  );
+  mocks.terminalDropPaths.mockResolvedValueOnce(["/cache/1/S.png", "/a.txt"]);
+  drop.dropPath([fresh, "/a.txt"], 1, 2);
+  expect(mocks.terminalDropPaths).toHaveBeenCalledExactlyOnceWith([
+    fresh,
+    "/a.txt",
+  ]);
+  shell("/opt/homebrew/bin/claude");
+  await vi.waitFor(() =>
+    expect(mocks.paste).toHaveBeenLastCalledWith(7, "/cache/1/S.png /a.txt "),
+  );
+  mocks.terminalDropPaths.mockRejectedValueOnce(new Error("no cache"));
+  drop.dropPath([fresh], 1, 2);
+  await vi.waitFor(() =>
+    expect(mocks.paste).toHaveBeenLastCalledWith(7, `${fresh} `),
+  );
+  expect(mocks.error).not.toHaveBeenCalled();
 });
