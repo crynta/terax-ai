@@ -1,17 +1,9 @@
 import { commands as editorCommands } from "@/core/editorBindings";
-import {
-  commands,
-  type Settings_Serialize,
-  type WorkspaceEnv,
-} from "@/core/commands";
+import type { Settings_Serialize, WorkspaceEnv } from "@/core/commands";
 import { toast } from "@/ui/toast";
 import type { EditorView } from "@codemirror/view";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import {
-  LSP_SERVER_FOUND,
-  serverById,
-  serverForLanguage,
-} from "@/core/lspPresets";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { serverById, serverForLanguage } from "@/core/lspPresets";
 import {
   createContext,
   createEffect,
@@ -146,81 +138,21 @@ function createLspRuntime(
   });
 
   const load = () =>
-    (controller ??= import("./sessionController").then(
-      ({ createLspSessionController }) => {
-        let registration: Promise<void> | undefined;
-        if (!disposed && native()) {
-          registration = listen<string>(LSP_SERVER_FOUND, ({ payload }) => {
-            void refreshMissing(payload, "detected");
-          })
-            .then((stop) => {
-              if (disposed) stop();
-              else stopListening = stop;
-            })
-            .catch(console.error);
-        }
-        return createLspSessionController({
+    (controller ??= import("./nativeController").then(
+      ({ createNativeController }) =>
+        createNativeController({
           isLocal: () => !disposed && native(),
           preferences,
-          async detectBinary(command) {
-            await registration;
-            return disposed ? null : detect(command);
+          detectBinary: (command) =>
+            disposed ? Promise.resolve(null) : detect(command),
+          onFound: (id) => void refreshMissing(id, "detected"),
+          onListening(stop) {
+            if (disposed) stop();
+            else stopListening = stop;
           },
-          resolveRoot: (path, markers) =>
-            commands.lspResolveRoot(path, markers),
-          hostPid: () => commands.lspHostPid(),
-          transport: async () => {
-            const [{ ChannelLspTransport }, { spawnLanguageServer }] =
-              await Promise.all([
-                import("./channelTransport"),
-                import("./native"),
-              ]);
-            let writes: Promise<unknown> = Promise.resolve();
-            return new ChannelLspTransport({
-              spawn: (config, onMessage, onExit) =>
-                spawnLanguageServer(
-                  config,
-                  { kind: "local" },
-                  onMessage,
-                  onExit,
-                ),
-              send: (id, message) => {
-                // Requests and didChange notifications must reach stdin in order.
-                const next = writes.then(() => commands.lspSend(id, message));
-                writes = next.catch(() => {});
-                return next;
-              },
-              kill: (id) => commands.lspKill(id),
-            });
-          },
-          reportError: (title, options) => toast.error(title, options),
-          runtime: {
-            upsertSession: (session) =>
-              setStatus((draft) => {
-                draft.sessions[session.key] = session;
-              }),
-            removeSessionQuiet: (key) =>
-              setStatus((draft) => {
-                delete draft.sessions[key];
-              }),
-            removeSession: (key, presetId) => {
-              setStatus((draft) => {
-                delete draft.sessions[key];
-              });
-              bumpGeneration(presetId);
-            },
-            bumpGeneration,
-            setFailed: (presetId, reason) =>
-              setStatus((draft) => {
-                draft.failures[presetId] = reason;
-              }),
-            clearFailed: (presetId) =>
-              setStatus((draft) => {
-                delete draft.failures[presetId];
-              }),
-          },
-        });
-      },
+          setStatus,
+          bumpGeneration,
+        }),
     ));
 
   createEffect(
