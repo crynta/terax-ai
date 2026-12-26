@@ -238,8 +238,10 @@ impl ControlState {
         );
         drop(launches);
 
-        let accepted = activate();
-        let mut launches = self.0.launches.lock().unwrap();
+        // Finish the receipt before propagating a panic from the workspace.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(activate));
+        let accepted = matches!(result, Ok(true));
+        let mut launches = self.0.launches.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(Pending { waiters, .. }) = launches.remove(id) {
             for waiter in waiters {
                 let _ = waiter.try_send(accepted);
@@ -247,6 +249,10 @@ impl ControlState {
         }
         if accepted {
             launches.insert(id.to_owned(), Accepted(Instant::now()));
+        }
+        drop(launches);
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
         }
         accepted
     }
