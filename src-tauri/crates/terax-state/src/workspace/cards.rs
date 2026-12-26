@@ -383,7 +383,7 @@ impl Workspace {
         let step = if forward { 1 } else { stops.len() - 1 };
         let (target, leaf) = stops[(current + step) % stops.len()];
         if let Some(leaf_id) = leaf {
-            self.apply_pane(target, pane::PaneAction::Focus { leaf_id })?;
+            self.apply_pane(target, pane::PaneAction::Focus { leaf_id, request_id: None })?;
         }
         self.focus_tab(index, target)
     }

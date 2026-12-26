@@ -20,8 +20,8 @@ import {
   createEffect,
   createMemo,
   createSignal,
-  onCleanup,
   For,
+  onCleanup,
   onSettled,
   Show,
   untrack,
@@ -78,6 +78,7 @@ type TerminalProps = {
   visible: boolean;
   focused: boolean;
   maximized: number | undefined;
+  activeLeafId: number;
   toggleMaximize(leafId: number): void;
   focusLeaf(leafId: number): void;
   resize(splitId: number, ratios: number[]): Promise<boolean>;
@@ -88,7 +89,7 @@ type TerminalProps = {
 function TerminalLeaf(props: { leaf: PaneLeaf; terminal: TerminalProps }) {
   let element!: HTMLDivElement;
   const focused = () =>
-    props.terminal.focused && props.leaf.id === props.terminal.tab.activeLeafId;
+    props.terminal.focused && props.leaf.id === props.terminal.activeLeafId;
   const focus = () => props.terminal.focusLeaf(props.leaf.id);
   const visible = () =>
     props.terminal.visible &&
@@ -278,6 +279,8 @@ function TerminalNode(props: { node: PaneNode; terminal: TerminalProps }) {
   );
 }
 
+let focusRequestId = 0;
+
 function TerminalTree(props: {
   tab: TerminalTab;
   visible: boolean;
@@ -288,19 +291,25 @@ function TerminalTree(props: {
   onVisibleLeavesChanged?(tabId: number, ids: readonly number[]): void;
 }) {
   let element!: HTMLDivElement;
+  const [activeLeafId, setActiveLeafId] = createSignal(
+    untrack(() => props.tab.activeLeafId),
+  );
   const [maximizedLeaf, setMaximizedLeaf] = createSignal<number>();
-  const maximized = () => {
+  const maximized = createMemo(() => {
     const id = maximizedLeaf();
     return id !== undefined &&
       props.tab.tree.kind === "split" &&
-      id === props.tab.activeLeafId &&
+      id === activeLeafId() &&
       containsLeaf(props.tab.tree, id)
       ? id
       : undefined;
-  };
+  });
+  let pendingFocus: { leafId: number; requestId: number } | undefined;
   const mountedId = untrack(() => props.tab.id);
-  onCleanup(() => props.onVisibleLeavesChanged?.(mountedId, []));
-  let pendingFocus: { leafId: number } | undefined;
+  onCleanup(() => {
+    pendingFocus = undefined;
+    props.onVisibleLeavesChanged?.(mountedId, []);
+  });
 
   createEffect(
     () => {
@@ -328,6 +337,7 @@ function TerminalTree(props: {
       await commands.workspacePane(props.tab.id, action);
       return true;
     } catch (error) {
+      if (action.kind === "focus" && action !== pendingFocus) return false;
       if (props.onError) props.onError(error);
       else console.error("Could not update pane layout", error);
       return false;
@@ -335,28 +345,52 @@ function TerminalTree(props: {
   };
 
   function focusLeaf(leafId: number) {
-    if (
-      pendingFocus?.leafId === leafId ||
-      (!pendingFocus && props.tab.activeLeafId === leafId)
-    )
-      return;
-    const pending = { leafId };
+    if ((pendingFocus?.leafId ?? props.tab.activeLeafId) === leafId) return;
+    focusRequestId =
+      Math.max(focusRequestId, props.tab.lastFocusRequest ?? 0) + 1;
+    const pending = {
+      kind: "focus",
+      leafId,
+      requestId: focusRequestId,
+    } as const;
     pendingFocus = pending;
-    void send({ kind: "focus", leafId }).finally(() => {
-      if (pendingFocus === pending) pendingFocus = undefined;
+    setMaximizedLeaf((id) => (id === leafId ? id : undefined));
+    void send(pending).then((focused) => {
+      if (focused || pendingFocus !== pending) return;
+      pendingFocus = undefined;
+      syncFocus(props.tab.tree, props.tab.activeLeafId);
+      setMaximizedLeaf((id) => (id === leafId ? undefined : id));
     });
   }
 
   const activeLeaf = createMemo(() =>
-    props.focused && props.visible ? props.tab.activeLeafId : undefined,
+    props.focused && props.visible ? activeLeafId() : undefined,
   );
+  function syncFocus(tree: PaneNode, active: number, applied?: number | null) {
+    if (
+      pendingFocus &&
+      ((applied ?? 0) >= pendingFocus.requestId ||
+        !containsLeaf(tree, pendingFocus.leafId))
+    )
+      pendingFocus = undefined;
+    const previous = untrack(activeLeafId);
+    const next =
+      pendingFocus && containsLeaf(tree, previous) ? previous : active;
+    setActiveLeafId(next);
+    const target = pendingFocus?.leafId ?? next;
+    setMaximizedLeaf((id) =>
+      tree.kind === "split" && id === target ? id : undefined,
+    );
+  }
+
   createEffect(
-    () => props.tab.activeLeafId,
-    (_id, previous) => {
-      setMaximizedLeaf((maximized) =>
-        maximized === previous ? undefined : maximized,
-      );
-    },
+    () =>
+      [
+        props.tab.tree,
+        props.tab.activeLeafId,
+        props.tab.lastFocusRequest,
+      ] as const,
+    ([tree, active, applied]) => syncFocus(tree, active, applied),
   );
   createEffect(activeLeaf, (id) => {
     if (id === undefined) return;
@@ -386,6 +420,9 @@ function TerminalTree(props: {
           },
           get visible() {
             return props.visible;
+          },
+          get activeLeafId() {
+            return activeLeafId();
           },
           get focused() {
             return props.focused;
