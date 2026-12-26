@@ -47,6 +47,7 @@ function validPaths(paths: readonly string[]) {
 type DropFocus = {
   spaceId: string;
   tabId: number;
+  activeTabId: number | null;
   activeLeafId: number;
 };
 
@@ -68,7 +69,20 @@ export function createTerminalFileDrop(
   const [target, setTarget] = createSignal<number | null>(null);
   const pending = new Map<number, DropQueue>();
   let active = true;
+  // Leaving and returning to the same input must not revive old drops.
+  // Pasting can synchronously focus its own split, preserving that queue only.
+  let pasting: DropQueue | undefined;
+  const cancel = () => {
+    for (const [id, queue] of pending)
+      if (queue !== pasting) pending.delete(id);
+  };
+  document.addEventListener("focusin", cancel, true);
+  document.addEventListener("focusout", cancel, true);
+  window.addEventListener("blur", cancel);
   onCleanup(() => {
+    document.removeEventListener("focusin", cancel, true);
+    document.removeEventListener("focusout", cancel, true);
+    window.removeEventListener("blur", cancel);
     active = false;
     pending.clear();
   });
@@ -155,8 +169,11 @@ export function createTerminalFileDrop(
       return (
         focus?.spaceId === next?.spaceId &&
         focus?.tabId === next?.tabId &&
-        (focus?.activeLeafId === next?.activeLeafId ||
-          (queue.focusedLeaf === leaf && next?.activeLeafId === leaf)) &&
+        ((focus?.activeTabId === next?.activeTabId &&
+          focus?.activeLeafId === next?.activeLeafId) ||
+          (queue.focusedLeaf === leaf &&
+            next?.activeTabId === next?.tabId &&
+            next?.activeLeafId === leaf)) &&
         workspace?.kind === env?.kind &&
         (workspace?.kind !== "wsl" ||
           (env?.kind === "wsl" && workspace.distro === env.distro))
@@ -167,13 +184,18 @@ export function createTerminalFileDrop(
       deliver(dialect) {
         const paste = (values: string[]) => {
           if (!isCurrent() || !validPaths(values)) return;
-          const pasted = pasteIntoGhosttySession(
-            leaf,
-            formatDroppedPaths(values, dialect),
-          );
-          if (pasted && element.contains(document.activeElement)) {
-            queue.input = document.activeElement;
-            queue.focusedLeaf = leaf;
+          pasting = queue;
+          try {
+            const pasted = pasteIntoGhosttySession(
+              leaf,
+              formatDroppedPaths(values, dialect),
+            );
+            if (pasted && element.contains(document.activeElement)) {
+              queue.input = document.activeElement;
+              queue.focusedLeaf = leaf;
+            }
+          } finally {
+            pasting = undefined;
           }
         };
         if (!plan || workspace?.kind !== "wsl")

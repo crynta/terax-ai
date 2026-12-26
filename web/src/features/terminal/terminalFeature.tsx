@@ -56,14 +56,16 @@ export function createTerminalFeature(options: {
     focus(leaf) {
       const space = options.space();
       const spaceId = options.spaceId();
-      const tab = space?.tabs.find((item) => item.id === space.activeTabId);
-      if (
-        !spaceId ||
-        tab?.kind !== "terminal" ||
-        !paneLeafIds(tab.tree).includes(leaf)
-      )
-        return;
-      return { spaceId, tabId: tab.id, activeLeafId: tab.activeLeafId };
+      if (!spaceId || !space) return;
+      for (const tab of space.tabs) {
+        if (tab.kind === "terminal" && paneLeafIds(tab.tree).includes(leaf))
+          return {
+            spaceId,
+            tabId: tab.id,
+            activeTabId: space.activeTabId,
+            activeLeafId: tab.activeLeafId,
+          };
+      }
     },
   });
   const launch = createAgentGroupLauncher(options.space, options.spaceId);

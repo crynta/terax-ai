@@ -241,6 +241,11 @@ impl Space {
 }
 
 impl Workspace {
+    /// The focused tab and the selected tab of every other visible card.
+    pub fn is_tab_visible(&self, tab_id: TabId) -> bool {
+        self.visible_card(tab_id).is_ok()
+    }
+
     pub(super) fn visible_card(&self, tab_id: TabId) -> Result<usize, WorkspaceError> {
         let (index, _) = self.tab_location(tab_id)?;
         let space = &self.spaces[index];

@@ -141,7 +141,16 @@ it("routes shell actions to the registered leaf and rechecks focus after looking
   expect(close).toHaveBeenCalledWith({ kind: "exitedLeaf", leafId: 12 });
 });
 
-it.each(["stable", "focus", "tab", "space", "distro"])(
+it.each([
+  "stable",
+  "focus",
+  "tab",
+  "space",
+  "distro",
+  "other card",
+  "local card",
+  "leave card",
+])(
   "delivers a drop to an unfocused split only while its context stays stable (%s)",
   async (change) => {
     let spaceId = "work";
@@ -170,10 +179,19 @@ it.each(["stable", "focus", "tab", "space", "distro"])(
       private: false,
       customTitle: null,
     };
+    const second = change.endsWith("card");
     const space: SpaceView_Serialize = {
-      activeTabId: 4,
-      tabs: [tab],
-      tabMru: [4],
+      activeTabId: second ? 5 : 4,
+      tabs: [
+        tab,
+        {
+          ...tab,
+          id: 5,
+          activeLeafId: 15,
+          tree: { kind: "leaf", id: 15, slotId: null, cwd: null },
+        },
+      ],
+      tabMru: second ? [5, 4] : [4, 5],
     };
     const pane = document.body.appendChild(document.createElement("div"));
     pane.dataset.terminalDropLeaf = "13";
@@ -190,7 +208,8 @@ it.each(["stable", "focus", "tab", "space", "distro"])(
       return createTerminalFeature({
         space: () => space,
         spaceId: () => spaceId,
-        environment: () => ({ kind: "wsl", distro }),
+        environment: () =>
+          change === "local card" ? { kind: "local" } : { kind: "wsl", distro },
         close: vi.fn(),
         beginEditorNavigation: vi.fn(),
         toggleAssistant: vi.fn(),
@@ -201,11 +220,16 @@ it.each(["stable", "focus", "tab", "space", "distro"])(
     expect(drop.dropPath(["/tmp/file"], 1, 2)).toBe(true);
     if (change === "focus") tab.activeLeafId = 13;
     if (change === "tab") space.activeTabId = 5;
+    if (change === "leave card") space.activeTabId = 4;
     if (change === "space") spaceId = "second";
     if (change === "distro") distro = "Team B";
     await Promise.resolve();
     expect(shell).toHaveBeenCalledExactlyOnceWith(88);
-    if (change === "stable")
+    if (
+      change === "stable" ||
+      change === "other card" ||
+      change === "local card"
+    )
       expect(pasteIntoGhosttySession).toHaveBeenCalledExactlyOnceWith(
         13,
         "/tmp/file ",

@@ -124,7 +124,12 @@ function setupGuest() {
   mocks.ptySessionShell.mockResolvedValue("/bin/bash");
   const drop = setupPanes({
     workspace: () => ({ kind: "wsl", distro }),
-    focus: () => ({ spaceId: "work", tabId: 4, activeLeafId: 7 }),
+    focus: () => ({
+      spaceId: "work",
+      tabId: 4,
+      activeTabId: 4,
+      activeLeafId: 7,
+    }),
   });
   return {
     ...drop,
@@ -140,7 +145,12 @@ it.each([7, 9])(
     let activeLeafId = 8;
     const drop = setupPanes({
       workspace: () => ({ kind: "wsl", distro: "Ubuntu" }),
-      focus: () => ({ spaceId: "work", tabId: 4, activeLeafId }),
+      focus: () => ({
+        spaceId: "work",
+        tabId: 4,
+        activeTabId: 4,
+        activeLeafId,
+      }),
     });
     drop.left.tabIndex = drop.right.tabIndex = 0;
     drop.right.focus();
@@ -171,6 +181,41 @@ it.each([7, 9])(
             [7, "/data/d/two "],
           ]
         : [[7, "/data/c/one "]],
+    );
+  },
+);
+
+it.each(["control", "window"])(
+  "does not revive a pending or queued drop after focus returns (%s)",
+  async (change) => {
+    const drop = setupGuest();
+    drop.left.tabIndex = drop.right.tabIndex = 0;
+    drop.left.focus();
+    let resolve!: (roots: string[]) => void;
+    mocks.terminalDriveRoots.mockReturnValueOnce(
+      new Promise<string[]>((done) => {
+        resolve = done;
+      }),
+    );
+    drop.dropPath(["C:/later"], 1, 2);
+    drop.dropPath(["/home/also-later"], 1, 2);
+    await vi.waitFor(() =>
+      expect(mocks.terminalDriveRoots).toHaveBeenCalledOnce(),
+    );
+    if (change === "control") {
+      drop.right.focus();
+      drop.left.focus();
+    } else {
+      window.dispatchEvent(new Event("blur"));
+      window.dispatchEvent(new Event("focus"));
+    }
+    resolve(["/mnt/c"]);
+    await new Promise((done) => setTimeout(done, 0));
+    expect(mocks.paste).not.toHaveBeenCalled();
+    expect(mocks.error).not.toHaveBeenCalled();
+    drop.dropPath(["/home/fresh"], 1, 2);
+    await vi.waitFor(() =>
+      expect(mocks.paste).toHaveBeenCalledExactlyOnceWith(7, "/home/fresh "),
     );
   },
 );
@@ -382,7 +427,12 @@ it("routes one native subscription to the terminal or explorer underneath the dr
   const dispose = createRoot((dispose) => {
     createTerminalFileDrop({
       workspace: () => ({ kind: "wsl", distro: "Ubuntu" }),
-      focus: () => ({ spaceId: "work", tabId: 4, activeLeafId: 7 }),
+      focus: () => ({
+        spaceId: "work",
+        tabId: 4,
+        activeTabId: 4,
+        activeLeafId: 7,
+      }),
     });
     createExplorerDrag({
       enabled: () => true,

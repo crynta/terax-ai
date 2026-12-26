@@ -7,10 +7,7 @@ fn owns_leaf(model: &Workspace, tab: u32, leaf: u32, distro: &str) -> bool {
     let Some((_, meta)) = terminal_leaf(model, tab, leaf) else {
         return false;
     };
-    model.active_id() == Some(meta.id.as_str())
-        && model
-            .space_for_tab(tab)
-            .is_some_and(|s| s.active_tab_id == Some(tab))
+    model.is_tab_visible(tab)
         && matches!(&meta.env, WorkspaceEnv::Wsl { distro: name } if name == distro)
 }
 
@@ -155,10 +152,10 @@ pub(crate) async fn terminal_drive_roots(
 mod tests {
     use super::*;
     use terax_state::workspace::persistence::{boot_workspace, BootOptions};
-    use terax_state::workspace::TabKind;
+    use terax_state::workspace::{pane::SplitDir, OpenTab, TabKind, WorkspaceCommand};
 
     #[test]
-    fn only_a_leaf_in_the_live_wsl_tab_can_resolve_a_drive() {
+    fn only_a_leaf_in_a_visible_wsl_card_can_resolve_a_drive() {
         let mut model = Workspace::new();
         boot_workspace(
             &mut model,
@@ -185,8 +182,39 @@ mod tests {
         assert!(!owns_leaf(&model, tab, leaf + 1, "Demo"));
         assert!(!owns_leaf(&model, tab + 1, leaf, "Demo"));
         let id = space.meta.id.clone();
+        let other = model
+            .apply(
+                WorkspaceCommand::SplitCard {
+                    tab_id: tab,
+                    direction: SplitDir::Row,
+                    cwd: None,
+                },
+                2.0,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(model.spaces()[0].active_tab_id, Some(other));
+        assert!(owns_leaf(&model, tab, leaf, "Demo"));
         model
-            .switch_environment(&id, WorkspaceEnv::Local, "/local".into(), 2.0)
+            .apply(
+                WorkspaceCommand::OpenInCard {
+                    tab_id: tab,
+                    tab: OpenTab::Terminal {
+                        cwd: None,
+                        blocks: false,
+                        private: false,
+                    },
+                },
+                3.0,
+            )
+            .unwrap();
+        assert!(!owns_leaf(&model, tab, leaf, "Demo"));
+        model
+            .apply(WorkspaceCommand::FocusTab { tab_id: tab }, 4.0)
+            .unwrap();
+        assert!(owns_leaf(&model, tab, leaf, "Demo"));
+        model
+            .switch_environment(&id, WorkspaceEnv::Local, "/local".into(), 5.0)
             .unwrap();
         assert!(!owns_leaf(&model, tab, leaf, "Demo"));
     }
