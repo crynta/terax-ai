@@ -38,6 +38,16 @@ describe("quoteShellArg (windows/pwsh)", () => {
     expect(q("it's broken")).toBe("'it''s broken'");
   });
 
+  it.each(["‘", "’", "‚", "‛"])(
+    "keeps %s inside a single PowerShell argument",
+    (mark) => {
+      const path = `C:\\work\\l${mark}été.txt`;
+      const quoted = q(path);
+      expect(quoted).toBe(`'C:\\work\\l${mark}${mark}été.txt'`);
+      expect(unescapeForShell(quoted, true)).toBe(path);
+    },
+  );
+
   it("keeps backticks and $ literal inside single quotes", () => {
     expect(q("$env:PATH `n")).toBe("'$env:PATH `n'");
   });

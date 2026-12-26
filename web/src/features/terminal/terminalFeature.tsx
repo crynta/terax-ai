@@ -5,10 +5,12 @@ import {
   type SpaceView_Serialize,
   type WorkspaceEnv,
 } from "@/core/commands";
-import type { PaneContentRegistry } from "@/features/panes";
-import type { BeginEditorNavigation } from "@/features/panes";
-import { toast } from "@/ui/toast";
 import { quotePathArg, shellDialect } from "@/core/shellQuote";
+import {
+  type BeginEditorNavigation,
+  type PaneContentRegistry,
+  paneLeafIds,
+} from "@/features/panes";
 import { ghosttyBlocks } from "@/features/terminal/ghostty/blockSessionRegistry";
 import {
   clearGhosttySession,
@@ -19,6 +21,7 @@ import {
   ghosttyPtyIdForLeaf,
 } from "@/features/terminal/ghostty/ghosttySession";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
+import { toast } from "@/ui/toast";
 import {
   type Accessor,
   createSignal,
@@ -48,7 +51,23 @@ export function createTerminalFeature(options: {
   attach?(text: string): void;
   toggleAssistant(): void;
 }) {
-  const drop = createTerminalFileDrop();
+  const drop = createTerminalFileDrop({
+    workspace: options.environment,
+    focus(leaf) {
+      const space = options.space();
+      const spaceId = options.spaceId();
+      if (!spaceId || !space) return;
+      for (const tab of space.tabs) {
+        if (tab.kind === "terminal" && paneLeafIds(tab.tree).includes(leaf))
+          return {
+            spaceId,
+            tabId: tab.id,
+            activeTabId: space.activeTabId,
+            activeLeafId: tab.activeLeafId,
+          };
+      }
+    },
+  });
   const launch = createAgentGroupLauncher(options.space, options.spaceId);
   const Terminal: NonNullable<PaneContentRegistry["terminal"]> = (props) => {
     const [search, setSearch] = createSignal<TerminalSearchController>();
