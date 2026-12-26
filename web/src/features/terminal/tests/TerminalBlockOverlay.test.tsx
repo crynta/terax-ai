@@ -39,7 +39,11 @@ const mocks = vi.hoisted(() => {
       focus: vi.fn(),
       watermark: () => "hidden",
       controller: {
-        visibleBlocks: () => ({ blocks: [block], sticky: null, generation: 0 }),
+        visibleBlocks: vi.fn(() => ({
+          blocks: [block],
+          sticky: null,
+          generation: 0,
+        })),
         readOutputById: vi.fn().mockResolvedValue("foo\nbar"),
         searchBlock: vi.fn(),
         revealMatch: vi.fn(),
@@ -81,6 +85,29 @@ async function chooseAction(label: string) {
   flush();
 }
 
+it.each([
+  [1_150, "1.2s"],
+  [9_950, "10s"],
+  [59_499, "59s"],
+  [59_500, "1m"],
+  [119_600, "2m"],
+  [3_599_499, "59m 59s"],
+  [3_599_500, "1h"],
+  [7_169_999, "1h 59m"],
+  [7_170_000, "2h"],
+])("shows a %i ms command as %s", (duration, label) => {
+  const { visibleBlocks } = mocks.state.controller;
+  const viewport = visibleBlocks();
+  const block = viewport.blocks[0];
+  visibleBlocks.mockReturnValueOnce({
+    ...viewport,
+    blocks: [{ ...block, finishedAt: block.startedAt + duration }],
+  });
+  render(() => <TerminalBlockOverlay leafId={7} visible />);
+  flush();
+  expect(screen.getByText(label)).toBeDefined();
+});
+
 it("copies command and native output, restores prompt focus, and forwards attachments", async () => {
   const onAttachToChat = vi.fn();
   render(() => (
@@ -94,16 +121,19 @@ it("copies command and native output, restores prompt focus, and forwards attach
   );
   expect(mocks.state.focus).toHaveBeenCalledOnce();
 
-  await chooseAction("Attach to AI chat");
+  await chooseAction("Ask Terax about this");
   await waitFor(() =>
     expect(onAttachToChat).toHaveBeenCalledWith("$ ls\nfoo\nbar"),
   );
 
   fireEvent.click(screen.getByRole("button", { name: "Block actions" }));
   flush();
-  fireEvent.keyDown(await screen.findByRole("menuitem", { name: "Run again" }), {
-    key: "Escape",
-  });
+  fireEvent.keyDown(
+    await screen.findByRole("menuitem", { name: "Run again" }),
+    {
+      key: "Escape",
+    },
+  );
   flush();
   expect(screen.queryByRole("menu")).toBeNull();
   expect(mocks.state.focus).toHaveBeenCalledTimes(3);
@@ -184,6 +214,18 @@ it("only confirms a successful clipboard write", async () => {
   await waitFor(() =>
     expect(mocks.success).toHaveBeenCalledExactlyOnceWith("Command copied"),
   );
+});
+
+it("says when a block has no match, and nothing before a search", async () => {
+  mocks.state.controller.searchBlock.mockResolvedValueOnce([]);
+  render(() => <TerminalBlockOverlay leafId={8} visible />);
+  flush();
+  await chooseAction("Find in block");
+  expect(screen.queryByText("No matches")).toBeNull();
+  fireEvent.input(screen.getByRole("textbox", { name: "Find in block" }), {
+    target: { value: "zzz" },
+  });
+  expect(await screen.findByText("No matches")).toBeDefined();
 });
 
 it("cancels replaced block searches, wraps match navigation, and clears on Escape", async () => {

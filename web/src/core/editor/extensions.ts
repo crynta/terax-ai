@@ -101,10 +101,14 @@ const SHARED_EXTENSIONS: readonly Extension[] = Object.freeze([
       borderBottomRightRadius: "5px",
       backgroundColor: "color-mix(in srgb, var(--foreground) 4%, transparent)",
     },
+    ".cm-gutter .cm-activeLineGutter": {
+      backgroundColor: "transparent",
+    },
     ".cm-lineNumbers .cm-activeLineGutter": {
       borderTopLeftRadius: "5px",
       borderBottomLeftRadius: "5px",
       userSelect: "none",
+      backgroundColor: "color-mix(in srgb, var(--foreground) 4%, transparent)",
     },
     ".cm-cursor, .cm-dropCursor": {
       borderLeftColor: "var(--foreground)",

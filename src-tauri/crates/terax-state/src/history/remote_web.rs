@@ -45,7 +45,7 @@ pub fn parse_remote_web_url(raw: Option<&str>) -> Option<RemoteWebInfo> {
     let (hostname, path) = if remainder.starts_with("//")
         && matches!(
             prefix.to_ascii_lowercase().as_str(),
-            "http" | "https" | "ssh"
+            "http" | "https" | "ssh" | "git"
         ) {
         let url = Url::parse(raw).ok()?;
         (url.host_str()?.to_ascii_lowercase(), url.path().to_owned())

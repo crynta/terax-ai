@@ -57,8 +57,11 @@ it("submits a composed query once and ignores stale counts and IME keys", async 
   setMatches({ query: "gi", current: 1, total: 3 });
   flush();
   expect(status()).toBe("Searching…");
-  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
-  fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    for (const key of ["Enter", "Escape"]) {
+      expect(fireEvent.keyDown(input, { key, ...composition })).toBe(true);
+    }
+  }
   expect(source.navigate).not.toHaveBeenCalled();
   expect(source.setQuery).toHaveBeenCalledOnce();
   setMatches({ query: "git", current: 2, total: 3 });

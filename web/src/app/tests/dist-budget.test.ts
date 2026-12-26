@@ -182,7 +182,8 @@ describe("built startup graph", () => {
   let outDir = "";
 
   beforeAll(() => {
-    outDir = mkdtempSync(join(tmpdir(), "terax-dist-budget-"));
+    // Size Limit must treat the full build path literally, including glob characters.
+    outDir = mkdtempSync(join(tmpdir(), "terax [dist] (équipe)-"));
     // Sourcemaps list every module inside each chunk, so the package check does
     // not depend on how a chunk happens to be named. Built into a temp dir:
     // the real dist/ is untouched.
@@ -282,7 +283,7 @@ describe("built startup graph", () => {
     for (const stem of [
       "TextFilePane",
       "DiffPane",
-      "git-diff",
+      "panels",
       "markdown",
       "iconEngine",
       // Terminal code the primary chunk (size-limit) must not carry.
@@ -337,8 +338,15 @@ describe("built startup graph", () => {
     expect(file.some((path) => path.endsWith(editor))).toBe(true);
     expect(file.some((path) => path.includes(vim))).toBe(true);
     expect(file.some((path) => path.endsWith(merge))).toBe(false);
-    for (const name of ["git-diff", "DiffPane"]) {
+    for (const [name, view] of [
+      ["panels", "/features/git-diff/GitDiffPane.tsx"],
+      ["DiffPane", "/features/editor/DiffPane.tsx"],
+    ] as const) {
       const sources = sourcesIn(traceChunks([name]));
+      expect(
+        sources.some((path) => path.endsWith(view)),
+        name,
+      ).toBe(true);
       expect(
         sources.some((path) => path.endsWith(merge)),
         name,
@@ -350,11 +358,16 @@ describe("built startup graph", () => {
     }
   });
 
-  it("loads the native and adapted model code only for their own terminal backend", () => {
+  it("keeps terminal search and both model backends independently loadable", () => {
     const assets = join(outDir, "assets");
     const chunks = readdirSync(assets).filter((file) => file.endsWith(".js"));
     const native = chunks.find((file) => chunkName(file) === "nativeSession");
     const session = "ghosttySession";
+    // A reverse import makes Vite list the session's entire preload graph at the search call site.
+    const search = traceChunks(["GhosttySearchEngine"]);
+    const searchChunks = [...search.files.keys()].map(chunkName);
+    expect(searchChunks).toContain("GhosttySearchEngine");
+    expect(searchChunks).not.toContain(session);
     const adapted = traceChunks([session, "GhosttyCoreRuntime"]);
     expect(adapted.files.has(`assets/${native}`)).toBe(false);
 
@@ -392,19 +405,29 @@ describe("built startup graph", () => {
   });
 
   it("meets the checked-in budgets for both windows and terminal backends", () => {
-    execFileSync(
+    const output = execFileSync(
       process.execPath,
       [
         join(root, "node_modules/size-limit/bin.js"),
         "--config",
         "scripts/size-budget.mjs",
+        "--json",
       ],
       {
         cwd: root,
         env: { ...process.env, TERAX_SIZE_DIST: outDir },
+        encoding: "utf8",
         stdio: "pipe",
       },
     );
+    const checks: { name: string; size: number }[] = JSON.parse(output);
+    const budgets = JSON.parse(
+      readFileSync(join(root, ".size-limit.json"), "utf8"),
+    );
+    expect(checks).toHaveLength(budgets.length);
+    for (const check of checks) {
+      expect(check.size, check.name).toBeGreaterThan(0);
+    }
   });
 
   it("bundles one version of every npm package", () => {

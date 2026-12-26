@@ -1,13 +1,16 @@
 import type { PaneSearchTarget, SearchTarget } from "@/core/searchTarget";
-import { FindBar } from "@/features/search/FindBar";
 import { toast } from "@/ui/toast";
 import {
   type Accessor,
   createEffect,
   createSignal,
+  lazy,
+  Loading,
   onCleanup,
   Show,
 } from "solid-js";
+
+const FindBar = lazy(() => import("./FindBar"), { export: "FindBar" });
 
 export function createPaneFind(target: Accessor<SearchTarget | undefined>) {
   const [opened, setOpened] = createSignal<PaneSearchTarget>();
@@ -45,24 +48,26 @@ export function createPaneFind(target: Accessor<SearchTarget | undefined>) {
           });
           return (
             <div class="pointer-events-none absolute inset-x-2 top-2 z-20 flex max-h-[calc(100%-1rem)] justify-end [&>*]:pointer-events-auto">
-              <FindBar
-                label={
-                  source.kind === "terminal"
-                    ? "Find in terminal"
-                    : "Filter commits"
-                }
-                registerFocus={(focus) => {
-                  refocus = focus;
-                }}
-                query={query()}
-                matches={source.matches?.()}
-                onQuery={submit}
-                onNavigate={source.navigate}
-                onClose={() => {
-                  setOpened(undefined);
-                  source.focus();
-                }}
-              />
+              <Loading>
+                <FindBar
+                  label={
+                    source.kind === "terminal"
+                      ? "Find in terminal"
+                      : "Filter commits"
+                  }
+                  registerFocus={(focus) => {
+                    refocus = focus;
+                  }}
+                  query={query()}
+                  matches={source.matches?.()}
+                  onQuery={submit}
+                  onNavigate={source.navigate}
+                  onClose={() => {
+                    setOpened(undefined);
+                    source.focus();
+                  }}
+                />
+              </Loading>
             </div>
           );
         }}

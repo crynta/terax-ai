@@ -50,7 +50,7 @@ function IconSlot(
           {...rest}
           src={src()}
           alt=""
-          class={cn(props.class, fade && "terax-icon-in")}
+          class={cn("terax-file-icon", props.class, fade && "terax-icon-in")}
           onError={(event) => {
             const image = event.currentTarget;
             if (props.fallback && image.dataset.fallback !== src()) {

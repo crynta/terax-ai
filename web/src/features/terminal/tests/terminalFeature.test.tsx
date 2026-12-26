@@ -13,6 +13,8 @@ const { handle, search, drop, shell, blocks } = vi.hoisted(() => ({
   handle: {
     focus: vi.fn(),
     writeAtPrompt: vi.fn(),
+    atEnd: vi.fn(),
+    toEnd: vi.fn(),
     getSelection: vi.fn(),
   },
   search: {
@@ -46,6 +48,7 @@ vi.mock("../TerminalPane", () => ({
   TerminalPane(props: ComponentProps<typeof TerminalPane>) {
     onSettled(() => {
       props.registerHandle?.(props.leafId, handle);
+      props.onPty?.(88);
       searchReady = (controller) =>
         props.onSearchReady?.(props.leafId, controller);
       props.onCwd?.(props.leafId, "/work");
@@ -123,6 +126,7 @@ it("routes shell actions to the registered leaf and rechecks focus after looking
     cwd: "/work",
   });
 
+  expect(capabilities.ptyId).toBe(88);
   vi.mocked(ghosttyPtyIdForLeaf).mockReturnValue(88);
   shell.mockResolvedValue("cmd.exe");
   handle.writeAtPrompt.mockResolvedValue(true);

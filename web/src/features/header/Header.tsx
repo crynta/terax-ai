@@ -1,6 +1,8 @@
 import { WindowControls } from "@/app/WindowControls";
-import type { AgentEntity, AgentsSummary } from "@/core/commands";
-import { NotificationBell } from "@/features/header/NotificationBell";
+import {
+  type BellProps,
+  NotificationBell,
+} from "@/features/header/NotificationBell";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import {
@@ -22,10 +24,7 @@ type Props = {
   onToggleSidebar: () => void;
   onOpenCommandPalette: () => void;
   onOpenSettings: () => void;
-  onActivateAgent: (tabId: number, leafId: number) => void;
-  onActivateLocalAgent: () => void;
-  agents?: AgentsSummary;
-  agentEntities?: readonly AgentEntity[];
+  bell: BellProps;
   spaceSwitcher?: Element;
   renderTabs: (compact: Accessor<boolean>) => Element;
   onFind?: () => void;
@@ -51,14 +50,7 @@ export function Header(props: Props) {
     return () => observer.disconnect();
   });
 
-  const notifications = () => (
-    <NotificationBell
-      summary={props.agents}
-      entities={props.agentEntities}
-      onActivate={props.onActivateAgent}
-      onActivateLocal={props.onActivateLocalAgent}
-    />
-  );
+  const notifications = () => <NotificationBell {...props.bell} />;
 
   return (
     <div

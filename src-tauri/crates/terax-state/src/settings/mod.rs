@@ -77,6 +77,11 @@ macro_rules! settings {
                     .unwrap_or_default();
                 settings.schema_version = version.max(SCHEMA_VERSION);
 
+                // Written before there was a welcome, so this person updated.
+                if !fields.is_empty() && !fields.contains_key("welcome") {
+                    fields.insert("welcome".into(), "updated".into());
+                }
+
                 if fields.get("showHidden").is_none_or(Value::is_null) {
                     if let Some(value) = fields.get("showHiddenDirectories").cloned() {
                         fields.insert("showHidden".into(), value);
@@ -204,6 +209,10 @@ settings! {
     editor_theme: EditorTheme = EditorTheme::Auto => "editorTheme";
     editor_font_size: i32 = 13 => "editorFontSize",
         patch = integer::<8, 32>, disk = clamp_integer::<8, 32>;
+    show_external_sessions: bool = true => "showExternalSessions";
+    // Sessions put away in the agents list, by provider key, and when.
+    hidden_sessions: BTreeMap<String, f64> = BTreeMap::new() => "hiddenSessions",
+        disk = load_dictionary, wire = BTreeMap<String, specta_typescript::Number>;
     custom_instructions: String = String::new() => "customInstructions";
     autostart: bool = false => "autostart";
     restore_window_state: bool = true => "restoreWindowState";
@@ -254,6 +263,8 @@ settings! {
     zoom_level: f64 = 1.0 => "zoomLevel", patch = scaled_number::<50, 200, 100>, wire = specta_typescript::Number;
     agent_notifications: bool = true => "agentNotifications";
     agent_notification_sound: bool = true => "agentNotificationSound";
+    claude_usage_limits: bool = true => "claudeUsageLimits";
+    welcome: Welcome = Welcome::New => "welcome";
     agent_launch_commands: AgentLaunchCommands = AgentLaunchCommands::default() => "agentLaunchCommands",
         patch = |value| from_value::<AgentLaunchCommands>(value)?.validate(),
         disk = |value| Ok::<_, String>(AgentLaunchCommands::load(&value));

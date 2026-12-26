@@ -12,7 +12,9 @@ const SPEC = { width: 8, height: 16, thickness: 1 };
 
 describe("lazily loaded builtin glyphs", () => {
   beforeEach(() => vi.resetModules());
-  afterEach(() => vi.doUnmock("../../../../ghostty/gpu/builtin/legacyComputing"));
+  afterEach(() =>
+    vi.doUnmock("../../../../ghostty/gpu/builtin/legacyComputing"),
+  );
 
   it("claims their ranges without loading anything", async () => {
     const { glyphs, lazy } = await fresh();

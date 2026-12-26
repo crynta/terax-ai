@@ -1,3 +1,4 @@
+import { requestTerminalFrame } from "@/features/terminal/ghostty/terminalAnimationFrame";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import type { GhosttyTerminalModelApi } from "../GhosttyTerminalModel";
 import type {
@@ -123,7 +124,11 @@ export class GhosttySearchController implements TerminalSearchController {
     import("./GhosttySearchEngine").then(
       ({ GhosttySearchEngine }) => {
         if (this.disposed) return;
-        const search = new GhosttySearchEngine(this.model, this.onChange);
+        const search = new GhosttySearchEngine(
+          this.model,
+          this.onChange,
+          requestTerminalFrame,
+        );
         search.onMatches = (matches) => this.onMatches?.(matches);
         this.search = search;
         const queued = this.queued;

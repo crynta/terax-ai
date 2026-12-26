@@ -1,4 +1,5 @@
 import { commands, type Settings_Serialize } from "@/core/commands";
+import { errorText } from "@/core/errorText";
 import { parentDir } from "@/core/pathParent";
 import { IS_WINDOWS } from "@/core/platform";
 import { useTopic } from "@/core/state";
@@ -71,12 +72,14 @@ export function TextFilePane(props: TextFileProps) {
   const cannotPreview = () => dirty() || props.tab.dirty;
   const reportError = (error: unknown) => props.reportError(error);
   const lsp = createEditorLsp(() => ({
+    tabId: props.tab.id,
     path: path(),
     langId: langId(),
     ready: props.text.size <= SYNTAX_MAX_BYTES,
     environment: props.workspace,
     settings: prefs.value,
-    navigate: (target, line) => void props.onOpenFile?.(target, line),
+    navigate: (target, line, column) =>
+      void props.onOpenFile?.(target, line, column),
   }));
   const [inline, setInline] =
     createSignal<ReturnType<typeof createInlineCompletion>>();
@@ -105,7 +108,7 @@ export function TextFilePane(props: TextFileProps) {
           })
           .catch((error) =>
             toast.error("Could not load inline completion", {
-              description: String(error),
+              description: errorText(error),
             }),
           );
       return () => {
@@ -184,16 +187,22 @@ export function TextFilePane(props: TextFileProps) {
       selection: { anchor },
       effects: EditorView.scrollIntoView(anchor, { y: "center" }),
     });
-    if (focus && props.visible) view.focus();
+    if (focus && foreground()) view.focus();
   }
 
-  createEffect(
-    () => props.visible,
-    (visible) => {
-      if (visible) view?.focus();
-      else setSavingAs(false);
-    },
-  );
+  const foreground = () => props.visible && props.focused !== false;
+  function focusOnReveal() {
+    if (
+      !document.activeElement?.closest(
+        '[role="tablist"],.card-header,[role="dialog"]',
+      )
+    )
+      view?.focus();
+  }
+  createEffect(foreground, (visible) => {
+    if (visible) focusOnReveal();
+    else setSavingAs(false);
+  });
 
   function viewChanged(next: EditorView | null) {
     view = next;
@@ -202,7 +211,7 @@ export function TextFilePane(props: TextFileProps) {
     const pendingJump = props.takePendingJump();
     if (pendingJump)
       jumpTo(pendingJump.line, pendingJump.column, pendingJump.focus);
-    else if (props.visible) next.focus();
+    else if (foreground()) focusOnReveal();
   }
 
   const diagnosticCounts = EditorView.updateListener.of((update) => {
@@ -249,11 +258,11 @@ export function TextFilePane(props: TextFileProps) {
           if (result === "unsupported")
             toast.warning("Format on save skipped", {
               id: `format-unsupported:${path()}`,
-              description: "No language server formatter is available.",
+              description: "The language server cannot format this file.",
             });
         } catch (error) {
-          toast.error("Language server format failed", {
-            description: String(error),
+          toast.error("Could not format this file", {
+            description: errorText(error),
           });
         }
       }
@@ -269,9 +278,7 @@ export function TextFilePane(props: TextFileProps) {
               );
               try {
                 if (!command)
-                  throw new Error(
-                    "No custom format command configured in Settings.",
-                  );
+                  throw new Error("No format command is set in Settings");
                 const result = await commands.shellRunCommand(
                   command,
                   parentDir(source, IS_WINDOWS && environment?.kind !== "wsl"),
@@ -285,7 +292,7 @@ export function TextFilePane(props: TextFileProps) {
                   );
               } catch (error) {
                 toast.error(`${formatter} format failed`, {
-                  description: String(error),
+                  description: errorText(error),
                 });
               }
             }
@@ -315,7 +322,9 @@ export function TextFilePane(props: TextFileProps) {
         .some((part) => !part || part === ".." || part === ".") ||
       /[:\\]/.test(name)
     ) {
-      setCopyError("Enter a file path relative to the workspace root.");
+      setCopyError(
+        root ? "Enter a name inside this folder" : "Open a folder first",
+      );
       return;
     }
     const target = `${root.replace(/[/\\]+$/, "")}/${name}`;
@@ -329,7 +338,7 @@ export function TextFilePane(props: TextFileProps) {
       if (props.visible) await props.onOpenFile?.(target);
       setSavingAs(false);
     } catch (error) {
-      setCopyError(String(error));
+      setCopyError(errorText(error));
     } finally {
       copySubmitting = false;
     }
@@ -362,15 +371,15 @@ export function TextFilePane(props: TextFileProps) {
           >
             <span class="mr-auto">
               {reason() === "changed"
-                ? "File changed on disk"
-                : "File is unavailable on disk"}
+                ? "This file changed on disk"
+                : "This file can no longer be read from disk"}
             </span>
             <Button
               size="xs"
               variant="ghost"
               onClick={() => void props.document()?.load(true)}
             >
-              Reload from disk
+              {reason() === "changed" ? "Load the new version" : "Try again"}
             </Button>
             <Show when={dirty()}>
               <Button
@@ -378,7 +387,7 @@ export function TextFilePane(props: TextFileProps) {
                 variant="outline"
                 onClick={() => void save(true)}
               >
-                Overwrite
+                Save my version
               </Button>
             </Show>
           </div>
@@ -401,7 +410,10 @@ export function TextFilePane(props: TextFileProps) {
         <Dialog title="Save as" onDismiss={() => setSavingAs(false)}>
           <form onSubmit={saveCopy} class="flex flex-col gap-3">
             <label for="save-copy-name" class="text-xs text-muted-foreground">
-              Filename relative to the workspace root
+              Name{" "}
+              <span class="break-all">
+                in {props.workspaceRoot ?? "no folder"}
+              </span>
             </label>
             <Input
               id="save-copy-name"
