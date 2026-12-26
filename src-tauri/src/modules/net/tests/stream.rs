@@ -80,7 +80,7 @@ async fn reserve_resumes_when_credit_arrives() {
     let c = lease.control.clone();
     c.try_reserve(CHUNK_BYTES).unwrap();
     c.try_reserve(CHUNK_BYTES).unwrap();
-    let mut waiting = Box::pin({
+    let mut waiting = std::pin::pin!({
         let c = c.clone();
         async move { c.reserve(10).await }
     });

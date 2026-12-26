@@ -14,6 +14,9 @@ use std::{
 //   --output src-tauri/crates/terax-vt-sys/src/bindings.rs -- \
 //   -I"$TERAX_GHOSTTY_SRC/include" -DGHOSTTY_STATIC
 const VERSION: &str = "1.1.0";
+/// Of Ghostty itself, from its build.zig.zon. Without it the build asks Git and
+/// takes a release tag of Terax for its own.
+const GHOSTTY_VERSION: &str = "1.4.1-dev";
 const ZIG_VERSION: &str = "0.17.1";
 
 fn main() {
@@ -137,6 +140,7 @@ fn main() {
             "-Dcpu=baseline",
         ])
         .arg(format!("-Dtarget={target}"))
+        .arg(format!("-Dversion-string={GHOSTTY_VERSION}"))
         .arg("--system")
         .arg(system)
         .arg("--prefix")

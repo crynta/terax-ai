@@ -3,6 +3,10 @@
 use serde::Serialize;
 use specta::Type;
 
+use crate::workspace::close::Loss;
+
+/// Time to say "Later" before a restart that had to wait.
+const RESTART_NOTICE_MS: u64 = 15_000;
 const STARTUP_THROTTLE_MS: u64 = 30 * 60 * 1000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Type)]
@@ -44,6 +48,10 @@ pub enum UpdaterStatus {
         #[specta(type = Option<f64>)]
         content_length: Option<u64>,
     },
+    /// Downloaded. It installs once nothing would be lost by a restart.
+    Waiting {
+        losses: Vec<Loss>,
+    },
     Ready,
     Error {
         message: String,
@@ -69,7 +77,10 @@ impl UpdaterSnapshot {
     pub fn begin_check(&mut self, now_ms: u64, manual: bool) -> bool {
         if matches!(
             self.status,
-            UpdaterStatus::Checking | UpdaterStatus::Downloading { .. } | UpdaterStatus::Ready
+            UpdaterStatus::Checking
+                | UpdaterStatus::Downloading { .. }
+                | UpdaterStatus::Waiting { .. }
+                | UpdaterStatus::Ready
         ) || (!manual
             && (self.status != UpdaterStatus::Idle
                 || self
@@ -119,8 +130,25 @@ impl UpdaterSnapshot {
         }
     }
 
+    /// Reports whether the screen has something new to say.
+    pub fn wait(&mut self, losses: Vec<Loss>) -> bool {
+        if !matches!(
+            self.status,
+            UpdaterStatus::Downloading { .. } | UpdaterStatus::Waiting { .. }
+        ) {
+            return false;
+        }
+        let next = UpdaterStatus::Waiting { losses };
+        let changed = self.status != next;
+        self.status = next;
+        changed
+    }
+
     pub fn finish_download(&mut self) {
-        if matches!(self.status, UpdaterStatus::Downloading { .. }) {
+        if matches!(
+            self.status,
+            UpdaterStatus::Downloading { .. } | UpdaterStatus::Waiting { .. }
+        ) {
             self.status = UpdaterStatus::Ready;
         }
     }
@@ -128,7 +156,9 @@ impl UpdaterSnapshot {
     pub fn fail_install(&mut self, message: String) {
         if matches!(
             self.status,
-            UpdaterStatus::Downloading { .. } | UpdaterStatus::Ready
+            UpdaterStatus::Downloading { .. }
+                | UpdaterStatus::Waiting { .. }
+                | UpdaterStatus::Ready
         ) {
             self.status = UpdaterStatus::Error { message };
         }
@@ -146,6 +176,27 @@ impl UpdaterSnapshot {
         }
         self.status = UpdaterStatus::Idle;
         true
+    }
+}
+
+/// Decides when a downloaded update may restart Terax.
+#[derive(Default)]
+pub struct Patience {
+    waited: bool,
+    free_since: Option<u64>,
+}
+
+impl Patience {
+    /// With nothing to lose it goes at once. After a wait the person may be in
+    /// the middle of something else, so it says so first.
+    pub fn may_restart(&mut self, losses: &[Loss], now_ms: u64) -> bool {
+        if !losses.is_empty() {
+            self.waited = true;
+            self.free_since = None;
+            return false;
+        }
+        let since = *self.free_since.get_or_insert(now_ms);
+        !self.waited || now_ms.saturating_sub(since) >= RESTART_NOTICE_MS
     }
 }
 

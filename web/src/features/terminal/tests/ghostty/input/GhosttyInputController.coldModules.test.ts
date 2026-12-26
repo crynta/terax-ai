@@ -16,7 +16,9 @@ async function controllerWith(failures: Failures) {
     if (++loads.ime <= (failures.ime ?? 0)) throw new Error("chunk failed");
     return importOriginal();
   });
-  const { GhosttyInputController } = await import("../../../ghostty/input/GhosttyInputController");
+  const { GhosttyInputController } = await import(
+    "../../../ghostty/input/GhosttyInputController"
+  );
   const pointer = new FakeElement();
   const input = new FakeTextArea();
   const onData = vi.fn<(bytes: Uint8Array) => void>();

@@ -100,10 +100,11 @@ it("loads speech from the snapshot and writes edits through typed settings comma
     null,
   );
 
-  fireEvent.click(ui.getByRole("button", { name: "Voice provider" }));
-  flush();
+  fireEvent.keyDown(ui.getByRole("button", { name: /Voice input/ }), {
+    key: "Enter",
+  });
   fireEvent.click(
-    await screen.findByRole("menuitem", { name: "Whisper.cpp (local)" }),
+    await screen.findByRole("option", { name: "Whisper.cpp (local)" }),
   );
   expect(ipc.settingsUpdate).toHaveBeenLastCalledWith(
     { sttProvider: "whispercpp" },
@@ -112,7 +113,7 @@ it("loads speech from the snapshot and writes edits through typed settings comma
 
   ui.patch({ sttProvider: "whispercpp" });
   const url = ui.getByRole<HTMLInputElement>("textbox", {
-    name: "Whisper.cpp Base URL",
+    name: "Whisper.cpp address",
   });
   expect(url.value).toBe("http://127.0.0.1:8080");
 });
@@ -233,7 +234,7 @@ it("tests the current local URL draft and connects the local provider after a to
   fireEvent.input(url, { target: { value: "http://localhost:9000/v1" } });
   flush();
   fireEvent.click(ui.getByRole("button", { name: "Test" }));
-  expect(await ui.findByText("Reachable — server responded.")).toBeTruthy();
+  expect(await ui.findByText("The server answered.")).toBeTruthy();
   expect(ipc.lmPing).toHaveBeenCalledWith("http://localhost:9000/v1");
 
   commit(ui.getByRole("textbox", { name: "Model ID" }), "qwen");
@@ -262,15 +263,19 @@ it("uses returned masks for connected models and applies chat and autocomplete s
 
   fireEvent.click(ui.getByRole("button", { name: "Chat model" }));
   flush();
-  fireEvent.click(await screen.findByRole("menuitem", { name: /^GPT-5\.4 nano/ }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: /^GPT-5\.4 nano/ }),
+  );
   expect(ipc.settingsUpdate).toHaveBeenCalledWith(
     { defaultModelId: "gpt-5.4-nano" },
     null,
   );
 
-  fireEvent.click(ui.getByRole("button", { name: "Autocomplete model" }));
+  fireEvent.click(ui.getByRole("button", { name: "Completion model" }));
   flush();
-  fireEvent.click(await screen.findByRole("menuitem", { name: /^GPT-5\.4 nano/ }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: /^GPT-5\.4 nano/ }),
+  );
   expect(ipc.settingsUpdate).toHaveBeenCalledWith(
     { autocompleteProvider: "openai", autocompleteModelId: "gpt-5.4-nano" },
     null,
@@ -291,7 +296,7 @@ it("can replace a saved Cerebras model in both dropdowns", async () => {
     autocompleteModelId: "qwen-3-32b",
   });
   await ui.findByText("csk-••••");
-  for (const label of ["Chat model", "Autocomplete model"]) {
+  for (const label of ["Chat model", "Completion model"]) {
     const trigger = ui.getByRole("button", { name: label });
     expect(trigger.textContent).toContain("Legacy");
     fireEvent.click(trigger);

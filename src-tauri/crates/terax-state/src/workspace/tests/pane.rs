@@ -115,7 +115,8 @@ fn swap_moves_session_metadata_and_preserves_layout_slots() {
         PaneNode::Leaf {
             id: 2,
             slot_id: Some(1),
-            cwd: Some("/two".into())
+            cwd: Some("/two".into()),
+            agent: None,
         }
     );
     assert_eq!(
@@ -123,7 +124,8 @@ fn swap_moves_session_metadata_and_preserves_layout_slots() {
         PaneNode::Leaf {
             id: 1,
             slot_id: Some(2),
-            cwd: Some("/one".into())
+            cwd: Some("/one".into()),
+            agent: None,
         }
     );
 

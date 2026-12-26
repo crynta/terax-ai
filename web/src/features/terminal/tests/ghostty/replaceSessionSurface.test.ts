@@ -37,10 +37,7 @@ describe("renderer replacement ownership", () => {
       searchViewportMatches: () => [],
     } as unknown as GhosttyTerminalModelApi;
     const create = () => {
-      const controller = new GhosttySearchEngine(model, vi.fn(), {
-        request: () => 1,
-        cancel: vi.fn(),
-      });
+      const controller = new GhosttySearchEngine(model, vi.fn(), () => vi.fn());
       const notify = () => controller.refresh();
       damage.add(notify);
       return {

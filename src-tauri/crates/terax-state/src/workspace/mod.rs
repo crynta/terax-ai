@@ -1,12 +1,17 @@
+mod cards;
 pub mod close;
+mod groups;
 pub mod pane;
 pub mod persistence;
+mod saved_layout;
 
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+pub use cards::{Card, WorkspaceLayout};
+pub use groups::TabGroup;
 pub use pane::{PaneNode, TerminalTab};
 
 pub type SpaceId = String;
@@ -214,10 +219,46 @@ pub enum WorkspaceCommand {
     CycleSpace {
         step: Step,
     },
+    OpenWorkspace {
+        space_id: SpaceId,
+        cwd: Option<String>,
+    },
     OpenTab {
         space_id: SpaceId,
         tab: OpenTab,
         activate: bool,
+    },
+    OpenInCard {
+        tab_id: TabId,
+        tab: OpenTab,
+    },
+    SplitCard {
+        tab_id: TabId,
+        direction: pane::SplitDir,
+        cwd: Option<String>,
+    },
+    ResizeCards {
+        tab_id: TabId,
+        split_id: u32,
+        #[specta(type = Vec<specta_typescript::Number>)]
+        ratios: Vec<f64>,
+    },
+    CycleCard {
+        tab_id: TabId,
+        forward: bool,
+    },
+    SwapCard {
+        tab_id: TabId,
+        direction: pane::PaneDirection,
+        bounds: Option<Vec<pane::PaneBounds>>,
+    },
+    MoveToCard {
+        tab_id: TabId,
+        target_tab_id: TabId,
+        /// The tabs of the target card the person saw. A changed card refuses the move.
+        target_tabs: Vec<TabId>,
+        /// Split the target card at this edge instead of joining its tabs.
+        edge: Option<pane::PaneDirection>,
     },
     FocusTab {
         tab_id: TabId,
@@ -225,6 +266,10 @@ pub enum WorkspaceCommand {
     FocusTabByIndex {
         space_id: SpaceId,
         index: u32,
+    },
+    ReorderWorkspaceByGap {
+        tab_id: TabId,
+        gap: i32,
     },
     ReorderTabByGap {
         tab_id: TabId,
@@ -285,6 +330,7 @@ pub enum WorkspaceError {
     LastTab,
     LastSpace,
     StaleClosePlan,
+    LayoutChanged,
     DirtyEditors,
 }
 
@@ -303,6 +349,7 @@ pub struct Workspace {
 pub struct Space {
     pub meta: SpaceMeta,
     pub tabs: Vec<Tab>,
+    tab_groups: Vec<TabGroup>,
     pub active_tab_id: Option<TabId>,
     pub tab_mru: Vec<TabId>,
     pub(crate) persisted_active_tab_id: Option<TabId>,
@@ -330,6 +377,8 @@ pub struct OpenEditorView {
 #[serde(rename_all = "camelCase")]
 pub struct SpaceView<'a> {
     pub tabs: &'a [Tab],
+    #[serde(skip_serializing_if = "<[TabGroup]>::is_empty")]
+    pub tab_groups: &'a [TabGroup],
     pub active_tab_id: Option<TabId>,
     pub tab_mru: Vec<TabId>,
 }
@@ -350,14 +399,13 @@ impl Space {
     }
 
     pub(crate) fn neighbor_tab(&self, index: usize) -> Option<TabId> {
-        index
-            .checked_sub(1)
-            .and_then(|prev| self.tabs.get(prev))
-            .or_else(|| self.tabs.get(index + 1))
-            .map(|tab| tab.id)
+        self.fallback(index, &[])
     }
 
     pub(crate) fn remember_tab(&mut self, id: TabId) {
+        if let Some(group) = self.group_mut(id) {
+            group.select(id);
+        }
         self.active_tab_id = Some(id);
         touch(&mut self.tab_mru, id);
     }
@@ -366,6 +414,7 @@ impl Space {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
             tab.cold = false;
             self.remember_tab(id);
+            self.warm_visible();
         }
     }
 }
@@ -422,6 +471,7 @@ impl Workspace {
         let space = self.spaces.iter().find(|space| space.meta.id == id)?;
         Some(SpaceView {
             tabs: &space.tabs,
+            tab_groups: &space.tab_groups,
             active_tab_id: space.active_tab_id,
             tab_mru: space.tab_switcher_order(),
         })
@@ -463,8 +513,9 @@ impl Workspace {
         let index = self.space_index(id)?;
         if self.active_id() != Some(id) {
             let space = &mut self.spaces[index];
-            if let Some(last) = space.tabs.last() {
-                space.remember_tab(last.id);
+            let last = space.workspace_roots().next_back();
+            if let Some(root) = last {
+                space.remember_tab(space.workspace_selection(root));
             }
         }
         self.select_space(id)
@@ -522,6 +573,7 @@ impl Workspace {
         space.meta.env = env;
         space.meta.updated_at = now;
         space.tabs = vec![terminal];
+        space.tab_groups.clear();
         space.active_tab_id = Some(id);
         space.tab_mru = vec![id];
         space.persisted_active_tab_id = Some(id);
@@ -598,6 +650,9 @@ impl Workspace {
         if cwd.as_deref().is_some_and(|path| path.contains('\0')) {
             return Err(WorkspaceError::InvalidValue);
         }
+        self.next_id
+            .checked_add(2)
+            .ok_or(WorkspaceError::IdExhausted)?;
         let id = self.alloc_tab_id()?;
         let leaf_id = self.alloc_leaf_id()?;
         let title = match (blocks, private, cold) {
@@ -661,6 +716,7 @@ impl Workspace {
                 updated_at: now,
             },
             tabs: vec![terminal],
+            tab_groups: Vec::new(),
             active_tab_id: Some(tab_id),
             tab_mru: vec![tab_id],
             persisted_active_tab_id: Some(tab_id),
@@ -731,6 +787,7 @@ impl Workspace {
         let was_selected = source.active_tab_id == Some(id);
         let source_visible = self.active_id.as_deref() == Some(&source.meta.id);
         source.tab_mru.retain(|entry| *entry != id);
+        source.remove_members(&[id]);
         if was_selected {
             source.active_tab_id = fallback;
             if let Some(fallback) = fallback {
@@ -740,6 +797,9 @@ impl Workspace {
                     source.remember_tab(fallback);
                 }
             }
+        }
+        if source_visible {
+            source.warm_visible();
         }
         let target = &mut self.spaces[to_space];
         target.tabs.insert(insert_at, moved);
@@ -760,6 +820,7 @@ impl Workspace {
         &mut self,
         mut space_index: usize,
         input: OpenTab,
+        mut anchor: Option<TabId>,
         activate: bool,
     ) -> Result<TabId, WorkspaceError> {
         let mut existing = None;
@@ -788,6 +849,12 @@ impl Workspace {
                 if !(1..=pane::MAX_PANES_PER_TAB as u8).contains(&instances) {
                     return Err(WorkspaceError::InvalidValue);
                 }
+                anchor = anchor.filter(|id| {
+                    usize::from(instances) <= self.spaces[space_index].pane_capacity(*id)
+                });
+                self.next_id
+                    .checked_add(2 * u32::from(instances))
+                    .ok_or(WorkspaceError::IdExhausted)?;
                 let id = self.alloc_tab_id()?;
                 let tree =
                     pane::create_agent_pane_plan(instances, || self.alloc_leaf_id(), cwd.clone())?;
@@ -809,15 +876,7 @@ impl Workspace {
             }
             OpenTab::Editor { path, pin } => {
                 validate_name(&path)?;
-                let matches = tabs.iter().enumerate().filter(|(_, tab)| {
-                    matches!(&tab.kind, TabKind::Editor { path: candidate, .. } if *candidate == path)
-                });
-                let existing = if pin {
-                    matches.map(|(index, _)| index).next()
-                } else {
-                    preferred_match(matches)
-                };
-                if let Some(index) = existing {
+                if let Some(index) = editor_index(&self.spaces[space_index], &path, pin) {
                     let tab = &mut self.spaces[space_index].tabs[index];
                     if pin {
                         tab.pin();
@@ -829,9 +888,9 @@ impl Workspace {
                     return Ok(id);
                 }
                 if !pin {
-                    replace = tabs
-                        .iter()
-                        .position(|tab| matches!(tab.kind, TabKind::Editor { preview: true, .. }));
+                    replace = self.spaces[space_index].local_preview(anchor, |kind| {
+                        matches!(kind, TabKind::Editor { preview: true, .. })
+                    });
                 }
                 self.make_tab(
                     basename(&path).to_owned(),
@@ -919,9 +978,9 @@ impl Workspace {
                 }));
                 let preview = !pin && existing.is_none_or(|index| tabs[index].is_preview());
                 if !pin && existing.is_none() {
-                    replace = tabs
-                        .iter()
-                        .position(|tab| matches!(tab.kind, TabKind::GitDiff { preview: true, .. }));
+                    replace = self.spaces[space_index].local_preview(anchor, |kind| {
+                        matches!(kind, TabKind::GitDiff { preview: true, .. })
+                    });
                 }
                 self.make_or_update_tab(
                     space_index,
@@ -995,15 +1054,39 @@ impl Workspace {
             space.tabs[index] = tab;
         } else if let Some(index) = replace {
             let old_id = std::mem::replace(&mut space.tabs[index], tab).id;
+            if let Some(group) = space.group_mut(old_id) {
+                if let Some(card) = group
+                    .layout
+                    .as_mut()
+                    .and_then(|layout| layout.card_mut(old_id))
+                {
+                    *card
+                        .tabs
+                        .iter_mut()
+                        .find(|tab| **tab == old_id)
+                        .expect("live preview") = id;
+                    if card.active_tab_id == old_id {
+                        card.active_tab_id = id;
+                    }
+                }
+                let slot = group
+                    .tabs
+                    .iter_mut()
+                    .find(|member| **member == old_id)
+                    .expect("live preview");
+                *slot = id;
+                if group.active_tab_id == old_id {
+                    group.active_tab_id = id;
+                }
+            }
             space.tab_mru.retain(|entry| *entry != old_id);
             if space.active_tab_id == Some(old_id) {
                 space.remember_tab(id);
             }
-        } else {
-            space.tabs.push(tab);
-            if space.active_tab_id.is_none() {
-                space.remember_tab(id);
-            }
+        } else if let Some(anchor) = space.insert_local(tab, anchor) {
+            self.place_tab_order(id, anchor, TabEdge::After);
+        } else if space.active_tab_id.is_none() {
+            space.remember_tab(id);
         }
         if activate {
             self.focus_tab(space_index, id)?;
@@ -1078,7 +1161,15 @@ impl Workspace {
         use WorkspaceCommand::*;
         let id_of = |(space, _): (usize, usize)| self.spaces[space].meta.id.clone();
         match command {
-            OpenTab { space_id, tab, .. } => {
+            OpenTab { tab, .. } | OpenInCard { tab, .. } => {
+                let space_id = match command {
+                    OpenTab { space_id, .. } => space_id,
+                    OpenInCard { tab_id, .. } => {
+                        let Some(space) = self.space_for_tab(*tab_id) else { return Vec::new() };
+                        &space.meta.id
+                    }
+                    _ => unreachable!(),
+                };
                 let existing = match tab {
                     self::OpenTab::AiDiff { approval_id, .. } => self.find_tab(|kind| {
                         matches!(kind, TabKind::AiDiff { approval_id: candidate, .. } if candidate == approval_id)
@@ -1091,13 +1182,13 @@ impl Workspace {
                 };
                 vec![existing.map_or_else(|| space_id.clone(), id_of)]
             }
-            SwitchSpace { space_id } | FocusTabByIndex { space_id, .. } => vec![space_id.clone()],
+            OpenWorkspace { space_id, .. } | SwitchSpace { space_id } | FocusTabByIndex { space_id, .. } => vec![space_id.clone()],
             RetargetPath { from, env, .. } => {
                 let from = normalize_path(from);
                 self.spaces.iter().filter(|space| {
                     space.meta.env == *env && space.tabs.iter().any(|tab| {
                         matches!(&tab.kind, TabKind::Editor { path, .. } | TabKind::Markdown { path, .. }
-                            if suffix_under(&normalize_path(path), &from).is_some())
+                            if suffix_under(&normalize_path(path), &from, env).is_some())
                     })
                 }).map(|space| space.meta.id.clone()).collect()
             }
@@ -1122,7 +1213,9 @@ impl Workspace {
                 }
                 affected
             }
-            FocusTab { tab_id } | ReorderTabByGap { tab_id, .. } | RenameTab { tab_id, .. } |
+            SplitCard { tab_id, .. } | ResizeCards { tab_id, .. } | CycleCard { tab_id, .. }
+            | SwapCard { tab_id, .. } | MoveToCard { tab_id, .. } |
+            FocusTab { tab_id } | ReorderWorkspaceByGap { tab_id, .. } | ReorderTabByGap { tab_id, .. } | RenameTab { tab_id, .. } |
             PinTab { tab_id } | SetEditorDirty { tab_id, .. } | SetOverrideLanguage { tab_id, .. } |
             SetMarkdownView { tab_id, .. } | SetPreviewUrl { tab_id, .. } =>
                 self.tab_location(*tab_id).map(id_of).into_iter().collect(),
@@ -1171,30 +1264,74 @@ impl Workspace {
                     self.switch_space(&id)?;
                 }
             }
+            OpenWorkspace { space_id, cwd } => {
+                let space = self.space_index(&space_id)?;
+                let tab = self.fresh_terminal(cwd, false, false, false)?;
+                let id = tab.id;
+                self.spaces[space].tabs.push(tab);
+                self.focus_tab(space, id)?;
+                return Ok(Some(id));
+            }
             OpenTab {
                 space_id,
                 tab,
                 activate,
             } => {
                 let space = self.space_index(&space_id)?;
-                return self.open_tab(space, tab, activate).map(Some);
+                return self
+                    .open_tab(space, tab, self.spaces[space].active_tab_id, activate)
+                    .map(Some);
             }
+            OpenInCard { tab_id, tab } => {
+                let space = self.visible_card(tab_id)?;
+                return self.open_tab(space, tab, Some(tab_id), true).map(Some);
+            }
+            SplitCard {
+                tab_id,
+                direction,
+                cwd,
+            } => return self.split_card(tab_id, direction, cwd).map(Some),
+            ResizeCards {
+                tab_id,
+                split_id,
+                ratios,
+            } => self.resize_cards(tab_id, split_id, ratios)?,
+            CycleCard { tab_id, forward } => self.cycle_card(tab_id, forward)?,
+            SwapCard {
+                tab_id,
+                direction,
+                bounds,
+            } => self.swap_card(tab_id, direction, bounds)?,
+            MoveToCard {
+                tab_id,
+                target_tab_id,
+                target_tabs,
+                edge,
+            } => self.move_to_card(tab_id, target_tab_id, &target_tabs, edge)?,
             FocusTab { tab_id } => {
                 let (space, _) = self.tab_location(tab_id)?;
                 self.focus_tab(space, tab_id)?;
             }
             FocusTabByIndex { space_id, index } => {
                 let space = self.space_index(&space_id)?;
-                let tab = self.spaces[space]
-                    .tab_at_index(index as usize)
+                let root = self.spaces[space]
+                    .workspace_roots()
+                    .nth(index as usize)
                     .ok_or(WorkspaceError::UnknownTab)?;
-                self.focus_tab(space, tab.id)?;
+                self.focus_tab(space, self.spaces[space].workspace_selection(root))?;
+            }
+            ReorderWorkspaceByGap { tab_id, gap } => {
+                let (space, _) = self.tab_location(tab_id)?;
+                self.reorder_workspace(space, tab_id, usize::try_from(gap).unwrap_or(0));
             }
             ReorderTabByGap { tab_id, gap } => {
                 let (space, from) = self.tab_location(tab_id)?;
                 let gap = usize::try_from(gap)
                     .unwrap_or(0)
                     .min(self.spaces[space].tabs.len());
+                if self.reorder_local(space, tab_id, gap) {
+                    return Ok(None);
+                }
                 let target = gap - usize::from(gap > from);
                 if target != from {
                     let anchor = self.spaces[space].tabs[target].id;
@@ -1225,13 +1362,21 @@ impl Workspace {
             } => {
                 let (source, tab) = self.tab_location(tab_id)?;
                 let (target, anchor) = self.tab_location(target_tab_id)?;
+                let gap = anchor + usize::from(edge == TabEdge::After);
+                if source == target {
+                    if let Some(group) = self.spaces[source].group(tab_id) {
+                        if group.tabs.contains(&target_tab_id) {
+                            self.reorder_local(source, tab_id, gap);
+                            return Ok(None);
+                        }
+                        self.spaces[source].remove_members(&[tab_id]);
+                        if self.active_id() == Some(&self.spaces[source].meta.id) {
+                            self.spaces[source].warm_visible();
+                        }
+                    }
+                }
                 if tab_id != target_tab_id {
-                    self.move_tab(
-                        source,
-                        tab,
-                        target,
-                        anchor + usize::from(edge == TabEdge::After),
-                    )?;
+                    self.move_tab(source, tab, target, gap)?;
                     self.place_tab_order(tab_id, target_tab_id, edge);
                 }
             }
@@ -1320,7 +1465,7 @@ impl Workspace {
                         &mut tab.kind
                     {
                         let normalized = normalize_path(path);
-                        if let Some(suffix) = suffix_under(&normalized, &from) {
+                        if let Some(suffix) = suffix_under(&normalized, &from, &env) {
                             *path = format!("{to}{suffix}");
                             tab.title = path.rsplit('/').next().unwrap_or(path).to_owned();
                         }
@@ -1409,6 +1554,41 @@ impl Tab {
     }
 }
 
+fn editor_index(space: &Space, path: &str, pin: bool) -> Option<usize> {
+    // A restored workspace can already contain both spellings with different edits.
+    let exact = editor_match(&space.tabs, pin, |candidate| candidate == path);
+    if exact.is_some() || space.meta.env != WorkspaceEnv::Local {
+        return exact;
+    }
+    let (drive, tail) = drive_path(path)?;
+    editor_match(&space.tabs, pin, |candidate| {
+        drive_path(candidate).is_some_and(|(other, rest)| {
+            drive == other && tail.split(['/', '\\']).eq(rest.split(['/', '\\']))
+        })
+    })
+}
+
+fn drive_path(path: &str) -> Option<(u8, &str)> {
+    let [drive, b':', b'/' | b'\\', ..] = path.as_bytes() else {
+        return None;
+    };
+    drive
+        .is_ascii_alphabetic()
+        .then_some((drive.to_ascii_uppercase(), &path[3..]))
+}
+
+fn editor_match(tabs: &[Tab], pin: bool, accepts: impl Fn(&str) -> bool) -> Option<usize> {
+    let mut matches = tabs
+        .iter()
+        .enumerate()
+        .filter(|(_, tab)| matches!(&tab.kind, TabKind::Editor { path, .. } if accepts(path)));
+    if pin {
+        matches.next().map(|(index, _)| index)
+    } else {
+        preferred_match(matches)
+    }
+}
+
 fn preferred_match<'a>(matches: impl Iterator<Item = (usize, &'a Tab)>) -> Option<usize> {
     let mut preview = None;
     for (index, tab) in matches {
@@ -1451,7 +1631,11 @@ fn normalize_path(path: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-fn suffix_under<'a>(path: &'a str, root: &str) -> Option<&'a str> {
+fn suffix_under<'a>(path: &'a str, root: &str, env: &WorkspaceEnv) -> Option<&'a str> {
+    let (path, root) = match (env, drive_path(path), drive_path(root)) {
+        (WorkspaceEnv::Local, Some((a, path)), Some((b, root))) if a == b => (path, root),
+        _ => (path, root),
+    };
     path.strip_prefix(root)
         .filter(|suffix| suffix.is_empty() || suffix.starts_with('/'))
 }

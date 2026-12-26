@@ -10,7 +10,7 @@ struct PathPolicy {
     protected_dirs: Vec<String>,
 }
 
-pub(super) fn readable(path: &Path) -> Result<(), String> {
+pub(in crate::modules) fn readable(path: &Path) -> Result<(), String> {
     if let Some(cache) = dirs::cache_dir() {
         deny_runtime_directory(path, &cache.join("terax"))?;
     }

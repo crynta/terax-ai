@@ -17,7 +17,7 @@ export function ScrollArea(
         tabindex={0}
         {...(props.viewportProps ?? {})}
         class={cn(
-          "size-full overflow-y-auto rounded-[inherit] transition-[color,box-shadow] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1",
+          "size-full overflow-y-auto rounded-[inherit] outline-none",
           props.horizontal ? "overflow-x-auto" : "overflow-x-hidden",
           props.viewportProps?.class,
         )}

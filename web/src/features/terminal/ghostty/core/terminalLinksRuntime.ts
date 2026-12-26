@@ -1,3 +1,4 @@
+import { knownRepository } from "@/features/github/repository";
 import type {
   ActiveTerminalLinks,
   LazyTerminalLinksOptions,
@@ -12,7 +13,10 @@ export function createTerminalLinks(
   options: LazyTerminalLinksOptions,
 ): ActiveTerminalLinks {
   const overlay = new LinkUnderlineOverlay(options.target, options.geometry);
-  const resolver = new ViewportLinkResolver(options.model);
+  const resolver = new ViewportLinkResolver(options.model, () => {
+    const folder = options.folder?.();
+    return folder ? knownRepository(folder) : undefined;
+  });
   const interaction = new TerminalLinkInteraction({
     target: options.target,
     keyTarget: options.keyTarget,
@@ -27,11 +31,8 @@ export function createTerminalLinks(
         options.model.rows,
       );
     },
-    // The scrollbar owns its pointer, and so does an application that tracks
-    // the mouse unless Shift is held.
-    blocked: (shift, target) =>
-      (target instanceof Node && options.scrollbar.contains(target)) ||
-      (options.model.modes().mouseTracking && !shift),
+    blocked: (_, target) =>
+      target instanceof Node && options.scrollbar.contains(target),
     hitAt: (cell) => resolver.at(cell.row, cell.column),
     overlay,
     setPointerCursor: (pointer) => {

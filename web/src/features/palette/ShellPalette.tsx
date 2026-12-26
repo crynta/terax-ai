@@ -7,6 +7,7 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { Dialog } from "@/ui/dialog";
+import { errorText } from "@/core/errorText";
 import { FileIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
 import "@/ui/scroll-area.css";
@@ -29,6 +30,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { paletteItems } from "@/features/github/paletteItems";
 import { FilePath } from "./FilePath";
 import { cancelPaletteQuery, queryPalette } from "./query";
 
@@ -48,6 +50,8 @@ type Props = {
   initialMode: "commands" | "files" | "content";
   actions: readonly PaletteAction[];
   root: string | null;
+  /** The folder on screen. Its repository on GitHub is searched too. */
+  folder?: string | null;
   env: WorkspaceEnv;
   showHidden: boolean;
   themes?: readonly PaletteTheme[];
@@ -86,6 +90,7 @@ type CachedResult = {
 };
 
 const COMMAND_GROUPS = [
+  "Sessions",
   "General",
   "Spaces",
   "Tabs",
@@ -98,10 +103,10 @@ const COMMAND_GROUPS = [
 const PLACEHOLDER = {
   commands: "Type a command, / for files, > for history, # to find in files",
   help: "Type a command, / for files, > for history, # to find in files",
-  files: "Go to file... (add :line to jump)",
-  content: "Find text in files...",
-  history: "Search command history...",
-  themes: "Search themes...",
+  files: "Go to file… (add :line to jump)",
+  content: "Find text in files…",
+  history: "Search command history…",
+  themes: "Search themes…",
 };
 
 function searchMode(query: string, base: PaletteBase, page: PalettePage) {
@@ -124,7 +129,10 @@ export function ShellPalette(props: Props) {
   const [results, setResults] = createSignal<
     Partial<Record<SearchMode, CachedResult>>
   >({});
-  const [failedRequest, setFailedRequest] = createSignal<object>();
+  const [failure, setFailure] = createSignal<{
+    request: object;
+    reason: string;
+  }>();
   let input: HTMLInputElement | undefined;
   let previousMode = untrack(() => props.initialMode);
   createEffect(
@@ -163,7 +171,9 @@ export function ShellPalette(props: Props) {
     if (action.id === "theme.pick") return changePage("themes");
     if (action.id === "search.content") return setQuery("#");
     if (action.id === "history.open") return setQuery(">");
-    void commands.paletteRecordUse(action.id).catch(() => {});
+    // Sessions have an order of their own and would push commands out.
+    if (!action.id.startsWith("session:"))
+      void commands.paletteRecordUse(action.id).catch(() => {});
     closeThen(action.run);
   }
 
@@ -245,7 +255,7 @@ export function ShellPalette(props: Props) {
 
   const failed = () => {
     const current = request();
-    return current !== undefined && failedRequest() === current;
+    return current !== undefined && failure()?.request === current;
   };
 
   let inFlight: object | undefined;
@@ -271,8 +281,9 @@ export function ShellPalette(props: Props) {
               result,
             },
           }));
-      } catch {
-        if (active) setFailedRequest(requested);
+      } catch (error) {
+        if (active)
+          setFailure({ request: requested, reason: errorText(error) });
       } finally {
         if (inFlight === requested) inFlight = undefined;
       }
@@ -289,13 +300,20 @@ export function ShellPalette(props: Props) {
     };
   });
 
-  const groups = createMemo<readonly Group[]>(() => {
+  const items = paletteItems({
+    query: () =>
+      mode() === "commands" || mode() === "content" ? query() : undefined,
+    folder: () => props.folder,
+    env: () => props.env,
+    close: closeThen,
+  });
+  const searched = createMemo<readonly Group[]>(() => {
     const currentMode = mode();
     const cached = results()[currentMode];
     const rows = cached?.scope === scopeKey() ? cached.result : undefined;
     const error: Group = {
       key: "error",
-      status: "Search failed",
+      status: `Search failed: ${failure()?.reason}`,
       rows: [
         {
           id: "retry",
@@ -321,13 +339,18 @@ export function ShellPalette(props: Props) {
             select: action.disabledReason ? undefined : () => runAction(action),
             content: () => (
               <>
-                <Show when={action.icon}>
+                <Show
+                  when={action.icon}
+                  fallback={<span class="size-4 shrink-0" />}
+                >
                   {(icon) => <PaletteIcon icon={icon()} />}
                 </Show>
                 <span class="truncate">{action.title}</span>
                 <Show when={right}>
                   <Shortcut
-                    class={action.disabledReason ? "tracking-normal" : ""}
+                    class={
+                      right === action.shortcutLabel ? "" : "tracking-normal"
+                    }
                   >
                     {right}
                   </Shortcut>
@@ -369,6 +392,7 @@ export function ShellPalette(props: Props) {
               theme: id,
               content: () => (
                 <>
+                  <span class="size-4 shrink-0" />
                   <span class="truncate">{theme.name}</span>
                   <Show when={props.themeId === id}>
                     <PaletteIcon
@@ -409,7 +433,7 @@ export function ShellPalette(props: Props) {
                 ? query().slice(1)
                 : query()
               ).trim()
-                ? "Searching..."
+                ? "Searching…"
                 : undefined,
             },
           ];
@@ -449,7 +473,9 @@ export function ShellPalette(props: Props) {
       case "content": {
         const heading = "Contents";
         if (!props.root)
-          return [{ heading, rows: [], status: "No workspace root" }];
+          return [
+            { heading, rows: [], status: "Open a folder to search its files" },
+          ];
         if (query().slice(1).trim().length < 2)
           return [{ heading, rows: [], status: "Type at least 2 characters" }];
         if (failed()) return [{ ...error, heading }];
@@ -485,7 +511,7 @@ export function ShellPalette(props: Props) {
               ? undefined
               : rows
                 ? "No matches"
-                : "Searching...",
+                : "Searching…",
           },
         ];
       }
@@ -522,7 +548,7 @@ export function ShellPalette(props: Props) {
               ? undefined
               : rows
                 ? "No history"
-                : "Searching...",
+                : "Searching…",
           },
         ];
       }
@@ -552,6 +578,13 @@ export function ShellPalette(props: Props) {
           },
         ];
     }
+  });
+
+  const groups = createMemo<readonly Group[]>(() => {
+    const own = searched();
+    const found = items();
+    if (!found) return own;
+    return found.first ? [found.group, ...own] : [...own, found.group];
   });
 
   const selectable = createMemo(() =>
@@ -601,7 +634,11 @@ export function ShellPalette(props: Props) {
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
-      if (failed() || results()[mode()]?.request === request()) {
+      if (
+        failed() ||
+        results()[mode()]?.request === request() ||
+        active()?.id.startsWith("github:")
+      ) {
         active()?.select?.(event.metaKey || event.ctrlKey);
       }
       return;
@@ -662,7 +699,7 @@ export function ShellPalette(props: Props) {
         }
       }}
       onKeyDown={keyDown}
-      class="w-[min(680px,calc(100vw-32px))] max-w-none overflow-hidden p-0 sm:max-w-none"
+      class="top-[max(16px,calc(50vh-236px))] w-[min(680px,calc(100vw-32px))] max-w-none translate-y-0 overflow-hidden p-0 sm:max-w-none"
     >
       <div class="flex flex-col overflow-hidden rounded-4xl p-1">
         <div class="p-1 pb-0">
@@ -697,7 +734,9 @@ export function ShellPalette(props: Props) {
           aria-label="Results"
           class={[
             "scroll-py-1 overflow-x-hidden overflow-y-auto pr-3",
-            mode() === "files" ? "h-[372px]" : "max-h-[420px]",
+            mode() === "files"
+              ? "h-[min(372px,calc(100vh-120px))]"
+              : "max-h-[min(420px,calc(100vh-88px))]",
           ]}
         >
           <For each={groups()} keyed={(group) => group.key ?? group.heading}>
@@ -819,7 +858,7 @@ function Shortcut(props: { class?: string; children: JSX.Element }) {
   return (
     <span
       class={[
-        "ml-auto text-xs text-muted-foreground group-aria-selected/command-item:text-foreground",
+        "ml-auto max-w-[50%] shrink-0 truncate pl-3 text-xs text-muted-foreground group-aria-selected/command-item:text-foreground",
         props.class || "tracking-widest",
       ]}
     >
