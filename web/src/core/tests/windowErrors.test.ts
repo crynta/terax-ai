@@ -102,13 +102,44 @@ describe("release logs", () => {
     ]);
   });
 
-  it("redacts adjacent URLs independently and keeps the response status", async () => {
-    const message =
-      'https://a.test/x,https://user:pass@b.test/y https://a.test/?q=1,https://b.test/y "https://a.test/?q=2",status=500';
+  it.each(["", ",", ";", "|"])(
+    "redacts both URLs separated by %j",
+    async (separator) => {
+      const message = `https://a.test/x${separator}https://user:pass@b.test/y?q=1`;
+      window.dispatchEvent(new ErrorEvent("error", { message }));
+      await vi.dynamicImportSettled();
+      expect(error).toHaveBeenCalledWith(
+        `[webview] error: https://a.test/x${separator}https://[redacted]@b.test/y?[redacted]`,
+      );
+    },
+  );
+
+  it.each([
+    [
+      "https://a.test/?q=1,https://b.test/y",
+      "https://a.test/?[redacted],https://b.test/y",
+    ],
+    [
+      '"https://a.test/?q=2",status=500',
+      '"https://a.test/?[redacted]",status=500',
+    ],
+    [
+      '"https://a.test/?q="part",token=private"',
+      '"https://a.test/?[redacted]"',
+    ],
+  ])("redacts query text in %s", async (message, expected) => {
     window.dispatchEvent(new ErrorEvent("error", { message }));
     await vi.dynamicImportSettled();
+    expect(error).toHaveBeenCalledWith(`[webview] error: ${expected}`);
+  });
+
+  it("keeps a WebKit frame when its path contains the error message", async () => {
+    const failure = new Error("app");
+    failure.stack = "load@https://example.test/app.js?v=1:10:5";
+    window.dispatchEvent(new ErrorEvent("error", { error: failure }));
+    await vi.dynamicImportSettled();
     expect(error).toHaveBeenCalledWith(
-      '[webview] error: https://a.test/x,https://[redacted]@b.test/y https://a.test/?[redacted],https://b.test/y "https://a.test/?[redacted]",status=500',
+      "[webview] error: load@https://example.test/app.js?[redacted]:10:5",
     );
   });
 });
