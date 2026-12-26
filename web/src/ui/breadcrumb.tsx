@@ -1,7 +1,5 @@
 import { Icon } from "@/ui/Icon";
-import {
-  ArrowRight01Icon,
-} from "@hugeicons/core-free-icons";
+import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import { cn } from "@/core/utils";
 import { dynamic, type JSX } from "@solidjs/web";
 import { omit } from "solid-js";
@@ -24,7 +22,7 @@ function BreadcrumbList(props: JSX.IntrinsicElements["ol"]) {
     <ol
       data-slot="breadcrumb-list"
       class={cn(
-        "flex flex-nowrap items-center w-full whitespace-nowrap overflow-x-auto gap-1.5 text-sm text-muted-foreground sm:gap-2.5",
+        "flex flex-nowrap items-center w-full fade-x whitespace-nowrap overflow-x-auto gap-1.5 text-sm text-muted-foreground sm:gap-2.5",
         props.class,
       )}
       {...rest}
@@ -92,4 +90,11 @@ function BreadcrumbSeparator(props: JSX.IntrinsicElements["li"]) {
   );
 }
 
-export { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator };
+export {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+};

@@ -1,3 +1,253 @@
 [data-pane-hidden="true"] {
   display: none !important;
 }
+
+/* Spend the tab's outer padding on the individual terminal edges instead. */
+.card-body > [data-pane-split] {
+  position: absolute;
+  inset: 0;
+}
+
+[data-pane-split] [data-pane-leaf] {
+  padding: 3px 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--pane-radius);
+  /* The panel clips this fill to the corners. The shared canvas shows through. */
+  box-shadow: 0 0 0 var(--pane-radius) var(--frame);
+  transition: border-color var(--dur-fast) var(--ease-soft);
+}
+
+[data-pane-split] [data-pane-focused] {
+  border-color: color-mix(in srgb, var(--foreground) 34%, transparent);
+}
+
+.pane-divider[aria-orientation="vertical"] {
+  width: 5px;
+  border-inline: 2px solid var(--frame);
+}
+
+.pane-divider[aria-orientation="horizontal"] {
+  height: 5px;
+  border-block: 2px solid var(--frame);
+}
+
+.workspace-surface {
+  --card-bar: 32px;
+  --gutter: 3px;
+  overflow: hidden;
+  border-radius: var(--pane-radius);
+  background: var(--background);
+}
+
+[data-terminal-stack][data-zen] { --card-bar: 0px; }
+[data-zen] .card-header { display: none; }
+
+.workspace-card, .card-content {
+  position:absolute;
+  box-sizing:border-box;
+  overflow:hidden;
+}
+.workspace-card {
+  pointer-events:none;
+  z-index: 3;
+  border:1px solid var(--border);
+  border-radius:var(--pane-radius);
+  box-shadow:0 0 0 var(--pane-radius) var(--frame);
+  clip-path:inset(calc(-1 * var(--gutter)));
+  transition: border-color var(--dur-fast) var(--ease-soft);
+  container-type:inline-size;
+}
+[data-multiple] .workspace-card[data-current] {
+  border-color:color-mix(in srgb,var(--foreground) 34%,var(--background));
+}
+[data-multiple] .workspace-card, [data-multiple] .card-content {
+  margin:var(--gutter);
+}
+[data-multiple][data-terminal-stack] {
+  margin:calc(-1 * var(--gutter));
+}
+/* Shows where a dragged tab lands. Only the inset changes between edges. */
+.workspace-card::after {
+  content:"";
+  position:absolute;
+  inset:3px;
+  z-index:4;
+  border-radius:calc(var(--pane-radius) - 3px);
+  border:1px solid color-mix(in srgb,var(--foreground) 26%,transparent);
+  background:color-mix(in srgb,var(--foreground) 9%,transparent);
+  opacity:0;
+  transition:inset var(--dur-fast) var(--ease-premium),opacity var(--dur-fast);
+}
+.workspace-card[data-drop-card]::after { opacity:1; }
+.workspace-card[data-drop-card=left]::after { inset:3px 50% 3px 3px; }
+.workspace-card[data-drop-card=right]::after { inset:3px 3px 3px 50%; }
+.workspace-card[data-drop-card=up]::after { inset:3px 3px 50%; }
+.workspace-card[data-drop-card=down]::after { inset:50% 3px 3px; }
+.card-content {
+  padding:var(--card-bar) 1px 1px;
+  border-radius:var(--pane-radius);
+}
+.card-body {
+  position:relative;
+  height:100%;
+  width:100%;
+  background:var(--background);
+  overflow:hidden;
+}
+.card-terminal {
+  padding: 8px 12px;
+  background:transparent;
+}
+.card-header {
+  display:flex;
+  align-items:center;
+  gap:2px;
+  min-width:0;
+  height:calc(var(--card-bar) - 1px);
+  padding:0 5px;
+  pointer-events:auto;
+  background:var(--background);
+}
+.card-header[data-many] { box-shadow:inset 0 -1px var(--border); }
+.card-header > div:first-child {
+  flex:1;
+  min-width:0;
+  height:100%;
+}
+.card-header > div:first-child > :has([role=tablist]) { height:100%; }
+/* Titles share the room there is, short ones first, then scroll. */
+.card-header [role=tablist] { max-width:100%; height:100%; }
+.card-header [data-tab-id] { flex:1 1 0; min-width:5rem; max-width:max-content; }
+.card-header .tab-close {
+  position:absolute;
+  right:0;
+  margin:0;
+  background:var(--background);
+}
+.card-header [data-tab-id]:is(:hover,:focus-within) .tab-close { opacity:1; }
+.card-header:not([data-many]) [data-tab-id] { min-width:0; }
+.card-header [role=tab] { max-width:none; }
+.card-header [role=tab] > span.relative { flex-shrink:0; }
+[data-multiple] .workspace-card:not([data-current]) [aria-selected=true] {
+  color:var(--muted-foreground);
+}
+.tab-line {
+  position:absolute;
+  bottom:0;
+  left:0;
+  height:1px;
+  pointer-events:none;
+  background:var(--foreground);
+}
+.card-header:not([data-many]) .tab-line { display:none; }
+[data-multiple] .workspace-card:not([data-current]) .tab-line {
+  background:var(--muted-foreground);
+}
+.card-tools {
+  display:flex;
+  gap:2px;
+  opacity:0;
+  transition:opacity var(--dur-fast);
+}
+.card-header:hover .card-tools,
+.card-tools:focus-within,
+.card-tools[data-maximized] { opacity:1; }
+@media (hover:none) { .card-tools { opacity:1; } }
+.card-action {
+  flex:none;
+  display:grid;
+  place-items:center;
+  width:26px;
+  height:26px;
+  cursor:pointer;
+  border-radius:var(--radius-md);
+  color:var(--muted-foreground);
+  transition:color var(--dur-fast),background-color var(--dur-fast);
+}
+.card-action:hover,.card-action[aria-expanded=true]{
+  background:var(--accent);
+  color:var(--foreground);
+}
+.card-divider{
+  position:absolute;
+  touch-action:none;
+  z-index:5;
+  user-select:none;
+}
+.card-divider[aria-orientation=vertical]{
+  cursor:col-resize;
+  min-width:12px;
+  transform:translateX(-50%);
+}
+.card-divider[aria-orientation=horizontal]{
+  cursor:row-resize;
+  min-height:12px;
+  transform:translateY(-50%);
+}
+.card-divider::after{
+  position:absolute;
+  content:"";
+  border-radius:3px;
+  transition:background var(--dur-fast);
+}
+.card-divider[aria-orientation=vertical]::after{inset:5px 5px;}
+.card-divider[aria-orientation=horizontal]::after{inset:5px;}
+.card-divider:is(:hover,:focus-visible,:active)::after{ background:var(--muted-foreground); }
+.card-divider:focus-visible {outline:none;}
+.legacy-pane-tools {
+  display:flex;
+  position:absolute;
+  top:4px;
+  right:4px;
+  background:var(--background);
+  border-radius:var(--radius-md);
+  opacity:0;
+}
+[data-pane-leaf]:hover .legacy-pane-tools,.legacy-pane-tools:focus-within { opacity:1; }
+/* Splits stay on their shortcuts and in the tab menu when a card is narrow. */
+@container (max-width: 360px){
+  .card-header { padding-inline:3px; gap:0; }
+  .card-action { width:22px; }
+  [data-multiple] .card-tools > :not(:last-child) { display:none; }
+}
+
+/* A strip that scrolls sideways fades where there is more. Where it all fits
+   the timeline is inactive, and nothing fades. */
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@supports (animation-timeline: scroll(self inline)) {
+  .fade-x {
+    scroll-padding-inline: 20px;
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 var(--fade-start) calc(100% - var(--fade-end)),
+      transparent
+    );
+    animation: fade-x linear;
+    animation-timeline: scroll(self inline);
+  }
+}
+@keyframes fade-x {
+  from {
+    --fade-start: 0px;
+    --fade-end: 20px;
+  }
+  15%,
+  85% {
+    --fade-start: 20px;
+    --fade-end: 20px;
+  }
+  to {
+    --fade-start: 20px;
+    --fade-end: 0px;
+  }
+}

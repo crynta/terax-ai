@@ -1,3 +1,4 @@
+mod instance;
 pub mod modules;
 
 #[cfg(target_os = "macos")]
@@ -16,6 +17,7 @@ use terax_state::settings_store::SettingsStore;
 #[derive(Default)]
 struct LaunchInbox {
     pending: LaunchTarget,
+    forwarded: Vec<LaunchTarget>,
     owner: LaunchOwner,
 }
 
@@ -28,7 +30,6 @@ enum LaunchOwner {
 }
 
 impl LaunchInbox {
-    #[cfg(target_os = "macos")]
     fn opened(&mut self, target: &LaunchTarget) {
         self.pending.dir.clone_from(&target.dir);
         if self.owner == LaunchOwner::Legacy {
@@ -66,7 +67,8 @@ enum LaunchEntry {
     File(PathBuf),
 }
 
-#[derive(Default, Debug, PartialEq)]
+#[derive(Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LaunchTarget {
     dir: Option<String>,
     files: Vec<String>,
@@ -101,6 +103,18 @@ fn resolve_launch_target(entries: Vec<LaunchEntry>) -> LaunchTarget {
 
 fn parse_launch_target() -> LaunchTarget {
     resolve_launch_target(launch_entries(std::env::args_os().skip(1)))
+}
+
+#[cfg(target_os = "macos")]
+fn opened_files(urls: Vec<tauri::Url>) -> LaunchTarget {
+    resolve_launch_target(
+        urls.into_iter()
+            .filter_map(|u| u.to_file_path().ok())
+            .filter_map(|p| std::fs::canonicalize(p).ok())
+            .filter(|p| p.is_file())
+            .map(LaunchEntry::File)
+            .collect(),
+    )
 }
 
 fn launch_entries(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<LaunchEntry> {
@@ -242,8 +256,32 @@ command_group!(
         modules::workspace_state::workspace_close_plan,
         modules::workspace_state::workspace_close,
         modules::workspace_state::workspace_flush,
+        modules::attention::attention_seen,
+        modules::attention::attention_skip,
+        modules::attention::attention_undo,
+        modules::attention::attention_dismiss,
+        modules::attention::attention_mute,
+        modules::orchestration::background::background_decide,
+        modules::orchestration::background::background_revoke,
+        modules::orchestration::orch_start,
+        modules::orchestration::orch_send,
+        modules::orchestration::orch_stop,
+        modules::orchestration::orch_read,
+        modules::orchestration::orch_remove,
+        modules::orchestration::orch_answer_prompt,
+        modules::orchestration::orch_open_terminal,
+        modules::found::workspace_project_icon,
+        modules::found::agent_sessions_watch,
+        modules::found::agent_sessions_more,
+        modules::found::agent_sessions_search,
+        modules::found::agent_sessions_more_for,
+        modules::found::agent_session_open,
+        modules::found::returned::agent_returned,
+        modules::found::returned::agent_returned_open,
+        modules::found::returned::agent_returned_forget,
+        modules::notices::notice_dismiss,
+        modules::orchestration::orch_continue,
         modules::agent_state::agent_focus,
-        modules::agent_state::agent_acknowledge,
         modules::explorer::explorer_open,
         modules::explorer::explorer_set_expanded,
         modules::explorer::explorer_refresh,
@@ -268,6 +306,7 @@ command_group!(
         modules::palette::palette_migrate_legacy,
         modules::updater::updater_check_now,
         modules::updater::updater_download_and_install,
+        modules::updater::updater_restart_now,
         modules::updater::updater_dismiss,
         modules::state_stream::state_subscribe,
         modules::state_stream::state_unsubscribe,
@@ -279,6 +318,9 @@ command_group!(
         pty::pty_close_all,
         pty::pty_has_foreground_process,
         pty::pty_has_foreground_job,
+        pty::voice_key::voice_key_start,
+        pty::voice_key::voice_key_stop,
+        pty::voice_key::voice_key_ended,
         pty::pty_shell_name,
         pty::pty_session_shell,
         pty::pty_list_shells,
@@ -303,6 +345,7 @@ command_group!(
         fs::mutate::fs_delete_batch,
         fs::copy::fs_copy,
         fs::clipboard::fs_clipboard_paths,
+        fs::dropped::terminal_drop_paths,
         fs::watch::fs_watch_add,
         fs::watch::fs_watch_remove,
         lsp::lsp_detect,
@@ -359,6 +402,20 @@ command_group!(
         git::commands_review::git_branch_create,
         git::commands_review::git_branch_rename,
         git::commands_review::git_upstream_info,
+        modules::github::commands::github_repository,
+        modules::github::commands::github_item,
+        modules::github::commands::github_files,
+        modules::github::commands::github_mine,
+        modules::github::commands::github_search,
+        modules::github::commands::github_merge,
+        modules::turns::commands::review_page,
+        modules::turns::commands::review_files,
+        modules::turns::commands::review_lines,
+        modules::turns::commands::review_picture,
+        modules::turns::commands::review_mark_reviewed,
+        modules::turns::commands::review_undo,
+        modules::turns::commands::review_restore_preview,
+        modules::turns::commands::review_restore,
         git::commands_review::git_watch,
         git::commands_review::git_unwatch,
         shell::shell_run_command,
@@ -438,6 +495,8 @@ command_group!(
     settings_handler,
     settings_commands,
     [
+        agent::setup::settings_agent_setup,
+        agent::status_line::settings_claude_status_line,
         modules::settings::library::settings_assistant_library,
         modules::settings::settings_edit_endpoint,
         modules::secrets::settings_key_masks::<tauri::Wry>,
@@ -482,9 +541,23 @@ pub fn run() {
         }
     }
 
-    modules::runtime::install();
-
+    let context = app_context();
+    #[cfg(feature = "bench")]
+    modules::bench::guard_identifier(&context.config().identifier).expect("isolated app lab");
     let launch = parse_launch_target();
+    let Some((_data_lock, context)) = instance::enter(context, &launch) else {
+        return;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        // Disable press-and-hold so key repeat works in the terminal.
+        use objc2_foundation::{ns_string, NSUserDefaults};
+        unsafe {
+            let defaults = NSUserDefaults::standardUserDefaults();
+            let _: () = objc2::msg_send![&defaults, setBool: false, forKey: ns_string!("ApplePressAndHoldEnabled")];
+        }
+    }
+    modules::runtime::install();
     let cli_dir = launch.dir.clone();
     workspace::init_launch_cwd(cli_dir.as_deref());
     let control_state = control::ControlState::default();
@@ -505,7 +578,6 @@ pub fn run() {
         modules::ai_sessions::ai_session_save,
     ];
 
-    let context = app_context();
     let secrets_state = secrets::SecretsState::new(&context.config().identifier);
     let builder = tauri::Builder::default();
     #[cfg(feature = "native-vt")]
@@ -594,6 +666,32 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
             modules::updater::initialize(_app.handle());
+            modules::notices::install(
+                _app.state::<modules::state_stream::StateStream>()
+                    .publisher(),
+            );
+            _app.state::<modules::state_stream::StateStream>()
+                .attention
+                .open(_app.path().app_data_dir()?);
+            _app.state::<modules::state_stream::StateStream>()
+                .found
+                .open_reports(&_app.path().app_data_dir()?);
+            fs::dropped::sweep(_app.handle());
+            // Windows has no number on its taskbar, and Linux only some desktops.
+            #[cfg(target_os = "macos")]
+            {
+                let handle = _app.handle().clone();
+                _app.state::<modules::state_stream::StateStream>()
+                    .attention
+                    .badge(move |count| {
+                        if let Some(main) = handle.get_webview_window("main") {
+                            let _ = main.set_badge_count((count > 0).then_some(count as i64));
+                        }
+                    });
+            }
+            _app.state::<modules::state_stream::StateStream>()
+                .turns
+                .start(_app.handle().clone());
             modules::agent_state::initialize(&_app.state::<modules::state_stream::StateStream>());
             if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
                 log::warn!("could not start Terax control server: {error}");
@@ -615,9 +713,11 @@ pub fn run() {
         .manage(modules::updater::Updater::default())
         .manage(modules::palette::PaletteState::default())
         .manage(modules::agent_state::AgentService::default())
+        .manage(modules::orchestration::Service::default())
         .manage(pty::PtyState::default())
         .manage(modules::explorer::ExplorerState::default())
         .manage(modules::scm::ScmState::default())
+        .manage(modules::github::Github::default())
         .manage(modules::state_stream::StateStream::default())
         .manage(net::AiStreamState::default())
         .manage(modules::ai::RuntimeState::default())
@@ -664,9 +764,11 @@ pub fn run() {
                 | "ai_complete_inline"
                 | "ai_voice_status"
                 | "ai_transcribe_voice" => chat_handler(invoke),
-                "settings_assistant_library" | "settings_edit_endpoint" | "settings_key_masks" => {
-                    settings_handler(invoke)
-                }
+                "settings_agent_setup"
+                | "settings_claude_status_line"
+                | "settings_assistant_library"
+                | "settings_edit_endpoint"
+                | "settings_key_masks" => settings_handler(invoke),
                 "fs_read_editor_file" | "fs_save_editor_file" | "fs_save_file_as" | "lsp_probe" => {
                     editor_handler(invoke)
                 }
@@ -689,6 +791,10 @@ pub fn run() {
                     event: tauri::WindowEvent::Destroyed,
                     ..
                 } => {
+                    // A CloseRequested can still be cancelled. Destruction of
+                    // main commits the quit, before any PTY teardown callback.
+                    app.state::<modules::orchestration::Service>()
+                        .destroyed(&label);
                     app.state::<modules::palette::PaletteState>().close(&label);
                     if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
                         state.close(&label, app);
@@ -714,16 +820,15 @@ pub fn run() {
                 }
                 // Servers exit on stdin EOF, but destructors are not guaranteed
                 // on process exit; kill explicitly.
+                tauri::RunEvent::ExitRequested { .. } => {
+                    app.state::<modules::orchestration::Service>().leaving()
+                }
                 tauri::RunEvent::Exit => {
-                    if let Err(e) = app
-                        .state::<modules::workspace_state::WorkspaceService>()
-                        .flush()
-                    {
-                        log::error!("Could not save workspace on exit: {e}");
-                    }
+                    app.state::<modules::orchestration::Service>().leaving();
+                    save_everything(app);
                     if let Some(store) = app.try_state::<SettingsStore>() {
                         if let Err(error) = store.close() {
-                            log::error!("Could not flush settings on exit: {error}");
+                            log::error!("Could not close settings on exit: {error}");
                         }
                     }
                     #[cfg(target_os = "macos")]
@@ -741,14 +846,7 @@ pub fn run() {
                 // defeat openFileTab's path dedupe against a CLI launch.
                 #[cfg(target_os = "macos")]
                 tauri::RunEvent::Opened { urls } => {
-                    let entries = urls
-                        .iter()
-                        .filter_map(|u| u.to_file_path().ok())
-                        .filter_map(|p| std::fs::canonicalize(p).ok())
-                        .filter(|p| p.is_file())
-                        .map(LaunchEntry::File)
-                        .collect();
-                    let target = resolve_launch_target(entries);
+                    let target = opened_files(urls);
                     if target.files.is_empty() {
                         return;
                     }
@@ -776,6 +874,23 @@ pub fn run() {
                 _ => {}
             }
         });
+}
+
+/// Write what is still waiting for its next save. The app may go on after it.
+pub(crate) fn save_everything(app: &tauri::AppHandle) {
+    let attention = &app.state::<modules::state_stream::StateStream>().attention;
+    if let Err(e) = attention.flush() {
+        log::error!("{e}");
+    }
+    let workspace = app.state::<modules::workspace_state::WorkspaceService>();
+    if let Err(e) = workspace.flush() {
+        log::error!("Could not save the workspace: {e}");
+    }
+    if let Some(store) = app.try_state::<SettingsStore>() {
+        if let Err(e) = store.flush() {
+            log::error!("Could not save settings: {e}");
+        }
+    }
 }
 
 #[cfg(all(test, windows))]

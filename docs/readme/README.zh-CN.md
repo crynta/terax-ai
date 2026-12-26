@@ -2,7 +2,7 @@
   <img src="../../public/logo.png" width="144" height="144" alt="Terax" />
   <h1>Terax</h1>
 
-  <p><strong>轻量、终端优先的 AI 原生开发工作区。</strong></p>
+  <p><strong>快速、终端优先的智能体开发环境（ADE）。</strong></p>
 
   <p>
     <a href="https://terax.app">网站</a>
@@ -37,32 +37,49 @@
 
 ---
 
-Terax 是一个轻量、开源、终端优先的 AI 原生开发环境（ADE），基于 Tauri 2 + Rust 和 React 19 构建。它内置原生 PTY 后端与 WebGL 渲染器、使用你自己的密钥或完全本地模型运行的智能体 AI 侧边栏，以及代码编辑器、文件浏览器、带 Git 图的源代码管理和网页预览面板。磁盘占用约 7-8 MB。无遥测。无需账户。
+Terax 是一个开源终端，让你同时与多个编码智能体协作，并且仍然清楚代码里发生了什么。Claude Code 和 Codex 在其中按原样运行，可以互相交接工作，它们的改动就在终端旁边审查。周围还有：代码编辑器、文件浏览器、带提交图的 Git、拉取请求、网页预览，以及使用你自己的密钥或本地模型运行的助手。基于 Tauri 2、Rust 和 Solid 2 构建，原生 Ghostty 终端由 WebGPU 绘制。磁盘占用约 25 MB。无遥测。无需账户。
 
-## 截图
+<p align="center">
+  <img src="agents.png" alt="中间是 Claude Code，左侧是它启动的智能体，右侧是它的改动，其中一行带有评论" />
+</p>
+<p align="center"><sub>协同工作的智能体，改动就在终端旁边</sub></p>
 
 <table>
   <tr>
-    <td align="center"><img src="../web-preview.png" alt="网页预览" /><br/><sub>本地开发服务器网页预览</sub></td>
-    <td align="center"><img src="../ai-workflow.png" alt="AI 窗口" /><br/><sub>在代码编辑器中显示编辑差异的智能体 AI 工作流</sub></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="../themes.png" alt="主题和背景图" style="margin-top: 12px;"/><br/><sub>自定义主题、预设和背景图</sub></td>
-    <td align="center"><img src="../source-control.png" alt="源代码管理和 Git 图" style="margin-top: 12px;"/><br/><sub>带历史 Git 图的源代码管理面板</sub></td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center"><img src="../terminal.png" alt="终端" style="border-radius: 4px; margin-top: 12px;" /><br/><sub>基于块的 WebGL 终端，配有类似编辑器的输入面板</sub></td>
+    <td align="center" width="50%"><img src="editor.png" alt="文件浏览器、终端和代码编辑器并排显示" /><br/><sub>文件、终端和编辑器并排显示</sub></td>
+    <td align="center" width="50%"><img src="preview.png" alt="Claude Code 旁边是本地网站的网页预览" /><br/><sub>用网页预览查看智能体构建的内容</sub></td>
   </tr>
 </table>
 
+<p align="center">
+  <img src="themes.png" alt="同一个 Terax 窗口的六种主题" />
+</p>
+<p align="center"><sub>16 种主题，或你自己的主题</sub></p>
+
 ## 功能
+
+### 智能体
+
+- 所有 Claude Code 和 Codex 会话汇总在一个列表中，按项目分组，支持搜索。在别处启动的会话也包括在内。点击一下即可继续。
+- Claude Code 和 Codex 可以把对方作为真正的会话启动，交接工作并汇报结果。任何一个会话你都可以打开并接手。worker 获得的权限永远不会超过启动它的会话。（原生 Windows 上暂不支持。）
+- 通知铃铛汇集需要你处理的事项，以及你离开期间发生的事情。
+- 窗口底部显示模型、上下文和你订阅套餐的用量限制。
+- 一个界面即可完成两者的设置，显示它修改的每一行，并且只在你按下按钮后才写入。
+
+### 审查
+
+- 在终端旁边查看自你上次查看以来、某一轮中、未提交的或整个分支上的改动。
+- 跟随智能体的工作过程，在它编写代码的同时阅读代码。
+- 对某一行添加评论并发送给智能体、撤销某一处改动，或回到某一轮之前的状态。
 
 ### 终端
 
-- 使用 WebGL 渲染器的 xterm.js，支持多标签和后台流式输出
-- GPU 加速的块式终端，提供类似编辑器的命令输入
+- 原生 libghostty-vt，支持 WebGPU 渲染、WebGL 回退和后台流式输出
+- 通过 Kitty 图形协议在终端中显示图片
+- 在提示符处语音听写。在 Claude Code 中使用的是 Claude 自带的语音功能。
+- 可选的命令块，提供类似编辑器的输入
 - 通过 `portable-pty` 提供原生 PTY 后端（zsh、bash、pwsh、fish、cmd）
-- 水平和垂直拆分面板
+- 拆分面板（水平和垂直）
 - 内联搜索、链接检测和真彩色
 - 将文件从浏览器或桌面拖入终端，自动转换为适合 Shell 的安全引用路径
 - Windows 上的逐标签工作区环境（本地或任意已安装的 WSL 发行版）
@@ -82,6 +99,8 @@ Terax 是一个轻量、开源、终端优先的 AI 原生开发环境（ADE）�
 
 - 暂存或取消暂存代码块、提交（Cmd+Enter / Ctrl+Enter）、支持感知上游分支的推送
 - 分支显示，包括分离 HEAD 状态
+- 在一处创建、切换和删除分支与 worktree。包含自身工作内容的 worktree 绝不会被悄悄删除。
+- 通过你自己的 `gh` 阅读、搜索、审查和合并拉取请求，并阅读 Issue
 - 带真实提交图的 Git 历史面板（为合并和分支渲染轨道）
 - 提交搜索与筛选，可点击跳转到远程提交页面
 
@@ -99,8 +118,8 @@ Terax 是一个轻量、开源、终端优先的 AI 原生开发环境（ADE）�
 
 ### 主题和自定义
 
-- 在应用内创建自定义主题，可在内置预设和自己的主题之间切换
-- 创建并分享自己的主题，或从社区导入
+- 16 种内置主题，或在应用内制作你自己的主题
+- 创建自己的主题并分享，或从社区导入
 - 背景图支持调整不透明度和模糊度
 - 编辑器主题独立于应用主题
 
@@ -109,14 +128,13 @@ Terax 是一个轻量、开源、终端优先的 AI 原生开发环境（ADE）�
 - **自带密钥提供商：** OpenAI、Anthropic、Google（Gemini）、Groq、xAI（Grok）、Cerebras、OpenRouter、DeepSeek、Mistral，以及任意兼容 OpenAI 的端点
 - **本地 / 离线：** LM Studio、MLX、Ollama
 - **智能体工作流：** 计划、子智能体、通过 `TERAX.md` 实现的项目记忆、文件读取 / 写入 / 编辑 / 多处编辑 / grep / glob、需要批准的 bash、后台进程
-- **编码智能体编排：** 在终端中启动 Claude Code、检查其输出，并通过需要批准的工具发送后续工作
 - **输入区：** 通过 `#handle` 使用提示片段、通过 `@path` 添加文件、语音输入，以及从文件浏览器或选区附加到智能体
 - **自定义智能体**，拥有各自的系统提示和工具子集
-- **计划模式**，在执行前生成计划并请求确认
+- **计划模式**用于多步骤工作，在执行前生成计划并请求确认
 
 ## 安装
 
-最新安装程序位于 [Releases](https://github.com/crynta/terax-ai/releases/latest) 页面。Terax 会从该页面自动更新。
+从 [terax.app](https://terax.app/#download) 获取适用于 macOS、Windows 和 Linux 的 Terax，或从[最新版本](https://github.com/crynta/terax-ai/releases/latest)下载文件。Linux 构建支持 x86_64 和 arm64。Terax 会自行发现更新，并在你同意后安装。
 
 ### Windows 说明
 
@@ -131,9 +149,9 @@ Terax 是一个轻量、开源、终端优先的 AI 原生开发环境（ADE）�
 
 ## 配置 AI
 
-1. 打开**设置 -> AI**。
+1. 打开 **Settings > Models and keys**。
 2. 选择提供商并粘贴 API 密钥。对于本地推理，将 Terax 指向你的 LM Studio / MLX / Ollama 端点。
-3. 密钥通过 `keyring` 写入操作系统钥匙串。密钥绝不会写入磁盘或 localStorage。
+3. 密钥保存在 macOS Keychain 或 Windows Credential Manager 中。在 Linux 上，密钥存放在只有你的用户可以读取的文件中。
 
 ## 从源代码构建
 
@@ -142,14 +160,18 @@ Terax 是一个轻量、开源、终端优先的 AI 原生开发环境（ADE）�
 - Rust（stable），https://rustup.rs
 - Node 22+ 和 [pnpm](https://pnpm.io)
 - 适用于你平台的 Tauri 前置要求，https://tauri.app/start/prerequisites/
+- PATH 中需要有 Python 3.12+ 和 `minisign`，用于准备原生终端。
 
 **运行**
 
 ```bash
+python3 scripts/provision-native-vt.py  # Windows 上使用 python
 pnpm install
 pnpm tauri dev          # 开发
 pnpm tauri build        # 生产构建包
 ```
+
+如需在多个检出目录之间共享已验证的原生输入文件，请将 `TERAX_VT_TOOLS` 设置为已准备好的 `.tools` 目录。
 
 **检查**
 
@@ -163,7 +185,7 @@ cd src-tauri && cargo nextest run --locked                           # 或：car
 
 ## 技术栈
 
-Tauri 2、Rust、`portable-pty`、React 19、TypeScript、Vite、xterm.js、CodeMirror 6、Vercel AI SDK v6、Tailwind v4、shadcn/ui、Zustand。
+Tauri 2、Rust、`portable-pty`、Solid 2、TypeScript、Vite、libghostty-vt、CodeMirror 6 和 Tailwind v4。工作区状态和助手运行时由 Rust 掌管。
 
 ## 贡献
 
@@ -173,10 +195,10 @@ Tauri 2、Rust、`portable-pty`、React 19、TypeScript、Vite、xterm.js、Code
 
 <a href="https://signpath.org"><img src="https://avatars.githubusercontent.com/u/34448643?s=200&v=4" width="80" alt="SignPath" align="left" /></a>
 
-Windows 构建使用 [SignPath.io](https://signpath.io) 提供的免费代码签名证书，证书由 [SignPath Foundation](https://signpath.org) 颁发。
+Windows 构建使用 [SignPath.io](https://signpath.io) 提供的免费代码签名证书签名，证书来自 [SignPath Foundation](https://signpath.org)。
 
 <br clear="left" />
 
 ## 许可证
 
-Terax 使用 Apache-2.0 许可证。有关依赖项的更多信息，请参阅 [Apache License 2.0](../../LICENSE)。
+Terax 使用 Apache-2.0 许可证。有关我们依赖项的更多信息，请参阅 [Apache License 2.0](../../LICENSE)。

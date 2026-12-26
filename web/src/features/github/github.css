@@ -1,0 +1,386 @@
+.gh-state,
+.gh-check {
+  display: inline-flex;
+  flex: none;
+  color: var(--muted-foreground);
+}
+.gh-state[data-state="open"],
+.gh-check[data-state="passed"],
+.gh-facts [data-tone="good"] > svg {
+  color: var(--color-emerald-600);
+}
+.gh-state[data-state="merged"],
+.gh-state[data-issue][data-state="closed"] {
+  color: var(--color-violet-600);
+}
+.gh-state[data-state="closed"]:not([data-issue]),
+.gh-check[data-state="failed"],
+.gh-facts [data-tone="bad"] > svg {
+  color: var(--color-rose-600);
+}
+.gh-check[data-state="running"],
+.gh-facts [data-tone="wait"] > svg {
+  color: var(--color-amber-600);
+}
+.gh-check[data-state="running"] svg {
+  animation: spin 2.4s linear infinite;
+}
+.gh-name {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-left: 6px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.gh-name b {
+  color: var(--foreground);
+  font-weight: 500;
+}
+.gh-head {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 58%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 14px;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.gh-head > * {
+  flex: none;
+}
+.gh-head h2 {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  user-select: text;
+}
+.gh-by {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  min-width: 0;
+  color: var(--muted-foreground);
+  line-height: 17px;
+}
+.gh-by b {
+  color: var(--foreground);
+  font-weight: 500;
+}
+.gh-branches {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.gh-branches > svg {
+  flex: none;
+}
+.gh-branches bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gh-branches bdi:first-of-type {
+  flex: none;
+  max-width: 50%;
+  color: var(--foreground);
+}
+.gh-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  line-height: 18px;
+}
+.gh-facts > * {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.gh-facts > button {
+  margin: 0 -6px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+}
+.gh-facts > button:hover {
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+}
+.gh-facts > button > svg {
+  color: var(--muted-foreground);
+}
+.gh-checks {
+  display: flex;
+  flex-direction: column;
+  margin: -2px -8px 0;
+}
+.gh-checks button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  text-align: left;
+}
+.gh-checks button:enabled:hover {
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+.gh-checks button > svg {
+  flex: none;
+  margin-left: auto;
+  color: var(--muted-foreground);
+  opacity: 0;
+}
+.gh-checks button:is(:hover, :focus-visible) > svg {
+  opacity: 1;
+}
+.gh-dim {
+  color: var(--muted-foreground);
+}
+.gh-text {
+  min-width: 0;
+}
+.gh-words {
+  overflow: hidden;
+  font-size: 12.5px;
+  line-height: 19px;
+  user-select: text;
+}
+.gh-words[data-folded] {
+  /* Two lines, a gap between paragraphs, and one more line. */
+  max-height: 65px;
+}
+.gh-words[data-long] {
+  mask-image: linear-gradient(#000 40%, transparent);
+}
+.gh-more {
+  margin-top: 3px;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.gh-more:hover {
+  color: var(--foreground);
+}
+.gh-issue {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.gh-issue .gh-head {
+  max-height: none;
+  overflow: visible;
+}
+.gh-comment {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 11px 14px 12px;
+}
+.gh-comment + .gh-comment {
+  border-top: 1px solid color-mix(in oklab, var(--border) 45%, transparent);
+}
+.gh-earlier {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 32px;
+  padding: 0 14px;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 45%, transparent);
+  color: var(--muted-foreground);
+}
+.gh-earlier:hover {
+  color: var(--foreground);
+}
+.gh-fix {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+}
+.gh-methods {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.gh-methods button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-lg);
+  font-size: 13px;
+  outline: none;
+  text-align: left;
+}
+.gh-methods button:hover,
+.gh-methods button[aria-checked="true"] {
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+.gh-methods button:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--ring) 60%, transparent);
+  outline-offset: -2px;
+}
+.gh-methods i {
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid color-mix(in oklab, var(--foreground) 30%, transparent);
+  border-radius: 50%;
+}
+.gh-methods [aria-checked="true"] i {
+  border: 4.5px solid var(--primary);
+}
+.gh-list {
+  display: flex;
+  /* A low window takes from here first, so the commits keep their heading. */
+  flex: 0 1000 auto;
+  flex-direction: column;
+  min-height: 37px;
+  max-height: 45%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 6px;
+  border-top: 1px solid color-mix(in oklab, var(--border) 40%, transparent);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.gh-list :is(button, .gh-search) {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  outline: none;
+  text-align: left;
+}
+.gh-list button:is(:hover, :focus-visible) {
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+.gh-top {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.gh-list .gh-fold {
+  flex: 1;
+  gap: 5px;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.gh-list .gh-fold > svg {
+  opacity: 0.7;
+}
+.gh-count {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+.gh-list .gh-icon {
+  justify-content: center;
+  width: 28px;
+  padding: 0;
+  color: var(--muted-foreground);
+}
+.gh-list .gh-icon:hover {
+  color: var(--foreground);
+}
+.gh-list .gh-search {
+  flex: 1;
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+  color: var(--muted-foreground);
+}
+.gh-search input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  color: var(--foreground);
+  outline: none;
+}
+.gh-search input::placeholder {
+  color: var(--muted-foreground);
+}
+.gh-row > span:nth-child(2) {
+  flex: 1;
+  color: color-mix(in oklab, var(--foreground) 82%, transparent);
+}
+.gh-row:is(:hover, :focus-visible) > span:nth-child(2) {
+  color: var(--foreground);
+}
+.gh-list .gh-door {
+  justify-content: space-between;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.gh-door > span:last-child {
+  color: var(--foreground);
+}
+.gh-list .gh-dim {
+  flex: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.gh-none {
+  padding: 5px 6px 7px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.gh-list .gh-rest {
+  height: 24px;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+}
+.gh-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  border-radius: var(--radius-sm);
+  font-variant-numeric: tabular-nums;
+}
+.gh-badge:hover {
+  color: var(--foreground);
+}
+.dark {
+  & .gh-state[data-state="open"],
+  & .gh-check[data-state="passed"],
+  & .gh-facts [data-tone="good"] > svg {
+    color: var(--color-emerald-400);
+  }
+  & .gh-state[data-state="merged"],
+  & .gh-state[data-issue][data-state="closed"] {
+    color: var(--color-violet-400);
+  }
+  & .gh-state[data-state="closed"]:not([data-issue]),
+  & .gh-check[data-state="failed"],
+  & .gh-facts [data-tone="bad"] > svg {
+    color: var(--color-rose-400);
+  }
+  & .gh-check[data-state="running"],
+  & .gh-facts [data-tone="wait"] > svg {
+    color: var(--color-amber-400);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gh-check[data-state="running"] svg {
+    animation: none;
+  }
+}

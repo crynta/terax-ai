@@ -99,6 +99,17 @@ impl WorkspaceRegistry {
         Ok(canonical)
     }
 
+    pub(crate) fn containing_root(&self, target: &Path) -> Option<PathBuf> {
+        let roots = self.roots.lock().expect("workspace registry poisoned");
+        let derived = self.derived.lock().expect("workspace registry poisoned");
+        roots
+            .iter()
+            .chain(derived.keys())
+            .filter(|p| target.starts_with(p))
+            .max_by_key(|p| p.components().count())
+            .cloned()
+    }
+
     pub fn is_authorized(&self, target: &Path) -> bool {
         let set = self.roots.lock().expect("workspace registry poisoned");
         let derived = self.derived.lock().expect("workspace registry poisoned");

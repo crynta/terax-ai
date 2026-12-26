@@ -12,13 +12,14 @@ export async function openPinnedEditor(
   root: string | null,
   env: WorkspaceEnv | undefined,
   path: string,
+  cardId?: number,
 ) {
-  const tabId = await commands.workspaceCommand({
-    kind: "openTab",
-    spaceId,
-    activate: true,
-    tab: { kind: "editor", path, pin: true },
-  });
+  const tab = { kind: "editor" as const, path, pin: true };
+  const tabId = await commands.workspaceCommand(
+    cardId === undefined
+      ? { kind: "openTab", spaceId, activate: true, tab }
+      : { kind: "openInCard", tabId: cardId, tab },
+  );
   if (tabId !== null && root && env)
     void commands.paletteRecordRecentFile(root, path, env).catch(console.error);
   return tabId;

@@ -1,8 +1,21 @@
+import { IS_MAC } from "@/core/platform";
+import { toast } from "@/ui/toast";
 import { App } from "@/app/App";
-import { type ClosePlan, commands } from "@/core/commands";
+import {
+  type ClosePlan,
+  commands,
+  type Welcome,
+  type UpdaterStatus_Serialize,
+} from "@/core/commands";
 import { commands as keys } from "@/core/settingsBindings";
 import { useTopic } from "@/core/state";
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@solidjs/testing-library";
 import { homeDir } from "@tauri-apps/api/path";
 import { createSignal, flush, onSettled } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -40,8 +53,11 @@ vi.mock("@/app/windowLifecycle", () => ({
 vi.mock("@/core/commands", () => ({
   commands: {
     openSettingsWindow: vi.fn(async () => null),
+    settingsUpdate: vi.fn(async () => 1),
     controlFrontendReady: vi.fn(async () => {}),
     workspaceCommand: vi.fn(async () => null),
+    workspacePane: vi.fn(async () => null),
+    workspaceProjectIcon: vi.fn(async () => null),
     wslHome: vi.fn(),
     scmGetTarget: vi.fn(async () => null),
     scmPlanContext: vi.fn(async () => ({
@@ -54,11 +70,15 @@ vi.mock("@/core/commands", () => ({
     paletteRecordUse: vi.fn(async () => null),
     scmOpen: vi.fn(async () => ({ summaryTopic: "git:1", repoRoot: "/work" })),
     ptyShellName: vi.fn(async () => "sh"),
+    lspDetect: vi.fn(async () => "/bin/agent"),
   },
 }));
 
 vi.mock("@/core/settingsBindings", () => ({
-  commands: { settingsKeyMasks: vi.fn(async () => []) },
+  commands: {
+    settingsKeyMasks: vi.fn(async () => []),
+    settingsAgentSetup: vi.fn(() => new Promise(() => {})),
+  },
 }));
 
 beforeEach(() => {
@@ -77,6 +97,87 @@ afterEach(() => {
   vi.clearAllMocks();
   pendingClose.mockReturnValue(null);
   vi.unstubAllGlobals();
+});
+
+it("updates the bell on return without opening a dialog or intercepting terminal keys", async () => {
+  const left = Date.now() - 3_600_000;
+  const [back, returnToApp] = createSignal(false);
+  vi.mocked(useTopic).mockImplementation(
+    (name): ReturnType<typeof useTopic> => {
+      if (name === "workspace")
+        return {
+          value: {
+            activeId: "local",
+            spaces: [
+              {
+                id: "local",
+                name: "Desktop",
+                root: "/work",
+                env: { kind: "local" },
+              },
+            ],
+          },
+        };
+      if (name.startsWith("space:"))
+        return { value: { tabs: [], tabMru: [], activeTabId: null } };
+      if (name === "attention")
+        return {
+          get value() {
+            return {
+              seq: back() ? 2 : 1,
+              awaySince: back() ? null : left,
+              needsCount: back() ? 1 : 0,
+              lines: back()
+                ? [
+                    {
+                      id: "p",
+                      subject: "p",
+                      version: 1,
+                      at: left + 3000,
+                      group: "needs",
+                      kind: "approval",
+                      clauses: [],
+                      target: { kind: "prompt", agent: "worker", prompt: "p" },
+                    },
+                  ]
+                : [],
+              working: [],
+              quiet: [],
+              unchecked: [],
+            };
+          },
+        };
+      return {};
+    },
+  );
+  render(() => (
+    <>
+      <textarea aria-label="Shell input" />
+      <App registry={{ explorer: () => null }} />
+    </>
+  ));
+  const shell = screen.getByRole("textbox", { name: "Shell input" });
+  shell.focus();
+  const keys = vi.fn();
+  shell.addEventListener("keydown", keys);
+  expect(screen.getByRole("button", { name: "For you" })).toBeTruthy();
+  returnToApp(true);
+  flush();
+  await vi.dynamicImportSettled();
+  flush();
+  expect(
+    screen
+      .getByRole("button", { name: "For you, 1 waiting" })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
+  expect(
+    screen.queryByRole("dialog", { name: "While you were away" }),
+  ).toBeNull();
+  expect(document.activeElement).toBe(shell);
+  fireEvent.keyDown(shell, { key: "Escape" });
+  fireEvent.keyDown(shell, { key: "Enter" });
+  fireEvent.keyDown(shell, { key: "c", ctrlKey: true });
+  expect(keys).toHaveBeenCalledTimes(3);
 });
 
 it("only uses the home of the active environment for a space without a root", async () => {
@@ -158,6 +259,330 @@ it("only uses the home of the active environment for a space without a root", as
   );
 });
 
+it("says how to leave zen mode and keeps a place to drag the window by", () => {
+  const notify = vi.spyOn(toast, "message").mockImplementation(() => "zen");
+  const view = render(() => <App registry={{ explorer: () => null }} />);
+  const toggle = () =>
+    fireEvent.keyDown(document.body, {
+      key: '"',
+      code: "Quote",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+  const header = () => view.queryByRole("button", { name: "Settings" });
+  expect(header()).not.toBeNull();
+  toggle();
+  flush();
+  expect(header()).toBeNull();
+  expect(
+    view.container.querySelector("[data-tauri-drag-region]"),
+  ).not.toBeNull();
+  expect(notify).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/^Press .+ to leave zen mode$/),
+    { id: "zen" },
+  );
+  toggle();
+  flush();
+  expect(header()).not.toBeNull();
+  notify.mockRestore();
+});
+
+it("keeps local tabs, the shell shortcut and the workspace button on separate paths", async () => {
+  const [selected, select] = createSignal(2);
+  const terminal = (id: number, cwd: string) => ({
+    id,
+    cwd,
+    kind: "terminal",
+    title: "zsh",
+    customTitle: null,
+    cold: true,
+    blocks: false,
+    private: false,
+    tree: { kind: "leaf", id, cwd, slotId: null },
+    activeLeafId: id,
+  });
+  const tabs = [
+    terminal(1, "/work/harbor"),
+    {
+      id: 2,
+      kind: "editor",
+      title: "board.ts",
+      path: "/work/harbor/src/board.ts",
+      dirty: true,
+      preview: false,
+      cold: false,
+      overrideLanguage: null,
+    },
+    terminal(3, "/work/lantern"),
+  ];
+  vi.mocked(useTopic).mockImplementation((topic) => {
+    if (topic === "workspace")
+      return {
+        value: {
+          activeId: "a",
+          spaces: [
+            { id: "a", name: "Desktop", root: "/work", env: { kind: "local" } },
+          ],
+        },
+      };
+    if (topic === "space:a")
+      return {
+        get value() {
+          return {
+            tabs,
+            tabMru: [selected(), 3, 1],
+            activeTabId: selected(),
+            tabGroups: [{ tabs: [1, 2], activeTabId: 2 }],
+          };
+        },
+      };
+    return {};
+  });
+  let mounted = 0;
+  const view = render(() => (
+    <App
+      registry={{
+        explorer: () => null,
+        editor: () => {
+          mounted++;
+          return <textarea aria-label="Draft" />;
+        },
+        terminal: () => null,
+      }}
+    />
+  ));
+  const input = view.getByLabelText("Draft") as HTMLTextAreaElement;
+  input.value = "keep this edit";
+  expect(
+    view
+      .getByRole("tablist", { name: "Workspaces" })
+      .querySelectorAll("[role=tab]"),
+  ).toHaveLength(2);
+  expect(
+    view
+      .getByRole("tablist", { name: "Workspace tabs" })
+      .querySelectorAll("[role=tab]"),
+  ).toHaveLength(2);
+  fireEvent.keyDown(document.body, { key: "t", ctrlKey: true, shiftKey: true });
+  expect(commands.workspaceCommand).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      kind: "openTab",
+      tab: expect.objectContaining({ kind: "terminal", cwd: "/work/harbor" }),
+    }),
+  );
+  fireEvent.click(view.getByRole("button", { name: "New workspace" }));
+  expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+    kind: "openWorkspace",
+    spaceId: "a",
+    cwd: "/work",
+  });
+  select(3);
+  flush();
+  fireEvent.click(view.getByRole("tab", { name: "harbor" }));
+  expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+    kind: "focusTab",
+    tabId: 2,
+  });
+  select(2);
+  flush();
+  expect(view.getByLabelText("Draft")).toBe(input);
+  expect(input.value).toBe("keep this edit");
+  expect(mounted).toBe(1);
+});
+
+it("keeps local actions, typing and zoom in the chosen card across checkouts", async () => {
+  const [current, focus] = createSignal(1);
+  const shell = (id: number, cwd: string) => ({
+    id,
+    kind: "terminal",
+    title: "zsh",
+    customTitle: null,
+    cold: false,
+    blocks: false,
+    private: false,
+    tree: { kind: "leaf", id, cwd, slotId: null },
+    activeLeafId: id,
+    cwd,
+  });
+  const tabs = [shell(1, "/left"), shell(2, "/right"), shell(3, "/hidden")];
+  const layout = {
+    kind: "split",
+    id: 9,
+    dir: "row",
+    ratios: [0.5, 0.5],
+    children: [
+      { kind: "card", tabs: [1, 3], activeTabId: 1 },
+      { kind: "card", tabs: [2], activeTabId: 2 },
+    ],
+  };
+  vi.mocked(useTopic).mockImplementation((topic) => {
+    if (topic === "workspace")
+      return {
+        value: {
+          activeId: "a",
+          spaces: [
+            { id: "a", name: "Desktop", root: "/home", env: { kind: "local" } },
+          ],
+        },
+      };
+    if (topic === "space:a")
+      return {
+        get value() {
+          return {
+            tabs,
+            tabMru: [current(), 3],
+            activeTabId: current(),
+            tabGroups: [{ tabs: [1, 2, 3], activeTabId: current(), layout }],
+          };
+        },
+      };
+    return {};
+  });
+  const view = render(() => (
+    <App
+      registry={{
+        explorer: () => null,
+        terminal: (p) => <textarea aria-label={`shell ${p.tab.id}`} />,
+      }}
+    />
+  ));
+  const lists = view.getAllByRole("tablist", { name: "Workspace tabs" });
+  expect(lists.map((l) => within(l).getAllByRole("tab").length)).toEqual([
+    2, 1,
+  ]);
+  const left = view.getByLabelText("shell 1");
+  left.focus();
+  fireEvent.click(within(lists[1]).getByRole("tab"));
+  expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+    kind: "focusTab",
+    tabId: 2,
+  });
+  const right = view.getAllByRole("button", { name: "New tab" })[1];
+  fireEvent.click(right);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Terminal" }));
+  expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+    kind: "openInCard",
+    tabId: 2,
+    tab: expect.objectContaining({ kind: "terminal", cwd: "/right" }),
+  });
+  fireEvent.click(right);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "New file" }));
+  expect(await screen.findByText("in /right")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  left.focus();
+  focus(2);
+  flush();
+  expect(document.activeElement).not.toBe(left);
+  fireEvent.click(view.getAllByRole("button", { name: "Maximize pane" })[1]);
+  flush();
+  expect(view.getAllByRole("tablist", { name: "Workspace tabs" })).toHaveLength(
+    1,
+  );
+  focus(1);
+  flush();
+  focus(2);
+  flush();
+  expect(view.getAllByRole("tablist", { name: "Workspace tabs" })).toHaveLength(
+    2,
+  );
+  expect(view.getByLabelText("shell 1")).toBe(left);
+  fireEvent.click(view.getAllByRole("button", { name: "Split down" })[0]);
+  expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+    kind: "splitCard",
+    tabId: 1,
+    cwd: "/left",
+    direction: "col",
+  });
+});
+
+it.each([true, false])(
+  "leaves four panes alone when asked for one more, private %s",
+  async (secret) => {
+    const [room, setRoom] = createSignal(false);
+    const leaf = (id: number) => ({
+      kind: "leaf",
+      id,
+      cwd: "/a",
+      slotId: null,
+    });
+    const split = (children: unknown[]) => ({
+      kind: "split",
+      id: 90,
+      dir: "row",
+      ratios: children.map(() => 1 / children.length),
+      children,
+    });
+    const shell = (id: number, tree: unknown) => ({
+      id,
+      kind: "terminal",
+      title: "zsh",
+      customTitle: null,
+      cold: false,
+      blocks: false,
+      private: secret,
+      tree,
+      activeLeafId: id,
+      cwd: "/a",
+    });
+    const space = () => {
+      const ids = room() ? [1, 2, 3] : [1, 2, 3, 4];
+      if (secret)
+        return {
+          tabs: [shell(1, split(ids.map(leaf)))],
+          tabMru: [1],
+          activeTabId: 1,
+        };
+      const layout = split(
+        ids.map((id) => ({ kind: "card", tabs: [id], activeTabId: id })),
+      );
+      return {
+        tabs: ids.map((id) => shell(id, leaf(id))),
+        tabMru: ids,
+        activeTabId: 1,
+        tabGroups: [{ tabs: ids, activeTabId: 1, layout }],
+      };
+    };
+    vi.mocked(useTopic).mockImplementation(((topic: string) => {
+      if (topic === "workspace")
+        return {
+          value: {
+            activeId: "a",
+            spaces: [
+              { id: "a", name: "Desk", root: "/a", env: { kind: "local" } },
+            ],
+          },
+        };
+      if (topic === "space:a")
+        return {
+          get value() {
+            return space();
+          },
+        };
+      return {};
+    }) as never);
+    render(() => <App registry={{ terminal: () => null }} />);
+    await Promise.resolve();
+    const asked = () =>
+      vi.mocked(commands.workspacePane).mock.calls.length +
+      vi
+        .mocked(commands.workspaceCommand)
+        .mock.calls.filter(([command]) => command.kind === "splitCard").length;
+    const press = () =>
+      fireEvent.keyDown(
+        window,
+        IS_MAC
+          ? { key: "d", metaKey: true }
+          : { key: "D", ctrlKey: true, shiftKey: true },
+      );
+    press();
+    expect(asked()).toBe(0);
+    setRoom(true);
+    flush();
+    press();
+    expect(asked()).toBe(1);
+  },
+);
+
 it("renders Rust selection, commits the keyboard switcher on modifier release, and keeps repository demand stable across snapshots", async () => {
   const [revision, setRevision] = createSignal(0);
   const [selected, setSelected] = createSignal(1);
@@ -203,9 +628,12 @@ it("renders Rust selection, commits the keyboard switcher on modifier release, a
   const view = render(() => (
     <App registry={{ explorer: () => <div>Files</div>, editor: () => null }} />
   ));
+  // Once for the Git panel, once for the folder on screen. Never again.
+  await vi.waitFor(() => expect(commands.scmOpen).toHaveBeenCalledTimes(2));
   await vi.waitFor(() => expect(useTopic).toHaveBeenCalledWith("git:1"));
-  const first = view.getByRole("tab", { name: "File 1" });
-  const second = view.getByRole("tab", { name: "File 2" });
+  const top = within(view.getByRole("tablist", { name: "Workspaces" }));
+  const first = top.getByRole("tab", { name: "work · File 1" });
+  const second = top.getByRole("tab", { name: "work · File 2" });
   expect(first.getAttribute("aria-selected")).toBe("true");
   fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
   flush();
@@ -221,10 +649,10 @@ it("renders Rust selection, commits the keyboard switcher on modifier release, a
   flush();
   expect(second.getAttribute("aria-selected")).toBe("true");
   expect(homeDir).toHaveBeenCalledTimes(1);
-  expect(commands.scmOpen).toHaveBeenCalledTimes(1);
+  expect(commands.scmOpen).toHaveBeenCalledTimes(2);
   expect(
     vi.mocked(useTopic).mock.calls.filter(([topic]) => topic === "git:1"),
-  ).toHaveLength(1);
+  ).toHaveLength(2);
 });
 
 it("keeps the same editor and undo history when its owning space becomes inactive", async () => {
@@ -498,6 +926,7 @@ it("anchors the agent launcher to the plus menu and restores its keyboard flow",
 
   render(() => <App registry={{ explorer: () => null }} />);
   const trigger = screen.getByRole("button", { name: "New tab" });
+  expect(trigger.closest("[data-terminal-stack], .terax-pane")).toBeNull();
   const bounds = vi.spyOn(trigger, "getBoundingClientRect");
   const selectAgents = async () => {
     const menu = await screen.findByRole("menu");
@@ -645,67 +1074,27 @@ function renderWithPendingProviderCheck() {
   return { ui, finish };
 }
 
-it.each([true, false])(
-  "opens setup after a late check only if the conversation is still requested (open: %s)",
-  async (open) => {
-    const { ui, finish } = renderWithPendingProviderCheck();
-    const toggle = () => {
-      fireEvent.keyDown(document.body, {
-        key: "<",
-        code: "Comma",
-        ctrlKey: true,
-        shiftKey: true,
-      });
-      flush();
-    };
-    toggle();
-    if (!open) toggle();
-    expect(commands.openSettingsWindow).not.toHaveBeenCalled();
-    finish();
-    await Promise.resolve();
-    flush();
-    if (open) await ui.findByRole("button", { name: "Connect provider" });
-    expect(commands.openSettingsWindow).toHaveBeenCalledTimes(open ? 1 : 0);
-  },
-);
-
-it("closes provider setup with the assistant shortcut and ignores a late availability check", async () => {
+it("asks for a model inside the chat, once it knows there is none", async () => {
   const { ui, finish } = renderWithPendingProviderCheck();
-  const toggle = () => {
-    fireEvent.keyDown(document.body, {
-      key: "i",
-      ctrlKey: true,
-      shiftKey: true,
-    });
-    flush();
-  };
-  const state = () =>
-    ui.container
-      .querySelector("[data-ai-input-bar]")
-      ?.getAttribute("data-state");
-  fireEvent.click(await ui.findByTitle("Open AI agent"));
+  const ask = await ui.findByRole("button", { name: /Ask Terax/ });
+  fireEvent.click(ask);
+  await vi.dynamicImportSettled();
   flush();
-  expect(state()).toBe("open");
-  toggle();
-  expect(state()).toBe("closed");
+  expect(ask.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.queryByRole("button", { name: "Choose a model" })).toBeNull();
   finish();
-  await Promise.resolve();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Choose a model" }),
+  );
+  expect(commands.openSettingsWindow).toHaveBeenCalledExactlyOnceWith("models");
+  fireEvent.click(ask);
   flush();
-  expect(commands.openSettingsWindow).not.toHaveBeenCalled();
-  toggle();
-  await ui.findByRole("button", { name: "Connect provider" });
-  expect(commands.openSettingsWindow).toHaveBeenCalledTimes(1);
-  toggle();
-  expect(state()).toBe("closed");
-  expect(commands.openSettingsWindow).toHaveBeenCalledTimes(1);
-  toggle();
-  fireEvent.click(await ui.findByRole("button", { name: "Close AI panel" }));
-  flush();
-  expect(state()).toBe("closed");
+  expect(ask.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("button", { name: "Choose a model" })).toBeNull();
 });
 
 it.each(["editor", "terminal", "git-history"] as const)(
-  "dismisses provider setup in %s without opening find",
+  "returns the keyboard to the %s when the chat closes, without opening find",
   async (kind) => {
     const tab = {
       id: 8,
@@ -766,6 +1155,7 @@ it.each(["editor", "terminal", "git-history"] as const)(
     const ui = render(() => (
       <App
         registry={{
+          chat: () => <textarea aria-label="Message" />,
           explorer: () => null,
           editor(props) {
             const capabilities = { search: search("editor"), openSearch };
@@ -788,116 +1178,62 @@ it.each(["editor", "terminal", "git-history"] as const)(
       />
     ));
     await ui.findByText("Pane");
-    fireEvent.click(ui.getByTitle("Open AI agent"));
-    const close = await ui.findByRole("button", { name: "Close AI panel" });
+    const ask = ui.getByRole("button", { name: /Ask Terax/ });
+    fireEvent.click(ask);
+    flush();
     expect(focus).not.toHaveBeenCalled();
-    fireEvent.click(close);
+    fireEvent.click(ask);
     flush();
     expect(focus).toHaveBeenCalledTimes(kind === "git-history" ? 0 : 1);
     expect(openSearch).not.toHaveBeenCalled();
   },
 );
 
-it("opens Models and shows Connect provider until a cloud key or a local model is configured", async () => {
-  const [local, setLocal] = createSignal(false);
-  vi.mocked(useTopic).mockImplementation((name) => {
-    if (name === "settings")
-      return {
-        get value() {
-          return {
-            ollamaBaseURL: "http://localhost:11434",
-            ollamaModelId: local() ? "local-chat" : "",
-            lspActivation: {},
-          };
-        },
-      };
-    return {};
+it("shows an update once there is one, and nothing before", async () => {
+  const [status, setStatus] = createSignal<UpdaterStatus_Serialize>({
+    kind: "checking",
   });
-  const chat = vi.fn(() => <textarea aria-label="Local composer" />);
-  const ui = render(() => <App registry={{ chat, explorer: () => null }} />);
-  await vi.waitFor(() => expect(keys.settingsKeyMasks).toHaveBeenCalledOnce());
-  fireEvent.click(ui.getByTitle("Open AI agent"));
-  await ui.findByText("Connect provider");
-  expect(commands.openSettingsWindow).toHaveBeenCalledWith("models");
-  expect(chat).not.toHaveBeenCalled();
-  setLocal(true);
+  vi.mocked(useTopic).mockImplementation((name) => ({
+    get value() {
+      return (name === "updater" ? { status: status() } : undefined) as never;
+    },
+  }));
+  render(() => <App registry={{ explorer: () => null }} />);
   flush();
-  await ui.findByLabelText("Local composer");
-  expect(ui.queryByTitle("Open AI agent")).toBeNull();
-  fireEvent.click(ui.getByLabelText("Open AI chat window"));
+  await vi.dynamicImportSettled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  setStatus({ kind: "available", update: { version: "9.9.9", body: "" } });
   flush();
-  fireEvent.click(ui.getByLabelText("Close AI panel"));
-  flush();
-  fireEvent.click(ui.getByTitle("Open AI agent"));
-  flush();
-  expect(ui.getByLabelText("Close AI chat window")).toBeTruthy();
-  expect(chat).toHaveBeenCalledOnce();
+  expect(
+    await screen.findByRole("dialog", { name: "Terax v9.9.9 is available" }),
+  ).toBeDefined();
 });
 
-it("names an unsaved editor in an inactive space and blocks global shortcuts during the close prompt", async () => {
-  const editor = {
-    id: 8,
-    kind: "editor",
-    title: "other.txt",
-    path: "/other.txt",
-    dirty: true,
-    cold: false,
-    preview: false,
-    overrideLanguage: null,
-  };
-  vi.mocked(useTopic).mockImplementation((topic) =>
-    topic === "workspace"
-      ? {
-          value: {
-            activeId: "a",
-            spaces: [
-              { id: "a", name: "A", root: "/a", env: { kind: "local" } },
-              { id: "b", name: "B", root: "/b", env: { kind: "local" } },
-            ],
-            openEditors: [{ spaceId: "b", tab: editor }],
-          },
-        }
-      : {},
-  );
-  const [plan, setPlan] = createSignal<ClosePlan | null>({
-    target: {
-      kind: "deletedPaths",
-      env: { kind: "local" },
-      paths: ["/other.txt"],
-      dirty: true,
+it("offers to set up the agents until that is answered, and again when asked", async () => {
+  const [seen, setSeen] = createSignal<Welcome>();
+  vi.mocked(useTopic).mockImplementation((name) => ({
+    get value() {
+      return (
+        name === "settings" ? { welcome: seen(), lspActivation: {} } : undefined
+      ) as never;
     },
-    closeTabIds: [8],
-    leafIds: [],
-    busyLeafIds: [],
-    dirtyTabIds: [8],
-    affectedSpaceIds: ["b"],
-    closeWindow: false,
+  }));
+  vi.mocked(commands.settingsUpdate).mockImplementation(async (change) => {
+    setSeen(change.welcome);
+    return 1;
   });
-  pendingClose.mockImplementation(plan);
-  cancelClose.mockImplementationOnce(() => setPlan(null));
-  render(() => <App registry={{ editor: () => null, explorer: () => null }} />);
+  render(() => <App registry={{ explorer: () => null }} />);
+  const dialog = () => screen.queryByRole("dialog", { name: "Set up agents" });
   await vi.dynamicImportSettled();
   flush();
-
-  const dialog = await screen.findByRole("alertdialog", {
-    name: "Unsaved Changes",
-  });
-  expect(dialog.textContent).toContain('"other.txt" has unsaved changes');
-  const cancel = screen.getByRole("button", { name: "Cancel" });
-  await vi.waitFor(() => expect(document.activeElement).toBe(cancel));
-  const newTab = { key: "t", ctrlKey: true, shiftKey: true };
-  fireEvent.keyDown(cancel, newTab);
-  fireEvent.keyUp(cancel, newTab);
-  fireEvent.keyUp(cancel, { key: "Shift", ctrlKey: true });
-  fireEvent.keyUp(cancel, { key: "Control" });
-  expect(commands.workspaceCommand).not.toHaveBeenCalled();
-
-  fireEvent.keyDown(cancel, { key: "Escape" });
-  flush();
-  expect(cancelClose).toHaveBeenCalledOnce();
-  expect(screen.queryByRole("alertdialog")).toBeNull();
-  fireEvent.keyDown(document.body, newTab);
-  expect(commands.workspaceCommand).toHaveBeenCalledWith(
-    expect.objectContaining({ kind: "openTab", spaceId: "a" }),
-  );
+  expect(dialog()).toBeNull();
+  for (let time = 0; time < 2; time++) {
+    setSeen("agents");
+    flush();
+    await vi.waitFor(() => expect(dialog()).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Later" }));
+    await vi.waitFor(() => expect(seen()).toBe("seen"));
+    flush();
+    expect(dialog()).toBeNull();
+  }
 });

@@ -15,6 +15,7 @@ import { FileExplorer, type FileExplorerHandle } from "../FileExplorer";
 const ipc = vi.hoisted(() => ({
   explorerOpen: vi.fn(),
   explorerSetExpanded: vi.fn(),
+  explorerRefresh: vi.fn(),
   explorerSetPreferences: vi.fn(),
   explorerCreate: vi.fn(),
   explorerRename: vi.fn(),
@@ -118,6 +119,7 @@ beforeEach(() => {
   });
   ipc.explorerOpen.mockResolvedValue("root-id");
   ipc.explorerSetExpanded.mockResolvedValue(null);
+  ipc.explorerRefresh.mockResolvedValue(null);
   ipc.explorerSetPreferences.mockResolvedValue(null);
   ipc.explorerCreate.mockResolvedValue(null);
   ipc.explorerRename.mockResolvedValue(null);
@@ -176,6 +178,16 @@ function mount(extra: Partial<Parameters<typeof FileExplorer>[0]> = {}) {
   return { ...view, open, handle: () => handle };
 }
 
+function expectKeysLeftToIme(input: HTMLElement, keys: string[]) {
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    for (const key of keys) {
+      expect(fireEvent.keyDown(input, { key, ...composition })).toBe(true);
+    }
+  }
+  flush();
+  expect(document.activeElement).toBe(input);
+}
+
 it("windows a native-order tree and navigates across non-mounted rows", async () => {
   const paths = Array.from(
     { length: 100 },
@@ -226,13 +238,16 @@ it("expands from the topic, reveals a descendant, and uses typed create and rena
   fireEvent.keyDown(view.getByRole("tree"), { key: "F2" });
   flush();
   const rename = view.getByRole("textbox", { name: "Rename" });
+  fireEvent.input(rename, { target: { value: "gui.md" } });
+  expectKeysLeftToIme(rename, ["Enter", "Escape"]);
+  expect(ipc.explorerRename).not.toHaveBeenCalled();
   fireEvent.input(rename, { target: { value: "guide.md" } });
   fireEvent.keyDown(rename, { key: "Enter" });
   flush();
   await waitFor(() =>
     expect(onPathRenamed).toHaveBeenCalledWith(nested, renamed, null),
   );
-  expect(ipc.explorerRename).toHaveBeenCalledWith(
+  expect(ipc.explorerRename).toHaveBeenCalledExactlyOnceWith(
     "root-id",
     nested,
     "guide.md",
@@ -242,6 +257,8 @@ it("expands from the topic, reveals a descendant, and uses typed create and rena
   flush();
   const create = view.getByRole("textbox", { name: "New file" });
   fireEvent.input(create, { target: { value: "new.txt" } });
+  expectKeysLeftToIme(create, ["Enter", "Escape"]);
+  expect(ipc.explorerCreate).not.toHaveBeenCalled();
   fireEvent.keyDown(create, { key: "Escape" });
   flush();
   expect(ipc.explorerCreate).not.toHaveBeenCalled();
@@ -252,7 +269,7 @@ it("expands from the topic, reveals a descendant, and uses typed create and rena
   fireEvent.input(accepted, { target: { value: "new.txt" } });
   fireEvent.keyDown(accepted, { key: "Enter" });
   flush();
-  expect(ipc.explorerCreate).toHaveBeenCalledWith(
+  expect(ipc.explorerCreate).toHaveBeenCalledExactlyOnceWith(
     "root-id",
     root,
     "new.txt",
@@ -303,7 +320,7 @@ it("reacts to Git decoration frames and releases native work while collapsed", a
   });
   await view.findByRole("treeitem", { name: "index.ts" });
   expect(
-    view.getByText("index.ts").classList.contains("text-amber-200/85"),
+    view.getByText("index.ts").classList.contains("dark:text-amber-200/85"),
   ).toBe(false);
   setNodes({
     ...nodes(),
@@ -311,7 +328,7 @@ it("reacts to Git decoration frames and releases native work while collapsed", a
   });
   flush();
   expect(
-    view.getByText("index.ts").classList.contains("text-amber-200/85"),
+    view.getByText("index.ts").classList.contains("dark:text-amber-200/85"),
   ).toBe(true);
   setShowHidden(true);
   flush();
@@ -345,6 +362,55 @@ it("reacts to Git decoration frames and releases native work while collapsed", a
   flush();
   await view.findByRole("treeitem", { name: "index.ts" });
   expect(ipc.explorerOpen).toHaveBeenCalledTimes(2);
+});
+
+it("says that a folder is empty and retries one that could not be read", async () => {
+  const view = mount();
+  await view.findByRole("treeitem", { name: "index.ts" });
+  setNodes({
+    [root]: { ...empty, children: [folder] },
+    [folder]: node("src", "dir", { error: "Permission denied (os error 13)" }),
+  });
+  setMeta({ root, expanded: [folder], preferences });
+  flush();
+  expect(view.getByText("Permission denied")).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Retry" }));
+  expect(ipc.explorerRefresh).toHaveBeenCalledWith("root-id", folder);
+
+  setNodes({ [root]: { ...empty, children: [] } });
+  flush();
+  expect(view.getByText("No visible files")).toBeTruthy();
+  setMeta({
+    root,
+    expanded: [],
+    preferences: { ...preferences, showHidden: true },
+  });
+  flush();
+  expect(view.getByText("Empty folder")).toBeTruthy();
+});
+
+it("shows a folder found by search in the tree", async () => {
+  const view = mount();
+  await view.findByRole("treeitem", { name: "src" });
+  ipc.fsSearch.mockResolvedValue({
+    hits: [{ path: folder, rel: "src", name: "src", is_dir: true, score: 1 }],
+    cancelled: false,
+    truncated: false,
+  });
+  fireEvent.click(view.getByRole("button", { name: "Search files" }));
+  flush();
+  const input = view.getByRole("textbox", { name: "Search files" });
+  fireEvent.input(input, { target: { value: "sr" } });
+  flush();
+  await view.findByTitle(folder);
+  fireEvent.keyDown(input, { key: "Enter" });
+  flush();
+  expect(view.queryByRole("textbox", { name: "Search files" })).toBeNull();
+  await waitFor(() =>
+    expect(
+      view.getByRole("treeitem", { name: "src" }).getAttribute("aria-selected"),
+    ).toBe("true"),
+  );
 });
 
 it("plans pointer moves and routes Alt-drag and native drops through copy", async () => {
@@ -668,8 +734,10 @@ it("uses native search after a debounce and opens its focused file", async () =>
     false,
     false,
   );
+  expectKeysLeftToIme(input, ["Enter", "Escape", "ArrowDown", "ArrowUp"]);
+  expect(view.open).not.toHaveBeenCalled();
   fireEvent.keyDown(input, { key: "Enter" });
-  expect(view.open).toHaveBeenCalledWith(file);
+  expect(view.open).toHaveBeenCalledExactlyOnceWith(file);
   ipc.fsSearch.mockResolvedValueOnce({
     hits: [],
     cancelled: true,

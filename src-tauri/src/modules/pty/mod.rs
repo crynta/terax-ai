@@ -1,4 +1,6 @@
 pub(crate) mod agent_detect;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod cwd;
 mod da_filter;
 mod foreground;
 mod gate;
@@ -16,6 +18,7 @@ pub(crate) mod shell_init;
 mod terminal_colors;
 #[cfg(unix)]
 mod unix_reader;
+pub(crate) mod voice_key;
 mod wake;
 mod wire;
 
@@ -42,6 +45,7 @@ const MAX_PRESENTATION_BATCH: usize = 4096;
 /// A live terminal resolved from a frontend pane id.
 #[derive(Clone)]
 pub struct PaneTarget {
+    pub shell_pid: u32,
     pub pty_id: u32,
     pub owner: Arc<str>,
     pub link: Arc<agent_detect::AgentLink>,
@@ -54,6 +58,7 @@ pub struct PtyState {
     // sometimes treats as "unset". Increments monotonically; never reused.
     next_id: AtomicU32,
     hub: Hub,
+    voice: voice_key::Voice,
     /// Resolved from the app's config on the first `terax-pty` request.
     origins: OnceLock<gate::AllowedOrigins>,
 }
@@ -70,6 +75,7 @@ impl Default for PtyState {
             pending_opens: Mutex::new(HashMap::new()),
             next_id: AtomicU32::new(1),
             hub: Hub::new(),
+            voice: Default::default(),
             origins: OnceLock::new(),
         }
     }
@@ -114,9 +120,10 @@ impl PtyState {
         if pending.remove(&id).is_none() {
             return Err("PTY owner was destroyed during open".into());
         }
-        let mut sessions = self.sessions.write().unwrap();
+        // pending_opens serializes publication with teardown. Publishing can
+        // enter orchestration, whose delivery path reads the sessions map.
         publish();
-        sessions.insert(id, session.clone());
+        self.sessions.write().unwrap().insert(id, session.clone());
         Ok(())
     }
 
@@ -149,11 +156,143 @@ impl PtyState {
             .is_none_or(|expected| id == expected)
             .then(|| PaneTarget {
                 pty_id: id,
+                shell_pid: session.shell_pid,
                 owner: session.owner.clone(),
                 link: session.link.clone(),
             })
     }
 
+    #[cfg(unix)]
+    pub(crate) fn submitted(&self, pty: u32) {
+        if let Some(s) = self.sessions.read().unwrap().get(&pty) {
+            s.submitted();
+        }
+    }
+
+    pub(crate) fn display_hints(&self) -> HashMap<u32, agent_detect::DisplayHints> {
+        let Ok(sessions) = self.sessions.read() else {
+            return HashMap::new();
+        };
+        sessions
+            .iter()
+            .filter(|(_, s)| {
+                s.owner.as_ref() == "main"
+                    && s.link.is_armed()
+                    && !s.finished.load(Ordering::Acquire)
+            })
+            .map(|(&id, s)| {
+                let mut hints = s.link.display.lock().unwrap().clone();
+                if hints
+                    .codex_title
+                    .as_ref()
+                    .is_some_and(|(pid, _)| s.foreground_codex() != Some(*pid))
+                {
+                    hints.codex_title = None;
+                }
+                (id, hints)
+            })
+            .collect()
+    }
+
+    // Take this snapshot before entering the agent registry.
+    pub(crate) fn foreground_pids(&self) -> HashMap<u32, u32> {
+        let Ok(sessions) = self.sessions.read() else {
+            return HashMap::new();
+        };
+        sessions
+            .iter()
+            .filter(|(_, s)| s.owner.as_ref() == "main" && !s.finished.load(Ordering::Acquire))
+            .filter_map(|(&id, s)| {
+                #[cfg(unix)]
+                let pid = s
+                    .master
+                    .lock()
+                    .ok()?
+                    .as_ref()?
+                    .process_group_leader()?
+                    .try_into()
+                    .ok()?;
+                #[cfg(windows)]
+                let pid = Some(s.shell_pid).filter(|pid| *pid > 0)?;
+                Some((id, pid))
+            })
+            .collect()
+    }
+
+    /// Pane, terminal and foreground process group of every open terminal.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn in_front(&self) -> Vec<(u32, u32, u32)> {
+        let front = self.foreground_pids();
+        let Ok(sessions) = self.sessions.read() else {
+            return vec![];
+        };
+        front
+            .into_iter()
+            .filter_map(|(id, pid)| Some((sessions.get(&id)?.pane_id?, id, pid)))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn hook_tab(&self, pty: u32) -> Option<(u32, u32)> {
+        let sessions = self.sessions.read().ok()?;
+        let s = sessions.get(&pty)?;
+        let pid = s.master.lock().ok()?.as_ref()?.process_group_leader()?;
+        Some((*s.tab.get()?, pid.try_into().ok()?))
+    }
+    #[cfg(unix)]
+    pub(crate) fn paste_agent(
+        &self,
+        surface: &terax_orchestrator::Surface,
+        pid: u32,
+        text: &str,
+    ) -> bool {
+        let terax_orchestrator::Surface::Pane {
+            window,
+            leaf_id,
+            pty_id,
+            ..
+        } = surface
+        else {
+            return false;
+        };
+        if !self.agent_prompt_visible(surface) {
+            return false;
+        }
+        let sessions = self.sessions.read().unwrap();
+        Self::latest_pane(&sessions, *leaf_id, Some(window))
+            .is_some_and(|(id, s)| id == *pty_id && s.paste(pid, text))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn agent_input_clean(&self, pty: u32) -> bool {
+        self.sessions
+            .read()
+            .unwrap()
+            .get(&pty)
+            .is_some_and(|s| s.prompt_clean())
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn agent_prompt_visible(&self, surface: &terax_orchestrator::Surface) -> bool {
+        let terax_orchestrator::Surface::Pane {
+            window,
+            leaf_id,
+            pty_id,
+            ..
+        } = surface
+        else {
+            return false;
+        };
+        if !self.agent_input_clean(*pty_id) {
+            return false;
+        }
+        // Claude may paint a suggestion after the prompt. Session::paste checks
+        // the input gate again under the lock that protects the queued write.
+        self.owned_tail(window, *leaf_id, Some(*pty_id))
+            .ok()
+            .flatten()
+            .is_some_and(|tail| claude_prompt(&tail))
+    }
     pub(crate) fn pane_pty(&self, owner: &str, pane_id: u32) -> Option<u32> {
         Self::latest_pane(&self.sessions.read().unwrap(), pane_id, Some(owner)).map(|(id, _)| id)
     }
@@ -231,6 +370,24 @@ impl PtyState {
         let pid = Self::latest_pane(&self.sessions.read().unwrap(), pane_id, Some(owner))
             .map(|(_, session)| session.shell_pid);
         pid.is_some_and(|pid| pid != 0 && foreground::shell_has_children(pid))
+    }
+
+    pub(crate) fn pane_shell(
+        &self,
+        owner: &str,
+        pane_id: u32,
+    ) -> crate::modules::workspace_state::losses::Shell {
+        let sessions = self.sessions.read().unwrap();
+        let session = Self::latest_pane(&sessions, pane_id, Some(owner)).map(|(_, s)| s);
+        let shell = session.map_or(0, |s| s.shell_pid);
+        #[cfg(unix)]
+        let front = session.and_then(|s| {
+            let master = s.master.lock().ok()?;
+            u32::try_from(master.as_ref()?.process_group_leader()?).ok()
+        });
+        #[cfg(not(unix))]
+        let front = None;
+        foreground::describe(shell, front)
     }
 
     /// The window's page navigated away (reload, HMR): its stream token dies
@@ -421,11 +578,17 @@ pub async fn pty_open(
     let result = tauri::async_runtime::spawn_blocking(move || {
         // Authorizing the directory canonicalizes it, which touches the disk
         // (a network volume, or wsl.exe for a WSL workspace): never on a worker.
+        let wanted = cwd.filter(|cwd| !cwd.trim().is_empty());
         let cwd = user_spawn_cwd_or_home(
             &app.state::<WorkspaceRegistry>(),
-            cwd.as_deref(),
+            wanted.as_deref(),
             &workspace,
         );
+        if let Some(gone) = wanted.filter(|_| cwd.is_none() && workspace == WorkspaceEnv::Local) {
+            if matches!(std::path::Path::new(&gone).try_exists(), Ok(false)) {
+                crate::modules::notices::folder_gone(&gone);
+            }
+        }
         session::spawn(
             id,
             app,
@@ -860,3 +1023,50 @@ pub fn pty_list_shells() -> Vec<shell_init::ShellInfo> {
 #[cfg(all(test, unix))]
 #[path = "tests/pty.rs"]
 mod tests;
+
+#[cfg(unix)]
+fn claude_prompt(tail: &str) -> bool {
+    tail.lines().rev().take(6).any(|line| {
+        line.trim_start()
+            .strip_prefix('❯')
+            .is_some_and(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+    })
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn claude_prompt_accepts_a_suggestion_but_not_an_old_or_missing_prompt() {
+    assert!(claude_prompt("❯ "));
+    assert!(claude_prompt("  ❯ Run tests\n─────\n"));
+    assert!(!claude_prompt("done ❯\nWaiting"));
+    assert!(!claude_prompt("❯ old\n1\n2\n3\n4\n5\n6"));
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn destroy_test_pane(id: u32, close: impl Fn() + Send + Sync + 'static) {
+    let state = PtyState::default();
+    let host = session::Host {
+        id,
+        owner: "main".into(),
+        hub: state.hub.clone(),
+        class: PresentationClass::Hidden,
+        signal: Arc::new(|_| {}),
+        title: Box::new(|_| {}),
+        notify: Arc::new(|_| {}),
+        pane_id: Some(id),
+        link: agent_detect::AgentLink::new(),
+        close_agent: Some(Arc::new(move |_| close())),
+        commit_open: None,
+        reap: Box::new(|| {}),
+        colors: None,
+        #[cfg(feature = "native-vt")]
+        native: None,
+    };
+    let session = session::spawn_with(host, portable_pty::PtySize::default(), || {
+        Ok(portable_pty::CommandBuilder::new("/bin/cat"))
+    })
+    .unwrap();
+    state.sessions.write().unwrap().insert(id, session);
+    state.destroy_webview("main");
+    assert!(state.sessions.read().unwrap().is_empty());
+}

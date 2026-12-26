@@ -99,11 +99,10 @@ it("reports conflicts from Rust and retains the snapshot binding", async () => {
   fireEvent.click(record);
   flush();
   fireEvent.keyDown(record, { key: "s", ctrlKey: true });
-  await vi.waitFor(() =>
-    expect(toast.error).toHaveBeenCalledWith(
-      "shortcuts: tab.new[0] conflicts with editor.save",
-    ),
+  expect((await view.findByRole("alert")).textContent).toMatch(
+    /^"Save.*" already uses these keys\.$/,
   );
+  expect(toast.error).not.toHaveBeenCalled();
   expect(record.getAttribute("aria-label")).toContain("F5");
 });
 
@@ -137,7 +136,7 @@ it("clears an override, restores one default, and resets all after confirmation"
     null,
   );
   flush();
-  const reset = view.getByRole("button", { name: "Reset All" });
+  const reset = view.getByRole("button", { name: "Reset all" });
   await vi.waitFor(() => expect(reset.hasAttribute("disabled")).toBe(false));
   fireEvent.click(reset);
   await vi.dynamicImportSettled();
@@ -159,6 +158,6 @@ it("clears an override, restores one default, and resets all after confirmation"
   const reopened = await screen.findByRole("alertdialog", {
     name: "Reset all shortcuts?",
   });
-  fireEvent.click(within(reopened).getByRole("button", { name: "Reset All" }));
+  fireEvent.click(within(reopened).getByRole("button", { name: "Reset all" }));
   expect(ipc.settingsUpdate).toHaveBeenLastCalledWith({ shortcuts: {} }, null);
 });

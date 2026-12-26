@@ -80,7 +80,17 @@ describe("isAllowedLocalImage", () => {
   const p = policy("/w/p");
 
   it("allows image types inside the boundary", () => {
-    for (const ext of ["png", "JPG", "jpeg", "gif", "webp", "avif", "svg", "bmp", "ico"]) {
+    for (const ext of [
+      "png",
+      "JPG",
+      "jpeg",
+      "gif",
+      "webp",
+      "avif",
+      "svg",
+      "bmp",
+      "ico",
+    ]) {
       expect(isAllowedLocalImage(`/w/p/img/a.${ext}`, p)).toBe(true);
     }
   });
@@ -92,7 +102,15 @@ describe("isAllowedLocalImage", () => {
   });
 
   it("refuses anything that is not an image type", () => {
-    for (const name of ["notes.md", "id_rsa", "a.png.txt", "a", ".png", "data.json", "x.html"]) {
+    for (const name of [
+      "notes.md",
+      "id_rsa",
+      "a.png.txt",
+      "a",
+      ".png",
+      "data.json",
+      "x.html",
+    ]) {
       expect(isAllowedLocalImage(`/w/p/${name}`, p)).toBe(false);
     }
   });

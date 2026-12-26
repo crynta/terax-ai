@@ -1,4 +1,5 @@
 import type { Meta, Node_Serialize } from "@/core/commands";
+import { errorText } from "@/core/errorText";
 import { pathBasename } from "@/core/pathParent";
 
 export type TreeNodes = Record<string, Node_Serialize | undefined>;
@@ -16,8 +17,8 @@ export type Row =
       kind: "status";
       path: string;
       depth: number;
+      state: "loading" | "error" | "empty";
       message: string;
-      error: boolean;
     };
 
 export const rowKey = (row: Pick<Row, "kind" | "path">) =>
@@ -26,7 +27,7 @@ export const rowKey = (row: Pick<Row, "kind" | "path">) =>
 export type TreeRows = ReturnType<typeof treeRows>;
 
 export function treeRows(
-  meta: Pick<Meta, "root" | "expanded">,
+  meta: Pick<Meta, "root" | "expanded" | "preferences">,
   nodes: TreeNodes,
   edit: Edit | null,
 ) {
@@ -50,8 +51,20 @@ export function treeRows(
         kind: "status",
         path,
         depth,
-        message: node?.error || "Loading…",
-        error: !!node?.error,
+        state: node?.error ? "error" : "loading",
+        message: node?.error ? errorText(node.error) : "Loading…",
+      });
+      return;
+    }
+    if (!node.children.length && !(edit?.path === path)) {
+      rows.push({
+        kind: "status",
+        path,
+        depth,
+        state: "empty",
+        message: meta.preferences.showHidden
+          ? "Empty folder"
+          : "No visible files",
       });
       return;
     }
@@ -99,7 +112,7 @@ export function equalTreeRows(previous: TreeRows | undefined, next: TreeRows) {
         return old.kind === "create" && row.directory === old.directory;
       return (
         old.kind === "status" &&
-        row.error === old.error &&
+        row.state === old.state &&
         row.message === old.message
       );
     })

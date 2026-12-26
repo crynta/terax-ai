@@ -33,8 +33,7 @@ export function ScmTooltip(
         }
         class={cn(
           "inline-flex",
-          props.disabled &&
-            "cursor-not-allowed rounded-md focus-visible:outline-2 focus-visible:outline-ring",
+          props.disabled && "cursor-not-allowed rounded-md",
         )}
         onFocusIn={(event) => anchor.onFocus?.(event)}
         onFocusOut={(event) => anchor.onBlur?.(event)}
