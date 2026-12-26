@@ -60,10 +60,18 @@ struct PaneCredential {
     order: VecDeque<String>,
 }
 
+enum LaunchReceipt {
+    Pending {
+        owner: thread::ThreadId,
+        waiters: Vec<SyncSender<bool>>,
+    },
+    Accepted(Instant),
+}
+
 struct ControlCore {
     runtime: OnceLock<RuntimeInfo>,
     launch: OnceLock<(PathBuf, String)>,
-    launches: Mutex<HashMap<String, Option<Instant>>>,
+    launches: Mutex<HashMap<String, LaunchReceipt>>,
     frontend_ready: AtomicBool,
     shutting_down: AtomicBool,
     active_connections: AtomicUsize,
@@ -195,25 +203,50 @@ impl ControlState {
     }
 
     fn launch_once(&self, id: &str, activate: impl FnOnce() -> bool) -> bool {
-        // Keep receipts beyond the three-second retry window. An in-flight
-        // launch cannot be acknowledged until the workspace accepts it.
-        {
-            let mut launches = self.0.launches.lock().unwrap();
-            launches.retain(|_, done| done.is_none_or(|at| at.elapsed() < Duration::from_secs(6)));
-            if let Some(done) = launches.get(id) {
-                return done.is_some();
+        use LaunchReceipt::{Accepted, Pending};
+
+        let mut launches = self.0.launches.lock().unwrap();
+        // Keep successful receipts beyond the three-second retry window.
+        launches.retain(
+            |_, receipt| !matches!(receipt, Accepted(at) if at.elapsed() >= Duration::from_secs(6)),
+        );
+        match launches.get_mut(id) {
+            Some(Accepted(_)) => return true,
+            Some(Pending { owner, waiters }) => {
+                if *owner == thread::current().id() || waiters.len() >= MAX_CONNECTIONS {
+                    return false;
+                }
+                let (tx, rx) = mpsc::sync_channel(1);
+                waiters.push(tx);
+                drop(launches);
+                // Leave time for the reply before the launcher's two-second read timeout.
+                return rx
+                    .recv_timeout(Duration::from_millis(1500))
+                    .unwrap_or(false);
             }
-            if launches.len() >= 256 {
-                return false;
-            }
-            launches.insert(id.to_owned(), None);
+            None => {}
         }
+        if launches.len() >= 256 {
+            return false;
+        }
+        launches.insert(
+            id.to_owned(),
+            Pending {
+                owner: thread::current().id(),
+                waiters: Vec::new(),
+            },
+        );
+        drop(launches);
+
         let accepted = activate();
         let mut launches = self.0.launches.lock().unwrap();
+        if let Some(Pending { waiters, .. }) = launches.remove(id) {
+            for waiter in waiters {
+                let _ = waiter.try_send(accepted);
+            }
+        }
         if accepted {
-            launches.insert(id.to_owned(), Some(Instant::now()));
-        } else {
-            launches.remove(id);
+            launches.insert(id.to_owned(), Accepted(Instant::now()));
         }
         accepted
     }

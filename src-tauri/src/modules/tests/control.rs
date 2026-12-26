@@ -14,6 +14,30 @@ fn retrying_a_launch_only_repeats_a_failed_activation() {
 }
 
 #[test]
+fn a_concurrent_retry_receives_the_original_launch_result() {
+    for accepted in [true, false] {
+        let state = ControlState::default();
+        thread::scope(|scope| {
+            let mut retry = None;
+            let result = state.launch_once("a", || {
+                retry = Some(scope.spawn(|| state.launch_once("a", || panic!("duplicate launch"))));
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !matches!(
+                    state.0.launches.lock().unwrap().get("a"),
+                    Some(LaunchReceipt::Pending { waiters, .. }) if !waiters.is_empty()
+                ) {
+                    assert!(Instant::now() < deadline, "retry never joined the launch");
+                    thread::yield_now();
+                }
+                accepted
+            });
+            assert_eq!(result, accepted);
+            assert_eq!(retry.unwrap().join().unwrap(), accepted);
+        });
+    }
+}
+
+#[test]
 fn launch_requires_its_own_ticket_and_stops_before_restart() {
     let state = ControlState::default();
     let mut request = ControlRequest {
