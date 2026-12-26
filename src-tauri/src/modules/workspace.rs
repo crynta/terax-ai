@@ -544,6 +544,11 @@ pub fn wsl_path_to_host(distro: &str, path: &str) -> PathBuf {
 
 #[cfg(windows)]
 pub fn decode_command_output(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        if !bytes.as_chunks::<2>().0.iter().any(|pair| pair[1] == 0) {
+            return text.to_owned();
+        }
+    }
     if bytes.starts_with(&[0xff, 0xfe]) || looks_utf16le(bytes) {
         let start = if bytes.starts_with(&[0xff, 0xfe]) {
             2
@@ -560,24 +565,61 @@ pub fn decode_command_output(bytes: &[u8]) -> String {
 
 #[cfg(windows)]
 fn looks_utf16le(bytes: &[u8]) -> bool {
-    if bytes.len() < 4 || !bytes.len().is_multiple_of(2) {
+    let (pairs, tail) = bytes.as_chunks::<2>();
+    if pairs.is_empty() || !tail.is_empty() {
         return false;
     }
-    let nul_odd = bytes.iter().skip(1).step_by(2).filter(|b| **b == 0).count();
-    nul_odd * 2 >= bytes.len() / 2
+    if pairs.iter().filter(|pair| pair[1] == 0).count() * 2 >= pairs.len() {
+        return true;
+    }
+    let control_high = pairs
+        .iter()
+        .filter(|pair| pair[1].is_ascii_control() && !pair[1].is_ascii_whitespace())
+        .count();
+    if std::str::from_utf8(bytes).is_ok() && control_high * 2 <= pairs.len() {
+        return false;
+    }
+    char::decode_utf16(pairs.iter().copied().map(u16::from_le_bytes))
+        .all(|unit| unit.is_ok_and(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t')))
 }
 
 #[cfg(windows)]
-fn run_wsl(args: &[&str]) -> Result<String, String> {
-    let mut cmd = std::process::Command::new("wsl.exe");
-    cmd.args(args);
+fn run_wsl(args: &[&str]) -> Result<Vec<u8>, String> {
+    use crate::modules::proc::capture;
+    use std::process::{Command, Stdio};
+
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or("Cannot locate the Windows system directory.")?;
+    let mut cmd = Command::new(root.join("System32").join("wsl.exe"));
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     crate::modules::proc::hide_console(&mut cmd);
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        let stderr = decode_command_output(&out.stderr);
-        return Err(stderr.trim().to_string());
+    let out = capture::run(
+        &mut cmd,
+        Duration::from_secs(5),
+        capture::Limits {
+            stdout: 256 * 1024,
+            stderr: 16 * 1024,
+            stop_on_stdout_cap: true,
+        },
+    )
+    .map_err(|_| "Cannot run WSL. Check that it is installed.")?;
+    listing_output(out)
+}
+
+#[cfg(windows)]
+fn listing_output(out: crate::modules::proc::capture::Captured) -> Result<Vec<u8>, String> {
+    if out.timed_out {
+        return Err("WSL took too long to list distributions.".into());
     }
-    Ok(decode_command_output(&out.stdout))
+    if out.exit_code != Some(0) || out.stdout_truncated || out.stderr_truncated {
+        return Err("WSL could not return a complete distribution list.".into());
+    }
+    Ok(out.stdout)
 }
 
 #[cfg(windows)]
@@ -625,28 +667,110 @@ pub(crate) fn normalize_wsl_value(output: String, fallback: &str) -> String {
 }
 
 #[cfg(windows)]
-fn list_distros_blocking() -> Result<Vec<WslDistro>, String> {
-    let out = run_wsl(&["--list", "--verbose"])?;
-    let mut distros = Vec::new();
-    for raw in out.lines().skip(1) {
-        let line = raw.trim();
-        if line.is_empty() {
-            continue;
+const INVALID_LISTING: &str =
+    "The WSL distribution list is invalid or changed. Refresh and try again.";
+
+#[cfg(windows)]
+fn decode_listing(bytes: &[u8]) -> Result<String, String> {
+    let text = if let Some(body) = bytes
+        .strip_prefix(b"\xff\xfe")
+        .or_else(|| looks_utf16le(bytes).then_some(bytes))
+    {
+        let (pairs, tail) = body.as_chunks::<2>();
+        if !tail.is_empty() {
+            return Err(INVALID_LISTING.into());
         }
-        let default = line.starts_with('*');
-        let line = line.trim_start_matches('*').trim();
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 3 {
-            continue;
+        char::decode_utf16(pairs.iter().copied().map(u16::from_le_bytes))
+            .collect::<Result<String, _>>()
+            .map_err(|_| INVALID_LISTING)?
+    } else {
+        std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+            .map_err(|_| INVALID_LISTING)?
+            .to_owned()
+    };
+    if text.lines().any(|line| line.chars().any(char::is_control)) {
+        return Err(INVALID_LISTING.into());
+    }
+    Ok(text)
+}
+
+#[cfg(windows)]
+fn distro_names(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    for name in decode_listing(bytes)?.lines() {
+        if !is_safe_distro_name(name)
+            || name.trim() != name
+            || !seen.insert(name.to_ascii_lowercase())
+        {
+            return Err(INVALID_LISTING.into());
         }
-        let state_idx = parts.len() - 2;
-        let name = parts[..state_idx].join(" ");
-        let state = parts[state_idx];
-        distros.push(WslDistro {
+        names.push(name.to_owned());
+    }
+    Ok(names)
+}
+
+#[cfg(windows)]
+fn distro_catalog(
+    run: &impl Fn(&[&str]) -> Result<Vec<u8>, String>,
+) -> Result<(Vec<String>, Option<String>), String> {
+    let names = distro_names(&run(&["--list", "--all", "--quiet"])?)?;
+    if names.is_empty() {
+        return Ok((names, None));
+    }
+
+    let table = decode_listing(&run(&["--list", "--verbose"])?)?;
+    let mut rows = table.lines();
+    let header = rows.next().ok_or(INVALID_LISTING)?;
+    if header.trim().is_empty() || header.contains('*') {
+        return Err(INVALID_LISTING.into());
+    }
+    let mut unmatched: HashSet<_> = names.iter().map(String::as_str).collect();
+    let mut default = None;
+    for row in rows {
+        let row = row.trim_matches(' ');
+        let marked = row.strip_prefix("* ");
+        let entry = marked.unwrap_or(row).trim_start_matches(' ');
+        let (label, version) = entry.rsplit_once(' ').ok_or(INVALID_LISTING)?;
+        let (name, _) = label
+            .trim_end_matches(' ')
+            .rsplit_once("  ")
+            .ok_or(INVALID_LISTING)?;
+        let name = name.trim_end_matches(' ');
+        if !version.bytes().all(|b| b.is_ascii_digit()) || !unmatched.remove(name) {
+            return Err(INVALID_LISTING.into());
+        }
+        if marked.is_some() && default.replace(name.to_owned()).is_some() {
+            return Err(INVALID_LISTING.into());
+        }
+    }
+    if !unmatched.is_empty() {
+        return Err(INVALID_LISTING.into());
+    }
+    Ok((names, default))
+}
+
+#[cfg(windows)]
+fn list_distros(
+    run: impl Fn(&[&str]) -> Result<Vec<u8>, String>,
+) -> Result<Vec<WslDistro>, String> {
+    let (names, default) = distro_catalog(&run)?;
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut running: HashSet<_> = distro_names(&run(&["--list", "--running", "--quiet"])?)?
+        .into_iter()
+        .collect();
+    let distros = names
+        .into_iter()
+        .map(|name| WslDistro {
+            default: default.as_ref() == Some(&name),
+            running: running.remove(&name),
             name,
-            default,
-            running: state.eq_ignore_ascii_case("Running"),
-        });
+        })
+        .collect();
+    if !running.is_empty() {
+        return Err(INVALID_LISTING.into());
     }
     Ok(distros)
 }
@@ -660,10 +784,17 @@ pub async fn wsl_list_distros() -> Result<Vec<WslDistro>, String> {
     }
     #[cfg(windows)]
     {
-        tauri::async_runtime::spawn_blocking(list_distros_blocking)
+        tauri::async_runtime::spawn_blocking(|| list_distros(run_wsl))
             .await
             .map_err(|e| e.to_string())?
     }
+}
+
+#[cfg(windows)]
+fn default_distro(
+    run: impl Fn(&[&str]) -> Result<Vec<u8>, String>,
+) -> Result<Option<String>, String> {
+    distro_catalog(&run).map(|(_, default)| default)
 }
 
 #[tauri::command]
@@ -675,16 +806,9 @@ pub async fn wsl_default_distro() -> Result<Option<String>, String> {
     }
     #[cfg(windows)]
     {
-        tauri::async_runtime::spawn_blocking(|| {
-            let distros = list_distros_blocking()?;
-            Ok(distros
-                .iter()
-                .find(|d| d.default)
-                .map(|d| d.name.clone())
-                .or_else(|| distros.first().map(|d| d.name.clone())))
-        })
-        .await
-        .map_err(|e| e.to_string())?
+        tauri::async_runtime::spawn_blocking(|| default_distro(run_wsl))
+            .await
+            .map_err(|e| e.to_string())?
     }
 }
 
@@ -748,6 +872,196 @@ printf %s "$shell""#;
 mod tests {
     use super::*;
 
+    fn listing<'a>(
+        names: &'a [u8],
+        running: &'a [u8],
+        verbose: &'a [u8],
+    ) -> impl Fn(&[&str]) -> Result<Vec<u8>, String> + 'a {
+        move |args| {
+            let bytes = match args {
+                ["--list", "--all", "--quiet"] => names,
+                ["--list", "--running", "--quiet"] => running,
+                ["--list", "--verbose"] => verbose,
+                _ => panic!("unexpected WSL invocation"),
+            };
+            Ok(bytes.to_vec())
+        }
+    }
+
+    #[test]
+    fn localized_listings_keep_exact_names_and_independent_running_state() {
+        let verbose = "  NOM             ÉTAT               VERSION\r\n\
+                       * Dev  Team       En cours           2\r\n\
+                         Dev             Arrêté             1\r\n\
+                         Dev Team        Non démarré        2\r\n";
+        let utf16 = |s: &str| {
+            s.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        let names = "Dev\r\nDev Team\r\nDev  Team\r\n";
+        let running = "Dev  Team\r\n";
+        for (all, active, table) in [
+            (utf16(names), utf16(running), utf16(verbose)),
+            (
+                names.as_bytes().to_vec(),
+                running.as_bytes().to_vec(),
+                verbose.as_bytes().to_vec(),
+            ),
+        ] {
+            let distros = list_distros(listing(&all, &active, &table)).unwrap();
+            let rows: Vec<_> = distros
+                .iter()
+                .map(|d| (d.name.as_str(), d.running, d.default))
+                .collect();
+            assert_eq!(
+                rows,
+                [
+                    ("Dev", false, false),
+                    ("Dev Team", false, false),
+                    ("Dev  Team", true, true)
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_distribution_being_exported_does_not_hide_a_running_one() {
+        let rows = list_distros(|args| match args {
+            ["--list", "--quiet"] | ["--list", "--running", "--quiet"] => Ok(b"Dev\n".to_vec()),
+            ["--list", "--all", "--quiet"] => Ok(b"Dev\nBackup\n".to_vec()),
+            ["--list", "--verbose"] => Ok(
+                b"NAME STATE VERSION\n* Dev     Running    2\n  Backup    Exporting   2\n".to_vec(),
+            ),
+            _ => panic!("unexpected WSL invocation"),
+        })
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].running && rows[0].default);
+        assert!(!rows[1].running && !rows[1].default);
+    }
+
+    #[test]
+    fn a_missing_default_marker_does_not_select_the_first_distro() {
+        let query = listing(
+            b"Dev\n",
+            b"",
+            b"NAME STATE VERSION\n  Dev    Stopped    2\n",
+        );
+        assert_eq!(default_distro(query).unwrap(), None);
+    }
+
+    #[test]
+    fn default_lookup_accepts_boms_and_skips_the_running_query() {
+        let table = "\u{feff}NOM ÉTAT VERSION\r\n* Dev  Team    En cours    2    \r\n";
+        let result = default_distro(|args| match args {
+            ["--list", "--all", "--quiet"] => Ok(b"\xef\xbb\xbfDev  Team\r\n".to_vec()),
+            ["--list", "--verbose"] => {
+                Ok(table.encode_utf16().flat_map(u16::to_le_bytes).collect())
+            }
+            _ => panic!("unexpected WSL invocation"),
+        });
+        assert_eq!(result.unwrap().as_deref(), Some("Dev  Team"));
+    }
+
+    #[test]
+    fn incomplete_native_commands_never_publish_partial_output_or_diagnostics() {
+        use crate::modules::proc::capture::Captured;
+
+        for (exit_code, timed_out, stdout_truncated, stderr_truncated) in [
+            (None, false, false, false),
+            (Some(1), false, false, false),
+            (Some(0), true, false, false),
+            (Some(0), false, true, false),
+            (Some(0), false, false, true),
+        ] {
+            let error = listing_output(Captured {
+                stdout: b"Partial\n".to_vec(),
+                stderr: b"private diagnostic".to_vec(),
+                exit_code,
+                timed_out,
+                stdout_truncated,
+                stdout_eof: true,
+                stderr_truncated,
+            })
+            .unwrap_err();
+            assert!(!error.contains("Partial") && !error.contains("private diagnostic"));
+        }
+    }
+
+    #[test]
+    fn inconsistent_or_unsafe_listings_do_not_publish_guesses() {
+        let header = "NAME STATE VERSION\n";
+        for (names, running, table) in [
+            ("Dev\n", "Other\n", "* Dev   Running  2\n"),
+            ("Dev\n", "", "* Other  Stopped  2\n"),
+            (
+                "Dev\nDev Team\n",
+                "",
+                "* Dev  Stopped  2\n* Dev Team  Stopped  2\n",
+            ),
+            (
+                "Dev\nDev Team\n",
+                "",
+                "* Dev Team  Stopped  2\n  Dev Team  Stopped  2\n",
+            ),
+            ("Dev\nDev Team\n", "", "* Dev Team  Stopped  2\n"),
+            ("Dev\ndev\n", "", "* Dev  Stopped  1\n  dev  Stopped  2\n"),
+            ("Dev\tTeam\n", "", "* Dev\tTeam  Stopped  2\n"),
+            ("Dev \n", "", "* Dev   Stopped  2\n"),
+            (" Dev\n", "", "* Dev   Stopped  2\n"),
+            ("Dev\n", "", "* Dev  Team   Stopped  2\n"),
+            ("Dev\n", "", "* Dev   En\u{85}cours  2\n"),
+            ("Dev\n", "Dev\nDev\n", "* Dev  Running  2\n"),
+            ("Dev\n", "", "* Dev  Stopped\n"),
+        ] {
+            let table = format!("{header}{table}");
+            assert!(list_distros(listing(
+                names.as_bytes(),
+                running.as_bytes(),
+                table.as_bytes()
+            ))
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn failed_running_query_is_not_a_stopped_distribution() {
+        let query = listing(
+            b"Dev\n",
+            b"",
+            b"NAME STATE VERSION\n* Dev    Stopped    2\n",
+        );
+        let result = list_distros(|args| match args {
+            ["--list", "--running", "--quiet"] => Err("unavailable".into()),
+            _ => query(args),
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_successful_empty_list_needs_no_more_queries() {
+        let query = |args: &[&str]| match args {
+            ["--list", "--all", "--quiet"] => Ok(Vec::new()),
+            _ => Err("unexpected query".into()),
+        };
+        assert!(list_distros(query).unwrap().is_empty());
+        assert_eq!(default_distro(query).unwrap(), None);
+    }
+
+    #[test]
+    fn truncated_or_invalid_native_list_output_is_rejected() {
+        let table = b"NAME STATE VERSION\n* Dev    Stopped    2\n";
+        for bad in [
+            b"\xff\xfeD\x00e\x00v".as_slice(),
+            b"\xff\xfe\x00\xd8",
+            b"\xff\xff",
+        ] {
+            assert!(list_distros(listing(bad, b"", table)).is_err());
+            assert!(list_distros(listing(b"Dev\n", b"", bad)).is_err());
+        }
+    }
+
     #[test]
     fn decode_command_output_reads_plain_utf8() {
         assert_eq!(decode_command_output(b"hello world"), "hello world");
@@ -771,6 +1085,49 @@ mod tests {
     #[test]
     fn decode_command_output_keeps_ascii_without_nuls_as_utf8() {
         assert_eq!(decode_command_output(b"C:\\Users"), "C:\\Users");
+    }
+
+    #[test]
+    fn decode_command_output_detects_bomless_non_ascii_utf16le() {
+        for text in ["Δοκιμή", "Тест\r\n", "Ω"] {
+            let bytes: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            assert_eq!(decode_command_output(&bytes), text);
+        }
+    }
+
+    #[test]
+    fn ambiguous_output_depends_on_whether_wsl_launched_a_program() {
+        for sample in ["Тест", "Тест – Тест"] {
+            let bytes: Vec<_> = sample.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            assert_eq!(decode_listing(&bytes).unwrap(), sample);
+        }
+        let bytes: Vec<_> = "Тест".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(
+            decode_command_output(&bytes),
+            std::str::from_utf8(&bytes).unwrap()
+        );
+    }
+
+    #[test]
+    fn decode_command_output_keeps_utf8_text_and_terminal_controls() {
+        for text in [
+            "Δοκιμή",
+            "Тест\r\n",
+            "a\nb\n",
+            "\x1b[0m",
+            "a\x08",
+            "\0\x07",
+            "\x07\x07",
+            "left\u{85}right",
+        ] {
+            assert_eq!(decode_command_output(text.as_bytes()), text);
+        }
+    }
+
+    #[test]
+    fn incomplete_utf16_and_unpaired_surrogates_do_not_match() {
+        assert!(!looks_utf16le(&[0x41, 0, 0x42]));
+        assert!(!looks_utf16le(&[0x00, 0xd8, 0xa9, 0x03]));
     }
 
     #[test]

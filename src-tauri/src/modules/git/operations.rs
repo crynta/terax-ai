@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use crate::modules::git::errors::{GitError, Result};
-use crate::modules::git::parser::parse_porcelain_v2;
+use crate::modules::git::parser::{parse_porcelain_v2, PorcelainV2};
 use crate::modules::git::process::{
     ensure_git_available, ensure_success, git_show_text, git_stdout_line_opt, git_stdout_lines,
     read_text_file, run_git, run_git_capped,
@@ -147,8 +147,7 @@ fn status_inner(repo_root: &ResolvedGitDirectory) -> Result<GitStatusSnapshot> {
     )?;
     ensure_success(&output, "git status failed")?;
 
-    let stdout = std::str::from_utf8(&output.stdout).unwrap_or("");
-    let parsed = parse_porcelain_v2(stdout);
+    let parsed = status_listing(&output)?;
     let files = untracked::expand_untracked_dirs(parsed.files, |dir, budget| {
         list_untracked_in(repo_root, dir, budget)
     });
@@ -162,6 +161,46 @@ fn status_inner(repo_root: &ResolvedGitDirectory) -> Result<GitStatusSnapshot> {
         is_detached: parsed.is_detached,
         truncated: output.truncated,
         changed_files: files,
+    })
+}
+
+fn status_listing(output: &GitOutput) -> Result<PorcelainV2> {
+    let bytes = if output.truncated {
+        let end = output
+            .stdout
+            .iter()
+            .rposition(|byte| *byte == 0)
+            .ok_or_else(incomplete_listing)?;
+        &output.stdout[..=end]
+    } else {
+        &output.stdout
+    };
+    let mut status = parse_porcelain_v2(listing_text(bytes)?);
+    if output.truncated {
+        if status
+            .files
+            .last()
+            .is_some_and(|file| file.original_path.as_deref() == Some(""))
+        {
+            status.files.pop();
+        }
+        if status.files.is_empty() {
+            return Err(incomplete_listing());
+        }
+    }
+    Ok(status)
+}
+
+fn incomplete_listing() -> GitError {
+    GitError::Unsupported("The Git file list is incomplete. Check the changes in the terminal.")
+}
+
+fn listing_text(bytes: &[u8]) -> Result<&str> {
+    if !bytes.is_empty() && !bytes.ends_with(&[0]) {
+        return Err(incomplete_listing());
+    }
+    std::str::from_utf8(bytes).map_err(|_| {
+        GitError::Unsupported("Git returned a non-UTF-8 path. Check the changes in the terminal.")
     })
 }
 
@@ -358,19 +397,30 @@ pub fn diff_content(
             &format!(":{rel_path}"),
         )?
     } else {
-        read_text_file(&worktree_path)?
+        (read_text_file(&worktree_path)?, false)
     };
     let patch = diff_inner(&repo_root, Some(&rel_path), staged)?;
-    let is_binary =
-        matches!(original, TextSource::Binary) || matches!(modified, TextSource::Binary);
+    Ok(diff_preview(
+        original,
+        modified,
+        patch.diff_text,
+        patch.truncated,
+    ))
+}
 
-    Ok(GitDiffContentResult {
+fn diff_preview(
+    (original, original_cut): (TextSource, bool),
+    (modified, modified_cut): (TextSource, bool),
+    fallback_patch: String,
+    patch_truncated: bool,
+) -> GitDiffContentResult {
+    GitDiffContentResult {
+        truncated: patch_truncated || original_cut || modified_cut,
+        is_binary: matches!(original, TextSource::Binary) || matches!(modified, TextSource::Binary),
         original_content: original.into_text(),
         modified_content: modified.into_text(),
-        is_binary,
-        fallback_patch: patch.diff_text,
-        truncated: patch.truncated,
-    })
+        fallback_patch,
+    }
 }
 
 pub fn stage(
@@ -780,7 +830,16 @@ fn read_log(
         }
         return ensure_success(&output, "git log failed").map(|_| Vec::new());
     }
-    let stdout = std::str::from_utf8(&output.stdout).unwrap_or("");
+    parse_log_output(&output, count)
+}
+
+fn parse_log_output(output: &GitOutput, count: u32) -> Result<Vec<GitLogEntry>> {
+    if output.truncated {
+        return Err(GitError::Unsupported(
+            "Git history exceeded the output limit. Check the history in the terminal.",
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
     let mut entries: Vec<GitLogEntry> = Vec::with_capacity(count as usize);
     // Lines we get back interleave:
     //   <sha>\x1f<author>\x1f<email>\x1f<ts>\x1f<parents>\x1f<subject>
@@ -933,14 +992,20 @@ pub fn commit_files(
     )?;
     ensure_success(&output, "git show <commit> failed")?;
 
-    let (name_status_bytes, numstat_bytes) = split_name_status_numstat(&output.stdout);
-    let mut files = parse_diff_tree_name_status(name_status_bytes);
-    apply_numstat(&mut files, numstat_bytes);
+    commit_file_listing(&output)
+}
+
+fn commit_file_listing(output: &GitOutput) -> Result<Vec<GitCommitFileChange>> {
+    if output.truncated {
+        return Err(incomplete_listing());
+    }
+    let (names, counts) = split_name_status_numstat(listing_text(&output.stdout)?);
+    let mut files = parse_diff_tree_name_status(names);
+    apply_numstat(&mut files, counts);
     Ok(files)
 }
 
-fn split_name_status_numstat(bytes: &[u8]) -> (&[u8], &[u8]) {
-    let s = std::str::from_utf8(bytes).unwrap_or("");
+fn split_name_status_numstat(s: &str) -> (&str, &str) {
     let tokens: Vec<(usize, &str)> = s
         .split('\0')
         .scan(0usize, |off, t| {
@@ -949,7 +1014,7 @@ fn split_name_status_numstat(bytes: &[u8]) -> (&[u8], &[u8]) {
             Some((start, t))
         })
         .collect();
-    let mut split_at = bytes.len();
+    let mut split_at = s.len();
     for (idx, tok) in tokens.iter().enumerate() {
         if tok.1.contains('\t') {
             split_at = tok.0;
@@ -960,7 +1025,7 @@ fn split_name_status_numstat(bytes: &[u8]) -> (&[u8], &[u8]) {
             break;
         }
     }
-    (&bytes[..split_at], &bytes[split_at..])
+    s.split_at(split_at)
 }
 
 pub fn commit_file_diff(
@@ -1004,7 +1069,7 @@ pub fn commit_file_diff(
             &repo_root.git_path,
             &format!("{p}:{original_rel}"),
         )?,
-        None => TextSource::Missing,
+        None => (TextSource::Missing, false),
     };
     let modified = git_show_text(
         &repo_root.workspace,
@@ -1038,16 +1103,12 @@ pub fn commit_file_diff(
         Err(e) => String::from_utf8_lossy(&e.into_bytes()).into_owned(),
     };
 
-    let is_binary =
-        matches!(original, TextSource::Binary) || matches!(modified, TextSource::Binary);
-
-    Ok(GitDiffContentResult {
-        original_content: original.into_text(),
-        modified_content: modified.into_text(),
-        is_binary,
-        fallback_patch: patch_text,
-        truncated: patch_output.truncated,
-    })
+    Ok(diff_preview(
+        original,
+        modified,
+        patch_text,
+        patch_output.truncated,
+    ))
 }
 
 pub fn remote_url(
@@ -1072,8 +1133,7 @@ fn is_remote_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'
 }
 
-fn parse_diff_tree_name_status(bytes: &[u8]) -> Vec<GitCommitFileChange> {
-    let s = std::str::from_utf8(bytes).unwrap_or("");
+fn parse_diff_tree_name_status(s: &str) -> Vec<GitCommitFileChange> {
     let mut tokens = s.split('\0').filter(|t| !t.is_empty());
     let mut files: Vec<GitCommitFileChange> = Vec::new();
     while let Some(status_tok) = tokens.next() {
@@ -1115,8 +1175,7 @@ fn parse_diff_tree_name_status(bytes: &[u8]) -> Vec<GitCommitFileChange> {
     files
 }
 
-fn apply_numstat(files: &mut [GitCommitFileChange], bytes: &[u8]) {
-    let s = std::str::from_utf8(bytes).unwrap_or("");
+fn apply_numstat(files: &mut [GitCommitFileChange], s: &str) {
     let tokens: Vec<&str> = s.split('\0').filter(|t| !t.is_empty()).collect();
     let mut idx = 0;
     while idx < tokens.len() {
@@ -1426,6 +1485,81 @@ mod history_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn listing(bytes: &[u8], truncated: bool) -> GitOutput {
+        GitOutput {
+            stdout: bytes.to_vec(),
+            stderr: Vec::new(),
+            exit_code: Some(0),
+            timed_out: false,
+            truncated,
+        }
+    }
+
+    #[test]
+    fn capped_history_cannot_look_like_the_last_page() {
+        let header = b"0123456789012345678901234567890123456789\x1fA\x1fa@b\x1f1\x1f\x1fcaf";
+        let mut bytes = header.to_vec();
+        bytes.extend_from_slice(b"\xc3\xa9\n");
+        // Even a cut between commits can hide the extra row used for pagination.
+        for end in [bytes.len(), header.len(), header.len() + 1] {
+            assert!(matches!(
+                parse_log_output(&listing(&bytes[..end], true), 2),
+                Err(GitError::Unsupported(_))
+            ));
+        }
+
+        let page = parse_log_output(&listing(&bytes, false), 2).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].subject, "caf\u{e9}");
+        assert!(parse_log_output(&listing(b"", false), 2)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn legacy_subject_bytes_do_not_erase_complete_history() {
+        let bytes = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x1fA\x1fa@b\x1f2\x1f\x1fok\n\
+                      bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\x1fB\x1fb@b\x1f1\x1f\x1fcaf\xe9\n\
+                      1 file changed, 2 insertions(+)\n";
+        let page = parse_log_output(&listing(bytes, false), 2).unwrap();
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0].subject, "ok");
+        assert_eq!(page[1].subject, "caf\u{fffd}");
+        assert_eq!(page[1].insertions, 2);
+    }
+
+    #[test]
+    fn status_keeps_only_complete_paths_at_the_byte_limit() {
+        for last in [
+            &b"? caf\xc3"[..],
+            b"? half",
+            b"2 R. N... 100644 100644 100644 abc def R100 new\0ol",
+        ] {
+            let mut stdout = b"# branch.head main\0? first\0".to_vec();
+            stdout.extend_from_slice(last);
+            let parsed = status_listing(&listing(&stdout, true)).unwrap();
+            assert_eq!(parsed.branch, "main");
+            assert_eq!(parsed.files.len(), 1);
+            assert_eq!(parsed.files[0].path, "first");
+        }
+        assert!(status_listing(&listing(b"# branch.head main\0? tail", true)).is_err());
+        assert!(status_listing(&listing(b"? bad\xff\0", false)).is_err());
+        assert!(status_listing(&listing(b"# branch.head main\0", false))
+            .unwrap()
+            .files
+            .is_empty());
+    }
+
+    #[test]
+    fn a_partial_commit_listing_cannot_claim_no_changes() {
+        for bytes in [&b"A\0first\0M\0caf\xc3"[..], b"A\0first\0"] {
+            assert!(commit_file_listing(&listing(bytes, true)).is_err());
+        }
+        assert!(commit_file_listing(&listing(b"M\0bad\xff\0", false)).is_err());
+        let files = commit_file_listing(&listing(b"M\0caf\xc3\xa9\0", false)).unwrap();
+        assert_eq!(files[0].path, "caf\u{e9}");
+    }
 
     #[test]
     fn set_upstream_push_ends_option_parsing_before_the_names() {

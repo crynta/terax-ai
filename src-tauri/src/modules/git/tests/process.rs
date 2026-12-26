@@ -14,6 +14,126 @@ use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
 #[test]
+fn incomplete_stdout_never_reaches_git_as_an_empty_or_partial_diff() {
+    use crate::modules::proc::capture::Captured;
+
+    for stdout in [Vec::new(), b"diff --git a/file b/file\n".to_vec()] {
+        let captured = Captured {
+            stdout,
+            exit_code: Some(0),
+            stdout_truncated: true,
+            ..Default::default()
+        };
+        let mut args = vec!["--literal-pathspecs".into(), "diff".into()];
+        assert!(matches!(
+            super::git_output(captured, harden_inspection(&mut args)),
+            Err(GitError::Unsupported(_))
+        ));
+    }
+}
+
+#[test]
+fn incomplete_stdout_does_not_turn_a_successful_write_into_a_failure() {
+    use crate::modules::proc::capture::Captured;
+
+    for command in ["rm", "restore", "fetch"] {
+        let mut args = vec!["--literal-pathspecs".into(), command.into()];
+        let output = super::git_output(
+            Captured {
+                stdout_truncated: true,
+                exit_code: Some(0),
+                ..Default::default()
+            },
+            harden_inspection(&mut args),
+        )
+        .unwrap();
+        super::ensure_success(&output, "write").unwrap();
+    }
+}
+
+#[test]
+fn a_timed_out_patch_is_not_a_capped_result() {
+    use crate::modules::proc::capture::Captured;
+
+    let mut args = vec!["-c".into(), "core.quotepath=false".into(), "diff".into()];
+    let result = super::git_output(
+        Captured {
+            stdout_truncated: true,
+            timed_out: true,
+            ..Default::default()
+        },
+        harden_inspection(&mut args),
+    );
+    assert!(matches!(result, Err(GitError::TimedOut(_))));
+}
+
+#[test]
+fn a_capped_binary_addition_keeps_its_file_type() {
+    use crate::modules::git::{operations, testutil::TestRepo, types::MAX_OUTPUT_BYTES};
+
+    let repo = TestRepo::new();
+    repo.write_bytes("base", b"before\n");
+    repo.commit_all("base");
+    let path = "data.bin";
+    repo.write_bytes(path, &vec![0; MAX_OUTPUT_BYTES + 1]);
+    repo.git(&["add", path]);
+    let staged =
+        operations::diff_content(&repo.registry, &repo.path(), path, true, None, &repo.ws).unwrap();
+    assert!(staged.is_binary);
+    assert!(staged.truncated);
+}
+
+#[test]
+fn a_small_patch_does_not_make_two_capped_blobs_complete() {
+    use crate::modules::git::{operations, testutil::TestRepo, types::MAX_OUTPUT_BYTES};
+
+    let repo = TestRepo::new();
+    let path = "large.txt";
+    let mut text = vec![b'x'; MAX_OUTPUT_BYTES];
+    for line in text.as_chunks_mut::<64>().0 {
+        line[63] = b'\n';
+    }
+    text.extend_from_slice(b"before\n");
+    repo.write_bytes(path, &text);
+    repo.commit_all("base");
+    text.truncate(MAX_OUTPUT_BYTES);
+    text.extend_from_slice(b"after\n");
+    repo.write_bytes(path, &text);
+    repo.git(&["add", path]);
+
+    let staged =
+        operations::diff_content(&repo.registry, &repo.path(), path, true, None, &repo.ws).unwrap();
+    let sha = repo.commit_all("edit");
+    let committed =
+        operations::commit_file_diff(&repo.registry, &repo.path(), &sha, path, None, &repo.ws)
+            .unwrap();
+    for diff in [staged, committed] {
+        assert!(diff.fallback_patch.contains("-before\n+after\n"));
+        assert!(diff.truncated);
+        assert!(diff.original_content.is_empty() && diff.modified_content.is_empty());
+    }
+
+    text.truncate(MAX_OUTPUT_BYTES);
+    repo.write_bytes(path, &text);
+    let working =
+        operations::diff_content(&repo.registry, &repo.path(), path, false, None, &repo.ws)
+            .unwrap();
+    assert!(working.truncated);
+    assert!(working.fallback_patch.contains("-after\n"));
+    assert_eq!(working.modified_content.len(), MAX_OUTPUT_BYTES);
+
+    repo.git(&["add", path]);
+    text[0] = b'y';
+    repo.write_bytes(path, &text);
+    let complete =
+        operations::diff_content(&repo.registry, &repo.path(), path, false, None, &repo.ws)
+            .unwrap();
+    assert!(!complete.truncated);
+    assert_eq!(complete.original_content.len(), MAX_OUTPUT_BYTES);
+    assert_ne!(complete.original_content, complete.modified_content);
+}
+
+#[test]
 fn inspection_disables_fsmonitor_as_an_empty_hook_path_for_git_2_23() {
     let mut args: Vec<OsString> = ["-c", "core.fsmonitor=false", "status", "--porcelain"]
         .into_iter()

@@ -143,7 +143,11 @@ fn version_meets_minimum(found: &str, required: &str) -> bool {
     true
 }
 
-pub fn git_show_text(workspace: &WorkspaceEnv, repo_root: &str, spec: &str) -> Result<TextSource> {
+pub fn git_show_text(
+    workspace: &WorkspaceEnv,
+    repo_root: &str,
+    spec: &str,
+) -> Result<(TextSource, bool)> {
     let output = run_git(
         workspace,
         Some(repo_root),
@@ -154,13 +158,13 @@ pub fn git_show_text(workspace: &WorkspaceEnv, repo_root: &str, spec: &str) -> R
         ],
         DEFAULT_TIMEOUT_SECS,
     )?;
-    if output.timed_out {
-        return Err(GitError::TimedOut("git show"));
-    }
-    if output.exit_code != Some(0) {
-        return Ok(TextSource::Missing);
-    }
-    Ok(decode_text(output.stdout))
+    let source =
+        if output.exit_code != Some(0) || (output.truncated && !binary_prefix(&output.stdout)) {
+            TextSource::Missing
+        } else {
+            decode_text(output.stdout)
+        };
+    Ok((source, output.truncated))
 }
 
 pub fn git_stdout_line_opt<I, S>(
@@ -338,7 +342,7 @@ where
         .into_iter()
         .map(|arg| arg.as_ref().to_os_string())
         .collect();
-    harden_inspection(&mut args);
+    let output_use = harden_inspection(&mut args);
     let mut cmd = build_git_command(workspace, cwd, &args)?;
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
@@ -382,6 +386,25 @@ where
         _ => GitError::Io(e),
     })?;
 
+    git_output(captured, output_use)
+}
+
+enum OutputUse {
+    Read,
+    BestEffort,
+}
+
+fn git_output(captured: capture::Captured, output_use: OutputUse) -> Result<GitOutput> {
+    if matches!(output_use, OutputUse::Read) {
+        if captured.timed_out {
+            return Err(GitError::TimedOut("git command"));
+        }
+        if !captured.stdout_eof {
+            return Err(GitError::Unsupported(
+                "Git output was incomplete. Refresh to try again.",
+            ));
+        }
+    }
     Ok(GitOutput {
         stdout: captured.stdout,
         stderr: captured.stderr,
@@ -393,7 +416,7 @@ where
 
 // Fsmonitor is an executable repository setting, even for status. User-requested
 // write hooks remain enabled; no passive diff surface needs external converters.
-fn harden_inspection(args: &mut Vec<OsString>) {
+fn harden_inspection(args: &mut Vec<OsString>) -> OutputUse {
     let mut command = 0;
     while command < args.len() {
         if args[command] == "-c" || args[command] == "-C" {
@@ -404,22 +427,26 @@ fn harden_inspection(args: &mut Vec<OsString>) {
             break;
         }
     }
-    if command < args.len() {
-        if matches!(
-            args[command].to_str(),
-            Some("diff" | "show" | "log" | "diff-tree" | "diff-index" | "diff-files")
-        ) {
+    if command >= args.len() {
+        return OutputUse::BestEffort;
+    }
+    let output_use = match args[command].to_str() {
+        Some("diff" | "show" | "log" | "diff-tree" | "diff-index" | "diff-files") => {
             args.splice(
                 command + 1..command + 1,
                 ["--no-ext-diff".into(), "--no-textconv".into()],
             );
+            OutputUse::Read
         }
-        args.splice(
-            command..command,
-            // Git 2.23 treats "false" as a hook filename; an empty path disables it.
-            ["-c".into(), "core.fsmonitor=".into()],
-        );
-    }
+        Some("cat-file" | "ls-files" | "rev-parse" | "status") => OutputUse::Read,
+        _ => OutputUse::BestEffort,
+    };
+    args.splice(
+        command..command,
+        // Git 2.23 treats "false" as a hook filename; an empty path disables it.
+        ["-c".into(), "core.fsmonitor=".into()],
+    );
+    output_use
 }
 
 /// Variables that redirect git to another repository, object store, namespace
@@ -521,9 +548,12 @@ fn classify_auth_error(stderr: &str) -> Option<GitError> {
     None
 }
 
+fn binary_prefix(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(8192)].contains(&0)
+}
+
 pub(crate) fn decode_text(bytes: Vec<u8>) -> TextSource {
-    let sniff_len = bytes.len().min(8192);
-    if bytes[..sniff_len].contains(&0) {
+    if binary_prefix(&bytes) {
         return TextSource::Binary;
     }
     match String::from_utf8(bytes) {

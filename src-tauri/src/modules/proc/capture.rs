@@ -37,6 +37,7 @@ pub struct Captured {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub stdout_truncated: bool,
+    pub(crate) stdout_eof: bool,
     pub stderr_truncated: bool,
     pub exit_code: Option<i32>,
     pub timed_out: bool,
@@ -46,6 +47,7 @@ pub struct Captured {
 struct Drained {
     bytes: Vec<u8>,
     truncated: bool,
+    eof: bool,
 }
 
 struct Reader {
@@ -64,7 +66,12 @@ fn drain<R: Read>(
     let mut buf = [0u8; READ_CHUNK];
     loop {
         match reader.read(&mut buf) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => {
+                shared.lock().unwrap_or_else(|e| e.into_inner()).eof = true;
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
             Ok(n) => {
                 let mut out = shared.lock().unwrap_or_else(|e| e.into_inner());
                 let take = cap.saturating_sub(out.bytes.len()).min(n);
@@ -105,7 +112,9 @@ fn spawn_reader<R: Read + Send + 'static>(
 /// stays bounded by `cap` and exits on its own when the pipe finally closes.
 fn collect(reader: &Reader, grace: Duration) -> Drained {
     let _ = reader.done.recv_timeout(grace);
-    std::mem::take(&mut *reader.shared.lock().unwrap_or_else(|e| e.into_inner()))
+    let mut out = std::mem::take(&mut *reader.shared.lock().unwrap_or_else(|e| e.into_inner()));
+    out.truncated |= !out.eof;
+    out
 }
 
 /// `cmd` must already pipe stdout and stderr. Blocks the calling thread, so run
@@ -277,10 +286,50 @@ pub(crate) fn run_with_cancellation(
         stdout: out.bytes,
         stderr: err.bytes,
         stdout_truncated: out.truncated,
+        stdout_eof: out.eof,
         stderr_truncated: err.truncated,
         exit_code,
         timed_out,
     })
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+
+    #[test]
+    fn incomplete_pipes_are_truncated_even_below_the_byte_cap() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("read failed"))
+            }
+        }
+
+        let reader = spawn_reader("partial", b"A\n".as_slice().chain(Broken), 32, None).unwrap();
+        let out = collect(&reader, Duration::from_secs(2));
+        assert_eq!(out.bytes, b"A\n");
+        assert!(out.truncated);
+        assert!(!out.eof);
+
+        let (_tx, done) = mpsc::channel();
+        let pending = Reader {
+            shared: Arc::default(),
+            done,
+        };
+        let out = collect(&pending, Duration::ZERO);
+        assert!(out.truncated && !out.eof);
+    }
+
+    #[test]
+    fn collecting_after_observing_the_reader_signal_retains_eof() {
+        let reader = spawn_reader("complete", b"A\n".as_slice(), 32, None).unwrap();
+        reader.done.recv_timeout(Duration::from_secs(2)).unwrap();
+        let out = collect(&reader, Duration::ZERO);
+        assert_eq!(out.bytes, b"A\n");
+        assert!(!out.truncated);
+        assert!(out.eof);
+    }
 }
 
 #[cfg(all(test, unix))]
