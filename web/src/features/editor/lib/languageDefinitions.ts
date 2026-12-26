@@ -70,6 +70,13 @@ export const LANGUAGES: LanguageDefinition[] = [
     userSelectable: true,
   },
   {
+    name: "Zig",
+    extensions: ["zig", "zon"],
+    loader: () =>
+      defineLanguage(import("@/core/editor/zigMode").then((m) => m.zig)),
+    userSelectable: true,
+  },
+  {
     name: "Python",
     extensions: ["py"],
     loader: () => import("@codemirror/lang-python").then((m) => m.python()),
