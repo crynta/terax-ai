@@ -78,6 +78,8 @@ pub struct DaFilter {
     saw_output: bool,
     /// The previous thing in the stream was a query answered here.
     sentinel: bool,
+    osc_tail: Option<OscTail>,
+    interrupted_osc: bool,
 }
 
 impl DaFilter {
@@ -95,6 +97,8 @@ impl DaFilter {
             cpr_replied: false,
             saw_output: false,
             sentinel: false,
+            osc_tail: None,
+            interrupted_osc: false,
         }
     }
 
@@ -117,6 +121,7 @@ impl DaFilter {
         while i < input.len() {
             match self.state {
                 State::Idle => {
+                    self.interrupted_osc = false;
                     // Plain text is copied in one run up to the next ESC.
                     let Some(run) = memchr(ESC, &input[i..]) else {
                         out.extend_from_slice(&input[i..]);
@@ -246,6 +251,7 @@ impl DaFilter {
                         _ => {
                             self.hold.push(b);
                             if self.hold.len() >= HOLD_MAX {
+                                self.osc_tail = OscTail::start(&self.hold[2..]);
                                 out.extend_from_slice(&self.hold);
                                 self.hold.clear();
                                 self.sentinel = false;
@@ -277,13 +283,16 @@ impl DaFilter {
                     };
                     match end {
                         None => {
+                            self.feed_osc_tail(rest);
                             out.extend_from_slice(rest);
                             break;
                         }
                         Some(at) => {
+                            self.feed_osc_tail(&rest[..at]);
                             out.extend_from_slice(&rest[..at]);
                             i += at + 1;
                             if rest[at] == BEL {
+                                self.end_osc_tail();
                                 out.push(BEL);
                                 self.state = State::Idle;
                             } else {
@@ -297,12 +306,15 @@ impl DaFilter {
                     if b == b'\\' {
                         i += 1;
                         out.extend_from_slice(&[ESC, b'\\']);
+                        self.end_osc_tail();
                         self.state = State::Idle;
                     } else if b == ESC && kind == StringKind::Dcs {
                         i += 1;
                         out.extend_from_slice(&[ESC, ESC]);
                         self.state = State::InString(kind);
                     } else {
+                        self.interrupted_osc =
+                            self.osc_tail.take().is_some() && matches!(b, b']' | LBRACKET);
                         self.hold.clear();
                         self.hold.push(ESC);
                         self.state = State::AfterEsc;
@@ -346,6 +358,9 @@ impl DaFilter {
                     self.cpr_replied = true;
                 } else if self.hold == COLOR_SCHEME_QUERY {
                     if let Some(colors) = self.colors.snapshot() {
+                        if self.interrupted_osc {
+                            out.push(CAN);
+                        }
                         respond(colors.scheme().report());
                         self.sentinel = true;
                     } else {
@@ -391,12 +406,116 @@ impl DaFilter {
             terminator,
             respond,
         );
+        if std::mem::take(&mut self.interrupted_osc) && swallowed {
+            out.push(CAN);
+        }
         if !swallowed {
             out.extend_from_slice(&self.hold);
         }
         self.hold.clear();
         self.sentinel = swallowed;
         swallowed
+    }
+
+    fn feed_osc_tail(&mut self, bytes: &[u8]) {
+        let Some(tail) = self.osc_tail.as_mut() else {
+            return;
+        };
+        for &b in bytes {
+            if matches!(b, CAN | SUB) {
+                self.osc_tail = None;
+                return;
+            }
+            tail.feed(b);
+        }
+    }
+
+    fn end_osc_tail(&mut self) {
+        if let Some(mut tail) = self.osc_tail.take() {
+            tail.finish(&self.colors);
+        }
+    }
+}
+
+struct OscTail {
+    kind: OscTailKind,
+    field: [u8; 4],
+    len: usize,
+    changed: u8,
+}
+
+enum OscTailKind {
+    Dynamic(u8),
+    PaletteIndex,
+    PaletteSpec(Option<u8>),
+    PaletteReset,
+    DynamicReset(u8),
+}
+
+impl OscTail {
+    fn start(body: &[u8]) -> Option<Self> {
+        let at = memchr(b';', body)?;
+        let number = &body[..at];
+        let kind = match number {
+            b"10" | b"11" | b"12" => OscTailKind::Dynamic(number[1] - b'0' + 10),
+            b"4" => OscTailKind::PaletteIndex,
+            b"104" => OscTailKind::PaletteReset,
+            b"110" | b"111" | b"112" => OscTailKind::DynamicReset(number[2] - b'0' + 10),
+            _ => return None,
+        };
+        let mut tail = Self {
+            kind,
+            field: [0; 4],
+            len: 0,
+            changed: 0,
+        };
+        for &b in &body[at + 1..] {
+            tail.feed(b);
+        }
+        Some(tail)
+    }
+
+    fn feed(&mut self, b: u8) {
+        if b == b';' {
+            self.end_field();
+        } else if self.len < self.field.len() {
+            self.field[self.len] = b;
+            self.len += 1;
+        }
+    }
+
+    fn end_field(&mut self) {
+        let text = &self.field[..self.len];
+        match self.kind {
+            OscTailKind::Dynamic(slot) => {
+                if text != b"?" {
+                    self.changed |= diverged::dynamic(slot);
+                }
+                self.kind = OscTailKind::Dynamic(slot.saturating_add(1));
+            }
+            OscTailKind::PaletteIndex => self.kind = OscTailKind::PaletteSpec(parse_index(text)),
+            OscTailKind::PaletteSpec(index) => {
+                if text != b"?" {
+                    self.changed |= index.map_or(0, diverged::palette);
+                }
+                self.kind = OscTailKind::PaletteIndex;
+            }
+            OscTailKind::PaletteReset => {
+                if matches!(parse_index(text), Some(0..=15)) {
+                    self.changed |= diverged::PALETTE_THEMED;
+                }
+            }
+            OscTailKind::DynamicReset(_) => {}
+        }
+        self.len = 0;
+    }
+
+    fn finish(&mut self, colors: &ColorState) {
+        self.end_field();
+        if let OscTailKind::DynamicReset(slot) = self.kind {
+            colors.clear_diverged(diverged::dynamic(slot));
+        }
+        colors.mark_diverged(self.changed);
     }
 }
 
