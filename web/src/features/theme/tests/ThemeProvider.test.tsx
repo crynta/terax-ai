@@ -195,9 +195,10 @@ it("releases background URLs and discards stale IndexedDB reads when the image c
   finish(new Blob(["old"], { type: "image/gif" }));
   await Promise.resolve();
   expect(createObjectURL).toHaveBeenCalledTimes(1);
-  expect(
-    document.querySelector<HTMLElement>(".terax-bg-surface")?.style.filter,
-  ).toBe("blur(5px)");
+  const surface = document.querySelector<HTMLElement>(".terax-bg-surface");
+  expect(surface?.style.filter).toBe("blur(5px)");
+  expect(Number(surface?.style.zIndex)).toBeGreaterThan(40);
+  expect(Number(surface?.style.zIndex)).toBeLessThan(50);
   view.unmount();
   expect(revokeObjectURL).toHaveBeenCalledWith("blob:test-current");
   expect(document.querySelector(".terax-bg-surface")).toBeNull();
