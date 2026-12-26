@@ -275,6 +275,19 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_shell_that_closes_stdout_still_has_a_deadline() {
+        let start = Instant::now();
+        assert!(capture(
+            Path::new("/bin/sh"),
+            &["-c", "exec 1>&- 2>&-; exec /bin/sleep 5"],
+            |_| {}
+        )
+        .is_none());
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn resolve_binary_finds_sh() {
         let p = resolve_binary("sh").expect("sh must resolve");
         assert!(p.is_absolute());

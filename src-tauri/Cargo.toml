@@ -81,6 +81,7 @@ unicode-segmentation = "1"
 icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.2", default-features = false, features = ["compiled_data"] }
 shared_child = "1"
+time = { version = "0.3", default-features = false, features = ["parsing"] }
 tauri-plugin-log = "2"
 tauri-plugin-os = "2"
 tauri-plugin-store = "2"

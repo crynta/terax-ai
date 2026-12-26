@@ -18,7 +18,7 @@ pub mod patch;
 mod plumbing;
 pub(crate) use plumbing::{common_dir, head_commit_opt, open_worktree, remote_config};
 mod process;
-pub(crate) use process::inherited_git_env_to_strip;
+pub(crate) use process::{inherited_git_env_to_strip, workspace_command};
 pub mod refs;
 pub mod review;
 pub mod review_page;

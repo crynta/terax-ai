@@ -82,6 +82,25 @@ fn drain<R: Read>(
     }
 }
 
+fn capture_pipe<R: Read + Send + 'static>(
+    name: &'static str,
+    reader: Option<R>,
+    cap: usize,
+    on_cap: Option<Box<dyn FnOnce() + Send>>,
+) -> io::Result<Option<Reader>> {
+    match reader {
+        Some(reader) => spawn_reader(name, reader, cap, on_cap).map(Some),
+        None if cap == 0 && on_cap.is_none() => Ok(None),
+        None => Err(io::Error::other("missing capture pipe")),
+    }
+}
+
+fn collect_pipe(reader: Option<Reader>, grace: Duration) -> Drained {
+    reader
+        .map(|reader| collect(&reader, grace))
+        .unwrap_or_default()
+}
+
 fn spawn_reader<R: Read + Send + 'static>(
     name: &'static str,
     reader: R,
@@ -108,8 +127,6 @@ fn collect(reader: &Reader, grace: Duration) -> Drained {
     std::mem::take(&mut *reader.shared.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// `cmd` must already pipe stdout and stderr. Blocks the calling thread, so run
-/// it on the blocking pool.
 pub fn run(cmd: &mut Command, timeout: Duration, limits: Limits) -> io::Result<Captured> {
     run_with_input(cmd, timeout, limits, None)
 }
@@ -174,12 +191,6 @@ pub(crate) fn run_with_cancellation(
         let _ = terminate();
         error
     };
-    let stdout = child
-        .take_stdout()
-        .ok_or_else(|| fail(io::Error::other("no stdout pipe")))?;
-    let stderr = child
-        .take_stderr()
-        .ok_or_else(|| fail(io::Error::other("no stderr pipe")))?;
     let on_cap = limits.stop_on_stdout_cap.then(|| {
         let group = group.clone();
         let child = child.clone();
@@ -192,8 +203,9 @@ pub(crate) fn run_with_cancellation(
         }) as Box<dyn FnOnce() + Send>
     });
     let stdout_reader =
-        spawn_reader("terax-cap-out", stdout, limits.stdout, on_cap).map_err(fail)?;
-    let stderr_reader = spawn_reader("terax-cap-err", stderr, limits.stderr, None).map_err(fail)?;
+        capture_pipe("terax-cap-out", child.take_stdout(), limits.stdout, on_cap).map_err(fail)?;
+    let stderr_reader =
+        capture_pipe("terax-cap-err", child.take_stderr(), limits.stderr, None).map_err(fail)?;
     if let Some(input) = input {
         feed_stdin(&child, input).map_err(fail)?;
     }
@@ -221,7 +233,7 @@ pub(crate) fn run_with_cancellation(
                 // Keep the process group owned until output collection finishes, even
                 // after the root shell exits. Apply a single grace to both pipes.
                 let drain_deadline = (Instant::now() + EXITED_DRAIN_GRACE).min(deadline);
-                for reader in [&stdout_reader, &stderr_reader] {
+                for reader in stdout_reader.iter().chain(&stderr_reader) {
                     loop {
                         if cancelled() {
                             return Err(fail(cancellation()));
@@ -248,8 +260,8 @@ pub(crate) fn run_with_cancellation(
                 Duration::ZERO
             };
             (
-                collect(&stdout_reader, grace),
-                collect(&stderr_reader, grace),
+                collect_pipe(stdout_reader, grace),
+                collect_pipe(stderr_reader, grace),
                 if timed_out { None } else { status.code() },
                 timed_out,
             )
@@ -267,8 +279,8 @@ pub(crate) fn run_with_cancellation(
                 EXITED_DRAIN_GRACE
             };
             (
-                collect(&stdout_reader, grace),
-                collect(&stderr_reader, grace),
+                collect_pipe(stdout_reader, grace),
+                collect_pipe(stderr_reader, grace),
                 exit_code,
                 timed_out,
             )
@@ -430,3 +442,14 @@ mod tests {
 #[cfg(all(test, unix))]
 #[path = "tests/cancellable_capture.rs"]
 mod cancellable_capture_tests;
+
+#[test]
+fn disabled_output_has_no_reader_and_cannot_be_truncated() {
+    let pipe = capture_pipe::<io::Empty>("disabled", None, 0, None).unwrap();
+    assert!(pipe.is_none());
+    let out = collect_pipe(pipe, Duration::ZERO);
+    assert!(out.bytes.is_empty());
+    assert!(!out.truncated);
+    assert!(capture_pipe::<io::Empty>("missing", None, 1, None).is_err());
+    assert!(capture_pipe::<io::Empty>("stop", None, 0, Some(Box::new(|| {}))).is_err());
+}
