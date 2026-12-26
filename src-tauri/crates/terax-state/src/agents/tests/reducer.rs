@@ -428,6 +428,27 @@ fn matching_tool_end_resumes_work_after_approval() {
 }
 
 #[test]
+fn a_stale_tool_end_cannot_answer_a_later_request_with_the_same_input() {
+    let mut run = working();
+    let mut end = run.event(Hook::ToolEnd, |facts| {
+        facts.tool = Some(ToolInfo {
+            name: "Bash".into(),
+            input_preview: "npm test".into(),
+            ..ToolInfo::default()
+        });
+    });
+    run.permission(None, "npm test", None);
+    for at in [end.at, run.at] {
+        end.at = at;
+        reduce_agent(&mut run.entry, ModelEvent::Hook(&end));
+        assert_eq!(pending_ids(&run), [None]);
+        assert_eq!(run.agent().state, State::NeedsApproval);
+    }
+    run.tool(Hook::ToolEnd, "Bash", "npm test", None);
+    assert_eq!(run.agent().state, State::Working);
+}
+
+#[test]
 fn trailing_tool_start_and_unrelated_tool_traffic_preserve_approval() {
     let mut run = pending();
     let since = run.agent().attention_since;
@@ -943,6 +964,329 @@ fn a_new_provider_session_drops_metadata_from_the_previous_session() {
     assert_eq!(agent.last_message, None);
     assert_eq!(agent.transcript_path, None);
     assert_eq!(agent.cwd, None);
+}
+
+#[test]
+fn a_delayed_replacement_cannot_discard_a_later_approval() {
+    for kind in [Hook::Prompt, Hook::SessionStart] {
+        let mut run = Run::default();
+        let mut old = run.event(kind, |f| f.session_id = Some("old".into()));
+        run.hook_with(Hook::SessionStart, |f| f.session_id = Some("new".into()));
+        run.permission(Some("pending"), "check", None);
+        let waiting = run.agent().clone();
+        for at in [old.at, run.at] {
+            old.at = at;
+            assert!(!reduce_agent(&mut run.entry, ModelEvent::Hook(&old)));
+            assert_eq!(run.agent(), &waiting);
+        }
+        assert!(run.hook_with(kind, |f| f.session_id = Some("next".into())));
+        assert_eq!(run.agent().session_id.as_deref(), Some("next"));
+    }
+}
+
+#[test]
+fn trailing_reports_cannot_displace_a_replacement_with_an_open_request() {
+    let mut run = Run::default();
+    for id in ["first", "second"] {
+        run.hook_with(Hook::SessionStart, |facts| {
+            facts.session_id = Some(id.into())
+        });
+    }
+    run.permission(Some("request"), "check", None);
+    let before = run.agent().clone();
+    for kind in [
+        Hook::Stop,
+        Hook::StopFailure,
+        Hook::ToolEnd,
+        Hook::SessionEnd,
+    ] {
+        assert!(!run.hook_with(kind, |facts| facts.session_id = Some("first".into())));
+        assert_eq!(run.agent(), &before);
+    }
+    assert_eq!(pending_ids(&run), [Some("request")]);
+}
+
+#[test]
+fn anonymous_start_forgets_old_identity_but_compaction_preserves_it() {
+    let mut run = Run::default();
+    run.hook_with(Hook::Prompt, |facts| {
+        facts.session_id = Some("previous".into());
+        facts.cwd = Some("/previous".into());
+        facts.transcript_path = Some("/previous/log".into());
+    });
+    run.hook_with(Hook::SessionStart, |facts| {
+        facts.reason = Some("compact".into())
+    });
+    assert_eq!(run.agent().session_id.as_deref(), Some("previous"));
+    assert_eq!(run.agent().cwd.as_deref(), Some("/previous"));
+    assert_eq!(run.agent().state, State::Working);
+    run.hook(Hook::SessionStart);
+    assert_eq!(run.agent().session_id, None);
+    assert_eq!(run.agent().cwd, None);
+    assert_eq!(run.agent().transcript_path, None);
+}
+
+#[test]
+fn identical_ids_from_distinct_providers_do_not_share_metadata() {
+    let mut run = Run::default();
+    run.hook_with(Hook::Stop, |facts| {
+        facts.session_id = Some("same".into());
+        facts.cwd = Some("/previous".into());
+        facts.message = Some("previous answer".into());
+    });
+    let mut next = run.event(Hook::SessionStart, |facts| {
+        facts.session_id = Some("same".into())
+    });
+    next.agent = AgentName::Codex;
+    assert!(reduce_agent(&mut run.entry, ModelEvent::Hook(&next)));
+    assert_eq!(run.agent().agent, "codex");
+    assert_eq!(run.agent().session_id.as_deref(), Some("same"));
+    assert_eq!(run.agent().cwd, None);
+    assert_eq!(run.agent().last_message, None);
+    assert!(!run.hook_with(Hook::Stop, |facts| facts.session_id = Some("same".into())));
+    assert_eq!(run.agent().agent, "codex");
+}
+
+#[test]
+fn retired_stop_and_end_cannot_claim_an_anonymous_replacement() {
+    let mut run = Run::default();
+    run.hook_with(Hook::SessionStart, |f| f.session_id = Some("old".into()));
+    run.hook(Hook::SessionStart);
+    run.permission(Some("d1"), "check", None);
+    assert_eq!(run.agent().session_id, None);
+    assert_eq!(pending_ids(&run), [Some("d1")]);
+    let before = run.agent().clone();
+    for kind in [Hook::Stop, Hook::SessionEnd] {
+        assert!(!run.hook_with(kind, |f| f.session_id = Some("old".into())));
+        assert_eq!(run.agent(), &before);
+    }
+    assert!(run.hook_with(Hook::Prompt, |f| f.session_id = Some("new".into())));
+    assert_eq!(run.agent().session_id.as_deref(), Some("new"));
+}
+
+#[test]
+fn restarting_the_process_cannot_rearm_reports_from_an_old_session() {
+    for next in [Some("claude"), None] {
+        let mut run = Run::default();
+        run.hook_with(Hook::SessionStart, |f| f.session_id = Some("old".into()));
+        run.signal(Signal::Exited, None);
+        run.signal(Signal::Started, next);
+        run.hook(Hook::SessionStart);
+        run.permission(Some("d1"), "check", None);
+        let waiting = run.agent().clone();
+        assert!(!run.hook_with(Hook::Stop, |f| f.session_id = Some("old".into())));
+        assert_eq!(run.agent(), &waiting);
+        run.resolve(Some("d1"), Some("deny"));
+        assert!(run.hook_with(Hook::SessionStart, |f| f.session_id = Some("old".into())));
+        assert!(run.hook_with(Hook::Stop, |f| f.session_id = Some("old".into())));
+        assert_eq!(run.agent().state, State::Done);
+    }
+}
+
+#[test]
+fn an_older_stop_cannot_identify_the_new_run_after_multiple_sessions() {
+    let mut run = Run::default();
+    for session in ["first", "second"] {
+        run.hook_with(Hook::SessionStart, |f| f.session_id = Some(session.into()));
+    }
+    run.signal(Signal::Exited, None);
+    run.signal(Signal::Started, Some("claude"));
+    run.hook(Hook::SessionStart);
+    run.permission(Some("d1"), "check", None);
+    let waiting = run.agent().clone();
+    for session in ["first", "second"] {
+        assert!(!run.hook_with(Hook::Stop, |f| f.session_id = Some(session.into())));
+        assert_eq!(run.agent(), &waiting);
+    }
+    run.resolve(Some("d1"), Some("deny"));
+    assert!(run.hook_with(Hook::Prompt, |f| f.session_id = Some("third".into())));
+    assert!(run.hook_with(Hook::Stop, |f| f.session_id = Some("third".into())));
+    assert_eq!(run.agent().state, State::Done);
+}
+
+#[test]
+fn anonymous_reports_cannot_answer_a_replacement_runs_broker_request() {
+    let mut run = Run::default();
+    for session in ["first", "second"] {
+        run.hook_with(Hook::SessionStart, |f| f.session_id = Some(session.into()));
+    }
+    run.signal(Signal::Exited, None);
+    run.signal(Signal::Started, Some("claude"));
+    run.hook(Hook::SessionStart);
+    run.permission(Some("d1"), "check", None);
+    let waiting = run.agent().clone();
+    for kind in [
+        Hook::Stop,
+        Hook::StopFailure,
+        Hook::SessionEnd,
+        Hook::Interrupt,
+        Hook::SessionStart,
+    ] {
+        assert!(!run.hook(kind), "{kind:?}");
+        assert_eq!(run.agent(), &waiting);
+        assert_eq!(pending_ids(&run), [Some("d1")]);
+    }
+    run.resolve(Some("d1"), Some("deny"));
+    assert!(run.hook(Hook::Stop));
+    assert_eq!(run.agent().state, State::Done);
+}
+
+#[test]
+fn anonymous_start_cannot_replace_an_identified_pending_approval() {
+    let mut run = Run::default();
+    run.hook_with(Hook::SessionStart, |f| f.session_id = Some("a".into()));
+    run.permission(Some("d1"), "check", None);
+    let waiting = run.agent().clone();
+    for provider in [AgentName::Claude, AgentName::Codex] {
+        let mut start = run.event(Hook::SessionStart, |_| {});
+        start.agent = provider;
+        assert!(!reduce_agent(&mut run.entry, ModelEvent::Hook(&start)));
+        assert_eq!(run.agent(), &waiting);
+    }
+    assert!(run.hook_with(Hook::SessionStart, |f| f.session_id = Some("b".into())));
+    assert_eq!(run.agent().session_id.as_deref(), Some("b"));
+    assert!(pending_ids(&run).is_empty());
+    run.permission(Some("d2"), "check", None);
+    run.resolve(Some("d2"), Some("deny"));
+    assert!(run.hook(Hook::SessionStart));
+    assert_eq!(run.agent().session_id, None);
+    assert_eq!(run.agent().state, State::Idle);
+}
+
+#[test]
+fn replaying_an_anonymous_start_keeps_the_pending_approval() {
+    let mut run = Run::default();
+    run.hook(Hook::SessionStart);
+    run.permission(Some("d1"), "check", None);
+    let before = run.agent().clone();
+    assert!(!run.hook(Hook::SessionStart));
+    assert_eq!(run.agent(), &before);
+    assert!(run.signal(Signal::Exited, None));
+    assert_eq!(run.agent().state, State::Exited);
+    assert!(pending_ids(&run).is_empty());
+}
+
+#[test]
+fn resolving_an_older_request_does_not_clear_a_conflicting_notice() {
+    let mut run = Run::default();
+    run.hook_with(Hook::SessionStart, |f| f.session_id = Some("old".into()));
+    run.permission(Some("d1"), "first", None);
+    let since = run.agent().attention_since;
+    assert!(run.hook_with(Hook::Notification, |f| {
+        f.session_id = Some("new".into());
+        f.notification_type = Some("permission_prompt".into());
+    }));
+    assert_eq!(pending_ids(&run), [Some("d1")]);
+    run.resolve(Some("d1"), Some("deny"));
+    assert!(pending_ids(&run).is_empty());
+    assert_eq!(run.agent().state, State::NeedsApproval);
+    assert_eq!(run.agent().attention_since, since);
+    assert!(run.agent().unattributed_approvals().is_some());
+    assert!(!run.hook_with(Hook::Stop, |f| f.session_id = Some("old".into())));
+    assert!(run.hook_with(Hook::Prompt, |f| f.session_id = Some("new".into())));
+    assert_eq!(run.agent().state, State::Working);
+    assert!(!run.agent().has_conflicting_request());
+}
+
+#[test]
+fn a_conflicting_request_cannot_redirect_a_stop_to_the_current_session() {
+    let mut run = Run::default();
+    run.hook_with(Hook::SessionStart, |f| {
+        f.session_id = Some("current".into())
+    });
+    run.permission(Some("d1"), "keep", None);
+    run.hook_with(Hook::PermissionRequest, |f| {
+        f.session_id = Some("other".into());
+        f.cwd = Some("/other".into());
+        f.permission = Some(PermissionInfo {
+            request_id: Some("d2".into()),
+            ..Default::default()
+        });
+    });
+    assert!(!run.hook_with(Hook::Stop, |f| f.session_id = Some("other".into())));
+    for kind in [
+        Hook::Stop,
+        Hook::StopFailure,
+        Hook::SessionEnd,
+        Hook::Interrupt,
+    ] {
+        assert!(!run.hook_with(kind, |f| f.session_id = Some("current".into())));
+        assert_eq!(run.agent().state, State::NeedsApproval);
+        assert_eq!(pending_ids(&run), [Some("d1"), Some("d2")]);
+    }
+    assert_eq!(run.agent().session_id.as_deref(), Some("current"));
+    assert_eq!(run.agent().cwd, None);
+    assert_eq!(pending_ids(&run), [Some("d1"), Some("d2")]);
+    assert_eq!(run.agent().last_hook, None);
+    run.resolve(Some("d2"), Some("deny"));
+    assert_eq!(pending_ids(&run), [Some("d1")]);
+    assert_eq!(run.agent().state, State::NeedsApproval);
+}
+
+#[test]
+fn repeated_session_start_does_not_answer_the_broker() {
+    let mut run = Run::default();
+    run.hook_with(Hook::SessionStart, |f| f.session_id = Some("same".into()));
+    run.permission(Some("d1"), "keep", None);
+    let since = run.agent().attention_since;
+    run.hook_with(Hook::SessionStart, |f| f.session_id = Some("same".into()));
+    assert_eq!(pending_ids(&run), [Some("d1")]);
+    assert_eq!(run.agent().state, State::NeedsApproval);
+    assert_eq!(run.agent().attention_since, since);
+    run.resolve(Some("d1"), Some("deny"));
+    assert_eq!(run.agent().state, State::Working);
+}
+
+#[test]
+fn conflicting_compaction_cannot_rebind_an_open_request() {
+    let mut run = Run::default();
+    run.hook_with(Hook::SessionStart, |f| {
+        f.session_id = Some("current".into())
+    });
+    run.hook_with(Hook::PermissionRequest, |f| {
+        f.session_id = Some("current".into());
+        f.permission = Some(PermissionInfo {
+            request_id: Some("d1".into()),
+            ..Default::default()
+        });
+    });
+    let before = run.agent().clone();
+    assert!(!run.hook_with(Hook::SessionStart, |f| {
+        f.reason = Some("compact".into());
+        f.session_id = Some("old".into());
+    }));
+    assert!(!run.hook_with(Hook::Stop, |f| f.session_id = Some("old".into())));
+    assert_eq!(run.agent(), &before);
+}
+
+#[test]
+fn a_late_broker_reply_cannot_relabel_the_replacement_provider() {
+    let mut run = pending();
+    let mut next = run.event(Hook::SessionStart, |f| {
+        f.session_id = Some("current".into());
+        f.cwd = Some("/current".into());
+    });
+    next.agent = AgentName::Codex;
+    assert!(reduce_agent(&mut run.entry, ModelEvent::Hook(&next)));
+    next.at += 1;
+    next.facts = HookFacts::new(Hook::PermissionRequest);
+    next.facts.permission = Some(PermissionInfo {
+        request_id: Some("d-2".into()),
+        ..Default::default()
+    });
+    assert!(reduce_agent(&mut run.entry, ModelEvent::Hook(&next)));
+    let before = run.agent().clone();
+    run.resolve(Some("d-1"), Some("deny"));
+    assert_eq!(run.agent(), &before);
+    assert_eq!(pending_ids(&run), [Some("d-2")]);
+
+    next.at -= 1;
+    next.facts.kind = Hook::PermissionResolved;
+    next.facts.permission.as_mut().unwrap().outcome = Some("deny".into());
+    assert!(reduce_agent(&mut run.entry, ModelEvent::Hook(&next)));
+    assert!(run.agent().pending_permissions.is_empty());
+    assert_eq!(run.agent().state, State::Working);
+    assert_eq!(run.agent().last_hook, before.last_hook);
 }
 
 #[test]

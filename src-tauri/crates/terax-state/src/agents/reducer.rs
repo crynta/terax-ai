@@ -112,6 +112,9 @@ pub struct PendingPermission {
     pub input_preview: String,
     pub suggestions: Vec<PermissionSuggestion>,
     pub at: u64,
+    #[serde(skip)]
+    #[specta(skip)]
+    identity_conflict: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
@@ -133,6 +136,13 @@ pub struct SubagentSummary {
     pub name: Option<String>,
     #[serde(skip)]
     order: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FactScope {
+    Current,
+    Mixed,
+    WithoutCwd,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
@@ -163,10 +173,53 @@ pub struct Agent {
     pub state_since: u64,
     pub attention_since: Option<u64>,
     #[serde(skip)]
+    #[specta(skip)]
+    pub(super) last_hook: Option<(HookKind, u64)>,
+    #[serde(skip)]
+    #[specta(skip)]
+    pub(super) last_stop: Option<(AgentState, u64)>,
+    #[serde(skip)]
+    #[specta(skip)]
+    pub(super) fact_scope: FactScope,
+    #[serde(skip)]
     event_order: u64,
+    #[serde(skip)]
+    #[specta(skip)]
+    awaiting_identity: bool,
+    #[serde(skip)]
+    #[specta(skip)]
+    conflicting_notice_at: Option<u64>,
+    #[serde(skip)]
+    #[specta(skip)]
+    recover_after: Option<u64>,
 }
 
 impl Agent {
+    fn had_identity(&self) -> bool {
+        self.awaiting_identity || self.session_id.is_some()
+    }
+
+    pub(super) fn conflicts_with(&self, event: &AgentEvent) -> bool {
+        self.awaiting_identity && event.facts.session_id.is_some()
+            || self.provenance == Provenance::Hook
+                && (self.agent != event.agent.as_str()
+                    || matches!((&self.session_id, &event.facts.session_id),
+                    (Some(old), Some(new)) if old != new && !new.is_empty()))
+    }
+
+    pub(super) fn starts_new_session(&self, event: &AgentEvent) -> bool {
+        match event.facts.kind {
+            HookKind::SessionStart => event.facts.reason.as_deref() != Some("compact"),
+            HookKind::Prompt => self.conflicts_with(event),
+            _ => false,
+        }
+    }
+
+    pub(super) fn alerts_for_conflict(&self, event: &AgentEvent) -> bool {
+        self.conflicts_with(event)
+            && (self.conflicting_notice_at.is_none() || self.has_broker_request())
+    }
+
     fn new(
         pty_id: u32,
         pane_id: Option<u32>,
@@ -196,7 +249,13 @@ impl Agent {
             updated_at: at,
             state_since: at,
             attention_since: None,
+            last_hook: None,
+            last_stop: None,
+            fact_scope: FactScope::Current,
             event_order: 0,
+            awaiting_identity: false,
+            conflicting_notice_at: None,
+            recover_after: None,
         }
     }
 
@@ -212,16 +271,9 @@ impl Agent {
         self.updated_at = at;
     }
 
-    fn quiet(&mut self) {
-        self.clear_activity();
-        self.subagents.clear();
-        self.event_order = 0;
-    }
-
     fn clear_activity(&mut self) {
         self.current_tool = None;
         self.running_tools.clear();
-        self.pending_permissions.clear();
     }
 
     fn helper(&mut self, facts: &HookFacts, at: u64) -> bool {
@@ -273,6 +325,32 @@ impl Agent {
         }
     }
 
+    fn finish_turn(&mut self) {
+        self.clear_activity();
+        self.pending_permissions.clear();
+        self.conflicting_notice_at = None;
+    }
+
+    fn quiet(&mut self) {
+        self.finish_turn();
+        self.subagents.clear();
+        self.event_order = 0;
+    }
+
+    fn advance_recovery_time(&mut self, at: u64) {
+        if let Some(after) = &mut self.recover_after {
+            *after = (*after).max(at);
+        }
+    }
+
+    fn suspend_observation(&mut self, at: u64) {
+        if let Some((_, last)) = self.last_hook.take().filter(|_| self.session_id.is_some()) {
+            self.recover_after = Some(last.max(self.updated_at));
+        }
+        self.advance_recovery_time(at);
+        self.last_stop = None;
+    }
+
     fn start_tool(&mut self, tool: &ToolInfo, at: u64) {
         let key = tool_key(tool);
         let entry = CurrentTool {
@@ -318,12 +396,14 @@ impl Agent {
             }
             let answered = self.pending_permissions.iter().position(|pending| {
                 pending.request_id.is_none()
+                    && !pending.identity_conflict
+                    && at > pending.at
                     && pending.tool == tool.name
                     && pending.input_preview == tool.input_preview
             });
             if let Some(index) = answered {
                 self.pending_permissions.remove(index);
-                if self.pending_permissions.is_empty() {
+                if self.pending_permissions.is_empty() && self.conflicting_notice_at.is_none() {
                     self.set_state(AgentState::Working, None, at);
                 }
             }
@@ -335,7 +415,59 @@ impl Agent {
             .cloned();
     }
 
-    fn add_permission(&mut self, info: &PermissionInfo, at: u64) {
+    pub(super) fn has_conflicting_request(&self) -> bool {
+        self.conflicting_notice_at.is_some()
+            || self.pending_permissions.iter().any(|p| p.identity_conflict)
+    }
+
+    fn has_broker_request(&self) -> bool {
+        self.pending_permissions
+            .iter()
+            .any(|p| p.request_id.is_some())
+    }
+
+    fn protects_approval(&self, at: u64, unconfirmed: bool) -> bool {
+        self.state == AgentState::NeedsApproval && at <= self.state_since
+            || self
+                .conflicting_notice_at
+                .is_some_and(|notice| at <= notice)
+            || self
+                .pending_permissions
+                .iter()
+                .any(|request| at <= request.at || unconfirmed && request.request_id.is_some())
+    }
+
+    fn resumes_after_notice(&self, event: &AgentEvent) -> bool {
+        event.facts.kind == HookKind::Prompt
+            && self.agent == event.agent.as_str()
+            && self.session_id.as_ref().is_some_and(|id| !id.is_empty())
+            && self.session_id == event.facts.session_id
+            && self.recover_after.is_some_and(|after| event.at > after)
+            && !self.has_broker_request()
+    }
+
+    pub(super) fn unattributed_approvals(&self) -> Option<Self> {
+        if !self.has_conflicting_request() {
+            return None;
+        }
+        let mut view = Self::new(
+            self.pty_id,
+            self.pane_id,
+            "agent",
+            self.provenance,
+            self.state,
+            self.started_at,
+        );
+        view.state_since = self.state_since;
+        view.updated_at = self.updated_at;
+        view.attention_since = self.attention_since;
+        view.waiting_reason = self.waiting_reason;
+        view.pending_permissions
+            .clone_from(&self.pending_permissions);
+        Some(view)
+    }
+
+    fn add_permission(&mut self, info: &PermissionInfo, at: u64, identity_conflict: bool) {
         self.pending_permissions.retain(|pending| {
             if info.request_id.is_some() {
                 pending.request_id != info.request_id
@@ -350,6 +482,7 @@ impl Agent {
         }
         self.pending_permissions.push(PendingPermission {
             request_id: info.request_id.clone(),
+            identity_conflict,
             tool: info.tool.clone(),
             input_preview: info.input_preview.clone(),
             suggestions: info
@@ -363,25 +496,28 @@ impl Agent {
         });
     }
 
-    fn resolve_permission(&mut self, info: &PermissionInfo, at: u64) {
+    fn resolve_permission(&mut self, info: &PermissionInfo, at: u64) -> bool {
         let Some(id) = info.request_id.as_deref() else {
-            return;
+            return false;
         };
         let Some(index) = self
             .pending_permissions
             .iter()
             .position(|pending| pending.request_id.as_deref() == Some(id))
         else {
-            return;
+            return false;
         };
         self.pending_permissions.remove(index);
+        self.advance_recovery_time(at);
+        self.updated_at = at;
         let answered = matches!(
             info.outcome.as_deref(),
             Some("allow" | "deny" | "agent-gone")
         );
-        if answered && self.pending_permissions.is_empty() {
+        if answered && self.pending_permissions.is_empty() && self.conflicting_notice_at.is_none() {
             self.set_state(AgentState::Working, None, at);
         }
+        true
     }
 }
 
@@ -490,14 +626,16 @@ fn apply_signal(
             return false;
         }
         let pane_id = current.as_ref().and_then(|agent| agent.pane_id);
-        *current = Some(Agent::new(
+        let mut next = Agent::new(
             id,
             pane_id,
             name.unwrap_or("agent"),
             Provenance::Process,
             State::Starting,
             at,
-        ));
+        );
+        next.awaiting_identity = current.as_ref().is_some_and(Agent::had_identity);
+        *current = Some(next);
         return true;
     }
 
@@ -572,6 +710,13 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
     use AgentState as State;
     let facts = &event.facts;
     let at = event.at;
+    // A broker reply is scoped to its pending request and carries no session metadata.
+    if facts.kind == HookKind::PermissionResolved {
+        return current
+            .as_mut()
+            .zip(facts.permission.as_ref())
+            .is_some_and(|(agent, info)| agent.resolve_permission(info, at));
+    }
     let name = event.agent.as_str();
     if facts.helper_event() {
         return current.as_mut().is_some_and(|agent| {
@@ -581,8 +726,81 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
                 && agent.helper(facts, at)
         });
     }
+    let active = current
+        .as_ref()
+        .filter(|agent| agent.state != State::Exited);
+    let previous = active.filter(|agent| agent.provenance == Provenance::Hook);
+    let conflict = active.is_some_and(|agent| agent.conflicts_with(event));
+    let starts_session = active.is_some_and(|agent| agent.starts_new_session(event));
+    if conflict && !starts_session {
+        let approval = facts.kind == HookKind::Notification
+            && previous.is_some()
+            && notification_effect(facts.notification_type.as_deref())
+                .is_some_and(|effect| effect.state == State::NeedsApproval);
+        if !approval && facts.kind != HookKind::PermissionRequest {
+            return false;
+        }
+        let Some(agent) = current.as_mut() else {
+            return false;
+        };
+        if let Some(info) = &facts.permission {
+            agent.add_permission(info, at, true);
+        } else {
+            if approval && agent.conflicting_notice_at.is_some_and(|last| at <= last) {
+                return false;
+            }
+            agent.conflicting_notice_at = agent.conflicting_notice_at.max(Some(at));
+        }
+        agent.provenance = Provenance::Hook;
+        agent.suspend_observation(at);
+        agent.set_state(State::NeedsApproval, Some(WaitingReason::Permission), at);
+        return true;
+    }
+    let replacement = previous.is_some_and(|agent| {
+        starts_session && (conflict || facts.session_id.is_none() || agent.session_id.is_none())
+    });
+    let mixed = !replacement && previous.is_some_and(|agent| agent.session_id != facts.session_id);
+    let compact_only = facts.kind == HookKind::SessionStart
+        && facts.reason.as_deref() == Some("compact")
+        && facts.session_id.is_none()
+        && facts.cwd.is_none();
+    let ending = matches!(
+        facts.kind,
+        HookKind::Stop | HookKind::StopFailure | HookKind::SessionEnd | HookKind::Interrupt
+    );
+    let unresolved = previous.is_some_and(|agent| {
+        agent.has_conflicting_request() && !agent.resumes_after_notice(event)
+            || agent.fact_scope == FactScope::Mixed && agent.has_broker_request()
+    });
+    if previous.is_some_and(|agent| {
+        if replacement && facts.session_id.is_some() {
+            return agent.protects_approval(at, false);
+        }
+        let unconfirmed = starts_session || facts.session_id.is_none() || mixed;
+        (ending || starts_session || facts.kind == HookKind::Prompt)
+            && (unresolved || agent.protects_approval(at, unconfirmed))
+    }) {
+        return false;
+    }
+    let uncertain = previous.is_some_and(|agent| {
+        if replacement {
+            return false;
+        }
+        if let Some(after) = agent.recover_after {
+            let observation = starts_session
+                || facts.kind == HookKind::Prompt
+                || matches!(facts.kind, HookKind::ToolStart | HookKind::ToolEnd)
+                    && facts.tool.is_some();
+            return at <= after
+                || !observation
+                || agent.session_id != facts.session_id
+                || unresolved;
+        }
+        (!starts_session && agent.last_hook.is_none())
+            || agent.last_hook.is_some_and(|(_, last)| at < last)
+    });
     let agent = match current {
-        Some(agent) if agent.state != State::Exited => agent,
+        Some(agent) if agent.state != State::Exited && !replacement => agent,
         entry => {
             let starts_run = matches!(
                 facts.kind,
@@ -595,28 +813,62 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             if !(starts_run || entry.is_none() && facts.kind == HookKind::Notification) {
                 return false;
             }
-            entry.insert(Agent::new(
+            let awaiting_identity =
+                facts.session_id.is_none() && entry.as_ref().is_some_and(Agent::had_identity);
+            let agent = entry.insert(Agent::new(
                 event.pty_id,
                 Some(event.pane_id),
                 name,
                 Provenance::Hook,
                 State::Idle,
                 at,
-            ))
+            ));
+            agent.awaiting_identity = awaiting_identity;
+            agent
         }
     };
+    if mixed && !compact_only {
+        agent.fact_scope = FactScope::Mixed;
+        agent.last_stop = None;
+    }
     agent.pane_id = Some(event.pane_id);
+    if facts.session_id.is_some() {
+        agent.awaiting_identity = false;
+        if agent.fact_scope == FactScope::Mixed
+            && (starts_session || ending || facts.kind == HookKind::Prompt)
+        {
+            agent.fact_scope = FactScope::WithoutCwd;
+        }
+        if agent.fact_scope == FactScope::WithoutCwd && facts.cwd.is_some() {
+            agent.fact_scope = FactScope::Current;
+        }
+    }
     if agent.agent != name {
+        agent.session_id = None;
+        agent.last_prompt = None;
         agent.agent = name.into();
     }
     agent.provenance = Provenance::Hook;
-    if let (Some(previous), Some(next)) = (&agent.session_id, &facts.session_id) {
-        if previous != next && !next.is_empty() {
+    if conflict {
+        agent.subagents.clear();
+        agent.last_message = None;
+        agent.transcript_path = None;
+        agent.cwd = None;
+    }
+    if facts.kind == HookKind::SessionEnd {
+        agent.recover_after = None;
+        agent.last_hook = None;
+        agent.last_stop = None;
+    } else if uncertain {
+        agent.suspend_observation(at);
+    } else {
+        if agent.recover_after.take().is_some() {
+            agent.clear_activity();
             agent.subagents.clear();
-            agent.last_message = None;
-            agent.transcript_path = None;
             agent.cwd = None;
+            agent.fact_scope = FactScope::Current;
         }
+        agent.last_hook = Some((facts.kind, at));
     }
     update_text(&mut agent.session_id, &facts.session_id);
     update_text(&mut agent.transcript_path, &facts.transcript_path);
@@ -627,13 +879,14 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         HookKind::SessionStart => {
             if facts.reason.as_deref() != Some("compact") {
                 agent.quiet();
+                agent.last_stop = None;
                 agent.turn = 0;
                 agent.last_prompt = None;
                 agent.set_state(State::Idle, None, at);
             }
         }
         HookKind::Prompt => {
-            agent.clear_activity();
+            agent.finish_turn();
             agent
                 .subagents
                 .retain(|_, entry| entry.state == SubagentState::Running);
@@ -655,15 +908,11 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
         HookKind::PermissionRequest => {
             update_text(&mut agent.last_message, &facts.message);
             if let Some(info) = &facts.permission {
-                agent.add_permission(info, at);
+                agent.add_permission(info, at, false);
             }
             agent.set_state(State::NeedsApproval, Some(WaitingReason::Permission), at);
         }
-        HookKind::PermissionResolved => {
-            if let Some(info) = &facts.permission {
-                agent.resolve_permission(info, at);
-            }
-        }
+        HookKind::PermissionResolved => unreachable!(),
         HookKind::Notification => {
             update_text(&mut agent.last_message, &facts.message);
             if let Some(effect) =
@@ -673,7 +922,7 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             }
         }
         HookKind::Stop | HookKind::StopFailure => {
-            agent.clear_activity();
+            agent.finish_turn();
             agent.reconcile_helpers(&facts.running_subagents, at);
             update_text(&mut agent.last_message, &facts.message);
             let (state, reason) = if facts.kind == HookKind::StopFailure {
@@ -683,6 +932,9 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             } else {
                 (State::Done, None)
             };
+            if !uncertain && agent.fact_scope != FactScope::Mixed {
+                agent.last_stop = Some((state, at));
+            }
             agent.set_state(state, reason, at);
         }
         HookKind::Interrupt | HookKind::SessionEnd => {
