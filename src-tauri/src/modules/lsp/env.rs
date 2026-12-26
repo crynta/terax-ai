@@ -66,6 +66,15 @@ fn find(command: &str) -> Option<PathBuf> {
         .get("PATH")
         .cloned()
         .or_else(|| std::env::var("PATH").ok());
+    resolve_binary_in(command, path, cwd)
+}
+
+// A supplied search path lets callers avoid initializing the login shell.
+pub(crate) fn resolve_binary_in(
+    command: &str,
+    path: Option<String>,
+    cwd: PathBuf,
+) -> Option<PathBuf> {
     which::which_in(command, path, cwd).ok()
 }
 
