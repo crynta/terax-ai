@@ -36,6 +36,7 @@ export function SelectSurface(props: {
       placement="bottom"
       gutter={4}
       sameWidth={false}
+      fitViewport
       itemComponent={(item) => (
         <SelectPrimitive.Item
           data-slot="select-item"
@@ -50,7 +51,7 @@ export function SelectSurface(props: {
           <SelectPrimitive.ItemIndicator class="pointer-events-none absolute right-2 flex size-4 items-center justify-center">
             <Icon icon={Tick02Icon} size={16} strokeWidth={2} />
           </SelectPrimitive.ItemIndicator>
-          <SelectPrimitive.ItemLabel>
+          <SelectPrimitive.ItemLabel class="min-w-0 truncate">
             {item.item.rawValue.label}
           </SelectPrimitive.ItemLabel>
         </SelectPrimitive.Item>
@@ -63,7 +64,7 @@ export function SelectSurface(props: {
             event.preventDefault();
             props.anchor.focus({ preventScroll: true });
           }}
-          class="relative z-50 min-w-36 origin-(--kb-select-content-transform-origin) overflow-hidden rounded-3xl bg-popover text-popover-foreground shadow-lg ring-1 ring-foreground/5 duration-100 dark:ring-foreground/10 data-expanded:animate-in data-expanded:fade-in-0 data-expanded:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+          class="relative z-50 max-w-(--kb-popper-content-available-width) min-w-36 origin-(--kb-select-content-transform-origin) overflow-hidden rounded-3xl bg-popover text-popover-foreground shadow-lg ring-1 ring-foreground/5 duration-100 dark:ring-foreground/10 data-expanded:animate-in data-expanded:fade-in-0 data-expanded:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
         >
           <SelectPrimitive.Listbox
             id={props.id}
