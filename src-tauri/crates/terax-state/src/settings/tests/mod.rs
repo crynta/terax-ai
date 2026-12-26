@@ -21,7 +21,7 @@ fn defaults_match_current_webview_preferences() {
     let mut actual = object(to_value(&defaults).unwrap());
     assert_eq!(actual.remove("schemaVersion"), Some(json!(SCHEMA_VERSION)));
     assert_eq!(actual, expected);
-    assert_eq!(Settings::KEYS.len(), 70);
+    assert_eq!(Settings::KEYS.len(), 71);
     assert_eq!(actual.len(), Settings::KEYS.len());
     assert_eq!(Settings::from_store(Map::new()), defaults);
 }
@@ -259,6 +259,15 @@ fn rejected_patch_reports_range_choice_and_domain_errors_atomically() {
     assert_eq!(errors.len(), patch.len() - 1);
     assert!(!errors.contains_key("showHidden"));
     assert_eq!(settings, Settings::default());
+}
+
+#[test]
+fn line_height_matches_disk_precision() {
+    let mut settings = Settings::default();
+    settings
+        .apply_patch(object(json!({"terminalLineHeight": 1.734})))
+        .unwrap();
+    assert_eq!(settings.terminal_line_height, 1.73);
 }
 
 #[test]

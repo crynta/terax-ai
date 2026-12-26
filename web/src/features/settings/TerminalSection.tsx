@@ -5,6 +5,7 @@ import { SectionHeader, SettingGroup, SettingRow, useSettings } from "./form";
 import { PreferenceInput, SelectRow, ToggleRow } from "./preferences/controls";
 
 const FONT_SIZES = [10, 12, 13, 14, 15, 16, 18, 20, 22, 24];
+const LINE_HEIGHTS = [1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2];
 const SCROLLBACK = [500, 1000, 2000, 5000, 10000, 25000];
 const LETTER_SPACINGS = [-4, -3, -2, -1, 0, 1, 2, 3, 4];
 const SCROLL_SPEEDS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
@@ -48,6 +49,13 @@ export function TerminalSection() {
           field="terminalFontSize"
           fallback={14}
           choices={FONT_SIZES.map((size) => [size, `${size} px`] as const)}
+        />
+        <SelectRow
+          field="terminalLineHeight"
+          fallback={1.2}
+          choices={LINE_HEIGHTS.map(
+            (value) => [value, `${value.toFixed(1)}x`] as const,
+          )}
         />
         <SelectRow
           field="terminalFontWeight"

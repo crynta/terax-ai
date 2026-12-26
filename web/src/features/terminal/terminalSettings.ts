@@ -53,7 +53,7 @@ function terminalFont(
     size: scaleWithZoom
       ? Math.max(4, Math.round(fontSize * (settings?.zoomLevel ?? 1)))
       : fontSize,
-    lineHeight: 1.2,
+    lineHeight: settings?.terminalLineHeight ?? 1.2,
     letterSpacing: settings?.terminalLetterSpacing ?? 0,
     weight: fontWeight,
     symbols,

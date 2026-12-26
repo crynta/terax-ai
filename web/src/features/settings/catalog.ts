@@ -177,6 +177,12 @@ export const SETTINGS = {
     label: "Text size",
     words: "font size bigger smaller letters zoom terminal",
   },
+  terminalLineHeight: {
+    page: "terminal",
+    label: "Line spacing",
+    text: "Line height as a multiple of the font size.",
+    words: "line height rows spacing",
+  },
   terminalFontWeight: {
     page: "terminal",
     label: "Text weight",
