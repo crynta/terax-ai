@@ -26,6 +26,8 @@ import {
   queuePromptPaste,
   submitToGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
+import { focusUntilActive } from "@/features/terminal/ghostty/input/focusRetry";
+import { canRestoreTerminalFocus } from "@/features/terminal/ghostty/input/terminalFocus";
 import {
   createEffect,
   createMemo,
@@ -52,6 +54,27 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
   const { font, themeRevision } = createTerminalVisualSettings(false);
   const prompt = () => props.mode === "prompt";
   const hint = () => shellPlaceholder(props.shortcut);
+  let cancelRetry: (() => void) | undefined;
+  function cancelFocusRetry() {
+    cancelRetry?.();
+    cancelRetry = undefined;
+  }
+  function focusPrompt(handle: ReturnType<typeof createShellEditor>) {
+    cancelFocusRetry();
+    if (!props.focused || !prompt()) return;
+    handle.focus();
+    if (handle.view.hasFocus) return;
+    const target = handle.view.contentDOM;
+    cancelRetry = focusUntilActive(
+      target,
+      handle.focus,
+      () =>
+        target.isConnected &&
+        props.focused &&
+        prompt() &&
+        canRestoreTerminalFocus(props.leafId),
+    );
+  }
   onSettled(() => {
     const leaf = props.leafId;
     const state = ensureGhosttyBlocks(leaf);
@@ -119,7 +142,7 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       onEscape: () => state.controller?.clearSelection() ?? false,
     });
     handle.setValue(state.draft);
-    state.focus = () => handle.focus();
+    state.focus = () => focusPrompt(handle);
     const copyText = (text?: string | null) => {
       if (!text) return;
       void writeTerminalClipboard(text).catch(() =>
@@ -231,6 +254,7 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
     setEditor(handle);
     return () => {
       available = false;
+      cancelFocusRetry();
       root.removeEventListener("cut", preserveCopy);
       root.removeEventListener("copy", preserveCopy);
       root.removeEventListener("keydown", copyShortcut, true);
@@ -247,10 +271,20 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
     };
   });
   createEffect(
-    () => [editor(), prompt(), props.focused] as const,
-    ([handle, editable, focused]) => {
+    () => [editor(), prompt(), props.focused, props.leafId] as const,
+    ([handle, editable, focused, leafId]) => {
+      cancelFocusRetry();
       handle?.setEditable(editable);
-      if (editable && focused) handle?.focus();
+      if (!handle || !focused) return;
+      const target = handle.view.contentDOM;
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLButtonElement &&
+        active.getAttribute("aria-pressed") === "true" &&
+        target.closest("[data-ai-input-bar]")?.contains(active)
+      )
+        active.blur();
+      if (editable && canRestoreTerminalFocus(leafId)) focusPrompt(handle);
     },
   );
   createEffect(
@@ -277,7 +311,11 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       >
         ❯
       </span>
-      <div ref={parent} class="min-w-0 flex-1" />
+      <div
+        ref={parent}
+        data-shell-prompt={props.leafId}
+        class="min-w-0 flex-1"
+      />
     </div>
   );
 }

@@ -156,9 +156,10 @@ function mount(
   container: HTMLDivElement,
   callbacks: Parameters<typeof mountGhosttySession>[0]["callbacks"] = {},
   blocks = false,
+  id = leafId,
 ) {
   return mountGhosttySession({
-    leafId,
+    leafId: id,
     tabId,
     backend: "ghostty-webgpu",
     container,
@@ -217,6 +218,326 @@ describe("shared terminal session", () => {
     expect(cancelPendingPastes).not.toHaveBeenCalled();
     expect(submitToGhosttySession(leafId, "echo test")).toBe(true);
     expect(cancelPendingPastes).toHaveBeenCalledOnce();
+  });
+
+  it("focuses a new terminal when the control that opened it still has focus", async () => {
+    const launcher = document.body.appendChild(
+      document.createElement("button"),
+    );
+    try {
+      launcher.focus();
+      mount(document.createElement("div")).setPresentation(true, true);
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      expect(renderer.focus).toHaveBeenCalledOnce();
+    } finally {
+      launcher.remove();
+    }
+  });
+
+  it.each(["before", "during"])(
+    "keeps Find focused when opened %s terminal setup until explicitly refocused",
+    async (when) => {
+      const find = document.body.appendChild(document.createElement("input"));
+      try {
+        if (when === "before") find.focus();
+        mount(document.createElement("div")).setPresentation(true, true);
+        if (when === "during") find.focus();
+        expect(await whenGhosttySessionReady(leafId)).toBe(true);
+        expect(renderer.focus).not.toHaveBeenCalled();
+        ghosttySessionActions(leafId).focus();
+        expect(renderer.focus).toHaveBeenCalledOnce();
+      } finally {
+        find.remove();
+      }
+    },
+  );
+
+  it.each(["wrapper", "input"])(
+    "does not send input back to the previous pane while a switch is pending (%s)",
+    async (holder) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const next = leafId + 1;
+      const pane = document.body.appendChild(document.createElement("div"));
+      pane.dataset.paneLeaf = String(leafId);
+      pane.dataset.paneFocused = "true";
+      pane.tabIndex = -1;
+      const surface = pane.appendChild(document.createElement("div"));
+      surface.dataset.teraxGhosttySurface = "webgpu";
+      const input = surface.appendChild(document.createElement("textarea"));
+      const received = vi.fn();
+      input.addEventListener("keydown", received);
+      let blocked = holder === "wrapper";
+      const focus = vi.fn(() => {
+        if (!blocked) input.focus();
+      });
+      try {
+        pane.focus();
+        createRenderer.mockResolvedValueOnce({
+          ...renderer,
+          focus,
+          inputElement: () => input,
+        });
+        mount(pane).setPresentation(true, true);
+        expect(await whenGhosttySessionReady(leafId)).toBe(true);
+        mount(document.createElement("div"), {}, false, next).setPresentation(
+          true,
+          false,
+        );
+        expect(await whenGhosttySessionReady(next)).toBe(true);
+        await vi.dynamicImportSettled();
+        expect(document.activeElement).toBe(blocked ? pane : input);
+        ghosttySessionActions(next).focus();
+        blocked = false;
+        await vi.advanceTimersByTimeAsync(500);
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "x" }),
+        );
+        expect(received).not.toHaveBeenCalled();
+        expect(document.activeElement).not.toBe(input);
+      } finally {
+        disposeGhosttySession(next);
+        pane.remove();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("leaves a focused pane control alone when the renderer becomes ready", async () => {
+    const pane = document.body.appendChild(document.createElement("div"));
+    pane.dataset.paneLeaf = String(leafId);
+    const control = pane.appendChild(document.createElement("button"));
+    try {
+      mount(pane).setPresentation(true, true);
+      control.focus();
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      expect(renderer.focus).not.toHaveBeenCalled();
+    } finally {
+      pane.remove();
+    }
+  });
+
+  it.each(["pending switch", "selected while loading"])(
+    "checks focus when a late surface arrives (%s)",
+    async (state) => {
+      const next = leafId + 1;
+      const selected = state === "selected while loading";
+      const pane = document.body.appendChild(document.createElement("div"));
+      pane.dataset.paneLeaf = String(leafId);
+      pane.tabIndex = -1;
+      const focus = vi.fn();
+      let finish!: () => void;
+      try {
+        pane.focus();
+        createRenderer.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = () => resolve({ ...renderer, focus });
+          }),
+        );
+        const first = mount(pane);
+        first.setPresentation(true, !selected);
+        await vi.waitFor(() => expect(createRenderer).toHaveBeenCalledOnce());
+        const second = mount(document.createElement("div"), {}, false, next);
+        second.setPresentation(true, selected);
+        expect(await whenGhosttySessionReady(next)).toBe(true);
+        if (selected) {
+          second.setPresentation(true, false);
+          first.setPresentation(true, true);
+        } else {
+          ghosttySessionActions(next).focus();
+        }
+        expect(document.activeElement).toBe(pane);
+        finish();
+        expect(await whenGhosttySessionReady(leafId)).toBe(true);
+        expect(focus).toHaveBeenCalledTimes(selected ? 1 : 0);
+      } finally {
+        disposeGhosttySession(next);
+        pane.remove();
+      }
+    },
+  );
+
+  it("keeps a finishing command from reclaiming a pending pane switch", async () => {
+    const next = leafId + 1;
+    const attach = vi
+      .spyOn(GhosttyBlockSession.prototype, "attach")
+      .mockResolvedValue();
+    const input = vi
+      .spyOn(renderer, "inputElement")
+      .mockReturnValue(document.createElement("textarea"));
+    try {
+      mount(document.createElement("div"), {}, true).setPresentation(
+        true,
+        true,
+      );
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      const blocks = ghosttyBlocks(leafId);
+      if (!blocks?.modeEffect) throw new Error("Missing block input switch");
+      const mode = vi.spyOn(blocks, "getMode").mockReturnValue("running");
+      blocks.modeEffect();
+      const focus = vi.fn();
+      blocks.focus = focus;
+      mount(document.createElement("div"), {}, false, next).setPresentation(
+        true,
+        false,
+      );
+      expect(await whenGhosttySessionReady(next)).toBe(true);
+      ghosttySessionActions(next).focus();
+      mode.mockReturnValue("prompt");
+      blocks.modeEffect();
+      expect(focus).not.toHaveBeenCalled();
+      mode.mockRestore();
+    } finally {
+      disposeGhosttySession(next);
+      input.mockRestore();
+      attach.mockRestore();
+    }
+  });
+
+  it("ignores an explicit request for a detached terminal", async () => {
+    const attached = mount(document.createElement("div"));
+    attached.setPresentation(true, true);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    attached.dispose();
+    renderer.focus.mockClear();
+    ghosttySessionActions(leafId).focus();
+    expect(renderer.focus).not.toHaveBeenCalled();
+  });
+
+  it.each(["before", "during"])(
+    "keeps Find focused if it opens %s PTY shutdown",
+    async (when) => {
+      const find = document.body.appendChild(document.createElement("input"));
+      try {
+        mount(document.createElement("div")).setPresentation(true, true);
+        expect(await whenGhosttySessionReady(leafId)).toBe(true);
+        renderer.focus.mockClear();
+
+        if (when === "before") find.focus();
+        const retry = ghosttySessionActions(leafId).retry();
+        expect(close).toHaveBeenCalledOnce();
+        if (when === "during") find.focus();
+        await retry;
+        expect(openPty).toHaveBeenCalledTimes(2);
+        expect(await whenGhosttySessionReady(leafId)).toBe(true);
+        expect(renderer.focus).not.toHaveBeenCalled();
+      } finally {
+        find.remove();
+      }
+    },
+  );
+
+  it("starts just one replacement terminal when Retry is pressed twice", async () => {
+    mount(document.createElement("div")).setPresentation(true, true);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    renderer.focus.mockClear();
+    const actions = ghosttySessionActions(leafId);
+    await Promise.all([actions.retry(), actions.retry()]);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    expect(close).toHaveBeenCalledOnce();
+    expect(openPty).toHaveBeenCalledTimes(2);
+    expect(renderer.focus).toHaveBeenCalledOnce();
+  });
+
+  it("can take focus back from the button that started Retry", async () => {
+    const retry = document.body.appendChild(document.createElement("button"));
+    try {
+      mount(document.createElement("div")).setPresentation(true, true);
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      renderer.focus.mockClear();
+      retry.focus();
+      const actions = ghosttySessionActions(leafId);
+      let pending: Promise<void> | undefined;
+      retry.addEventListener("click", (event) => {
+        pending = actions.retry(event);
+      });
+      retry.click();
+      await pending;
+      expect(openPty).toHaveBeenCalledTimes(2);
+      expect(renderer.focus).toHaveBeenCalledOnce();
+    } finally {
+      retry.remove();
+    }
+  });
+
+  it("does not restart a terminal closed during Retry", async () => {
+    mount(document.createElement("div")).setPresentation(true, true);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    const retry = ghosttySessionActions(leafId).retry();
+    disposeGhosttySession(leafId);
+    await retry;
+    expect(native).toHaveBeenCalledOnce();
+    expect(openPty).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a failed close visible across a remount until Retry succeeds", async () => {
+    const onError = vi.fn();
+    const pane = mount(document.createElement("div"), { onError });
+    pane.setPresentation(true, true);
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    close.mockRejectedValueOnce(new Error("Cannot close PTY"));
+    const actions = ghosttySessionActions(leafId);
+    await actions.retry();
+    expect(onError).toHaveBeenLastCalledWith({
+      kind: "startup",
+      message: "Cannot close PTY",
+    });
+    expect(openPty).toHaveBeenCalledOnce();
+
+    pane.dispose();
+    const onRemount = vi.fn();
+    mount(document.createElement("div"), {
+      onError: onRemount,
+    }).setPresentation(true, true);
+    expect(onRemount).toHaveBeenLastCalledWith({
+      kind: "startup",
+      message: "Cannot close PTY",
+    });
+    await actions.retry();
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    expect(onRemount).toHaveBeenLastCalledWith(null);
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(openPty).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not interrupt typing in search when a block command finishes", async () => {
+    const attach = vi
+      .spyOn(GhosttyBlockSession.prototype, "attach")
+      .mockResolvedValue();
+    const input = vi
+      .spyOn(renderer, "inputElement")
+      .mockReturnValue(document.createElement("textarea"));
+    const find = document.body.appendChild(document.createElement("input"));
+    try {
+      mount(document.createElement("div"), {}, true).setPresentation(
+        true,
+        true,
+      );
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      const blocks = ghosttyBlocks(leafId);
+      if (!blocks?.modeEffect) throw new Error("Missing block input switch");
+      const mode = vi.spyOn(blocks, "getMode");
+      mode.mockReturnValue("running");
+      blocks.modeEffect();
+      const focus = vi.fn();
+      blocks.focus = focus;
+      find.focus();
+      mode.mockReturnValue("prompt");
+      blocks.modeEffect();
+      expect(focus).not.toHaveBeenCalled();
+      renderer.focus.mockClear();
+      mode.mockReturnValue("running");
+      blocks.modeEffect();
+      expect(renderer.focus).not.toHaveBeenCalled();
+      find.blur();
+      mode.mockReturnValue("prompt");
+      blocks.modeEffect();
+      expect(focus).toHaveBeenCalledOnce();
+      mode.mockRestore();
+    } finally {
+      find.remove();
+      input.mockRestore();
+      attach.mockRestore();
+    }
   });
 
   it("drops pending pastes when input switches between a CLI and the block prompt", async () => {

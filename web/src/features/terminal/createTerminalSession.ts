@@ -50,7 +50,7 @@ export function createTerminalSession(options: Options) {
       // only applies to a newly created session.
       initialCwd: options.initialCwd,
       blocks: options.blocks,
-      font: font(),
+      font: untrack(font),
       services,
       callbacks: {
         onModel: setModel,
@@ -62,7 +62,12 @@ export function createTerminalSession(options: Options) {
       },
     });
     mounted = attachment;
-    attachment.setPresentation(options.visible(), options.focused());
+    const { terminalCursorBlink, terminalCursorStyle } = untrack(settings);
+    attachment.setCursorOptions(terminalCursorBlink, terminalCursorStyle);
+    attachment.setPresentation(
+      untrack(options.visible),
+      untrack(options.focused),
+    );
     return () => {
       mounted = undefined;
       attachment.dispose();
