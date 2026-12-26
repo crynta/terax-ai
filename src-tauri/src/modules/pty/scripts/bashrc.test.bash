@@ -127,6 +127,17 @@ expect_contains "the skipped ble.sh entry preserves the status" "|status=5" "$sh
 array="$(integration "" 'printf "%s" "${PROMPT_COMMAND[*]}"' 'echo user;')"
 expect_contains "scalar PROMPT_COMMAND is kept after the hook" "_terax_precmd;echo user;" "$array"
 
+ps0_hex() {
+  printf 'true\n' | HOME="$empty_home" bash --rcfile "$rcfile" -i 2>&1 \
+    | od -An -tx1 | tr -d ' \n'
+}
+if [ "${BASH_VERSINFO[0]}" -gt 4 ] \
+   || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 4 ]; }; then
+  ps0="$(ps0_hex)"
+  expect_contains "PS0 marks the command start" "1b5d3133333b43" "$ps0"
+  expect_lacks "PS0 carries no readline ignore markers" "011b5d3133333b43" "$ps0"
+fi
+
 # --- precmd behaviour -------------------------------------------------------
 status_after="$(integration "" '(exit 7); _terax_precmd >/dev/null; printf "%s" "$?"')"
 check "precmd returns the status it was given" 7 "$status_after"
@@ -152,9 +163,22 @@ check "the prompt end is the last PROMPT_COMMAND entry" "$(printf '_terax_precmd
 
 # On bash before 5.1 an array PROMPT_COMMAND runs only element 0, so that
 # element has to carry both hooks; from 5.1 every element runs.
-array_last="$(integration "" 'printf "%s|" "${PROMPT_COMMAND[@]}"' '(one two)')"
+array_probe='printf "%s|" "${PROMPT_COMMAND[@]}"'
+array_last="$(integration "" "$array_probe" '(one two)')"
 case "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}" in
-  5.[1-9]*|[6-9].*) check "an array PROMPT_COMMAND gets the hooks as elements" "_terax_precmd|one|two|_terax_finish_prompt|" "$array_last" ;;
+  5.[1-9]*|[6-9].*)
+    check "an array PROMPT_COMMAND gets the hooks as elements" "_terax_precmd|one|two|_terax_finish_prompt|" "$array_last"
+    registered="$(integration "" "$array_probe" '(one _terax_precmd two)')"
+    check "a later hook is not duplicated" "one|_terax_precmd|two|_terax_finish_prompt|" "$registered"
+    similar="$(integration "" "$array_probe" '(_terax_precmd_helper)')"
+    check "another command can share the hook prefix" "_terax_precmd|_terax_precmd_helper|_terax_finish_prompt|" "$similar"
+    # A framework can keep the complete scalar as one array entry.
+    for prefix in '_terax_precmd;one' '_terax_precmd'; do
+      scalar="$prefix"$'\n_terax_finish_prompt'
+      promoted="$(integration "" "$array_probe" "(\"$scalar\")")"
+      check "a promoted scalar keeps one hook ($prefix)" "$scalar|" "$promoted"
+    done
+    ;;
   *) check "an old bash array keeps its element 0 as one command" "_terax_precmd;one"$'\n'"_terax_finish_prompt|two|" "$array_last" ;;
 esac
 

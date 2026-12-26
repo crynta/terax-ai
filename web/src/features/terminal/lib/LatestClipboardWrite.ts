@@ -1,21 +1,29 @@
+import { pendingNativeWrite } from "@/core/textClipboard";
+
 export class LatestClipboardWrite {
-  private pending: string | null = null;
-  private running = false;
+  #pending: string | null = null;
+  #queuedAfter: Promise<string> | null = null;
+  #running = false;
 
   constructor(private readonly write: (text: string) => Promise<void>) {}
 
   enqueue(text: string): void {
-    this.pending = text;
-    if (this.running) return;
-    this.running = true;
-    queueMicrotask(() => void this.drain());
+    this.#pending = text;
+    this.#queuedAfter = pendingNativeWrite;
+    if (this.#running) return;
+    this.#running = true;
+    queueMicrotask(() => void this.#drain());
   }
 
-  private async drain(): Promise<void> {
+  async #drain(): Promise<void> {
     try {
-      while (this.pending !== null) {
-        const text = this.pending;
-        this.pending = null;
+      while (this.#pending !== null) {
+        const text = this.#pending;
+        const queuedAfter = this.#queuedAfter;
+        this.#pending = null;
+        this.#queuedAfter = null;
+        // A manual copy made after this parser event must stay newer.
+        if (pendingNativeWrite && pendingNativeWrite !== queuedAfter) continue;
         try {
           await this.write(text);
         } catch {
@@ -23,7 +31,7 @@ export class LatestClipboardWrite {
         }
       }
     } finally {
-      this.running = false;
+      this.#running = false;
     }
   }
 }

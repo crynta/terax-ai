@@ -3,6 +3,7 @@ export {
   DEFAULT_MODEL_ID,
   getAutocompleteEligibleModels,
   getCompatModelInfo,
+  getPickerModels,
   getProvider,
   isCompatModelId,
   KEYRING_SERVICE,
@@ -20,4 +21,5 @@ export { BUILTIN_AGENTS, newAgentId } from "./lib/agents";
 export { isValidHandle, newSnippetId, normalizeHandle } from "./lib/snippets";
 
 export const loadChatSurface = () => import("./ChatSurface");
+export const loadChatMarkdown = () => import("./ChatMarkdown");
 export const loadChatIntegrations = () => import("./nativeIntegrations");

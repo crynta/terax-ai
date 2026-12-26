@@ -7,6 +7,12 @@ type PtyWriter = {
   write(bytes: Uint8Array): Promise<void>;
 };
 
+type Attachment = {
+  readonly pty: PtyWriter;
+  // Zero-byte native controls still own the write slot. Only null means idle.
+  inFlightBytes: number | null;
+};
+
 type PtyWrite =
   | Uint8Array
   | {
@@ -17,26 +23,24 @@ type PtyWrite =
 
 export class BoundedPtyWriter {
   private readonly queue: PtyWrite[] = [];
-  private pty: PtyWriter | null = null;
-  private flushing = false;
+  private attachment: Attachment | null = null;
   private disposed = false;
   private queuedBytes = 0;
-  private inFlightBytes = 0;
 
   constructor(private readonly onError: (error: unknown) => void) {}
 
   get pendingBytes(): number {
-    return this.queuedBytes + this.inFlightBytes;
+    return this.queuedBytes + (this.attachment?.inFlightBytes ?? 0);
   }
 
   attach(pty: PtyWriter): void {
-    if (this.disposed) return;
-    this.pty = pty;
+    if (this.disposed || this.attachment?.pty === pty) return;
+    this.attachment = { pty, inFlightBytes: null };
     void this.flush();
   }
 
   detach(): void {
-    this.pty = null;
+    this.attachment = null;
   }
 
   clear(): void {
@@ -79,38 +83,32 @@ export class BoundedPtyWriter {
 
   dispose(): void {
     this.disposed = true;
-    this.pty = null;
+    this.detach();
     this.clear();
   }
 
   private async flush(): Promise<void> {
-    if (this.flushing || this.disposed || !this.pty) return;
-    this.flushing = true;
+    const attachment = this.attachment;
+    if (!attachment || attachment.inFlightBytes !== null) return;
     try {
-      while (!this.disposed && this.pty && this.queue.length > 0) {
-        const pty = this.pty;
+      while (this.attachment === attachment && this.queue.length > 0) {
         const first = this.queue[0];
-        try {
-          if (first instanceof Uint8Array) {
-            const batch = this.takeBatch(first);
-            this.inFlightBytes = batch.byteLength;
-            await pty.write(batch);
-          } else {
-            this.queue.shift();
-            this.queuedBytes -= first.byteLength;
-            this.inFlightBytes = first.byteLength;
-            await first.run(pty.id);
-          }
-        } catch (error) {
-          this.onError(error);
-          return;
-        } finally {
-          this.inFlightBytes = 0;
+        if (first instanceof Uint8Array) {
+          const batch = this.takeBatch(first);
+          attachment.inFlightBytes = batch.byteLength;
+          await attachment.pty.write(batch);
+        } else {
+          this.queue.shift();
+          this.queuedBytes -= first.byteLength;
+          attachment.inFlightBytes = first.byteLength;
+          await first.run(attachment.pty.id);
         }
       }
+    } catch (error) {
+      if (this.attachment === attachment) this.onError(error);
     } finally {
-      this.flushing = false;
-      if (!this.disposed && this.pty && this.queue.length > 0) {
+      attachment.inFlightBytes = null;
+      if (this.attachment === attachment && this.queue.length > 0) {
         queueMicrotask(() => void this.flush());
       }
     }

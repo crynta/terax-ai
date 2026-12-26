@@ -23,10 +23,14 @@ describe("GhosttySemanticEventRouter", () => {
 
     router.handle({ type: "prompt-start" });
     router.handle({ type: "prompt-end" });
-    router.handle({ type: "end-of-input" });
+    router.handle({ type: "end-of-input", command: "pnpm dev" });
     router.handle({ type: "end-of-command", exitCode: 7 });
 
-    expect(onCommandState.mock.calls).toEqual([[false], [true], [false]]);
+    expect(onCommandState.mock.calls).toEqual([
+      [false],
+      [true, "pnpm dev"],
+      [false],
+    ]);
   });
 
   it("validates and decodes OSC 52 clipboard writes", () => {

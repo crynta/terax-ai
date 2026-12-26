@@ -1,26 +1,42 @@
-import { Prec, StateEffect, StateField } from "@codemirror/state";
+import {
+  type EditorState,
+  Prec,
+  StateEffect,
+  StateField,
+} from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
   EditorView,
   keymap,
   ViewPlugin,
-  type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
+import { historyOpen } from "./historyPopover";
 
 const setSuggestion = StateEffect.define<string>();
+
+function canSuggest(state: EditorState): boolean {
+  const { main, ranges } = state.selection;
+  return (
+    !state.readOnly &&
+    state.doc.length > 0 &&
+    ranges.length === 1 &&
+    main.empty &&
+    main.head === state.doc.length &&
+    !historyOpen(state)
+  );
+}
 
 const suggestionField = StateField.define<string>({
   create: () => "",
   update(value, tr) {
+    if (!canSuggest(tr.state)) return "";
     for (const e of tr.effects) if (e.is(setSuggestion)) return e.value;
     if (tr.docChanged) {
       if (!value) return value;
       const doc = tr.state.doc.toString();
-      return doc.length > 0 && value.startsWith(doc) && value.length > doc.length
-        ? value
-        : "";
+      return value.startsWith(doc) && value.length > doc.length ? value : "";
     }
     return value;
   },
@@ -44,13 +60,10 @@ class GhostWidget extends WidgetType {
   }
 }
 
-function tail(state: EditorView["state"]): string | null {
+function tail(state: EditorState): string | null {
   const sugg = state.field(suggestionField, false);
   if (!sugg) return null;
-  const sel = state.selection.main;
-  if (!sel.empty || sel.head !== state.doc.length) return null;
   const doc = state.doc.toString();
-  if (doc.length === 0) return null;
   if (!sugg.startsWith(doc) || sugg.length <= doc.length) return null;
   return sugg.slice(doc.length);
 }
@@ -72,43 +85,47 @@ const ghostDecorations = EditorView.decorations.compute(
 function acceptInlineSuggestion(view: EditorView): boolean {
   const t = tail(view.state);
   if (t === null) return false;
-  view.dispatch({
-    changes: { from: view.state.doc.length, insert: t },
-    selection: { anchor: view.state.doc.length + t.length },
+  view.dispatch(view.state.replaceSelection(t), {
     effects: setSuggestion.of(""),
   });
   return true;
 }
 
 function fetcherPlugin(fetch: (line: string) => Promise<string | null>) {
-  return ViewPlugin.fromClass(
-    class {
-      private timer: ReturnType<typeof setTimeout> | null = null;
-      update(update: ViewUpdate) {
-        if (!update.docChanged) return;
-        if (this.timer) clearTimeout(this.timer);
-        const view = update.view;
-        const line = view.state.doc.toString();
-        if (!line) return;
-        this.timer = setTimeout(() => {
-          if (view.state.doc.toString() !== line) return;
-          fetch(line)
-            .then((sugg) => {
-              if (sugg && view.state.doc.toString() === line) {
-                view.dispatch({ effects: setSuggestion.of(sugg) });
-              }
-            })
-            .catch(() => {});
+  return ViewPlugin.define((view) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let revision = 0;
+    const cancel = () => {
+      clearTimeout(timer);
+      revision++;
+    };
+    return {
+      update({ state, startState, docChanged }) {
+        const eligible = canSuggest(state);
+        if (!docChanged && eligible === canSuggest(startState)) return;
+        cancel();
+        if (!eligible) return;
+
+        // Editing back to the same prefix must not revive an earlier reply.
+        const request = revision;
+        const publish = (suggestion: string | null) => {
+          if (request !== revision) return;
+          const next = suggestion ?? "";
+          if (view.state.field(suggestionField) !== next)
+            view.dispatch({ effects: setSuggestion.of(next) });
+        };
+        timer = setTimeout(() => {
+          void fetch(state.doc.toString()).then(publish, () => publish(null));
         }, 70);
-      }
-      destroy() {
-        if (this.timer) clearTimeout(this.timer);
-      }
-    },
-  );
+      },
+      destroy: cancel,
+    };
+  });
 }
 
-export function inlineSuggestion(fetch: (line: string) => Promise<string | null>) {
+export function inlineSuggestion(
+  fetch: (line: string) => Promise<string | null>,
+) {
   return [
     suggestionField,
     ghostDecorations,

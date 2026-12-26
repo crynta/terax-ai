@@ -76,6 +76,13 @@ describe("terminal font availability", () => {
     expect(isFontAvailable("Nonexistent Font")).toBe(false);
   });
 
+  it("measures an installed family with its apostrophe intact", async () => {
+    measuringCanvas(new Map([["Foo's Mono", 0]]));
+    const { isFontAvailable } = await import("../fonts");
+    expect(isFontAvailable("Foo's Mono")).toBe(true);
+    expect(isFontAvailable("Foos Mono")).toBe(false);
+  });
+
   it("reports nothing available without a canvas", async () => {
     vi.stubGlobal("document", {
       createElement: () => ({ getContext: () => null }),
@@ -221,6 +228,18 @@ describe("resolveFontFamily", () => {
 
   it("strips stray internal quotes to avoid a malformed token", () => {
     expect(resolveFontFamily('Foo"Bar')).toBe(`"FooBar", ${FALLBACK}`);
+  });
+
+  it("keeps an apostrophe inside a family name", () => {
+    expect(resolveFontFamily("Foo's Mono")).toBe(`"Foo's Mono", ${FALLBACK}`);
+  });
+
+  it("keeps a trailing apostrophe that is part of the name", () => {
+    expect(resolveFontFamily("Designers'")).toBe(`"Designers'", ${FALLBACK}`);
+  });
+
+  it("strips quotes surrounding a pasted family name", () => {
+    expect(resolveFontFamily("'Fira Code'")).toBe(`"Fira Code", ${FALLBACK}`);
   });
 
   it("trims surrounding whitespace before quoting", () => {

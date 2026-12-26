@@ -105,6 +105,15 @@ impl Explorer {
             .chain(self.meta.expanded.iter().map(String::as_str))
     }
 
+    /// Manual refresh must also work on mounts that miss change notifications.
+    pub fn refresh_targets(&self, path: String) -> BTreeSet<String> {
+        if path == self.meta.root {
+            self.watched_dirs().map(str::to_owned).collect()
+        } else {
+            BTreeSet::from([path])
+        }
+    }
+
     pub fn loaded_dirs(&self) -> impl Iterator<Item = &str> {
         self.nodes.iter().filter_map(|(path, node)| {
             (node.children.is_some() || node.error.is_some()).then_some(path.as_str())

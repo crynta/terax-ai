@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildShortcuts, type KeyBinding, type ShortcutId } from "../../shortcutCatalog";
+import {
+  buildShortcuts,
+  type KeyBinding,
+  type ShortcutId,
+} from "../../shortcutCatalog";
 import { resolveShortcut } from "../../lib/resolveShortcut";
 
 const mac = buildShortcuts(true);

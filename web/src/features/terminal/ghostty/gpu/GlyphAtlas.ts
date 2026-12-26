@@ -152,6 +152,38 @@ export class GlyphAtlas {
     return this.coverage?.allocator.width ?? 0;
   }
 
+  /** Gather only uncached printable ASCII. Other glyphs use their normal placement and colour path. */
+  prepareRun(
+    queue: number[],
+    head: number,
+    texts: (string | undefined)[],
+    styles: Uint8Array,
+  ): number {
+    let keys: number[] | undefined;
+    let end = head;
+    for (; end < queue.length && end < head + 32; end++) {
+      const id = queue[end];
+      const text = texts[id];
+      if (text?.length !== 1 || text < " " || text > "~") break;
+      const key = text.charCodeAt(0) * 4 + (styles[id] & 3);
+      if (!this.simple.has(key)) {
+        keys ??= [];
+        keys.push(key);
+      }
+    }
+    if (!keys) return end - head;
+    if (keys.length < 2 || this.count + keys.length > MAX_TABLE_ENTRIES)
+      return 0;
+    this.ensureTableCapacity(this.count + keys.length);
+    const complete = this.rasterizer.rasterizeRun(keys, (key, glyph) => {
+      if (this.simple.has(key)) return true;
+      if (!this.place(this.count, glyph, 0)) return false;
+      this.simple.set(key, this.count++);
+      return true;
+    });
+    return complete ? end - head : 0;
+  }
+
   /**
    * Returns the table index for `text` in `style`, rasterizing on first use.
    * `ATLAS_FULL` means even the largest atlas is exhausted; the caller flushes
@@ -184,7 +216,11 @@ export class GlyphAtlas {
       (aware ? GLYPH_ENTRY_FLAG_NEIGHBOUR : 0) |
       (symbol ? GLYPH_ENTRY_FLAG_SYMBOL : 0);
     for (let variant = 0; variant < variants; variant += 1) {
-      const glyph = this.rasterizer.rasterize(text, style, variant === 1 || !aware);
+      const glyph = this.rasterizer.rasterize(
+        text,
+        style,
+        variant === 1 || !aware,
+      );
       if (!this.place(index + variant, glyph, extra)) return ATLAS_FULL;
     }
     this.count += variants;
@@ -194,7 +230,11 @@ export class GlyphAtlas {
   }
 
   /** Allocates, uploads and records one rasterized glyph as table entry `index`. */
-  private place(index: number, glyph: RasterizedGlyph, extraFlags: number): boolean {
+  private place(
+    index: number,
+    glyph: RasterizedGlyph,
+    extraFlags: number,
+  ): boolean {
     const plane = glyph.intrinsicColor
       ? (this.color ?? this.createColorPlane())
       : this.requirePlane(this.coverage);

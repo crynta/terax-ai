@@ -95,8 +95,8 @@ const AGENTS: &[AgentSpec] = &[
             event("Notification"),
             event("Stop"),
             event("StopFailure").off(),
-            event("SubagentStart").off(),
-            event("SubagentStop").off(),
+            event("SubagentStart"),
+            event("SubagentStop"),
             timed("SessionEnd", 5),
         ],
     },
@@ -250,9 +250,11 @@ fn pi_extension() -> String {
     out
 }
 
-/// Hook commands that older Terax versions wrote (OSC markers, a CONOUT$
-/// helper); recognised so an install migrates them.
-const LEGACY_MARKERS: [&str; 3] = ["notify;Terax;", "terax;notify", "__terax_notify"];
+mod owned;
+mod status;
+pub mod status_line;
+mod voice;
+pub(crate) use voice::{claude_voice, ClaudeVoice};
 
 fn find(agent: &str) -> Result<&'static AgentSpec, String> {
     AGENTS
@@ -328,23 +330,13 @@ fn hook_group(spec: &AgentSpec, event: &EventSpec, windows: bool) -> Value {
     group
 }
 
-fn command_is_ours(command: &str) -> bool {
-    LEGACY_MARKERS.iter().any(|marker| command.contains(marker))
-        || (command.contains("TERAX_CLI") && command.contains(" hook "))
-}
-
-/// A matcher group is ours when it exists only to run Terax commands, so a
-/// group the user added their own commands to is never taken apart.
+#[cfg(test)]
 fn group_is_ours(group: &Value) -> bool {
-    let Some(hooks) = group.get("hooks").and_then(Value::as_array) else {
-        return false;
-    };
-    !hooks.is_empty()
-        && hooks.iter().all(|hook| {
-            hook.get("command")
-                .and_then(Value::as_str)
-                .is_some_and(command_is_ours)
-        })
+    AGENTS.iter().any(|spec| {
+        spec.events
+            .iter()
+            .any(|event| owned::group(spec, event, group))
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -398,9 +390,13 @@ fn json_after(
             for event in spec.events {
                 let edited = if event.wanted {
                     let group = hook_group(spec, event, windows);
-                    agent_json::upsert(&current, &["hooks", event.event], &group, &group_is_ours)
+                    agent_json::upsert(&current, &["hooks", event.event], &group, &|g| {
+                        owned::group(spec, event, g)
+                    })
                 } else {
-                    agent_json::remove_matching(&current, &["hooks", event.event], &group_is_ours)
+                    agent_json::remove_matching(&current, &["hooks", event.event], &|g| {
+                        owned::group(spec, event, g)
+                    })
                 };
                 current = edited.map_err(|error| format!("{}: {error}", path.display()))?;
             }
@@ -414,9 +410,10 @@ fn json_after(
                 return Ok(existing.map(str::to_string));
             };
             for event in spec.events {
-                current =
-                    agent_json::remove_matching(&current, &["hooks", event.event], &group_is_ours)
-                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                current = agent_json::remove_matching(&current, &["hooks", event.event], &|g| {
+                    owned::group(spec, event, g)
+                })
+                .map_err(|error| format!("{}: {error}", path.display()))?;
             }
             Ok(Some(current))
         }
@@ -457,11 +454,31 @@ fn home_path(dir: &str, file: &str) -> Result<PathBuf, String> {
         .join(file))
 }
 
-fn config_path(agent: &str) -> Result<PathBuf, String> {
+pub mod setup;
+
+fn override_dir(agent: &str) -> Result<Option<PathBuf>, String> {
+    let key = match agent {
+        "claude" => "CLAUDE_CONFIG_DIR",
+        "codex" => "CODEX_HOME",
+        _ => return Ok(None),
+    };
+    let path = std::env::var_os(key)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    if path.as_ref().is_some_and(|p| !p.is_absolute()) {
+        return Err(format!("Use an absolute path for {key}"));
+    }
+    Ok(path)
+}
+
+pub(super) fn config_path(agent: &str) -> Result<PathBuf, String> {
     if agent == "pi" {
         return home_path(PI_EXTENSION_DIR, PI_EXTENSION_FILE);
     }
     let spec = find(agent)?;
+    if let Some(dir) = override_dir(agent)? {
+        return Ok(dir.join(spec.file));
+    }
     home_path(spec.dir, spec.file)
 }
 
@@ -516,6 +533,14 @@ fn write_target(path: &Path) -> Result<PathBuf, String> {
 }
 
 fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
+    write_checked(path, contents, || Ok(()))
+}
+
+fn write_checked(
+    path: &Path,
+    contents: &str,
+    check: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let target = write_target(path)?;
     let dir = target
         .parent()
@@ -536,8 +561,14 @@ fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
     }
     // Widening to the target's mode is safe: the contents were private until now.
     if let Ok(metadata) = std::fs::metadata(&target) {
-        let _ = std::fs::set_permissions(&tmp, metadata.permissions());
+        std::fs::set_permissions(&tmp, metadata.permissions()).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("preserve permissions on {}: {e}", target.display())
+        })?;
     }
+    check().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
     std::fs::rename(&tmp, &target).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("rename into {}: {e}", target.display())
@@ -584,6 +615,9 @@ fn apply_plan(plan: &HooksPlan) -> Result<(), String> {
 }
 
 fn run_action(agent: &str, action: Action) -> Result<(), String> {
+    if matches!(agent, "claude" | "codex") {
+        return Err("Review alerts and coordination together using agent setup.".into());
+    }
     apply_plan(&plan(agent, action)?)
 }
 
@@ -603,6 +637,9 @@ pub async fn agent_disable_hooks(agent: String) -> Result<(), String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn agent_hooks_plan(agent: String, action: String) -> Result<HooksPlan, String> {
+    if matches!(agent.as_str(), "claude" | "codex") {
+        return Err("Review alerts and coordination together using agent setup.".into());
+    }
     let action = Action::parse(&action)?;
     super::fs::blocking(move || plan(&agent, action)).await
 }
@@ -615,6 +652,9 @@ pub async fn agent_hooks_apply(
     action: String,
     before: Option<String>,
 ) -> Result<(), String> {
+    if matches!(agent.as_str(), "claude" | "codex") {
+        return Err("Review alerts and coordination together using agent setup.".into());
+    }
     let action = Action::parse(&action)?;
     super::fs::blocking(move || {
         let current = plan(&agent, action)?;
@@ -631,10 +671,16 @@ pub async fn agent_hooks_apply(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn agent_hooks_status(agent: String) -> bool {
-    tauri::async_runtime::spawn_blocking(move || hooks_status(&agent))
-        .await
-        .unwrap_or(false)
+pub async fn agent_hooks_status(app: tauri::AppHandle, agent: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || {
+        if matches!(agent.as_str(), "claude" | "codex") {
+            setup::installed(&app, &agent)
+        } else {
+            hooks_status(&agent)
+        }
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// True when every hook Terax installs is present and current.

@@ -10,7 +10,8 @@ import type {
 import type { GhosttyTerminalEvent } from "@terax/ghostty-core/protocol";
 
 const HEADER_BYTES = 42;
-const MAX_FRAME_BYTES = 12 * 1024 * 1024;
+export const ROW_SPACE_BOUNDS = 1 << 3;
+const MAX_FRAME_BYTES = 116 * 1024 * 1024;
 const MAX_RETAINED_PACKET_BYTES = 512 * 1024;
 const EMPTY_GLYPHS: readonly GhosttyGpuGlyph[] = [];
 const EMPTY_LINKS: readonly (readonly [number, string])[] = [];
@@ -35,7 +36,18 @@ export type NativeFrameMetadata = {
   searchMatches?: GhosttySearchViewportSpan[];
 };
 
+export type TerminalBitmap = {
+  width: number;
+  height: number;
+  pixels: Uint8Array<ArrayBuffer>;
+};
+export type TerminalImages = {
+  bitmaps: Map<number, TerminalBitmap>;
+  placements: number[][];
+};
+
 export type NativeFrame = {
+  images?: TerminalImages & { live: Set<number> };
   cols: number;
   rows: number;
   epoch: number;
@@ -181,7 +193,9 @@ export function decodeNativeFrame(bytes: Uint8Array): NativeFrame {
     at += 4;
     return value;
   }
-  if (u32() !== bytes.length || u32() !== 0x01545654)
+  const length = u32();
+  const magic = u32();
+  if (length !== bytes.length || (magic !== 0x01545654 && magic !== 0x02545654))
     throw new Error("Invalid native terminal header");
   const flags = u16();
   const cols = u16();
@@ -227,12 +241,48 @@ export function decodeNativeFrame(bytes: Uint8Array): NativeFrame {
     if (index <= previous || index >= rows)
       throw new Error("Invalid native terminal row");
     previous = index;
-    skip(6 + cols * 16); // Wrap flags, selection and packed cells.
+    const rowFlags = u16();
+    skip(4 + cols * 16); // Selection and packed cells.
     const count = u16();
     for (let link = 0; link < count; link++) {
       if (u16() >= cols) throw new Error("Invalid native terminal link");
       skip(4);
     }
+    if (rowFlags & ROW_SPACE_BOUNDS) {
+      const first = u16();
+      const end = u16();
+      if (magic !== 0x02545654 || first >= end || end > cols)
+        throw new Error("Invalid native terminal space bounds");
+    }
+  }
+  let images: NativeFrame["images"];
+  if (flags & 4) {
+    const bitmaps = new Map<number, TerminalBitmap>();
+    for (let n = u32(); n > 0; n--) {
+      const id = u32(),
+        width = u32(),
+        height = u32(),
+        length = u32();
+      if (
+        width > 8192 ||
+        height > 8192 ||
+        ![1, 2, 3, 4].includes(length / (width * height))
+      )
+        throw new Error("Invalid terminal bitmap");
+      const start = skip(length);
+      // The receiver reuses its packet immediately after this callback.
+      bitmaps.set(id, { width, height, pixels: bytes.slice(start, at) });
+    }
+    const live = new Set<number>();
+    for (let n = u32(); n > 0; n--) live.add(u32());
+    const placements: number[][] = [];
+    for (let n = u32(); n > 0; n--) {
+      const quad = Array.from({ length: 12 }, u32);
+      quad[2] |= 0;
+      quad[3] |= 0;
+      placements.push(quad);
+    }
+    images = { bitmaps, live, placements };
   }
   let metadata: NativeFrameMetadata | null = null;
   if (at < bytes.length) {
@@ -261,6 +311,7 @@ export function decodeNativeFrame(bytes: Uint8Array): NativeFrame {
     data: view,
     rowOffset,
     rowCount,
+    images,
     metadata,
   };
 }

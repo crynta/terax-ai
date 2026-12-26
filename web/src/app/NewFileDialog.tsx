@@ -1,4 +1,5 @@
 import { commands, type WorkspaceEnv } from "@/core/commands";
+import { errorText } from "@/core/errorText";
 import { openPinnedEditor } from "@/features/panes";
 import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
@@ -7,6 +8,7 @@ import { createSignal } from "solid-js";
 
 export function NewFileDialog(props: {
   root: string | null;
+  cardId?: number;
   spaceId: string;
   env: WorkspaceEnv;
   dismiss(): void;
@@ -22,27 +24,27 @@ export function NewFileDialog(props: {
     if (!props.root || !name || name.includes("..")) {
       setError(
         !props.root
-          ? "No workspace root"
+          ? "Open a folder first"
           : !name
-            ? "Name is required"
-            : "Path must be relative",
+            ? "Enter a name"
+            : "The name cannot contain ..",
       );
       return;
     }
     const path = /^(?:[\\/]|[a-z]:[\\/])/i.test(name)
       ? name
       : `${props.root.replace(/[\\/]+$/, "")}/${name}`;
-    const { spaceId, root, env } = props;
+    const { spaceId, root, env, cardId } = props;
     submitting = true;
     try {
       if (created?.path !== path || created.spaceId !== spaceId) {
         await commands.fsCreateFile(path, env);
         created = { path, spaceId };
       }
-      await openPinnedEditor(spaceId, root, env, path);
+      await openPinnedEditor(spaceId, root, env, path, cardId);
       props.dismiss();
     } catch (reason) {
-      setError(String(reason));
+      setError(errorText(reason));
     } finally {
       submitting = false;
     }
@@ -58,8 +60,7 @@ export function NewFileDialog(props: {
     >
       <form onSubmit={create} class="flex flex-col gap-3">
         <label for="shell-filename" class="text-xs text-muted-foreground">
-          Filename (relative to workspace root). The extension determines the
-          language mode.
+          Name <span class="break-all">in {props.root ?? "no folder"}</span>
         </label>
         <Input
           id="shell-filename"

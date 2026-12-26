@@ -107,6 +107,28 @@ fn anthropic_keeps_signed_and_redacted_blocks_and_caches_only_stable_and_tail() 
 }
 
 #[test]
+fn responses_uses_developer_instructions_for_reasoning_models() {
+    for model in [
+        "gpt-6.3-astra",
+        "gpt-6.2-sol",
+        "gpt-6.1-terra",
+        "gpt-6-luna",
+        "gpt-5.4-mini",
+    ] {
+        let body = request(model, &[], None);
+        assert_eq!(body["model"], model);
+        assert_eq!(body["input"][0]["role"], "developer");
+        assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+        assert!(body.get("temperature").is_none());
+    }
+
+    let body = request("gpt-4.1-mini", &[], None);
+    assert_eq!(body["input"][0]["role"], "system");
+    assert!(body.get("include").is_none());
+    assert_eq!(body["temperature"], 0.25);
+}
+
+#[test]
 fn responses_continuation_sends_only_tool_outputs_and_replays_encrypted_reasoning() {
     let (events, parts) = transcript(
         Protocol::Responses,
@@ -332,9 +354,66 @@ fn gemini_round_trips_signatures_with_correlated_tool_responses() {
 }
 
 #[test]
+fn local_providers_use_their_own_server_and_runtime_model() {
+    let settings = ModelSettings {
+        lmstudio_base_url: Some("  http://localhost:9001/studio%20dev/v1/ \r\n".into()),
+        lmstudio_model_id: Some(" studio-model ".into()),
+        mlx_base_url: Some("http://localhost:9002/mlx/v1/".into()),
+        mlx_model_id: Some("mlx-model".into()),
+        ollama_base_url: Some("http://localhost:9003/v1".into()),
+        ollama_model_id: Some("ollama-model:latest".into()),
+        ..Default::default()
+    };
+    for (provider, model, base) in [
+        (
+            "lmstudio",
+            "studio-model",
+            "http://localhost:9001/studio%20dev/v1",
+        ),
+        ("mlx", "mlx-model", "http://localhost:9002/mlx/v1"),
+        ("ollama", "ollama-model:latest", "http://localhost:9003/v1"),
+    ] {
+        let id = format!("{provider}-local");
+        let missing = resolve_model(&id, &ModelSettings::default()).unwrap_err();
+        assert!(missing.0.contains("no model ID"), "{id}: {missing}");
+        let target = resolve_model(&id, &settings).unwrap();
+        assert_eq!(target.provider, provider);
+        assert_eq!(target.protocol, Protocol::Chat);
+        assert_eq!(target.model_id, model);
+        assert_eq!(target.base_url, base);
+        assert!(target.keyring_account.is_none());
+        assert!(!target.key_required);
+    }
+}
+
+#[test]
+fn missing_or_incomplete_endpoints_never_use_another_configured_model() {
+    let settings: ModelSettings = serde_json::from_value(json!({
+        "openaiCompatibleBaseURL": "https://legacy.example.test/v1",
+        "openaiCompatibleModelId": "legacy",
+        "customEndpoints": [
+            {"id":"ready","name":"Ready","baseURL":"https://ready.example.test/v1","modelId":"ready","contextLimit":4096},
+            {"id":"blank","name":"Blank","baseURL":"https://blank.example.test/v1","modelId":"  ","contextLimit":4096},
+            {"id":"offline","name":"Offline","baseURL":" ","modelId":"local","contextLimit":4096},
+            {"id":"empty","name":"Empty","baseURL":" / ","modelId":"local","contextLimit":4096}
+        ]
+    })).unwrap();
+    for (id, reason) in [
+        ("compat-removed", "not found"),
+        ("compat-blank", "no model ID"),
+        ("compat-offline", "no base URL"),
+        ("compat-empty", "no base URL"),
+        ("unknown-provider-model", "Unknown assistant model"),
+    ] {
+        let error = resolve_model(id, &settings).unwrap_err();
+        assert!(error.0.contains(reason), "{id}: {error}");
+    }
+}
+
+#[test]
 fn endpoint_policy_and_keys_follow_the_typescript_configuration() {
     let settings: ModelSettings = serde_json::from_value(json!({"customEndpoints":[
-        {"id":"nightly","name":"Nightly","baseURL":"http://127.0.0.1:8888/v1/","modelId":" my-model ","contextLimit":4800},
+        {"id":"nightly","name":"Nightly","baseURL":" http://127.0.0.1:8888/v1/ \n","modelId":" my-model ","contextLimit":4800},
         {"id":"other","name":"Other","baseURL":"https://example.test/v1","modelId":"other","contextLimit":4800}
     ]})).unwrap();
     let target = resolve_model("compat-nightly", &settings).unwrap();

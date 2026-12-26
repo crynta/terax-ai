@@ -56,7 +56,7 @@ const fixtures = [
     [
       "shell$ ",
       "\x1b]2;embedded title\x07\x00x\u009by",
-      "\r\n" + "log\r\n".repeat(220),
+      `\r\n${"log\r\n".repeat(220)}`,
       "\x1b[3J",
     ],
   ],

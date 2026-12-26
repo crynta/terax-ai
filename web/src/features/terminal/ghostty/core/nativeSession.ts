@@ -73,14 +73,23 @@ export function createNativeSession(
     (intent) => {
       if (!session.pty) return Promise.resolve(null);
       return new Promise((resolve, reject) => {
+        const unavailable = (error: unknown) => {
+          if (
+            intent.kind === "text" &&
+            session.shellExited &&
+            !session.disposed
+          )
+            resolve(null);
+          else reject(error);
+        };
         const cancel = () =>
-          reject(new Error("Terminal output is unavailable"));
+          unavailable(new Error("Terminal output is unavailable"));
         if (
           !enqueueControl(
             (id) =>
               invoke<string | null>("pty_native_intent", { id, intent }).then(
                 resolve,
-                reject,
+                unavailable,
               ),
             cancel,
           )

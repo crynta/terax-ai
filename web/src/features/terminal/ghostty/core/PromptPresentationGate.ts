@@ -7,6 +7,12 @@ export const PROMPT_PRESENTATION_SUSPECT_MS = 120;
 /** After two in a row: stop holding prompts beyond one frame. */
 export const PROMPT_PRESENTATION_MISSING_MS = 16;
 
+const PROMPT_WAITS = [
+  PROMPT_PRESENTATION_WATCHDOG_MS,
+  PROMPT_PRESENTATION_SUSPECT_MS,
+  PROMPT_PRESENTATION_MISSING_MS,
+];
+
 /**
  * Treats OSC 133 prompt boundaries as a presentation transaction. Parsing is
  * never delayed, but render notification waits for the matching prompt end so
@@ -19,62 +25,43 @@ export const PROMPT_PRESENTATION_MISSING_MS = 16;
  */
 export class PromptPresentationGate {
   private watchdog: ReturnType<typeof setTimeout> | null = null;
-  private suppressedValue = false;
   private awaitingEnd = false;
   private missedEnds = 0;
 
   constructor(private readonly release: () => void) {}
 
   get suppressed(): boolean {
-    return this.suppressedValue;
+    return this.watchdog !== null;
   }
 
   observe(event: GhosttyTerminalEvent): void {
     if (event.type === "prompt-start") {
       // A repeated start still belongs to the prompt already being held.
-      if (this.suppressedValue) return;
-      this.suppressedValue = true;
+      if (this.suppressed) return;
       this.awaitingEnd = true;
-      this.armWatchdog();
+      this.watchdog = setTimeout(() => {
+        this.watchdog = null;
+        this.missedEnds = Math.min(
+          this.missedEnds + 1,
+          PROMPT_WAITS.length - 1,
+        );
+        this.release();
+      }, PROMPT_WAITS[this.missedEnds]);
       return;
     }
     if (event.type !== "prompt-end" && event.type !== "end-of-input") return;
-    // A prompt end that shows up after the watchdog gave up still proves the
-    // shell sends them, so the next prompt gets the full allowance again. A
-    // command starting proves nothing about the prompt.
+    // A late end still proves the shell sends the marker.
     if (event.type === "prompt-end" && this.awaitingEnd) this.missedEnds = 0;
     this.awaitingEnd = false;
-    if (this.suppressedValue) this.finish();
-  }
-
-  dispose(): void {
-    this.clearWatchdog();
-    this.suppressedValue = false;
-    this.awaitingEnd = false;
-  }
-
-  private finish(): void {
-    this.clearWatchdog();
-    this.suppressedValue = false;
+    if (this.watchdog === null) return;
+    clearTimeout(this.watchdog);
+    this.watchdog = null;
     this.release();
   }
 
-  private armWatchdog(): void {
-    this.watchdog = globalThis.setTimeout(() => {
-      this.watchdog = null;
-      if (!this.suppressedValue) return;
-      this.suppressedValue = false;
-      this.missedEnds = Math.min(this.missedEnds + 1, 2);
-      this.release();
-    }, [
-      PROMPT_PRESENTATION_WATCHDOG_MS,
-      PROMPT_PRESENTATION_SUSPECT_MS,
-      PROMPT_PRESENTATION_MISSING_MS,
-    ][this.missedEnds]);
-  }
-
-  private clearWatchdog(): void {
-    if (this.watchdog !== null) globalThis.clearTimeout(this.watchdog);
+  dispose(): void {
+    if (this.watchdog !== null) clearTimeout(this.watchdog);
     this.watchdog = null;
+    this.awaitingEnd = false;
   }
 }

@@ -319,12 +319,9 @@ fn responses(target: &ModelTarget, step: &StepRequest<'_>) -> Result<Value, Wire
     let mut input = Vec::new();
     let mut seen_items = BTreeSet::new();
     let previous_id = step.previous_response_id;
+    let reasoning = target.keeps_reasoning || target.model_id.starts_with("gpt-5");
     if previous_id.is_none() {
-        let role = if target.model_id.starts_with("gpt-5") {
-            "developer"
-        } else {
-            "system"
-        };
+        let role = if reasoning { "developer" } else { "system" };
         input.extend(system_strings(step).map(|text| json!({"role": role, "content":text})));
     }
     let messages = if previous_id.is_some() {
@@ -424,7 +421,7 @@ fn responses(target: &ModelTarget, step: &StepRequest<'_>) -> Result<Value, Wire
         input.extend(results);
     }
     let mut body = json!({"input": input, "store": true});
-    if target.keeps_reasoning || target.model_id.starts_with("gpt-5") {
+    if reasoning {
         body["include"] = json!(["reasoning.encrypted_content"]);
     }
     if let Some(previous_id) = previous_id {

@@ -109,15 +109,16 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
   #packedRenderVersion = -1;
   #renderVersion = 0;
   #contentRevision = 0;
+  #searchRevision = -1;
   #writeCount = 0;
   #renderStateUpdateCount = 0;
   #presentationResourcesReleased = false;
+  #writeDepth = 0;
   #damageNotificationPending = false;
   #damageNeedsResolution = false;
   #modeBitsValue = 0;
   #modesValue = DEFAULT_MODES;
-  #scrollPositionValue: ScrollPosition = { offset: 0, history: 0 };
-  #scrollPositionCurrent = false;
+  #scrollPositionValue: ScrollPosition | null = null;
   readonly #promptPresentation: PromptPresentationGate;
   readonly #resizePromptHold: ResizePromptHold;
   readonly #synchronizedOutputPresentation: SynchronizedOutputPresentationGate;
@@ -155,14 +156,11 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
       maxScrollbackLines: this.#scrollbackLines,
       maxScrollbackBytes: this.#scrollbackBytesLimit,
     });
-    this.#promptPresentation = new PromptPresentationGate(() =>
-      this.#requestPresentation(),
-    );
-    this.#resizePromptHold = new ResizePromptHold(() =>
-      this.#requestPresentation(),
-    );
+    const notify = () => this.#notifyDamage();
+    this.#promptPresentation = new PromptPresentationGate(notify);
+    this.#resizePromptHold = new ResizePromptHold(notify);
     this.#synchronizedOutputPresentation =
-      new SynchronizedOutputPresentationGate(() => this.#notifyDamage());
+      new SynchronizedOutputPresentationGate(notify);
     try {
       this.#applyConfig(options.config);
     } catch (error) {
@@ -206,7 +204,7 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     if (this.#terminal.scrollbackPageBytes() >= held) return;
     this.#blockMatch = null;
     this.#contentRevision += 1;
-    this.#scrollPositionCurrent = false;
+    this.#scrollPositionValue = null;
     this.#invalidateRenderState();
     this.#pendingDamage = FULL_DAMAGE;
     this.#notifyDamage();
@@ -292,24 +290,26 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     if (bytes.byteLength === 0) return;
 
     this.#blockMatch = null;
-    this.#feed(bytes);
-    this.#synchronizedOutputPresentation.observe(
-      this.#modesValue.synchronizedOutput,
-    );
-    this.#requestPresentation();
-  }
-
-  #feed(bytes: Uint8Array): void {
-    if (bytes.byteLength === 0) return;
     this.#terminal.write(bytes);
     this.#writeCount += 1;
     this.#contentRevision += 1;
-    this.#scrollPositionCurrent = false;
+    this.#scrollPositionValue = null;
     this.#invalidateRenderState();
     this.#damageNeedsResolution = true;
     this.#refreshModes();
-    this.#drainReplies();
-    this.#drainEvents();
+    // A write can end one prompt or synchronized update and start the next.
+    // Wait for the final state before waking a renderer.
+    this.#writeDepth++;
+    try {
+      this.#drainReplies();
+      this.#drainEvents();
+      this.#synchronizedOutputPresentation.observe(
+        this.#modesValue.synchronizedOutput,
+      );
+    } finally {
+      this.#writeDepth--;
+    }
+    this.#notifyDamage();
   }
 
   resize(cols: number, rows: number): void {
@@ -322,7 +322,7 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     this.#colsValue = cols;
     this.#rowsValue = rows;
     this.#contentRevision += 1;
-    this.#scrollPositionCurrent = false;
+    this.#scrollPositionValue = null;
     this.#invalidateRenderState();
     this.#pendingDamage = FULL_DAMAGE;
     // Ghostty just cleared a redrawable prompt; keep the previous frame until the shell
@@ -339,6 +339,7 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
 
   setSearchQuery(query: string): GhosttySearchStatus {
     this.#assertLive();
+    this.#searchRevision = -1;
     return this.#terminal.setSearchQuery(query);
   }
 
@@ -349,12 +350,25 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
 
   stepSearch(budget?: number): GhosttySearchStatus {
     this.#assertLive();
-    return this.#terminal.stepSearch(budget);
+    const status = this.#terminal.stepSearch(budget);
+    this.#searchRevision = status.complete ? this.#contentRevision : -1;
+    return status;
+  }
+
+  searchNeedsRefresh(): boolean {
+    return this.#searchRevision !== this.#contentRevision;
   }
 
   selectSearchMatch(direction: "next" | "previous"): GhosttySearchStatus {
     this.#assertLive();
+    // A write or resize can leave the previous screen's matches visible
+    // until the next search step. Do not follow stale buffer positions.
+    if (this.searchNeedsRefresh()) {
+      const current = this.stepSearch(1);
+      if (!current.complete || !current.totalMatches) return current;
+    }
     const status = this.#terminal.selectSearchMatch(direction);
+    this.#scrollPositionValue = null;
     this.#invalidateRenderState();
     this.#pendingDamage = FULL_DAMAGE;
     this.#notifyDamage();
@@ -529,11 +543,9 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
 
   scrollPosition(): ScrollPosition {
     this.#assertLive();
-    if (this.#scrollPositionCurrent) return this.#scrollPositionValue;
-    this.#scrollPositionValue = scrollPositionFromScrollbar(
+    this.#scrollPositionValue ??= scrollPositionFromScrollbar(
       this.#terminal.scrollbar(),
     );
-    this.#scrollPositionCurrent = true;
     return this.#scrollPositionValue;
   }
 
@@ -552,8 +564,8 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     if (next === current.offset) return false;
 
     this.#terminal.scrollViewportTo(current.history - next);
+    this.#searchRevision = -1;
     this.#scrollPositionValue = { offset: next, history: current.history };
-    this.#scrollPositionCurrent = true;
     this.#invalidateRenderState();
     this.#pendingDamage = FULL_DAMAGE;
     this.#notifyDamage();
@@ -576,12 +588,12 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
   }
 
   viewportOriginLine(): number {
-    this.#assertLive();
-    return this.#terminal.scrollbar().offset;
+    // The scrollbar counts rows from the bottom. Hit testing counts from the top.
+    const { history, offset } = this.scrollPosition();
+    return history - offset;
   }
 
   bufferLineAtViewportRow(row: number): number {
-    this.#assertLive();
     return (
       this.viewportOriginLine() +
       clampInteger(row, 0, Math.max(0, this.#rowsValue - 1))
@@ -1009,18 +1021,12 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     }
   }
 
-  #requestPresentation(): void {
-    if (this.presentationSuppressed()) return;
-    this.#notifyDamage();
-  }
-
   #notifyDamage(): void {
     if (
-      this.#promptPresentation.suppressed ||
-      this.#resizePromptHold.suppressed ||
-      this.#synchronizedOutputPresentation.suppressed ||
+      this.#writeDepth > 0 ||
       this.#damageNotificationPending ||
-      this.#damageListeners.size === 0
+      this.#damageListeners.size === 0 ||
+      this.presentationSuppressed()
     ) {
       return;
     }

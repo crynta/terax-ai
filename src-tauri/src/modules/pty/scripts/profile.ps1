@@ -3,8 +3,12 @@
 # boundaries. C comes from a PSConsoleHostReadLine wrapper (PowerShell has no
 # preexec hook).
 
-if ($global:__TERAX_HOOKS_LOADED) { return }
+# Under StrictMode, check that the global marker exists before reading it.
+if ((Test-Path Variable:global:__TERAX_HOOKS_LOADED) -and
+    $global:__TERAX_HOOKS_LOADED) { return }
 $global:__TERAX_HOOKS_LOADED = $true
+$global:__terax_readline_done = $false
+$global:__terax_block_seen = $false
 
 if ($env:TERAX_CLI -and (Test-Path -LiteralPath $env:TERAX_CLI -PathType Leaf)) {
     function global:terax {
@@ -65,7 +69,10 @@ function global:__terax_install_readline {
                 $global:__terax_block_seen = $true
                 $esc = [char]27
                 $cmd = $line -replace '[\x00-\x1F\x7F]', ' '
-                if ($cmd.Length -gt 256) { $cmd = $cmd.Substring(0, 256) }
+                if ($cmd.Length -gt 256) {
+                    $cut = if ([char]::IsHighSurrogate($cmd[255])) { 255 } else { 256 }
+                    $cmd = $cmd.Substring(0, $cut)
+                }
                 [Console]::Write("$esc]133;C;$cmd$esc\")
             }
         } catch {}
@@ -74,9 +81,10 @@ function global:__terax_install_readline {
 }
 
 function global:prompt {
+    $promptStatus = $?
     __terax_install_readline
-    $lec = $LASTEXITCODE
-    if ($null -eq $lec) { $lec = if ($?) { 0 } else { 1 } }
+    $lec = if (Test-Path Variable:LASTEXITCODE) { $LASTEXITCODE } else { $null }
+    if ($null -eq $lec) { $lec = if ($promptStatus) { 0 } else { 1 } }
     $esc = [char]27
 
     $oscD = "$esc]133;D;$lec$esc\"

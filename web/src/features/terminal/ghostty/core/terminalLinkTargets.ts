@@ -1,3 +1,4 @@
+import { itemAt } from "@/features/github/lib/links";
 import type { TerminalLinkHit } from "./terminalLinks";
 
 export const MAX_LINK_URI_LENGTH = 8192;
@@ -146,10 +147,14 @@ const MAX_DESTINATION_LABEL = 300;
 
 /** What a hovered link points at, for the preview chip and tooltip. */
 export function linkDestinationLabel(hit: TerminalLinkHit): string {
+  const item = hit.kind === "path" ? undefined : itemAt(hit.uri);
+  // The address of a bare `#12` is ours, and says issue for both kinds.
   const base =
-    hit.kind === "path" && hit.path
-      ? `${hit.path}${hit.line === undefined ? "" : `:${hit.line}${hit.column === undefined ? "" : `:${hit.column}`}`}`
-      : hit.uri;
+    item && hit.text.trim() === `#${item.number}`
+      ? `${item.repo.owner}/${item.repo.name}#${item.number}`
+      : hit.kind === "path" && hit.path
+        ? `${hit.path}${hit.line === undefined ? "" : `:${hit.line}${hit.column === undefined ? "" : `:${hit.column}`}`}`
+        : hit.uri;
   const clean = base.replace(/[\u0000-\u001f\u007f]/g, "");
   return clean.length > MAX_DESTINATION_LABEL
     ? `${clean.slice(0, MAX_DESTINATION_LABEL)}...`

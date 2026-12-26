@@ -78,8 +78,61 @@ fn observed_hooks_emit_one_event_and_the_matching_legacy_signals() {
     assert_eq!(events[1].facts.message.as_deref(), Some("done"));
     assert_eq!(
         *host.signals.lock().unwrap(),
-        vec!["started:claude", "finished:"]
+        vec!["started:claude", "working:", "finished:"]
     );
+}
+
+#[test]
+fn helper_hooks_cannot_drive_the_lead_or_emit_a_legacy_transition() {
+    let host = FakeHost::new(true);
+    let state = HookState::default();
+    let (server, _client) = socket_pair();
+    let deliver = |event, payload| {
+        let r = request("claude", event, payload, None, Some(3));
+        if event != "UserPromptSubmit" {
+            assert!(claude_helper(&r));
+        }
+        handle_bound(&server, &r, &state, host.as_ref(), 9)
+    };
+    deliver("UserPromptSubmit", json!({"session_id":"s","prompt":"go"}));
+    deliver("SubagentStart", json!({"session_id":"s","agent_id":"a"}));
+    deliver(
+        "PostToolUse",
+        json!({"session_id":"s","tool_name":"Agent",
+        "tool_input":{"description":"Count","prompt":"PRIVATE"},"tool_response":{"agentId":"a"}}),
+    );
+    deliver(
+        "SubagentStop",
+        json!({"session_id":"s","agent_id":"a","last_assistant_message":"PRIVATE"}),
+    );
+    deliver("Stop", json!({"session_id":"s","agent_id":"a"}));
+    assert_eq!(
+        host.kinds(),
+        [
+            HookKind::Prompt,
+            HookKind::SubagentStart,
+            HookKind::ToolEnd,
+            HookKind::SubagentStop
+        ]
+    );
+    assert_eq!(
+        *host.signals.lock().unwrap(),
+        ["started:claude", "working:"]
+    );
+    assert!(!serde_json::to_string(&*host.events.lock().unwrap())
+        .unwrap()
+        .contains("PRIVATE"));
+
+    let ask = request(
+        "claude",
+        "PermissionRequest",
+        json!({"session_id":"s","agent_id":"a","tool_name":"Bash"}),
+        None,
+        Some(3),
+    );
+    assert!(!claude_helper(&ask));
+    handle_bound(&server, &ask, &state, host.as_ref(), 9);
+    assert_eq!(host.kinds().last(), Some(&HookKind::PermissionRequest));
 }
 
 #[test]
@@ -267,7 +320,7 @@ fn an_agent_that_goes_away_cancels_its_pending_permission() {
     let response = handle(
         &server,
         &request(
-            "codex",
+            "claude",
             "PermissionRequest",
             json!({ "tool_name": "Bash" }),
             Some(30),
@@ -532,7 +585,7 @@ fn hook_kinds_map_to_legacy_intents() {
         (
             HookKind::Notification,
             Some("idle_prompt"),
-            HookIntent::Attention,
+            HookIntent::Quiet,
         ),
         (
             HookKind::Notification,
@@ -683,7 +736,7 @@ fn a_late_tool_hook_never_hides_a_pending_permission() {
     }
     assert_eq!(
         *host.signals.lock().unwrap(),
-        vec!["started:claude", "attention:"]
+        vec!["started:claude", "working:", "attention:"]
     );
     assert_eq!(host.events.lock().unwrap().len(), 4);
 }
@@ -778,4 +831,83 @@ fn a_page_reload_releases_a_waiting_agent() {
     );
     reload.join().unwrap();
     assert_eq!(result(&response).decision, Some(HookDecision::Ask));
+}
+
+#[test]
+fn unclear_ancestry_preserves_installed_hooks() {
+    let host = FakeHost::new(true);
+    let state = HookState::default();
+    let (server, _client) = socket_pair();
+    let hook = request(
+        "codex",
+        "SessionStart",
+        json!({"session_id":"other-thread"}),
+        None,
+        Some(3),
+    );
+    let response = handle_bound(&server, &hook, &state, host.as_ref(), 9);
+    assert!(host.pane(3, Some(9)).unwrap().link.is_hooked());
+    assert!(result(&response).accepted);
+    assert_eq!(host.kinds().len(), 1);
+}
+
+#[test]
+#[cfg(unix)]
+fn typed_codex_keeps_details_and_hook_binding() {
+    let host = FakeHost::new(true);
+    let state = HookState::default();
+    let (server, _client) = socket_pair();
+    let mut child = std::process::Command::new("sleep")
+        .arg("4")
+        .spawn()
+        .unwrap();
+    let mut hook = request(
+        "codex",
+        "UserPromptSubmit",
+        json!({"session_id":"local","prompt":"go"}),
+        None,
+        Some(3),
+    );
+    hook.id = format!("{}-123-1", child.id());
+    let response = handle_bound(&server, &hook, &state, host.as_ref(), 9);
+    let _ = child.kill();
+    child.wait().unwrap();
+    assert!(result(&response).accepted);
+    assert_eq!(host.kinds(), vec![HookKind::Prompt]);
+    assert!(host.pane(3, Some(9)).unwrap().link.is_hooked());
+}
+
+#[test]
+fn status_numbers_reach_the_pane_without_touching_the_agent() {
+    let host = FakeHost::new(true);
+    let state = HookState::default();
+    let (server, _client) = socket_pair();
+    let status = |payload: Value, pane| request("claude", "status", payload, None, Some(pane));
+    let numbers = json!({ "session_id": "s", "context_tokens": 5_000, "extra": "ignored" });
+    for _ in 0..50 {
+        handle(&server, &status(numbers.clone(), 3), &state, host.as_ref());
+    }
+    let seen = host.statuses.lock().unwrap().len();
+    assert!(
+        (10..20).contains(&seen),
+        "one session is rate limited: {seen}"
+    );
+    assert_eq!(host.statuses.lock().unwrap()[0].0, 9);
+    assert!(host.kinds().is_empty() && host.signals.lock().unwrap().is_empty());
+
+    // Turn boundaries of the same pane are not starved by it.
+    handle(
+        &server,
+        &request("claude", "Stop", json!({}), None, Some(3)),
+        &state,
+        host.as_ref(),
+    );
+    assert_eq!(host.kinds(), vec![HookKind::Stop]);
+
+    let state = HookState::default();
+    let count = host.statuses.lock().unwrap().len();
+    let garbage = handle(&server, &status(json!([1, "x"]), 3), &state, host.as_ref());
+    assert!(garbage.ok);
+    assert!(!handle(&server, &status(numbers, 4), &state, host.as_ref()).ok);
+    assert_eq!(host.statuses.lock().unwrap().len(), count);
 }
