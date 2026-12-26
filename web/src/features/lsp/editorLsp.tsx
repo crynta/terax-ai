@@ -1,12 +1,9 @@
 import { commands as editorCommands } from "@/core/editorBindings";
-import {
-  commands,
-  type Settings_Serialize,
-  type WorkspaceEnv,
-} from "@/core/commands";
+import type { Settings_Serialize, WorkspaceEnv } from "@/core/commands";
 import { toast } from "@/ui/toast";
 import type { EditorView } from "@codemirror/view";
-import { serverForLanguage } from "@/core/lspPresets";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { serverById, serverForLanguage } from "@/core/lspPresets";
 import {
   createContext,
   createEffect,
@@ -15,6 +12,7 @@ import {
   createStore,
   type Element,
   onCleanup,
+  untrack,
   useContext,
 } from "solid-js";
 import type { LspDocHandle, LspRuntimeSession } from "./sessionController";
@@ -39,7 +37,16 @@ function createLspRuntime(
     failures: {} as Record<string, string>,
     detected: {} as Record<string, string | null>,
   });
-  const pending = new Map<string, Promise<string | null>>();
+  const pending = new Map<
+    string,
+    {
+      refresh: boolean;
+      notified?: Set<string>;
+      promise: Promise<string | null>;
+    }
+  >();
+  const refreshOnUse = new Set<string>();
+  const deferred = new Map<string, string>();
   let controller:
     | Promise<
         ReturnType<
@@ -51,23 +58,34 @@ function createLspRuntime(
 
   const detect = (command: string, force = false) => {
     const current = pending.get(command);
-    if (current) return force ? current : current.catch(() => null);
-    if (!force && Object.hasOwn(status.detected, command))
-      return Promise.resolve(status.detected[command]);
+    const refresh = refreshOnUse.delete(command) || force;
+    if (current && (!refresh || current.refresh))
+      return force ? current.promise : current.promise.catch(() => null);
+    if (!refresh) {
+      const cached = untrack(() =>
+        Object.hasOwn(status.detected, command)
+          ? status.detected[command]
+          : undefined,
+      );
+      if (cached !== undefined) return Promise.resolve(cached);
+    }
     const handle = editorCommands
-      .lspProbe(command, force)
+      .lspProbe(command, refresh)
       .catch((error: unknown) => {
         if (force) throw error;
         return null;
       })
       .then((path) => {
+        if (pending.get(command)?.promise !== handle) return path;
         setStatus((draft) => {
           draft.detected[command] = path;
         });
         return path;
       })
-      .finally(() => pending.delete(command));
-    pending.set(command, handle);
+      .finally(() => {
+        if (pending.get(command)?.promise === handle) pending.delete(command);
+      });
+    pending.set(command, { refresh, promise: handle });
     return handle;
   };
 
@@ -77,66 +95,63 @@ function createLspRuntime(
     });
   };
 
+  let stopListening: UnlistenFn | undefined;
+  const enabledCommand = (id: string) => {
+    if (disposed) return;
+    const prefs = untrack(preferences);
+    if (prefs.lspActivation[id] === "enabled")
+      return serverById(id, prefs.lspCustomServers)?.command;
+  };
+  const refreshMissing = async (
+    id: string,
+    reason: "activation" | "detected",
+  ) => {
+    const command = enabledCommand(id);
+    if (!command) return;
+    const probe = pending.get(command);
+    if (probe?.refresh) {
+      probe.notified ??= new Set();
+      if (probe.notified.has(id)) return;
+      probe.notified.add(id);
+      const path = await probe.promise.catch(() => null);
+      if (path || enabledCommand(id) !== command) return;
+    }
+    if (
+      untrack(() => status.detected[command]) ||
+      pending.get(command)?.refresh
+    )
+      return;
+    if (!untrack(isLocal)) {
+      deferred.set(id, command);
+      return;
+    }
+    refreshOnUse.add(command);
+    if (reason === "detected" || probe?.refresh) bumpGeneration(id);
+  };
+
+  createEffect(isLocal, (local) => {
+    if (!local) return;
+    for (const [id, command] of deferred) {
+      if (enabledCommand(id) === command) void refreshMissing(id, "detected");
+    }
+    deferred.clear();
+  });
+
   const load = () =>
-    (controller ??= import("./sessionController").then(
-      ({ createLspSessionController }) =>
-        createLspSessionController({
+    (controller ??= import("./nativeController").then(
+      ({ createNativeController }) =>
+        createNativeController({
           isLocal: () => !disposed && native(),
           preferences,
-          detectBinary: detect,
-          resolveRoot: (path, markers) =>
-            commands.lspResolveRoot(path, markers),
-          hostPid: () => commands.lspHostPid(),
-          transport: async () => {
-            const [{ ChannelLspTransport }, { spawnLanguageServer }] =
-              await Promise.all([
-                import("./channelTransport"),
-                import("./native"),
-              ]);
-            let writes: Promise<unknown> = Promise.resolve();
-            return new ChannelLspTransport({
-              spawn: (config, onMessage, onExit) =>
-                spawnLanguageServer(
-                  config,
-                  { kind: "local" },
-                  onMessage,
-                  onExit,
-                ),
-              send: (id, message) => {
-                // Requests and didChange notifications must reach stdin in order.
-                const next = writes.then(() => commands.lspSend(id, message));
-                writes = next.catch(() => {});
-                return next;
-              },
-              kill: (id) => commands.lspKill(id),
-            });
+          detectBinary: (command) =>
+            disposed ? Promise.resolve(null) : detect(command),
+          onFound: (id) => void refreshMissing(id, "detected"),
+          onListening(stop) {
+            if (disposed) stop();
+            else stopListening = stop;
           },
-          reportError: (title, options) => toast.error(title, options),
-          runtime: {
-            upsertSession: (session) =>
-              setStatus((draft) => {
-                draft.sessions[session.key] = session;
-              }),
-            removeSessionQuiet: (key) =>
-              setStatus((draft) => {
-                delete draft.sessions[key];
-              }),
-            removeSession: (key, presetId) => {
-              setStatus((draft) => {
-                delete draft.sessions[key];
-              });
-              bumpGeneration(presetId);
-            },
-            bumpGeneration,
-            setFailed: (presetId, reason) =>
-              setStatus((draft) => {
-                draft.failures[presetId] = reason;
-              }),
-            clearFailed: (presetId) =>
-              setStatus((draft) => {
-                delete draft.failures[presetId];
-              }),
-          },
+          setStatus,
+          bumpGeneration,
         }),
     ));
 
@@ -146,8 +161,13 @@ function createLspRuntime(
         (id) => preferences().lspActivation[id] === "enabled",
       ),
     (enabled, previous) => {
+      if (previous) {
+        for (const id of enabled)
+          if (!previous.includes(id)) void refreshMissing(id, "activation");
+      }
       for (const id of previous ?? []) {
-        if (!enabled.includes(id))
+        if (!enabled.includes(id)) {
+          deferred.delete(id);
           void controller?.then((service) =>
             service
               .stopPresetSessions(id)
@@ -157,12 +177,14 @@ function createLspRuntime(
               })
               .catch(service.reportStopFailure),
           );
+        }
       }
     },
   );
 
   onCleanup(() => {
     disposed = true;
+    stopListening?.();
     void controller?.then((service) => service.dispose()).catch(console.error);
   });
 
