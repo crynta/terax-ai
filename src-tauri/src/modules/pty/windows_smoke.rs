@@ -295,6 +295,7 @@ async fn smoke_open(
         owner,
         hub: state.hub.clone(),
         class: presentation,
+        title: Box::new(|_| {}),
         signal: Arc::new(|_| {}),
         notify: Arc::new(|_| {}),
         pane_id: Some(pane_id),
