@@ -2,20 +2,41 @@ use super::*;
 use crate::modules::git::testutil::TestRepo;
 
 type Event = (String, Vec<&'static str>);
+type WatchAction = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone, Default)]
 pub(super) struct FakeHost {
     watched: Arc<Mutex<BTreeSet<PathBuf>>>,
     events: Arc<Mutex<Vec<Event>>>,
+    before_watch: Arc<Mutex<Option<WatchAction>>>,
+    refuse: Arc<std::sync::atomic::AtomicBool>,
+    coverage_checks: Arc<std::sync::atomic::AtomicUsize>,
+    release_batches: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Host for FakeHost {
-    fn watch(&self, dirs: Vec<PathBuf>) -> std::result::Result<(), String> {
+    fn covers(&self, dir: &Path) -> bool {
+        self.coverage_checks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.watched.lock().unwrap().contains(dir)
+    }
+
+    fn watch(&self, dirs: Vec<PathBuf>) -> std::result::Result<bool, String> {
+        if self.refuse.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("unavailable".into());
+        }
+        if let Some(action) = self.before_watch.lock().unwrap().take() {
+            action();
+        }
         self.watched.lock().unwrap().extend(dirs);
-        Ok(())
+        Ok(true)
     }
 
     fn unwatch(&self, dirs: &[PathBuf]) {
+        if !dirs.is_empty() {
+            self.release_batches
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let mut watched = self.watched.lock().unwrap();
         for dir in dirs {
             watched.remove(dir);
@@ -43,8 +64,24 @@ pub(super) fn engine_for(repo: &TestRepo) -> (Engine<FakeHost>, FakeHost, String
     (engine, host, resolved.git_path, layout)
 }
 
-pub(super) fn touched(dirs: &[&str]) -> HashSet<String> {
-    dirs.iter().map(|d| d.to_string()).collect()
+pub(super) fn touched(dirs: &[&str]) -> Updates {
+    Updates {
+        paths: dirs.iter().map(|d| d.to_string()).collect(),
+        ..Updates::default()
+    }
+}
+
+fn replaced(dirs: &[&str], uncovered: &Path) -> Updates {
+    let mut updates = touched(dirs);
+    for &dir in dirs {
+        let status = if Path::new(dir) == uncovered {
+            Replacement::Uncovered
+        } else {
+            Replacement::Watching
+        };
+        updates.replacements.insert(dir.to_string(), status);
+    }
+    updates
 }
 
 pub(super) fn events(host: &FakeHost) -> Vec<Vec<&'static str>> {
@@ -91,6 +128,401 @@ fn subscribing_watches_the_tree_git_dirs_and_refs_and_unsubscribing_releases_eve
 }
 
 #[test]
+fn disjoint_directory_removals_release_the_backend_once() {
+    let repo = TestRepo::new();
+    let mut updates = Updates::default();
+    for i in 0..=MAX_RESCANS_PER_FLUSH {
+        let path = repo.root.join(format!("dir{i}"));
+        std::fs::create_dir(&path).unwrap();
+        updates.paths.insert(to_canon(&path));
+        updates
+            .replacements
+            .insert(to_canon(&path), Replacement::Removed);
+    }
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    let before = engine.subscribe(key.clone(), layout.clone());
+    for path in &updates.paths {
+        std::fs::remove_dir(path).unwrap();
+    }
+    engine.flush(updates);
+    assert_eq!(events(&host), [vec!["worktree"]]);
+    let after = engine.subscribe(key, layout);
+    assert_eq!(
+        before.watched_dirs - after.watched_dirs,
+        MAX_RESCANS_PER_FLUSH as u32 + 1
+    );
+    assert_eq!(
+        host.release_batches
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    assert_eq!(engine.resyncs, 0);
+}
+
+#[test]
+fn replacing_a_large_subtree_confines_discovery_and_preserves_partial_coverage() {
+    let repo = TestRepo::new();
+    let root = repo.root.join("src");
+    let mut keys = vec![to_canon(&root)];
+    for i in 0..MAX_RESCANS_PER_FLUSH {
+        let child = root.join(format!("dir{i}"));
+        std::fs::create_dir_all(&child).unwrap();
+        keys.push(to_canon(child));
+    }
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    assert!(!engine.subscribe(key.clone(), layout.clone()).truncated);
+    let uncovered = root.join("dir1");
+    assert!(host.watched.lock().unwrap().remove(&uncovered));
+    let new = root.join("dir2/new/deep");
+    std::fs::create_dir_all(&new).unwrap();
+    let outside = repo.root.join("unrelated");
+    std::fs::create_dir(&outside).unwrap();
+    let dirs: Vec<_> = keys.iter().map(String::as_str).collect();
+    engine.flush(replaced(&dirs, &uncovered));
+    assert_eq!(events(&host), [vec!["worktree"]]);
+    assert_eq!(engine.resyncs, 0);
+    let watched = host.watched.lock().unwrap();
+    assert!(watched.contains(&new));
+    assert!(!watched.contains(&outside));
+    drop(watched);
+    assert!(engine.subscribe(key, layout).truncated);
+    assert!(engine.editor_saved(&uncovered));
+}
+
+#[test]
+fn explorer_replacements_only_reactivate_visible_worktree_directories() {
+    let repo = TestRepo::new();
+    repo.write(".gitignore", "ignored/\n");
+    repo.write("ignored/file", "ignored\n");
+    repo.write("src/file", "tracked\n");
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    assert!(!engine.subscribe(key.clone(), layout.clone()).truncated);
+    let ignored = to_canon(repo.root.join("ignored"));
+    let visible = to_canon(repo.root.join("src"));
+    let replace = |dir: &str, state| Updates {
+        paths: HashSet::from([dir.to_owned()]),
+        replacements: HashMap::from([(dir.to_owned(), state)]),
+    };
+    engine.flush(replace(&ignored, Replacement::Uncovered));
+    assert!(events(&host).is_empty());
+    assert!(!engine.subscribe(key, layout).truncated);
+    for restoration in [Replacement::Watching, Replacement::Recheck] {
+        std::fs::remove_dir_all(&visible).unwrap();
+        engine.flush(replace(&visible, Replacement::Removed));
+        assert_eq!(events(&host), [vec!["worktree"]]);
+        assert!(!host.watched.lock().unwrap().contains(Path::new(&visible)));
+        repo.write("src/new/file", "restored\n");
+        engine.flush(replace(&visible, restoration));
+        assert_eq!(events(&host), [vec!["worktree"]]);
+        assert!(host
+            .watched
+            .lock()
+            .unwrap()
+            .contains(&repo.root.join("src/new")));
+    }
+}
+
+#[test]
+fn nested_restorations_only_spend_the_remaining_watch_budget_once() {
+    let repo = TestRepo::new();
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    assert!(!engine.subscribe(key.clone(), layout.clone()).truncated);
+    let dirs = &mut engine.repos.get_mut(&key).unwrap().worktree_dirs;
+    for i in dirs.len()..(MAX_WORKTREE_DIRS - 3) {
+        dirs.insert(repo.root.join(format!("unchanged-{i}")));
+    }
+    repo.write("a/b/c/file", "restored\n");
+    let mut updates = Updates::default();
+    for rel in ["a", "a/b"] {
+        let dir = to_canon(repo.root.join(rel));
+        updates.paths.insert(dir.clone());
+        updates.replacements.insert(dir, Replacement::Watching);
+    }
+    engine.flush(updates);
+    assert!(host
+        .watched
+        .lock()
+        .unwrap()
+        .contains(&repo.root.join("a/b/c")));
+    assert_eq!(events(&host), [vec!["worktree"]]);
+    assert!(!engine.subscribe(key, layout).truncated);
+}
+
+#[test]
+fn rediscovering_one_child_does_not_consume_a_siblings_pending_removal() {
+    let repo = TestRepo::new();
+    repo.write(".gitignore", "ignored/\n");
+    repo.write("ignored/file", "ignored\n");
+    repo.write("tracked/file", "before\n");
+    repo.commit_all("tracked sibling");
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    assert!(engine.subscribe(key, layout).watching);
+    let sibling = repo.root.join("tracked");
+    std::fs::remove_dir_all(&sibling).unwrap();
+    let send = |dir: &Path, state| Updates {
+        paths: HashSet::from([to_canon(dir)]),
+        replacements: HashMap::from([(to_canon(dir), state)]),
+    };
+    engine.flush(send(&repo.root.join("ignored"), Replacement::Watching));
+    assert!(events(&host).is_empty());
+    assert!(host.watched.lock().unwrap().contains(&sibling));
+    engine.flush(send(&sibling, Replacement::Removed));
+    assert_eq!(events(&host), [vec!["worktree"]]);
+    assert!(!host.watched.lock().unwrap().contains(&sibling));
+}
+
+#[test]
+fn ordinary_edits_do_not_rebuild_watch_coverage() {
+    let repo = TestRepo::new();
+    repo.write("src/file", "before\n");
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    assert!(engine.subscribe(key, layout).watching);
+    let dir = to_canon(repo.root.join("src"));
+    engine.flush(touched(&[&dir]));
+    assert_eq!(events(&host), [vec!["worktree"]]);
+    assert_eq!(
+        host.coverage_checks
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}
+
+#[test]
+fn losing_coverage_after_replacement_keeps_editor_saves_live() {
+    let repo = TestRepo::new();
+    repo.write("src/file", "before\n");
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    assert!(!engine.subscribe(key.clone(), layout.clone()).truncated);
+    let dir = repo.root.join("src");
+    assert!(host.watched.lock().unwrap().remove(&dir));
+    engine.flush(replaced(&[&to_canon(&dir)], &dir));
+    assert!(engine.subscribe(key, layout).truncated);
+    assert!(engine.editor_saved(&dir));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replaced_directory_link_is_removed_from_the_worktree_watch() {
+    let repo = TestRepo::new();
+    repo.write("src/deep/file", "before\n");
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    assert!(engine.subscribe(key, layout.clone()).watching);
+    let (other, outside) = crate::modules::git::testutil::scratch();
+    let dir = repo.root.join("src");
+    std::fs::rename(&dir, outside.join("moved")).unwrap();
+    std::os::unix::fs::symlink(other.path(), &dir).unwrap();
+    engine.flush(touched(&[&layout.root]));
+    assert!(!host
+        .watched
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|path| path.starts_with(&dir)));
+    engine.flush(touched(&[&to_canon(&dir)]));
+    assert_eq!(events(&host), [vec!["worktree"]]);
+}
+
+#[test]
+fn watch_setup_includes_folders_created_before_the_backend_is_ready() {
+    let repo = TestRepo::new();
+    repo.write("src/a.txt", "a\n");
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    let path = repo.root.join("src/new");
+    let added = path.clone();
+    *host.before_watch.lock().unwrap() =
+        Some(Box::new(move || std::fs::create_dir(added).unwrap()));
+    assert!(engine.subscribe(key.clone(), layout).watching);
+    assert!(host.watched.lock().unwrap().contains(&path));
+    assert!(events(&host).is_empty());
+    repo.write("src/new/b.txt", "b\n");
+    engine.flush(touched(&[&to_canon(path)]));
+    assert_eq!(events(&host), vec![vec!["worktree"]]);
+    engine.unsubscribe(&key);
+    assert!(host.watched.lock().unwrap().is_empty());
+}
+
+#[test]
+fn watch_setup_includes_branch_namespaces_created_during_registration() {
+    let repo = Arc::new(TestRepo::new());
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    let namespace = repo.root.join(".git/refs/heads/feature");
+    let during = repo.clone();
+    *host.before_watch.lock().unwrap() = Some(Box::new(move || {
+        during.git(&["switch", "-c", "feature/topic"]);
+    }));
+    let info = engine.subscribe(key.clone(), layout);
+    assert!(info.watching && !info.truncated);
+    assert!(host.watched.lock().unwrap().contains(&namespace));
+    assert!(events(&host).is_empty());
+    repo.git(&["update-ref", "HEAD", "HEAD^"]);
+    engine.flush(touched(&[&to_canon(namespace)]));
+    assert_eq!(events(&host), vec![vec!["head", "refs"]]);
+    engine.unsubscribe(&key);
+    assert!(host.watched.lock().unwrap().is_empty());
+}
+
+#[test]
+fn watch_setup_uses_the_tip_visible_at_registration_completion() {
+    let repo = Arc::new(TestRepo::new());
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    let tip = repo.git(&["rev-parse", "HEAD"]);
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    let during = repo.clone();
+    *host.before_watch.lock().unwrap() = Some(Box::new(move || {
+        during.git(&["update-ref", "HEAD", "HEAD^"]);
+    }));
+    assert!(engine.subscribe(key, layout.clone()).watching);
+    repo.git(&["update-ref", "HEAD", tip.trim()]);
+    engine.flush(touched(&[&format!("{}/refs/heads", layout.common_dir)]));
+    assert_eq!(events(&host), vec![vec!["head", "refs"]]);
+}
+
+#[test]
+fn watch_setup_reports_coverage_lost_after_a_new_folder_appears() {
+    let repo = TestRepo::new();
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    assert!(!engine.subscribe(key.clone(), layout.clone()).truncated);
+    repo.write("new/a", "a\n");
+    host.refuse
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    engine.flush(touched(&[&layout.root]));
+    assert!(engine.subscribe(key, layout).truncated);
+}
+
+#[test]
+fn watch_setup_refreshes_a_staged_rename_after_commit_and_after_undo() {
+    let repo = TestRepo::new();
+    repo.write("before.txt", "original\n");
+    repo.commit_all("before");
+    let read = |previous| {
+        crate::modules::git::operations::diff_content(
+            &repo.registry,
+            &repo.path(),
+            "after.txt",
+            true,
+            previous,
+            &repo.ws,
+        )
+        .unwrap()
+    };
+    let hint = Some("before.txt");
+    repo.git(&["mv", "before.txt", "after.txt"]);
+    let staged = read(hint);
+    assert_eq!(staged.original_content, "original\n");
+    assert_eq!(staged.modified_content, staged.original_content);
+    assert!(staged.fallback_patch.contains("rename from before.txt"));
+    assert!(staged.fallback_patch.contains("rename to after.txt"));
+    repo.git(&["restore", "--staged", "--", "before.txt"]);
+    let added = read(hint);
+    assert!(added.original_content.is_empty());
+    assert_eq!(added.modified_content, "original\n");
+    assert!(added.fallback_patch.contains("new file mode"));
+    assert!(read(None).original_content.is_empty());
+    repo.git(&["add", "-u", "--", "before.txt"]);
+    let renamed = read(None);
+    assert_eq!(renamed.original_content, "original\n");
+    assert!(renamed.fallback_patch.contains("rename from before.txt"));
+    assert_eq!(read(hint).original_content, "original\n");
+    repo.write("after.txt", "unrelated replacement\n");
+    repo.git(&["add", "after.txt"]);
+    assert!(read(hint).original_content.is_empty());
+    repo.commit_all("rename");
+    let clean = read(hint);
+    assert_eq!(clean.original_content, clean.modified_content);
+    repo.git(&["mv", "after.txt", "before.txt"]);
+    repo.commit_all("back");
+    let undone = read(hint);
+    assert_eq!(undone.original_content, undone.modified_content);
+}
+
+#[test]
+fn staged_previews_follow_the_copy_and_rename_policy_of_status() {
+    let repo = TestRepo::new();
+    let preview = |name, hint| {
+        crate::modules::git::operations::diff_content(
+            &repo.registry,
+            &repo.path(),
+            name,
+            true,
+            hint,
+            &repo.ws,
+        )
+        .unwrap()
+    };
+    repo.git(&["config", "status.renames", "copies"]);
+    repo.write("before", "original\n");
+    repo.commit_all("before copy");
+    repo.write("after", "original\n");
+    repo.write("before", "different\n");
+    repo.git(&["add", "--", "before", "after"]);
+    let copied = preview("after", Some("before"));
+    assert_eq!(copied.original_content, "original\n");
+    assert!(copied.fallback_patch.contains("copy from before"));
+    assert!(!copied.fallback_patch.contains("different"));
+    for i in 0..3 {
+        repo.write(&format!("old{i}"), &format!("{i}\n").repeat(100));
+    }
+    repo.commit_all("before renames");
+    repo.git(&["config", "diff.renameLimit", "1"]);
+    repo.git(&["config", "status.renameLimit", "100"]);
+    for i in 0..3 {
+        repo.git(&["mv", &format!("old{i}"), &format!("new{i}")]);
+        repo.write(&format!("new{i}"), &(format!("{i}\n").repeat(100) + "x\n"));
+    }
+    repo.git(&["add", "-u"]);
+    let renamed = preview("new0", None);
+    assert_eq!(renamed.original_content, "0\n".repeat(100));
+    assert!(renamed.fallback_patch.contains("rename from old0"));
+}
+
+#[test]
+fn editor_saves_cover_ignored_tracked_files_without_watching_build_output() {
+    let repo = TestRepo::new();
+    repo.write("build/tracked.ts", "old\n");
+    repo.write("src/app.ts", "old\n");
+    repo.commit_all("tracked");
+    repo.write(".gitignore", "build/\n");
+    repo.commit_all("ignore generated output");
+    let other = TestRepo::new();
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    let (_, _, other_key, other_layout) = engine_for(&other);
+    assert!(!engine.subscribe(key.clone(), layout).truncated);
+    engine.subscribe(other_key, other_layout);
+
+    let build = repo.root.join("build");
+    assert!(!host.watched.lock().unwrap().contains(&build));
+    engine.flush(touched(&[&to_canon(&build)]));
+    assert!(events(&host).is_empty());
+    repo.write("build/tracked.ts", "new\n");
+    assert!(engine.editor_saved(&build));
+    assert!(engine.editor_saved(&build));
+    engine.flush(Updates::default());
+    assert_eq!(
+        *host.events.lock().unwrap(),
+        vec![(key.clone(), vec!["worktree"])]
+    );
+    events(&host);
+    assert_eq!(engine.rescans, 0);
+    assert!(!engine.editor_saved(&repo.root.join("src")));
+    assert!(!engine.editor_saved(&repo.root.join(".git")));
+    engine.flush(Updates::default());
+    assert!(events(&host).is_empty());
+    engine.repos.get_mut(&key).unwrap().truncated = true;
+    assert!(!engine.editor_saved(&repo.root.join("src")));
+    engine.flush(Updates::default());
+    assert!(events(&host).is_empty());
+    engine.flush(touched(&[&to_canon(repo.root.join("src"))]));
+    assert_eq!(events(&host), vec![vec!["worktree"]]);
+    host.watched.lock().unwrap().remove(&repo.root.join("src"));
+    assert!(engine.editor_saved(&repo.root.join("src")));
+    engine.flush(Updates::default());
+    assert_eq!(events(&host), vec![vec!["worktree"]]);
+    engine.unsubscribe(&key);
+    assert!(!engine.editor_saved(&build));
+}
+
+#[test]
 fn committing_reports_head_index_and_refs_once() {
     let repo = TestRepo::new();
     let (mut engine, host, key, layout) = engine_for(&repo);
@@ -107,6 +539,21 @@ fn committing_reports_head_index_and_refs_once() {
         events(&host).is_empty(),
         "nothing moved since the last report"
     );
+}
+
+#[test]
+fn a_refs_only_change_can_move_the_checked_out_branch_tip() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("second");
+    let (mut engine, host, key, layout) = engine_for(&repo);
+    engine.subscribe(key, layout.clone());
+    let heads = format!("{}/refs/heads", layout.common_dir);
+    repo.git(&["update-ref", "HEAD", "HEAD^"]);
+    engine.flush(touched(&[&heads]));
+    assert_eq!(events(&host), vec![vec!["head", "refs"]]);
+    engine.flush(touched(&[&layout.git_dir]));
+    assert!(events(&host).is_empty());
 }
 
 #[test]
@@ -221,7 +668,8 @@ impl Link for FakeLink {
         let text = match msg {
             Msg::Subscribe { repo, .. } => format!("subscribe {repo}"),
             Msg::Unsubscribe { repo } => format!("unsubscribe {repo}"),
-            Msg::Touched(_) => "touched".to_string(),
+            Msg::Touched(..) => "touched".to_string(),
+            Msg::EditorSaved(_) => "editor save".to_string(),
             Msg::Shutdown => "shutdown".to_string(),
         };
         self.0.messages.lock().unwrap().push(text);
@@ -656,7 +1104,8 @@ fn ref_dirs_include_namespaces() {
     let common = dir.path();
     std::fs::create_dir_all(common.join("refs/heads/feature")).unwrap();
     std::fs::create_dir_all(common.join("refs/remotes/origin")).unwrap();
-    let dirs = collect_ref_dirs(common, 100);
+    let (dirs, truncated) = collect_ref_dirs(common, 100);
+    assert!(!truncated);
     let rel: BTreeSet<_> = dirs
         .iter()
         .map(|d| {
@@ -675,5 +1124,8 @@ fn ref_dirs_include_namespaces() {
     ] {
         assert!(rel.contains(expected), "{expected}");
     }
-    assert_eq!(collect_ref_dirs(common, 2).len(), 2);
+    let (limited, truncated) = collect_ref_dirs(common, 2);
+    assert_eq!(limited.len(), 2);
+    assert!(truncated);
+    assert!(!collect_ref_dirs(common, dirs.len()).1);
 }

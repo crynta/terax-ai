@@ -278,15 +278,20 @@ pub fn diff(
 ) -> Result<GitDiffResult> {
     let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
     ensure_git_available(&repo_root.workspace)?;
-    diff_inner(&repo_root, path, staged)
+    diff_inner(&repo_root, path, staged, None)
 }
 
 fn diff_inner(
     repo_root: &ResolvedGitDirectory,
     path: Option<&str>,
     staged: bool,
+    source_path: Option<&str>,
 ) -> Result<GitDiffResult> {
-    let mut args: Vec<OsString> = vec!["diff".into(), "--no-ext-diff".into()];
+    let mut args: Vec<OsString> = vec![
+        "--literal-pathspecs".into(),
+        "diff".into(),
+        "--no-ext-diff".into(),
+    ];
     if staged {
         args.push("--cached".into());
     }
@@ -295,7 +300,14 @@ fn diff_inner(
         None => None,
     };
     if let Some(spec) = pathspec.as_ref() {
+        if source_path.is_some() {
+            args.push("--find-copies".into());
+            args.push("--diff-filter=RC".into());
+        }
         args.push("--".into());
+        if let Some(previous) = source_path {
+            args.push(previous.into());
+        }
         args.push(spec.clone().into());
     }
     let output = run_git(
@@ -316,6 +328,34 @@ fn diff_inner(
     })
 }
 
+fn staged_source(repo: &ResolvedGitDirectory, to: &str) -> Result<Option<String>> {
+    let output = run_git_capped(
+        &repo.workspace,
+        Some(&repo.git_path),
+        ["status", "--porcelain=v2", "-z", "--untracked-files=no"],
+        DEFAULT_TIMEOUT_SECS,
+        crate::modules::git::types::MAX_OUTPUT_BYTES,
+    )?;
+    if output.truncated {
+        return Err(GitError::command(
+            "git status",
+            "staged change list too large",
+        ));
+    }
+    ensure_success(&output, "git status failed")?;
+    let status = std::str::from_utf8(&output.stdout)
+        .map_err(|_| GitError::Unsupported("The staged paths are not valid UTF-8."))?;
+    let previous = parse_porcelain_v2(status)
+        .files
+        .into_iter()
+        .find(|file| file.path == to && matches!(file.index_status.as_str(), "R" | "C"))
+        .and_then(|file| file.original_path);
+    if let Some(path) = previous.as_deref() {
+        resolve_within_repo(&repo.local_path, path)?;
+    }
+    Ok(previous)
+}
+
 pub fn diff_content(
     registry: &WorkspaceRegistry,
     repo_root: &str,
@@ -329,38 +369,39 @@ pub fn diff_content(
     let worktree_path = resolve_within_repo(&repo_root.local_path, path)?;
     let rel_path = pathspec(&repo_root.local_path, &worktree_path);
 
-    let original_rel = match original_path {
-        Some(orig) if !orig.is_empty() => {
-            let resolved = resolve_within_repo(&repo_root.local_path, orig)?;
-            Some(pathspec(&repo_root.local_path, &resolved))
-        }
-        _ => None,
-    };
+    if let Some(previous) = original_path.filter(|value| !value.is_empty()) {
+        resolve_within_repo(&repo_root.local_path, previous)?;
+    }
 
-    let original = if staged {
-        let spec = original_rel.as_deref().unwrap_or(&rel_path);
-        git_show_text(
-            &repo_root.workspace,
-            &repo_root.git_path,
-            &format!("HEAD:{spec}"),
-        )?
-    } else {
+    let index = || {
         git_show_text(
             &repo_root.workspace,
             &repo_root.git_path,
             &format!(":{rel_path}"),
-        )?
+        )
     };
-    let modified = if staged {
-        git_show_text(
-            &repo_root.workspace,
-            &repo_root.git_path,
-            &format!(":{rel_path}"),
-        )?
+    let mut source_path = None;
+    let (original, modified) = if staged {
+        let modified = index()?;
+        let head = |path: &str| {
+            git_show_text(
+                &repo_root.workspace,
+                &repo_root.git_path,
+                &format!("HEAD:{path}"),
+            )
+        };
+        let mut original = head(&rel_path)?;
+        if matches!(original, TextSource::Missing) && !matches!(modified, TextSource::Missing) {
+            source_path = staged_source(&repo_root, &rel_path)?;
+            if let Some(previous) = source_path.as_deref() {
+                original = head(previous)?;
+            }
+        }
+        (original, modified)
     } else {
-        read_text_file(&worktree_path)?
+        (index()?, read_text_file(&worktree_path)?)
     };
-    let patch = diff_inner(&repo_root, Some(&rel_path), staged)?;
+    let patch = diff_inner(&repo_root, Some(&rel_path), staged, source_path.as_deref())?;
     let is_binary =
         matches!(original, TextSource::Binary) || matches!(modified, TextSource::Binary);
 

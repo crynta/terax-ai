@@ -3,6 +3,16 @@ use super::*;
 struct RegistrationBackend(Box<dyn FnMut() + Send>);
 
 impl Backend for RegistrationBackend {
+    #[cfg(not(target_os = "macos"))]
+    fn rewatch(&mut self, _: &Path) -> Replacement {
+        (self.0)();
+        Replacement::Watching
+    }
+
+    fn covers(&self, _: &[PathBuf]) -> bool {
+        true
+    }
+
     fn sync(&mut self, _: &WatchSet) {
         (self.0)();
     }
@@ -21,6 +31,211 @@ fn registration(on_sync: impl FnMut() + Send + 'static) -> (Running, mpsc::Recei
         },
         rx,
     )
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_recreation_enqueued_before_git_drops_the_old_directory_is_not_lost() {
+    let (mut running, _rx) = registration(|| panic!("no registration remains on the child"));
+    let mut pending = Pending::default();
+    {
+        let mut set = running.shared.set.lock().unwrap();
+        for dir in ["/repo", "/repo/child"] {
+            assert!(set.add_dir(dir.into(), dir.into()));
+        }
+        let create =
+            notify::Event::new(notify::EventKind::Create(notify::event::CreateKind::Folder))
+                .add_path("/repo/child".into());
+        pending.merge(portable::changes(&create, &set.snapshot()));
+        assert!(set.remove_dir("/repo/child"));
+    }
+    running.rewatch(&mut pending);
+    let changes = resolve_changes_with(pending, &running.shared, &|_| None);
+    assert_eq!(changes.touched, ["/repo/child"]);
+    assert_eq!(
+        changes.replacements.get("/repo/child"),
+        Some(&Replacement::Recheck)
+    );
+    assert!(changes.report.contains(&"/repo".to_owned()));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_sibling_write_cannot_hide_a_registered_directory_removal() {
+    for edit_first in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let child = root.join("child");
+        std::fs::create_dir(&child).unwrap();
+        let (mut running, _rx) = registration(|| {});
+        running.shared = Arc::new(shared_watching(&root));
+        assert!(running
+            .shared
+            .set
+            .lock()
+            .unwrap()
+            .add_dir(to_canon(&child), child.clone()));
+        std::fs::remove_dir(&child).unwrap();
+        let mut pending = Pending::default();
+        for edit in [edit_first, !edit_first] {
+            pending.merge(if edit {
+                Batch {
+                    dirs: vec![to_canon(&root)],
+                    listing: plan::ListingChange {
+                        content_only: true,
+                        forced: false,
+                    },
+                    ..Batch::default()
+                }
+            } else {
+                Batch {
+                    subtrees: vec![to_canon(&child)],
+                    ..Batch::default()
+                }
+            });
+        }
+        running.rewatch(&mut pending);
+        assert!(pending.listing_change(&to_canon(&root)).forced);
+        let changes = resolve_changes(pending, &running.shared);
+        assert!(changes.report.contains(&to_canon(&root)));
+        assert!(changes.touched.contains(&to_canon(&root)));
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_missing_directory_invalidates_open_files_without_reading_a_replacement() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let dir = root.join("folder");
+    let file = dir.join("tracked.txt");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(&file, "old").unwrap();
+    let (mut running, _rx) = registration(|| {});
+    let mut set = running.shared.set.lock().unwrap();
+    assert!(set.add_dir(to_canon(&dir), dir.clone()));
+    assert!(set.add_file(to_canon(&dir), to_canon(&file), FileStamp::of(&file)));
+    drop(set);
+    std::fs::rename(&dir, root.join("previous")).unwrap();
+    let (tx, _events) = mpsc::channel();
+    running.backend = Box::new(
+        portable::Notify::new(Sink {
+            tx,
+            dirs: Default::default(),
+            index: Default::default(),
+        })
+        .unwrap(),
+    );
+    let mut pending = Pending::default();
+    pending.merge(Batch {
+        subtrees: vec![to_canon(&dir)],
+        dirs: vec![to_canon(&dir)],
+        ..Batch::default()
+    });
+    running.rewatch(&mut pending);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("previous"), &dir).unwrap();
+    let changes = resolve_changes_with(pending, &running.shared, &|_| {
+        panic!("a retired path must not be scanned")
+    });
+    assert!(changes.report.contains(&to_canon(&file)));
+    assert!(changes.report.contains(&to_canon(&dir)));
+    assert_eq!(changes.touched, [to_canon(&dir)]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_parent_listing_refresh_stays_separate_from_git_touches() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let child = root.join("child");
+    std::fs::create_dir(&child).unwrap();
+    let (mut running, _rx) = registration(|| {});
+    for path in [&root, &child] {
+        assert!(running
+            .shared
+            .set
+            .lock()
+            .unwrap()
+            .add_dir(to_canon(path), path.clone()));
+    }
+    for direct in [false, true] {
+        if direct {
+            std::fs::write(root.join("sibling"), "new").unwrap();
+        }
+        let mut pending = Pending::default();
+        pending.merge(Batch {
+            subtrees: vec![to_canon(&child)],
+            dirs: if direct {
+                vec![to_canon(&root)]
+            } else {
+                Vec::new()
+            },
+            ..Batch::default()
+        });
+        running.rewatch(&mut pending);
+        let changes = resolve_changes(pending, &running.shared);
+        assert!(changes.report.contains(&to_canon(&root)));
+        assert_eq!(changes.touched.contains(&to_canon(&root)), direct);
+        assert!(changes.touched.contains(&to_canon(&child)));
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn nested_replacements_only_rearm_live_directories_once() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    let (mut running, _rx) = registration(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+    let mut pending = Pending::default();
+    {
+        let mut set = running.shared.set.lock().unwrap();
+        for path in [
+            "/repo",
+            "/repo/src",
+            "/repo/src/lib",
+            "/repo/src2",
+            "/repo/src/removed",
+        ] {
+            assert!(set.add_dir(path.into(), PathBuf::from(path)));
+        }
+        assert!(!set.add_dir("/repo/src".into(), "/repo/src".into()));
+        pending.merge(Batch {
+            subtrees: vec!["/repo/src".into(), "/repo/src/lib".into()],
+            dirs: vec!["/repo".into(), "/repo/src/removed".into()],
+            ..Batch::default()
+        });
+        assert!(set.remove_dir("/repo/src/removed"));
+    }
+    running.rewatch(&mut pending);
+    let mut set = running.shared.set.lock().unwrap();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+    assert_eq!(
+        pending.resolve(set.dir_keys()),
+        ["/repo", "/repo/src", "/repo/src/lib"]
+    );
+    assert!(!set.remove_dir("/repo/src"));
+    assert!(set.remove_dir("/repo/src"));
+}
+
+#[cfg(unix)]
+#[test]
+fn teardown_keeps_the_canonical_key_when_a_child_of_an_alias_disappears() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let actual = root.join("real");
+    let alias = root.join("shortcut");
+    std::fs::create_dir_all(actual.join("child")).unwrap();
+    std::os::unix::fs::symlink(&actual, &alias).unwrap();
+    let watched = alias.join("child");
+    let raw = to_canon(watched.join("file"));
+    let (dir, key, _) = canonical_file(&WorkspaceEnv::Local, &raw).unwrap();
+    std::fs::remove_dir(actual.join("child")).unwrap();
+    let parent = canonical_or_resolved(&watched);
+    assert_eq!(to_canon(&parent), dir);
+    assert_eq!(to_canon(parent.join("file")), key);
 }
 
 #[test]
@@ -319,15 +534,15 @@ fn taps_are_registered_and_removed_by_id_and_cost_nothing_when_absent() {
 
     let seen = Arc::new(Mutex::new(Vec::<String>::new()));
     let sink = seen.clone();
-    let first = state.add_tap(Arc::new(move |dirs: &[String]| {
+    let first = state.add_tap(Arc::new(move |dirs: &[String], _| {
         sink.lock().unwrap().extend(dirs.iter().cloned());
     }));
-    let second = state.add_tap(Arc::new(|_: &[String]| {}));
+    let second = state.add_tap(Arc::new(|_, _| {}));
     assert_ne!(first, second);
     assert_eq!(state.taps.read().unwrap().len(), 2);
 
     for (_, tap) in state.taps.read().unwrap().iter() {
-        tap(&["/watched/dir".to_string()]);
+        tap(&["/watched/dir".to_string()], &HashMap::new());
     }
     assert_eq!(*seen.lock().unwrap(), vec!["/watched/dir".to_string()]);
 

@@ -30,6 +30,7 @@ type Row = {
 type Mutate = (
   label: string,
   perform: (root: string, env: WorkspaceEnv | null) => Promise<string>,
+  reason?: "head",
 ) => Promise<unknown> | undefined;
 
 const count = (n: number, one: string, many = `${one}s`) =>
@@ -142,12 +143,16 @@ export function BranchPicker(props: {
     if (row.path) props.onOpen?.(row.path);
     else if (row.kind === "newTree") addTree(row.name, false);
     else if (!row.current)
-      void props.mutate("Checking out…", async (root, env) => {
-        if (row.kind === "newBranch")
-          await commands.gitBranchCreate(root, row.name, null, env);
-        await commands.gitCheckoutBranch(root, row.name, env);
-        return `Checked out ${row.name}`;
-      });
+      void props.mutate(
+        "Checking out…",
+        async (root, env) => {
+          if (row.kind === "newBranch")
+            await commands.gitBranchCreate(root, row.name, null, env);
+          await commands.gitCheckoutBranch(root, row.name, env);
+          return `Checked out ${row.name}`;
+        },
+        "head",
+      );
   }
 
   async function remove(path: string) {

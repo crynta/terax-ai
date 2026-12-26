@@ -7,9 +7,20 @@ import {
   foldKeymap,
   syntaxHighlighting,
 } from "@codemirror/language";
-import { unifiedMergeView } from "@codemirror/merge";
+import {
+  diff,
+  getOriginalDoc,
+  originalDocChangeEffect,
+  unifiedMergeView,
+} from "@codemirror/merge";
 import { searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import {
+  ChangeSet,
+  Compartment,
+  EditorState,
+  type Extension,
+  type Text,
+} from "@codemirror/state";
 import {
   drawSelection,
   EditorView,
@@ -70,6 +81,18 @@ type DiffContents = {
 
 const themeSlot = new Compartment();
 const dimensions = EditorView.theme({ "&": { height: "100%" } });
+
+function edits(doc: Text, content: string) {
+  const next = content.replace(/\r\n?/g, "\n");
+  return ChangeSet.of(
+    diff(doc.toString(), next, { scanLimit: 500 }).map((change) => ({
+      from: change.fromA,
+      to: change.toA,
+      insert: next.slice(change.fromB, change.toB),
+    })),
+    doc.length,
+  );
+}
 
 export function MergeEditor(props: {
   contents: DiffContents;
@@ -138,6 +161,28 @@ export function MergeEditor(props: {
   createEffect(theme, (extension) => {
     current?.dispatch({ effects: themeSlot.reconfigure(extension) });
   });
+
+  createEffect(
+    () => props.contents,
+    (contents) => {
+      const view = current;
+      if (!view) return;
+      const changes = edits(view.state.doc, contents.modifiedContent);
+      const original = edits(
+        getOriginalDoc(view.state),
+        contents.originalContent,
+      );
+      if (changes.empty && original.empty) return;
+      const scroll = view.scrollSnapshot().map(changes);
+      const effects = scroll ? [scroll] : [];
+      view.dispatch({
+        changes,
+        effects: original.empty
+          ? effects
+          : [...effects, originalDocChangeEffect(view.state, original)],
+      });
+    },
+  );
 
   return <div ref={host} class="h-full" />;
 }

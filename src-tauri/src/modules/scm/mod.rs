@@ -101,6 +101,13 @@ impl Live {
             .then_some(self.watch_due)
     }
 
+    fn registered(&mut self, key: String, now: Duration) {
+        self.watch_key = Some(key);
+        if self.watch_attempts > 1 {
+            self.queue.request(now, RefreshMode::Local, false);
+        }
+    }
+
     fn can_fetch(&self, generation: u64, now: Duration, mode: RefreshMode) -> bool {
         self.generation == generation
             && !self.topics.is_empty()
@@ -450,6 +457,24 @@ pub fn window_focused(app: &AppHandle, label: &str) {
     });
 }
 
+fn request_editor_save(repo: &Repository, workspace: &WorkspaceEnv, path: &str) -> bool {
+    &repo.workspace == workspace
+        && path
+            .strip_prefix(repo.topics.repo_root.trim_end_matches('/'))
+            .is_some_and(|tail| tail.starts_with('/'))
+        && request(repo, RefreshMode::Local, true, false)
+}
+
+pub(super) fn wsl_editor_saved(app: &AppHandle, workspace: &WorkspaceEnv, path: &str) {
+    let Some(state) = app.try_state::<ScmState>() else {
+        return;
+    };
+    let repos: Vec<_> = lock(&state.inner).repos.values().cloned().collect();
+    for repo in repos {
+        request_editor_save(&repo, workspace, path);
+    }
+}
+
 pub fn watched(app: &AppHandle, repo_root: &str, kinds: &[&'static str]) {
     let Some(state) = app.try_state::<ScmState>() else {
         return;
@@ -606,7 +631,7 @@ fn watch(app: &AppHandle, repo: &Repository, generation: u64) {
     match result {
         Ok(info) if info.watching => {
             if live.generation == generation {
-                live.watch_key = Some(info.repo);
+                live.registered(info.repo, repo.opened.elapsed());
             } else {
                 drop(live);
                 state.unsubscribe(&info.repo);

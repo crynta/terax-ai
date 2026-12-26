@@ -267,7 +267,6 @@ export const commands = {
 	reviewUndo: (root: string, request: UndoRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<UndoOutcome_Serialize>("review_undo", { root, request }, options),
 	reviewRestorePreview: (root: string, to: RestoreTo, options?: InvokeOptions) => __TAURI_INVOKE<RestorePreview_Serialize>("review_restore_preview", { root, to }, options),
 	reviewRestore: (root: string, to: RestoreTo, expected: string | null, options?: InvokeOptions) => __TAURI_INVOKE<UndoOutcome_Serialize>("review_restore", { root, to, expected }, options),
-	gitWatch: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitWatchInfo_Serialize>("git_watch", { repoRoot, workspace }, options),
 	/**
 	 *  `repo` is the `repo` key `git_watch` returned. Nothing is resolved or run:
 	 *  the worktree may already be gone, and its watch must still be released.
@@ -359,6 +358,7 @@ export const commands = {
 	windowSetBackdrop: (enabled: boolean, dark: boolean, background: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("window_set_backdrop", { enabled, dark, background }, options),
 	windowPresentationState: (options?: InvokeOptions) => __TAURI_INVOKE<PresentationSnapshot>("window_presentation_state", undefined, options),
 	stateStreamOpen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("state_stream_open", undefined, options),
+	gitWatch: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitWatchInfo_Serialize>("git_watch", { repoRoot, workspace }, options),
 	aiStartTurn: (request: StartTurn_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Outcome>("ai_start_turn", { request }, options),
 };
 

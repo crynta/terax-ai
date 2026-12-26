@@ -13,6 +13,7 @@ fn typescript_bindings_match() {
                 .functions
                 .extend(specta::function::collect_functions![
                     crate::modules::state_stream::state_stream_open,
+                    crate::modules::git::commands_review::git_watch,
                     crate::modules::ai::ai_start_turn
                 ](types));
             commands

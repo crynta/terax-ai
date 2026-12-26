@@ -1,15 +1,22 @@
 import type { WorkspaceEnv } from "@/core/commands";
 import { IS_WINDOWS } from "@/core/platform";
 
-type RepositoryChange = (repoRoot: string, env: WorkspaceEnv | null) => void;
+export type RepositoryChangeReason = "mutation" | "head" | "refresh";
+
+type RepositoryChange = (
+  repoRoot: string,
+  env: WorkspaceEnv | null,
+  reason: RepositoryChangeReason,
+) => void;
 
 const listeners = new Set<RepositoryChange>();
 
 export function notifyRepositoryChanged(
   repoRoot: string,
   env: WorkspaceEnv | null,
+  reason: RepositoryChangeReason = "mutation",
 ) {
-  for (const listener of listeners) listener(repoRoot, env);
+  for (const listener of listeners) listener(repoRoot, env, reason);
 }
 
 export function onRepositoryChanged(listener: RepositoryChange) {
