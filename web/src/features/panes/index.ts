@@ -1,4 +1,8 @@
-export { createEditorOpener, openPinnedEditor } from "./openEditor";
+export {
+  createEditorOpener,
+  openPinnedEditor,
+  recordRecentEditorFile,
+} from "./openEditor";
 export {
   PaneContent,
   type PaneContentData,

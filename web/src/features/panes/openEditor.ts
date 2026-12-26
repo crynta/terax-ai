@@ -4,8 +4,18 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { sameEditorPath } from "@/core/desktopPaths";
+import { checkReadable } from "@/core/pathReadPolicy";
 import type { PaneCapabilities } from "@/features/panes/paneRuntime";
 import { createEffect, createSignal, onCleanup } from "solid-js";
+
+export async function recordRecentEditorFile(
+  root: string | null,
+  path: string,
+  env: WorkspaceEnv | undefined,
+) {
+  if (root && env && checkReadable(root).ok && checkReadable(path).ok)
+    await commands.paletteRecordRecentFile(root, path, env);
+}
 
 export async function openPinnedEditor(
   spaceId: string,
@@ -20,8 +30,8 @@ export async function openPinnedEditor(
       ? { kind: "openTab", spaceId, activate: true, tab }
       : { kind: "openInCard", tabId: cardId, tab },
   );
-  if (tabId !== null && root && env)
-    void commands.paletteRecordRecentFile(root, path, env).catch(console.error);
+  if (tabId !== null)
+    void recordRecentEditorFile(root, path, env).catch(console.error);
   return tabId;
 }
 
