@@ -109,6 +109,23 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
         return Ok(ReadResult::Binary { size });
     }
 
+    if bytes.starts_with(b"%PDF-")
+        && matches!(bytes.get(5..8), Some([b'0'..=b'9', b'.', b'0'..=b'9']))
+        && matches!(bytes.get(8), Some(b'\r' | b'\n'))
+        && p.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+        && bytes
+            .trim_ascii_end()
+            .strip_suffix(b"%%EOF")
+            .is_some_and(|prefix| {
+                matches!(prefix.last(), Some(b'\r' | b'\n'))
+                    && (has_pdf_xref(prefix) || has_pdf_dictionary(prefix))
+            })
+    {
+        return Ok(ReadResult::Binary { size });
+    }
+
     match String::from_utf8(bytes) {
         Ok(content) => Ok(ReadResult::Text {
             content,
@@ -117,6 +134,100 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
         }),
         Err(_) => Ok(ReadResult::Binary { size }),
     }
+}
+
+fn has_pdf_xref(bytes: &[u8]) -> bool {
+    let mut tail = bytes
+        .rsplit(u8::is_ascii_whitespace)
+        .filter(|word| !word.is_empty());
+    let Some(offset) = tail
+        .next()
+        .and_then(|word| std::str::from_utf8(word).ok()?.parse::<usize>().ok())
+    else {
+        return false;
+    };
+    tail.next() == Some(b"startxref")
+        && bytes.get(offset..).is_some_and(|table| {
+            table.starts_with(b"xref") && table.get(4).is_some_and(u8::is_ascii_whitespace)
+        })
+}
+
+fn pdf_token<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let mut bytes = (*input).trim_ascii_start();
+    while bytes.starts_with(b"%") {
+        let newline = memchr::memchr2(b'\n', b'\r', bytes)?;
+        bytes = bytes[newline..].trim_ascii_start();
+    }
+    let len = match bytes.first()? {
+        b'(' => {
+            let mut depth = 1usize;
+            let mut i = 1;
+            while depth > 0 {
+                match bytes.get(i)? {
+                    b'\\' => i += 1,
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+            }
+            i
+        }
+        b'<' | b'>' if bytes.get(1) == bytes.first() => 2,
+        b'<' => {
+            let end = memchr::memchr(b'>', bytes)?;
+            if !bytes[1..end]
+                .iter()
+                .all(|b| b.is_ascii_hexdigit() || b.is_ascii_whitespace())
+            {
+                return None;
+            }
+            end + 1
+        }
+        _ => bytes
+            .iter()
+            .position(|b| b.is_ascii_whitespace() || b"()<>[]{}/%".contains(b))
+            .unwrap_or(bytes.len())
+            .max(1),
+    };
+    let (token, rest) = bytes.split_at(len);
+    *input = rest;
+    Some(token)
+}
+
+fn has_pdf_dictionary(mut input: &[u8]) -> bool {
+    let number = |token: &[u8]| token.iter().all(u8::is_ascii_digit);
+    if !pdf_token(&mut input).is_some_and(number)
+        || !pdf_token(&mut input).is_some_and(number)
+        || pdf_token(&mut input) != Some(b"obj")
+        || pdf_token(&mut input) != Some(b"<<")
+    {
+        return false;
+    }
+    let mut depth = match pdf_token(&mut input) {
+        Some(b">>") => 0usize,
+        Some(b"/") => {
+            if !pdf_token(&mut input).is_some_and(|key| !b"()<>[]{}/%".contains(&key[0])) {
+                return false;
+            }
+            match pdf_token(&mut input) {
+                Some(b"<<") => 2,
+                Some(b"true" | b"false" | b"null" | b"/" | b"[") => 1,
+                Some([b'(' | b'<' | b'+' | b'-' | b'.' | b'0'..=b'9', ..]) => 1,
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    while depth > 0 {
+        match pdf_token(&mut input) {
+            Some(b"<<") => depth += 1,
+            Some(b">>") => depth -= 1,
+            None => return false,
+            _ => {}
+        }
+    }
+    pdf_token(&mut input) == Some(b"endobj")
 }
 
 fn open_regular(path: &Path, before: fs::Metadata) -> io::Result<(fs::File, fs::Metadata)> {
