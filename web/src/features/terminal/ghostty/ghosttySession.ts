@@ -268,7 +268,10 @@ function updatePresentation(
   const { leafId } = session;
   session.visible = visible;
   session.focused = focused;
-  if (!visible || !focused) session.cancelFocusRetry?.();
+  if (!visible || !focused) {
+    session.cancelFocusRetry?.();
+    session.input?.cancelPendingPastes();
+  }
   setLeafPresentation(leafId, visible, focused);
   if (!session.shellExited && session.setPaneVisible?.(visible) && visible)
     session.pty?.requestNativeRefresh?.();

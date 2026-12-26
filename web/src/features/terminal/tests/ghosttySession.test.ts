@@ -197,6 +197,25 @@ afterEach(() => {
 });
 
 describe("shared terminal session", () => {
+  it.each([
+    [true, false],
+    [false, true],
+  ])(
+    "cancels pending pastes when the pane loses focus or hides (visible %s, focused %s)",
+    async (visible, focused) => {
+      const pane = mount(document.createElement("div"));
+      pane.setPresentation(true, true);
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      pane.setPresentation(true, true);
+      expect(cancelPendingPastes).not.toHaveBeenCalled();
+
+      pane.setPresentation(visible, focused);
+      pane.setPresentation(true, true);
+      expect(cancelPendingPastes).toHaveBeenCalledOnce();
+      expect(close).not.toHaveBeenCalled();
+    },
+  );
+
   it("cancels pending clipboard reads on a command bar interrupt", async () => {
     mount(document.createElement("div")).setPresentation(true, true);
     expect(await whenGhosttySessionReady(leafId)).toBe(true);
@@ -298,7 +317,9 @@ describe("shared terminal session", () => {
     expect(renderer.attach).toHaveBeenLastCalledWith(firstHost);
     expect(renderer.setVisible).toHaveBeenLastCalledWith(true);
 
+    cancelPendingPastes.mockClear();
     first.dispose();
+    expect(cancelPendingPastes).toHaveBeenCalledOnce();
     expect(renderer.setVisible).toHaveBeenLastCalledWith(false);
     expect(renderer.detach).toHaveBeenCalledTimes(2);
     expect(ghosttyPtyIdForLeaf(leafId)).toBe(7);
