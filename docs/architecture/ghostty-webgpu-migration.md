@@ -227,7 +227,7 @@ canvas is never destroyed, because WebKit keeps its swapchain (about 30 MiB at
 while hidden and reconfigures the existing canvas elements. The WebGL fallback
 still reclaims its renderer after two seconds of occlusion. Details and
 measurement limits are in [resource efficiency](ghostty-resource-efficiency.md)
-and [renderer v2](terminal-renderer-v2.md#canvas-lifecycle).
+and [renderer v2](terminal-renderer-v2.md#window-canvas).
 
 ## Current vertical-slice status
 

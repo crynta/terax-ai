@@ -54,6 +54,7 @@ type Row = {
   alt?: true;
   /** The layout's AltGr key is down (Windows reports it as Ctrl+Alt). */
   altGr?: true;
+  numLock?: boolean;
   /** Bytes for the press, per mode; "" when nothing is sent. */
   press: Expected;
   /** Bytes for the release that follows, per mode; omitted modes send nothing. */
@@ -521,6 +522,21 @@ const ROWS: Row[] = [
     },
   },
   {
+    name: "Numpad1 with Num Lock off is End",
+    key: "End",
+    code: "Numpad1",
+    numLock: false,
+    press: {
+      legacy: `${E}[F`,
+      decckm: `${E}OF`,
+      k1: `${E}[F`,
+      k3: `${E}[F`,
+      k8: `${E}[F`,
+      k31: `${E}[F`,
+    },
+    release: { k3: `${E}[1;1:3F`, k31: `${E}[1;1:3F` },
+  },
+  {
     name: "NumpadEnter with Num Lock",
     key: "Enter",
     code: "NumpadEnter",
@@ -793,7 +809,7 @@ function keyEvent(row: Row, type: "keydown" | "keyup"): KeyboardEvent {
     repeat: false,
     isComposing: false,
     getModifierState: (name: string) =>
-      (name === "NumLock" && row.code.startsWith("Numpad")) ||
+      (name === "NumLock" && (row.numLock ?? row.code.startsWith("Numpad"))) ||
       (name === "AltGraph" && row.altGr === true),
   }) as KeyboardEvent;
 }

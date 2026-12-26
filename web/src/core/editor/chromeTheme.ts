@@ -282,13 +282,24 @@ const chrome = EditorView.theme({
     flexWrap: "wrap",
     alignItems: "center",
     gap: "6px",
-    padding: "6px 8px",
+    padding: "6px 32px 8px 4px",
     fontSize: "12px",
     fontFamily: "inherit",
-    backgroundColor: "var(--popover)",
+    backgroundColor: "transparent",
     borderBottom: "1px solid var(--border)",
   },
   ".cm-panel.cm-search br": { display: "none" },
+  ".cm-panel.cm-search input, .cm-panel.cm-search button, .cm-panel.cm-search label":
+    { margin: "0" },
+  // Replacing starts on a line of its own, whatever the width.
+  ".cm-panel.cm-search::before": {
+    content: '""',
+    flexBasis: "100%",
+    order: "1",
+  },
+  ".cm-panel.cm-search [name=replace], .cm-panel.cm-search [name=replaceAll]": {
+    order: "2",
+  },
   ".cm-panel .cm-textfield": {
     fontFamily: detectMonoFontFamily(),
     fontSize: "12px",
@@ -312,7 +323,8 @@ const chrome = EditorView.theme({
     padding: "3px 10px",
     fontSize: "11.5px",
     cursor: "pointer",
-    textTransform: "capitalize",
+    outline: "none",
+    "&:focus-visible": { borderColor: "var(--ring)" },
     "&:hover": { backgroundColor: "var(--accent)" },
     "&:active": { backgroundImage: "none" },
   },
@@ -322,7 +334,6 @@ const chrome = EditorView.theme({
     gap: "4px",
     fontSize: "11px",
     color: "var(--muted-foreground)",
-    textTransform: "capitalize",
   },
   ".cm-panel.cm-search input[type=checkbox]": {
     accentColor: "var(--primary)",

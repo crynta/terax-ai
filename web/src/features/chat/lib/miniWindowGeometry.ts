@@ -5,16 +5,17 @@ export type ResizeDir = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 export const MIN_W = 400;
 export const MIN_H = 280;
 
-const MARGIN_X = 16;
-const BOTTOM_GAP = 96;
-const TOP_GAP = 16;
+const MARGIN_X = 12;
+// Just above the button that opens it.
+const BOTTOM_GAP = 40;
+const TOP_GAP = 56;
 
 const clamp = (v: number, lo: number, hi: number) =>
   v < lo ? lo : v > hi ? hi : v;
 
 export function defaultGeom(vp: Viewport): Geom {
-  const w = Math.max(MIN_W, Math.min(500, vp.vw - MARGIN_X * 2));
-  const h = Math.max(MIN_H, Math.min(600, vp.vh - BOTTOM_GAP - TOP_GAP));
+  const w = Math.max(MIN_W, Math.min(480, vp.vw - MARGIN_X * 2));
+  const h = Math.max(MIN_H, Math.min(720, vp.vh - BOTTOM_GAP - TOP_GAP));
   return clampGeom(
     { x: vp.vw - w - MARGIN_X, y: vp.vh - h - BOTTOM_GAP, w, h },
     vp,
@@ -32,7 +33,12 @@ export function clampGeom(g: Geom, vp: Viewport): Geom {
   };
 }
 
-export function applyDrag(start: Geom, dx: number, dy: number, vp: Viewport): Geom {
+export function applyDrag(
+  start: Geom,
+  dx: number,
+  dy: number,
+  vp: Viewport,
+): Geom {
   return clampGeom({ ...start, x: start.x + dx, y: start.y + dy }, vp);
 }
 

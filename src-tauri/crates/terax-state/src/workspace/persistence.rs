@@ -1,10 +1,13 @@
+use std::collections::{HashMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::pane::{equal_ratios, normalized_ratios, SplitDir};
+use super::pane::{equal_ratios, normalized_ratios, PaneAgent, SplitDir};
+use super::saved_layout::DiskLayout;
 use super::{
-    PaneNode, Space, SpaceMeta, Tab, TabId, TabKind, TerminalTab, Workspace, WorkspaceEnv,
-    WorkspaceError, DEFAULT_SPACE_ID,
+    PaneNode, Space, SpaceMeta, Tab, TabGroup, TabId, TabKind, TerminalTab, Workspace,
+    WorkspaceEnv, WorkspaceError, DEFAULT_SPACE_ID,
 };
 
 pub const WORKSPACE_STORE_NAME: &str = "terax-spaces.json";
@@ -74,6 +77,8 @@ enum DiskPane {
         cwd: Option<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         active: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     Split {
         dir: SplitDir,
@@ -81,6 +86,149 @@ enum DiskPane {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ratios: Vec<f64>,
     },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskGroup {
+    tab_indexes: Vec<usize>,
+    active_tab_index: usize,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    layout: Option<DiskLayout>,
+}
+
+fn restore_groups(
+    workspace: &mut Workspace,
+    value: Option<Value>,
+    positions: &[Option<TabId>],
+    active: Option<TabId>,
+    current: &mut HashSet<TabId>,
+) -> Vec<TabGroup> {
+    let Some(Value::Array(entries)) = value else {
+        return Vec::new();
+    };
+    let mut groups = Vec::new();
+    let mut used = HashSet::new();
+    for mut entry in entries {
+        let layout = entry
+            .as_object_mut()
+            .and_then(|entry| entry.remove("layout"));
+        let Ok(mut saved) = serde_json::from_value::<DiskGroup>(entry) else {
+            continue;
+        };
+        // Preserve nested panes even when a sibling tab or layout is corrupt.
+        // A singleton marker never participates in runtime group membership.
+        if layout.is_some() {
+            current.extend(
+                saved
+                    .tab_indexes
+                    .iter()
+                    .filter_map(|&i| positions.get(i).copied().flatten()),
+            );
+        }
+        if saved.tab_indexes.len() < 2 || saved.tab_indexes.len() > positions.len() {
+            continue;
+        }
+        saved.tab_indexes.sort_unstable();
+        let Some(tabs) = saved
+            .tab_indexes
+            .iter()
+            .map(|&i| positions.get(i).copied().flatten())
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        if tabs.windows(2).any(|pair| pair[0] == pair[1]) || tabs.iter().any(|id| used.contains(id))
+        {
+            continue;
+        }
+        let selected = active.filter(|id| tabs.contains(id)).or_else(|| {
+            positions
+                .get(saved.active_tab_index)
+                .copied()
+                .flatten()
+                .filter(|id| tabs.contains(id))
+        });
+        used.extend(tabs.iter().copied());
+        let layout = layout
+            .and_then(|value| serde_json::from_value::<DiskLayout>(value).ok())
+            .and_then(|layout| layout.restore(workspace, positions, &tabs));
+        let mut group = TabGroup {
+            active_tab_id: selected.unwrap_or(tabs[0]),
+            layout,
+            tabs,
+        };
+        group.select(group.active_tab_id);
+        groups.push(group);
+    }
+    groups.sort_unstable_by_key(|group| group.tabs[0]);
+    groups
+}
+
+fn save_groups(space: &Space) -> Vec<DiskGroup> {
+    let mut nested: HashSet<_> = space
+        .tabs
+        .iter()
+        .filter_map(|tab| match &tab.kind {
+            TabKind::Terminal(terminal)
+                if !terminal.private && matches!(terminal.tree, PaneNode::Split { .. }) =>
+            {
+                Some(tab.id)
+            }
+            _ => None,
+        })
+        .collect();
+    if space.tab_groups.is_empty() && nested.is_empty() {
+        return Vec::new();
+    }
+    let positions: HashMap<_, _> = space
+        .tabs
+        .iter()
+        .filter(|tab| is_persisted(tab))
+        .enumerate()
+        .map(|(i, tab)| (tab.id, i))
+        .collect();
+    let mut groups = Vec::new();
+    for group in &space.tab_groups {
+        let mut saved = group.clone();
+        saved.retain_members(|id| positions.contains_key(&id), &space.tab_mru);
+        if saved.tabs.len() >= 2 {
+            let mut has_nested = false;
+            for id in &saved.tabs {
+                has_nested |= nested.remove(id);
+            }
+            let tab_indexes: Vec<_> = saved.tabs.iter().map(|id| positions[id]).collect();
+            let active_tab_index = positions[&saved.active_tab_id];
+            let layout = match &saved.layout {
+                Some(layout) => Some(DiskLayout::save(layout, &positions)),
+                None if has_nested => Some(DiskLayout::Card {
+                    tab_indexes: tab_indexes.clone(),
+                    active_tab_index,
+                }),
+                None => None,
+            };
+            groups.push(DiskGroup {
+                tab_indexes,
+                active_tab_index,
+                layout,
+            });
+        }
+    }
+    // A standalone agent group also occupies one card. Old readers ignore
+    // singleton groups and reopen the unchanged terminal tree.
+    for id in nested {
+        let index = positions[&id];
+        groups.push(DiskGroup {
+            tab_indexes: vec![index],
+            active_tab_index: index,
+            layout: Some(DiskLayout::Card {
+                tab_indexes: vec![index],
+                active_tab_index: index,
+            }),
+        });
+    }
+    groups.sort_unstable_by_key(|group| group.tab_indexes[0]);
+    groups
 }
 
 fn is_false(value: &bool) -> bool {
@@ -116,28 +264,51 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
             .unwrap_or_default();
         let saved_index = state["activeTabIndex"]
             .as_u64()
-            .and_then(|index| usize::try_from(index).ok())
-            .unwrap_or(0);
+            .and_then(|index| usize::try_from(index).ok());
         let mut tabs = Vec::new();
+        let mut positions = Vec::new();
+        let mut current = HashSet::new();
         let tab_values = state.as_object_mut().and_then(|state| state.remove("tabs"));
         if let Some(Value::Array(values)) = tab_values {
             for value in values {
                 if let Ok(tab) = serde_json::from_value(value) {
-                    tabs.push(hydrate_tab(&mut workspace, tab)?);
+                    let tab = hydrate_tab(&mut workspace, tab)?;
+                    positions.push(Some(tab.id));
+                    tabs.push(tab);
+                } else {
+                    positions.push(None);
                 }
             }
         }
-        let active_tab_id = tabs
-            .get(saved_index)
-            .or_else(|| tabs.first())
-            .map(|tab| tab.id);
-        workspace.spaces.push(Space {
+        let saved_tab = saved_index.and_then(|index| positions.get(index).copied().flatten());
+        let tab_groups = restore_groups(
+            &mut workspace,
+            state
+                .as_object_mut()
+                .and_then(|state| state.remove("tabGroups")),
+            &positions,
+            saved_tab,
+            &mut current,
+        );
+        let active_tab_id = saved_tab.or_else(|| {
+            let first = tabs.first()?.id;
+            Some(
+                tab_groups
+                    .first()
+                    .filter(|group| group.tabs[0] == first)
+                    .map_or(first, |group| group.active_tab_id),
+            )
+        });
+        let mut space = Space {
             meta,
             tabs,
+            tab_groups,
             active_tab_id,
             tab_mru: active_tab_id.into_iter().collect(),
             persisted_active_tab_id: active_tab_id,
-        });
+        };
+        space.restore_layouts(&mut workspace, &current)?;
+        workspace.spaces.push(space);
     }
     workspace.active_id = saved_active
         .as_ref()
@@ -151,9 +322,10 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
 
 fn write_pane(node: &PaneNode, active_leaf_id: u32) -> DiskPane {
     match node {
-        PaneNode::Leaf { id, cwd, .. } => DiskPane::Leaf {
+        PaneNode::Leaf { id, cwd, agent, .. } => DiskPane::Leaf {
             cwd: cwd.clone(),
             active: *id == active_leaf_id,
+            agent: agent.as_ref().map(|a| a.key.clone()),
         },
         PaneNode::Split {
             dir,
@@ -184,12 +356,17 @@ fn hydrate_pane(
     active_leaf_id: &mut Option<u32>,
 ) -> Result<PaneNode, WorkspaceError> {
     match node {
-        DiskPane::Leaf { cwd, active } => {
+        DiskPane::Leaf { cwd, active, agent } => {
             let id = workspace.alloc_leaf_id()?;
             if active {
                 active_leaf_id.get_or_insert(id);
             }
-            Ok(PaneNode::leaf(id, cwd))
+            Ok(PaneNode::Leaf {
+                id,
+                slot_id: None,
+                cwd,
+                agent: agent.and_then(PaneAgent::ended),
+            })
         }
         DiskPane::Split {
             dir,
@@ -333,10 +510,17 @@ fn active_disk_tab(workspace: &Workspace, space: &Space) -> Option<(usize, TabId
             .enumerate()
     };
     let find = |id| tabs().find(|(_, tab)| Some(tab.id) == id);
-    find(preferred)
+    let (index, tab) = find(preferred)
         .or_else(|| find(space.persisted_active_tab_id))
-        .or_else(|| tabs().next())
-        .map(|(index, tab)| (index, tab.id))
+        .or_else(|| tabs().next())?;
+    // A space switch can precede the save of its last local selection.
+    let selected = space.workspace_selection(tab.id);
+    if selected != tab.id {
+        if let Some((index, _)) = find(Some(selected)) {
+            return Some((index, selected));
+        }
+    }
+    Some((index, tab.id))
 }
 
 pub fn active_tab_ids(workspace: &Workspace) -> Vec<(String, Option<TabId>)> {
@@ -375,13 +559,15 @@ pub fn save_workspace(workspace: &Workspace) -> Result<Vec<u8>, PersistenceError
     store.insert("spaces".into(), serde_json::to_value(spaces)?);
     for space in &workspace.spaces {
         let tabs: Vec<_> = space.tabs.iter().filter_map(write_tab).collect();
-        store.insert(
-            format!("state:{}", space.meta.id),
-            serde_json::json!({
-                "tabs": tabs,
-                "activeTabIndex": active_disk_tab(workspace, space).map_or(0, |(index, _)| index),
-            }),
-        );
+        let mut state = serde_json::json!({
+            "tabs": tabs,
+            "activeTabIndex": active_disk_tab(workspace, space).map_or(0, |(index, _)| index),
+        });
+        let groups = save_groups(space);
+        if !groups.is_empty() {
+            state["tabGroups"] = serde_json::to_value(groups)?;
+        }
+        store.insert(format!("state:{}", space.meta.id), state);
     }
     Ok(serde_json::to_vec_pretty(&store)?)
 }
@@ -493,6 +679,7 @@ pub fn boot_workspace(
         workspace.spaces.push(Space {
             meta,
             tabs: Vec::new(),
+            tab_groups: Vec::new(),
             active_tab_id: None,
             tab_mru: Vec::new(),
             persisted_active_tab_id: None,

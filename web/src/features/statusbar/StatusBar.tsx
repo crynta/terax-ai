@@ -3,8 +3,14 @@ import { CwdBreadcrumb } from "@/features/statusbar/CwdBreadcrumb";
 import { WorkspaceEnvSelector } from "@/features/statusbar/WorkspaceEnvSelector";
 import { Icon } from "@/ui/Icon";
 import { Kbd } from "@/ui/kbd";
-import { Alert02Icon, CancelCircleIcon } from "@hugeicons/core-free-icons";
+import {
+  Alert02Icon,
+  AlertCircleIcon,
+  CancelCircleIcon,
+  Loading03Icon,
+} from "@hugeicons/core-free-icons";
 import { IS_WINDOWS } from "@/core/platform";
+import { ReviewButton, type ReviewButtonProps } from "./ReviewButton";
 import { type Element, lazy, Loading, Show } from "solid-js";
 
 const PrivateBadge = lazy(() => import("./PrivateBadge"));
@@ -22,10 +28,17 @@ export function StatusBar(props: {
   privateActive: boolean;
   diagnostics?: Diagnostics;
   lspStatus?: Element;
-  agentControls?: Element;
-  composerControls?: Element;
-  onOpenAi: () => void;
-  aiShortcut?: string;
+  tabMenu?: Element;
+  /** Model, context and limits of the session on screen. */
+  usage?: Element;
+  voice?: Element;
+  review?: ReviewButtonProps;
+  onAsk: () => void;
+  /** The chat is open. */
+  asking?: boolean;
+  /** What it does right now, which also shows while it is closed. */
+  askStatus?: { label: string; error?: boolean };
+  askShortcut?: string;
 }) {
   return (
     <footer class="flex h-8 shrink-0 items-center justify-between gap-3 pl-3 pr-4 text-[11px]">
@@ -48,6 +61,7 @@ export function StatusBar(props: {
           environment={props.environment}
           onCd={props.onCd}
         />
+        {props.tabMenu}
         {props.lspStatus}
         <Show when={props.diagnostics}>
           {(counts) => <DiagnosticsBadge counts={counts()} />}
@@ -58,21 +72,46 @@ export function StatusBar(props: {
           </Loading>
         </Show>
       </div>
-      <div class="flex shrink-0 items-center gap-1.5">
-        {props.agentControls}
-        {props.composerControls ?? (
-          <button
-            type="button"
-            onClick={() => props.onOpenAi()}
-            class="flex h-6 items-center gap-1.5 rounded-md border border-border/60 bg-card px-2 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground animate-in slide-in-from-top-2 duration-200 ease-out"
-            title="Open AI agent"
-          >
-            <span>Open AI agent</span>
-            <Show when={props.aiShortcut}>
-              <Kbd class="h-4 min-w-4 px-1">{props.aiShortcut}</Kbd>
-            </Show>
-          </button>
-        )}
+      {/* The gaps come from the padding of the buttons themselves. */}
+      <div class="flex shrink-0 items-center gap-0.5">
+        {props.usage}
+        {props.voice}
+        <Show when={props.review}>
+          {(review) => <ReviewButton {...review()} />}
+        </Show>
+        <button
+          type="button"
+          onClick={() => props.onAsk()}
+          aria-expanded={props.asking ? "true" : "false"}
+          class={[
+            "ml-2 flex h-6 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors hover:border-border hover:bg-accent hover:text-foreground",
+            props.asking
+              ? "border-border bg-accent text-foreground"
+              : "border-border/60 bg-card text-muted-foreground",
+          ]}
+        >
+          <Show when={props.askStatus}>
+            {(status) => (
+              <Icon
+                icon={status().error ? AlertCircleIcon : Loading03Icon}
+                size={12}
+                strokeWidth={2}
+                class={status().error ? "text-destructive" : "animate-spin"}
+              />
+            )}
+          </Show>
+          <span>Ask Terax</span>
+          <Show when={props.askStatus}>
+            {(status) => (
+              <span class="max-w-44 truncate text-muted-foreground">
+                {status().label}
+              </span>
+            )}
+          </Show>
+          <Show when={props.askShortcut}>
+            <Kbd class="h-4 min-w-4 px-1">{props.askShortcut}</Kbd>
+          </Show>
+        </button>
       </div>
     </footer>
   );

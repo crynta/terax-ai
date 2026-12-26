@@ -22,7 +22,6 @@ export function repositorySummary(options: {
   sidebar(): SidebarView;
   collapsed(): boolean;
   decorations(): boolean;
-  showBranch(): boolean;
 }) {
   const token = options.native ? useStateStreamToken() : () => undefined;
   const workspaceKey = createMemo(() => {
@@ -125,9 +124,7 @@ export function repositorySummary(options: {
       result.request.session !== token()
     )
       return null;
-    return result.plan.live || options.showBranch()
-      ? result.plan.summaryPath
-      : null;
+    return result.plan.live ? result.plan.summaryPath : null;
   });
   const [opened, setOpened] = createSignal<{
     path: string;
