@@ -9,7 +9,7 @@ beforeEach(() => {
   error.mockClear();
 });
 
-it("sends uncaught exceptions and rejected promises to the native release log", () => {
+it("sends uncaught exceptions and rejected promises to the native release log", async () => {
   vi.stubEnv("PROD", true);
   const dispose = installWindowErrorLogging();
   try {
@@ -19,6 +19,7 @@ it("sends uncaught exceptions and rejected promises to the native release log", 
         reason: "write failed",
       }),
     );
+    await vi.dynamicImportSettled();
     expect(error.mock.calls).toEqual([
       ["[webview] error: render failed"],
       ["[webview] unhandled rejection: write failed"],
@@ -29,7 +30,7 @@ it("sends uncaught exceptions and rejected promises to the native release log", 
   }
 });
 
-it("omits URL credentials, queries and fragments from the release log", () => {
+it("omits URL credentials, queries and fragments from the release log", async () => {
   vi.stubEnv("PROD", true);
   const dispose = installWindowErrorLogging();
   try {
@@ -46,6 +47,7 @@ it("omits URL credentials, queries and fragments from the release log", () => {
           "Retry? HTTP://example.test/#draft or https://example.test/@me?q=notes:1:2",
       }),
     );
+    await vi.dynamicImportSettled();
     expect(error.mock.calls).toEqual([
       [
         "[webview] error: Error: https://[redacted]@example.test/search?[redacted] failed\n" +
@@ -63,11 +65,12 @@ it("omits URL credentials, queries and fragments from the release log", () => {
   }
 });
 
-it("leaves error reporting to the developer console outside release builds", () => {
+it("leaves error reporting to the developer console outside release builds", async () => {
   vi.stubEnv("PROD", false);
   try {
     expect(installWindowErrorLogging()).toBeUndefined();
     window.dispatchEvent(new ErrorEvent("error", { message: "local failure" }));
+    await vi.dynamicImportSettled();
     expect(error).not.toHaveBeenCalled();
   } finally {
     vi.unstubAllEnvs();
