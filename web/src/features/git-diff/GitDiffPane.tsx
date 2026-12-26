@@ -6,11 +6,12 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { onRepositoryChanged } from "@/core/gitChanges";
+import { resolveLanguage } from "@/features/editor";
 import { Badge } from "@/ui/badge";
 import { ScrollArea } from "@/ui/scroll-area";
 import { Spinner } from "@/ui/spinner";
 import type { Extension } from "@codemirror/state";
-import { resolveLanguage } from "@/features/editor";
+import { listen } from "@tauri-apps/api/event";
 import {
   createEffect,
   createMemo,
@@ -25,6 +26,7 @@ import { MergeEditor } from "./MergeEditor";
 
 type GitTab = Extract<Tab, { kind: "git-diff" | "git-commit-file" }>;
 type LoadedDiff = GitDiffContentResult & { language: Extension | null };
+type GitChange = { repo: string };
 type State =
   | { kind: "loading" }
   | { kind: "error"; message: string }
@@ -67,6 +69,58 @@ export function GitDiffPane(props: {
   editorFontSize?: number;
 }) {
   const [repoRevision, setRepoRevision] = createSignal(0);
+  createEffect(
+    () => {
+      const tab = props.tab;
+      return tab.kind === "git-diff"
+        ? { repo: tab.repoRoot, env: props.env }
+        : null;
+    },
+    (scope) => {
+      if (!scope) return;
+      const { repo, env } = scope;
+      let disposed = false;
+      let unlisten: (() => void) | undefined;
+      let watchKey: string | undefined;
+      let watchFallback = true;
+      const refresh = () => {
+        if (!disposed) setRepoRevision((revision) => revision + 1);
+      };
+      const onFocus = () => {
+        if (watchFallback) refresh();
+      };
+      const releaseListener = () => {
+        unlisten?.();
+        unlisten = undefined;
+      };
+      window.addEventListener("focus", onFocus);
+      void listen<GitChange>("terax:git-changed", ({ payload }) => {
+        if (payload.repo === watchKey) refresh();
+      })
+        .then(async (stop) => {
+          if (disposed) {
+            stop();
+            return;
+          }
+          unlisten = stop;
+          const watch = await commands.gitWatch(repo, env);
+          watchFallback = !watch.watching || watch.truncated;
+          if (!watch.watching) return releaseListener();
+          if (disposed) {
+            await commands.gitUnwatch(watch.repo);
+            return;
+          }
+          watchKey = watch.repo;
+        })
+        .catch(releaseListener);
+      return () => {
+        disposed = true;
+        window.removeEventListener("focus", onFocus);
+        releaseListener();
+        if (watchKey) void commands.gitUnwatch(watchKey).catch(() => {});
+      };
+    },
+  );
   onCleanup(
     onRepositoryChanged((repoRoot, env) => {
       untrack(() => {
