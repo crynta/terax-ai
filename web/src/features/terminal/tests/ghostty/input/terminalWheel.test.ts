@@ -83,8 +83,16 @@ describe("WheelAccumulator", () => {
     const wheel = new WheelAccumulator();
     let total = 0;
     for (let i = 0; i < 1000; i++) total += wheel.push("report", 0.05);
-    expect(total).toBeGreaterThanOrEqual(49);
-    expect(total).toBeLessThanOrEqual(50);
+    expect(total).toBe(50);
+  });
+
+  it("preserves genuine fractions on either side of a whole line", () => {
+    for (const sign of [-1, 1]) {
+      const wheel = new WheelAccumulator();
+      expect(wheel.push("report", 0.99999 * sign)).toBe(0);
+      expect(wheel.push("report", 0.00002 * sign)).toBe(sign);
+      expect(wheel.push("report", 0.99999 * sign)).toBe(sign);
+    }
   });
 
   it("drops the fraction on reversal", () => {

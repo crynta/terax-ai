@@ -2,12 +2,7 @@
 const DOM_DELTA_LINE = 1;
 const DOM_DELTA_PAGE = 2;
 
-/**
- * A browser event can carry any distance (a synthetic 2000 px, an inertial
- * flick), but a program on the other side of the PTY has to read every report
- * or arrow it is sent. Excess beyond this is dropped, never queued.
- */
-export const MAX_WHEEL_REPORTS_PER_EVENT = 10;
+export const MAX_ALTERNATE_SCROLL_KEYS_PER_EVENT = 10;
 
 /**
  * A wheel report is a notch, not a row: the program scrolls a few lines for
@@ -101,6 +96,9 @@ export class WheelAccumulator {
     if (!Number.isFinite(lines) || lines === 0) return 0;
     if (Math.sign(lines) !== Math.sign(this.remainder)) this.remainder = 0;
     this.remainder += lines;
+    const nearest = Math.round(this.remainder);
+    if (nearest && Math.abs(nearest - this.remainder) < 1e-12)
+      this.remainder = nearest;
     const whole = Math.trunc(this.remainder) || 0;
     this.remainder -= whole;
     return Math.max(-maxLines, Math.min(maxLines, whole));
