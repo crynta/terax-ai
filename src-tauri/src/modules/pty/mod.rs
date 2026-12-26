@@ -1024,6 +1024,9 @@ pub fn pty_list_shells() -> Vec<shell_init::ShellInfo> {
 #[path = "tests/pty.rs"]
 mod tests;
 
+#[cfg(all(test, windows))]
+mod windows_smoke;
+
 #[cfg(unix)]
 fn claude_prompt(tail: &str) -> bool {
     tail.lines().rev().take(6).any(|line| {

@@ -57,6 +57,9 @@ pub(super) enum Endpoint {
     Ack,
 }
 
+#[cfg(all(test, windows))]
+type SmokeClasses = HashMap<u32, (PresentationClass, Option<PresentationClass>)>;
+
 pub(super) enum Command {
     /// A page (re)attaches: new token, previous held poll released, and every
     /// PTY of the webview detached until the new page acknowledges it. When no
@@ -94,6 +97,12 @@ pub(super) enum Command {
     WindowHidden {
         label: Arc<str>,
         hidden: bool,
+    },
+    #[cfg(all(test, windows))]
+    SmokePresentation {
+        label: Arc<str>,
+        ids: [u32; 10],
+        reply: tokio::sync::oneshot::Sender<SmokeClasses>,
     },
     Request {
         label: Arc<str>,
@@ -178,6 +187,8 @@ struct Entry {
     label: Arc<str>,
     queue: Arc<OutputQueue>,
     reported: PresentationClass,
+    #[cfg(all(test, windows))]
+    last_delivery: Option<PresentationClass>,
     /// Sequence number of the report behind `reported`; 0 until one arrives.
     reported_seq: u64,
     /// The frontend registered a receiver for this PTY on the current stream.
@@ -252,6 +263,8 @@ impl HubCore {
                         label,
                         queue,
                         reported: class,
+                        #[cfg(all(test, windows))]
+                        last_delivery: None,
                         reported_seq: 0,
                         attached: false,
                         failure: None,
@@ -299,6 +312,31 @@ impl HubCore {
                         .set_native_visible(!hidden && entry.reported.is_visible(), now);
                 }
             }
+            #[cfg(all(test, windows))]
+            Command::SmokePresentation { label, ids, reply } => {
+                let stream = self.streams.get(&label).filter(|s| s.token.is_some());
+                let classes = ids
+                    .into_iter()
+                    .filter_map(|id| {
+                        let entry = self.entries.get(&id)?;
+                        if entry.label != label
+                            || !entry.attached
+                            || entry.failed
+                            || entry.failure.is_some()
+                            || entry.queue.is_closed()
+                        {
+                            return None;
+                        }
+                        let class = if stream?.window_hidden {
+                            PresentationClass::Occluded
+                        } else {
+                            entry.reported
+                        };
+                        Some((id, (class, entry.last_delivery)))
+                    })
+                    .collect();
+                let _ = reply.send(classes);
+            }
             Command::Request {
                 label,
                 endpoint,
@@ -320,6 +358,10 @@ impl HubCore {
     fn detach(&mut self, label: &Arc<str>, now: Instant) {
         for entry in self.entries.values_mut().filter(|e| &e.label == label) {
             entry.attached = false;
+            #[cfg(all(test, windows))]
+            {
+                entry.last_delivery = None;
+            }
             entry.nudged = None;
             entry.queue.restart_native(now);
         }
@@ -487,6 +529,11 @@ impl HubCore {
                         body.push_data_with(candidate.id, max, take)
                     };
                     if let Some(bytes) = taken {
+                        #[cfg(all(test, windows))]
+                        {
+                            let entry = self.entries.get_mut(&candidate.id).expect("listed entry");
+                            entry.last_delivery = Some(candidate.class);
+                        }
                         *served += bytes;
                         stats.data_frames += 1;
                         stats.data_bytes += bytes as u64;

@@ -11,6 +11,8 @@ import tempfile
 import threading
 import uuid
 
+from admission import check_gate
+
 parser = argparse.ArgumentParser()
 parser.add_argument("--output", type=Path)
 parser.add_argument("--idle-ms", type=int, default=35000)
@@ -68,28 +70,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         if self.path == "/report":
             finished.set()
-
-
-def check_gate(gate):
-    """The stream scheme's refusals, measured in the real webview (multiplexed driver only)."""
-    if gate is None:
-        return
-    foreign = gate["foreignOrigin"]
-    expected = {
-        "a valid request from the page succeeds": gate["positiveControl"] == 200,
-        "a wrong token is 403": gate["wrongToken"] == [403],
-        "an oversized body is 413": gate["oversized"] == 413,
-        "a malformed body is 400": gate["malformed"] == 400,
-        "a wrong method is 405": gate["wrongMethod"] == 405,
-        "refusals from the page never reach the hub": gate["hubUntouchedByPageRefusals"],
-        "a foreign origin holding a valid token gets no readable response": not foreign["anyReadable"],
-        "a foreign origin never reaches the hub": foreign["hubUntouched"],
-        "every foreign attempt was made": foreign["attempts"] == 10,
-    }
-    failed = [name for name, ok in expected.items() if not ok]
-    if failed:
-        raise RuntimeError(f"terax-pty admission checks failed: {failed}\n{json.dumps(gate, indent=2)}")
-    print("terax-pty admission checks passed")
 
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -162,6 +142,8 @@ try:
         raise RuntimeError(result)
     print(json.dumps(result, indent=2))
     check_gate(result.get("gate"))
+    if result.get("gate") is not None:
+        print("terax-pty admission checks passed")
 finally:
     if process and process.poll() is None:
         process.terminate()
