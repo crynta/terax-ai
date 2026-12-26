@@ -7,6 +7,9 @@ import { afterEach, expect, it, vi } from "vitest";
 
 vi.mock("@/core/commands", () => ({
   commands: {
+    lspDetect: vi.fn(async (id: string) =>
+      id === "codex" ? null : `/bin/${id}`,
+    ),
     settingsUpdate: vi.fn().mockResolvedValue(null),
     workspaceCommand: vi.fn().mockResolvedValue(44),
   },
@@ -114,4 +117,25 @@ it("waits for Rust settings before enabling controls, and resets a custom comman
       null,
     ),
   );
+});
+
+it("says that an agent is not installed, unless it starts with an own command", async () => {
+  const ui = render(() => (
+    <AgentLauncher
+      spaceId="a"
+      commands={DEFAULT_AGENT_LAUNCH_COMMANDS}
+      onLaunched={vi.fn()}
+    />
+  ));
+  await waitFor(() => expect(commands.lspDetect).toHaveBeenCalledWith("codex"));
+  expect(ui.queryByText(/was not found/)).toBeNull();
+  fireEvent.click(ui.getByRole("button", { name: "Codex" }));
+  expect(
+    await ui.findByText("Codex was not found on this computer."),
+  ).toBeDefined();
+  fireEvent.input(ui.getByRole("textbox", { name: "Start command" }), {
+    target: { value: "my-codex" },
+  });
+  flush();
+  expect(ui.queryByText(/was not found/)).toBeNull();
 });

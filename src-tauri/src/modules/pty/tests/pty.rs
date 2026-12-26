@@ -16,6 +16,7 @@ fn open_in_pane(state: &Arc<PtyState>, id: u32, owner: &str, pane_id: Option<u32
             hub: state.hub.clone(),
             class: PresentationClass::Hidden,
             signal: Arc::new(|_| {}),
+            title: Box::new(|_| {}),
             notify: Arc::new(|_| {}),
             pane_id,
             link: agent_detect::AgentLink::new(),
@@ -73,6 +74,81 @@ fn reloading_a_page_stops_its_terminals_streaming_but_leaves_them_for_pty_close_
             reap(id, session, "test cleanup");
         }
     }
+}
+
+#[test]
+fn closing_all_ptys_spares_other_webviews_and_drops_only_the_callers_opens() {
+    let state = Arc::new(PtyState::default());
+    let main = open(&state, 1, "main");
+    open(&state, 2, "settings");
+    state
+        .begin_open(3, Arc::from("main"), None, || true)
+        .unwrap();
+    state
+        .begin_open(4, Arc::from("settings"), None, || true)
+        .unwrap();
+
+    assert_eq!(state.close_all("main"), 1);
+    {
+        let sessions = state.sessions.read().unwrap();
+        assert!(!sessions.contains_key(&1));
+        assert!(sessions.contains_key(&2));
+    }
+    {
+        let pending = state.pending_opens.lock().unwrap();
+        assert!(!pending.contains_key(&3));
+        assert!(pending.contains_key(&4));
+    }
+    assert!(state
+        .finish_open(3, &main, || panic!("published after close_all"))
+        .is_err());
+
+    state.pending_opens.lock().unwrap().remove(&4);
+    if let Some(session) = state.take(2) {
+        reap(2, session, "test cleanup");
+    }
+}
+
+#[test]
+fn opening_a_terminal_can_publish_without_blocking_a_concurrent_agent_read() {
+    let state = Arc::new(PtyState::default());
+    let session = open_in_pane(&state, 1, "main", Some(7));
+    state.sessions.write().unwrap().remove(&1);
+    state
+        .begin_open(1, Arc::from("main"), Some(7), || true)
+        .unwrap();
+    let mut readable = false;
+    state
+        .finish_open(1, &session, || {
+            readable = state
+                .sessions
+                .try_read()
+                .is_ok_and(|map| !map.contains_key(&1));
+            assert!(state.pending_opens.try_lock().is_err());
+        })
+        .unwrap();
+    assert_eq!(state.pane_pty("main", 7), Some(1));
+    state.close_all("main");
+    assert!(readable);
+}
+
+#[tokio::test]
+async fn erased_draft_stays_ineligible_until_a_confirmed_submit() {
+    let state = Arc::new(PtyState::default());
+    let session = open_in_pane(&state, 1, "main", Some(1));
+    session.write(b"\r".to_vec()).await.unwrap();
+    state.submitted(1);
+    assert!(state.agent_input_clean(1));
+    session.write(b"draft".to_vec()).await.unwrap();
+    assert!(!state.agent_input_clean(1));
+    session.write(vec![0x7f; 5]).await.unwrap();
+    assert!(!state.agent_input_clean(1));
+    session.write(b"\r".to_vec()).await.unwrap();
+    assert!(!state.agent_input_clean(1));
+    state.submitted(1);
+    assert!(state.agent_input_clean(1));
+    state.close_all("main");
+    assert!(!state.agent_input_clean(1));
 }
 
 #[tokio::test]
@@ -141,6 +217,29 @@ fn provisional_pane_cleanup_disarms_only_its_own_pending_opens() {
     assert!(!pending.contains_key(&1));
     assert!(pending.contains_key(&2));
     assert!(pending.contains_key(&3));
+}
+
+#[test]
+fn reloading_a_page_invalidates_its_pending_opens_before_publication() {
+    let state = Arc::new(PtyState::default());
+    let session = open(&state, 1, "survivor");
+    state
+        .begin_open(2, Arc::from("main"), None, || true)
+        .unwrap();
+    state
+        .begin_open(3, Arc::from("survivor"), None, || true)
+        .unwrap();
+
+    state.reset_webview("main");
+    assert!(state
+        .finish_open(2, &session, || panic!("published after reload"))
+        .is_err());
+    assert!(state.pending_opens.lock().unwrap().contains_key(&3));
+
+    state.pending_opens.lock().unwrap().remove(&3);
+    if let Some(session) = state.take(1) {
+        reap(1, session, "test cleanup");
+    }
 }
 
 #[test]

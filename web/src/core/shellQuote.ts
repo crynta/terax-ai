@@ -22,7 +22,7 @@ export function quoteShellArg(
   }
   // Fish also interprets backslashes inside single quotes. Keep both
   // apostrophes and backslashes in unquoted escaped segments.
-  return `'${value.replace(/['\\]/g, (c) => "'\\" + c + "'")}'`;
+  return `'${value.replace(/['\\]/g, (c) => `'\\${c}'`)}'`;
 }
 
 export function escapeForShell(path: string, windows = IS_WINDOWS): string {

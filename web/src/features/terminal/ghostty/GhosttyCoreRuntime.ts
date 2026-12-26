@@ -6,7 +6,6 @@ import {
   DEFAULT_SCROLLBACK_BUDGET_BYTES,
   normalizeScrollbackLines,
   requestedScrollbackBytes,
-  type ScrollbackDemand,
 } from "./core/scrollbackBudget";
 import type {
   GhosttyTerminalModelApi,
@@ -64,7 +63,7 @@ export class GhosttyCoreRuntime {
   private status: GhosttyRuntimeDiagnostics["status"] = "cold";
   private lastError: string | null = null;
   private idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
-  private scrollbackBudgetBytes: number;
+  #scrollbackBudgetBytes: number;
   private disposed = false;
 
   constructor(
@@ -72,7 +71,7 @@ export class GhosttyCoreRuntime {
     options: GhosttyCoreRuntimeOptions = {},
   ) {
     this.loader = loader;
-    this.scrollbackBudgetBytes =
+    this.#scrollbackBudgetBytes =
       options.scrollbackBudgetBytes ?? DEFAULT_SCROLLBACK_BUDGET_BYTES;
   }
 
@@ -98,6 +97,12 @@ export class GhosttyCoreRuntime {
     try {
       const ghostty = await this.load();
       this.assertLive();
+      const grants = this.#scrollbackGrants(
+        requestedScrollbackBytes(
+          normalizeScrollbackLines(options.config?.scrollbackLimit),
+          options.cols,
+        ),
+      );
       const model = new AdaptedGhosttyTerminalModel(ghostty, {
         backend: options.backend ?? "ghostty-webgpu",
         cols: options.cols,
@@ -105,16 +110,17 @@ export class GhosttyCoreRuntime {
         config: options.config,
         onReply: options.onReply,
         onEvent: options.onEvent,
-        scrollbackByteLimit: this.grantForNewModel(options),
+        scrollbackByteLimit: grants?.at(-1),
         onDispose: () => {
           if (this.models.get(options.leafId) !== model) return;
           this.models.delete(options.leafId);
-          this.rebalanceScrollback();
+          this.#rebalanceScrollback();
           this.scheduleIdleRelease();
         },
       });
       this.models.set(options.leafId, model);
-      this.rebalanceScrollback();
+      // Only a constrained allocation needs to account for the new screen's pages.
+      if (grants) this.#rebalanceScrollback();
       return model;
     } finally {
       this.pendingModels.delete(options.leafId);
@@ -131,7 +137,16 @@ export class GhosttyCoreRuntime {
   }
 
   disposeAllModels(): void {
-    for (const model of [...this.models.values()]) model.dispose();
+    // Detach each model first so its callback skips redistribution.
+    try {
+      for (const [leafId, model] of this.models) {
+        this.models.delete(leafId);
+        model.dispose();
+      }
+    } finally {
+      this.#rebalanceScrollback();
+      this.scheduleIdleRelease();
+    }
   }
 
   /**
@@ -143,8 +158,8 @@ export class GhosttyCoreRuntime {
     if (!Number.isFinite(bytes) || bytes <= 0) {
       throw new RangeError("Scrollback budget must be a positive byte count");
     }
-    this.scrollbackBudgetBytes = Math.floor(bytes);
-    this.rebalanceScrollback();
+    this.#scrollbackBudgetBytes = Math.floor(bytes);
+    this.#rebalanceScrollback();
   }
 
   dispose(): void {
@@ -177,7 +192,7 @@ export class GhosttyCoreRuntime {
       nativeDeviceAttributes: this.ghostty
         ? nativeDeviceAttributes(this.ghostty)
         : null,
-      scrollbackBudgetBytes: this.scrollbackBudgetBytes,
+      scrollbackBudgetBytes: this.#scrollbackBudgetBytes,
       scrollbackRequestedBytes: requested,
       scrollbackGrantedBytes: granted,
       lastError: this.lastError,
@@ -215,35 +230,29 @@ export class GhosttyCoreRuntime {
     return this.loadPromise;
   }
 
-  private grantForNewModel(options: GhosttyModelOptions): number {
-    const request = requestedScrollbackBytes(
-      normalizeScrollbackLines(options.config?.scrollbackLimit),
-      options.cols,
-    );
-    const grants = allocateScrollbackBytes(
-      [...this.scrollbackDemands(), { request, held: 0 }],
-      this.scrollbackBudgetBytes,
-    );
-    return grants[grants.length - 1];
-  }
-
-  private rebalanceScrollback(): void {
-    const models = [...this.models.values()];
-    if (models.length === 0) return;
-    const grants = allocateScrollbackBytes(
-      this.scrollbackDemands(),
-      this.scrollbackBudgetBytes,
-    );
-    models.forEach((model, index) => {
-      model.setScrollbackByteLimit(grants[index]);
-    });
-  }
-
-  private scrollbackDemands(): ScrollbackDemand[] {
-    return [...this.models.values()].map((model) => ({
+  /** Full requests need no WASM page reads or fair-share calculation. */
+  #scrollbackGrants(extra = 0): number[] | undefined {
+    let total = extra;
+    for (const model of this.models.values())
+      total += model.requestedScrollbackBytes;
+    if (total <= this.#scrollbackBudgetBytes) return;
+    const demands = Array.from(this.models.values(), (model) => ({
       request: model.requestedScrollbackBytes,
       held: model.scrollbackPageBytes(),
     }));
+    if (extra) demands.push({ request: extra, held: 0 });
+    return allocateScrollbackBytes(demands, this.#scrollbackBudgetBytes);
+  }
+
+  #rebalanceScrollback(): void {
+    const grants = this.#scrollbackGrants();
+    let index = 0;
+    for (const model of this.models.values()) {
+      model.setScrollbackByteLimit(
+        grants?.[index] ?? model.requestedScrollbackBytes,
+      );
+      index++;
+    }
   }
 
   private scheduleIdleRelease(): void {

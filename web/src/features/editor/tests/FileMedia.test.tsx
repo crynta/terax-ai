@@ -1,4 +1,5 @@
 import { commands } from "@/core/commands";
+import type { WorkspaceEnv } from "@/core/commands";
 import { FileMedia } from "@/features/editor/FileMedia";
 import { cleanup, render } from "@solidjs/testing-library";
 import { installWindowActivity } from "@/features/theme/windowActivity";
@@ -126,6 +127,36 @@ it.each([
     }
   },
 );
+
+it("keeps the grant for an equivalent workspace and renews it for another", async () => {
+  const [workspace, setWorkspace] = createSignal<WorkspaceEnv>({
+    kind: "wsl",
+    distro: "Ubuntu",
+  });
+  const view = render(() => (
+    <FileMedia
+      kind="image"
+      path="/test/sample.png"
+      workspace={workspace()}
+      active
+    />
+  ));
+  await vi.waitFor(() =>
+    expect(view.container.querySelector("img")).toBeTruthy(),
+  );
+
+  setWorkspace({ kind: "wsl", distro: "Ubuntu" });
+  flush();
+  await Promise.resolve();
+  expect(commands.assetGrant).toHaveBeenCalledTimes(1);
+  expect(commands.assetRevoke).not.toHaveBeenCalled();
+
+  setWorkspace({ kind: "wsl", distro: "Debian" });
+  flush();
+  await Promise.resolve();
+  expect(commands.assetGrant).toHaveBeenCalledTimes(2);
+  expect(commands.assetRevoke).toHaveBeenCalledExactlyOnceWith("grant");
+});
 
 it("retries a failed grant before displaying the asset", async () => {
   vi.mocked(commands.assetGrant).mockRejectedValueOnce("access denied");

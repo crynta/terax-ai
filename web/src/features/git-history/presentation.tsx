@@ -1,4 +1,11 @@
+import { errorText } from "@/core/errorText";
 import type { JSX } from "@solidjs/web";
+
+/** Narrow panes keep the subject and the date and give up the other columns. */
+export const COMMIT_COLUMNS =
+  "grid grid-cols-[var(--rail)_minmax(0,1fr)_96px] items-center gap-3 @min-[32rem]:grid-cols-[var(--rail)_minmax(0,1fr)_140px_96px] @min-[46rem]:grid-cols-[var(--rail)_60px_minmax(0,1fr)_160px_96px_116px]";
+export const WIDE_ONLY = "hidden @min-[46rem]:flex";
+export const AUTHOR_COLUMN = "hidden @min-[32rem]:inline-flex";
 
 export function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
@@ -13,10 +20,10 @@ export function dirname(path: string): string {
 }
 
 export function normalizeError(error: unknown): string {
-  if (typeof error === "string") return error;
+  if (typeof error === "string") return errorText(error);
   if (error && typeof error === "object" && "message" in error) {
     const message = (error as { message?: unknown }).message;
-    if (typeof message === "string") return message;
+    if (typeof message === "string") return errorText(message);
   }
   return "Unknown error";
 }
@@ -92,15 +99,32 @@ export function statusTone(code: string): string {
 
 export function highlight(text: string, query: string): JSX.Element {
   if (!query) return text;
-  const idx = text.toLowerCase().indexOf(query.toLowerCase());
-  if (idx === -1) return text;
+  const lower = text.toLowerCase();
+  const needle = query.toLowerCase();
+  const index = lower.indexOf(needle);
+  if (index < 0) return text;
+  let start = index;
+  let end = index + needle.length;
+  if (lower.length !== text.length) {
+    let offset = 0;
+    let original = 0;
+    for (const char of text) {
+      if (offset <= index) start = original;
+      offset += char.toLowerCase().length;
+      original += char.length;
+      if (offset >= end) {
+        end = original;
+        break;
+      }
+    }
+  }
   return (
     <>
-      {text.slice(0, idx)}
+      {text.slice(0, start)}
       <mark class="rounded-sm bg-primary/25 px-0.5 text-foreground">
-        {text.slice(idx, idx + query.length)}
+        {text.slice(start, end)}
       </mark>
-      {text.slice(idx + query.length)}
+      {text.slice(end)}
     </>
   );
 }

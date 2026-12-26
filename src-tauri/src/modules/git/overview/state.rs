@@ -225,7 +225,7 @@ pub(super) fn line_totals(
             return None;
         }
     }
-    files.extend(review::summarize_untracked(repo, &untracked));
+    files.extend(review::overview_untracked(repo, &untracked).ok()?);
     if files.iter().any(|file| file.approximate) {
         return None;
     }

@@ -16,6 +16,7 @@ use crate::modules::git::worktree::{
 };
 use crate::modules::git::worktree::{WorktreeRemovalOptions, WorktreeRemoveRequest};
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
+use crate::modules::workspace_state::WorkspaceService;
 
 async fn blocking<F, T>(app: AppHandle, f: F) -> Result<T, String>
 where
@@ -180,6 +181,9 @@ pub async fn git_worktree_remove(
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<WorktreeRemoveReport, String> {
+    if app.state::<WorkspaceService>().uses_folder(&path) {
+        return Err("Close the tabs in this folder first.".into());
+    }
     mutation(
         app,
         repo_root,
