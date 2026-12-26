@@ -19,6 +19,7 @@ import {
   RemoveButton,
   useEndpointTest,
 } from "./controls";
+import { endpointAccount } from "./credentials";
 import { KeyEditor } from "./KeyEditor";
 import { ProviderIcon } from "./ProviderIcon";
 
@@ -233,6 +234,7 @@ export function EndpointCard(props: {
           <EndpointUrl
             value={props.endpoint.baseURL}
             placeholder="https://api.example.com/v1"
+            apiKeyAccount={endpointAccount(props.endpoint.id)}
             save={(baseURL) => props.save({ kind: "baseURL", value: baseURL })}
             test={test}
           />
