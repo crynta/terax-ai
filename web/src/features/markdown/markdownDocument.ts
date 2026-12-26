@@ -1,4 +1,5 @@
 import { commands, type ReadResult, type WorkspaceEnv } from "@/core/commands";
+import { errorText } from "@/core/errorText";
 import { watchPreviewFile } from "@/core/watchPreviewFile";
 import { createCoalescer } from "@/core/fileReload";
 import {
@@ -61,7 +62,7 @@ export function createMarkdownDocument(
         },
         (error: unknown) => {
           if (!disposed && id === reads && status.kind === "loading") {
-            publish({ kind: "error", message: String(error) });
+            publish({ kind: "error", message: errorText(error) });
           }
         },
       );

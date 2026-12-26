@@ -188,6 +188,11 @@ describe("link text and hosts", () => {
         column: 4,
       }),
     ).toBe("src/a.ts:3:4");
+    const issue = "https://github.com/ada/harbor/issues/12";
+    expect(linkDestinationLabel({ ...hit(issue), text: "#12" })).toBe(
+      "ada/harbor#12",
+    );
+    expect(linkDestinationLabel({ ...hit(issue), text: "#13" })).toBe(issue);
     expect(linkDestinationLabel(hit("https://x.test/\u001b[31m"))).toBe(
       "https://x.test/[31m",
     );

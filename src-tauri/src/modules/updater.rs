@@ -5,11 +5,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Update, UpdaterBuilder, UpdaterExt};
 use terax_state::updater::{
-    self, CheckResult, ManualUpdateInfo, NativeUpdateInfo, UpdaterSnapshot,
+    self, CheckResult, ManualUpdateInfo, NativeUpdateInfo, Patience, UpdaterSnapshot, UpdaterStatus,
 };
 use terax_state::Change;
 
-use super::{palette, state_stream::StateStream};
+use super::{palette, state_stream::StateStream, workspace_state::losses::on_quit};
 
 const TOPIC: &str = "updater";
 const GITHUB_LATEST_RELEASE: &str = "https://api.github.com/repos/crynta/terax-ai/releases/latest";
@@ -17,6 +17,7 @@ const MAX_RELEASE_JSON_BYTES: usize = 2 * 1024 * 1024;
 const MAX_NOTES_BYTES: usize = 64 * 1024;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const RECHECK: Duration = Duration::from_secs(2);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
@@ -38,6 +39,9 @@ impl State {
 pub struct Updater {
     state: Mutex<State>,
     started: AtomicBool,
+    /// Wakes a waiting update when the person restarts now or puts it off.
+    answered: tokio::sync::Notify,
+    restart_now: AtomicBool,
 }
 
 impl Updater {
@@ -261,24 +265,34 @@ async fn install(app: AppHandle, update: Update) {
                     last_progress = Some(Instant::now());
                 }
             },
-            || {
-                let mut state = updater.lock();
-                state.snapshot.finish_download();
-                state.publish(&app);
-            },
+            || {},
         )
         .await;
     let result = match download {
-        Ok(bytes) => {
-            install_on_blocking_pool(move || {
-                update.install(bytes).map_err(|error| error.to_string())
-            })
-            .await
-        }
+        Ok(bytes) => match free_to_restart(&app).await {
+            Ok(false) => return,
+            Ok(true) => {
+                {
+                    let mut state = updater.lock();
+                    state.snapshot.finish_download();
+                    state.publish(&app);
+                }
+                let saving = app.clone();
+                install_on_blocking_pool(
+                    move || crate::save_everything(&saving),
+                    move || update.install(bytes).map_err(|error| error.to_string()),
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        },
         Err(error) => Err(error.to_string()),
     };
     match result {
-        Ok(()) => app.request_restart(),
+        Ok(()) => {
+            app.state::<super::orchestration::Service>().leaving();
+            app.request_restart()
+        }
         Err(error) => {
             let mut state = updater.lock();
             state.snapshot.fail_install(error);
@@ -287,12 +301,64 @@ async fn install(app: AppHandle, update: Update) {
     }
 }
 
+/// False when the person put it off. The next check offers the update again.
+async fn free_to_restart(app: &AppHandle) -> Result<bool, String> {
+    let updater = app.state::<Updater>();
+    updater.restart_now.store(false, Ordering::Release);
+    let started = Instant::now();
+    let mut patience = Patience::default();
+    loop {
+        let reader = app.clone();
+        let losses = super::fs::blocking(move || Ok(on_quit(&reader))).await?;
+        if patience.may_restart(&losses, started.elapsed().as_millis() as u64) {
+            return Ok(true);
+        }
+        {
+            let mut state = updater.lock();
+            if state.snapshot.wait(losses) {
+                state.publish(app);
+            }
+        }
+        let _ = tokio::time::timeout(RECHECK, updater.answered.notified()).await;
+        if updater.restart_now.load(Ordering::Acquire) {
+            return Ok(true);
+        }
+        if !matches!(
+            updater.lock().snapshot.status,
+            UpdaterStatus::Waiting { .. }
+        ) {
+            return Ok(false);
+        }
+    }
+}
+
+/// Install a downloaded update without waiting any longer.
+#[tauri::command]
+#[specta::specta]
+pub async fn updater_restart_now(app: AppHandle) -> Result<(), String> {
+    let updater = app.state::<Updater>();
+    if matches!(
+        updater.lock().snapshot.status,
+        UpdaterStatus::Waiting { .. }
+    ) {
+        updater.restart_now.store(true, Ordering::Release);
+        updater.answered.notify_one();
+    }
+    Ok(())
+}
+
+/// On Windows a successful installer never returns: it ends the process
+/// without an exit event, so everything has to be saved before it.
 async fn install_on_blocking_pool(
+    save: impl FnOnce() + Send + 'static,
     installer: impl FnOnce() -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(installer)
-        .await
-        .map_err(|error| format!("Installer task failed: {error}"))?
+    tauri::async_runtime::spawn_blocking(|| {
+        save();
+        installer()
+    })
+    .await
+    .map_err(|error| format!("Installer task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -303,6 +369,7 @@ pub async fn updater_dismiss(app: AppHandle) -> Result<(), String> {
     if state.snapshot.dismiss() {
         state.native_update = None;
         state.publish(&app);
+        updater.answered.notify_one();
     }
     Ok(())
 }

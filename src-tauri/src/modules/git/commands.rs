@@ -22,7 +22,7 @@ where
     .map_err(|e| e.to_string())?
 }
 
-pub(super) async fn mutation<F, T>(
+pub(crate) async fn mutation<F, T>(
     app: AppHandle,
     repo_root: String,
     workspace: Option<WorkspaceEnv>,

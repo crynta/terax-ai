@@ -140,6 +140,11 @@ impl Terminal {
             self.write(format!("\x1b[{row}S").as_bytes());
         }
         self.write(format!("\x1b[1;{}H\x1b[0J\x1b[3J", u32::from(col) + 1).as_bytes());
+        if self.saw_apc {
+            self.footprints().clear();
+            self.image_limit(0)?;
+            self.image_limit(crate::image_memory::SCREEN)?;
+        }
         self.effects.get_mut().clear_markers();
         Ok(())
     }

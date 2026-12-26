@@ -108,6 +108,7 @@ fn an_unreachable_app_never_fails_the_agent() {
         decision_secs: 5,
         wait_enabled: true,
         debug: false,
+        bridge: None,
     };
     let mut out = Vec::new();
     run(
@@ -172,6 +173,7 @@ fn environment_for(address: String) -> HookEnvironment {
         decision_secs: 600,
         wait_enabled: true,
         debug: false,
+        bridge: None,
     }
 }
 
@@ -280,4 +282,92 @@ fn a_final_answer_without_a_hold_returns_at_once() {
     assert!(started.elapsed() < Duration::from_secs(2));
     let value: Value = serde_json::from_str(output.trim()).unwrap();
     assert_eq!(value["hookSpecificOutput"]["decision"]["message"], "no");
+}
+
+fn environment(address: String) -> HookEnvironment {
+    HookEnvironment {
+        pane_id: 4,
+        address,
+        token: "a".repeat(64),
+        decision_secs: 5,
+        wait_enabled: true,
+        debug: false,
+        bridge: None,
+    }
+}
+
+fn input(bytes: impl Into<Vec<u8>>) -> Box<dyn Read + Send> {
+    Box::new(Cursor::new(bytes.into()))
+}
+
+const NUMBERS: &str = r#"{"cwd":"/private/repo","cost":{"total_cost_usd":2},"session_id":"11111111-2222-4333-a444-555555555555","context_window":{"context_window_size":200000,"current_usage":{"input_tokens":1200}},"rate_limits":{"five_hour":{"used_percentage":7,"resets_at":1738425600}}}"#;
+
+#[test]
+fn the_status_line_sends_only_numbers_to_its_pane() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let request: ControlRequest = serde_json::from_str(&line).unwrap();
+        let response = ControlResponse::success(request.id.clone(), json!({"accepted":true}));
+        writeln!(&stream, "{}", serde_json::to_string(&response).unwrap()).unwrap();
+        (line, request)
+    });
+    assert_eq!(
+        status(Some(&environment(address)), input(NUMBERS)),
+        Some(())
+    );
+    let (line, request) = server.join().unwrap();
+    assert_eq!(request.method, METHOD_HOOK);
+    assert_eq!(request.caller.pane_id, Some(4));
+    assert_eq!(request.params["event"], "status");
+    assert_eq!(request.params["payload"]["context_tokens"], 1200);
+    assert!(!line.contains("private") && !line.contains("cost"));
+}
+
+#[test]
+fn the_status_line_is_inert_without_terax_numbers_or_sane_input() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let env = environment(listener.local_addr().unwrap().to_string());
+    assert_eq!(status(None, input(NUMBERS)), None);
+    let huge = format!(
+        r#"{{"padding":"{}",{}"#,
+        "x".repeat(MAX_STATUS_BYTES),
+        &NUMBERS[1..]
+    );
+    for bytes in ["", "not json", "{", "{}", r#"{"cwd":"/private"}"#, &huge] {
+        assert_eq!(status(Some(&env), input(bytes)), None);
+    }
+    assert!(listener.accept().is_err(), "nothing was sent");
+}
+
+#[test]
+fn a_dead_or_silent_app_holds_the_status_line_only_briefly() {
+    // Accepts and never answers.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    for address in [
+        "127.0.0.1:1".to_string(),
+        silent.local_addr().unwrap().to_string(),
+    ] {
+        let started = Instant::now();
+        assert_eq!(status(Some(&environment(address)), input(NUMBERS)), None);
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+    // Claude keeps stdin open and sends nothing.
+    struct Silent;
+    impl Read for Silent {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            thread::sleep(Duration::from_secs(30));
+            Ok(0)
+        }
+    }
+    let started = Instant::now();
+    let env = environment("127.0.0.1:1".into());
+    assert_eq!(status(Some(&env), Box::new(Silent)), None);
+    assert!(started.elapsed() < Duration::from_secs(3));
 }

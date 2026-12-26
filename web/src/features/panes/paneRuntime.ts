@@ -14,12 +14,21 @@ type PaneSearch<K extends SearchTarget["kind"]> = SearchTarget & { kind: K };
 
 export type PaneCapabilities = {
   terminal: {
+    readonly ptyId?: number;
     search?: PaneSearch<"terminal">;
     insertCommand?(text: string): boolean | Promise<boolean>;
+    /** Pastes into the program that runs here. Never where a line would run. */
+    pasteText?(text: string): boolean;
+    /** Types here without running it, wherever the keyboard is. */
+    typeText?(text: string): boolean;
     clear?(): void;
     toggleInput?(): void;
     navigateBlocks?(direction: -1 | 1): void;
     cd?(path: string): MaybePromise;
+    /** The newest output is on screen. */
+    atEnd?(): boolean;
+    /** Shows the newest output and takes the keyboard. */
+    toEnd?(): void;
     selection?(): string | null;
   };
   editor: {

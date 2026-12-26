@@ -44,6 +44,8 @@ export function deferTerminalLinks(
       !pointer.button &&
       pointer.pointerType !== "touch"
     ) {
+      if (options.isModifier(pointer) && options.model.modes().mouseTracking)
+        pointer.preventDefault();
       clickStamp ??= terminalLinkReplayStamp(options);
       press = { down: pointer, up: null, evidence: null };
     } else if (

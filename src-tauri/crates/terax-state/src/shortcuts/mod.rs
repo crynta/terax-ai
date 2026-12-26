@@ -46,6 +46,12 @@ pub enum ShortcutId {
     PaneSwapDown,
     #[serde(rename = "pane.source")]
     PaneSource,
+    #[serde(rename = "voice.toggle")]
+    VoiceToggle,
+    #[serde(rename = "agents.focus")]
+    AgentsFocus,
+    #[serde(rename = "review.toggle")]
+    ReviewToggle,
     #[serde(rename = "terminal.toggleInput")]
     TerminalToggleInput,
     #[serde(rename = "blocks.prev")]

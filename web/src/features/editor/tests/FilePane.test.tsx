@@ -174,7 +174,7 @@ it("publishes dirty state, blocks overwriting a reviewed write, and saves after 
   expect(editor.value).toBe("my draft\n");
   expect(editorCommands.fsSaveEditorFile).not.toHaveBeenCalled();
 
-  fireEvent.click(getByRole("button", { name: "Overwrite" }));
+  fireEvent.click(getByRole("button", { name: "Save my version" }));
   await vi.waitFor(() =>
     expect(editorCommands.fsSaveEditorFile).toHaveBeenCalledWith(
       tab.path,
@@ -255,7 +255,7 @@ it("keeps the draft of a removed file inside a collapsed untracked directory", a
     () => requestFileRefresh("/repo", null, ["generated/"]),
   );
   expect(read).toHaveBeenCalledTimes(2);
-  await ui.findByText("File is unavailable on disk");
+  await ui.findByText("This file can no longer be read from disk");
   expect(editor.value).toBe("my draft");
   expect(editorCommands.fsSaveEditorFile).not.toHaveBeenCalled();
 });
@@ -289,7 +289,7 @@ it("keeps a WSL draft on discard and only accepts a matching distro and path", a
     version: { hash: "restored", size: 9 },
   });
   requestFileRefresh("/repo", env, ["src/file.ts", "untracked.txt"]);
-  await ui.findByText("File changed on disk");
+  await ui.findByText("This file changed on disk");
   expect(editor.value).toBe("my draft\n");
   expect(editorCommands.fsSaveEditorFile).not.toHaveBeenCalled();
 });
@@ -420,13 +420,13 @@ it("saves a draft copy under the workspace root and can retry opening it", async
   await vi.dynamicImportSettled();
   flush();
   const input = await screen.findByRole("textbox", {
-    name: "Filename relative to the workspace root",
+    name: /^Name in /,
   });
   const form = input.closest("form");
   if (!form) throw new Error("Save As form was not rendered");
   fireEvent.input(input, { target: { value: "../copy.txt" } });
   fireEvent.submit(form);
-  await screen.findByText("Enter a file path relative to the workspace root.");
+  await screen.findByText("Enter a name inside this folder");
   expect(editorCommands.fsSaveFileAs).not.toHaveBeenCalled();
 
   fireEvent.input(input, { target: { value: "copy.txt" } });
