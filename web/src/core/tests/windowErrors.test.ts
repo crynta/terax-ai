@@ -36,18 +36,22 @@ it("omits URL credentials, queries and fragments from the release log", () => {
     const failure = new Error("request failed");
     failure.stack =
       "Error: https://user:pass@example.test/search?q=private&page=2#result failed\n" +
-      "    at load (http://tauri.localhost/assets/app.js:3:8)";
+      "    at load (http://tauri.localhost/assets/app.js:3:8)\n" +
+      "    at render (http://tauri.localhost/assets/app.js?v=private:9:12)\n" +
+      "render@https://example.test/script.js#private:5:6";
     window.dispatchEvent(new ErrorEvent("error", { error: failure }));
     window.dispatchEvent(
       Object.assign(new Event("unhandledrejection"), {
         reason:
-          "Retry? HTTP://example.test/#draft or https://example.test/@me?q=notes",
+          "Retry? HTTP://example.test/#draft or https://example.test/@me?q=notes:1:2",
       }),
     );
     expect(error.mock.calls).toEqual([
       [
         "[webview] error: Error: https://[redacted]@example.test/search?[redacted] failed\n" +
-          "    at load (http://tauri.localhost/assets/app.js:3:8)",
+          "    at load (http://tauri.localhost/assets/app.js:3:8)\n" +
+          "    at render (http://tauri.localhost/assets/app.js?[redacted]:9:12)\n" +
+          "render@https://example.test/script.js#[redacted]:5:6",
       ],
       [
         "[webview] unhandled rejection: Retry? HTTP://example.test/#[redacted] or https://example.test/@me?[redacted]",
