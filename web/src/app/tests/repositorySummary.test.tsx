@@ -58,7 +58,6 @@ it("drops a late repository resolution and scopes pinning to the new workspace",
       sidebar: () => "source-control",
       collapsed: hidden,
       decorations: () => true,
-      showBranch: () => false,
     });
     return <div>{repo.topics()?.repoId}</div>;
   });

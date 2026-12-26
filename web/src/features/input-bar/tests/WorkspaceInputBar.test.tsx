@@ -3,12 +3,15 @@ import {
   activeTerminalCwd,
   WorkspaceInputBar,
 } from "@/features/input-bar/WorkspaceInputBar";
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 
 vi.mock("@/core/commands", () => ({
-  commands: { ptyShellName: vi.fn().mockResolvedValue("zsh") },
+  commands: {
+    ptyShellName: vi.fn().mockResolvedValue("zsh"),
+    ptySessionShell: vi.fn(),
+  },
 }));
 vi.mock("@tauri-apps/plugin-os", () => ({ platform: () => "macos" }));
 
@@ -27,12 +30,11 @@ it("keeps a block tab footer open and renders live OS, directory, branch and she
       cwd="/Users/dev/project"
       home="/Users/dev"
       branch={branch()}
-      assistantVisible={false}
-      onMode={() => {}}
+      focused
     />
   ));
   expect(
-    container.querySelector("[data-ai-input-bar]")?.getAttribute("data-state"),
+    container.querySelector("[data-input-bar]")?.getAttribute("data-state"),
   ).toBe("open");
   expect(getByTitle("macOS").querySelector("svg")).toBeTruthy();
   expect(getByTitle("/Users/dev/project").textContent).toBe("~/project");
@@ -44,74 +46,36 @@ it("keeps a block tab footer open and renders live OS, directory, branch and she
   expect(commands.ptyShellName).toHaveBeenCalledOnce();
 });
 
-it("reveals a compact composer, focuses it, and keeps it mounted when closed", async () => {
-  const [assistant, setAssistant] = createSignal(false);
-  const chat = vi.fn((props: { visible: boolean }) => (
-    <textarea aria-label="Prompt" disabled={!props.visible} />
-  ));
-  const { container, getByRole, getByLabelText } = render(() => (
-    <>
-      <button type="button" onClick={() => setAssistant((value) => !value)}>
-        Open AI agent
-      </button>
-      <WorkspaceInputBar
-        native={false}
-        block={false}
-        terminal={false}
-        cwd={null}
-        home={null}
-        assistantVisible={assistant()}
-        onMode={() => {}}
-        registry={{ chat }}
-      />
-    </>
-  ));
-  const trigger = getByRole("button", { name: "Open AI agent" });
-  expect(container.querySelector("[data-ai-input-bar]")).toBeNull();
-  fireEvent.click(trigger);
-  flush();
-  const prompt = getByLabelText("Prompt") as HTMLTextAreaElement;
-  await vi.waitFor(() => expect(document.activeElement).toBe(prompt));
-  fireEvent.input(prompt, { target: { value: "draft" } });
-  fireEvent.click(trigger);
-  flush();
-  const bar = container.querySelector("[data-ai-input-bar]");
-  expect(bar?.getAttribute("data-state")).toBe("closed");
-  expect(bar?.hasAttribute("inert")).toBe(true);
-  expect(prompt.disabled).toBe(true);
-  fireEvent.click(trigger);
-  flush();
-  expect(getByRole("textbox", { name: "Prompt" })).toBe(prompt);
-  expect(prompt.value).toBe("draft");
-  expect(chat).toHaveBeenCalledOnce();
-  expect(commands.ptyShellName).not.toHaveBeenCalled();
-});
-
-it("switches between Shell and AI in a block tab via visible controls", () => {
-  const [assistant, setAssistant] = createSignal(false);
-  const { getByRole, queryByRole } = render(() => (
+it("updates the shell component without remounting it for leaf changes", () => {
+  const [leaf, setLeaf] = createSignal(2);
+  const [ready, setReady] = createSignal(false);
+  const Pending = (p: { leafId: number }) => <span>Loading {p.leafId}</span>;
+  const Shell = (p: { leafId: number }) => (
+    <input aria-label="Shell" data-leaf={p.leafId} />
+  );
+  const ui = render(() => (
     <WorkspaceInputBar
       native={false}
       block
       terminal
+      leafId={leaf()}
+      prompt={ready() ? Shell : Pending}
       cwd={null}
       home={null}
-      assistantVisible={assistant()}
-      onMode={(mode) => setAssistant(mode === "ai")}
-      registry={{ chat: () => <textarea aria-label="Composer" /> }}
+      focused
     />
   ));
-  const shell = getByRole("button", { name: "Shell" });
-  const ai = getByRole("button", { name: "AI" });
-  expect(shell.getAttribute("aria-pressed")).toBe("true");
-  fireEvent.click(ai);
+  expect(ui.getByText("Loading 2")).toBeTruthy();
+  setReady(true);
   flush();
-  expect(ai.getAttribute("aria-pressed")).toBe("true");
-  expect(getByRole("textbox", { name: "Composer" })).toBeTruthy();
-  fireEvent.click(shell);
+  expect(ui.queryByText("Loading 2")).toBeNull();
+  const input = ui.getByLabelText("Shell");
+  input.focus();
+  setLeaf(3);
   flush();
-  expect(shell.getAttribute("aria-pressed")).toBe("true");
-  expect(queryByRole("textbox", { name: "Composer" })).toBeNull();
+  expect(ui.getByLabelText("Shell")).toBe(input);
+  expect(input.getAttribute("data-leaf")).toBe("3");
+  expect(document.activeElement).toBe(input);
 });
 
 it("resolves cwd from a focused nested leaf and falls back to tab cwd", () => {
@@ -149,24 +113,86 @@ it("resolves cwd from a focused nested leaf and falls back to tab cwd", () => {
   expect(activeTerminalCwd(undefined)).toBeNull();
 });
 
-it("keeps the block shell prompt active when an AI action opens provider settings", () => {
+it("folds away outside a block tab, but keeps what was typed", () => {
+  const [block, setBlock] = createSignal(false);
+  const [focused, setFocused] = createSignal(true);
   const ui = render(() => (
     <WorkspaceInputBar
       native={false}
-      block
+      block={block()}
+      focused={focused()}
       terminal
       leafId={2}
-      prompt={(p) => <input aria-label="Shell prompt" disabled={!p.focused} />}
+      prompt={(p) => (
+        <input aria-label="Shell prompt" data-focused={String(p.focused)} />
+      )}
       cwd={null}
       home={null}
-      assistantVisible
-      providerConfigured={false}
-      onMode={vi.fn()}
     />
   ));
-  expect(
-    (ui.getByRole("textbox", { name: "Shell prompt" }) as HTMLInputElement)
-      .disabled,
-  ).toBe(false);
-  expect(ui.queryByRole("button", { name: "AI" })).toBeNull();
+  const bar = () => ui.container.querySelector("[data-input-bar]");
+  expect(bar()).toBeNull();
+  setBlock(true);
+  flush();
+  const prompt = ui.getByLabelText("Shell prompt");
+  expect(bar()?.getAttribute("data-state")).toBe("open");
+  expect(prompt.getAttribute("data-focused")).toBe("true");
+  setFocused(false);
+  flush();
+  expect(prompt.getAttribute("data-focused")).toBe("false");
+  setBlock(false);
+  flush();
+  expect(bar()?.getAttribute("data-state")).toBe("closed");
+  expect(bar()?.hasAttribute("inert")).toBe(true);
+});
+
+it("tracks late terminal startup, replacement and the active pane", async () => {
+  const [pty, setPty] = createSignal<number>();
+  const [leaf, setLeaf] = createSignal(1);
+  let finish!: (name: string) => void;
+  vi.mocked(commands.ptySessionShell)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValueOnce("/usr/bin/fish")
+    .mockResolvedValueOnce("C:\\Windows\\pwsh.exe");
+  const view = render(() => (
+    <WorkspaceInputBar
+      native
+      terminal
+      block
+      leafId={leaf()}
+      ptyId={pty()}
+      cwd={null}
+      home={null}
+      focused
+    />
+  ));
+  flush();
+  expect(commands.ptySessionShell).not.toHaveBeenCalled();
+  expect(commands.ptyShellName).not.toHaveBeenCalled();
+  setPty(88);
+  flush();
+  setPty(89);
+  flush();
+  await view.findByText("fish");
+  finish("/bin/bash");
+  await Promise.resolve();
+  flush();
+  expect(view.queryByText("bash")).toBeNull();
+  expect(view.getByText("fish")).toBeDefined();
+  setLeaf(2);
+  setPty(90);
+  flush();
+  await view.findByText("pwsh");
+  expect(vi.mocked(commands.ptySessionShell).mock.calls).toEqual([
+    [88],
+    [89],
+    [90],
+  ]);
+  setPty(undefined);
+  flush();
+  expect(view.queryByText("pwsh")).toBeNull();
 });

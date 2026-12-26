@@ -37,7 +37,7 @@ describe("openExternalUrl", () => {
     await openExternalUrl("https://example.com", settled);
 
     expect(opener.openUrl).toHaveBeenCalledWith("https://example.com");
-    expect(settled).toHaveBeenCalledTimes(1);
+    expect(settled).toHaveBeenCalledExactlyOnceWith(true);
   });
 
   it("skips non-external URLs without touching the plugin", async () => {
@@ -46,7 +46,7 @@ describe("openExternalUrl", () => {
     await openExternalUrl("javascript:void(0)", settled);
 
     expect(opener.openUrl).not.toHaveBeenCalled();
-    expect(settled).toHaveBeenCalledTimes(1);
+    expect(settled).toHaveBeenCalledExactlyOnceWith(false);
   });
 
   it("still settles when the opener fails", async () => {
@@ -59,7 +59,7 @@ describe("openExternalUrl", () => {
       openExternalUrl("https://example.com", settled),
     ).resolves.toBeUndefined();
 
-    expect(settled).toHaveBeenCalledTimes(1);
+    expect(settled).toHaveBeenCalledExactlyOnceWith(false);
     expect(log).toHaveBeenCalledExactlyOnceWith(
       "[terax] failed to open external link:",
       error,

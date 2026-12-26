@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use tauri::http::{Request, Response};
 use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
-use crate::modules::workspace::{resolve_path, WorkspaceEnv};
+use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
 
 #[derive(Clone)]
 struct Grant {
@@ -15,6 +15,7 @@ struct Grant {
     root: PathBuf,
     directory: bool,
     workspace: WorkspaceEnv,
+    icon: Option<Arc<Mutex<File>>>,
 }
 
 #[derive(Default)]
@@ -33,7 +34,7 @@ impl AssetGrants {
         state.grants.retain(|_, grant| grant.owner != owner);
     }
 
-    fn generation(&self, owner: &str) -> u64 {
+    pub(in crate::modules) fn generation(&self, owner: &str) -> u64 {
         *self.0.lock().unwrap().generations.get(owner).unwrap_or(&0)
     }
 
@@ -53,12 +54,55 @@ impl AssetGrants {
         if !directory && media_type(&root).is_none() {
             return Err("only media files can be granted".into());
         }
+        self.insert(
+            Grant {
+                owner,
+                root,
+                directory,
+                workspace,
+                icon: None,
+            },
+            generation,
+        )
+    }
+
+    pub(in crate::modules) fn grant_icon(
+        &self,
+        registry: &WorkspaceRegistry,
+        root: PathBuf,
+        generation: u64,
+    ) -> Option<(String, String)> {
+        if !registry.is_authorized(&root) || !media_type(&root)?.starts_with("image/") {
+            return None;
+        }
+        super::read_policy::readable(&root).ok()?;
+        let file = open_icon(&root)?;
+        check_icon(&file, &root, registry).ok()?;
+        let path = super::to_canon(&root);
+        let token = self
+            .insert(
+                Grant {
+                    owner: "main".into(),
+                    root,
+                    directory: false,
+                    workspace: WorkspaceEnv::Local,
+                    icon: Some(Arc::new(Mutex::new(file))),
+                },
+                generation,
+            )
+            .ok()?;
+        Some((path, token))
+    }
+
+    fn insert(&self, grant: Grant, generation: u64) -> Result<String, String> {
         let mut state = self.0.lock().unwrap();
-        if *state.generations.get(&owner).unwrap_or(&0) != generation {
+        if *state.generations.get(&grant.owner).unwrap_or(&0) != generation {
             return Err("media view was unloaded".into());
         }
         let grants = &mut state.grants;
-        if grants.len() >= 1024 {
+        if grants.len() >= 1024
+            || (grant.icon.is_some() && grants.values().filter(|g| g.icon.is_some()).count() >= 64)
+        {
             return Err("too many active media grants".into());
         }
         let mut bytes = [0u8; 32];
@@ -67,15 +111,7 @@ impl AssetGrants {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
-        grants.insert(
-            token.clone(),
-            Grant {
-                owner,
-                root,
-                directory,
-                workspace,
-            },
-        );
+        grants.insert(token.clone(), grant);
         Ok(token)
     }
 }
@@ -122,8 +158,13 @@ pub fn serve<R: Runtime>(
     let app = context.app_handle().clone();
     let owner = context.webview_label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
-        let response = respond(&app.state::<AssetGrants>(), &owner, &request)
-            .unwrap_or_else(|_| response(403, "text/plain", Vec::new()));
+        let response = respond_for_workspace(
+            &app.state::<AssetGrants>(),
+            &app.state::<WorkspaceRegistry>(),
+            &owner,
+            &request,
+        )
+        .unwrap_or_else(|_| response(403, "text/plain", Vec::new()));
         responder.respond(response);
     });
 }
@@ -143,8 +184,9 @@ fn response(status: u16, mime: &str, body: Vec<u8>) -> Response<Vec<u8>> {
         .expect("static asset response")
 }
 
-fn respond(
+fn respond_for_workspace(
     grants: &AssetGrants,
+    registry: &WorkspaceRegistry,
     owner: &str,
     request: &Request<Vec<u8>>,
 ) -> Result<Response<Vec<u8>>, String> {
@@ -174,6 +216,16 @@ fn respond(
     )
     .decode_utf8()
     .map_err(|e| e.to_string())?;
+    if let Some(icon) = &grant.icon {
+        // Never resolve an automatic image request again. A rename or a
+        // replacement cannot transfer this grant to another object.
+        if path != super::to_canon(&grant.root) {
+            return Err("outside icon grant".into());
+        }
+        let mut file = icon.lock().map_err(|_| "icon unavailable")?;
+        let size = check_icon(&file, &grant.root, registry)?;
+        return serve_file(&mut file, &grant.root, request, size);
+    }
     let path =
         std::fs::canonicalize(resolve_path(&path, &grant.workspace)).map_err(|e| e.to_string())?;
     if grant.directory {
@@ -197,12 +249,85 @@ fn respond(
     if !within(&actual, &grant) {
         return Err("opened asset escaped its grant".into());
     }
-    let mime = media_type(&actual).ok_or("script-capable documents are not media")?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() {
         return Err("asset is not a regular file".into());
     }
-    let size = meta.len();
+    serve_file(&mut file, &actual, request, meta.len())
+}
+
+fn open_icon(path: &Path) -> Option<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(path)
+            .ok()
+    }
+    #[cfg(windows)]
+    {
+        super::local_file::open_icon(&super::to_canon(path)).ok()
+    }
+}
+
+#[cfg(windows)]
+pub(in crate::modules) fn local_icon_metadata(path: &Path) -> Option<std::fs::Metadata> {
+    // Inspect only this handle. A second path lookup could follow a new junction.
+    let path = super::to_canon(path);
+    let file = super::local_file::open(&path, &WorkspaceEnv::Local).ok()?;
+    if super::local_file::canonicalize(&file).ok()? != path {
+        return None;
+    }
+    file.metadata().ok()
+}
+
+pub(in crate::modules) fn valid_icon(meta: &std::fs::Metadata) -> bool {
+    meta.is_file() && (1..=1024 * 1024).contains(&meta.len())
+}
+
+fn check_icon(file: &File, expected: &Path, registry: &WorkspaceRegistry) -> Result<u64, String> {
+    let actual = opened_path(file)?;
+    super::read_policy::readable(&actual)?;
+    if super::to_canon(actual) != super::to_canon(expected) || !registry.is_authorized(expected) {
+        return Err("opened icon escaped its grant".into());
+    }
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !valid_icon(&meta) {
+        return Err("invalid icon file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            return Err("linked icon".into());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the file outlives the call and info is writable.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
+            || info.nNumberOfLinks != 1
+        {
+            return Err("linked icon".into());
+        }
+    }
+    Ok(meta.len())
+}
+
+fn serve_file(
+    file: &mut File,
+    actual: &Path,
+    request: &Request<Vec<u8>>,
+    size: u64,
+) -> Result<Response<Vec<u8>>, String> {
+    let mime = media_type(actual).ok_or("script-capable documents are not media")?;
     let range = request
         .headers()
         .get("Range")
@@ -326,6 +451,117 @@ mod tests {
             .unwrap()
     }
 
+    fn respond(
+        grants: &AssetGrants,
+        owner: &str,
+        request: &Request<Vec<u8>>,
+    ) -> Result<Response<Vec<u8>>, String> {
+        respond_for_workspace(grants, &WorkspaceRegistry::default(), owner, request)
+    }
+
+    #[test]
+    fn icon_grants_pin_one_file_and_recheck_size_owner_and_workspace() {
+        let temp = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let registry = WorkspaceRegistry::default();
+        let parent = registry.authorize(other.path()).unwrap();
+        let root = registry.authorize_derived(temp.path(), &parent).unwrap();
+        let image = root.join("icon.png");
+        let sibling = root.join("logo.png");
+        std::fs::write(&image, b"initial").unwrap();
+        std::fs::write(&sibling, b"sibling").unwrap();
+        let grants = AssetGrants::default();
+        let (path, token) = grants.grant_icon(&registry, image.clone(), 0).unwrap();
+        assert_eq!(path, super::super::to_canon(&image));
+        let read = |owner: &str, path: &Path| {
+            respond_for_workspace(&grants, &registry, owner, &request(path, &token))
+        };
+        assert!(read("other", &image).is_err());
+        assert!(read("main", &sibling).is_err());
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| read("main", &image).unwrap());
+            assert_eq!(read("main", &image).unwrap().body(), b"initial");
+            assert_eq!(other.join().unwrap().body(), b"initial");
+        });
+        std::fs::File::create(&image)
+            .unwrap()
+            .set_len(1024 * 1024 + 1)
+            .unwrap();
+        assert!(read("main", &image).is_err());
+        std::fs::write(&image, b"initial").unwrap();
+        std::fs::rename(&image, root.join("moved.png")).unwrap();
+        std::fs::write(&image, b"replacement").unwrap();
+        assert!(read("main", &image).is_err());
+        let (_, new) = grants.grant_icon(&registry, image.clone(), 0).unwrap();
+        assert!(registry.revoke_derived(&root));
+        assert!(respond_for_workspace(&grants, &registry, "main", &request(&image, &new)).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn icon_read_handle_refuses_a_junction_inserted_after_discovery() {
+        use std::os::windows::process::CommandExt;
+        let temp = tempfile::tempdir().unwrap();
+        // The folder for temporary files can have a shortened name.
+        let root = crate::modules::git::utils::plain_path(&temp.path().canonicalize().unwrap());
+        let public = root.join("public");
+        let target = root.join("moved");
+        let icon = public.join("favicon.ico");
+        std::fs::create_dir(&public).unwrap();
+        std::fs::write(&icon, b"fixture").unwrap();
+        assert!(local_icon_metadata(&icon).unwrap().is_file());
+        let mut data = Vec::new();
+        open_icon(&icon).unwrap().read_to_end(&mut data).unwrap();
+        assert_eq!(data, b"fixture");
+        std::fs::rename(&public, &target).unwrap();
+        for path in [&public, &target] {
+            assert!(!path.to_str().unwrap().contains(['%', '"', '\r', '\n']));
+        }
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/D", "/V:OFF", "/C"])
+            .raw_arg(format!(
+                "mklink /J \"{}\" \"{}\"",
+                public.display(),
+                target.display()
+            ))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        // The open itself must refuse traversal, before any post-open checks.
+        assert!(open_icon(&icon).is_none());
+        assert!(local_icon_metadata(&icon).is_none());
+        std::fs::remove_dir(public).unwrap();
+    }
+
+    #[test]
+    fn icon_grants_reject_protected_paths_links_and_expired_pages() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = WorkspaceRegistry::default();
+        let root = registry.authorize(temp.path()).unwrap();
+        let grants = AssetGrants::default();
+        let private = root.join(".ssh");
+        std::fs::create_dir(&private).unwrap();
+        let secret = private.join("icon.png");
+        std::fs::write(&secret, b"fixture").unwrap();
+        assert!(grants.grant_icon(&registry, secret.clone(), 0).is_none());
+        let alias = root.join("logo.png");
+        std::fs::hard_link(&secret, &alias).unwrap();
+        assert!(grants.grant_icon(&registry, alias, 0).is_none());
+        #[cfg(unix)]
+        {
+            let link = root.join("public");
+            std::os::unix::fs::symlink(&private, &link).unwrap();
+            assert!(grants
+                .grant_icon(&registry, link.join("icon.png"), 0)
+                .is_none());
+        }
+        let image = root.join("icon.png");
+        std::fs::write(&image, b"ok").unwrap();
+        grants.revoke_owner("main");
+        assert!(grants.grant_icon(&registry, image, 0).is_none());
+        assert!(grants.0.lock().unwrap().grants.is_empty());
+    }
+
     #[test]
     fn revocation_invalidates_queued_grants_but_allows_the_new_page() {
         let dir = tempfile::tempdir().unwrap();
@@ -356,6 +592,7 @@ mod tests {
             root: PathBuf::from("/repo�"),
             directory: true,
             workspace: WorkspaceEnv::Local,
+            icon: None,
         };
         assert!(!within(
             Path::new(std::ffi::OsStr::from_bytes(b"/repo\xff/private.png")),

@@ -1,9 +1,9 @@
+import { newestText, splitsSurrogatePair } from "@/features/terminal/lib/utf16";
+
 const MAX_LINES = 300;
 const MAX_CHARS = 24_000;
 const HEAD_LINES = 60;
 
-// Keeps head + tail so the AI sees both the command start (errors often print
-// early) and the final result, without flooding the context with build noise.
 export function capAttachOutput(
   text: string,
   maxLines = MAX_LINES,
@@ -18,8 +18,9 @@ export function capAttachOutput(
     out = [...head, `[... ${dropped} lines truncated ...]`, ...tail].join("\n");
   }
   if (out.length > maxChars) {
-    const head = out.slice(0, Math.floor(maxChars * 0.25));
-    const tail = out.slice(out.length - Math.floor(maxChars * 0.75));
+    const end = Math.floor(maxChars * 0.25);
+    const head = out.slice(0, splitsSurrogatePair(out, end) ? end - 1 : end);
+    const tail = newestText(out, Math.floor(maxChars * 0.75));
     out = `${head}\n[... output truncated ...]\n${tail}`;
   }
   return out;

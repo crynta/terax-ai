@@ -63,6 +63,8 @@ impl ToolHost for Host {
                     files.insert(path, text(&content));
                     return Ok(Value::Null);
                 }
+                HostRequest::ListDirectory { .. } => "read_dir",
+                HostRequest::CreateDirectory { .. } => "mkdir",
                 HostRequest::Grep { .. } => "grep",
                 HostRequest::Glob { .. } => "glob",
                 HostRequest::ShellRun { .. } => "run",
@@ -802,6 +804,57 @@ async fn long_line_continuation_resumes_on_a_utf8_boundary() {
         .await,
         "UTF-8 boundary",
     );
+}
+
+#[tokio::test]
+async fn file_tools_report_the_utf8_size_of_the_resulting_file() {
+    let host = Host::default();
+    let ctx = context();
+    let input = json!({"path":"a.txt","content":"café\n東京"});
+    let write = run(&host, &ctx, "write_file", input).await;
+    assert_eq!(write["bytesWritten"], "café\n東京".len());
+
+    run(&host, &ctx, "read_file", json!({"path":"a.txt"})).await;
+    let edit = json!({"path":"a.txt","old_string":"東京","new_string":"Zürich"});
+    let result = run(&host, &ctx, "edit", edit).await;
+    assert_eq!(result["bytesWritten"], "café\nZürich".len());
+
+    let batch = json!({"path":"a.txt","edits":[
+        {"old_string":"café","new_string":"thé"},
+        {"old_string":"Zürich","new_string":"Montréal"}
+    ]});
+    let result = run(&host, &ctx, "multi_edit", batch).await;
+    assert_eq!(result["bytesWritten"], "thé\nMontréal".len());
+    assert_eq!(
+        host.files.lock().unwrap()["/project/a.txt"]["content"],
+        "thé\nMontréal"
+    );
+}
+
+#[tokio::test]
+async fn directory_tools_list_entries_and_only_create_an_approved_plan() {
+    let host = Host::default();
+    let mut ctx = context();
+    let entries = json!([{"name":"src","kind":"dir"},{"name":"a.txt","kind":"file"}]);
+    configured(&host, "read_dir", entries.clone());
+    let listing = run(&host, &ctx, "list_directory", json!({"path":"/project"})).await;
+    assert_eq!(listing, json!({"path":"/project","entries":entries}));
+
+    ctx.plan_mode = true;
+    let input = json!({"path":"src/new"});
+    let result = run(&host, &ctx, "create_directory", input).await;
+    assert_eq!(result["queued_for_plan_review"], true);
+    assert!(result.get("bytesWritten").is_none());
+    let plan = ctx.state.pending_plan().await;
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].path, "/project/src/new");
+    assert_eq!(host.seen.lock().unwrap().as_slice(), ["read_dir"]);
+    let (_token, cancel) = watch::channel(false);
+    apply_plan(&host, &ctx, &plan[0].id, true, cancel)
+        .await
+        .unwrap();
+    assert_eq!(host.seen.lock().unwrap().as_slice(), ["read_dir", "mkdir"]);
+    assert!(ctx.state.pending_plan().await.is_empty());
 }
 
 #[tokio::test]

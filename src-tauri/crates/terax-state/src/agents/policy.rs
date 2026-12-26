@@ -5,7 +5,6 @@ use specta::Type;
 
 const COOLDOWN_MS: u64 = 2_000;
 const MAX_RECENT: usize = 64;
-const MAX_HISTORY: usize = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -27,7 +26,6 @@ pub enum AgentSource {
 pub enum NotificationDelivery {
     Native,
     Toast,
-    Bell,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -61,7 +59,7 @@ pub struct NotificationTarget {
     pub leaf_id: u32,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct NotificationIntent {
     pub target: NotificationTarget,
     pub title: String,
@@ -103,7 +101,6 @@ pub struct AgentNotification {
     pub target: NotificationTarget,
     pub id: String,
     pub at: u64,
-    pub read: bool,
     pub title: String,
     pub body: Option<String>,
 }
@@ -122,7 +119,6 @@ impl NotificationEffect {
             && match self.delivery {
                 NotificationDelivery::Native => native_requested,
                 NotificationDelivery::Toast => true,
-                NotificationDelivery::Bell => false,
             }
     }
 
@@ -137,7 +133,6 @@ impl NotificationEffect {
 #[derive(Default)]
 pub struct NotificationState {
     recent: VecDeque<(NotificationTarget, u64)>,
-    history: VecDeque<AgentNotification>,
     sequence: u64,
 }
 
@@ -163,18 +158,13 @@ impl NotificationState {
             target: intent.target,
             id: format!("n{}", self.sequence),
             at: now,
-            read: false,
             title: intent.title,
             body: intent.body,
         };
-        if self.history.len() == MAX_HISTORY {
-            self.history.pop_back();
-        }
-        self.history.push_front(notification.clone());
         Some(NotificationEffect {
             notification,
             delivery,
-            sound: settings.sound && delivery != NotificationDelivery::Bell,
+            sound: settings.sound,
         })
     }
 
@@ -195,33 +185,14 @@ impl NotificationState {
         self.recent.push_back((target.clone(), now));
         true
     }
-
-    pub fn history(&self) -> &VecDeque<AgentNotification> {
-        &self.history
-    }
-
-    pub fn mark_all_read(&mut self) -> bool {
-        let mut changed = false;
-        for entry in &mut self.history {
-            changed |= !entry.read;
-            entry.read = true;
-        }
-        changed
-    }
-
-    pub fn clear(&mut self) -> bool {
-        let changed = !self.history.is_empty();
-        self.history.clear();
-        changed
-    }
 }
 
 fn delivery(focus: NotificationFocus, allow_toast: bool) -> Option<NotificationDelivery> {
     match (focus.focused, focus.visible, allow_toast) {
-        (true, true, _) => None,
+        // A finished session off screen gets its line in For you, not an alert.
+        (true, true, _) | (true, false, false) => None,
         (false, _, _) => Some(NotificationDelivery::Native),
         (true, false, true) => Some(NotificationDelivery::Toast),
-        (true, false, false) => Some(NotificationDelivery::Bell),
     }
 }
 
