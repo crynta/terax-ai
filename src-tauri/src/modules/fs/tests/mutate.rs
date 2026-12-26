@@ -93,21 +93,24 @@ fn move_reports_conflict_without_changing_either_file() {
 
 #[cfg(unix)]
 #[test]
-fn move_treats_a_broken_destination_symlink_as_a_conflict() {
+fn rename_and_move_treat_a_broken_destination_symlink_as_a_conflict() {
     let dir = tempfile::tempdir().unwrap();
     let from = dir.path().join("from.txt");
     let to = dir.path().join("to.txt");
     std::fs::write(&from, b"from").unwrap();
     std::os::unix::fs::symlink(dir.path().join("missing"), &to).unwrap();
 
+    assert!(rename(&from, &to).unwrap_err().contains("already exists"));
     let result = move_path(dir.path(), &from, &to, None).unwrap();
 
     assert!(conflict(result).0);
     assert_eq!(std::fs::read(from).unwrap(), b"from");
-    assert!(std::fs::symlink_metadata(to)
-        .unwrap()
-        .file_type()
-        .is_symlink());
+    let renamed = dir.path().join("To.txt");
+    rename(&to, &renamed).unwrap();
+    assert_eq!(
+        std::fs::read_link(renamed).unwrap(),
+        dir.path().join("missing")
+    );
 }
 
 #[test]
@@ -194,6 +197,52 @@ fn move_refuses_to_replace_a_directory() {
     assert!(!conflict(result).0);
     assert_eq!(std::fs::read(from.join("new.txt")).unwrap(), b"new");
     assert_eq!(std::fs::read(to.join("old.txt")).unwrap(), b"old");
+}
+
+#[test]
+fn rename_changes_directory_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("docs");
+    std::fs::create_dir(&from).unwrap();
+    rename(&from, &dir.path().join("Docs")).unwrap();
+    assert_eq!(
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .file_name(),
+        "Docs"
+    );
+}
+
+#[test]
+fn move_keeps_distinct_hard_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("original");
+    let to = dir.path().join("link");
+    std::fs::write(&from, b"payload").unwrap();
+    std::fs::hard_link(&from, &to).unwrap();
+    conflict(move_path(dir.path(), &from, &to, None).unwrap());
+    assert!(from.exists() && to.exists());
+}
+
+#[test]
+fn move_allows_a_case_only_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("notes.md");
+    let to = dir.path().join("Notes.md");
+    std::fs::write(&from, b"payload").unwrap();
+
+    let result = move_path(dir.path(), &from, &to, None).unwrap();
+
+    assert_eq!(result, FsMoveResult::Moved);
+    assert_eq!(std::fs::read(&to).unwrap(), b"payload");
+    let names: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["Notes.md"]);
 }
 
 #[test]
