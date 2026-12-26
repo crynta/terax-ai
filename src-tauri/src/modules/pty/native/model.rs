@@ -8,7 +8,11 @@ use serde_json::{json, Value};
 use terax_vt::{render::Cursor, Cell, RenderBridge, Search, Terminal, TerminalEvent};
 
 use super::{NativeFailure, NativeIntent, SearchDirection};
-use crate::modules::pty::{queue::OutputQueue, terminal_colors::TerminalColors};
+use crate::modules::pty::{
+    queue::OutputQueue,
+    terminal_colors::TerminalColors,
+    voice_key::{asks, Screen, PILE},
+};
 
 const DEFAULT_SCROLLBACK: usize = 10_000;
 const MAX_CELLS: usize = 256 * 1024;
@@ -122,17 +126,28 @@ impl NativeModel {
         Ok(())
     }
 
-    pub fn feed(&mut self, bytes: &[u8], output: &OutputQueue) -> Vec<u8> {
-        self.terminal.write(bytes);
+    #[cfg(test)]
+    pub fn feed(&mut self, mut bytes: &[u8], output: &OutputQueue) -> Vec<u8> {
+        let mut all = Vec::new();
+        while !bytes.is_empty() {
+            let (n, reply) = self.feed_step(bytes, output);
+            all.extend(reply);
+            bytes = &bytes[n..];
+        }
+        all
+    }
+
+    pub fn feed_step(&mut self, bytes: &[u8], output: &OutputQueue) -> (usize, Vec<u8>) {
+        let consumed = self.terminal.write_step(bytes);
         let now = Instant::now();
         let was_held = self.held_until.is_some();
         let replies = self.take_effects(output, now);
         if was_held || self.held_until.is_some() {
             self.dirty(output, now);
         } else {
-            output.dirty_native_output(now, bytes.len());
+            output.dirty_native_output(now, consumed);
         }
-        replies
+        (consumed, replies)
     }
 
     pub fn collect_effects(&mut self, output: &OutputQueue) -> Vec<u8> {
@@ -379,6 +394,36 @@ impl NativeModel {
         Ok(None)
     }
 
+    pub fn claude_screen(&self) -> Result<Screen, NativeFailure> {
+        let (cols, rows) = self.size;
+        let (_, history) = self
+            .terminal
+            .scroll_position()
+            .map_err(NativeFailure::fault)?;
+        let (column, row) = self
+            .terminal
+            .cursor_position()
+            .map_err(NativeFailure::fault)?;
+        let read = |from: usize, to: usize, left: u16, right: u16| {
+            self.read_text(
+                Cell {
+                    row: (history + from) as u32,
+                    col: left,
+                },
+                Cell {
+                    row: (history + to) as u32,
+                    col: right,
+                },
+                true,
+            )
+        };
+        let (last, row) = (usize::from(rows).saturating_sub(1), usize::from(row));
+        Ok(Screen {
+            asks: asks(&read(last.saturating_sub(40), last, 0, cols - 1)?),
+            piled: column >= PILE && read(row, row, column - PILE, column - 1)?.trim().is_empty(),
+        })
+    }
+
     fn read_text(
         &self,
         start: Cell,
@@ -491,6 +536,7 @@ impl NativeModel {
                 .as_ref()
                 .is_none_or(|(_, previous)| *previous != metadata);
         let render_changed = frame.full_damage
+            || !frame.images.is_empty()
             || !frame.damaged_rows.is_empty()
             || frame.glyph_start != frame.glyphs.len()
             || frame.links_reset
@@ -517,7 +563,7 @@ impl NativeModel {
                 bytes[length_offset..length_offset + 4]
                     .copy_from_slice(&metadata_len.to_le_bytes());
             }
-            if bytes.len() > MAX_FRAME {
+            if bytes.len() - frame.images.len() > MAX_FRAME || bytes.len() > 116 * 1024 * 1024 {
                 return Err("Native terminal frame exceeds the wire limit".into());
             }
             let frame_len = bytes.len() as u32;

@@ -1,6 +1,5 @@
 import {
   commands,
-  type GitBranchEntry_Serialize,
   type GitChangedFile_Serialize,
   type OpenTab_Deserialize,
   type ScmSummary_Serialize,
@@ -8,43 +7,47 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { notifyRepositoryChanged, requestFileRefresh } from "@/core/gitChanges";
-import { IS_MAC, IS_WINDOWS } from "@/core/platform";
+import { IS_MAC } from "@/core/platform";
 import { useStateStreamToken, useTopic } from "@/core/state";
+import { PullSection } from "@/features/github/PullSection";
 import { ScmTooltip } from "@/features/source-control/ScmTooltip";
 import { Button } from "@/ui/button";
-import { Checkbox } from "@/ui/checkbox";
 import { AlertDialog } from "@/ui/dialog";
+import { EmptyState } from "@/ui/EmptyState";
 import { Icon } from "@/ui/Icon";
-import { MenuItem, MenuLabel, MenuSeparator } from "@/ui/menu-items";
+import { MenuItem, MenuSeparator } from "@/ui/menu-items";
 import { DropdownMenu } from "@/ui/menu-popup";
 import { Spinner } from "@/ui/spinner";
 import { Textarea } from "@/ui/textarea";
 import {
   AiContentGenerator02Icon,
-  ArrowDown01Icon,
-  ArrowRight01Icon,
-  ArrowUp01Icon,
-  CheckmarkCircle01Icon,
-  Download01Icon,
-  Folder01Icon,
+  ArrowDown02Icon,
+  ArrowUp02Icon,
   FolderCloudIcon,
-  FolderGitTwoIcon,
   GitBranchIcon,
+  GitMergeIcon,
+  MoreHorizontalIcon,
+  PencilEdit02Icon,
+  PinIcon,
+  PinOffIcon,
   Refresh01Icon,
+  Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import {
+  createEffect,
   createMemo,
   createSignal,
-  createUniqueId,
-  For,
   Match,
   onCleanup,
   Show,
   Switch,
   untrack,
 } from "solid-js";
-import { ChangedFiles, fileName } from "./ChangedFiles";
+import { BranchPicker } from "./BranchPicker";
+import { ChangedFiles, conflicted } from "./ChangedFiles";
+import { RecentCommits } from "./RecentCommits";
 import { HunkDialog, type HunkTarget } from "./HunkDialog";
+import { WORK } from "./section";
 
 type Props = {
   visible?: boolean;
@@ -58,9 +61,10 @@ type Props = {
   onNavigateToPath?(path: string): void;
   onOpenFile?(path: string): void;
   onOpenDiff(
-    tab: Extract<OpenTab_Deserialize, { kind: "gitDiff" }>,
+    tab: Extract<OpenTab_Deserialize, { kind: "gitDiff" | "gitCommitFile" }>,
   ): void | Promise<void>;
   onOpenHistory?(): void | Promise<void>;
+  onReview?(): void;
   generateCommitMessage?(
     repo: string,
     workspace: WorkspaceEnv | null,
@@ -73,21 +77,27 @@ function PanelCenter(props: {
   onRetry?: () => void;
 }) {
   return (
-    <div class="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-xs text-muted-foreground">
-      <span class="font-medium text-foreground">{props.title}</span>
-      <Show when={props.body}>
-        <p>{props.body}</p>
-      </Show>
+    <EmptyState icon={GitBranchIcon} title={props.title} text={props.body}>
       <Show when={props.onRetry}>
         {(retry) => (
-          <Button size="sm" onClick={() => retry()()}>
-            Retry
+          <Button size="xs" variant="secondary" onClick={() => retry()()}>
+            Try again
           </Button>
         )}
       </Show>
-    </div>
+    </EmptyState>
   );
 }
+
+const Reading = () => (
+  <div
+    role="status"
+    aria-label="Reading the repository"
+    class="flex flex-1 items-center justify-center text-muted-foreground"
+  >
+    <Spinner class="size-4" />
+  </div>
+);
 
 type Draft = {
   repoId: string;
@@ -158,29 +168,25 @@ export function SourceControlPanel(props: Props) {
   return (
     <Show when={props.visible !== false}>
       <aside
-        class="flex h-full min-w-0 flex-col [contain:layout_style]"
+        class="flex h-full min-w-0 flex-col overflow-hidden [contain:layout_style]"
         aria-label="Source control"
       >
         <Show
           when={props.topics}
           keyed
           fallback={
-            <PanelCenter
-              title={
-                props.openError
-                  ? "Source control error"
-                  : props.topics === undefined
-                    ? "Loading repository"
-                    : "No repository"
-              }
-              body={
-                props.openError ??
-                (props.topics === null
-                  ? "The active workspace is not inside a Git repository."
-                  : undefined)
-              }
-              onRetry={props.openError ? props.onRetry : undefined}
-            />
+            <Show
+              when={props.openError || props.topics === null}
+              fallback={<Reading />}
+            >
+              <PanelCenter
+                title={
+                  props.openError ? "Git did not answer" : "No repository here"
+                }
+                body={props.openError}
+                onRetry={props.openError ? props.onRetry : undefined}
+              />
+            </Show>
           }
         >
           {(topics) => (
@@ -207,6 +213,38 @@ export function SourceControlPanel(props: Props) {
 
 type Feedback = { kind: "success" | "error"; text: string };
 type RepoAction = { busy?: string; feedback?: Feedback };
+
+/** The other side, one click away. The busy one says so itself. */
+function Remote(props: {
+  label: string;
+  count?: number;
+  icon: typeof ArrowUp02Icon;
+  main: boolean;
+  disabled: boolean;
+  onClick(): void;
+}) {
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant={props.main ? "default" : "secondary"}
+      class="h-7 gap-1 px-2.5 text-xs font-medium tabular-nums"
+      aria-label={
+        props.count
+          ? `${props.label} ${props.count} ${props.count === 1 ? "commit" : "commits"}`
+          : props.label
+      }
+      disabled={props.disabled}
+      onClick={props.onClick}
+    >
+      <Icon icon={props.icon} size={13} strokeWidth={2} />
+      {props.label}
+      <Show when={props.count}>
+        <span class="opacity-70">{props.count}</span>
+      </Show>
+    </Button>
+  );
+}
 
 function RepositoryPanel(props: {
   panel: Props;
@@ -256,16 +294,11 @@ function RepositoryPanel(props: {
     });
   const busy = () => props.action?.busy;
   const feedback = () => props.action?.feedback;
-  const repoLabel = () =>
-    fileName(repo(), IS_WINDOWS && workspace()?.kind !== "wsl");
   const [discard, setDiscard] =
     createSignal<readonly GitChangedFile_Serialize[]>();
   const [hunkTarget, setHunkTarget] = createSignal<HunkTarget>();
-  const [branches, setBranches] = createSignal<GitBranchEntry_Serialize[]>();
-  const [branchError, setBranchError] = createSignal<string>();
-  const amendId = createUniqueId();
+  let work: HTMLDivElement | undefined;
   let active = true;
-  let branchRequest = 0;
   onCleanup(() => {
     active = false;
   });
@@ -315,14 +348,24 @@ function RepositoryPanel(props: {
     });
   }
 
+  const staged = () => !!summary()?.stagedCount;
+  /** Staging a file with a conflict would call it solved. */
+  const conflict = () => files().some(conflicted);
+  /** With nothing staged a commit takes everything, as its button says. */
+  const canCommitAll = () =>
+    !staged() && !!files().length && !conflict() && !summary()?.truncated;
   const canCommit = () =>
-    !busy() && (amend() || (!!summary()?.stagedCount && !!message().trim()));
+    !busy() &&
+    (amend() || ((staged() || canCommitAll()) && !!message().trim()));
   const canGenerate = () =>
-    !busy() && !!summary()?.stagedCount && !!panel().generateCommitMessage;
+    !busy() && staged() && !!panel().generateCommitMessage;
+  const hasForm = () => !!files().length || amend() || !!message();
   const commitHint = () => {
     if (busy()) return "Wait for the current Git action to finish.";
-    if (!amend() && !summary()?.stagedCount)
-      return "Stage changes to enable commit.";
+    if (!amend() && !staged()) {
+      if (conflict()) return "Resolve the conflicts first.";
+      if (!canCommitAll()) return "Stage changes to enable commit.";
+    }
     if (!amend() && !message().trim())
       return "Enter a commit message to enable commit.";
     return `Commit with ${IS_MAC ? "⌘↩" : "Ctrl+Enter"}.`;
@@ -363,9 +406,12 @@ function RepositoryPanel(props: {
     const isAmend = amend();
     const text = message().trim();
     const submitted = draft();
+    const everything =
+      isAmend || staged() ? [] : files().map(({ path }) => path);
     void runMutation(
       isAmend ? "Amending…" : "Committing…",
       async (root, env) => {
+        if (everything.length) await commands.gitStage(root, everything, env);
         const result = await commands.gitCommit(
           root,
           isAmend ? { amend: text } : text,
@@ -383,26 +429,34 @@ function RepositoryPanel(props: {
 
   const hasUpstream = () => !!summary()?.upstream;
   const diverged = () => !!summary()?.ahead && !!summary()?.behind;
-  const pullHint = () => {
-    if (busy() === "Pulling…") return "Pulling…";
-    if (diverged()) return "Branch diverged — resolve in terminal";
-    if (!hasUpstream()) return "No upstream configured";
-    const behind = summary()?.behind ?? 0;
-    if (!behind) return "Already up to date";
-    return `Pull ${behind} ${behind === 1 ? "commit" : "commits"} (fast-forward)`;
-  };
-  const pushHint = () => {
-    const status = summary();
-    if (busy()) return "Wait for the current Git action to finish.";
-    if (status?.isDetached) return "Switch to a branch to push.";
-    if (!status?.upstream)
-      return "Configure or publish this branch in the terminal to enable push.";
-    if (status.behind > 0)
-      return "Pull remote changes before pushing local commits.";
-    if (status.ahead === 0)
-      return `No local commits to push to ${status.upstream}.`;
-    return `Pushes to ${status.upstream}.`;
-  };
+  const upToDate = () =>
+    hasUpstream() && !summary()?.ahead && !summary()?.behind;
+  const behind = () => !!summary()?.behind && !diverged();
+  const ahead = () =>
+    hasUpstream() &&
+    !!summary()?.ahead &&
+    !diverged() &&
+    !summary()?.isDetached;
+  const canPull = () => !busy() && behind();
+  const canPush = () => !busy() && ahead();
+  /** A branch nobody else has yet, in a repository with another side. */
+  const [remote, setRemote] = createSignal(false);
+  createEffect(
+    () =>
+      !!summary()?.branch &&
+      !summary()?.isDetached &&
+      !hasUpstream() &&
+      !files().length,
+    (alone) => {
+      if (alone)
+        commands.gitRemoteUrl(topics.repoRoot, null, untrack(workspace)).then(
+          (url) => active && setRemote(!!url),
+          () => {},
+        );
+    },
+  );
+  const unpublished = () =>
+    remote() && !hasUpstream() && !!summary()?.branch && !summary()?.isDetached;
   function fetchRemote() {
     void props.run("Fetching…", async () => {
       await commands.gitFetch(repo(), workspace());
@@ -418,12 +472,13 @@ function RepositoryPanel(props: {
   function push() {
     const upstream = summary()?.upstream;
     void props.run("Pushing…", async () => {
-      const result = await commands.gitPush(repo(), null, workspace());
-      return result.pushed
-        ? upstream
-          ? `Pushed to ${upstream}`
-          : "Push completed"
-        : "Nothing to push";
+      const result = await commands.gitPush(
+        repo(),
+        upstream ? null : true,
+        workspace(),
+      );
+      if (!upstream) return `Published to ${result.remote}/${result.branch}`;
+      return result.pushed ? `Pushed to ${upstream}` : "Nothing to push";
     });
   }
   function refresh() {
@@ -452,30 +507,6 @@ function RepositoryPanel(props: {
     ).catch(reportOpenError);
   }
 
-  function openBranches() {
-    const id = ++branchRequest;
-    setBranches(undefined);
-    setBranchError(undefined);
-    void commands.gitListBranches(repo(), workspace()).then(
-      (result) => {
-        if (active && id === branchRequest) setBranches(result.branches);
-      },
-      (error) => {
-        if (active && id === branchRequest) setBranchError(String(error));
-      },
-    );
-  }
-
-  const localBranches = createMemo(
-    () => branches()?.filter((entry) => entry.kind === "local") ?? [],
-  );
-  const worktrees = createMemo(
-    () => branches()?.filter((entry) => entry.kind === "worktree") ?? [],
-  );
-  const branchLabel =
-    "text-[10.5px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/85";
-  const branchItem = "cursor-pointer gap-2 text-[12px]";
-
   const status = createMemo<Feedback | undefined>(() => {
     const local = feedback();
     if (local?.kind === "error") return local;
@@ -485,477 +516,381 @@ function RepositoryPanel(props: {
 
   return (
     <>
-      <header class="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 pb-2.5 pt-3">
-        <div class="flex min-w-0 items-center gap-1.5">
-          <DropdownMenu
-            class="w-56"
-            align="start"
-            onOpen={openBranches}
-            trigger={({ id, triggerId, open, toggle, onKeyDown }) => (
-              <button
-                id={triggerId}
-                type="button"
-                aria-haspopup="menu"
-                aria-expanded={open() ? "true" : "false"}
-                aria-controls={open() ? id : undefined}
-                aria-label="Switch branch"
-                title={repo()}
-                disabled={!!busy()}
-                class="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md bg-foreground/5 px-2 py-1 text-[11.5px] font-medium leading-none hover:bg-foreground/10"
-                onClick={toggle}
-                onKeyDown={onKeyDown}
-              >
-                <Icon
-                  icon={FolderGitTwoIcon}
-                  size={12}
-                  class="shrink-0 text-muted-foreground"
-                />
-                <span class="max-w-22 truncate">{repoLabel()}</span>
-                <span class="text-muted-foreground/60">/</span>
-                <span class="max-w-24 truncate">
-                  {summary()?.branch || "Loading"}
-                </span>
-              </button>
-            )}
-          >
-            {() => (
-              <>
-                <MenuLabel class={branchLabel}>Repository</MenuLabel>
-                <div
-                  class="truncate px-2 pb-1.5 text-[11px] text-muted-foreground"
-                  title={repo()}
-                >
-                  {repo()}
-                </div>
-                <Show when={panel().fixed && panel().onFollowRepositoryContext}>
-                  <MenuItem
-                    class={branchItem}
-                    onSelect={() => panel().onFollowRepositoryContext?.()}
-                  >
-                    Follow Active Context
-                  </MenuItem>
-                </Show>
-                <Show when={!panel().fixed && panel().onPinRepository}>
-                  <MenuItem
-                    class={branchItem}
-                    onSelect={() => panel().onPinRepository?.(repo())}
-                  >
-                    Pin Repository
-                  </MenuItem>
-                </Show>
-                <MenuSeparator />
-                <Switch>
-                  <Match when={branchError()}>
-                    <div class="px-3 py-3 text-[11px] leading-snug text-destructive">
-                      {branchError()}
-                    </div>
-                  </Match>
-                  <Match when={!branches()}>
-                    <div class="flex items-center gap-2 px-3 py-3 text-[11px] text-muted-foreground">
-                      <Spinner class="size-3" />
-                      Loading branches…
-                    </div>
-                  </Match>
-                  <Match when={!branches()?.length}>
-                    <div class="px-3 py-3 text-[11px] text-muted-foreground">
-                      No branches found.
-                    </div>
-                  </Match>
-                  <Match when={branches()}>
-                    <Show when={localBranches().length}>
-                      <MenuLabel class={branchLabel}>Local Branches</MenuLabel>
-                      <fieldset class="min-w-0" aria-label="Local Branches">
-                        <For
-                          each={localBranches()}
-                          keyed={(entry) => entry.name}
-                        >
-                          {(entry) => (
-                            <MenuItem
-                              class={branchItem}
-                              kind="radio"
-                              checked={entry().isHead}
-                              disabled={entry().isHead || !!busy()}
-                              onSelect={() => {
-                                const name = entry().name;
-                                void runMutation(
-                                  "Checking out…",
-                                  async (root, env) => {
-                                    await commands.gitCheckoutBranch(
-                                      root,
-                                      name,
-                                      env,
-                                    );
-                                    return `Checked out ${name}`;
-                                  },
-                                );
-                              }}
-                            >
-                              <span class="min-w-0 flex-1 truncate">
-                                {entry().name}
-                              </span>
-                            </MenuItem>
-                          )}
-                        </For>
-                      </fieldset>
-                    </Show>
-                    <Show when={worktrees().length}>
-                      <Show when={localBranches().length}>
-                        <MenuSeparator />
-                      </Show>
-                      <MenuLabel class={branchLabel}>Worktrees</MenuLabel>
-                      <fieldset class="min-w-0" aria-label="Worktrees">
-                        <For
-                          each={worktrees()}
-                          keyed={(entry) => entry.worktreePath ?? entry.name}
-                        >
-                          {(entry) => (
-                            <MenuItem
-                              class={branchItem}
-                              label={entry().name}
-                              disabled={
-                                !panel().onNavigateToPath ||
-                                !entry().worktreePath
-                              }
-                              onSelect={() => {
-                                const path = entry().worktreePath;
-                                if (path) panel().onNavigateToPath?.(path);
-                              }}
-                            >
-                              <Icon
-                                icon={Folder01Icon}
-                                size={14}
-                                strokeWidth={1.5}
-                                class="shrink-0 text-muted-foreground"
-                              />
-                              <span class="flex min-w-0 flex-col">
-                                <span class="truncate">{entry().name}</span>
-                                <Show when={entry().worktreePath}>
-                                  <span class="truncate text-[10px] text-muted-foreground">
-                                    {entry().worktreePath}
-                                  </span>
-                                </Show>
-                              </span>
-                            </MenuItem>
-                          )}
-                        </For>
-                      </fieldset>
-                    </Show>
-                  </Match>
-                </Switch>
-              </>
-            )}
-          </DropdownMenu>
-          <Show when={summary()?.ahead}>
-            {(count) => (
-              <span
-                title="Commits ahead"
-                class="flex items-center rounded-md border border-border/60 px-1 py-0.5 text-[10px] text-muted-foreground"
-              >
-                <Icon icon={ArrowUp01Icon} size={9} />
-                {count()}
-              </span>
-            )}
-          </Show>
-          <Show when={summary()?.behind}>
-            {(count) => (
-              <span
-                title="Commits behind"
-                class="flex items-center rounded-md border border-border/60 px-1 py-0.5 text-[10px] text-muted-foreground"
-              >
-                <Icon icon={ArrowDown01Icon} size={9} />
-                {count()}
-              </span>
-            )}
-          </Show>
+      <header class="flex h-10 shrink-0 items-center gap-1 border-b border-border/40 px-2">
+        <div class="flex min-w-0 flex-1 items-center gap-1.5">
+          <BranchPicker
+            repo={repo()}
+            env={workspace()}
+            branch={summary()?.branch}
+            busy={!!busy()}
+            mutate={runMutation}
+            onOpen={panel().onNavigateToPath}
+          />
           <Show when={summary()?.isDetached}>
             <span class="rounded bg-muted/55 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
               detached
             </span>
           </Show>
         </div>
-        <div class="flex shrink-0 items-center gap-0.5">
-          <ScmTooltip
-            label="Fetch from remote"
-            side="bottom"
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Fetch from remote"
-            disabled={!!busy() || !hasUpstream()}
-            onClick={fetchRemote}
-          >
-            <Show
-              when={busy() === "Fetching…"}
-              fallback={<Icon icon={FolderCloudIcon} size={14} />}
+        <DropdownMenu
+          label="Git actions"
+          align="end"
+          class="w-56"
+          trigger={(trigger) => (
+            <Button
+              id={trigger.triggerId}
+              size="icon-sm"
+              variant="ghost"
+              class="size-7 text-muted-foreground hover:text-foreground"
+              aria-label="Git actions"
+              title="Git actions"
+              aria-haspopup="menu"
+              aria-expanded={trigger.open() ? "true" : "false"}
+              aria-controls={trigger.open() ? trigger.id : undefined}
+              onClick={trigger.toggle}
+              onKeyDown={trigger.onKeyDown}
             >
-              <Spinner class="size-3" />
-            </Show>
-          </ScmTooltip>
-          <ScmTooltip
-            label={pullHint()}
-            side="bottom"
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Pull (fast-forward)"
-            disabled={
-              !!busy() || !hasUpstream() || !summary()?.behind || diverged()
-            }
-            onClick={pull}
-          >
-            <Show
-              when={busy() === "Pulling…"}
-              fallback={<Icon icon={Download01Icon} size={14} />}
-            >
-              <Spinner class="size-3" />
-            </Show>
-          </ScmTooltip>
-          <ScmTooltip
-            label="Refresh source control"
-            side="bottom"
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Refresh source control"
-            disabled={!!busy() || !token()}
-            onClick={refresh}
-          >
-            <Show
-              when={busy() === "Refreshing…"}
-              fallback={<Icon icon={Refresh01Icon} size={14} />}
-            >
-              <Spinner class="size-3" />
-            </Show>
-          </ScmTooltip>
-        </div>
+              <Icon icon={MoreHorizontalIcon} size={15} strokeWidth={1.75} />
+            </Button>
+          )}
+        >
+          {() => (
+            <>
+              <MenuItem
+                disabled={!!busy() || !hasUpstream()}
+                onSelect={fetchRemote}
+              >
+                <Icon icon={FolderCloudIcon} strokeWidth={1.75} />
+                Fetch
+              </MenuItem>
+              <MenuItem disabled={!canPull()} onSelect={pull}>
+                <Icon icon={ArrowDown02Icon} strokeWidth={1.75} />
+                Pull
+              </MenuItem>
+              <Show
+                when={hasUpstream()}
+                fallback={
+                  <MenuItem
+                    disabled={!!busy() || !!summary()?.isDetached}
+                    onSelect={push}
+                  >
+                    <Icon icon={ArrowUp02Icon} strokeWidth={1.75} />
+                    Publish branch
+                  </MenuItem>
+                }
+              >
+                <MenuItem disabled={!canPush()} onSelect={push}>
+                  <Icon icon={ArrowUp02Icon} strokeWidth={1.75} />
+                  Push
+                </MenuItem>
+              </Show>
+              <MenuSeparator />
+              <MenuItem
+                kind="checkbox"
+                checked={amend()}
+                disabled={!!busy()}
+                onSelect={() => editDraft({ amend: !amend() })}
+              >
+                <Icon icon={PencilEdit02Icon} strokeWidth={1.75} />
+                Amend last commit
+              </MenuItem>
+              <MenuItem disabled={!!busy() || !token()} onSelect={refresh}>
+                <Icon icon={Refresh01Icon} strokeWidth={1.75} />
+                Refresh
+              </MenuItem>
+              <Show when={panel().fixed && panel().onFollowRepositoryContext}>
+                {(follow) => (
+                  <MenuItem onSelect={() => follow()()}>
+                    <Icon icon={PinOffIcon} strokeWidth={1.75} />
+                    Follow the active tab
+                  </MenuItem>
+                )}
+              </Show>
+              <Show when={!panel().fixed && panel().onPinRepository}>
+                {(pin) => (
+                  <MenuItem onSelect={() => pin()(repo())}>
+                    <Icon icon={PinIcon} strokeWidth={1.75} />
+                    Pin repository
+                  </MenuItem>
+                )}
+              </Show>
+            </>
+          )}
+        </DropdownMenu>
       </header>
-      <Show when={panel().onOpenHistory}>
-        {(open) => (
-          <button
-            type="button"
-            class="flex shrink-0 items-center gap-2 border-b border-border/40 px-3 py-2 text-left text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground"
-            onClick={() =>
-              void Promise.resolve(open()()).catch(reportOpenError)
-            }
-          >
-            <Icon icon={GitBranchIcon} size={13} />
-            <span class="flex-1 text-xs font-medium">Commit Graph</span>
-            <Icon icon={ArrowRight01Icon} size={12} class="opacity-50" />
-          </button>
-        )}
-      </Show>
 
-      <Switch fallback={<PanelCenter title="Loading repository" />}>
+      <Switch fallback={<Reading />}>
         <Match when={summary()?.localError}>
           {(error) => (
             <PanelCenter
-              title="Source control error"
+              title="Git did not answer"
               body={error()}
               onRetry={refresh}
             />
           )}
         </Match>
         <Match when={summary() && !summary()?.isLoading}>
-          <div class="relative shrink-0 space-y-2 border-b border-border/40 bg-gradient-to-b from-card/65 to-card/30 p-2.5">
-            <div class="relative rounded-lg border border-border/70 bg-background/95 shadow-sm">
-              <Textarea
-                aria-label="Commit message"
-                placeholder="Commit message"
-                value={message()}
-                disabled={!!busy()}
-                class="min-h-[72px] resize-none rounded-lg border-0 bg-transparent px-3 pb-7 pr-8 pt-2.5 text-[12.5px] leading-snug shadow-none focus-visible:ring-0"
-                onInput={(event) =>
-                  editDraft({ message: event.currentTarget.value })
-                }
-                onKeyDown={(event) => {
-                  if (!(event.metaKey || event.ctrlKey) || event.isComposing)
-                    return;
-                  if (event.key === "Enter" && canCommit()) {
-                    event.preventDefault();
-                    commit();
-                  } else if (event.key.toLowerCase() === "g" && canGenerate()) {
-                    event.preventDefault();
-                    generateCommitMessage();
+          <div
+            ref={(element) => {
+              work = element;
+            }}
+            class="relative flex flex-1 flex-col"
+            style={{ "min-height": `${WORK}px` }}
+          >
+            <Show when={diverged()}>
+              <p
+                class="mx-2 mt-2 flex h-8 shrink-0 items-center gap-2 rounded-lg bg-amber-500/10 px-2.5 text-xs"
+                title={`Merge or rebase ${summary()?.upstream} in the terminal`}
+              >
+                <Icon
+                  icon={GitMergeIcon}
+                  size={14}
+                  strokeWidth={1.75}
+                  class="shrink-0 text-amber-600 dark:text-amber-400"
+                />
+                <span class="min-w-0 flex-1 truncate">Merge in terminal</span>
+                <span class="flex shrink-0 gap-1.5 text-[11px] tabular-nums text-muted-foreground">
+                  <span>↑{summary()?.ahead}</span>
+                  <span>↓{summary()?.behind}</span>
+                </span>
+              </p>
+            </Show>
+            <Show when={hasForm()}>
+              <div class="mx-2 mt-2 shrink-0 rounded-lg border border-border/60 bg-foreground/[0.03] focus-within:border-ring">
+                <Textarea
+                  aria-label="Commit message"
+                  placeholder={
+                    amend()
+                      ? "New message, or keep the old one"
+                      : "Commit message"
                   }
-                }}
-              />
-              <span class="absolute right-1 top-1">
-                <ScmTooltip
-                  label={generateHint()}
-                  side="left"
-                  size="icon-xs"
-                  variant="ghost"
-                  type="button"
-                  aria-label="Generate commit message"
-                  disabled={!canGenerate()}
-                  onClick={generateCommitMessage}
-                  class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
-                >
-                  <Show
-                    when={busy() === "Generating commit message…"}
-                    fallback={
-                      <Icon
-                        icon={AiContentGenerator02Icon}
-                        size={14}
-                        strokeWidth={1.75}
-                      />
+                  value={message()}
+                  disabled={!!busy()}
+                  class="field-sizing-content max-h-40 min-h-9 resize-none rounded-lg border-0 bg-transparent px-2.5 pt-2.5 pb-1 text-xs md:text-xs leading-snug shadow-none focus-visible:ring-0 dark:bg-transparent"
+                  onInput={(event) =>
+                    editDraft({ message: event.currentTarget.value })
+                  }
+                  onKeyDown={(event) => {
+                    if (!(event.metaKey || event.ctrlKey) || event.isComposing)
+                      return;
+                    if (event.key === "Enter" && canCommit()) {
+                      event.preventDefault();
+                      commit();
+                    } else if (
+                      event.key.toLowerCase() === "g" &&
+                      canGenerate()
+                    ) {
+                      event.preventDefault();
+                      generateCommitMessage();
                     }
+                  }}
+                />
+                <div class="flex items-center gap-1.5 p-1.5 pt-0">
+                  <ScmTooltip
+                    label={generateHint()}
+                    side="left"
+                    size="icon-xs"
+                    variant="ghost"
+                    type="button"
+                    aria-label="Generate commit message"
+                    disabled={!canGenerate()}
+                    onClick={generateCommitMessage}
+                    class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
                   >
-                    <Spinner class="size-3" />
+                    <Show
+                      when={busy() === "Generating commit message…"}
+                      fallback={
+                        <Icon
+                          icon={AiContentGenerator02Icon}
+                          size={14}
+                          strokeWidth={1.75}
+                        />
+                      }
+                    >
+                      <Spinner class="size-3" />
+                    </Show>
+                  </ScmTooltip>
+                  <span class="flex-1" />
+                  <Show when={behind()}>
+                    <Remote
+                      main={false}
+                      label="Pull"
+                      count={summary()?.behind}
+                      icon={ArrowDown02Icon}
+                      disabled={!!busy()}
+                      onClick={pull}
+                    />
                   </Show>
-                </ScmTooltip>
-              </span>
-              <span class="pointer-events-none absolute bottom-2.5 left-3 text-[10px] text-muted-foreground">
-                {message().length
-                  ? `Ch: ${message().length}`
-                  : `${IS_MAC ? "⌘↩" : "Ctrl+Enter"} to commit`}
-              </span>
-            </div>
-            <label
-              for={amendId}
-              class="flex w-fit cursor-pointer items-center gap-2 pl-1 text-[11px] text-muted-foreground"
-            >
-              <Checkbox
-                id={amendId}
-                checked={amend()}
-                disabled={!!busy()}
-                onCheckedChange={(amend) => editDraft({ amend })}
-              />
-              Amend last commit
-            </label>
-            <div class="flex min-w-0 items-center gap-1.5 text-[10.5px] text-muted-foreground">
-              <span
-                aria-hidden="true"
-                class={[
-                  "size-1.5 shrink-0 rounded-full",
-                  canCommit()
-                    ? "bg-foreground/80"
-                    : summary()?.stagedCount
-                      ? "bg-muted-foreground/60"
-                      : "bg-muted-foreground/30",
-                ]}
-              />
-              <span class="truncate font-medium text-foreground/85">
-                {summary()?.stagedCount
-                  ? `${summary()?.stagedCount} ${summary()?.stagedCount === 1 ? "file" : "files"} staged`
-                  : "Nothing staged"}
-              </span>
-              <span class="ml-auto shrink-0 truncate text-muted-foreground/65">
-                {summary()?.upstream ?? "No upstream"}
-              </span>
-            </div>
-            <div class="grid grid-cols-2 gap-1.5">
-              <ScmTooltip
-                label={commitHint()}
-                side="bottom"
-                wide
-                type="button"
-                size="xs"
-                class="h-7 text-[11.5px] font-semibold shadow-sm"
-                disabled={!canCommit()}
-                onClick={commit}
-              >
-                {busy() === "Committing…" || busy() === "Amending…"
-                  ? busy()
-                  : amend()
-                    ? "Amend"
-                    : "Commit"}
-              </ScmTooltip>
-              <ScmTooltip
-                label={pushHint()}
-                side="bottom"
-                wide
-                wrap
-                type="button"
-                size="xs"
-                variant="secondary"
-                class="h-7 text-[11.5px]"
-                disabled={
-                  !!busy() ||
-                  !hasUpstream() ||
-                  !!summary()?.behind ||
-                  summary()?.isDetached
-                }
-                onClick={push}
-              >
-                {busy() === "Pushing…" ? busy() : "Push"}
-              </ScmTooltip>
-            </div>
-            <Show when={busy()}>
-              {(activity) => (
-                <div
-                  role="status"
-                  class="flex items-center gap-1.5 text-[11px] text-muted-foreground"
-                >
-                  <Spinner class="size-3" />
-                  {activity()}
-                </div>
-              )}
-            </Show>
-            <Show when={status()}>
-              {(item) => (
-                <div
-                  role={item().kind === "error" ? "alert" : "status"}
-                  class={[
-                    "break-words text-[11px]",
-                    item().kind === "error"
-                      ? "text-destructive"
-                      : "text-muted-foreground",
-                    item() === feedback() &&
-                      "motion-safe:animate-out motion-safe:fade-out-0 motion-safe:fill-mode-forwards motion-safe:delay-[3600ms] motion-safe:duration-300",
-                  ]}
-                >
-                  {item().text}
-                </div>
-              )}
-            </Show>
-          </div>
-          <Show when={summary()?.truncated}>
-            <p class="px-3 py-1 text-[11px] text-muted-foreground">
-              Showing a limited set of changed files.
-            </p>
-          </Show>
-          <Show when={diverged()}>
-            <p class="mx-2 mt-1 rounded-md border border-border/60 bg-foreground/[0.04] px-2 py-1.5 text-[10.5px] text-muted-foreground">
-              Diverged from upstream — resolve in terminal
-            </p>
-          </Show>
-          <Show
-            when={files().length}
-            fallback={
-              <div class="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-4 text-center">
-                <div class="flex size-8 items-center justify-center rounded-full border border-border/55 text-muted-foreground">
-                  <Icon
-                    icon={CheckmarkCircle01Icon}
-                    size={16}
-                    strokeWidth={1.6}
-                  />
-                </div>
-                <div class="text-[12px] font-medium text-foreground">
-                  Working tree clean
-                </div>
-                <div class="text-[10.5px] leading-snug text-muted-foreground">
-                  on{" "}
-                  <span class="font-mono text-foreground/80">
-                    {repoLabel()}
-                  </span>
+                  <Show when={ahead()}>
+                    <Remote
+                      main={false}
+                      label="Push"
+                      count={summary()?.ahead}
+                      icon={ArrowUp02Icon}
+                      disabled={!!busy()}
+                      onClick={push}
+                    />
+                  </Show>
+                  <ScmTooltip
+                    label={commitHint()}
+                    side="top"
+                    variant={canCommit() ? "default" : "secondary"}
+                    type="button"
+                    size="xs"
+                    class="h-7 px-2.5 text-xs font-medium tabular-nums"
+                    disabled={!canCommit()}
+                    onClick={commit}
+                  >
+                    {amend()
+                      ? "Amend"
+                      : summary()?.stagedCount || !files().length
+                        ? "Commit"
+                        : `Commit all ${files().length}`}
+                  </ScmTooltip>
                 </div>
               </div>
+            </Show>
+            <Show when={summary()?.truncated}>
+              <p class="shrink-0 px-3.5 pt-2 text-[11px] text-muted-foreground">
+                Showing a limited set of changed files.
+              </p>
+            </Show>
+            <Show
+              when={files().length}
+              fallback={
+                <div class="flex min-h-0 flex-1 flex-col [&>div]:py-3">
+                  <EmptyState
+                    icon={Tick02Icon}
+                    title="No changes"
+                    text={upToDate() ? "Up to date" : undefined}
+                  >
+                    <Show
+                      when={
+                        !hasForm() && (behind() || ahead() || unpublished())
+                      }
+                    >
+                      <Remote
+                        main
+                        label={
+                          behind()
+                            ? "Pull"
+                            : ahead()
+                              ? "Push"
+                              : "Publish branch"
+                        }
+                        count={
+                          behind()
+                            ? summary()?.behind
+                            : ahead()
+                              ? summary()?.ahead
+                              : undefined
+                        }
+                        icon={behind() ? ArrowDown02Icon : ArrowUp02Icon}
+                        disabled={!!busy()}
+                        onClick={() => (behind() ? pull() : push())}
+                      />
+                    </Show>
+                  </EmptyState>
+                </div>
+              }
+            >
+              <ChangedFiles
+                repoRoot={repo()}
+                workspace={workspace()}
+                files={files()}
+                added={summary()?.added}
+                removed={summary()?.removed}
+                onReview={panel().onReview}
+                selected={selected()}
+                busy={!!busy()}
+                truncated={!!summary()?.truncated}
+                onStage={stage}
+                onRefresh={refresh}
+                onDiscard={(files) => setDiscard(files)}
+                onOpen={openDiff}
+                onHunks={setHunkTarget}
+                onOpenFile={panel().onOpenFile}
+                onError={reportOpenError}
+              />
+            </Show>
+            {/* Lies over the last row, so nothing moves under the pointer. */}
+            <Show when={busy() || status()}>
+              <div
+                class={[
+                  "flex shrink-0 items-start gap-1.5 bg-background px-3.5 py-2 text-[11px]",
+                  status()?.kind !== "error" &&
+                    "pointer-events-none absolute inset-x-0 bottom-0",
+                  // Most actions are over before anybody has to read about them.
+                  busy() &&
+                    "animate-in fade-in-0 fill-mode-backwards delay-200 duration-150",
+                ]}
+              >
+                <Show
+                  when={busy()}
+                  fallback={
+                    <Show when={status()}>
+                      {(item) => (
+                        <div
+                          role={item().kind === "error" ? "alert" : "status"}
+                          class={[
+                            "min-w-0 [overflow-wrap:anywhere]",
+                            item().kind === "error"
+                              ? "text-destructive"
+                              : "text-muted-foreground",
+                            item() === feedback() &&
+                              "motion-safe:animate-out motion-safe:fade-out-0 motion-safe:fill-mode-forwards motion-safe:delay-[3600ms] motion-safe:duration-300",
+                          ]}
+                        >
+                          {item().text}
+                        </div>
+                      )}
+                    </Show>
+                  }
+                >
+                  {(activity) => (
+                    <div
+                      role="status"
+                      class="flex items-center gap-1.5 text-muted-foreground"
+                    >
+                      <Spinner class="size-3" />
+                      {activity()}
+                    </div>
+                  )}
+                </Show>
+              </div>
+            </Show>
+          </div>
+          <PullSection
+            folder={repo()}
+            env={workspace()}
+            shown={!!panel().visible}
+          />
+          <RecentCommits
+            repo={repo()}
+            env={workspace()}
+            version={[
+              summary()?.branch,
+              summary()?.ahead,
+              summary()?.behind,
+              summary()?.changedCount,
+              summary()?.stagedCount,
+            ].join()}
+            ahead={hasUpstream() ? (summary()?.ahead ?? 0) : 0}
+            upstream={summary()?.upstream}
+            spare={() => (work ? Math.max(0, work.offsetHeight - WORK) : 0)}
+            onOpen={(tab) =>
+              void Promise.resolve(panel().onOpenDiff(tab)).catch(
+                reportOpenError,
+              )
             }
-          >
-            <ChangedFiles
-              repoRoot={repo()}
-              workspace={workspace()}
-              files={files()}
-              selected={selected()}
-              busy={!!busy()}
-              truncated={!!summary()?.truncated}
-              onStage={stage}
-              onRefresh={refresh}
-              onDiscard={(files) => setDiscard(files)}
-              onOpen={openDiff}
-              onHunks={setHunkTarget}
-              onOpenFile={panel().onOpenFile}
-              onError={reportOpenError}
-            />
-          </Show>
+            onHistory={
+              panel().onOpenHistory &&
+              (() =>
+                void Promise.resolve(panel().onOpenHistory?.()).catch(
+                  reportOpenError,
+                ))
+            }
+          />
         </Match>
       </Switch>
 

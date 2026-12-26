@@ -7,7 +7,9 @@ const active = {
 };
 const createTerminalLinks = vi.fn(() => active);
 
-vi.mock("../../../ghostty/core/terminalLinksRuntime", () => ({ createTerminalLinks }));
+vi.mock("../../../ghostty/core/terminalLinksRuntime", () => ({
+  createTerminalLinks,
+}));
 
 import { LazyTerminalLinks } from "../../../ghostty/core/LazyTerminalLinks";
 
@@ -75,7 +77,7 @@ function setup() {
     linkSource: vi.fn(),
     cols: 80,
     rows: 24,
-    modes: vi.fn(),
+    modes: vi.fn(() => ({ mouseTracking: true }) as never),
     revision: vi.fn(() => 1),
     viewportOriginLine: vi.fn(() => 0),
   };

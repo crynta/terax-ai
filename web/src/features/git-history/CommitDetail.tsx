@@ -30,8 +30,8 @@ const remoteLinks = {
 export function CommitDetail(props: {
   commit: GitLogEntry;
   trigger: HTMLButtonElement;
-  x: number;
-  y: number;
+  /** Where the pointer was. Without it the details open beside the row. */
+  point?: { x: number; y: number };
   files: CommitFilesState | undefined;
   remote: RemoteWebInfo | null;
   onClose: () => void;
@@ -63,7 +63,7 @@ export function CommitDetail(props: {
       window.clearTimeout(copyTimer);
       copyTimer = window.setTimeout(() => setCopied(false), 1100);
     } catch {
-      if (!disposed) setActionError("Could not copy SHA");
+      if (!disposed) setActionError("Could not copy the commit");
     }
   }
 
@@ -72,7 +72,9 @@ export function CommitDetail(props: {
       label="Commit details"
       anchor={props.trigger}
       padding={16}
-      point={{ x: props.x, y: props.y }}
+      point={props.point}
+      placement={props.point ? "bottom-start" : "right-start"}
+      offset={props.point ? 4 : 14}
       onClose={props.onClose}
       class="max-h-[min(60vh,var(--kb-popper-content-available-height))] w-[420px] max-w-[calc(100vw-2rem)] gap-0 overflow-hidden rounded-xl p-0 shadow-xl"
     >
@@ -156,13 +158,13 @@ export function CommitDetail(props: {
         </Match>
         <Match when={files().length === 0}>
           <div class="px-3 py-3 text-[11px] text-muted-foreground">
-            No file changes.
+            No files changed
           </div>
         </Match>
         <Match when={files().length > 0}>
-          <div class="flex shrink-0 items-center justify-between px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/85">
+          <div class="flex shrink-0 items-center justify-between px-3 pb-1 pt-2 text-[11px] font-medium text-muted-foreground">
             <span>Files</span>
-            <span class="rounded-sm bg-muted/55 px-1 py-px text-[9.5px] tabular-nums text-muted-foreground/85 normal-case tracking-normal">
+            <span class="rounded-sm bg-muted/55 px-1 py-px text-[10.5px] tabular-nums">
               {files().length}
             </span>
           </div>
@@ -193,7 +195,7 @@ function FileRow(props: { file: FileChange; onOpen: () => void }) {
     <button
       type="button"
       onClick={() => props.onOpen()}
-      class="group flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-1.5 text-left transition-colors hover:bg-accent/40"
+      class="group flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-1.5 text-left outline-none transition-colors hover:bg-accent/40 focus-visible:bg-accent"
     >
       <FileIcon name={fileName()} class="size-3.5 shrink-0" />
       <div class="flex min-w-0 flex-1 items-baseline gap-1.5 leading-none">
@@ -201,7 +203,7 @@ function FileRow(props: { file: FileChange; onOpen: () => void }) {
           {fileName()}
         </span>
         {dir() ? (
-          <span class="min-w-0 flex-1 truncate text-[10px] leading-tight text-muted-foreground/80">
+          <span class="min-w-0 flex-1 truncate text-[10.5px] leading-tight text-muted-foreground">
             {dir()}
           </span>
         ) : null}

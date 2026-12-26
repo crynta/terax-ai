@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { type Accessor, createSignal, flush } from "solid-js";
+import { type Accessor, createMemo, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MarkdownPreviewPane } from "../MarkdownPreviewPane";
 import type { MarkdownStatus } from "../markdownDocument";
@@ -159,6 +159,9 @@ it("renders GFM, sanitized HTML and lazily highlighted fences", async () => {
   expect(view.getByRole("heading", { name: "Overview" })).toBeTruthy();
   expect(view.getByRole<HTMLInputElement>("checkbox").checked).toBe(true);
   expect(view.getByRole<HTMLInputElement>("checkbox").disabled).toBe(true);
+  expect(
+    view.getByRole("checkbox").closest("li")?.classList.contains("list-none"),
+  ).toBe(true);
   expect(view.getByRole("cell", { name: "Cable" })).toBeTruthy();
   expect(view.getByText("old").tagName).toBe("DEL");
   expect(view.getByText("inline").tagName).toBe("CODE");
@@ -354,4 +357,31 @@ it("copies table content without image URLs and closes fullscreen when hidden", 
   flush();
   expect(dialog.open).toBe(false);
   expect(view.getByRole("table")).toBeTruthy();
+});
+
+it("reads the document again when a person retries", () => {
+  const read = vi.fn();
+  mock.status.mockImplementation((path: Accessor<string>) => {
+    const source = createMemo(() => {
+      read(path());
+      return {};
+    });
+    return () => {
+      source();
+      return { kind: "error", message: "Permission denied" };
+    };
+  });
+  const view = render(() => (
+    <MarkdownPreviewPane
+      path="/w/readme.md"
+      workspaceRoot="/w"
+      visible
+      onSetView={vi.fn()}
+    />
+  ));
+  expect(view.getByRole("alert").textContent).toContain("Permission denied");
+  const before = read.mock.calls.length;
+  fireEvent.click(view.getByRole("button", { name: "Retry" }));
+  flush();
+  expect(read.mock.calls.length).toBe(before + 1);
 });

@@ -12,6 +12,9 @@ import { quotePathArg, shellDialect } from "@/core/shellQuote";
 import { ghosttyBlocks } from "@/features/terminal/ghostty/blockSessionRegistry";
 import {
   clearGhosttySession,
+  ghosttyTakesPaste,
+  pasteIntoGhosttySession,
+  typeIntoGhosttySession,
   disposeGhosttySession,
   ghosttyPtyIdForLeaf,
 } from "@/features/terminal/ghostty/ghosttySession";
@@ -49,6 +52,7 @@ export function createTerminalFeature(options: {
   const launch = createAgentGroupLauncher(options.space, options.spaceId);
   const Terminal: NonNullable<PaneContentRegistry["terminal"]> = (props) => {
     const [search, setSearch] = createSignal<TerminalSearchController>();
+    const [ptyId, setPtyId] = createSignal<number>();
     let handle: TerminalPaneHandle | null = null;
     const { leafId, tabId } = untrack(() => ({
       leafId: props.leaf.id,
@@ -69,6 +73,9 @@ export function createTerminalFeature(options: {
     };
     onSettled(() =>
       props.registerCapabilities({
+        get ptyId() {
+          return ptyId();
+        },
         get search() {
           return search() && searchTarget;
         },
@@ -109,6 +116,9 @@ export function createTerminalFeature(options: {
             return false;
           }
         },
+        pasteText: (text) =>
+          ghosttyTakesPaste(leafId) && pasteIntoGhosttySession(leafId, text),
+        typeText: (text) => typeIntoGhosttySession(leafId, text),
         clear: () => {
           clearGhosttySession(leafId);
         },
@@ -121,6 +131,11 @@ export function createTerminalFeature(options: {
                 ghosttyBlocks(leafId)?.controller?.navigate(direction);
               }
             : undefined;
+        },
+        atEnd: () => !!handle?.atEnd(),
+        toEnd() {
+          handle?.toEnd();
+          handle?.focus();
         },
         selection: () => handle?.getSelection() ?? null,
         async cd(path) {
@@ -156,10 +171,12 @@ export function createTerminalFeature(options: {
         focused={props.focused}
         blocks={props.tab.blocks}
         initialCwd={props.leaf.cwd ?? props.tab.cwd ?? undefined}
+        returned={props.leaf.agent}
         dropTarget={drop.target() === leafId}
         registerHandle={(_, next) => {
           handle = next;
         }}
+        onPty={setPtyId}
         onSearchReady={(_, controller) => setSearch(controller)}
         onCwd={(_, cwd) => {
           void commands
