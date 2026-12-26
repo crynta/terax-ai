@@ -4,7 +4,6 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { sameEditorPath } from "@/core/desktopPaths";
-import { checkReadable } from "@/core/pathReadPolicy";
 import type { PaneCapabilities } from "@/features/panes/paneRuntime";
 import { createEffect, createSignal, onCleanup } from "solid-js";
 
@@ -13,7 +12,9 @@ export async function recordRecentEditorFile(
   path: string,
   env: WorkspaceEnv | undefined,
 ) {
-  if (root && env && checkReadable(root).ok && checkReadable(path).ok)
+  if (!root || !env) return;
+  const { checkReadable } = await import("@/core/pathReadPolicy");
+  if (checkReadable(root).ok && checkReadable(path).ok)
     await commands.paletteRecordRecentFile(root, path, env);
 }
 

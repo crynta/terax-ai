@@ -48,6 +48,7 @@ it("records opens after success and delivers a location once its matching editor
     expect(commands.paletteRecordRecentFile).not.toHaveBeenCalled();
     vi.mocked(commands.workspaceCommand).mockResolvedValue(2);
     await open("/work/result", 3, 8);
+    await vi.dynamicImportSettled();
     expect(commands.paletteRecordRecentFile).toHaveBeenCalledExactlyOnceWith(
       "/work",
       "/work/result",
@@ -98,6 +99,7 @@ it("keeps protected file paths and roots out of recent files without blocking op
       tab: { kind: "editor", path, pin: true },
     });
   }
+  await vi.dynamicImportSettled();
   expect(commands.paletteRecordRecentFile).not.toHaveBeenCalled();
 });
 
