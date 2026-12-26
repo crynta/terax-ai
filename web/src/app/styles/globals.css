@@ -141,6 +141,14 @@
   * {
     @apply border-border outline-ring/50;
     }
+  /* One look for the keyboard's place. Rows take the accent background
+   * instead, and an area takes nothing: what is chosen inside it shows. */
+  :focus-visible {
+    @apply outline-2;
+    }
+  :is(div, section, main, ul, li, header):focus-visible {
+    outline: none;
+    }
   body {
     @apply bg-background text-foreground;
     margin: 0;
@@ -229,6 +237,11 @@
   background: var(--background);
   box-shadow: var(--pane-shadow);
   overflow: hidden;
+}
+
+/* A single view keeps its tab menu beside the current directory. */
+footer [role="tablist"]:not(:has([role="tab"])) {
+  display: none;
 }
 
 /* Window vibrancy (macOS NSVisualEffectView / Windows Mica). Only the frame
@@ -524,6 +537,11 @@ html *::-webkit-scrollbar {
 }
 .terax-icon-in {
   animation: terax-icon-in var(--dur-fast) var(--ease-soft);
+}
+
+/* The icon set is drawn for dark backgrounds. */
+html:not(.dark) .terax-file-icon {
+  filter: brightness(0.58) saturate(1.3);
 }
 
 @keyframes terax-pill-in {

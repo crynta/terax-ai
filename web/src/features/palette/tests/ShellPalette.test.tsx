@@ -200,7 +200,7 @@ it("switches through help to history and inserts the selected command", async ()
   fireEvent.keyDown(input, { key: "Enter" });
   flush();
   expect(input.value).toBe(">");
-  expect(input.placeholder).toBe("Search command history...");
+  expect(input.placeholder).toBe("Search command history…");
   await waitFor(() =>
     expect(screen.getByRole("option", { name: "git status" })).toBeDefined(),
   );
@@ -393,7 +393,7 @@ it("keeps file results and option nodes while the next query is pending", async 
   fireEvent.input(input, { target: { value: "file:12" } });
   flush();
   expect(screen.getByRole("option")).toBe(option);
-  expect(screen.queryByText("Searching...")).toBeNull();
+  expect(screen.queryByText("Searching…")).toBeNull();
   finish();
   expect(await screen.findByRole("option", { name: /file.rs.*:12/ })).toBe(
     option,

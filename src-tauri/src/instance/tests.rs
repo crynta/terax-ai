@@ -1,0 +1,248 @@
+use super::*;
+use std::process::{Command, Stdio};
+
+#[test]
+fn preflight_matches_tauris_data_folder() {
+    use tauri::utils::config::AppDirectoriesOverride;
+    let temp = tempfile::tempdir().unwrap();
+    for override_path in [
+        None,
+        Some(AppDirectoriesOverride::Root(temp.path().into())),
+        Some(AppDirectoriesOverride::Root(
+            "$DATA/app.crynta.terax.test/agents-v010".into(),
+        )),
+    ] {
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().identifier = "app.crynta.terax.test".into();
+        context.config_mut().app.app_directories_override = override_path;
+        let dir = data_dir(context.config()).unwrap();
+        let app = tauri::test::mock_builder().build(context).unwrap();
+        assert_eq!(dir, app.path().app_data_dir().unwrap());
+    }
+}
+
+#[test]
+fn a_development_build_never_shares_the_installed_apps_folder() {
+    let mut context: tauri::Context<tauri::test::MockRuntime> =
+        tauri::test::mock_context(tauri::test::noop_assets());
+    let config = context.config_mut();
+    config.identifier = RELEASE.into();
+    let installed = data_dir(config).unwrap();
+    development(config);
+    assert_eq!(config.identifier, "app.crynta.terax.dev");
+    assert_ne!(data_dir(config).unwrap(), installed);
+    // Previews and test builds already have their own.
+    config.identifier = "app.crynta.terax.preview".into();
+    development(config);
+    assert_eq!(config.identifier, "app.crynta.terax.preview");
+}
+
+#[test]
+fn only_existing_canonical_targets_reach_the_inbox() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("a file.txt");
+    std::fs::write(&file, []).unwrap();
+    let path = crate::fs::to_canon(file.canonicalize().unwrap());
+    let dir = crate::fs::to_canon(temp.path().canonicalize().unwrap());
+    let document = || LaunchTarget {
+        dir: None,
+        files: vec![path.clone()],
+    };
+    assert_eq!(checked_target(document()).unwrap().dir.as_ref(), Some(&dir));
+    assert!(checked_target(LaunchTarget {
+        dir: Some(path.clone()),
+        files: vec![]
+    })
+    .is_none());
+    assert!(checked_target(LaunchTarget {
+        dir: Some(".".into()),
+        files: vec![]
+    })
+    .is_none());
+    std::fs::remove_file(file).unwrap();
+    assert!(checked_target(document()).is_none());
+}
+
+#[test]
+fn launch_handoff_is_private_and_checks_the_reply() {
+    use std::net::TcpListener;
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ticket = ControlDescriptor {
+        address: listener.local_addr().unwrap().to_string(),
+        pid: std::process::id(),
+        protocol: PROTOCOL_VERSION,
+        token: format!("{}{}", "a".repeat(32), "b".repeat(32)),
+        app_version: "test".into(),
+    };
+    let target = LaunchTarget {
+        dir: Some("/a folder".into()),
+        files: vec!["/a folder/a.txt".into()],
+    };
+    assert!(!forward(dir.path(), &target));
+    std::fs::write(
+        dir.path().join(ENDPOINT),
+        serde_json::to_vec(&ticket).unwrap(),
+    )
+    .unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for attempt in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut bytes = Vec::new();
+                BufReader::new(&stream)
+                    .read_until(b'\n', &mut bytes)
+                    .unwrap();
+                let request: ControlRequest = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(request.method, METHOD);
+                assert_eq!(request.token, "a".repeat(32));
+                assert!(request.params.is_null());
+                if attempt == 0 {
+                    stream.write_all(&[0; 32]).unwrap();
+                    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+                    continue;
+                }
+                assert_eq!(receive(&mut stream, &[b'b'; 32]).unwrap(), target);
+                let id = if attempt == 2 {
+                    request.id
+                } else {
+                    "wrong".into()
+                };
+                writeln!(
+                    stream,
+                    "{}",
+                    serde_json::to_string(&ControlResponse::success(id, serde_json::Value::Null))
+                        .unwrap()
+                )
+                .unwrap();
+            }
+        });
+        assert!(!forward(dir.path(), &target));
+        assert!(!forward(dir.path(), &target));
+        assert!(forward(dir.path(), &target));
+    });
+}
+
+// Only the unit-test binary runs. The winner holds its file until killed.
+#[test]
+fn contender() {
+    let Some(path) = std::env::var_os("TERAX_TEST_CONTENDER") else {
+        return;
+    };
+    let path = PathBuf::from(path);
+    let id = std::process::id().to_string();
+    std::fs::write(path.join(format!("{id}.ready")), []).unwrap();
+    wait_for(|| path.join("go").exists());
+    let lock = try_claim(&path).unwrap();
+    std::fs::write(
+        path.join(&id),
+        if lock.is_some() { "owner" } else { "busy" },
+    )
+    .unwrap();
+    if lock.is_some() {
+        std::thread::sleep(Duration::from_secs(30));
+    }
+}
+
+fn wait_for(mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready() {
+        assert!(Instant::now() < deadline, "timed out waiting for contender");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn processes_race_then_killed_holder_releases_the_same_file() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let spawn = || {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "instance::tests::contender"])
+            .env("TERAX_TEST_CONTENDER", dir)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut children = [spawn(), spawn()];
+    wait_for(|| {
+        children
+            .iter()
+            .all(|c| dir.join(format!("{}.ready", c.id())).exists())
+    });
+    std::fs::write(dir.join("go"), []).unwrap();
+    let result = |pid: u32| std::fs::read_to_string(dir.join(pid.to_string())).unwrap_or_default();
+    wait_for(|| children.iter().all(|c| !result(c.id()).is_empty()));
+    let [a, b] = &mut children;
+    let (owner, loser) = if result(a.id()) == "owner" {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    assert_eq!(result(owner.id()), "owner");
+    assert_eq!(result(loser.id()), "busy");
+    assert!(loser.wait().unwrap().success());
+    assert!(try_claim(dir).unwrap().is_none());
+    let _independent = try_claim(&dir.join("other")).unwrap().unwrap();
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+    assert!(dir.join(LOCK).is_file());
+    assert!(try_claim(dir).unwrap().is_some());
+}
+
+#[test]
+fn busy_owner_times_out_and_quitting_owner_can_be_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = try_claim(dir.path()).unwrap().unwrap();
+    assert!(matches!(
+        decide(dir.path(), Duration::from_millis(60), || false),
+        Decision::Busy
+    ));
+    assert!(matches!(
+        decide(dir.path(), Duration::from_secs(1), || true),
+        Decision::Forwarded
+    ));
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            drop(owner);
+        });
+        assert!(matches!(
+            decide(dir.path(), Duration::from_secs(2), || false),
+            Decision::Owner(Some(_))
+        ));
+    });
+}
+
+#[test]
+fn a_folder_that_cannot_be_locked_still_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    // A link is never followed. Windows cannot open a folder as a file.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("elsewhere", dir.path().join(LOCK)).unwrap();
+    #[cfg(not(unix))]
+    std::fs::create_dir(dir.path().join(LOCK)).unwrap();
+    assert!(try_claim(dir.path()).is_err());
+    assert!(!dir.path().join("elsewhere").exists());
+    assert!(matches!(
+        decide(dir.path(), Duration::ZERO, || false),
+        Decision::Owner(None)
+    ));
+    // Unless a copy that is already running answers.
+    assert!(matches!(
+        decide(dir.path(), Duration::ZERO, || true),
+        Decision::Forwarded
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_file_without_write_access_still_keeps_a_second_copy_out() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let owner = try_claim(dir.path()).unwrap().unwrap();
+    std::fs::set_permissions(dir.path().join(LOCK), PermissionsExt::from_mode(0o400)).unwrap();
+    assert!(try_claim(dir.path()).unwrap().is_none());
+    drop(owner);
+    assert!(try_claim(dir.path()).unwrap().is_some());
+}

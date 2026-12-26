@@ -113,6 +113,7 @@ fn host(id: u32, hub: &Hub) -> (Host, std_mpsc::Receiver<()>) {
             hub: hub.clone(),
             class: PresentationClass::Focused,
             signal: Arc::new(|_| {}),
+            title: Box::new(|_| {}),
             notify: Arc::new(|_| {}),
             pane_id: None,
             link: AgentLink::new(),
@@ -142,6 +143,85 @@ fn start(script: &str) -> (Hub, Arc<Session>, Frontend, std_mpsc::Receiver<()>) 
     let (host, reaped) = host(1, &hub);
     let session = spawn_with(host, PtySize::default(), || Ok(sh(script))).unwrap();
     (hub, session, frontend, reaped)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn real_pty_follows_foreground_cwd_and_returns_to_the_prompt() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let first = root.join("first");
+    let second = root.join("second");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    let hub = Hub::new();
+    let mut frontend = Frontend::open(&hub, "main");
+    let (mut host, reaped) = host(1, &hub);
+    let (service, leaf) = crate::modules::workspace_state::WorkspaceService::for_pty_test(&root);
+    let reader = service.clone();
+    let writer = service.clone();
+    let stream = crate::modules::state_stream::StateStream::default();
+    host.pane_id = Some(leaf);
+    host.commit_open = Some(Box::new(move |session| {
+        let _ = session.cwd.set(super::super::cwd::Pane {
+            service: reader,
+            leaf,
+            overriding: AtomicBool::new(false),
+            replace: Box::new(move |old, new| {
+                writer.replace_folder(&stream, leaf, old, new, || true)
+            }),
+        });
+        Ok(())
+    }));
+    let session = spawn_with(host, PtySize::default(), || {
+        let mut shell = CommandBuilder::new("/bin/bash");
+        shell.cwd(&root);
+        shell.args(["--noprofile", "--norc", "-i", "-c", r#"
+            prompt() { printf '\033]133;D\007\033]7;file://localhost%s\007\033]133;A\007\033]133;B\007' "$PWD"; }
+            prompt
+            printf '\033]133;C\007'
+            cd first && /bin/sh -c 'printf ready; read line'
+            cd ..
+            prompt
+            read line
+            printf '\033]133;C\007'
+            /bin/sh -c 'cd first; printf started; read line; cd ../second; printf changed; read line'
+            prompt
+            read line
+        "#]);
+        Ok(shell)
+    })
+    .unwrap();
+    let mut acks = vec![Ack { id: 1, bytes: 0 }];
+    while !String::from_utf8_lossy(&frontend.received).contains("ready") {
+        frontend.poll_once(1, std::mem::take(&mut acks));
+        acks.push(Ack {
+            id: 1,
+            bytes: frontend.received.len() as u64,
+        });
+    }
+    assert_ne!(session.foreground_pid().unwrap() as u32, session.shell_pid);
+    let enter = || tauri::async_runtime::block_on(session.write(vec![b'\r'])).unwrap();
+    for path in [&first, &root, &first, &second, &root] {
+        let start = Instant::now();
+        loop {
+            let cwd = session.link.display.lock().unwrap().cwd.clone();
+            if cwd.as_deref() == path.to_str()
+                && service.pane_folder(leaf).as_deref() == path.to_str()
+            {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "expected {path:?}, got {cwd:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        enter();
+    }
+    frontend.run_until_exit(1, &session);
+    assert_eq!(frontend.exit, Some(0));
+    reaped.recv_timeout(Duration::from_secs(5)).unwrap();
 }
 
 #[test]

@@ -5,10 +5,16 @@ import type {
   TabEdge,
 } from "@/core/commands";
 import { useTopic } from "@/core/state";
-import { InlineRename } from "@/ui/InlineRename";
-import { type TabAgents, TabIcon, tabLabel } from "@/features/tabs";
-import { workspaceAction } from "@/features/tabs";
+import {
+  createTabNames,
+  nameText,
+  type TabAgents,
+  TabIcon,
+  workspaceAction,
+} from "@/features/tabs";
+import Panel from "@/ui/AnchoredPopover";
 import { Icon } from "@/ui/Icon";
+import { InlineRename } from "@/ui/InlineRename";
 import { Kbd } from "@/ui/kbd";
 import {
   ArrowDown01Icon,
@@ -20,8 +26,6 @@ import {
 } from "@hugeicons/core-free-icons";
 import { type JSX, Portal } from "@solidjs/web";
 import { createSignal, For, Show, untrack } from "solid-js";
-
-import Panel from "@/ui/AnchoredPopover";
 import type { SpaceSwitcherProps } from "./SpaceSwitcher";
 
 type Source =
@@ -75,13 +79,23 @@ function SpaceAvatar(props: { space: SpaceMeta_Serialize; active: boolean }) {
 function ConnectedSpace(props: {
   id: string;
   view: SpaceView_Serialize | undefined;
-  children: (tabs: () => readonly Tab_Serialize[]) => JSX.Element;
+  agents?: TabAgents;
+  env?: SpaceMeta_Serialize["env"];
+  children: (
+    tabs: () => readonly Tab_Serialize[],
+    names: ReturnType<typeof createTabNames>,
+  ) => JSX.Element;
 }) {
   const topic = useTopic(`space:${untrack(() => props.id)}`);
   const tabs = () =>
     (props.view ?? (topic.value as SpaceView_Serialize | undefined))?.tabs ??
     [];
-  return props.children(tabs);
+  const names = createTabNames({
+    tabs,
+    agents: () => props.agents,
+    env: () => props.env,
+  });
+  return props.children(tabs, names);
 }
 
 export default function SpaceList(props: {
@@ -112,6 +126,31 @@ export default function SpaceList(props: {
     state.onOpenChange(false);
   }
 
+  function onKeyDown(event: KeyboardEvent) {
+    const spot = (event.target as HTMLElement).closest<HTMLElement>(
+      "[data-spot]",
+    );
+    if (!spot) return;
+    const all = [...panel.querySelectorAll<HTMLElement>("[data-spot]")];
+    const at = all.indexOf(spot);
+    const next = {
+      ArrowDown: all[at + 1],
+      ArrowUp: all[at - 1],
+      Home: all[0],
+      End: all.at(-1),
+    }[event.key];
+    const unfold = { ArrowRight: "false", ArrowLeft: "true" }[event.key];
+    const fold =
+      unfold &&
+      spot.parentElement?.querySelector<HTMLElement>(
+        `[aria-expanded="${unfold}"]`,
+      );
+    if (!next && !fold) return;
+    event.preventDefault();
+    next?.focus();
+    if (fold) fold.click();
+  }
+
   function createSpace() {
     const space = state.spaces.find((entry) => entry.id === state.activeId);
     if (!space) return;
@@ -122,7 +161,7 @@ export default function SpaceList(props: {
       kind: "createSpace",
       name: `Space ${state.spaces.length + 1}`,
       root:
-        (active?.kind === "terminal" ? active.cwd : null) ??
+        (active?.kind === "terminal" && !active.private ? active.cwd : null) ??
         state.root ??
         space.root,
       env: space.env,
@@ -231,8 +270,10 @@ export default function SpaceList(props: {
         onClose={close}
         offset={6}
         class="w-[20rem] gap-0 p-1.5"
+        initialFocus="[data-spot][aria-current]"
       >
-        <div ref={panel}>
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: The arrows move through the buttons inside. */}
+        <div ref={panel} onKeyDown={onKeyDown}>
           <div class="flex items-center justify-between px-1.5 pb-1.5 pt-0.5">
             <span class="text-xs font-semibold text-foreground">Spaces</span>
             <Show when={state.shortcut}>
@@ -255,8 +296,10 @@ export default function SpaceList(props: {
                   <ConnectedSpace
                     id={id}
                     view={isActive() ? state.activeView : undefined}
+                    agents={state.agents}
+                    env={space().env}
                   >
-                    {(tabs) => (
+                    {(tabs, names) => (
                       <div class={["relative", highlight() && "opacity-50"]}>
                         <Show when={line()}>
                           {(edge) => <DropLine edge={edge()} />}
@@ -265,11 +308,11 @@ export default function SpaceList(props: {
                           data-drop="space"
                           data-space-id={id}
                           class={[
-                            "group relative flex select-none items-center gap-1.5 rounded-md px-1.5 py-1.5 transition-colors",
+                            "group relative flex select-none items-center gap-1.5 rounded-md px-1.5 py-1.5 transition-colors has-[[data-spot]:focus-visible]:bg-accent",
                             moveTarget()
                               ? "bg-primary/10 ring-1 ring-inset ring-primary/40"
                               : isActive()
-                                ? "bg-accent"
+                                ? "bg-accent/60"
                                 : "hover:bg-accent/50",
                           ]}
                         >
@@ -277,7 +320,7 @@ export default function SpaceList(props: {
                             type="button"
                             aria-label={expanded() ? "Collapse" : "Expand"}
                             aria-expanded={expanded() ? "true" : "false"}
-                            class="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground/60 hover:text-foreground"
+                            class="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                             onClick={() => props.toggle(id)}
                           >
                             <Icon
@@ -294,8 +337,9 @@ export default function SpaceList(props: {
                             fallback={
                               <button
                                 type="button"
+                                data-spot=""
                                 aria-current={isActive() ? "true" : undefined}
-                                class="min-w-0 flex-1 cursor-pointer truncate rounded text-left text-xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                                class="min-w-0 flex-1 cursor-pointer truncate rounded text-left text-xs font-medium text-foreground outline-none"
                                 onPointerDown={(event) =>
                                   start(event, { kind: "space", id })
                                 }
@@ -330,10 +374,10 @@ export default function SpaceList(props: {
                             />
                           </Show>
                           <Show when={!isEditing()}>
-                            <span class="shrink-0 px-1 text-[10px] tabular-nums text-muted-foreground/50 group-focus-within:hidden group-hover:hidden">
-                              {tabs().length}
-                            </span>
-                            <div class="hidden shrink-0 items-center gap-0.5 group-focus-within:flex group-hover:flex">
+                            <div class="relative flex shrink-0 items-center gap-0.5">
+                              <span class="pointer-events-none absolute right-1 text-[11px] tabular-nums text-muted-foreground group-focus-within:invisible group-hover:invisible">
+                                {tabs().length}
+                              </span>
                               <RowAction
                                 icon={PencilEdit02Icon}
                                 label="Rename space"
@@ -382,6 +426,7 @@ export default function SpaceList(props: {
                               {(tab) => (
                                 <TabRow
                                   tab={tab()}
+                                  name={nameText(names().get(tab().id))}
                                   agents={state.agents}
                                   dragging={dragging()}
                                   drop={drop()}
@@ -405,7 +450,7 @@ export default function SpaceList(props: {
                               )}
                             </For>
                             <Show when={tabs().length === 0}>
-                              <span class="px-2 py-1 text-[10.5px] text-muted-foreground/50">
+                              <span class="px-2 py-1 text-[11px] text-muted-foreground">
                                 {dragging()?.kind === "tab"
                                   ? "Drop to move here"
                                   : "No tabs"}
@@ -423,8 +468,9 @@ export default function SpaceList(props: {
           <div class="mt-1.5 border-t border-border/60 pt-1.5">
             <button
               type="button"
+              data-spot=""
               onClick={createSpace}
-              class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+              class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground outline-none transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:bg-accent"
             >
               <Icon icon={PlusSignIcon} size={14} strokeWidth={1.75} />
               <span>New space</span>
@@ -478,6 +524,7 @@ function subtitle(tab: Tab_Serialize) {
 
 function TabRow(props: {
   tab: Tab_Serialize;
+  name: string;
   agents?: TabAgents;
   dragging: Source | undefined;
   drop: Target | undefined;
@@ -492,7 +539,7 @@ function TabRow(props: {
       data-drop="tab"
       data-tab-id={props.tab.id}
       class={[
-        "group/tab relative flex select-none items-center gap-2 rounded-md px-2 py-1 transition-colors hover:bg-accent/50",
+        "group/tab relative flex select-none items-center gap-2 rounded-md px-2 py-1 transition-colors hover:bg-accent/50 has-[[data-spot]:focus-visible]:bg-accent",
         props.dragging?.kind === "tab" &&
           props.dragging.id === props.tab.id &&
           "opacity-50",
@@ -504,7 +551,8 @@ function TabRow(props: {
       <TabIcon tab={props.tab} agents={props.agents} />
       <button
         type="button"
-        class="flex min-w-0 flex-1 cursor-pointer flex-col rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        data-spot=""
+        class="flex min-w-0 flex-1 cursor-pointer flex-col rounded text-left outline-none"
         onPointerDown={props.onStart}
         onPointerMove={props.onMove}
         onPointerUp={(event) => props.onEnd(event, props.onJump)}
@@ -518,10 +566,10 @@ function TabRow(props: {
           data-tab-label
           class="w-full truncate text-[11.5px] leading-tight"
         >
-          {tabLabel(props.tab)}
+          {props.name}
         </span>
         <Show when={subtitle(props.tab)}>
-          <span class="w-full truncate text-[9.5px] leading-tight text-muted-foreground/55">
+          <span class="w-full truncate text-[10.5px] leading-tight text-muted-foreground">
             {subtitle(props.tab)}
           </span>
         </Show>
@@ -529,7 +577,7 @@ function TabRow(props: {
       <button
         type="button"
         aria-label="Close tab"
-        class="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-focus-within/tab:opacity-70 group-hover/tab:opacity-70 hover:opacity-100"
+        class="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring/50 hover:bg-accent hover:text-foreground group-focus-within/tab:opacity-70 group-hover/tab:opacity-70 hover:opacity-100"
         onClick={props.onClose}
       >
         <Icon icon={Cancel01Icon} size={11} strokeWidth={2} />
@@ -565,7 +613,7 @@ function RowAction(props: {
       title={props.label}
       onClick={props.onClick}
       class={[
-        "flex size-5 items-center justify-center rounded text-muted-foreground/70 transition-colors",
+        "flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 outline-none transition-colors group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
         props.destructive
           ? "hover:bg-destructive/10 hover:text-destructive"
           : "hover:bg-accent hover:text-foreground",

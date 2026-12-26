@@ -1,7 +1,7 @@
 <div align="center">
   <img src="../../public/logo.png" width="144" height="144" alt="Terax" />
   <h1>Terax</h1>
-  <p><strong>Ruang kerja pengembangan ringan, berfokus pada terminal, dan berteknologi AI.</strong></p>
+  <p><strong>Lingkungan pengembangan berbasis agen (ADE) yang cepat dan mengutamakan terminal.</strong></p>
   <p><a href="https://terax.app">Situs web</a> · <a href="https://terax.app/docs">Dokumentasi</a> · <a href="https://github.com/crynta/Terax-website">Kode sumber situs web</a></p>
 
   <p>
@@ -19,24 +19,49 @@
 
 ---
 
-Terax adalah lingkungan pengembangan (ADE) ringan, sumber terbuka, berfokus pada terminal, dan berteknologi AI yang dibangun dengan Tauri 2 + Rust dan React 19. Terax memiliki backend PTY native dengan perender WebGL, panel samping AI berbasis agen yang berjalan dengan kunci Anda sendiri atau model yang sepenuhnya lokal, serta editor kode, penjelajah berkas, kontrol sumber dengan grafik Git, dan panel pratinjau web. Sekitar 7-8 MB di disk. Tanpa telemetri. Tanpa akun.
+Terax adalah terminal sumber terbuka untuk bekerja dengan beberapa agen pemrograman sekaligus dan tetap tahu apa yang terjadi pada kode Anda. Claude Code dan Codex berjalan di dalamnya apa adanya, dapat saling menyerahkan pekerjaan, dan perubahannya ditinjau tepat di samping terminal. Di sekitarnya: editor kode, penjelajah berkas, Git dengan grafik, pull request, pratinjau web, dan asisten yang berjalan dengan kunci Anda sendiri atau model lokal. Dibangun dengan Tauri 2, Rust, dan Solid 2, dengan terminal Ghostty native yang digambar oleh WebGPU. Sekitar 25 MB di disk. Tanpa telemetri. Tanpa akun.
 
-## Tangkapan layar
+<p align="center">
+  <img src="agents.png" alt="Claude Code di tengah, agen yang dijalankannya di kiri, dan perubahannya dengan komentar pada sebuah baris di kanan" />
+</p>
+<p align="center"><sub>Agen yang bekerja bersama, dan perubahan mereka di samping terminal</sub></p>
 
 <table>
-  <tr><td align="center"><img src="../web-preview.png" alt="Pratinjau web" /><br/><sub>Pratinjau web server pengembangan lokal</sub></td><td align="center"><img src="../ai-workflow.png" alt="Jendela AI" /><br/><sub>Alur kerja AI berbasis agen dengan diff penyuntingan di editor kode</sub></td></tr>
-  <tr><td align="center"><img src="../themes.png" alt="Tema dan gambar latar" style="margin-top: 12px;"/><br/><sub>Tema kustom, preset, dan gambar latar</sub></td><td align="center"><img src="../source-control.png" alt="Kontrol sumber dan grafik Git" style="margin-top: 12px;"/><br/><sub>Panel kontrol sumber dengan grafik Git dalam riwayat</sub></td></tr>
-  <tr><td colspan="2" align="center"><img src="../terminal.png" alt="Terminal" style="border-radius: 4px; margin-top: 12px;" /><br/><sub>Terminal WebGL berbasis blok dengan panel masukan seperti editor</sub></td></tr>
+  <tr>
+    <td align="center" width="50%"><img src="editor.png" alt="Penjelajah berkas, terminal, dan editor kode berdampingan" /><br/><sub>Berkas, terminal, dan editor berdampingan</sub></td>
+    <td align="center" width="50%"><img src="preview.png" alt="Claude Code di samping pratinjau web sebuah situs lokal" /><br/><sub>Pratinjau web dari apa yang dibangun agen</sub></td>
+  </tr>
 </table>
+
+<p align="center">
+  <img src="themes.png" alt="Satu jendela Terax dalam enam temanya" />
+</p>
+<p align="center"><sub>16 tema, atau tema Anda sendiri</sub></p>
 
 ## Fitur
 
+### Agen
+
+- Semua sesi Claude Code dan Codex dalam satu daftar, per proyek, dengan pencarian. Termasuk yang dimulai di tempat lain. Satu klik melanjutkannya.
+- Claude Code dan Codex saling menjalankan sebagai sesi sungguhan, menyerahkan pekerjaan, dan melapor balik. Anda dapat membuka dan mengambil alih sesi mana pun. Sebuah worker tidak pernah mendapat hak lebih dari sesi yang menjalankannya. (Belum tersedia di Windows native.)
+- Lonceng mengumpulkan hal yang memerlukan Anda dan apa yang terjadi selama Anda pergi.
+- Model, konteks, dan batas paket langganan Anda di bagian bawah jendela.
+- Satu layar menyiapkan keduanya, menampilkan setiap baris yang diubahnya, dan baru menulis saat Anda menekan tombol.
+
+### Peninjauan
+
+- Lihat di samping terminal apa yang berubah sejak terakhir Anda melihat, dalam satu giliran, yang belum di-commit, atau di seluruh branch.
+- Ikuti agen saat ia bekerja dan baca kode saat sedang ditulis.
+- Beri komentar pada sebuah baris dan kirim ke agen, batalkan sebagian, atau kembali ke keadaan sebelum suatu giliran.
+
 ### Terminal
 
-- xterm.js dengan perender WebGL, multitab, dan streaming latar belakang
-- Terminal berbasis blok dengan akselerasi GPU dan masukan perintah seperti editor
+- libghostty-vt native dengan perenderan WebGPU, cadangan WebGL, dan streaming latar belakang
+- Gambar di terminal, melalui protokol grafis Kitty
+- Dikte di prompt. Di Claude Code, ini adalah fitur suara milik Claude sendiri.
+- Blok perintah opsional dengan masukan seperti editor
 - Backend PTY native melalui `portable-pty` (zsh, bash, pwsh, fish, cmd)
-- Panel terbagi secara horizontal dan vertikal
+- Panel terbagi (horizontal dan vertikal)
 - Pencarian inline, deteksi tautan, dan true color
 - Seret berkas dari penjelajah atau desktop ke terminal sebagai path yang dikutip secara aman untuk shell
 - Lingkungan ruang kerja per tab di Windows (Local atau distribusi WSL apa pun yang terpasang)
@@ -44,19 +69,21 @@ Terax adalah lingkungan pengembangan (ADE) ringan, sumber terbuka, berfokus pada
 
 ### Editor kode
 
-- CodeMirror 6, mendukung bahasa populer seperti TS/JS, Rust, Python, Go, C/C++, Java, HTML/CSS, JSON, dan Markdown
+- CodeMirror 6 (mendukung semua bahasa populer: TS/JS, Rust, Python, Go, C/C++, Java, HTML/CSS, JSON, Markdown, dan lainnya)
 - Pelengkapan otomatis AI inline dengan dukungan model lokal
 - Diff penyuntingan AI yang dapat diterima atau ditolak per bagian
 - Dukungan server bahasa opsional dengan diagnostik, navigasi, pelengkapan, pemformatan, dan server kustom
 - Markdown terender serta tampilan gambar, video, audio, dan PDF
 - Mode Vim
-- Tema bawaan termasuk Kanagawa, Catppuccin, Rosé Pine, Everforest, Dracula, Solarized, Nord, Tokyo Night, GitHub, dan Xcode
+- Tema editor bawaan termasuk Kanagawa, Catppuccin, Rosé Pine, Everforest, Dracula, Solarized, Nord, Tokyo Night, GitHub, dan Xcode
 
 ### Kontrol sumber
 
 - Stage / unstage bagian, commit (Cmd+Enter / Ctrl+Enter), dan push dengan kesadaran upstream
 - Tampilan branch termasuk status detached HEAD
-- Riwayat Git dengan grafik commit nyata dan jalur untuk merge serta branch
+- Buat, pindah, dan hapus branch serta worktree di satu tempat. Worktree yang berisi pekerjaannya sendiri tidak pernah dihapus diam-diam.
+- Baca, cari, tinjau, dan merge pull request, serta baca issue, melalui `gh` Anda sendiri
+- Panel riwayat Git dengan grafik commit nyata (jalur untuk merge dan branch)
 - Cari dan filter commit, lalu buka halaman commit remote
 
 ### Penjelajah berkas
@@ -73,8 +100,8 @@ Terax adalah lingkungan pengembangan (ADE) ringan, sumber terbuka, berfokus pada
 
 ### Tema dan kustomisasi
 
-- Buat tema kustom di aplikasi dan beralih antara preset bawaan dan tema Anda
-- Bagikan tema atau impor dari komunitas
+- 16 tema bawaan, atau tema Anda sendiri, yang dibuat di aplikasi
+- Buat tema Anda sendiri, bagikan, atau impor dari komunitas
 - Gambar latar dengan opasitas dan blur yang dapat disesuaikan
 - Tema editor terpisah dari tema aplikasi
 
@@ -82,15 +109,14 @@ Terax adalah lingkungan pengembangan (ADE) ringan, sumber terbuka, berfokus pada
 
 - **Penyedia dengan kunci Anda sendiri:** OpenAI, Anthropic, Google (Gemini), Groq, xAI (Grok), Cerebras, OpenRouter, DeepSeek, Mistral, dan endpoint apa pun yang kompatibel dengan OpenAI
 - **Lokal / offline:** LM Studio, MLX, Ollama
-- **Alur kerja berbasis agen:** rencana, subagen, memori proyek melalui `TERAX.md`, baca / tulis / sunting / multisunting / grep / glob, bash dengan persetujuan, dan proses latar belakang
-- **Orkestrasi agen pemrograman:** jalankan Claude Code di terminal, periksa output, dan kirim pekerjaan lanjutan melalui alat yang memerlukan persetujuan
-- **Komposer:** cuplikan prompt melalui `#handle`, berkas melalui `@path`, masukan suara, serta lampiran dari penjelajah atau pilihan
+- **Alur kerja berbasis agen:** rencana, subagen, memori proyek melalui `TERAX.md`, baca / tulis / sunting / multisunting berkas / grep / glob, bash dengan persetujuan, dan proses latar belakang
+- **Komposer:** cuplikan prompt melalui `#handle`, berkas melalui `@path`, masukan suara, serta lampirkan ke agen dari penjelajah atau pilihan
 - **Agen kustom** dengan prompt sistem dan subset alat sendiri
-- **Mode rencana** yang membuat rencana dan meminta konfirmasi sebelum bertindak
+- **Mode rencana** untuk pekerjaan banyak langkah, yang membuat rencana dan meminta konfirmasi sebelum bertindak
 
 ## Instalasi
 
-Penginstal terbaru tersedia di halaman [Releases](https://github.com/crynta/terax-ai/releases/latest). Terax melakukan pembaruan otomatis dari sana.
+Dapatkan Terax untuk macOS, Windows, dan Linux di [terax.app](https://terax.app/#download), atau ambil berkas dari [rilis terbaru](https://github.com/crynta/terax-ai/releases/latest). Build Linux tersedia untuk x86_64 dan arm64. Terax menemukan pembaruan sendiri dan memasangnya saat Anda memintanya.
 
 ### Catatan Windows
 
@@ -99,15 +125,15 @@ Penginstal terbaru tersedia di halaman [Releases](https://github.com/crynta/tera
 
 ### Catatan Linux
 
-- **Arch / AUR:** `yay -S terax-bin` atau `paru`. Paket mengikuti rilis terbaru.
-- **NixOS / Nix:** gunakan flake resmi. Di luar NixOS, jalankan `nix profile install github:crynta/terax-ai`. Di NixOS, impor flake dan tambahkan `inputs.terax.packages.${pkgs.system}.terax` ke `environment.systemPackages`. `nixosModules.terax` juga tersedia untuk pengaturan yang lebih sederhana.
-- **AppImage:** memerlukan FUSE. Tanpanya, jalankan `./Terax_*.AppImage --appimage-extract-and-run`. Jika ada masalah perenderan di Wayland, coba `WEBKIT_DISABLE_DMABUF_RENDERER=1`. Paket `.deb` / `.rpm` menggunakan stack GTK sistem dan biasanya lebih lancar.
+- **Arch / AUR:** `yay -S terax-bin` (atau `paru`, dll.). Paket mengikuti rilis terbaru.
+- **NixOS / Nix:** gunakan flake resmi. Di luar NixOS, jalankan `nix profile install github:crynta/terax-ai`. Di NixOS, impor flake dan tambahkan `inputs.terax.packages.${pkgs.system}.terax` ke `environment.systemPackages`. Output `nixosModules.terax` juga tersedia untuk pengaturan yang lebih sederhana.
+- **AppImage:** memerlukan FUSE. Tanpanya, jalankan `./Terax_*.AppImage --appimage-extract-and-run`. Jika ada masalah perenderan di Wayland, coba `WEBKIT_DISABLE_DMABUF_RENDERER=1`. Selain itu, paket `.deb` / `.rpm` menggunakan stack GTK sistem dan biasanya lebih lancar.
 
 ## Konfigurasi AI
 
-1. Buka **Pengaturan -> AI**.
+1. Buka **Settings > Models and keys**.
 2. Pilih penyedia dan tempel kunci API. Untuk inferensi lokal, arahkan Terax ke endpoint LM Studio / MLX / Ollama.
-3. Kunci disimpan di keychain sistem operasi melalui `keyring`. Kunci tidak pernah ditulis ke disk atau localStorage.
+3. Kunci disimpan di macOS Keychain atau Windows Credential Manager. Di Linux, kunci berada dalam berkas yang hanya dapat dibaca oleh pengguna Anda.
 
 ## Build dari sumber
 
@@ -116,14 +142,18 @@ Penginstal terbaru tersedia di halaman [Releases](https://github.com/crynta/tera
 - Rust (stable), https://rustup.rs
 - Node 22+ dan [pnpm](https://pnpm.io)
 - Prasyarat Tauri untuk platform Anda, https://tauri.app/start/prerequisites/
+- Python 3.12+ dan `minisign` di PATH untuk penyiapan terminal native.
 
 **Jalankan**
 
 ```bash
+python3 scripts/provision-native-vt.py  # gunakan python di Windows
 pnpm install
 pnpm tauri dev          # pengembangan
 pnpm tauri build        # paket produksi
 ```
+
+Untuk berbagi input native terverifikasi antar-checkout, atur `TERAX_VT_TOOLS` ke direktori `.tools` yang sudah disiapkan.
 
 **Pemeriksaan**
 
@@ -137,20 +167,20 @@ cd src-tauri && cargo nextest run --locked                           # atau carg
 
 ## Stack teknologi
 
-Tauri 2, Rust, `portable-pty`, React 19, TypeScript, Vite, xterm.js, CodeMirror 6, Vercel AI SDK v6, Tailwind v4, shadcn/ui, dan Zustand.
+Tauri 2, Rust, `portable-pty`, Solid 2, TypeScript, Vite, libghostty-vt, CodeMirror 6, dan Tailwind v4. Rust memegang state ruang kerja dan runtime asisten.
 
 ## Berkontribusi
 
-Issue dan PR dipersilakan. Laporkan masalah, sarankan fitur, atau kirim pull request. Lihat [CONTRIBUTING.md](../../CONTRIBUTING.md) dan [dokumentasi arsitektur](../README.md) untuk informasi lebih lanjut.
+Issue dan PR dipersilakan! Laporkan masalah, sarankan fitur, atau kirim pull request. Lihat [CONTRIBUTING.md](../../CONTRIBUTING.md) dan [dokumentasi arsitektur](../README.md) untuk informasi lebih lanjut.
 
 ## Penandatanganan kode
 
 <a href="https://signpath.org"><img src="https://avatars.githubusercontent.com/u/34448643?s=200&v=4" width="80" alt="SignPath" align="left" /></a>
 
-Build Windows ditandatangani dengan sertifikat gratis dari [SignPath.io](https://signpath.io), yang diterbitkan oleh [SignPath Foundation](https://signpath.org).
+Build Windows ditandatangani dengan sertifikat penandatanganan kode gratis yang disediakan oleh [SignPath.io](https://signpath.io), sertifikat dari [SignPath Foundation](https://signpath.org).
 
 <br clear="left" />
 
 ## Lisensi
 
-Terax dilisensikan di bawah Apache-2.0. Untuk informasi tentang dependensi, lihat [Apache License 2.0](../../LICENSE).
+Terax dilisensikan di bawah Apache-2.0. Untuk informasi tentang dependensi kami, lihat [Apache License 2.0](../../LICENSE).

@@ -222,6 +222,7 @@ fn claude_subagent_events_track_identity_and_state() {
         Some(SubagentInfo {
             id: "agent-7".into(),
             agent_type: "reviewer".into(),
+            name: None,
             state: SubagentState::Running,
         })
     );
@@ -236,7 +237,7 @@ fn claude_subagent_events_track_identity_and_state() {
         }),
     );
     assert_eq!(stop.subagent.unwrap().state, SubagentState::Done);
-    assert_eq!(stop.message.as_deref(), Some("No issues found."));
+    assert_eq!(stop.message, None);
 
     let anonymous = run(AgentName::Claude, "SubagentStart", json!({}));
     assert_eq!(anonymous.subagent, None);
@@ -280,10 +281,14 @@ fn codex_events_use_the_shared_names_plus_interrupt() {
 
     let interrupt = run(AgentName::Codex, "Interrupt", json!({ "turn_id": "t1" }));
     assert_eq!(interrupt.kind, HookKind::Interrupt);
-    assert_eq!(
-        normalize(AgentName::Claude, "Interrupt", &json!({})),
-        Err(NormalizeError::UnsupportedEvent)
+    let interrupted = run(
+        AgentName::Claude,
+        "Interrupt",
+        json!({"session_id":"fixture","reason":"stop","permission_mode":"auto"}),
     );
+    assert_eq!(interrupted.kind, HookKind::Interrupt);
+    assert_eq!(interrupted.session_id.as_deref(), Some("fixture"));
+    assert_eq!(interrupted.message, None);
 }
 
 #[test]
@@ -470,4 +475,21 @@ fn previews_fall_back_to_compact_json_and_stay_bounded() {
         json!({ "tool_name": "Bash" }),
     );
     assert_eq!(none.tool.unwrap().input_preview, "");
+}
+
+#[test]
+fn a_helper_can_still_ask_for_permission() {
+    let ask = run(
+        AgentName::Claude,
+        "PermissionRequest",
+        json!({"session_id":"fixture","agent_id":"a","tool_name":"Bash","tool_input":{"command":"make"}}),
+    );
+    assert_eq!(ask.kind, HookKind::PermissionRequest);
+    assert!(ask.permission.is_some() && ask.subagent.is_none());
+    for event in ["Stop", "UserPromptSubmit", "Notification", "PreToolUse"] {
+        assert_eq!(
+            normalize(AgentName::Claude, event, &json!({"agent_id":"a"})),
+            Err(NormalizeError::UnsupportedEvent)
+        );
+    }
 }

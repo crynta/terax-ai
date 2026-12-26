@@ -43,6 +43,8 @@ const summary: ScmSummary_Serialize = {
   isLoading: false,
   truncated: false,
   changedCount: 1,
+  added: 1,
+  removed: 0,
   stagedCount: 0,
   unstagedCount: 1,
   localError: null,
@@ -158,6 +160,14 @@ function panel(
   return { ...ui, openDiff, openFile, setModel, setVisible, setRepo };
 }
 
+async function choose(ui: ReturnType<typeof panel>, name: string) {
+  fireEvent.click(ui.getByRole("button", { name: "Git actions" }));
+  flush();
+  const role = name.startsWith("Amend") ? "menuitemcheckbox" : "menuitem";
+  fireEvent.click(await screen.findByRole(role, { name }));
+  flush();
+}
+
 async function settle() {
   await Promise.resolve();
   await Promise.resolve();
@@ -221,15 +231,15 @@ it("generates a staged commit message in the repository workspace", async () => 
   await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
 
   const commitButton = ui.getByRole<HTMLButtonElement>("button", {
-    name: "Commit",
+    name: "Commit all 1",
   });
   expect(commitButton.disabled).toBe(true);
   const commitTip = ui.getByRole("group", {
-    name: "Stage changes to enable commit.",
+    name: "Enter a commit message to enable commit.",
   });
   fireEvent.pointerEnter(commitTip, { pointerType: "mouse" });
   expect((await screen.findByRole("tooltip")).textContent).toBe(
-    "Stage changes to enable commit.",
+    "Enter a commit message to enable commit.",
   );
   fireEvent.pointerLeave(commitTip, { pointerType: "mouse" });
   await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
@@ -281,8 +291,7 @@ it("confirms file discard and preserves the draft on a failed commit", async () 
   expect(ui.getByRole("alert").textContent).toBe("pre-commit failed");
 
   fireEvent.input(message, { target: { value: "" } });
-  fireEvent.click(ui.getByRole("checkbox", { name: "Amend last commit" }));
-  flush();
+  await choose(ui, "Amend last commit");
   fireEvent.click(ui.getByRole("button", { name: "Amend" }));
   expect(commit).toHaveBeenLastCalledWith("/repo", { amend: "" }, null);
   await settle();
@@ -303,6 +312,7 @@ it("reports remote progress and failures and checks out a selected branch", asyn
   const push = vi
     .spyOn(commands, "gitPush")
     .mockResolvedValue({ remote: "origin", branch: "main", pushed: true });
+  vi.spyOn(commands, "gitWorktreeList").mockResolvedValue([]);
   vi.spyOn(commands, "gitListBranches").mockResolvedValue({
     branches: [
       {
@@ -318,37 +328,15 @@ it("reports remote progress and failures and checks out a selected branch", asyn
     .spyOn(commands, "gitCheckoutBranch")
     .mockResolvedValue(null);
   const ui = panel({ behind: 1 });
-  const pullButton = ui.getByRole<HTMLButtonElement>("button", {
-    name: "Pull (fast-forward)",
-  });
-  pullButton.focus();
-  expect((await screen.findByRole("tooltip")).textContent).toBe(
-    "Pull 1 commit (fast-forward)",
-  );
-  const pushButton = ui.getByRole<HTMLButtonElement>("button", {
-    name: "Push",
-  });
-  expect(pushButton.disabled).toBe(true);
-  const pushTip = ui.getByRole("group", {
-    name: "Pull remote changes before pushing local commits.",
-  });
-  pushTip.focus();
-  await waitFor(() =>
-    expect(screen.getByRole("tooltip").textContent).toBe(
-      "Pull remote changes before pushing local commits.",
-    ),
-  );
-  fireEvent.keyDown(pushTip, { key: "Escape" });
-  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
-  fireEvent.click(ui.getByRole("button", { name: "Fetch from remote" }));
-  flush();
+  expect(ui.queryByRole("button", { name: /^Push/ })).toBeNull();
+  await choose(ui, "Fetch");
   expect(fetch).toHaveBeenCalledWith("/repo", null);
   expect(ui.getByText("Fetching…")).toBeTruthy();
   finishFetch(null);
   await settle();
   expect(ui.getByText("Fetch completed")).toBeTruthy();
 
-  fireEvent.click(ui.getByRole("button", { name: "Pull (fast-forward)" }));
+  fireEvent.click(ui.getByRole("button", { name: "Pull 1 commit" }));
   expect(pull).toHaveBeenCalledWith("/repo", null);
   await settle();
   expect(ui.getByRole("alert").textContent).toBe("cannot fast-forward");
@@ -358,16 +346,14 @@ it("reports remote progress and failures and checks out a selected branch", asyn
     draft.summary.value.ahead = 1;
   });
   flush();
-  fireEvent.click(ui.getByRole("button", { name: "Push" }));
+  fireEvent.click(ui.getByRole("button", { name: "Push 1 commit" }));
   await settle();
   expect(push).toHaveBeenCalledWith("/repo", null, null);
   expect(ui.getByText("Pushed to origin/main")).toBeTruthy();
 
   fireEvent.click(ui.getByRole("button", { name: "Switch branch" }));
   await settle();
-  fireEvent.click(
-    await screen.findByRole("menuitemradio", { name: "feature" }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: "feature" }));
   await settle();
   expect(checkout).toHaveBeenCalledWith("/repo", "feature", null);
   expect(ui.getByText("Checked out feature")).toBeTruthy();
@@ -665,21 +651,23 @@ it("keeps running actions and timed feedback scoped to their repository", async 
         }),
     );
     const ui = panel();
-    fireEvent.click(ui.getByRole("button", { name: "Fetch from remote" }));
+    await choose(ui, "Fetch");
     flush();
     expect(ui.getByText("Fetching…")).toBeTruthy();
     ui.setRepo({ ...topics, repoId: "2", repoRoot: "/other" });
     flush();
     expect(ui.queryByText("Fetching…")).toBeNull();
-    expect(
-      ui.getByRole<HTMLButtonElement>("button", { name: "Fetch from remote" })
-        .disabled,
-    ).toBe(false);
 
     ui.setRepo({ ...topics });
     flush();
     expect(ui.getByText("Fetching…")).toBeTruthy();
-    fireEvent.click(ui.getByRole("button", { name: "Fetch from remote" }));
+    fireEvent.click(ui.getByRole("button", { name: "Git actions" }));
+    flush();
+    const again = screen.getByRole<HTMLButtonElement>("menuitem", {
+      name: "Fetch",
+    });
+    expect(again.disabled).toBe(true);
+    fireEvent.keyDown(again, { key: "Escape" });
     expect(fetch).toHaveBeenCalledOnce();
     ui.setRepo({ ...topics, repoId: "2", repoRoot: "/other" });
     flush();
@@ -703,15 +691,15 @@ it("replaces repository controls with a retry and restores the clean tree", () =
   expect(ui.queryByRole("textbox", { name: "Commit message" })).toBeNull();
   expect(ui.queryByRole("option")).toBeNull();
   const refresh = vi.spyOn(commands, "scmRefresh").mockResolvedValue(null);
-  fireEvent.click(ui.getByRole("button", { name: "Retry" }));
+  fireEvent.click(ui.getByRole("button", { name: "Try again" }));
   expect(refresh).toHaveBeenCalledWith(topics.repoId, "auto", "session");
   ui.setModel((draft) => {
     draft.summary.value.localError = null;
     delete draft.files.value[file.path];
   });
   flush();
-  expect(ui.getByText("Working tree clean")).toBeTruthy();
-  expect(ui.getByRole("textbox", { name: "Commit message" })).toBeTruthy();
+  expect(ui.getByText("No changes")).toBeTruthy();
+  expect(ui.queryByRole("textbox", { name: "Commit message" })).toBeNull();
 });
 
 it("refreshes the captured WSL checkout even if the panel switches before completion", async () => {
@@ -726,7 +714,7 @@ it("refreshes the captured WSL checkout even if the panel switches before comple
   const ui = panel({}, file, env);
   const changed = vi.fn();
   onTestFinished(onRepositoryChanged(changed));
-  fireEvent.click(ui.getByRole("button", { name: "Refresh source control" }));
+  await choose(ui, "Refresh");
   ui.setRepo({ ...topics, repoId: "2", repoRoot: "/other" });
   flush();
   finish(null);
@@ -790,7 +778,7 @@ it.each([
         events.listen.mock.calls[0][1]({
           payload: { repo: "watch", kinds: [kind] },
         });
-      fireEvent.click(ui.getByRole("button", { name: "Pull (fast-forward)" }));
+      fireEvent.click(ui.getByRole("button", { name: "Pull 1 commit" }));
       ui.setRepo({ ...topics, repoId: "2", repoRoot: "/other" });
       flush();
       await vi.advanceTimersByTimeAsync(330);
@@ -816,6 +804,7 @@ it.each([
 );
 
 it("refreshes WSL history on commit, pull and checkout but not stage or discard", async () => {
+  vi.spyOn(commands, "gitWorktreeList").mockResolvedValue([]);
   const workspace = { kind: "wsl", distro: "Demo" } as const;
   const stage = vi.spyOn(commands, "gitStage").mockResolvedValue(null);
   const discard = vi.spyOn(commands, "gitDiscard").mockResolvedValue(null);
@@ -855,13 +844,13 @@ it("refreshes WSL history on commit, pull and checkout but not stage or discard"
   await settle();
   expect(commands.gitCommit).toHaveBeenCalledOnce();
   expect.soft(history).toHaveBeenCalledTimes(2);
-  fireEvent.click(ui.getByRole("button", { name: "Pull (fast-forward)" }));
+  fireEvent.click(ui.getByRole("button", { name: "Pull 1 commit" }));
   await settle();
   expect(commands.gitPullFfOnly).toHaveBeenCalledOnce();
   expect.soft(history).toHaveBeenCalledTimes(3);
   fireEvent.click(ui.getByRole("button", { name: "Switch branch" }));
   fireEvent.click(
-    await screen.findByRole("menuitemradio", { name: "feature" }),
+    await screen.findByRole("button", { name: "feature" }),
   );
   await settle();
   expect(commands.gitCheckoutBranch).toHaveBeenCalledOnce();
@@ -891,4 +880,85 @@ it("invalidates working diffs after stage completes in the captured workspace", 
   } finally {
     unsubscribe();
   }
+});
+
+it("is one stop for Tab, because its rows have keys of their own", () => {
+  const ui = panel();
+  const list = ui.getByRole("listbox", { name: "Changed files" });
+  for (const control of ui
+    .getByRole("option")
+    .querySelectorAll("button, input"))
+    expect(control.getAttribute("tabindex")).toBe("-1");
+  list.focus();
+  flush();
+  expect(list.getAttribute("aria-activedescendant")).toBe(
+    ui.getByRole("option").id,
+  );
+});
+
+it("commits everything when nothing is staged, but never over a conflict", async () => {
+  const stage = vi.spyOn(commands, "gitStage").mockResolvedValue(null);
+  const commit = vi
+    .spyOn(commands, "gitCommit")
+    .mockResolvedValue({ commitSha: "123456789", summary: "All" });
+  const ui = panel({}, { ...file, indexStatus: "U", worktreeStatus: "U" });
+  const message = ui.getByRole("textbox", { name: "Commit message" });
+  fireEvent.input(message, { target: { value: "All" } });
+  flush();
+  fireEvent.keyDown(message, { key: "Enter", ctrlKey: true });
+  expect(ui.getByRole("group", { name: /conflicts/ })).toBeTruthy();
+  expect(stage).not.toHaveBeenCalled();
+
+  ui.setModel((draft) => {
+    draft.files.value[file.path] = file;
+  });
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "Commit all 1" }));
+  await settle();
+  await settle();
+  expect(stage).toHaveBeenCalledWith("/repo", [file.path], null);
+  expect(commit).toHaveBeenCalledWith("/repo", "All", null);
+});
+
+it("offers what comes next while there is nothing to commit", async () => {
+  const url = vi.spyOn(commands, "gitRemoteUrl").mockResolvedValue("x");
+  const pull = vi.spyOn(commands, "gitPullFfOnly").mockResolvedValue(null);
+  const push = vi
+    .spyOn(commands, "gitPush")
+    .mockResolvedValue({ remote: "origin", branch: "main", pushed: true });
+  const ui = panel({ behind: 2 });
+  ui.setModel((draft) => {
+    delete draft.files.value[file.path];
+  });
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "Pull 2 commits" }));
+  await settle();
+  expect(pull).toHaveBeenCalledWith("/repo", null);
+  expect(url).not.toHaveBeenCalled();
+
+  ui.setModel((draft) => {
+    draft.summary.value.behind = 0;
+  });
+  flush();
+  expect(ui.getByText("Up to date")).toBeTruthy();
+
+  ui.setModel((draft) => {
+    draft.summary.value.upstream = null;
+  });
+  flush();
+  fireEvent.click(await ui.findByRole("button", { name: "Publish branch" }));
+  await settle();
+  expect(push).toHaveBeenCalledWith("/repo", true, null);
+});
+
+it("publishes a branch with changes only from the menu", async () => {
+  const push = vi
+    .spyOn(commands, "gitPush")
+    .mockResolvedValue({ remote: "origin", branch: "main", pushed: true });
+  const ui = panel({ upstream: null });
+  expect(ui.queryByRole("button", { name: /Push|Publish/ })).toBeNull();
+  await choose(ui, "Publish branch");
+  await settle();
+  expect(push).toHaveBeenCalledWith("/repo", true, null);
+  expect(ui.getByText("Published to origin/main")).toBeTruthy();
 });

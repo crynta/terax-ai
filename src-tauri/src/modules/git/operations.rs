@@ -165,6 +165,76 @@ fn status_inner(repo_root: &ResolvedGitDirectory) -> Result<GitStatusSnapshot> {
     })
 }
 
+/// New files read for their number of lines. More than this is not worth the
+/// wait for a number in the header.
+const MAX_COUNTED_FILES: usize = 200;
+const MAX_COUNTED_BYTES: u64 = 1024 * 1024;
+
+/// Lines added and removed since the last commit. Only a number to show, so
+/// whatever cannot be counted counts as nothing.
+pub fn changed_lines(
+    registry: &WorkspaceRegistry,
+    repo_root: &str,
+    workspace: &WorkspaceEnv,
+    status: &GitStatusSnapshot,
+) -> (u32, u32) {
+    if status.truncated || status.changed_files.is_empty() {
+        return (0, 0);
+    }
+    let Ok(repo) = authorized_repo_root(registry, repo_root, workspace) else {
+        return (0, 0);
+    };
+    let (mut added, mut removed) = (0, 0);
+    if status.changed_files.iter().any(|file| !file.untracked) {
+        let output = run_git(
+            &repo.workspace,
+            Some(&repo.git_path),
+            [
+                "-c",
+                "diff.autoRefreshIndex=false",
+                "diff",
+                "--shortstat",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=dirty",
+                "-M",
+                "HEAD",
+                "--",
+            ],
+            DEFAULT_TIMEOUT_SECS,
+        );
+        if let Some(output) = output.ok().filter(|o| o.exit_code == Some(0)) {
+            let text = String::from_utf8_lossy(&output.stdout);
+            (_, added, removed) = parse_shortstat(text.trim());
+        }
+    }
+    if !workspace.is_wsl() {
+        added += status
+            .changed_files
+            .iter()
+            .filter(|file| file.untracked)
+            .take(MAX_COUNTED_FILES)
+            .map(|file| new_lines(&repo.local_path.join(&file.path)))
+            .sum::<u32>();
+    }
+    (added, removed)
+}
+
+/// The lines of a new text file, as `git diff` would count them.
+fn new_lines(path: &Path) -> u32 {
+    let small = std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_COUNTED_BYTES);
+    let Some(bytes) = small.then(|| std::fs::read(path).ok()).flatten() else {
+        return 0;
+    };
+    if bytes[..bytes.len().min(8_000)].contains(&0) {
+        return 0;
+    }
+    let ends = bytes.iter().filter(|byte| **byte == b'\n').count();
+    let open = bytes.last().is_some_and(|byte| *byte != b'\n');
+    (ends + usize::from(open)) as u32
+}
+
 /// Files git reports as untracked (and not ignored) under `dir`, or `None` when
 /// there are more than `budget` or the listing fails. The walk is abandoned as
 /// soon as the output exceeds what `budget` entries could need.
