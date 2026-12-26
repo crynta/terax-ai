@@ -238,6 +238,24 @@ fn checked_target(target: LaunchTarget) -> Option<LaunchTarget> {
     Some(checked)
 }
 
+#[cfg(any(test, target_os = "macos"))]
+fn dispatch_activation(
+    has_directory: bool,
+    ttys: &[String],
+    raise: impl FnOnce() -> bool,
+    mut focus: impl FnMut(&str),
+) -> bool {
+    // A focus link raises the window itself, only after it finds a pane.
+    // A stale link is still a handled request, so acknowledge the sender.
+    if (has_directory || ttys.is_empty()) && !raise() {
+        return false;
+    }
+    for tty in ttys {
+        focus(tty);
+    }
+    true
+}
+
 pub(crate) fn activate(app: &tauri::AppHandle, target: LaunchTarget) -> bool {
     let documents = target.dir.is_none();
     let Some(target) = checked_target(target) else {
@@ -247,10 +265,11 @@ pub(crate) fn activate(app: &tauri::AppHandle, target: LaunchTarget) -> bool {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let handle = app.clone();
     #[cfg(target_os = "macos")]
-    let (target, focus_ttys) = {
+    let (target, has_directory, focus_ttys) = {
         let mut target = target;
+        let has_directory = target.dir.is_some();
         let ttys = std::mem::take(&mut target.focus_ttys);
-        (target, ttys)
+        (target, has_directory, ttys)
     };
     let deadline = Instant::now() + Duration::from_secs(1);
     if app
@@ -258,17 +277,22 @@ pub(crate) fn activate(app: &tauri::AppHandle, target: LaunchTarget) -> bool {
             if Instant::now() >= deadline {
                 return;
             }
-            let Some(main) = handle.get_webview_window("main") else {
-                return;
+            let raise = || {
+                let Some(main) = handle.get_webview_window("main") else {
+                    return false;
+                };
+                #[cfg(target_os = "macos")]
+                let _ = handle.show();
+                let _ = main.unminimize();
+                main.show().is_ok() && main.set_focus().is_ok()
             };
             #[cfg(target_os = "macos")]
-            let _ = handle.show();
-            let _ = main.unminimize();
-            if main.show().is_ok() && main.set_focus().is_ok() {
-                #[cfg(target_os = "macos")]
-                for tty in &focus_ttys {
-                    crate::focus_tty(&handle, tty);
-                }
+            let handled = dispatch_activation(has_directory, &focus_ttys, raise, |tty| {
+                crate::focus_tty(&handle, tty);
+            });
+            #[cfg(not(target_os = "macos"))]
+            let handled = raise();
+            if handled {
                 let _ = tx.send(());
             }
         })

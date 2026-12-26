@@ -93,6 +93,40 @@ fn opened_focus_links_survive_a_handoff_with_or_without_documents() {
 }
 
 #[test]
+fn stale_focus_links_are_acknowledged_without_raising_the_window() {
+    let links = ["/dev/ttys004".to_string(), "/dev/ttys007".to_string()];
+    let mut tried = Vec::new();
+    assert!(dispatch_activation(
+        false,
+        &links,
+        || panic!("a focus-only request must wait for a matching pane"),
+        |tty| tried.push(tty.to_owned()),
+    ));
+    assert_eq!(tried, links);
+    // Ordinary activation and opening a file still require a responsive window.
+    assert!(!dispatch_activation(
+        false,
+        &[],
+        || false,
+        |_| unreachable!()
+    ));
+    assert!(!dispatch_activation(
+        true,
+        &links,
+        || false,
+        |_| unreachable!()
+    ));
+    tried.clear();
+    assert!(dispatch_activation(
+        true,
+        &links,
+        || true,
+        |tty| tried.push(tty.to_owned())
+    ));
+    assert_eq!(tried, links);
+}
+
+#[test]
 fn ordinary_launches_keep_the_original_wire_format() {
     let original = r#"{"dir":null,"files":[]}"#;
     let target: LaunchTarget = serde_json::from_str(original).unwrap();
