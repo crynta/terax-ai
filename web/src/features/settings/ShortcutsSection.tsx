@@ -1,8 +1,8 @@
 import type { KeyBinding, ShortcutId } from "@/core/commands";
 import {
+  getBindingTokens,
   SHORTCUT_GROUPS,
   SHORTCUTS,
-  shortcutLabel,
 } from "@/features/shortcuts";
 import { Button } from "@/ui/button";
 import { AlertDialog } from "@/ui/dialog";
@@ -162,14 +162,17 @@ export function ShortcutsSection() {
                     <For each={items()}>
                       {(item) => {
                         const isRecording = () => recording() === item.id;
-                        const binding = createMemo(() =>
-                          shortcutLabel(item.id, settings.prefs.shortcuts),
+                        const bindings = createMemo(() =>
+                          (
+                            settings.prefs.shortcuts[item.id] ??
+                            item.defaultBindings
+                          ).map(getBindingTokens),
                         );
                         const modified = () =>
                           settings.prefs.shortcuts[item.id] !== undefined;
                         return (
                           <div data-setting={`shortcut:${item.id}`}>
-                            <div class="group flex min-h-11 items-center justify-between px-3.5 py-1.5 transition-colors hover:bg-muted/30">
+                            <div class="group flex min-h-11 flex-wrap items-center justify-between gap-2 px-3.5 py-1.5 transition-colors hover:bg-muted/30">
                               <span class="text-[13px] font-medium">
                                 {item.label}
                               </span>
@@ -180,7 +183,11 @@ export function ShortcutsSection() {
                                   aria-label={
                                     isRecording()
                                       ? `Recording shortcut for ${item.label}. Press Escape to cancel.`
-                                      : `Change shortcut for ${item.label} (${binding() || "Unassigned"})`
+                                      : `Change shortcut for ${item.label} (${
+                                          bindings()
+                                            .map((tokens) => tokens.join(" "))
+                                            .join(" or ") || "Unassigned"
+                                        })`
                                   }
                                   onClick={(event) => {
                                     event.currentTarget.focus();
@@ -192,28 +199,39 @@ export function ShortcutsSection() {
                                     if (isRecording()) setRecording(undefined);
                                   }}
                                   onKeyDown={(event) => record(item.id, event)}
-                                  class="flex min-w-[100px] cursor-pointer items-center justify-end gap-1 rounded-sm outline-offset-2"
+                                  class="flex min-w-[100px] cursor-pointer flex-wrap items-center justify-end gap-1 rounded-sm outline-offset-2"
                                 >
                                   <Show
                                     when={isRecording()}
                                     fallback={
                                       <Show
-                                        when={binding()}
+                                        when={bindings().length}
                                         fallback={
                                           <span class="text-[11.5px] text-muted-foreground">
                                             None
                                           </span>
                                         }
                                       >
-                                        <KbdGroup>
-                                          <For each={binding().split(" ")}>
-                                            {(token) => (
-                                              <Kbd class="transition-colors group-hover:bg-accent group-hover:text-accent-foreground">
-                                                {token}
-                                              </Kbd>
-                                            )}
-                                          </For>
-                                        </KbdGroup>
+                                        <For each={bindings()}>
+                                          {(tokens, index) => (
+                                            <span class="inline-flex items-center gap-1">
+                                              <Show when={index() > 0}>
+                                                <span class="text-[10px] text-muted-foreground">
+                                                  or
+                                                </span>
+                                              </Show>
+                                              <KbdGroup>
+                                                <For each={tokens}>
+                                                  {(token) => (
+                                                    <Kbd class="transition-colors group-hover:bg-accent group-hover:text-accent-foreground">
+                                                      {token}
+                                                    </Kbd>
+                                                  )}
+                                                </For>
+                                              </KbdGroup>
+                                            </span>
+                                          )}
+                                        </For>
                                       </Show>
                                     }
                                   >

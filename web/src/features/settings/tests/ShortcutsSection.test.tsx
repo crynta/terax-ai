@@ -88,6 +88,29 @@ it("filters shortcut groups and captures modified keys after explicit activation
   expect(record.getAttribute("aria-label")).toContain("F6");
 });
 
+it("lists every binding of a shortcut", () => {
+  const view = mount({
+    "tab.new": [
+      { key: "F5", ctrl: true },
+      { key: "F6", alt: true },
+    ],
+  });
+  const record = view.getByRole("button", {
+    name: "Change shortcut for New tab (Ctrl F5 or Alt F6)",
+  });
+  for (const token of ["F5", "or", "F6"])
+    expect(within(record).getByText(token)).toBeTruthy();
+  const redo = view.getByRole("button", {
+    name: /Change shortcut for Redo \(.+ or .+\)/,
+  });
+  expect(redo.querySelectorAll('[data-slot="kbd-group"]')).toHaveLength(2);
+
+  view.setSnapshot({ shortcuts: { "tab.new": [] } });
+  flush();
+  expect(record.getAttribute("aria-label")).toContain("Unassigned");
+  expect(within(record).queryByText("or")).toBeNull();
+});
+
 it("reports conflicts from Rust and retains the snapshot binding", async () => {
   ipc.settingsUpdate.mockRejectedValue({
     shortcuts: "tab.new[0] conflicts with editor.save",
