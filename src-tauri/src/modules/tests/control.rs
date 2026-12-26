@@ -2,6 +2,18 @@ use super::*;
 use std::io::Cursor;
 
 #[test]
+fn retrying_a_launch_only_repeats_a_failed_activation() {
+    let state = ControlState::default();
+    assert!(!state.launch_once("a", || false));
+    assert!(state.launch_once("a", || {
+        assert!(!state.launch_once("a", || panic!("duplicate in flight")));
+        true
+    }));
+    assert!(state.launch_once("a", || panic!("already accepted")));
+    assert!(state.launch_once("b", || true));
+}
+
+#[test]
 fn launch_requires_its_own_ticket_and_stops_before_restart() {
     let state = ControlState::default();
     let mut request = ControlRequest {

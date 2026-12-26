@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use terax_control_protocol::channel::Channel;
 
 use serde_json::{json, Value};
@@ -63,6 +63,7 @@ struct PaneCredential {
 struct ControlCore {
     runtime: OnceLock<RuntimeInfo>,
     launch: OnceLock<(PathBuf, String)>,
+    launches: Mutex<HashMap<String, Option<Instant>>>,
     frontend_ready: AtomicBool,
     shutting_down: AtomicBool,
     active_connections: AtomicUsize,
@@ -81,6 +82,7 @@ impl Default for ControlState {
         Self(Arc::new(ControlCore {
             runtime: OnceLock::new(),
             launch: OnceLock::new(),
+            launches: Mutex::default(),
             frontend_ready: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             active_connections: AtomicUsize::new(0),
@@ -190,6 +192,30 @@ impl ControlState {
 
     pub fn hooks(&self) -> &HookState {
         &self.0.hooks
+    }
+
+    fn launch_once(&self, id: &str, activate: impl FnOnce() -> bool) -> bool {
+        // Keep receipts beyond the three-second retry window. An in-flight
+        // launch cannot be acknowledged until the workspace accepts it.
+        {
+            let mut launches = self.0.launches.lock().unwrap();
+            launches.retain(|_, done| done.is_none_or(|at| at.elapsed() < Duration::from_secs(6)));
+            if let Some(done) = launches.get(id) {
+                return done.is_some();
+            }
+            if launches.len() >= 256 {
+                return false;
+            }
+            launches.insert(id.to_owned(), None);
+        }
+        let accepted = activate();
+        let mut launches = self.0.launches.lock().unwrap();
+        if accepted {
+            launches.insert(id.to_owned(), Some(Instant::now()));
+        } else {
+            launches.remove(id);
+        }
+        accepted
     }
 
     fn launch_reply(&self, request: &ControlRequest) -> Option<&[u8]> {
@@ -503,7 +529,7 @@ fn handle_connection(mut stream: impl Channel, app: &tauri::AppHandle, state: &C
                     .and_then(|reply| crate::instance::receive(_stream, reply).ok())
                     .filter(|_| !state.0.shutting_down.load(Ordering::Acquire))
                 {
-                    if crate::instance::activate(app, target) {
+                    if state.launch_once(&request.id, || crate::instance::activate(app, target)) {
                         return ControlResponse::success(request.id, Value::Null);
                     }
                 }
