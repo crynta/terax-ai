@@ -180,7 +180,7 @@ export const SETTINGS = {
   terminalLineHeight: {
     page: "terminal",
     label: "Line spacing",
-    text: "Line height as a multiple of the font size.",
+    text: "Line height as a multiple of the font size. The font sets a minimum, so smaller values may look the same.",
     words: "line height rows spacing",
   },
   terminalFontWeight: {
