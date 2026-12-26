@@ -16,16 +16,22 @@ pub mod operations;
 pub mod parser;
 pub mod patch;
 mod plumbing;
+pub(crate) use plumbing::{common_dir, head_commit_opt, open_worktree, remote_config};
 mod process;
-pub(super) use process::{inherited_git_env_to_strip, workspace_command};
+pub(crate) use process::{inherited_git_env_to_strip, workspace_command};
 pub mod refs;
 pub mod review;
+pub mod review_page;
 #[cfg(test)]
 pub(crate) mod review_tests;
 #[cfg(test)]
 mod tasks_tests;
 #[cfg(test)]
-pub(super) mod testutil;
+pub(crate) mod testutil;
+pub mod turn_marks;
+pub mod turn_restore;
+#[cfg(test)]
+mod turn_tests;
 pub mod types;
 mod untracked;
 pub mod utils;

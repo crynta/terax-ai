@@ -1,5 +1,6 @@
 mod adapt;
 mod render;
+mod status;
 mod text;
 mod trim;
 
@@ -8,7 +9,8 @@ use serde_json::Value;
 
 pub use adapt::{normalize, NormalizeError};
 pub use render::{decision_output, is_decision_event, NO_DECISION_OUTPUT};
-pub use text::{clean_text, truncate_str};
+pub use status::{StatusLimit, StatusReport, STATUS_EVENT};
+pub use text::{clean_text, last_sentence, truncate_str};
 pub use trim::trim_payload;
 
 /// Largest stdin the CLI reads from a hook before giving up on parsing it.
@@ -18,12 +20,15 @@ pub const MAX_STDIN_BYTES: usize = 1024 * 1024;
 pub const MAX_PAYLOAD_BYTES: usize = 40 * 1024;
 pub const DEFAULT_DECISION_SECS: u32 = 600;
 pub const MAX_DECISION_SECS: u32 = 900;
+pub const REWAKE_SECS: u64 = 86_400;
+pub const REWAKE_PREFIX: &str = "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command \"Stop\": ";
 
 pub const MAX_SESSION_ID: usize = 128;
 pub const MAX_PATH: usize = 4096;
 pub const MAX_MESSAGE: usize = 4096;
 pub const MAX_PREVIEW: usize = 2048;
 pub const MAX_NAME: usize = 160;
+pub const MAX_SUBAGENTS: usize = 64;
 pub const MAX_LABEL: usize = 200;
 pub const MAX_SUGGESTIONS: usize = 8;
 
@@ -122,6 +127,8 @@ pub struct SubagentInfo {
     pub id: String,
     #[serde(rename = "type")]
     pub agent_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub state: SubagentState,
 }
 
@@ -148,11 +155,20 @@ pub struct HookFacts {
     pub permission: Option<PermissionInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent: Option<SubagentInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_name: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub running_subagents: Vec<SubagentInfo>,
     #[serde(skip)]
     pub decision_capable: bool,
 }
 
 impl HookFacts {
+    pub fn helper_event(&self) -> bool {
+        matches!(self.kind, HookKind::SubagentStart | HookKind::SubagentStop)
+            || self.subagent_name.is_some()
+    }
+
     pub fn new(kind: HookKind) -> Self {
         Self {
             kind,
@@ -165,6 +181,8 @@ impl HookFacts {
             tool: None,
             permission: None,
             subagent: None,
+            subagent_name: None,
+            running_subagents: Vec::new(),
             decision_capable: false,
         }
     }
@@ -295,6 +313,7 @@ mod tests {
         let info = SubagentInfo {
             id: "a1".into(),
             agent_type: "reviewer".into(),
+            name: None,
             state: SubagentState::Running,
         };
         assert_eq!(

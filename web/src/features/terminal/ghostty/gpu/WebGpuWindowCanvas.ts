@@ -250,13 +250,15 @@ export class WebGpuWindowCanvas {
    * following the area's size. The same element moves to a new area when the old one is gone.
    */
   mount(area: HTMLElement): void {
-    if (this.#area === area) return;
+    if (this.#disposed || this.#area === area) return;
     if (this.#area) {
+      this.#area.removeEventListener?.("terax:layout", this.#handleLayout);
       this.#observer.disconnect();
       this.#pixelRatioMonitor.stop();
       window.removeEventListener?.("resize", this.#handleWindowResize);
     }
     this.#area = area;
+    area.addEventListener?.("terax:layout", this.#handleLayout);
     area.insertBefore(this.canvas, area.firstChild);
     try {
       this.#observer.observe(area, { box: "device-pixel-content-box" });
@@ -463,8 +465,8 @@ export class WebGpuWindowCanvas {
   }
 
   /**
-   * Recover missed size, position or scale changes at most once a second,
-   * and only while producing frames. Idle windows do no work.
+   * Check geometry on explicit layout changes and otherwise at most once
+   * a second while producing frames. Idle windows do no work.
    */
   verifyGeometry(now: number): void {
     if (
@@ -520,6 +522,7 @@ export class WebGpuWindowCanvas {
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#area?.removeEventListener?.("terax:layout", this.#handleLayout);
     this.#observer.disconnect();
     this.#pixelRatioMonitor.stop();
     this.#unsubscribeGesture();
@@ -530,6 +533,13 @@ export class WebGpuWindowCanvas {
     this.canvas.remove();
     this.#area = null;
   }
+
+  readonly #handleLayout = (): void => {
+    // Equal-sized panes can swap without a resize. Measure once in the next
+    // frame, after layout has settled, even if the canvas was idle.
+    this.#lastGeometryCheck = Number.NEGATIVE_INFINITY;
+    if (this.#panes.size > 0) this.#hooks.requestFrame();
+  };
 
   readonly #handleWindowResize = (): void => {
     this.#measureArea();

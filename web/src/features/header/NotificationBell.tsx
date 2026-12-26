@@ -1,273 +1,135 @@
-import {
-  type AgentEntity,
-  type AgentNotification,
-  type AgentState,
-  type AgentsSummary,
-  commands,
-} from "@/core/commands";
-import { AgentPermission } from "@/features/agents";
-import { AgentAlerts } from "@/features/header/AgentAlerts";
-import { AgentMark } from "@/features/header/AgentMark";
+import type { Attention_Serialize, Tab_Serialize } from "@/core/commands";
+import { useTopic } from "@/core/state";
 import { Popover } from "@/ui/Popover";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
+import { Notification01Icon } from "@hugeicons/core-free-icons";
 import {
-  CheckmarkCircle02Icon,
-  Notification01Icon,
-} from "@hugeicons/core-free-icons";
-import { displayAgent } from "@/features/agents";
-import { createMemo, For, Show } from "solid-js";
+  createEffect,
+  createSignal,
+  lazy,
+  onCleanup,
+  onSettled,
+  Show,
+} from "solid-js";
 
-const label = "Agent notifications";
-const rowClass =
-  "flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-accent";
-const notificationLabels = {
-  attention: "needs input",
-  finished: "finished",
-  error: "failed",
+const BellCard = lazy(() => import("./BellCard"));
+
+/** Shorter than this nobody has been away. */
+const AWAY_MS = 5 * 6e4;
+
+/** When the person left, and for how long. */
+export type Away = { since: number; ms: number };
+
+export type BellProps = {
+  /** How many lines need the person. The engine counts them. */
+  count: number;
+  shortcut?: string;
+  tabs?: readonly Tab_Serialize[];
+  activeTabId?: number | null;
+  onLand(tabId: number, leafId: number): Promise<unknown>;
+  onOpenTab(tabId: number): void;
+  onOpenFolder?(cwd: string): void;
+  /**
+   * Receives what the shortcut does: open the list, then its first line. With
+   * a session it goes to what that session asks.
+   */
+  register?(jump: ((session?: string) => void) | undefined): void;
 };
 
-const statusLabels: Record<AgentState, string> = {
-  starting: "starting",
-  working: "working",
-  "needs-input": "waiting",
-  "needs-approval": "waiting",
-  done: "finished",
-  error: "failed",
-  idle: "idle",
-  exited: "exited",
-};
+export function NotificationBell(props: BellProps) {
+  const attention = useTopic("attention") as { value?: Attention_Serialize };
+  let button!: HTMLButtonElement;
+  /** What the open card does with the shortcut. */
+  let go: ((session: string, opened?: boolean) => void) | undefined;
+  let wanted: string | undefined;
+  const jump = (session = "") => {
+    if (go) return go(session);
+    wanted = session;
+    button.click();
+  };
+  onSettled(() => {
+    props.register?.(jump);
+    return () => props.register?.(undefined);
+  });
 
-function relativeTime(at: number): string {
-  const seconds = Math.floor((Date.now() - at) / 1000);
-  if (seconds < 60) return "just now";
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`;
-}
-
-export function NotificationBell(props: {
-  summary?: AgentsSummary;
-  entities?: readonly AgentEntity[];
-  onActivate: (tabId: number, leafId: number) => void;
-  onActivateLocal: () => void;
-}) {
-  const active = createMemo(
-    () =>
-      props.entities?.filter(
-        ({ session }) => session && session.state !== "exited",
-      ) ?? [],
+  // The card says what happened meanwhile, whenever it is opened after that.
+  const [away, setAway] = createSignal<Away>();
+  createEffect(
+    () => attention.value?.awaySince,
+    (now, since) => {
+      if (now !== null || since == null) return;
+      const ms = Date.now() - since;
+      if (ms >= AWAY_MS) setAway({ since, ms });
+    },
   );
-  const badge = () => props.summary?.badge ?? 0;
-  const activeCount = () => props.summary?.activeCount ?? 0;
-  const history = () => props.summary?.history ?? [];
-  const acknowledge = (kind: "read-history" | "clear-history") => {
-    void commands.agentAcknowledge({ kind }).catch(console.error);
-  };
 
-  const activate = (item: AgentNotification, close: () => void) => {
-    close();
-    if (item.source === "local") props.onActivateLocal();
-    else if (item.tabId != null) props.onActivate(item.tabId, item.leafId);
-  };
-
+  const fresh = () =>
+    attention.value?.lines.some(
+      ({ group, tabId }) =>
+        group === "new" && (tabId == null || tabId !== props.activeTabId),
+    );
+  const label = () =>
+    props.count
+      ? `For you, ${props.count} waiting`
+      : fresh()
+        ? "For you, something new"
+        : "For you";
   return (
     <Popover
-      label={label}
+      label="For you"
       align="end"
       offset={8}
-      class="w-80 gap-0.5 overflow-hidden p-0"
-      onOpen={() => acknowledge("read-history")}
+      class="w-[25rem] max-w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0"
       trigger={(trigger) => (
         <Button
+          ref={button}
           type="button"
           variant="ghost"
           size="icon"
           class="relative size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-          title={label}
-          aria-label={label}
+          title={["For you", props.shortcut].filter(Boolean).join(" ")}
+          aria-label={label()}
           aria-haspopup="dialog"
           aria-expanded={trigger.open() ? "true" : "false"}
           aria-controls={trigger.open() ? trigger.id : undefined}
           onClick={trigger.toggle}
         >
           <Icon icon={Notification01Icon} size={16} strokeWidth={1.75} />
-          <Show when={badge() > 0}>
-            <span class="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[9px] font-semibold leading-none text-primary-foreground">
-              {badge() > 9 ? "9+" : badge()}
+          <Show
+            when={props.count > 0}
+            fallback={
+              <Show when={fresh()}>
+                <span class="absolute top-1 right-1 size-1.5 rounded-full bg-primary" />
+              </Show>
+            }
+          >
+            <span class="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[9px] font-semibold leading-none tabular-nums text-primary-foreground">
+              {props.count > 99 ? "99+" : props.count}
             </span>
           </Show>
         </Button>
       )}
     >
-      {(close) => (
-        <>
-          <div class="flex h-10 items-center gap-2 px-3 pt-0.5">
-            <span class="flex gap-1 text-[13px] text-foreground">
-              Notifications
-            </span>
-            <div class="ml-auto flex items-center gap-2">
-              <Show when={activeCount() > 0}>
-                <span class="rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
-                  {activeCount()} active
-                </span>
-              </Show>
-              <Show when={history().length}>
-                <button
-                  type="button"
-                  class="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                  onClick={() => acknowledge("clear-history")}
-                >
-                  Clear
-                </button>
-              </Show>
-            </div>
-          </div>
-          <Show
-            when={active().length || props.summary?.local || history().length}
-            fallback={
-              <div class="border-t border-border/60 px-3 py-5 text-center text-xs leading-relaxed text-muted-foreground">
-                No agent activity yet.
-                <br />
-                Run the Terax agent or a coding agent to track it here.
-              </div>
-            }
-          >
-            <div class="max-h-80 overflow-y-auto border-t border-border/60 p-1">
-              <Show when={props.summary?.local}>
-                {(status) => (
-                  <StatusRow
-                    agent="Terax"
-                    state={status() === "waiting" ? "needs-input" : "working"}
-                    onClick={() => {
-                      close();
-                      props.onActivateLocal();
-                    }}
-                  />
-                )}
-              </Show>
-              <For each={active()} keyed={(entity) => entity.session?.ptyId}>
-                {(entity) => (
-                  <Show when={entity().session}>
-                    {(session) => (
-                      <>
-                        <StatusRow
-                          agent={session().agent}
-                          state={session().state}
-                          disabled={
-                            entity().tabId == null || entity().leafId == null
-                          }
-                          onClick={() => {
-                            const { tabId, leafId } = entity();
-                            if (tabId == null || leafId == null) return;
-                            close();
-                            props.onActivate(tabId, leafId);
-                          }}
-                        />
-                        <For
-                          each={session().pendingPermissions}
-                          keyed={(permission) =>
-                            permission.requestId ??
-                            JSON.stringify([
-                              permission.at,
-                              permission.tool,
-                              permission.inputPreview,
-                            ])
-                          }
-                        >
-                          {(permission) => (
-                            <AgentPermission permission={permission()} />
-                          )}
-                        </For>
-                      </>
-                    )}
-                  </Show>
-                )}
-              </For>
-              <Show
-                when={
-                  (active().length || props.summary?.local) && history().length
-                }
-              >
-                <div class="mx-2 my-1 h-px bg-border/50" />
-              </Show>
-              <For each={history()} keyed={(item) => item.id}>
-                {(item) => (
-                  <button
-                    type="button"
-                    class={rowClass}
-                    disabled={
-                      item().source === "terminal" && item().tabId == null
-                    }
-                    onClick={() => activate(item(), close)}
-                  >
-                    <span class="flex w-4 shrink-0 items-center justify-center">
-                      <Show
-                        when={item().kind === "finished"}
-                        fallback={
-                          <span
-                            class={`size-1.5 rounded-full ${item().kind === "error" ? "bg-destructive" : "bg-primary"}`}
-                          />
-                        }
-                      >
-                        <Icon
-                          icon={CheckmarkCircle02Icon}
-                          size={15}
-                          strokeWidth={1.75}
-                          class="text-muted-foreground"
-                        />
-                      </Show>
-                    </span>
-                    <span class="min-w-0 flex-1 truncate text-sm text-foreground">
-                      {displayAgent(item().agent)}{" "}
-                      <span class="text-muted-foreground">
-                        {notificationLabels[item().kind]}
-                      </span>
-                    </span>
-                    <span class="shrink-0 text-[10px] tabular-nums text-muted-foreground">
-                      {relativeTime(item().at)}
-                    </span>
-                  </button>
-                )}
-              </For>
-            </div>
-          </Show>
-          <AgentAlerts />
-        </>
-      )}
+      {(close) => {
+        onCleanup(() => setAway(undefined));
+        return (
+          <BellCard
+            tabs={props.tabs}
+            activeTabId={props.activeTabId}
+            away={away()}
+            onLand={props.onLand}
+            onOpenTab={props.onOpenTab}
+            onOpenFolder={props.onOpenFolder}
+            onClose={close}
+            onReady={(next) => {
+              go = next;
+              if (next && wanted !== undefined) next(wanted, true);
+              wanted = undefined;
+            }}
+          />
+        );
+      }}
     </Popover>
-  );
-}
-
-function StatusRow(props: {
-  agent: string;
-  state: AgentState;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  const waiting = () =>
-    props.state === "needs-input" || props.state === "needs-approval";
-  return (
-    <button
-      type="button"
-      class={rowClass}
-      disabled={props.disabled}
-      aria-label={`${displayAgent(props.agent)} ${statusLabels[props.state]}`}
-      onClick={() => props.onClick()}
-    >
-      <AgentMark agent={props.agent} size={16} />
-      <span class="flex-1 truncate text-sm text-foreground">
-        {displayAgent(props.agent)}
-      </span>
-      <span
-        class={`flex items-center gap-1.5 text-xs ${waiting() ? "font-medium text-primary" : "text-muted-foreground"}`}
-      >
-        <Show when={waiting()}>
-          <span class="size-1.5 rounded-full bg-primary" />
-        </Show>
-        {statusLabels[props.state]}
-      </span>
-    </button>
   );
 }

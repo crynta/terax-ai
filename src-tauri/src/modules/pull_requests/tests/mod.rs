@@ -1905,7 +1905,7 @@ fn gui_launch_finds_gh_and_passes_the_login_path_to_git() {
     let dir = temp.path().canonicalize().unwrap().join("brew bin");
     fs::create_dir(&dir).unwrap();
     for (name, body) in [
-        ("shell", "printf 'PATH=%s\\0' \"$TERAX_TEST_LOGIN_BIN\""),
+        ("shell", r#"export PATH="$TERAX_TEST_LOGIN_BIN"; exec /bin/sh -c "$3""#),
         ("gh", "exec git probe"),
         ("git", "if [ \"$1\" = probe ]; then printf '{\"number\":42}'; else printf '%s\\n' \"$PWD\"; fi"),
     ] {
