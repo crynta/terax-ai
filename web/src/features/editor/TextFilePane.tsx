@@ -304,17 +304,23 @@ export function TextFilePane(props: TextFileProps) {
         overwrite,
         formatter && formatter !== "lsp"
           ? async () => {
+              const windows = IS_WINDOWS && environment?.kind !== "wsl";
               const command = buildFormatterCommand(
                 formatter,
                 source,
                 settings?.editorCustomFormatCommand ?? "",
+                windows,
               );
               try {
                 if (!command)
-                  throw new Error("No format command is set in Settings");
+                  throw new Error(
+                    settings?.editorCustomFormatCommand?.trim()
+                      ? "Use {file} in a literal argument and close all quotes."
+                      : "No custom format command configured in Settings.",
+                  );
                 const result = await commands.shellRunCommand(
                   command,
-                  parentDir(source, IS_WINDOWS && environment?.kind !== "wsl"),
+                  parentDir(source, windows),
                   20,
                   environment,
                 );

@@ -1,5 +1,9 @@
 import type { EditorFormatter } from "@/core/commands";
-import { quoteShellArg } from "@/core/shellQuote";
+import {
+  quoteShellArg,
+  shellQuoteChar,
+  unescapeForShell,
+} from "@/core/shellQuote";
 
 export type ExternalFormatter = Exclude<EditorFormatter, "lsp">;
 
@@ -70,18 +74,140 @@ export function resolveFormatter(
   return langId && FORMATTERS[global].langs.includes(langId) ? global : "lsp";
 }
 
+function fillTemplate(template: string, path: string, windows: boolean) {
+  const marker = "\0";
+  if (template.includes(marker)) return null;
+  const command = template.replaceAll("{file}", marker);
+  const escapeChar = windows ? "`" : "\\";
+  let quote = "";
+  let start = 0;
+  let result = "";
+  let position: "start" | "argument" | "groupEnd" = "start";
+  let redirect = false;
+  let filled = false;
+  const substitutions: boolean[] = [];
+  let combined = -1;
+  function finish(trailing = "") {
+    if (redirect || substitutions.length) return null;
+    if (filled) return result + trailing;
+    if (position !== "argument") return null;
+    const arg = quoteShellArg(path, windows);
+    if (combined !== -1) {
+      const before = result.slice(0, combined).trimEnd();
+      return `${before} ${arg} ${result.slice(combined)}${trailing}`;
+    }
+    const formatted = `${result.trimEnd()} ${arg}`;
+    return trailing ? `${formatted} ${trailing}` : formatted;
+  }
+  for (let i = 0; i <= command.length; i++) {
+    const c = command[i] ?? "";
+    if (c === escapeChar && quote !== "'") {
+      i++;
+      if (i === command.length || command[i] === marker) return null;
+      continue;
+    }
+    const delimiter = shellQuoteChar(c, windows);
+    if (quote) {
+      if (!c) return null;
+      if (delimiter === quote) quote = "";
+    } else if (delimiter) {
+      quote = delimiter;
+    } else if (windows && i === start && command.startsWith("<#", i)) {
+      const end = command.indexOf("#>", i + 2);
+      if (end === -1) return null;
+      result += command.slice(i, end + 2).replaceAll(marker, "{file}");
+      start = end + 2;
+      i = end + 1;
+    } else if (c === "#" && i === start) {
+      const end = command.indexOf("\n", i);
+      if (end === -1) {
+        return finish(command.slice(i).replaceAll(marker, "{file}"));
+      }
+      result += command.slice(i, end + 1).replaceAll(marker, "{file}");
+      position = "start";
+      combined = -1;
+      start = end + 1;
+      i = end;
+    } else if (!c || /[\s;&|<>]/.test(c) || (!windows && /[()]/.test(c))) {
+      const word = command.slice(start, i);
+      if (!windows && c === "<" && command[i + 1] === "<") return null;
+      const redirects = !windows && (c === "<" || c === ">");
+      const fd = redirects && /^\d+$/.test(word);
+      const assignment =
+        position === "start" && !redirect && !windows
+          ? (/^[A-Za-z_][A-Za-z0-9_]*=/.exec(word)?.[0] ?? "")
+          : "";
+      if (word.includes(marker)) {
+        const literal = unescapeForShell(
+          word.slice(assignment.length),
+          windows,
+        );
+        if (literal === null) return null;
+        result +=
+          assignment +
+          quoteShellArg(
+            literal.replaceAll(marker, () => path),
+            windows,
+          );
+        filled = true;
+      } else {
+        result += word;
+      }
+      if (word && !fd) {
+        if (redirect) {
+          redirect = false;
+        } else if (position === "start" && !windows && word === "}") {
+          position = "groupEnd";
+        } else if (!assignment && (windows || word !== "{")) {
+          position = "argument";
+        }
+      }
+      if (!windows && c === "&" && command[i + 1] === ">") {
+        if (combined === -1) combined = result.length;
+        result += "&>";
+        i++;
+        if (command[i + 1] === ">") {
+          result += ">";
+          i++;
+        }
+        redirect = true;
+      } else if (redirects) {
+        result += c;
+        const next = command[i + 1];
+        if (next === ">" || next === "&" || (c === ">" && next === "|")) {
+          result += next;
+          i++;
+        }
+        redirect = true;
+      } else {
+        result += c;
+        if (c === "(") {
+          substitutions.push(word.endsWith("$"));
+          position = "start";
+        } else if (c === ")") {
+          if (!substitutions.length) return null;
+          position = substitutions.pop() ? "argument" : "groupEnd";
+        } else if (/[\n;&|]/.test(c)) {
+          position = "start";
+          combined = -1;
+        }
+      }
+      start = i + 1;
+    }
+  }
+  return finish();
+}
+
 export function buildFormatterCommand(
   formatter: ExternalFormatter,
   path: string,
   customTemplate: string,
+  windows: boolean,
 ): string | null {
-  const quoted = quoteShellArg(path);
   if (formatter === "custom") {
     const template = customTemplate.trim();
-    if (!template) return null;
-    return template.includes("{file}")
-      ? template.split("{file}").join(quoted)
-      : `${template} ${quoted}`;
+    return template ? fillTemplate(template, path, windows) : null;
   }
+  const quoted = quoteShellArg(path, windows);
   return `${FORMATTERS[formatter].command} ${quoted}`;
 }

@@ -645,29 +645,55 @@ it.each([
     windows: false,
     workspace: { kind: "local" } as const,
     path: "/root/my\\file.txt",
+    command: "fmt '/root/my'\\\\'file.txt'",
     cwd: "/root",
   },
   {
     windows: true,
     workspace: { kind: "wsl", distro: "Debian" } as const,
     path: "/root/my\\file.txt",
+    command: "fmt '/root/my'\\\\'file.txt'",
+    cwd: "/root",
+  },
+  {
+    windows: true,
+    workspace: { kind: "wsl", distro: "Debian" } as const,
+    path: "/root/it's here.txt",
+    command: "fmt '/root/it'\\''s here.txt'",
     cwd: "/root",
   },
   {
     windows: true,
     workspace: { kind: "local" } as const,
-    path: "C:\\root\\file.txt",
+    path: "C:\\root\\it's here.txt",
+    command: "fmt 'C:\\root\\it''s here.txt'",
+    cwd: "C:\\root",
+  },
+  {
+    windows: true,
+    workspace: { kind: "wsl", distro: "Debian" } as const,
+    path: "/root/my file.txt",
+    template: 'fmt ""{file}""',
+    command: "fmt '/root/my file.txt'",
+    cwd: "/root",
+  },
+  {
+    windows: true,
+    workspace: { kind: "local" } as const,
+    path: "C:\\root\\my file.txt",
+    template: 'fmt "unfinished {file}',
+    command: null,
     cwd: "C:\\root",
   },
 ])(
-  "uses the formatter cwd separators for $workspace.kind ($path)",
-  async ({ windows, workspace, path, cwd }) => {
+  "uses the formatter shell and cwd for $workspace.kind ($path)",
+  async ({ windows, workspace, path, cwd, command, template }) => {
     native.windows = windows;
     native.settings.value = {
       editorFormatOnSave: true,
       editorFormatter: "custom",
       editorFormatterByLang: {},
-      editorCustomFormatCommand: "fmt {file}",
+      editorCustomFormatCommand: template ?? "fmt {file}",
     };
     let capabilities: PaneCapabilities["editor"] | undefined;
     const view = render(() => (
@@ -685,8 +711,13 @@ it.each([
     const input = await view.findByRole("textbox", { name: "File editor" });
     fireEvent.input(input, { target: { value: "draft" } });
     await capabilities?.save?.();
+    if (command === null) {
+      expect(editorCommands.fsSaveEditorFile).toHaveBeenCalledOnce();
+      expect(commands.shellRunCommand).not.toHaveBeenCalled();
+      return;
+    }
     expect(commands.shellRunCommand).toHaveBeenCalledWith(
-      expect.stringMatching(/^fmt /),
+      command,
       cwd,
       20,
       workspace,
