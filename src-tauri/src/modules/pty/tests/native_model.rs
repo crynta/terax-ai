@@ -33,6 +33,7 @@ fn selection_frames_keep_the_drag_anchor_and_copy_in_reading_order() {
             })
             .unwrap();
         let (frame, _) = model.metadata().unwrap();
+        let frame = serde_json::to_value(frame).unwrap();
         assert_eq!(frame["selectionSeq"], 2);
         assert_eq!(
             frame["selection"],
@@ -51,6 +52,41 @@ fn selection_frames_keep_the_drag_anchor_and_copy_in_reading_order() {
             .unwrap();
         assert_eq!(copied.as_deref(), Some(expected));
     }
+}
+
+#[test]
+fn metadata_trailer_keeps_marker_coordinates_and_empty_state_on_the_wire() {
+    let mut model = NativeModel::new(10, 3, None, true).unwrap();
+    model.terminal.write(b"\x1b]133;A\x07abcd\x1b]133;C\x07ef");
+    let markers = model.terminal.marker_positions();
+    assert_eq!(markers.len(), 2);
+    let (state, pending) = model.metadata().unwrap();
+    assert!(!pending);
+    let trailer = MetadataTrailer {
+        state: &state,
+        event_start: 7,
+        events: Vec::new(),
+    };
+    let value = serde_json::to_value(trailer).unwrap();
+    assert_eq!(
+        value["markers"],
+        json!([
+            {"id": markers[0].0, "line": 0, "column": 0},
+            {"id": markers[1].0, "line": 0, "column": 4}
+        ])
+    );
+    assert_eq!(
+        value["search"],
+        json!({
+            "active": false, "pending": false, "complete": true,
+            "generation": 0, "totalMatches": 0, "selectedIndex": -1
+        })
+    );
+    assert_eq!(value["searchMatches"], json!([]));
+    assert_eq!(value.get("selection"), Some(&Value::Null));
+    assert_eq!(value["selectionSeq"], 0);
+    assert_eq!(value["eventStart"], 7);
+    assert_eq!(value["events"], json!([]));
 }
 
 #[test]
