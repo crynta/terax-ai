@@ -10,6 +10,8 @@ use crate::modules::git::operations;
 use crate::modules::git::testutil::{authorized, git_in, scratch, TestRepo};
 use crate::modules::git::worktree::{self, RemoveBlocker, WorktreeAddRequest, WorktreeBranch};
 
+#[path = "tests/checkpoint_accepted.rs"]
+mod checkpoint_accepted;
 #[path = "tests/checkpoint_refusals.rs"]
 mod checkpoint_refusals;
 
