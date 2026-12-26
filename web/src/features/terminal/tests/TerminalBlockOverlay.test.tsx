@@ -121,16 +121,19 @@ it("copies command and native output, restores prompt focus, and forwards attach
   );
   expect(mocks.state.focus).toHaveBeenCalledOnce();
 
-  await chooseAction("Attach to AI chat");
+  await chooseAction("Ask Terax about this");
   await waitFor(() =>
     expect(onAttachToChat).toHaveBeenCalledWith("$ ls\nfoo\nbar"),
   );
 
   fireEvent.click(screen.getByRole("button", { name: "Block actions" }));
   flush();
-  fireEvent.keyDown(await screen.findByRole("menuitem", { name: "Run again" }), {
-    key: "Escape",
-  });
+  fireEvent.keyDown(
+    await screen.findByRole("menuitem", { name: "Run again" }),
+    {
+      key: "Escape",
+    },
+  );
   flush();
   expect(screen.queryByRole("menu")).toBeNull();
   expect(mocks.state.focus).toHaveBeenCalledTimes(3);
@@ -211,6 +214,18 @@ it("only confirms a successful clipboard write", async () => {
   await waitFor(() =>
     expect(mocks.success).toHaveBeenCalledExactlyOnceWith("Command copied"),
   );
+});
+
+it("says when a block has no match, and nothing before a search", async () => {
+  mocks.state.controller.searchBlock.mockResolvedValueOnce([]);
+  render(() => <TerminalBlockOverlay leafId={8} visible />);
+  flush();
+  await chooseAction("Find in block");
+  expect(screen.queryByText("No matches")).toBeNull();
+  fireEvent.input(screen.getByRole("textbox", { name: "Find in block" }), {
+    target: { value: "zzz" },
+  });
+  expect(await screen.findByText("No matches")).toBeDefined();
 });
 
 it("cancels replaced block searches, wraps match navigation, and clears on Escape", async () => {

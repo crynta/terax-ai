@@ -1,8 +1,12 @@
-import type { SettingsPatch_Deserialize } from "@/core/commands";
+import type {
+  Settings_Serialize,
+  SettingsPatch_Deserialize,
+} from "@/core/commands";
 import { Select, type SelectOption } from "@/ui/select";
 import { Switch } from "@/ui/switch";
 import { cn } from "@/core/utils";
 import { createEffect, createSignal } from "solid-js";
+import { settingEntry, type SettingId } from "../catalog";
 import { SettingRow, useSettings } from "../form";
 
 type ToggleField = {
@@ -14,21 +18,54 @@ type ToggleField = {
 }[keyof SettingsPatch_Deserialize];
 
 export function ToggleRow(props: {
-  label: string;
-  description: string;
-  field: ToggleField;
+  field: ToggleField & SettingId;
+  description?: string;
   disabled?: boolean;
 }) {
   const settings = useSettings();
   return (
-    <SettingRow label={props.label} description={props.description}>
+    <SettingRow setting={props.field} description={props.description}>
       <Switch
-        aria-label={props.label}
+        aria-label={settingEntry(props.field).label}
         checked={settings.prefs[props.field]}
         disabled={props.disabled}
         onCheckedChange={(value) =>
           void settings.update({ [props.field]: value }).catch(() => {})
         }
+      />
+    </SettingRow>
+  );
+}
+
+type SelectField = {
+  [K in SettingId & keyof Settings_Serialize]: NonNullable<
+    Settings_Serialize[K]
+  > extends string | number
+    ? K
+    : never;
+}[SettingId & keyof Settings_Serialize];
+
+/** A choice that is stored under the name of its row. */
+export function SelectRow<
+  K extends SelectField,
+  T extends NonNullable<Settings_Serialize[K]> & (string | number),
+>(props: {
+  field: K;
+  choices: readonly Choice<T>[] | readonly SelectOption<T>[];
+  /** Used while the stored value is empty. */
+  fallback?: T;
+  description?: string;
+  class?: string;
+}) {
+  const settings = useSettings();
+  return (
+    <SettingRow setting={props.field} description={props.description}>
+      <PreferenceSelect<T>
+        class={props.class}
+        label={settingEntry(props.field).label}
+        value={(settings.prefs[props.field] ?? props.fallback) as T}
+        choices={props.choices}
+        onChange={(value) => settings.update({ [props.field]: value })}
       />
     </SettingRow>
   );
@@ -76,7 +113,7 @@ export function PreferenceSelect<T extends string | number>(props: {
       options={props.choices.map((choice) =>
         "value" in choice ? choice : { value: choice[0], label: choice[1] },
       )}
-      class={cn("w-28 text-[12px]", props.class)}
+      class={cn("w-44 text-[12px]", props.class)}
       itemClass={props.itemClass ?? "text-[12px]"}
       onChange={change}
     />
@@ -113,7 +150,7 @@ export function PreferenceInput(props: {
       step={props.step}
       placeholder={props.placeholder}
       class={cn(
-        "h-8 rounded-md border border-border bg-background px-2.5 text-[12px] outline-none focus:border-foreground/40",
+        "h-8 w-44 rounded-3xl border border-transparent bg-input/50 px-3 text-[12px] outline-none transition-[color,box-shadow] placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30",
         props.class,
       )}
       onKeyDown={(event) => {

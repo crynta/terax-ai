@@ -4,6 +4,7 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use super::*;
+use crate::settings::Welcome;
 use crate::StateHub;
 
 fn load_store(directory: &Path, hub: &Arc<StateHub>) -> SettingsStore {
@@ -419,4 +420,62 @@ fn separate_endpoint_edits_compose_and_cannot_revive_a_removed_endpoint() {
     });
     assert!(edit(EndpointEdit::Name("old draft".into())).is_err());
     assert!(store.read_settings(|s| s.custom_endpoints.is_empty()));
+}
+
+#[test]
+fn a_new_person_stays_new_until_the_welcome_is_answered() {
+    let directory = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        let store = SettingsStore::load(directory.path(), |_, _| {}).unwrap();
+        assert_eq!(store.read_settings(|s| s.welcome), Welcome::New);
+        store.close().unwrap();
+    }
+}
+
+#[test]
+fn a_090_user_without_settings_is_known_by_their_tabs() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(directory.path().join("terax-spaces.json"), "{}").unwrap();
+    let store = SettingsStore::load(directory.path(), |_, _| {}).unwrap();
+    assert_eq!(store.read_settings(|s| s.welcome), Welcome::Updated);
+}
+
+#[test]
+fn a_090_user_is_welcomed_once_and_keeps_every_setting() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(SETTINGS_FILE);
+    let original = include_bytes!("../../settings/tests/fixtures/v0.9.0.json");
+    fs::write(&path, original).unwrap();
+    let read =
+        || -> Map<String, Value> { serde_json::from_slice(&fs::read(&path).unwrap()).unwrap() };
+    let seen = |store: &SettingsStore| store.read_settings(|s| s.welcome == Welcome::Seen);
+    let updated = |store: &SettingsStore| store.read_settings(|s| s.welcome == Welcome::Updated);
+    let patch = || Map::from_iter([("welcome".to_owned(), json!("seen"))]);
+
+    let store = SettingsStore::load(directory.path(), |_, _| {}).unwrap();
+    assert!(updated(&store));
+    store.close().unwrap();
+    drop(store);
+    // Closed without an answer: it is asked again.
+    let store = SettingsStore::load(directory.path(), |_, _| {}).unwrap();
+    assert!(updated(&store));
+    let before = store.read_settings(Clone::clone);
+    store.update_durable(patch()).unwrap();
+    let mut after = store.read_settings(Clone::clone);
+    after.welcome = Welcome::Updated;
+    assert_eq!(after, before);
+    store.close().unwrap();
+    drop(store);
+
+    // 0.9.0 sets single keys of this file and leaves the others alone.
+    let mut older = read();
+    let known: Map<String, Value> = serde_json::from_slice(original).unwrap();
+    for key in known.keys() {
+        assert!(older.contains_key(key), "{key}");
+    }
+    older.insert("theme".into(), "dark".into());
+    fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
+    let store = SettingsStore::load(directory.path(), |_, _| {}).unwrap();
+    assert!(seen(&store));
+    store.close().unwrap();
 }

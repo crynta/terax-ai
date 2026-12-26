@@ -20,6 +20,10 @@ import {
 export const cardClass =
   "flex flex-col gap-2 rounded-lg border border-border/60 bg-card/60 px-3 py-2.5";
 
+/** A menu in the control column of a row, as wide as the selects. */
+export const pickerClass =
+  "h-8 w-56 justify-between gap-2 rounded-3xl border-transparent bg-input/50 px-3 text-[12px] dark:bg-input/50";
+
 export function FieldRow(props: { label: string; children: Element }) {
   return (
     <div class="flex items-center gap-3">
@@ -38,6 +42,8 @@ export function ModelMenu(props: {
   align?: "start" | "end";
   class?: string;
   triggerClass?: string;
+  /** Without the arrow. */
+  bare?: boolean;
   children: () => Element;
 }) {
   return (
@@ -55,14 +61,14 @@ export function ModelMenu(props: {
           disabled={props.disabled}
           class={
             props.triggerClass ??
-            "h-8 flex-1 justify-between gap-2 px-2.5 text-[11.5px]"
+            "h-8 flex-1 justify-between gap-2 px-2.5 text-[12px] md:text-[12px]"
           }
           id={trigger.triggerId}
           onKeyDown={trigger.onKeyDown}
           onClick={trigger.toggle}
         >
           {props.summary}
-          <Show when={!props.triggerClass}>
+          <Show when={!props.bare}>
             <Icon
               icon={ArrowDown01Icon}
               size={11}
@@ -155,7 +161,7 @@ export function ModelInput(props: {
       placeholder={props.placeholder}
       spellcheck={false}
       inputmode={props.numeric ? "numeric" : undefined}
-      class={props.class ?? "h-8 font-mono text-[11.5px]"}
+      class={props.class ?? "h-8 font-mono text-[12px] md:text-[12px]"}
     />
   );
 }
@@ -191,9 +197,9 @@ export function EndpointTestStatus(props: {
           <Icon icon={CheckmarkCircle02Icon} size={11} strokeWidth={2} />
         </Show>
         {props.test.status() === "testing"
-          ? "Testing…"
+          ? "Testing"
           : props.test.status() === "ok"
-            ? "Reachable — server responded."
+            ? "The server answered."
             : "Could not reach the server."}
       </span>
     </Show>
@@ -216,7 +222,7 @@ export function EndpointUrl(props: {
           placeholder={props.placeholder}
           save={props.save}
           onDraft={setDraft}
-          class="h-8 flex-1 font-mono text-[11.5px]"
+          class="h-8 flex-1 font-mono text-[12px] md:text-[12px]"
         />
         <Button
           size="sm"

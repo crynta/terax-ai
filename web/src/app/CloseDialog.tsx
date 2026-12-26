@@ -1,10 +1,11 @@
-import { canOptOutOfClosePrompt } from "@/app/close";
+import { canOptOutOfClosePrompt, canWaitToQuit } from "@/app/close";
 import type { ClosePlan } from "@/core/commands";
+import { lossLines } from "@/core/losses";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
 import { AlertDialog } from "@/ui/dialog";
 import { Label } from "@/ui/label";
-import { createSignal, createUniqueId, Show } from "solid-js";
+import { createSignal, createUniqueId, For, Show } from "solid-js";
 
 type TabTitle = { id: number; title: string };
 type Props = {
@@ -12,6 +13,7 @@ type Props = {
   tabs: readonly TabTitle[];
   onConfirm: (optOut: boolean) => Promise<void>;
   onCancel: () => void;
+  onQuitWhenDone?: () => void;
 };
 
 function describe(plan: ClosePlan, tabs: readonly TabTitle[]) {
@@ -24,30 +26,25 @@ function describe(plan: ClosePlan, tabs: readonly TabTitle[]) {
     dirty === 1
       ? "1 file has unsaved changes"
       : `${dirty} files have unsaved changes`;
-  const close = { action: "Close Anyway" };
+  const close = { action: "Close anyway" };
 
   if (target === "window") {
     return {
       title: "Quit Terax?",
-      action: "Quit Anyway",
-      message:
-        dirty && busy
-          ? `A process is still running and ${unsaved}. Quitting will terminate it and discard the changes.`
-          : dirty
-            ? `${unsaved}. Quitting will discard them.`
-            : busy
-              ? "A process is still running in a terminal. Quitting will terminate it."
-              : "This will close the Terax window.",
+      action: "Quit anyway",
+      message: plan.losses.length
+        ? "Quitting now ends this:"
+        : "This will close the Terax window.",
     };
   }
   if (target === "space") {
     return {
       title: "Delete space?",
-      action: "Delete Space",
+      action: "Delete space",
       message: [
         "This will remove this space and its tabs.",
         dirty ? `${unsaved}. Deleting will discard the changes.` : "",
-        busy ? "Deleting will terminate running processes." : "",
+        busy ? "Deleting will stop running processes." : "",
       ]
         .filter(Boolean)
         .join(" "),
@@ -56,7 +53,7 @@ function describe(plan: ClosePlan, tabs: readonly TabTitle[]) {
   if (target === "deletedPaths") {
     return {
       ...close,
-      title: "Unsaved Changes",
+      title: "Unsaved changes",
       message:
         dirty === 1
           ? `${file} has unsaved changes. The file has been deleted. Close anyway?`
@@ -65,7 +62,7 @@ function describe(plan: ClosePlan, tabs: readonly TabTitle[]) {
   }
   if (target === "tabsToRight" || target === "otherTabs") {
     const right = target === "tabsToRight";
-    const title = right ? "Close Tabs to the Right" : "Close Other Tabs";
+    const title = right ? "Close tabs to the right" : "Close other tabs";
     const busyText =
       busy === 1 ? "a process is running" : `${busy} processes are running`;
     const dirtyText =
@@ -86,25 +83,25 @@ function describe(plan: ClosePlan, tabs: readonly TabTitle[]) {
           ? "Close all tabs to the right?"
           : "Close all other tabs?"
         : dirty && busy
-          ? `${dirtyText} and ${busyText}. Closing will discard the changes and terminate the ${processes}. Close anyway?`
+          ? `${dirtyText} and ${busyText}. Closing will discard the changes and stop the ${processes}. Close anyway?`
           : dirty === 1
             ? `${name ? `${file} has unsaved changes` : dirtyText}. Close it anyway?`
             : dirty
               ? `${dirtyText}. Closing will discard them. Close anyway?`
-              : `${busy === 1 ? "A process is running" : busyText} in ${place}. Closing will terminate ${busy === 1 ? "it" : "them"}. Close anyway?`;
+              : `${busy === 1 ? "A process is running" : busyText} in ${place}. Closing will stop ${busy === 1 ? "it" : "them"}. Close anyway?`;
     return { ...close, title, message };
   }
   if (dirty) {
     return {
       ...close,
-      title: "Unsaved Changes",
+      title: "Unsaved changes",
       message: `${file} has unsaved changes. Close anyway?`,
     };
   }
   if (!busy) {
     return {
       ...close,
-      title: target === "leaf" ? "Close Pane?" : "Close Tab?",
+      title: target === "leaf" ? "Close pane?" : "Close tab?",
       message:
         target === "leaf"
           ? "This will close the pane."
@@ -113,11 +110,11 @@ function describe(plan: ClosePlan, tabs: readonly TabTitle[]) {
   }
   return {
     ...close,
-    title: "Close Terminal?",
+    title: "Close terminal?",
     message:
       target === "leaf"
-        ? "A process is running. Closing this pane will terminate it."
-        : "A process is running. Closing this tab will terminate it.",
+        ? "A process is running. Closing this pane will stop it."
+        : "A process is running. Closing this tab will stop it.",
   };
 }
 
@@ -132,6 +129,13 @@ function Prompt(props: Omit<Props, "plan"> & { plan: ClosePlan }) {
       description={description().message}
       onDismiss={props.onCancel}
     >
+      <Show when={props.plan.losses.length}>
+        <ul class="-mt-3 list-disc pl-5 text-sm break-words">
+          <For each={lossLines(props.plan.losses)}>
+            {(line) => <li>{line}</li>}
+          </For>
+        </ul>
+      </Show>
       <Show when={eligible()}>
         <div class="-mt-3 flex items-center justify-center gap-2 sm:justify-start">
           <Checkbox id={id} checked={optOut()} onCheckedChange={setOptOut} />
@@ -140,7 +144,7 @@ function Prompt(props: Omit<Props, "plan"> & { plan: ClosePlan }) {
           </Label>
         </div>
       </Show>
-      <div class="flex justify-end gap-2">
+      <div class="flex flex-wrap justify-end gap-2">
         <Button
           data-dialog-initial-focus
           variant="ghost"
@@ -148,6 +152,13 @@ function Prompt(props: Omit<Props, "plan"> & { plan: ClosePlan }) {
         >
           Cancel
         </Button>
+        <Show when={canWaitToQuit(props.plan) && props.onQuitWhenDone}>
+          {(wait) => (
+            <Button variant="outline" onClick={() => wait()()}>
+              Quit when done
+            </Button>
+          )}
+        </Show>
         <Button
           variant="destructive"
           onClick={() => void props.onConfirm(eligible() && optOut())}
@@ -168,6 +179,7 @@ export function CloseDialog(props: Props) {
           tabs={props.tabs}
           onConfirm={props.onConfirm}
           onCancel={props.onCancel}
+          onQuitWhenDone={props.onQuitWhenDone}
         />
       )}
     </Show>

@@ -2,13 +2,13 @@ pub mod managed;
 pub mod policy;
 pub mod reducer;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use managed::{ManagedAgent, ManagedPhase, ManagedRegistration, ManagedReview};
 use policy::{
-    AgentNotification, LocalAgentStatus, LocalRunState, LocalRunStatus, NotificationIntent,
-    NotificationKind, NotificationState,
+    LocalAgentStatus, LocalRunState, LocalRunStatus, NotificationIntent, NotificationKind,
+    NotificationState,
 };
 use reducer::{
     accepted_notification, attention_order, reduce_agent, Agent, AgentState, ModelEvent, SignalKind,
@@ -19,13 +19,12 @@ use terax_control_protocol::hook::{AgentName, HookKind};
 
 use crate::Entities;
 
-const FINISHED_TTL_MS: u64 = 6_000;
+const STARTING_TTL_MS: u64 = 1_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum Activity {
     Idle,
-    Finished,
     Working,
     Attention,
 }
@@ -36,8 +35,11 @@ struct Terminal {
     tab_id: Option<u32>,
     generation: u64,
     agent: Option<Agent>,
-    acknowledged: bool,
-    finished_until: Option<u64>,
+    title: Option<String>,
+    provider_title: Option<(String, String)>,
+    starting_until: Option<u64>,
+    // OSC 7501 shows a completed Codex turn but cannot request Claude review.
+    finished_for_review: bool,
 }
 
 impl Terminal {
@@ -49,11 +51,8 @@ impl Terminal {
 
     fn activity(&self) -> Option<Activity> {
         Some(match self.live()?.state {
-            AgentState::Starting | AgentState::Working => Activity::Working,
-            AgentState::Done if self.finished_until.is_some() => Activity::Finished,
-            AgentState::NeedsInput | AgentState::NeedsApproval | AgentState::Error
-                if !self.acknowledged =>
-            {
+            AgentState::Working => Activity::Working,
+            AgentState::NeedsInput | AgentState::NeedsApproval | AgentState::Error => {
                 Activity::Attention
             }
             _ => Activity::Idle,
@@ -68,6 +67,7 @@ pub struct AgentEntity<'a> {
     pub leaf_id: Option<u32>,
     pub tab_id: Option<u32>,
     pub activity: Option<Activity>,
+    pub title: Option<&'a str>,
     pub session: Option<&'a Agent>,
     pub managed: Option<&'a ManagedAgent>,
 }
@@ -91,7 +91,7 @@ pub struct SessionFacts<'a> {
     pub waiting_reason: Option<reducer::WaitingReason>,
     /// Badge activity can be idle while a request still needs an answer.
     pub activity: Activity,
-    /// Includes local changes such as acknowledging a completed turn.
+    /// Time of the latest accepted state transition.
     pub state_updated_at: u64,
     /// Host receipt time, with no assertion about the provider's own clock or liveness.
     pub last_hook: Option<(HookKind, u64)>,
@@ -120,15 +120,12 @@ pub struct Update {
 
 #[derive(Serialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct AgentsSummary<'a> {
+pub struct AgentsSummary {
     pub active_count: usize,
     pub waiting_count: usize,
-    pub unread_count: usize,
-    pub badge: usize,
     pub attention_queue: Vec<u32>,
     pub next_waiting: Option<u32>,
     pub local: Option<LocalAgentStatus>,
-    pub history: &'a VecDeque<AgentNotification>,
 }
 
 #[derive(Default)]
@@ -212,6 +209,11 @@ impl WindowAgents {
             leaf_id: terminal.leaf_id,
             tab_id: terminal.tab_id.or_else(|| managed.map(|m| m.tab_id)),
             activity: terminal.activity(),
+            title: terminal
+                .provider_title
+                .as_ref()
+                .map(|(_, title)| title.as_str())
+                .or(terminal.title.as_deref()),
             session,
             managed,
         })
@@ -221,6 +223,7 @@ impl WindowAgents {
         if let Some(view) = self.entity(id) {
             let unattributed = view.session.and_then(Agent::unattributed_approvals);
             let view = AgentEntity {
+                title: view.title.filter(|_| unattributed.is_none()),
                 session: unattributed.as_ref().or(view.session),
                 ..view
             };
@@ -298,6 +301,70 @@ impl WindowAgents {
         })
     }
 
+    // A hidden finder cannot keep its projection current. Hand the title
+    // back to OSC without losing the last known name during the switch.
+    pub fn release_session_titles(&mut self) {
+        for terminal in self.terminals.values_mut() {
+            if let Some((_, title)) = terminal.provider_title.take() {
+                terminal.title = Some(title);
+            }
+        }
+    }
+
+    pub fn session_panes(&self) -> impl Iterator<Item = (&Agent, Option<u32>, Option<&str>)> {
+        self.terminals
+            .values()
+            .filter_map(|t| Some((t.live()?, t.tab_id, t.title.as_deref())))
+    }
+
+    pub fn session_titles(
+        &mut self,
+        mut resolve: impl FnMut(&Agent) -> Option<(String, String)>,
+    ) -> Update {
+        let mut update = Update::default();
+        let mut changed = Vec::new();
+        for (&id, terminal) in &mut self.terminals {
+            let next = terminal.live().and_then(&mut resolve);
+            if terminal.provider_title != next {
+                terminal.provider_title = next;
+                changed.push(id);
+            }
+        }
+        for id in changed {
+            self.project(id, &mut update);
+        }
+        update
+    }
+
+    pub fn set_title(&mut self, id: u32, title: String) -> Update {
+        let mut update = Update::default();
+        let Some(terminal) = self.terminals.get_mut(&id) else {
+            return update;
+        };
+        let Some(agent) = terminal.live() else {
+            return update;
+        };
+        if title.is_empty() {
+            terminal.title = None;
+            terminal.provider_title = None;
+            self.project(id, &mut update);
+            return update;
+        }
+        let folder = agent
+            .cwd
+            .as_deref()
+            .and_then(|cwd| cwd.rsplit(['/', '\\']).find(|part| !part.is_empty()));
+        if terminal.title.as_ref() == Some(&title)
+            || title.eq_ignore_ascii_case(&agent.agent)
+            || folder.is_some_and(|name| title.eq_ignore_ascii_case(name))
+        {
+            return update;
+        }
+        terminal.title = Some(title);
+        self.project(id, &mut update);
+        update
+    }
+
     pub fn apply(&mut self, id: u32, event: ModelEvent<'_>, now: u64) -> Update {
         let mut update = Update::default();
         let Some(terminal) = self.terminals.get_mut(&id) else {
@@ -315,18 +382,16 @@ impl WindowAgents {
         }) {
             return update;
         }
-        let (notification, ack) = match &event {
+        let notification = match &event {
             ModelEvent::Signal {
                 kind, id: input, ..
-            } if *input == id => (
-                match kind {
-                    SignalKind::Attention => Some(NotificationKind::Attention),
-                    SignalKind::Finished => Some(NotificationKind::Finished),
-                    _ => None,
-                },
-                false,
-            ),
-            ModelEvent::Hook(e) if e.pty_id == id && Some(e.pane_id) == terminal.leaf_id => (
+            } if *input == id => match kind {
+                SignalKind::Attention | SignalKind::Approval => Some(NotificationKind::Attention),
+                SignalKind::Finished => Some(NotificationKind::Finished),
+                SignalKind::Error => Some(NotificationKind::Error),
+                _ => None,
+            },
+            ModelEvent::Hook(e) if e.pty_id == id && Some(e.pane_id) == terminal.leaf_id => {
                 match e.facts.kind {
                     HookKind::PermissionRequest => Some(NotificationKind::Attention),
                     HookKind::Notification
@@ -338,7 +403,7 @@ impl WindowAgents {
                         )
                         .is_some()
                             || terminal.live().is_some_and(|agent| {
-                                agent.alerts_for_conflict(e, terminal.acknowledged)
+                                agent.alerts_for_conflict(e)
                             }) =>
                     {
                         Some(NotificationKind::Attention)
@@ -348,10 +413,8 @@ impl WindowAgents {
                     }
                     HookKind::StopFailure => Some(NotificationKind::Error),
                     _ => None,
-                },
-                false,
-            ),
-            ModelEvent::Acknowledge { .. } => (None, true),
+                }
+            }
             _ => return update,
         };
         let admitted_hook = matches!(event, ModelEvent::Hook(_));
@@ -360,10 +423,15 @@ impl WindowAgents {
             (ModelEvent::Hook(e), Some(agent)) => agent.starts_new_session(e),
             _ => false,
         };
+        let codex_done = matches!(
+            event,
+            ModelEvent::Signal {
+                kind: SignalKind::CodexDone,
+                ..
+            }
+        );
         let before = terminal.live().map(|a| (a.state, a.attention_since));
-        if !reduce_agent(&mut terminal.agent, event)
-            && !(ack && terminal.activity() == Some(Activity::Attention))
-        {
+        if !reduce_agent(&mut terminal.agent, event) {
             return update;
         }
         if new_run {
@@ -374,15 +442,23 @@ impl WindowAgents {
         if let Some(agent) = &mut terminal.agent {
             agent.pane_id = terminal.leaf_id;
         }
+        if terminal.live().is_none() {
+            terminal.title = None;
+            terminal.provider_title = None;
+        } else if let (Some((key, _)), Some(agent)) = (&terminal.provider_title, terminal.live()) {
+            if !key.split_once(':').is_some_and(|(provider, id)| {
+                provider.eq_ignore_ascii_case(&agent.agent)
+                    && agent
+                        .session_id
+                        .as_deref()
+                        .is_none_or(|session| session == id)
+            }) {
+                terminal.provider_title = None;
+            }
+        }
         let after = terminal.live().map(|a| (a.state, a.attention_since));
         update.summary_changed = before != after;
         let state = after.map(|(state, _)| state);
-        if update.summary_changed || notification.is_some() {
-            terminal.acknowledged = false;
-        }
-        if ack {
-            terminal.acknowledged = true;
-        }
         let notification = notification.filter(|kind| {
             matches!(
                 (kind, state),
@@ -393,13 +469,18 @@ impl WindowAgents {
                     | (NotificationKind::Error, Some(AgentState::Error))
             )
         });
-        if notification == Some(NotificationKind::Finished) {
-            terminal.finished_until = Some(now.saturating_add(FINISHED_TTL_MS));
-            update.schedule_expiry = true;
-        } else if state != Some(AgentState::Done) {
-            terminal.finished_until = None;
+        if state == Some(AgentState::Starting) {
+            if terminal.starting_until.is_none() {
+                terminal.starting_until = Some(now.saturating_add(STARTING_TTL_MS));
+                update.schedule_expiry = true;
+            }
+        } else {
+            terminal.starting_until = None;
         }
         let leaf_id = terminal.leaf_id;
+        if state != Some(AgentState::Done) || notification.is_some() || codex_done {
+            terminal.finished_for_review = notification == Some(NotificationKind::Finished);
+        }
         if let (Some(kind), Some(leaf), Some(agent)) = (notification, leaf_id, terminal.live()) {
             update.notification = Some(NotificationIntent::terminal(
                 if agent.has_conflicting_request() {
@@ -436,20 +517,10 @@ impl WindowAgents {
         update
     }
 
-    pub fn acknowledge(&mut self, ids: &[u32], at: u64) -> Update {
-        let mut update = Update::default();
-        for &id in ids {
-            let changed = self.apply(id, ModelEvent::Acknowledge { at }, at);
-            update.summary_changed |= changed.summary_changed;
-            update.entities.upsert.extend(changed.entities.upsert);
-        }
-        update
-    }
-
     pub fn next_expiry(&self) -> Option<u64> {
         self.terminals
             .values()
-            .filter_map(|t| t.finished_until)
+            .filter_map(|t| t.starting_until)
             .min()
     }
 
@@ -459,8 +530,17 @@ impl WindowAgents {
             .terminals
             .iter_mut()
             .filter_map(|(&id, terminal)| {
-                if terminal.finished_until.is_some_and(|until| until <= now) {
-                    terminal.finished_until = None;
+                if terminal.starting_until.is_some_and(|until| until <= now) {
+                    terminal.starting_until = None;
+                    if let Some(agent) = &mut terminal.agent {
+                        if agent.state == AgentState::Starting {
+                            agent.set_state(
+                                AgentState::Idle,
+                                None,
+                                agent.started_at.saturating_add(STARTING_TTL_MS),
+                            );
+                        }
+                    }
                     Some(id)
                 } else {
                     None
@@ -499,7 +579,7 @@ impl WindowAgents {
         best
     }
 
-    pub fn summary(&self) -> AgentsSummary<'_> {
+    pub fn summary(&self) -> AgentsSummary {
         let live = || self.terminals.values().filter_map(Terminal::live);
         let ranked = attention_order(live(), true);
         let next_waiting = ranked
@@ -508,20 +588,13 @@ impl WindowAgents {
             .map(|a| a.pty_id);
         let local = self.local.live_status();
         let waiting_count = ranked.len() + usize::from(local == Some(LocalAgentStatus::Waiting));
-        let history = self.notifications.history();
         AgentsSummary {
-            active_count: live().count() + usize::from(local.is_some()),
+            active_count: live().filter(|a| a.state.is_active()).count()
+                + usize::from(local.is_some()),
             waiting_count,
-            unread_count: history.iter().filter(|n| !n.read).count(),
-            badge: waiting_count
-                + history
-                    .iter()
-                    .filter(|n| !n.read && n.target.kind != NotificationKind::Attention)
-                    .count(),
             attention_queue: ranked.into_iter().map(|a| a.pty_id).collect(),
             next_waiting,
             local,
-            history,
         }
     }
 
@@ -547,6 +620,7 @@ impl WindowAgents {
                 session: None,
                 managed: Some(managed),
                 activity: None,
+                title: None,
             };
             update
                 .entities
@@ -574,9 +648,7 @@ impl WindowAgents {
         if self.pty_for_leaf(leaf) != Some(pty) || terminal.tab_id != Some(registration.tab_id) {
             return None;
         }
-        let finished = terminal
-            .live()
-            .is_some_and(|agent| agent.state == AgentState::Done);
+        let finished = terminal.finished_for_review;
         let mut agent = ManagedAgent::new(registration);
         agent.phase = ManagedPhase::Working;
         if finished {
@@ -616,11 +688,7 @@ impl WindowAgents {
         if terminal.tab_id != Some(agent.tab_id) {
             return None;
         }
-        if agent.pending_review
-            && terminal
-                .live()
-                .is_some_and(|agent| agent.state == AgentState::Done)
-        {
+        if agent.pending_review && terminal.finished_for_review {
             agent.phase = ManagedPhase::Reviewing;
         }
         Some(agent)

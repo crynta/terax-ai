@@ -84,14 +84,15 @@ export function createAgentGroupLauncher(
     const verified = validateAgentLaunchCommand(request.command);
     if (!verified.ok) return;
     const launcher = findAgentLauncher(request.agent);
-    const hooksReady = launcher.supportsHooks
-      ? commands.agentEnableHooks(launcher.id).catch((error: unknown) => {
-          console.warn(
-            `[terax] could not enable ${launcher.id} notifications:`,
-            error,
-          );
-        })
-      : Promise.resolve();
+    const hooksReady =
+      launcher.supportsHooks && !["claude", "codex"].includes(launcher.id)
+        ? commands.agentEnableHooks(launcher.id).catch((error: unknown) => {
+            console.warn(
+              `[terax] could not enable ${launcher.id} notifications:`,
+              error,
+            );
+          })
+        : Promise.resolve();
     setPending((items) => [
       ...items,
       { tabId, spaceId, command: verified.command, hooksReady },

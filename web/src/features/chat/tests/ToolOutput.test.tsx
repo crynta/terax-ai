@@ -98,6 +98,21 @@ it("inserts a suggestion only after a click and retries a refused insert", async
   expect(insert.mock.calls).toEqual([["echo review me"], ["echo review me"]]);
 });
 
+it("preserves literal code while only wrapping styled tokens", async () => {
+  const code = "const item = list.map(x => x + 1);\n// <img src=x>";
+  const view = render(() => (
+    <ChatMarkdown text={`\x60\x60\x60ts\n${code}\n\x60\x60\x60`} />
+  ));
+  const fence = view.container.querySelector("code");
+  await waitFor(() =>
+    expect(fence?.querySelector(".tok-keyword")).toBeTruthy(),
+  );
+  expect(fence?.textContent).toBe(code);
+  expect(
+    fence?.querySelector("img, span:not([class]), span[class='']"),
+  ).toBeNull();
+});
+
 it("shows copied feedback after copying fenced code", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
