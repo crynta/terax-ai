@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installWindowErrorLogging } from "../windowErrors";
 
 const { error } = vi.hoisted(() => ({ error: vi.fn(async () => {}) }));
@@ -9,10 +9,17 @@ beforeEach(() => {
   error.mockClear();
 });
 
-it("sends uncaught exceptions and rejected promises to the native release log", async () => {
-  vi.stubEnv("PROD", true);
-  const dispose = installWindowErrorLogging();
-  try {
+describe("release logs", () => {
+  beforeEach(() => {
+    vi.stubEnv("PROD", true);
+    const dispose = installWindowErrorLogging();
+    return () => {
+      dispose?.();
+      vi.unstubAllEnvs();
+    };
+  });
+
+  it("sends uncaught exceptions and rejected promises to the native release log", async () => {
     window.dispatchEvent(new ErrorEvent("error", { message: "render failed" }));
     window.dispatchEvent(
       Object.assign(new Event("unhandledrejection"), {
@@ -24,16 +31,9 @@ it("sends uncaught exceptions and rejected promises to the native release log", 
       ["[webview] error: render failed"],
       ["[webview] unhandled rejection: write failed"],
     ]);
-  } finally {
-    dispose?.();
-    vi.unstubAllEnvs();
-  }
-});
+  });
 
-it("omits URL credentials, queries and fragments from the release log", async () => {
-  vi.stubEnv("PROD", true);
-  const dispose = installWindowErrorLogging();
-  try {
+  it("omits URL credentials, queries and fragments from the release log", async () => {
     const failure = new Error("request failed");
     failure.stack =
       "Error: https://user:pass@example.test/search?q=private&page=2#result failed\n" +
@@ -61,16 +61,9 @@ it("omits URL credentials, queries and fragments from the release log", async ()
         "[webview] unhandled rejection: Retry? HTTP://example.test/#[redacted] or https://example.test/@me?[redacted]",
       ],
     ]);
-  } finally {
-    dispose?.();
-    vi.unstubAllEnvs();
-  }
-});
+  });
 
-it("keeps punctuation but never interprets rejection text as a frame", async () => {
-  vi.stubEnv("PROD", true);
-  const dispose = installWindowErrorLogging();
-  try {
+  it("keeps punctuation but never interprets rejection text as a frame", async () => {
     const reason = [
       'Request failed (https://user:pa"ss@example.test/a?payload={"note":"draft"})',
       "Request failed@https://example.test/?q=:123:456",
@@ -85,10 +78,39 @@ it("keeps punctuation but never interprets rejection text as a frame", async () 
         "Request failed@https://example.test/?[redacted]\n" +
         "    at https://example.test/?[redacted]",
     );
-  } finally {
-    dispose?.();
-    vi.unstubAllEnvs();
-  }
+  });
+
+  it("separates multiline error messages from WebKit frames", async () => {
+    const failure = new Error(
+      "offline\n    at https://example.test/?q=:123:456",
+    );
+    failure.stack = [
+      failure.toString(),
+      "global code@https://example.test/app.js?v=1:10:5",
+    ].join("\n");
+    window.dispatchEvent(new ErrorEvent("error", { error: failure }));
+    window.dispatchEvent(
+      Object.assign(new Event("unhandledrejection"), { reason: failure }),
+    );
+    await vi.dynamicImportSettled();
+    const expected =
+      "Error: offline\n    at https://example.test/?[redacted]\n" +
+      "global code@https://example.test/app.js?[redacted]:10:5";
+    expect(error.mock.calls).toEqual([
+      [`[webview] error: ${expected}`],
+      [`[webview] unhandled rejection: ${expected}`],
+    ]);
+  });
+
+  it("redacts adjacent URLs independently and keeps the response status", async () => {
+    const message =
+      'https://a.test/x,https://user:pass@b.test/y https://a.test/?q=1,https://b.test/y "https://a.test/?q=2",status=500';
+    window.dispatchEvent(new ErrorEvent("error", { message }));
+    await vi.dynamicImportSettled();
+    expect(error).toHaveBeenCalledWith(
+      '[webview] error: https://a.test/x,https://[redacted]@b.test/y https://a.test/?[redacted],https://b.test/y "https://a.test/?[redacted]",status=500',
+    );
+  });
 });
 
 it("leaves error reporting to the developer console outside release builds", async () => {
