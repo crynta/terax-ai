@@ -470,15 +470,18 @@ function RepositoryPanel(props: {
     });
   }
   function push() {
-    const upstream = summary()?.upstream;
     void props.run("Pushing…", async () => {
+      const publish = !hasUpstream();
       const result = await commands.gitPush(
         repo(),
-        upstream ? null : true,
+        publish ? true : null,
         workspace(),
       );
-      if (!upstream) return `Published to ${result.remote}/${result.branch}`;
-      return result.pushed ? `Pushed to ${upstream}` : "Nothing to push";
+      if (!result.pushed) return "Nothing to push";
+      const verb = publish ? "Published" : "Pushed";
+      return result.remote && result.branch
+        ? `${verb} to ${result.remote}/${result.branch}`
+        : "Push completed";
     });
   }
   function refresh() {
