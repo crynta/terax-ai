@@ -410,14 +410,21 @@ fn open_files(model: &mut Workspace, files: &[String]) -> Result<(), String> {
 
 fn apply_forwarded(model: &mut Workspace, inbox: &mut LaunchInbox) -> Result<(), String> {
     for target in inbox.forwarded.drain(..) {
-        persistence::boot_workspace(
-            model,
-            BootOptions {
-                explicit_launch_dir: target.dir,
-                now: now(),
-                ..Default::default()
-            },
-        )
+        // A live shell can have moved since its last cwd report. Only a
+        // folder-only handoff to the running workspace needs a fresh terminal.
+        match target.dir {
+            Some(dir) if inbox.owner == LaunchOwner::Native && target.files.is_empty() => {
+                persistence::open_live_directory(model, dir, now())
+            }
+            dir => persistence::boot_workspace(
+                model,
+                BootOptions {
+                    explicit_launch_dir: dir,
+                    now: now(),
+                    ..Default::default()
+                },
+            ),
+        }
         .map_err(|e| format!("{e:?}"))?;
         open_files(model, &target.files)?;
     }
@@ -445,6 +452,28 @@ fn forwarded_folders_and_files_survive_boot_and_reuse_tabs() {
         model.spaces()[0].active_tab_id,
         Some(model.spaces()[0].tabs[0].id)
     );
+}
+
+#[test]
+fn live_folder_handoffs_do_not_reuse_a_shell_but_files_still_do() {
+    let mut model = Workspace::default();
+    let mut inbox = LaunchInbox::default();
+    let target = |files| crate::LaunchTarget {
+        dir: Some("/project".into()),
+        files,
+    };
+    inbox.forwarded.push(target(vec![]));
+    apply_forwarded(&mut model, &mut inbox).unwrap();
+    let restored = model.spaces()[0].active_tab_id;
+    inbox.owner = LaunchOwner::Native;
+    inbox.forwarded.push(target(vec![]));
+    apply_forwarded(&mut model, &mut inbox).unwrap();
+    assert_eq!(model.spaces()[0].tabs.len(), 2);
+    assert_ne!(model.spaces()[0].active_tab_id, restored);
+    inbox.forwarded.push(target(vec!["/project/file.txt".into()]));
+    apply_forwarded(&mut model, &mut inbox).unwrap();
+    assert_eq!(model.spaces()[0].tabs.len(), 3);
+    assert!(inbox.forwarded.is_empty());
 }
 
 /// Saved tabs, and whether this file may be written again.

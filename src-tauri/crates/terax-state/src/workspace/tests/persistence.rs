@@ -378,6 +378,31 @@ fn explicit_launch_reuses_either_migrated_terminal_in_the_active_space() {
     assert_eq!(workspace.spaces[0].active_tab_id, Some(inactive));
     assert_eq!(workspace.spaces[0].tabs.len(), 3);
     assert_eq!(workspace.spaces[1].tabs.len(), 1);
+    open_live_directory(&mut workspace, "/matching".into(), 1.0).unwrap();
+    assert_eq!(workspace.spaces[0].tabs.len(), 4);
+    assert_ne!(workspace.spaces[0].active_tab_id, Some(matching_id));
+}
+
+#[test]
+fn live_launch_creates_only_one_terminal_in_the_first_local_space() {
+    let mut workspace = Workspace::new();
+    boot_workspace(
+        &mut workspace,
+        BootOptions {
+            default_env: WorkspaceEnv::Wsl {
+                distro: "Ubuntu".into(),
+            },
+            ..BootOptions::default()
+        },
+    )
+    .unwrap();
+    open_live_directory(&mut workspace, "D:/work".into(), 1.0).unwrap();
+    let local = &workspace.spaces[1];
+    assert_eq!(local.meta.env, WorkspaceEnv::Local);
+    assert_eq!(workspace.active_id(), Some(local.meta.id.as_str()));
+    assert_eq!(local.tabs.len(), 1);
+    assert_eq!(terminal(&local.tabs[0]).cwd.as_deref(), Some("D:/work"));
+    assert_eq!(local.active_tab_id, Some(local.tabs[0].id));
 }
 
 #[test]
