@@ -80,27 +80,32 @@ describe("release logs", () => {
     );
   });
 
-  it("separates multiline error messages from WebKit frames", async () => {
-    const failure = new Error(
-      "offline\n    at https://example.test/?q=:123:456",
-    );
-    failure.stack = [
-      failure.toString(),
-      "global code@https://example.test/app.js?v=1:10:5",
-    ].join("\n");
-    window.dispatchEvent(new ErrorEvent("error", { error: failure }));
-    window.dispatchEvent(
-      Object.assign(new Event("unhandledrejection"), { reason: failure }),
-    );
-    await vi.dynamicImportSettled();
-    const expected =
-      "Error: offline\n    at https://example.test/?[redacted]\n" +
-      "global code@https://example.test/app.js?[redacted]:10:5";
-    expect(error.mock.calls).toEqual([
-      [`[webview] error: ${expected}`],
-      [`[webview] unhandled rejection: ${expected}`],
-    ]);
-  });
+  it.each(["Error", "API:Error", "API: Error"])(
+    "separates multiline %s messages from WebKit frames",
+    async (name) => {
+      const failure = new Error(
+        "offline\n    at https://example.test/?q=:123:456",
+      );
+      failure.name = name;
+      failure.stack = [
+        failure.toString(),
+        "global code@https://example.test/app.js?v=1:10:5",
+      ].join("\n");
+      window.dispatchEvent(new ErrorEvent("error", { error: failure }));
+      window.dispatchEvent(
+        Object.assign(new Event("unhandledrejection"), { reason: failure }),
+      );
+      await vi.dynamicImportSettled();
+      const expected =
+        name +
+        ": offline\n    at https://example.test/?[redacted]\n" +
+        "global code@https://example.test/app.js?[redacted]:10:5";
+      expect(error.mock.calls).toEqual([
+        [`[webview] error: ${expected}`],
+        [`[webview] unhandled rejection: ${expected}`],
+      ]);
+    },
+  );
 
   it.each(["", ",", ";", "|"])(
     "redacts both URLs separated by %j",
@@ -119,10 +124,12 @@ describe("release logs", () => {
       "https://a.test/?q=1,https://b.test/y",
       "https://a.test/?[redacted],https://b.test/y",
     ],
+    ['"https://a.test/?q=2",status=500', '"https://a.test/?[redacted]'],
     [
-      '"https://a.test/?q=2",status=500',
-      '"https://a.test/?[redacted]",status=500',
+      "https://a.test/?redirect=https://b.test/callback&token=private",
+      "https://a.test/?[redacted]",
     ],
+    ['"https://a.test/p?q="secret",status=500', '"https://a.test/p?[redacted]'],
     [
       '"https://a.test/?q="part",token=private"',
       '"https://a.test/?[redacted]"',

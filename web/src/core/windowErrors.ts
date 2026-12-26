@@ -1,10 +1,14 @@
 import { isTauri } from "@tauri-apps/api/core";
 
 function logWindowError(source: string, reason: unknown) {
-  const stack = reason instanceof Error ? reason.stack : undefined;
-  const message = reason instanceof Error ? reason.message : String(reason);
+  const failure = reason instanceof Error ? reason : undefined;
+  const message = failure?.message ?? String(reason);
+  const stack = failure?.stack;
+  const name = failure?.name;
   void import("./releaseLog")
-    .then(({ writeReleaseError }) => writeReleaseError(source, message, stack))
+    .then(({ writeReleaseError }) =>
+      writeReleaseError(source, message, stack, name),
+    )
     .catch(console.error);
 }
 
