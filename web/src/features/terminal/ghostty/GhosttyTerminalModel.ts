@@ -116,6 +116,7 @@ export type GhosttyGpuFrame = {
 };
 
 export interface GhosttyTerminalModelApi extends TerminalModel {
+  readonly images?: import("./core/nativeFrame").TerminalImages;
   isDisposed?(): boolean;
   /**
    * The cell format the model currently produces. Models start as `"soa"`.

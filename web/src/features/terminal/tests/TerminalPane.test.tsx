@@ -72,7 +72,7 @@ it("keeps the same surface and handle through visibility changes and retries ren
   expect(sessionOptions.tabId).toBe(11);
   expect(registerHandle).toHaveBeenCalledWith(17, mocks.session);
   expect(pane.dataset.terminalDropLeaf).toBe("17");
-  expect(screen.getByText("Drop file path here")).toBeDefined();
+  expect(screen.getByText("Drop to insert the path")).toBeDefined();
   expect(screen.getByRole("alert").textContent).toContain("GPU unavailable");
   fireEvent.click(screen.getByRole("button", { name: "Retry display" }));
   expect(mocks.session.retry).toHaveBeenCalledOnce();
@@ -83,7 +83,7 @@ it("keeps the same surface and handle through visibility changes and retries ren
   expect(sessionOptions.focused()).toBe(false);
   expect(sessionOptions.container()).toBe(surface);
   expect(pane.dataset.terminalDropLeaf).toBeUndefined();
-  expect(screen.queryByText("Drop file path here")).toBeNull();
+  expect(screen.queryByText("Drop to insert the path")).toBeNull();
   view.unmount();
   expect(registerHandle).toHaveBeenLastCalledWith(17, null);
 });

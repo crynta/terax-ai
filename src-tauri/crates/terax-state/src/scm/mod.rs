@@ -35,6 +35,9 @@ pub struct ScmSummary {
     pub is_loading: bool,
     pub truncated: bool,
     pub changed_count: usize,
+    /// Lines since the last commit, new files included.
+    pub added: u32,
+    pub removed: u32,
     pub staged_count: usize,
     pub unstaged_count: usize,
     pub local_error: Option<String>,

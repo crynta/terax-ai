@@ -319,7 +319,9 @@ it("shows a saved legacy model but only offers current models for new turns", as
   const trigger = view.getByRole("button", { name: "Model" });
   expect(trigger.textContent).toContain("Grok Build 0.1");
   fireEvent.click(trigger);
-  const search = await screen.findByRole("searchbox", { name: "Search models" });
+  const search = await screen.findByRole("searchbox", {
+    name: "Search models",
+  });
   expect(screen.queryByRole("button", { name: "Grok Build 0.1" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Recent" }));
   flush();
@@ -436,6 +438,82 @@ it("switches sessions while native work continues and restores its pending appro
     TEST_SESSION,
     "approval",
     false,
+  );
+});
+
+it("moves off a deleted session when a newer refresh supersedes the delete's list", async () => {
+  const remaining = {
+    activeId: TEST_SESSION,
+    sessions: [
+      { id: TEST_SESSION, title: "Current chat", createdAt: 1, updatedAt: 1 },
+    ],
+  };
+  let settleTurn!: () => void;
+  const turn = new Promise<never>((resolve) => {
+    settleTurn = () => resolve(undefined as never);
+  });
+  const pendingLists: Array<(value: typeof remaining) => void> = [];
+  let lists = 0;
+  const view = fixture({
+    aiStartTurn: vi.fn(() => turn),
+    aiSessionList: vi.fn(() => {
+      lists += 1;
+      if (lists === 1) {
+        return Promise.resolve({
+          activeId: TEST_SESSION,
+          sessions: [
+            {
+              id: TEST_SESSION,
+              title: "Current chat",
+              createdAt: 1,
+              updatedAt: 1,
+            },
+            {
+              id: OTHER_SESSION,
+              title: "Earlier chat",
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          ],
+        });
+      }
+      if (lists <= 3) {
+        return new Promise<typeof remaining>((resolve) => {
+          pendingLists.push(resolve);
+        });
+      }
+      return Promise.resolve(remaining);
+    }),
+  });
+  await view.findByText("Ask Terax anything");
+  fireEvent.input(view.getByRole("textbox", { name: "Message" }), {
+    target: { value: "Start a turn" },
+  });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Send" }));
+  await view.findByRole("button", { name: "Stop" });
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Earlier chat" }));
+  await view.findByText("From migrated history");
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Delete Earlier chat" }),
+  );
+  await waitFor(() => expect(pendingLists).toHaveLength(1));
+  settleTurn();
+  await waitFor(() => expect(pendingLists).toHaveLength(2));
+  pendingLists[0](remaining);
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Delete Earlier chat" }),
+    ).toBeNull(),
+  );
+  pendingLists[1](remaining);
+  flush();
+  await waitFor(() =>
+    expect(
+      view.getByRole("button", { name: "Switch session" }).textContent,
+    ).toContain("Current chat"),
   );
 });
 
@@ -675,6 +753,49 @@ it("shows native usage and a priced session", async () => {
   expect(screen.getByText("$0.12")).toBeDefined();
 });
 
+it("sizes the meter with the endpoint's limit", async () => {
+  const view = fixture(
+    { models: () => [{ id: "compat-ep", name: "Custom endpoint" }] },
+    undefined,
+    {
+      settings: {
+        defaultModelId: "compat-ep",
+        customEndpoints: [
+          {
+            id: "ep",
+            name: "Custom endpoint",
+            baseURL: "https://api.example.com/v1",
+            modelId: "llama-3.3-70b",
+            contextLimit: 10_000,
+          },
+        ],
+      } as Settings_Serialize,
+    },
+  );
+  await view.findByText("Ask Terax anything");
+  fireEvent.input(view.getByRole("textbox", { name: "Message" }), {
+    target: { value: "Measure context" },
+  });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Send" }));
+  view.publish([
+    step,
+    delta("Done"),
+    {
+      type: "wire",
+      value: {
+        type: "usage",
+        data: { inputTokens: 5_000, outputTokens: 10, cachedInputTokens: 0 },
+      },
+    },
+  ]);
+  await waitFor(() =>
+    expect(
+      view.getByRole("button", { name: "Model context usage" }).textContent,
+    ).toContain("50%"),
+  );
+});
+
 it("offers the terminal action for a settled shell fence when a terminal is available", async () => {
   const run = vi.fn();
   const view = fixture({}, run);
@@ -722,8 +843,8 @@ it("lets users configure a keyless provider or manage agent profiles", async () 
   expect(view.client.settingsUpdate).not.toHaveBeenCalled();
   fireEvent.click(view.getByRole("button", { name: "Assistant profile" }));
   expect(await screen.findByText("Built-in")).toBeDefined();
-  fireEvent.click(screen.getByRole("menuitem", { name: /Manage agents/ }));
-  expect(onOpenSettings).toHaveBeenCalledWith("agents");
+  fireEvent.click(screen.getByRole("menuitem", { name: /Manage personas/ }));
+  expect(onOpenSettings).toHaveBeenCalledWith("assistant");
 });
 
 it("keeps a turn observable when hidden and brings its background approval forward", async () => {
@@ -761,25 +882,17 @@ it("keeps a turn observable when hidden and brings its background approval forwa
   expect(onAgentStatus).toHaveBeenCalledWith({ label: "Awaiting approval" });
 });
 
-it("submits from the external composer controls and refocuses the message", async () => {
-  const host = document.createElement("div");
-  document.body.append(host);
-  try {
-    const view = fixture({}, undefined, { controlsHost: host });
-    await view.findByText("Ask Terax anything");
-    const input = view.getByRole("textbox", { name: "Message" });
-    fireEvent.input(input, { target: { value: "Send from the status bar" } });
-    flush();
-    const send = screen.getByRole("button", { name: "Send" });
-    expect(host.contains(send)).toBe(true);
-    fireEvent.click(send);
-    expect(view.client.aiStartTurn).toHaveBeenCalledWith(
-      expect.objectContaining({ text: "Send from the status bar" }),
-    );
-    expect(document.activeElement).toBe(input);
-  } finally {
-    host.remove();
-  }
+it("keeps the keyboard in the message after sending", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  const input = view.getByRole("textbox", { name: "Message" });
+  fireEvent.input(input, { target: { value: "Send this" } });
+  flush();
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(view.client.aiStartTurn).toHaveBeenCalledWith(
+    expect.objectContaining({ text: "Send this" }),
+  );
+  expect(document.activeElement).toBe(input);
 });
 
 it.each(["/", "#"])(

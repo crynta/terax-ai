@@ -1,4 +1,5 @@
 import type { TerminalCoreSession } from "./terminalCoreSession";
+import { commands } from "@/core/commands";
 import { ensureMonoFontsLoaded } from "@/core/fonts";
 import type { TerminalBackendKind } from "@/features/terminal/backend/contracts";
 import {
@@ -18,6 +19,10 @@ import {
   setLeafPresentation,
 } from "@/features/terminal/lib/ptyPresentation";
 import { PtyResizeDelivery } from "@/features/terminal/lib/ptyResizeDelivery";
+import {
+  commandEnded,
+  commandStarted,
+} from "@/features/terminal/lib/commandTrackerLoader";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import type { createPtyBridge, PtySession } from "../lib/ptyBridge";
 import {
@@ -69,6 +74,7 @@ const DEFAULT_ROWS = 24;
 type Callbacks = {
   onModel?: (model: GhosttyTerminalModelApi | null) => void;
   onError?: (error: GhosttySessionFailure | null) => void;
+  onPty?: (id: number | undefined) => void;
   onSearchReady?: (search: TerminalSearchController) => void;
   onExit?: (code: number) => void;
   onCwd?: (cwd: string) => void;
@@ -188,6 +194,7 @@ export function mountGhosttySession(options: Attachment) {
   session.tabId = options.tabId;
   session.container = container;
   session.callbacks = callbacks;
+  callbacks.onPty?.(session.pty?.id);
   callbacks.onModel?.(session.model);
   callbacks.onError?.(sessionFailure(session));
   if (session.surface) {
@@ -281,17 +288,12 @@ function updatePresentation(
 }
 
 export function ghosttySessionActions(leafId: number) {
-  async function writeAtPrompt(
-    data: string,
-    stillFocused?: () => boolean,
-  ) {
+  async function writeAtPrompt(data: string, stillFocused?: () => boolean) {
     const session = sessions.get(leafId);
     const pty = session?.pty;
     if (!session || !pty) return false;
 
-    const { writeAtShellPrompt } = await import(
-      "../lib/promptInjection"
-    );
+    const { writeAtShellPrompt } = await import("../lib/promptInjection");
     if (
       sessions.get(leafId) !== session ||
       session.pty !== pty ||
@@ -406,6 +408,14 @@ export function queuePromptPaste(
   return sessions.get(leafId)?.input?.deferPaste(text, insert) ?? false;
 }
 
+/** The program tells pasted text from typed keys, so a line break runs nothing. */
+export function ghosttyTakesPaste(leafId: number): boolean {
+  return (
+    ghosttyBlocks(leafId)?.getMode() !== "prompt" &&
+    !!sessions.get(leafId)?.model?.modes().bracketedPaste
+  );
+}
+
 export function pasteIntoGhosttySession(leafId: number, text: string): boolean {
   const blocks = ghosttyBlocks(leafId);
   if (blocks?.getMode() === "prompt" && blocks.paste) {
@@ -416,6 +426,24 @@ export function pasteIntoGhosttySession(leafId: number, text: string): boolean {
   if (!session?.input) return false;
   session.input.paste(text);
   session.surface?.focus();
+  return true;
+}
+
+/**
+ * One line of dictated words. It never moves the keyboard. Without a line break
+ * a shell that cannot tell a paste is safe too, a full-screen program is not.
+ */
+export function typeIntoGhosttySession(leafId: number, text: string): boolean {
+  const blocks = ghosttyBlocks(leafId);
+  if (blocks?.getMode() === "prompt" && blocks.paste) {
+    blocks.paste(text, "voice");
+    return true;
+  }
+  const session = sessions.get(leafId);
+  const modes = session?.model?.modes();
+  if (!session?.input || session.shellExited || !modes) return false;
+  if (modes.alternateScreen && !modes.bracketedPaste) return false;
+  session.input.paste(text);
   return true;
 }
 
@@ -464,6 +492,7 @@ export function disposeGhosttySession(leafId: number): boolean {
   void session.pty?.close();
   session.pty = null;
   sessions.delete(leafId);
+  commandEnded(leafId);
   forgetLeafPresentation(leafId);
   return true;
 }
@@ -475,6 +504,7 @@ async function respawnGhosttySession(
   const session = sessions.get(leafId);
   if (!session || session.disposed) return false;
   session.generation += 1;
+  session.callbacks.onPty?.(undefined);
   session.writer.detach();
   disposeSessionPresentation(session);
   await session.pty?.close();
@@ -483,6 +513,7 @@ async function respawnGhosttySession(
   session.promptIntegrated = false;
   session.commandRunning = false;
   session.commandTracked = false;
+  commandEnded(leafId);
   session.lastCwd = null;
   session.initialCwd = cwd ?? session.initialCwd;
   session.startupError = null;
@@ -674,6 +705,7 @@ async function initializeSessionGeneration(
       oscClipboard.enqueue(text);
     },
     onOverflow: (dropped) => {
+      commandEnded(session.leafId);
       console.warn(
         `[terax] Ghostty semantic event queue dropped ${dropped} event(s)`,
       );
@@ -681,7 +713,16 @@ async function initializeSessionGeneration(
     onPromptEnd: (reportsCommandStart) => {
       session.commandTracked = reportsCommandStart;
     },
-    onCommandState: (running) => {
+    onCommandState: (running, command) => {
+      if (running)
+        commandStarted(session.leafId, command, {
+          hidden: () => !session.visible,
+          alive: async () =>
+            alive() &&
+            session.pty !== null &&
+            (await commands.ptyHasForegroundJob(session.pty.id)),
+        });
+      else commandEnded(session.leafId);
       session.promptIntegrated = true;
       session.commandRunning = running;
       session.commandTracked = false;
@@ -748,6 +789,7 @@ async function initializeSessionGeneration(
   await blockSession?.attach(model, () => session.surface?.requestFrame());
   if (!alive()) return;
 
+  const linkFolder = () => session.lastCwd ?? session.initialCwd ?? null;
   const surfaceBaseOptions: GhosttySurfaceBaseOptions = {
     model,
     metrics,
@@ -764,13 +806,14 @@ async function initializeSessionGeneration(
     onRequestFocus: () => {
       if (alive()) focusGhosttySession(session.leafId);
     },
+    linkFolder,
     onOpenLink: (link) => {
       const isCurrent = () =>
         alive() && session.visible && sessions.get(session.leafId) === session;
       if (!isCurrent()) return;
       session.services.activateLink(link, {
         leafId: session.leafId,
-        cwd: session.lastCwd ?? session.initialCwd ?? null,
+        cwd: linkFolder(),
         isCurrent,
         focus: () => {
           if (isCurrent()) focusGhosttySession(session.leafId);
@@ -887,10 +930,12 @@ async function initializeSessionGeneration(
       onExit: (code) => {
         if (!alive()) return;
         session.shellExited = true;
+        commandEnded(session.leafId);
         session.cancelFocusRetry?.();
         session.writer.detach();
         session.writer.clear();
         session.pty = null;
+        session.callbacks.onPty?.(undefined);
         session.callbacks.onExit?.(code);
       },
     },
@@ -912,6 +957,7 @@ async function initializeSessionGeneration(
   }
   mark("ptyReadyMs");
   session.pty = pty;
+  session.callbacks.onPty?.(pty.id);
   flushFit?.();
   session.writer.attach(pty);
   if (

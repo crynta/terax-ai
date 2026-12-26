@@ -61,6 +61,33 @@ describe("preview asset grants", () => {
     expect(native.revoke).toHaveBeenCalledExactlyOnceWith("current");
   });
 
+  it("keeps the grant when the path accessor reads unrelated state", async () => {
+    native.grant.mockResolvedValue("stable");
+    const [revision, setRevision] = createSignal(0);
+    const { grants, dispose } = createRoot((dispose) => ({
+      grants: createAssetGrant(
+        () => {
+          revision();
+          return file;
+        },
+        () => workspace,
+      ),
+      dispose,
+    }));
+    flush();
+    await tick();
+    expect(native.grant).toHaveBeenCalledExactlyOnceWith(file, workspace);
+
+    setRevision(1);
+    flush();
+    expect(native.grant).toHaveBeenCalledOnce();
+    expect(native.revoke).not.toHaveBeenCalled();
+    expect(grants.urlFor(file)).toContain("?token=stable");
+
+    dispose();
+    expect(native.revoke).toHaveBeenCalledExactlyOnceWith("stable");
+  });
+
   it("revokes late grants for a replaced path and a closed preview", async () => {
     const first = deferred<string>();
     const second = deferred<string>();
