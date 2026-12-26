@@ -18,9 +18,10 @@ const IDLE: GhosttySearchSnapshot = { query: "", pendingDirection: null };
  * returns false, which nothing reads.
  */
 export class GhosttySearchController implements TerminalSearchController {
+  declare onMatches?: TerminalSearchController["onMatches"];
   private search: GhosttySearchEngine | null = null;
   private queued: GhosttySearchSnapshot | null = null;
-  private loading = false;
+  private loadState: "idle" | "loading" | "failed" = "idle";
   private suspended = false;
   private disposed = false;
 
@@ -80,7 +81,7 @@ export class GhosttySearchController implements TerminalSearchController {
     if (this.search) this.search.refreshOverlay();
     else if (
       !this.disposed &&
-      !this.loading &&
+      this.loadState === "idle" &&
       this.model.blockSearchActive?.()
     ) {
       this.load();
@@ -112,13 +113,14 @@ export class GhosttySearchController implements TerminalSearchController {
   private defer(wanted: boolean, snapshot: GhosttySearchSnapshot): false {
     if (wanted && !this.disposed) {
       this.queued = snapshot;
-      if (snapshot.query && !this.loading) this.load();
+      if (snapshot.query && this.loadState !== "loading") this.load();
     }
     return false;
   }
 
   private load(): void {
-    this.loading = true;
+    if (this.loadState === "failed") this.onMatches?.(undefined);
+    this.loadState = "loading";
     import("./GhosttySearchEngine").then(
       ({ GhosttySearchEngine }) => {
         if (this.disposed) return;
@@ -127,6 +129,7 @@ export class GhosttySearchController implements TerminalSearchController {
           this.onChange,
           requestTerminalFrame,
         );
+        search.onMatches = (matches) => this.onMatches?.(matches);
         this.search = search;
         const queued = this.queued;
         this.queued = null;
@@ -136,7 +139,10 @@ export class GhosttySearchController implements TerminalSearchController {
         this.onChange();
       },
       (error) => {
-        this.loading = false;
+        if (this.disposed) return;
+        this.loadState = "failed";
+        const query = this.queued?.query;
+        if (query) this.onMatches?.({ query, failed: true });
         console.error("[terax] terminal search failed to load", error);
       },
     );

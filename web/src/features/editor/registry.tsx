@@ -40,7 +40,11 @@ export function editorRegistry(options: {
     "ai-diff": (props) => (
       <Show when={props.visible}>
         <Loading>
-          <AiDiff tab={props.tab} review={options.review} />
+          <AiDiff
+            tab={props.tab}
+            review={options.review}
+            registerCapabilities={props.registerCapabilities}
+          />
         </Loading>
       </Show>
     ),

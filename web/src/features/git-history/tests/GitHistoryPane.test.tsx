@@ -169,8 +169,13 @@ it("filters from the shell and opens a selected commit's file with its original 
     />
   ));
   await view.findByText("Commit subject 1");
-  search?.setQuery("subject 2");
+  search?.setQuery(" subject 2 ");
   flush();
+  expect(search?.matches?.()).toEqual({
+    query: " subject 2 ",
+    current: 0,
+    total: 1,
+  });
   expect(view.queryByText("Commit subject 1")).toBeNull();
   fireEvent.click(view.getByRole("button", { name: /Commit subject 2/ }));
   expect(

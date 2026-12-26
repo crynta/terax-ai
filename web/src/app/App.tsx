@@ -52,7 +52,7 @@ import {
   createEditorOpener,
   createPaneRuntime,
   PaneContent,
-  type PaneContentData,
+  type PaneContentProps,
   type PaneContentRegistry,
   PaneTree,
 } from "@/features/panes";
@@ -62,6 +62,7 @@ import {
   createCardLayout,
 } from "@/features/panes/WorkspaceCards";
 import { previewRegistry } from "@/features/preview";
+import { createPaneFind } from "@/features/search/paneFind";
 import {
   installShortcuts,
   type ShortcutHandlers,
@@ -207,6 +208,7 @@ export function App(props: {
   const cards = createCardLayout(cardTree, () => active()?.id);
   const splitLayout = () => cardTree()?.kind === "split";
   const paneRuntime = createPaneRuntime(active, () => meta()?.id);
+  const find = createPaneFind(paneRuntime.search);
   if (native) {
     installControlBridge({
       ready: () => workspace()?.activeId != null,
@@ -354,7 +356,6 @@ export function App(props: {
     };
   }
   let surface!: HTMLDivElement;
-  let focusSearch: (() => void) | undefined;
   const sidebar = createSidebar(() => focusPane());
   const directory = (tab?: Tab) =>
     workspaceDirectory(
@@ -797,11 +798,7 @@ export function App(props: {
         .catch(reportError);
     },
     "settings.open": () => settings(),
-    "search.focus": () => {
-      const editor = paneRuntime.editor();
-      if (editor?.openSearch) editor.openSearch();
-      else focusSearch?.();
-    },
+    "search.focus": find.open,
     "view.zoomIn": () => zoom(0.1),
     "view.zoomOut": () => zoom(-0.1),
     "view.zoomReset": () => zoom(0),
@@ -885,6 +882,7 @@ export function App(props: {
   installShortcuts({
     handlers,
     user: overrides,
+    allowCtrlF: () => !activeTerminal() && !!paneRuntime.search(),
     isDisabled: (id, e) =>
       !!close.pending() ||
       (Object.hasOwn(runtimeHandlers(), id) && !runtimeHandlers()[id]) ||
@@ -943,12 +941,13 @@ export function App(props: {
     await close.request({ ...target, dirty: false });
     await close.request({ ...target, dirty: true });
   }
-  function DiffView(p: PaneContentData<"git-diff" | "git-commit-file">) {
+  function DiffView(p: PaneContentProps<"git-diff" | "git-commit-file">) {
     return (
       <Show when={p.visible}>
         <Loading>
           <GitDiffPane
             tab={p.tab}
+            registerCapabilities={p.registerCapabilities}
             env={environment() ?? null}
             editorFontSize={prefs?.value?.editorFontSize}
             editorTheme={prefs?.value?.editorTheme ?? "auto"}
@@ -1066,7 +1065,6 @@ export function App(props: {
             active={p.visible}
             onOpenFile={open}
             registerCapabilities={p.registerCapabilities}
-            onFocusSearch={() => focusSearch?.()}
           />
         </Loading>
       </Show>
@@ -1146,11 +1144,8 @@ export function App(props: {
               forYou = jump;
             },
           }}
-          searchTarget={paneRuntime.search()}
+          onFind={paneRuntime.search() ? find.open : undefined}
           searchShortcut={shortcut("search.focus").split(" ").join(KEY_SEP)}
-          registerSearchFocus={(fn) => {
-            focusSearch = fn;
-          }}
           spaceSwitcher={
             <SpaceSwitcher
               open={overview()}
@@ -1249,6 +1244,7 @@ export function App(props: {
                     </Show>
                   )}
                 </For>
+                <find.Panel />
               </div>
               <WorkspaceInputBar
                 native={native}

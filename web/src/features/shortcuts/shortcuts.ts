@@ -1,6 +1,8 @@
 import type { KeyBinding, ShortcutId, Tab } from "@/core/commands";
 import { resolveShortcut } from "@/features/shortcuts/lib/resolveShortcut";
 import {
+  inFindBar,
+  isPaneFind,
   shouldDisableAskSelection,
   shouldDisablePaneSwapShortcut,
 } from "@/features/shortcuts/lib/shortcutScope";
@@ -73,6 +75,7 @@ export function installShortcuts(options: {
   always?: boolean;
   handlers: () => ShortcutHandlers;
   isDisabled?: (id: ShortcutId, e: KeyboardEvent) => boolean;
+  allowCtrlF?: () => boolean;
   shortcuts?: typeof SHORTCUTS;
 }) {
   const user = createMemo(() => normalizeOverrides(options.user?.() ?? {}));
@@ -80,12 +83,20 @@ export function installShortcuts(options: {
     const dispatch = (event: KeyboardEvent) => {
       if (held && !options.always) return;
       const handlers = options.handlers();
-      const id = resolveShortcut(event, {
+      let id = resolveShortcut(event, {
         shortcuts: options.shortcuts ?? SHORTCUTS,
         user: user(),
         isDisabled: options.isDisabled,
         hasHandler: (id) => handlers[id] !== undefined,
       });
+      if (
+        !id &&
+        isPaneFind(event, options.allowCtrlF) &&
+        handlers["search.focus"] &&
+        !user()["search.focus"] &&
+        !options.isDisabled?.("search.focus", event)
+      )
+        id = "search.focus";
       if (id === null) return;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -106,6 +117,13 @@ export function shellShortcutDisabled(
   },
 ): boolean {
   const { activeTab } = context;
+  if (id === "search.focus")
+    return (
+      event.isComposing ||
+      event.keyCode === 229 ||
+      (event.target instanceof Element &&
+        !!event.target.closest('[aria-modal="true"]'))
+    );
   if (
     shouldDisablePaneSwapShortcut(
       id,
@@ -119,7 +137,10 @@ export function shellShortcutDisabled(
     )
   )
     return true;
-  if (id.startsWith("editor.")) return activeTab?.kind !== "editor";
+  if (id.startsWith("editor."))
+    return (
+      activeTab?.kind !== "editor" || (id !== "editor.save" && inFindBar(event))
+    );
   const inTerminal = () =>
     isTerminalSurfaceTarget(event.target ?? document.activeElement);
   if (id === "ai.askSelection") {

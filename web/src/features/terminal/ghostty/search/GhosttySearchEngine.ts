@@ -1,3 +1,4 @@
+import type { SearchMatches } from "@/core/searchTarget";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import type {
   GhosttySearchStatus,
@@ -18,8 +19,10 @@ export type GhosttySearchSnapshot = {
 type Scheduler = (step: () => void) => () => void;
 
 export class GhosttySearchEngine implements TerminalSearchController {
+  declare onMatches?: TerminalSearchController["onMatches"];
   private query = "";
   private status: GhosttySearchStatus = emptyStatus();
+  private matches?: SearchMatches;
   private viewportMask: Uint8Array = new Uint8Array(0);
   private scratchMask: Uint8Array = new Uint8Array(0);
   private maskCells = 0;
@@ -75,7 +78,9 @@ export class GhosttySearchEngine implements TerminalSearchController {
     this.pendingDirection = null;
     this.model.clearSearch();
     this.status = emptyStatus();
+    this.matches = undefined;
     this.commitMask(new Uint8Array(0), 0);
+    this.onMatches?.(undefined);
     this.onChange();
   }
 
@@ -168,9 +173,24 @@ export class GhosttySearchEngine implements TerminalSearchController {
       this.status = this.model.selectSearchMatch(direction);
     }
     this.rebuildViewportMask();
+    this.onMatches?.(this.completedMatches());
     this.onChange();
     if (!this.status.complete) this.scheduleStep();
     else this.cancelStep();
+  }
+
+  private completedMatches(): SearchMatches | undefined {
+    const { active, complete, selectedIndex, totalMatches } = this.status;
+    if (!active || !complete) return undefined;
+    const current = selectedIndex + 1;
+    if (
+      this.matches?.query !== this.query ||
+      this.matches.current !== current ||
+      this.matches.total !== totalMatches
+    ) {
+      this.matches = { query: this.query, current, total: totalMatches };
+    }
+    return this.matches;
   }
 
   private rebuildViewportMask(): void {

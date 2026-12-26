@@ -1,8 +1,9 @@
 import type { GitDiffContentResult, Tab } from "@/core/commands";
 import { notifyRepositoryChanged } from "@/core/gitChanges";
+import type { DiffSearch } from "@/features/panes";
 import { ThemeProvider } from "@/features/theme/ThemeProvider";
 import { EditorView } from "@codemirror/view";
-import { cleanup, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush, Show } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GitDiffPane } from "../GitDiffPane";
@@ -105,6 +106,52 @@ it("loads a staged diff in the workspace and renders a syntax-highlighted read-o
   expect(view?.dom.className).not.toBe(lightThemeClasses);
   expect(EditorView.findFromDOM(content)).toBe(view);
   expect(commands.gitDiffContent).toHaveBeenCalledTimes(1);
+});
+
+it("registers find for a commit diff, reveals a folded match and releases the view", async () => {
+  const unchanged = Array.from({ length: 40 }, (_, i) => `line ${i}\n`).join(
+    "",
+  );
+  commands.gitCommitFileDiff.mockResolvedValue({
+    ...textDiff,
+    originalContent: `${unchanged}old`,
+    modifiedContent: `${unchanged}new`,
+  });
+  let search: DiffSearch["search"] | undefined;
+  const release = vi.fn();
+  const ui = render(() => (
+    <ThemeProvider defaultMode="dark">
+      <GitDiffPane
+        tab={commit}
+        env={null}
+        editorTheme="auto"
+        registerCapabilities={(next) => {
+          search = next.search;
+          return release;
+        }}
+      />
+    </ThemeProvider>
+  ));
+  await waitFor(() =>
+    expect(ui.container.querySelector(".cm-collapsedLines")).toBeTruthy(),
+  );
+  expect(search?.kind).toBe("editor");
+  search?.open();
+  const input = await ui.findByRole("textbox", { name: "Find" });
+  expect(ui.queryByRole("button", { name: "Toggle replace" })).toBeNull();
+  fireEvent.input(input, { target: { value: "line 20" } });
+  flush();
+  expect(ui.container.querySelector(".cm-collapsedLines")).toBeNull();
+  expect(ui.getByRole("status", { name: "Search matches" }).textContent).toBe(
+    "1 of 1",
+  );
+  const view = EditorView.findFromDOM(ui.getByLabelText("File diff"));
+  expect(view?.state.selection.main.from).toBe(unchanged.indexOf("line 20"));
+  fireEvent.keyDown(input, { key: "Escape" });
+  flush();
+  expect(document.activeElement).toBe(view?.contentDOM);
+  ui.unmount();
+  expect(release).toHaveBeenCalledOnce();
 });
 
 it("loads the committed file and shows the large patch with hunk counts", async () => {

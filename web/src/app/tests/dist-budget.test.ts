@@ -281,7 +281,9 @@ describe("built startup graph", () => {
       ]),
     );
     for (const stem of [
-      "CodeEditor",
+      "TextFilePane",
+      "DiffPane",
+      "panels",
       "markdown",
       "iconEngine",
       // Terminal code the primary chunk (size-limit) must not carry.
@@ -304,43 +306,75 @@ describe("built startup graph", () => {
     }
   });
 
+  function traceChunks(stems: string[]) {
+    const chunks = readdirSync(join(outDir, "assets")).filter((file) =>
+      file.endsWith(".js"),
+    );
+    return traceStartup(
+      chunks
+        .filter((file) => stems.includes(chunkName(file)))
+        .map((file) => `<script type="module" src="/assets/${file}"></script>`)
+        .join(""),
+      (file) => {
+        const path = join(outDir, file);
+        return existsSync(path) ? readFileSync(path, "utf8") : null;
+      },
+    );
+  }
+
+  const sourcesIn = (trace: ReturnType<typeof traceStartup>): string[] =>
+    [...trace.files.keys()].flatMap((file) => {
+      const map = join(outDir, `${file}.map`);
+      return existsSync(map)
+        ? JSON.parse(readFileSync(map, "utf8")).sources
+        : [];
+    });
+
+  it("keeps the editable view and Vim out of both read-only diff viewers", () => {
+    const file = sourcesIn(traceChunks(["TextFilePane"]));
+    const editor = "/features/editor/CodeEditor.tsx";
+    const merge = "/features/editor/MergeEditor.tsx";
+    const vim = "/@replit/codemirror-vim/";
+    expect(file.some((path) => path.endsWith(editor))).toBe(true);
+    expect(file.some((path) => path.includes(vim))).toBe(true);
+    expect(file.some((path) => path.endsWith(merge))).toBe(false);
+    for (const [name, view] of [
+      ["panels", "/features/git-diff/GitDiffPane.tsx"],
+      ["DiffPane", "/features/editor/DiffPane.tsx"],
+    ] as const) {
+      const sources = sourcesIn(traceChunks([name]));
+      expect(
+        sources.some((path) => path.endsWith(view)),
+        name,
+      ).toBe(true);
+      expect(
+        sources.some((path) => path.endsWith(merge)),
+        name,
+      ).toBe(true);
+      expect(
+        sources.filter((path) => path.endsWith(editor) || path.includes(vim)),
+        name,
+      ).toEqual([]);
+    }
+  });
+
   it("keeps terminal search and both model backends independently loadable", () => {
     const assets = join(outDir, "assets");
     const chunks = readdirSync(assets).filter((file) => file.endsWith(".js"));
     const native = chunks.find((file) => chunkName(file) === "nativeSession");
-    const traceTerminal = (stems: string[]) =>
-      traceStartup(
-        chunks
-          .filter((file) => stems.includes(chunkName(file)))
-          .map(
-            (file) => `<script type="module" src="/assets/${file}"></script>`,
-          )
-          .join(""),
-        (file) => {
-          const path = join(outDir, file);
-          return existsSync(path) ? readFileSync(path, "utf8") : null;
-        },
-      );
     const session = "ghosttySession";
     // A reverse import makes Vite list the session's entire preload graph at the search call site.
-    const search = traceTerminal(["GhosttySearchEngine"]);
+    const search = traceChunks(["GhosttySearchEngine"]);
     const searchChunks = [...search.files.keys()].map(chunkName);
     expect(searchChunks).toContain("GhosttySearchEngine");
     expect(searchChunks).not.toContain(session);
-    const adapted = traceTerminal([session, "GhosttyCoreRuntime"]);
+    const adapted = traceChunks([session, "GhosttyCoreRuntime"]);
     expect(adapted.files.has(`assets/${native}`)).toBe(false);
 
-    const nativeTrace = traceTerminal([session, "nativeSession"]);
+    const nativeTrace = traceChunks([session, "nativeSession"]);
     expect([...nativeTrace.files.keys()].map(chunkName)).not.toContain(
       "GhosttyCoreRuntime",
     );
-    const sourcesIn = (trace: ReturnType<typeof traceStartup>): string[] =>
-      [...trace.files.keys()].flatMap((file) => {
-        const map = join(outDir, `${file}.map`);
-        return existsSync(map)
-          ? JSON.parse(readFileSync(map, "utf8")).sources
-          : [];
-      });
     // A shared or renamed chunk can hide the WASM bridge even when its entry stays lazy.
     const wasmSources = (sources: string[]) =>
       sources.filter((file) =>

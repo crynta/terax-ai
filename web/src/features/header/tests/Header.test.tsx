@@ -33,19 +33,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("dispatches toolbar actions and manages compact search focus and navigation", async () => {
+it("keeps a single find trigger when switching to compact chrome", () => {
   const onToggleSidebar = vi.fn();
   const onOpenCommandPalette = vi.fn();
   const onOpenSettings = vi.fn();
-  const registerSearchFocus = vi.fn();
-  const searchTarget = {
-    kind: "terminal" as const,
-    setQuery: vi.fn(),
-    clearQuery: vi.fn(),
-    findNext: vi.fn(),
-    findPrevious: vi.fn(),
-    focus: vi.fn(),
-  };
+  const onFind = vi.fn();
   let observerCallback: ResizeObserverCallback | undefined;
   const disconnect = vi.fn();
   class Observer {
@@ -68,8 +60,8 @@ it("dispatches toolbar actions and manages compact search focus and navigation",
       renderTabs={(compact) => (
         <span>{compact() ? "Compact tabs" : "Tabs"}</span>
       )}
-      searchTarget={searchTarget}
-      registerSearchFocus={registerSearchFocus}
+      onFind={onFind}
+      searchShortcut="⌘F"
     />
   ));
   view.getByRole("button", { name: "Toggle sidebar" }).click();
@@ -79,6 +71,11 @@ it("dispatches toolbar actions and manages compact search focus and navigation",
   expect(onOpenCommandPalette).toHaveBeenCalledOnce();
   expect(onOpenSettings).toHaveBeenCalledOnce();
 
+  const trigger = view.getByRole("button", { name: "Find in tab" });
+  expect(trigger.title).toBe("Find in tab (⌘F)");
+  expect(trigger.textContent).toContain("⌘F");
+  fireEvent.click(trigger);
+  expect(onFind).toHaveBeenCalledOnce();
   expect(view.getByText("Tabs")).toBeDefined();
   observerCallback?.(
     [{ contentRect: { width: 600 } } as ResizeObserverEntry],
@@ -88,25 +85,11 @@ it("dispatches toolbar actions and manages compact search focus and navigation",
   expect(view.getByText("Compact tabs")).toBeDefined();
   expect(view.queryByRole("textbox")).toBeNull();
 
-  view.getByRole("button", { name: "Search" }).click();
-  flush();
-  const field = view.getByRole("textbox", { name: "Search" });
-  await waitFor(() => expect(document.activeElement).toBe(field));
-  fireEvent.input(field, { target: { value: "git" } });
-  flush();
-  expect(searchTarget.setQuery).toHaveBeenCalledWith("git");
-  fireEvent.keyDown(field, { key: "Enter" });
-  fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
-  expect(searchTarget.findNext).toHaveBeenCalledWith("git");
-  expect(searchTarget.findPrevious).toHaveBeenCalledWith("git");
-  fireEvent.keyDown(field, { key: "Escape" });
-  flush();
-  expect(searchTarget.clearQuery).toHaveBeenCalledOnce();
-  expect(searchTarget.focus).toHaveBeenCalledOnce();
-  expect(view.queryByRole("textbox")).toBeNull();
-  expect(registerSearchFocus).toHaveBeenCalledWith(expect.any(Function));
+  expect(view.getByRole("button", { name: "Find in tab" })).toBe(trigger);
+  expect(trigger.textContent).toBe("");
+  fireEvent.click(trigger);
+  expect(onFind).toHaveBeenCalledTimes(2);
   view.unmount();
-  expect(registerSearchFocus).toHaveBeenLastCalledWith(undefined);
   expect(disconnect).toHaveBeenCalledOnce();
 });
 

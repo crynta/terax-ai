@@ -5,6 +5,7 @@ import { IS_WINDOWS } from "@/core/platform";
 import { useTopic } from "@/core/state";
 import { isMarkdownPath } from "@/core/utils";
 import { CodeEditor, SYNTAX_MAX_BYTES } from "@/features/editor/CodeEditor";
+import { editorSearchTarget } from "@/features/editor/EditorSearchPanel";
 import type {
   createFileDocument,
   DocumentConflict,
@@ -28,14 +29,6 @@ import {
   forEachDiagnostic,
   setDiagnosticsEffect,
 } from "@codemirror/lint";
-import {
-  findNext,
-  findPrevious,
-  getSearchQuery,
-  openSearchPanel,
-  SearchQuery,
-  setSearchQuery,
-} from "@codemirror/search";
 import { EditorView } from "@codemirror/view";
 import {
   createEffect,
@@ -140,30 +133,11 @@ export function TextFilePane(props: TextFileProps) {
         prefs.value?.editorAutoSave ? prefs.value.editorAutoSaveDelay : null,
       saved: lsp.saved,
       capabilities: {
-        search: {
-          kind: "editor",
-          setQuery(query) {
-            updateQuery(query);
-            if (view && query) findNext(view);
-          },
-          clearQuery: () => updateQuery(""),
-          findNext(query) {
-            updateQuery(query);
-            if (view) findNext(view);
-          },
-          findPrevious(query) {
-            updateQuery(query);
-            if (view) findPrevious(view);
-          },
-          focus: () => view?.focus(),
-        },
+        search: editorSearchTarget(() => view),
         selection: () => {
           if (!view) return null;
           const { from, to } = view.state.selection.main;
           return from === to ? null : view.state.sliceDoc(from, to);
-        },
-        openSearch: () => {
-          if (view) openSearchPanel(view);
         },
         undo: () => {
           if (view) undo(view);
@@ -197,13 +171,6 @@ export function TextFilePane(props: TextFileProps) {
     });
     return releaseCapabilities;
   });
-
-  function updateQuery(query: string) {
-    if (view && getSearchQuery(view.state).search !== query)
-      view.dispatch({
-        effects: setSearchQuery.of(new SearchQuery({ search: query })),
-      });
-  }
 
   function jumpTo(line: number, column?: number, focus = true) {
     if (!view) {
