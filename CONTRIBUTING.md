@@ -22,6 +22,8 @@ pnpm tauri dev
 
 Prereqs: Rust (stable), Node 22+, pnpm, plus your platform's [Tauri prerequisites](https://tauri.app/start/prerequisites/).
 
+A development build keeps its own settings, sessions and keys, so it never touches the ones of your installed Terax.
+
 For the architecture and how to contribute safely, see [TERAX.md](TERAX.md) and the [docs/ index](docs/README.md).
 
 ## Where to discuss

@@ -13,6 +13,18 @@ import { toast } from "@/ui/toast";
 import { isTauri } from "@tauri-apps/api/core";
 import { createSignal, onCleanup, onSettled } from "solid-js";
 
+/** An agent that is the terminal's own program. */
+const AGENT = /(^|[\\/])(claude|codex)(\.\w+)?$/i;
+
+/** Where macOS leaves a picture that was dropped before it was saved. */
+const PASSING = /\/TemporaryItems\//;
+
+/** Such a file is soon gone and no program may read it, so take a copy now. */
+const lasting = (paths: string[]) =>
+  paths.some((path) => PASSING.test(path))
+    ? commands.terminalDropPaths(paths).catch(() => paths)
+    : paths;
+
 function leafAt(x: number, y: number) {
   const leaf = document
     .elementFromPoint(x, y)
@@ -73,7 +85,11 @@ export function createTerminalFileDrop(
 
   async function deliver(id: number, queue: DropQueue) {
     try {
-      const dialect = shellDialect(await commands.ptySessionShell(id));
+      const shell = await commands.ptySessionShell(id);
+      // A continued agent runs without a shell and reads the path itself.
+      const dialect =
+        shellDialect(shell) ??
+        (AGENT.test(shell) ? (IS_WINDOWS ? "powershell" : "posix") : null);
       if (!dialect)
         throw new Error("File drops are unavailable for this shell.");
       for (const job of queue.jobs) {
@@ -114,6 +130,8 @@ export function createTerminalFileDrop(
         return true;
       }
     }
+    // A temporary screenshot can disappear before an earlier drop finishes.
+    const files = plan ? paths : lasting(paths);
     const input = document.activeElement;
     const previous = pending.get(id);
     const queue: DropQueue =
@@ -158,7 +176,8 @@ export function createTerminalFileDrop(
             queue.focusedLeaf = leaf;
           }
         };
-        if (!plan || workspace?.kind !== "wsl") return paste(paths);
+        if (!plan || workspace?.kind !== "wsl")
+          return files instanceof Promise ? files.then(paste) : paste(files);
         if (!plan.drives.length) return paste(plan.paths([]));
         if (!focus) throw new Error("Choose an active WSL terminal.");
         return commands

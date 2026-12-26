@@ -6,12 +6,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Manager, Webview};
 use terax_state::settings_store::SettingsStore;
-use terax_state::workspace::close::{CloseOutcome, ClosePlan, ClosePolicy, CloseTarget};
+use terax_state::workspace::close::{CloseOutcome, ClosePlan, ClosePolicy, CloseTarget, Loss};
 use terax_state::workspace::pane::PaneAction;
-use terax_state::workspace::persistence::{self, BootOptions, WORKSPACE_STORE_NAME};
-use terax_state::workspace::{OpenTab, TabId, TabKind, Workspace, WorkspaceCommand, WorkspaceEnv};
+use terax_state::workspace::persistence::{
+    self, BootOptions, PersistenceError, WORKSPACE_STORE_NAME,
+};
+use terax_state::workspace::{
+    OpenTab, TabId, TabKind, Workspace, WorkspaceCommand, WorkspaceEnv, WorkspaceError,
+};
 
-use crate::modules::{fs, pty::PtyState, state_stream::StateStream, workspace};
+use crate::modules::{fs, notices, pty::PtyState, state_stream::StateStream, workspace};
 use crate::{LaunchInbox, LaunchOwner};
 
 const DEBOUNCE: Duration = Duration::from_secs(3);
@@ -20,13 +24,15 @@ const MAX_RETRY: Duration = Duration::from_secs(30);
 
 struct Session {
     model: Workspace,
-    path: PathBuf,
+    /// None when the saved file could not be read and must stay as it is.
+    path: Option<PathBuf>,
     pending_plan: Option<ClosePlan>,
     generation: u64,
     saved: u64,
     deadline: Instant,
     scheduled: bool,
     published_diffs: HashSet<TabId>,
+    agent_tabs: std::collections::BTreeMap<String, (TabId, u32)>,
 }
 
 #[derive(Default)]
@@ -47,6 +53,8 @@ fn now() -> f64 {
 
 impl Session {
     fn publish(&mut self, stream: &StateStream, ids: &[String]) -> bool {
+        self.agent_tabs
+            .retain(|_, (tab, leaf)| terminal_leaf(&self.model, *tab, *leaf).is_some());
         let mut updates = vec![(
             "workspace".into(),
             Some(serde_json::json!(self.model.view())),
@@ -85,6 +93,7 @@ impl Session {
         for id in self.published_diffs.drain() {
             updates.push((format!("workspace-diff:{id}"), None));
         }
+        stream.attention_update(|l| l.workspace(&self.model));
         self.published_diffs = live_diffs;
         stream.replace_topics(updates)
     }
@@ -118,6 +127,12 @@ impl WorkspaceService {
     ) -> Result<T, String> {
         let mut slot = self.0.session.lock().unwrap();
         action(slot.as_mut().ok_or("workspace has not booted")?)
+    }
+
+    /// Whether an open tab works in `folder` on this computer.
+    pub(crate) fn uses_folder(&self, folder: &str) -> bool {
+        self.with_session(|s| Ok(s.model.uses_folder(&WorkspaceEnv::Local, folder)))
+            .unwrap_or(false)
     }
 
     fn changed(&self, session: &mut Session) {
@@ -171,22 +186,28 @@ impl WorkspaceService {
     pub(crate) fn flush(&self) -> Result<(), String> {
         let mut last_write = self.0.last_write.lock().unwrap();
         let (path, generation, bytes, active_tabs) = {
-            let slot = self.0.session.lock().unwrap();
-            let Some(session) = slot.as_ref() else {
+            let mut slot = self.0.session.lock().unwrap();
+            let Some(session) = slot.as_mut() else {
                 return Ok(());
             };
             if session.saved == session.generation {
                 return Ok(());
             }
+            let Some(path) = session.path.clone() else {
+                session.saved = session.generation;
+                return Ok(());
+            };
             (
-                session.path.clone(),
+                path,
                 session.generation,
                 persistence::save_workspace(&session.model).map_err(|e| e.to_string())?,
                 persistence::active_tab_ids(&session.model),
             )
         };
         if last_write.as_ref() != Some(&bytes) {
-            write_workspace(&path, &bytes)?;
+            let written = write_workspace(&path, &bytes);
+            notices::unsaved("tabs", written.is_err());
+            written?;
             *last_write = Some(bytes);
         }
         self.with_session(|session| {
@@ -196,6 +217,13 @@ impl WorkspaceService {
         })
     }
 }
+
+mod agent_tabs;
+pub(crate) mod losses;
+pub(crate) use agent_tabs::{
+    ended_pane, forget_ended, open_agent_tab, pane_session, take_wanted, terminal_agent,
+    want_ended, PaneSession,
+};
 
 fn terminal_leaf(
     model: &Workspace,
@@ -213,6 +241,29 @@ fn terminal_leaf(
         }
         _ => None,
     }
+}
+
+pub(crate) fn local_leaf_cwd(app: &AppHandle, tab: TabId, leaf: u32) -> Option<String> {
+    app.state::<WorkspaceService>()
+        .with_session(|s| {
+            let Some((terminal, space)) = terminal_leaf(&s.model, tab, leaf) else {
+                return Ok(None);
+            };
+            if space.env != WorkspaceEnv::Local {
+                return Ok(None);
+            }
+            Ok(terminal.tree.leaf_cwd(leaf).map(str::to_owned))
+        })
+        .ok()
+        .flatten()
+}
+
+pub(crate) fn forget_found_launch(app: &AppHandle, tab: TabId, leaf: u32) {
+    let _ = app.state::<WorkspaceService>().with_session(|s| {
+        s.agent_tabs
+            .retain(|key, pair| !key.starts_with("found:") || *pair != (tab, leaf));
+        Ok(())
+    });
 }
 
 pub(crate) fn with_terminal_leaf<T>(
@@ -272,6 +323,36 @@ fn resolve_control_context(model: &Workspace, caller: Option<u32>) -> Option<Con
     })
 }
 
+#[cfg(unix)]
+pub(crate) fn open_local_roots(app: &AppHandle) -> Vec<String> {
+    app.state::<WorkspaceService>()
+        .with_session(|s| {
+            Ok(s.model
+                .spaces()
+                .iter()
+                .filter(|space| space.meta.env == WorkspaceEnv::Local)
+                .filter_map(|space| space.meta.root.clone())
+                .collect())
+        })
+        .unwrap_or_default()
+}
+pub(crate) fn active_local_root(app: &AppHandle) -> Option<String> {
+    app.state::<WorkspaceService>()
+        .with_session(|session| {
+            let model = &session.model;
+            Ok(model
+                .spaces()
+                .iter()
+                .find(|space| {
+                    Some(space.meta.id.as_str()) == model.active_id()
+                        && space.meta.env == WorkspaceEnv::Local
+                })
+                .and_then(|space| space.meta.root.clone()))
+        })
+        .ok()
+        .flatten()
+}
+
 pub(crate) fn control_context(
     app: &AppHandle,
     caller: Option<u32>,
@@ -287,6 +368,17 @@ fn close_policy(app: &AppHandle) -> ClosePolicy {
         .read_settings(|settings| ClosePolicy {
             confirm_running_terminal: settings.confirm_close_running_terminal,
         })
+}
+
+fn quit_plan(model: &Workspace, losses: Vec<Loss>) -> Result<ClosePlan, WorkspaceError> {
+    let policy = ClosePolicy {
+        confirm_running_terminal: true,
+    };
+    let mut plan = model.close_plan(CloseTarget::Window, policy, |leaf| {
+        losses.iter().any(|loss| loss.leaf_id == Some(leaf))
+    })?;
+    plan.losses = losses;
+    Ok(plan)
 }
 
 fn main_app(webview: &Webview) -> Result<AppHandle, String> {
@@ -316,6 +408,68 @@ fn open_files(model: &mut Workspace, files: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn apply_forwarded(model: &mut Workspace, inbox: &mut LaunchInbox) -> Result<(), String> {
+    for target in inbox.forwarded.drain(..) {
+        persistence::boot_workspace(
+            model,
+            BootOptions {
+                explicit_launch_dir: target.dir,
+                now: now(),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        open_files(model, &target.files)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn forwarded_folders_and_files_survive_boot_and_reuse_tabs() {
+    let mut model = Workspace::default();
+    let mut inbox = LaunchInbox::default();
+    let folder = || crate::LaunchTarget {
+        dir: Some("/project".into()),
+        files: vec![],
+    };
+    inbox.forwarded.push(folder());
+    inbox.forwarded.push(crate::LaunchTarget {
+        files: vec!["/project/file.txt".into()],
+        ..folder()
+    });
+    inbox.forwarded.push(folder());
+    apply_forwarded(&mut model, &mut inbox).unwrap();
+    assert!(inbox.forwarded.is_empty());
+    assert_eq!(model.spaces()[0].tabs.len(), 2);
+    assert_eq!(
+        model.spaces()[0].active_tab_id,
+        Some(model.spaces()[0].tabs[0].id)
+    );
+}
+
+/// Saved tabs, and whether this file may be written again.
+fn saved_workspace(path: &Path) -> (Workspace, bool) {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return (Workspace::default(), true),
+        Err(e) => {
+            notices::unreadable("tabs", &e.to_string());
+            return (Workspace::default(), false);
+        }
+    };
+    let error = match persistence::load_workspace(&bytes) {
+        Ok(model) => return (model, true),
+        Err(e) => e,
+    };
+    log::error!("Could not restore the workspace: {error}");
+    let newer = matches!(&error, PersistenceError::UnsupportedVersion(v) if v.as_u64().is_some());
+    let kept = notices::set_aside("tabs", path, newer);
+    if let Err(e) = &kept {
+        notices::unreadable("tabs", &e.to_string());
+    }
+    (Workspace::default(), kept.is_ok())
+}
+
 fn boot(app: &AppHandle) -> Result<(), String> {
     let service = app.state::<WorkspaceService>();
     let mut slot = service.0.session.lock().unwrap();
@@ -324,11 +478,7 @@ fn boot(app: &AppHandle) -> Result<(), String> {
     }
     let path = tauri_plugin_store::resolve_store_path(app, WORKSPACE_STORE_NAME)
         .map_err(|e| e.to_string())?;
-    let mut model = match std::fs::read(&path) {
-        Ok(bytes) => persistence::load_workspace(&bytes).map_err(|e| e.to_string())?,
-        Err(e) if e.kind() == ErrorKind::NotFound => Workspace::default(),
-        Err(e) => return Err(e.to_string()),
-    };
+    let (mut model, writable) = saved_workspace(&path);
     let default_env = app.state::<SettingsStore>().read_settings(|settings| {
         settings
             .default_workspace_env
@@ -370,6 +520,7 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         )
         .map_err(|e| format!("{e:?}"))?;
         open_files(&mut model, &inbox.pending.files)?;
+        apply_forwarded(&mut model, &mut inbox)?;
         inbox.owner = LaunchOwner::Native;
         inbox.pending = Default::default();
     }
@@ -383,30 +534,31 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         .collect::<Vec<_>>();
     let session = slot.insert(Session {
         model,
-        path,
+        path: writable.then_some(path),
         generation: 0,
         saved: 0,
         pending_plan: None,
         deadline: Instant::now(),
         scheduled: false,
         published_diffs: HashSet::new(),
+        agent_tabs: Default::default(),
     });
     session.publish(&app.state::<StateStream>(), &ids);
     service.changed(session);
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn open_pending(app: &AppHandle) -> Result<(), String> {
     let service = app.state::<WorkspaceService>();
     service.with_session(|s| {
         let state = app.state::<Mutex<LaunchInbox>>();
         let mut inbox = state.lock().unwrap();
-        if inbox.pending.files.is_empty() {
+        if inbox.pending.files.is_empty() && inbox.forwarded.is_empty() {
             return Ok(());
         }
         open_files(&mut s.model, &inbox.pending.files)?;
         inbox.pending = Default::default();
+        apply_forwarded(&mut s.model, &mut inbox)?;
         let id = s
             .model
             .active_id()
@@ -437,10 +589,10 @@ pub(crate) async fn workspace_command(
         service.with_session(|s| {
             let mut affected = s.model.affected_spaces(&command);
             let create = matches!(command, WorkspaceCommand::CreateSpace { .. });
-            let result = s
-                .model
-                .apply(command, now())
-                .map_err(|e| format!("{e:?}"))?;
+            let result = s.model.apply(command, now()).map_err(|e| match e {
+                WorkspaceError::LayoutChanged => "The tabs just changed. Try again.".into(),
+                e => format!("{e:?}"),
+            })?;
             if create {
                 affected.extend(s.model.active_id().map(str::to_owned));
             }
@@ -512,29 +664,99 @@ pub(crate) async fn workspace_pane(
     fs::blocking(move || {
         let service = app.state::<WorkspaceService>();
         service.with_session(|s| {
-            if let PaneAction::SetCwd { leaf_id, cwd } = &action {
-                if s.model.pane_cwd_matches(tab_id, *leaf_id, cwd) {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let PaneAction::SetCwd { leaf_id, .. } = &action {
+                if app.state::<PtyState>().following_folder(*leaf_id) {
                     return Ok(None);
                 }
             }
-            let space = s
-                .model
-                .space_for_tab(tab_id)
-                .ok_or("UnknownTab")?
-                .meta
-                .id
-                .clone();
-            let result = s
-                .model
-                .apply_pane(tab_id, action)
-                .map_err(|e| format!("{e:?}"))?;
-            if s.publish(&app.state::<StateStream>(), &[space]) {
-                service.changed(s);
-            }
-            Ok(result)
+            service.apply_pane(s, &app.state::<StateStream>(), tab_id, action)
         })
     })
     .await
+}
+
+impl WorkspaceService {
+    fn apply_pane(
+        &self,
+        s: &mut Session,
+        stream: &StateStream,
+        tab: TabId,
+        action: PaneAction,
+    ) -> Result<Option<u32>, String> {
+        if let PaneAction::SetCwd { leaf_id, cwd } = &action {
+            if s.model.pane_cwd_matches(tab, *leaf_id, cwd) {
+                return Ok(None);
+            }
+        }
+        let space = s
+            .model
+            .space_for_tab(tab)
+            .ok_or("UnknownTab")?
+            .meta
+            .id
+            .clone();
+        let result = s
+            .model
+            .apply_pane(tab, action)
+            .map_err(|e| format!("{e:?}"))?;
+        if s.publish(stream, &[space]) {
+            self.changed(s);
+        }
+        Ok(result)
+    }
+}
+
+impl WorkspaceService {
+    pub(crate) fn pane_folder(&self, leaf: u32) -> Option<String> {
+        self.with_session(|s| {
+            Ok(local_pane(&s.model, leaf).and_then(|(_, cwd)| cwd.map(str::to_owned)))
+        })
+        .ok()
+        .flatten()
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn replace_folder(
+        &self,
+        stream: &StateStream,
+        leaf: u32,
+        expected: Option<&str>,
+        cwd: &str,
+        live: impl FnOnce() -> bool,
+    ) -> bool {
+        self.with_session(|s| {
+            let Some((tab, current)) = local_pane(&s.model, leaf) else {
+                return Ok(false);
+            };
+            if current != expected || !live() {
+                return Ok(false);
+            }
+            self.apply_pane(
+                s,
+                stream,
+                tab,
+                PaneAction::SetCwd {
+                    leaf_id: leaf,
+                    cwd: cwd.into(),
+                },
+            )?;
+            Ok(true)
+        })
+        .unwrap_or(false)
+    }
+}
+
+fn local_pane(model: &Workspace, leaf: u32) -> Option<(TabId, Option<&str>)> {
+    model
+        .spaces()
+        .iter()
+        .filter(|s| s.meta.env == WorkspaceEnv::Local)
+        .flat_map(|s| &s.tabs)
+        .find_map(|tab| match &tab.kind {
+            TabKind::Terminal(t) if t.tree.has_leaf(leaf) => Some((tab.id, t.tree.leaf_cwd(leaf))),
+            _ => None,
+        })
 }
 
 #[tauri::command]
@@ -547,11 +769,15 @@ pub(crate) async fn workspace_close_plan(
     fs::blocking(move || {
         let policy = close_policy(&app);
         let ptys = app.state::<PtyState>();
+        let running = (target == CloseTarget::Window).then(|| losses::running(&app));
         app.state::<WorkspaceService>().with_session(|s| {
-            let plan = s
-                .model
-                .close_plan(target, policy, |leaf| ptys.pane_has_process("main", leaf))
-                .map_err(|e| format!("{e:?}"))?;
+            let plan = match &running {
+                Some(running) => quit_plan(&s.model, losses::of(&app, running, &s.model)),
+                None => s
+                    .model
+                    .close_plan(target, policy, |leaf| ptys.pane_has_process("main", leaf)),
+            }
+            .map_err(|e| format!("{e:?}"))?;
             s.pending_plan = Some(plan.clone());
             Ok(plan)
         })
@@ -570,11 +796,23 @@ pub(crate) async fn workspace_close(
         let policy = close_policy(&app);
         let ptys = app.state::<PtyState>();
         let service = app.state::<WorkspaceService>();
+        let running = (confirmed.target == CloseTarget::Window).then(|| losses::running(&app));
         service.with_session(|s| {
             if s.pending_plan.as_ref() != Some(&confirmed) {
                 return Err("StaleClosePlan".into());
             }
             s.pending_plan = None;
+            if let Some(running) = &running {
+                let now = losses::of(&app, running, &s.model);
+                if !now.iter().all(|loss| loss.agreed(&confirmed.losses)) {
+                    return Err("StaleClosePlan".into());
+                }
+                return Ok(CloseOutcome {
+                    dispose_leaf_ids: vec![],
+                    affected_space_ids: confirmed.affected_space_ids,
+                    close_window: true,
+                });
+            }
             let result = s
                 .model
                 .apply_close(confirmed, policy, |leaf| {

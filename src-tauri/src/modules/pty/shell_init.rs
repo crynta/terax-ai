@@ -69,6 +69,53 @@ pub fn build_command(
     }
 }
 
+/// Temporary until Claude accepts our direct Kitty probe. Remove this
+/// opt-in to retire the shim. Never set Claude variables on the PTY itself.
+pub(super) fn direct_images(cmd: &mut CommandBuilder, native: bool) {
+    cmd.env_remove("TERAX_DIRECT_IMAGES");
+    if !native {
+        return;
+    }
+    let Some(program) = cmd.get_argv().first() else {
+        return;
+    };
+    match std::path::Path::new(program)
+        .file_name()
+        .and_then(|s| s.to_str())
+    {
+        Some("zsh" | "bash" | "bash.exe") => cmd.env("TERAX_DIRECT_IMAGES", "1"),
+        #[cfg(unix)]
+        Some("fish") => {
+            cmd.arg("-C");
+            cmd.arg(include_str!("scripts/claude-images.fish"));
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_native_integrated_shells_opt_in() {
+    for (shell, native, enabled) in [
+        ("zsh", true, true),
+        ("bash", true, true),
+        ("bash", false, false),
+        ("wsl.exe", true, false),
+        ("ssh", true, false),
+        ("tmux", true, false),
+    ] {
+        let mut cmd = CommandBuilder::new(shell);
+        cmd.env("TERAX_DIRECT_IMAGES", "1");
+        cmd.env("CLAUDE_CODE_FORCE_TERMINAL_IMAGES", "0");
+        direct_images(&mut cmd, native);
+        assert_eq!(cmd.get_env("TERAX_DIRECT_IMAGES").is_some(), enabled);
+        assert_eq!(
+            cmd.get_env("CLAUDE_CODE_FORCE_TERMINAL_IMAGES"),
+            Some(std::ffi::OsStr::new("0"))
+        );
+    }
+}
+
 /// Preserve the shell behind the WSL launcher for shell-specific input quoting.
 pub fn launched_shell(cmd: &mut CommandBuilder) -> String {
     let program = cmd
@@ -184,6 +231,72 @@ fn ensure_utf8_locale(cmd: &mut CommandBuilder) {
     cmd.env("LANG", fallback);
 }
 
+pub(super) fn agent_command(
+    argv: Vec<String>,
+    cwd: String,
+    control: Option<ShellControlEnv>,
+    native: bool,
+) -> Result<CommandBuilder, String> {
+    let binary = match argv.as_slice() {
+        [binary, action, id]
+            if ((binary == "claude" && action == "--resume")
+                || (binary == "codex" && action == "resume"))
+                && terax_orchestrator::valid_thread_id(id) =>
+        {
+            binary
+        }
+        [binary, remote, url, action, id]
+            if binary == "codex"
+                && remote == "--remote"
+                && url == "unix://"
+                && action == "resume"
+                && terax_orchestrator::valid_thread_id(id) =>
+        {
+            binary
+        }
+        [binary, action, id]
+            if binary == "claude"
+                && action == "attach"
+                && id.len() == 8
+                && id.bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            binary
+        }
+        _ => return Err("Invalid agent command".into()),
+    };
+    let program = crate::modules::lsp::env::resolve_binary(binary).ok_or("Agent CLI not found")?;
+    let mut command = CommandBuilder::new(program);
+    command.args(&argv[1..]);
+    apply_common(&mut command, None, false, control.as_ref());
+    command.cwd(cwd);
+    resume_images(&mut command, binary, native);
+    Ok(command)
+}
+
+// List resumes and foreground attaches bypass shell integration. Only a
+// validated, interactive Claude argv reaches this point, never a worker.
+fn resume_images(cmd: &mut CommandBuilder, binary: &str, native: bool) {
+    const SWITCH: &str = "CLAUDE_CODE_FORCE_TERMINAL_IMAGES";
+    if native
+        && binary == "claude"
+        && cmd.get_env(SWITCH).is_none()
+        && [
+            "TMUX",
+            "STY",
+            "ZELLIJ",
+            "ZELLIJ_SESSION_NAME",
+            "SSH_CONNECTION",
+            "SSH_TTY",
+            "SSH_CLIENT",
+            "TERAX_MANAGED_WORKER",
+        ]
+        .iter()
+        .all(|key| cmd.get_env(*key).is_none_or(|value| value.is_empty()))
+    {
+        cmd.env(SWITCH, "1");
+    }
+}
+
 fn apply_common(
     cmd: &mut CommandBuilder,
     cwd: Option<String>,
@@ -261,8 +374,16 @@ mod unix {
     const ZSHENV: &str = include_str!("scripts/zshenv.zsh");
     const ZPROFILE: &str = include_str!("scripts/zprofile.zsh");
     const ZLOGIN: &str = include_str!("scripts/zlogin.zsh");
-    const ZSHRC: &str = include_str!("scripts/zshrc.zsh");
-    const BASHRC: &str = include_str!("scripts/bashrc.bash");
+    const ZSHRC: &str = concat!(
+        include_str!("scripts/zshrc.zsh"),
+        "\n",
+        include_str!("scripts/claude-images.sh")
+    );
+    const BASHRC: &str = concat!(
+        include_str!("scripts/bashrc.bash"),
+        "\n",
+        include_str!("scripts/claude-images.sh")
+    );
     const FISH_INIT: &str = include_str!("scripts/init.fish");
 
     pub enum Shell {
@@ -930,7 +1051,12 @@ mod windows {
         let dir = integration_root()?.join("bash");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         let rc = dir.join("bashrc");
-        write_if_changed(&rc, &normalize_script(super::bashrc_script()))?;
+        let script = [
+            super::bashrc_script(),
+            include_str!("scripts/claude-images.sh"),
+        ]
+        .join("\n");
+        write_if_changed(&rc, &normalize_script(&script))?;
         Ok(rc)
     }
 
@@ -1338,5 +1464,50 @@ mod tests {
                 .and_then(|path| std::env::split_paths(path).next()),
             Some(std::path::PathBuf::from("/app/bin"))
         );
+    }
+    #[test]
+    fn foreground_resume_preserves_pane_and_user_switch() {
+        let switch = "CLAUDE_CODE_FORCE_TERMINAL_IMAGES";
+        for (binary, native, blocker, expected) in [
+            ("claude", true, None, Some("1")),
+            ("claude", false, None, None),
+            ("codex", true, None, None),
+            ("claude", true, Some("TMUX"), None),
+            ("claude", true, Some("STY"), None),
+            ("claude", true, Some("SSH_CONNECTION"), None),
+            ("claude", true, Some("ZELLIJ"), None),
+            ("claude", true, Some("TERAX_MANAGED_WORKER"), None),
+            ("claude", true, Some(switch), Some("0")),
+        ] {
+            let mut command = CommandBuilder::new(binary);
+            command.env_clear();
+            command.env("TERAX_PANE_ID", "73");
+            command.env("TERAX_CONTROL_TOKEN", "hook");
+            if let Some(key) = blocker {
+                command.env(key, "0");
+            }
+            super::resume_images(&mut command, binary, native);
+            assert_eq!(command.get_env(switch), expected.map(OsStr::new));
+            assert_eq!(command.get_env("TERAX_PANE_ID"), Some(OsStr::new("73")));
+            assert_eq!(
+                command.get_env("TERAX_CONTROL_TOKEN"),
+                Some(OsStr::new("hook"))
+            );
+        }
+    }
+    #[test]
+    fn resume_rejects_an_arbitrary_program_option_or_extra_argument() {
+        let id = "01a282fb-034e-7d33-a2e1-2f67e48f5bea";
+        for args in [
+            vec!["claude", "attach", "--help"],
+            vec!["claude", "attach", "deadc0de", "prompt"],
+            vec!["claude", "attach", "deadcofe"],
+            vec!["bash", "--remote", "unix://", "resume", id],
+            vec!["codex", "--remote", "unix://", "resume", "--help"],
+            vec!["codex", "--remote", "unix://", "resume", id, "prompt"],
+        ] {
+            let argv = args.into_iter().map(String::from).collect();
+            assert!(super::agent_command(argv, "/".into(), None, true).is_err());
+        }
     }
 }

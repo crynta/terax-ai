@@ -1,10 +1,11 @@
-import { CloseDialog } from "@/app/CloseDialog";
 import { reportError } from "@/app/close";
 import { NewFileDialog } from "@/app/NewFileDialog";
 import { providerAvailability } from "@/app/providerAvailability";
+import { folderChanges } from "@/app/folderChanges";
 import { repositorySummary } from "@/app/repositorySummary";
 import {
   AfterFirstShow,
+  AgentsView,
   FileExplorer,
   GitDiffPane,
   GitHistoryPane,
@@ -15,36 +16,39 @@ import { installThemeEditing } from "@/app/theme-editing/themeEditBridge";
 import { createWindowLifecycle } from "@/app/windowLifecycle";
 import {
   type AgentEntity_Serialize,
-  type AgentsSummary_Serialize,
+  type Card,
   type Attachment,
+  type Attention_Serialize,
   commands,
+  type Notice_Serialize,
   type OpenTab_Deserialize,
   type PaneAction_Deserialize,
   type Settings_Serialize,
   type Tab_Serialize,
+  type Tab,
+  type UpdaterSnapshot_Serialize,
   type WorkspaceCommand_Deserialize,
   type WorkspaceEnv,
 } from "@/core/commands";
-import { KEY_SEP } from "@/core/platform";
+import { markTabs } from "@/core/attention";
+import { IS_WINDOWS, KEY_SEP } from "@/core/platform";
+import { toast } from "@/ui/toast";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import { workspaceTopics } from "@/core/workspace";
-import { createAgentDecisionReadiness } from "@/features/agents";
+import { createAgentDecisionReadiness, loadUsageChip } from "@/features/agents";
 import { loadBenchBridge } from "@/features/bench";
 import { loadChatIntegrations, loadChatSurface } from "@/features/chat";
 import { installControlBridge } from "@/features/control";
 import type { InlineCompletionProvider } from "@/features/editor";
 import { editorRegistry } from "@/features/editor";
 import type { FileExplorerHandle } from "@/features/explorer";
-import { Header } from "@/features/header";
-import {
-  activeTerminalCwd,
-  type InputMode,
-  WorkspaceInputBar,
-} from "@/features/input-bar";
+import { AgentMark, Header } from "@/features/header";
+import { activeTerminalCwd, WorkspaceInputBar } from "@/features/input-bar";
 import { LspProvider, loadLspStatusPill } from "@/features/lsp";
 import { loadWorkspacePalette } from "@/features/palette";
 import {
   capturePaneBounds,
+  paneLeafIds,
   createEditorOpener,
   createPaneRuntime,
   PaneContent,
@@ -52,6 +56,11 @@ import {
   type PaneContentRegistry,
   PaneTree,
 } from "@/features/panes";
+import {
+  CardHeaders,
+  cardStyle,
+  createCardLayout,
+} from "@/features/panes/WorkspaceCards";
 import { previewRegistry } from "@/features/preview";
 import {
   installShortcuts,
@@ -60,24 +69,29 @@ import {
   shortcutLabel,
   tabDigit,
 } from "@/features/shortcuts";
+import {
+  closeReview,
+  loadReviewCard,
+  reviewDoor,
+  reviewTarget,
+} from "@/features/review";
 import { createSidebar, Sidebar } from "@/features/sidebar";
 import { SpaceSwitcher } from "@/features/spaces";
 import { StatusBar } from "@/features/statusbar";
-import { loadAgentLauncher, TabBar } from "@/features/tabs";
+import {
+  loadAgentLauncher,
+  TabBar,
+  workspaceTabs,
+  workspaceDirectory,
+} from "@/features/tabs";
 import type { createTerminalFeature } from "@/features/terminal";
 import {
   loadTerminalDiagnostics,
   terminalDiagnosticsEnabled,
 } from "@/features/terminal";
-import { UpdaterNotice } from "@/features/updater";
-import { Button } from "@/ui/button";
+import { loadUpdaterNotice } from "@/features/updater";
+import { loadWelcome } from "@/features/welcome";
 import { Dialog } from "@/ui/dialog";
-import { Icon } from "@/ui/Icon";
-import {
-  AlertCircleIcon,
-  Loading03Icon,
-  Message01Icon,
-} from "@hugeicons/core-free-icons";
 import { isTauri } from "@tauri-apps/api/core";
 import { homeDir } from "@tauri-apps/api/path";
 import {
@@ -97,7 +111,16 @@ const LspStatusPill = lazy(loadLspStatusPill, {
 const AgentLauncher = lazy(loadAgentLauncher, { export: "AgentLauncher" });
 const AgentLauncherPopover = lazy(() => import("@/ui/AnchoredPopover"));
 const ChatSurface = lazy(loadChatSurface);
+const UsageChip = lazy(loadUsageChip, { export: "UsageChip" });
+const CloseDialog = lazy(() => import("@/app/CloseDialog"), {
+  export: "CloseDialog",
+});
+const Voice = lazy(() => import("@/features/dictation"), { export: "Voice" });
+const Welcome = lazy(loadWelcome);
+const Notices = lazy(() => import("@/app/Notices"));
+const UpdaterNotice = lazy(loadUpdaterNotice, { export: "UpdaterNotice" });
 const WorkspacePalette = lazy(loadWorkspacePalette);
+const ReviewCard = lazy(loadReviewCard);
 const BenchBridge = __TERAX_BENCH__ ? lazy(loadBenchBridge) : null;
 
 function filePath(tab?: Tab_Serialize) {
@@ -140,8 +163,15 @@ export function App(props: {
   const entities = native
     ? (useTopic("agents") as { value?: Record<string, AgentEntity_Serialize> })
     : undefined;
-  const summary = native
-    ? (useTopic("agents:summary") as { value?: AgentsSummary_Serialize })
+  const attention = native
+    ? (useTopic("attention") as { value?: Attention_Serialize })
+    : undefined;
+  createEffect(() => attention?.value?.lines ?? [], markTabs);
+  const updater = native
+    ? (useTopic("updater") as { value?: UpdaterSnapshot_Serialize })
+    : undefined;
+  const notices = native
+    ? (useTopic("notices") as { value?: Notice_Serialize[] })
     : undefined;
   const meta = createMemo(() =>
     workspace()?.spaces.find((s) => s.id === workspace()?.activeId),
@@ -161,6 +191,21 @@ export function App(props: {
   const active = createMemo(() =>
     space()?.tabs.find((tab) => tab.id === space()?.activeTabId),
   );
+  const strips = createMemo(() => workspaceTabs(space()));
+  const cardTree = createMemo(() => {
+    const current = strips().current,
+      tab = active();
+    if (!tab) return;
+    return (
+      current?.layout ?? {
+        kind: "card" as const,
+        tabs: current?.tabs ?? [tab.id],
+        activeTabId: tab.id,
+      }
+    );
+  });
+  const cards = createCardLayout(cardTree, () => active()?.id);
+  const splitLayout = () => cardTree()?.kind === "split";
   const paneRuntime = createPaneRuntime(active, () => meta()?.id);
   if (native) {
     installControlBridge({
@@ -186,17 +231,38 @@ export function App(props: {
   const [zen, setZen] = createSignal(false);
   const streamToken = native ? useStateStreamToken() : undefined;
   createAgentDecisionReadiness(
-    () => !!streamToken?.() && !!entities?.value && !!summary?.value && !zen(),
+    () =>
+      !!streamToken?.() && !!entities?.value && !!attention?.value && !zen(),
   );
   const [overview, setOverview] = createSignal(false);
   const [palette, setPalette] = createSignal<
     "commands" | "files" | "content" | null
   >(null);
   const [dialog, setDialog] = createSignal<
-    | { kind: "editor" }
-    | { kind: "agents"; back?: () => void; anchor?: HTMLButtonElement }
+    | { kind: "editor"; cardId?: number; cwd?: string | null }
+    | {
+        kind: "agents";
+        back?: () => void;
+        anchor?: HTMLButtonElement;
+        /** One session in this folder, instead of the one on screen. */
+        cwd?: string | null;
+        cardId?: number;
+      }
     | null
   >(null);
+  createEffect(
+    () => {
+      const id = dialog()?.cardId;
+      return id !== undefined && !cards.shown(id);
+    },
+    (stale) => {
+      if (stale) setDialog(null);
+    },
+  );
+  const editorDialog = () => {
+    const current = dialog();
+    return current?.kind === "editor" ? current : null;
+  };
   const agentLaunchDialog = () => {
     const current = dialog();
     return current?.kind === "agents" ? current : null;
@@ -204,8 +270,26 @@ export function App(props: {
   function launchAgents(back?: () => void, anchor?: HTMLButtonElement) {
     setDialog({ kind: "agents", back, anchor });
   }
-  const [assistantVisible, setAssistantVisible] = createSignal(false);
-  const [mini, setMini] = createSignal(false);
+  const changes = reviewDoor({
+    folder: () => cwd() ?? root(),
+    tab: active,
+    pane: paneRuntime.terminal,
+    agents: () => entities?.value,
+  });
+  // The pane itself, not its search field. Without one the tab takes the keyboard.
+  const focusPane = () => {
+    const pane = paneRuntime.terminal() ?? paneRuntime.editor();
+    if (pane?.search) pane.search.focus();
+    else surface.querySelector<HTMLElement>("[aria-selected=true]")?.focus();
+  };
+  const toggleReview = () => {
+    if (!reviewTarget()) return changes.open();
+    closeReview();
+    focusPane();
+  };
+  const [chatOpen, setChatOpen] = createSignal(false);
+  // Loaded by its first use, then kept, so a running answer goes on.
+  const [chatLoaded, setChatLoaded] = createSignal(false);
   const [selection, setSelection] =
     createSignal<Extract<Attachment, { kind: "selection" }>>();
   const providers = providerAvailability(
@@ -213,79 +297,48 @@ export function App(props: {
     () => prefs?.value,
     reportError,
   );
-  const [agentStatus, setAgentStatus] = createSignal<{
+  const [chatStatus, setChatStatus] = createSignal<{
     label: string;
     error?: boolean;
   }>();
-  const controlsHost = document.createElement("div");
-  controlsHost.className = "flex items-center gap-1";
-  const [awaitingProvider, setAwaitingProvider] = createSignal(false);
-  createEffect(
-    () =>
-      awaitingProvider() && providers.ready()
-        ? {
-            configured: providers.configured(),
-            open: assistantVisible() || mini(),
-          }
-        : undefined,
-    (status) => {
-      if (!status) return;
-      setAwaitingProvider(false);
-      if (!status.configured) {
-        setSelection(undefined);
-        setAttachment(undefined);
-        if (!status.open) return;
-        setAssistantVisible(true);
-        setMini(false);
-        settings("models");
-      }
-    },
-  );
-  function canOpenAssistant() {
-    if (providers.configured()) return true;
-    if (!providers.ready()) {
-      setAwaitingProvider(true);
-      return true;
-    }
-    setAssistantVisible(true);
-    settings("models");
-    return false;
-  }
-  const openAssistant = () => {
-    if (canOpenAssistant()) setAssistantVisible(true);
+  // Counts the times a person asked for it. A permission request only shows it:
+  // the next key still belongs to where they type.
+  const [asked, setAsked] = createSignal(0);
+  const showChat = () => {
+    setChatLoaded(true);
+    setChatOpen(true);
   };
-  const openConversation = () => setMini(true);
-  const toggleMini = () => {
-    if (mini()) setMini(false);
-    else if (canOpenAssistant()) openConversation();
+  const openChat = () => {
+    showChat();
+    setAsked((count) => count + 1);
   };
+  const closeChat = () => {
+    setChatOpen(false);
+    if (!blockTab()) focusPane();
+  };
+  const toggleChat = () => (chatOpen() ? closeChat() : openChat());
   function privateTerminal() {
     const tab = active();
     return tab?.kind === "terminal" && tab.private;
   }
 
-  const toggleAssistant = () => {
-    if (assistantVisible() && (!blockTab() || providers.configured()))
-      setInputMode("shell");
-    else openAssistant();
-  };
-  const setInputMode = (mode: InputMode) => {
-    if (mode === "ai") return openAssistant();
-    setAssistantVisible(false);
-    if (blockTab()) return;
-    // Return to the editing surface without activating a search field.
-    const pane = paneRuntime.terminal() ?? paneRuntime.editor();
-    pane?.search?.focus();
-  };
-  const [visible, setVisible] = createSignal<{
-    tab: number;
-    leaves: readonly number[];
-  }>();
+  const [visible, setVisible] = createSignal(
+    new Map<number, readonly number[]>(),
+  );
+  function visibleLeaves(id: number, leaves: readonly number[]) {
+    setVisible((current) => {
+      if (!leaves.length && !current.has(id)) return current;
+      const next = new Map(current);
+      if (leaves.length) next.set(id, leaves);
+      else next.delete(id);
+      return next;
+    });
+  }
   const [attachment, setAttachment] = createSignal<string>();
   function attachFile(path: string) {
-    if (privateTerminal() || !canOpenAssistant()) return;
+    if (privateTerminal()) return;
     setAttachment(path);
-    setAssistantVisible(true);
+    openChat();
   }
   let explorer: FileExplorerHandle | undefined;
   let pendingSearch = false;
@@ -300,28 +353,16 @@ export function App(props: {
       if (explorerSearch === focus) explorerSearch = undefined;
     };
   }
-  let pendingFocus = false;
   let surface!: HTMLDivElement;
   let focusSearch: (() => void) | undefined;
-  const sidebar = createSidebar(() => ({
-    isFocused: () => explorer?.isFocused() ?? false,
-    focus: () => {
-      if (explorer) explorer.focus();
-      else pendingFocus = true;
-    },
-  }));
-  const lastTerminal = createMemo(() => {
-    const view = space();
-    if (!view) return null;
-    for (const id of view.tabMru) {
-      const tab = view.tabs.find((tab) => tab.id === id);
-      if (tab?.kind === "terminal" && tab.cwd) return tab.cwd;
-    }
-    return null;
-  });
-  const root = createMemo(
-    () => cwd() ?? lastTerminal() ?? meta()?.root ?? home(),
-  );
+  const sidebar = createSidebar(() => focusPane());
+  const directory = (tab?: Tab) =>
+    workspaceDirectory(
+      space(),
+      tab,
+      environment()?.kind === "local" && IS_WINDOWS,
+    );
+  const root = createMemo(() => directory(active()) ?? meta()?.root ?? home());
   const explorerActiveFile = createMemo(() => {
     const tab = active();
     return tab?.kind === "editor" || tab?.kind === "markdown" ? tab.path : null;
@@ -337,12 +378,17 @@ export function App(props: {
     cwd,
     tab: active,
     hasGitTab,
-    sidebar: sidebar.view,
+    sidebar: () =>
+      sidebar.view() === "source-control" ? "source-control" : "explorer",
     collapsed: sidebar.collapsed,
     decorations: () => prefs?.value?.explorerGitDecorations ?? true,
-    showBranch: () => !!cwd() && (blockTab() || assistantVisible()),
   });
   const repo = repository.summary;
+  const here = folderChanges({
+    native,
+    folder: () => cwd() ?? root(),
+    env: environment,
+  });
   createEffect(environment, (env) => {
     let current = true;
     if (native && env) {
@@ -368,6 +414,37 @@ export function App(props: {
     if (tab?.kind === "terminal")
       void commands.workspacePane(tab.id, action).catch(reportError);
   };
+  function focusCard(tabId: number) {
+    if (active()?.id !== tabId) act({ kind: "focusTab", tabId });
+  }
+  function splitCard(tabId: number, direction: "row" | "col") {
+    const tab = space()?.tabs.find((t) => t.id === tabId);
+    // Four at most. One more is not an error, there is just no room.
+    if (!tab || !canSplit() || panesIn([tabId]) >= 4) return;
+    if (tab.kind === "terminal" && (tab.private || tab.tree.kind === "split")) {
+      void commands
+        .workspacePane(tabId, { kind: "split", direction })
+        .catch(reportError);
+      return;
+    }
+    cards.setMax(undefined);
+    act({
+      kind: "splitCard",
+      tabId,
+      direction,
+      cwd: directory(tab) ?? meta()?.root ?? home(),
+    });
+  }
+  const split = (direction: "row" | "col") => {
+    const tab = active();
+    if (tab) splitCard(tab.id, direction);
+  };
+  const cycle = (forward: boolean) => {
+    const tab = active();
+    if (tab && splitLayout()) {
+      act({ kind: "cycleCard", tabId: tab.id, forward });
+    } else pane({ kind: "cycle", forward });
+  };
   function open(tab: OpenTab_Deserialize) {
     const id = meta()?.id;
     if (id) act({ kind: "openTab", spaceId: id, tab, activate: true });
@@ -376,23 +453,71 @@ export function App(props: {
     open({ kind: "terminal", cwd: root(), blocks, private: privateTab });
   }
   function activateAgent(tabId: number, leafId: number) {
-    void commands
+    return commands
       .workspaceCommand({ kind: "focusTab", tabId })
       .then(() => commands.workspacePane(tabId, { kind: "focus", leafId }))
       .catch(reportError);
   }
+  const [landing, setLanding] = createSignal<number>();
+  const land = async (tabId: number, leafId: number) => {
+    await activateAgent(tabId, leafId);
+    setLanding(leafId);
+    setTimeout(() => setLanding(undefined), 2000);
+  };
+  createEffect(
+    () =>
+      landing() !== undefined && activeTerminal()?.activeLeafId === landing()
+        ? paneRuntime.terminal()
+        : undefined,
+    (terminal) => {
+      if (!terminal) return;
+      setLanding(undefined);
+      terminal.toEnd?.();
+    },
+  );
+  const unread = createMemo(
+    () =>
+      !!attention?.value?.lines.some(
+        ({ group, target }) => group === "new" && target.kind === "pane",
+      ),
+  );
+  createEffect(unread, (on) => {
+    if (!on) return;
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void import("@/features/agents/lib/reading").then(({ watchReading }) => {
+      if (!gone)
+        stop = watchReading({
+          lines: () => attention?.value?.lines ?? [],
+          leafId: () => activeTerminal()?.activeLeafId,
+          atEnd: () => !!paneRuntime.terminal()?.atEnd?.(),
+        });
+    });
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  });
+  let forYou: ((session?: string) => void) | undefined;
   const { close } = createWindowLifecycle({
     disposeLeaves: (ids) => terminalFeature?.dispose(ids),
     activeTab: active,
     root,
-    agents: () => entities?.value,
-    assistantVisible: () => assistantVisible() || mini(),
-    visiblePaneIds: () =>
-      visible()?.tab === active()?.id ? visible()?.leaves : undefined,
+    assistantVisible: chatOpen,
+    visiblePaneIds: () => {
+      const current = visible();
+      const ids = cards.layout()?.rects;
+      if (!ids) return;
+      return (space()?.tabs ?? []).flatMap((tab) =>
+        tab.kind === "terminal" && cards.shown(tab.id)
+          ? (current.get(tab.id) ?? paneLeafIds(tab.tree))
+          : [],
+      );
+    },
     activateAgent: (notification) => {
-      if (notification.source === "local") openConversation();
+      if (notification.source === "local") openChat();
       else if (notification.tabId != null)
-        activateAgent(notification.tabId, notification.leafId);
+        void activateAgent(notification.tabId, notification.leafId);
     },
   });
   const editorSpaces = createMemo(
@@ -403,6 +528,51 @@ export function App(props: {
         ),
       ),
   );
+  function bar(top: boolean, compact?: () => boolean, card?: () => Card) {
+    const tabs = createMemo(() =>
+      top
+        ? strips().top
+        : (space()?.tabs ?? []).filter((t) => card?.().tabs.includes(t.id)),
+    );
+    const selected = () => tabs().find((t) => t.id === card?.().activeTabId);
+    const origin = () => ({
+      cardId: card?.().activeTabId,
+      cwd: directory(selected()) ?? meta()?.root ?? home(),
+    });
+    return (
+      <TabBar
+        tabs={tabs()}
+        cardId={card?.().activeTabId}
+        foregroundId={active()?.id}
+        workspaces={top ? strips().groups : undefined}
+        allTabs={top ? undefined : space()?.tabs}
+        activeId={top ? strips().active : (card?.().activeTabId ?? null)}
+        spaceId={meta()?.id ?? null}
+        spaces={workspace()?.spaces ?? []}
+        agents={entities?.value}
+        compact={compact?.()}
+        onClose={close.request}
+        terminalCwd={
+          top
+            ? (meta()?.root ?? home())
+            : (directory(selected()) ?? meta()?.root ?? home())
+        }
+        shortcut={(id) => shortcut(id).split(" ").join(KEY_SEP)}
+        canSplitOff={(id) => panesWithout(id) + panesIn([id]) <= 4}
+        onNewEditor={() => setDialog({ kind: "editor", ...origin() })}
+        onLaunchAgents={(back, anchor) =>
+          setDialog({ kind: "agents", back, anchor, ...origin() })
+        }
+        onOpenNewTabMenu={() => {
+          if (agentLaunchDialog()?.anchor) setDialog(null);
+        }}
+        onNewGitGraph={() => {
+          const target = origin();
+          void openGitHistory(target.cwd, target.cardId).catch(reportError);
+        }}
+      />
+    );
+  }
   const panels = createMemo(() => {
     const tabs = space()?.tabs ?? [];
     const currentIds = new Set(tabs.map((tab) => tab.id));
@@ -423,12 +593,7 @@ export function App(props: {
   const previews = previewRegistry({
     spaceId: () => meta()?.id,
     workspace: environment,
-    root: () => {
-      const terminal = space()?.tabs.find(
-        (tab) => tab.kind === "terminal" && tab.cwd,
-      );
-      return cwd() ?? (terminal?.kind === "terminal" ? terminal.cwd : null);
-    },
+    root: directory,
   });
   async function openPaletteFile(path: string, line?: number, column?: number) {
     if (line !== undefined) return openEditor(path, line, column);
@@ -444,11 +609,11 @@ export function App(props: {
     environment,
     close: close.request,
     beginEditorNavigation: paneRuntime.beginEditorNavigation,
-    toggleAssistant,
+    toggleAssistant: toggleChat,
     attach: (text) => {
-      if (privateTerminal() || !canOpenAssistant()) return;
+      if (privateTerminal()) return;
       setSelection({ kind: "selection", source: "terminal", text });
-      setAssistantVisible(true);
+      openChat();
     },
   });
   const review = async () => {
@@ -483,7 +648,70 @@ export function App(props: {
   );
   const activeSurface = () =>
     surface.querySelector<HTMLElement>('[data-active-panel="true"]');
+  createEffect(
+    () => active()?.id,
+    (id) => {
+      const current = document.activeElement;
+      if (
+        current instanceof HTMLElement &&
+        current.closest(".card-content") &&
+        current.closest<HTMLElement>(".card-content")?.dataset.card !==
+          String(id)
+      )
+        current.blur();
+    },
+  );
+  createEffect(
+    () =>
+      cards
+        .layout()
+        ?.cards.map((c) => c.activeTabId)
+        .join(","),
+    (order, previous) => {
+      if (
+        order !== previous &&
+        (order?.includes(",") || previous?.includes(","))
+      )
+        surface
+          ?.querySelector("[data-terminal-area]")
+          ?.dispatchEvent(new Event("terax:layout"));
+    },
+  );
+  const panesIn = (ids: number[]) =>
+    ids.length &&
+    Math.max(
+      1,
+      ...(space()?.tabs ?? []).map((tab) =>
+        tab.kind === "terminal" &&
+        tab.tree.kind === "split" &&
+        ids.includes(tab.id)
+          ? paneLeafIds(tab.tree).length
+          : 1,
+      ),
+    );
+  const panesWithout = (moved?: number) =>
+    (cards.layout()?.cards ?? []).reduce(
+      (total, card) => total + panesIn(card.tabs.filter((id) => id !== moved)),
+      0,
+    );
+  const canSplit = createMemo(() => panesWithout() < 4);
   function swap(direction: "left" | "right" | "up" | "down") {
+    const selected = active();
+    if (splitLayout() && selected) {
+      const bounds = Array.from(
+        surface.querySelectorAll<HTMLElement>(".workspace-card:not([hidden])"),
+        (el) => {
+          const { left, right, top, bottom } = el.getBoundingClientRect();
+          return { id: Number(el.dataset.card), left, right, top, bottom };
+        },
+      );
+      return act({
+        kind: "swapCard",
+        tabId: selected.id,
+        direction,
+        bounds: cards.zoomed() ? null : bounds,
+      });
+    }
     const panel = activeSurface();
     pane({
       kind: "swap",
@@ -512,6 +740,7 @@ export function App(props: {
   const settings = (section: string | null = null) => {
     void commands.openSettingsWindow(section).catch(reportError);
   };
+  let dictate: (() => void) | undefined;
   const shellHandlers: ShortcutHandlers = {
     "tab.new": () => terminal(),
     "tab.newBlock": () => terminal(true),
@@ -538,17 +767,20 @@ export function App(props: {
     "space.overview": () => setOverview(true),
     "space.next": () => act({ kind: "cycleSpace", step: "next" }),
     "space.prev": () => act({ kind: "cycleSpace", step: "previous" }),
-    "pane.splitRight": () => pane({ kind: "split", direction: "row" }),
-    "pane.splitDown": () => pane({ kind: "split", direction: "col" }),
-    "pane.focusNext": () => pane({ kind: "cycle", forward: true }),
-    "pane.focusPrev": () => pane({ kind: "cycle", forward: false }),
+    "pane.splitRight": () => split("row"),
+    "pane.splitDown": () => split("col"),
+    "pane.focusNext": () => cycle(true),
+    "pane.focusPrev": () => cycle(false),
     "pane.swapLeft": () => swap("left"),
     "pane.swapRight": () => swap("right"),
     "pane.swapUp": () => swap("up"),
     "pane.swapDown": () => swap("down"),
     "sidebar.toggle": sidebar.toggle,
-    "pane.source": () => sidebar.cycleView("source-control"),
-    "explorer.focus": sidebar.toggleExplorerFocus,
+    "review.toggle": toggleReview,
+    "pane.source": () => sidebar.goTo("source-control"),
+    "explorer.focus": () => sidebar.goTo("explorer"),
+    "voice.toggle": () => dictate?.(),
+    "agents.focus": () => native && sidebar.goTo("agents"),
     "explorer.search": () => {
       sidebar.openView("explorer");
       const focus = explorerSearch ?? explorer?.focusSearch;
@@ -573,14 +805,25 @@ export function App(props: {
     "view.zoomIn": () => zoom(0.1),
     "view.zoomOut": () => zoom(-0.1),
     "view.zoomReset": () => zoom(0),
-    "view.zenMode": () => setZen((v) => !v),
+    "view.zenMode": () => {
+      const next = !zen();
+      setZen(next);
+      const keys = shortcut("view.zenMode");
+      if (next && keys)
+        toast.message(
+          `Press ${keys.split(" ").join(KEY_SEP)} to leave zen mode`,
+          { id: "zen" },
+        );
+      else toast.dismiss("zen");
+    },
     "commandPalette.open": () => setPalette("commands"),
     "commandPalette.files": () => setPalette("files"),
     "commandPalette.content": () => setPalette("content"),
-    "ai.toggle": toggleAssistant,
-    "ai.toggleMini": toggleMini,
+    "ai.toggle": toggleChat,
+    // Once a second window of its own. A key someone chose for it still works.
+    "ai.toggleMini": toggleChat,
     "ai.askSelection": () => {
-      if (privateTerminal() || !canOpenAssistant()) return;
+      if (privateTerminal()) return;
       const text = activeSelection();
       if (!text?.trim()) return;
       setSelection({
@@ -588,13 +831,14 @@ export function App(props: {
         source: active()?.kind === "terminal" ? "terminal" : "editor",
         text,
       });
-      setAssistantVisible(true);
+      openChat();
     },
     "agent.focusAttention": () => {
-      const id = summary?.value?.nextWaiting;
-      const agent = id != null ? entities?.value?.[id] : undefined;
-      if (agent?.tabId != null && agent.leafId != null)
-        activateAgent(agent.tabId, agent.leafId);
+      if (forYou) return forYou();
+      // In zen mode there is no bell, so go to the first one that waits.
+      for (const { group, target } of attention?.value?.lines ?? [])
+        if (group === "needs" && target.kind === "pane")
+          return void land(target.tabId, target.leafId);
     },
   };
   const runtimeHandlers = createMemo<ShortcutHandlers>(() => {
@@ -603,7 +847,7 @@ export function App(props: {
     return {
       "terminal.clear": terminal?.clear && (() => terminal.clear?.()),
       "terminal.toggleInput":
-        terminal?.toggleInput ?? (blockTab() ? toggleAssistant : undefined),
+        terminal?.toggleInput ?? (blockTab() ? toggleChat : undefined),
       "blocks.prev":
         terminal?.navigateBlocks && (() => terminal.navigateBlocks?.(-1)),
       "blocks.next":
@@ -632,6 +876,10 @@ export function App(props: {
   }
   const hasSelection = () => !!activeSelection()?.trim();
   const overrides = () => prefs?.value?.shortcuts;
+  const welcome = () => {
+    const kind = prefs?.value?.welcome;
+    return kind !== "seen" && kind;
+  };
   const shortcut = (id: keyof ShortcutHandlers) =>
     shortcutLabel(id, overrides());
   installShortcuts({
@@ -640,16 +888,29 @@ export function App(props: {
     isDisabled: (id, e) =>
       !!close.pending() ||
       (Object.hasOwn(runtimeHandlers(), id) && !runtimeHandlers()[id]) ||
-      shellShortcutDisabled(id, e, { activeTab: active(), hasSelection }),
+      shellShortcutDisabled(id, e, {
+        activeTab: active(),
+        hasSelection,
+        cards: splitLayout(),
+      }),
   });
-  async function openGitHistory(path = repository.graphPath() ?? root()) {
+  async function openGitHistory(
+    path = repository.graphPath() ?? root(),
+    cardId?: number,
+  ) {
     const spaceId = meta()?.id,
       env = environment();
     if (!spaceId || !path) return;
     const info = await commands.gitResolveRepo(path, env ?? null);
     if (spaceId !== meta()?.id || env !== environment()) return;
     if (!info) throw new Error("No Git repository at this path.");
-    open({ kind: "gitHistory", repoRoot: info.repoRoot, branch: info.branch });
+    const tab = {
+      kind: "gitHistory" as const,
+      repoRoot: info.repoRoot,
+      branch: info.branch,
+    };
+    if (cardId !== undefined) act({ kind: "openInCard", tabId: cardId, tab });
+    else open(tab);
   }
   function openFile(path: string, pin = false) {
     void previews.openFile(path, pin).catch(reportError);
@@ -732,10 +993,6 @@ export function App(props: {
             onAttachToAgent={attachFile}
             register={(handle) => {
               explorer = handle;
-              if (handle && pendingFocus) {
-                pendingFocus = false;
-                handle.focus();
-              }
               if (handle && pendingSearch) {
                 pendingSearch = false;
                 handle.focusSearch();
@@ -766,6 +1023,7 @@ export function App(props: {
             onOpenFile={openFile}
             onOpenDiff={open}
             onOpenHistory={() => openGitHistory().catch(reportError)}
+            onReview={native ? changes.open : undefined}
             generateCommitMessage={async (repoRoot, workspace) => {
               const { nativeAiIntegrations } = await loadChatIntegrations();
               return nativeAiIntegrations.generateCommitMessage(
@@ -776,6 +1034,28 @@ export function App(props: {
           />
         </Loading>
       </AfterFirstShow>
+    ),
+    agents: (p) => (
+      <Show when={p.visible && native}>
+        <Loading>
+          <AgentsView
+            tabs={space()?.tabs}
+            activeTabId={space()?.activeTabId}
+            onLaunch={(cwd) => setDialog({ kind: "agents", cwd })}
+            onOpenFolder={
+              environment()?.kind === "local" ? openTerminal : undefined
+            }
+            onActivate={activateAgent}
+            onLand={land}
+            onOpenTab={(tabId) => act({ kind: "focusTab", tabId })}
+            onAnswer={(session) => {
+              if (!forYou) setZen(false);
+              requestAnimationFrame(() => forYou?.(session));
+            }}
+            renderIcon={(agent) => <AgentMark agent={agent} size={14} />}
+          />
+        </Loading>
+      </Show>
     ),
     "git-history": (p) => (
       <Show when={p.visible}>
@@ -807,9 +1087,7 @@ export function App(props: {
       <Loading>
         <ChatSurface
           visible={pane.visible}
-          mini={mini()}
-          expand={openAssistant}
-          onOpenConversation={() => setMini(true)}
+          connect={providers.ready() && !providers.configured()}
           settings={prefs?.value}
           cwd={privateTerminal() ? null : cwd()}
           workspaceRoot={meta()?.root}
@@ -823,19 +1101,19 @@ export function App(props: {
               ? paneRuntime.terminal()?.insertCommand
               : undefined
           }
-          controlsHost={assistantVisible() && !zen() ? controlsHost : undefined}
           providerAvailable={providers.available}
-          onApprovalPending={openConversation}
-          onAgentStatus={setAgentStatus}
+          asked={asked()}
+          onApprovalPending={showChat}
+          onAgentStatus={setChatStatus}
           attachmentPath={pane.attachment}
           onAttachmentConsumed={pane.consumeAttachment}
           onReviewEdit={async (sessionId, edit) => {
             const id = meta()?.id;
             if (!id) throw new Error("The review workspace is unavailable");
             await (await review()).open(id, sessionId, edit);
-            setMini(false);
+            setChatOpen(false);
           }}
-          onClose={() => setMini(false)}
+          onClose={closeChat}
           onOpenSettings={(section = "models") => settings(section)}
         />
       </Loading>
@@ -844,15 +1122,30 @@ export function App(props: {
   };
   const shell = () => (
     <div class="relative flex h-screen flex-col overflow-hidden bg-frame text-foreground">
-      <Show when={!zen()}>
+      <Show
+        when={!zen()}
+        fallback={
+          // Room for the macOS window buttons, and a place to drag the window by.
+          <div data-tauri-drag-region="" class="h-7 shrink-0" />
+        }
+      >
         <Header
           onToggleSidebar={sidebar.toggle}
           onOpenCommandPalette={() => setPalette("commands")}
           onOpenSettings={() => settings()}
-          onActivateAgent={activateAgent}
-          onActivateLocalAgent={openConversation}
-          agents={summary?.value}
-          agentEntities={Object.values(entities?.value ?? {})}
+          bell={{
+            count: attention?.value?.needsCount ?? 0,
+            shortcut: shortcut("agent.focusAttention").split(" ").join(KEY_SEP),
+            tabs: space()?.tabs,
+            activeTabId: space()?.activeTabId,
+            onLand: land,
+            onOpenTab: (tabId) => act({ kind: "focusTab", tabId }),
+            onOpenFolder:
+              environment()?.kind === "local" ? openTerminal : undefined,
+            register: (jump) => {
+              forYou = jump;
+            },
+          }}
           searchTarget={paneRuntime.search()}
           searchShortcut={shortcut("search.focus").split(" ").join(KEY_SEP)}
           registerSearchFocus={(fn) => {
@@ -871,25 +1164,7 @@ export function App(props: {
               onClose={close.request}
             />
           }
-          renderTabs={(compact) => (
-            <TabBar
-              tabs={space()?.tabs ?? []}
-              activeId={space()?.activeTabId ?? null}
-              spaceId={meta()?.id ?? null}
-              spaces={workspace()?.spaces ?? []}
-              agents={entities?.value}
-              compact={compact()}
-              onClose={close.request}
-              terminalCwd={root()}
-              shortcut={(id) => shortcut(id).split(" ").join(KEY_SEP)}
-              onNewEditor={() => setDialog({ kind: "editor" })}
-              onLaunchAgents={launchAgents}
-              onOpenNewTabMenu={() => {
-                if (agentLaunchDialog()?.anchor) setDialog(null);
-              }}
-              onNewGitGraph={() => void openGitHistory().catch(reportError)}
-            />
-          )}
+          renderTabs={(compact) => bar(true, compact)}
         />
       </Show>
       <main class="zoom-content flex min-h-0 flex-1 flex-col">
@@ -914,11 +1189,15 @@ export function App(props: {
             </div>
           )}
         >
-          <div class="h-full min-h-0 pl-0.5 pr-2">
-            <div class="terax-pane flex h-full min-h-0 flex-col">
+          <div class="relative flex h-full min-h-0 pl-0.5 pr-2">
+            <div class="workspace-surface flex h-full min-h-0 min-w-0 flex-1 flex-col">
               <div
                 ref={surface}
                 data-terminal-stack=""
+                data-zen={zen() ? "" : undefined}
+                data-multiple={
+                  splitLayout() && !cards.zoomed() ? "" : undefined
+                }
                 class="relative min-h-0 flex-1"
               >
                 <div
@@ -926,35 +1205,46 @@ export function App(props: {
                   aria-hidden="true"
                   class={[
                     "zoom-exempt pointer-events-none absolute inset-0 overflow-hidden",
-                    !activeTerminal() && "opacity-0",
+                    !space()?.tabs.some(
+                      (t) => t.kind === "terminal" && cards.shown(t.id),
+                    ) && "opacity-0",
                   ]}
+                />
+                <CardHeaders
+                  model={cards}
+                  active={active()?.id ?? 0}
+                  focus={focusCard}
+                  split={canSplit() ? splitCard : undefined}
+                  render={(card) => bar(false, undefined, card)}
                 />
                 <For each={panels()} keyed={(tab) => tab.id}>
                   {(tab) => (
-                    <Show
-                      when={!tab().cold || tab().id === space()?.activeTabId}
-                    >
+                    <Show when={!tab().cold || cards.shown(tab().id)}>
                       <div
-                        data-active-panel={String(
-                          tab().id === space()?.activeTabId,
-                        )}
-                        hidden={tab().id !== space()?.activeTabId}
-                        class={[
-                          "absolute inset-0",
-                          tab().kind === "terminal" && "px-3 pt-2 pb-2",
-                        ]}
+                        data-active-panel={String(tab().id === active()?.id)}
+                        data-card={tab().id}
+                        class="card-content"
+                        hidden={!cards.shown(tab().id)}
+                        style={cardStyle(cards.rect(tab().id))}
+                        onPointerDown={() => focusCard(tab().id)}
+                        onFocusIn={() => focusCard(tab().id)}
                       >
-                        <PaneTree
-                          tab={tab()}
-                          visible={tab().id === space()?.activeTabId}
-                          registry={registry}
-                          runtime={paneRuntime}
-                          onError={reportError}
-                          onVisibleLeavesChanged={(id, leaves) => {
-                            if (id === space()?.activeTabId)
-                              setVisible({ tab: id, leaves });
-                          }}
-                        />
+                        <div
+                          class={[
+                            "card-body",
+                            tab().kind === "terminal" && "card-terminal",
+                          ]}
+                        >
+                          <PaneTree
+                            tab={tab()}
+                            visible={cards.shown(tab().id)}
+                            focused={active()?.id === tab().id}
+                            registry={registry}
+                            runtime={paneRuntime}
+                            onError={reportError}
+                            onVisibleLeavesChanged={visibleLeaves}
+                          />
+                        </div>
                       </div>
                     </Show>
                   )}
@@ -966,30 +1256,66 @@ export function App(props: {
                 terminal={active()?.kind === "terminal"}
                 cwd={cwd()}
                 home={home()}
-                branch={repo()?.branch}
+                branch={here()?.branch}
                 prompt={terminalFeature?.Prompt}
                 leafId={activeTerminal()?.activeLeafId}
                 ptyId={paneRuntime.terminal()?.ptyId}
                 shortcut={shortcut("terminal.toggleInput")}
-                attachment={attachment()}
-                consumeAttachment={() => setAttachment(undefined)}
-                conversationVisible={mini()}
-                assistantVisible={assistantVisible()}
-                providerConfigured={providers.configured()}
-                providersLoading={!providers.ready()}
-                onConnect={() => settings("models")}
-                onMode={setInputMode}
-                registry={registry}
+                focused={!chatOpen()}
               />
             </div>
+            <Show when={reviewTarget()}>
+              {(target) => (
+                <Loading>
+                  <ReviewCard
+                    target={target()}
+                    env={environment() ?? null}
+                    pane={changes.agent()}
+                    shortcut={shortcut("review.toggle")}
+                    onLeave={focusPane}
+                    onClose={closeReview}
+                    onOpenFile={(path, line) => openEditor(path, line)}
+                    onLayout={() =>
+                      surface
+                        .querySelector("[data-terminal-area]")
+                        ?.dispatchEvent(new Event("terax:layout"))
+                    }
+                    onError={reportError}
+                  />
+                </Loading>
+              )}
+            </Show>
           </div>
         </Sidebar>
       </main>
       <Show when={!zen()}>
         <StatusBar
+          tabMenu={<Show when={!active()}>{bar(false)}</Show>}
           cwd={cwd()}
           filePath={filePath(active())}
+          review={
+            here() || reviewTarget()
+              ? {
+                  open: !!reviewTarget(),
+                  added: here()?.added,
+                  removed: here()?.removed,
+                  shortcut: shortcut("review.toggle"),
+                  onToggle: toggleReview,
+                }
+              : undefined
+          }
           diagnostics={paneRuntime.editor()?.diagnostics?.()}
+          voice={
+            <Loading>
+              <Voice
+                ref={(toggle: () => void) => {
+                  dictate = toggle;
+                }}
+                shortcut={shortcut("voice.toggle")}
+                terminal={() => paneRuntime.terminal()}
+              />
+            </Loading>
+          }
           lspStatus={
             <Show when={active()?.kind === "editor"}>
               <Loading>
@@ -1024,65 +1350,70 @@ export function App(props: {
             (active() as Extract<Tab_Serialize, { kind: "terminal" }>).private
           }
           showHidden={prefs?.value?.showHidden}
-          agentControls={
-            <Show when={agentStatus()}>
-              {(status) => (
-                <button
-                  type="button"
-                  title="Open AI log"
-                  onClick={openConversation}
-                  class={[
-                    "flex h-6 items-center gap-1.5 rounded-md border px-1.5 text-[11px]",
-                    status().error
-                      ? "border-destructive/40 text-destructive"
-                      : "border-border/60 text-muted-foreground",
-                  ]}
-                >
-                  <Icon
-                    icon={status().error ? AlertCircleIcon : Loading03Icon}
-                    size={12}
-                    class={status().error ? "" : "animate-spin"}
-                  />
-                  <span class="max-w-[180px] truncate">{status().label}</span>
-                </button>
-              )}
+          usage={
+            <Show when={active()?.kind === "terminal" && entities?.value}>
+              <Loading>
+                <UsageChip
+                  tabs={space()?.tabs}
+                  activeTabId={space()?.activeTabId}
+                />
+              </Loading>
             </Show>
           }
-          composerControls={
-            assistantVisible() && providers.configured() ? (
-              <div class="flex items-center gap-1">
-                {controlsHost}
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  title="Close AI panel"
-                  aria-label="Close AI panel"
-                  onClick={() => setAssistantVisible(false)}
-                >
-                  {shortcut("ai.toggle")}
-                </Button>
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  title={
-                    mini() ? "Close AI chat window" : "Open AI chat window"
-                  }
-                  aria-label={
-                    mini() ? "Close AI chat window" : "Open AI chat window"
-                  }
-                  onClick={toggleMini}
-                >
-                  <Icon icon={Message01Icon} size={13} />
-                </Button>
-              </div>
-            ) : undefined
-          }
-          onOpenAi={openAssistant}
-          aiShortcut={shortcut("ai.toggle")}
+          onAsk={toggleChat}
+          asking={chatOpen()}
+          askStatus={chatStatus()}
+          askShortcut={shortcut("ai.toggle")}
         />
       </Show>
-      {native && <UpdaterNotice />}
-      <TabSwitcherHud view={space()} controller={switcher} />
+      <Show when={chatLoaded()}>
+        <PaneContent
+          content={{
+            kind: "chat",
+            get attachment() {
+              return attachment();
+            },
+            consumeAttachment: () => setAttachment(undefined),
+            get visible() {
+              return chatOpen();
+            },
+          }}
+          registry={registry}
+        />
+      </Show>
+      <Show
+        when={/available|downloading|waiting|ready/.test(
+          updater?.value?.status.kind ?? "",
+        )}
+      >
+        <Loading>
+          <UpdaterNotice />
+        </Loading>
+      </Show>
+      <Show when={notices?.value?.length ? notices.value : undefined}>
+        {(items) => (
+          <Loading>
+            <Notices items={items()} />
+          </Loading>
+        )}
+      </Show>
+      <Show when={!__TERAX_BENCH__ && welcome()} keyed>
+        {(kind) => (
+          <Loading>
+            <Welcome
+              kind={kind}
+              activeTabId={space() && (active()?.id ?? null)}
+              palette={!!palette()}
+              onClosed={() => requestAnimationFrame(focusPane)}
+            />
+          </Loading>
+        )}
+      </Show>
+      <TabSwitcherHud
+        view={space()}
+        agents={entities?.value}
+        controller={switcher}
+      />
       <Show when={palette()}>
         {(mode) => (
           <Loading>
@@ -1103,13 +1434,17 @@ export function App(props: {
                   });
               }}
               switchSpace={(spaceId) => act({ kind: "switchSpace", spaceId })}
+              agents={entities?.value}
+              onActivateSession={(tabId, leafId) => void land(tabId, leafId)}
               switchTab={(tabId) => act({ kind: "focusTab", tabId })}
               spaces={workspace()?.spaces ?? []}
               activeSpaceId={meta()?.id}
               tabs={space()?.tabs ?? []}
               activeTab={active()}
               searchable={!!paneRuntime.search()}
+              canSplit={canSplit()}
               root={root()}
+              folder={cwd()}
               env={environment() ?? { kind: "local" }}
               showHidden={!!prefs?.value?.showHidden}
               onOpenFile={(path, line, column) =>
@@ -1122,16 +1457,26 @@ export function App(props: {
                   : undefined
               }
               launchAgents={() => launchAgents()}
+              setUpAgents={() =>
+                void commands
+                  .settingsUpdate({ welcome: "agents" }, null)
+                  .catch(reportError)
+              }
               insertCommand={paneRuntime.terminal()?.insertCommand}
               onDismiss={() => setPalette(null)}
             />
           </Loading>
         )}
       </Show>
-      <Show when={dialog()?.kind === "editor" && meta()}>
+      <Show when={editorDialog() && meta()}>
         {(s) => (
           <NewFileDialog
-            root={root()}
+            cardId={editorDialog()?.cardId}
+            root={
+              editorDialog()?.cwd === undefined
+                ? root()
+                : (editorDialog()?.cwd ?? null)
+            }
             spaceId={s().id}
             env={s().env}
             dismiss={() => setDialog(null)}
@@ -1151,12 +1496,19 @@ export function App(props: {
                 >
                   <AgentLauncher
                     spaceId={s().id}
-                    cwd={root()}
+                    cardId={launch.cardId}
+                    cwd={launch.cwd === undefined ? root() : launch.cwd}
+                    instances={
+                      launch.cwd && launch.cardId === undefined ? 1 : undefined
+                    }
                     commands={prefs?.value?.agentLaunchCommands}
-                    onBack={() => {
-                      closeLauncher();
-                      launch.back?.();
-                    }}
+                    onBack={
+                      launch.back &&
+                      (() => {
+                        closeLauncher();
+                        launch.back?.();
+                      })
+                    }
                     onLaunched={(tabId, request, ownerId) => {
                       terminalFeature?.launch(tabId, ownerId, request);
                       closeLauncher();
@@ -1179,7 +1531,14 @@ export function App(props: {
               </AgentLauncherPopover>
             </Loading>
           ) : (
-            <Dialog title="Launch agents" onDismiss={closeLauncher}>
+            <Dialog
+              title={
+                launch.cwd
+                  ? `New session in ${launch.cwd.split(/[\\/]/).filter(Boolean).at(-1)}`
+                  : "Launch agents"
+              }
+              onDismiss={closeLauncher}
+            >
               {content()}
             </Dialog>
           );
@@ -1194,12 +1553,19 @@ export function App(props: {
           />
         </Loading>
       )}
-      <CloseDialog
-        plan={close.pending()}
-        tabs={panels()}
-        onCancel={close.cancel}
-        onConfirm={close.confirm}
-      />
+      <Show when={close.pending()}>
+        {(plan) => (
+          <Loading>
+            <CloseDialog
+              plan={plan()}
+              tabs={panels()}
+              onCancel={close.cancel}
+              onConfirm={close.confirm}
+              onQuitWhenDone={close.quitWhenDone}
+            />
+          </Loading>
+        )}
+      </Show>
     </div>
   );
   return (

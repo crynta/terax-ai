@@ -1,6 +1,12 @@
+import type { GithubRepo } from "@/core/commands";
+import { addressOf, numbersIn } from "@/features/github/lib/links";
+
 type TerminalLinkKind = "osc8" | "url" | "path";
 
+export type PathTarget = { path: string; line?: number; column?: number };
+
 export type TerminalTextLink = {
+  alternatives?: (PathTarget & { end: number })[];
   /** UTF-16 offsets into the scanned text, end exclusive. */
   start: number;
   end: number;
@@ -26,6 +32,7 @@ export type TerminalLinkHit = {
   readonly text: string;
   readonly segments: readonly TerminalLinkSegment[];
   readonly path?: string;
+  readonly alternatives?: readonly PathTarget[];
   readonly line?: number;
   readonly column?: number;
 };
@@ -110,10 +117,27 @@ function pathLinkMatcher(text: string): TerminalTextLink[] {
   while (index < length && links.length < MAX_LINKS) {
     while (index < length && isPathDelimiter(text.charCodeAt(index))) index++;
     const tokenStart = index;
+    const quote = text[index - 1];
+    if (quote === '"' || quote === "'" || quote === "`") {
+      const body = text.slice(index, index + MAX_PATH_LENGTH + 1);
+      const close = body.indexOf(quote);
+      if (close > 0 && !/[\u0000-\u001f\u007f]/.test(body.slice(0, close))) {
+        const link = pathLinkFromToken(text, index, index + close, true);
+        if (link) {
+          links.push(link);
+          index = Math.max(link.end, index + close + 1);
+          continue;
+        }
+      }
+    }
     while (index < length && !isPathDelimiter(text.charCodeAt(index))) index++;
     if (index === tokenStart) continue;
     if (index - tokenStart > MAX_PATH_LENGTH) continue;
-    const link = pathLinkFromToken(text, tokenStart, index);
+    const plain = pathLinkFromToken(text, tokenStart, index);
+    const link =
+      plain?.line === undefined
+        ? (extendedPath(text, tokenStart, index) ?? plain)
+        : plain;
     if (link) {
       links.push(link);
       if (link.end > index) index = link.end;
@@ -126,6 +150,7 @@ function pathLinkFromToken(
   text: string,
   start: number,
   tokenEnd: number,
+  quoted = false,
 ): TerminalTextLink | null {
   let end = tokenEnd;
   while (end > start && /[.,;:!?]/.test(text[end - 1])) end--;
@@ -153,7 +178,11 @@ function pathLinkFromToken(
     }
   }
   if (line !== undefined && (line > MAX_LINE_NUMBER || line < 0)) return null;
-  if (!isPathShape(path, line !== undefined)) return null;
+  const explicit =
+    quoted &&
+    !/^[\\/]{2}/.test(path) &&
+    (/[\\/]/.test(path) || (path.includes(" ") && hasExtension(path)));
+  if (!explicit && !isPathShape(path, line !== undefined)) return null;
   return {
     start,
     end: linkEnd,
@@ -189,11 +218,7 @@ function isPathShape(path: string, hasLocation: boolean): boolean {
   if (/^[A-Za-z]:[\\/]./.test(path)) return true;
   if (/^~[\\/]./.test(path)) return true;
   if (/^\.{1,2}[\\/]./.test(path)) return true;
-  if (path.startsWith("/")) {
-    if (path.startsWith("//")) return false;
-    const segments = path.split("/").filter(Boolean);
-    return segments.length >= 2 || hasLocation || hasExtension(path);
-  }
+  if (path.startsWith("/")) return !path.startsWith("//");
   if (/^[-+]/.test(path)) return false;
   const separated = /[\\/]/.test(path);
   if (separated) {
@@ -241,6 +266,21 @@ const DEFAULT_LINK_MATCHERS: readonly LinkMatcher[] = [
   pathLinkMatcher,
 ];
 
+/** `#123` too, where the folder has a repository on GitHub. */
+export const linkMatchers = (repo?: GithubRepo): readonly LinkMatcher[] =>
+  repo
+    ? [
+        ...DEFAULT_LINK_MATCHERS,
+        (text) =>
+          numbersIn(text).map(({ start, end, number }) => ({
+            start,
+            end,
+            uri: addressOf({ repo, number }),
+            kind: "url",
+          })),
+      ]
+    : DEFAULT_LINK_MATCHERS;
+
 /** Earlier matchers win an overlap, then the longer span. */
 export function detectTerminalLinks(
   text: string,
@@ -253,9 +293,7 @@ export function detectTerminalLinks(
   if (candidates.length === 0) return [];
   candidates.sort(
     (a, b) =>
-      a.rank - b.rank ||
-      a.link.start - b.link.start ||
-      b.link.end - a.link.end,
+      a.rank - b.rank || a.link.start - b.link.start || b.link.end - a.link.end,
   );
   const accepted: TerminalTextLink[] = [];
   for (const { link } of candidates) {
@@ -311,4 +349,92 @@ export function upperBound(values: readonly number[], target: number): number {
     else high = mid;
   }
   return low;
+}
+
+// Hover stays synchronous. Only a click resolves ambiguous word boundaries.
+function extendedPath(
+  text: string,
+  start: number,
+  tokenEnd: number,
+): TerminalTextLink | null {
+  const quote = text[start - 1];
+  const quoted = quote === '"' || quote === "'" || quote === "`";
+  const tail = text.slice(start, start + MAX_PATH_LENGTH);
+  const length = tokenEnd - start;
+  let ends: number[];
+  if (quoted) {
+    const close = tail.indexOf(quote);
+    if (close < 0 || !tail.slice(0, close).includes("\n")) return null;
+    ends = [close];
+  } else {
+    if (
+      !/[\\/]/.test(tail.slice(0, length)) ||
+      !/[ \n]/.test(text[tokenEnd] ?? "")
+    )
+      return null;
+    ends = pathEnds(tail, length);
+    if (ends.length < 2) return null;
+  }
+
+  // A hard break can replace a space or split a word. Keep the original
+  // offsets so a click on the second half never opens a shorter prefix.
+  const options: (PathTarget & { end: number })[] = [];
+  for (const end of ends.reverse()) {
+    const raw = tail.slice(0, end);
+    const forms = raw.includes("\n")
+      ? [raw.replace("\n", ""), raw.replace("\n", " ")]
+      : [raw];
+    for (const form of forms) {
+      if (/[\u0000-\u001f\u007f]/.test(form)) continue;
+      const target = pathLinkFromToken(form, 0, form.length, quoted);
+      if (!target?.path) continue;
+      options.push({
+        path: target.path,
+        line: target.line,
+        column: target.column,
+        end: start + end - (form.length - target.end),
+      });
+    }
+  }
+  const first = options[0];
+  if (!first || first.end <= tokenEnd) return null;
+  const uri = text.slice(start, first.end).replace("\n", " ");
+  return { kind: "path", start, ...first, uri, alternatives: options.slice(1) };
+}
+
+function pathEnds(tail: string, end: number): number[] {
+  const ends = [end];
+  let hardBreak = false;
+  let fileEnd = /[^\\/]\.[A-Za-z][A-Za-z0-9_-]{0,15}$/.test(tail.slice(0, end))
+    ? 1
+    : 0;
+  while (ends.length < 12) {
+    const word = /^( +|\n)([^\s"'\x60<>|,;()[\]{}*?=]+)/u.exec(tail.slice(end));
+    if (!word || word[2].includes("://")) break;
+    const hard = word[1] === "\n";
+    if ((hard && hardBreak) || (!hard && word[2].startsWith("-"))) break;
+    if (fileEnd && /[\\/]/.test(word[2]) && isPathShape(word[2], false)) break;
+    if (/^(?:[A-Za-z]:|~|\.{1,2})[\\/]/.test(word[2])) break;
+    if (/^[\\/]/.test(word[2])) {
+      // Prefer two separate absolute paths unless a wrapped name with spaces
+      // could continue at the separator.
+      if (
+        !hard ||
+        fileEnd ||
+        !tail.split("\n", 2).some((line) => line.includes(" "))
+      )
+        break;
+    }
+    hardBreak ||= hard;
+    end += word[0].length;
+    ends.push(end);
+    const token = hard
+      ? (tail.slice(0, end).replace("\n", "").split(" ").at(-1) ?? "")
+      : word[2];
+    if (/\.[\w-]+[.!:]?$|:\d+(?::\d+)?$/.test(token)) fileEnd = ends.length;
+    else if (/[\\/]/.test(token)) fileEnd = 0;
+    if (tail[end] !== "\n" && /[.:!]$|:\d+(?::\d+)?$/.test(token)) break;
+  }
+  // Avoid extending a complete file name into ordinary prose.
+  return fileEnd ? ends.slice(0, fileEnd) : ends;
 }
