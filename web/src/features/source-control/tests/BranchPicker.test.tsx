@@ -157,28 +157,64 @@ it("creates a branch, or a worktree with the files the project names", async () 
 });
 
 it("keeps a worktree that has work of its own and says what", async () => {
-  const remove = vi.spyOn(commands, "gitWorktreeRemove").mockResolvedValue({
-    ...report,
-    blockers: ["dirty", "unmerged"],
-    dirtyTotal: 1,
-    untrackedCount: 1,
-    unmergedCommits: 1,
-  });
+  const remove = vi
+    .spyOn(commands, "gitWorktreeRemove")
+    .mockResolvedValue({ ...report, removed: true });
+  const preview = vi
+    .spyOn(commands, "gitWorktreeRemovePreview")
+    .mockResolvedValue({
+      ...report,
+      blockers: ["dirty", "unmerged"],
+      dirtyTotal: 1,
+      untrackedCount: 1,
+      unmergedCommits: 1,
+    });
   await open();
   const button = screen.getByRole("button", { name: "Remove worktree search" });
   fireEvent.click(button);
   expect(
     await screen.findByText("Kept: 2 changed files, 1 commit"),
   ).toBeTruthy();
-  expect(remove).toHaveBeenCalledWith("/repo", "/trees/search", false, null);
+  expect(preview).toHaveBeenCalledWith("/repo", "/trees/search", null, null);
+  expect(remove).not.toHaveBeenCalled();
 
-  remove.mockResolvedValue({ ...report, removed: true });
+  const state = {
+    head: "abc",
+    fingerprint: "checked",
+    options: { defaultRef: null, deleteBranch: false },
+  };
+  preview.mockResolvedValue({
+    ...report,
+    review: {
+      state,
+      safe: true,
+      outcome: "preview",
+      defaultBranch: { kind: "known", reference: "main", commit: "abc" },
+      comparison: { divergence: null, merged: "yes", reason: "sameCommit" },
+      losses: [],
+      uniqueCommits: [],
+      operations: [],
+      submodules: [],
+      nestedRepositories: [],
+      branchDeleted: null,
+      recoveryPath: null,
+      metadataPath: null,
+      recoveryRefPrefix: null,
+      remainder: null,
+    },
+  });
   vi.mocked(commands.gitListBranches).mockResolvedValue({
     branches: [entry("main"), entry("search")],
   });
   fireEvent.click(button);
   await vi.waitFor(() => {
     flush();
+    expect(remove).toHaveBeenCalledWith(
+      "/repo",
+      "/trees/search",
+      { expected: state, accepted: [] },
+      null,
+    );
     expect(rows()).toEqual(["main", "search"]);
   });
 });

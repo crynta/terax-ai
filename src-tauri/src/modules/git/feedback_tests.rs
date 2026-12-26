@@ -417,6 +417,7 @@ fn removal_is_refused_when_the_ignored_files_check_could_not_finish() {
     // A listing cut short proves nothing about what is left unlisted.
     let tiny = RemoveLimits {
         ignored_listing_bytes: 2,
+        ..RemoveLimits::default()
     };
     let capped =
         worktree::remove_with_limits(&repo.registry, &repo.path(), &path, false, &repo.ws, tiny)
@@ -451,6 +452,7 @@ fn a_clean_worktree_with_nothing_ignored_is_removed_under_any_limit() {
         &repo.ws,
         RemoveLimits {
             ignored_listing_bytes: 1,
+            ..RemoveLimits::default()
         },
     )
     .unwrap();

@@ -156,7 +156,32 @@ export function BranchPicker(props: {
     let why: string;
     try {
       const { repo, env } = props;
-      const report = await commands.gitWorktreeRemove(repo, path, false, env);
+      const preview = await commands.gitWorktreeRemovePreview(
+        repo,
+        path,
+        null,
+        env,
+      );
+      if (id !== request || repo !== props.repo || env !== props.env) return;
+      const review = preview.review;
+      // The quick action removes clean checkouts only. Never accept losses on the user's behalf.
+      if (
+        !review?.safe ||
+        review.outcome !== "preview" ||
+        review.losses.length ||
+        preview.blockers.length ||
+        preview.inconclusive.length ||
+        review.state.options.deleteBranch
+      ) {
+        setKept({ path, why: lossOf(preview) });
+        return;
+      }
+      const report = await commands.gitWorktreeRemove(
+        repo,
+        path,
+        { expected: review.state, accepted: [] },
+        env,
+      );
       if (id !== request) return;
       if (report.removed) {
         // Its branch stays, and is one that can be checked out again.

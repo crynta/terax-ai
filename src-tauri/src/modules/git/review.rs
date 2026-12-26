@@ -32,7 +32,7 @@ const PATCH_CAP_BYTES: usize = MAX_OUTPUT_BYTES;
 const CONTENT_CAP_BYTES: u64 = 1024 * 1024;
 const UNTRACKED_LIST_CAP_BYTES: usize = 1024 * 1024;
 const MAX_UNTRACKED_FILES: usize = 2000;
-const UNTRACKED_COUNT_FILES: usize = 300;
+pub(super) const UNTRACKED_COUNT_FILES: usize = 300;
 const UNTRACKED_COUNT_FILE_MAX: u64 = 1024 * 1024;
 const UNTRACKED_COUNT_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
 /// Lines of one file's diff sent over IPC (each costs about 100 bytes of JSON),
@@ -351,7 +351,7 @@ fn run_git_capped<'a>(
         args,
         timeout_secs,
         stdout_cap,
-        true,
+        super::process::RunMode::Capped,
         RunOptions {
             env: vec![("GIT_ATTR_NOSYSTEM".into(), "1".into())],
             ..Default::default()
@@ -740,43 +740,6 @@ enum UntrackedRead {
     Text(Vec<u8>),
 }
 
-fn read_untracked(local_root: &Path, rel: &str, max: u64) -> UntrackedRead {
-    let path = local_root.join(rel.trim_end_matches('/'));
-    let Ok(meta) = std::fs::symlink_metadata(&path) else {
-        return UntrackedRead::Missing;
-    };
-    if meta.file_type().is_symlink() {
-        let target = std::fs::read_link(&path)
-            .map(|t| t.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        return UntrackedRead::Symlink(target);
-    }
-    if meta.is_dir() {
-        return UntrackedRead::Directory;
-    }
-    if !meta.is_file() {
-        return UntrackedRead::Missing;
-    }
-    if meta.len() > max {
-        // Still sniff the head so a huge binary is reported as binary.
-        if let Ok(mut file) = std::fs::File::open(&path) {
-            use std::io::Read;
-            let mut head = vec![0u8; diff::BINARY_SNIFF_BYTES];
-            if let Ok(n) = file.read(&mut head) {
-                if looks_binary(&head[..n]) {
-                    return UntrackedRead::Binary;
-                }
-            }
-        }
-        return UntrackedRead::Large;
-    }
-    match std::fs::read(&path) {
-        Ok(bytes) if looks_binary(&bytes) => UntrackedRead::Binary,
-        Ok(bytes) => UntrackedRead::Text(bytes),
-        Err(_) => UntrackedRead::Missing,
-    }
-}
-
 fn read_review_file(local_root: &Path, rel: &str, max: u64) -> UntrackedRead {
     let mut remaining = max + 1;
     let path = local_root.join(rel.trim_end_matches('/'));
@@ -856,6 +819,19 @@ fn untracked_entry(path: &str) -> DiffFileSummary {
     }
 }
 
+pub(super) fn overview_untracked(
+    repo: &ResolvedGitDirectory,
+    paths: &[String],
+) -> Result<Vec<DiffFileSummary>> {
+    let mut read = ReviewRead {
+        repo,
+        head: None,
+        files: Vec::new(),
+    };
+    let entries = summarize_untracked(&mut read, paths);
+    read.finish(entries)
+}
+
 fn summarize_untracked(read: &mut ReviewRead<'_>, paths: &[String]) -> Vec<DiffFileSummary> {
     let mut budget = UNTRACKED_COUNT_TOTAL_BYTES;
     paths
@@ -868,6 +844,10 @@ fn summarize_untracked(read: &mut ReviewRead<'_>, paths: &[String]) -> Vec<DiffF
                 return entry;
             }
             let file = read.repo.local_path.join(path.trim_end_matches('/'));
+            if !crate::modules::fs::can_read_contents(&file) {
+                entry.approximate = true;
+                return entry;
+            }
             let Ok(meta) = std::fs::symlink_metadata(&file) else {
                 entry.approximate = true;
                 return entry;
@@ -1175,7 +1155,7 @@ fn untracked_facts(
     let content = if review {
         read_review_file(&repo.local_path, path, CONTENT_CAP_BYTES)
     } else {
-        read_untracked(&repo.local_path, path, UNTRACKED_COUNT_FILE_MAX)
+        read_review_file(&repo.local_path, path, UNTRACKED_COUNT_FILE_MAX)
     };
     match content {
         UntrackedRead::Text(bytes) => {
@@ -1219,7 +1199,7 @@ fn fetch_parsed(
 ) -> Result<(ParsedFileDiff, bool)> {
     if facts.untracked {
         return Ok(
-            match read_untracked(&repo.local_path, &facts.summary.path, CONTENT_CAP_BYTES) {
+            match read_review_file(&repo.local_path, &facts.summary.path, CONTENT_CAP_BYTES) {
                 UntrackedRead::Text(bytes) => {
                     let (parsed, cut) = diff::synthesize_added_file(&bytes, MAX_SYNTH_LINES);
                     (parsed, cut)
@@ -1849,6 +1829,31 @@ fn whole_file(
         }
     }
     Ok(())
+}
+
+#[test]
+fn binary_probes_share_the_text_read_budget() {
+    let (_temp, root) = super::testutil::scratch();
+    let probe = diff::BINARY_SNIFF_BYTES;
+    std::fs::write(root.join("binary"), vec![0; probe * 2]).unwrap();
+    std::fs::write(root.join("prefix"), b"abc\0").unwrap();
+    let mut budget = probe as u64 + 3;
+    let first = read_with_budget(
+        &root.join("binary"),
+        &std::fs::symlink_metadata(root.join("binary")).unwrap(),
+        UNTRACKED_COUNT_FILE_MAX,
+        &mut budget,
+    );
+    assert!(matches!(first, UntrackedRead::Binary));
+    assert_eq!(budget, 3);
+    let second = read_with_budget(
+        &root.join("prefix"),
+        &std::fs::symlink_metadata(root.join("prefix")).unwrap(),
+        UNTRACKED_COUNT_FILE_MAX,
+        &mut budget,
+    );
+    assert!(matches!(second, UntrackedRead::Large));
+    assert_eq!(budget, 0);
 }
 
 #[cfg(test)]
