@@ -4,7 +4,12 @@ import { error } from "@tauri-apps/plugin-log";
 function logWindowError(source: string, reason: unknown) {
   const message =
     reason instanceof Error ? (reason.stack ?? reason.message) : String(reason);
-  void error(`[webview] ${source}: ${message}`).catch(console.error);
+  const redacted = message.replace(/\bhttps?:\/\/[^\s"<>]+/gi, (url) =>
+    url
+      .replace(/^(https?:\/\/)[^/?#]*@/i, "$1[redacted]@")
+      .replace(/([?#]).+/, "$1[redacted]"),
+  );
+  void error(`[webview] ${source}: ${redacted}`).catch(console.error);
 }
 
 export function installWindowErrorLogging() {

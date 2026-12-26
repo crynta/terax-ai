@@ -1,8 +1,13 @@
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { installWindowErrorLogging } from "../windowErrors";
+
 const { error } = vi.hoisted(() => ({ error: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/plugin-log", () => ({ error }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
+
+beforeEach(() => {
+  error.mockClear();
+});
 
 it("sends uncaught exceptions and rejected promises to the native release log", () => {
   vi.stubEnv("PROD", true);
@@ -24,10 +29,39 @@ it("sends uncaught exceptions and rejected promises to the native release log", 
   }
 });
 
+it("omits URL credentials, queries and fragments from the release log", () => {
+  vi.stubEnv("PROD", true);
+  const dispose = installWindowErrorLogging();
+  try {
+    const failure = new Error("request failed");
+    failure.stack =
+      "Error: https://user:pass@example.test/search?q=private&page=2#result failed\n" +
+      "    at load (http://tauri.localhost/assets/app.js:3:8)";
+    window.dispatchEvent(new ErrorEvent("error", { error: failure }));
+    window.dispatchEvent(
+      Object.assign(new Event("unhandledrejection"), {
+        reason:
+          "Retry? HTTP://example.test/#draft or https://example.test/@me?q=notes",
+      }),
+    );
+    expect(error.mock.calls).toEqual([
+      [
+        "[webview] error: Error: https://[redacted]@example.test/search?[redacted] failed\n" +
+          "    at load (http://tauri.localhost/assets/app.js:3:8)",
+      ],
+      [
+        "[webview] unhandled rejection: Retry? HTTP://example.test/#[redacted] or https://example.test/@me?[redacted]",
+      ],
+    ]);
+  } finally {
+    dispose?.();
+    vi.unstubAllEnvs();
+  }
+});
+
 it("leaves error reporting to the developer console outside release builds", () => {
   vi.stubEnv("PROD", false);
   try {
-    error.mockClear();
     expect(installWindowErrorLogging()).toBeUndefined();
     window.dispatchEvent(new ErrorEvent("error", { message: "local failure" }));
     expect(error).not.toHaveBeenCalled();
