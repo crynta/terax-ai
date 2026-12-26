@@ -222,6 +222,19 @@ fn checked_target(target: LaunchTarget) -> Option<LaunchTarget> {
     if checked.files != target.files || (target.dir.is_some() && checked.dir != target.dir) {
         return None;
     }
+    #[cfg(any(test, target_os = "macos"))]
+    let checked = {
+        // The receiving process validates its own input, including a focus-only handoff.
+        for tty in &target.focus_ttys {
+            if crate::normalize_tty(tty).as_ref() != Some(tty) {
+                return None;
+            }
+        }
+        LaunchTarget {
+            focus_ttys: target.focus_ttys,
+            ..checked
+        }
+    };
     Some(checked)
 }
 
@@ -233,6 +246,12 @@ pub(crate) fn activate(app: &tauri::AppHandle, target: LaunchTarget) -> bool {
     // A live control thread does not imply the window event loop is responsive.
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let handle = app.clone();
+    #[cfg(target_os = "macos")]
+    let (target, focus_ttys) = {
+        let mut target = target;
+        let ttys = std::mem::take(&mut target.focus_ttys);
+        (target, ttys)
+    };
     let deadline = Instant::now() + Duration::from_secs(1);
     if app
         .run_on_main_thread(move || {
@@ -246,6 +265,10 @@ pub(crate) fn activate(app: &tauri::AppHandle, target: LaunchTarget) -> bool {
             let _ = handle.show();
             let _ = main.unminimize();
             if main.show().is_ok() && main.set_focus().is_ok() {
+                #[cfg(target_os = "macos")]
+                for tty in &focus_ttys {
+                    crate::focus_tty(&handle, tty);
+                }
                 let _ = tx.send(());
             }
         })
@@ -300,15 +323,18 @@ fn forward_opened(dir: PathBuf, mut context: tauri::Context<tauri::Wry>) {
         return;
     };
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-    let mut files = Vec::new();
+    let mut opened = LaunchTarget::default();
     app.run_return(move |app, event| match event {
-        tauri::RunEvent::Opened { urls } => files.extend(crate::opened_files(urls).files),
+        tauri::RunEvent::Opened { urls } => {
+            let target = crate::opened_targets(urls);
+            opened.files.extend(target.files);
+            opened.focus_ttys.extend(target.focus_ttys);
+        }
         tauri::RunEvent::MainEventsCleared => {
-            let target = LaunchTarget {
-                dir: None,
-                files: std::mem::take(&mut files),
-            };
-            if !target.files.is_empty() && !forward(&dir, &target) {
+            let target = std::mem::take(&mut opened);
+            if (!target.files.is_empty() || !target.focus_ttys.is_empty())
+                && !forward(&dir, &target)
+            {
                 message(BUSY);
             }
             app.exit(0);

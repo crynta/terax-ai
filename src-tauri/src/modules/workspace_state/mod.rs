@@ -464,7 +464,7 @@ fn forwarded_folders_and_files_survive_boot_and_reuse_tabs() {
     let mut inbox = LaunchInbox::default();
     let folder = || crate::LaunchTarget {
         dir: Some("/project".into()),
-        files: vec![],
+        ..Default::default()
     };
     inbox.forwarded.push(folder());
     inbox.forwarded.push(crate::LaunchTarget {

@@ -72,6 +72,9 @@ enum LaunchEntry {
 struct LaunchTarget {
     dir: Option<String>,
     files: Vec<String>,
+    #[cfg(any(test, target_os = "macos"))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    focus_ttys: Vec<String>,
 }
 
 /// First dir arg (else the first file's parent) becomes the workspace; every
@@ -98,23 +101,32 @@ fn resolve_launch_target(entries: Vec<LaunchEntry>) -> LaunchTarget {
             }
         }
     }
-    LaunchTarget { dir, files }
+    LaunchTarget {
+        dir,
+        files,
+        #[cfg(any(test, target_os = "macos"))]
+        focus_ttys: Vec::new(),
+    }
 }
 
 fn parse_launch_target() -> LaunchTarget {
     resolve_launch_target(launch_entries(std::env::args_os().skip(1)))
 }
 
-#[cfg(target_os = "macos")]
-fn opened_files(urls: Vec<tauri::Url>) -> LaunchTarget {
-    resolve_launch_target(
+#[cfg(any(test, target_os = "macos"))]
+fn opened_targets(urls: Vec<tauri::Url>) -> LaunchTarget {
+    // Forward only the validated device name, never an arbitrary URL or its other fields.
+    let focus_ttys = urls.iter().filter_map(parse_focus_link).collect();
+    let mut target = resolve_launch_target(
         urls.into_iter()
             .filter_map(|u| u.to_file_path().ok())
             .filter_map(|p| std::fs::canonicalize(p).ok())
             .filter(|p| p.is_file())
             .map(LaunchEntry::File)
             .collect(),
-    )
+    );
+    target.focus_ttys = focus_ttys;
+    target
 }
 
 fn launch_entries(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<LaunchEntry> {
@@ -165,10 +177,7 @@ fn parse_focus_link(url: &tauri::Url) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn handle_focus_link(app: &tauri::AppHandle, url: &tauri::Url) {
-    let Some(tty) = parse_focus_link(url) else {
-        return;
-    };
+fn focus_tty(app: &tauri::AppHandle, tty: &str) {
     let Some(state) = app.try_state::<pty::PtyState>() else {
         return;
     };
@@ -902,12 +911,10 @@ pub fn run() {
                 // defeat openFileTab's path dedupe against a CLI launch.
                 #[cfg(target_os = "macos")]
                 tauri::RunEvent::Opened { urls } => {
-                    for url in &urls {
-                        if url.scheme() == "terax" {
-                            handle_focus_link(app, url);
-                        }
+                    let target = opened_targets(urls);
+                    for tty in &target.focus_ttys {
+                        focus_tty(app, tty);
                     }
-                    let target = opened_files(urls);
                     if target.files.is_empty() {
                         return;
                     }
